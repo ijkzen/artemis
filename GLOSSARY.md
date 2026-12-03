@@ -30,7 +30,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Hard-deny policy**: A deny-only policy evaluated after permission rules and saved rules. It converts `allow` or `ask` to `deny` and cannot be overridden by configuration or approvals.
 - **Shell scanner**: The static analyzer that extracts the commands, `cd` targets, and redirection targets from a shell program for permission checks. It fails closed on constructs it cannot analyze.
 - **Unanalyzable command**: A shell program the scanner cannot reduce to static command resources. It requires whole-command approval and cannot produce a saved rule.
-- **Read-only shell command**: A shell command the scanner classifies as non-mutating; read-only agent profiles may run these without an approval.
+- **Read-only shell command**: A shell command matched by a read-only agent profile's allowlist (for example `explore`); it is a profile permission, not a scanner classification.
 - **Compaction**: Replacement of earlier conversation with a durable summary message so the model context stays within budget.
 - **Compaction summary**: The durable summary message that replaces earlier conversation after compaction; later model requests start from it.
 - **Skill activation**: Loading a skill's instructions into a session. Activation is explicit and durable; the content persists in the session history until compaction or revert removes it.
