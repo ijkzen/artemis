@@ -19,6 +19,10 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Worktree**: An isolated git checkout of a workspace repository, created for a session, with its own branch and a defined set of copied ignored files. A worktree lives outside the workspace root.
 - **PTY**: An interactive pseudo-terminal owned by a workspace and optionally associated with a session, with replayable output.
 - **Workspace context snapshot**: The config, instructions, skills, commands, agents, permission rules, and MCP clients resolved and pinned for one turn.
+- **Global config**: The user-wide configuration that applies to every workspace; the only scope allowed to carry provider credentials and remote provider endpoints.
+- **Project config**: The configuration owned by one workspace; it may shape agents, tools, permissions, and local providers, but never carries credentials or remote provider endpoints.
+- **Config revision**: An immutable resolution of the configuration and definition sources, pinned into a turn's workspace context snapshot.
+- **Compatibility directory**: A Claude or agents directory whose skills Artemis reads in place, without importing or modifying them.
 - **Provider**: An external model service or local model server that Artemis reaches through a configured endpoint and one wire protocol. A provider owns credentials and supplies models.
 - **Wire protocol**: The request and response format a provider speaks: OpenAI-compatible chat, OpenAI Responses, or Anthropic Messages. A provider has one default protocol; a model may override it.
 - **Model**: A selectable model entry identified by its provider and model ID, carrying capabilities, limits, cost, status, and optional variants.
@@ -27,6 +31,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Model catalog**: The merged inventory of models from the bundled catalog, project and global configuration, and local discovery. Catalog entries are metadata, not entitlements.
 - **Local discovery**: Detection of models served by a local runtime such as Ollama, LM Studio, or vLLM at a configured endpoint.
 - **Provider credential**: The secret material a provider uses to authenticate. Credentials are stored outside the database and never appear in events, exports, or logs.
+- **Credential store**: The OS keychain or a passphrase-encrypted file that holds provider credentials outside the database.
 - **Provider metadata**: Opaque provider-owned data attached to reasoning or tool-call content so a later request can replay it. It is preserved but never interpreted by clients.
 - **Reasoning replay**: Resending provider-specific reasoning artifacts, such as thinking signatures or encrypted reasoning, on a later request when the same model is still selected.
 - **Usage**: The normalized token counts and cost a provider reports for one request, including cached and reasoning tokens.
@@ -52,6 +57,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Attachment**: A file supplied with or produced for a message, stored once by content and referenced by its attachment identity.
 - **Blob store**: The content-addressed file store for attachment bytes, keyed by hash.
 - **Session export**: A versioned, self-describing archive of a session or session tree that can be imported into another server without the original data directory.
+- **OpenCode import**: A one-way, explicit conversion of OpenCode configuration and definition files into Artemis configuration; OpenCode files are never a runtime source.
 - **State directory**: The per-server directory holding the database, blobs, snapshots, worktrees, local token, and backups.
 - **Server**: `artemisd`, the resident process that owns workspaces, sessions, the agent runtime, storage, and local tool execution.
 - **Client**: `artemis`, the MyGo desktop or mobile application that attaches to one or more servers.
