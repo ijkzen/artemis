@@ -19,6 +19,17 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Worktree**: An isolated git checkout of a workspace repository, created for a session, with its own branch and a defined set of copied ignored files. A worktree lives outside the workspace root.
 - **PTY**: An interactive pseudo-terminal owned by a workspace and optionally associated with a session, with replayable output.
 - **Workspace context snapshot**: The config, instructions, skills, commands, agents, permission rules, and MCP clients resolved and pinned for one turn.
+- **Provider**: An external model service or local model server that Artemis reaches through a configured endpoint and one wire protocol. A provider owns credentials and supplies models.
+- **Wire protocol**: The request and response format a provider speaks: OpenAI-compatible chat, OpenAI Responses, or Anthropic Messages. A provider has one default protocol; a model may override it.
+- **Model**: A selectable model entry identified by its provider and model ID, carrying capabilities, limits, cost, status, and optional variants.
+- **Model reference**: The durable selection of a provider, a model, and an optional variant, written as `provider/model#variant`.
+- **Variant**: A named overlay of request options on a model, such as reasoning effort, thinking budget, or a provider-specific mode.
+- **Model catalog**: The merged inventory of models from the bundled catalog, project and global configuration, and local discovery. Catalog entries are metadata, not entitlements.
+- **Local discovery**: Detection of models served by a local runtime such as Ollama, LM Studio, or vLLM at a configured endpoint.
+- **Provider credential**: The secret material a provider uses to authenticate. Credentials are stored outside the database and never appear in events, exports, or logs.
+- **Provider metadata**: Opaque provider-owned data attached to reasoning or tool-call content so a later request can replay it. It is preserved but never interpreted by clients.
+- **Reasoning replay**: Resending provider-specific reasoning artifacts, such as thinking signatures or encrypted reasoning, on a later request when the same model is still selected.
+- **Usage**: The normalized token counts and cost a provider reports for one request, including cached and reasoning tokens.
 - **Permission action**: The kind of operation a permission rule governs: `read`, `edit`, `shell`, `external_directory`, `subagent`, `skill`, `question`, or an MCP tool.
 - **Permission resource**: The normalized value a permission rule matches — a path, a shell command, an agent or skill ID, or an MCP tool name.
 - **Permission rule**: An ordered `{action, resource, effect}` statement. The last matching rule wins; an action no rule matches asks by default.
