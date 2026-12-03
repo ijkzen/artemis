@@ -35,6 +35,13 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Compaction summary**: The durable summary message that replaces earlier conversation after compaction; later model requests start from it.
 - **Skill activation**: Loading a skill's instructions into a session. Activation is explicit and durable; the content persists in the session history until compaction or revert removes it.
 - **Session snapshot**: An internal, opaque checkpoint of conversation and files at a step boundary, used by revert operations.
+- **Durable event**: A session state transition that is recorded and survives a restart. Only state transitions are durable; token deltas, progress, and similar signals are transient.
+- **Event log**: The ordered, append-only record of a session's durable events. It is the source of truth from which the session's queryable state is rebuilt.
+- **Projection**: Queryable state derived from the event log — messages, inbox, todos, active skills, compaction records, execution status. Projections are rebuilt from events and are never edited as the source of truth.
+- **Attachment**: A file supplied with or produced for a message, stored once by content and referenced by its attachment identity.
+- **Blob store**: The content-addressed file store for attachment bytes, keyed by hash.
+- **Session export**: A versioned, self-describing archive of a session or session tree that can be imported into another server without the original data directory.
+- **State directory**: The per-server directory holding the database, blobs, snapshots, worktrees, local token, and backups.
 - **Server**: `artemisd`, the resident process that owns workspaces, sessions, the agent runtime, storage, and local tool execution.
 - **Client**: `artemis`, the MyGo desktop or mobile application that attaches to one or more servers.
 - **Relay**: `artemis-relay`, the self-hosted forwarding service that carries opaque TLS streams between clients and servers.
