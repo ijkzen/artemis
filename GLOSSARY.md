@@ -19,8 +19,18 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Worktree**: An isolated git checkout of a workspace repository, created for a session, with its own branch and a defined set of copied ignored files. A worktree lives outside the workspace root.
 - **PTY**: An interactive pseudo-terminal owned by a workspace and optionally associated with a session, with replayable output.
 - **Workspace context snapshot**: The config, instructions, skills, commands, agents, permission rules, and MCP clients resolved and pinned for one turn.
-- **Permission request**: A pending tool decision answered `once`, `always`, or `reject`. The first valid reply wins.
+- **Permission action**: The kind of operation a permission rule governs: `read`, `edit`, `shell`, `external_directory`, `subagent`, `skill`, `question`, or an MCP tool.
+- **Permission resource**: The normalized value a permission rule matches — a path, a shell command, an agent or skill ID, or an MCP tool name.
+- **Permission rule**: An ordered `{action, resource, effect}` statement. The last matching rule wins; an action no rule matches asks by default.
+- **Effect**: The outcome a permission rule assigns to a matching resource: `allow`, `ask`, or `deny`.
+- **Permission request**: A pending tool decision carrying one or more resource decisions and answered `once`, `always`, or `reject`. The first valid reply wins.
 - **Saved rule**: A durable project-scoped allow rule created by an `always` reply. Saved rules never override a configured deny.
+- **Trusted root**: A canonical directory a session may use without an external-directory check — the workspace root, the session directory including its worktree, and the read-only Artemis roots for skills and tool output.
+- **External directory**: A directory outside the session's trusted roots. Path actions consult external-directory rules before their own read/edit rules.
+- **Hard-deny policy**: A deny-only policy evaluated after permission rules and saved rules. It converts `allow` or `ask` to `deny` and cannot be overridden by configuration or approvals.
+- **Shell scanner**: The static analyzer that extracts the commands, `cd` targets, and redirection targets from a shell program for permission checks. It fails closed on constructs it cannot analyze.
+- **Unanalyzable command**: A shell program the scanner cannot reduce to static command resources. It requires whole-command approval and cannot produce a saved rule.
+- **Read-only shell command**: A shell command the scanner classifies as non-mutating; read-only agent profiles may run these without an approval.
 - **Compaction**: Replacement of earlier conversation with a durable summary message so the model context stays within budget.
 - **Compaction summary**: The durable summary message that replaces earlier conversation after compaction; later model requests start from it.
 - **Skill activation**: Loading a skill's instructions into a session. Activation is explicit and durable; the content persists in the session history until compaction or revert removes it.
