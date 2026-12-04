@@ -69,6 +69,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Relay ID**: The stable identifier a server registers with the relay; a relay link addresses the server by it.
 - **Relay ticket**: The bearer credential a client presents to the relay to open streams to one server. It authorizes transport only; API access still requires the device token.
 - **Relay grant**: The server-owned permission record behind a relay ticket, carrying its purpose, expiry, and stream limit.
+- **Relay tunnel**: The single outbound connection a server keeps to the relay for client traffic; the relay opens one stream per client connection inside it.
 - **Device**: A paired client identity with its own token and revocation state.
 - **Client core**: The platform-independent part of a client that maintains server connections and the client-side projection shared by every client UI.
 - **Server registry**: The durable list of servers a client can attach to, each entry carrying its server link, device identity, and pinned certificate fingerprint.
