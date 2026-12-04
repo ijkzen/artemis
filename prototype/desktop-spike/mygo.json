@@ -1,0 +1,6 @@
+{
+  "name": "Artemis Desktop Spike",
+  "identifier": "dev.artemis.spike.desktop",
+  "version": "0.0.1",
+  "urlSchemes": ["artemis-dev"]
+}
