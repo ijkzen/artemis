@@ -41,7 +41,7 @@ func TestNewerSchemaRefusesStartup(t *testing.T) {
 	if !errors.As(err, &tooNew) {
 		t.Fatalf("error = %v, want *SchemaTooNewError", err)
 	}
-	if tooNew.Database != 999 || tooNew.Supported != 1 {
+	if tooNew.Database != 999 || tooNew.Supported != 2 {
 		t.Errorf("SchemaTooNewError = %+v, want database 999 supported 1", tooNew)
 	}
 }
@@ -64,9 +64,10 @@ func TestFailedMigrationLeavesPreviousDatabaseUsable(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
+	// A migration newer than every embedded one fails on its first statement.
 	broken := fstest.MapFS{
 		"0001_server_meta.sql": &fstest.MapFile{Data: []byte(initialMigration)},
-		"0002_broken.sql": &fstest.MapFile{Data: []byte(`-- +goose Up
+		"9999_broken.sql": &fstest.MapFile{Data: []byte(`-- +goose Up
 CREATE TABLE broken (id TEXT);
 INSERT INTO missing_table (id) VALUES ('boom');
 `)},
@@ -84,8 +85,8 @@ INSERT INTO missing_table (id) VALUES ('boom');
 	}
 	defer func() { _ = recovered.Close() }()
 
-	if recovered.SchemaVersion != 1 {
-		t.Errorf("SchemaVersion = %d, want 1", recovered.SchemaVersion)
+	if recovered.SchemaVersion != 2 {
+		t.Errorf("SchemaVersion = %d, want 2", recovered.SchemaVersion)
 	}
 	var value string
 	if err := recovered.Read.QueryRowContext(ctx,

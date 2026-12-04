@@ -30,6 +30,9 @@ const shutdownTimeout = 10 * time.Second
 // exists, so the managed desktop child can find its endpoint and pin.
 const discoveryFile = "server.json"
 
+// maxRequestBytes bounds a request body. A larger body is refused with 413.
+const maxRequestBytes = 1 << 20 // 1 MiB
+
 // Options configures a daemon instance.
 type Options struct {
 	// StateDir is the state directory. Empty means the caller must resolve
@@ -106,12 +109,11 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		return nil, err
 	}
 
-	meta := newMeta(identity, nil)
-	generated, err := protocol.NewServer(NewHandler(meta))
+	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, nil), logger))
 	if err != nil {
 		return nil, fmt.Errorf("daemon: build API handler: %w", err)
 	}
-	handler := token.Middleware(generated)
+	handler := token.Middleware(http.MaxBytesHandler(generated, maxRequestBytes))
 
 	rootCtx, cancel := context.WithCancel(context.Background())
 	srv := &Server{

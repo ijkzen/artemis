@@ -1,0 +1,214 @@
+package sdk
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// ErrNotConnected reports a call made before a successful Connect.
+var ErrNotConnected = errors.New("sdk: client is not connected; call Connect first")
+
+// api returns the connected generated client.
+func (c *Client) generated() (*protocol.Client, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, ErrClosed
+	}
+	if !c.connected {
+		return nil, ErrNotConnected
+	}
+	return c.api, nil
+}
+
+// toAPIError copies clientkit's typed error into the SDK's public type.
+func toAPIError(err *clientkit.APIError) *APIError {
+	return &APIError{
+		Status:     err.Status,
+		Type:       err.Type,
+		Code:       err.Code,
+		Message:    err.Message,
+		RetryAfter: err.RetryAfter,
+	}
+}
+
+// publicError converts a generated-client or stream failure. A typed server
+// error becomes an *APIError; anything else is a transport or decoding failure
+// and passes through with its cause intact.
+func publicError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var api *clientkit.APIError
+	switch {
+	case errors.Is(err, clientkit.ErrStalled):
+		return fmt.Errorf("%w: %w", ErrStreamStalled, err)
+	case errors.Is(err, clientkit.ErrMalformedEvent):
+		return fmt.Errorf("%w: %w", ErrMalformedEvent, err)
+	}
+	if generated, ok := clientkit.APIErrorFromGenerated(err); ok {
+		api = generated
+	} else if !errors.As(err, &api) {
+		return fmt.Errorf("sdk: %w", err)
+	}
+	return toAPIError(api)
+}
+
+// CreateWorkspace registers an existing directory as a workspace and returns
+// it. The canonical absolute path becomes the workspace's identity. A root
+// that is already registered fails with a 409 APIError.
+func (c *Client) CreateWorkspace(ctx context.Context, root string) (*protocol.Workspace, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	workspace, err := api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: root})
+	return workspace, publicError(err)
+}
+
+// ListWorkspacesRequest pages a workspace listing. The zero value is the
+// first page with the server's default size.
+type ListWorkspacesRequest struct {
+	// Cursor is the NextCursor of the previous page.
+	Cursor string
+	// Limit is the page size, from 1 to 200. Zero uses the server default of 50.
+	Limit int
+}
+
+// ListWorkspaces returns one page of workspaces in registration order. Pass
+// page.NextCursor back to continue.
+func (c *Client) ListWorkspaces(ctx context.Context, req ListWorkspacesRequest) (*protocol.WorkspaceList, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	params := protocol.ListWorkspacesParams{}
+	if req.Cursor != "" {
+		params.Cursor = protocol.NewOptString(req.Cursor)
+	}
+	if req.Limit != 0 {
+		params.Limit = protocol.NewOptInt(req.Limit)
+	}
+	list, err := api.ListWorkspaces(ctx, params)
+	return list, publicError(err)
+}
+
+// GetWorkspace returns the workspace with the given ID.
+func (c *Client) GetWorkspace(ctx context.Context, id protocol.ID) (*protocol.Workspace, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	workspace, err := api.GetWorkspace(ctx, protocol.GetWorkspaceParams{ID: id})
+	return workspace, publicError(err)
+}
+
+// DeleteWorkspace deletes a workspace with everything Artemis manages for it.
+// The registered root directory and the user's files in it are never removed.
+func (c *Client) DeleteWorkspace(ctx context.Context, id protocol.ID) error {
+	api, err := c.generated()
+	if err != nil {
+		return err
+	}
+	return publicError(api.DeleteWorkspace(ctx, protocol.DeleteWorkspaceParams{ID: id}))
+}
+
+// CreateSessionRequest describes a new session.
+type CreateSessionRequest struct {
+	// WorkspaceID is the workspace the session belongs to. Required.
+	WorkspaceID protocol.ID
+	// Title is an optional initial title, at most 256 characters.
+	Title string
+}
+
+// CreateSession creates a session in a workspace and returns it. Its first
+// durable event is session.created.
+func (c *Client) CreateSession(ctx context.Context, req CreateSessionRequest) (*protocol.Session, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	session, err := api.CreateSession(ctx, &protocol.CreateSessionRequest{
+		WorkspaceID: req.WorkspaceID,
+		Title:       protocol.NewOptString(req.Title),
+	})
+	return session, publicError(err)
+}
+
+// ListSessionsRequest selects and pages a session listing. The zero value is
+// the first page of every workspace's sessions.
+type ListSessionsRequest struct {
+	// WorkspaceID restricts the listing to one workspace. Empty lists all.
+	WorkspaceID protocol.ID
+	// Cursor is the NextCursor of the previous page.
+	Cursor string
+	// Limit is the page size, from 1 to 200. Zero uses the server default of 50.
+	Limit int
+}
+
+// ListSessions returns one page of sessions, most recently active first.
+func (c *Client) ListSessions(ctx context.Context, req ListSessionsRequest) (*protocol.SessionList, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	params := protocol.ListSessionsParams{}
+	if req.WorkspaceID != "" {
+		params.WorkspaceID = protocol.NewOptID(req.WorkspaceID)
+	}
+	if req.Cursor != "" {
+		params.Cursor = protocol.NewOptString(req.Cursor)
+	}
+	if req.Limit != 0 {
+		params.Limit = protocol.NewOptInt(req.Limit)
+	}
+	list, err := api.ListSessions(ctx, params)
+	return list, publicError(err)
+}
+
+// GetSession returns the session with the given ID.
+func (c *Client) GetSession(ctx context.Context, id protocol.ID) (*protocol.Session, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	session, err := api.GetSession(ctx, protocol.GetSessionParams{ID: id})
+	return session, publicError(err)
+}
+
+// RenameSession appends session.renamed and returns the renamed session. An
+// empty title clears it.
+func (c *Client) RenameSession(ctx context.Context, id protocol.ID, title string) (*protocol.Session, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	session, err := api.UpdateSession(ctx, &protocol.UpdateSessionRequest{Title: title},
+		protocol.UpdateSessionParams{ID: id})
+	return session, publicError(err)
+}
+
+// DeleteSession deletes a session with its event log and projections.
+func (c *Client) DeleteSession(ctx context.Context, id protocol.ID) error {
+	api, err := c.generated()
+	if err != nil {
+		return err
+	}
+	return publicError(api.DeleteSession(ctx, protocol.DeleteSessionParams{ID: id}))
+}
+
+// SessionSync performs the session's sync read: its state and the watermark
+// that state is valid to. Attach to the log after the watermark to continue
+// without a gap.
+func (c *Client) SessionSync(ctx context.Context, id protocol.ID) (*protocol.SessionSync, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	sync, err := api.GetSessionSync(ctx, protocol.GetSessionSyncParams{ID: id})
+	return sync, publicError(err)
+}

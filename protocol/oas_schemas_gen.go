@@ -3,9 +3,1010 @@
 package protocol
 
 import (
+	"context"
+	"fmt"
+	"io"
+	"iter"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
 	"github.com/go-faster/errors"
 	"github.com/go-faster/jx"
+	"github.com/ogen-go/ogen/sse"
 )
+
+func (s *ErrorStatusCode) Error() string {
+	return fmt.Sprintf("code %d: %+v", s.StatusCode, s.Response)
+}
+
+// Ref: #/components/schemas/CreateSessionRequest
+type CreateSessionRequest struct {
+	WorkspaceID ID `json:"workspaceID"`
+	// Optional initial title.
+	Title OptString `json:"title"`
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *CreateSessionRequest) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetTitle returns the value of Title.
+func (s *CreateSessionRequest) GetTitle() OptString {
+	return s.Title
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *CreateSessionRequest) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetTitle sets the value of Title.
+func (s *CreateSessionRequest) SetTitle(val OptString) {
+	s.Title = val
+}
+
+// Ref: #/components/schemas/CreateWorkspaceRequest
+type CreateWorkspaceRequest struct {
+	// Path of an existing directory. Symlinks are resolved.
+	Root string `json:"root"`
+}
+
+// GetRoot returns the value of Root.
+func (s *CreateWorkspaceRequest) GetRoot() string {
+	return s.Root
+}
+
+// SetRoot sets the value of Root.
+func (s *CreateWorkspaceRequest) SetRoot(val string) {
+	s.Root = val
+}
+
+// DeleteSessionNoContent is response for DeleteSession operation.
+type DeleteSessionNoContent struct{}
+
+// DeleteWorkspaceNoContent is response for DeleteWorkspace operation.
+type DeleteWorkspaceNoContent struct{}
+
+// Ref: #/components/schemas/DurableEventMeta
+type DurableEventMeta struct {
+	AggregateID ID `json:"aggregateID"`
+	// Monotonic per-session sequence number.
+	Seq int64 `json:"seq"`
+	// Shape version for the event type. A version is never reused for a different shape.
+	Version         int64 `json:"version"`
+	AdditionalProps DurableEventMetaAdditional
+}
+
+// GetAggregateID returns the value of AggregateID.
+func (s *DurableEventMeta) GetAggregateID() ID {
+	return s.AggregateID
+}
+
+// GetSeq returns the value of Seq.
+func (s *DurableEventMeta) GetSeq() int64 {
+	return s.Seq
+}
+
+// GetVersion returns the value of Version.
+func (s *DurableEventMeta) GetVersion() int64 {
+	return s.Version
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *DurableEventMeta) GetAdditionalProps() DurableEventMetaAdditional {
+	return s.AdditionalProps
+}
+
+// SetAggregateID sets the value of AggregateID.
+func (s *DurableEventMeta) SetAggregateID(val ID) {
+	s.AggregateID = val
+}
+
+// SetSeq sets the value of Seq.
+func (s *DurableEventMeta) SetSeq(val int64) {
+	s.Seq = val
+}
+
+// SetVersion sets the value of Version.
+func (s *DurableEventMeta) SetVersion(val int64) {
+	s.Version = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *DurableEventMeta) SetAdditionalProps(val DurableEventMetaAdditional) {
+	s.AdditionalProps = val
+}
+
+type DurableEventMetaAdditional map[string]jx.Raw
+
+func (s *DurableEventMetaAdditional) init() DurableEventMetaAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/Error
+type Error struct {
+	Error           ErrorBody `json:"error"`
+	AdditionalProps ErrorAdditional
+}
+
+// GetError returns the value of Error.
+func (s *Error) GetError() ErrorBody {
+	return s.Error
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Error) GetAdditionalProps() ErrorAdditional {
+	return s.AdditionalProps
+}
+
+// SetError sets the value of Error.
+func (s *Error) SetError(val ErrorBody) {
+	s.Error = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Error) SetAdditionalProps(val ErrorAdditional) {
+	s.AdditionalProps = val
+}
+
+type ErrorAdditional map[string]jx.Raw
+
+func (s *ErrorAdditional) init() ErrorAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ErrorBody
+type ErrorBody struct {
+	// Stable error family, for example `invalid_request`.
+	Type string `json:"type"`
+	// Stable machine-readable code, for example `id_conflict`.
+	Code string `json:"code"`
+	// Human-readable, redacted description.
+	Message string `json:"message"`
+	// HTTP status, when the error crosses the wire.
+	Status OptInt32 `json:"status"`
+	// Milliseconds to wait before retrying, when retryable.
+	RetryAfterMs OptInt64 `json:"retryAfterMs"`
+	// Optional structured details. Never contains secrets.
+	Details         OptErrorBodyDetails `json:"details"`
+	AdditionalProps ErrorBodyAdditional
+}
+
+// GetType returns the value of Type.
+func (s *ErrorBody) GetType() string {
+	return s.Type
+}
+
+// GetCode returns the value of Code.
+func (s *ErrorBody) GetCode() string {
+	return s.Code
+}
+
+// GetMessage returns the value of Message.
+func (s *ErrorBody) GetMessage() string {
+	return s.Message
+}
+
+// GetStatus returns the value of Status.
+func (s *ErrorBody) GetStatus() OptInt32 {
+	return s.Status
+}
+
+// GetRetryAfterMs returns the value of RetryAfterMs.
+func (s *ErrorBody) GetRetryAfterMs() OptInt64 {
+	return s.RetryAfterMs
+}
+
+// GetDetails returns the value of Details.
+func (s *ErrorBody) GetDetails() OptErrorBodyDetails {
+	return s.Details
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ErrorBody) GetAdditionalProps() ErrorBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetType sets the value of Type.
+func (s *ErrorBody) SetType(val string) {
+	s.Type = val
+}
+
+// SetCode sets the value of Code.
+func (s *ErrorBody) SetCode(val string) {
+	s.Code = val
+}
+
+// SetMessage sets the value of Message.
+func (s *ErrorBody) SetMessage(val string) {
+	s.Message = val
+}
+
+// SetStatus sets the value of Status.
+func (s *ErrorBody) SetStatus(val OptInt32) {
+	s.Status = val
+}
+
+// SetRetryAfterMs sets the value of RetryAfterMs.
+func (s *ErrorBody) SetRetryAfterMs(val OptInt64) {
+	s.RetryAfterMs = val
+}
+
+// SetDetails sets the value of Details.
+func (s *ErrorBody) SetDetails(val OptErrorBodyDetails) {
+	s.Details = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ErrorBody) SetAdditionalProps(val ErrorBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ErrorBodyAdditional map[string]jx.Raw
+
+func (s *ErrorBodyAdditional) init() ErrorBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Optional structured details. Never contains secrets.
+type ErrorBodyDetails map[string]jx.Raw
+
+func (s *ErrorBodyDetails) init() ErrorBodyDetails {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// ErrorStatusCode wraps Error with StatusCode.
+type ErrorStatusCode struct {
+	StatusCode int
+	Response   Error
+}
+
+// GetStatusCode returns the value of StatusCode.
+func (s *ErrorStatusCode) GetStatusCode() int {
+	return s.StatusCode
+}
+
+// GetResponse returns the value of Response.
+func (s *ErrorStatusCode) GetResponse() Error {
+	return s.Response
+}
+
+// SetStatusCode sets the value of StatusCode.
+func (s *ErrorStatusCode) SetStatusCode(val int) {
+	s.StatusCode = val
+}
+
+// SetResponse sets the value of Response.
+func (s *ErrorStatusCode) SetResponse(val Error) {
+	s.Response = val
+}
+
+// Ref: #/components/schemas/EventEnvelope
+type EventEnvelope struct {
+	ID ID `json:"id"`
+	// Unix milliseconds.
+	Created int64 `json:"created"`
+	// Event type, dispatched with `version` by durable consumers.
+	Type string `json:"type"`
+	// Event payload. Unknown fields are ignored.
+	Data            jx.Raw              `json:"data"`
+	WorkspaceID     OptID               `json:"workspaceID"`
+	SessionID       OptID               `json:"sessionID"`
+	Durable         OptDurableEventMeta `json:"durable"`
+	AdditionalProps EventEnvelopeAdditional
+}
+
+// GetID returns the value of ID.
+func (s *EventEnvelope) GetID() ID {
+	return s.ID
+}
+
+// GetCreated returns the value of Created.
+func (s *EventEnvelope) GetCreated() int64 {
+	return s.Created
+}
+
+// GetType returns the value of Type.
+func (s *EventEnvelope) GetType() string {
+	return s.Type
+}
+
+// GetData returns the value of Data.
+func (s *EventEnvelope) GetData() jx.Raw {
+	return s.Data
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *EventEnvelope) GetWorkspaceID() OptID {
+	return s.WorkspaceID
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *EventEnvelope) GetSessionID() OptID {
+	return s.SessionID
+}
+
+// GetDurable returns the value of Durable.
+func (s *EventEnvelope) GetDurable() OptDurableEventMeta {
+	return s.Durable
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *EventEnvelope) GetAdditionalProps() EventEnvelopeAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *EventEnvelope) SetID(val ID) {
+	s.ID = val
+}
+
+// SetCreated sets the value of Created.
+func (s *EventEnvelope) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetType sets the value of Type.
+func (s *EventEnvelope) SetType(val string) {
+	s.Type = val
+}
+
+// SetData sets the value of Data.
+func (s *EventEnvelope) SetData(val jx.Raw) {
+	s.Data = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *EventEnvelope) SetWorkspaceID(val OptID) {
+	s.WorkspaceID = val
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *EventEnvelope) SetSessionID(val OptID) {
+	s.SessionID = val
+}
+
+// SetDurable sets the value of Durable.
+func (s *EventEnvelope) SetDurable(val OptDurableEventMeta) {
+	s.Durable = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *EventEnvelope) SetAdditionalProps(val EventEnvelopeAdditional) {
+	s.AdditionalProps = val
+}
+
+type EventEnvelopeAdditional map[string]jx.Raw
+
+func (s *EventEnvelopeAdditional) init() EventEnvelopeAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// GetEventsOKClient reads events from the GetEventsOK SSE stream.
+type GetEventsOKClient interface {
+	sse.Client[GetEventsOKEvent]
+}
+
+// GetEventsOKSender sends events to the GetEventsOK SSE stream.
+type GetEventsOKSender interface {
+	sse.Sender[GetEventsOKEvent]
+}
+
+// GetEventsOK is a Server-Sent Events response stream.
+type GetEventsOK struct {
+	// Events writes the stream events.
+	//
+	// It is called by the generated server after the response headers are
+	// sent, until it returns. A nil Events sends an empty stream.
+	//
+	// Events is not used by the generated client.
+	Events func(ctx context.Context, s GetEventsOKSender) error
+	// KeepAlive keeps an idle connection open while Events runs. It is called
+	// concurrently with Events and shares the same sender, which is safe for
+	// concurrent use. It should return when its context is canceled, which
+	// happens once Events returns.
+	//
+	// If nil, a "keep-alive" comment is sent every [sse.DefaultKeepAliveInterval].
+	// Set it to a function that returns immediately to disable keep-alive.
+	//
+	// KeepAlive is not used by the generated client.
+	KeepAlive func(ctx context.Context, s GetEventsOKSender) error
+	resp      *http.Response
+	decoder   *sse.Decoder
+	connect   sseConnectFunc
+	options   sseClientConfig
+	stateMu   sync.RWMutex
+	state     sse.State
+	latestErr error
+	closed    atomic.Bool
+	closeCh   chan struct{}
+	closeOnce sync.Once
+}
+
+func (s *GetEventsOK) initSSEStream(
+	connect sseConnectFunc,
+	options sseClientConfig,
+) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.resp != nil {
+		s.decoder = newSSEResponseDecoder(s.resp, options)
+	}
+	s.connect = connect
+	s.options = options
+	s.state = sse.StateOpen
+	s.latestErr = nil
+	s.closeCh = make(chan struct{})
+}
+
+// State returns the current stream state and the latest terminal or current reconnect error.
+func (s *GetEventsOK) State() (state sse.State, latestErr error) {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.state, s.latestErr
+}
+
+func (s *GetEventsOK) setState(state sse.State, latestErr error) {
+	s.stateMu.Lock()
+	s.state = state
+	s.latestErr = latestErr
+	s.stateMu.Unlock()
+}
+
+func (s *GetEventsOK) withCloseContext(ctx context.Context,
+) (context.Context, context.CancelFunc) {
+	reconnectCtx, cancel := context.WithCancel(ctx)
+	if s.closed.Load() {
+		cancel()
+		return reconnectCtx, func() {}
+	}
+	if s.closeCh == nil {
+		return reconnectCtx, cancel
+	}
+
+	go func() {
+		select {
+		case <-s.closeCh:
+			cancel()
+		case <-reconnectCtx.Done():
+		}
+	}()
+	return reconnectCtx, cancel
+}
+
+// Close closes the current stream and stops further reconnect attempts.
+func (s *GetEventsOK) Close() error {
+	if !s.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	s.stateMu.Lock()
+	resp := s.resp
+	s.resp = nil
+	s.decoder = nil
+	closeCh := s.closeCh
+	s.state = sse.StateClosed
+	s.latestErr = sse.ErrStreamClosed
+	s.stateMu.Unlock()
+
+	if closeCh != nil {
+		s.closeOnce.Do(func() {
+			close(closeCh)
+		})
+	}
+
+	if resp == nil || resp.Body == nil {
+		return nil
+	}
+	return resp.Body.Close()
+}
+
+// Next returns the next event from the stream, reconnecting when needed.
+func (s *GetEventsOK) Next(ctx context.Context,
+) (GetEventsOKEvent, error) {
+	for {
+		s.stateMu.RLock()
+		resp, decoder, connect, options, latestErr := s.resp, s.decoder, s.connect, s.options, s.latestErr
+		s.stateMu.RUnlock()
+		if s.closed.Load() {
+			var event GetEventsOKEvent
+			return event, sse.ErrStreamClosed
+		}
+		if decoder == nil {
+			// No decoder means the stream is already terminal.
+			if latestErr == nil {
+				latestErr = sse.ErrStreamClosed
+			}
+			s.setState(sse.StateClosed, latestErr)
+			var event GetEventsOKEvent
+			return event, latestErr
+		}
+		raw, err := decoder.Decode()
+		if err == nil {
+			s.setState(sse.StateOpen, nil)
+			return s.decodeEvent(raw)
+		}
+		// Special case, on ErrEventTooLarge the current event is drained
+		// without closing the stream.
+		if errors.Is(err, sse.ErrEventTooLarge) {
+			s.setState(sse.StateOpen, err)
+			var event GetEventsOKEvent
+			return event, err
+		}
+		if !sse.IsReconnectableError(err) {
+			s.setState(sse.StateClosed, err)
+			var event GetEventsOKEvent
+			return event, err
+		}
+		if connect == nil {
+			// Without a reconnect function, a reconnectable read error
+			// becomes terminal.
+			s.setState(sse.StateClosed, sse.ErrStreamClosed)
+			var event GetEventsOKEvent
+			return event, sse.ErrStreamClosed
+		}
+
+		s.setState(sse.StateConnecting, err)
+		reconnectCtx, cancel := s.withCloseContext(ctx)
+		nextResp, nextDecoder, err := reconnectSSE(reconnectCtx, resp, decoder, connect, options, s)
+		cancel()
+		if s.closed.Load() {
+			if nextResp != nil && nextResp.Body != nil {
+				_ = nextResp.Body.Close()
+			}
+			var event GetEventsOKEvent
+			return event, sse.ErrStreamClosed
+		}
+		if err != nil {
+			s.stateMu.Lock()
+			s.resp = nil
+			s.decoder = nil
+			s.stateMu.Unlock()
+			s.setState(sse.StateClosed, err)
+			var event GetEventsOKEvent
+			return event, err
+		}
+		s.stateMu.Lock()
+		s.resp = nextResp
+		s.decoder = nextDecoder
+		s.stateMu.Unlock()
+		s.setState(sse.StateOpen, nil)
+	}
+}
+
+// All iterates over stream events until the stream is closed, reconnecting when needed.
+func (s *GetEventsOK) All(ctx context.Context,
+) iter.Seq2[GetEventsOKEvent, error] {
+	return func(yield func(GetEventsOKEvent, error) bool) {
+		for {
+			event, err := s.Next(ctx)
+			if err != nil {
+				if !sse.IsReconnectableError(err) {
+					return
+				}
+				var zero GetEventsOKEvent
+				if !yield(zero, err) {
+					return
+				}
+				continue
+			}
+			if !yield(event, nil) {
+				return
+			}
+		}
+	}
+}
+
+func (s *GetEventsOK) decodeEvent(raw sse.Event,
+) (GetEventsOKEvent, error) {
+	var data EventEnvelope
+	buf := []byte(raw.Data)
+	d := jx.DecodeBytes(buf)
+	if err := func() error {
+		if err := data.Decode(d); err != nil {
+			return err
+		}
+		if err := d.Skip(); err != io.EOF {
+			return errors.New("unexpected trailing data")
+		}
+		return nil
+	}(); err != nil {
+		var event GetEventsOKEvent
+		return event, err
+	}
+	if err := func() error {
+		if err := data.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		var event GetEventsOKEvent
+		return event, errors.Wrap(err, "validate")
+	}
+	event := GetEventsOKEvent{
+		ID:   raw.ID,
+		Type: raw.Type,
+		Data: data,
+	}
+	if raw.Retry != nil {
+		event.Retry.SetTo(int((*raw.Retry) / time.Millisecond))
+	}
+	return event, nil
+}
+
+// GetEventsOKEvent is a parsed Server-Sent Event.
+type GetEventsOKEvent struct {
+	ID    string        `json:"id"`
+	Type  string        `json:"event"`
+	Data  EventEnvelope `json:"data"`
+	Retry OptInt        `json:"retry"`
+}
+
+// GetID returns the value of ID.
+func (s *GetEventsOKEvent) GetID() string {
+	return s.ID
+}
+
+// GetType returns the value of Type.
+func (s *GetEventsOKEvent) GetType() string {
+	return s.Type
+}
+
+// GetData returns the value of Data.
+func (s *GetEventsOKEvent) GetData() EventEnvelope {
+	return s.Data
+}
+
+// GetRetry returns the value of Retry.
+func (s *GetEventsOKEvent) GetRetry() OptInt {
+	return s.Retry
+}
+
+// SetID sets the value of ID.
+func (s *GetEventsOKEvent) SetID(val string) {
+	s.ID = val
+}
+
+// SetType sets the value of Type.
+func (s *GetEventsOKEvent) SetType(val string) {
+	s.Type = val
+}
+
+// SetData sets the value of Data.
+func (s *GetEventsOKEvent) SetData(val EventEnvelope) {
+	s.Data = val
+}
+
+// SetRetry sets the value of Retry.
+func (s *GetEventsOKEvent) SetRetry(val OptInt) {
+	s.Retry = val
+}
+
+// GetSessionLogOKClient reads events from the GetSessionLogOK SSE stream.
+type GetSessionLogOKClient interface {
+	sse.Client[GetSessionLogOKEvent]
+}
+
+// GetSessionLogOKSender sends events to the GetSessionLogOK SSE stream.
+type GetSessionLogOKSender interface {
+	sse.Sender[GetSessionLogOKEvent]
+}
+
+// GetSessionLogOK is a Server-Sent Events response stream.
+type GetSessionLogOK struct {
+	// Events writes the stream events.
+	//
+	// It is called by the generated server after the response headers are
+	// sent, until it returns. A nil Events sends an empty stream.
+	//
+	// Events is not used by the generated client.
+	Events func(ctx context.Context, s GetSessionLogOKSender) error
+	// KeepAlive keeps an idle connection open while Events runs. It is called
+	// concurrently with Events and shares the same sender, which is safe for
+	// concurrent use. It should return when its context is canceled, which
+	// happens once Events returns.
+	//
+	// If nil, a "keep-alive" comment is sent every [sse.DefaultKeepAliveInterval].
+	// Set it to a function that returns immediately to disable keep-alive.
+	//
+	// KeepAlive is not used by the generated client.
+	KeepAlive func(ctx context.Context, s GetSessionLogOKSender) error
+	resp      *http.Response
+	decoder   *sse.Decoder
+	connect   sseConnectFunc
+	options   sseClientConfig
+	stateMu   sync.RWMutex
+	state     sse.State
+	latestErr error
+	closed    atomic.Bool
+	closeCh   chan struct{}
+	closeOnce sync.Once
+}
+
+func (s *GetSessionLogOK) initSSEStream(
+	connect sseConnectFunc,
+	options sseClientConfig,
+) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.resp != nil {
+		s.decoder = newSSEResponseDecoder(s.resp, options)
+	}
+	s.connect = connect
+	s.options = options
+	s.state = sse.StateOpen
+	s.latestErr = nil
+	s.closeCh = make(chan struct{})
+}
+
+// State returns the current stream state and the latest terminal or current reconnect error.
+func (s *GetSessionLogOK) State() (state sse.State, latestErr error) {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.state, s.latestErr
+}
+
+func (s *GetSessionLogOK) setState(state sse.State, latestErr error) {
+	s.stateMu.Lock()
+	s.state = state
+	s.latestErr = latestErr
+	s.stateMu.Unlock()
+}
+
+func (s *GetSessionLogOK) withCloseContext(ctx context.Context,
+) (context.Context, context.CancelFunc) {
+	reconnectCtx, cancel := context.WithCancel(ctx)
+	if s.closed.Load() {
+		cancel()
+		return reconnectCtx, func() {}
+	}
+	if s.closeCh == nil {
+		return reconnectCtx, cancel
+	}
+
+	go func() {
+		select {
+		case <-s.closeCh:
+			cancel()
+		case <-reconnectCtx.Done():
+		}
+	}()
+	return reconnectCtx, cancel
+}
+
+// Close closes the current stream and stops further reconnect attempts.
+func (s *GetSessionLogOK) Close() error {
+	if !s.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	s.stateMu.Lock()
+	resp := s.resp
+	s.resp = nil
+	s.decoder = nil
+	closeCh := s.closeCh
+	s.state = sse.StateClosed
+	s.latestErr = sse.ErrStreamClosed
+	s.stateMu.Unlock()
+
+	if closeCh != nil {
+		s.closeOnce.Do(func() {
+			close(closeCh)
+		})
+	}
+
+	if resp == nil || resp.Body == nil {
+		return nil
+	}
+	return resp.Body.Close()
+}
+
+// Next returns the next event from the stream, reconnecting when needed.
+func (s *GetSessionLogOK) Next(ctx context.Context,
+) (GetSessionLogOKEvent, error) {
+	for {
+		s.stateMu.RLock()
+		resp, decoder, connect, options, latestErr := s.resp, s.decoder, s.connect, s.options, s.latestErr
+		s.stateMu.RUnlock()
+		if s.closed.Load() {
+			var event GetSessionLogOKEvent
+			return event, sse.ErrStreamClosed
+		}
+		if decoder == nil {
+			// No decoder means the stream is already terminal.
+			if latestErr == nil {
+				latestErr = sse.ErrStreamClosed
+			}
+			s.setState(sse.StateClosed, latestErr)
+			var event GetSessionLogOKEvent
+			return event, latestErr
+		}
+		raw, err := decoder.Decode()
+		if err == nil {
+			s.setState(sse.StateOpen, nil)
+			return s.decodeEvent(raw)
+		}
+		// Special case, on ErrEventTooLarge the current event is drained
+		// without closing the stream.
+		if errors.Is(err, sse.ErrEventTooLarge) {
+			s.setState(sse.StateOpen, err)
+			var event GetSessionLogOKEvent
+			return event, err
+		}
+		if !sse.IsReconnectableError(err) {
+			s.setState(sse.StateClosed, err)
+			var event GetSessionLogOKEvent
+			return event, err
+		}
+		if connect == nil {
+			// Without a reconnect function, a reconnectable read error
+			// becomes terminal.
+			s.setState(sse.StateClosed, sse.ErrStreamClosed)
+			var event GetSessionLogOKEvent
+			return event, sse.ErrStreamClosed
+		}
+
+		s.setState(sse.StateConnecting, err)
+		reconnectCtx, cancel := s.withCloseContext(ctx)
+		nextResp, nextDecoder, err := reconnectSSE(reconnectCtx, resp, decoder, connect, options, s)
+		cancel()
+		if s.closed.Load() {
+			if nextResp != nil && nextResp.Body != nil {
+				_ = nextResp.Body.Close()
+			}
+			var event GetSessionLogOKEvent
+			return event, sse.ErrStreamClosed
+		}
+		if err != nil {
+			s.stateMu.Lock()
+			s.resp = nil
+			s.decoder = nil
+			s.stateMu.Unlock()
+			s.setState(sse.StateClosed, err)
+			var event GetSessionLogOKEvent
+			return event, err
+		}
+		s.stateMu.Lock()
+		s.resp = nextResp
+		s.decoder = nextDecoder
+		s.stateMu.Unlock()
+		s.setState(sse.StateOpen, nil)
+	}
+}
+
+// All iterates over stream events until the stream is closed, reconnecting when needed.
+func (s *GetSessionLogOK) All(ctx context.Context,
+) iter.Seq2[GetSessionLogOKEvent, error] {
+	return func(yield func(GetSessionLogOKEvent, error) bool) {
+		for {
+			event, err := s.Next(ctx)
+			if err != nil {
+				if !sse.IsReconnectableError(err) {
+					return
+				}
+				var zero GetSessionLogOKEvent
+				if !yield(zero, err) {
+					return
+				}
+				continue
+			}
+			if !yield(event, nil) {
+				return
+			}
+		}
+	}
+}
+
+func (s *GetSessionLogOK) decodeEvent(raw sse.Event,
+) (GetSessionLogOKEvent, error) {
+	var data EventEnvelope
+	buf := []byte(raw.Data)
+	d := jx.DecodeBytes(buf)
+	if err := func() error {
+		if err := data.Decode(d); err != nil {
+			return err
+		}
+		if err := d.Skip(); err != io.EOF {
+			return errors.New("unexpected trailing data")
+		}
+		return nil
+	}(); err != nil {
+		var event GetSessionLogOKEvent
+		return event, err
+	}
+	if err := func() error {
+		if err := data.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		var event GetSessionLogOKEvent
+		return event, errors.Wrap(err, "validate")
+	}
+	event := GetSessionLogOKEvent{
+		ID:   raw.ID,
+		Type: raw.Type,
+		Data: data,
+	}
+	if raw.Retry != nil {
+		event.Retry.SetTo(int((*raw.Retry) / time.Millisecond))
+	}
+	return event, nil
+}
+
+// GetSessionLogOKEvent is a parsed Server-Sent Event.
+type GetSessionLogOKEvent struct {
+	ID    string        `json:"id"`
+	Type  string        `json:"event"`
+	Data  EventEnvelope `json:"data"`
+	Retry OptInt        `json:"retry"`
+}
+
+// GetID returns the value of ID.
+func (s *GetSessionLogOKEvent) GetID() string {
+	return s.ID
+}
+
+// GetType returns the value of Type.
+func (s *GetSessionLogOKEvent) GetType() string {
+	return s.Type
+}
+
+// GetData returns the value of Data.
+func (s *GetSessionLogOKEvent) GetData() EventEnvelope {
+	return s.Data
+}
+
+// GetRetry returns the value of Retry.
+func (s *GetSessionLogOKEvent) GetRetry() OptInt {
+	return s.Retry
+}
+
+// SetID sets the value of ID.
+func (s *GetSessionLogOKEvent) SetID(val string) {
+	s.ID = val
+}
+
+// SetType sets the value of Type.
+func (s *GetSessionLogOKEvent) SetType(val string) {
+	s.Type = val
+}
+
+// SetData sets the value of Data.
+func (s *GetSessionLogOKEvent) SetData(val EventEnvelope) {
+	s.Data = val
+}
+
+// SetRetry sets the value of Retry.
+func (s *GetSessionLogOKEvent) SetRetry(val OptInt) {
+	s.Retry = val
+}
 
 // Ref: #/components/schemas/Health
 type Health struct {
@@ -77,6 +1078,8 @@ func (s *HealthStatus) UnmarshalText(data []byte) error {
 		return errors.Errorf("invalid value: %q", data)
 	}
 }
+
+type ID string
 
 // Ref: #/components/schemas/Meta
 type Meta struct {
@@ -168,6 +1171,761 @@ func (s *Meta) SetAdditionalProps(val MetaAdditional) {
 type MetaAdditional map[string]jx.Raw
 
 func (s *MetaAdditional) init() MetaAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// NewOptBool returns new OptBool with value set to v.
+func NewOptBool(v bool) OptBool {
+	return OptBool{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBool is optional bool.
+type OptBool struct {
+	Value bool
+	Set   bool
+}
+
+// IsSet returns true if OptBool was set.
+func (o OptBool) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBool) Reset() {
+	var v bool
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBool) SetTo(v bool) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBool) Get() (v bool, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBool) Or(d bool) bool {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptDurableEventMeta returns new OptDurableEventMeta with value set to v.
+func NewOptDurableEventMeta(v DurableEventMeta) OptDurableEventMeta {
+	return OptDurableEventMeta{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptDurableEventMeta is optional DurableEventMeta.
+type OptDurableEventMeta struct {
+	Value DurableEventMeta
+	Set   bool
+}
+
+// IsSet returns true if OptDurableEventMeta was set.
+func (o OptDurableEventMeta) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptDurableEventMeta) Reset() {
+	var v DurableEventMeta
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptDurableEventMeta) SetTo(v DurableEventMeta) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptDurableEventMeta) Get() (v DurableEventMeta, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptDurableEventMeta) Or(d DurableEventMeta) DurableEventMeta {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptErrorBodyDetails returns new OptErrorBodyDetails with value set to v.
+func NewOptErrorBodyDetails(v ErrorBodyDetails) OptErrorBodyDetails {
+	return OptErrorBodyDetails{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptErrorBodyDetails is optional ErrorBodyDetails.
+type OptErrorBodyDetails struct {
+	Value ErrorBodyDetails
+	Set   bool
+}
+
+// IsSet returns true if OptErrorBodyDetails was set.
+func (o OptErrorBodyDetails) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptErrorBodyDetails) Reset() {
+	var v ErrorBodyDetails
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptErrorBodyDetails) SetTo(v ErrorBodyDetails) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptErrorBodyDetails) Get() (v ErrorBodyDetails, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptErrorBodyDetails) Or(d ErrorBodyDetails) ErrorBodyDetails {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptID returns new OptID with value set to v.
+func NewOptID(v ID) OptID {
+	return OptID{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptID is optional ID.
+type OptID struct {
+	Value ID
+	Set   bool
+}
+
+// IsSet returns true if OptID was set.
+func (o OptID) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptID) Reset() {
+	var v ID
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptID) SetTo(v ID) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptID) Get() (v ID, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptID) Or(d ID) ID {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptInt returns new OptInt with value set to v.
+func NewOptInt(v int) OptInt {
+	return OptInt{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptInt is optional int.
+type OptInt struct {
+	Value int
+	Set   bool
+}
+
+// IsSet returns true if OptInt was set.
+func (o OptInt) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptInt) Reset() {
+	var v int
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptInt) SetTo(v int) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptInt) Get() (v int, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptInt) Or(d int) int {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptInt32 returns new OptInt32 with value set to v.
+func NewOptInt32(v int32) OptInt32 {
+	return OptInt32{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptInt32 is optional int32.
+type OptInt32 struct {
+	Value int32
+	Set   bool
+}
+
+// IsSet returns true if OptInt32 was set.
+func (o OptInt32) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptInt32) Reset() {
+	var v int32
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptInt32) SetTo(v int32) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptInt32) Get() (v int32, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptInt32) Or(d int32) int32 {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptInt64 returns new OptInt64 with value set to v.
+func NewOptInt64(v int64) OptInt64 {
+	return OptInt64{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptInt64 is optional int64.
+type OptInt64 struct {
+	Value int64
+	Set   bool
+}
+
+// IsSet returns true if OptInt64 was set.
+func (o OptInt64) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptInt64) Reset() {
+	var v int64
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptInt64) SetTo(v int64) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptInt64) Get() (v int64, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptInt64) Or(d int64) int64 {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptString returns new OptString with value set to v.
+func NewOptString(v string) OptString {
+	return OptString{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptString is optional string.
+type OptString struct {
+	Value string
+	Set   bool
+}
+
+// IsSet returns true if OptString was set.
+func (o OptString) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptString) Reset() {
+	var v string
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptString) SetTo(v string) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptString) Get() (v string, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptString) Or(d string) string {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// Ref: #/components/schemas/Session
+type Session struct {
+	ID          ID `json:"id"`
+	WorkspaceID ID `json:"workspaceID"`
+	// Absolute path the session works in. Fixed at creation.
+	Directory string `json:"directory"`
+	// Display title. Empty until the session is named.
+	Title string `json:"title"`
+	// `busy` while an execution is open, otherwise `idle`.
+	Status SessionStatus `json:"status"`
+	// Unix milliseconds.
+	Created int64 `json:"created"`
+	// Unix milliseconds of the last durable change.
+	Updated         int64 `json:"updated"`
+	AdditionalProps SessionAdditional
+}
+
+// GetID returns the value of ID.
+func (s *Session) GetID() ID {
+	return s.ID
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *Session) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetDirectory returns the value of Directory.
+func (s *Session) GetDirectory() string {
+	return s.Directory
+}
+
+// GetTitle returns the value of Title.
+func (s *Session) GetTitle() string {
+	return s.Title
+}
+
+// GetStatus returns the value of Status.
+func (s *Session) GetStatus() SessionStatus {
+	return s.Status
+}
+
+// GetCreated returns the value of Created.
+func (s *Session) GetCreated() int64 {
+	return s.Created
+}
+
+// GetUpdated returns the value of Updated.
+func (s *Session) GetUpdated() int64 {
+	return s.Updated
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Session) GetAdditionalProps() SessionAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *Session) SetID(val ID) {
+	s.ID = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *Session) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetDirectory sets the value of Directory.
+func (s *Session) SetDirectory(val string) {
+	s.Directory = val
+}
+
+// SetTitle sets the value of Title.
+func (s *Session) SetTitle(val string) {
+	s.Title = val
+}
+
+// SetStatus sets the value of Status.
+func (s *Session) SetStatus(val SessionStatus) {
+	s.Status = val
+}
+
+// SetCreated sets the value of Created.
+func (s *Session) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetUpdated sets the value of Updated.
+func (s *Session) SetUpdated(val int64) {
+	s.Updated = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Session) SetAdditionalProps(val SessionAdditional) {
+	s.AdditionalProps = val
+}
+
+type SessionAdditional map[string]jx.Raw
+
+func (s *SessionAdditional) init() SessionAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/SessionList
+type SessionList struct {
+	Items []Session `json:"items"`
+	// Opaque cursor for the next page. Absent when this is the last page.
+	NextCursor      OptString `json:"nextCursor"`
+	AdditionalProps SessionListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *SessionList) GetItems() []Session {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *SessionList) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SessionList) GetAdditionalProps() SessionListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *SessionList) SetItems(val []Session) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *SessionList) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SessionList) SetAdditionalProps(val SessionListAdditional) {
+	s.AdditionalProps = val
+}
+
+type SessionListAdditional map[string]jx.Raw
+
+func (s *SessionListAdditional) init() SessionListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// `busy` while an execution is open, otherwise `idle`.
+type SessionStatus string
+
+const (
+	SessionStatusIdle SessionStatus = "idle"
+	SessionStatusBusy SessionStatus = "busy"
+)
+
+// AllValues returns all SessionStatus values.
+func (SessionStatus) AllValues() []SessionStatus {
+	return []SessionStatus{
+		SessionStatusIdle,
+		SessionStatusBusy,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SessionStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case SessionStatusIdle:
+		return []byte(s), nil
+	case SessionStatusBusy:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SessionStatus) UnmarshalText(data []byte) error {
+	switch SessionStatus(data) {
+	case SessionStatusIdle:
+		*s = SessionStatusIdle
+		return nil
+	case SessionStatusBusy:
+		*s = SessionStatusBusy
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/SessionSync
+type SessionSync struct {
+	Session Session `json:"session"`
+	// The sequence number of the session's last durable event at the time of the read. Attach to the log
+	// after this value to continue without a gap.
+	Watermark       int64 `json:"watermark"`
+	AdditionalProps SessionSyncAdditional
+}
+
+// GetSession returns the value of Session.
+func (s *SessionSync) GetSession() Session {
+	return s.Session
+}
+
+// GetWatermark returns the value of Watermark.
+func (s *SessionSync) GetWatermark() int64 {
+	return s.Watermark
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SessionSync) GetAdditionalProps() SessionSyncAdditional {
+	return s.AdditionalProps
+}
+
+// SetSession sets the value of Session.
+func (s *SessionSync) SetSession(val Session) {
+	s.Session = val
+}
+
+// SetWatermark sets the value of Watermark.
+func (s *SessionSync) SetWatermark(val int64) {
+	s.Watermark = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SessionSync) SetAdditionalProps(val SessionSyncAdditional) {
+	s.AdditionalProps = val
+}
+
+type SessionSyncAdditional map[string]jx.Raw
+
+func (s *SessionSyncAdditional) init() SessionSyncAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/UpdateSessionRequest
+type UpdateSessionRequest struct {
+	// The new title. An empty string clears it.
+	Title string `json:"title"`
+}
+
+// GetTitle returns the value of Title.
+func (s *UpdateSessionRequest) GetTitle() string {
+	return s.Title
+}
+
+// SetTitle sets the value of Title.
+func (s *UpdateSessionRequest) SetTitle(val string) {
+	s.Title = val
+}
+
+// Ref: #/components/schemas/Workspace
+type Workspace struct {
+	ID ID `json:"id"`
+	// Canonical absolute path of the root directory. This is the workspace's identity.
+	Root string `json:"root"`
+	// Display name; the base name of the root.
+	Name string `json:"name"`
+	// Unix milliseconds.
+	Created         int64 `json:"created"`
+	AdditionalProps WorkspaceAdditional
+}
+
+// GetID returns the value of ID.
+func (s *Workspace) GetID() ID {
+	return s.ID
+}
+
+// GetRoot returns the value of Root.
+func (s *Workspace) GetRoot() string {
+	return s.Root
+}
+
+// GetName returns the value of Name.
+func (s *Workspace) GetName() string {
+	return s.Name
+}
+
+// GetCreated returns the value of Created.
+func (s *Workspace) GetCreated() int64 {
+	return s.Created
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Workspace) GetAdditionalProps() WorkspaceAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *Workspace) SetID(val ID) {
+	s.ID = val
+}
+
+// SetRoot sets the value of Root.
+func (s *Workspace) SetRoot(val string) {
+	s.Root = val
+}
+
+// SetName sets the value of Name.
+func (s *Workspace) SetName(val string) {
+	s.Name = val
+}
+
+// SetCreated sets the value of Created.
+func (s *Workspace) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Workspace) SetAdditionalProps(val WorkspaceAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorkspaceAdditional map[string]jx.Raw
+
+func (s *WorkspaceAdditional) init() WorkspaceAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/WorkspaceList
+type WorkspaceList struct {
+	Items []Workspace `json:"items"`
+	// Opaque cursor for the next page. Absent when this is the last page.
+	NextCursor      OptString `json:"nextCursor"`
+	AdditionalProps WorkspaceListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *WorkspaceList) GetItems() []Workspace {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *WorkspaceList) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *WorkspaceList) GetAdditionalProps() WorkspaceListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *WorkspaceList) SetItems(val []Workspace) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *WorkspaceList) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *WorkspaceList) SetAdditionalProps(val WorkspaceListAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorkspaceListAdditional map[string]jx.Raw
+
+func (s *WorkspaceListAdditional) init() WorkspaceListAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}

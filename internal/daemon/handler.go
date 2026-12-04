@@ -2,21 +2,38 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
 
+	"github.com/ogen-go/ogen/ogenerrors"
+	"github.com/ogen-go/ogen/sse"
+
+	"github.com/ijkzen/artemis/internal/apierr"
+	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
 	"github.com/ijkzen/artemis/internal/version"
 	"github.com/ijkzen/artemis/protocol"
 )
 
-// Handler implements the generated protocol.Handler for the unauthenticated
-// health and metadata endpoints. Later tickets add the authenticated API.
+// Handler implements the generated protocol.Handler: the HTTP API over the
+// state store.
 type Handler struct {
-	meta protocol.Meta
+	store  *state.Store
+	meta   protocol.Meta
+	logger *slog.Logger
+	// keepAlive is how often an idle event stream sends a keep-alive comment.
+	keepAlive time.Duration
 }
 
-// NewHandler returns a handler that serves meta from GET /meta.
-func NewHandler(meta protocol.Meta) *Handler {
-	return &Handler{meta: meta}
+// NewHandler returns the API handler serving meta from GET /meta and every
+// other route from store.
+func NewHandler(store *state.Store, meta protocol.Meta, logger *slog.Logger) *Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Handler{store: store, meta: meta, logger: logger, keepAlive: sse.DefaultKeepAliveInterval}
 }
 
 // GetHealth implements GET /health.
@@ -32,6 +49,54 @@ func (h *Handler) GetMeta(context.Context) (*protocol.Meta, error) {
 	}
 	return &meta, nil
 }
+
+// NewError converts a handler or request-decoding failure into the wire
+// Error envelope. A malformed request is the client's mistake and says so;
+// anything unexpected becomes a redacted 500, with the detail in the log.
+func (h *Handler) NewError(ctx context.Context, err error) *protocol.ErrorStatusCode {
+	var (
+		api      *apierr.Error
+		tooLarge *http.MaxBytesError
+		params   *ogenerrors.DecodeParamsError
+		body     *ogenerrors.DecodeRequestError
+	)
+	switch {
+	case errors.As(err, &api):
+		return api.StatusCode()
+	case errors.As(err, &tooLarge):
+		return apierr.New(http.StatusRequestEntityTooLarge, apierr.TypePayloadTooLarge,
+			"payload_too_large", "request body exceeds the size limit").StatusCode()
+	case errors.As(err, &params):
+		return apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"invalid_params", "invalid request parameters").StatusCode()
+	case errors.As(err, &body):
+		return apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"invalid_body", "invalid request body").StatusCode()
+	default:
+		h.logger.ErrorContext(ctx, "daemon: request failed", "error", err)
+		return apierr.Internal().StatusCode()
+	}
+}
+
+// notFound maps a storage miss to the not-found error of the resource a
+// handler serves. Any other storage error is unexpected and passes through to
+// NewError, which hides its detail.
+func notFound(err error, code, message string) error {
+	if errors.Is(err, state.ErrNotFound) {
+		return apierr.New(http.StatusNotFound, apierr.TypeNotFound, code, message)
+	}
+	return err
+}
+
+// invalidCursor is the error for a list cursor this server did not issue.
+func invalidCursor() error {
+	return apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+		"invalid_params", "invalid list cursor")
+}
+
+// defaultPageLimit is the page size when a client does not send `limit`. It
+// matches the default in api/openapi.yaml.
+const defaultPageLimit = 50
 
 // newMeta builds the server identity reported by GET /meta. Capabilities list
 // only features this binary actually implements; optional features are added

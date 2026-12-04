@@ -13,12 +13,24 @@ info:
     - Identifiers are prefixed UUIDv7 strings (`ws_`, `ses_`, `msg_`, `evt_`,
       `per_`, `call_`, `qst_`, `job_`, `pty_`, `att_`, `dev_`, `rule_`,
       `todo_`). Identifiers are not secrets.
-    - Lists use opaque cursors. The default page size is 50 and the maximum is
-      200.
-    - Errors use the `Error` envelope with an HTTP status chosen from 400, 401,
-      403, 404, 409, 413, 426, 429, 500, or 503.
-    - `GET /events` is a volatile global feed, not the durable ledger. Durable
-      events are replayed from `GET /sessions/{id}/log`.
+    - `GET /health` and `GET /meta` are the only routes outside `/api/v1`, and
+      the only unauthenticated ones.
+    - Lists are ordered and paged with an opaque cursor. The default page size
+      is 50 and the maximum is 200. An absent `nextCursor` marks the last page.
+    - Errors use the `Error` envelope with a stable `code`. Every route under
+      `/api/v1` can answer `401 missing_token` or `invalid_token`, and any
+      route `403 forbidden_origin`. A route with a JSON body answers
+      `400 invalid_body` when the body is missing, malformed, or fails its
+      schema, and `413 payload_too_large` above 1 MiB. A route with path or
+      query parameters answers `400 invalid_params` when one fails its schema
+      or is a cursor this server did not issue. Each operation's description
+      lists the rest of its codes.
+    - `GET /api/v1/events` is a volatile global feed, not the durable ledger.
+      Durable events are replayed from `GET /api/v1/sessions/{id}/log`.
+    - Streams are Server-Sent Events. Each `data` field is one `EventEnvelope`.
+      The server sends a keep-alive comment every 15 seconds and buffers at
+      most 4,096 events per connection; a subscriber that falls further behind
+      has its stream closed instead of being replayed to.
     - Unknown event types and unknown fields are ignored by clients.
 servers:
   - url: /
@@ -35,6 +47,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Health"
+        default:
+          $ref: "#/components/responses/Error"
   /meta:
     get:
       operationId: getMeta
@@ -49,7 +63,284 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Meta"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/events:
+    get:
+      operationId: getEvents
+      summary: Volatile global event feed
+      description: |
+        A Server-Sent Events stream of every event the server publishes while
+        the connection is open, across all sessions. The feed is volatile: it
+        starts live, never replays, and is never the ledger. To recover state
+        after a disconnect, perform a session's sync read and attach to its
+        durable log after the watermark.
+      responses:
+        "200":
+          description: The event stream.
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/EventEnvelope"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces:
+    get:
+      operationId: listWorkspaces
+      summary: List registered workspaces
+      description: |
+        Returns workspaces in registration order. Errors: `400 invalid_params`
+        for a malformed cursor.
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: One page of workspaces.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createWorkspace
+      summary: Register a workspace
+      description: |
+        Registers an existing directory as a workspace. Symlinks are resolved;
+        the canonical absolute path is the workspace's identity, and one root
+        has at most one workspace. Errors: `400 invalid_root` when the path is
+        not an existing directory, `409 workspace_exists` when its canonical
+        root is already registered.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWorkspaceRequest"
+      responses:
+        "201":
+          description: The registered workspace.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: getWorkspace
+      summary: Get a workspace
+      description: |
+        Errors: `404 workspace_not_found`.
+      responses:
+        "200":
+          description: The workspace.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteWorkspace
+      summary: Delete a workspace
+      description: |
+        Deletes the workspace with everything Artemis manages for it: every
+        session, its event log, and its projections, in one transaction. The
+        registered root directory and the user's files in it are never removed.
+        Errors: `404 workspace_not_found`.
+      responses:
+        "204":
+          description: The workspace is deleted.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions:
+    get:
+      operationId: listSessions
+      summary: List sessions
+      description: |
+        Returns sessions, most recently active first. Errors: `400
+        invalid_params` for a malformed cursor.
+      parameters:
+        - name: workspaceID
+          in: query
+          description: Restricts the listing to one workspace's sessions.
+          schema:
+            $ref: "#/components/schemas/ID"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: One page of sessions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createSession
+      summary: Create a session
+      description: |
+        Creates a session in a workspace. Its first durable event is
+        `session.created`. Errors: `404 workspace_not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSessionRequest"
+      responses:
+        "201":
+          description: The new session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    get:
+      operationId: getSession
+      summary: Get a session
+      description: |
+        Errors: `404 session_not_found`.
+      responses:
+        "200":
+          description: The session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        default:
+          $ref: "#/components/responses/Error"
+    patch:
+      operationId: updateSession
+      summary: Rename a session
+      description: |
+        Appends `session.renamed` and returns the renamed session. Errors:
+        `404 session_not_found`, `400 invalid_body` when `title` is absent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSessionRequest"
+      responses:
+        "200":
+          description: The renamed session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteSession
+      summary: Delete a session
+      description: |
+        Appends `session.deleted` and removes the session with its event log
+        and projections, in one transaction. The event reaches live followers
+        and then goes with the log: nothing about the session is retained.
+        Errors: `404 session_not_found`.
+      responses:
+        "204":
+          description: The session is deleted.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/sync:
+    get:
+      operationId: getSessionSync
+      summary: Read a session's state and watermark
+      description: |
+        The sync read: one consistent read of the session and the watermark
+        its state is valid to, the sequence of its last durable event. Attach
+        to the session's log after the watermark to continue without a gap.
+        Errors: `404 session_not_found`.
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200":
+          description: The session and its watermark.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionSync"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/log:
+    get:
+      operationId: getSessionLog
+      summary: Replay and follow a session's durable event log
+      description: |
+        A Server-Sent Events stream. It replays the session's durable events
+        after `after`, emits exactly one `log.synced` control event, and then,
+        with `follow`, streams new durable events live. The watermark is
+        always the log's own last sequence, never one the client asked for: a
+        client that asked beyond the log sees a smaller one and learns so.
+        The stream ends when the session is deleted.
+        Errors: `404 session_not_found`, `400 invalid_params`.
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - name: after
+          in: query
+          description: Replays events with a sequence greater than this value.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+        - name: follow
+          in: query
+          description: Keeps the stream open for live events after the replay.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: The session's event stream.
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/EventEnvelope"
+        default:
+          $ref: "#/components/responses/Error"
 components:
+  parameters:
+    Cursor:
+      name: cursor
+      in: query
+      description: The `nextCursor` of the previous page.
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      description: Page size.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    WorkspaceID:
+      name: id
+      in: path
+      required: true
+      description: The workspace ID.
+      schema:
+        $ref: "#/components/schemas/ID"
+    SessionID:
+      name: id
+      in: path
+      required: true
+      description: The session ID.
+      schema:
+        $ref: "#/components/schemas/ID"
   responses:
     Error:
       description: Error envelope.
@@ -188,3 +479,133 @@ components:
           $ref: "#/components/schemas/ID"
         durable:
           $ref: "#/components/schemas/DurableEventMeta"
+    Workspace:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - root
+        - name
+        - created
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        root:
+          type: string
+          description: Canonical absolute path of the root directory. This is the workspace's identity.
+        name:
+          type: string
+          description: Display name; the base name of the root.
+        created:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+    CreateWorkspaceRequest:
+      type: object
+      required:
+        - root
+      properties:
+        root:
+          type: string
+          minLength: 1
+          description: Path of an existing directory. Symlinks are resolved.
+    WorkspaceList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Workspace"
+        nextCursor:
+          type: string
+          description: Opaque cursor for the next page. Absent when this is the last page.
+    Session:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - workspaceID
+        - directory
+        - title
+        - status
+        - created
+        - updated
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        directory:
+          type: string
+          description: Absolute path the session works in. Fixed at creation.
+        title:
+          type: string
+          description: Display title. Empty until the session is named.
+        status:
+          type: string
+          enum:
+            - idle
+            - busy
+          description: |
+            `busy` while an execution is open, otherwise `idle`.
+        created:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+        updated:
+          type: integer
+          format: int64
+          description: Unix milliseconds of the last durable change.
+    CreateSessionRequest:
+      type: object
+      required:
+        - workspaceID
+      properties:
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        title:
+          type: string
+          maxLength: 256
+          description: Optional initial title.
+    UpdateSessionRequest:
+      type: object
+      required:
+        - title
+      properties:
+        title:
+          type: string
+          maxLength: 256
+          description: The new title. An empty string clears it.
+    SessionList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Session"
+        nextCursor:
+          type: string
+          description: Opaque cursor for the next page. Absent when this is the last page.
+    SessionSync:
+      type: object
+      additionalProperties: true
+      required:
+        - session
+        - watermark
+      properties:
+        session:
+          $ref: "#/components/schemas/Session"
+        watermark:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            The sequence number of the session's last durable event at the time
+            of the read. Attach to the log after this value to continue without
+            a gap.

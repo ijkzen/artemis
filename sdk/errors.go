@@ -68,3 +68,24 @@ func (e *MissingCapabilityError) Error() string {
 
 // ErrClosed reports use of a client after Close.
 var ErrClosed = errors.New("sdk: client is closed")
+
+// ErrStreamStalled reports an event stream that sent nothing for longer than
+// the heartbeat timeout. The server keeps healthy streams alive with a
+// comment every 15 seconds, so silence means the connection is dead.
+var ErrStreamStalled = errors.New("sdk: event stream stalled")
+
+// ErrMalformedEvent reports an event whose data is not a valid envelope, or a
+// stream response that is not an event stream.
+var ErrMalformedEvent = errors.New("sdk: malformed event")
+
+// UnknownEventVersionError reports that the server sent a known event type at
+// a version this SDK does not understand. The session cannot be followed
+// safely from here; treat its state as stale until the SDK is updated.
+type UnknownEventVersionError struct {
+	EventType string
+	Version   int64
+}
+
+func (e *UnknownEventVersionError) Error() string {
+	return fmt.Sprintf("sdk: session is stale: %s version %d is not understood", e.EventType, e.Version)
+}

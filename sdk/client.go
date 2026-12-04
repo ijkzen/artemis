@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/version"
@@ -223,14 +222,13 @@ func (c *Client) fetchMeta(ctx context.Context) (*protocol.Meta, error) {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		apiErr := apiErrorFromResponse(resp)
 		if resp.StatusCode == http.StatusUpgradeRequired {
 			return nil, &IncompatibleError{
 				ClientProtocol: protocol.ProtocolVersion,
-				Reason:         apiErr.Message,
+				Reason:         clientkit.APIErrorFromResponse(resp).Message,
 			}
 		}
-		return nil, apiErr
+		return nil, toAPIError(clientkit.APIErrorFromResponse(resp))
 	}
 
 	var meta protocol.Meta
@@ -350,39 +348,6 @@ func parseVersion(v string) ([3]int, bool) {
 		parts[i] = n
 	}
 	return parts, true
-}
-
-func apiErrorFromResponse(resp *http.Response) *APIError {
-	apiErr := &APIError{Status: resp.StatusCode, Message: http.StatusText(resp.StatusCode)}
-	if value := resp.Header.Get("Retry-After"); value != "" {
-		if seconds, err := strconv.Atoi(value); err == nil && seconds >= 0 {
-			apiErr.RetryAfter = time.Duration(seconds) * time.Second
-		}
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
-	if err != nil || len(data) == 0 {
-		return apiErr
-	}
-	var envelope struct {
-		Error struct {
-			Type    string `json:"type"`
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(data, &envelope); err != nil {
-		return apiErr
-	}
-	if envelope.Error.Type != "" {
-		apiErr.Type = envelope.Error.Type
-	}
-	if envelope.Error.Code != "" {
-		apiErr.Code = envelope.Error.Code
-	}
-	if envelope.Error.Message != "" {
-		apiErr.Message = envelope.Error.Message
-	}
-	return apiErr
 }
 
 // authTransport adds the bearer token and user agent to every request. A token

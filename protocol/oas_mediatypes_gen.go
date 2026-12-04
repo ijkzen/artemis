@@ -4,4 +4,5 @@ package protocol
 
 const (
 	MediaTypeApplicationJSON string = "application/json"
+	MediaTypeTextEventStream string = "text/event-stream"
 )

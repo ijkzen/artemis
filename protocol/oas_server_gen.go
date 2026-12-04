@@ -8,6 +8,47 @@ import (
 
 // Handler handles operations described by OpenAPI v3 specification.
 type Handler interface {
+	// CreateSession implements createSession operation.
+	//
+	// Creates a session in a workspace. Its first durable event is `session.created`. Errors:
+	// `404 workspace_not_found`.
+	//
+	// POST /api/v1/sessions
+	CreateSession(ctx context.Context, req *CreateSessionRequest) (*Session, error)
+	// CreateWorkspace implements createWorkspace operation.
+	//
+	// Registers an existing directory as a workspace. Symlinks are resolved; the canonical absolute path
+	// is the workspace's identity, and one root has at most one workspace. Errors: `400 invalid_root` when
+	// the path is not an existing directory, `409 workspace_exists` when its canonical root is already
+	// registered.
+	//
+	// POST /api/v1/workspaces
+	CreateWorkspace(ctx context.Context, req *CreateWorkspaceRequest) (*Workspace, error)
+	// DeleteSession implements deleteSession operation.
+	//
+	// Appends `session.deleted` and removes the session with its event log and projections, in one
+	// transaction. The event reaches live followers and then goes with the log: nothing about the session
+	// is retained. Errors: `404 session_not_found`.
+	//
+	// DELETE /api/v1/sessions/{id}
+	DeleteSession(ctx context.Context, params DeleteSessionParams) error
+	// DeleteWorkspace implements deleteWorkspace operation.
+	//
+	// Deletes the workspace with everything Artemis manages for it: every session, its event log, and its
+	// projections, in one transaction. The registered root directory and the user's files in it are never
+	// removed. Errors: `404 workspace_not_found`.
+	//
+	// DELETE /api/v1/workspaces/{id}
+	DeleteWorkspace(ctx context.Context, params DeleteWorkspaceParams) error
+	// GetEvents implements getEvents operation.
+	//
+	// A Server-Sent Events stream of every event the server publishes while the connection is open, across
+	// all sessions. The feed is volatile: it starts live, never replays, and is never the ledger. To
+	// recover state after a disconnect, perform a session's sync read and attach to its durable log after
+	// the watermark.
+	//
+	// GET /api/v1/events
+	GetEvents(ctx context.Context) (*GetEventsOK, error)
 	// GetHealth implements getHealth operation.
 	//
 	// Unauthenticated. Returns `ok` when the process can serve requests.
@@ -21,6 +62,59 @@ type Handler interface {
 	//
 	// GET /meta
 	GetMeta(ctx context.Context) (*Meta, error)
+	// GetSession implements getSession operation.
+	//
+	// Errors: `404 session_not_found`.
+	//
+	// GET /api/v1/sessions/{id}
+	GetSession(ctx context.Context, params GetSessionParams) (*Session, error)
+	// GetSessionLog implements getSessionLog operation.
+	//
+	// A Server-Sent Events stream. It replays the session's durable events after `after`, emits exactly
+	// one `log.synced` control event, and then, with `follow`, streams new durable events live. The
+	// watermark is always the log's own last sequence, never one the client asked for: a client that asked
+	// beyond the log sees a smaller one and learns so. The stream ends when the session is deleted.
+	// Errors: `404 session_not_found`, `400 invalid_params`.
+	//
+	// GET /api/v1/sessions/{id}/log
+	GetSessionLog(ctx context.Context, params GetSessionLogParams) (*GetSessionLogOK, error)
+	// GetSessionSync implements getSessionSync operation.
+	//
+	// The sync read: one consistent read of the session and the watermark its state is valid to, the
+	// sequence of its last durable event. Attach to the session's log after the watermark to continue
+	// without a gap. Errors: `404 session_not_found`.
+	//
+	// GET /api/v1/sessions/{id}/sync
+	GetSessionSync(ctx context.Context, params GetSessionSyncParams) (*SessionSync, error)
+	// GetWorkspace implements getWorkspace operation.
+	//
+	// Errors: `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}
+	GetWorkspace(ctx context.Context, params GetWorkspaceParams) (*Workspace, error)
+	// ListSessions implements listSessions operation.
+	//
+	// Returns sessions, most recently active first. Errors: `400 invalid_params` for a malformed cursor.
+	//
+	// GET /api/v1/sessions
+	ListSessions(ctx context.Context, params ListSessionsParams) (*SessionList, error)
+	// ListWorkspaces implements listWorkspaces operation.
+	//
+	// Returns workspaces in registration order. Errors: `400 invalid_params` for a malformed cursor.
+	//
+	// GET /api/v1/workspaces
+	ListWorkspaces(ctx context.Context, params ListWorkspacesParams) (*WorkspaceList, error)
+	// UpdateSession implements updateSession operation.
+	//
+	// Appends `session.renamed` and returns the renamed session. Errors: `404 session_not_found`,
+	// `400 invalid_body` when `title` is absent.
+	//
+	// PATCH /api/v1/sessions/{id}
+	UpdateSession(ctx context.Context, req *UpdateSessionRequest, params UpdateSessionParams) (*Session, error)
+	// NewError creates *ErrorStatusCode from error returned by handler.
+	//
+	// Used for common default response.
+	NewError(ctx context.Context, err error) *ErrorStatusCode
 }
 
 // Server implements http server based on OpenAPI v3 specification and

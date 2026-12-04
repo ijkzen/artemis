@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/state"
 )
 
@@ -113,7 +113,8 @@ func (t *LocalToken) Path() string {
 func (t *LocalToken) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Origin") != "" {
-			writeError(w, http.StatusForbidden, "forbidden", "forbidden_origin", "requests with an Origin header are not accepted")
+			apierr.Write(w, apierr.New(http.StatusForbidden, apierr.TypeForbidden,
+				"forbidden_origin", "requests with an Origin header are not accepted"))
 			return
 		}
 		if publicRequest(r) {
@@ -124,12 +125,14 @@ func (t *LocalToken) Middleware(next http.Handler) http.Handler {
 		header := r.Header.Get("Authorization")
 		const scheme = "bearer "
 		if len(header) < len(scheme) || !strings.EqualFold(header[:len(scheme)], scheme) {
-			writeError(w, http.StatusUnauthorized, "authentication_required", "missing_token", "authentication required")
+			apierr.Write(w, apierr.New(http.StatusUnauthorized, apierr.TypeAuthenticationRequired,
+				"missing_token", "authentication required"))
 			return
 		}
 		presented := header[len(scheme):]
 		if subtle.ConstantTimeCompare([]byte(presented), []byte(t.value)) != 1 {
-			writeError(w, http.StatusUnauthorized, "authentication_required", "invalid_token", "authentication failed")
+			apierr.Write(w, apierr.New(http.StatusUnauthorized, apierr.TypeAuthenticationRequired,
+				"invalid_token", "authentication failed"))
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -172,23 +175,4 @@ func secure(path string) error {
 		return fmt.Errorf("auth: secure local token: %w", err)
 	}
 	return nil
-}
-
-type errorEnvelope struct {
-	Error errorBody `json:"error"`
-}
-
-type errorBody struct {
-	Type    string `json:"type"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Status  int    `json:"status"`
-}
-
-func writeError(w http.ResponseWriter, status int, typ, code, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(errorEnvelope{Error: errorBody{
-		Type: typ, Code: code, Message: message, Status: status,
-	}})
 }

@@ -3,12 +3,133 @@
 package protocol
 
 import (
+	"context"
 	"net/http"
+	"time"
 
 	"github.com/go-faster/errors"
 	"github.com/go-faster/jx"
+	ht "github.com/ogen-go/ogen/http"
+	"github.com/ogen-go/ogen/sse"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
+
+// encodeGetEventsOKEvent encodes GetEventsOKEvent as a Server-Sent Event.
+func encodeGetEventsOKEvent(event GetEventsOKEvent) (sse.Event, error) {
+	raw := sse.Event{
+		ID:   event.ID,
+		Type: event.Type,
+	}
+	if v, ok := event.Retry.Get(); ok {
+		retry := time.Duration(v) * time.Millisecond
+		raw.Retry = &retry
+	}
+	e := jx.GetEncoder()
+	defer jx.PutEncoder(e)
+	event.Data.Encode(e)
+	raw.Data = string(e.Bytes())
+	return raw, nil
+}
+
+// encodeGetSessionLogOKEvent encodes GetSessionLogOKEvent as a Server-Sent Event.
+func encodeGetSessionLogOKEvent(event GetSessionLogOKEvent) (sse.Event, error) {
+	raw := sse.Event{
+		ID:   event.ID,
+		Type: event.Type,
+	}
+	if v, ok := event.Retry.Get(); ok {
+		retry := time.Duration(v) * time.Millisecond
+		raw.Retry = &retry
+	}
+	e := jx.GetEncoder()
+	defer jx.PutEncoder(e)
+	event.Data.Encode(e)
+	raw.Data = string(e.Bytes())
+	return raw, nil
+}
+
+func encodeCreateSessionResponse(response *Session, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(201)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeCreateWorkspaceResponse(response *Workspace, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(201)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeDeleteSessionResponse(response *DeleteSessionNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
+func encodeDeleteWorkspaceResponse(response *DeleteWorkspaceNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
+func encodeGetEventsResponse(ctx context.Context, response *GetEventsOK, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "text/event-stream")
+	// Event stream must not be cached, otherwise events may be delayed.
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(200)
+
+	enc := sse.NewEncoder(w)
+	// Flush the headers, so that the client does not wait for the first event.
+	if err := enc.Flush(); err != nil {
+		// Headers are already written, so the error can't be reported to the client.
+		return errors.Join(errors.Wrap(err, "flush"), ht.ErrResponseSent)
+	}
+	if response.Events != nil {
+		sender := sse.NewSender(enc, encodeGetEventsOKEvent)
+
+		// Keep-alive runs concurrently with Events and is stopped once
+		// Events returns by canceling streamCtx.
+		streamCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		keepAlive := response.KeepAlive
+		if keepAlive == nil {
+			keepAlive = func(ctx context.Context, s GetEventsOKSender) error {
+				return sse.KeepAlive(ctx, s)
+			}
+		}
+		keepAliveDone := make(chan struct{})
+		go func() {
+			defer close(keepAliveDone)
+			_ = keepAlive(streamCtx, sender)
+		}()
+
+		sErr := response.Events(streamCtx, sender)
+		cancel()
+		<-keepAliveDone
+		if sErr != nil {
+			// Response is already sent, so the error can't be reported to the client.
+			return errors.Join(errors.Wrap(sErr, "write events"), ht.ErrResponseSent)
+		}
+	}
+
+	return nil
+}
 
 func encodeGetHealthResponse(response *Health, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -34,4 +155,151 @@ func encodeGetMetaResponse(response *Meta, w http.ResponseWriter, span trace.Spa
 	}
 
 	return nil
+}
+
+func encodeGetSessionResponse(response *Session, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeGetSessionLogResponse(ctx context.Context, response *GetSessionLogOK, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "text/event-stream")
+	// Event stream must not be cached, otherwise events may be delayed.
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(200)
+
+	enc := sse.NewEncoder(w)
+	// Flush the headers, so that the client does not wait for the first event.
+	if err := enc.Flush(); err != nil {
+		// Headers are already written, so the error can't be reported to the client.
+		return errors.Join(errors.Wrap(err, "flush"), ht.ErrResponseSent)
+	}
+	if response.Events != nil {
+		sender := sse.NewSender(enc, encodeGetSessionLogOKEvent)
+
+		// Keep-alive runs concurrently with Events and is stopped once
+		// Events returns by canceling streamCtx.
+		streamCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		keepAlive := response.KeepAlive
+		if keepAlive == nil {
+			keepAlive = func(ctx context.Context, s GetSessionLogOKSender) error {
+				return sse.KeepAlive(ctx, s)
+			}
+		}
+		keepAliveDone := make(chan struct{})
+		go func() {
+			defer close(keepAliveDone)
+			_ = keepAlive(streamCtx, sender)
+		}()
+
+		sErr := response.Events(streamCtx, sender)
+		cancel()
+		<-keepAliveDone
+		if sErr != nil {
+			// Response is already sent, so the error can't be reported to the client.
+			return errors.Join(errors.Wrap(sErr, "write events"), ht.ErrResponseSent)
+		}
+	}
+
+	return nil
+}
+
+func encodeGetSessionSyncResponse(response *SessionSync, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeGetWorkspaceResponse(response *Workspace, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeListSessionsResponse(response *SessionList, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeListWorkspacesResponse(response *WorkspaceList, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeUpdateSessionResponse(response *Session, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeErrorResponse(response *ErrorStatusCode, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	code := response.StatusCode
+	if code == 0 {
+		// Set default status code.
+		code = http.StatusOK
+	}
+	w.WriteHeader(code)
+	if code >= http.StatusInternalServerError {
+		span.SetStatus(codes.Error, http.StatusText(code))
+	}
+
+	e := new(jx.Encoder)
+	response.Response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	if code >= http.StatusInternalServerError {
+		return errors.Wrapf(ht.ErrInternalServerErrorResponse, "code: %d, message: %s", code, http.StatusText(code))
+	}
+	return nil
+
 }

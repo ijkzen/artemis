@@ -236,20 +236,23 @@ func TestUnauthenticatedSurfaceIsLimited(t *testing.T) {
 		t.Errorf("GET /meta = %d, want 200", resp.StatusCode)
 	}
 
-	resp, body := doJSON(t, client, http.MethodGet, srv.Endpoint()+"/sessions", "")
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("GET /sessions = %d, want 401 (%s)", resp.StatusCode, body)
-	}
-	if code := decodeErrorCode(t, body); code != "missing_token" {
-		t.Errorf("code = %q, want missing_token", code)
-	}
+	// Every API route is behind the token, the event feeds included.
+	for _, path := range []string{"/api/v1/workspaces", "/api/v1/sessions", "/api/v1/events"} {
+		resp, body := doJSON(t, client, http.MethodGet, srv.Endpoint()+path, "")
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("GET %s = %d, want 401 (%s)", path, resp.StatusCode, body)
+		}
+		if code := decodeErrorCode(t, body); code != "missing_token" {
+			t.Errorf("GET %s: code = %q, want missing_token", path, code)
+		}
 
-	resp, body = doJSON(t, client, http.MethodGet, srv.Endpoint()+"/sessions", "wrong")
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("GET /sessions with a wrong token = %d, want 401", resp.StatusCode)
-	}
-	if code := decodeErrorCode(t, body); code != "invalid_token" {
-		t.Errorf("code = %q, want invalid_token", code)
+		resp, body = doJSON(t, client, http.MethodGet, srv.Endpoint()+path, "wrong")
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("GET %s with a wrong token = %d, want 401", path, resp.StatusCode)
+		}
+		if code := decodeErrorCode(t, body); code != "invalid_token" {
+			t.Errorf("GET %s with a wrong token: code = %q, want invalid_token", path, code)
+		}
 	}
 
 	resp, _ = doJSON(t, client, http.MethodPost, srv.Endpoint()+"/health", "")
@@ -257,13 +260,17 @@ func TestUnauthenticatedSurfaceIsLimited(t *testing.T) {
 		t.Errorf("POST /health without a token = %d, want 401", resp.StatusCode)
 	}
 
+	resp, _ = doJSON(t, client, http.MethodGet, srv.Endpoint()+"/api/v1/sessions", srv.LocalToken())
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("authenticated GET /api/v1/sessions = %d, want 200", resp.StatusCode)
+	}
 	resp, _ = doJSON(t, client, http.MethodGet, srv.Endpoint()+"/sessions", srv.LocalToken())
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("authenticated unknown route = %d, want 404", resp.StatusCode)
 	}
 
 	// A browser-style request is rejected even with a valid token.
-	req, err := http.NewRequest(http.MethodGet, srv.Endpoint()+"/sessions", nil)
+	req, err := http.NewRequest(http.MethodGet, srv.Endpoint()+"/api/v1/sessions", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

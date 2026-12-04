@@ -30,7 +30,9 @@ type Store struct {
 	// SchemaVersion is the migration version applied at open.
 	SchemaVersion int64
 
+	broker    *broker
 	lock      *Lock
+	writeMu   sync.Mutex
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -99,6 +101,7 @@ func openWithMigrations(ctx context.Context, dir string, migrations fs.FS) (_ *S
 		Read:          read,
 		Blobs:         blobs,
 		SchemaVersion: version,
+		broker:        newBroker(),
 		lock:          lock,
 	}, nil
 }

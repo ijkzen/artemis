@@ -77,6 +77,55 @@ token. `Options.Listen` is opt-in for loopback parity; only then is a
 `server.json` discovery file written with the endpoint and pin. `Shutdown` is
 idempotent and bounded by 10 seconds.
 
+## Workspaces, sessions, and events
+
+A workspace is an explicitly registered directory, one per canonical path.
+Registering the same root twice fails with `409 workspace_exists`, and
+deleting a workspace removes only Artemis-managed data, never the root or its
+files. A session belongs to one workspace and records every change in a
+durable per-session event log with monotonic sequence numbers.
+
+```go
+workspace, err := client.CreateWorkspace(ctx, "/Users/me/repo")
+session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{
+	WorkspaceID: workspace.ID,
+	Title:       "Refactor",
+})
+_, err = client.RenameSession(ctx, session.ID, "Refactor the scheduler")
+```
+
+`ListWorkspaces` and `ListSessions` page with an opaque cursor. Failures are
+`*sdk.APIError` values carrying the server's stable `Code`, such as
+`workspace_exists` or `session_not_found`.
+
+Events are read three ways, one per job:
+
+- `SessionSync` returns the session record and the watermark its log is
+  complete to. It is a consistent read, not a stream.
+- `SessionLog(ctx, id, after, follow)` replays the durable events after
+  `after`, emits exactly one `log.synced` control event carrying the
+  watermark, and with `follow` keeps delivering live events until the session
+  is deleted. It does not reconnect.
+- `WatchSession(ctx, id, opts)` is the gap-free way to follow a session. It
+  performs a sync read, attaches the log at the read's watermark, and after
+  any drop, stall, or gap performs a fresh sync read and attaches again. Apply
+  every `OnSync` sync read and every event in the order delivered and nothing
+  is missed or repeated.
+
+`Events(ctx)` is the global feed: a volatile notice that something happened,
+scoped to its workspace and session. It starts live, never replays, and is
+never the ledger. After a disconnect, rebuild from `SessionSync` and
+`SessionLog`, or use `WatchSession`.
+
+Streams are `iter.Seq2[protocol.EventEnvelope, error]` iterators that end
+with the error that stopped them: an `*sdk.APIError` when the server refuses
+the stream, `sdk.ErrStreamStalled` when the connection goes silent,
+`sdk.ErrMalformedEvent` for a protocol violation, or an
+`*sdk.UnknownEventVersionError` when a known event type arrives at a version
+this SDK cannot interpret. An event type this SDK has never heard of is
+delivered as-is, and unknown fields are ignored, so a newer server's additions
+pass through an older client.
+
 ## Stability
 
 Before application v1.0, the hand-written `sdk` and `sdk/server` API is

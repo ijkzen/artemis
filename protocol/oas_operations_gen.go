@@ -6,6 +6,18 @@ package protocol
 type OperationName = string
 
 const (
-	GetHealthOperation OperationName = "GetHealth"
-	GetMetaOperation   OperationName = "GetMeta"
+	CreateSessionOperation   OperationName = "CreateSession"
+	CreateWorkspaceOperation OperationName = "CreateWorkspace"
+	DeleteSessionOperation   OperationName = "DeleteSession"
+	DeleteWorkspaceOperation OperationName = "DeleteWorkspace"
+	GetEventsOperation       OperationName = "GetEvents"
+	GetHealthOperation       OperationName = "GetHealth"
+	GetMetaOperation         OperationName = "GetMeta"
+	GetSessionOperation      OperationName = "GetSession"
+	GetSessionLogOperation   OperationName = "GetSessionLog"
+	GetSessionSyncOperation  OperationName = "GetSessionSync"
+	GetWorkspaceOperation    OperationName = "GetWorkspace"
+	ListSessionsOperation    OperationName = "ListSessions"
+	ListWorkspacesOperation  OperationName = "ListWorkspaces"
+	UpdateSessionOperation   OperationName = "UpdateSession"
 )

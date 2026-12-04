@@ -1,0 +1,73 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/ijkzen/artemis/internal/apierr"
+	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// CreateWorkspace implements POST /api/v1/workspaces.
+func (h *Handler) CreateWorkspace(ctx context.Context, req *protocol.CreateWorkspaceRequest) (*protocol.Workspace, error) {
+	workspace, err := h.store.RegisterWorkspace(ctx, req.Root)
+	switch {
+	case err == nil:
+		return toWorkspace(workspace), nil
+	case errors.Is(err, state.ErrWorkspaceExists):
+		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"workspace_exists", "a workspace is already registered for this root")
+	case errors.Is(err, state.ErrRootInvalid):
+		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"invalid_root", "root must be an existing directory")
+	default:
+		return nil, err
+	}
+}
+
+// ListWorkspaces implements GET /api/v1/workspaces.
+func (h *Handler) ListWorkspaces(ctx context.Context, params protocol.ListWorkspacesParams) (*protocol.WorkspaceList, error) {
+	workspaces, next, err := h.store.ListWorkspaces(ctx, params.Cursor.Or(""), params.Limit.Or(defaultPageLimit))
+	if errors.Is(err, state.ErrInvalidCursor) {
+		return nil, invalidCursor()
+	}
+	if err != nil {
+		return nil, err
+	}
+	list := &protocol.WorkspaceList{Items: make([]protocol.Workspace, len(workspaces))}
+	for i := range workspaces {
+		list.Items[i] = *toWorkspace(&workspaces[i])
+	}
+	if next != "" {
+		list.NextCursor = protocol.NewOptString(next)
+	}
+	return list, nil
+}
+
+// GetWorkspace implements GET /api/v1/workspaces/{id}.
+func (h *Handler) GetWorkspace(ctx context.Context, params protocol.GetWorkspaceParams) (*protocol.Workspace, error) {
+	workspace, err := h.store.GetWorkspace(ctx, string(params.ID))
+	if err != nil {
+		return nil, notFound(err, "workspace_not_found", "workspace not found")
+	}
+	return toWorkspace(workspace), nil
+}
+
+// DeleteWorkspace implements DELETE /api/v1/workspaces/{id}.
+func (h *Handler) DeleteWorkspace(ctx context.Context, params protocol.DeleteWorkspaceParams) error {
+	if err := h.store.DeleteWorkspace(ctx, string(params.ID)); err != nil {
+		return notFound(err, "workspace_not_found", "workspace not found")
+	}
+	return nil
+}
+
+func toWorkspace(w *state.Workspace) *protocol.Workspace {
+	return &protocol.Workspace{
+		ID:      protocol.ID(w.ID),
+		Root:    w.Root,
+		Name:    w.Name,
+		Created: w.CreatedMs,
+	}
+}
