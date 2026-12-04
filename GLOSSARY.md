@@ -63,9 +63,15 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Managed server**: A local server instance that the desktop client starts, supervises, and attaches to over loopback using the local token; distinct from a manually started local server and from a remote server.
 - **Client**: `artemis`, the MyGo desktop or mobile application that attaches to one or more servers.
 - **Relay**: `artemis-relay`, the self-hosted forwarding service that carries opaque TLS streams between clients and servers.
+- **Server link**: The single typed connection path a client stores for a server — managed, direct, or relay. It is fixed when the server is paired; changing it requires removing the server and pairing again.
+- **Direct link**: A server link that reaches the server's HTTPS endpoint over the network directly, without the relay.
+- **Relay link**: A server link carried through the relay, with end-to-end TLS between the client and the server.
+- **Relay ID**: The stable identifier a server registers with the relay; a relay link addresses the server by it.
+- **Relay ticket**: The bearer credential a client presents to the relay to open streams to one server. It authorizes transport only; API access still requires the device token.
+- **Relay grant**: The server-owned permission record behind a relay ticket, carrying its purpose, expiry, and stream limit.
 - **Device**: A paired client identity with its own token and revocation state.
 - **Client core**: The platform-independent part of a client that maintains server connections and the client-side projection shared by every client UI.
-- **Server registry**: The durable list of servers a client can attach to, each entry carrying its endpoint, device identity, and pinned certificate fingerprint.
+- **Server registry**: The durable list of servers a client can attach to, each entry carrying its server link, device identity, and pinned certificate fingerprint.
 - **Focused session**: A session a client is currently displaying, and therefore keeping fully synchronized; other sessions are tracked at summary level only.
 - **Client projection**: The client-side, memory-only view of a server's state derived from sync reads and events. It is never a source of truth.
 - **Watermark**: The durable-log position a session's client sync read is valid to; the client resumes events from it after a reconnect.
