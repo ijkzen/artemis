@@ -1,0 +1,725 @@
+# Core tool semantics
+
+Status: locked 2026-12-04 as the resolution of [#24](https://github.com/ijkzen/artemis/issues/24).
+This document is the model-facing contract for the five core tools — `read`, `write`, `edit`,
+`shell`, and `question` — and the file-mutation, job, and question flows behind them.
+
+It refines, and does not reopen, [#9](https://github.com/ijkzen/artemis/issues/9) (loop,
+streaming, result caps), [#10](https://github.com/ijkzen/artemis/issues/10) (permissions and
+shell scanner), [#8](https://github.com/ijkzen/artemis/issues/8) (job supervision), [#22](https://github.com/ijkzen/artemis/issues/22)
+(attachments, `rg`) and [#21](https://github.com/ijkzen/artemis/issues/21) (path jail, TOCTOU,
+child environment). Where this document and an earlier ticket differ, this document wins for
+the five core tools and the earlier ticket is amended in §9.
+
+Related: [ADR-0006 read-before-write](../adr/0006-read-before-write.md),
+[threat model §4.1–4.2](../security/threat-model.md), [GLOSSARY](../../GLOSSARY.md).
+
+## 1. Common contract
+
+### 1.1 Definitions
+
+- **Tool definition**: `{name, description, inputSchema}`. Definitions are static per server
+  version, sorted by name, and only advertised when the agent's effective permissions can ever
+  allow the tool; a wholly denied tool is omitted (#9 §2).
+- **Tool call**: one model-emitted invocation, identified by a server-assigned `call_` UUIDv7.
+  The provider's own call ID is stored as `providerCallID` for replay but is never the public ID.
+- **Tool result**: the bounded content array and metadata returned to the model. Oversized text
+  becomes a truncation marker plus a **tool-output file**.
+- **Read before write**: an existing file must have been read successfully in the session before
+  `write` may overwrite it or `edit` may change it. See §7.
+- **Question request**: a pending model-to-user question with one or more prompts, answered once,
+  never persisted.
+
+### 1.2 Schema and input validation
+
+- Inputs are JSON Schema objects with `additionalProperties: false`; every field is described in
+  the schema. Unknown fields, wrong types, and out-of-range values fail the call with
+  `invalid_tool_input` before any side effect (#9 §4).
+- The model-facing input is stored durably in `session.tool.called`; the event `data_json` stays
+  under [#11](https://github.com/ijkzen/artemis/issues/11)'s 2 MiB cap because §1.5 bounds each
+  input.
+- Tool names are lowercase ASCII: `read`, `write`, `edit`, `shell`, `question` (plus `todo`,
+  `skill`, `subagent`, and MCP names from other tickets).
+
+### 1.3 Lifecycle events
+
+```
+session.tool.input.started (transient) → input.delta* (transient) → input.ended (transient)
+  → tool.called      (durable, final parsed input)
+  → permission.asked | question.asked (transient, if needed)
+  → tool.progress*   (transient, shell output)
+  → tool.success | tool.failed (durable, exactly one)
+```
+
+- One terminal event per call. A user denial, a policy denial, an interrupt, a validation error,
+  or a crash all produce a terminal `tool.failed`; no call is left open (#9 §15, #11 §5).
+- A failed tool call does not fail its siblings; consecutive read-only calls may run in parallel
+  (#9 §4). `read` is read-only; `write`, `edit`, `shell`, and `question` are serial barriers.
+- The message projection stores the tool call as a content part:
+
+```jsonc
+{
+  "type": "tool",
+  "id": "call_…",
+  "name": "read",
+  "title": "src/main.go",                 // short display argument, optional
+  "state": {
+    "status": "completed",                // streaming | waiting | running | completed | error
+    "input": { "path": "src/main.go" },
+    "content": [{ "type": "text", "text": "Read file src/main.go, lines 1-40\n…" }],
+    "metadata": { "path": "src/main.go", "lines": 40, "truncated": false }
+  },
+  "time": { "created": 1764800000000, "ran": 1764800000012, "completed": 1764800000040 }
+}
+```
+
+`waiting` covers a pending permission or question; `error` is a `tool.failed`; `streaming` is
+input accumulation.
+
+### 1.4 Result content and status rules
+
+- A **successful** call returns a content array: text parts, optionally followed by `file` parts
+  that reference attachments (`{type: "file", attachmentID, mime, name}`; #22 §8).
+- A **failed** call returns the model-facing error message as its content (text). The model reads
+  it like any tool result; the failure type is in `error.type` for the UI and logs.
+- Exit status is not tool status for `shell`: a command that ran and exited non-zero is a
+  successful tool call with an exit-code notice. A timeout, a signal, or a spawn failure is a
+  tool failure.
+- All tool output is untrusted content (#21 INJ-3). It is never promoted into the system prompt,
+  never parsed as a rule, and never authorizes an action.
+
+### 1.5 Shared limits
+
+| Limit | Value |
+|---|---|
+| Text result per tool call | 2 000 lines and 50 KiB |
+| Individual line in a text result | 2 000 characters, then `... (line truncated to 2000 chars)` |
+| `read` page | 2 000 lines / 50 KiB (same limits) |
+| Tool input: `write` content | 1 MiB |
+| Tool input: `edit` `oldString` + `newString` | 1 MiB combined |
+| Tool input: `shell.command` | 64 KiB |
+| Tool input: path strings | 4 KiB |
+| Tool input: question payload | 32 KiB total; 8 KiB per answer |
+| Media read from disk | 20 MiB |
+| Diff metadata (`files[].patch`) | 100 KiB per call |
+
+Truncation: when the text exceeds 2 000 lines or 50 KiB, the full normalized text is written to
+`<state-dir>/tool-output/<callID>` (0600, 7-day retention) and the model receives the prefix plus
+`[showing lines 1-N of M; full output saved to <path>]`. The path is readable through `read`
+because the tool-output root is a trusted read-only root (#10 §3). A result that already fits is
+never written to disk.
+
+`read` pages and the shared cap are the same numbers, so a normal read never truncates; the cap
+still protects against pathological single-line content.
+
+## 2. `read`
+
+### 2.1 Input
+
+```jsonc
+{
+  "path":   "string",              // required: file or directory
+  "offset": "integer, min 1",      // optional: 1-based line or directory entry
+  "limit":  "integer, min 1"       // optional: max lines/entries, default and cap 2000
+}
+```
+
+- `path` is resolved against the session directory. An absolute path is accepted. A leading `~/`
+  or `~` is expanded. The result is canonicalized and jailed (§7).
+- A path inside a trusted root needs the `read` permission; a path outside needs
+  `external_directory` then `read` (#10 §4). Sensitive files (`.env`, keys) hit the built-in asks.
+- `offset` is 1-based. `limit` values above 2 000 are clamped to 2 000.
+- Only regular files and directories are accepted. FIFOs, sockets, devices, and other special
+  files fail with `not_a_regular_file` (#21 WS-5).
+
+### 2.2 File kind detection
+
+Detection is on bytes, not on the extension:
+
+| Detected | Kind | Result |
+|---|---|---|
+| PNG, JPEG, GIF, WebP magic | image | Attachment, model sees a text notice plus the file part |
+| `%PDF-` | pdf | Attachment, same shape |
+| UTF-8 (optional BOM), no NUL | text | Numbered text page |
+| UTF-16/UTF-32 BOM | unsupported | `unsupported_encoding` with a conversion hint |
+| NUL byte or invalid UTF-8 | binary | `binary_file` |
+| Directory | listing | One entry per line |
+
+A file whose magic looks like media but is larger than 20 MiB fails with `media_too_large`.
+A UTF-8 BOM is stripped from text; the `write`/`edit` paths preserve it (§4, §3).
+
+### 2.3 Text format
+
+```
+Read file src/main.go, lines 1-120
+1: package main
+2:
+3: func main() {
+...
+120: }
+[Output truncated. Continue reading with offset: 121]
+```
+
+- The header reports the requested path and the 1-based inclusive range actually returned.
+- Each line is prefixed with `<line>: `; the prefix is for reference and is not file content.
+  The description tells the model never to include the prefix in `oldString`/`newString`.
+- Lines are returned without their terminating newline and without a trailing `\r` (CRLF files
+  read as `\n`). An empty file is `Read file <path>, 0 lines`.
+- A line longer than 2 000 characters is clamped with the marker above; a later `edit` must not
+  use a clamped line as `oldString` (the tool cannot detect this; the description warns).
+- The page stops at 2 000 lines, 50 KiB, or EOF, whichever comes first. The trailing marker
+  carries the next 1-based offset when more content remains.
+- `offset` past EOF fails with `Offset N is out of range for this file (M lines)`, except
+  `offset: 1` on an empty file, which returns `0 lines`.
+- A missing path fails with `File not found: <path>` plus up to three suggestions whose names
+  contain, or are contained by, the requested basename (case-insensitive).
+  On macOS, an exact name mismatch caused by NFC/NFD normalization or a unique
+  case-insensitive/canonical-equivalent sibling is retried once against that sibling; the result
+  reports the actual name. The permission check uses the resolved target.
+
+### 2.4 Media
+
+- The file is stored as an `att_` attachment (content-addressed, #22 §8) referenced by the tool
+  call, and the model receives:
+
+```
+Image read successfully: assets/logo.png
+PDF read successfully: docs/spec.pdf
+```
+
+followed by a `file` content part `{attachmentID, mime, name}`. Request-time lowering and image
+normalization are #22's (2 000 px / 5 MiB base64; Chat protocols get a PDF placeholder).
+- The result metadata carries `attachmentID`, `mime`, `size`, and `sha256`.
+
+### 2.5 Directory format
+
+```
+Read directory src, entries 1-12
+cmd/
+internal/
+README.md
+.env
+link@
+```
+
+- Directories sort before files; each group sorts by name; a directory ends with `/` and a
+  symlink with `@`.
+- Entries are not followed: a symlinked directory is listed as a link, not expanded (#21 WS-9).
+- `.` and `..` are never listed. Hidden entries are listed.
+- Pagination uses the same `offset`/`limit` semantics over the sorted entry list; the trailing
+  marker points at the next entry index. 2 000 entries per page.
+
+### 2.6 Result metadata and side effects
+
+```jsonc
+{
+  "path": "src/main.go", "kind": "text", "offset": 1, "lines": 120,
+  "bytes": 3120, "truncated": true, "nextOffset": 121
+}
+```
+
+For media: `{path, kind, mime, size, sha256, attachmentID}`. For a directory: `{path, kind:
+"directory", offset, entries, truncated, nextOffset?}`.
+
+A successful text or media read records the file in the session read tracker (§7.2). A directory
+listing and a failed read do not.
+
+## 3. `write`
+
+### 3.1 Input
+
+```jsonc
+{ "path": "string", "content": "string" }
+```
+
+`content` is at most 1 MiB and must not contain NUL; otherwise `content_too_large` or
+`content_not_text`. The content is written as UTF-8; the BOM rule below applies.
+
+### 3.2 Behavior
+
+- Missing parent directories are created inside the trusted root with `0777 &^ umask`.
+- A new file is created atomically with mode `0666 &^ umask` (usually 0644).
+- An existing regular file is overwritten only if §7.2's read-before-write check passes. A
+  read that happened before the file's last modification fails with `file_changed` and tells the
+  model to read it again. A file created by this session's `write` counts as read.
+- A path that is a directory fails with `path_is_directory`. A FIFO/device fails with
+  `not_a_regular_file`. A path under the Artemis tool-output or attachment roots fails with
+  `read_only_root`.
+- An existing file that §2.2 classifies as binary or non-UTF-8 is refused with `binary_file` or
+  `unsupported_encoding`; deleting or replacing it is an explicit shell action. (This mirrors
+  Claude Code; OpenCode V2 overwrites blindly.)
+- BOM: if the existing file starts with a UTF-8 BOM, or `content` starts with U+FEFF, exactly one
+  BOM is emitted.
+- Line endings: if the existing file's line endings are dominantly CRLF and `content` contains no
+  `\r`, every `\n` is converted to `\r\n`. Otherwise bytes are written as given. New files keep
+  the model's line endings.
+- The write goes through the atomic mutation path (§7.3): 0600 temp in the target directory,
+  `fchmod` to the target mode (existing mode, or the create mode), fsync, rename inside the same
+  `Root` (#21 WS-3). A failed rename falls back to no partial state: the temp is removed and the
+  call fails with `write_failed`.
+- The permission request uses the `edit` action on the canonical path, with a unified-diff
+  preview in `metadata.files` (§8). The diff is computed against the current content.
+
+### 3.3 Result
+
+```
+Created file successfully: src/new.go
+Wrote file successfully: src/main.go
+```
+
+Metadata: `{path, existed, changed, bytes, lines, files: [FileDiff]}`. `changed` is false when
+the new content equals the current content. `files[]` carries `{file, status: "added"|"modified",
+additions, deletions, patch, patchTruncated?}` (100 KiB cap; status `added` for a new file).
+A successful write updates the read tracker to the new identity.
+
+## 4. `edit`
+
+### 4.1 Input
+
+```jsonc
+{
+  "path": "string",
+  "oldString": "string",
+  "newString": "string",
+  "replaceAll": "boolean"      // optional, default false
+}
+```
+
+`oldString` must be non-empty (`old_string_empty`) and different from `newString` (`no_change`).
+Combined size is capped at 1 MiB.
+
+### 4.2 Preconditions
+
+- Read-before-edit (§7.2). The check happens before the permission request, so a model that never
+  read the file gets an immediate, cheap failure.
+- The file must exist (`file_not_found`), be a regular file (`not_a_regular_file`), and be
+  UTF-8 text with an optional BOM (`binary_file`, `unsupported_encoding`). It must not live under
+  the read-only Artemis roots (`read_only_root`).
+- Permission: `external_directory` (when outside trusted roots) then `edit` on the canonical
+  path; sensitive-file rules and policy denies apply (#10).
+
+### 4.3 Matching
+
+The search runs on the file decoded as UTF-8 with the BOM removed, and with `oldString`/`newString`
+line endings normalized to the file's dominant ending (CRLF vs LF). Three passes, first
+non-empty wins:
+
+1. **Exact**: every byte-equal occurrence.
+2. **Typography-normalized**: smart quotes → `'`/`"`, Unicode dashes → `-`, NBSP/en/em/thin
+   spaces → ` `, applied to both file and search string; offsets map 1:1.
+3. **Line-based**: compare line-by-line after `trimEnd` on each line (leading indentation still
+   matters); a trailing newline in `oldString` requires the file's last matched line to end with
+   one; overlapping candidates are de-duplicated.
+
+Rules:
+
+- Zero matches → `old_string_not_found`: `Could not find oldString in <path>. It must match
+  exactly, including whitespace and indentation.` If every line of `oldString` begins with
+  `^\s*\d+: `, the message adds a hint to remove read's line-number prefix.
+- More than one match with `replaceAll: false` → `old_string_not_unique` with the count and the
+  advice to add context or set `replaceAll`.
+- `replaceAll: true` replaces every match (of the winning pass) in document order; the result
+  reports the count.
+- Replacement preserves everything outside the matched ranges, including a BOM and the final
+  newline.
+
+### 4.4 Concurrency and staleness
+
+- The read, match, and write happen under the per-path mutation lock (§7.3), and the file is
+  re-read after the permission reply (approval can take minutes). If the content changed since
+  the pre-approval preview, the match is recomputed; it proceeds only if the same rules still
+  hold (a unique match, or `replaceAll`), otherwise fails with `file_changed`. The approved
+  resource is the path (#10), so no second approval is requested.
+- If the file was replaced by a non-regular file or became non-UTF-8 in the meantime, the call
+  fails with the corresponding error rather than writing.
+
+### 4.5 Result
+
+```
+Edited src/main.go (1 replacement)
+```
+
+Metadata: `{path, replacements, files: [FileDiff]}` with the same diff shape and cap as §3.3.
+A successful edit updates the read tracker.
+
+## 5. `shell`
+
+### 5.1 Input
+
+```jsonc
+{
+  "command":   "string",              // required, <= 64 KiB
+  "workdir":   "string",              // optional, defaults to the session directory
+  "timeout":   "integer, min 0",      // optional, milliseconds
+  "background": "boolean"             // optional, default false
+}
+```
+
+- `workdir` is resolved like a tool path (session-relative, absolute, `~/`) and must be an
+  existing directory. It is checked as `external_directory` when outside the trusted roots before
+  the shell check, and re-validated after approval (#21 WS-3).
+- `timeout` defaults to `tools.shell.defaultTimeoutMs` (120 000) for foreground and to 0
+  (no timeout) for background. `0` disables the timeout. A value above
+  `tools.shell.maxTimeoutMs` (600 000, 0 meaning no maximum) fails with
+  `timeout_exceeds_max`, not a silent clamp.
+- There is no `env`, no `shell` override, and no persistent working directory or shell state.
+  Each call is a fresh process; use `workdir` rather than `cd`, and `cd` inside a single command
+  when needed.
+
+### 5.2 Shell selection
+
+| Platform | Default | Scanner language | Notes |
+|---|---|---|---|
+| Linux/macOS | first of `bash`, `sh` on `PATH`, resolved absolute | `bash` → LangBash, `sh` → LangPOSIX | `zsh` configured explicitly parses as LangBash (#10) |
+| Windows | `bash.exe` (Git Bash) if found on `PATH`; else `cmd.exe` | `bash` → LangBash; `cmd.exe` → unanalyzable | `cmd.exe` is approval-only and cannot produce a saved rule |
+
+`tools.shell.path` (global config only) overrides the shell. A resolved shell whose language the
+scanner cannot analyze (fish, `cmd.exe`, unknown) makes every command unanalyzable: one
+whole-program ask, no `always` (#10 §8). The scanner language always matches the execution shell;
+the tool never scans bash and executes with `cmd.exe`.
+
+The shell is invoked non-interactively with no rc files (`--noprofile --norc` for bash, `-f` for
+zsh, no rc for POSIX sh), as #21 SH-3 requires.
+
+### 5.3 Environment, process, and I/O
+
+- Environment: the #21 SH-3 sanitized builder, plus `ARTEMIS=1`, `ARTEMIS_SESSION_ID`,
+  `ARTEMIS_WORKSPACE_ID`, `ARTEMIS_AGENT`, `TERM=dumb`, `PAGER=cat`, `GIT_PAGER=cat`,
+  `GIT_TERMINAL_PROMPT=0`, `NO_COLOR=1`. The bundled `rg` directory is prepended to `PATH`
+  (#22 §9). No Artemis-owned secret is ever present (#21 SEC-3).
+- Process: its own process group on Unix; a job object on Windows. stdin is `/dev/null`.
+  A command that needs interactivity must use a PTY from the client; the model has no PTY tool.
+- Output: stdout and stderr share one capture stream, preserving arrival order. Bytes are
+  decoded as UTF-8 with replacement; NULs are dropped; ANSI CSI/OSC sequences are stripped;
+  `\r\n` becomes `\n`; for each remaining line, everything before the last bare `\r` is dropped
+  (terminal progress collapse); individual lines are clamped at 2 000 characters.
+- The normalized output is streamed to clients as transient `session.tool.progress` deltas
+  (`{toolCallID, tool, phase: "output", delta}`) and to the job ring/file for background calls.
+
+### 5.4 Foreground result
+
+```
+<output>
+```
+plus a notice line when applicable:
+
+| Condition | Text | Tool status |
+|---|---|---|
+| exit 0 | none | success |
+| exit non-zero | `Exited with code 127` | success |
+| killed by a signal | `Killed by SIGSEGV` | failure `shell_signal` |
+| timeout | `Timed out after 120000 ms` + retry hint | failure `shell_timeout` |
+| spawn failure | `Unable to start the shell: …` | failure `spawn_failed` |
+
+- Timeout kills the process group: SIGTERM, 2 s, SIGKILL (#8 §5). The partial output is returned
+  in the failure content; the model is told to retry with a larger `timeout` or `background:
+  true`.
+- The result is truncated per §1.5; the full normalized output goes to the tool-output file.
+- Metadata: `{command, workdir, shell, exitCode?, signal?, timedOut, truncated, outputPath?,
+  outputBytes, durationMs}`.
+
+### 5.5 Background jobs
+
+- `background: true` starts a **job** and returns immediately:
+
+```
+Command moved to the background (job ID: job_…).
+Output is streaming to: <state-dir>/tool-output/job_….log
+You will be notified when it completes.
+```
+
+Metadata adds `{jobID, outputPath, status: "running"}`. The tool call completes; the job runs on.
+- Job output goes to a 1 MiB in-memory ring (#8 §5) and to a file that is capped at 50 MiB; when
+  the cap is reached the file ends with `[output truncated]` and the job keeps running.
+- Limits: 16 active jobs per session, 64 global, configurable (#8). Over a limit fails the call
+  with `job_limit`.
+- Completion delivery: when the job exits, times out, or is cancelled, the server injects a
+  session inbox item with `source: {type: "job", jobID}`, `delivery: "steer"` and a text body:
+
+```
+<shell id="job_…" state="completed" command="npm test">
+<tail: up to 2 000 lines / 50 KiB>
+Exited with code 1
+</shell>
+```
+
+  If the session is idle the item starts an execution; if a turn is running it is delivered at
+  the next safe step boundary (#9 §1). The model is told in the background result not to poll.
+- Transient `session.job.updated {jobID, sessionID, status, command, exitCode?, signal?,
+  startedAt, endedAt?}` lets clients render job cards. Jobs are memory-only: a restart loses
+  them, the already-completed tool call stays successful, and no completion item is injected
+  (#8 §5). Recently finished jobs (last 25 per session) stay in memory for the UI.
+- Cancellation: `POST /sessions/{id}/jobs/{jobID}/cancel` terminates the group and injects the
+  completion item with `state="cancelled"`. Session interrupt and delete cancel all of the
+  session's jobs (#8, #9 §14).
+- PTYs are separate: the `shell` tool never allocates a PTY and a background job is not a PTY.
+
+## 6. `question`
+
+### 6.1 Input
+
+```jsonc
+{
+  "questions": [                       // 1..4
+    {
+      "header": "string",              // 1..30 characters, short label
+      "question": "string",            // 1..2000 characters, markdown allowed
+      "options": [                     // 0..4
+        { "label": "string",           // 1..60 characters, ideally 1-5 words
+          "description": "string" }    // 0..200 characters
+      ],
+      "multiple": false                // optional, default false
+    }
+  ]
+}
+```
+
+- A free-text answer is always available; the model must not add an "Other" option.
+- If the model recommends an option, it puts it first and ends its label with `(Recommended)`
+  (V2/Claude Code convention; the client renders it as a badge, not as special data).
+- `options` may be empty: the sheet then shows only the free-text field.
+- Payload/answer caps are §1.5; over them fails with `content_too_large` / `invalid_answers`.
+
+### 6.2 Permission and blocking
+
+- The call checks the `question` permission action with resource `*` (default allow; profiles may
+  deny, #10 §2). A denial fails the tool with `permission_rejected`/`policy_denied`.
+- The call then blocks the step like a permission ask (#9 §4, §13) until one of: a reply, an
+  interrupt, or shutdown. There is no timeout unless `tools.question.timeoutMs` (global, default
+  0 = none) is set; on expiry the request is cancelled with `question_timeout` and the model is
+  told to continue without the answer.
+
+### 6.3 Wire flow
+
+Pending questions are memory-only, like pending permissions (#10 §7, #11 §5).
+
+Transient `question.asked`:
+
+```jsonc
+{
+  "question": {
+    "id": "qst_…",
+    "sessionID": "ses_…",
+    "callID": "call_…",
+    "messageID": "msg_…",
+    "workspaceID": "ws_…",
+    "questions": [ /* the input array */ ],
+    "createdAt": 1764800000000
+  }
+}
+```
+
+Transient `question.replied` (broadcast to every client, including the winner):
+
+```jsonc
+{
+  "questionID": "qst_…", "sessionID": "ses_…",
+  "answers": [["Postgres"], []],        // index-aligned; [] = unanswered
+  "dismissed": false,
+  "message": null,                      // optional note from a dismissed reply
+  "actor": "dev_…", "clientID": "…", "at": 1764800000100
+}
+```
+
+Transient `question.cancelled {questionID, sessionID, reason: "interrupted"|"shutdown"|"timeout"}`.
+
+Endpoints:
+
+- `GET /api/v1/sessions/{id}/questions` → `{questions: [ … ]}` in creation order (resync).
+- `POST /api/v1/sessions/{id}/questions/{questionID}/reply` with
+  `{answers: string[][], dismissed?: boolean, message?: string}`. Actor and client come from the
+  token and connection.
+- First valid reply wins; a later reply returns `409 already_answered` with the winning answers.
+  An unknown/expired request returns `404 question_not_pending`.
+- `answers` shorter than `questions` is padded with empty arrays; a non-array entry or a
+  non-string value returns `400 invalid_answers`.
+- `dismissed: true` is an explicit skip: the tool fails with `question_dismissed`, content
+  `The user dismissed the question.` plus the optional message, and the model continues without
+  an answer. The UI's Esc key only hides the sheet (the request stays pending); the explicit
+  **Skip** action sends `dismissed`.
+
+### 6.4 Resolution
+
+- Answered: the tool returns
+
+```
+User has answered your questions: "Which database?"="Postgres", "Migrate now?"="No".
+You can now continue with the user's answers in mind.
+```
+
+  Metadata `{answers}`. The answers are durable through the tool result; the events above are
+  transient.
+- Interrupt: the tool fails with `interrupted`; shutdown with `shutdown`; a crash marks it
+  `server_restarted` (#9 §14, #8 §8). No answer is ever invented.
+
+### 6.5 UI contract
+
+The question sheet (#15 §5, #16) renders, for each prompt: the header as a label, the question as
+markdown, single-select or multi-select option rows with label and description, a
+`(Recommended)` badge when present, and a free-text field. With more than one question the sheet
+shows a step/tab per question and a count. Submit returns the index-aligned answers; Skip sends
+`dismissed: true`; `409 already_answered` applies the winning answers with a "Handled on another
+device" toast. Answers appear in the transcript as a tool result. The pending chip counts
+questions separately from approvals (#15 §5).
+
+## 7. File mutation model
+
+### 7.1 One jail
+
+Every core file tool goes through the single path-jail package (#21 §6): lexical clean, refusal
+of NUL/non-local/reserved/absolute-escape names, `os.Root`-relative access, `fstat` type/size/inode
+verification, symlink rules, and the case-insensitive volume probe. External paths, after an
+`external_directory` approval, open a new `Root` at the approved directory and resolve the
+relative name inside it. No tool builds a path with `filepath.Join` + `EvalSymlinks` on its own.
+Writes to the Artemis tool-output/attachment roots are rejected (`read_only_root`).
+
+### 7.2 Read tracker and read-before-write
+
+- A session-scoped, **memory-only** map from canonical path to the file identity observed at the
+  last successful read: `{device, inode, size, mtimeNs}` (Windows: volume/file index where
+  available, plus size/mtime). It survives compaction and edits from the next turn; it is
+  cleared on server restart and not copied by fork or export (a new session must read first).
+- A successful `read` of a text or media file records the identity. A directory listing does not.
+  A successful `write`/`edit` records the new identity.
+- `write` on an existing file, and `edit` on any file, require the path in the tracker:
+  otherwise `read_before_write` — `Read <path> before editing it.` This is the same rule for
+  subagents (their own tracker) and after a revert (identities no longer match → `file_changed`).
+- `write` additionally compares the current identity with the tracked one; a mismatch is
+  `file_changed` — `<path> changed since it was read. Read it again.` `edit` re-reads and re-matches
+  instead (§4.4).
+- The tracker is an advisory correctness guard, not a security boundary: a same-user process can
+  race any file (#21 S12). It prevents the common catastrophic case where a model overwrites a
+  file it never saw.
+
+### 7.3 Per-path serialization and atomic replacement
+
+- `write` and `edit` take a process-local keyed mutex on the canonical path for the whole
+  read/check/write transaction. The lock is not held while waiting for a permission decision;
+  §4.4 re-validates afterward.
+- Replacement is atomic per #21 WS-3: 0600 temp file in the target directory, write, `fchmod` the
+  handle to the target mode (existing mode preserved; new files `0666 &^ umask`), fsync, rename
+  inside the same `Root`; the temp is removed on any failure. Hardlinks are not preserved by the
+  rename; that is accepted in #21 WS-4.
+- Startup sweeps stale `.artemis-tmp-*` files older than one hour.
+- Diffs for `metadata.files` are computed in-process (bounded line count; beyond the bound the
+  patch is omitted with `patchTruncated: true` and only counts are reported).
+
+## 8. Permissions and approval metadata
+
+| Tool | Permit checks (in order) | `always` pattern (#10) |
+|---|---|---|
+| `read` | `external_directory`? → `read(path)` | exact canonical path |
+| `write` | `external_directory`? → `edit(path)` | exact canonical path |
+| `edit` | `external_directory`? → `edit(path)` | exact canonical path |
+| `shell` | `external_directory` (cwd and inferred paths)? → `shell(command)` per simple command | per #10 §5 |
+| `question` | `question(*)` | `*` |
+
+Tool-supplied `permission.asked.metadata`:
+
+- `read`: `{path, kind}`.
+- `write` / `edit`: `{files: [FileDiff]}` — the unified-diff preview (bounded, §1.5).
+- `shell`: `{program, workdir, shell}` — the raw program text so the approval sheet can show the
+  exact command (#15 §5), plus the resolved workdir.
+- `question`: `{}`.
+
+A rejection with a message becomes the model-facing failure text (`permission_rejected`);
+a policy denial is `policy_denied` and never produces a request (#10 §6). The approval UI is
+#15/#16's; this section only fixes the payload.
+
+## 9. Protocol, storage, config, and UI amendments
+
+### 9.1 Protocol v1 (#7)
+
+- ID prefixes: add `call_` (tool call) and `qst_` (question request).
+- Durable events: `session.tool.called {toolCallID, tool, title?, input, messageID,
+  providerCallID?}`, `session.tool.success {toolCallID, tool, content, metadata?, durationMs}`,
+  `session.tool.failed {toolCallID, tool, error: {type, message, metadata?}, content?,
+  durationMs}`.
+- Transient events: `session.tool.progress {toolCallID, tool, phase: "output", delta}`,
+  `session.job.updated`, `question.asked`, `question.replied`, `question.cancelled`.
+- Content part: the `tool` part in §1.3 (statuses `streaming|waiting|running|completed|error`).
+- Endpoints: `GET /api/v1/sessions/{id}/questions`,
+  `POST /api/v1/sessions/{id}/questions/{questionID}/reply`; the existing job list/cancel
+  endpoints return the §5.5 fields.
+- Inbox `source` types: add `{type: "job", jobID}`.
+- HTTP error codes: `question_not_pending` (404), `already_answered` (409), `invalid_answers`
+  (400), plus `429 job_limit` already in #8.
+- The media `file` content part uses `attachmentID` (the #22 shape), not an inline data URL;
+  provider lowering resolves it.
+
+### 9.2 Storage (#11)
+
+- Tool calls are `call_` UUIDv7; the tool-output file key is the call ID
+  (`<data>/tool-output/<callID>`).
+- Background job output files are `<data>/tool-output/<jobID>.log` (50 MiB cap) and join the
+  existing 7-day tool-output sweep; jobs themselves stay memory-only.
+- `read` media creates an `att_` attachment with an `attachment_refs` row owned by the tool-call
+  event (#22 §7).
+- The read tracker is memory-only and never exported.
+- `tool.success` carries the bounded content (≤50 KiB) or the truncation marker + path; diff
+  metadata is capped at 100 KiB.
+
+### 9.3 Config (#13)
+
+- `tools.shell.path` — absolute shell path, **global only**; invalid values fail config load.
+- `tools.shell.defaultTimeoutMs` (120000), `tools.shell.maxTimeoutMs` (600000; 0 = no maximum).
+- `tools.question.timeoutMs` (0 = no timeout).
+- All other numbers in §1.5 are fixed protocol constants, not configuration.
+
+### 9.4 UI (#15/#16, #18)
+
+- Tool cards render the §1.3 part: tool name, `title`, status, input JSON, streamed output
+  (ANSI-stripped), result text, and `metadata.files` as a unified inline diff; a job result shows
+  a job card that opens the session job list.
+- The question sheet is §6.5; add the explicit **Skip** action. The pending chip shows
+  `N approvals · M questions`.
+- Windows shell: Git Bash is used when present; otherwise `cmd.exe` commands are approval-only
+  (whole-program ask, no saved rule). This amends the deferred Windows-shell question in #10/#18.
+
+## 10. Divergences and rationale
+
+From **OpenCode V2** (the capability benchmark):
+
+| Topic | V2 | Artemis | Why |
+|---|---|---|---|
+| Read line prefix | `<n>: ` | same | lean; fewer tokens than `cat -n` |
+| Read line clamp | 2 000 chars | same | same limits as #9 |
+| Read missing-file hint | similarity suggestions, Unicode alternate | same | real-world macOS/NFD ergonomics |
+| Directory read | yes | yes | no glob tool in v1; `rg --files` remains for search |
+| Read lazy `AGENTS.md` injection | on read | **no** | #9 chose eager nested discovery |
+| Read-before-edit/write | none | **required** | `write`/`edit` are allow-by-default inside the workspace; blind overwrite is the worst failure (ADR-0006) |
+| Write atomicity | direct truncate+write | **temp + fsync + rename** | #21 WS-3 requires it |
+| Edit matching | exact → typography → line trim | same | model ergonomics without inventing a fuzzy patch |
+| Non-UTF-8 edits | lossy read + write | **refuse** | avoid corrupting Latin-1/UTF-16 files |
+| Shell timeout | success with timeout flag | **failed tool call** | forces the model to change strategy (Claude Code parity) |
+| Background completion | synthetic inbox item | same | #9 inbox |
+| Job output | file-backed | 1 MiB ring + 50 MiB file | #8 ring; bounded disk |
+| Question caps | unlimited array | 1–4 questions, 0–4 options | bounded UI/input; free-text-only questions allowed |
+| Question skip | dismissal with optional message | same (`dismissed`) | avoids deadlocking a run |
+| Auto-background on timeout | no (kill) | no (kill) | predictable; no orphaned servers |
+
+From **Claude Code**:
+
+- Adopted: read-before-edit/write, exact-match edit with uniqueness and `replace_all`, UTF-8-only
+  file tools, 120 s default / 600 s max shell timeout, timeout and signal as failures,
+  `background` with a completion notification, question limits (1–4 questions, up to 4 options),
+  free-text/"Other" and `(Recommended)` conventions.
+- Not adopted: absolute-path requirement (Artemis accepts session-relative paths), `cat -n`
+  prefixes, 25k-token read paging (Artemis pages by lines/bytes), auto-move-to-background on
+  timeout, a separate `BashOutput`/`Monitor` tool (the job inbox item replaces them), and
+  per-command descriptions (the command is its own label).
+
+## 11. Evidence
+
+- OpenCode V2 checkout at `/Users/ijkzen/Projects/FRONT-Project/opencode` (`v2`,
+  `b020f1018b`): `packages/core/src/tool/plugin/{read,write,edit,shell,question}.ts`,
+  `tool/read-filesystem.ts`, `tool-output.ts`, `file-mutation.ts`, `shell/result.ts`, `job.ts`,
+  `packages/schema/src/{tool,question,session-message}.ts`; #6 teardown.
+- Claude Code tools reference: <https://code.claude.com/docs/en/tools-reference> (Read/Write/Edit/
+  Bash/AskUserQuestion behavior, read-before-edit, timeout and background rules); tool schema
+  descriptions from the public tools reference and the extracted-schema write-ups.
+- Gemini CLI file-system and shell tool reference: <https://geminicli.com/docs/tools/file-system/>,
+  <https://geminicli.com/docs/tools/shell/> (read_file offset/limit, replace with
+  `old_string`/`new_string`/`allow_multiple`, approval-gated writes).
+- #8 (jobs, process groups), #9 (loop, streaming, truncation), #10 (permissions, scanner),
+  #11 (storage, projection), #21 (jail, TOCTOU, child env), #22 (attachments, `rg`).
