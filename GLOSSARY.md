@@ -75,8 +75,11 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Session export**: A versioned, self-describing archive of a session or session tree that can be imported into another server without the original data directory.
 - **OpenCode import**: A one-way, explicit conversion of OpenCode configuration and definition files into Artemis configuration; OpenCode files are never a runtime source.
 - **State directory**: The per-server directory holding the database, blobs, snapshots, worktrees, local token, and backups.
-- **Release key**: The offline-held Ed25519 key that signs update manifests. Its public half is embedded in every binary.
-- **Update manifest**: The signed, versioned list of release artifacts with their platforms, sizes, and hashes. A client verifies it, and every artifact hash, before installing anything.
+- **Release key**: The offline-held Ed25519 key that signs the release manifest and desktop archive digests. Its public half is embedded in every binary.
+- **Release manifest**: The canonical, signed `artemis-release.json` listing every artifact of a release with its channel, version, minimum client, signing level, size, and hash. A client verifies it, and every artifact hash, before installing anything.
+- **Update manifest**: MyGo's per-target installer input, synthesized from the release manifest and never published or trusted on its own. It carries the archive URL, size, and signature that the installer verifies.
+- **Release channel**: The release stream a client follows: `stable` (production-quality, OS-signed) or `beta` (opt-in previews, possibly unsigned).
+- **Build number**: A monotonically increasing integer identifying one build to the app stores; it is independent of the marketing version.
 - **Server**: `artemisd`, the resident process that owns workspaces, sessions, the agent runtime, storage, and local tool execution.
 - **Managed server**: A local server instance that the desktop client starts, supervises, and attaches to over loopback using the local token; distinct from a manually started local server and from a remote server.
 - **Client**: `artemis`, the MyGo desktop or mobile application that attaches to one or more servers.
