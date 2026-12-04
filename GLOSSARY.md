@@ -17,6 +17,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Queue**: An inbox item that waits until the current execution ends.
 - **Todo list**: A per-session ordered list of work items, visible to both the model and the user, updated only through the `todo` tool.
 - **Job**: A host process started by the shell tool in background mode and owned by a session. A job is ephemeral and is not a session.
+- **Bundled search binary**: The pinned ripgrep executable Artemis ships and places on the PATH of shell, job, and PTY environments.
 - **Worktree**: An isolated git checkout of a workspace repository, created for a session, with its own branch and a defined set of copied ignored files. A worktree lives outside the workspace root.
 - **PTY**: An interactive pseudo-terminal owned by a workspace and optionally associated with a session, with replayable output.
 - **Workspace context snapshot**: The config, instructions, skills, commands, agents, permission rules, and MCP clients resolved and pinned for one turn.
@@ -24,6 +25,10 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Project config**: The configuration owned by one workspace; it may shape agents, tools, permissions, and local providers, but never carries credentials or remote provider endpoints, and it may only tighten security rules, never loosen them.
 - **Config revision**: An immutable resolution of the configuration and definition sources, pinned into a turn's workspace context snapshot.
 - **Compatibility directory**: A Claude or agents directory whose skills Artemis reads in place, without importing or modifying them.
+- **MCP server**: An external tool server, configured globally or per workspace, that Artemis connects to as a client and whose tools and resources it makes available to the model. A project-declared MCP server stays disabled until the user enables it.
+- **MCP tool name**: The model-visible, provider-safe name of a tool from an MCP server, formed from the server and tool names and used unchanged as its permission action.
+- **Tool definition pin**: The recorded hash of an MCP tool's name, description, and input schema. A change invalidates saved approvals for that tool until the user approves it again.
+- **MCP resource**: A named, URI-addressed item an MCP server exposes for reading; Artemis reads one only on an explicit request from the user or the model.
 - **Provider**: An external model service or local model server that Artemis reaches through a configured endpoint and one wire protocol. A provider owns credentials and supplies models.
 - **Wire protocol**: The request and response format a provider speaks: OpenAI-compatible chat, OpenAI Responses, or Anthropic Messages. A provider has one default protocol; a model may override it.
 - **Model**: A selectable model entry identified by its provider and model ID, carrying capabilities, limits, cost, status, and optional variants.
@@ -37,8 +42,8 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Provider metadata**: Opaque provider-owned data attached to reasoning or tool-call content so a later request can replay it. It is preserved but never interpreted by clients.
 - **Reasoning replay**: Resending provider-specific reasoning artifacts, such as thinking signatures or encrypted reasoning, on a later request when the same model is still selected.
 - **Usage**: The normalized token counts and cost a provider reports for one request, including cached and reasoning tokens.
-- **Permission action**: The kind of operation a permission rule governs: `read`, `edit`, `shell`, `external_directory`, `subagent`, `skill`, `question`, or an MCP tool.
-- **Permission resource**: The normalized value a permission rule matches — a path, a shell command, an agent or skill ID, or an MCP tool name.
+- **Permission action**: The kind of operation a permission rule governs: `read`, `edit`, `shell`, `external_directory`, `subagent`, `skill`, `question`, an MCP tool, or an MCP resource operation.
+- **Permission resource**: The normalized value a permission rule matches — a path, a shell command, an agent or skill ID, an MCP tool name, or an MCP resource URI.
 - **Permission rule**: An ordered `{action, resource, effect}` statement. The last matching rule wins; an action no rule matches asks by default.
 - **Tighten-only rule**: A permission or policy rule contributed by project config. It may ask or deny, but never allow, so a repository cannot widen authority.
 - **Permission gate**: The user-visible decision point that authorizes or denies a tool action. It is a guardrail against mistakes and injection, not a sandbox.
@@ -64,7 +69,8 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Event log**: The ordered, append-only record of a session's durable events. It is the source of truth from which the session's queryable state is rebuilt.
 - **Projection**: Queryable state derived from the event log — messages, inbox, todos, active skills, compaction records, execution status. Projections are rebuilt from events and are never edited as the source of truth.
 - **Security event**: A structured, secret-free log record of an auditable security decision — an approval, policy denial, pairing, revocation, or update verification.
-- **Attachment**: A file supplied with or produced for a message, stored once by content and referenced by its attachment identity.
+- **Attachment**: A file or directory listing supplied with or produced for a message, stored once by content and referenced by its attachment identity.
+- **Attachment kind**: The server-classified form of an attachment — text, image, PDF, directory listing, or binary — which decides how it reaches the model.
 - **Blob store**: The content-addressed file store for attachment bytes, keyed by hash.
 - **Session export**: A versioned, self-describing archive of a session or session tree that can be imported into another server without the original data directory.
 - **OpenCode import**: A one-way, explicit conversion of OpenCode configuration and definition files into Artemis configuration; OpenCode files are never a runtime source.
