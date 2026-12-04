@@ -4,6 +4,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 
 - **Agent**: A configured behavior profile — model, instructions, tools, permissions, and step budget — that drives a session. Built-in profiles are `build`, `plan`, `general`, and `explore`; hidden `compaction`, `title`, and `summary` agents support the runtime.
 - **Workspace**: An explicitly registered root directory that owns its configuration, sessions, worktrees, PTYs, and permission rules. A workspace is identified by its canonical root path; one root has at most one workspace.
+- **Hostile repository**: A workspace whose files or Git configuration may be attacker-authored. Its instructions and configuration are untrusted, and internal Git operations must not execute its configured programs.
 - **Session**: A durable unit of conversation and work bound to one workspace and one directory. A session owns messages, an inbox, permission requests, and child sessions. At most one execution is active at a time.
 - **Child session (subagent)**: A session whose `parentID` names another session. It has its own execution and delivers its result back to the parent session.
 - **Subagent result**: The bounded outcome a child session reports to its parent — the tool result when foreground, or an inbox item when background.
@@ -20,7 +21,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **PTY**: An interactive pseudo-terminal owned by a workspace and optionally associated with a session, with replayable output.
 - **Workspace context snapshot**: The config, instructions, skills, commands, agents, permission rules, and MCP clients resolved and pinned for one turn.
 - **Global config**: The user-wide configuration that applies to every workspace; the only scope allowed to carry provider credentials and remote provider endpoints.
-- **Project config**: The configuration owned by one workspace; it may shape agents, tools, permissions, and local providers, but never carries credentials or remote provider endpoints.
+- **Project config**: The configuration owned by one workspace; it may shape agents, tools, permissions, and local providers, but never carries credentials or remote provider endpoints, and it may only tighten security rules, never loosen them.
 - **Config revision**: An immutable resolution of the configuration and definition sources, pinned into a turn's workspace context snapshot.
 - **Compatibility directory**: A Claude or agents directory whose skills Artemis reads in place, without importing or modifying them.
 - **Provider**: An external model service or local model server that Artemis reaches through a configured endpoint and one wire protocol. A provider owns credentials and supplies models.
@@ -29,6 +30,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Model reference**: The durable selection of a provider, a model, and an optional variant, written as `provider/model#variant`.
 - **Variant**: A named overlay of request options on a model, such as reasoning effort, thinking budget, or a provider-specific mode.
 - **Model catalog**: The merged inventory of models from the bundled catalog, project and global configuration, and local discovery. Catalog entries are metadata, not entitlements.
+- **Catalog pin**: The trusted provider endpoint and credential-source mapping first established from the embedded snapshot or user configuration. A runtime catalog refresh may update model metadata but cannot change a catalog pin without explicit user adoption.
 - **Local discovery**: Detection of models served by a local runtime such as Ollama, LM Studio, or vLLM at a configured endpoint.
 - **Provider credential**: The secret material a provider uses to authenticate. Credentials are stored outside the database and never appear in events, exports, or logs.
 - **Credential store**: The OS keychain or a passphrase-encrypted file that holds provider credentials outside the database.
@@ -38,27 +40,37 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Permission action**: The kind of operation a permission rule governs: `read`, `edit`, `shell`, `external_directory`, `subagent`, `skill`, `question`, or an MCP tool.
 - **Permission resource**: The normalized value a permission rule matches — a path, a shell command, an agent or skill ID, or an MCP tool name.
 - **Permission rule**: An ordered `{action, resource, effect}` statement. The last matching rule wins; an action no rule matches asks by default.
+- **Tighten-only rule**: A permission or policy rule contributed by project config. It may ask or deny, but never allow, so a repository cannot widen authority.
+- **Permission gate**: The user-visible decision point that authorizes or denies a tool action. It is a guardrail against mistakes and injection, not a sandbox.
+- **Sandbox**: An OS-enforced containment boundary around tool execution. Artemis v1 does not provide one; approved commands run with the user's authority.
+- **Sensitive file**: A file whose contents are credentials or secret material, such as `.env`, a private key, or cloud credentials. The built-in policy asks before reading or editing it.
 - **Effect**: The outcome a permission rule assigns to a matching resource: `allow`, `ask`, or `deny`.
 - **Permission request**: A pending tool decision carrying one or more resource decisions and answered `once`, `always`, or `reject`. The first valid reply wins.
 - **Saved rule**: A durable project-scoped allow rule created by an `always` reply. Saved rules never override a configured deny.
 - **Trusted root**: A canonical directory a session may use without an external-directory check — the workspace root, the session directory including its worktree, and the read-only Artemis roots for skills and tool output.
 - **External directory**: A directory outside the session's trusted roots. Path actions consult external-directory rules before their own read/edit rules.
 - **Hard-deny policy**: A deny-only policy evaluated after permission rules and saved rules. It converts `allow` or `ask` to `deny` and cannot be overridden by configuration or approvals.
-- **Shell scanner**: The static analyzer that extracts the commands, `cd` targets, and redirection targets from a shell program for permission checks. It fails closed on constructs it cannot analyze.
+- **Shell scanner**: The static analyzer that extracts the commands, `cd` targets, redirection targets, and file operands from a shell program for permission checks. It fails closed on constructs it cannot analyze.
+- **Read-path inference**: The scanner's extraction of file operands for content-reading commands so that `read` rules apply to shell reads, not only to the file tools.
+- **Git hardening**: The invocation policy that neutralizes repository-local Git configuration which could execute programs — hooks, fsmonitor, filters, textconv, external diff, pagers, and credential helpers.
 - **Unanalyzable command**: A shell program the scanner cannot reduce to static command resources. It requires whole-command approval and cannot produce a saved rule.
 - **Read-only shell command**: A shell command matched by a read-only agent profile's allowlist (for example `explore`); it is a profile permission, not a scanner classification.
 - **Compaction**: Replacement of earlier conversation with a durable summary message so the model context stays within budget.
 - **Compaction summary**: The durable summary message that replaces earlier conversation after compaction; later model requests start from it.
 - **Skill activation**: Loading a skill's instructions into a session. Activation is explicit and durable; the content persists in the session history until compaction or revert removes it.
+- **Untrusted content**: Content whose author is not the user or a trusted global setting — repository files, tool and shell output, MCP and web results, imported sessions, and model output. It may influence the model but never carries authority.
 - **Session snapshot**: An internal, opaque checkpoint of conversation and files at a step boundary, used by revert operations.
 - **Durable event**: A session state transition that is recorded and survives a restart. Only state transitions are durable; token deltas, progress, and similar signals are transient.
 - **Event log**: The ordered, append-only record of a session's durable events. It is the source of truth from which the session's queryable state is rebuilt.
 - **Projection**: Queryable state derived from the event log — messages, inbox, todos, active skills, compaction records, execution status. Projections are rebuilt from events and are never edited as the source of truth.
+- **Security event**: A structured, secret-free log record of an auditable security decision — an approval, policy denial, pairing, revocation, or update verification.
 - **Attachment**: A file supplied with or produced for a message, stored once by content and referenced by its attachment identity.
 - **Blob store**: The content-addressed file store for attachment bytes, keyed by hash.
 - **Session export**: A versioned, self-describing archive of a session or session tree that can be imported into another server without the original data directory.
 - **OpenCode import**: A one-way, explicit conversion of OpenCode configuration and definition files into Artemis configuration; OpenCode files are never a runtime source.
 - **State directory**: The per-server directory holding the database, blobs, snapshots, worktrees, local token, and backups.
+- **Release key**: The offline-held Ed25519 key that signs update manifests. Its public half is embedded in every binary.
+- **Update manifest**: The signed, versioned list of release artifacts with their platforms, sizes, and hashes. A client verifies it, and every artifact hash, before installing anything.
 - **Server**: `artemisd`, the resident process that owns workspaces, sessions, the agent runtime, storage, and local tool execution.
 - **Managed server**: A local server instance that the desktop client starts, supervises, and attaches to over loopback using the local token; distinct from a manually started local server and from a remote server.
 - **Client**: `artemis`, the MyGo desktop or mobile application that attaches to one or more servers.
@@ -71,8 +83,11 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Relay grant**: The server-owned permission record behind a relay ticket, carrying its purpose, expiry, and stream limit.
 - **Relay tunnel**: The single outbound connection a server keeps to the relay for client traffic; the relay opens one stream per client connection inside it.
 - **Device**: A paired client identity with its own token and revocation state.
+- **Device token**: The bearer credential a paired device presents to a server. The server stores only its hash; the client stores the value in the platform secret store.
+- **Pairing code**: A short-lived, single-use secret that authorizes one device to pair with one server. It is bound to the server fingerprint and cannot be reused.
 - **Client core**: The platform-independent part of a client that maintains server connections and the client-side projection shared by every client UI.
 - **Server registry**: The durable list of servers a client can attach to, each entry carrying its server link, device identity, and pinned certificate fingerprint.
+- **Pin**: The stored SHA-256 fingerprint of a server's TLS certificate. A client connects only to a certificate with that fingerprint; a mismatch is terminal and requires re-pairing.
 - **Focused session**: A session a client is currently displaying, and therefore keeping fully synchronized; other sessions are tracked at summary level only.
 - **Client projection**: The client-side, memory-only view of a server's state derived from sync reads and events. It is never a source of truth.
 - **Watermark**: The durable-log position a session's client sync read is valid to; the client resumes events from it after a reconnect.

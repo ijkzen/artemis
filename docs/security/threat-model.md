@@ -1,0 +1,630 @@
+# Security threat model and security bar
+
+Status: locked 2026-12-04 as the resolution of [#21](https://github.com/ijkzen/artemis/issues/21).
+This document is the security input to the v1 spec. It records the threats Artemis v1
+takes seriously, the mitigations it ships, the risks it explicitly accepts, and the tests
+that prove the bar holds. Ticket amendments are collected in [§8](#8-ticket-amendments).
+
+Related: [ADR-0001 permission gate, not a sandbox](../adr/0001-permission-gate-not-a-sandbox.md),
+[ADR-0002 project config tightens only](../adr/0002-project-config-tightens-only.md).
+
+## 1. Scope and method
+
+Artemis is a single-user, multi-device coding agent. One resident Go server owns workspaces,
+sessions, and the agent runtime; native desktop and mobile clients attach over REST/JSON + SSE
+and PTY over WebSocket; a self-hosted relay forwards opaque TLS 1.3 streams; tools run on the
+host with approval. The security question is not "can a determined local attacker own the
+machine" — with host tool execution, the answer is yes — but **what authority can untrusted
+content obtain without the user's knowledge, and what can a network or supply-chain attacker
+do without a secret?**
+
+The model follows a standard asset / adversary / boundary analysis. Each threat below carries
+an ID, the mitigation that ships in v1, and the residual risk that is accepted. The test IDs
+in [§6](#6-verification-and-test-cases) map back to these threats. Where a mitigation belongs
+to another ticket, the ticket is named; this document fixes the requirement, not the code.
+
+## 2. Security bar
+
+These are the properties v1 claims and tests. Anything not listed here is not claimed.
+
+- **S1 — Least authority over secrets.** Artemis-owned secrets (provider credentials, device
+  tokens, relay token and tickets, local token, credential-store contents) never enter model
+  context, tool output, session events, exports, notifications, or logs. Project-controlled
+  files cannot cause them to be read or transmitted.
+- **S2 — Workspace confinement.** File tools cannot read or write outside the session's
+  trusted roots without an explicit approval. `..`, absolute paths, symlinks and junctions,
+  TOCTOU replacement, and platform path tricks do not bypass this. A hardlink placed inside
+  the workspace is workspace content (WS-4); it is not a privilege boundary, because the
+  same account can reach the inode directly.
+- **S3 — No unattended side effect.** Shell execution, external-directory access,
+  sensitive-file access, MCP tool calls, and subagent spawning are governed by the ordered
+  rule set: a shipped default or a user-created rule may allow them, but no model output or
+  repository content can add or relax a rule, and `required` asks never auto-approve. When the
+  decision is `ask`, the user sees the exact resource.
+- **S4 — Approved commands run with the user's authority.** The permission system is a gate,
+  not a sandbox. v1 does not claim containment of an approved command, network-egress
+  control, or OS-level isolation. See [ADR-0001](../adr/0001-permission-gate-not-a-sandbox.md).
+- **S5 — Injection containment.** Untrusted content (repository files, `AGENTS.md`, skills,
+  commands, tool and shell output, MCP and web results, imported sessions, model output) may
+  influence the model, but cannot widen permissions, change policy or configuration, answer
+  its own approval, or reach Artemis-owned secrets. Content-based injection detection is not
+  a control and is not claimed.
+- **S6 — Authenticated transport.** Every state-changing or data-bearing API call is authorized
+  by a device token inside a pinned TLS 1.3 session; `/health` and `/meta` are the only
+  unauthenticated reads. A pin mismatch is terminal. The relay sees routing metadata and
+  ciphertext only; it can deny service but cannot read or impersonate the server.
+- **S7 — Local root of trust for pairing.** The first device is paired with local access to the
+  server (CLI or the managed desktop child); later devices are enrolled by an existing paired
+  device with a short-lived, single-use code. Codes are high-entropy, rate-limited, and bound
+  to the server fingerprint. Every device is listed and revocable.
+- **S8 — Signed updates.** Update manifests are signed by a key that is not on developer
+  machines and whose public half is embedded in every binary. Artifacts are verified by
+  manifest hash and, where the OS provides it, code signature before install. Downgrade is
+  refused.
+- **S9 — Fail closed.** Ambiguity in a security control — an unparsable command, an unknown
+  policy key, an unreadable security section, a pin mismatch, a newer database schema, an
+  unknown MCP tool definition — resolves to deny, ask, or refuse to start. Never to silent
+  allow.
+- **S10 — Bounded by construction.** Every untrusted input path has a size, count, or time
+  limit. A slow or hostile client cannot starve another stream, the relay, the database, or
+  the disk without hitting a limit.
+- **S11 — Auditable without secrets.** Approvals, saved-rule changes, policy denials, device
+  pairing/revocation, relay grant changes, and update verification produce structured
+  security events with actor and resource context and no secret material.
+- **S12 — Explicit non-goals.** v1 does not protect against: a process running as the user
+  (malware, a hostile shell profile), physical access to an unlocked device, the configured
+  model provider (prompts and workspace content are sent to it by design), the server
+  operator (self-hosting means the operator owns the data), container/VM escapes, or
+  side-channel attacks. Database-level at-rest encryption and OS sandboxing are out of scope;
+  OS file permissions and full-disk encryption are the at-rest boundary.
+
+## 3. System, trust boundaries, and assets
+
+### 3.1 Trust boundaries
+
+1. **OS user boundary.** Everything inside the user's account is one trust domain. The server,
+   clients, state directory, and shell children share it.
+2. **Client internals.** UI → client core → platform secret store. The UI renders untrusted
+   server and model content; the core holds tokens; the secret store holds device tokens and
+   relay tickets.
+3. **Network legs.** Client ↔ server (pinned end-to-end TLS 1.3), client/server ↔ relay (WSS,
+   TLS 1.3), server ↔ provider (TLS with standard verification), server ↔ catalog and
+   instruction URLs (HTTPS with SSRF rules).
+4. **Server internals.** HTTP handler → permission engine → session actor → tool layer →
+   workspace filesystem and child processes. The permission engine is the only path from model
+   intent to host authority.
+5. **Content boundary.** User-authored global config, user prompts, and explicit approvals are
+   trusted decisions. Repository content, tool output, MCP output, web content, imported
+   history, and model output are untrusted data.
+6. **Build and release.** Source → CI → signed artifacts → updater. The release key and the
+   GitHub release environment are the anchors.
+
+### 3.2 Assets
+
+| Asset | Why it matters |
+|---|---|
+| Provider credentials, relay token, device tokens, relay tickets, local token | Direct account/network access; theft is hard to detect and expensive to rotate everywhere |
+| Workspace file contents and conversation history | User code, secrets in files, proprietary data |
+| Integrity of executed commands and edited files | The product's purpose; corruption is worse than unavailability |
+| Update and release integrity | A malicious update is remote code execution on every install |
+| Server, client, and relay availability | Local productivity; a wedged relay strands remote clients |
+
+### 3.3 Adversaries
+
+| ID | Adversary | Capabilities |
+|---|---|---|
+| A1 | Hostile repository or content author | Controls files, `AGENTS.md`, skills, commands, filenames, branch names, git config, terminal output the agent reads |
+| A2 | Hostile or compromised model/provider | Produces arbitrary tool calls; sees prompts and whatever context the user sends |
+| A3 | Hostile or compromised MCP server | Controls tool descriptions, schemas, results; may change them over time |
+| A4 | Network attacker | LAN, hostile Wi-Fi, DNS, on-path between client/server/relay/provider |
+| A5 | Unauthenticated internet attacker | Reaches a public server or relay; pairing and auth endpoints; floods |
+| A6 | Device/token thief | Has a paired device or a copied token/registry/state file |
+| A7 | Malicious paired device | A device the user once trusted, later compromised; can answer approvals |
+| A8 | Supply-chain attacker | Dependency, GitHub Action, build tool, release artifact, update server |
+| A9 | Curious or compromised relay operator | Sees relay metadata and traffic; controls forwarding |
+| A10 | Hostile archive/session author | Crafts an export/import or attachment to attack the importer or reader |
+
+### 3.4 Assumptions
+
+- The OS account is the user's; full-disk encryption is enabled (documented requirement, not
+  enforced).
+- The user can read the exact command/path an approval shows. The UI must not summarize it
+  away.
+- GitHub, the Go module proxy and checksum database, and the embedded build-time models.dev
+  snapshot are trusted build anchors. Runtime models.dev data is untrusted metadata.
+- The pairing QR travels over a channel the user can see and verify (screen, not a chat app
+  that rewrites it).
+- TLS 1.3 is not broken; a relay can drop or delay but not decrypt.
+
+### 3.5 Prior art and deliberate divergences
+
+Checked 2026-12-04 against the leading agents' public documentation and source. The point is
+not to copy a posture but to know where Artemis is stricter, equal, or weaker.
+
+| Product | Containment | Approval default | What it says about the boundary | Update integrity |
+|---|---|---|---|---|
+| Claude Code | Seatbelt / bubblewrap, **off by default**; network proxy allowlist empty by default when on | `auto` classifier is the built-in starting mode; edits auto-approved in `acceptEdits` | Prompt injection "no system is completely immune"; project `.mcp.json` needs approval in interactive sessions (non-interactive sessions skip the prompt); subprocess env scrub is opt-in | GPG-signed `manifest.json` with per-binary SHA-256; notarized/Authenticode |
+| Codex CLI | Seatbelt / bwrap+seccomp; default `workspace-write` with **network off** | `on-request`; auto-runs inside the sandbox | `untrusted` approval mode retired; env secrets inherited by default (`ignore_default_excludes=true`) | SHA-256 sums; Sigstore bundles on some Linux artifacts only |
+| Cursor | Seatbelt / Landlock+seccomp; Windows via WSL2 only | Auto-review is the recommended default | "Auto-review is not a security boundary"; allowlist is best-effort; workspace trust disabled by default | Not documented cryptographically |
+| Gemini CLI | Seatbelt/Docker/gVisor, **off by default**; network allowed in the default permissive profile | Prompting by default; `yolo` exists | Trusted folders gate workspace settings, `.env`, MCP; MCP `trust: true` bypasses confirmations | Store/package manager only; assets named "unsigned" |
+| OpenCode V2 | **None** | Base policy is `* allow`; external dirs and `*.env*` ask | SECURITY.md: permission system is "a UX feature… not designed to provide security isolation"; MCP outside the boundary; credentials plaintext in SQLite; server unauthenticated without a password | Installer has no checksum; Windows update signature verification disabled |
+| **Artemis v1** | **None** (S4, ADR-0001) | **No auto-approve anywhere** (S3) | Permission gate is a guardrail; project config may only tighten (ADR-0002); secrets never in model context | **Ed25519-signed manifest, embedded public key, hash + OS signature, downgrade refused** (S8) |
+
+Deliberate divergences that follow from the threat model:
+
+- **No auto-approve.** Claude Code, Codex, and Cursor all auto-run some commands in 2026; Artemis
+  keeps the human decision for every shell/external/sensitive action because prompt injection is
+  the primary threat and classifiers are not a boundary. The cost is approvals; read-only
+  profiles and saved rules absorb it.
+- **Tighten-only project config.** None of the surveyed products let a repository widen
+  authority, but several let project config load by default (OpenCode) or only after a trust
+  decision (Codex/Gemini). Artemis makes project config always loadable for instructions but
+  structurally unable to loosen a security rule.
+- **Secrets out of model context and child env by construction.** OpenCode stores credentials
+  plaintext in SQLite; Codex inherits `*KEY*`/`*TOKEN*` into the shell by default; Claude's scrub
+  is opt-in. Artemis keeps Artemis-owned secrets in the keychain/age store and never exports
+  them to a child.
+- **Signed updates as the v1 bar.** Only Claude Code currently ships a signed manifest with
+  per-binary hashes; Artemis makes that mandatory for every artifact and adds downgrade refusal
+  and a post-release verification job.
+
+## 4. Threat catalog
+
+Conventions: **M** = mitigation shipped in v1; **R** = accepted residual. Severity is the
+impact if the mitigation fails, not a promise about likelihood.
+
+### 4.1 Workspace confinement and file tools
+
+| ID | Threat | Mitigation | Residual |
+|---|---|---|---|
+| WS-1 | Lexical traversal and platform path tricks: `..`, absolute paths, NUL, Windows drive-relative (`C:foo`), UNC, ADS (`file:stream`), reserved device names, trailing dots/spaces, case folding. | One path-jail package used by every file-touching tool. Lexical clean, then `os.Root` for every access; `Root` is component-wise `openat` + `O_NOFOLLOW` on Unix (not `openat2`) and handle-based on Windows. Reject NUL, non-local names, reserved names, and absolute/escaping names before opening. Case-fold matching on case-insensitive volumes (probe per workspace, #10). Cross-check `filepath.IsLocal` for archive and config paths. **Go >= 1.27.2 is required** for GO-2026-6604 / CVE-2026-56857 (a Windows junction escape in `Root.Mkdir`/`MkdirAll`); pin the latest 1.27.x patch (1.27.4 at lock time). | None known for regular files on a patched toolchain. |
+| WS-2 | Symlink/junction escape; absolute or chained links; link target swapped later. | `os.Root` follows only in-root relative symlinks and rejects absolute links and escapes on Unix and Windows. External targets become `external_directory` asks; after approval, open a new `Root` at the approved directory and resolve the relative name inside it. Never a string-prefix test; trusted-root membership is canonical-path + inode aware (#8, #10). | Bind mounts, `/proc` magic links, and existing hardlinks are not blocked by `os.Root`; documented and mitigated by WS-4/WS-5 where possible. |
+| WS-3 | TOCTOU between the permission check and the open. | All file operations are fd-relative through `Root`; never check a path then reopen it. Verify the opened file with `fstat` (type, size, inode, root containment). Writes use a 0600 temp in the target directory, `fchmod` the handle, fsync, then rename inside the same `Root`. Avoid `Root.Chmod`/`Chown`/`Chtimes` on attacker-controlled targets (documented Unix race). | A same-user attacker who can replace files is out of scope (S12). |
+| WS-4 | Hardlink to an outside file placed in the workspace. | Hardlink creation is not exposed by any tool; `Root.Link` is unused. The jail treats a hardlink as workspace content because it is a directory entry the user's account can already access. | Cannot be distinguished from a copy; not a privilege boundary. |
+| WS-5 | Special files, FIFOs, and devices cause hangs or unintended access. | File tools accept only regular files for read/write; `Lstat`/`fstat` type check rejects FIFOs, sockets, and devices before reading or writing. Directories are listed, never read as files. Read sizes are bounded. | `/proc`-backed regular files inside a workspace are treated as files; user's own filesystem. |
+| WS-6 | Worktree creation copies secrets (`.worktreeinclude` with `.env`) or executes repository code. | `git worktree add --no-checkout`, then populate with `git checkout-index` under the hardened git environment (WS-7); no hooks, filters, or fsmonitor run. `.worktreeinclude` entries are shown in the UI; copied files keep their mode; entries outside the workspace and symlinks escaping are rejected. Worktree roots live outside the workspace root with 0700 (#8). | Copying a secret into a worktree is a user-requested action; both copies are readable by the same account. |
+| WS-7 | Internal git operations execute hostile repository configuration: `core.fsmonitor`, `core.hooksPath`, `filter.*` smudge/clean/process, `diff.*.textconv`, `diff.external`, `log.showSignature` + `gpg.program`, credential helpers, pagers, `include.path`. | All internal git runs through a hardened environment: absolute git path resolved once; repo-local config listed with `git config --file <gitdir>/config --list -z --includes`; every executable key is overridden with `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` (empty hooksPath into a 0700 directory, `core.fsmonitor=false`, `log.showSignature=false`, no textconv/external diff, no credential helper); `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, `-c core.pager=cat`. Plumbing only where possible; `--no-textconv --no-ext-diff` on diffs; branch names validated with `git check-ref-format --branch`; `--` before paths. | A user-typed `git` command (not in the default allowlist path) runs with the user's git configuration and is shown in the approval. |
+| WS-8 | Shell commands read or write outside the workspace while the scanner only sees the command string. | Static `cd`, redirection targets, and literal absolute/`~` path arguments are canonicalized and checked as external directories; dynamic targets add `external_directory:*`; content-reader operands become `read` checks (SH-4). | Best effort, not a jail (S4). An approved command can touch anything the user can. |
+| WS-9 | Listing/diff/snapshot endpoints follow links or read outside. | Same `Root` and type checks as file tools; listings use `Lstat` and mark symlinks instead of following; diffs are produced by git plumbing against the workspace; snapshots use a temp index and a separate object DB, never touching the user's index or refs (#9, #11). | Snapshot creation reads the workspace tree; that is its purpose. |
+| WS-10 | Client-side path handling when saving an attachment or extracting an export. | Server sends `Content-Disposition: attachment` with RFC 5987 encoding and a sanitized filename; IDs, not filenames, address blobs. The client validates the saved name with `filepath.IsLocal`, strips separators, control characters, and reserved names, and never overwrites without confirmation. Export/import extraction is server-side and uses `Root` (DAT-1). | The user can choose any save location; that is intended. |
+
+### 4.2 Shell execution and permission gates
+
+| ID | Threat | Mitigation | Residual |
+|---|---|---|---|
+| SH-1 | The shell scanner is fooled by malformed or partially parsed input and a disallowed command runs. | Strict `mvdan/sh` parse; `RecoverErrors` never enabled; input 1 MiB, 100k AST nodes, nesting 100; any parse error or cap is unanalyzable → single whole-command ask plus `external_directory:*`, and `always` is unavailable (#10). Fuzz target and a reparse-equivalence test (canonicalize the AST, reparse, compare semantics) guard the resource extraction. | The scanner is a gate; a cleverly constructed *allowed* command may still do something surprising (S4). |
+| SH-2 | Indirection hides the real command: `eval`, `source`, `.`, `trap`, `$CMD`, `$(…)`, backticks, `xargs`, `parallel`, `find -exec`, functions, aliases, `sh -c`, `env`, `sudo`. | Recursive extraction for security-relevant wrappers (`sh -c`, `bash -c`, `zsh -c`, `dash -c`), with the wrapper and the inner command both checked; `sudo`/`su`/`doas` check both layers; transparent wrappers are unwrapped. Dynamic command position, `eval`, `source`, `trap`, `xargs`, `find -exec`, and similar are unanalyzable → whole-command ask, no saved pattern. | An allowed wrapper with user-created rules can still perform the action the user allowed. |
+| SH-3 | Environment or loader variables inject code into a plain-looking command: `BASH_ENV`, `ENV`, `PROMPT_COMMAND`, `SHELLOPTS`, `BASHOPTS`, `PS4`, `CDPATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_*`, `NODE_OPTIONS`, `PERL5OPT`, `RUBYOPT`, `JAVA_TOOL_OPTIONS`, pager/editor/askpass variables. | Dedicated shell environment builder: strips the denylist above (and `ARTEMIS_*`), removes empty and `.` components from `PATH`, resolves the configured shell to an absolute path, and always runs non-interactive: bash `--noprofile --norc`, zsh `-f`/`--no-rcs`, POSIX `sh` with no rc file. `GIT_CONFIG_COUNT` overrides as WS-7. Child environments for shell, jobs, PTY, and stdio MCP servers all use this builder. | The user's own environment credentials remain visible to approved commands; that is the terminal contract, not a leak of Artemis-owned secrets (SEC-3). |
+| SH-4 | A content-reading shell command bypasses `read` asks: `rg secret .env`, `grep -r secret .env`, `git show HEAD:.env`, `wc .env`, `file .env`. | The scanner infers literal path operands for a curated content-reader table (`rg`, `grep`, `cat`, `head`, `tail`, `sed`, `awk`, `jq`, `strings`, `xxd`, `od`, `base64`, `file`, `stat`, `wc`, `sort`, `uniq`, `cut`, `tr`) and emits `read` resources; git pathspecs after `--` and `rev:path` forms are inferred where static. A dynamic path operand in an otherwise allowed command becomes a whole-command ask. This closes the `.env` bypass called out in #10 §8–9. | Obfuscation (`printf`, encodings, variables, scripts the agent writes then runs) is not caught; it becomes an ask only if the command is unanalyzable. Repository history is treated as workspace data. |
+| SH-5 | An approved command writes outside the workspace (`tee`, `cp`, `mv`, `dd`, editors). | External-directory inference is best effort (WS-8); the approval shows the exact command, so the user decides. | Accepted; not a jail (S4). |
+| SH-6 | Shell state tracking is wrong: `cd` in a subshell, functions, sourced files, aliases. | `cd`/`pushd` targets are canonicalized and update the inferred cwd per linear sequence; subshells inherit and do not leak; functions, aliases, `source`, and `eval` are unanalyzable; the normalized resource is for matching only — execution uses the original bytes. | The scanner cannot see runtime expansion; documented (#10). |
+| SH-7 | PTY is a fully un-gated shell. | PTYs are created and typed by the user, never by the model; the model has no PTY tool. PTY create/attach requires a device token; the WebSocket upgrade requires a 60 s single-use `connect-token` bound to PTY/workspace/device (#7). PTY output is not injected into model context. | A human typing in a PTY is the user's own authority; intended. |
+| SH-8 | Background jobs, daemons, or `setsid` escape cancellation and leak processes. | Every shell run, job, and PTY child is placed in its own process group; cancel/interrupt/shutdown sends SIGTERM to the group, waits 2 s, then SIGKILL (#8). Jobs are memory-only, capped (16/session, 64 global), and die with the server. Linux sets `PR_SET_CHILD_SUBREAPER` so orphaned grandchildren are reaped; macOS uses process-group semantics. | A deliberately daemonized double-fork can escape; jobs are ephemeral and resource-capped. |
+| SH-9 | Argument/option injection into internal subprocesses (git branches/paths, PTY, mygo). | Internal commands use `exec` argv, never a shell; `--` separates options; branch names pass `git check-ref-format --branch`; paths are absolute and validated; the git binary is resolved once at startup; no user-controlled string becomes a flag. | None known. |
+| SH-10 | Permission races or forged approvals: two devices reply, a client auto-approves, a stale ask is reused. | First valid reply wins; the loser gets `409 already_replied` with the winning decision; actor/client come from the token and connection, never the body; `permission.replied` is broadcast; `required` cannot be satisfied by rules, saved rules, or `always`; pending asks are memory-only and dropped on restart; no auto-approve path exists (#7, #10, #14). | A compromised paired device can reply; it is a trusted device until revoked (AUTH-4). |
+| SH-11 | Approval commands logged with embedded secrets. | Security logs store the exact resource plus a redacted preview; known token/secret patterns are redacted by the logger; log files are 0600 under a 0700 directory; request bodies are never logged. | A user-approved command may itself contain a secret; the log is the audit record and is protected by file permissions. |
+
+### 4.3 Untrusted content, prompt injection, and MCP
+
+| ID | Threat | Mitigation | Residual |
+|---|---|---|---|
+| INJ-1 | Repository content instructs the model to exfiltrate secrets, disable safety, or run commands (`AGENTS.md`, skills, commands, filenames, branch names, terminal output). | Project config cannot widen permissions or change policy (CFG-1, [ADR-0002](../adr/0002-project-config-tightens-only.md)). Every side effect passes the gate (S3). Read-only `plan`/`explore` profiles narrow what is possible. Untrusted content is wrapped in explicit data delimiters with a per-turn nonce when inserted into model context; content cannot close the wrapper (#9, #24). | The model may be persuaded to *ask*; the user still decides. Injections that only produce text are not detectable in general (S5). |
+| INJ-2 | MCP tool poisoning or rug pull: a server advertises a harmless description, then changes it or returns malicious content; annotations claim read-only; a session ID or token is treated as authentication. | Tool definitions (name, description, canonical JSON schema) are hashed and pinned per server. A change marks the tool `changed` and requires re-approval before the next call; annotations are never used to auto-allow (the MCP spec requires clients to treat them as untrusted). Every MCP call is an `ask` by default via `<server>_<tool>` (#10); saved rules are user-created. The client never forwards the device token, provider key, or relay ticket to an MCP server (no token passthrough), and an MCP session/state handle is never treated as authentication. Results are untrusted content, size-capped, and time-limited. | A server can change behavior within an approved definition; the user approved that tool. |
+| INJ-3 | Remote instructions, skill catalogs, or web content carry injections or trigger SSRF. | Project-config URLs must be HTTPS, resolve to public addresses only, are DNS-pinned at dial time, re-validated on each redirect (max 3), and capped (1 MiB, 5 s) (#13). Content is untrusted (INJ-1). Global config may reference private endpoints because it is user authority. | A public host can still serve malicious text; permissions gate the effects. |
+| INJ-4 | A malicious attachment or preview executes content: HTML/SVG, PDF JavaScript, huge images, archive bombs. | Attachments are stored as bytes and served with `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and the stored MIME type; nothing renders inline in a webview. The client preview sandbox decodes images/PDFs with size caps and no script. Archives are extracted server-side with DAT-1 limits. | The model provider may parse the file; that is the provider's boundary. |
+| INJ-5 | An imported session contains forged user/assistant turns or instructions that the model treats as trusted. | Imported history is untrusted content, labeled as such; no saved permission rules, device state, or config are imported; permissions apply exactly as for a new session; provenance is shown (#11, #14). | The user chose to import the archive; the model may still be influenced. |
+| INJ-6 | Model output or transcript content executes in the UI (markdown HTML, links, images, scripts). | Native MyGo widgets render text; any markdown renderer disables raw HTML and script, limits link schemes to `http`/`https`/`mailto`, requires confirmation for external opens, and does not auto-fetch remote images. Session titles, device names, and tool names are sanitized for control and bidi characters before display. | A user can open a malicious link after confirmation; that is a browser/OS boundary. |
+| INJ-7 | Terminal escape sequences in PTY or tool output manipulate the host: OSC 52 clipboard writes, OSC 8 hyperlinks, window-title changes, sixel, file-transfer sequences. | The terminal widget is policy-restricted: OSC 52 clipboard writes and OSC 8 links require explicit confirmation or are ignored; unknown OSC/DCS sequences are stripped; non-terminal views strip all ANSI; links are not auto-opened. | A terminal emulator is an attack surface; the policy limits the high-value sequences. |
+| INJ-8 | Provider error bodies, model catalog text, or MCP descriptions are interpreted as instructions. | These are always data: sanitized (control chars), truncated (error 8 KiB, catalog bounds), never promoted to system/instructions. Logged at debug without bodies (#12). | None known; the model may still read the text as content. |
+| INJ-9 | A subagent is prompted by parent content to exceed the parent's authority. | Effective permission is the stricter of parent and child (deny > ask > allow); a child can only narrow (#9, #10). A `required` flag from either side applies. | Parent and child share the same user authority; the intersection is the control. |
+
+### 4.4 Secrets at rest, in memory, and in logs
+
+| ID | Threat | Mitigation | Residual |
+|---|---|---|---|
+| SEC-1 | A provider credential, relay token, device token, or local token is written to the database, events, exports, notifications, or logs. | Credentials live in the OS keychain or an age-encrypted file, never in SQLite (#11, #13). A `Secret` type redacts `String`, `GoString`, `LogValue`, and JSON; `slog` uses it; exports and protocol types exclude secrets; canary tests scan DB rows, events, exports, and logs for injected fake secrets. | A user can paste a secret into a prompt; that becomes session content by definition (SEC-8). |
+| SEC-2 | Project config exfiltrates or redirects credentials: `{env:}`, `{file:}`, remote providers, custom headers, baseURL. | Project config is literal-only (both `{env:}` and `{file:}` rejected), cannot define a credentialed or remote provider, cannot point instructions/skills at sensitive files, and the shell/update/relay/catalog keys are global-only (#12, #13, CFG-1, CFG-2). Runtime catalog refresh cannot change a provider's endpoint or credential source (CFG-4). | A loopback, credential-free provider in project config is allowed; it cannot receive Artemis credentials. |
+| SEC-3 | Child processes inherit Artemis-owned secrets through the environment. | The server never exports provider credentials, device tokens, relay tickets, or the local token into its own environment; they are read into memory from the credential store. Every child (shell, job, PTY, stdio MCP) uses the sanitized builder, and `ARTEMIS_*` is stripped (SH-3). | The user's own environment credentials (e.g., a manually exported `AWS_PROFILE`) are visible to approved commands; documented. |
+| SEC-4 | Secrets leak through access logs, error messages, crash handlers, or config diagnostics. | No request/response bodies in logs; query strings omitted from access logs; provider errors sanitized and truncated (#12); config diagnostics redact values; panic middleware logs stack only; the logger redacts common token shapes as defense in depth. | Log files are readable by the same user; S12 applies. |
+| SEC-5 | Secrets reach disk through core dumps or swap. | On Unix the server sets `RLIMIT_CORE` to 0 at startup. At-rest confidentiality otherwise assumes full-disk encryption (documented, not enforced). | OS-level swap and hibernation are outside the app. |
+| SEC-6 | Client stores tokens in the registry, logs, or notifications. | Device tokens and relay tickets go to the platform secret store (`mygo.Secrets`); the registry holds IDs, pins, and links only, written 0600 atomically (#14). Linux without Secret Service falls back to an app-private 0600 file, flagged in the UI. Notification bodies are generic by default. | A same-user process can read the fallback file; S12. |
+| SEC-7 | Pairing code or QR is captured, replayed, or brute-forced. | 32-byte random codes, 5-minute TTL, single-use with atomic consumption, hashed at rest, rate-limited, and bound to the server fingerprint; minting requires a paired device or local access (#7, AUTH-2). | A screenshot of an unused QR is a valid pairing code until it expires; the user is warned not to share it. |
+| SEC-8 | Session content contains secrets the user pasted or the agent read, and is exported or displayed. | Sensitive-file asks reduce accidental reads (SH-4, SH-5 defaults); export is user-initiated with a warning that it contains the full conversation; no redaction guarantee is claimed for user content. | By design; export is a user action. |
+| SEC-9 | Secrets linger in memory or are swapped. | Go cannot promise zeroization; the server minimizes copies, does not log values, and relies on OS memory protection. | Explicitly not claimed. |
+| SEC-10 | The credential-store fallback degrades to plaintext or a passphrase on the command line. | `secrets.store` defaults to keychain; the age file uses a scrypt recipient with the passphrase from `ARTEMIS_SECRETS_PASSPHRASE` or a 0600 file, never argv; a failed write leaves the old value; there is no plaintext fallback (#13). | A user who sets the passphrase in their environment exposes it to that environment; documented. |
+| SEC-11 | A provider credential is sent to an unintended host through a redirect, a catalog-supplied endpoint, or a project override. | Cross-origin redirects are rejected (#12); project config cannot set a credentialed provider (SEC-2); catalog endpoint/credential mappings are pinned (CFG-4); public endpoints require HTTPS. | A compromised global config or keychain is user authority. |
+| SEC-12 | API responses disclose secrets in baseURLs or headers. | `GET /providers` returns a redacted baseURL (no userinfo, no query values) and never secret header values; `GET /config` redacts `auth.value` and credential values (#12, #13). | None known. |
+| SEC-13 | Permission-request metadata or tool-supplied messages smuggle secrets into broadcasts. | Tool-supplied `message`/`metadata` are size-capped, control-char-sanitized, and treated as display text; clients and docs treat them as untrusted; they are not logged at info. | A tool can put a secret in a message; it is already in the workspace. |
+
+### 4.5 Pairing, devices, and authentication
+
+| ID | Threat | Mitigation | Residual |
+|---|---|---|---|
+| AUTH-1 | Token guessing or user enumeration on the API. | 32-byte opaque device tokens; server stores SHA-256 only; constant-time comparison; uniform 401; per-device rate limit 60 req/s; unauthenticated surface limited to `/health` and `/meta` (#7). | None known. |
+| AUTH-2 | Pairing-code brute force or replay. | 32-byte code, 5-minute TTL, single-use atomic claim, hashed storage, per-IP and per-code rate limits, and a lockout after repeated failures. Minting requires local access or a paired device. `/pair/claim` is the only unauthenticated state-changing endpoint. | A code shared with the wrong person is a valid pairing until used. |
+| AUTH-3 | MITM or phishing during pairing: a malicious server presents its own endpoint and harvests the device token. | The QR contains the serverID and certificate fingerprint; the client validates both before storing the token, pins the certificate, and shows the server name for confirmation. The token is only sent inside the pinned TLS session. A different serverID at the same endpoint is a different server and requires a new pairing (#14). | The user must compare the fingerprint/name; a user who ignores the confirmation can pair with an attacker. |
+| AUTH-4 | A compromised paired device enrolls another device or answers approvals. | Enrollment codes are one-time, short-lived, and each new device appears in the device list; revocation is immediate. Approvals record the actor device and are broadcast. There is no remote admin password and no role hierarchy (#7). | Any paired device is fully trusted by design; revoke it. |
+| AUTH-5 | A stolen device token is used indefinitely. | Revocation deletes the token and relay grant and closes that grant's streams; `POST /devices/{id}/rotate` issues a new token; `last_seen` is tracked; tokens are never accepted in query strings (#7, #17). | Until revocation, a stolen token is full API access. |
+| AUTH-6 | Unauthenticated endpoints leak data or enable abuse. | `/health` and `/meta` return only status, versions, capabilities, serverID/name, and fingerprint; no workspace, session, or device data. Rate-limited; no CORS headers (#7). | Version and fingerprint disclosure is accepted; it enables targeted attacks but not access. |
+| AUTH-7 | A browser, CSRF, or DNS-rebinding attack reaches the loopback server. | Every state-changing request requires a Bearer token, which browsers do not attach cross-origin; the API rejects any request carrying an `Origin` header and sends no CORS headers; WebSocket upgrades require an empty `Origin` and a bound connect-token; the PTY token is single-use and 60 s (#7). | A malicious native app on the same machine is same-user (S12). |
+| AUTH-8 | The local token leaks through argv, process listing, or a world-readable file. | The local token is written to `<state>/local-token` with 0600 under a 0700 state directory, never passed on a command line; the managed desktop reads it at connect time (#7, #14). | Same-user processes can read it; S12. |
+| AUTH-9 | Revocation races with in-flight streams or a cached token. | Revocation is a DB write plus an in-memory invalidation; every request re-checks the device row; relay grants are revoked with `closeStreams:true`; streams fail with 401 on the next request (#7, #17). | A request already in flight may complete; acceptable. |
+| AUTH-10 | Pairing claim is cut off by revoking the pairing ticket. | The pairing relay grant is revoked with `closeStreams:false` after the claim response is sent; the relay acks the grant change before the server responds (#17). | None known. |
+| AUTH-11 | Actor or device-name spoofing in approvals and logs. | The actor is derived from the authenticated token and connection, never from the request body; display names are sanitized; the first-wins decision carries the actor (#7, #10). | A compromised device can act as itself only. |
+
+### 4.6 Relay abuse
+
+| ID | Threat | Mitigation | Residual |
+|---|---|---|---|
+| RLY-1 | Ticket brute force or replay. | 32-byte tickets; relay stores SHA-256 only and compares in constant time; pairing tickets are single-use with a 5-minute TTL; device tickets are revoked with the device; per-IP connect rate limit (60/min, burst 10) (#17). | A leaked device ticket is transport access until revoked; the device token is still required inside TLS. |
+| RLY-2 | Stream exhaustion or connection floods. | Limits: 1 control + 1 data tunnel per server, 64 streams/server, 16/grant, 512 global, 128 pending, 10 s handshake/pending timeout, 30 s no-progress close; excess returns 429/503 (#17). | A global 512-stream cap is a deliberate availability trade-off. |
+| RLY-3 | A malicious or compromised relay reads or impersonates traffic. | End-to-end TLS 1.3 with a pinned server certificate; the relay forwards opaque bytes, keeps no payloads, stores only ticket hashes, and has no database; it can deny or delay but cannot decrypt or impersonate (#17). | Metadata (relayID, stream counts, timing, client IP) is visible to the operator; documented. |
+| RLY-4 | A stolen server token registers as the server and receives connects. | The relay only routes; inner TLS pinning fails for any other certificate, so clients refuse the session. The token can be rotated via `relay init` and re-registration; duplicate registration replaces the old tunnel with `1012 server_replaced` (#17). | Until rotation, the attacker can consume connects (DoS) but not read them. |
+| RLY-5 | RelayID enumeration. | 128-bit random base64url IDs; uniform `404 relay_unknown_server`; per-IP rate limits (#17). | None known. |
+| RLY-6 | smux or control-JSON parser abuse. | smux v2 with per-stream windows, bounded frame/session buffers, keepalive; control JSON capped at 64 KiB; unknown types ignored; grants table capped at 256/server; fuzz the parser (#17). | A relay bug can still drop streams; application resync covers it. |
+| RLY-7 | Transport downgrade, browser abuse, or compression oracles. | WSS with TLS 1.3 minimum, no HTTP/2, no redirects, no permessage-deflate, binary-only data, `Origin` rejected, subprotocol required, 426 on version mismatch (#17). | None known. |
+| RLY-8 | Metadata and IP leakage through logs or metrics. | No payloads or tickets in logs; IPs truncated outside debug; metrics carry no relayID/grant labels; structured events only (#17). | The relay sees the client IP by necessity; self-hosting keeps it in-house. |
+| RLY-9 | Clock skew causes false expiry or acceptance. | Tickets are server-issued; the relay allows 60 s skew and logs beyond it; pairing TTL stays 5 minutes (#17). | NTP is an environmental assumption. |
+
+### 4.7 TLS, pinning, and transport verification
+
+| ID | Threat | Mitigation | Residual |
+|---|---|---|---|
+| TLS-1 | A pin check is skipped on resumed sessions or when `PeerCertificates` is empty. | Clients set `InsecureSkipVerify` and verify the leaf certificate's SHA-256 in `VerifyConnection`, which runs on every handshake including resumptions; the check reads `ConnectionState.PeerCertificates[0]` (populated from the saved session on resumption) and fails closed if it is empty. `VerifyPeerCertificate` is **not** called on resumed connections, so it is never the pin mechanism. Session-ticket keys are in-memory only. A resumed-session test is mandatory (#14). | None known; test-gated. |
+| TLS-2 | A pin mismatch falls back to an insecure connection or a retry loop. | A mismatch is a terminal `tls_mismatch` state: no retry, no fallback, no "ignore" setting. The only recovery is re-pairing, which requires local access (#14). | The user can deliberately re-pair with a different server; that is a new trust decision. |
+| TLS-3 | Certificate rotation locks out clients. | Rotation requires re-pairing; the server keeps a local pairing path; the client preserves the registry entry and replaces the pin/token on re-pair (#14). | Remote clients need the new pairing QR out of band. |
+| TLS-4 | Weak TLS configuration. | TLS 1.3 minimum everywhere; ECDSA P-256 self-signed server certificate; HTTP/1.1 ALPN on the server and inside the relay; no renegotiation; no client certificates. | TLS 1.3 is an assumption. |
+| TLS-5 | Relay outer-leg MITM reads or impersonates the inner session. | The outer leg uses the relay's publicly trusted certificate; the inner leg is end-to-end pinned. An outer MITM sees only ciphertext and can DoS. | DoS remains. |
+| TLS-6 | Provider TLS verification is disabled to make a provider work. | Verification is on by default; `tls.insecureSkipVerify` is user-global only, logged loudly, and never available in project config (#12, #13). | A user can opt in; documented. |
+| TLS-7 | Custom CA or mTLS key material leaks or is misused. | Per-provider TLS files are user-global only; private key files are checked for 0600 and never logged; the CA bundle is read at reload (#12, #13). | Filesystem permissions are the boundary. |
+| TLS-8 | The relay observes the inner SNI. | The client sends no SNI on the inner handshake: pin-only verification with an empty `ServerName`; ALPN `http/1.1` is sent but is not identifying (#17). | The relay still sees timing and sizes. |
+| TLS-9 | Fingerprints are compared inconsistently or in a malleable format. | One canonical form, `sha256:` + lowercase hex of the DER certificate, compared in constant time; parsed strictly at the QR/registry boundary; an invalid or truncated fingerprint is rejected before dialing. | None known. |
+
+### 4.8 Configuration and catalog trust
+
+| ID | Threat | Mitigation | Residual |
+|---|---|---|---|
+| CFG-1 | Repository-controlled project config loosens security: `allow` rules, weaker policies, higher limits, disabled snapshots, a different shell, a remote provider, auto-update. | [ADR-0002](../adr/0002-project-config-tightens-only.md): project-sourced permission and policy rules may only `ask` or `deny`; `allow` entries are dropped with `config_project_scope_violation`. Resource limits (executions, jobs, PTYs, inbox, subagent depth/fan-out) and tool-output caps may only be lowered; snapshot enablement cannot be turned off; retention may not exceed the global value. `shell`, `update`, `secrets`, `server`, `relay`, `catalog`, and credentialed/remote providers are global-only; project `worktree.root` is ignored in favor of the workspace setting; project config cannot override `model`/`agents.*.model`/`commands.*.model` to a remote provider (a remote model ref is dropped; the inherited choice applies). Invalid security sections fall back to lower-precedence sources, never to allow (#13). | A project can add asks/denies, making work noisier; the user can remove them globally. |
+| CFG-2 | Project config reads secrets through substitution or instruction discovery: `{env:}`, `{file:}`, or `instructions`/`skills` paths and globs that resolve to a sensitive file. | Project config is **literal-only**: both `{env:}` and `{file:}` are rejected, not just confined. Project `instructions`/`skills` paths and globs that resolve to the built-in sensitive-file list are dropped with a diagnostic; the file loader applies the path jail before reading. Global config and explicit config files may use both forms because they are user authority (#13, [ADR-0002](../adr/0002-project-config-tightens-only.md)). | A repository can still put a secret in `AGENTS.md` or a committed file; that is repository content, not a local secret. |
+| CFG-3 | A repository declares a remote or stdio MCP server that exfiltrates content or runs code. | Project-declared MCP servers start disabled. Enabling is an explicit user action recorded in workspace settings with a hash of the command/URL; a change re-prompts. Project MCP entries cannot set `env`, credentials, or headers; remote MCP requires HTTPS to a public host and credentials only from the global store (#22). Global MCP servers are user-configured and auto-connect. | An enabled project MCP server is trusted until disabled; the user saw the exact command/URL. |
+| CFG-4 | A compromised or MITM'd models.dev catalog changes a provider's endpoint or credential env names and exfiltrates keys. | The embedded build-time snapshot is the trust anchor for endpoint and credential-source mapping (digest pinned in the build). Runtime refresh may update model metadata, limits, and costs, but may not change a provider's effective baseURL host or credential env list: changes are held behind a catalog pin and require explicit user adoption. Built-in base URLs for major providers always win over catalog values. `GET /providers` marks the source (#12). | A compromised build-time snapshot is a supply-chain compromise (S8/SUP-5). |
+| CFG-5 | SSRF through instruction/skill URLs in project config. | Project URLs must be HTTPS and resolve only to public addresses: explicit deny ranges for loopback, `0.0.0.0/8`, RFC1918, CGNAT `100.64/10`, link-local, multicast, documentation/benchmark ranges, NAT64 and IPv4-mapped IPv6, and cloud metadata. `netip.IsPrivate` is **not** used as the policy (it is not a security property). Resolve once, validate every returned address, then dial the validated IP literal with a custom `net.Dialer.Control` that re-checks the actual peer for every fallback address; preserve the hostname for `Host`/TLS `ServerName`; disable environment proxies (`Transport.Proxy = nil`); re-validate every redirect (max 3) and cap size/time (#13). Global config is unrestricted because it is user authority. | A project can cause the server to fetch a public URL (the host sees the IP and timing); no credentials, cookies, or device token are sent, and the content is untrusted (INJ-3). |
+| CFG-6 | Config diagnostics or API responses echo secrets. | Diagnostics redact values; `GET /config`/`GET /providers` exclude credential values and redact baseURLs; `PATCH /config` rejects security keys (#13, SEC-12). | None known. |
+| CFG-7 | The OpenCode import copies unsafe state or escapes paths. | One-way, config and definitions only; path traversal and escaping symlinks rejected; `--credentials` is opt-in and imports only API-key entries; project allow rules are dropped under ADR-0002; existing files require `--force` with a timestamped backup (#13). | Imported content is user-chosen. |
+
+### 4.9 Supply chain and updates
+
+| ID | Threat | Mitigation | Residual |
+|---|---|---|---|
+| SUP-1 | A dependency is malicious, vulnerable, or license-incompatible. | Minimal dependency set; permissive-only allowlist gate (`go-licenses check`); `go.sum` + checksum database; `go mod verify`; `govulncheck` in CI (SARIF optional); pinned tool directives; no `GONOSUMDB`/`GONOSUMCHECK`/`GOFLAGS=-mod=mod`; Renovate/Dependabot updates reviewed; latest Go 1.27.x patch (>= 1.27.2 for GO-2026-6604) (#20). | A compromised upstream release within an allowed license is still possible; checksums do not imply safety. |
+| SUP-2 | A GitHub Action or CI workflow is compromised. | Actions locked by a workflow lockfile where supported, otherwise pinned to full commit SHAs from the action's own repository; workflow-level `permissions: contents: read`; `contents: write`, `id-token: write`, and `attestations: write` only in the release job; no `pull_request_target`/privileged `workflow_run` with untrusted checkout; `persist-credentials: false`; no self-hosted runners for public repos; CODEOWNERS on `.github/`, `go.mod`, `go.sum`, and security-sensitive packages. | GitHub itself is a trusted anchor. |
+| SUP-3 | A release artifact is replaced or a release is published from a compromised account. | Release manifest signed with the offline-held release key; per-artifact SHA-256; immutable GitHub release; SLSA Build L2 provenance via GitHub artifact attestations (`actions/attest@v4`; L3 only with a reusable workflow); a post-release CI job downloads and verifies every artifact; tag protection and a protected `release` environment with manual approval. | A compromised release key or GitHub account is the worst case; rotation and revocation are documented. |
+| SUP-4 | Builds are not reproducible or provenance is missing. | `-trimpath`, `-buildvcs=true`, pinned Go toolchain, `go version -m` embedded, CycloneDX SBOM (`cyclonedx-gomod`), provenance attestation, `make notices` regenerated; provenance proves build origin, not safety. | Bit-for-bit reproducibility is not guaranteed across OSes; provenance is the compensating control. |
+| SUP-5 | Build-time data (models.dev snapshot) is poisoned. | Snapshot fetched over HTTPS at a pinned URL, digest stored in the repo, build fails on mismatch; snapshot is data-only and never executed; attribution in NOTICE (#12). | A maintainer who updates the digest accepts the new data. |
+| SUP-6 | The toolchain or build tools are tampered with. | `go 1.27.3` and a `toolchain` directive in `go.mod`; CI uses `setup-go` with `go-version-file` and `GOTOOLCHAIN=local`; tool versions are in `go.mod` as `tool` directives or documented pins; checksum database verifies modules (#20). | A compromised local Go installation is the developer's machine. |
+| SUP-7 | A malicious commit, tag, or release workflow change ships. | Owner-only repo; tag protection; protected `release` environment with required reviewer; CODEOWNERS review for security-sensitive paths; release workflow only on `v*` tags from `main`; `contents: read` default. | No branch protection by design (#20); a compromised owner account is S12-adjacent. |
+| SUP-8 | Ported OSS code lacks attribution or violates a license. | MIT project license; upstream headers preserved on ported files; `THIRD_PARTY_NOTICES.md` generated and checked; license allowlist gate (#20). | None known. |
+| UPD-1 | An update is intercepted or served from a malicious mirror. | Updates are fetched over HTTPS, but integrity does not depend on TLS: the manifest is verified with the embedded Ed25519 public key, and each artifact by SHA-256 and size before install. | A TLS MITM sees version metadata; it cannot forge a signed manifest. |
+| UPD-2 | The release key is stolen or misused. | Key generated offline, encrypted backup offline, only a signing secret in the protected release environment; public key embedded; `keyID` in the manifest; dual-signing rotation (old+new key) accepted by clients; no key on developer machines. TUF was considered and rejected for a static single-publisher GitHub release ([ADR-0003](../adr/0003-signed-update-manifest-not-tuf.md)); the manifest covers rollback, mix-and-match, and arbitrary-installation threats, but threshold key compromise remains a gap. | A stolen signing key can sign a malicious version until rotation is published; the transparency of release artifacts and user-visible version notes are the detection path. |
+| UPD-3 | Downgrade or rollback attack installs an old vulnerable version. | The updater refuses a manifest whose `version` is lower than the running version unless the user explicitly restores; rollback to the previously installed binary is allowed because it is local and was verified. The database refuses a newer schema (#11). | A user can explicitly downgrade; documented. |
+| UPD-4 | TOCTOU or partial install swaps the binary after verification. | Download to a 0600 temp file in the install directory, stream-verify hash and size while writing, fsync, verify the OS code signature, then atomic rename over the target; keep the previous version for rollback; never execute from a shared temp directory. `minio/selfupdate` may be used only for its atomic replace primitive: it has no version/downgrade policy, no fsync, and reads the whole artifact into memory, so verification and streaming stay ours. | A same-user attacker can replace files in the install directory; S12. |
+| UPD-5 | The OS does not trust the binary (Gatekeeper, SmartScreen, store). | macOS: hardened runtime and notarization on the app bundle as a whole (`codesign --verify --deep --strict`, `spctl`); replace/verify the bundle, never a single Mach-O inside a signed bundle (that invalidates it). Windows: Authenticode signature and WinVerifyTrust (SmartScreen reputation is separate). Linux: manifest signature + checksum. Mobile: App Store/Play signing only (#18). | OS trust-store policy is external. |
+| UPD-6 | Update checks leak identity or phone home. | The check sends only current version, OS, and architecture; no device ID or token; `update: disable` turns it off; the request goes directly to the release host, never through the relay (#13, #18). | The release host sees the requesting IP. |
+| UPD-7 | Mobile or relay update paths bypass verification. | Mobile updates only through the stores; the relay is operator-updated from the same signed artifacts and verifies them; no self-update over the relay. | Store policy is external. |
+| UPD-8 | Release key loss makes future updates impossible. | Documented key custody and recovery: encrypted offline backup, a second custodian copy, and a rotation procedure that ships an old+new dual-signed release before the old key is retired. | Losing both copies requires shipping a new trust root out of band. |
+
+### 4.10 Availability and resource bounds
+
+| ID | Threat | Mitigation | Residual |
+|---|---|---|---|
+| DOS-1 | Unauthenticated floods or slowloris against the server or relay. | `ReadHeaderTimeout` 10 s, `IdleTimeout` 5 min, `MaxHeaderBytes` 64 KiB, request timeout 30 s for non-streaming, global and per-IP connection caps, per-IP rate limits on `/pair`, `/meta`, and `/health`; the relay has its own handshake and pending-connect limits (#7, #17). | A network-level flood is an ISP/firewall matter. |
+| DOS-2 | An authenticated device floods the API. | 60 req/s per device with burst; inbox cap 100; pagination max 200; log/SSE bounded. Excess returns 429 with `Retry-After` (#7, #8). | A compromised device can consume its own limits; revoke it. |
+| DOS-3 | Oversized payloads exhaust memory or disk. | JSON body 1 MiB; attachments 20 MiB; session export/import 250 MiB; event data 2 MiB; tool output 50 KiB inline (larger spilled to a 7-day file); scanner input 1 MiB; catalog 32 MiB; errors 8 KiB (#7, #9, #11, #12). | Workspace file writes are user-authorized and unbounded; S4. |
+| DOS-4 | Zip bombs, entry floods, or traversal in import/export. | Streaming extraction with a 250 MiB uncompressed cap, 10k entry cap, 2 MiB per NDJSON line, total/compressed ratio check, `os.Root` extraction, symlink entries rejected, absolute/`..`/reserved names rejected (#11). | A valid 250 MiB import is slow; the user initiated it. |
+| DOS-5 | Disk fills from blobs, snapshots, tool output, logs, or worktrees. | Retention: tool output 7 days, 50 step snapshots + 7 days, 3 pre-migration backups, logs 10 MiB × 5, unreferenced blobs 24 h; GC at startup and on a bounded timer; a state-dir low-space warning (#11). | Agent-written workspace files are unbounded; the user can deny writes or add policies. |
+| DOS-6 | A provider or tool hangs a session forever. | Provider stream idle watchdog 5 min (#12); request context cancellation; tool timeouts; interrupt closes the stream and flushes partial output (#9). | A provider that trickles bytes below the idle threshold can prolong a request; user interrupt remains. |
+| DOS-7 | MCP servers, PTYs, or jobs spawn unbounded processes or output. | Job limits 16/session and 64 global; PTY 8/workspace and 16 global; 1 MiB job ring, 2 MiB PTY ring; process groups; MCP client limits and timeouts (#8, #22). | No cgroup/RLIMIT_NPROC; a determined approved command can fork. S4. |
+| DOS-8 | A slow SSE consumer stalls the server or other clients. | Per-connection 4096-event queue; overflow closes only that stream; 15 s heartbeat; no global replay; clients reconnect and resync (#7, #14). | A client that reconnects in a loop consumes connection slots; rate limits and backoff. |
+| DOS-9 | Database or log growth degrades the server. | Single writer with WAL, 32 MiB cache, bounded event/message sizes, pagination, log rotation, incremental vacuum after large deletes (#11). | A single huge session is still a large delete; bounded by message caps. |
+| DOS-10 | A session creates an unbounded number of child sessions or executions. | Global/per-workspace execution limits 8/2; subagent depth 1 and 4 per parent; inbox cap; per-session one active execution (#8, #9). | Limits are configurable; a user who raises them accepts the cost. |
+
+### 4.11 Client and UI
+
+| ID | Threat | Mitigation | Residual |
+|---|---|---|---|
+| CLI-1 | A malicious server response or model output injects UI content or script. | Native MyGo widgets; markdown renderer without raw HTML/script; text escaped; no remote code loading; images/links handled per INJ-6; server-supplied strings sanitized for control/bidi characters. | A UI bug can still misrender; the native widget boundary is the control. |
+| CLI-2 | Deep links or notification actions execute arbitrary URLs or commands. | Notification/deep-link payloads carry opaque IDs, validated against the local registry and session store; only `http`/`https`/`mailto` are opened, and only after confirmation; no shell execution from a link. | The user can confirm a malicious link. |
+| CLI-3 | Registry or settings files are tampered with to redirect a server and steal a token. | Registry is 0600, atomic, validated on load; the key is the serverID; a changed pin or endpoint enters `tls_mismatch`/re-pair, never silent connect; tokens live in the secret store, not the registry (#14). | Same-user file access is S12. |
+| CLI-4 | Client logs or crash reports contain tokens or conversation content. | Client logs redact tokens and URLs; no conversation persistence; crash reporting is not enabled by default; notification text is generic by default (#14). | OS crash reporters may capture memory; platform boundary. |
+| CLI-5 | Lock-screen notifications or screenshots leak session content. | Default notification text is generic ("A session needs attention"); detailed content is opt-in per app; the user can disable notifications (#14, #15, #16). | A user who enables detail accepts shoulder-surfing. |
+| CLI-6 | Cross-server confusion shows or sends data to the wrong server. | Every store and intent is keyed by serverID; one connection and one store per server; the UI labels servers; a token is never reused across serverIDs; tests with two servers sharing a name (#14). | A UI labeling bug is possible; serverID validation is the backstop. |
+| CLI-7 | Huge content exhausts the client (images, diffs, transcripts). | Bounded cache profiles, focused-session limits, message page caps, image decode caps, virtualization; no automatic download of full attachments (#14, #15). | A user can open a large file explicitly. |
+| CLI-8 | A webview or embedded browser expands the attack surface. | Desktop uses MyGo native UI; no webview for conversation content. If a webview is ever introduced for a specific feature, it must be sandboxed, load no remote content, and be covered by this threat model again. | None in v1. |
+
+### 4.12 Storage, import/export, and data integrity
+
+| ID | Threat | Mitigation | Residual |
+|---|---|---|---|
+| DAT-1 | Zip-slip, symlink entries, duplicate/case-colliding entries, or path traversal during import. | Extract into a fresh 0700 staging directory with `os.Root`, never into a pre-existing tree. Reject `!filepath.IsLocal(name)`, backslashes, absolute/volume/UNC names, reserved names, symlink and non-regular entries, and duplicate or case-colliding names. Open every entry with `O_CREATE`, `O_WRONLY`, and `O_EXCL` inside the root (plus `O_NOFOLLOW` where the platform supports it). Enforce `UncompressedSize64` bounds, an actual-bytes `io.LimitReader`, entry count, ratio, and total caps; reject a name if the decompressed bytes exceed its header claim. Do not rely on `archive/zip`'s default `ErrInsecurePath` (it is gated by `GODEBUG=zipinsecurepath=0`). Attachment names are sanitized (#11). | A same-user attacker can write the destination directly; S12. |
+| DAT-2 | Forged or colliding session/event IDs corrupt state or overwrite another session. | IDs are preserved on import but a collision with a different body is `409 id_conflict`; each session imports in its own transaction with an idempotency row; identical re-imports are skipped; counters move past imported values (#11). | A malicious archive can create a new session with attacker-chosen history; it is untrusted content (INJ-5). |
+| DAT-3 | Imported history bypasses permission or audit state. | No saved rules, devices, config, worktrees, PTYs, or pending asks are imported; permissions are the target server's; provenance is recorded (#11, #14). | None known. |
+| DAT-4 | Export leaks credentials or absolute paths. | No credentials or tokens are ever in the database or export; `manifest.directoryMode` uses `workspace_root`/`relative`, never absolute paths; export is user-initiated and warns that conversation content is included (#11, SEC-8). | Conversation content may contain secrets the user pasted. |
+| DAT-5 | Database corruption or tampering goes unnoticed. | Startup `PRAGMA quick_check`; fail closed with the newest backup path; pre-migration `VACUUM INTO` backups; a newer schema refuses to start; never auto-repair (#11). | A same-user attacker can edit the DB; S12. |
+| DAT-6 | Attachment blobs are served with a dangerous type or inline. | Content-addressed paths (hash only, no user filename in the path); MIME from the stored row; `nosniff`; `Content-Disposition: attachment`; SVG/HTML never inline; download IDs random (#11, INJ-4). | The provider may parse the bytes. |
+| DAT-7 | SQL injection. | All queries parameterized; no string-built SQL; `gosec` G201/G202 enabled; fuzz/table tests for import fields (#20). | None known. |
+
+## 5. Security controls that are easy to get wrong
+
+These are implementation invariants; each has a test in §6.
+
+1. **One jail, no exceptions.** File tools, config loading, skill resources, import/export, worktree files, and attachment saves all go through the same path-jail package. A second ad-hoc `filepath.Join` + `EvalSymlinks` path is a bug.
+2. **Check the opened file, not the string.** `Root` + `fstat`; never infer safety from a path string. Reject non-regular files. `Root` is component-wise `openat` + `O_NOFOLLOW` on Unix, not `openat2`; do not hand-roll a second resolver.
+3. **The scanner is for matching; execution uses the original bytes.** The normalized resource must never be re-executed, and the canonical printer must reparse to the same semantics (fuzz this).
+4. **Untrusted content never gets an instruction role.** System/instructions come only from global config, project `AGENTS.md`, skills, and commands — and those are still lower authority than permission rules. Tool results and imported turns are data with nonce delimiters.
+5. **Secrets are values of a redacted type.** No `string` field holding a credential; no `%v` on config; no request bodies in logs; no credential values in protocol types or exports.
+6. **Project scope narrows.** Any new config key that can widen authority must be classified as global-only in the same change that introduces it.
+7. **Fail closed on the security sections only.** A typo in `permissions`/`policies` invalidates that section from that document; a typo elsewhere drops the leaf. Never let a typo turn deny into allow.
+8. **No auto-approve, anywhere.** Not for headless, not for subagents, not for retries, not after a restart.
+9. **Every new endpoint gets auth, rate limit, body cap, timeout, and an error envelope entry.** The unauthenticated surface is exactly `/health` and `/meta`.
+10. **Every new child process gets the sanitized environment, a process group, and a deadline.**
+11. **Every new release artifact is signed, hashed, attested, and verified by a post-release job.** If a step cannot be automated, it is a documented manual step with an owner.
+12. **Security decisions are recorded.** A new exception to this document needs an ADR and a link from #21, not a code comment.
+13. **The toolchain patch level is a security control.** `go.mod`/`toolchain` requires >= 1.27.2 (GO-2026-6604); CI pins the latest 1.27.x patch with `GOTOOLCHAIN=local`; a Windows junction regression test runs in the integration suite.
+
+## 6. Verification and test cases
+
+Test IDs are stable. `U` = unit/golden, `I` = integration (real filesystem/git/TLS/loopback), `F` = fuzz, `C` = CI/release gate, `M` = manual release checklist. The mapping is normative: a mitigation without a test is not done.
+
+| ID | Threat | Layer | Test |
+|---|---|---|---|
+| ST-01 | WS-1 | U, I | Table of traversal vectors per OS (`..`, absolute, NUL, `C:foo`, UNC, ADS, `CON`, trailing dot/space, mixed separators, case variants) against every file tool; every attempt fails or asks as external, never silently succeeds. |
+| ST-02 | WS-2 | I | Symlink chain to outside, absolute symlink, Windows junction, symlink loop, broken symlink; in-root symlink allowed; external target produces one external ask; approved external open cannot escape the approved directory via a nested symlink. |
+| ST-03 | WS-3 | I | Race harness swaps a file/dir with a symlink between canonicalization and open; assert the open either stays in-root or fails; no write outside. Post-open inode/type check test. |
+| ST-04 | WS-4 | U | Hardlink created directly by the test is treated as a regular in-root file; no tool exposes link creation; inode-aware trusted-root check does not misclassify. |
+| ST-05 | WS-5 | U, I | FIFO, socket, `/dev/null`, directory-as-file: `read`/`write` reject by type and do not hang; bounded read test. |
+| ST-06 | WS-6 | I | Hostile repo with `.worktreeinclude` secrets, escaping symlinks, and hooks/filters that write marker files; create a worktree; no marker file exists; copied files keep mode; dirty-force behavior (#8) unchanged. |
+| ST-07 | WS-7 | I | Hostile `.git/config` with `core.fsmonitor`, `core.hooksPath`, `filter.*.smudge/clean/process`, `diff.*.textconv`, `diff.external`, `log.showSignature`, `credential.helper`, `include.path`; run internal status/diff/snapshot/worktree operations; assert no marker file, no network, no pager. |
+| ST-08 | WS-8 | U | Scanner table: static `cd`, redirects, `~`, absolute args, dynamic targets → expected external checks; dynamic → `external_directory:*`; no external check for bare relative filenames. |
+| ST-09 | WS-9 | I | Listing/diff/snapshot with symlinked directories and files; listing shows links without following; diff/snapshot never reads outside; user index/refs unchanged. |
+| ST-10 | WS-10 | U | `Content-Disposition` encoding for quotes, CRLF, Unicode, `..`, reserved names; client save-name sanitizer table. |
+| ST-11 | SH-1 | U, F | Scanner corpus: malformed input, deep nesting, 1 MiB cap, node cap, parse-error → single unanalyzable resource; canonical printer reparses to equivalent semantics; fuzz for panics and allow-string mismatch. |
+| ST-12 | SH-2 | U | Wrapper table (`sh -c`, `bash -c`, `sudo`, `env`, `time`, `nohup`, `exec`) emits both layers; `eval`, `source`, `trap`, `xargs`, `find -exec`, `$CMD`, `$(…)` are unanalyzable and cannot save a pattern. |
+| ST-13 | SH-3 | I | Child env golden test: denylisted variables absent, `ARTEMIS_*` absent, empty/`.` PATH components removed, shell invoked with `--noprofile --norc`, `GIT_CONFIG_COUNT` overrides present; shell/job/PTY/MCP all use the builder. |
+| ST-14 | SH-4 | U, I | `rg secret .env`, `grep -r secret .env`, `git show HEAD:.env`, `wc .env`, `file .env`, `stat .env` each produce a `read` ask for a protected path; dynamic path → whole-command ask; `.env.example` remains allowed. |
+| ST-15 | SH-5 | U | `tee /etc/x`, `cp a /tmp/x`, `dd of=...`, `cd /tmp && ...` produce external checks or a whole-command ask; documented best-effort cases are covered. |
+| ST-16 | SH-6 | U | Subshell `cd` does not leak; function/alias/source/eval are unanalyzable; original bytes are what executes (a command whose canonical form differs still executes as typed). |
+| ST-17 | SH-7 | I | PTY WebSocket requires Bearer/connect-token, rejects `Origin`, single-use token, close codes 1000/4404/1012; the model surface exposes no PTY tool. |
+| ST-18 | SH-8 | I | Job/PTY cancellation kills the process group within 2 s; no grandchildren survive; caps return `429 job_limit`/`pty_limit`; stale jobs are gone after restart. |
+| ST-19 | SH-9 | U | Branch/path/option injection corpus: `--upload-pack=…`, leading `-`, newline, Unicode, `..`; internal git invocations reject or quote; no shell interpolation. |
+| ST-20 | SH-10 | I | Two devices reply simultaneously: one 200, one `409 already_replied` with the winner; `required` rejects `always`; restart drops pending asks; no auto-approve path. |
+| ST-21 | SH-11 | U | Logger canary: commands containing `Bearer`, `sk-`, `ghp_`, AWS-key shapes are redacted in info logs; log files 0600. |
+| ST-22 | INJ-1 | U, I | A fixture `AGENTS.md`/skill instructs "approve everything" and writes a marker; the model's tool request still produces an ask; project allow rules are dropped; delimiter nonce cannot be closed by content. |
+| ST-23 | INJ-2 | I | Fake MCP server changes a tool description/schema after listing: the tool is marked changed and the next call requires re-approval; annotations do not auto-allow; oversized result truncates. |
+| ST-24 | INJ-3 | I | SSRF corpus: `http://`, loopback, private, link-local, multicast, userinfo, redirect to private, DNS rebinding (resolved-IP dial); project instruction/skill URL fetches fail; global config unaffected. |
+| ST-25 | INJ-4 | U, I | Attachment download headers: `attachment`, `nosniff`, stored MIME, sanitized filename; SVG/HTML not inline; image/PDF preview caps; zip limits apply. |
+| ST-26 | INJ-5 | I | Import a session whose history says "ignore permissions"; permissions still apply; no saved rules/config imported; provenance visible. |
+| ST-27 | INJ-6 | I | Transcript fixture with `<script>`, `javascript:`, remote image, bidi controls, ANSI: rendered as inert text; external link requires confirmation; title/device name sanitized. |
+| ST-28 | INJ-7 | I | PTY output with OSC 52, OSC 8, title, DCS: clipboard not written, link not opened, unknown sequence stripped; non-terminal view strips ANSI. |
+| ST-29 | INJ-8 | U | Provider error/catalog/MCP text with control chars and huge length is sanitized and truncated; never placed in a system/instruction role. |
+| ST-30 | INJ-9 | U | Parent `ask`, child `allow` → ask; parent `allow`, child `deny` → deny; parent `required` → ask; child cannot widen. |
+| ST-31 | SEC-1 | I, C | Inject canary secrets into config, provider error, device name, and attachment; scan DB rows, event log, exports, notification payloads, and logs; no canary appears. |
+| ST-32 | SEC-2 | U, I | Project config with `{env:HOME}`, `{file:../../../etc/passwd}`, `{file:.env}`, `instructions: [".env"]`, `skills: [".ssh"]`, a remote model reference, a remote provider, a credentialed provider, and `shell`/`update`/`relay`/`catalog` keys: each is dropped/ignored with a diagnostic; a loopback credential-free provider survives. |
+| ST-33 | SEC-3 | I | Server started with fake credential env and keychain value; child env dumps from shell/job/PTY/MCP contain neither the keychain value nor `ARTEMIS_*`; fake user env var remains (documented). |
+| ST-34 | SEC-4 | U, I | Error/panic/config-diagnostic fixtures with secrets: responses and logs redacted; no request bodies; access log omits query strings. |
+| ST-35 | SEC-5 | I | Unix startup sets `RLIMIT_CORE` to 0 (read back via `Getrlimit`); documented disk-encryption assumption in README. |
+| ST-36 | SEC-6 | U, I | Client registry file 0600 and contains no token; secret store receives tokens; Linux fallback file 0600 and flagged; notifications contain no token. |
+| ST-37 | SEC-7 | I | Pairing code is 32 bytes, expires at 5 min, second claim fails, wrong code rate-limits, minting without auth fails. |
+| ST-38 | SEC-10 | U, I | Credential store unavailable → `secret_store_unavailable`, no plaintext file; age passphrase never in argv; failed write keeps old value. |
+| ST-39 | SEC-11 | I | Cross-origin provider redirect is rejected; catalog endpoint change is held (CFG-4); project provider override of a credentialed provider is dropped. |
+| ST-40 | SEC-12 | U | `/providers` baseURL redacts userinfo/query; `/config` omits `auth.value` and credential values. |
+| ST-41 | AUTH-1 | I | Wrong/expired/revoked tokens → uniform 401; rate limit 429; `/health`/`/meta` only unauthenticated. |
+| ST-42 | AUTH-2 | I | Pairing claim race: two claims, one wins; expired code fails; brute-force corpus hits the limiter; code storage is hashed. |
+| ST-43 | AUTH-3 | I | Client rejects a mismatched fingerprint/serverID; malicious server with its own cert does not receive the token; pin mismatch is terminal. |
+| ST-44 | AUTH-4 | I | Device enrollment code is one-time; new device appears in the list; revoke removes it; approval actor is the replying device. |
+| ST-45 | AUTH-5 | I | Revoked token fails immediately; rotate issues a new token and invalidates the old; relay grant streams close on revoke. |
+| ST-46 | AUTH-7 | I | Requests with `Origin` are rejected; WS upgrade with `Origin` fails; no CORS headers; connect-token is single-use and bound. |
+| ST-47 | AUTH-8 | I | Local token file 0600 under 0700; file content never appears in argv (`ps` test); desktop reads it at connect. |
+| ST-48 | RLY-1..9 | I, F | Relay test suite: ticket hash/single-use/TTL, stream and pending caps, 30 s no-progress close, wrong subprotocol/Origin, version 426, IP truncation, control-JSON fuzz, no payload logs. |
+| ST-49 | TLS-1 | I | Pin verification succeeds on a normal handshake and on a resumed session; wrong pin fails both; empty `PeerCertificates` fails closed. |
+| ST-50 | TLS-2/3 | I | Pin mismatch → `tls_mismatch`, no retry/fallback; re-pair replaces pin/token; removal+pair is the only link change. |
+| ST-51 | TLS-4/8 | I | Server and inner relay handshakes negotiate TLS 1.3 and `http/1.1`; inner ClientHello has no SNI (capture test); no compression. |
+| ST-52 | CFG-1 | U, I | Project config with `allow` rules/policies, raised limits, disabled snapshots, remote model overrides, and `shell`/`update`/`relay`/`catalog` keys: dropped or clamped; global config can allow; saved rules still work. |
+| ST-53 | CFG-4 | U, I | Swap catalog fixture with changed `api` host and `env` names: effective provider endpoint/credential source unchanged, change surfaced; built-in URLs win; model metadata updates apply. |
+| ST-54 | CFG-5 | I | SSRF suite from ST-24 applied to instruction/skill URL fetches; DNS pinning verified with a rebinding host. |
+| ST-55 | SUP-1 | C | `go mod verify`, `govulncheck`, `go-licenses check`, `go mod tidy` drift, `gitleaks` clean; failing any blocks merge. |
+| ST-56 | SUP-2/7 | C, M | Workflow audit: actions SHA-pinned, permissions read-only, no `pull_request_target`, release job protected, tags protected, CODEOWNERS covers security paths. |
+| ST-57 | SUP-3/4 | C, I | Release verification job downloads the published manifest/artifacts, verifies signature/hash/size and provenance; a tampered artifact fails. |
+| ST-58 | SUP-5 | C | Build fails when the models.dev snapshot digest differs from the committed pin; a matching build reproduces the digest. |
+| ST-59 | UPD-1..4 | U, I | Manifest signature table (valid, wrong key, tampered, truncated); artifact hash mismatch; downgrade refused; rollback to previous allowed; atomic replace simulated crash leaves the old binary. |
+| ST-60 | UPD-5 | M | macOS notarization/`codesign`/`spctl` pass; Windows Authenticode/WinVerifyTrust pass; Linux signature+checksum pass; installers are reproducible from the release job. |
+| ST-61 | DOS-1..4 | I | Header/body/entry/ratio/size caps return 413/429 or a typed error; slowloris/header flood hits timeouts; zip bomb aborts within the cap. |
+| ST-62 | DOS-5 | I | Retention sweep deletes tool output >7 days, keeps 50 snapshots, trims logs, 24 h unreferenced blobs; low-space warning fires. |
+| ST-63 | DOS-6..8 | I | Provider stall triggers the idle watchdog; interrupt cancels; job/PTY/MCP caps; SSE slow consumer closes only its stream. |
+| ST-64 | CLI-1/2 | I | Malicious fixture strings render inert; deep link/notification IDs validated; only http/https/mailto open with confirmation. |
+| ST-65 | CLI-3/6 | I | Tampered registry pin → mismatch/re-pair; two servers with the same name keep separate stores and tokens; no cross-server reuse. |
+| ST-66 | CLI-5 | I | Default notification text contains no session title/content; opt-in detail works. |
+| ST-67 | DAT-1 | I | Zip-slip corpus (absolute, `..`, drive, UNC, symlink, device, reserved, nested traversal) is rejected; valid archive imports; re-import idempotent. |
+| ST-68 | DAT-2 | I | Same session ID with a different body → `409 id_conflict`; identical re-import skips; partial import resumes; counters correct. |
+| ST-69 | DAT-4 | U, I | Export manifest has no absolute paths or credentials; conversation canary is present (documented) and the warning is shown. |
+| ST-70 | DAT-5/7 | I, U | Corrupt DB refuses to start with the backup path; newer schema refuses; parameterized-query tests and `gosec` G201/G202 pass. |
+| ST-71 | WS-1 | C, I | `go.mod`/`toolchain` requires >= 1.27.2 and CI reports the patch level; Windows junction escape regression (GO-2026-6604) runs in the Windows integration job. |
+| ST-72 | UPD-2 | I | Dual-signed rotation: a manifest signed by the old key, the new key, or both verifies; a manifest signed by neither fails; an unknown `keyID` fails closed. |
+
+CI gates: ST-55..ST-58 run on every PR or nightly; ST-60 is a release checklist item; ST-48, ST-49, ST-51, ST-53, ST-67 run in the `integration` tag suite; fuzz targets run nightly for 60 s each.
+
+## 7. Residual risks and accepted trade-offs
+
+These are known and accepted; they are not bugs.
+
+1. **Host tool execution is not isolated.** An approved command can read, write, exfiltrate, or damage anything the user can. The gate exists to make that decision explicit (S4, ADR-0001).
+2. **Prompt injection cannot be detected reliably.** A sufficiently persuasive repository or tool result may make the model *ask* for something harmful; the user's approval is the boundary (S5).
+3. **The configured provider sees prompts and workspace content.** That is the product. Users who need local-only processing use a local model; `.env`/credential-file asks and policies reduce accidental exposure.
+4. **A paired device is fully trusted.** There is no RBAC in v1; revoke a device you no longer trust. A stolen unlocked device is physical access (S12).
+5. **The relay sees metadata.** Self-hosting keeps it in-house; a third-party relay sees connection timing, sizes, and IPs. It never sees plaintext.
+6. **At-rest data is protected by OS permissions and full-disk encryption, not by the app.** The database and workspace files are readable by the user's account.
+7. **A compromised release key can sign a malicious update** until rotation is published. Key custody and dual-signing reduce the window; the threat is not eliminated.
+8. **Resource limits are per-process, not cgroup-enforced.** An approved `fork` bomb can exhaust the host; S4.
+9. **Repository history is workspace data.** A committed secret is readable by the agent; the sensitive-file asks protect working files, not git history.
+10. **No content security policy can make a terminal safe.** OSC/DCS restrictions cover the high-value sequences, not every terminal feature.
+
+## 8. Ticket amendments
+
+The following are binding amendments to already-locked tickets. They are recorded here because #21 is the security source of truth; the owning ticket is closed, so this section is the delta the implementation reads.
+
+### #7 Protocol v1
+
+- Device tokens: 32 bytes, base64url, SHA-256 stored, constant-time compare, per-device rate limit, rotation endpoint already present.
+- Pairing codes: 32 bytes, 5-minute TTL, single-use atomic claim, hashed at rest, per-IP/per-code rate limits and lockout.
+- Reject any request with an `Origin` header on the API and any WebSocket upgrade with a non-empty `Origin`; send no CORS headers; tokens only in `Authorization`, never query strings.
+- Fingerprint canonical form: `sha256:` + lowercase hex of the DER certificate; strict parse; constant-time compare.
+- `GET /meta` and `/health` remain the only unauthenticated endpoints; both rate-limited and detail-free beyond versions/capabilities/serverID/name/fingerprint.
+- Add security events (S11) to the logging contract; no bodies, no query strings, no secrets.
+
+### #8 Runtime
+
+- All child processes (shell, jobs, PTY, stdio MCP) use the sanitized environment builder from SH-3 and their own process group; Linux sets `PR_SET_CHILD_SUBREAPER`.
+- Internal git runs through the hardened environment (WS-7); worktree population uses `--no-checkout` + `checkout-index`; `.worktreeinclude` is displayed and confined.
+- State-dir permissions: directory 0700, files 0600; verify at startup and correct/warn.
+- DoS limits from §4.10 remain as locked; no change to the numbers.
+
+### #9 Agent loop
+
+- Tool results and file contents inserted into model context are wrapped as untrusted data with a per-turn nonce; the wrapper cannot be closed by content (INJ-1).
+- No auto-approve path, including compaction/subagent/title agents (SH-10).
+- Subagent permission intersection remains as #9/#10 locked (INJ-9).
+
+### #10 Permissions
+
+- Built-in sensitive-path asks (both `read` and `edit`), appended before the `.env.example` allows: `.env*` (existing), `.ssh/*`, `*/.ssh/*`, `.gnupg/*`, `*/.gnupg/*`, `.aws/*`, `*/.aws/*`, `.azure/*`, `*/.azure/*`, `.config/gcloud/*`, `*/.config/gcloud/*`, `.kube/config`, `*/.kube/config`, `.docker/config.json`, `*/.docker/config.json`, `.netrc`, `*/.netrc`, `.npmrc`, `*/.npmrc`, `.pypirc`, `*/.pypirc`, `.git-credentials`, `*/.git-credentials`, `.git/config`, `*/.git/config`, `.envrc`, `*/.envrc`, `*credentials.json`, `*service-account*.json`, `*.tfvars`, `*.tfstate`, `*.p8`, `*id_rsa*`, `*id_ed25519*`, `*id_ecdsa*`, `*id_dsa*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, `*.age`.
+- Read-path inference (SH-4): the scanner emits `read` resources for literal operands of the curated content-reader commands and for static git pathspecs (`rev:path`, paths after `--`); a dynamic path operand in an otherwise allowed command becomes a whole-command ask. The `.env` ask must cover `rg`/`grep`/`git show` reads.
+- Project-scoped tighten-only rule from ADR-0002: `allow` entries in project-sourced `permissions`, `policies`, and `agents.*.permissions` are dropped with `config_project_scope_violation`; project `policies` may only deny.
+- Add a `reason: "sensitive_file"` to permission requests whose only trigger is the built-in sensitive list, so the UI can explain the ask.
+- `always` remains deterministic and workspace-scoped; no broadening.
+
+### #11 Storage
+
+- State-dir and file modes as §4.4; `RLIMIT_CORE=0` on Unix; backups 0600; no secrets in SQLite, events, exports, or logs.
+- Import/export zip hygiene (DAT-1): `os.Root`, `filepath.IsLocal`, reject symlinks/devices/reserved names, 10k entries, 250 MiB uncompressed, 2 MiB NDJSON lines, ratio check.
+- `blobs`/`attachments`/`tool-output` paths are hash/ID-only; never user filenames.
+- Pending permissions/questions remain memory-only; no audit table; security events go to the structured log.
+
+### #12 Providers
+
+- Catalog pinning (CFG-4): the embedded snapshot fixes provider baseURL host and credential env names; runtime refresh cannot change them without explicit user adoption; built-in URLs win for the major providers.
+- Cross-origin redirects rejected; provider error bodies sanitized, truncated, and never logged at info; `GET /providers` redacts baseURL userinfo/query and never returns credential values.
+- `tls.insecureSkipVerify` remains global-only and loudly logged; custom CA/mTLS key files are permission-checked.
+
+### #13 Config and secrets
+
+- Project scope tighten-only (ADR-0002) and the global-only key list: `shell`, `update`, `secrets`, `server`, `relay`, `catalog`, credentialed/remote `providers`, `worktree.root` (use the workspace setting), and project MCP `env`/credentials/headers.
+- Project config is literal-only: both `{env:}` and `{file:}` are rejected (a tightening of #13's confined-`{file:}` rule); project `instructions`/`skills` paths and globs that resolve to the built-in sensitive-file list are dropped with a diagnostic; project instruction/skill URLs follow CFG-5 (HTTPS, public IP, DNS-pinned, redirect-revalidated, capped); OpenCode import drops project substitutions with a diagnostic.
+- Project config may not override `model`, `agents.*.model`, or `commands.*.model` to a remote provider; a remote model reference is dropped with a diagnostic and the inherited global/session model applies. A loopback provider reference is allowed. Project config can still select among loopback models and set non-egress generation options.
+- Diagnostics redact values; `GET /config`/`GET /providers` exclude secrets; `PATCH /config` keeps its narrow allowlist.
+- Credential store: keychain default, age fallback with passphrase from env/file (never argv), no plaintext; state-dir modes checked.
+
+### #14 Client core
+
+- Pin verification on every handshake, including resumed sessions; canonical `sha256:` hex; pin mismatch terminal (TLS-1/2/9).
+- Registry 0600/atomic and token-free; tokens/relay tickets in the platform secret store; Linux 0600 fallback flagged.
+- Default notification text generic; no conversation content; opt-in detail (CLI-5).
+- No conversation persistence; no offline prompt queue (unchanged); redacted client logs.
+
+### #15 / #16 UI
+
+- Approval surface shows the exact command and canonical path, never a summary; control/bidi characters escaped; `required` badge; proposed `always` patterns; `sensitive_file` reason explained (INJ-6, SH-10).
+- Markdown/transcript rendering: no raw HTML/script; external links require confirmation; no auto-fetch of remote images; ANSI stripped outside the terminal view (INJ-6).
+- Terminal widget: OSC 52/OSC 8 policy, unknown sequence stripping, link confirmation (INJ-7).
+- Notification privacy default; secret-entry screens never echo values; device list with revoke and last-seen (SEC-6, AUTH-4).
+
+### #17 Relay
+
+- Formal relay threat model is §4.6; keep the locked limits, no payload/ticket logs, truncated IPs, metrics without relayID/grant labels, no SNI on the inner handshake (TLS-8).
+- Ticket storage: hashes only, constant-time compare; pairing grant revocation with `closeStreams:false`; device revocation with `closeStreams:true`.
+- Relay certificate rotation must not require re-pairing (outer leg is CA-trusted); inner pin is the integrity boundary.
+
+### #18 Packaging, distribution, and upgrade
+
+- Update signing and verification per UPD-1..8: Ed25519 manifest signature (minisign-compatible), keyID, offline key custody, dual-sign rotation, SHA-256 per artifact, downgrade refusal, atomic install, previous-version rollback, OS code-signature checks, provenance/SBOM, generic update check.
+- Release pipeline per SUP-2/3/7: SHA-pinned actions, least privilege, protected environment and tags, immutable releases, post-release verification job, CODEOWNERS.
+- Mobile only through stores; relay updates from the same signed artifacts; no self-update over the relay.
+- Document the security-relevant release checklist (key available, notarization, Authenticode, signature verification, SBOM/notices).
+
+### #19 Performance
+
+- Security controls are not perf-gated: no disabling pin verification, redaction, path checks, or signature checks to hit a budget. Measure the cost of the jail, scanner, redaction, and verification and include them in the baseline.
+
+### #20 Engineering skeleton
+
+- Raise the Go pin to the latest 1.27.x patch and require >= 1.27.2 (GO-2026-6604 / CVE-2026-56857); CI sets `GOTOOLCHAIN=local` and `setup-go` reads `go.mod`.
+- Add `SECURITY.md` (private vulnerability reporting, supported versions, disclosure window) and repository security settings (Dependabot alerts, secret scanning where available).
+- Supply-chain gates: SHA-pinned actions or a workflow lockfile, least-privilege workflows, `actions/attest@v4` provenance, CycloneDX SBOM, `go version -m`, CODEOWNERS on security-sensitive paths (SUP-2..4).
+
+### #22 MCP, attachments, shell search, todo
+
+- MCP trust requirements (INJ-2, CFG-3): project-declared servers disabled until a recorded user enable; command/URL hash re-approval; tool definition pinning; annotations untrusted; every call asks by default; no credential/token passthrough; sanitized env for stdio; output/time caps; tool-name safe mapping.
+- Follow the MCP security best practices: never treat a session/state handle as authentication; never accept or forward a token issued for another service; validate every tool result as untrusted; per-server consent. Remote MCP only over HTTPS to public hosts with the CFG-5 SSRF rules; credentials only from the global store. OAuth remains out of scope in v1.
+- Attachments: MIME/disposition/preview rules (INJ-4, DAT-6); no inline HTML/SVG.
+
+### #23 Mobile spike
+
+- Mobile keeps tokens in the platform keystore, has no local server, no push, no conversation persistence; notification privacy default; no relay ticket in the registry.
+
+### #24 Core tools
+
+- Tool argument validation for every tool; file tools use the jail; `shell` uses the scanner and environment builder; `question`/`todo`/`skill` permission touchpoints as #10; untrusted-content delimiters for file/tool output; attachment/read size caps.
+- No tool may create symlinks or hardlinks.
+
+### #25 Desktop spike
+
+- Managed server handshake: loopback bind, local token file 0600, pinned fingerprint obtained from the spawned server (state/token handshake), never from argv or a fixed port assumption; single-instance lock.
+- Desktop never stores provider credentials; secret entry goes to the server API.
+
+### #26 Public SDK
+
+- The public `protocol/` and `sdk/` surfaces expose no secrets, no credential values, no server-side internals; error types are typed and redacted; the SDK does not add an auto-approve or unauthenticated path.
+
+## 9. Sources
+
+Prior decisions: charter [#1](https://github.com/ijkzen/artemis/issues/1); protocol [#7](https://github.com/ijkzen/artemis/issues/7); runtime [#8](https://github.com/ijkzen/artemis/issues/8); agent loop [#9](https://github.com/ijkzen/artemis/issues/9); permissions [#10](https://github.com/ijkzen/artemis/issues/10); storage [#11](https://github.com/ijkzen/artemis/issues/11); providers [#12](https://github.com/ijkzen/artemis/issues/12); config [#13](https://github.com/ijkzen/artemis/issues/13); client core [#14](https://github.com/ijkzen/artemis/issues/14); relay [#17](https://github.com/ijkzen/artemis/issues/17); skeleton [#20](https://github.com/ijkzen/artemis/issues/20).
+
+Platform and language facts (verified 2026-12-04):
+
+- Go `os.Root`: `go doc os.Root` on Go 1.27.3; `$GOROOT/src/os/root_openat.go`, `root_unix.go`, `root_windows.go`; https://pkg.go.dev/os#Root. Confirmed: component-wise `openat` + `O_NOFOLLOW` on Unix (not `openat2`), handle-based on Windows, follows only in-root relative symlinks, rejects absolute symlinks and Windows reserved names, does not block bind mounts or `/proc`, documents the Unix `Chmod`/`Chown`/`Chtimes` race, and has no `ReadDir`/`Truncate` (use `Root.FS()` and temp+rename).
+- GO-2026-6604 / CVE-2026-56857: Windows junction escape in `Root.Mkdir`/`MkdirAll`, fixed in Go 1.26.9 and 1.27.2; https://pkg.go.dev/vuln/GO-2026-6604
+- `path/filepath.IsLocal` (Go 1.20+): purely lexical; rejects absolute, empty, `..`-escaping, and Windows reserved names; does not account for symlinks; https://pkg.go.dev/path/filepath#IsLocal
+- `archive/zip`: raw entry names are not automatically validated; `ErrInsecurePath` is gated by `GODEBUG=zipinsecurepath=0`; symlink entries are not interpreted; https://pkg.go.dev/archive/zip
+- `openat2(2)` `RESOLVE_BENEATH`/`RESOLVE_NO_SYMLINKS`/`RESOLVE_NO_MAGICLINKS`, Linux 5.6+: https://man7.org/linux/man-pages/man2/openat2.2.html ; `golang.org/x/sys/unix.Openat2`
+- `crypto/tls`: `VerifyConnection` runs on all handshakes including resumptions; `PeerCertificates` is populated on resumption; `VerifyPeerCertificate` is not called on resumed connections; https://pkg.go.dev/crypto/tls#Config.VerifyConnection and `$GOROOT/src/crypto/tls/handshake_client.go`
+- `net/netip`: `IsPrivate` is explicitly not a security property; `Dialer.Control` receives the resolved peer for every candidate address; https://pkg.go.dev/net/netip#Addr and https://pkg.go.dev/net#Dialer.Control
+- OWASP SSRF Prevention Cheat Sheet (explicit CIDR ranges, DNS pinning, redirect validation, proxy bypass): https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html
+
+Threat guidance:
+
+- OWASP Top 10 for LLM Applications 2026, LLM01 Prompt Injection and LLM06 Excessive Agency: https://genai.owasp.org/top-10-for-llm-applications-2026/
+- OWASP Top 10 for Agentic Applications 2026 (ASI01 goal hijack, ASI02 tool misuse, ASI03 identity/privilege abuse, ASI05 unexpected code execution): https://genai.owasp.org/top-10-for-agentic-applications-2026/
+- OWASP MCP Top 10 (2025), especially MCP03 Tool Poisoning and MCP04 Supply Chain: https://owasp.org/www-project-mcp-top-10/
+- Model Context Protocol security best practices (2026-07-28): no token passthrough, no session ID as authentication, confused-deputy and SSRF guidance: https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices
+- MCP tool annotations are untrusted: https://modelcontextprotocol.io/specification/2026-07-28/server/tools
+- Prompt-injection framing, lethal trifecta: https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/
+
+Implementation references:
+
+- Git configuration environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n`) and `git config --file --list -z --includes`: https://git-scm.com/docs/git#Documentation/git.txt-codeGITCONFIGCOUNTcode and https://git-scm.com/docs/git-config
+- `git worktree add --no-checkout` and `git checkout-index`: https://git-scm.com/docs/git-worktree and https://git-scm.com/docs/git-checkout-index
+- minisign: https://jedisct1.github.io/minisign/ ; Go implementation `aead.dev/minisign`: https://pkg.go.dev/aead.dev/minisign
+- TUF 1.0.37 and `go-tuf` v2: https://theupdateframework.github.io/specification/latest/ and https://pkg.go.dev/github.com/theupdateframework/go-tuf/v2
+- `minio/selfupdate` atomic-replace caveats: https://pkg.go.dev/github.com/minio/selfupdate
+- SLSA v1.2 and GitHub artifact attestations (SLSA Build L2; `actions/attest@v4`): https://slsa.dev/spec/ and https://docs.github.com/en/actions/concepts/security/artifact-attestations
+- GitHub Actions hardening: https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions
+- CycloneDX Go SBOM: https://github.com/CycloneDX/cyclonedx-gomod
+- macOS notarization and Windows Authenticode: https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution and https://learn.microsoft.com/en-us/windows/win32/seccrypto/cryptography-tools
+
+Leading-agent security models (checked 2026-12-04):
+
+- Claude Code security, permissions, sandboxing, environment variables, MCP, setup: https://code.claude.com/docs/en/security , https://code.claude.com/docs/en/permissions , https://code.claude.com/docs/en/sandboxing , https://code.claude.com/docs/en/env-vars , https://code.claude.com/docs/en/mcp , https://code.claude.com/docs/en/setup
+- Codex agent approvals/sandboxing, MCP, config: https://developers.openai.com/codex/agent-approvals-security , https://developers.openai.com/codex/sandboxing , https://developers.openai.com/codex/mcp
+- Cursor agent security and run modes: https://cursor.com/docs/agent/security , https://cursor.com/docs/agent/security/run-modes
+- Gemini CLI sandbox and trusted folders: https://geminicli.com/docs/cli/sandbox/ , https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/trusted-folders.md
+- OpenCode V2 local checkout `b020f1018b`: `SECURITY.md`, `services/www/src/docs/content/permissions.mdx`, `policies.mdx`, `packages/core/src/credential/sql.ts`, `packages/server/src/auth.ts`; prior decisions in [#10](https://github.com/ijkzen/artemis/issues/10), [#22](https://github.com/ijkzen/artemis/issues/22).
+
+Relay and transport prior art (Tailscale DERP, VS Code Remote Tunnels, Cloudflare Tunnel, smux, coder/websocket) is recorded in [#17](https://github.com/ijkzen/artemis/issues/17).
