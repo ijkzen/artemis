@@ -6,8 +6,9 @@ package protocol
 const (
 	// ProtocolVersion is the major.minor wire protocol version.
 	ProtocolVersion = "1.0"
-	// MinimumClientVersion is the oldest client allowed to connect.
-	MinimumClientVersion = "0.0.0"
+	// MinClientVersion is the oldest client allowed to connect. It is the
+	// minimum client version reported by GET /meta as minClientVersion.
+	MinClientVersion = "0.0.0"
 	// EventSchemaVersion is the version of the durable event schema.
 	EventSchemaVersion int64 = 1
 )

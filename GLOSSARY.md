@@ -86,6 +86,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Release channel**: The release stream a client follows: `stable` (production-quality, OS-signed) or `beta` (opt-in previews, possibly unsigned).
 - **Build number**: A monotonically increasing integer identifying one build to the app stores; it is independent of the marketing version.
 - **Server**: `artemisd`, the resident process that owns workspaces, sessions, the agent runtime, storage, and local tool execution.
+- **Capability**: An optional protocol feature a server advertises in `GET /meta`; a client checks the capability before calling endpoints that depend on it.
 - **Managed server**: A local server instance that the desktop client starts, supervises, and attaches to over loopback using the local token; distinct from a manually started local server and from a remote server.
 - **Embedded server**: A server instance running in-process inside a Go program through the SDK; distinct from a managed server and from a manually started or remote server.
 - **SDK**: The supported Go packages for driving a server programmatically and for embedding a server in-process; the stable programmatic surface for callers that are not the Artemis clients.

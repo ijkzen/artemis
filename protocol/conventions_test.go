@@ -1,6 +1,7 @@
 package protocol_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ijkzen/artemis/protocol"
@@ -12,11 +13,39 @@ func TestProtocolVersionContract(t *testing.T) {
 	if got, want := protocol.ProtocolVersion, "1.0"; got != want {
 		t.Errorf("ProtocolVersion = %q, want %q", got, want)
 	}
-	if got, want := protocol.MinimumClientVersion, "0.0.0"; got != want {
-		t.Errorf("MinimumClientVersion = %q, want %q", got, want)
+	if got, want := protocol.MinClientVersion, "0.0.0"; got != want {
+		t.Errorf("MinClientVersion = %q, want %q", got, want)
 	}
 	if got, want := protocol.EventSchemaVersion, int64(1); got != want {
 		t.Errorf("EventSchemaVersion = %d, want %d", got, want)
+	}
+}
+
+func TestValidFingerprint(t *testing.T) {
+	t.Parallel()
+
+	valid := []string{
+		"sha256:" + strings.Repeat("0", 64),
+		"sha256:" + strings.Repeat("abcdef0123456789", 4),
+	}
+	for _, fingerprint := range valid {
+		if !protocol.ValidFingerprint(fingerprint) {
+			t.Errorf("ValidFingerprint(%q) = false, want true", fingerprint)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"sha256:",
+		"sha256:" + strings.Repeat("0", 63),
+		"sha256:" + strings.Repeat("0", 65),
+		"sha256:" + strings.Repeat("A", 64),
+		strings.Repeat("0", 64),
+	}
+	for _, fingerprint := range invalid {
+		if protocol.ValidFingerprint(fingerprint) {
+			t.Errorf("ValidFingerprint(%q) = true, want false", fingerprint)
+		}
 	}
 }
 

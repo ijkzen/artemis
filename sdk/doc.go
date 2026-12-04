@@ -1,6 +1,7 @@
 // Package sdk is the public Go client facade for Artemis.
 //
-// It wraps the generated protocol client and clientkit with a curated,
-// stability-promised API. Generated types and Client.API() are low-level and
-// carry no stability promise. See ADR-0008.
+// The facade is curated and stability-promised; it is built on the generated
+// protocol client and the shared client transport in clientkit. Generated
+// types and Client.API() are low-level and carry no stability promise. See
+// ADR-0008.
 package sdk

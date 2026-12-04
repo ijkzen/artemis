@@ -31,6 +31,22 @@ linters:
               desc: "clientcore must not import the mobile UI"
             - pkg: github.com/ijkzen/mygo
               desc: "clientcore must not import MyGo"
+        clientkit-no-upward:
+          files:
+            - "**/internal/clientkit/**"
+          deny:
+            - pkg: github.com/ijkzen/artemis/internal/clientcore
+              desc: "clientkit is the lower layer and must not depend on clientcore"
+            - pkg: github.com/ijkzen/artemis/internal/daemon
+              desc: "clientkit must not depend on the server"
+            - pkg: github.com/ijkzen/artemis/internal/ui
+              desc: "clientkit must not import the desktop UI"
+            - pkg: github.com/ijkzen/artemis/internal/mobileui
+              desc: "clientkit must not import the mobile UI"
+            - pkg: github.com/ijkzen/artemis/sdk
+              desc: "clientkit must not depend on the public SDK"
+            - pkg: github.com/ijkzen/mygo
+              desc: "clientkit must not import MyGo"
         internal-no-sdk:
           files:
             - "**/internal/**"
@@ -53,6 +69,14 @@ linters:
               desc: "the SDK must not import the mobile UI"
             - pkg: github.com/ijkzen/mygo
               desc: "the SDK must not import MyGo"
+        sdk-client-facade:
+          files:
+            - "**/sdk/*.go"
+          deny:
+            - pkg: github.com/ijkzen/artemis/internal/clientcore
+              desc: "the client facade uses clientkit, not the stateful clientcore"
+            - pkg: github.com/ijkzen/artemis/internal/daemon
+              desc: "the client facade must not depend on the server"
 
 issues:
   max-issues-per-linter: 0

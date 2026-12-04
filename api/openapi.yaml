@@ -28,7 +28,6 @@ paths:
       operationId: getHealth
       summary: Liveness probe
       description: Unauthenticated. Returns `ok` when the process can serve requests.
-      security: []
       responses:
         "200":
           description: The server is healthy.
@@ -43,7 +42,6 @@ paths:
       description: |
         Unauthenticated. Clients read this before any authenticated call to
         check the protocol major and the capabilities they require.
-      security: []
       responses:
         "200":
           description: Protocol version, minimum client version, event schema version, capabilities, server version, and TLS fingerprint.
@@ -52,11 +50,6 @@ paths:
               schema:
                 $ref: "#/components/schemas/Meta"
 components:
-  securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      description: Opaque 32-byte device token. Only `/health` and `/meta` are unauthenticated.
   responses:
     Error:
       description: Error envelope.
@@ -67,7 +60,7 @@ components:
   schemas:
     Health:
       type: object
-      additionalProperties: false
+      additionalProperties: true
       required:
         - status
       properties:
@@ -77,10 +70,10 @@ components:
             - ok
     Meta:
       type: object
-      additionalProperties: false
+      additionalProperties: true
       required:
         - protocolVersion
-        - minimumClientVersion
+        - minClientVersion
         - eventSchemaVersion
         - capabilities
         - serverVersion
@@ -89,7 +82,7 @@ components:
         protocolVersion:
           type: string
           description: Protocol major and minor, for example `1.0`.
-        minimumClientVersion:
+        minClientVersion:
           type: string
           description: Oldest client version allowed to connect.
         eventSchemaVersion:
@@ -116,7 +109,7 @@ components:
       pattern: "^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     ErrorBody:
       type: object
-      additionalProperties: false
+      additionalProperties: true
       required:
         - type
         - code
@@ -145,7 +138,7 @@ components:
           description: Optional structured details. Never contains secrets.
     Error:
       type: object
-      additionalProperties: false
+      additionalProperties: true
       required:
         - error
       properties:
@@ -153,7 +146,7 @@ components:
           $ref: "#/components/schemas/ErrorBody"
     DurableEventMeta:
       type: object
-      additionalProperties: false
+      additionalProperties: true
       required:
         - aggregateID
         - seq

@@ -4,11 +4,13 @@ package protocol
 
 import (
 	"github.com/go-faster/errors"
+	"github.com/go-faster/jx"
 )
 
 // Ref: #/components/schemas/Health
 type Health struct {
-	Status HealthStatus `json:"status"`
+	Status          HealthStatus `json:"status"`
+	AdditionalProps HealthAdditional
 }
 
 // GetStatus returns the value of Status.
@@ -16,9 +18,30 @@ func (s *Health) GetStatus() HealthStatus {
 	return s.Status
 }
 
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Health) GetAdditionalProps() HealthAdditional {
+	return s.AdditionalProps
+}
+
 // SetStatus sets the value of Status.
 func (s *Health) SetStatus(val HealthStatus) {
 	s.Status = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Health) SetAdditionalProps(val HealthAdditional) {
+	s.AdditionalProps = val
+}
+
+type HealthAdditional map[string]jx.Raw
+
+func (s *HealthAdditional) init() HealthAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
 }
 
 type HealthStatus string
@@ -60,7 +83,7 @@ type Meta struct {
 	// Protocol major and minor, for example `1.0`.
 	ProtocolVersion string `json:"protocolVersion"`
 	// Oldest client version allowed to connect.
-	MinimumClientVersion string `json:"minimumClientVersion"`
+	MinClientVersion string `json:"minClientVersion"`
 	// Version of the durable event schema.
 	EventSchemaVersion int64 `json:"eventSchemaVersion"`
 	// Optional protocol capabilities this server implements.
@@ -68,7 +91,8 @@ type Meta struct {
 	// Human-readable server build version.
 	ServerVersion string `json:"serverVersion"`
 	// SHA-256 fingerprint of the server TLS certificate.
-	Fingerprint string `json:"fingerprint"`
+	Fingerprint     string `json:"fingerprint"`
+	AdditionalProps MetaAdditional
 }
 
 // GetProtocolVersion returns the value of ProtocolVersion.
@@ -76,9 +100,9 @@ func (s *Meta) GetProtocolVersion() string {
 	return s.ProtocolVersion
 }
 
-// GetMinimumClientVersion returns the value of MinimumClientVersion.
-func (s *Meta) GetMinimumClientVersion() string {
-	return s.MinimumClientVersion
+// GetMinClientVersion returns the value of MinClientVersion.
+func (s *Meta) GetMinClientVersion() string {
+	return s.MinClientVersion
 }
 
 // GetEventSchemaVersion returns the value of EventSchemaVersion.
@@ -101,14 +125,19 @@ func (s *Meta) GetFingerprint() string {
 	return s.Fingerprint
 }
 
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Meta) GetAdditionalProps() MetaAdditional {
+	return s.AdditionalProps
+}
+
 // SetProtocolVersion sets the value of ProtocolVersion.
 func (s *Meta) SetProtocolVersion(val string) {
 	s.ProtocolVersion = val
 }
 
-// SetMinimumClientVersion sets the value of MinimumClientVersion.
-func (s *Meta) SetMinimumClientVersion(val string) {
-	s.MinimumClientVersion = val
+// SetMinClientVersion sets the value of MinClientVersion.
+func (s *Meta) SetMinClientVersion(val string) {
+	s.MinClientVersion = val
 }
 
 // SetEventSchemaVersion sets the value of EventSchemaVersion.
@@ -129,4 +158,20 @@ func (s *Meta) SetServerVersion(val string) {
 // SetFingerprint sets the value of Fingerprint.
 func (s *Meta) SetFingerprint(val string) {
 	s.Fingerprint = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Meta) SetAdditionalProps(val MetaAdditional) {
+	s.AdditionalProps = val
+}
+
+type MetaAdditional map[string]jx.Raw
+
+func (s *MetaAdditional) init() MetaAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
 }

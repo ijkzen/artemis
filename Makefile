@@ -74,7 +74,7 @@ build:
 	@mkdir -p $(BIN)
 	@for binary in $(BINARIES); do \
 		echo "building $(BIN)/$$binary"; \
-		$(GO) build -trimpath -o "$(BIN)/$$binary" ./cmd/$$binary || exit 1; \
+		CGO_ENABLED=0 $(GO) build -trimpath -o "$(BIN)/$$binary" ./cmd/$$binary || exit 1; \
 	done
 
 licenses:
