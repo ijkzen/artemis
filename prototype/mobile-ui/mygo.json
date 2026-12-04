@@ -1,0 +1,9 @@
+{
+  "name": "Artemis Mobile UI Spike",
+  "identifier": "dev.artemis.mobileui",
+  "version": "0.0.1",
+  "urlSchemes": ["artemis", "artemis-spike"],
+  "ios": {
+    "orientations": ["portrait"]
+  }
+}
