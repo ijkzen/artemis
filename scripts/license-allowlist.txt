@@ -1,0 +1,32 @@
+# Modules approved for Artemis's linked build graph.
+#
+# Format: module path <whitespace> SPDX license.
+# scripts/check-licenses.sh checks every module linked into the three binaries,
+# the SDK, and the protocol package. Add a module only after reviewing its
+# license; changing a pinned version requires the same review.
+github.com/cespare/xxhash/v2 MIT
+github.com/dlclark/regexp2/v2 MIT
+github.com/fatih/color MIT
+github.com/go-faster/errors BSD-3-Clause
+github.com/go-faster/jx MIT
+github.com/go-faster/yaml Apache-2.0
+github.com/go-logr/logr Apache-2.0
+github.com/go-logr/stdr Apache-2.0
+github.com/google/uuid BSD-3-Clause
+github.com/mattn/go-colorable MIT
+github.com/mattn/go-isatty MIT
+github.com/ogen-go/ogen Apache-2.0
+github.com/segmentio/asm MIT
+github.com/shopspring/decimal MIT
+go.opentelemetry.io/auto/sdk Apache-2.0
+go.opentelemetry.io/otel Apache-2.0
+go.opentelemetry.io/otel/log Apache-2.0
+go.opentelemetry.io/otel/metric Apache-2.0
+go.opentelemetry.io/otel/trace Apache-2.0
+go.uber.org/multierr MIT
+go.uber.org/zap MIT
+golang.org/x/exp BSD-3-Clause
+golang.org/x/net BSD-3-Clause
+golang.org/x/sync BSD-3-Clause
+golang.org/x/sys BSD-3-Clause
+golang.org/x/text BSD-3-Clause

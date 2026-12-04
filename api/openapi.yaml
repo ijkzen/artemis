@@ -1,0 +1,197 @@
+openapi: 3.1.0
+info:
+  title: Artemis Server API
+  version: 1.0.0
+  description: |
+    Artemis protocol v1. This document is the source of truth for the wire
+    schema; `protocol/` is generated from it with ogen and must never be edited
+    by hand.
+
+    Conventions:
+    - JSON properties are camelCase.
+    - Timestamps are Unix milliseconds in a signed 64-bit integer.
+    - Identifiers are prefixed UUIDv7 strings (`ws_`, `ses_`, `msg_`, `evt_`,
+      `per_`, `call_`, `qst_`, `job_`, `pty_`, `att_`, `dev_`, `rule_`,
+      `todo_`). Identifiers are not secrets.
+    - Lists use opaque cursors. The default page size is 50 and the maximum is
+      200.
+    - Errors use the `Error` envelope with an HTTP status chosen from 400, 401,
+      403, 404, 409, 413, 426, 429, 500, or 503.
+    - `GET /events` is a volatile global feed, not the durable ledger. Durable
+      events are replayed from `GET /sessions/{id}/log`.
+    - Unknown event types and unknown fields are ignored by clients.
+servers:
+  - url: /
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Liveness probe
+      description: Unauthenticated. Returns `ok` when the process can serve requests.
+      security: []
+      responses:
+        "200":
+          description: The server is healthy.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /meta:
+    get:
+      operationId: getMeta
+      summary: Server identity and protocol metadata
+      description: |
+        Unauthenticated. Clients read this before any authenticated call to
+        check the protocol major and the capabilities they require.
+      security: []
+      responses:
+        "200":
+          description: Protocol version, minimum client version, event schema version, capabilities, server version, and TLS fingerprint.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Meta"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Opaque 32-byte device token. Only `/health` and `/meta` are unauthenticated.
+  responses:
+    Error:
+      description: Error envelope.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Health:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+    Meta:
+      type: object
+      additionalProperties: false
+      required:
+        - protocolVersion
+        - minimumClientVersion
+        - eventSchemaVersion
+        - capabilities
+        - serverVersion
+        - fingerprint
+      properties:
+        protocolVersion:
+          type: string
+          description: Protocol major and minor, for example `1.0`.
+        minimumClientVersion:
+          type: string
+          description: Oldest client version allowed to connect.
+        eventSchemaVersion:
+          type: integer
+          format: int64
+          description: Version of the durable event schema.
+        capabilities:
+          type: array
+          description: Optional protocol capabilities this server implements.
+          items:
+            type: string
+        serverVersion:
+          type: string
+          description: Human-readable server build version.
+        fingerprint:
+          type: string
+          description: SHA-256 fingerprint of the server TLS certificate.
+          pattern: "^sha256:[0-9a-f]{64}$"
+    ID:
+      type: string
+      description: |
+        Prefixed UUIDv7 identifier. The prefix names the aggregate; the UUID
+        carries a 48-bit Unix millisecond timestamp and version 7.
+      pattern: "^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    ErrorBody:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - code
+        - message
+      properties:
+        type:
+          type: string
+          description: Stable error family, for example `invalid_request`.
+        code:
+          type: string
+          description: Stable machine-readable code, for example `id_conflict`.
+        message:
+          type: string
+          description: Human-readable, redacted description.
+        status:
+          type: integer
+          format: int32
+          description: HTTP status, when the error crosses the wire.
+        retryAfterMs:
+          type: integer
+          format: int64
+          description: Milliseconds to wait before retrying, when retryable.
+        details:
+          type: object
+          additionalProperties: true
+          description: Optional structured details. Never contains secrets.
+    Error:
+      type: object
+      additionalProperties: false
+      required:
+        - error
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+    DurableEventMeta:
+      type: object
+      additionalProperties: false
+      required:
+        - aggregateID
+        - seq
+        - version
+      properties:
+        aggregateID:
+          $ref: "#/components/schemas/ID"
+        seq:
+          type: integer
+          format: int64
+          description: Monotonic per-session sequence number.
+        version:
+          type: integer
+          format: int64
+          description: Shape version for the event type. A version is never reused for a different shape.
+    EventEnvelope:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - created
+        - type
+        - data
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        created:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+        type:
+          type: string
+          description: Event type, dispatched with `version` by durable consumers.
+        data:
+          description: Event payload. Unknown fields are ignored.
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        durable:
+          $ref: "#/components/schemas/DurableEventMeta"

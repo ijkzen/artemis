@@ -1,0 +1,59 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  enable:
+    - depguard
+  exclusions:
+    generated: lax
+  settings:
+    depguard:
+      # The dependency rule is UI -> clientcore -> protocol. Each rule denies
+      # only the edges that must never exist, so a package may add legitimate
+      # imports without an allow-list edit.
+      rules:
+        ui-no-protocol:
+          files:
+            - "**/internal/ui/**"
+            - "**/internal/mobileui/**"
+          deny:
+            - pkg: github.com/ijkzen/artemis/protocol
+              desc: "UI reaches protocol through clientcore, not directly (ADR-0007)"
+        clientcore-no-ui:
+          files:
+            - "**/internal/clientcore/**"
+          deny:
+            - pkg: github.com/ijkzen/artemis/internal/ui
+              desc: "clientcore must not import the desktop UI"
+            - pkg: github.com/ijkzen/artemis/internal/mobileui
+              desc: "clientcore must not import the mobile UI"
+            - pkg: github.com/ijkzen/mygo
+              desc: "clientcore must not import MyGo"
+        internal-no-sdk:
+          files:
+            - "**/internal/**"
+          deny:
+            - pkg: github.com/ijkzen/artemis/sdk
+              desc: "internal packages must not depend on the public SDK"
+        protocol-no-internal:
+          files:
+            - "**/protocol/**"
+          deny:
+            - pkg: github.com/ijkzen/artemis/internal
+              desc: "the public protocol package must not import internal packages"
+        sdk-no-ui:
+          files:
+            - "**/sdk/**"
+          deny:
+            - pkg: github.com/ijkzen/artemis/internal/ui
+              desc: "the SDK must not import the UI"
+            - pkg: github.com/ijkzen/artemis/internal/mobileui
+              desc: "the SDK must not import the mobile UI"
+            - pkg: github.com/ijkzen/mygo
+              desc: "the SDK must not import MyGo"
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
