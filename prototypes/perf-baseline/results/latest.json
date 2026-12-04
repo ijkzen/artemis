@@ -1,0 +1,372 @@
+{
+  "generated": "2026-12-04T16:57:04.124687+08:00",
+  "machine": {
+    "cpu": "Apple M4 Pro",
+    "cpus": "12",
+    "goarch": "arm64",
+    "goos": "darwin",
+    "goversion": "go1.27.3",
+    "mem_bytes": "51539607552",
+    "os_version": "15.8.4",
+    "uname": "Darwin 24.6.0"
+  },
+  "binaries_bytes": {
+    "loadgen": 6337122,
+    "ptytest": 2701698,
+    "simclient": 13186450,
+    "simserver": 6302770,
+    "unstripped-simclient": 19181730,
+    "unstripped-simserver": 9350018
+  },
+  "measurements": [
+    {
+      "name": "server.startup_ms",
+      "unit": "ms",
+      "samples": [
+        283.762,
+        7.559,
+        7.093,
+        5.522,
+        9.425
+      ],
+      "median": 7.559,
+      "min": 5.522,
+      "max": 283.762,
+      "note": "process start to LISTENING"
+    },
+    {
+      "name": "server.idle_rss_mib",
+      "unit": "MiB",
+      "samples": [
+        8.1875
+      ],
+      "median": 8.1875,
+      "min": 8.1875,
+      "max": 8.1875,
+      "note": "5 samples, median"
+    },
+    {
+      "name": "server.idle_cpu_pct",
+      "unit": "%",
+      "samples": [
+        0
+      ],
+      "median": 0,
+      "min": 0,
+      "max": 0,
+      "note": "8s cputime delta; ps resolution 10ms"
+    },
+    {
+      "name": "server.session_bytes",
+      "unit": "B",
+      "samples": [
+        27910.144
+      ],
+      "median": 27910.144,
+      "min": 27910.144,
+      "max": 27910.144,
+      "note": "per session, 100 events x 200 B"
+    },
+    {
+      "name": "server.empty_session_bytes",
+      "unit": "B",
+      "samples": [
+        183.5008
+      ],
+      "median": 183.5008,
+      "min": 183.5008,
+      "max": 183.5008,
+      "note": "per session, no events"
+    },
+    {
+      "name": "server.sse_conn_bytes",
+      "unit": "B",
+      "samples": [
+        34111.488
+      ],
+      "median": 34111.488,
+      "min": 34111.488,
+      "max": 34111.488,
+      "note": "500 idle SSE connections"
+    },
+    {
+      "name": "loadgen.sse_conn_bytes",
+      "unit": "B",
+      "samples": [
+        74598.09218436874
+      ],
+      "median": 74598.09218436874,
+      "min": 74598.09218436874,
+      "max": 74598.09218436874,
+      "note": "headless client, 500 idle SSE connections"
+    },
+    {
+      "name": "server.stream_cpu_pct_1conn",
+      "unit": "%",
+      "samples": [
+        0.7496097304986081
+      ],
+      "median": 0.7496097304986081,
+      "min": 0.7496097304986081,
+      "max": 0.7496097304986081,
+      "note": "50 events/s, 48 B events"
+    },
+    {
+      "name": "server.stream_us_per_event_1conn",
+      "unit": "us",
+      "samples": [
+        149.92194609972162
+      ],
+      "median": 149.92194609972162,
+      "min": 149.92194609972162,
+      "max": 149.92194609972162,
+      "note": "50 events/s"
+    },
+    {
+      "name": "server.stream_cpu_pct_20conn",
+      "unit": "%",
+      "samples": [
+        2.622725864236627
+      ],
+      "median": 2.622725864236627,
+      "min": 2.622725864236627,
+      "max": 2.622725864236627,
+      "note": "1000 events/s aggregate"
+    },
+    {
+      "name": "server.stream_us_per_event_20conn",
+      "unit": "us",
+      "samples": [
+        26.227258642366273
+      ],
+      "median": 26.227258642366273,
+      "min": 26.227258642366273,
+      "max": 26.227258642366273,
+      "note": "1000 events/s aggregate"
+    },
+    {
+      "name": "client.startup_ms",
+      "unit": "ms",
+      "samples": [
+        241.996,
+        130.593,
+        118.442,
+        116.326,
+        120.578
+      ],
+      "median": 120.578,
+      "min": 116.326,
+      "max": 241.996,
+      "note": "exec to first native frame"
+    },
+    {
+      "name": "client.blank_rss_mib",
+      "unit": "MiB",
+      "samples": [
+        79.53125
+      ],
+      "median": 79.53125,
+      "min": 79.53125,
+      "max": 79.53125,
+      "note": "window only, no network"
+    },
+    {
+      "name": "client.blank_cpu_pct",
+      "unit": "%",
+      "samples": [
+        0
+      ],
+      "median": 0,
+      "min": 0,
+      "max": 0,
+      "note": "idle window, 8s"
+    },
+    {
+      "name": "client.idle_rss_mib",
+      "unit": "MiB",
+      "samples": [
+        80.265625
+      ],
+      "median": 80.265625,
+      "min": 80.265625,
+      "max": 80.265625,
+      "note": "window + global SSE heartbeat"
+    },
+    {
+      "name": "client.idle_cpu_pct",
+      "unit": "%",
+      "samples": [
+        0.12490378764283497
+      ],
+      "median": 0.12490378764283497,
+      "min": 0.12490378764283497,
+      "max": 0.12490378764283497,
+      "note": "idle window, 8s"
+    },
+    {
+      "name": "client.stream_rss_mib",
+      "unit": "MiB",
+      "samples": [
+        96.90625
+      ],
+      "median": 96.90625,
+      "min": 96.90625,
+      "max": 96.90625,
+      "note": "50 tokens/s markdown stream"
+    },
+    {
+      "name": "client.stream_cpu_pct",
+      "unit": "%",
+      "samples": [
+        21.984729431669585
+      ],
+      "median": 21.984729431669585,
+      "min": 21.984729431669585,
+      "max": 21.984729431669585,
+      "note": "50 tokens/s markdown stream, 8s"
+    },
+    {
+      "name": "client.stream_plain_rss_mib",
+      "unit": "MiB",
+      "samples": [
+        99.21875
+      ],
+      "median": 99.21875,
+      "min": 99.21875,
+      "max": 99.21875,
+      "note": "50 tokens/s markdown stream"
+    },
+    {
+      "name": "client.stream_plain_cpu_pct",
+      "unit": "%",
+      "samples": [
+        16.23889792220959
+      ],
+      "median": 16.23889792220959,
+      "min": 16.23889792220959,
+      "max": 16.23889792220959,
+      "note": "8s sample after settle"
+    },
+    {
+      "name": "client.stream_atonce_rss_mib",
+      "unit": "MiB",
+      "samples": [
+        91.609375
+      ],
+      "median": 91.609375,
+      "min": 91.609375,
+      "max": 91.609375,
+      "note": "50 tokens/s markdown stream"
+    },
+    {
+      "name": "client.stream_atonce_cpu_pct",
+      "unit": "%",
+      "samples": [
+        10.120000772748266
+      ],
+      "median": 10.120000772748266,
+      "min": 10.120000772748266,
+      "max": 10.120000772748266,
+      "note": "8s sample after settle"
+    },
+    {
+      "name": "client.stream_coalesced_rss_mib",
+      "unit": "MiB",
+      "samples": [
+        97.109375
+      ],
+      "median": 97.109375,
+      "min": 97.109375,
+      "max": 97.109375,
+      "note": "50 tokens/s markdown stream"
+    },
+    {
+      "name": "client.stream_coalesced_cpu_pct",
+      "unit": "%",
+      "samples": [
+        22.110848482089402
+      ],
+      "median": 22.110848482089402,
+      "min": 22.110848482089402,
+      "max": 22.110848482089402,
+      "note": "8s sample after settle"
+    },
+    {
+      "name": "client.stream_done_rss_mib",
+      "unit": "MiB",
+      "samples": [
+        97.25
+      ],
+      "median": 97.25,
+      "min": 97.25,
+      "max": 97.25,
+      "note": "50 tokens/s markdown stream"
+    },
+    {
+      "name": "client.stream_done_cpu_pct",
+      "unit": "%",
+      "samples": [
+        0.4996284195993603
+      ],
+      "median": 0.4996284195993603,
+      "min": 0.4996284195993603,
+      "max": 0.4996284195993603,
+      "note": "8s sample after settle"
+    },
+    {
+      "name": "client.transcript1000_rss_mib",
+      "unit": "MiB",
+      "samples": [
+        108.78125
+      ],
+      "median": 108.78125,
+      "min": 108.78125,
+      "max": 108.78125,
+      "note": "1000 done turns x 1 KiB markdown"
+    },
+    {
+      "name": "client.transcript1000_cpu_pct",
+      "unit": "%",
+      "samples": [
+        0
+      ],
+      "median": 0,
+      "min": 0,
+      "max": 0,
+      "note": "settled, 8s"
+    },
+    {
+      "name": "pty.read_mbps",
+      "unit": "MB/s",
+      "samples": [
+        97.5785454429132,
+        102.96034079121054,
+        103.26913736461341
+      ],
+      "median": 102.96034079121054,
+      "min": 97.5785454429132,
+      "max": 103.26913736461341,
+      "note": "8 MiB drained from a PTY, 3 reps"
+    },
+    {
+      "name": "pty.spawn_ms",
+      "unit": "ms",
+      "samples": [
+        1.068,
+        0.906,
+        0.93
+      ],
+      "median": 0.93,
+      "min": 0.906,
+      "max": 1.068,
+      "note": "PTY + child process spawn"
+    }
+  ],
+  "notes": [
+    "Throwaway prototype: in-memory sessions, no SQLite, no TLS, no auth.",
+    "RSS from ps, so it covers resident memory, not GPU resources or compressed memory.",
+    "Server session overhead excludes SQLite page cache; add a storage allowance in budgets.",
+    "Client numbers exclude Onevra wrappers and the real transcript/markdown pipeline.",
+    "Single macOS/arm64 machine; treat as an indicative baseline, not a guarantee."
+  ]
+}
