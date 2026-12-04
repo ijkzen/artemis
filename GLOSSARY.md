@@ -63,3 +63,9 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Client**: `artemis`, the MyGo desktop or mobile application that attaches to one or more servers.
 - **Relay**: `artemis-relay`, the self-hosted forwarding service that carries opaque TLS streams between clients and servers.
 - **Device**: A paired client identity with its own token and revocation state.
+- **Client core**: The platform-independent part of a client that maintains server connections and the client-side projection shared by every client UI.
+- **Server registry**: The durable list of servers a client can attach to, each entry carrying its endpoint, device identity, and pinned certificate fingerprint.
+- **Focused session**: A session a client is currently displaying, and therefore keeping fully synchronized; other sessions are tracked at summary level only.
+- **Client projection**: The client-side, memory-only view of a server's state derived from sync reads and events. It is never a source of truth.
+- **Watermark**: The durable-log position a session's client sync read is valid to; the client resumes events from it after a reconnect.
+- **Attention intent**: A client-side signal that a session needs the user — an approval, a finished execution, a background result, or a connection change — before any platform notification is produced.
