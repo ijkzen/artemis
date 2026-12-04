@@ -87,6 +87,8 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Build number**: A monotonically increasing integer identifying one build to the app stores; it is independent of the marketing version.
 - **Server**: `artemisd`, the resident process that owns workspaces, sessions, the agent runtime, storage, and local tool execution.
 - **Managed server**: A local server instance that the desktop client starts, supervises, and attaches to over loopback using the local token; distinct from a manually started local server and from a remote server.
+- **Embedded server**: A server instance running in-process inside a Go program through the SDK; distinct from a managed server and from a manually started or remote server.
+- **SDK**: The supported Go packages for driving a server programmatically and for embedding a server in-process; the stable programmatic surface for callers that are not the Artemis clients.
 - **Client**: `artemis`, the MyGo desktop or mobile application that attaches to one or more servers.
 - **Relay**: `artemis-relay`, the self-hosted forwarding service that carries opaque TLS streams between clients and servers.
 - **Server link**: The single typed connection path a client stores for a server — managed, direct, or relay. It is fixed when the server is paired; changing it requires removing the server and pairing again.
