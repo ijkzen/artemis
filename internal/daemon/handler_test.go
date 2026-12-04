@@ -45,7 +45,7 @@ func getJSON(t *testing.T, url string) (int, http.Header, any) {
 func TestHealthEndpoint(t *testing.T) {
 	t.Parallel()
 
-	ts := newTestServer(t, daemon.DefaultMeta())
+	ts := newTestServer(t, testMeta())
 	status, header, body := getJSON(t, ts.URL+"/health")
 
 	if status != http.StatusOK {
@@ -96,7 +96,7 @@ func TestMetaEndpoint(t *testing.T) {
 func TestDefaultMetaMatchesProtocolConventions(t *testing.T) {
 	t.Parallel()
 
-	meta := daemon.DefaultMeta()
+	meta := testMeta()
 	if got, want := meta.ProtocolVersion, protocol.ProtocolVersion; got != want {
 		t.Errorf("ProtocolVersion = %q, want %q", got, want)
 	}
@@ -111,5 +111,16 @@ func TestDefaultMetaMatchesProtocolConventions(t *testing.T) {
 	}
 	if !protocol.ValidFingerprint(meta.Fingerprint) {
 		t.Errorf("Fingerprint = %q, want a sha256 fingerprint", meta.Fingerprint)
+	}
+}
+
+func testMeta() protocol.Meta {
+	return protocol.Meta{
+		ProtocolVersion:    protocol.ProtocolVersion,
+		MinClientVersion:   protocol.MinClientVersion,
+		EventSchemaVersion: protocol.EventSchemaVersion,
+		Capabilities:       []string{},
+		ServerVersion:      "test",
+		Fingerprint:        testFingerprint,
 	}
 }

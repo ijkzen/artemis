@@ -10,7 +10,7 @@ GOVULNCHECK_VERSION ?= v1.10.0
 export GOTOOLCHAIN := auto
 
 BINARIES := artemisd artemis artemis-relay
-PACKAGES := ./cmd/... ./internal/... ./protocol/... ./sdk/...
+PACKAGES := ./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...
 
 GO_FILES := $(shell find . -name '*.go' \
 	-not -path './prototype/*' \

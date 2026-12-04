@@ -12,3 +12,19 @@ const (
 	// EventSchemaVersion is the version of the durable event schema.
 	EventSchemaVersion int64 = 1
 )
+
+// Capability names a server advertises in GET /meta. A client checks a
+// capability before calling endpoints that depend on it.
+const (
+	CapabilityWorktrees      = "worktrees"
+	CapabilitySnapshots      = "snapshots"
+	CapabilityCompaction     = "compaction"
+	CapabilityRevert         = "revert"
+	CapabilityMCP            = "mcp"
+	CapabilitySkills         = "skills"
+	CapabilityCommands       = "commands"
+	CapabilityAttachments    = "attachments"
+	CapabilityPTY            = "pty"
+	CapabilityMultiWorkspace = "multiWorkspace"
+	CapabilityRelay          = "relay"
+)

@@ -13,7 +13,7 @@ export GOTOOLCHAIN
 
 allowlist="scripts/license-allowlist.txt"
 modules=$(go list -deps -f '{{with .Module}}{{.Path}} {{.Version}}{{end}}' \
-	./cmd/... ./internal/... ./protocol/... ./sdk/... | sed '/^$/d' | sort -u)
+	./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/... | sed '/^$/d' | sort -u)
 
 failed=0
 while read -r module version; do

@@ -2,24 +2,11 @@ package daemon
 
 import (
 	"context"
-	"strings"
 
+	"github.com/ijkzen/artemis/internal/tlsutil"
 	"github.com/ijkzen/artemis/internal/version"
 	"github.com/ijkzen/artemis/protocol"
 )
-
-// DefaultMeta returns development metadata. The daemon boot ticket replaces
-// the placeholder fingerprint with the real TLS certificate fingerprint.
-func DefaultMeta() protocol.Meta {
-	return protocol.Meta{
-		ProtocolVersion:    protocol.ProtocolVersion,
-		MinClientVersion:   protocol.MinClientVersion,
-		EventSchemaVersion: protocol.EventSchemaVersion,
-		Capabilities:       []string{},
-		ServerVersion:      version.Version,
-		Fingerprint:        "sha256:" + strings.Repeat("0", 64),
-	}
-}
 
 // Handler implements the generated protocol.Handler for the unauthenticated
 // health and metadata endpoints. Later tickets add the authenticated API.
@@ -44,4 +31,21 @@ func (h *Handler) GetMeta(context.Context) (*protocol.Meta, error) {
 		meta.Capabilities = []string{}
 	}
 	return &meta, nil
+}
+
+// newMeta builds the server identity reported by GET /meta. Capabilities list
+// only features this binary actually implements; optional features are added
+// as their tickets land.
+func newMeta(identity *tlsutil.Identity, capabilities []string) protocol.Meta {
+	if capabilities == nil {
+		capabilities = []string{}
+	}
+	return protocol.Meta{
+		ProtocolVersion:    protocol.ProtocolVersion,
+		MinClientVersion:   protocol.MinClientVersion,
+		EventSchemaVersion: protocol.EventSchemaVersion,
+		Capabilities:       capabilities,
+		ServerVersion:      version.Version,
+		Fingerprint:        identity.Fingerprint(),
+	}
 }

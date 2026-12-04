@@ -1,0 +1,296 @@
+package daemon
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/ijkzen/artemis/internal/auth"
+	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/internal/tlsutil"
+	"github.com/ijkzen/artemis/internal/version"
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// shutdownTimeout bounds graceful shutdown when the caller supplies no
+// shorter deadline.
+const shutdownTimeout = 10 * time.Second
+
+// discoveryFile is written next to the state database when a TCP listener
+// exists, so the managed desktop child can find its endpoint and pin.
+const discoveryFile = "server.json"
+
+// Options configures a daemon instance.
+type Options struct {
+	// StateDir is the state directory. Empty means the caller must resolve
+	// state.DefaultDir first.
+	StateDir string
+	// ConfigPath is reserved for the configuration loader. It is not read by
+	// this composition root yet.
+	ConfigPath string
+	// Listen is a TCP listen address. Empty starts no listener: the server is
+	// driven through Handler, which is how the SDK embeds it.
+	Listen string
+	// Logger receives lifecycle messages. Nil means slog.Default.
+	Logger *slog.Logger
+}
+
+// Server is one running daemon instance.
+type Server struct {
+	store    *state.Store
+	token    *auth.LocalToken
+	identity *tlsutil.Identity
+	handler  http.Handler
+	http     *http.Server
+	listener net.Listener
+	endpoint string
+	dir      string
+	logger   *slog.Logger
+
+	discoveryPath string
+	rootCtx       context.Context
+	cancel        context.CancelFunc
+
+	shutdownOnce sync.Once
+	shutdownErr  error
+}
+
+// Start opens the state directory, applies migrations, prepares the TLS
+// identity and local token, and — when Listen is set — serves the API over
+// TLS 1.3.
+func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if err := disableCoreDumps(); err != nil {
+		logger.Warn("daemon: cannot disable core dumps", "error", err)
+	}
+	if opts.ConfigPath != "" {
+		logger.Warn("daemon: configuration loading is not implemented yet; ignoring ConfigPath", "path", opts.ConfigPath)
+	}
+
+	dir, err := state.EnsureDir(opts.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	store, err := state.Open(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if retErr != nil {
+			retErr = errors.Join(retErr, store.Close())
+		}
+	}()
+
+	token, err := auth.LoadOrCreateLocalToken(dir)
+	if err != nil {
+		return nil, err
+	}
+	identity, err := tlsutil.LoadOrCreate(dir, listenHosts(opts.Listen))
+	if err != nil {
+		return nil, err
+	}
+
+	meta := newMeta(identity, nil)
+	generated, err := protocol.NewServer(NewHandler(meta))
+	if err != nil {
+		return nil, fmt.Errorf("daemon: build API handler: %w", err)
+	}
+	handler := token.Middleware(generated)
+
+	rootCtx, cancel := context.WithCancel(context.Background())
+	srv := &Server{
+		store:    store,
+		token:    token,
+		identity: identity,
+		handler:  handler,
+		dir:      dir,
+		logger:   logger,
+		rootCtx:  rootCtx,
+		cancel:   cancel,
+	}
+
+	if opts.Listen != "" {
+		raw, err := net.Listen("tcp", opts.Listen)
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("daemon: listen on %s: %w", opts.Listen, err)
+		}
+		srv.listener = tls.NewListener(raw, identity.ServerConfig())
+		srv.endpoint = endpointFor(raw.Addr())
+		srv.http = &http.Server{
+			Handler:           handler,
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+			BaseContext: func(net.Listener) context.Context {
+				return rootCtx
+			},
+		}
+
+		path, err := writeDiscovery(dir, discovery{
+			PID:             os.Getpid(),
+			Endpoint:        srv.endpoint,
+			ProtocolVersion: protocol.ProtocolVersion,
+			ServerVersion:   version.Version,
+			Fingerprint:     identity.Fingerprint(),
+			StartedAt:       time.Now().UnixMilli(),
+		})
+		if err != nil {
+			cancel()
+			_ = srv.listener.Close()
+			return nil, err
+		}
+		srv.discoveryPath = path
+
+		go func() {
+			err := srv.http.Serve(srv.listener)
+			if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+				logger.Error("daemon: serve stopped", "error", err)
+			}
+		}()
+	}
+
+	logger.Info("artemisd started",
+		"version", version.Version,
+		"state_dir", dir,
+		"endpoint", srv.endpoint,
+		"fingerprint", identity.Fingerprint(),
+	)
+	return srv, nil
+}
+
+// Handler returns the authenticated HTTP API. Health and metadata are public;
+// every other path requires the local token.
+func (s *Server) Handler() http.Handler {
+	return s.handler
+}
+
+// Endpoint returns the HTTPS base URL, or an empty string when the server has
+// no listener.
+func (s *Server) Endpoint() string {
+	return s.endpoint
+}
+
+// Fingerprint returns the canonical TLS certificate fingerprint.
+func (s *Server) Fingerprint() string {
+	return s.identity.Fingerprint()
+}
+
+// LocalToken returns the local bearer token. It is for the embedding facade,
+// which builds an authenticated client; it must never be logged or exposed
+// over the wire.
+func (s *Server) LocalToken() string {
+	return s.token.Value()
+}
+
+// Shutdown stops serving, flushes the database, and releases the state lock.
+// It is idempotent and bounded by ctx or 10 seconds, whichever is shorter.
+func (s *Server) Shutdown(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.shutdownOnce.Do(func() {
+		// Cancel the root context first so long-lived streams cannot hold
+		// shutdown open, then stop accepting and drain.
+		s.cancel()
+
+		shutdownCtx := ctx
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > shutdownTimeout {
+			var cancel context.CancelFunc
+			shutdownCtx, cancel = context.WithTimeout(ctx, shutdownTimeout)
+			defer cancel()
+		}
+
+		var errs []error
+		if s.http != nil {
+			if err := s.http.Shutdown(shutdownCtx); err != nil {
+				_ = s.http.Close()
+				errs = append(errs, fmt.Errorf("daemon: graceful shutdown: %w", err))
+			}
+		}
+		if s.discoveryPath != "" {
+			if err := os.Remove(s.discoveryPath); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("daemon: remove discovery file: %w", err))
+			}
+		}
+		if s.store != nil {
+			errs = append(errs, s.store.CloseContext(shutdownCtx))
+		}
+		s.shutdownErr = errors.Join(errs...)
+		if s.shutdownErr == nil {
+			s.logger.Info("artemisd stopped", "state_dir", s.dir)
+		} else {
+			s.logger.Error("artemisd stopped with errors", "error", s.shutdownErr)
+		}
+	})
+	return s.shutdownErr
+}
+
+func listenHosts(listen string) []string {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil || host == "" {
+		return nil
+	}
+	return []string{host}
+}
+
+func endpointFor(addr net.Addr) string {
+	host, port, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return "https://" + addr.String()
+	}
+	switch host {
+	case "", "0.0.0.0", "::":
+		host = "127.0.0.1"
+	}
+	return "https://" + net.JoinHostPort(host, port)
+}
+
+type discovery struct {
+	PID             int    `json:"pid"`
+	Endpoint        string `json:"endpoint"`
+	ProtocolVersion string `json:"protocolVersion"`
+	ServerVersion   string `json:"serverVersion"`
+	Fingerprint     string `json:"fingerprint"`
+	StartedAt       int64  `json:"startedAt"`
+}
+
+func writeDiscovery(dir string, d discovery) (string, error) {
+	data, err := json.Marshal(d)
+	if err != nil {
+		return "", fmt.Errorf("daemon: encode discovery file: %w", err)
+	}
+	path := filepath.Join(dir, discoveryFile)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, state.FileMode); err != nil {
+		return "", fmt.Errorf("daemon: write discovery file: %w", err)
+	}
+	if runtime.GOOS == "windows" {
+		// Windows rename does not replace an existing file.
+		_ = os.Remove(path)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("daemon: publish discovery file: %w", err)
+	}
+	if err := os.Chmod(path, state.FileMode); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("daemon: secure discovery file: %w", err)
+	}
+	return path, nil
+}
