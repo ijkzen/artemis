@@ -60,6 +60,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **OpenCode import**: A one-way, explicit conversion of OpenCode configuration and definition files into Artemis configuration; OpenCode files are never a runtime source.
 - **State directory**: The per-server directory holding the database, blobs, snapshots, worktrees, local token, and backups.
 - **Server**: `artemisd`, the resident process that owns workspaces, sessions, the agent runtime, storage, and local tool execution.
+- **Managed server**: A local server instance that the desktop client starts, supervises, and attaches to over loopback using the local token; distinct from a manually started local server and from a remote server.
 - **Client**: `artemis`, the MyGo desktop or mobile application that attaches to one or more servers.
 - **Relay**: `artemis-relay`, the self-hosted forwarding service that carries opaque TLS streams between clients and servers.
 - **Device**: A paired client identity with its own token and revocation state.
