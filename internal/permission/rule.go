@@ -1,0 +1,224 @@
+// Package permission is the visible permission gate. It evaluates ordered
+// {action, resource, effect} rules, keeps pending asks in memory, resolves the
+// first reply, and saves durable workspace-scoped allow rules on "always".
+//
+// The gate is a guardrail, not a sandbox: an approved action runs with the
+// server's authority.
+package permission
+
+import (
+	"strings"
+)
+
+// Effect is a rule's outcome.
+type Effect string
+
+// Rule effects.
+const (
+	Allow Effect = "allow"
+	Ask   Effect = "ask"
+	Deny  Effect = "deny"
+)
+
+// Layer names where a rule came from. The evaluator applies layers in this
+// order and the last matching rule wins across all of them.
+type Layer int
+
+// Rule layers, in evaluation order.
+const (
+	LayerBase Layer = iota
+	LayerGlobal
+	LayerProject
+	LayerAgent
+)
+
+// Action names a permission action. Actions are open strings so a new tool
+// does not need a protocol change; the constant set names the built-ins.
+const (
+	ActionAll               = "*"
+	ActionRead              = "read"
+	ActionEdit              = "edit"
+	ActionShell             = "shell"
+	ActionExternalDirectory = "external_directory"
+	ActionSubagent          = "subagent"
+	ActionSkill             = "skill"
+	ActionQuestion          = "question"
+)
+
+// Reason is why a resource became ask. It travels on the pending request.
+type Reason string
+
+// Ask reasons.
+const (
+	ReasonDefault           Reason = "default"
+	ReasonRule              Reason = "rule"
+	ReasonSensitiveFile     Reason = "sensitive_file"
+	ReasonExternalDirectory Reason = "external_directory"
+	ReasonUnanalyzable      Reason = "unanalyzable"
+	ReasonRequired          Reason = "required"
+)
+
+// Rule is one ordered permission statement.
+type Rule struct {
+	Action   string
+	Resource string
+	Effect   Effect
+	Layer    Layer
+	// Sensitive marks a built-in credential-file ask. It changes the ask's
+	// reason to sensitive_file; it does not change the effect.
+	Sensitive bool
+}
+
+// Matches reports whether the rule applies to action and resource. A pattern
+// matches the whole resource; "*" matches any run of characters including
+// "/", and "?" matches one character.
+func (r Rule) Matches(action string, candidates []string, foldCase bool) bool {
+	if r.Action != ActionAll && r.Action != action {
+		return false
+	}
+	for _, candidate := range candidates {
+		if matchPattern(r.Resource, candidate, foldCase) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchPattern reports whether value matches pattern. A pattern ending in
+// " *" also matches the bare prefix, so "git status *" covers "git status".
+func matchPattern(pattern, value string, foldCase bool) bool {
+	if foldCase {
+		pattern, value = strings.ToLower(pattern), strings.ToLower(value)
+	}
+	if strings.HasSuffix(pattern, " *") && value == pattern[:len(pattern)-2] {
+		return true
+	}
+	return wildcard(pattern, value)
+}
+
+// wildcard matches pattern against value with "*" and "?" wildcards. "*"
+// matches zero or more characters, including "/".
+func wildcard(pattern, value string) bool {
+	p, v := []rune(pattern), []rune(value)
+	pi, vi := 0, 0
+	star, starMatch := -1, 0
+	for vi < len(v) {
+		switch {
+		case pi < len(p) && (p[pi] == '?' || p[pi] == v[vi]):
+			pi++
+			vi++
+		case pi < len(p) && p[pi] == '*':
+			star, starMatch = pi, vi
+			pi++
+		case star >= 0:
+			pi = star + 1
+			starMatch++
+			vi = starMatch
+		default:
+			return false
+		}
+	}
+	for pi < len(p) && p[pi] == '*' {
+		pi++
+	}
+	return pi == len(p)
+}
+
+// DefaultRules is the built-in base layer. Read, write, and edit are allowed
+// inside a workspace; shell asks except for a small read-only allowlist;
+// external directories ask; credential-bearing files ask.
+func DefaultRules() []Rule {
+	rules := []Rule{
+		{Action: ActionAll, Resource: "*", Effect: Allow, Layer: LayerBase},
+		{Action: ActionShell, Resource: "*", Effect: Ask, Layer: LayerBase},
+		{Action: ActionExternalDirectory, Resource: "*", Effect: Ask, Layer: LayerBase},
+	}
+	rules = append(rules, envRules()...)
+	rules = append(rules, sensitiveRules()...)
+	rules = append(rules, readOnlyShellRules()...)
+	return rules
+}
+
+// envRules asks before reading or editing credential-bearing .env files while
+// keeping the checked-in example allowed.
+func envRules() []Rule {
+	rules := make([]Rule, 0, 6)
+	for _, action := range []string{ActionRead, ActionEdit} {
+		rules = append(rules,
+			Rule{Action: action, Resource: "*.env", Effect: Ask, Layer: LayerBase, Sensitive: true},
+			Rule{Action: action, Resource: "*.env.*", Effect: Ask, Layer: LayerBase, Sensitive: true},
+			Rule{Action: action, Resource: "*.env.example", Effect: Allow, Layer: LayerBase},
+		)
+	}
+	return rules
+}
+
+// sensitiveFiles are the credential-bearing names the built-in policy asks
+// about, relative to any directory. Each entry is expanded to both a bare and
+// a nested pattern, because "*" matches across separators but a pattern must
+// still start where the value starts.
+var sensitiveFiles = []string{
+	".netrc", ".npmrc", ".pypirc", ".git-credentials", ".envrc",
+	".git/config", ".kube/config", ".docker/config.json",
+	"*.tfvars", "*.tfstate",
+	"*.p8", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore",
+	"*.kdbx", "*.age",
+	"*credentials.json", "*service-account*.json",
+}
+
+// privateKeyPatterns match the standard private-key file names anywhere in a
+// path, including a suffixed backup copy.
+var privateKeyPatterns = []string{"*id_rsa*", "*id_dsa*", "*id_ecdsa*", "*id_ed25519*"}
+
+// sensitiveDirectories are the credential directories the built-in policy
+// asks about.
+var sensitiveDirectories = []string{".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud"}
+
+func sensitiveRules() []Rule {
+	rules := make([]Rule, 0, 2*(len(sensitiveFiles)+len(sensitiveDirectories)))
+	for _, action := range []string{ActionRead, ActionEdit} {
+		for _, name := range sensitiveFiles {
+			rules = append(rules,
+				Rule{Action: action, Resource: name, Effect: Ask, Layer: LayerBase, Sensitive: true},
+				Rule{Action: action, Resource: "*/" + name, Effect: Ask, Layer: LayerBase, Sensitive: true},
+			)
+		}
+		for _, dir := range sensitiveDirectories {
+			rules = append(rules,
+				Rule{Action: action, Resource: dir + "/*", Effect: Ask, Layer: LayerBase, Sensitive: true},
+				Rule{Action: action, Resource: "*/" + dir + "/*", Effect: Ask, Layer: LayerBase, Sensitive: true},
+			)
+		}
+		for _, pattern := range privateKeyPatterns {
+			rules = append(rules,
+				Rule{Action: action, Resource: pattern, Effect: Ask, Layer: LayerBase, Sensitive: true},
+			)
+		}
+	}
+	return rules
+}
+
+// readOnlyShellRules re-allows the starter read-only command set after the
+// blanket shell ask. The shell scanner consumes them in a later ticket.
+func readOnlyShellRules() []Rule {
+	commands := []string{
+		"pwd",
+		"ls *",
+		"git status *",
+		"git diff *",
+		"git log *",
+		"git show *",
+		"git rev-parse *",
+		"git ls-files *",
+		"rg *",
+		"grep *",
+		"wc *",
+		"file *",
+		"stat *",
+	}
+	rules := make([]Rule, 0, len(commands))
+	for _, command := range commands {
+		rules = append(rules, Rule{Action: ActionShell, Resource: command, Effect: Allow, Layer: LayerBase})
+	}
+	return rules
+}

@@ -5,6 +5,7 @@
 package apierr
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -39,6 +40,8 @@ type Error struct {
 	Type    string
 	Code    string
 	Message string
+	// Details is optional structured context. It never contains a secret.
+	Details map[string]any
 }
 
 // New builds an Error. family is the envelope's `type`; code is its stable
@@ -58,14 +61,28 @@ func (e *Error) Error() string {
 
 // StatusCode wraps the error as the generated handlers' default response.
 func (e *Error) StatusCode() *protocol.ErrorStatusCode {
+	body := protocol.ErrorBody{
+		Type:    e.Type,
+		Code:    e.Code,
+		Message: e.Message,
+		Status:  protocol.NewOptInt32(int32(e.Status)),
+	}
+	if len(e.Details) > 0 {
+		details := protocol.ErrorBodyDetails{}
+		for key, value := range e.Details {
+			raw, err := json.Marshal(value)
+			if err != nil {
+				continue
+			}
+			details[key] = jx.Raw(raw)
+		}
+		if len(details) > 0 {
+			body.Details = protocol.NewOptErrorBodyDetails(details)
+		}
+	}
 	return &protocol.ErrorStatusCode{
 		StatusCode: e.Status,
-		Response: protocol.Error{Error: protocol.ErrorBody{
-			Type:    e.Type,
-			Code:    e.Code,
-			Message: e.Message,
-			Status:  protocol.NewOptInt32(int32(e.Status)),
-		}},
+		Response:   protocol.Error{Error: body},
 	}
 }
 

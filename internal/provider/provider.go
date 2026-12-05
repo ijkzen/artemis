@@ -8,6 +8,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -19,12 +20,25 @@ type Role string
 const (
 	RoleUser      Role = "user"
 	RoleAssistant Role = "assistant"
+	// RoleTool is a tool result. Its ToolCallID names the call it answers.
+	RoleTool Role = "tool"
 )
 
-// Message is one text message sent to the model.
+// Message is one conversation message sent to the model. A tool result
+// carries ToolCallID; an assistant message may carry the calls of its step.
 type Message struct {
-	Role Role
-	Text string
+	Role       Role
+	Text       string
+	ToolCalls  []ToolCall
+	ToolCallID string
+}
+
+// ToolDefinition is one tool advertised to the model. Definitions are static
+// per server version and sorted by name.
+type ToolDefinition struct {
+	Name        string
+	Description string
+	InputSchema json.RawMessage
 }
 
 // Request is one model request.
@@ -33,6 +47,8 @@ type Request struct {
 	Model string
 	// Messages is the conversation, oldest first.
 	Messages []Message
+	// Tools are the tool definitions the model may call, sorted by name.
+	Tools []ToolDefinition
 }
 
 // Event is one streamed provider event.

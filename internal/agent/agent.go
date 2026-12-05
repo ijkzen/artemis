@@ -14,8 +14,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/internal/tool"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -58,6 +60,15 @@ type Options struct {
 	// RetryDelay returns the delay before retry attempt (1-based). Nil uses
 	// 1/2/4/8 seconds with jitter.
 	RetryDelay func(attempt int) time.Duration
+	// Tools executes model-emitted tool calls. Nil fails every call as
+	// unknown_tool, which is the pre-tool build's behavior.
+	Tools *tool.Runtime
+	// CancelPending ends a session's pending permission asks when its
+	// execution is interrupted or the server shuts down. Nil skips the
+	// cancellation event.
+	CancelPending interface {
+		CancelSession(sessionID, reason string) int
+	}
 }
 
 func (o Options) withDefaults() Options {
@@ -200,6 +211,9 @@ func (r *Runtime) Interrupt(sessionID string) bool {
 	}
 	// The default reason is user; shutdown may already have claimed the
 	// execution, and a user stop must not relabel it.
+	if r.opts.CancelPending != nil {
+		r.opts.CancelPending.CancelSession(sessionID, permission.CancelInterrupted)
+	}
 	execution.cancel()
 	return true
 }
@@ -210,9 +224,12 @@ func (r *Runtime) InterruptWorkspace(workspaceID string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	count := 0
-	for _, execution := range r.active {
+	for sessionID, execution := range r.active {
 		if execution.workspaceID != workspaceID {
 			continue
+		}
+		if r.opts.CancelPending != nil {
+			r.opts.CancelPending.CancelSession(sessionID, permission.CancelInterrupted)
 		}
 		execution.cancel()
 		count++
@@ -277,7 +294,10 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 	r.mu.Lock()
 	first := !r.closed
 	r.closed = true
-	for _, execution := range r.active {
+	for sessionID, execution := range r.active {
+		if r.opts.CancelPending != nil {
+			r.opts.CancelPending.CancelSession(sessionID, permission.CancelShutdown)
+		}
 		execution.setReason(protocol.InterruptReasonShutdown)
 		execution.cancel()
 	}

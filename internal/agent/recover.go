@@ -75,11 +75,30 @@ func Recover(ctx context.Context, store *state.Store, logger *slog.Logger) (bool
 
 	for _, sessionID := range sessions {
 		f := bySession[sessionID]
-		inputs := make([]state.EventInput, 0, len(f.messages)+len(f.items)+len(f.executions))
+		openCalls, err := store.OpenToolCalls(ctx, sessionID)
+		if err != nil {
+			return false, err
+		}
+		inputs := make([]state.EventInput, 0, len(f.messages)+len(openCalls)+len(f.items)+len(f.executions))
 		for _, message := range f.messages {
 			inputs = append(inputs, eventInput(protocol.EventMessageCompleted, &protocol.MessageCompletedData{
 				MessageID: message.ID,
 				Text:      message.Text,
+			}))
+		}
+		for _, call := range openCalls {
+			// A call that was running when the process died has no terminal
+			// fact. It is closed as failed rather than left open; nothing is
+			// ever auto-approved after a restart.
+			inputs = append(inputs, eventInput(protocol.EventToolFailed, &protocol.ToolFailedData{
+				ToolCallID: call.ToolCallID,
+				Tool:       call.Tool,
+				Error: protocol.ToolErrorData{
+					Type:    "server_restarted",
+					Message: "The server restarted before the tool call finished.",
+				},
+				Content: []protocol.ToolContentPart{{Type: "text",
+					Text: "The server restarted before the tool call finished."}},
 			}))
 		}
 		for _, item := range f.items {
@@ -102,6 +121,7 @@ func Recover(ctx context.Context, store *state.Store, logger *slog.Logger) (bool
 			"executions", len(f.executions),
 			"inbox_items", len(f.items),
 			"streaming_messages", len(f.messages),
+			"open_tool_calls", len(openCalls),
 		)
 	}
 

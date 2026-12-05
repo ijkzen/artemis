@@ -113,6 +113,9 @@ func (s *CreateWorkspaceRequest) SetRoot(val string) {
 	s.Root = val
 }
 
+// DeleteSavedRuleNoContent is response for DeleteSavedRule operation.
+type DeleteSavedRuleNoContent struct{}
+
 // DeleteSessionNoContent is response for DeleteSession operation.
 type DeleteSessionNoContent struct{}
 
@@ -2420,6 +2423,611 @@ func (o OptUsage) Or(d Usage) Usage {
 	return d
 }
 
+// One reply choice.
+// Ref: #/components/schemas/PermissionDecision
+type PermissionDecision string
+
+const (
+	PermissionDecisionOnce   PermissionDecision = "once"
+	PermissionDecisionAlways PermissionDecision = "always"
+	PermissionDecisionReject PermissionDecision = "reject"
+)
+
+// AllValues returns all PermissionDecision values.
+func (PermissionDecision) AllValues() []PermissionDecision {
+	return []PermissionDecision{
+		PermissionDecisionOnce,
+		PermissionDecisionAlways,
+		PermissionDecisionReject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PermissionDecision) MarshalText() ([]byte, error) {
+	switch s {
+	case PermissionDecisionOnce:
+		return []byte(s), nil
+	case PermissionDecisionAlways:
+		return []byte(s), nil
+	case PermissionDecisionReject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PermissionDecision) UnmarshalText(data []byte) error {
+	switch PermissionDecision(data) {
+	case PermissionDecisionOnce:
+		*s = PermissionDecisionOnce
+		return nil
+	case PermissionDecisionAlways:
+		*s = PermissionDecisionAlways
+		return nil
+	case PermissionDecisionReject:
+		*s = PermissionDecisionReject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// A permission rule's outcome.
+// Ref: #/components/schemas/PermissionEffect
+type PermissionEffect string
+
+const (
+	PermissionEffectAllow PermissionEffect = "allow"
+	PermissionEffectAsk   PermissionEffect = "ask"
+	PermissionEffectDeny  PermissionEffect = "deny"
+)
+
+// AllValues returns all PermissionEffect values.
+func (PermissionEffect) AllValues() []PermissionEffect {
+	return []PermissionEffect{
+		PermissionEffectAllow,
+		PermissionEffectAsk,
+		PermissionEffectDeny,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PermissionEffect) MarshalText() ([]byte, error) {
+	switch s {
+	case PermissionEffectAllow:
+		return []byte(s), nil
+	case PermissionEffectAsk:
+		return []byte(s), nil
+	case PermissionEffectDeny:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PermissionEffect) UnmarshalText(data []byte) error {
+	switch PermissionEffect(data) {
+	case PermissionEffectAllow:
+		*s = PermissionEffectAllow
+		return nil
+	case PermissionEffectAsk:
+		*s = PermissionEffectAsk
+		return nil
+	case PermissionEffectDeny:
+		*s = PermissionEffectDeny
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Why a resource became an ask.
+// Ref: #/components/schemas/PermissionReason
+type PermissionReason string
+
+const (
+	PermissionReasonDefault           PermissionReason = "default"
+	PermissionReasonRule              PermissionReason = "rule"
+	PermissionReasonSensitiveFile     PermissionReason = "sensitive_file"
+	PermissionReasonExternalDirectory PermissionReason = "external_directory"
+	PermissionReasonUnanalyzable      PermissionReason = "unanalyzable"
+	PermissionReasonRequired          PermissionReason = "required"
+)
+
+// AllValues returns all PermissionReason values.
+func (PermissionReason) AllValues() []PermissionReason {
+	return []PermissionReason{
+		PermissionReasonDefault,
+		PermissionReasonRule,
+		PermissionReasonSensitiveFile,
+		PermissionReasonExternalDirectory,
+		PermissionReasonUnanalyzable,
+		PermissionReasonRequired,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PermissionReason) MarshalText() ([]byte, error) {
+	switch s {
+	case PermissionReasonDefault:
+		return []byte(s), nil
+	case PermissionReasonRule:
+		return []byte(s), nil
+	case PermissionReasonSensitiveFile:
+		return []byte(s), nil
+	case PermissionReasonExternalDirectory:
+		return []byte(s), nil
+	case PermissionReasonUnanalyzable:
+		return []byte(s), nil
+	case PermissionReasonRequired:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PermissionReason) UnmarshalText(data []byte) error {
+	switch PermissionReason(data) {
+	case PermissionReasonDefault:
+		*s = PermissionReasonDefault
+		return nil
+	case PermissionReasonRule:
+		*s = PermissionReasonRule
+		return nil
+	case PermissionReasonSensitiveFile:
+		*s = PermissionReasonSensitiveFile
+		return nil
+	case PermissionReasonExternalDirectory:
+		*s = PermissionReasonExternalDirectory
+		return nil
+	case PermissionReasonUnanalyzable:
+		*s = PermissionReasonUnanalyzable
+		return nil
+	case PermissionReasonRequired:
+		*s = PermissionReasonRequired
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/PermissionReply
+type PermissionReply struct {
+	RequestID ID                 `json:"requestID"`
+	SessionID ID                 `json:"sessionID"`
+	Decision  PermissionDecision `json:"decision"`
+	// The reject message, when there is one.
+	Message OptString `json:"message"`
+	// The principal that answered. Device identity lands with pairing; this build reports `local`.
+	Actor string `json:"actor"`
+	// The answering client, when the connection carries one.
+	ClientID OptString `json:"clientID"`
+	// Unix milliseconds.
+	At int64 `json:"at"`
+	// IDs of the durable rules an `always` reply created.
+	SavedRules []ID `json:"savedRules"`
+	// True when a reject applied to a batch.
+	Batch           OptBool `json:"batch"`
+	AdditionalProps PermissionReplyAdditional
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *PermissionReply) GetRequestID() ID {
+	return s.RequestID
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *PermissionReply) GetSessionID() ID {
+	return s.SessionID
+}
+
+// GetDecision returns the value of Decision.
+func (s *PermissionReply) GetDecision() PermissionDecision {
+	return s.Decision
+}
+
+// GetMessage returns the value of Message.
+func (s *PermissionReply) GetMessage() OptString {
+	return s.Message
+}
+
+// GetActor returns the value of Actor.
+func (s *PermissionReply) GetActor() string {
+	return s.Actor
+}
+
+// GetClientID returns the value of ClientID.
+func (s *PermissionReply) GetClientID() OptString {
+	return s.ClientID
+}
+
+// GetAt returns the value of At.
+func (s *PermissionReply) GetAt() int64 {
+	return s.At
+}
+
+// GetSavedRules returns the value of SavedRules.
+func (s *PermissionReply) GetSavedRules() []ID {
+	return s.SavedRules
+}
+
+// GetBatch returns the value of Batch.
+func (s *PermissionReply) GetBatch() OptBool {
+	return s.Batch
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PermissionReply) GetAdditionalProps() PermissionReplyAdditional {
+	return s.AdditionalProps
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *PermissionReply) SetRequestID(val ID) {
+	s.RequestID = val
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *PermissionReply) SetSessionID(val ID) {
+	s.SessionID = val
+}
+
+// SetDecision sets the value of Decision.
+func (s *PermissionReply) SetDecision(val PermissionDecision) {
+	s.Decision = val
+}
+
+// SetMessage sets the value of Message.
+func (s *PermissionReply) SetMessage(val OptString) {
+	s.Message = val
+}
+
+// SetActor sets the value of Actor.
+func (s *PermissionReply) SetActor(val string) {
+	s.Actor = val
+}
+
+// SetClientID sets the value of ClientID.
+func (s *PermissionReply) SetClientID(val OptString) {
+	s.ClientID = val
+}
+
+// SetAt sets the value of At.
+func (s *PermissionReply) SetAt(val int64) {
+	s.At = val
+}
+
+// SetSavedRules sets the value of SavedRules.
+func (s *PermissionReply) SetSavedRules(val []ID) {
+	s.SavedRules = val
+}
+
+// SetBatch sets the value of Batch.
+func (s *PermissionReply) SetBatch(val OptBool) {
+	s.Batch = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PermissionReply) SetAdditionalProps(val PermissionReplyAdditional) {
+	s.AdditionalProps = val
+}
+
+type PermissionReplyAdditional map[string]jx.Raw
+
+func (s *PermissionReplyAdditional) init() PermissionReplyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PermissionReplyRequest
+type PermissionReplyRequest struct {
+	Decision PermissionDecision `json:"decision"`
+	// An optional reject message, shown to the model.
+	Message OptString `json:"message"`
+}
+
+// GetDecision returns the value of Decision.
+func (s *PermissionReplyRequest) GetDecision() PermissionDecision {
+	return s.Decision
+}
+
+// GetMessage returns the value of Message.
+func (s *PermissionReplyRequest) GetMessage() OptString {
+	return s.Message
+}
+
+// SetDecision sets the value of Decision.
+func (s *PermissionReplyRequest) SetDecision(val PermissionDecision) {
+	s.Decision = val
+}
+
+// SetMessage sets the value of Message.
+func (s *PermissionReplyRequest) SetMessage(val OptString) {
+	s.Message = val
+}
+
+// Ref: #/components/schemas/PermissionRequest
+type PermissionRequest struct {
+	ID          ID `json:"id"`
+	SessionID   ID `json:"sessionID"`
+	WorkspaceID ID `json:"workspaceID"`
+	ToolCallID  ID `json:"toolCallID"`
+	// The tool that asked.
+	Tool string `json:"tool"`
+	// The primary action, the first asked resource's action.
+	Action string `json:"action"`
+	// Every resource that evaluated to ask. Allowed resources are omitted.
+	Resources []PermissionResource `json:"resources"`
+	// The request cannot be satisfied by a rule or saved rule and accepts only `once` or `reject`.
+	Required bool             `json:"required"`
+	Reason   PermissionReason `json:"reason"`
+	// An optional tool-supplied hint.
+	Message OptString `json:"message"`
+	// Tool-specific opaque metadata for the approval sheet.
+	Metadata jx.Raw `json:"metadata"`
+	// Unix milliseconds.
+	CreatedAt       int64 `json:"createdAt"`
+	AdditionalProps PermissionRequestAdditional
+}
+
+// GetID returns the value of ID.
+func (s *PermissionRequest) GetID() ID {
+	return s.ID
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *PermissionRequest) GetSessionID() ID {
+	return s.SessionID
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *PermissionRequest) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetToolCallID returns the value of ToolCallID.
+func (s *PermissionRequest) GetToolCallID() ID {
+	return s.ToolCallID
+}
+
+// GetTool returns the value of Tool.
+func (s *PermissionRequest) GetTool() string {
+	return s.Tool
+}
+
+// GetAction returns the value of Action.
+func (s *PermissionRequest) GetAction() string {
+	return s.Action
+}
+
+// GetResources returns the value of Resources.
+func (s *PermissionRequest) GetResources() []PermissionResource {
+	return s.Resources
+}
+
+// GetRequired returns the value of Required.
+func (s *PermissionRequest) GetRequired() bool {
+	return s.Required
+}
+
+// GetReason returns the value of Reason.
+func (s *PermissionRequest) GetReason() PermissionReason {
+	return s.Reason
+}
+
+// GetMessage returns the value of Message.
+func (s *PermissionRequest) GetMessage() OptString {
+	return s.Message
+}
+
+// GetMetadata returns the value of Metadata.
+func (s *PermissionRequest) GetMetadata() jx.Raw {
+	return s.Metadata
+}
+
+// GetCreatedAt returns the value of CreatedAt.
+func (s *PermissionRequest) GetCreatedAt() int64 {
+	return s.CreatedAt
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PermissionRequest) GetAdditionalProps() PermissionRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *PermissionRequest) SetID(val ID) {
+	s.ID = val
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *PermissionRequest) SetSessionID(val ID) {
+	s.SessionID = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *PermissionRequest) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetToolCallID sets the value of ToolCallID.
+func (s *PermissionRequest) SetToolCallID(val ID) {
+	s.ToolCallID = val
+}
+
+// SetTool sets the value of Tool.
+func (s *PermissionRequest) SetTool(val string) {
+	s.Tool = val
+}
+
+// SetAction sets the value of Action.
+func (s *PermissionRequest) SetAction(val string) {
+	s.Action = val
+}
+
+// SetResources sets the value of Resources.
+func (s *PermissionRequest) SetResources(val []PermissionResource) {
+	s.Resources = val
+}
+
+// SetRequired sets the value of Required.
+func (s *PermissionRequest) SetRequired(val bool) {
+	s.Required = val
+}
+
+// SetReason sets the value of Reason.
+func (s *PermissionRequest) SetReason(val PermissionReason) {
+	s.Reason = val
+}
+
+// SetMessage sets the value of Message.
+func (s *PermissionRequest) SetMessage(val OptString) {
+	s.Message = val
+}
+
+// SetMetadata sets the value of Metadata.
+func (s *PermissionRequest) SetMetadata(val jx.Raw) {
+	s.Metadata = val
+}
+
+// SetCreatedAt sets the value of CreatedAt.
+func (s *PermissionRequest) SetCreatedAt(val int64) {
+	s.CreatedAt = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PermissionRequest) SetAdditionalProps(val PermissionRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type PermissionRequestAdditional map[string]jx.Raw
+
+func (s *PermissionRequestAdditional) init() PermissionRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PermissionRequestList
+type PermissionRequestList struct {
+	Requests        []PermissionRequest `json:"requests"`
+	AdditionalProps PermissionRequestListAdditional
+}
+
+// GetRequests returns the value of Requests.
+func (s *PermissionRequestList) GetRequests() []PermissionRequest {
+	return s.Requests
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PermissionRequestList) GetAdditionalProps() PermissionRequestListAdditional {
+	return s.AdditionalProps
+}
+
+// SetRequests sets the value of Requests.
+func (s *PermissionRequestList) SetRequests(val []PermissionRequest) {
+	s.Requests = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PermissionRequestList) SetAdditionalProps(val PermissionRequestListAdditional) {
+	s.AdditionalProps = val
+}
+
+type PermissionRequestListAdditional map[string]jx.Raw
+
+func (s *PermissionRequestListAdditional) init() PermissionRequestListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PermissionResource
+type PermissionResource struct {
+	// The permission action, for example `read` or `external_directory`.
+	Action string `json:"action"`
+	// The exact normalized resource. Paths are canonical absolute paths; an external directory is a
+	// `dir/*` boundary.
+	Resource string           `json:"resource"`
+	Effect   PermissionEffect `json:"effect"`
+	// Deterministic patterns an `always` reply would save. Absent when no pattern exists.
+	Patterns        []string `json:"patterns"`
+	AdditionalProps PermissionResourceAdditional
+}
+
+// GetAction returns the value of Action.
+func (s *PermissionResource) GetAction() string {
+	return s.Action
+}
+
+// GetResource returns the value of Resource.
+func (s *PermissionResource) GetResource() string {
+	return s.Resource
+}
+
+// GetEffect returns the value of Effect.
+func (s *PermissionResource) GetEffect() PermissionEffect {
+	return s.Effect
+}
+
+// GetPatterns returns the value of Patterns.
+func (s *PermissionResource) GetPatterns() []string {
+	return s.Patterns
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PermissionResource) GetAdditionalProps() PermissionResourceAdditional {
+	return s.AdditionalProps
+}
+
+// SetAction sets the value of Action.
+func (s *PermissionResource) SetAction(val string) {
+	s.Action = val
+}
+
+// SetResource sets the value of Resource.
+func (s *PermissionResource) SetResource(val string) {
+	s.Resource = val
+}
+
+// SetEffect sets the value of Effect.
+func (s *PermissionResource) SetEffect(val PermissionEffect) {
+	s.Effect = val
+}
+
+// SetPatterns sets the value of Patterns.
+func (s *PermissionResource) SetPatterns(val []string) {
+	s.Patterns = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PermissionResource) SetAdditionalProps(val PermissionResourceAdditional) {
+	s.AdditionalProps = val
+}
+
+type PermissionResourceAdditional map[string]jx.Raw
+
+func (s *PermissionResourceAdditional) init() PermissionResourceAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/Prompt
 type Prompt struct {
 	Message         Message   `json:"message"`
@@ -2504,6 +3112,194 @@ func (s *PromptRequest) SetText(val string) {
 // SetDelivery sets the value of Delivery.
 func (s *PromptRequest) SetDelivery(val OptInboxDelivery) {
 	s.Delivery = val
+}
+
+// Ref: #/components/schemas/SavedRule
+type SavedRule struct {
+	ID          ID              `json:"id"`
+	WorkspaceID ID              `json:"workspaceID"`
+	Action      string          `json:"action"`
+	Resource    string          `json:"resource"`
+	Effect      SavedRuleEffect `json:"effect"`
+	// Unix milliseconds.
+	Created int64 `json:"created"`
+	// The device that created the rule, when the connection carries one.
+	CreatedByDeviceID OptString `json:"createdByDeviceID"`
+	// Advisory Unix milliseconds of the last decision the rule allowed.
+	LastUsed        OptInt64 `json:"lastUsed"`
+	AdditionalProps SavedRuleAdditional
+}
+
+// GetID returns the value of ID.
+func (s *SavedRule) GetID() ID {
+	return s.ID
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *SavedRule) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetAction returns the value of Action.
+func (s *SavedRule) GetAction() string {
+	return s.Action
+}
+
+// GetResource returns the value of Resource.
+func (s *SavedRule) GetResource() string {
+	return s.Resource
+}
+
+// GetEffect returns the value of Effect.
+func (s *SavedRule) GetEffect() SavedRuleEffect {
+	return s.Effect
+}
+
+// GetCreated returns the value of Created.
+func (s *SavedRule) GetCreated() int64 {
+	return s.Created
+}
+
+// GetCreatedByDeviceID returns the value of CreatedByDeviceID.
+func (s *SavedRule) GetCreatedByDeviceID() OptString {
+	return s.CreatedByDeviceID
+}
+
+// GetLastUsed returns the value of LastUsed.
+func (s *SavedRule) GetLastUsed() OptInt64 {
+	return s.LastUsed
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SavedRule) GetAdditionalProps() SavedRuleAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *SavedRule) SetID(val ID) {
+	s.ID = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *SavedRule) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetAction sets the value of Action.
+func (s *SavedRule) SetAction(val string) {
+	s.Action = val
+}
+
+// SetResource sets the value of Resource.
+func (s *SavedRule) SetResource(val string) {
+	s.Resource = val
+}
+
+// SetEffect sets the value of Effect.
+func (s *SavedRule) SetEffect(val SavedRuleEffect) {
+	s.Effect = val
+}
+
+// SetCreated sets the value of Created.
+func (s *SavedRule) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetCreatedByDeviceID sets the value of CreatedByDeviceID.
+func (s *SavedRule) SetCreatedByDeviceID(val OptString) {
+	s.CreatedByDeviceID = val
+}
+
+// SetLastUsed sets the value of LastUsed.
+func (s *SavedRule) SetLastUsed(val OptInt64) {
+	s.LastUsed = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SavedRule) SetAdditionalProps(val SavedRuleAdditional) {
+	s.AdditionalProps = val
+}
+
+type SavedRuleAdditional map[string]jx.Raw
+
+func (s *SavedRuleAdditional) init() SavedRuleAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type SavedRuleEffect string
+
+const (
+	SavedRuleEffectAllow SavedRuleEffect = "allow"
+)
+
+// AllValues returns all SavedRuleEffect values.
+func (SavedRuleEffect) AllValues() []SavedRuleEffect {
+	return []SavedRuleEffect{
+		SavedRuleEffectAllow,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SavedRuleEffect) MarshalText() ([]byte, error) {
+	switch s {
+	case SavedRuleEffectAllow:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SavedRuleEffect) UnmarshalText(data []byte) error {
+	switch SavedRuleEffect(data) {
+	case SavedRuleEffectAllow:
+		*s = SavedRuleEffectAllow
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/SavedRuleList
+type SavedRuleList struct {
+	Items           []SavedRule `json:"items"`
+	AdditionalProps SavedRuleListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *SavedRuleList) GetItems() []SavedRule {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SavedRuleList) GetAdditionalProps() SavedRuleListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *SavedRuleList) SetItems(val []SavedRule) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SavedRuleList) SetAdditionalProps(val SavedRuleListAdditional) {
+	s.AdditionalProps = val
+}
+
+type SavedRuleListAdditional map[string]jx.Raw
+
+func (s *SavedRuleListAdditional) init() SavedRuleListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
 }
 
 // Ref: #/components/schemas/Session
@@ -2799,6 +3595,21 @@ func (s *SessionSyncAdditional) init() SessionSyncAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/UpdateSavedRuleRequest
+type UpdateSavedRuleRequest struct {
+	Resource string `json:"resource"`
+}
+
+// GetResource returns the value of Resource.
+func (s *UpdateSavedRuleRequest) GetResource() string {
+	return s.Resource
+}
+
+// SetResource sets the value of Resource.
+func (s *UpdateSavedRuleRequest) SetResource(val string) {
+	s.Resource = val
 }
 
 // Ref: #/components/schemas/UpdateSessionRequest

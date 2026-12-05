@@ -95,6 +95,23 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 				if messageID, text, ok := r.Streaming(sessionID); ok {
 					_ = r.completeMessage(persist, sessionID, messageID, text, nil)
 				}
+				// A panic can leave a call without its terminal fact. Close
+				// those calls before the execution, so nothing stays open.
+				if open, err := r.store.OpenToolCalls(persist, sessionID); err == nil {
+					for _, call := range open {
+						_, _ = r.store.AppendBatch(persist, sessionID, eventInput(protocol.EventToolFailed,
+							&protocol.ToolFailedData{
+								ToolCallID: call.ToolCallID,
+								Tool:       call.Tool,
+								Error: protocol.ToolErrorData{
+									Type:    "internal_error",
+									Message: "The tool call failed because of an internal error.",
+								},
+								Content: []protocol.ToolContentPart{{Type: "text",
+									Text: "The tool call failed because of an internal error."}},
+							}))
+					}
+				}
 				if execution.itemID != "" {
 					_, _ = r.store.AppendBatch(persist, sessionID,
 						eventInput(protocol.EventInboxReset, &protocol.InboxResetData{ItemID: execution.itemID}),
@@ -244,63 +261,63 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 		}
 		return &turnFailure{code: "internal_error", message: "cannot read the conversation"}
 	}
-	request := buildProviderMessages(messages)
+	exchanges, err := r.store.ToolExchanges(ctx, sessionID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return errInterrupted
+		}
+		return &turnFailure{code: "internal_error", message: "cannot read the tool history"}
+	}
+	request := buildProviderMessages(messages, exchanges)
 	for {
-		calls, err := r.runStep(ctx, sessionID, workspaceID, execution, request)
+		step, err := r.runStep(ctx, sessionID, workspaceID, execution, request)
 		if err != nil {
+			r.endStep(ctx, sessionID, execution.step)
 			return err
 		}
-		if len(calls) == 0 {
+		if len(step.calls) == 0 {
+			r.endStep(ctx, sessionID, execution.step)
 			return nil
 		}
 		// A step with tool calls runs another step once every call is
-		// terminal. The executor lands with the tool runtime (#35); until
-		// then a call cannot be run, and pretending it did would be worse
-		// than failing the turn.
-		if err := r.runTools(ctx, sessionID, calls); err != nil {
+		// terminal. A failed call is fed back as its tool result; it never
+		// fails its siblings or the turn.
+		results, err := r.runTools(ctx, sessionID, workspaceID, step.messageID, step.calls)
+		r.endStep(ctx, sessionID, execution.step)
+		if err != nil {
 			return err
 		}
+		// The assistant message and the tool results must name each call the
+		// same way; a provider that omitted a call ID is served the
+		// server-assigned one.
+		calls := make([]provider.ToolCall, len(step.calls))
+		for i, call := range step.calls {
+			call.ID = results[i].CallID
+			calls[i] = call
+		}
+		request = append(request, provider.Message{
+			Role: provider.RoleAssistant, Text: step.text, ToolCalls: calls,
+		})
+		for _, result := range results {
+			request = append(request, provider.Message{
+				Role: provider.RoleTool, ToolCallID: result.CallID, Text: result.Text,
+			})
+		}
 	}
 }
 
-// runTools runs the tool calls of one step. Tools are not registered in this
-// build, so any call fails the turn as unknown_tool; #35 replaces this with
-// the executor, appends the durable tool terminals, and lets the loop request
-// the next step.
-func (r *Runtime) runTools(_ context.Context, _ string, calls []provider.ToolCall) error {
-	name := "unknown"
-	if len(calls) > 0 && calls[0].Name != "" {
-		name = calls[0].Name
-	}
-	return &turnFailure{
-		code:    "unknown_tool",
-		message: "tool " + name + " is not available in this build",
-	}
+// stepResult is one completed step: the assistant message it produced and the
+// tool calls the model emitted.
+type stepResult struct {
+	messageID string
+	text      string
+	calls     []provider.ToolCall
 }
 
-// buildProviderMessages lowers the durable conversation for the model. Empty
-// assistant messages (an interrupt before any text) carry nothing to replay.
-func buildProviderMessages(messages []state.Message) []provider.Message {
-	request := make([]provider.Message, 0, len(messages))
-	for _, message := range messages {
-		if message.Status != protocol.MessageStatusComplete {
-			continue
-		}
-		if message.Role == protocol.MessageRoleAssistant && message.Text == "" {
-			continue
-		}
-		role := provider.RoleUser
-		if message.Role == protocol.MessageRoleAssistant {
-			role = provider.RoleAssistant
-		}
-		request = append(request, provider.Message{Role: role, Text: message.Text})
-	}
-	return request
-}
-
-// runStep performs one model request and records its durable boundaries. It
-// returns the tool calls the model emitted.
-func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, execution *activeExecution, messages []provider.Message) ([]provider.ToolCall, error) {
+// runStep performs one model request and records its durable message
+// boundaries. It returns the assistant message and the tool calls the model
+// emitted; the caller ends the step once those calls are terminal.
+func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, execution *activeExecution, messages []provider.Message) (*stepResult, error) {
 	execution.step++
 	step := execution.step
 	messageID := protocol.NewID(protocol.PrefixMessage)
@@ -320,7 +337,9 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 	request := append([]provider.Message(nil), messages...)
 	attempts := 0
 	for {
-		stream, err := r.opts.Provider.Stream(ctx, provider.Request{Model: r.opts.Model, Messages: request})
+		stream, err := r.opts.Provider.Stream(ctx, provider.Request{
+			Model: r.opts.Model, Messages: request, Tools: r.toolDefinitions(),
+		})
 		if err == nil {
 			err = r.readStream(ctx, sessionID, workspaceID, messageID, stream, &text, &usage, &calls)
 		}
@@ -338,7 +357,6 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			}
 			if !sleep(ctx, delay) {
 				_ = r.completeMessage(ctx, sessionID, messageID, text.String(), usage)
-				r.endStep(ctx, sessionID, step)
 				return nil, errInterrupted
 			}
 			// Before any output the same message is retried. After partial
@@ -366,11 +384,10 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			continue
 		}
 
-		// Terminal: flush whatever was produced, then end the step.
+		// Terminal: flush whatever was produced. The caller ends the step.
 		if err := r.completeMessage(ctx, sessionID, messageID, text.String(), usage); err != nil {
 			r.log.Error("agent: flush message", "session", sessionID, "message", messageID, "error", err)
 		}
-		r.endStep(ctx, sessionID, step)
 		switch kind {
 		case failureInterrupted:
 			return nil, errInterrupted
@@ -384,8 +401,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 	if err := r.completeMessage(ctx, sessionID, messageID, text.String(), usage); err != nil {
 		return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
 	}
-	r.endStep(ctx, sessionID, step)
-	return calls, nil
+	return &stepResult{messageID: messageID, text: text.String(), calls: calls}, nil
 }
 
 // readStream reads one provider stream to its finish event. A read that

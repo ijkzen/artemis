@@ -108,7 +108,7 @@ func streamServer(t *testing.T, keepAlive time.Duration) (*httptest.Server, *sta
 		t.Fatalf("CreateSession: %v", err)
 	}
 
-	h := NewHandler(store, protocol.Meta{}, nil, agent.New(store, agent.Options{}), false)
+	h := NewHandler(store, protocol.Meta{}, nil, agent.New(store, agent.Options{}), nil, false)
 	h.keepAlive = keepAlive
 	srv, err := protocol.NewServer(h)
 	if err != nil {
@@ -206,7 +206,7 @@ func TestGlobalFeedAnnouncesAReconciledRestart(t *testing.T) {
 		t.Fatalf("state.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	h := NewHandler(store, protocol.Meta{}, nil, agent.New(store, agent.Options{}), true)
+	h := NewHandler(store, protocol.Meta{}, nil, agent.New(store, agent.Options{}), nil, true)
 	h.keepAlive = time.Hour
 	srv, err := protocol.NewServer(h)
 	if err != nil {

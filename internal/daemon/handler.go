@@ -12,6 +12,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
+	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
 	"github.com/ijkzen/artemis/internal/version"
@@ -23,21 +24,30 @@ import (
 type Handler struct {
 	store     *state.Store
 	runtime   *agent.Runtime
+	gate      *permission.Gate
 	meta      protocol.Meta
 	logger    *slog.Logger
 	recovered bool
+	// actor names the principal behind the local token. Device identity lands
+	// with pairing; until then every local reply is "local".
+	actor string
 	// keepAlive is how often an idle event stream sends a keep-alive comment.
 	keepAlive time.Duration
 }
 
 // NewHandler returns the API handler serving meta from GET /meta, sessions
-// and events from store, and prompt admission and interrupts through runtime.
-func NewHandler(store *state.Store, meta protocol.Meta, logger *slog.Logger, runtime *agent.Runtime, recovered bool) *Handler {
+// and events from store, prompt admission and interrupts through runtime, and
+// pending permissions through gate.
+func NewHandler(store *state.Store, meta protocol.Meta, logger *slog.Logger, runtime *agent.Runtime, gate *permission.Gate, recovered bool) *Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if gate == nil {
+		gate = permission.NewGate(permission.Options{})
+	}
 	return &Handler{
-		store: store, runtime: runtime, meta: meta, logger: logger, recovered: recovered,
+		store: store, runtime: runtime, gate: gate, meta: meta, logger: logger,
+		recovered: recovered, actor: permission.LocalActor,
 		keepAlive: sse.DefaultKeepAliveInterval,
 	}
 }

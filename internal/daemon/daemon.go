@@ -17,8 +17,10 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/auth"
+	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
+	"github.com/ijkzen/artemis/internal/tool"
 	"github.com/ijkzen/artemis/internal/version"
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -51,6 +53,10 @@ type Options struct {
 	// provisional limits and the no-provider placeholder; tests inject a fake
 	// provider here.
 	Agent agent.Options
+	// Permissions configures the rule layers and policies of the gate. The
+	// zero value uses the built-in defaults; configuration loading feeds the
+	// remaining layers in a later ticket.
+	Permissions permission.Config
 }
 
 // Server is one running daemon instance.
@@ -121,11 +127,71 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("daemon: recover runtime state: %w", err)
 	}
+	// The read tool may page Artemis-owned tool output and attachments, so
+	// both roots exist before the first session.
+	toolOutputDir := filepath.Join(dir, "tool-output")
+	attachmentDir := filepath.Join(dir, "attachments")
+	for _, root := range []string{toolOutputDir, attachmentDir} {
+		if err := os.MkdirAll(root, state.DirMode); err != nil {
+			return nil, fmt.Errorf("daemon: create %s: %w", root, err)
+		}
+		if err := state.SecureDir(root); err != nil {
+			return nil, err
+		}
+	}
+
+	publish := func(eventType, sessionID, workspaceID string, data protocol.EventData) {
+		raw, err := json.Marshal(data)
+		if err != nil {
+			logger.Error("daemon: encode transient event", "type", eventType, "error", err)
+			return
+		}
+		store.PublishTransient(state.NewTransientEvent(eventType, sessionID, workspaceID,
+			protocol.EventVersion1, raw))
+	}
+	gate := permission.NewGate(permission.Options{
+		Config:  opts.Permissions,
+		Logger:  logger,
+		Publish: publish,
+		ListRules: func(ctx context.Context, workspaceID string) ([]permission.SavedRule, error) {
+			rules, err := store.ListSavedRules(ctx, workspaceID)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]permission.SavedRule, len(rules))
+			for i := range rules {
+				out[i] = permission.SavedRule{ID: rules[i].ID, Action: rules[i].Action, Resource: rules[i].Resource}
+			}
+			return out, nil
+		},
+		CreateRules: func(ctx context.Context, workspaceID string, rules []permission.NewRule) ([]permission.SavedRule, error) {
+			inputs := make([]state.NewSavedRule, len(rules))
+			for i := range rules {
+				inputs[i] = state.NewSavedRule{Action: rules[i].Action, Resource: rules[i].Resource}
+			}
+			stored, err := store.CreateSavedRules(ctx, workspaceID, inputs)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]permission.SavedRule, len(stored))
+			for i := range stored {
+				out[i] = permission.SavedRule{ID: stored[i].ID, Action: stored[i].Action, Resource: stored[i].Resource}
+			}
+			return out, nil
+		},
+		TouchRules: func(ctx context.Context, ids []string) error {
+			return store.TouchSavedRules(ctx, ids)
+		},
+	})
+	tools := tool.NewRuntime(tool.Options{Gate: gate, Logger: logger})
+
 	agentOpts := opts.Agent
 	agentOpts.Logger = logger
+	agentOpts.Tools = tools
+	agentOpts.CancelPending = gate
 	runtime := agent.New(store, agentOpts)
 
-	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, nil), logger, runtime, recovered))
+	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, nil), logger, runtime, gate, recovered))
 	if err != nil {
 		return nil, fmt.Errorf("daemon: build API handler: %w", err)
 	}

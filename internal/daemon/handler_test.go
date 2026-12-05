@@ -25,7 +25,7 @@ func newTestServer(t *testing.T, meta protocol.Meta) *httptest.Server {
 		t.Fatalf("state.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	srv, err := protocol.NewServer(daemon.NewHandler(store, meta, nil, agent.New(store, agent.Options{}), false))
+	srv, err := protocol.NewServer(daemon.NewHandler(store, meta, nil, agent.New(store, agent.Options{}), nil, false))
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

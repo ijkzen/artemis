@@ -130,3 +130,63 @@ func TestRecoverClosesFactsLeftOpenByAPreviousProcess(t *testing.T) {
 		t.Errorf("provider calls after recovery = %d, want 0 without a wake", models.Calls())
 	}
 }
+
+func TestRecoverFailsToolCallsLeftOpenByAPreviousProcess(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store, _, session := openStore(t)
+	messageID := protocol.NewID(protocol.PrefixMessage)
+	if _, err := store.AppendBatch(ctx, session.ID,
+		eventInput(t, protocol.EventExecutionStarted, &protocol.ExecutionStartedData{Model: "fake"}),
+		eventInput(t, protocol.EventMessageStarted, &protocol.MessageStartedData{MessageID: messageID, Step: 1}),
+		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
+			ToolCallID: "call_1",
+			Tool:       "read",
+			Input:      json.RawMessage(`{"path":"a.txt"}`),
+			MessageID:  messageID,
+		}),
+	); err != nil {
+		t.Fatalf("AppendBatch: %v", err)
+	}
+
+	subscription := store.SubscribeAll()
+	defer subscription.Close()
+	if _, err := agent.Recover(ctx, store, nil); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	events := collect(t, subscription.Events(), 3)
+	wantTypes := []string{
+		protocol.EventMessageCompleted,
+		protocol.EventToolFailed,
+		protocol.EventExecutionInterrupted,
+	}
+	for i, want := range wantTypes {
+		if events[i].Type != want {
+			t.Errorf("event %d = %s, want %s", i, events[i].Type, want)
+		}
+	}
+	failed, err := protocol.DecodeEventData(events[1].Type, events[1].Version, events[1].Data)
+	if err != nil {
+		t.Fatalf("decode tool failure: %v", err)
+	}
+	if typed := failed.(*protocol.ToolFailedData); typed.Error.Type != "server_restarted" {
+		t.Errorf("failure = %+v, want server_restarted", typed.Error)
+	}
+
+	exchanges, err := store.ToolExchanges(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ToolExchanges: %v", err)
+	}
+	if len(exchanges) != 1 || exchanges[0].Status != "error" || exchanges[0].Error.Type != "server_restarted" {
+		t.Errorf("exchanges = %+v, want one server_restarted failure", exchanges)
+	}
+	open, err := store.OpenToolCalls(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("OpenToolCalls: %v", err)
+	}
+	if len(open) != 0 {
+		t.Errorf("open calls = %+v, want none", open)
+	}
+}

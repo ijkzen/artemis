@@ -328,6 +328,127 @@ paths:
                 $ref: "#/components/schemas/SessionSync"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/permissions:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    get:
+      operationId: listPendingPermissions
+      summary: List pending permission requests
+      description: |
+        Returns the session's pending permission requests in creation order.
+        Pending requests are memory-only: a restart drops them and the tools
+        they block fail as `server_restarted`. Errors: `404 session_not_found`.
+      responses:
+        "200":
+          description: Pending requests.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionRequestList"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/permissions/{requestID}/reply:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+      - name: requestID
+        in: path
+        required: true
+        description: The `per_` request ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+    post:
+      operationId: replyPermission
+      summary: Answer a pending permission request
+      description: |
+        Answers a pending request with `once`, `always`, or `reject`. The first
+        valid reply wins and is broadcast as `permission.replied`; a later
+        reply returns `409 already_replied` with the winning decision in
+        `details`. `always` writes a durable workspace-scoped allow rule for
+        every asked resource; a request with any resource that has no
+        deterministic pattern returns `409 always_not_available`. A `required`
+        request accepts only `once` or `reject`. A hard-deny policy returns
+        `403 policy_denied`. Errors: `404 session_not_found`, `404
+        permission_not_pending`, `409 already_replied`, `409
+        always_not_available`, `403 policy_denied`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PermissionReplyRequest"
+      responses:
+        "200":
+          description: The winning reply.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionReply"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/permissions/saved:
+    parameters:
+      - name: workspaceID
+        in: query
+        required: true
+        description: The workspace whose saved rules are listed.
+        schema:
+          $ref: "#/components/schemas/ID"
+    get:
+      operationId: listSavedRules
+      summary: List a workspace's saved approval rules
+      description: |
+        Returns the workspace's durable `always` rules in creation order.
+        Errors: `404 workspace_not_found`.
+      responses:
+        "200":
+          description: Saved rules.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SavedRuleList"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/permissions/saved/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The `rule_` rule ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+    patch:
+      operationId: updateSavedRule
+      summary: Change a saved rule's resource
+      description: |
+        Replaces the rule's resource. The workspace, action, and allow effect
+        are immutable. Errors: `404 saved_rule_not_found`, `409
+        saved_rule_exists`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSavedRuleRequest"
+      responses:
+        "200":
+          description: The updated rule.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SavedRule"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteSavedRule
+      summary: Revoke a saved rule
+      description: |
+        Deleting a saved rule is how it is revoked. Errors: `404
+        saved_rule_not_found`.
+      responses:
+        "204":
+          description: The rule is deleted.
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/sessions/{id}/log:
     get:
       operationId: getSessionLog
@@ -860,3 +981,206 @@ components:
           $ref: "#/components/schemas/ExecutionState"
         streaming:
           $ref: "#/components/schemas/ActiveMessage"
+    PermissionEffect:
+      type: string
+      description: A permission rule's outcome.
+      enum:
+        - allow
+        - ask
+        - deny
+    PermissionReason:
+      type: string
+      description: Why a resource became an ask.
+      enum:
+        - default
+        - rule
+        - sensitive_file
+        - external_directory
+        - unanalyzable
+        - required
+    PermissionDecision:
+      type: string
+      description: One reply choice.
+      enum:
+        - once
+        - always
+        - reject
+    PermissionResource:
+      type: object
+      additionalProperties: true
+      required:
+        - action
+        - resource
+        - effect
+      properties:
+        action:
+          type: string
+          description: The permission action, for example `read` or `external_directory`.
+        resource:
+          type: string
+          description: The exact normalized resource. Paths are canonical absolute paths; an external directory is a `dir/*` boundary.
+        effect:
+          $ref: "#/components/schemas/PermissionEffect"
+        patterns:
+          type: array
+          description: Deterministic patterns an `always` reply would save. Absent when no pattern exists.
+          items:
+            type: string
+    PermissionRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - sessionID
+        - workspaceID
+        - toolCallID
+        - tool
+        - action
+        - resources
+        - required
+        - reason
+        - createdAt
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        toolCallID:
+          $ref: "#/components/schemas/ID"
+        tool:
+          type: string
+          description: The tool that asked.
+        action:
+          type: string
+          description: The primary action, the first asked resource's action.
+        resources:
+          type: array
+          description: Every resource that evaluated to ask. Allowed resources are omitted.
+          items:
+            $ref: "#/components/schemas/PermissionResource"
+        required:
+          type: boolean
+          description: The request cannot be satisfied by a rule or saved rule and accepts only `once` or `reject`.
+        reason:
+          $ref: "#/components/schemas/PermissionReason"
+        message:
+          type: string
+          description: An optional tool-supplied hint.
+        metadata:
+          description: Tool-specific opaque metadata for the approval sheet.
+        createdAt:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+    PermissionRequestList:
+      type: object
+      additionalProperties: true
+      required:
+        - requests
+      properties:
+        requests:
+          type: array
+          items:
+            $ref: "#/components/schemas/PermissionRequest"
+    PermissionReplyRequest:
+      type: object
+      required:
+        - decision
+      properties:
+        decision:
+          $ref: "#/components/schemas/PermissionDecision"
+        message:
+          type: string
+          maxLength: 2000
+          description: An optional reject message, shown to the model.
+    PermissionReply:
+      type: object
+      additionalProperties: true
+      required:
+        - requestID
+        - sessionID
+        - decision
+        - actor
+        - at
+      properties:
+        requestID:
+          $ref: "#/components/schemas/ID"
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        decision:
+          $ref: "#/components/schemas/PermissionDecision"
+        message:
+          type: string
+          description: The reject message, when there is one.
+        actor:
+          type: string
+          description: The principal that answered. Device identity lands with pairing; this build reports `local`.
+        clientID:
+          type: string
+          description: The answering client, when the connection carries one.
+        at:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+        savedRules:
+          type: array
+          description: IDs of the durable rules an `always` reply created.
+          items:
+            $ref: "#/components/schemas/ID"
+        batch:
+          type: boolean
+          description: True when a reject applied to a batch.
+    SavedRule:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - workspaceID
+        - action
+        - resource
+        - effect
+        - created
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        action:
+          type: string
+        resource:
+          type: string
+        effect:
+          type: string
+          enum:
+            - allow
+        created:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+        createdByDeviceID:
+          type: string
+          description: The device that created the rule, when the connection carries one.
+        lastUsed:
+          type: integer
+          format: int64
+          description: Advisory Unix milliseconds of the last decision the rule allowed.
+    SavedRuleList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SavedRule"
+    UpdateSavedRuleRequest:
+      type: object
+      required:
+        - resource
+      properties:
+        resource:
+          type: string
+          minLength: 1

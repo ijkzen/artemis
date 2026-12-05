@@ -15,6 +15,9 @@ type APIError struct {
 	Code       string
 	Message    string
 	RetryAfter time.Duration
+	// Details is the optional structured error context, for example the
+	// winning decision of an already-replied permission request.
+	Details map[string]any
 }
 
 func (e *APIError) Error() string {

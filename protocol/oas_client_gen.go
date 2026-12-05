@@ -218,6 +218,12 @@ type Invoker interface {
 	//
 	// POST /api/v1/workspaces
 	CreateWorkspace(ctx context.Context, request *CreateWorkspaceRequest) (*Workspace, error)
+	// DeleteSavedRule invokes deleteSavedRule operation.
+	//
+	// Deleting a saved rule is how it is revoked. Errors: `404 saved_rule_not_found`.
+	//
+	// DELETE /api/v1/permissions/saved/{id}
+	DeleteSavedRule(ctx context.Context, params DeleteSavedRuleParams) error
 	// DeleteSession invokes deleteSession operation.
 	//
 	// Appends `session.deleted` and removes the session with its event log and projections, in one
@@ -299,6 +305,20 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/interrupt
 	InterruptSession(ctx context.Context, params InterruptSessionParams) error
+	// ListPendingPermissions invokes listPendingPermissions operation.
+	//
+	// Returns the session's pending permission requests in creation order. Pending requests are
+	// memory-only: a restart drops them and the tools they block fail as `server_restarted`. Errors:
+	// `404 session_not_found`.
+	//
+	// GET /api/v1/sessions/{id}/permissions
+	ListPendingPermissions(ctx context.Context, params ListPendingPermissionsParams) (*PermissionRequestList, error)
+	// ListSavedRules invokes listSavedRules operation.
+	//
+	// Returns the workspace's durable `always` rules in creation order. Errors: `404 workspace_not_found`.
+	//
+	// GET /api/v1/permissions/saved
+	ListSavedRules(ctx context.Context, params ListSavedRulesParams) (*SavedRuleList, error)
 	// ListSessions invokes listSessions operation.
 	//
 	// Returns sessions, most recently active first. Errors: `400 invalid_params` for a malformed cursor.
@@ -311,6 +331,25 @@ type Invoker interface {
 	//
 	// GET /api/v1/workspaces
 	ListWorkspaces(ctx context.Context, params ListWorkspacesParams) (*WorkspaceList, error)
+	// ReplyPermission invokes replyPermission operation.
+	//
+	// Answers a pending request with `once`, `always`, or `reject`. The first valid reply wins and is
+	// broadcast as `permission.replied`; a later reply returns `409 already_replied` with the winning
+	// decision in `details`. `always` writes a durable workspace-scoped allow rule for every asked
+	// resource; a request with any resource that has no deterministic pattern returns
+	// `409 always_not_available`. A `required` request accepts only `once` or `reject`. A hard-deny policy
+	// returns `403 policy_denied`. Errors: `404 session_not_found`, `404 permission_not_pending`,
+	// `409 already_replied`, `409 always_not_available`, `403 policy_denied`.
+	//
+	// POST /api/v1/sessions/{id}/permissions/{requestID}/reply
+	ReplyPermission(ctx context.Context, request *PermissionReplyRequest, params ReplyPermissionParams) (*PermissionReply, error)
+	// UpdateSavedRule invokes updateSavedRule operation.
+	//
+	// Replaces the rule's resource. The workspace, action, and allow effect are immutable. Errors:
+	// `404 saved_rule_not_found`, `409 saved_rule_exists`.
+	//
+	// PATCH /api/v1/permissions/saved/{id}
+	UpdateSavedRule(ctx context.Context, request *UpdateSavedRuleRequest, params UpdateSavedRuleParams) (*SavedRule, error)
 	// UpdateSession invokes updateSession operation.
 	//
 	// Appends `session.renamed` and returns the renamed session. Errors: `404 session_not_found`,
@@ -635,6 +674,107 @@ func (c *Client) sendCreateWorkspace(ctx context.Context, request *CreateWorkspa
 
 	stage = "DecodeResponse"
 	result, err := decodeCreateWorkspaceResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// DeleteSavedRule invokes deleteSavedRule operation.
+//
+// Deleting a saved rule is how it is revoked. Errors: `404 saved_rule_not_found`.
+//
+// DELETE /api/v1/permissions/saved/{id}
+func (c *Client) DeleteSavedRule(ctx context.Context, params DeleteSavedRuleParams) error {
+	_, err := c.sendDeleteSavedRule(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteSavedRule(ctx context.Context, params DeleteSavedRuleParams) (res *DeleteSavedRuleNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deleteSavedRule"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/permissions/saved/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeleteSavedRuleOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/api/v1/permissions/saved/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeleteSavedRuleResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -1769,6 +1909,211 @@ func (c *Client) sendInterruptSession(ctx context.Context, params InterruptSessi
 	return result, nil
 }
 
+// ListPendingPermissions invokes listPendingPermissions operation.
+//
+// Returns the session's pending permission requests in creation order. Pending requests are
+// memory-only: a restart drops them and the tools they block fail as `server_restarted`. Errors:
+// `404 session_not_found`.
+//
+// GET /api/v1/sessions/{id}/permissions
+func (c *Client) ListPendingPermissions(ctx context.Context, params ListPendingPermissionsParams) (*PermissionRequestList, error) {
+	res, err := c.sendListPendingPermissions(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListPendingPermissions(ctx context.Context, params ListPendingPermissionsParams) (res *PermissionRequestList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listPendingPermissions"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/permissions"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListPendingPermissionsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/permissions"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListPendingPermissionsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListSavedRules invokes listSavedRules operation.
+//
+// Returns the workspace's durable `always` rules in creation order. Errors: `404 workspace_not_found`.
+//
+// GET /api/v1/permissions/saved
+func (c *Client) ListSavedRules(ctx context.Context, params ListSavedRulesParams) (*SavedRuleList, error) {
+	res, err := c.sendListSavedRules(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListSavedRules(ctx context.Context, params ListSavedRulesParams) (res *SavedRuleList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listSavedRules"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/permissions/saved"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListSavedRulesOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/permissions/saved"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "workspaceID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "workspaceID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if unwrapped := string(params.WorkspaceID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListSavedRulesResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListSessions invokes listSessions operation.
 //
 // Returns sessions, most recently active first. Errors: `400 invalid_params` for a malformed cursor.
@@ -2018,6 +2363,244 @@ func (c *Client) sendListWorkspaces(ctx context.Context, params ListWorkspacesPa
 
 	stage = "DecodeResponse"
 	result, err := decodeListWorkspacesResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ReplyPermission invokes replyPermission operation.
+//
+// Answers a pending request with `once`, `always`, or `reject`. The first valid reply wins and is
+// broadcast as `permission.replied`; a later reply returns `409 already_replied` with the winning
+// decision in `details`. `always` writes a durable workspace-scoped allow rule for every asked
+// resource; a request with any resource that has no deterministic pattern returns
+// `409 always_not_available`. A `required` request accepts only `once` or `reject`. A hard-deny policy
+// returns `403 policy_denied`. Errors: `404 session_not_found`, `404 permission_not_pending`,
+// `409 already_replied`, `409 always_not_available`, `403 policy_denied`.
+//
+// POST /api/v1/sessions/{id}/permissions/{requestID}/reply
+func (c *Client) ReplyPermission(ctx context.Context, request *PermissionReplyRequest, params ReplyPermissionParams) (*PermissionReply, error) {
+	res, err := c.sendReplyPermission(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendReplyPermission(ctx context.Context, request *PermissionReplyRequest, params ReplyPermissionParams) (res *PermissionReply, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("replyPermission"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/permissions/{requestID}/reply"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ReplyPermissionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/permissions/"
+	{
+		// Encode "requestID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "requestID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.RequestID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/reply"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeReplyPermissionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeReplyPermissionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// UpdateSavedRule invokes updateSavedRule operation.
+//
+// Replaces the rule's resource. The workspace, action, and allow effect are immutable. Errors:
+// `404 saved_rule_not_found`, `409 saved_rule_exists`.
+//
+// PATCH /api/v1/permissions/saved/{id}
+func (c *Client) UpdateSavedRule(ctx context.Context, request *UpdateSavedRuleRequest, params UpdateSavedRuleParams) (*SavedRule, error) {
+	res, err := c.sendUpdateSavedRule(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendUpdateSavedRule(ctx context.Context, request *UpdateSavedRuleRequest, params UpdateSavedRuleParams) (res *SavedRule, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("updateSavedRule"),
+		semconv.HTTPRequestMethodKey.String("PATCH"),
+		semconv.URLTemplateKey.String("/api/v1/permissions/saved/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, UpdateSavedRuleOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/api/v1/permissions/saved/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdateSavedRuleRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeUpdateSavedRuleResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

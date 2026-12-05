@@ -52,6 +52,15 @@ func (UnimplementedHandler) CreateWorkspace(ctx context.Context, req *CreateWork
 	return r, ht.ErrNotImplemented
 }
 
+// DeleteSavedRule implements deleteSavedRule operation.
+//
+// Deleting a saved rule is how it is revoked. Errors: `404 saved_rule_not_found`.
+//
+// DELETE /api/v1/permissions/saved/{id}
+func (UnimplementedHandler) DeleteSavedRule(ctx context.Context, params DeleteSavedRuleParams) error {
+	return ht.ErrNotImplemented
+}
+
 // DeleteSession implements deleteSession operation.
 //
 // Appends `session.deleted` and removes the session with its event log and projections, in one
@@ -163,6 +172,26 @@ func (UnimplementedHandler) InterruptSession(ctx context.Context, params Interru
 	return ht.ErrNotImplemented
 }
 
+// ListPendingPermissions implements listPendingPermissions operation.
+//
+// Returns the session's pending permission requests in creation order. Pending requests are
+// memory-only: a restart drops them and the tools they block fail as `server_restarted`. Errors:
+// `404 session_not_found`.
+//
+// GET /api/v1/sessions/{id}/permissions
+func (UnimplementedHandler) ListPendingPermissions(ctx context.Context, params ListPendingPermissionsParams) (r *PermissionRequestList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// ListSavedRules implements listSavedRules operation.
+//
+// Returns the workspace's durable `always` rules in creation order. Errors: `404 workspace_not_found`.
+//
+// GET /api/v1/permissions/saved
+func (UnimplementedHandler) ListSavedRules(ctx context.Context, params ListSavedRulesParams) (r *SavedRuleList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ListSessions implements listSessions operation.
 //
 // Returns sessions, most recently active first. Errors: `400 invalid_params` for a malformed cursor.
@@ -178,6 +207,31 @@ func (UnimplementedHandler) ListSessions(ctx context.Context, params ListSession
 //
 // GET /api/v1/workspaces
 func (UnimplementedHandler) ListWorkspaces(ctx context.Context, params ListWorkspacesParams) (r *WorkspaceList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// ReplyPermission implements replyPermission operation.
+//
+// Answers a pending request with `once`, `always`, or `reject`. The first valid reply wins and is
+// broadcast as `permission.replied`; a later reply returns `409 already_replied` with the winning
+// decision in `details`. `always` writes a durable workspace-scoped allow rule for every asked
+// resource; a request with any resource that has no deterministic pattern returns
+// `409 always_not_available`. A `required` request accepts only `once` or `reject`. A hard-deny policy
+// returns `403 policy_denied`. Errors: `404 session_not_found`, `404 permission_not_pending`,
+// `409 already_replied`, `409 always_not_available`, `403 policy_denied`.
+//
+// POST /api/v1/sessions/{id}/permissions/{requestID}/reply
+func (UnimplementedHandler) ReplyPermission(ctx context.Context, req *PermissionReplyRequest, params ReplyPermissionParams) (r *PermissionReply, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// UpdateSavedRule implements updateSavedRule operation.
+//
+// Replaces the rule's resource. The workspace, action, and allow effect are immutable. Errors:
+// `404 saved_rule_not_found`, `409 saved_rule_exists`.
+//
+// PATCH /api/v1/permissions/saved/{id}
+func (UnimplementedHandler) UpdateSavedRule(ctx context.Context, req *UpdateSavedRuleRequest, params UpdateSavedRuleParams) (r *SavedRule, _ error) {
 	return r, ht.ErrNotImplemented
 }
 

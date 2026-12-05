@@ -54,6 +54,25 @@ const (
 	// EventStepEnded closes a step after all its tool calls are terminal.
 	EventStepEnded = "step.ended"
 
+	// EventToolCalled records one model-emitted tool call with its final
+	// parsed input. It is durable: a call is never lost by a crash.
+	EventToolCalled = "session.tool.called"
+	// EventToolSuccess is the successful terminal fact of one tool call.
+	EventToolSuccess = "session.tool.success"
+	// EventToolFailed is the failed terminal fact of one tool call. Every
+	// open call gets exactly one terminal fact, whatever ended it.
+	EventToolFailed = "session.tool.failed"
+
+	// EventPermissionAsked asks one or more clients to decide a tool call's
+	// pending resources. It is transient and memory-only.
+	EventPermissionAsked = "permission.asked"
+	// EventPermissionReplied broadcasts the winning reply to every client.
+	EventPermissionReplied = "permission.replied"
+	// EventPermissionCancelled ends a pending request without a reply when
+	// the execution is interrupted, the server shuts down, or a policy
+	// forbids it.
+	EventPermissionCancelled = "permission.cancelled"
+
 	// EventServerRestarted is a control event published on the volatile global
 	// feed after crash recovery. It is never stored.
 	EventServerRestarted = "server.restarted"
@@ -177,6 +196,103 @@ type StepEndedData struct {
 	Step int64 `json:"step"`
 }
 
+// ToolContentPart is one part of a tool result content array. v1 defines the
+// text part; attachment file parts arrive with the attachment ticket.
+type ToolContentPart struct {
+	Type string `json:"type"`
+	Text string `json:"text,omitempty"`
+}
+
+// ToolErrorData is the typed failure of a tool call.
+type ToolErrorData struct {
+	Type     string          `json:"type"`
+	Message  string          `json:"message"`
+	Metadata json.RawMessage `json:"metadata,omitempty"`
+}
+
+// ToolCalledData is the payload of session.tool.called. Input is the final
+// parsed model input, kept as raw JSON so a client can render it verbatim.
+type ToolCalledData struct {
+	ToolCallID     string          `json:"toolCallID"`
+	Tool           string          `json:"tool"`
+	Title          string          `json:"title,omitempty"`
+	Input          json.RawMessage `json:"input"`
+	MessageID      string          `json:"messageID"`
+	ProviderCallID string          `json:"providerCallID,omitempty"`
+}
+
+// ToolSuccessData is the payload of session.tool.success.
+type ToolSuccessData struct {
+	ToolCallID string            `json:"toolCallID"`
+	Tool       string            `json:"tool"`
+	Content    []ToolContentPart `json:"content"`
+	Metadata   json.RawMessage   `json:"metadata,omitempty"`
+	DurationMs int64             `json:"durationMs"`
+}
+
+// ToolFailedData is the payload of session.tool.failed. Content carries the
+// model-facing failure text when there is one.
+type ToolFailedData struct {
+	ToolCallID string            `json:"toolCallID"`
+	Tool       string            `json:"tool"`
+	Error      ToolErrorData     `json:"error"`
+	Content    []ToolContentPart `json:"content,omitempty"`
+	DurationMs int64             `json:"durationMs"`
+}
+
+// PermissionResourceData is one resource a pending permission request asks
+// about.
+type PermissionResourceData struct {
+	Action   string   `json:"action"`
+	Resource string   `json:"resource"`
+	Effect   string   `json:"effect"`
+	Patterns []string `json:"patterns,omitempty"`
+}
+
+// PermissionRequestData is one pending permission request.
+type PermissionRequestData struct {
+	ID          string                   `json:"id"`
+	SessionID   string                   `json:"sessionID"`
+	WorkspaceID string                   `json:"workspaceID"`
+	ToolCallID  string                   `json:"toolCallID"`
+	Tool        string                   `json:"tool"`
+	Action      string                   `json:"action"`
+	Resources   []PermissionResourceData `json:"resources"`
+	Required    bool                     `json:"required"`
+	Reason      string                   `json:"reason"`
+	Message     string                   `json:"message,omitempty"`
+	Metadata    json.RawMessage          `json:"metadata,omitempty"`
+	CreatedAt   int64                    `json:"createdAt"`
+}
+
+// PermissionAskedData is the payload of the transient permission.asked event.
+type PermissionAskedData struct {
+	Request PermissionRequestData `json:"request"`
+}
+
+// PermissionRepliedData is the payload of the transient permission.replied
+// event. The first valid reply wins; every client receives this fact.
+type PermissionRepliedData struct {
+	RequestID  string   `json:"requestID"`
+	SessionID  string   `json:"sessionID"`
+	Decision   string   `json:"decision"`
+	Message    string   `json:"message,omitempty"`
+	Actor      string   `json:"actor"`
+	ClientID   string   `json:"clientID,omitempty"`
+	At         int64    `json:"at"`
+	SavedRules []string `json:"savedRules,omitempty"`
+	Batch      bool     `json:"batch,omitempty"`
+}
+
+// PermissionCancelledData is the payload of the transient
+// permission.cancelled event.
+type PermissionCancelledData struct {
+	RequestID string `json:"requestID"`
+	SessionID string `json:"sessionID"`
+	Reason    string `json:"reason"`
+	At        int64  `json:"at"`
+}
+
 // ServerRestartedData is the payload of server.restarted.
 type ServerRestartedData struct{}
 
@@ -202,6 +318,12 @@ func (*ExecutionFailedData) eventData()      {}
 func (*ExecutionInterruptedData) eventData() {}
 func (*StepStartedData) eventData()          {}
 func (*StepEndedData) eventData()            {}
+func (*ToolCalledData) eventData()           {}
+func (*ToolSuccessData) eventData()          {}
+func (*ToolFailedData) eventData()           {}
+func (*PermissionAskedData) eventData()      {}
+func (*PermissionRepliedData) eventData()    {}
+func (*PermissionCancelledData) eventData()  {}
 func (*ServerRestartedData) eventData()      {}
 func (*LogSyncedData) eventData()            {}
 
@@ -234,6 +356,12 @@ var latestVersions = map[string]int64{
 	EventExecutionInterrupted: EventVersion1,
 	EventStepStarted:          EventVersion1,
 	EventStepEnded:            EventVersion1,
+	EventToolCalled:           EventVersion1,
+	EventToolSuccess:          EventVersion1,
+	EventToolFailed:           EventVersion1,
+	EventPermissionAsked:      EventVersion1,
+	EventPermissionReplied:    EventVersion1,
+	EventPermissionCancelled:  EventVersion1,
 	EventServerRestarted:      EventVersion1,
 	EventLogSynced:            EventVersion1,
 }
@@ -290,6 +418,18 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &StepStartedData{}
 	case EventStepEnded:
 		target = &StepEndedData{}
+	case EventToolCalled:
+		target = &ToolCalledData{}
+	case EventToolSuccess:
+		target = &ToolSuccessData{}
+	case EventToolFailed:
+		target = &ToolFailedData{}
+	case EventPermissionAsked:
+		target = &PermissionAskedData{}
+	case EventPermissionReplied:
+		target = &PermissionRepliedData{}
+	case EventPermissionCancelled:
+		target = &PermissionCancelledData{}
 	case EventServerRestarted:
 		target = &ServerRestartedData{}
 	case EventLogSynced:

@@ -1,0 +1,265 @@
+// Package tool is the server-side tool runtime: the tool contract, the
+// built-in tools, and the per-call execution path that runs a tool only after
+// the permission gate allows it.
+package tool
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+
+	"github.com/ijkzen/artemis/internal/pathjail"
+	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/internal/provider"
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// Call is one model-emitted tool call.
+type Call struct {
+	// ID is the server-assigned call_ identifier.
+	ID string
+	// ProviderID is the provider's own call ID, used only for replay.
+	ProviderID string
+	// Name is the tool name the model used.
+	Name string
+	// Input is the raw JSON input.
+	Input json.RawMessage
+}
+
+// Plan is a validated call before its permission decision. Prepare must not
+// have a side effect beyond resolving the input.
+type Plan struct {
+	// Checks are the permission checks the call needs.
+	Checks []permission.Check
+	// Required marks an ask that rules and saved rules cannot satisfy.
+	Required bool
+	// Message is an optional tool-supplied hint for the approval sheet.
+	Message string
+	// Metadata is tool-specific opaque JSON for the approval sheet.
+	Metadata json.RawMessage
+	// Run performs the side effect. It runs only after every check allows.
+	Run func(ctx context.Context) (*Result, error)
+}
+
+// Result is one successful tool result.
+type Result struct {
+	Content  []protocol.ToolContentPart
+	Metadata json.RawMessage
+}
+
+// Error is a typed tool failure. Type is the model-facing failure code; the
+// content the model reads is Message.
+type Error struct {
+	Type     string
+	Message  string
+	Metadata json.RawMessage
+}
+
+func (e *Error) Error() string {
+	return e.Type + ": " + e.Message
+}
+
+// Failure is the terminal outcome of a failed call.
+type Failure struct {
+	Type     string
+	Message  string
+	Content  []protocol.ToolContentPart
+	Metadata json.RawMessage
+}
+
+// Tool is one model-visible tool.
+type Tool interface {
+	Name() string
+	Description() string
+	InputSchema() json.RawMessage
+	// Prepare validates input and resolves everything the permission gate
+	// needs. Any error is reported to the model as invalid_tool_input unless
+	// it is a typed *Error.
+	Prepare(input json.RawMessage, env *Env) (*Plan, error)
+}
+
+// Env is the per-session context a tool runs in.
+type Env struct {
+	SessionID   string
+	WorkspaceID string
+	Jail        *pathjail.Jail
+	Tracker     *Tracker
+}
+
+// Authorizer is the permission gate the runtime consults. *permission.Gate
+// satisfies it.
+type Authorizer interface {
+	Authorize(ctx context.Context, req permission.Request) error
+}
+
+// Options configures a runtime.
+type Options struct {
+	// Gate decides every call. A nil gate fails every call closed; there is
+	// no auto-approve path.
+	Gate Authorizer
+	// Logger receives internal failures. Nil means slog.Default.
+	Logger *slog.Logger
+	// Tools are the available tools. Nil installs the built-in set.
+	Tools []Tool
+}
+
+// Runtime executes tool calls.
+type Runtime struct {
+	tools map[string]Tool
+	// definitions is the sorted advertised set.
+	definitions []provider.ToolDefinition
+	gate        Authorizer
+	log         *slog.Logger
+	tracker     *Tracker
+}
+
+// NewRuntime returns a runtime with the configured tools.
+func NewRuntime(opts Options) *Runtime {
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	if opts.Tools == nil {
+		opts.Tools = Builtins()
+	}
+	runtime := &Runtime{
+		tools:   make(map[string]Tool, len(opts.Tools)),
+		gate:    opts.Gate,
+		log:     opts.Logger,
+		tracker: NewTracker(),
+	}
+	for _, tool := range opts.Tools {
+		runtime.tools[tool.Name()] = tool
+	}
+	names := make([]string, 0, len(runtime.tools))
+	for name := range runtime.tools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	runtime.definitions = make([]provider.ToolDefinition, 0, len(names))
+	for _, name := range names {
+		tool := runtime.tools[name]
+		runtime.definitions = append(runtime.definitions, provider.ToolDefinition{
+			Name:        name,
+			Description: tool.Description(),
+			InputSchema: tool.InputSchema(),
+		})
+	}
+	return runtime
+}
+
+// Builtins returns the built-in tool set. Only read exists in this build;
+// write, edit, shell, and question land in their own tickets.
+func Builtins() []Tool {
+	return []Tool{&Read{}}
+}
+
+// Definitions returns the advertised tool definitions, sorted by name.
+func (r *Runtime) Definitions() []provider.ToolDefinition {
+	return append([]provider.ToolDefinition(nil), r.definitions...)
+}
+
+// Tracker returns the runtime's read tracker.
+func (r *Runtime) Tracker() *Tracker {
+	return r.tracker
+}
+
+// Execute runs one call: validate, authorize, then perform the side effect.
+// A nil failure means the call succeeded. Execute never panics on bad model
+// input.
+func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *Failure) {
+	tool := r.tools[call.Name]
+	if tool == nil {
+		return nil, newFailure("unknown_tool", fmt.Sprintf("Unknown tool: %s", call.Name))
+	}
+
+	plan, err := tool.Prepare(call.Input, env)
+	if err != nil {
+		return nil, failureOf(err, r.log)
+	}
+
+	if r.gate == nil {
+		return nil, newFailure("internal_error", "The tool runtime has no permission gate.")
+	}
+	if err := r.gate.Authorize(ctx, permission.Request{
+		SessionID:   env.SessionID,
+		WorkspaceID: env.WorkspaceID,
+		ToolCallID:  call.ID,
+		Tool:        call.Name,
+		Checks:      plan.Checks,
+		Required:    plan.Required,
+		Message:     plan.Message,
+		Metadata:    plan.Metadata,
+	}); err != nil {
+		return nil, authorizationFailure(err)
+	}
+
+	result, err := plan.Run(ctx)
+	if err != nil {
+		return nil, failureOf(err, r.log)
+	}
+	if result == nil {
+		result = &Result{}
+	}
+	return result, nil
+}
+
+// failureOf converts a tool error into the model-facing failure.
+func failureOf(err error, logger *slog.Logger) *Failure {
+	var toolErr *Error
+	if errors.As(err, &toolErr) {
+		failure := newFailure(toolErr.Type, toolErr.Message)
+		failure.Metadata = toolErr.Metadata
+		return failure
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return newFailure("aborted", "The tool call was cancelled.")
+	}
+	logger.Error("tool: internal failure", "error", err)
+	return newFailure("internal_error", "The tool call failed because of an internal error.")
+}
+
+// authorizationFailure converts a gate outcome into a tool failure.
+func authorizationFailure(err error) *Failure {
+	message := ""
+	failureType := ""
+	switch {
+	case errors.Is(err, permission.ErrPolicyDenied):
+		failureType, message = "policy_denied", "Blocked by configuration policy"
+	case errors.Is(err, permission.ErrDeniedByRule):
+		failureType, message = "permission_denied", "Blocked by a permission rule"
+	case errors.Is(err, permission.ErrCancelled):
+		failureType, message = "aborted", "The tool call was cancelled."
+	default:
+		var rejected *permission.RejectedError
+		if errors.As(err, &rejected) {
+			failureType, message = "permission_rejected", rejected.Message
+			if message == "" {
+				message = "The user rejected this tool call."
+			}
+			break
+		}
+		failureType, message = "internal_error", "The tool call failed because of an internal error."
+	}
+	return newFailure(failureType, message)
+}
+
+// newFailure builds the standard failure shape: the model reads Message as a
+// text part.
+func newFailure(failureType, message string) *Failure {
+	return &Failure{
+		Type:    failureType,
+		Message: message,
+		Content: []protocol.ToolContentPart{{Type: "text", Text: message}},
+	}
+}
+
+// invalidInput builds the standard invalid_tool_input failure.
+func invalidInput(tool string, format string, args ...any) *Error {
+	return &Error{
+		Type:    "invalid_tool_input",
+		Message: fmt.Sprintf("Invalid input for tool "+tool+": "+format, args...),
+	}
+}

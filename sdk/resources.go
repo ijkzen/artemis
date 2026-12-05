@@ -33,6 +33,7 @@ func toAPIError(err *clientkit.APIError) *APIError {
 		Code:       err.Code,
 		Message:    err.Message,
 		RetryAfter: err.RetryAfter,
+		Details:    err.Details,
 	}
 }
 

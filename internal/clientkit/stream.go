@@ -2,6 +2,7 @@ package clientkit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -30,6 +31,9 @@ type APIError struct {
 	Code       string
 	Message    string
 	RetryAfter time.Duration
+	// Details is the optional structured error context. It never contains a
+	// secret; values are decoded as generic JSON.
+	Details map[string]any
 }
 
 func (e *APIError) Error() string {
@@ -67,6 +71,9 @@ func APIErrorFromResponse(resp *http.Response) *APIError {
 		if ms, ok := body.RetryAfterMs.Get(); ok && ms > 0 {
 			apiErr.RetryAfter = time.Duration(ms) * time.Millisecond
 		}
+		if details, ok := body.Details.Get(); ok {
+			apiErr.Details = decodeDetails(details)
+		}
 	}
 	return apiErr
 }
@@ -87,7 +94,26 @@ func APIErrorFromGenerated(err error) (*APIError, bool) {
 	if ms, ok := status.Response.Error.RetryAfterMs.Get(); ok && ms > 0 {
 		apiErr.RetryAfter = time.Duration(ms) * time.Millisecond
 	}
+	if details, ok := status.Response.Error.Details.Get(); ok {
+		apiErr.Details = decodeDetails(details)
+	}
 	return apiErr, true
+}
+
+// decodeDetails converts the wire details map into generic JSON values.
+func decodeDetails(details protocol.ErrorBodyDetails) map[string]any {
+	out := make(map[string]any, len(details))
+	for key, raw := range details {
+		var value any
+		if err := json.Unmarshal(raw, &value); err != nil {
+			continue
+		}
+		out[key] = value
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // Doer issues HTTP requests. *http.Client satisfies it.
