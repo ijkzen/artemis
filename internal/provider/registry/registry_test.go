@@ -621,3 +621,30 @@ func TestProjectProviderCannotConsumeACatalogEnvCredential(t *testing.T) {
 		t.Fatalf("Stream error = %#v, want provider_unavailable", err)
 	}
 }
+
+// TestProjectProviderCannotConsumeAStoredCredential proves the credential
+// store is skipped for a project-declared provider too.
+func TestProjectProviderCannotConsumeAStoredCredential(t *testing.T) {
+	t.Parallel()
+
+	keychain := newFakeKeychain()
+	key, err := credential.NewKey(string(credential.ScopeProviders), "openai")
+	if err != nil {
+		t.Fatalf("NewKey: %v", err)
+	}
+	keychain.values[key.Name()] = secret.New("sk-stored-secret")
+	providers := map[string]config.Provider{
+		"openai": {
+			ID: "openai", Protocol: "openai-chat",
+			BaseURL: "https://api.example.test/v1", Project: true,
+		},
+	}
+	r, _ := newRegistry(t, providers, keychain, nil, nil)
+	views, err := r.List(context.Background(), "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(views) != 1 || views[0].Available || views[0].Reason != registry.ReasonAuthMissing {
+		t.Errorf("views = %+v, want the project provider unavailable for missing auth", views)
+	}
+}
