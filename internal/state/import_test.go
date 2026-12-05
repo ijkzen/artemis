@@ -469,3 +469,79 @@ func TestImportRejectsHashTopologyAndCountMismatches(t *testing.T) {
 		}
 	}
 }
+
+func TestReimportingOwnExportIsANoOp(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace, root, child, _ := exportFixture(t, store)
+	archive := exportArchive(t, store, root.ID, true)
+
+	// The source carries step snapshots; import strips them. Comparing the
+	// stored events in the same canonical form makes the source's own export a
+	// no-op instead of an id_conflict.
+	result, err := store.ImportSessions(ctx, workspace.ID, bytes.NewReader(archive))
+	if err != nil {
+		t.Fatalf("ImportSessions(own export): %v", err)
+	}
+	if result.Created != 0 || result.Skipped != 2 || result.RootSessionID != root.ID {
+		t.Errorf("own export import = %+v, want a no-op returning root %s", *result, root.ID)
+	}
+	sessions, _, err := store.ListSessions(ctx, workspace.ID, "", 50)
+	if err != nil || len(sessions) != 2 {
+		t.Errorf("sessions after own export import = %d, %v; want the source and child", len(sessions), err)
+	}
+	if _, err := store.GetSession(ctx, child.ID); err != nil {
+		t.Errorf("GetSession(child): %v", err)
+	}
+}
+
+func TestImportIntoAnotherWorkspaceConflictsInsteadOfSkipping(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace, root, child, _ := exportFixture(t, store)
+	other := registerDir(t, store)
+	archive := exportArchive(t, store, root.ID, true)
+
+	// Record completed import rows in the source workspace first, so the same
+	// archive hash is already known to this server.
+	first, err := store.ImportSessions(ctx, workspace.ID, bytes.NewReader(archive))
+	if err != nil || first.Created != 0 || first.Skipped != 2 {
+		t.Fatalf("own export import = %+v, %v; want a no-op", first, err)
+	}
+
+	// Session IDs are global. Importing the same archive into another
+	// workspace cannot preserve them there, so it is a conflict, never a
+	// silent no-op.
+	if _, err := store.ImportSessions(ctx, other.ID, bytes.NewReader(archive)); !errors.Is(err, state.ErrIDConflict) {
+		t.Errorf("ImportSessions(other workspace) = %v, want ErrIDConflict", err)
+	}
+	if sessions, _, err := store.ListSessions(ctx, other.ID, "", 50); err != nil || len(sessions) != 0 {
+		t.Errorf("other workspace sessions = %d, %v; want 0", len(sessions), err)
+	}
+
+	// A partial resume in the other workspace must not create a child whose
+	// parent lives in the source workspace.
+	if err := store.DeleteSession(ctx, child.ID); err != nil {
+		t.Fatalf("DeleteSession(child): %v", err)
+	}
+	if _, err := store.ImportSessions(ctx, other.ID, bytes.NewReader(archive)); !errors.Is(err, state.ErrIDConflict) {
+		t.Errorf("resume into other workspace = %v, want ErrIDConflict", err)
+	}
+	if sessions, _, err := store.ListSessions(ctx, other.ID, "", 50); err != nil || len(sessions) != 0 {
+		t.Errorf("other workspace sessions after resume = %d, %v; want 0", len(sessions), err)
+	}
+
+	// Resuming in the original workspace still recreates only the missing
+	// child.
+	resumed, err := store.ImportSessions(ctx, workspace.ID, bytes.NewReader(archive))
+	if err != nil {
+		t.Fatalf("ImportSessions(resume): %v", err)
+	}
+	if resumed.Created != 1 || resumed.Skipped != 1 {
+		t.Errorf("resume = %+v, want the child recreated and the root skipped", *resumed)
+	}
+}

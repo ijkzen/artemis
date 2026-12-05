@@ -149,7 +149,7 @@ func (s *Store) ImportSessions(ctx context.Context, workspaceID string, r io.Rea
 		case err != nil:
 			return nil, err
 		default:
-			if imported, err := s.importRowComplete(ctx, parsed.contentHash, session.manifest.ID); err != nil {
+			if imported, err := s.importRowComplete(ctx, parsed.contentHash, session.manifest.ID, workspace.ID); err != nil {
 				return nil, err
 			} else if imported {
 				skip[i] = true
@@ -185,11 +185,16 @@ func (s *Store) ImportSessions(ctx context.Context, workspaceID string, r io.Rea
 	return result, nil
 }
 
-func (s *Store) importRowComplete(ctx context.Context, contentHash, sessionID string) (bool, error) {
+// importRowComplete reports whether this archive hash already committed this
+// session in the target workspace. The workspace join matters: an identical
+// session ID imported elsewhere is a global ID collision, not a no-op, so a
+// row from another workspace never short-circuits the import.
+func (s *Store) importRowComplete(ctx context.Context, contentHash, sessionID, workspaceID string) (bool, error) {
 	var state string
 	err := s.Read.QueryRowContext(ctx, `
-		SELECT state FROM imports WHERE content_hash = ? AND session_id = ?`,
-		contentHash, sessionID).Scan(&state)
+		SELECT i.state FROM imports i JOIN sessions s ON s.id = i.session_id
+		WHERE i.content_hash = ? AND i.session_id = ? AND s.workspace_id = ?`,
+		contentHash, sessionID, workspaceID).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -1068,8 +1073,15 @@ func (s *Store) sessionMatchesArchive(ctx context.Context, q interface {
 		if err := rows.Scan(&id, &seq, &eventType, &version, &created, &raw); err != nil {
 			return fmt.Errorf("state: read stored event: %w", err)
 		}
+		// Stored events are compared in the same canonical form an import
+		// writes, so a session's own export matches its source even though
+		// snapshot metadata is stripped on import.
+		storedData, err := importEventData(eventType, version, []byte(raw), target)
+		if err != nil {
+			return fmt.Errorf("state: canonicalize stored event: %w", err)
+		}
 		if id != event.ID || seq != event.Seq || eventType != event.Type || version != event.Version ||
-			created != event.CreatedMs || raw != string(event.Data) {
+			created != event.CreatedMs || string(storedData) != string(event.Data) {
 			return fmt.Errorf("%w: session %s event %d differs", ErrIDConflict, existing.ID, index)
 		}
 		index++
