@@ -247,6 +247,46 @@ func TestPatchConfigAcceptsOnlyTheGlobalAllowlist(t *testing.T) {
 	}
 }
 
+func TestPatchConfigAcceptsShellTimeouts(t *testing.T) {
+	t.Parallel()
+
+	ts, _, manager, _ := configTestServer(t)
+	// Each shell timeout is patchable, alone and together with the others.
+	for _, payload := range []string{
+		`{"shell": {"defaultTimeoutMs": 1000}}`,
+		`{"shell": {"maxTimeoutMs": 2000}}`,
+		`{"shell": {"path": "/bin/zsh", "defaultTimeoutMs": 1500, "maxTimeoutMs": 3000}}`,
+	} {
+		status, body := configRequest(t, http.MethodPatch, ts.URL+"/api/v1/config", payload)
+		if status != http.StatusOK {
+			t.Fatalf("PATCH %s status = %d, want 200 (%s)", payload, status, body)
+		}
+	}
+
+	var shell map[string]any
+	status, body := configRequest(t, http.MethodGet, ts.URL+"/api/v1/config", "")
+	if status != http.StatusOK {
+		t.Fatalf("GET /config status = %d, want 200 (%s)", status, body)
+	}
+	var revision protocol.ConfigRevision
+	if err := json.Unmarshal(body, &revision); err != nil {
+		t.Fatalf("decode ConfigRevision: %v (%s)", err, body)
+	}
+	configValue(t, revision.Values, "shell", &shell)
+	if got, want := shell["defaultTimeoutMs"], float64(1500); got != want {
+		t.Errorf("values.shell.defaultTimeoutMs = %v, want %v", got, want)
+	}
+	if got, want := shell["maxTimeoutMs"], float64(3000); got != want {
+		t.Errorf("values.shell.maxTimeoutMs = %v, want %v", got, want)
+	}
+	if got, want := manager.Global().Settings.Shell.DefaultTimeoutMs, int64(1500); got != want {
+		t.Errorf("manager defaultTimeoutMs = %d, want %d", got, want)
+	}
+	if got, want := manager.Global().Settings.Shell.MaxTimeoutMs, int64(3000); got != want {
+		t.Errorf("manager maxTimeoutMs = %d, want %d", got, want)
+	}
+}
+
 func TestPatchConfigRejectsWideningKeys(t *testing.T) {
 	t.Parallel()
 

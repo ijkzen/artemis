@@ -253,7 +253,9 @@ func asBool(value any) (bool, bool) {
 	return boolean, ok
 }
 
-// asInt64 accepts a JSON number and returns its integer value.
+// asInt64 accepts a JSON number and returns its integer value. An in-process
+// caller such as PATCH /config passes the typed protocol field, so a Go
+// integer is accepted as well.
 func asInt64(value any) (int64, bool) {
 	switch number := value.(type) {
 	case json.Number:
@@ -261,6 +263,10 @@ func asInt64(value any) (int64, bool) {
 		return integer, err == nil
 	case float64:
 		return int64(number), number == float64(int64(number))
+	case int:
+		return int64(number), true
+	case int64:
+		return number, true
 	}
 	return 0, false
 }

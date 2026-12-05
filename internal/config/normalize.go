@@ -146,7 +146,8 @@ func normalizeExperimental(value any, out map[string]any, ctx *diagnosticContext
 		ctx.add(SeverityError, CodeInvalidType, "experimental", "experimental must be an object")
 		return
 	}
-	for key, entry := range object {
+	for _, key := range sortedKeys(object) {
+		entry := object[key]
 		switch key {
 		case "policies":
 			mergeKey(out, "policies", normalizePolicies(entry, "experimental.policies", ctx))
@@ -176,7 +177,8 @@ func normalizeStringMap(value any, path string, ctx *diagnosticContext) map[stri
 		return nil
 	}
 	out := make(map[string]any, len(object))
-	for key, entry := range object {
+	for _, key := range sortedKeys(object) {
+		entry := object[key]
 		text, ok := asString(entry)
 		if !ok {
 			ctx.add(SeverityError, CodeInvalidType, joinPath(path, key), path+" values must be strings")
@@ -193,8 +195,10 @@ func normalizeIDMap(value any, path string, ctx *diagnosticContext) map[string]a
 	switch typed := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
-		for id, entry := range typed {
-			object, ok := asMap(entry)
+		// Iterate in ID order so the diagnostics of one document are
+		// content-deterministic and the cfg_ revision cannot flap.
+		for _, id := range sortedKeys(typed) {
+			object, ok := asMap(typed[id])
 			if !ok {
 				ctx.add(SeverityError, CodeInvalidType, joinPath(path, id), path+" entries must be objects")
 				continue
@@ -383,8 +387,8 @@ func normalizeMCP(value any, path string, ctx *diagnosticContext) map[string]any
 		return nil
 	}
 	out := make(map[string]any, len(object))
-	for id, entry := range object {
-		server, ok := asMap(entry)
+	for _, id := range sortedKeys(object) {
+		server, ok := asMap(object[id])
 		if !ok {
 			ctx.add(SeverityError, CodeInvalidType, joinPath(path, id), "mcp server must be an object")
 			continue
@@ -471,8 +475,8 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 	projectProviders := map[string]any{}
 	baseProviders, _ := asMap(base["providers"])
 	if providers, ok := asMap(tree["providers"]); ok {
-		for id, entry := range providers {
-			server, ok := asMap(entry)
+		for _, id := range sortedKeys(providers) {
+			server, ok := asMap(providers[id])
 			if !ok {
 				delete(providers, id)
 				ctx.add(SeverityError, CodeInvalidType, joinPath("providers", id), "provider must be an object")
@@ -500,18 +504,16 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 
 	// A project may select only a loopback provider, and may not widen a
 	// model reference that is already inherited.
-	for _, key := range []string{"model"} {
-		if model, ok := asString(tree[key]); ok {
-			if !modelAllowed(model, base, projectProviders) {
-				delete(tree, key)
-				ctx.add(SeverityError, CodeRemoteProvider, key,
-					"project config cannot select a remote or credentialed provider")
-			}
+	if model, ok := asString(tree["model"]); ok {
+		if !modelAllowed(model, base, projectProviders) {
+			delete(tree, "model")
+			ctx.add(SeverityError, CodeRemoteProvider, "model",
+				"project config cannot select a remote or credentialed provider")
 		}
 	}
 	if agents, ok := asMap(tree["agents"]); ok {
-		for id, entry := range agents {
-			agent, ok := asMap(entry)
+		for _, id := range sortedKeys(agents) {
+			agent, ok := asMap(agents[id])
 			if !ok {
 				continue
 			}
@@ -523,8 +525,8 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 		}
 	}
 	if commands, ok := asMap(tree["commands"]); ok {
-		for id, entry := range commands {
-			command, ok := asMap(entry)
+		for _, id := range sortedKeys(commands) {
+			command, ok := asMap(commands[id])
 			if !ok {
 				continue
 			}
@@ -536,10 +538,36 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 		}
 	}
 
+	// Selecting an agent selects its model, and a lower layer's disabled: true
+	// is final. defaultAgent and a command's agent therefore follow the same
+	// rule as a model reference.
+	if id, ok := asString(tree["defaultAgent"]); ok {
+		if code, reason := projectAgentViolation(id, tree, base, projectProviders); reason != "" {
+			delete(tree, "defaultAgent")
+			ctx.add(SeverityError, code, "defaultAgent", reason)
+		}
+	}
+	if commands, ok := asMap(tree["commands"]); ok {
+		for _, id := range sortedKeys(commands) {
+			command, ok := asMap(commands[id])
+			if !ok {
+				continue
+			}
+			agentID, ok := asString(command["agent"])
+			if !ok {
+				continue
+			}
+			if code, reason := projectAgentViolation(agentID, tree, base, projectProviders); reason != "" {
+				delete(command, "agent")
+				ctx.add(SeverityError, code, joinPath(joinPath("commands", id), "agent"), reason)
+			}
+		}
+	}
+
 	// Project MCP servers start disabled and cannot carry credentials.
 	if servers, ok := asMap(tree["mcp"]); ok {
-		for id, entry := range servers {
-			server, ok := asMap(entry)
+		for _, id := range sortedKeys(servers) {
+			server, ok := asMap(servers[id])
 			if !ok {
 				continue
 			}
@@ -730,6 +758,55 @@ func modelAllowed(reference string, base map[string]any, projectProviders map[st
 	return true
 }
 
+// projectAgentViolation reports why a project may not select the agent id, and
+// an empty reason when the selection stays inside the project's authority. The
+// effective definition merges the accumulated tree with this layer, so an
+// inherited model or disabled flag counts. An ID that names no configured
+// agent is a built-in or file-defined profile and is allowed.
+func projectAgentViolation(id string, tree, base map[string]any, projectProviders map[string]any) (string, string) {
+	if id == "" {
+		return "", ""
+	}
+	if disabledByList(base["disabled"], id) || disabledByList(tree["disabled"], id) {
+		return CodeScopeViolation, "project config cannot select a disabled agent"
+	}
+	entry := map[string]any{}
+	if baseAgents, ok := asMap(base["agents"]); ok {
+		if baseEntry, ok := asMap(baseAgents[id]); ok {
+			entry = cloneTree(baseEntry)
+		}
+	}
+	if projectAgents, ok := asMap(tree["agents"]); ok {
+		if projectEntry, ok := asMap(projectAgents[id]); ok {
+			entry = mergeTree(entry, projectEntry)
+		}
+	}
+	if len(entry) == 0 {
+		return "", ""
+	}
+	if disabled, _ := asBool(entry["disabled"]); disabled {
+		return CodeScopeViolation, "project config cannot select a disabled agent"
+	}
+	if model, ok := asString(entry["model"]); ok && model != "" && !modelAllowed(model, base, projectProviders) {
+		return CodeRemoteProvider, "project config cannot select an agent that uses a remote or credentialed provider"
+	}
+	return "", ""
+}
+
+// disabledByList reports whether an ordered disabled list names id.
+func disabledByList(value any, id string) bool {
+	array, ok := asArray(value)
+	if !ok {
+		return false
+	}
+	for _, entry := range array {
+		if text, ok := asString(entry); ok && text == id {
+			return true
+		}
+	}
+	return false
+}
+
 // projectSensitivePath reports whether a project instruction or skill path or
 // glob resolves to a sensitive file. Symlinks are followed and a glob is
 // expanded, so a repository cannot route a secret in through either.
@@ -884,9 +961,9 @@ func walkStrings(value any, path string, visit func(path, text string) (string, 
 	switch typed := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
-		for key, entry := range typed {
+		for _, key := range sortedKeys(typed) {
 			childPath := joinPath(path, key)
-			replaced := walkStrings(entry, childPath, visit)
+			replaced := walkStrings(typed[key], childPath, visit)
 			if replaced == nil {
 				continue
 			}
@@ -1028,6 +1105,15 @@ func mergeKey(out map[string]any, key string, value any) {
 	if !ok {
 		out[key] = value
 		return
+	}
+	// disabled: true is monotonic across layers: a higher layer may add fields
+	// to a definition, but it never re-enables one a lower layer removed.
+	if key == "disabled" {
+		if existingDisabled, ok := asBool(existing); ok && existingDisabled {
+			if disabled, ok := asBool(value); ok && !disabled {
+				return
+			}
+		}
 	}
 	existingMap, existingIsMap := asMap(existing)
 	valueMap, valueIsMap := asMap(value)

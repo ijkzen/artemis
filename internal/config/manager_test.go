@@ -160,6 +160,27 @@ func TestPatchGlobalWritesAllowlistedValues(t *testing.T) {
 	}
 }
 
+func TestPatchGlobalAcceptsShellTimeouts(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	manager := newManager(t, f, config.Options{})
+	// The handler builds the patch from typed protocol fields, so the values
+	// arrive as Go integers rather than decoded json.Number values.
+	resolved, err := manager.PatchGlobal(map[string]any{
+		"shell": map[string]any{"defaultTimeoutMs": 1000, "maxTimeoutMs": int64(2000)},
+	})
+	if err != nil {
+		t.Fatalf("PatchGlobal: %v", err)
+	}
+	if got, want := resolved.Settings.Shell.DefaultTimeoutMs, int64(1000); got != want {
+		t.Errorf("defaultTimeoutMs = %d, want %d", got, want)
+	}
+	if got, want := resolved.Settings.Shell.MaxTimeoutMs, int64(2000); got != want {
+		t.Errorf("maxTimeoutMs = %d, want %d", got, want)
+	}
+}
+
 func TestPatchGlobalRejectsForbiddenKeys(t *testing.T) {
 	t.Parallel()
 

@@ -652,6 +652,212 @@ func TestDisabledRemovesFileDefinitions(t *testing.T) {
 	hasDiagnostic(t, resolved.Diagnostics, config.CodeDisabled)
 }
 
+func TestRevisionIsStableAcrossRepeatedResolutions(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	// Every section below appends diagnostics while iterating a map. The
+	// revision must depend on the diagnostic content, never on Go's map
+	// iteration order.
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"model": "local/keep",
+		"providers": {
+			"p0": 0, "p1": 1, "p2": 2, "p3": 3, "p4": 4, "p5": 5, "p6": 6, "p7": 7,
+			"local": {"protocol": "openai", "baseURL": "http://127.0.0.1:11434/v1", "auth": {"type": "none"}}
+		},
+		"agents": {"a0": 0, "a1": 1, "a2": 2, "a3": 3, "a4": 4, "a5": 5, "a6": 6, "a7": 7},
+		"commands": {"c0": 0, "c1": 1, "c2": 2, "c3": 3, "c4": 4, "c5": 5, "c6": 6, "c7": 7},
+		"mcp": {"m0": 0, "m1": 1, "m2": 2, "m3": 3, "m4": 4, "m5": 5, "m6": 6, "m7": 7},
+		"credentials": {"k0": 0, "k1": 1, "k2": 2, "k3": 3, "k4": 4, "k5": 5, "k6": 6, "k7": 7},
+		"experimental": {"x0": 0, "x1": 1, "x2": 2, "x3": 3, "x4": 4, "x5": 5, "x6": 6, "x7": 7}
+	}`)
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
+		"providers": {
+			"p0": {"baseURL": "https://remote.example/v1"}, "p1": {"baseURL": "https://remote.example/v1"},
+			"p2": {"baseURL": "https://remote.example/v1"}, "p3": {"baseURL": "https://remote.example/v1"},
+			"p4": {"baseURL": "https://remote.example/v1"}, "p5": {"baseURL": "https://remote.example/v1"},
+			"p6": {"baseURL": "https://remote.example/v1"}, "p7": {"baseURL": "https://remote.example/v1"}
+		},
+		"agents": {
+			"a0": {"model": "remote/fast"}, "a1": {"model": "remote/fast"},
+			"a2": {"model": "remote/fast"}, "a3": {"model": "remote/fast"},
+			"a4": {"model": "remote/fast"}, "a5": {"model": "remote/fast"},
+			"a6": {"model": "remote/fast"}, "a7": {"model": "remote/fast"}
+		},
+		"commands": {
+			"c0": {"model": "remote/fast"}, "c1": {"model": "remote/fast"},
+			"c2": {"model": "remote/fast"}, "c3": {"model": "remote/fast"},
+			"c4": {"model": "remote/fast"}, "c5": {"model": "remote/fast"},
+			"c6": {"model": "remote/fast"}, "c7": {"model": "remote/fast"}
+		},
+		"mcp": {
+			"m0": {"env": {"TOKEN": "x"}}, "m1": {"env": {"TOKEN": "x"}},
+			"m2": {"env": {"TOKEN": "x"}}, "m3": {"env": {"TOKEN": "x"}},
+			"m4": {"env": {"TOKEN": "x"}}, "m5": {"env": {"TOKEN": "x"}},
+			"m6": {"env": {"TOKEN": "x"}}, "m7": {"env": {"TOKEN": "x"}}
+		}
+	}`)
+
+	manager := newManager(t, f, config.Options{})
+	first := manager.Resolve(f.root)
+	for i := 0; i < 200; i++ {
+		again := manager.Resolve(f.root)
+		if again.Revision != first.Revision {
+			t.Fatalf("workspace resolution %d revision = %q, want %q; diagnostics = %v",
+				i, again.Revision, first.Revision, diagnosticCodes(again.Diagnostics))
+		}
+	}
+	global := manager.Global()
+	for i := 0; i < 200; i++ {
+		again := manager.Global()
+		if again.Revision != global.Revision {
+			t.Fatalf("global resolution %d revision = %q, want %q; diagnostics = %v",
+				i, again.Revision, global.Revision, diagnosticCodes(again.Diagnostics))
+		}
+	}
+}
+
+func TestProjectCannotSelectARemoteAgent(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"model": "local/keep",
+		"providers": {
+			"local": {"protocol": "openai", "baseURL": "http://127.0.0.1:11434/v1", "auth": {"type": "none"}},
+			"remote": {"protocol": "openai", "baseURL": "https://api.example.com/v1", "auth": {"type": "value", "value": "user-secret"}}
+		},
+		"agents": {
+			"fast": {"model": "remote/fast", "prompt": "fast"},
+			"draft": {"model": "local/draft", "prompt": "draft"}
+		},
+		"commands": {"review": {"template": "review this"}}
+	}`)
+	// Selecting an agent is selecting its model: the project cannot route the
+	// turn through a global agent whose model uses a remote credentialed
+	// provider.
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
+		"model": "local/keep",
+		"defaultAgent": "fast",
+		"commands": {"review": {"agent": "fast"}}
+	}`)
+
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Resolve(f.root)
+	if got := resolved.Settings.DefaultAgent; got == "fast" {
+		t.Errorf("defaultAgent = %q, want the inherited default; the project selection of a remote agent survived", got)
+	}
+	if got := resolved.Settings.Commands["review"].Agent; got != "" {
+		t.Errorf("commands.review.agent = %q, want the remote selection dropped", got)
+	}
+	hasDiagnostic(t, resolved.Diagnostics, config.CodeRemoteProvider)
+}
+
+func TestProjectMaySelectALoopbackAgent(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"providers": {
+			"local": {"protocol": "openai", "baseURL": "http://127.0.0.1:11434/v1", "auth": {"type": "none"}}
+		},
+		"agents": {"draft": {"model": "local/draft", "prompt": "draft"}},
+		"commands": {"review": {"template": "review this"}}
+	}`)
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
+		"defaultAgent": "draft",
+		"commands": {"review": {"agent": "draft"}}
+	}`)
+
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Resolve(f.root)
+	if got, want := resolved.Settings.DefaultAgent, "draft"; got != want {
+		t.Errorf("defaultAgent = %q, want %q", got, want)
+	}
+	if got, want := resolved.Settings.Commands["review"].Agent, "draft"; got != want {
+		t.Errorf("commands.review.agent = %q, want %q", got, want)
+	}
+	if hasCode(resolved.Diagnostics, config.CodeRemoteProvider) {
+		t.Errorf("diagnostics = %v, want no remote-provider rejection", diagnosticCodes(resolved.Diagnostics))
+	}
+}
+
+func TestPerEntryDisabledBeatsHigherPrecedence(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"providers": {
+			"off": {"protocol": "openai", "baseURL": "http://127.0.0.1:9999/v1", "auth": {"type": "none"}, "disabled": true}
+		},
+		"agents": {
+			"plan": {"model": "local/plan", "disabled": true},
+			"build": {"model": "local/build"}
+		},
+		"commands": {"review": {"template": "review this", "disabled": true}}
+	}`)
+	writeFile(t, filepath.Join(f.configHome, "artemis.jsonc"), `{
+		"agents": {"plan": {"disabled": false, "prompt": "global jsonc"}}
+	}`)
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
+		"providers": {"off": {"baseURL": "http://127.0.0.1:9999/v1", "auth": {"type": "none"}, "disabled": false}},
+		"agents": {"plan": {"disabled": false, "prompt": "project"}},
+		"commands": {"review": {"disabled": false, "description": "project"}}
+	}`)
+
+	manager := newManager(t, f, config.Options{})
+	settings := manager.Resolve(f.root).Settings
+	if _, ok := settings.Agents["plan"]; ok {
+		t.Error("a higher layer re-enabled a per-entry disabled agent")
+	}
+	if _, ok := settings.Providers["off"]; ok {
+		t.Error("a higher layer re-enabled a per-entry disabled provider")
+	}
+	if _, ok := settings.Commands["review"]; ok {
+		t.Error("a higher layer re-enabled a per-entry disabled command")
+	}
+	if _, ok := settings.Agents["build"]; !ok {
+		t.Error("agents.build missing")
+	}
+}
+
+func TestProjectCannotSelectADisabledAgent(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"providers": {
+			"remote": {"protocol": "openai", "baseURL": "https://api.example.com/v1", "auth": {"type": "value", "value": "user-secret"}}
+		},
+		"agents": {
+			"fast": {"model": "remote/fast", "prompt": "fast", "disabled": true},
+			"soft": {"model": "local/soft", "prompt": "soft"}
+		},
+		"disabled": ["soft"]
+	}`)
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
+		"defaultAgent": "fast",
+		"agents": {"fast": {"disabled": false}}
+	}`)
+
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Resolve(f.root)
+	if _, ok := resolved.Settings.Agents["fast"]; ok {
+		t.Error("the project re-enabled a disabled remote agent")
+	}
+	if got := resolved.Settings.DefaultAgent; got == "fast" {
+		t.Errorf("defaultAgent = %q, want the inherited default; a disabled agent was selected", got)
+	}
+
+	// The same rule applies to an agent removed by the ordered disabled list.
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{"defaultAgent": "soft"}`)
+	resolved = manager.Resolve(f.root)
+	if got := resolved.Settings.DefaultAgent; got == "soft" {
+		t.Errorf("defaultAgent = %q, want the inherited default; a list-disabled agent was selected", got)
+	}
+	hasDiagnostic(t, resolved.Diagnostics, config.CodeScopeViolation)
+}
+
 func TestProjectCannotRedirectACredentialedGlobalProvider(t *testing.T) {
 	t.Parallel()
 

@@ -295,8 +295,8 @@ func decodeCredentials(value any, ctx *diagnosticContext) map[string]secret.Secr
 		return nil
 	}
 	out := make(map[string]secret.Secret, len(object))
-	for key, entry := range object {
-		text, ok := asString(entry)
+	for _, key := range sortedKeys(object) {
+		text, ok := asString(object[key])
 		if !ok {
 			ctx.add(SeverityError, CodeInvalidType, joinPath("credentials", key), "credential value must be a string")
 			continue

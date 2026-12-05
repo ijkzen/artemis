@@ -186,8 +186,21 @@ func revisionOf(resolved *Resolved) string {
 	}
 	writeSecretHashes(hash, resolved.Settings)
 	// A diagnostic message is deterministic for one content and environment.
+	// The shape is sorted so the revision cannot depend on the order the
+	// resolver happened to append findings in.
 	hash.Write([]byte{0})
-	for _, diagnostic := range resolved.Diagnostics {
+	diagnostics := append([]Diagnostic(nil), resolved.Diagnostics...)
+	sort.Slice(diagnostics, func(i, j int) bool {
+		left, right := diagnostics[i], diagnostics[j]
+		if left.Severity != right.Severity {
+			return left.Severity < right.Severity
+		}
+		if left.Code != right.Code {
+			return left.Code < right.Code
+		}
+		return left.Path < right.Path
+	})
+	for _, diagnostic := range diagnostics {
 		hash.Write([]byte(string(diagnostic.Severity)))
 		hash.Write([]byte{0})
 		hash.Write([]byte(diagnostic.Code))
