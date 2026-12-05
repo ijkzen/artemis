@@ -55,8 +55,13 @@ func (h *Handler) GetWorkspace(ctx context.Context, params protocol.GetWorkspace
 	return toWorkspace(workspace), nil
 }
 
-// DeleteWorkspace implements DELETE /api/v1/workspaces/{id}.
+// DeleteWorkspace implements DELETE /api/v1/workspaces/{id}. Active
+// executions in the workspace are interrupted first, as the server-runtime
+// decision requires.
 func (h *Handler) DeleteWorkspace(ctx context.Context, params protocol.DeleteWorkspaceParams) error {
+	if h.runtime != nil {
+		h.runtime.InterruptWorkspace(string(params.ID))
+	}
 	if err := h.store.DeleteWorkspace(ctx, string(params.ID)); err != nil {
 		return notFound(err, "workspace_not_found", "workspace not found")
 	}

@@ -49,6 +49,19 @@ func encodeGetSessionLogOKEvent(event GetSessionLogOKEvent) (sse.Event, error) {
 	return raw, nil
 }
 
+func encodeCreatePromptResponse(response *Prompt, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodeCreateSessionResponse(response *Session, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(201)
@@ -236,6 +249,12 @@ func encodeGetWorkspaceResponse(response *Workspace, w http.ResponseWriter, span
 	if _, err := e.WriteTo(w); err != nil {
 		return errors.Wrap(err, "write")
 	}
+
+	return nil
+}
+
+func encodeInterruptSessionResponse(response *InterruptSessionAccepted, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(202)
 
 	return nil
 }

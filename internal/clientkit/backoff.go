@@ -1,6 +1,7 @@
 package clientkit
 
 import (
+	"context"
 	"math/rand/v2"
 	"time"
 )
@@ -12,6 +13,23 @@ const (
 	DefaultBackoffMax  time.Duration = 30 * time.Second
 	DefaultBackoffStep               = 1.5
 )
+
+// SleepFor waits for d unless ctx ends first. It reports whether d elapsed.
+// Callers that reconnect on a schedule use it so cancellation is always
+// honored, including for the zero delay.
+func SleepFor(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
 
 // Backoff is the reconnect schedule: an exponential delay with jitter. Each
 // delay is between half and all of the exponential value for the attempt, so

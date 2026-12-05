@@ -2,6 +2,7 @@ package protocol_test
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/ijkzen/artemis/protocol"
@@ -81,6 +82,126 @@ func TestDecodeEventDataReportsUnknownTypeAndVersion(t *testing.T) {
 	}
 	if protocol.UnknownEventVersion(protocol.EventSessionRenamed, protocol.EventVersion1) {
 		t.Error("UnknownEventVersion(session.renamed, 1) = true, want false")
+	}
+}
+
+func TestDecodeEventDataConversationEvents(t *testing.T) {
+	t.Parallel()
+
+	const messageID = "msg_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
+	const itemID = "msg_0192f3a0-7b1c-7d2e-8f3a-123456789abd"
+	const executionID = "evt_0192f3a0-7b1c-7d2e-8f3a-123456789abe"
+
+	tests := []struct {
+		eventType string
+		data      string
+		want      protocol.EventData
+	}{
+		{
+			eventType: protocol.EventMessageCreated,
+			data:      `{"messageID":"` + messageID + `","role":"user","text":"hello","futureField":true}`,
+			want: &protocol.MessageCreatedData{
+				MessageID: messageID,
+				Role:      protocol.MessageRoleUser,
+				Text:      "hello",
+			},
+		},
+		{
+			eventType: protocol.EventMessageStarted,
+			data:      `{"messageID":"` + messageID + `","step":2}`,
+			want:      &protocol.MessageStartedData{MessageID: messageID, Step: 2},
+		},
+		{
+			eventType: protocol.EventMessageCompleted,
+			data: `{"messageID":"` + messageID + `","text":"hello","usage":{` +
+				`"inputTokens":10,"outputTokens":2,"reasoningTokens":0,` +
+				`"cacheReadTokens":3,"cacheWriteTokens":0}}`,
+			want: &protocol.MessageCompletedData{
+				MessageID: messageID,
+				Text:      "hello",
+				Usage: &protocol.UsageData{
+					InputTokens: 10, OutputTokens: 2, CacheReadTokens: 3,
+				},
+			},
+		},
+		{
+			eventType: protocol.EventMessageDelta,
+			data:      `{"messageID":"` + messageID + `","text":"hel"}`,
+			want:      &protocol.MessageDeltaData{MessageID: messageID, Text: "hel"},
+		},
+		{
+			eventType: protocol.EventInboxEnqueued,
+			data:      `{"itemID":"` + itemID + `","messageID":"` + messageID + `","delivery":"steer"}`,
+			want: &protocol.InboxEnqueuedData{
+				ItemID: itemID, MessageID: messageID, Delivery: protocol.InboxDeliverySteer,
+			},
+		},
+		{
+			eventType: protocol.EventInboxDelivered,
+			data:      `{"itemID":"` + itemID + `","executionID":"` + executionID + `"}`,
+			want:      &protocol.InboxDeliveredData{ItemID: itemID, ExecutionID: executionID},
+		},
+		{
+			eventType: protocol.EventInboxConsumed,
+			data:      `{"itemID":"` + itemID + `"}`,
+			want:      &protocol.InboxConsumedData{ItemID: itemID},
+		},
+		{
+			eventType: protocol.EventInboxReset,
+			data:      `{"itemID":"` + itemID + `"}`,
+			want:      &protocol.InboxResetData{ItemID: itemID},
+		},
+		{
+			eventType: protocol.EventExecutionStarted,
+			data:      `{"model":"fake"}`,
+			want:      &protocol.ExecutionStartedData{Model: "fake"},
+		},
+		{
+			eventType: protocol.EventExecutionSucceeded,
+			data:      `{}`,
+			want:      &protocol.ExecutionSucceededData{},
+		},
+		{
+			eventType: protocol.EventExecutionFailed,
+			data:      `{"code":"provider_error","message":"provider failed"}`,
+			want:      &protocol.ExecutionFailedData{Code: "provider_error", Message: "provider failed"},
+		},
+		{
+			eventType: protocol.EventExecutionInterrupted,
+			data:      `{"reason":"inactivity"}`,
+			want:      &protocol.ExecutionInterruptedData{Reason: protocol.InterruptReasonInactivity},
+		},
+		{
+			eventType: protocol.EventStepStarted,
+			data:      `{"step":1,"messageID":"` + messageID + `"}`,
+			want:      &protocol.StepStartedData{Step: 1, MessageID: messageID},
+		},
+		{
+			eventType: protocol.EventStepEnded,
+			data:      `{"step":1}`,
+			want:      &protocol.StepEndedData{Step: 1},
+		},
+		{
+			eventType: protocol.EventServerRestarted,
+			data:      `{}`,
+			want:      &protocol.ServerRestartedData{},
+		},
+	}
+	for _, tc := range tests {
+		got, err := protocol.DecodeEventData(tc.eventType, protocol.EventVersion1, []byte(tc.data))
+		if err != nil {
+			t.Errorf("decode %s: %v", tc.eventType, err)
+			continue
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("decode %s = %#v, want %#v", tc.eventType, got, tc.want)
+		}
+		if protocol.UnknownEventVersion(tc.eventType, protocol.EventVersion1) {
+			t.Errorf("UnknownEventVersion(%s, 1) = true, want false", tc.eventType)
+		}
+		if !protocol.UnknownEventVersion(tc.eventType, 2) {
+			t.Errorf("UnknownEventVersion(%s, 2) = false, want true", tc.eventType)
+		}
 	}
 }
 

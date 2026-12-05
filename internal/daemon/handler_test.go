@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/daemon"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
@@ -24,7 +25,7 @@ func newTestServer(t *testing.T, meta protocol.Meta) *httptest.Server {
 		t.Fatalf("state.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	srv, err := protocol.NewServer(daemon.NewHandler(store, meta, nil))
+	srv, err := protocol.NewServer(daemon.NewHandler(store, meta, nil, agent.New(store, agent.Options{}), false))
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

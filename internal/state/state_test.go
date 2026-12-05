@@ -80,7 +80,7 @@ func TestOpenCreatesWALDatabase(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 
-	if got, want := store.SchemaVersion, int64(2); got != want {
+	if got, want := store.SchemaVersion, state.LatestSchemaVersion; got != want {
 		t.Errorf("SchemaVersion = %d, want %d", got, want)
 	}
 

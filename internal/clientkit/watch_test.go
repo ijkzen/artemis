@@ -93,6 +93,8 @@ func (f *fakeSessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"title": title, "status": "idle", "created": 1, "updated": 1,
 			},
 			"watermark": watermark,
+			"messages":  []any{},
+			"inbox":     []any{},
 		})
 	case "/log":
 		events := make(chan string, 16)

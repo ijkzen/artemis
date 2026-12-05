@@ -194,12 +194,5 @@ func logWatermark(envelope protocol.EventEnvelope) (int64, error) {
 
 // sleepFor waits for d unless ctx ends first. It reports whether d elapsed.
 func sleepFor(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
+	return SleepFor(ctx, d)
 }

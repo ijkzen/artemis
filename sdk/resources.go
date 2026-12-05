@@ -212,3 +212,47 @@ func (c *Client) SessionSync(ctx context.Context, id protocol.ID) (*protocol.Ses
 	sync, err := api.GetSessionSync(ctx, protocol.GetSessionSyncParams{ID: id})
 	return sync, publicError(err)
 }
+
+// PromptRequest admits one prompt. The zero Delivery means queue, the
+// server's default.
+type PromptRequest struct {
+	// ID is an optional client-supplied msg_ ID. Reusing it within the
+	// session makes a retried admission idempotent.
+	ID protocol.ID
+	// Text is the prompt.
+	Text string
+	// Delivery steers a running execution or queues for the next one.
+	Delivery protocol.InboxDelivery
+}
+
+// Prompt admits a prompt into the session's durable inbox. Admission always
+// succeeds while the inbox is below its cap; execution limits only delay the
+// item. A duplicate client-supplied ID returns the stored prompt; reusing an
+// ID for another session or type fails with a 409 APIError.
+func (c *Client) Prompt(ctx context.Context, sessionID protocol.ID, req PromptRequest) (*protocol.Prompt, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	body := &protocol.PromptRequest{Text: req.Text}
+	if req.ID != "" {
+		body.ID = protocol.NewOptID(req.ID)
+	}
+	if req.Delivery != "" {
+		body.Delivery = protocol.NewOptInboxDelivery(req.Delivery)
+	}
+	prompt, err := api.CreatePrompt(ctx, body, protocol.CreatePromptParams{ID: sessionID})
+	return prompt, publicError(err)
+}
+
+// Interrupt asks the session's execution to stop. The server acknowledges
+// with 202 whether or not an execution is running, so the call is safe to
+// repeat. An interrupted execution closes with execution.interrupted and
+// flushes its partial output.
+func (c *Client) Interrupt(ctx context.Context, sessionID protocol.ID) error {
+	api, err := c.generated()
+	if err != nil {
+		return err
+	}
+	return publicError(api.InterruptSession(ctx, protocol.InterruptSessionParams{ID: sessionID}))
+}

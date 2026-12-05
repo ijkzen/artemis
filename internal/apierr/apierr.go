@@ -22,6 +22,8 @@ const (
 	TypeNotFound               = "not_found"
 	TypeConflict               = "conflict"
 	TypePayloadTooLarge        = "payload_too_large"
+	TypeTooManyRequests        = "too_many_requests"
+	TypeUnavailable            = "unavailable"
 	TypeInternal               = "internal"
 )
 

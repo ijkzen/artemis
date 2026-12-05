@@ -8,6 +8,20 @@ import (
 
 // Handler handles operations described by OpenAPI v3 specification.
 type Handler interface {
+	// CreatePrompt implements createPrompt operation.
+	//
+	// Admits a user prompt as a durable inbox item. `delivery: steer` is consumed at the next step
+	// boundary of a running execution; `delivery: queue` (the default) waits for the next execution.
+	// Admission always succeeds while the inbox is below its cap: execution limits only delay an item,
+	// they never reject it.
+	//
+	// A client-supplied `id` makes the request idempotent within the session and type: posting the same
+	// `msg_` ID again returns the stored item without admitting it twice. Reusing an ID for a different
+	// session or content type is `409 id_conflict`. Errors: `404 session_not_found`, `409 id_conflict`,
+	// `429 inbox_full`, `503 shutting_down`.
+	//
+	// POST /api/v1/sessions/{id}/prompt
+	CreatePrompt(ctx context.Context, req *PromptRequest, params CreatePromptParams) (*Prompt, error)
 	// CreateSession implements createSession operation.
 	//
 	// Creates a session in a workspace. Its first durable event is `session.created`. Errors:
@@ -28,7 +42,8 @@ type Handler interface {
 	//
 	// Appends `session.deleted` and removes the session with its event log and projections, in one
 	// transaction. The event reaches live followers and then goes with the log: nothing about the session
-	// is retained. Errors: `404 session_not_found`.
+	// is retained. Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt it
+	// first).
 	//
 	// DELETE /api/v1/sessions/{id}
 	DeleteSession(ctx context.Context, params DeleteSessionParams) error
@@ -71,18 +86,22 @@ type Handler interface {
 	// GetSessionLog implements getSessionLog operation.
 	//
 	// A Server-Sent Events stream. It replays the session's durable events after `after`, emits exactly
-	// one `log.synced` control event, and then, with `follow`, streams new durable events live. The
-	// watermark is always the log's own last sequence, never one the client asked for: a client that asked
-	// beyond the log sees a smaller one and learns so. The stream ends when the session is deleted.
-	// Errors: `404 session_not_found`, `400 invalid_params`.
+	// one `log.synced` control event, and then, with `follow`, streams new events live. Live delivery also
+	// carries transient session signals such as `message.delta`; a replay never does. The watermark is
+	// always the log's own last sequence, never one the client asked for: a client that asked beyond the
+	// log sees a smaller one and learns so. The stream ends when the session is deleted. Errors:
+	// `404 session_not_found`, `400 invalid_params`.
 	//
 	// GET /api/v1/sessions/{id}/log
 	GetSessionLog(ctx context.Context, params GetSessionLogParams) (*GetSessionLogOK, error)
 	// GetSessionSync implements getSessionSync operation.
 	//
-	// The sync read: one consistent read of the session and the watermark its state is valid to, the
-	// sequence of its last durable event. Attach to the session's log after the watermark to continue
-	// without a gap. Errors: `404 session_not_found`.
+	// The sync read: one consistent read of the session, its messages, its pending inbox, its latest
+	// execution, and the watermark its state is valid to, the sequence of its last durable event. Attach
+	// to the session's log after the watermark to continue without a gap. While the model is streaming,
+	// `streaming` carries the assistant message text accumulated so far; it is memory-only and a
+	// reconnecting client uses it to replace its buffer instead of appending the same tokens again.
+	// Errors: `404 session_not_found`.
 	//
 	// GET /api/v1/sessions/{id}/sync
 	GetSessionSync(ctx context.Context, params GetSessionSyncParams) (*SessionSync, error)
@@ -92,6 +111,14 @@ type Handler interface {
 	//
 	// GET /api/v1/workspaces/{id}
 	GetWorkspace(ctx context.Context, params GetWorkspaceParams) (*Workspace, error)
+	// InterruptSession implements interruptSession operation.
+	//
+	// Asks the session to stop: the provider stream is aborted, partial output is flushed, running tools
+	// fail as `aborted`, and the execution closes with `execution.interrupted`. The reply is `202` whether
+	// or not an execution is running, so the request is safe to repeat. Errors: `404 session_not_found`.
+	//
+	// POST /api/v1/sessions/{id}/interrupt
+	InterruptSession(ctx context.Context, params InterruptSessionParams) error
 	// ListSessions implements listSessions operation.
 	//
 	// Returns sessions, most recently active first. Errors: `400 invalid_params` for a malformed cursor.

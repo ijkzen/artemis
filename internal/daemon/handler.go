@@ -10,6 +10,7 @@ import (
 	"github.com/ogen-go/ogen/ogenerrors"
 	"github.com/ogen-go/ogen/sse"
 
+	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
@@ -20,20 +21,25 @@ import (
 // Handler implements the generated protocol.Handler: the HTTP API over the
 // state store.
 type Handler struct {
-	store  *state.Store
-	meta   protocol.Meta
-	logger *slog.Logger
+	store     *state.Store
+	runtime   *agent.Runtime
+	meta      protocol.Meta
+	logger    *slog.Logger
+	recovered bool
 	// keepAlive is how often an idle event stream sends a keep-alive comment.
 	keepAlive time.Duration
 }
 
-// NewHandler returns the API handler serving meta from GET /meta and every
-// other route from store.
-func NewHandler(store *state.Store, meta protocol.Meta, logger *slog.Logger) *Handler {
+// NewHandler returns the API handler serving meta from GET /meta, sessions
+// and events from store, and prompt admission and interrupts through runtime.
+func NewHandler(store *state.Store, meta protocol.Meta, logger *slog.Logger, runtime *agent.Runtime, recovered bool) *Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Handler{store: store, meta: meta, logger: logger, keepAlive: sse.DefaultKeepAliveInterval}
+	return &Handler{
+		store: store, runtime: runtime, meta: meta, logger: logger, recovered: recovered,
+		keepAlive: sse.DefaultKeepAliveInterval,
+	}
 }
 
 // GetHealth implements GET /health.

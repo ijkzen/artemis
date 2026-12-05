@@ -247,10 +247,61 @@ paths:
         Appends `session.deleted` and removes the session with its event log
         and projections, in one transaction. The event reaches live followers
         and then goes with the log: nothing about the session is retained.
-        Errors: `404 session_not_found`.
+        Errors: `404 session_not_found`, `409 busy` while an execution is open
+        (interrupt it first).
       responses:
         "204":
           description: The session is deleted.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/prompt:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    post:
+      operationId: createPrompt
+      summary: Admit a prompt into the session's inbox
+      description: |
+        Admits a user prompt as a durable inbox item. `delivery: steer` is
+        consumed at the next step boundary of a running execution; `delivery:
+        queue` (the default) waits for the next execution. Admission always
+        succeeds while the inbox is below its cap: execution limits only delay
+        an item, they never reject it.
+
+        A client-supplied `id` makes the request idempotent within the session
+        and type: posting the same `msg_` ID again returns the stored item
+        without admitting it twice. Reusing an ID for a different session or
+        content type is `409 id_conflict`. Errors: `404 session_not_found`,
+        `409 id_conflict`, `429 inbox_full`, `503 shutting_down`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PromptRequest"
+      responses:
+        "200":
+          description: The admitted prompt and its inbox item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Prompt"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/interrupt:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    post:
+      operationId: interruptSession
+      summary: Interrupt the session's execution
+      description: |
+        Asks the session to stop: the provider stream is aborted, partial
+        output is flushed, running tools fail as `aborted`, and the execution
+        closes with `execution.interrupted`. The reply is `202` whether or not
+        an execution is running, so the request is safe to repeat. Errors:
+        `404 session_not_found`.
+      responses:
+        "202":
+          description: The interrupt was accepted.
         default:
           $ref: "#/components/responses/Error"
   /api/v1/sessions/{id}/sync:
@@ -258,15 +309,19 @@ paths:
       operationId: getSessionSync
       summary: Read a session's state and watermark
       description: |
-        The sync read: one consistent read of the session and the watermark
-        its state is valid to, the sequence of its last durable event. Attach
-        to the session's log after the watermark to continue without a gap.
+        The sync read: one consistent read of the session, its messages, its
+        pending inbox, its latest execution, and the watermark its state is
+        valid to, the sequence of its last durable event. Attach to the
+        session's log after the watermark to continue without a gap. While the
+        model is streaming, `streaming` carries the assistant message text
+        accumulated so far; it is memory-only and a reconnecting client uses it
+        to replace its buffer instead of appending the same tokens again.
         Errors: `404 session_not_found`.
       parameters:
         - $ref: "#/components/parameters/SessionID"
       responses:
         "200":
-          description: The session and its watermark.
+          description: The session, its messages, inbox, execution, and watermark.
           content:
             application/json:
               schema:
@@ -280,10 +335,11 @@ paths:
       description: |
         A Server-Sent Events stream. It replays the session's durable events
         after `after`, emits exactly one `log.synced` control event, and then,
-        with `follow`, streams new durable events live. The watermark is
-        always the log's own last sequence, never one the client asked for: a
-        client that asked beyond the log sees a smaller one and learns so.
-        The stream ends when the session is deleted.
+        with `follow`, streams new events live. Live delivery also carries
+        transient session signals such as `message.delta`; a replay never does.
+        The watermark is always the log's own last sequence, never one the
+        client asked for: a client that asked beyond the log sees a smaller one
+        and learns so. The stream ends when the session is deleted.
         Errors: `404 session_not_found`, `400 invalid_params`.
       parameters:
         - $ref: "#/components/parameters/SessionID"
@@ -592,12 +648,193 @@ components:
         nextCursor:
           type: string
           description: Opaque cursor for the next page. Absent when this is the last page.
+    PromptRequest:
+      type: object
+      required:
+        - text
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        text:
+          type: string
+          minLength: 1
+          description: The prompt text. It never contains attachments yet.
+        delivery:
+          $ref: "#/components/schemas/InboxDelivery"
+    Prompt:
+      type: object
+      additionalProperties: true
+      required:
+        - message
+        - inbox
+      properties:
+        message:
+          $ref: "#/components/schemas/Message"
+        inbox:
+          $ref: "#/components/schemas/InboxItem"
+    MessageRole:
+      type: string
+      enum:
+        - user
+        - assistant
+    MessageStatus:
+      type: string
+      enum:
+        - complete
+        - streaming
+    InboxDelivery:
+      type: string
+      description: |
+        `steer` is consumed at the next step boundary of a running execution;
+        `queue` waits until the next execution.
+      enum:
+        - steer
+        - queue
+    InboxState:
+      type: string
+      enum:
+        - pending
+        - delivering
+        - consumed
+    ExecutionStatus:
+      type: string
+      enum:
+        - running
+        - succeeded
+        - failed
+        - interrupted
+    InterruptReason:
+      type: string
+      enum:
+        - user
+        - shutdown
+        - superseded
+        - inactivity
+        - server_restarted
+    Usage:
+      type: object
+      additionalProperties: true
+      required:
+        - inputTokens
+        - outputTokens
+        - reasoningTokens
+        - cacheReadTokens
+        - cacheWriteTokens
+      properties:
+        inputTokens:
+          type: integer
+          format: int64
+        outputTokens:
+          type: integer
+          format: int64
+        reasoningTokens:
+          type: integer
+          format: int64
+        cacheReadTokens:
+          type: integer
+          format: int64
+        cacheWriteTokens:
+          type: integer
+          format: int64
+    Message:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - role
+        - text
+        - status
+        - created
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        role:
+          $ref: "#/components/schemas/MessageRole"
+        text:
+          type: string
+          description: The message text. Tool calls and reasoning arrive in later protocol versions.
+        status:
+          $ref: "#/components/schemas/MessageStatus"
+        step:
+          type: integer
+          format: int64
+          description: The assistant step that produced the message. Absent for user messages.
+        usage:
+          $ref: "#/components/schemas/Usage"
+        created:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+    InboxItem:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - messageID
+        - delivery
+        - state
+        - created
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        messageID:
+          $ref: "#/components/schemas/ID"
+        delivery:
+          $ref: "#/components/schemas/InboxDelivery"
+        state:
+          $ref: "#/components/schemas/InboxState"
+        created:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+    ExecutionState:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - status
+        - started
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        status:
+          $ref: "#/components/schemas/ExecutionStatus"
+        reason:
+          $ref: "#/components/schemas/InterruptReason"
+        code:
+          type: string
+          description: Failure code when the execution failed.
+        message:
+          type: string
+          description: Human-readable, redacted failure message.
+        started:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+        ended:
+          type: integer
+          format: int64
+          description: Unix milliseconds. Absent while the execution is running.
+    ActiveMessage:
+      type: object
+      additionalProperties: true
+      required:
+        - messageID
+        - text
+      properties:
+        messageID:
+          $ref: "#/components/schemas/ID"
+        text:
+          type: string
+          description: Assistant text accumulated so far by the live provider stream.
     SessionSync:
       type: object
       additionalProperties: true
       required:
         - session
         - watermark
+        - messages
+        - inbox
       properties:
         session:
           $ref: "#/components/schemas/Session"
@@ -609,3 +846,17 @@ components:
             The sequence number of the session's last durable event at the time
             of the read. Attach to the log after this value to continue without
             a gap.
+        messages:
+          type: array
+          description: Every message in the session, oldest first.
+          items:
+            $ref: "#/components/schemas/Message"
+        inbox:
+          type: array
+          description: Pending and delivering inbox items, oldest first.
+          items:
+            $ref: "#/components/schemas/InboxItem"
+        execution:
+          $ref: "#/components/schemas/ExecutionState"
+        streaming:
+          $ref: "#/components/schemas/ActiveMessage"

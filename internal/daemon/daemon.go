@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/auth"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
@@ -46,11 +47,16 @@ type Options struct {
 	Listen string
 	// Logger receives lifecycle messages. Nil means slog.Default.
 	Logger *slog.Logger
+	// Agent configures the session runtime. Its zero value uses the
+	// provisional limits and the no-provider placeholder; tests inject a fake
+	// provider here.
+	Agent agent.Options
 }
 
 // Server is one running daemon instance.
 type Server struct {
 	store    *state.Store
+	runtime  *agent.Runtime
 	token    *auth.LocalToken
 	identity *tlsutil.Identity
 	handler  http.Handler
@@ -109,7 +115,17 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		return nil, err
 	}
 
-	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, nil), logger))
+	// Reconcile facts left open by a previous process before serving. This
+	// appends the terminal events that make an interrupted session idle again.
+	recovered, err := agent.Recover(ctx, store, logger)
+	if err != nil {
+		return nil, fmt.Errorf("daemon: recover runtime state: %w", err)
+	}
+	agentOpts := opts.Agent
+	agentOpts.Logger = logger
+	runtime := agent.New(store, agentOpts)
+
+	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, nil), logger, runtime, recovered))
 	if err != nil {
 		return nil, fmt.Errorf("daemon: build API handler: %w", err)
 	}
@@ -118,6 +134,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	rootCtx, cancel := context.WithCancel(context.Background())
 	srv := &Server{
 		store:    store,
+		runtime:  runtime,
 		token:    token,
 		identity: identity,
 		handler:  handler,
@@ -158,7 +175,14 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			return nil, err
 		}
 		srv.discoveryPath = path
+	}
 
+	// The runtime starts before the listener serves: a request admitted in the
+	// gap must never find a runtime that is not running. Listener setup has
+	// already succeeded, so a failed start here cannot leave an actor behind.
+	runtime.Start(rootCtx)
+
+	if srv.http != nil {
 		go func() {
 			err := srv.http.Serve(srv.listener)
 			if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
@@ -207,10 +231,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	s.shutdownOnce.Do(func() {
-		// Cancel the root context first so long-lived streams cannot hold
-		// shutdown open, then stop accepting and drain.
-		s.cancel()
-
 		shutdownCtx := ctx
 		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > shutdownTimeout {
 			var cancel context.CancelFunc
@@ -219,6 +239,14 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 
 		var errs []error
+		// Stop admission and interrupt open executions first, while the state
+		// store is still open, so each one can flush its terminal events.
+		if s.runtime != nil {
+			errs = append(errs, s.runtime.Shutdown(shutdownCtx))
+		}
+		// Then end long-lived streams so the HTTP server can drain.
+		s.cancel()
+
 		if s.http != nil {
 			if err := s.http.Shutdown(shutdownCtx); err != nil {
 				_ = s.http.Close()

@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"errors"
+	"net/http"
 
+	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -55,21 +57,109 @@ func (h *Handler) UpdateSession(ctx context.Context, req *protocol.UpdateSession
 	return toSession(session), nil
 }
 
-// DeleteSession implements DELETE /api/v1/sessions/{id}.
+// DeleteSession implements DELETE /api/v1/sessions/{id}. A session with an
+// open execution is refused: the client interrupts it first.
 func (h *Handler) DeleteSession(ctx context.Context, params protocol.DeleteSessionParams) error {
-	if err := h.store.DeleteSession(ctx, string(params.ID)); err != nil {
+	sessionID := string(params.ID)
+	if h.runtime != nil {
+		// Reserve the session so a wake queued behind this request cannot
+		// start an execution between the check and the delete.
+		if !h.runtime.BeginDelete(sessionID) {
+			return apierr.New(http.StatusConflict, apierr.TypeConflict,
+				"busy", "session has an active execution; interrupt it first")
+		}
+		defer h.runtime.EndDelete(sessionID)
+	}
+	if err := h.store.DeleteSession(ctx, sessionID); err != nil {
 		return notFound(err, "session_not_found", "session not found")
+	}
+	return nil
+}
+
+// CreatePrompt implements POST /api/v1/sessions/{id}/prompt.
+func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest, params protocol.CreatePromptParams) (*protocol.Prompt, error) {
+	if h.runtime != nil && !h.runtime.Accepting() {
+		return nil, apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
+			"shutting_down", "the server is shutting down")
+	}
+	sessionID := string(params.ID)
+	session, err := h.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, notFound(err, "session_not_found", "session not found")
+	}
+
+	delivery := req.Delivery.Or(protocol.InboxDeliveryQueue)
+	clientID := string(req.ID.Or(""))
+	limit := state.DefaultInboxLimit
+	if h.runtime != nil {
+		limit = h.runtime.InboxLimit()
+	}
+	message, item, err := h.store.AdmitPrompt(ctx, sessionID, clientID, req.Text, delivery, limit)
+	switch {
+	case err == nil:
+	case errors.Is(err, state.ErrIDConflict):
+		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"id_conflict", "the supplied ID already names a different item")
+	case errors.Is(err, state.ErrInboxFull):
+		return nil, apierr.New(http.StatusTooManyRequests, apierr.TypeTooManyRequests,
+			"inbox_full", "the session inbox is full")
+	case errors.Is(err, state.ErrNotFound):
+		return nil, notFound(err, "session_not_found", "session not found")
+	default:
+		return nil, err
+	}
+
+	if h.runtime != nil {
+		h.runtime.Wake(ctx, sessionID, session.WorkspaceID)
+	}
+	return &protocol.Prompt{Message: *toMessage(message), Inbox: *toInboxItem(item)}, nil
+}
+
+// InterruptSession implements POST /api/v1/sessions/{id}/interrupt. It
+// acknowledges with 202 whether or not an execution is running.
+func (h *Handler) InterruptSession(ctx context.Context, params protocol.InterruptSessionParams) error {
+	sessionID := string(params.ID)
+	if _, err := h.store.GetSession(ctx, sessionID); err != nil {
+		return notFound(err, "session_not_found", "session not found")
+	}
+	if h.runtime != nil {
+		h.runtime.Interrupt(sessionID)
 	}
 	return nil
 }
 
 // GetSessionSync implements GET /api/v1/sessions/{id}/sync.
 func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSessionSyncParams) (*protocol.SessionSync, error) {
-	session, watermark, err := h.store.SessionSync(ctx, string(params.ID))
+	sessionID := string(params.ID)
+	current, err := h.store.SessionState(ctx, sessionID)
 	if err != nil {
 		return nil, notFound(err, "session_not_found", "session not found")
 	}
-	return &protocol.SessionSync{Session: *toSession(session), Watermark: watermark}, nil
+
+	sync := &protocol.SessionSync{
+		Session:   *toSession(current.Session),
+		Watermark: current.Watermark,
+		Messages:  make([]protocol.Message, len(current.Messages)),
+		Inbox:     make([]protocol.InboxItem, len(current.Inbox)),
+	}
+	for i := range current.Messages {
+		sync.Messages[i] = *toMessage(&current.Messages[i])
+	}
+	for i := range current.Inbox {
+		sync.Inbox[i] = *toInboxItem(&current.Inbox[i])
+	}
+	if current.Execution != nil {
+		sync.Execution = protocol.NewOptExecutionState(*toExecutionState(current.Execution))
+	}
+	if h.runtime != nil {
+		if messageID, text, ok := h.runtime.Streaming(sessionID); ok {
+			sync.Streaming = protocol.NewOptActiveMessage(protocol.ActiveMessage{
+				MessageID: protocol.ID(messageID),
+				Text:      text,
+			})
+		}
+	}
+	return sync, nil
 }
 
 func toSession(s *state.Session) *protocol.Session {
@@ -82,4 +172,58 @@ func toSession(s *state.Session) *protocol.Session {
 		Created:     s.CreatedMs,
 		Updated:     s.UpdatedMs,
 	}
+}
+
+func toMessage(m *state.Message) *protocol.Message {
+	message := &protocol.Message{
+		ID:      protocol.ID(m.ID),
+		Role:    m.Role,
+		Text:    m.Text,
+		Status:  m.Status,
+		Created: m.CreatedMs,
+	}
+	if m.Step != 0 {
+		message.Step = protocol.NewOptInt64(m.Step)
+	}
+	if m.Usage != nil {
+		message.Usage = protocol.NewOptUsage(protocol.Usage{
+			InputTokens:      m.Usage.InputTokens,
+			OutputTokens:     m.Usage.OutputTokens,
+			ReasoningTokens:  m.Usage.ReasoningTokens,
+			CacheReadTokens:  m.Usage.CacheReadTokens,
+			CacheWriteTokens: m.Usage.CacheWriteTokens,
+		})
+	}
+	return message
+}
+
+func toInboxItem(item *state.InboxItem) *protocol.InboxItem {
+	return &protocol.InboxItem{
+		ID:        protocol.ID(item.ID),
+		MessageID: protocol.ID(item.MessageID),
+		Delivery:  item.Delivery,
+		State:     item.State,
+		Created:   item.CreatedMs,
+	}
+}
+
+func toExecutionState(execution *state.Execution) *protocol.ExecutionState {
+	out := &protocol.ExecutionState{
+		ID:      protocol.ID(execution.ID),
+		Status:  execution.Status,
+		Started: execution.StartedMs,
+	}
+	if execution.Reason != "" {
+		out.Reason = protocol.NewOptInterruptReason(execution.Reason)
+	}
+	if execution.Code != "" {
+		out.Code = protocol.NewOptString(execution.Code)
+	}
+	if execution.Message != "" {
+		out.Message = protocol.NewOptString(execution.Message)
+	}
+	if execution.EndedMs != 0 {
+		out.Ended = protocol.NewOptInt64(execution.EndedMs)
+	}
+	return out
 }

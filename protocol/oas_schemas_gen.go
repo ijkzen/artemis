@@ -21,6 +21,55 @@ func (s *ErrorStatusCode) Error() string {
 	return fmt.Sprintf("code %d: %+v", s.StatusCode, s.Response)
 }
 
+// Ref: #/components/schemas/ActiveMessage
+type ActiveMessage struct {
+	MessageID ID `json:"messageID"`
+	// Assistant text accumulated so far by the live provider stream.
+	Text            string `json:"text"`
+	AdditionalProps ActiveMessageAdditional
+}
+
+// GetMessageID returns the value of MessageID.
+func (s *ActiveMessage) GetMessageID() ID {
+	return s.MessageID
+}
+
+// GetText returns the value of Text.
+func (s *ActiveMessage) GetText() string {
+	return s.Text
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ActiveMessage) GetAdditionalProps() ActiveMessageAdditional {
+	return s.AdditionalProps
+}
+
+// SetMessageID sets the value of MessageID.
+func (s *ActiveMessage) SetMessageID(val ID) {
+	s.MessageID = val
+}
+
+// SetText sets the value of Text.
+func (s *ActiveMessage) SetText(val string) {
+	s.Text = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ActiveMessage) SetAdditionalProps(val ActiveMessageAdditional) {
+	s.AdditionalProps = val
+}
+
+type ActiveMessageAdditional map[string]jx.Raw
+
+func (s *ActiveMessageAdditional) init() ActiveMessageAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/CreateSessionRequest
 type CreateSessionRequest struct {
 	WorkspaceID ID `json:"workspaceID"`
@@ -408,6 +457,169 @@ func (s *EventEnvelopeAdditional) init() EventEnvelopeAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/ExecutionState
+type ExecutionState struct {
+	ID     ID                 `json:"id"`
+	Status ExecutionStatus    `json:"status"`
+	Reason OptInterruptReason `json:"reason"`
+	// Failure code when the execution failed.
+	Code OptString `json:"code"`
+	// Human-readable, redacted failure message.
+	Message OptString `json:"message"`
+	// Unix milliseconds.
+	Started int64 `json:"started"`
+	// Unix milliseconds. Absent while the execution is running.
+	Ended           OptInt64 `json:"ended"`
+	AdditionalProps ExecutionStateAdditional
+}
+
+// GetID returns the value of ID.
+func (s *ExecutionState) GetID() ID {
+	return s.ID
+}
+
+// GetStatus returns the value of Status.
+func (s *ExecutionState) GetStatus() ExecutionStatus {
+	return s.Status
+}
+
+// GetReason returns the value of Reason.
+func (s *ExecutionState) GetReason() OptInterruptReason {
+	return s.Reason
+}
+
+// GetCode returns the value of Code.
+func (s *ExecutionState) GetCode() OptString {
+	return s.Code
+}
+
+// GetMessage returns the value of Message.
+func (s *ExecutionState) GetMessage() OptString {
+	return s.Message
+}
+
+// GetStarted returns the value of Started.
+func (s *ExecutionState) GetStarted() int64 {
+	return s.Started
+}
+
+// GetEnded returns the value of Ended.
+func (s *ExecutionState) GetEnded() OptInt64 {
+	return s.Ended
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ExecutionState) GetAdditionalProps() ExecutionStateAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *ExecutionState) SetID(val ID) {
+	s.ID = val
+}
+
+// SetStatus sets the value of Status.
+func (s *ExecutionState) SetStatus(val ExecutionStatus) {
+	s.Status = val
+}
+
+// SetReason sets the value of Reason.
+func (s *ExecutionState) SetReason(val OptInterruptReason) {
+	s.Reason = val
+}
+
+// SetCode sets the value of Code.
+func (s *ExecutionState) SetCode(val OptString) {
+	s.Code = val
+}
+
+// SetMessage sets the value of Message.
+func (s *ExecutionState) SetMessage(val OptString) {
+	s.Message = val
+}
+
+// SetStarted sets the value of Started.
+func (s *ExecutionState) SetStarted(val int64) {
+	s.Started = val
+}
+
+// SetEnded sets the value of Ended.
+func (s *ExecutionState) SetEnded(val OptInt64) {
+	s.Ended = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ExecutionState) SetAdditionalProps(val ExecutionStateAdditional) {
+	s.AdditionalProps = val
+}
+
+type ExecutionStateAdditional map[string]jx.Raw
+
+func (s *ExecutionStateAdditional) init() ExecutionStateAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ExecutionStatus
+type ExecutionStatus string
+
+const (
+	ExecutionStatusRunning     ExecutionStatus = "running"
+	ExecutionStatusSucceeded   ExecutionStatus = "succeeded"
+	ExecutionStatusFailed      ExecutionStatus = "failed"
+	ExecutionStatusInterrupted ExecutionStatus = "interrupted"
+)
+
+// AllValues returns all ExecutionStatus values.
+func (ExecutionStatus) AllValues() []ExecutionStatus {
+	return []ExecutionStatus{
+		ExecutionStatusRunning,
+		ExecutionStatusSucceeded,
+		ExecutionStatusFailed,
+		ExecutionStatusInterrupted,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ExecutionStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case ExecutionStatusRunning:
+		return []byte(s), nil
+	case ExecutionStatusSucceeded:
+		return []byte(s), nil
+	case ExecutionStatusFailed:
+		return []byte(s), nil
+	case ExecutionStatusInterrupted:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ExecutionStatus) UnmarshalText(data []byte) error {
+	switch ExecutionStatus(data) {
+	case ExecutionStatusRunning:
+		*s = ExecutionStatusRunning
+		return nil
+	case ExecutionStatusSucceeded:
+		*s = ExecutionStatusSucceeded
+		return nil
+	case ExecutionStatusFailed:
+		*s = ExecutionStatusFailed
+		return nil
+	case ExecutionStatusInterrupted:
+		*s = ExecutionStatusInterrupted
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // GetEventsOKClient reads events from the GetEventsOK SSE stream.
@@ -1081,6 +1293,437 @@ func (s *HealthStatus) UnmarshalText(data []byte) error {
 
 type ID string
 
+// `steer` is consumed at the next step boundary of a running execution; `queue` waits until the next
+// execution.
+// Ref: #/components/schemas/InboxDelivery
+type InboxDelivery string
+
+const (
+	InboxDeliverySteer InboxDelivery = "steer"
+	InboxDeliveryQueue InboxDelivery = "queue"
+)
+
+// AllValues returns all InboxDelivery values.
+func (InboxDelivery) AllValues() []InboxDelivery {
+	return []InboxDelivery{
+		InboxDeliverySteer,
+		InboxDeliveryQueue,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s InboxDelivery) MarshalText() ([]byte, error) {
+	switch s {
+	case InboxDeliverySteer:
+		return []byte(s), nil
+	case InboxDeliveryQueue:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *InboxDelivery) UnmarshalText(data []byte) error {
+	switch InboxDelivery(data) {
+	case InboxDeliverySteer:
+		*s = InboxDeliverySteer
+		return nil
+	case InboxDeliveryQueue:
+		*s = InboxDeliveryQueue
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/InboxItem
+type InboxItem struct {
+	ID        ID            `json:"id"`
+	MessageID ID            `json:"messageID"`
+	Delivery  InboxDelivery `json:"delivery"`
+	State     InboxState    `json:"state"`
+	// Unix milliseconds.
+	Created         int64 `json:"created"`
+	AdditionalProps InboxItemAdditional
+}
+
+// GetID returns the value of ID.
+func (s *InboxItem) GetID() ID {
+	return s.ID
+}
+
+// GetMessageID returns the value of MessageID.
+func (s *InboxItem) GetMessageID() ID {
+	return s.MessageID
+}
+
+// GetDelivery returns the value of Delivery.
+func (s *InboxItem) GetDelivery() InboxDelivery {
+	return s.Delivery
+}
+
+// GetState returns the value of State.
+func (s *InboxItem) GetState() InboxState {
+	return s.State
+}
+
+// GetCreated returns the value of Created.
+func (s *InboxItem) GetCreated() int64 {
+	return s.Created
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *InboxItem) GetAdditionalProps() InboxItemAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *InboxItem) SetID(val ID) {
+	s.ID = val
+}
+
+// SetMessageID sets the value of MessageID.
+func (s *InboxItem) SetMessageID(val ID) {
+	s.MessageID = val
+}
+
+// SetDelivery sets the value of Delivery.
+func (s *InboxItem) SetDelivery(val InboxDelivery) {
+	s.Delivery = val
+}
+
+// SetState sets the value of State.
+func (s *InboxItem) SetState(val InboxState) {
+	s.State = val
+}
+
+// SetCreated sets the value of Created.
+func (s *InboxItem) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *InboxItem) SetAdditionalProps(val InboxItemAdditional) {
+	s.AdditionalProps = val
+}
+
+type InboxItemAdditional map[string]jx.Raw
+
+func (s *InboxItemAdditional) init() InboxItemAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/InboxState
+type InboxState string
+
+const (
+	InboxStatePending    InboxState = "pending"
+	InboxStateDelivering InboxState = "delivering"
+	InboxStateConsumed   InboxState = "consumed"
+)
+
+// AllValues returns all InboxState values.
+func (InboxState) AllValues() []InboxState {
+	return []InboxState{
+		InboxStatePending,
+		InboxStateDelivering,
+		InboxStateConsumed,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s InboxState) MarshalText() ([]byte, error) {
+	switch s {
+	case InboxStatePending:
+		return []byte(s), nil
+	case InboxStateDelivering:
+		return []byte(s), nil
+	case InboxStateConsumed:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *InboxState) UnmarshalText(data []byte) error {
+	switch InboxState(data) {
+	case InboxStatePending:
+		*s = InboxStatePending
+		return nil
+	case InboxStateDelivering:
+		*s = InboxStateDelivering
+		return nil
+	case InboxStateConsumed:
+		*s = InboxStateConsumed
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/InterruptReason
+type InterruptReason string
+
+const (
+	InterruptReasonUser            InterruptReason = "user"
+	InterruptReasonShutdown        InterruptReason = "shutdown"
+	InterruptReasonSuperseded      InterruptReason = "superseded"
+	InterruptReasonInactivity      InterruptReason = "inactivity"
+	InterruptReasonServerRestarted InterruptReason = "server_restarted"
+)
+
+// AllValues returns all InterruptReason values.
+func (InterruptReason) AllValues() []InterruptReason {
+	return []InterruptReason{
+		InterruptReasonUser,
+		InterruptReasonShutdown,
+		InterruptReasonSuperseded,
+		InterruptReasonInactivity,
+		InterruptReasonServerRestarted,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s InterruptReason) MarshalText() ([]byte, error) {
+	switch s {
+	case InterruptReasonUser:
+		return []byte(s), nil
+	case InterruptReasonShutdown:
+		return []byte(s), nil
+	case InterruptReasonSuperseded:
+		return []byte(s), nil
+	case InterruptReasonInactivity:
+		return []byte(s), nil
+	case InterruptReasonServerRestarted:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *InterruptReason) UnmarshalText(data []byte) error {
+	switch InterruptReason(data) {
+	case InterruptReasonUser:
+		*s = InterruptReasonUser
+		return nil
+	case InterruptReasonShutdown:
+		*s = InterruptReasonShutdown
+		return nil
+	case InterruptReasonSuperseded:
+		*s = InterruptReasonSuperseded
+		return nil
+	case InterruptReasonInactivity:
+		*s = InterruptReasonInactivity
+		return nil
+	case InterruptReasonServerRestarted:
+		*s = InterruptReasonServerRestarted
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// InterruptSessionAccepted is response for InterruptSession operation.
+type InterruptSessionAccepted struct{}
+
+// Ref: #/components/schemas/Message
+type Message struct {
+	ID   ID          `json:"id"`
+	Role MessageRole `json:"role"`
+	// The message text. Tool calls and reasoning arrive in later protocol versions.
+	Text   string        `json:"text"`
+	Status MessageStatus `json:"status"`
+	// The assistant step that produced the message. Absent for user messages.
+	Step  OptInt64 `json:"step"`
+	Usage OptUsage `json:"usage"`
+	// Unix milliseconds.
+	Created         int64 `json:"created"`
+	AdditionalProps MessageAdditional
+}
+
+// GetID returns the value of ID.
+func (s *Message) GetID() ID {
+	return s.ID
+}
+
+// GetRole returns the value of Role.
+func (s *Message) GetRole() MessageRole {
+	return s.Role
+}
+
+// GetText returns the value of Text.
+func (s *Message) GetText() string {
+	return s.Text
+}
+
+// GetStatus returns the value of Status.
+func (s *Message) GetStatus() MessageStatus {
+	return s.Status
+}
+
+// GetStep returns the value of Step.
+func (s *Message) GetStep() OptInt64 {
+	return s.Step
+}
+
+// GetUsage returns the value of Usage.
+func (s *Message) GetUsage() OptUsage {
+	return s.Usage
+}
+
+// GetCreated returns the value of Created.
+func (s *Message) GetCreated() int64 {
+	return s.Created
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Message) GetAdditionalProps() MessageAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *Message) SetID(val ID) {
+	s.ID = val
+}
+
+// SetRole sets the value of Role.
+func (s *Message) SetRole(val MessageRole) {
+	s.Role = val
+}
+
+// SetText sets the value of Text.
+func (s *Message) SetText(val string) {
+	s.Text = val
+}
+
+// SetStatus sets the value of Status.
+func (s *Message) SetStatus(val MessageStatus) {
+	s.Status = val
+}
+
+// SetStep sets the value of Step.
+func (s *Message) SetStep(val OptInt64) {
+	s.Step = val
+}
+
+// SetUsage sets the value of Usage.
+func (s *Message) SetUsage(val OptUsage) {
+	s.Usage = val
+}
+
+// SetCreated sets the value of Created.
+func (s *Message) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Message) SetAdditionalProps(val MessageAdditional) {
+	s.AdditionalProps = val
+}
+
+type MessageAdditional map[string]jx.Raw
+
+func (s *MessageAdditional) init() MessageAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/MessageRole
+type MessageRole string
+
+const (
+	MessageRoleUser      MessageRole = "user"
+	MessageRoleAssistant MessageRole = "assistant"
+)
+
+// AllValues returns all MessageRole values.
+func (MessageRole) AllValues() []MessageRole {
+	return []MessageRole{
+		MessageRoleUser,
+		MessageRoleAssistant,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s MessageRole) MarshalText() ([]byte, error) {
+	switch s {
+	case MessageRoleUser:
+		return []byte(s), nil
+	case MessageRoleAssistant:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *MessageRole) UnmarshalText(data []byte) error {
+	switch MessageRole(data) {
+	case MessageRoleUser:
+		*s = MessageRoleUser
+		return nil
+	case MessageRoleAssistant:
+		*s = MessageRoleAssistant
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/MessageStatus
+type MessageStatus string
+
+const (
+	MessageStatusComplete  MessageStatus = "complete"
+	MessageStatusStreaming MessageStatus = "streaming"
+)
+
+// AllValues returns all MessageStatus values.
+func (MessageStatus) AllValues() []MessageStatus {
+	return []MessageStatus{
+		MessageStatusComplete,
+		MessageStatusStreaming,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s MessageStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case MessageStatusComplete:
+		return []byte(s), nil
+	case MessageStatusStreaming:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *MessageStatus) UnmarshalText(data []byte) error {
+	switch MessageStatus(data) {
+	case MessageStatusComplete:
+		*s = MessageStatusComplete
+		return nil
+	case MessageStatusStreaming:
+		*s = MessageStatusStreaming
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/Meta
 type Meta struct {
 	// Protocol major and minor, for example `1.0`.
@@ -1177,6 +1820,52 @@ func (s *MetaAdditional) init() MetaAdditional {
 		*s = m
 	}
 	return m
+}
+
+// NewOptActiveMessage returns new OptActiveMessage with value set to v.
+func NewOptActiveMessage(v ActiveMessage) OptActiveMessage {
+	return OptActiveMessage{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptActiveMessage is optional ActiveMessage.
+type OptActiveMessage struct {
+	Value ActiveMessage
+	Set   bool
+}
+
+// IsSet returns true if OptActiveMessage was set.
+func (o OptActiveMessage) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptActiveMessage) Reset() {
+	var v ActiveMessage
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptActiveMessage) SetTo(v ActiveMessage) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptActiveMessage) Get() (v ActiveMessage, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptActiveMessage) Or(d ActiveMessage) ActiveMessage {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
 }
 
 // NewOptBool returns new OptBool with value set to v.
@@ -1317,6 +2006,52 @@ func (o OptErrorBodyDetails) Or(d ErrorBodyDetails) ErrorBodyDetails {
 	return d
 }
 
+// NewOptExecutionState returns new OptExecutionState with value set to v.
+func NewOptExecutionState(v ExecutionState) OptExecutionState {
+	return OptExecutionState{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptExecutionState is optional ExecutionState.
+type OptExecutionState struct {
+	Value ExecutionState
+	Set   bool
+}
+
+// IsSet returns true if OptExecutionState was set.
+func (o OptExecutionState) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptExecutionState) Reset() {
+	var v ExecutionState
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptExecutionState) SetTo(v ExecutionState) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptExecutionState) Get() (v ExecutionState, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptExecutionState) Or(d ExecutionState) ExecutionState {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptID returns new OptID with value set to v.
 func NewOptID(v ID) OptID {
 	return OptID{
@@ -1357,6 +2092,52 @@ func (o OptID) Get() (v ID, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptID) Or(d ID) ID {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptInboxDelivery returns new OptInboxDelivery with value set to v.
+func NewOptInboxDelivery(v InboxDelivery) OptInboxDelivery {
+	return OptInboxDelivery{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptInboxDelivery is optional InboxDelivery.
+type OptInboxDelivery struct {
+	Value InboxDelivery
+	Set   bool
+}
+
+// IsSet returns true if OptInboxDelivery was set.
+func (o OptInboxDelivery) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptInboxDelivery) Reset() {
+	var v InboxDelivery
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptInboxDelivery) SetTo(v InboxDelivery) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptInboxDelivery) Get() (v InboxDelivery, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptInboxDelivery) Or(d InboxDelivery) InboxDelivery {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -1501,6 +2282,52 @@ func (o OptInt64) Or(d int64) int64 {
 	return d
 }
 
+// NewOptInterruptReason returns new OptInterruptReason with value set to v.
+func NewOptInterruptReason(v InterruptReason) OptInterruptReason {
+	return OptInterruptReason{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptInterruptReason is optional InterruptReason.
+type OptInterruptReason struct {
+	Value InterruptReason
+	Set   bool
+}
+
+// IsSet returns true if OptInterruptReason was set.
+func (o OptInterruptReason) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptInterruptReason) Reset() {
+	var v InterruptReason
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptInterruptReason) SetTo(v InterruptReason) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptInterruptReason) Get() (v InterruptReason, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptInterruptReason) Or(d InterruptReason) InterruptReason {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptString returns new OptString with value set to v.
 func NewOptString(v string) OptString {
 	return OptString{
@@ -1545,6 +2372,138 @@ func (o OptString) Or(d string) string {
 		return v
 	}
 	return d
+}
+
+// NewOptUsage returns new OptUsage with value set to v.
+func NewOptUsage(v Usage) OptUsage {
+	return OptUsage{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptUsage is optional Usage.
+type OptUsage struct {
+	Value Usage
+	Set   bool
+}
+
+// IsSet returns true if OptUsage was set.
+func (o OptUsage) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptUsage) Reset() {
+	var v Usage
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptUsage) SetTo(v Usage) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptUsage) Get() (v Usage, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptUsage) Or(d Usage) Usage {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// Ref: #/components/schemas/Prompt
+type Prompt struct {
+	Message         Message   `json:"message"`
+	Inbox           InboxItem `json:"inbox"`
+	AdditionalProps PromptAdditional
+}
+
+// GetMessage returns the value of Message.
+func (s *Prompt) GetMessage() Message {
+	return s.Message
+}
+
+// GetInbox returns the value of Inbox.
+func (s *Prompt) GetInbox() InboxItem {
+	return s.Inbox
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Prompt) GetAdditionalProps() PromptAdditional {
+	return s.AdditionalProps
+}
+
+// SetMessage sets the value of Message.
+func (s *Prompt) SetMessage(val Message) {
+	s.Message = val
+}
+
+// SetInbox sets the value of Inbox.
+func (s *Prompt) SetInbox(val InboxItem) {
+	s.Inbox = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Prompt) SetAdditionalProps(val PromptAdditional) {
+	s.AdditionalProps = val
+}
+
+type PromptAdditional map[string]jx.Raw
+
+func (s *PromptAdditional) init() PromptAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PromptRequest
+type PromptRequest struct {
+	ID OptID `json:"id"`
+	// The prompt text. It never contains attachments yet.
+	Text     string           `json:"text"`
+	Delivery OptInboxDelivery `json:"delivery"`
+}
+
+// GetID returns the value of ID.
+func (s *PromptRequest) GetID() OptID {
+	return s.ID
+}
+
+// GetText returns the value of Text.
+func (s *PromptRequest) GetText() string {
+	return s.Text
+}
+
+// GetDelivery returns the value of Delivery.
+func (s *PromptRequest) GetDelivery() OptInboxDelivery {
+	return s.Delivery
+}
+
+// SetID sets the value of ID.
+func (s *PromptRequest) SetID(val OptID) {
+	s.ID = val
+}
+
+// SetText sets the value of Text.
+func (s *PromptRequest) SetText(val string) {
+	s.Text = val
+}
+
+// SetDelivery sets the value of Delivery.
+func (s *PromptRequest) SetDelivery(val OptInboxDelivery) {
+	s.Delivery = val
 }
 
 // Ref: #/components/schemas/Session
@@ -1751,7 +2710,13 @@ type SessionSync struct {
 	Session Session `json:"session"`
 	// The sequence number of the session's last durable event at the time of the read. Attach to the log
 	// after this value to continue without a gap.
-	Watermark       int64 `json:"watermark"`
+	Watermark int64 `json:"watermark"`
+	// Every message in the session, oldest first.
+	Messages []Message `json:"messages"`
+	// Pending and delivering inbox items, oldest first.
+	Inbox           []InboxItem       `json:"inbox"`
+	Execution       OptExecutionState `json:"execution"`
+	Streaming       OptActiveMessage  `json:"streaming"`
 	AdditionalProps SessionSyncAdditional
 }
 
@@ -1763,6 +2728,26 @@ func (s *SessionSync) GetSession() Session {
 // GetWatermark returns the value of Watermark.
 func (s *SessionSync) GetWatermark() int64 {
 	return s.Watermark
+}
+
+// GetMessages returns the value of Messages.
+func (s *SessionSync) GetMessages() []Message {
+	return s.Messages
+}
+
+// GetInbox returns the value of Inbox.
+func (s *SessionSync) GetInbox() []InboxItem {
+	return s.Inbox
+}
+
+// GetExecution returns the value of Execution.
+func (s *SessionSync) GetExecution() OptExecutionState {
+	return s.Execution
+}
+
+// GetStreaming returns the value of Streaming.
+func (s *SessionSync) GetStreaming() OptActiveMessage {
+	return s.Streaming
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -1778,6 +2763,26 @@ func (s *SessionSync) SetSession(val Session) {
 // SetWatermark sets the value of Watermark.
 func (s *SessionSync) SetWatermark(val int64) {
 	s.Watermark = val
+}
+
+// SetMessages sets the value of Messages.
+func (s *SessionSync) SetMessages(val []Message) {
+	s.Messages = val
+}
+
+// SetInbox sets the value of Inbox.
+func (s *SessionSync) SetInbox(val []InboxItem) {
+	s.Inbox = val
+}
+
+// SetExecution sets the value of Execution.
+func (s *SessionSync) SetExecution(val OptExecutionState) {
+	s.Execution = val
+}
+
+// SetStreaming sets the value of Streaming.
+func (s *SessionSync) SetStreaming(val OptActiveMessage) {
+	s.Streaming = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -1810,6 +2815,87 @@ func (s *UpdateSessionRequest) GetTitle() string {
 // SetTitle sets the value of Title.
 func (s *UpdateSessionRequest) SetTitle(val string) {
 	s.Title = val
+}
+
+// Ref: #/components/schemas/Usage
+type Usage struct {
+	InputTokens      int64 `json:"inputTokens"`
+	OutputTokens     int64 `json:"outputTokens"`
+	ReasoningTokens  int64 `json:"reasoningTokens"`
+	CacheReadTokens  int64 `json:"cacheReadTokens"`
+	CacheWriteTokens int64 `json:"cacheWriteTokens"`
+	AdditionalProps  UsageAdditional
+}
+
+// GetInputTokens returns the value of InputTokens.
+func (s *Usage) GetInputTokens() int64 {
+	return s.InputTokens
+}
+
+// GetOutputTokens returns the value of OutputTokens.
+func (s *Usage) GetOutputTokens() int64 {
+	return s.OutputTokens
+}
+
+// GetReasoningTokens returns the value of ReasoningTokens.
+func (s *Usage) GetReasoningTokens() int64 {
+	return s.ReasoningTokens
+}
+
+// GetCacheReadTokens returns the value of CacheReadTokens.
+func (s *Usage) GetCacheReadTokens() int64 {
+	return s.CacheReadTokens
+}
+
+// GetCacheWriteTokens returns the value of CacheWriteTokens.
+func (s *Usage) GetCacheWriteTokens() int64 {
+	return s.CacheWriteTokens
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Usage) GetAdditionalProps() UsageAdditional {
+	return s.AdditionalProps
+}
+
+// SetInputTokens sets the value of InputTokens.
+func (s *Usage) SetInputTokens(val int64) {
+	s.InputTokens = val
+}
+
+// SetOutputTokens sets the value of OutputTokens.
+func (s *Usage) SetOutputTokens(val int64) {
+	s.OutputTokens = val
+}
+
+// SetReasoningTokens sets the value of ReasoningTokens.
+func (s *Usage) SetReasoningTokens(val int64) {
+	s.ReasoningTokens = val
+}
+
+// SetCacheReadTokens sets the value of CacheReadTokens.
+func (s *Usage) SetCacheReadTokens(val int64) {
+	s.CacheReadTokens = val
+}
+
+// SetCacheWriteTokens sets the value of CacheWriteTokens.
+func (s *Usage) SetCacheWriteTokens(val int64) {
+	s.CacheWriteTokens = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Usage) SetAdditionalProps(val UsageAdditional) {
+	s.AdditionalProps = val
+}
+
+type UsageAdditional map[string]jx.Raw
+
+func (s *UsageAdditional) init() UsageAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
 }
 
 // Ref: #/components/schemas/Workspace

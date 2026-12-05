@@ -126,6 +126,57 @@ this SDK cannot interpret. An event type this SDK has never heard of is
 delivered as-is, and unknown fields are ignored, so a newer server's additions
 pass through an older client.
 
+## Prompts, execution, and Run
+
+A prompt enters a durable inbox. Admission returns as soon as the item is
+stored: execution limits only delay it, they never reject it. `Prompt` takes a
+`msg_` ID so a retried HTTP call is idempotent within the session; reusing an
+ID for another session or content type is a `409 id_conflict` APIError.
+
+```go
+prompt, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{
+	Text:     "Refactor the scheduler",
+	Delivery: protocol.InboxDeliveryQueue, // or steer
+})
+```
+
+`queue` waits for the next execution. `steer` is consumed at the next safe
+step boundary of a running execution. While an execution is running, the sync
+read's `streaming` field carries the assistant text accumulated so far; a
+reconnecting client replaces its buffer with it rather than appending tokens
+twice. Token deltas are transient and never replayed; `message.completed`
+carries the full text.
+
+`Interrupt` answers `202` whether or not an execution is running. It aborts
+the provider stream, flushes partial output, and closes the execution with
+`execution.interrupted` (reason `user`, `shutdown`, `superseded`, `inactivity`,
+or `server_restarted`). A stopped prompt returns to the inbox as pending and
+the session pauses: a new prompt resumes it.
+
+`Run` submits a prompt, follows the durable log to the terminal execution
+event, and returns the outcome:
+
+```go
+result, err := client.Run(ctx, session.ID, "Explain this package", sdk.RunOptions{})
+if err != nil {
+	return err // transport, admission, or protocol failure
+}
+switch result.Outcome {
+case sdk.RunSucceeded:
+	fmt.Println(result.Message.Text)
+case sdk.RunFailed:
+	fmt.Println(result.Code, result.Detail)
+case sdk.RunInterrupted:
+	fmt.Println("stopped:", result.Reason)
+}
+```
+
+A failed or interrupted execution is a `RunResult`, not an error. Run follows
+the log rather than a fresh sync read, so events committed during a reconnect
+are replayed instead of skipped. The shipped daemon has no model provider
+wired yet; until provider configuration lands, a prompt closes with
+`execution.failed` and code `provider_unavailable`.
+
 ## Stability
 
 Before application v1.0, the hand-written `sdk` and `sdk/server` API is

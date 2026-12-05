@@ -1,0 +1,219 @@
+package state
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// conversationProjections registers the conversation event shapes. They are
+// merged into the map in event.go at package initialization.
+var conversationProjections = map[eventKey]projection{
+	{protocol.EventMessageCreated, protocol.EventVersion1}:       {apply: projectMessageCreated},
+	{protocol.EventMessageStarted, protocol.EventVersion1}:       {apply: projectMessageStarted},
+	{protocol.EventMessageCompleted, protocol.EventVersion1}:     {apply: projectMessageCompleted},
+	{protocol.EventInboxEnqueued, protocol.EventVersion1}:        {apply: projectInboxEnqueued},
+	{protocol.EventInboxDelivered, protocol.EventVersion1}:       {apply: projectInboxDelivered},
+	{protocol.EventInboxConsumed, protocol.EventVersion1}:        {apply: projectInboxConsumed},
+	{protocol.EventInboxReset, protocol.EventVersion1}:           {apply: projectInboxReset},
+	{protocol.EventExecutionStarted, protocol.EventVersion1}:     {apply: projectExecutionStarted},
+	{protocol.EventExecutionSucceeded, protocol.EventVersion1}:   {apply: projectExecutionTerminal},
+	{protocol.EventExecutionFailed, protocol.EventVersion1}:      {apply: projectExecutionTerminal},
+	{protocol.EventExecutionInterrupted, protocol.EventVersion1}: {apply: projectExecutionTerminal},
+	// Steps live only in the log: there is no step projection to mutate.
+	{protocol.EventStepStarted, protocol.EventVersion1}: {apply: projectNothing},
+	{protocol.EventStepEnded, protocol.EventVersion1}:   {apply: projectNothing},
+}
+
+func projectNothing(context.Context, *sql.Tx, *Event) error {
+	return nil
+}
+
+func projectMessageCreated(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	created := data.(*protocol.MessageCreatedData)
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO messages (id, session_id, role, text, status, step, created_ms, updated_ms)
+		VALUES (?, ?, ?, ?, 'complete', 0, ?, ?)`,
+		created.MessageID, e.SessionID, created.Role, created.Text, e.CreatedMs, e.CreatedMs)
+	if err != nil {
+		return fmt.Errorf("insert message: %w", err)
+	}
+	return nil
+}
+
+func projectMessageStarted(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	started := data.(*protocol.MessageStartedData)
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO messages (id, session_id, role, text, status, step, created_ms, updated_ms)
+		VALUES (?, ?, 'assistant', '', 'streaming', ?, ?, ?)`,
+		started.MessageID, e.SessionID, started.Step, e.CreatedMs, e.CreatedMs)
+	if err != nil {
+		return fmt.Errorf("insert assistant message: %w", err)
+	}
+	return nil
+}
+
+func projectMessageCompleted(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	completed := data.(*protocol.MessageCompletedData)
+	var usage protocol.UsageData
+	reported := 0
+	if completed.Usage != nil {
+		usage, reported = *completed.Usage, 1
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE messages SET
+			text = ?, status = 'complete',
+			input_tokens = ?, output_tokens = ?, reasoning_tokens = ?,
+			cache_read_tokens = ?, cache_write_tokens = ?, usage_reported = ?,
+			updated_ms = ?
+		WHERE id = ? AND session_id = ?`,
+		completed.Text, usage.InputTokens, usage.OutputTokens, usage.ReasoningTokens,
+		usage.CacheReadTokens, usage.CacheWriteTokens, reported, e.CreatedMs,
+		completed.MessageID, e.SessionID)
+	if err != nil {
+		return err
+	}
+	return requireRow(result, completed.MessageID)
+}
+
+func projectInboxEnqueued(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	enqueued := data.(*protocol.InboxEnqueuedData)
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO inbox_items (id, session_id, message_id, delivery, state, created_ms)
+		VALUES (?, ?, ?, ?, 'pending', ?)`,
+		enqueued.ItemID, e.SessionID, enqueued.MessageID, enqueued.Delivery, e.CreatedMs)
+	if err != nil {
+		return fmt.Errorf("insert inbox item: %w", err)
+	}
+	return nil
+}
+
+func projectInboxDelivered(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	delivered := data.(*protocol.InboxDeliveredData)
+	result, err := tx.ExecContext(ctx, `
+		UPDATE inbox_items SET state = 'delivering', execution_id = ?
+		WHERE id = ? AND session_id = ? AND state = 'pending'`,
+		delivered.ExecutionID, delivered.ItemID, e.SessionID)
+	if err != nil {
+		return err
+	}
+	return requireRow(result, delivered.ItemID)
+}
+
+func projectInboxConsumed(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	consumed := data.(*protocol.InboxConsumedData)
+	result, err := tx.ExecContext(ctx, `
+		UPDATE inbox_items SET state = 'consumed'
+		WHERE id = ? AND session_id = ?`,
+		consumed.ItemID, e.SessionID)
+	if err != nil {
+		return err
+	}
+	return requireRow(result, consumed.ItemID)
+}
+
+func projectInboxReset(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	reset := data.(*protocol.InboxResetData)
+	result, err := tx.ExecContext(ctx, `
+		UPDATE inbox_items SET state = 'pending', execution_id = NULL
+		WHERE id = ? AND session_id = ?`,
+		reset.ItemID, e.SessionID)
+	if err != nil {
+		return err
+	}
+	return requireRow(result, reset.ItemID)
+}
+
+func projectExecutionStarted(ctx context.Context, tx *sql.Tx, e *Event) error {
+	if _, err := protocol.DecodeEventData(e.Type, e.Version, e.Data); err != nil {
+		return err
+	}
+	// The started event's ID names the execution, so later facts correlate to
+	// it without a separate identifier.
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO executions (id, session_id, status, started_ms)
+		VALUES (?, ?, 'running', ?)`, e.ID, e.SessionID, e.CreatedMs)
+	if err != nil {
+		return fmt.Errorf("insert execution: %w", err)
+	}
+	result, err := tx.ExecContext(ctx,
+		`UPDATE sessions SET status = ?, updated_ms = ? WHERE id = ?`,
+		StatusBusy, e.CreatedMs, e.SessionID)
+	if err != nil {
+		return err
+	}
+	return requireRow(result, e.SessionID)
+}
+
+func projectExecutionTerminal(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+
+	var status, reason, code, message any
+	switch terminal := data.(type) {
+	case *protocol.ExecutionSucceededData:
+		status = protocol.ExecutionStatusSucceeded
+	case *protocol.ExecutionFailedData:
+		status = protocol.ExecutionStatusFailed
+		code, message = terminal.Code, terminal.Message
+	case *protocol.ExecutionInterruptedData:
+		status = protocol.ExecutionStatusInterrupted
+		if terminal.Reason != "" {
+			reason = terminal.Reason
+		}
+	}
+
+	result, err := tx.ExecContext(ctx, `
+		UPDATE executions SET status = ?, reason = ?, code = ?, message = ?, ended_ms = ?
+		WHERE session_id = ? AND status = 'running'`,
+		status, reason, code, message, e.CreatedMs, e.SessionID)
+	if err != nil {
+		return err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if updated != 1 {
+		return fmt.Errorf("state: terminal %s without exactly one open execution (matched %d)", e.Type, updated)
+	}
+	result, err = tx.ExecContext(ctx,
+		`UPDATE sessions SET status = ?, updated_ms = ? WHERE id = ?`,
+		StatusIdle, e.CreatedMs, e.SessionID)
+	if err != nil {
+		return err
+	}
+	return requireRow(result, e.SessionID)
+}

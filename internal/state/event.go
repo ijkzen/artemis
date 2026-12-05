@@ -45,28 +45,21 @@ var projections = map[eventKey]projection{
 	{protocol.EventSessionDeleted, protocol.EventVersion1}: {apply: projectSessionDeleted},
 }
 
+func init() {
+	for key, p := range conversationProjections {
+		projections[key] = p
+	}
+}
+
 // Append records one durable event for a session and applies its projection
 // in the same immediate transaction, then publishes it to subscribers. A
 // projection failure rolls back both. It returns the stored event.
 func (s *Store) Append(ctx context.Context, sessionID, eventType string, version int64, data []byte) (Event, error) {
-	if len(data) > MaxEventDataBytes {
-		return Event{}, fmt.Errorf("%w: %d bytes, limit %d", ErrEventDataTooLarge, len(data), MaxEventDataBytes)
-	}
-	p, ok := projections[eventKey{eventType, version}]
-	if !ok {
-		return Event{}, fmt.Errorf("%w: %s version %d", ErrUnknownEvent, eventType, version)
-	}
-
-	var event Event
-	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
-		var err error
-		event, err = w.append(ctx, sessionID, eventType, version, data, p)
-		return err
-	})
+	events, err := s.AppendBatch(ctx, sessionID, EventInput{Type: eventType, Version: version, Data: data})
 	if err != nil {
 		return Event{}, err
 	}
-	return event, nil
+	return events[0], nil
 }
 
 // append sequences and records one event, applies its projection, and queues
@@ -182,7 +175,7 @@ func requireRow(result sql.Result, id string) error {
 		return err
 	}
 	if n == 0 {
-		return fmt.Errorf("%w: session %s", ErrNotFound, id)
+		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	return nil
 }

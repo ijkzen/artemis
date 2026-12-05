@@ -1,0 +1,485 @@
+package state
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// Conversation errors, matched with errors.Is.
+var (
+	// ErrInboxFull reports an admission above the session's inbox cap.
+	ErrInboxFull = errors.New("state: session inbox is full")
+	// ErrIDConflict reports a client-supplied ID already used by a different
+	// session or content type.
+	ErrIDConflict = errors.New("state: ID conflicts with a different stored item")
+)
+
+// DefaultInboxLimit is the provisional cap on pending and delivering inbox
+// items per session. Configuration may lower it later (#49).
+const DefaultInboxLimit = 100
+
+// EventInput is one event to append. Data is the JSON payload.
+type EventInput struct {
+	Type    string
+	Version int64
+	Data    []byte
+}
+
+// Message is one conversation message, projected from the log.
+type Message struct {
+	ID        string
+	SessionID string
+	Role      protocol.MessageRole
+	Text      string
+	Status    protocol.MessageStatus
+	Step      int64
+	Usage     *protocol.UsageData
+	CreatedMs int64
+	UpdatedMs int64
+}
+
+// InboxItem is one admitted prompt, projected from the log. ID and MessageID
+// are the same msg_ identifier: the item is the user message it admitted.
+type InboxItem struct {
+	ID          string
+	SessionID   string
+	MessageID   string
+	Delivery    protocol.InboxDelivery
+	State       protocol.InboxState
+	ExecutionID string
+	CreatedMs   int64
+}
+
+// Execution is one busy period, projected from its terminal facts.
+type Execution struct {
+	ID        string
+	SessionID string
+	Status    protocol.ExecutionStatus
+	Reason    protocol.InterruptReason
+	Code      string
+	Message   string
+	StartedMs int64
+	EndedMs   int64
+}
+
+// SessionState is one consistent sync read: the session, its messages, its
+// open inbox, its latest execution, and the watermark its state is valid to.
+type SessionState struct {
+	Session   *Session
+	Watermark int64
+	Messages  []Message
+	Inbox     []InboxItem
+	Execution *Execution
+}
+
+// AppendBatch records several durable events for one session in a single
+// immediate transaction. Either every event and projection is stored or none
+// is. The stored events are published after the commit, in order.
+func (s *Store) AppendBatch(ctx context.Context, sessionID string, inputs ...EventInput) ([]Event, error) {
+	if len(inputs) == 0 {
+		return nil, nil
+	}
+	projected := make([]projection, len(inputs))
+	for i, input := range inputs {
+		if len(input.Data) > MaxEventDataBytes {
+			return nil, fmt.Errorf("%w: %d bytes, limit %d", ErrEventDataTooLarge, len(input.Data), MaxEventDataBytes)
+		}
+		p, ok := projections[eventKey{input.Type, input.Version}]
+		if !ok {
+			return nil, fmt.Errorf("%w: %s version %d", ErrUnknownEvent, input.Type, input.Version)
+		}
+		projected[i] = p
+	}
+
+	var events []Event
+	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		events = make([]Event, 0, len(inputs))
+		for i, input := range inputs {
+			event, err := w.append(ctx, sessionID, input.Type, input.Version, input.Data, projected[i])
+			if err != nil {
+				return err
+			}
+			events = append(events, event)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// AdmitPrompt admits a user prompt into the session's durable inbox and
+// returns the user message and its inbox item. A non-empty clientID makes the
+// call idempotent within the session: a repeated call with the same ID returns
+// the stored message and item. Reusing it for another session or content type
+// returns ErrIDConflict. An open inbox at inboxLimit returns ErrInboxFull; a
+// non-positive limit means no cap.
+func (s *Store) AdmitPrompt(ctx context.Context, sessionID, clientID, text string, delivery protocol.InboxDelivery, inboxLimit int) (*Message, *InboxItem, error) {
+	if delivery != protocol.InboxDeliverySteer && delivery != protocol.InboxDeliveryQueue {
+		return nil, nil, fmt.Errorf("state: admit prompt: unknown delivery %q", delivery)
+	}
+	if clientID != "" && !protocol.ValidID(clientID) {
+		return nil, nil, fmt.Errorf("%w: %q is not a prefixed ID", ErrIDConflict, clientID)
+	}
+	if clientID != "" && !strings.HasPrefix(clientID, protocol.PrefixMessage) {
+		return nil, nil, fmt.Errorf("%w: prompt IDs use the msg_ prefix", ErrIDConflict)
+	}
+
+	var message Message
+	var item InboxItem
+	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		if _, err := s.readSession(ctx, w.tx, sessionID); err != nil {
+			return err
+		}
+
+		if clientID != "" {
+			existing, err := readMessage(ctx, w.tx, clientID)
+			switch {
+			case err == nil:
+				if existing.SessionID != sessionID || existing.Role != protocol.MessageRoleUser {
+					return fmt.Errorf("%w: %s already names another message", ErrIDConflict, clientID)
+				}
+				existingItem, err := readInboxItem(ctx, w.tx, clientID)
+				if err != nil {
+					return fmt.Errorf("%w: %s names a message with no inbox item", ErrIDConflict, clientID)
+				}
+				message, item = *existing, *existingItem
+				return nil
+			case !errors.Is(err, ErrNotFound):
+				return err
+			}
+		}
+
+		var open int
+		if err := w.tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM inbox_items WHERE session_id = ? AND state != 'consumed'`, sessionID,
+		).Scan(&open); err != nil {
+			return fmt.Errorf("state: count inbox: %w", err)
+		}
+		if inboxLimit > 0 && open >= inboxLimit {
+			return fmt.Errorf("%w: %d open items, limit %d", ErrInboxFull, open, inboxLimit)
+		}
+
+		id := clientID
+		if id == "" {
+			id = protocol.NewID(protocol.PrefixMessage)
+		}
+		created, err := json.Marshal(protocol.MessageCreatedData{
+			MessageID: id,
+			Role:      protocol.MessageRoleUser,
+			Text:      text,
+		})
+		if err != nil {
+			return fmt.Errorf("state: encode message.created: %w", err)
+		}
+		enqueued, err := json.Marshal(protocol.InboxEnqueuedData{
+			ItemID:    id,
+			MessageID: id,
+			Delivery:  delivery,
+		})
+		if err != nil {
+			return fmt.Errorf("state: encode inbox.enqueued: %w", err)
+		}
+		if _, err := w.append(ctx, sessionID, protocol.EventMessageCreated, protocol.EventVersion1, created,
+			projections[eventKey{protocol.EventMessageCreated, protocol.EventVersion1}]); err != nil {
+			return err
+		}
+		if _, err := w.append(ctx, sessionID, protocol.EventInboxEnqueued, protocol.EventVersion1, enqueued,
+			projections[eventKey{protocol.EventInboxEnqueued, protocol.EventVersion1}]); err != nil {
+			return err
+		}
+
+		// Read the projections back so the response is exactly what a reader
+		// sees, including the timestamps the events carried.
+		stored, err := readMessage(ctx, w.tx, id)
+		if err != nil {
+			return err
+		}
+		storedItem, err := readInboxItem(ctx, w.tx, id)
+		if err != nil {
+			return err
+		}
+		message, item = *stored, *storedItem
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return &message, &item, nil
+}
+
+// NextPendingItem returns the session's oldest pending inbox item, or an
+// error wrapping ErrNotFound when the inbox has none.
+func (s *Store) NextPendingItem(ctx context.Context, sessionID string) (*InboxItem, error) {
+	return scanInboxItem(s.Read.QueryRowContext(ctx, inboxSelect+`
+		WHERE session_id = ? AND state = 'pending'
+		ORDER BY created_ms, id LIMIT 1`, sessionID))
+}
+
+// NextPendingSteer returns the session's oldest pending steer item, or an
+// error wrapping ErrNotFound when no steer is waiting.
+func (s *Store) NextPendingSteer(ctx context.Context, sessionID string) (*InboxItem, error) {
+	return scanInboxItem(s.Read.QueryRowContext(ctx, inboxSelect+`
+		WHERE session_id = ? AND state = 'pending' AND delivery = 'steer'
+		ORDER BY created_ms, id LIMIT 1`, sessionID))
+}
+
+// ListInbox returns the session's pending and delivering items, oldest first.
+func (s *Store) ListInbox(ctx context.Context, sessionID string) ([]InboxItem, error) {
+	rows, err := s.Read.QueryContext(ctx, inboxSelect+`
+		WHERE session_id = ? AND state != 'consumed'
+		ORDER BY created_ms, id`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("state: list inbox: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanInboxItems(rows)
+}
+
+// GetInboxItem returns one inbox item by ID.
+func (s *Store) GetInboxItem(ctx context.Context, id string) (*InboxItem, error) {
+	return scanInboxItem(s.Read.QueryRowContext(ctx, inboxSelect+` WHERE id = ?`, id))
+}
+
+// ListMessages returns every message of the session, oldest first.
+func (s *Store) ListMessages(ctx context.Context, sessionID string) ([]Message, error) {
+	rows, err := s.Read.QueryContext(ctx, messageSelect+`
+		WHERE session_id = ? ORDER BY created_ms, id`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("state: list messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanMessages(rows)
+}
+
+// GetMessage returns one message by ID.
+func (s *Store) GetMessage(ctx context.Context, id string) (*Message, error) {
+	return readMessage(ctx, s.Read, id)
+}
+
+// LatestExecution returns the session's newest execution, running or ended.
+// It returns an error wrapping ErrNotFound when the session has never run.
+func (s *Store) LatestExecution(ctx context.Context, sessionID string) (*Execution, error) {
+	return scanExecution(s.Read.QueryRowContext(ctx, executionSelect+`
+		WHERE session_id = ? ORDER BY started_ms DESC, id DESC LIMIT 1`, sessionID))
+}
+
+// SessionState performs the session's sync read in one read transaction, so
+// the session, messages, inbox, execution, and watermark come from one
+// snapshot.
+func (s *Store) SessionState(ctx context.Context, sessionID string) (*SessionState, error) {
+	tx, err := s.Read.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("state: begin sync read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var out SessionState
+	var session Session
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, workspace_id, directory, title, status, created_ms, updated_ms,
+		       (SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = s.id)
+		FROM sessions s WHERE s.id = ?`, sessionID,
+	).Scan(&session.ID, &session.WorkspaceID, &session.Directory, &session.Title,
+		&session.Status, &session.CreatedMs, &session.UpdatedMs, &out.Watermark)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: session %s", ErrNotFound, sessionID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("state: read session sync: %w", err)
+	}
+	out.Session = &session
+
+	messageRows, err := tx.QueryContext(ctx, messageSelect+`
+		WHERE session_id = ? ORDER BY created_ms, id`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("state: read sync messages: %w", err)
+	}
+	out.Messages, err = scanMessages(messageRows)
+	_ = messageRows.Close()
+	if err != nil {
+		return nil, err
+	}
+
+	inboxRows, err := tx.QueryContext(ctx, inboxSelect+`
+		WHERE session_id = ? AND state != 'consumed'
+		ORDER BY created_ms, id`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("state: read sync inbox: %w", err)
+	}
+	out.Inbox, err = scanInboxItems(inboxRows)
+	_ = inboxRows.Close()
+	if err != nil {
+		return nil, err
+	}
+
+	latest, err := scanExecution(tx.QueryRowContext(ctx, executionSelect+`
+		WHERE session_id = ? ORDER BY started_ms DESC, id DESC LIMIT 1`, sessionID))
+	if err == nil {
+		out.Execution = latest
+	} else if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// OpenExecutions returns every execution still running, across sessions. Crash
+// recovery reconciles them to server_restarted.
+func (s *Store) OpenExecutions(ctx context.Context) ([]Execution, error) {
+	rows, err := s.Read.QueryContext(ctx, executionSelect+`
+		WHERE status = 'running' ORDER BY session_id, started_ms, id`)
+	if err != nil {
+		return nil, fmt.Errorf("state: list open executions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanExecutions(rows)
+}
+
+// DeliveringItems returns every inbox item whose turn was in progress, across
+// sessions. Crash recovery returns them to pending without dispatching them.
+func (s *Store) DeliveringItems(ctx context.Context) ([]InboxItem, error) {
+	rows, err := s.Read.QueryContext(ctx, inboxSelect+`
+		WHERE state = 'delivering' ORDER BY session_id, created_ms, id`)
+	if err != nil {
+		return nil, fmt.Errorf("state: list delivering items: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanInboxItems(rows)
+}
+
+// StreamingMessages returns every assistant message still marked streaming,
+// across sessions. Crash recovery closes them with the text it has, which is
+// empty because token deltas are never stored.
+func (s *Store) StreamingMessages(ctx context.Context) ([]Message, error) {
+	rows, err := s.Read.QueryContext(ctx, messageSelect+`
+		WHERE status = 'streaming' ORDER BY session_id, created_ms, id`)
+	if err != nil {
+		return nil, fmt.Errorf("state: list streaming messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanMessages(rows)
+}
+
+const messageSelect = `
+	SELECT id, session_id, role, text, status, step,
+	       input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens,
+	       usage_reported, created_ms, updated_ms
+	FROM messages`
+
+const inboxSelect = `
+	SELECT id, session_id, message_id, delivery, state, COALESCE(execution_id, ''), created_ms
+	FROM inbox_items`
+
+const executionSelect = `
+	SELECT id, session_id, status, COALESCE(reason, ''), COALESCE(code, ''), COALESCE(message, ''),
+	       started_ms, COALESCE(ended_ms, 0)
+	FROM executions`
+
+func readMessage(ctx context.Context, q queryRower, id string) (*Message, error) {
+	return scanMessage(q.QueryRowContext(ctx, messageSelect+` WHERE id = ?`, id))
+}
+
+func readInboxItem(ctx context.Context, q queryRower, id string) (*InboxItem, error) {
+	return scanInboxItem(q.QueryRowContext(ctx, inboxSelect+` WHERE id = ?`, id))
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanMessage(row scanner) (*Message, error) {
+	var m Message
+	var usageReported int64
+	var usage protocol.UsageData
+	err := row.Scan(&m.ID, &m.SessionID, &m.Role, &m.Text, &m.Status, &m.Step,
+		&usage.InputTokens, &usage.OutputTokens, &usage.ReasoningTokens,
+		&usage.CacheReadTokens, &usage.CacheWriteTokens, &usageReported,
+		&m.CreatedMs, &m.UpdatedMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: message", ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("state: read message: %w", err)
+	}
+	if usageReported != 0 {
+		m.Usage = &usage
+	}
+	return &m, nil
+}
+
+func scanMessages(rows *sql.Rows) ([]Message, error) {
+	var messages []Message
+	for rows.Next() {
+		message, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, *message)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("state: read messages: %w", err)
+	}
+	return messages, nil
+}
+
+func scanInboxItem(row scanner) (*InboxItem, error) {
+	var item InboxItem
+	err := row.Scan(&item.ID, &item.SessionID, &item.MessageID, &item.Delivery, &item.State,
+		&item.ExecutionID, &item.CreatedMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: inbox item", ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("state: read inbox item: %w", err)
+	}
+	return &item, nil
+}
+
+func scanInboxItems(rows *sql.Rows) ([]InboxItem, error) {
+	var items []InboxItem
+	for rows.Next() {
+		item, err := scanInboxItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, *item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("state: read inbox items: %w", err)
+	}
+	return items, nil
+}
+
+func scanExecution(row scanner) (*Execution, error) {
+	var e Execution
+	err := row.Scan(&e.ID, &e.SessionID, &e.Status, &e.Reason, &e.Code, &e.Message, &e.StartedMs, &e.EndedMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: execution", ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("state: read execution: %w", err)
+	}
+	return &e, nil
+}
+
+func scanExecutions(rows *sql.Rows) ([]Execution, error) {
+	var executions []Execution
+	for rows.Next() {
+		execution, err := scanExecution(rows)
+		if err != nil {
+			return nil, err
+		}
+		executions = append(executions, *execution)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("state: read executions: %w", err)
+	}
+	return executions, nil
+}

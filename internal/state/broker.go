@@ -1,6 +1,11 @@
 package state
 
-import "sync"
+import (
+	"sync"
+	"time"
+
+	"github.com/ijkzen/artemis/protocol"
+)
 
 // SubscriberQueue bounds the events buffered for one subscriber. A subscriber
 // that falls further behind is dropped instead of delaying writers or being
@@ -49,6 +54,26 @@ func (s *Store) SubscribeAll() *Subscription {
 // log it is missing.
 func (s *Store) SubscribeSession(sessionID string) *Subscription {
 	return s.broker.subscribe(sessionID)
+}
+
+// NewTransientEvent builds an event for live delivery only. It has no
+// sequence and is never stored: subscribers receive it, a log replay does not.
+func NewTransientEvent(eventType, sessionID, workspaceID string, version int64, data []byte) Event {
+	return Event{
+		ID:          protocol.NewID(protocol.PrefixEvent),
+		SessionID:   sessionID,
+		WorkspaceID: workspaceID,
+		Type:        eventType,
+		Version:     version,
+		CreatedMs:   time.Now().UnixMilli(),
+		Data:        data,
+	}
+}
+
+// PublishTransient delivers events to live subscribers without storing them.
+// They carry no durable sequence and are never replayed.
+func (s *Store) PublishTransient(events ...Event) {
+	s.broker.publish(events)
 }
 
 // broker is the in-process fan-out from committed events to subscribers.

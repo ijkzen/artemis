@@ -6,12 +6,40 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"strconv"
+	"strings"
 
 	"github.com/pressly/goose/v3"
 )
 
 //go:embed migrations/*.sql
 var embeddedMigrations embed.FS
+
+// LatestSchemaVersion is the newest embedded migration. A fully migrated
+// database reports this version.
+var LatestSchemaVersion = latestMigrationVersion()
+
+func latestMigrationVersion() int64 {
+	entries, err := fs.ReadDir(migrationsFS(), ".")
+	if err != nil {
+		panic(fmt.Sprintf("state: read embedded migrations: %v", err))
+	}
+	var latest int64
+	for _, entry := range entries {
+		prefix, _, ok := strings.Cut(entry.Name(), "_")
+		if !ok {
+			continue
+		}
+		version, err := strconv.ParseInt(prefix, 10, 64)
+		if err != nil {
+			continue
+		}
+		if version > latest {
+			latest = version
+		}
+	}
+	return latest
+}
 
 // SchemaTooNewError reports that the database was migrated by a newer binary.
 // Startup refuses rather than risk writing a schema it does not understand.

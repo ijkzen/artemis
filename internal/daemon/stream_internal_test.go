@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
@@ -107,7 +108,7 @@ func streamServer(t *testing.T, keepAlive time.Duration) (*httptest.Server, *sta
 		t.Fatalf("CreateSession: %v", err)
 	}
 
-	h := NewHandler(store, protocol.Meta{}, nil)
+	h := NewHandler(store, protocol.Meta{}, nil, agent.New(store, agent.Options{}), false)
 	h.keepAlive = keepAlive
 	srv, err := protocol.NewServer(h)
 	if err != nil {
@@ -191,5 +192,49 @@ func firstFrame(t *testing.T, name string, lines *bufio.Reader) string {
 			return strings.Join(frame, "\n")
 		}
 		frame = append(frame, line)
+	}
+}
+
+// A process that reconciled work left open by its predecessor announces
+// server.restarted on the next global feed. The feed has no replay, so the
+// notice is the only way a reconnecting client learns to resync.
+func TestGlobalFeedAnnouncesAReconciledRestart(t *testing.T) {
+	t.Parallel()
+
+	store, err := state.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	h := NewHandler(store, protocol.Meta{}, nil, agent.New(store, agent.Options{}), true)
+	h.keepAlive = time.Hour
+	srv, err := protocol.NewServer(h)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := clientkit.OpenEventStream(ctx, ts.Client(), req, 5*time.Second)
+	if err != nil {
+		t.Fatalf("open feed: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	envelope, err := stream.Next()
+	if err != nil {
+		t.Fatalf("first feed event: %v", err)
+	}
+	if envelope.Type != protocol.EventServerRestarted {
+		t.Errorf("first feed event = %s, want %s", envelope.Type, protocol.EventServerRestarted)
+	}
+	if envelope.SessionID.IsSet() || envelope.Durable.IsSet() {
+		t.Errorf("server.restarted = %+v, want a global transient event", envelope)
 	}
 }

@@ -3,6 +3,7 @@ package sdk
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 )
 
@@ -21,6 +22,12 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("sdk: server returned %d (%s): %s", e.Status, e.Code, e.Message)
 	}
 	return fmt.Sprintf("sdk: server returned %d: %s", e.Status, e.Message)
+}
+
+// Retryable reports whether the same request can succeed later: the server
+// asked for a pause or hit a transient failure.
+func (e *APIError) Retryable() bool {
+	return e.Status == http.StatusTooManyRequests || e.Status >= http.StatusInternalServerError
 }
 
 // PinMismatchError reports that the server certificate did not match the
@@ -68,6 +75,15 @@ func (e *MissingCapabilityError) Error() string {
 
 // ErrClosed reports use of a client after Close.
 var ErrClosed = errors.New("sdk: client is closed")
+
+// ErrPromptConsumed reports Run called with a prompt ID whose item was already
+// handled. Its terminal event belongs to an earlier moment, so Run has nothing
+// to follow; use a fresh ID.
+var ErrPromptConsumed = errors.New("sdk: the prompt was already handled")
+
+// ErrSessionDeleted reports that the session was deleted while Run followed
+// it.
+var ErrSessionDeleted = errors.New("sdk: the session was deleted")
 
 // ErrStreamStalled reports an event stream that sent nothing for longer than
 // the heartbeat timeout. The server keeps healthy streams alive with a

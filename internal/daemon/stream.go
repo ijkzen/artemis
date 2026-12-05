@@ -71,6 +71,15 @@ func (h *Handler) GetEvents(ctx context.Context) (*protocol.GetEventsOK, error) 
 	closeWithRequest(ctx, sub)
 	return &protocol.GetEventsOK{KeepAlive: h.feedKeepAlive, Events: func(ctx context.Context, s protocol.GetEventsOKSender) error {
 		write := feedWriter(s)
+		// A process that reconciled work left open by its predecessor
+		// announces it on each new volatile feed, since the feed itself has no
+		// replay. Clients use it as a hint to resync, not as state.
+		if h.recovered {
+			if err := write(ctx, controlEvent(protocol.EventServerRestarted, "",
+				&protocol.ServerRestartedData{})); err != nil {
+				return err
+			}
+		}
 		for {
 			select {
 			case <-ctx.Done():
@@ -182,13 +191,17 @@ func followLog(ctx context.Context, write eventWriter, sub *state.Subscription, 
 			if !ok {
 				return nil
 			}
-			if e.Seq <= lastSeq {
-				continue // committed before the replay read it
+			if e.Seq > 0 {
+				if e.Seq <= lastSeq {
+					continue // committed before the replay read it
+				}
+				lastSeq = e.Seq
 			}
+			// A transient event has no sequence and is delivered as it is
+			// published; it never advances the watermark.
 			if err := write(ctx, envelopeOf(e)); err != nil {
 				return err
 			}
-			lastSeq = e.Seq
 			if e.Type == protocol.EventSessionDeleted {
 				return nil // the log is gone; nothing more can arrive
 			}
@@ -196,22 +209,27 @@ func followLog(ctx context.Context, write eventWriter, sub *state.Subscription, 
 	}
 }
 
-// envelopeOf assembles the wire envelope of a stored event.
+// envelopeOf assembles the wire envelope of a stored or transient event. A
+// transient event has no sequence, so it carries no durable metadata.
 func envelopeOf(e state.Event) protocol.EventEnvelope {
 	envelope := protocol.EventEnvelope{
-		ID:        protocol.ID(e.ID),
-		Created:   e.CreatedMs,
-		Type:      e.Type,
-		Data:      jx.Raw(e.Data),
-		SessionID: protocol.NewOptID(protocol.ID(e.SessionID)),
-		Durable: protocol.NewOptDurableEventMeta(protocol.DurableEventMeta{
-			AggregateID: protocol.ID(e.SessionID),
-			Seq:         e.Seq,
-			Version:     e.Version,
-		}),
+		ID:      protocol.ID(e.ID),
+		Created: e.CreatedMs,
+		Type:    e.Type,
+		Data:    jx.Raw(e.Data),
+	}
+	if e.SessionID != "" {
+		envelope.SessionID = protocol.NewOptID(protocol.ID(e.SessionID))
 	}
 	if e.WorkspaceID != "" {
 		envelope.WorkspaceID = protocol.NewOptID(protocol.ID(e.WorkspaceID))
+	}
+	if e.Seq > 0 {
+		envelope.Durable = protocol.NewOptDurableEventMeta(protocol.DurableEventMeta{
+			AggregateID: protocol.ID(e.SessionID),
+			Seq:         e.Seq,
+			Version:     e.Version,
+		})
 	}
 	return envelope
 }
@@ -223,11 +241,14 @@ func controlEvent(eventType, sessionID string, data protocol.EventData) protocol
 		// EventData types are plain structs; encoding cannot fail.
 		panic("daemon: encode control event: " + err.Error())
 	}
-	return protocol.EventEnvelope{
-		ID:        protocol.ID(protocol.NewID(protocol.PrefixEvent)),
-		Created:   time.Now().UnixMilli(),
-		Type:      eventType,
-		Data:      raw,
-		SessionID: protocol.NewOptID(protocol.ID(sessionID)),
+	envelope := protocol.EventEnvelope{
+		ID:      protocol.ID(protocol.NewID(protocol.PrefixEvent)),
+		Created: time.Now().UnixMilli(),
+		Type:    eventType,
+		Data:    raw,
 	}
+	if sessionID != "" {
+		envelope.SessionID = protocol.NewOptID(protocol.ID(sessionID))
+	}
+	return envelope
 }

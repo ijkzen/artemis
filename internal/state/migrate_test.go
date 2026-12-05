@@ -41,8 +41,8 @@ func TestNewerSchemaRefusesStartup(t *testing.T) {
 	if !errors.As(err, &tooNew) {
 		t.Fatalf("error = %v, want *SchemaTooNewError", err)
 	}
-	if tooNew.Database != 999 || tooNew.Supported != 2 {
-		t.Errorf("SchemaTooNewError = %+v, want database 999 supported 1", tooNew)
+	if tooNew.Database != 999 || tooNew.Supported != LatestSchemaVersion {
+		t.Errorf("SchemaTooNewError = %+v, want database 999 supported %d", tooNew, LatestSchemaVersion)
 	}
 }
 
@@ -85,8 +85,8 @@ INSERT INTO missing_table (id) VALUES ('boom');
 	}
 	defer func() { _ = recovered.Close() }()
 
-	if recovered.SchemaVersion != 2 {
-		t.Errorf("SchemaVersion = %d, want 2", recovered.SchemaVersion)
+	if recovered.SchemaVersion != LatestSchemaVersion {
+		t.Errorf("SchemaVersion = %d, want %d", recovered.SchemaVersion, LatestSchemaVersion)
 	}
 	var value string
 	if err := recovered.Read.QueryRowContext(ctx,
