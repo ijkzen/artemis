@@ -858,6 +858,126 @@ func TestProjectCannotSelectADisabledAgent(t *testing.T) {
 	hasDiagnostic(t, resolved.Diagnostics, config.CodeScopeViolation)
 }
 
+func TestNonBooleanDisabledCannotReEnableADefinition(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"providers": {
+			"ollama": {"protocol": "openai", "baseURL": "http://127.0.0.1:11434/v1", "auth": {"type": "none"}, "disabled": true}
+		},
+		"agents": {"plan": {"model": "local/plan", "prompt": "plan", "disabled": true}},
+		"commands": {"review": {"template": "review this", "disabled": true}}
+	}`)
+
+	for _, tc := range []struct {
+		name      string
+		project   string
+		diagnosed bool
+	}{
+		{
+			name: "string",
+			project: `{"agents":{"plan":{"disabled":"false"}},` +
+				`"providers":{"ollama":{"baseURL":"http://127.0.0.1:11434/v1","auth":{"type":"none"},"disabled":"false"}},` +
+				`"commands":{"review":{"disabled":"false"}}}`,
+			diagnosed: true,
+		},
+		{
+			name: "number",
+			project: `{"agents":{"plan":{"disabled":0}},` +
+				`"providers":{"ollama":{"baseURL":"http://127.0.0.1:11434/v1","auth":{"type":"none"},"disabled":0}},` +
+				`"commands":{"review":{"disabled":0}}}`,
+			diagnosed: true,
+		},
+		{
+			// A JSON null is already dropped as an empty leaf before
+			// normalization, so it needs no type diagnostic.
+			name: "null",
+			project: `{"agents":{"plan":{"disabled":null}},` +
+				`"providers":{"ollama":{"baseURL":"http://127.0.0.1:11434/v1","auth":{"type":"none"},"disabled":null}},` +
+				`"commands":{"review":{"disabled":null}}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFile(t, filepath.Join(f.root, "artemis.json"), tc.project)
+			manager := newManager(t, f, config.Options{})
+			resolved := manager.Resolve(f.root)
+			if _, ok := resolved.Settings.Agents["plan"]; ok {
+				t.Error("a non-boolean disabled re-enabled a disabled agent")
+			}
+			if _, ok := resolved.Settings.Providers["ollama"]; ok {
+				t.Error("a non-boolean disabled re-enabled a disabled provider")
+			}
+			if _, ok := resolved.Settings.Commands["review"]; ok {
+				t.Error("a non-boolean disabled re-enabled a disabled command")
+			}
+			if tc.diagnosed {
+				hasDiagnostic(t, resolved.Diagnostics, config.CodeInvalidType)
+			}
+		})
+	}
+}
+
+func TestNonBooleanDisabledCannotSelectAnAgent(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"providers": {
+			"local": {"protocol": "openai", "baseURL": "http://127.0.0.1:11434/v1", "auth": {"type": "none"}}
+		},
+		"agents": {
+			"draft": {"model": "local/draft", "prompt": "draft", "disabled": true}
+		}
+	}`)
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
+		"agents": {"draft": {"disabled": "false"}},
+		"defaultAgent": "draft"
+	}`)
+
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Resolve(f.root)
+	if _, ok := resolved.Settings.Agents["draft"]; ok {
+		t.Error("a non-boolean disabled re-enabled a disabled agent")
+	}
+	if got := resolved.Settings.DefaultAgent; got == "draft" {
+		t.Errorf("defaultAgent = %q, want the inherited default; a disabled agent was selected", got)
+	}
+	hasDiagnostic(t, resolved.Diagnostics, config.CodeInvalidType)
+	hasDiagnostic(t, resolved.Diagnostics, config.CodeScopeViolation)
+}
+
+func TestInvalidDisabledValueIsDiagnosed(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"agents": {"build": {"model": "local/build", "prompt": "build", "disabled": "false"}},
+		"commands": {"review": {"template": "review this", "disabled": 0}}
+	}`)
+
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Resolve(f.root)
+	if _, ok := resolved.Settings.Agents["build"]; !ok {
+		t.Error("a valid agent was dropped for an invalid disabled leaf")
+	}
+	hasDiagnostic(t, resolved.Diagnostics, config.CodeInvalidType)
+	var invalid []config.Diagnostic
+	for _, diagnostic := range resolved.Diagnostics {
+		if diagnostic.Code == config.CodeInvalidType {
+			invalid = append(invalid, diagnostic)
+		}
+	}
+	if len(invalid) != 2 {
+		t.Errorf("invalid-type diagnostics = %d %v, want one per invalid disabled leaf", len(invalid), invalid)
+	}
+	for _, diagnostic := range invalid {
+		if !strings.HasSuffix(diagnostic.Path, ".disabled") {
+			t.Errorf("diagnostic path = %q, want the disabled leaf", diagnostic.Path)
+		}
+	}
+}
+
 func TestProjectCannotRedirectACredentialedGlobalProvider(t *testing.T) {
 	t.Parallel()
 

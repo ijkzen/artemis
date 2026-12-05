@@ -203,6 +203,7 @@ func normalizeIDMap(value any, path string, ctx *diagnosticContext) map[string]a
 				ctx.add(SeverityError, CodeInvalidType, joinPath(path, id), path+" entries must be objects")
 				continue
 			}
+			normalizeDisabled(object, joinPath(path, id), ctx)
 			out[id] = object
 		}
 		return out
@@ -223,12 +224,27 @@ func normalizeIDMap(value any, path string, ctx *diagnosticContext) map[string]a
 				continue
 			}
 			delete(object, "id")
+			normalizeDisabled(object, joinPath(path, id), ctx)
 			out[id] = object
 		}
 		return out
 	default:
 		ctx.add(SeverityError, CodeInvalidType, path, path+" must be an object or an array")
 		return nil
+	}
+}
+
+// normalizeDisabled drops a definition's disabled leaf when it is not a
+// boolean. disabled: true removes a definition across layers, so an invalid
+// value is diagnosed and dropped instead of being guessed at.
+func normalizeDisabled(entry map[string]any, path string, ctx *diagnosticContext) {
+	value, exists := entry["disabled"]
+	if !exists {
+		return
+	}
+	if _, ok := asBool(value); !ok {
+		delete(entry, "disabled")
+		ctx.add(SeverityError, CodeInvalidType, joinPath(path, "disabled"), "disabled must be a boolean")
 	}
 }
 
@@ -784,8 +800,14 @@ func projectAgentViolation(id string, tree, base map[string]any, projectProvider
 	if len(entry) == 0 {
 		return "", ""
 	}
-	if disabled, _ := asBool(entry["disabled"]); disabled {
-		return CodeScopeViolation, "project config cannot select a disabled agent"
+	if value, exists := entry["disabled"]; exists {
+		disabled, ok := asBool(value)
+		if !ok {
+			return CodeInvalidType, "the selected agent has an invalid disabled value"
+		}
+		if disabled {
+			return CodeScopeViolation, "project config cannot select a disabled agent"
+		}
 	}
 	if model, ok := asString(entry["model"]); ok && model != "" && !modelAllowed(model, base, projectProviders) {
 		return CodeRemoteProvider, "project config cannot select an agent that uses a remote or credentialed provider"
@@ -1107,12 +1129,12 @@ func mergeKey(out map[string]any, key string, value any) {
 		return
 	}
 	// disabled: true is monotonic across layers: a higher layer may add fields
-	// to a definition, but it never re-enables one a lower layer removed.
+	// to a definition, but nothing it declares re-enables one a lower layer
+	// removed. A non-boolean value is dropped at normalization; keeping the
+	// lower true here covers any tree that did not pass through it.
 	if key == "disabled" {
 		if existingDisabled, ok := asBool(existing); ok && existingDisabled {
-			if disabled, ok := asBool(value); ok && !disabled {
-				return
-			}
+			return
 		}
 	}
 	existingMap, existingIsMap := asMap(existing)

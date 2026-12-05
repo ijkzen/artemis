@@ -196,7 +196,7 @@ func decodeProviders(value any, ctx *diagnosticContext) map[string]Provider {
 		provider.Protocol, _ = asString(entry["protocol"])
 		provider.BaseURL, _ = asString(entry["baseURL"])
 		provider.Proxy, _ = asString(entry["proxy"])
-		provider.Disabled, _ = asBool(entry["disabled"])
+		provider.Disabled = decodeDisabled(entry, joinPath("providers", id), ctx)
 		if auth, ok := asMap(entry["auth"]); ok {
 			authType, _ := asString(auth["type"])
 			provider.Auth.Type = AuthType(strings.ToLower(authType))
@@ -229,7 +229,7 @@ func decodeAgents(value any, ctx *diagnosticContext) map[string]Agent {
 		agent.Model, _ = asString(entry["model"])
 		agent.Prompt, _ = asString(entry["prompt"])
 		agent.Description, _ = asString(entry["description"])
-		agent.Disabled, _ = asBool(entry["disabled"])
+		agent.Disabled = decodeDisabled(entry, joinPath("agents", id), ctx)
 		if agent.Disabled {
 			continue
 		}
@@ -255,7 +255,7 @@ func decodeCommands(value any, ctx *diagnosticContext) map[string]Command {
 		command.Description, _ = asString(entry["description"])
 		command.Template, _ = asString(entry["template"])
 		command.Agent, _ = asString(entry["agent"])
-		command.Disabled, _ = asBool(entry["disabled"])
+		command.Disabled = decodeDisabled(entry, joinPath("commands", id), ctx)
 		if command.Disabled {
 			continue
 		}
@@ -304,6 +304,22 @@ func decodeCredentials(value any, ctx *diagnosticContext) map[string]secret.Secr
 		out[key] = secret.New(text)
 	}
 	return out
+}
+
+// decodeDisabled reads a definition's disabled flag. The normalizer drops a
+// non-boolean leaf, so this is the second line of defense: an invalid value is
+// diagnosed and never treated as an explicit enable.
+func decodeDisabled(entry map[string]any, path string, ctx *diagnosticContext) bool {
+	value, exists := entry["disabled"]
+	if !exists {
+		return false
+	}
+	disabled, ok := asBool(value)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, joinPath(path, "disabled"), "disabled must be a boolean")
+		return false
+	}
+	return disabled
 }
 
 func stringSliceField(tree map[string]any, key string, ctx *diagnosticContext) []string {
