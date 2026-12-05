@@ -21,6 +21,9 @@ const (
 	// payload carries everything the fork's session record is rebuilt from and
 	// names the session it was copied from.
 	EventSessionForked = "session.forked"
+	// EventSessionMoved records that an idle session now works in another
+	// directory of the same workspace: a worktree or the workspace root.
+	EventSessionMoved = "session.moved"
 
 	// EventMessageCreated records a user message admitted with a prompt.
 	EventMessageCreated = "message.created"
@@ -169,6 +172,13 @@ type SessionForkedData struct {
 	AgentID string `json:"agentID,omitempty"`
 	// ForkedFromSessionID names the session this one was copied from.
 	ForkedFromSessionID string `json:"forkedFromSessionID"`
+}
+
+// SessionMovedData is the payload of session.moved. Directory is the
+// canonical absolute session directory after the move; the worktree row it
+// belongs to is administrative state, not durable history.
+type SessionMovedData struct {
+	Directory string `json:"directory"`
 }
 
 // MessageAttachmentData is one attachment referenced by a user message. It
@@ -550,6 +560,7 @@ type JobUpdatedData struct {
 
 func (*SessionCreatedData) eventData()         {}
 func (*SessionForkedData) eventData()          {}
+func (*SessionMovedData) eventData()           {}
 func (*SessionRenamedData) eventData()         {}
 func (*SessionDeletedData) eventData()         {}
 func (*MessageCreatedData) eventData()         {}
@@ -598,6 +609,7 @@ var (
 var latestVersions = map[string]int64{
 	EventSessionCreated:         EventVersion1,
 	EventSessionForked:          EventVersion1,
+	EventSessionMoved:           EventVersion1,
 	EventSessionRenamed:         EventVersion1,
 	EventSessionDeleted:         EventVersion1,
 	EventMessageCreated:         EventVersion1,
@@ -655,6 +667,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &SessionCreatedData{}
 	case EventSessionForked:
 		target = &SessionForkedData{}
+	case EventSessionMoved:
+		target = &SessionMovedData{}
 	case EventSessionRenamed:
 		target = &SessionRenamedData{}
 	case EventSessionDeleted:

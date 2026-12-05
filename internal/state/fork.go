@@ -305,6 +305,9 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 	case *protocol.SessionDeletedData:
 		return "", nil, fmt.Errorf("state: fork: source log contains session.deleted")
 	case *protocol.SessionRenamedData:
+	case *protocol.SessionMovedData:
+		// The fork keeps the source's directory, so the moved fact is copied
+		// unchanged. The worktree binding is administrative and does not follow.
 	case *protocol.MessageCreatedData:
 		original := typed.MessageID
 		typed.MessageID = ids.message(typed.MessageID)

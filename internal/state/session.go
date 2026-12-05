@@ -17,9 +17,11 @@ const (
 	StatusBusy = "busy"
 )
 
-// Session is one session record, projected from its event log. WorkspaceID
-// and Directory are fixed at creation. A child session (subagent) names its
-// parent in ParentID and records its Depth; a root session has both zero.
+// Session is one session record, projected from its event log. WorkspaceID is
+// fixed at creation; Directory starts at the workspace root and changes only
+// through session.moved, which moves an idle session into a worktree or back.
+// A child session (subagent) names its parent in ParentID and records its
+// Depth; a root session has both zero.
 type Session struct {
 	ID          string
 	WorkspaceID string

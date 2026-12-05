@@ -765,6 +765,18 @@ func exportEventData(eventType string, eventVersion int64, data []byte, relative
 			return nil, fmt.Errorf("state: encode %s: %w", eventType, err)
 		}
 		return raw, nil
+	case protocol.EventSessionMoved:
+		decoded, err := protocol.DecodeEventData(eventType, eventVersion, data)
+		if err != nil {
+			return nil, err
+		}
+		moved := decoded.(*protocol.SessionMovedData)
+		moved.Directory = relativeDirectory
+		raw, err := json.Marshal(moved)
+		if err != nil {
+			return nil, fmt.Errorf("state: encode %s: %w", eventType, err)
+		}
+		return raw, nil
 	default:
 		return data, nil
 	}

@@ -640,6 +640,46 @@ func (s *CreateWorkspaceRequest) SetRoot(val string) {
 	s.Root = val
 }
 
+// Ref: #/components/schemas/CreateWorktreeRequest
+type CreateWorktreeRequest struct {
+	WorkspaceID ID `json:"workspaceID"`
+	// One path component: a letter or digit followed by letters, digits, dot, underscore, or dash. A taken
+	// name gets a numeric suffix.
+	Name string `json:"name"`
+	// A commit-ish the checkout starts from. Defaults to HEAD.
+	Base OptString `json:"base"`
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *CreateWorktreeRequest) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetName returns the value of Name.
+func (s *CreateWorktreeRequest) GetName() string {
+	return s.Name
+}
+
+// GetBase returns the value of Base.
+func (s *CreateWorktreeRequest) GetBase() OptString {
+	return s.Base
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *CreateWorktreeRequest) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetName sets the value of Name.
+func (s *CreateWorktreeRequest) SetName(val string) {
+	s.Name = val
+}
+
+// SetBase sets the value of Base.
+func (s *CreateWorktreeRequest) SetBase(val OptString) {
+	s.Base = val
+}
+
 // DeleteAttachmentNoContent is response for DeleteAttachment operation.
 type DeleteAttachmentNoContent struct{}
 
@@ -654,6 +694,9 @@ type DeleteSessionNoContent struct{}
 
 // DeleteWorkspaceNoContent is response for DeleteWorkspace operation.
 type DeleteWorkspaceNoContent struct{}
+
+// DeleteWorktreeNoContent is response for DeleteWorktree operation.
+type DeleteWorktreeNoContent struct{}
 
 // Ref: #/components/schemas/DurableEventMeta
 type DurableEventMeta struct {
@@ -3527,6 +3570,44 @@ func (s *MetaAdditional) init() MetaAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/MoveSessionRequest
+type MoveSessionRequest struct {
+	// The worktree to move into. Absent or empty moves the session back to its workspace root.
+	WorktreeID      OptID `json:"worktreeID"`
+	AdditionalProps MoveSessionRequestAdditional
+}
+
+// GetWorktreeID returns the value of WorktreeID.
+func (s *MoveSessionRequest) GetWorktreeID() OptID {
+	return s.WorktreeID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *MoveSessionRequest) GetAdditionalProps() MoveSessionRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetWorktreeID sets the value of WorktreeID.
+func (s *MoveSessionRequest) SetWorktreeID(val OptID) {
+	s.WorktreeID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *MoveSessionRequest) SetAdditionalProps(val MoveSessionRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type MoveSessionRequestAdditional map[string]jx.Raw
+
+func (s *MoveSessionRequestAdditional) init() MoveSessionRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // NewOptActiveMessage returns new OptActiveMessage with value set to v.
 func NewOptActiveMessage(v ActiveMessage) OptActiveMessage {
 	return OptActiveMessage{
@@ -6128,7 +6209,8 @@ type Session struct {
 	ID          ID    `json:"id"`
 	WorkspaceID ID    `json:"workspaceID"`
 	ParentID    OptID `json:"parentID"`
-	// Absolute path the session works in. Fixed at creation.
+	// Absolute path the session works in. It starts at the workspace root and changes only through
+	// `session.moved` when an idle session moves into a worktree or back.
 	Directory string `json:"directory"`
 	// Display title. Empty until the session is named.
 	Title string `json:"title"`
@@ -6850,4 +6932,234 @@ func (s *WorkspaceListAdditional) init() WorkspaceListAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/Worktree
+type Worktree struct {
+	ID          ID `json:"id"`
+	WorkspaceID ID `json:"workspaceID"`
+	// The session currently working in the worktree. Absent when none is bound.
+	SessionID OptID `json:"sessionID"`
+	// The validated slug used for the path and branch.
+	Name string `json:"name"`
+	// Canonical absolute checkout path outside the workspace root.
+	Path string `json:"path"`
+	// The private branch, `artemis/<name>` with a collision suffix when needed.
+	Branch string `json:"branch"`
+	// The commit the checkout was created from.
+	BaseRef OptString `json:"baseRef"`
+	// In-flight state. Only a ready worktree can receive a session.
+	State WorktreeState `json:"state"`
+	// Unix milliseconds.
+	Created int64 `json:"created"`
+	// Unix milliseconds when removal began.
+	Removed         OptInt64 `json:"removed"`
+	AdditionalProps WorktreeAdditional
+}
+
+// GetID returns the value of ID.
+func (s *Worktree) GetID() ID {
+	return s.ID
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *Worktree) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *Worktree) GetSessionID() OptID {
+	return s.SessionID
+}
+
+// GetName returns the value of Name.
+func (s *Worktree) GetName() string {
+	return s.Name
+}
+
+// GetPath returns the value of Path.
+func (s *Worktree) GetPath() string {
+	return s.Path
+}
+
+// GetBranch returns the value of Branch.
+func (s *Worktree) GetBranch() string {
+	return s.Branch
+}
+
+// GetBaseRef returns the value of BaseRef.
+func (s *Worktree) GetBaseRef() OptString {
+	return s.BaseRef
+}
+
+// GetState returns the value of State.
+func (s *Worktree) GetState() WorktreeState {
+	return s.State
+}
+
+// GetCreated returns the value of Created.
+func (s *Worktree) GetCreated() int64 {
+	return s.Created
+}
+
+// GetRemoved returns the value of Removed.
+func (s *Worktree) GetRemoved() OptInt64 {
+	return s.Removed
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Worktree) GetAdditionalProps() WorktreeAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *Worktree) SetID(val ID) {
+	s.ID = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *Worktree) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *Worktree) SetSessionID(val OptID) {
+	s.SessionID = val
+}
+
+// SetName sets the value of Name.
+func (s *Worktree) SetName(val string) {
+	s.Name = val
+}
+
+// SetPath sets the value of Path.
+func (s *Worktree) SetPath(val string) {
+	s.Path = val
+}
+
+// SetBranch sets the value of Branch.
+func (s *Worktree) SetBranch(val string) {
+	s.Branch = val
+}
+
+// SetBaseRef sets the value of BaseRef.
+func (s *Worktree) SetBaseRef(val OptString) {
+	s.BaseRef = val
+}
+
+// SetState sets the value of State.
+func (s *Worktree) SetState(val WorktreeState) {
+	s.State = val
+}
+
+// SetCreated sets the value of Created.
+func (s *Worktree) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetRemoved sets the value of Removed.
+func (s *Worktree) SetRemoved(val OptInt64) {
+	s.Removed = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Worktree) SetAdditionalProps(val WorktreeAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorktreeAdditional map[string]jx.Raw
+
+func (s *WorktreeAdditional) init() WorktreeAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/WorktreeList
+type WorktreeList struct {
+	Items           []Worktree `json:"items"`
+	AdditionalProps WorktreeListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *WorktreeList) GetItems() []Worktree {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *WorktreeList) GetAdditionalProps() WorktreeListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *WorktreeList) SetItems(val []Worktree) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *WorktreeList) SetAdditionalProps(val WorktreeListAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorktreeListAdditional map[string]jx.Raw
+
+func (s *WorktreeListAdditional) init() WorktreeListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// In-flight state. Only a ready worktree can receive a session.
+type WorktreeState string
+
+const (
+	WorktreeStateCreating WorktreeState = "creating"
+	WorktreeStateReady    WorktreeState = "ready"
+	WorktreeStateRemoving WorktreeState = "removing"
+)
+
+// AllValues returns all WorktreeState values.
+func (WorktreeState) AllValues() []WorktreeState {
+	return []WorktreeState{
+		WorktreeStateCreating,
+		WorktreeStateReady,
+		WorktreeStateRemoving,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s WorktreeState) MarshalText() ([]byte, error) {
+	switch s {
+	case WorktreeStateCreating:
+		return []byte(s), nil
+	case WorktreeStateReady:
+		return []byte(s), nil
+	case WorktreeStateRemoving:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *WorktreeState) UnmarshalText(data []byte) error {
+	switch WorktreeState(data) {
+	case WorktreeStateCreating:
+		*s = WorktreeStateCreating
+		return nil
+	case WorktreeStateReady:
+		*s = WorktreeStateReady
+		return nil
+	case WorktreeStateRemoving:
+		*s = WorktreeStateRemoving
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }

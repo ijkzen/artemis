@@ -29,6 +29,7 @@ import (
 	"github.com/ijkzen/artemis/internal/tlsutil"
 	"github.com/ijkzen/artemis/internal/tool"
 	"github.com/ijkzen/artemis/internal/version"
+	"github.com/ijkzen/artemis/internal/worktree"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -191,6 +192,23 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		}
 	}
 
+	// Worktrees live beside the database. Git is required: without it the
+	// capability is absent and the endpoints report it as unavailable. Startup
+	// reconciliation reports rows that disagree with Git or the filesystem
+	// before any request is served.
+	worktrees, err := worktree.New(worktree.Options{
+		Store:  store,
+		Dir:    filepath.Join(dir, "worktrees"),
+		Logger: logger,
+	})
+	if err != nil {
+		logger.Warn("daemon: worktrees unavailable", "error", err)
+		worktrees = nil
+	} else if orphans, err := worktrees.Reconcile(ctx); err != nil {
+		logger.Warn("daemon: reconcile worktrees", "error", err)
+	} else if len(orphans) > 0 {
+		logger.Warn("daemon: worktree reconciliation found orphans", "count", len(orphans))
+	}
 	// The shell PATH includes the pinned search binary only when this build
 	// carries one and its digest verifies. A tampered binary is never used.
 	searchBinDir := ""
@@ -320,9 +338,12 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	if snapshots != nil {
 		capabilities = append(capabilities, protocol.CapabilitySnapshots, protocol.CapabilityRevert)
 	}
+	if worktrees != nil {
+		capabilities = append(capabilities, protocol.CapabilityWorktrees)
+	}
 	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
 		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
-		WithQuestions(questions)))
+		WithQuestions(questions), WithWorktrees(worktrees)))
 	if err != nil {
 		return nil, fmt.Errorf("daemon: build API handler: %w", err)
 	}

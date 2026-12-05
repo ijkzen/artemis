@@ -143,6 +143,20 @@ func encodeCreateWorkspaceRequest(
 	return nil
 }
 
+func encodeCreateWorktreeRequest(
+	req *CreateWorktreeRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeImportSessionsRequest(
 	req *ImportSessionsReq,
 	r *http.Request,
@@ -184,6 +198,20 @@ func encodeImportSessionsRequest(
 		return nil
 	})
 	ht.SetCloserBody(r, body, mime.FormatMediaType(contentType, map[string]string{"boundary": boundary}))
+	return nil
+}
+
+func encodeMoveSessionRequest(
+	req *MoveSessionRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
 	return nil
 }
 

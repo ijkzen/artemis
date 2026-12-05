@@ -28,6 +28,7 @@ const (
 	PrefixTodo       = "todo_"
 	PrefixCompaction = "cmp_"
 	PrefixSnapshot   = "snp_"
+	PrefixWorktree   = "wt_"
 )
 
 // idPrefixes is the single list of known prefixes; the validation pattern is
@@ -48,6 +49,7 @@ var idPrefixes = []string{
 	PrefixTodo,
 	PrefixCompaction,
 	PrefixSnapshot,
+	PrefixWorktree,
 }
 
 // prefixedIDPattern mirrors api/openapi.yaml#/components/schemas/ID. Keep the

@@ -860,6 +860,18 @@ func importEventData(eventType string, eventVersion int64, data []byte, target i
 			return nil, fmt.Errorf("state: encode %s: %w", eventType, err)
 		}
 		return raw, nil
+	case protocol.EventSessionMoved:
+		decoded, err := protocol.DecodeEventData(eventType, eventVersion, data)
+		if err != nil {
+			return nil, fmt.Errorf("%w: decode %s: %v", ErrImportInvalid, eventType, err)
+		}
+		moved := decoded.(*protocol.SessionMovedData)
+		moved.Directory = target.directory
+		raw, err := json.Marshal(moved)
+		if err != nil {
+			return nil, fmt.Errorf("state: encode %s: %w", eventType, err)
+		}
+		return raw, nil
 	case protocol.EventStepStarted:
 		decoded, err := protocol.DecodeEventData(eventType, eventVersion, data)
 		if err != nil {

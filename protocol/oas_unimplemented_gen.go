@@ -158,6 +158,21 @@ func (UnimplementedHandler) CreateWorkspace(ctx context.Context, req *CreateWork
 	return r, ht.ErrNotImplemented
 }
 
+// CreateWorktree implements createWorktree operation.
+//
+// Creates a Git worktree outside the workspace root on a private `artemis/<name>` branch. Names are
+// validated; a name or branch that already exists gets a `-2`, `-3`, … suffix. The checkout is
+// created with `--no-checkout` and populated through `checkout-index`, so no repository hook, filter,
+// fsmonitor, or diff program runs, and the worktree is locked when complete. Only `.worktreeinclude`
+// matches are copied from the workspace; an entry or symlink that leaves the workspace is refused.
+// Errors: `404 workspace_not_found`, `409 unsupported` when the workspace is not a Git repository,
+// `400 invalid_name` or `invalid_base`.
+//
+// POST /api/v1/worktrees
+func (UnimplementedHandler) CreateWorktree(ctx context.Context, req *CreateWorktreeRequest) (r *Worktree, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // DeleteAttachment implements deleteAttachment operation.
 //
 // Deletes an unreferenced attachment's metadata. An attachment a message or tool result still
@@ -207,6 +222,19 @@ func (UnimplementedHandler) DeleteSession(ctx context.Context, params DeleteSess
 //
 // DELETE /api/v1/workspaces/{id}
 func (UnimplementedHandler) DeleteWorkspace(ctx context.Context, params DeleteWorkspaceParams) error {
+	return ht.ErrNotImplemented
+}
+
+// DeleteWorktree implements deleteWorktree operation.
+//
+// Removes an Artemis-created worktree and its database row. A worktree with modified or untracked
+// files returns `409 worktree_dirty` unless `force` is set. A worktree a session still works in
+// returns `409 worktree_in_use`; the session is moved out first. The user's repository files, index,
+// refs, and branch are never touched. Errors: `404 worktree_not_found`, `409 worktree_dirty`,
+// `409 worktree_in_use`.
+//
+// DELETE /api/v1/worktrees/{id}
+func (UnimplementedHandler) DeleteWorktree(ctx context.Context, params DeleteWorktreeParams) error {
 	return ht.ErrNotImplemented
 }
 
@@ -443,6 +471,30 @@ func (UnimplementedHandler) ListSessions(ctx context.Context, params ListSession
 //
 // GET /api/v1/workspaces
 func (UnimplementedHandler) ListWorkspaces(ctx context.Context, params ListWorkspacesParams) (r *WorkspaceList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// ListWorktrees implements listWorktrees operation.
+//
+// Returns Artemis-created Git worktrees, oldest first. A malformed repository row is reported by
+// startup reconciliation, not by this listing. Errors: `400 invalid_params`.
+//
+// GET /api/v1/worktrees
+func (UnimplementedHandler) ListWorktrees(ctx context.Context, params ListWorktreesParams) (r *WorktreeList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// MoveSession implements moveSession operation.
+//
+// Moves an idle session into one of its workspace's worktrees, or back to the workspace root when
+// `worktreeID` is absent. The new directory is recorded by `session.moved` and the worktree binding
+// moves with it. A busy session, a session with a staged revert, a worktree of another workspace, or a
+// worktree another session holds is refused with `409`. Cross-workspace transitions use export/import
+// or fork. Errors: `404 session_not_found`, `404 worktree_not_found`, `409 busy`, `409 revert_staged`,
+// `409 workspace_mismatch`, `409 worktree_in_use`, `409 worktree_not_ready`.
+//
+// POST /api/v1/sessions/{id}/move
+func (UnimplementedHandler) MoveSession(ctx context.Context, req *MoveSessionRequest, params MoveSessionParams) (r *Session, _ error) {
 	return r, ht.ErrNotImplemented
 }
 

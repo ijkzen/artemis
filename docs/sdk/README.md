@@ -106,6 +106,29 @@ watched, renamed, and deleted on its own. Its log and projections name only the
 fork's own rows and IDs, so a session export never reaches back into the
 source. A busy session or a session with a staged revert is a `409` APIError.
 
+## Worktrees and session move
+
+`CreateWorktree` makes a Git checkout outside the workspace root on a private
+`artemis/<name>` branch. Names are validated and a taken name gets a numeric
+suffix. The checkout is populated without a normal `git checkout`, so no
+repository hook, filter, fsmonitor, or diff program runs, and only
+`.worktreeinclude` matches are copied. A non-Git workspace is a `409` APIError
+with code `unsupported`.
+
+```go
+worktree, err := client.CreateWorktree(ctx, sdk.CreateWorktreeRequest{
+	WorkspaceID: workspace.ID,
+	Name:        "feature",
+})
+session, err = client.MoveSession(ctx, session.ID, worktree.ID)
+_, err = client.MoveSession(ctx, session.ID, "") // back to the workspace root
+```
+
+Only an idle session moves, and only inside its own workspace. A busy session,
+a staged revert, a worktree of another workspace, or a worktree another session
+holds is a `409` APIError. `DeleteWorktree` refuses a dirty checkout unless
+`force` is set, and always refuses one a session still works in.
+
 ## Export and import
 
 `ExportSession` streams a versioned zip archive of an idle session and, by

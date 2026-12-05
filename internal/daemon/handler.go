@@ -19,6 +19,7 @@ import (
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
 	"github.com/ijkzen/artemis/internal/version"
+	"github.com/ijkzen/artemis/internal/worktree"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -44,6 +45,9 @@ type Handler struct {
 	// questions holds pending model questions. Nil reports none and refuses
 	// replies.
 	questions *question.Broker
+	// worktrees owns Artemis-created Git checkouts. Nil reports worktrees as
+	// unavailable in this build.
+	worktrees *worktree.Manager
 	// searchBinDir and shellPath configure the environment of a new PTY.
 	searchBinDir string
 	shellPath    string
@@ -76,6 +80,11 @@ func WithPTY(opts PTYOptions) HandlerOption {
 // WithQuestions attaches the pending-question broker.
 func WithQuestions(broker *question.Broker) HandlerOption {
 	return func(h *Handler) { h.questions = broker }
+}
+
+// WithWorktrees attaches the Git worktree manager.
+func WithWorktrees(manager *worktree.Manager) HandlerOption {
+	return func(h *Handler) { h.worktrees = manager }
 }
 
 // NewHandler returns the API handler serving meta from GET /meta, sessions
