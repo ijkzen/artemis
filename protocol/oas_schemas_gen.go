@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-faster/errors"
 	"github.com/go-faster/jx"
+	ht "github.com/ogen-go/ogen/http"
 	"github.com/ogen-go/ogen/sse"
 )
 
@@ -70,6 +71,281 @@ func (s *ActiveMessageAdditional) init() ActiveMessageAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/Attachment
+type Attachment struct {
+	ID ID `json:"id"`
+	// Sanitized display name; never a path.
+	Filename string `json:"filename"`
+	// The MIME type assigned by server-side classification.
+	Mime string `json:"mime"`
+	// Stored size in bytes.
+	Size int64 `json:"size"`
+	// Lowercase hex digest of the stored blob.
+	SHA256 string         `json:"sha256"`
+	Kind   AttachmentKind `json:"kind"`
+	// Pixel width, for image attachments.
+	Width OptInt32 `json:"width"`
+	// Pixel height, for image attachments.
+	Height          OptInt32 `json:"height"`
+	AdditionalProps AttachmentAdditional
+}
+
+// GetID returns the value of ID.
+func (s *Attachment) GetID() ID {
+	return s.ID
+}
+
+// GetFilename returns the value of Filename.
+func (s *Attachment) GetFilename() string {
+	return s.Filename
+}
+
+// GetMime returns the value of Mime.
+func (s *Attachment) GetMime() string {
+	return s.Mime
+}
+
+// GetSize returns the value of Size.
+func (s *Attachment) GetSize() int64 {
+	return s.Size
+}
+
+// GetSHA256 returns the value of SHA256.
+func (s *Attachment) GetSHA256() string {
+	return s.SHA256
+}
+
+// GetKind returns the value of Kind.
+func (s *Attachment) GetKind() AttachmentKind {
+	return s.Kind
+}
+
+// GetWidth returns the value of Width.
+func (s *Attachment) GetWidth() OptInt32 {
+	return s.Width
+}
+
+// GetHeight returns the value of Height.
+func (s *Attachment) GetHeight() OptInt32 {
+	return s.Height
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Attachment) GetAdditionalProps() AttachmentAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *Attachment) SetID(val ID) {
+	s.ID = val
+}
+
+// SetFilename sets the value of Filename.
+func (s *Attachment) SetFilename(val string) {
+	s.Filename = val
+}
+
+// SetMime sets the value of Mime.
+func (s *Attachment) SetMime(val string) {
+	s.Mime = val
+}
+
+// SetSize sets the value of Size.
+func (s *Attachment) SetSize(val int64) {
+	s.Size = val
+}
+
+// SetSHA256 sets the value of SHA256.
+func (s *Attachment) SetSHA256(val string) {
+	s.SHA256 = val
+}
+
+// SetKind sets the value of Kind.
+func (s *Attachment) SetKind(val AttachmentKind) {
+	s.Kind = val
+}
+
+// SetWidth sets the value of Width.
+func (s *Attachment) SetWidth(val OptInt32) {
+	s.Width = val
+}
+
+// SetHeight sets the value of Height.
+func (s *Attachment) SetHeight(val OptInt32) {
+	s.Height = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Attachment) SetAdditionalProps(val AttachmentAdditional) {
+	s.AdditionalProps = val
+}
+
+type AttachmentAdditional map[string]jx.Raw
+
+func (s *AttachmentAdditional) init() AttachmentAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The server-classified form of an attachment, decided on bytes. It decides how the content reaches
+// the model.
+// Ref: #/components/schemas/AttachmentKind
+type AttachmentKind string
+
+const (
+	AttachmentKindText      AttachmentKind = "text"
+	AttachmentKindImage     AttachmentKind = "image"
+	AttachmentKindPdf       AttachmentKind = "pdf"
+	AttachmentKindDirectory AttachmentKind = "directory"
+	AttachmentKindBinary    AttachmentKind = "binary"
+)
+
+// AllValues returns all AttachmentKind values.
+func (AttachmentKind) AllValues() []AttachmentKind {
+	return []AttachmentKind{
+		AttachmentKindText,
+		AttachmentKindImage,
+		AttachmentKindPdf,
+		AttachmentKindDirectory,
+		AttachmentKindBinary,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AttachmentKind) MarshalText() ([]byte, error) {
+	switch s {
+	case AttachmentKindText:
+		return []byte(s), nil
+	case AttachmentKindImage:
+		return []byte(s), nil
+	case AttachmentKindPdf:
+		return []byte(s), nil
+	case AttachmentKindDirectory:
+		return []byte(s), nil
+	case AttachmentKindBinary:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AttachmentKind) UnmarshalText(data []byte) error {
+	switch AttachmentKind(data) {
+	case AttachmentKindText:
+		*s = AttachmentKindText
+		return nil
+	case AttachmentKindImage:
+		*s = AttachmentKindImage
+		return nil
+	case AttachmentKindPdf:
+		*s = AttachmentKindPdf
+		return nil
+	case AttachmentKindDirectory:
+		*s = AttachmentKindDirectory
+		return nil
+	case AttachmentKindBinary:
+		*s = AttachmentKindBinary
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/AttachmentRef
+type AttachmentRef struct {
+	AttachmentID    ID `json:"attachmentID"`
+	AdditionalProps AttachmentRefAdditional
+}
+
+// GetAttachmentID returns the value of AttachmentID.
+func (s *AttachmentRef) GetAttachmentID() ID {
+	return s.AttachmentID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *AttachmentRef) GetAdditionalProps() AttachmentRefAdditional {
+	return s.AdditionalProps
+}
+
+// SetAttachmentID sets the value of AttachmentID.
+func (s *AttachmentRef) SetAttachmentID(val ID) {
+	s.AttachmentID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *AttachmentRef) SetAdditionalProps(val AttachmentRefAdditional) {
+	s.AdditionalProps = val
+}
+
+type AttachmentRefAdditional map[string]jx.Raw
+
+func (s *AttachmentRefAdditional) init() AttachmentRefAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/CreateAttachmentListingRequest
+type CreateAttachmentListingRequest struct {
+	SessionID ID `json:"sessionID"`
+	// A directory path resolved against the session directory and jailed to a trusted root.
+	Path string `json:"path"`
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *CreateAttachmentListingRequest) GetSessionID() ID {
+	return s.SessionID
+}
+
+// GetPath returns the value of Path.
+func (s *CreateAttachmentListingRequest) GetPath() string {
+	return s.Path
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *CreateAttachmentListingRequest) SetSessionID(val ID) {
+	s.SessionID = val
+}
+
+// SetPath sets the value of Path.
+func (s *CreateAttachmentListingRequest) SetPath(val string) {
+	s.Path = val
+}
+
+type CreateAttachmentReq struct {
+	// The attachment bytes, at most 20 MiB decoded.
+	File      []ht.MultipartFile `json:"file"`
+	SessionID ID                 `json:"sessionID"`
+}
+
+// GetFile returns the value of File.
+func (s *CreateAttachmentReq) GetFile() []ht.MultipartFile {
+	return s.File
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *CreateAttachmentReq) GetSessionID() ID {
+	return s.SessionID
+}
+
+// SetFile sets the value of File.
+func (s *CreateAttachmentReq) SetFile(val []ht.MultipartFile) {
+	s.File = val
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *CreateAttachmentReq) SetSessionID(val ID) {
+	s.SessionID = val
+}
+
 // Ref: #/components/schemas/CreateSessionRequest
 type CreateSessionRequest struct {
 	WorkspaceID ID `json:"workspaceID"`
@@ -112,6 +388,9 @@ func (s *CreateWorkspaceRequest) GetRoot() string {
 func (s *CreateWorkspaceRequest) SetRoot(val string) {
 	s.Root = val
 }
+
+// DeleteAttachmentNoContent is response for DeleteAttachment operation.
+type DeleteAttachmentNoContent struct{}
 
 // DeleteSavedRuleNoContent is response for DeleteSavedRule operation.
 type DeleteSavedRuleNoContent struct{}
@@ -624,6 +903,430 @@ func (s *ExecutionStatus) UnmarshalText(data []byte) error {
 		return errors.Errorf("invalid value: %q", data)
 	}
 }
+
+type GetAttachmentOKApplicationOctetStream struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s GetAttachmentOKApplicationOctetStream) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+// GetAttachmentOKApplicationOctetStreamHeaders wraps GetAttachmentOKApplicationOctetStream with response headers.
+type GetAttachmentOKApplicationOctetStreamHeaders struct {
+	ContentDisposition  OptString
+	XContentTypeOptions OptString
+	Response            GetAttachmentOKApplicationOctetStream
+}
+
+// GetContentDisposition returns the value of ContentDisposition.
+func (s *GetAttachmentOKApplicationOctetStreamHeaders) GetContentDisposition() OptString {
+	return s.ContentDisposition
+}
+
+// GetXContentTypeOptions returns the value of XContentTypeOptions.
+func (s *GetAttachmentOKApplicationOctetStreamHeaders) GetXContentTypeOptions() OptString {
+	return s.XContentTypeOptions
+}
+
+// GetResponse returns the value of Response.
+func (s *GetAttachmentOKApplicationOctetStreamHeaders) GetResponse() GetAttachmentOKApplicationOctetStream {
+	return s.Response
+}
+
+// SetContentDisposition sets the value of ContentDisposition.
+func (s *GetAttachmentOKApplicationOctetStreamHeaders) SetContentDisposition(val OptString) {
+	s.ContentDisposition = val
+}
+
+// SetXContentTypeOptions sets the value of XContentTypeOptions.
+func (s *GetAttachmentOKApplicationOctetStreamHeaders) SetXContentTypeOptions(val OptString) {
+	s.XContentTypeOptions = val
+}
+
+// SetResponse sets the value of Response.
+func (s *GetAttachmentOKApplicationOctetStreamHeaders) SetResponse(val GetAttachmentOKApplicationOctetStream) {
+	s.Response = val
+}
+
+func (*GetAttachmentOKApplicationOctetStreamHeaders) getAttachmentRes() {}
+
+type GetAttachmentOKApplicationPdf struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s GetAttachmentOKApplicationPdf) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+// GetAttachmentOKApplicationPdfHeaders wraps GetAttachmentOKApplicationPdf with response headers.
+type GetAttachmentOKApplicationPdfHeaders struct {
+	ContentDisposition  OptString
+	XContentTypeOptions OptString
+	Response            GetAttachmentOKApplicationPdf
+}
+
+// GetContentDisposition returns the value of ContentDisposition.
+func (s *GetAttachmentOKApplicationPdfHeaders) GetContentDisposition() OptString {
+	return s.ContentDisposition
+}
+
+// GetXContentTypeOptions returns the value of XContentTypeOptions.
+func (s *GetAttachmentOKApplicationPdfHeaders) GetXContentTypeOptions() OptString {
+	return s.XContentTypeOptions
+}
+
+// GetResponse returns the value of Response.
+func (s *GetAttachmentOKApplicationPdfHeaders) GetResponse() GetAttachmentOKApplicationPdf {
+	return s.Response
+}
+
+// SetContentDisposition sets the value of ContentDisposition.
+func (s *GetAttachmentOKApplicationPdfHeaders) SetContentDisposition(val OptString) {
+	s.ContentDisposition = val
+}
+
+// SetXContentTypeOptions sets the value of XContentTypeOptions.
+func (s *GetAttachmentOKApplicationPdfHeaders) SetXContentTypeOptions(val OptString) {
+	s.XContentTypeOptions = val
+}
+
+// SetResponse sets the value of Response.
+func (s *GetAttachmentOKApplicationPdfHeaders) SetResponse(val GetAttachmentOKApplicationPdf) {
+	s.Response = val
+}
+
+func (*GetAttachmentOKApplicationPdfHeaders) getAttachmentRes() {}
+
+type GetAttachmentOKImageGIF struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s GetAttachmentOKImageGIF) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+// GetAttachmentOKImageGIFHeaders wraps GetAttachmentOKImageGIF with response headers.
+type GetAttachmentOKImageGIFHeaders struct {
+	ContentDisposition  OptString
+	XContentTypeOptions OptString
+	Response            GetAttachmentOKImageGIF
+}
+
+// GetContentDisposition returns the value of ContentDisposition.
+func (s *GetAttachmentOKImageGIFHeaders) GetContentDisposition() OptString {
+	return s.ContentDisposition
+}
+
+// GetXContentTypeOptions returns the value of XContentTypeOptions.
+func (s *GetAttachmentOKImageGIFHeaders) GetXContentTypeOptions() OptString {
+	return s.XContentTypeOptions
+}
+
+// GetResponse returns the value of Response.
+func (s *GetAttachmentOKImageGIFHeaders) GetResponse() GetAttachmentOKImageGIF {
+	return s.Response
+}
+
+// SetContentDisposition sets the value of ContentDisposition.
+func (s *GetAttachmentOKImageGIFHeaders) SetContentDisposition(val OptString) {
+	s.ContentDisposition = val
+}
+
+// SetXContentTypeOptions sets the value of XContentTypeOptions.
+func (s *GetAttachmentOKImageGIFHeaders) SetXContentTypeOptions(val OptString) {
+	s.XContentTypeOptions = val
+}
+
+// SetResponse sets the value of Response.
+func (s *GetAttachmentOKImageGIFHeaders) SetResponse(val GetAttachmentOKImageGIF) {
+	s.Response = val
+}
+
+func (*GetAttachmentOKImageGIFHeaders) getAttachmentRes() {}
+
+type GetAttachmentOKImageJpeg struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s GetAttachmentOKImageJpeg) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+// GetAttachmentOKImageJpegHeaders wraps GetAttachmentOKImageJpeg with response headers.
+type GetAttachmentOKImageJpegHeaders struct {
+	ContentDisposition  OptString
+	XContentTypeOptions OptString
+	Response            GetAttachmentOKImageJpeg
+}
+
+// GetContentDisposition returns the value of ContentDisposition.
+func (s *GetAttachmentOKImageJpegHeaders) GetContentDisposition() OptString {
+	return s.ContentDisposition
+}
+
+// GetXContentTypeOptions returns the value of XContentTypeOptions.
+func (s *GetAttachmentOKImageJpegHeaders) GetXContentTypeOptions() OptString {
+	return s.XContentTypeOptions
+}
+
+// GetResponse returns the value of Response.
+func (s *GetAttachmentOKImageJpegHeaders) GetResponse() GetAttachmentOKImageJpeg {
+	return s.Response
+}
+
+// SetContentDisposition sets the value of ContentDisposition.
+func (s *GetAttachmentOKImageJpegHeaders) SetContentDisposition(val OptString) {
+	s.ContentDisposition = val
+}
+
+// SetXContentTypeOptions sets the value of XContentTypeOptions.
+func (s *GetAttachmentOKImageJpegHeaders) SetXContentTypeOptions(val OptString) {
+	s.XContentTypeOptions = val
+}
+
+// SetResponse sets the value of Response.
+func (s *GetAttachmentOKImageJpegHeaders) SetResponse(val GetAttachmentOKImageJpeg) {
+	s.Response = val
+}
+
+func (*GetAttachmentOKImageJpegHeaders) getAttachmentRes() {}
+
+type GetAttachmentOKImagePNG struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s GetAttachmentOKImagePNG) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+// GetAttachmentOKImagePNGHeaders wraps GetAttachmentOKImagePNG with response headers.
+type GetAttachmentOKImagePNGHeaders struct {
+	ContentDisposition  OptString
+	XContentTypeOptions OptString
+	Response            GetAttachmentOKImagePNG
+}
+
+// GetContentDisposition returns the value of ContentDisposition.
+func (s *GetAttachmentOKImagePNGHeaders) GetContentDisposition() OptString {
+	return s.ContentDisposition
+}
+
+// GetXContentTypeOptions returns the value of XContentTypeOptions.
+func (s *GetAttachmentOKImagePNGHeaders) GetXContentTypeOptions() OptString {
+	return s.XContentTypeOptions
+}
+
+// GetResponse returns the value of Response.
+func (s *GetAttachmentOKImagePNGHeaders) GetResponse() GetAttachmentOKImagePNG {
+	return s.Response
+}
+
+// SetContentDisposition sets the value of ContentDisposition.
+func (s *GetAttachmentOKImagePNGHeaders) SetContentDisposition(val OptString) {
+	s.ContentDisposition = val
+}
+
+// SetXContentTypeOptions sets the value of XContentTypeOptions.
+func (s *GetAttachmentOKImagePNGHeaders) SetXContentTypeOptions(val OptString) {
+	s.XContentTypeOptions = val
+}
+
+// SetResponse sets the value of Response.
+func (s *GetAttachmentOKImagePNGHeaders) SetResponse(val GetAttachmentOKImagePNG) {
+	s.Response = val
+}
+
+func (*GetAttachmentOKImagePNGHeaders) getAttachmentRes() {}
+
+type GetAttachmentOKImageWEBP struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s GetAttachmentOKImageWEBP) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+// GetAttachmentOKImageWEBPHeaders wraps GetAttachmentOKImageWEBP with response headers.
+type GetAttachmentOKImageWEBPHeaders struct {
+	ContentDisposition  OptString
+	XContentTypeOptions OptString
+	Response            GetAttachmentOKImageWEBP
+}
+
+// GetContentDisposition returns the value of ContentDisposition.
+func (s *GetAttachmentOKImageWEBPHeaders) GetContentDisposition() OptString {
+	return s.ContentDisposition
+}
+
+// GetXContentTypeOptions returns the value of XContentTypeOptions.
+func (s *GetAttachmentOKImageWEBPHeaders) GetXContentTypeOptions() OptString {
+	return s.XContentTypeOptions
+}
+
+// GetResponse returns the value of Response.
+func (s *GetAttachmentOKImageWEBPHeaders) GetResponse() GetAttachmentOKImageWEBP {
+	return s.Response
+}
+
+// SetContentDisposition sets the value of ContentDisposition.
+func (s *GetAttachmentOKImageWEBPHeaders) SetContentDisposition(val OptString) {
+	s.ContentDisposition = val
+}
+
+// SetXContentTypeOptions sets the value of XContentTypeOptions.
+func (s *GetAttachmentOKImageWEBPHeaders) SetXContentTypeOptions(val OptString) {
+	s.XContentTypeOptions = val
+}
+
+// SetResponse sets the value of Response.
+func (s *GetAttachmentOKImageWEBPHeaders) SetResponse(val GetAttachmentOKImageWEBP) {
+	s.Response = val
+}
+
+func (*GetAttachmentOKImageWEBPHeaders) getAttachmentRes() {}
+
+type GetAttachmentOKTextMarkdown struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s GetAttachmentOKTextMarkdown) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+// GetAttachmentOKTextMarkdownHeaders wraps GetAttachmentOKTextMarkdown with response headers.
+type GetAttachmentOKTextMarkdownHeaders struct {
+	ContentDisposition  OptString
+	XContentTypeOptions OptString
+	Response            GetAttachmentOKTextMarkdown
+}
+
+// GetContentDisposition returns the value of ContentDisposition.
+func (s *GetAttachmentOKTextMarkdownHeaders) GetContentDisposition() OptString {
+	return s.ContentDisposition
+}
+
+// GetXContentTypeOptions returns the value of XContentTypeOptions.
+func (s *GetAttachmentOKTextMarkdownHeaders) GetXContentTypeOptions() OptString {
+	return s.XContentTypeOptions
+}
+
+// GetResponse returns the value of Response.
+func (s *GetAttachmentOKTextMarkdownHeaders) GetResponse() GetAttachmentOKTextMarkdown {
+	return s.Response
+}
+
+// SetContentDisposition sets the value of ContentDisposition.
+func (s *GetAttachmentOKTextMarkdownHeaders) SetContentDisposition(val OptString) {
+	s.ContentDisposition = val
+}
+
+// SetXContentTypeOptions sets the value of XContentTypeOptions.
+func (s *GetAttachmentOKTextMarkdownHeaders) SetXContentTypeOptions(val OptString) {
+	s.XContentTypeOptions = val
+}
+
+// SetResponse sets the value of Response.
+func (s *GetAttachmentOKTextMarkdownHeaders) SetResponse(val GetAttachmentOKTextMarkdown) {
+	s.Response = val
+}
+
+func (*GetAttachmentOKTextMarkdownHeaders) getAttachmentRes() {}
+
+type GetAttachmentOKTextPlain struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s GetAttachmentOKTextPlain) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+// GetAttachmentOKTextPlainHeaders wraps GetAttachmentOKTextPlain with response headers.
+type GetAttachmentOKTextPlainHeaders struct {
+	ContentDisposition  OptString
+	XContentTypeOptions OptString
+	Response            GetAttachmentOKTextPlain
+}
+
+// GetContentDisposition returns the value of ContentDisposition.
+func (s *GetAttachmentOKTextPlainHeaders) GetContentDisposition() OptString {
+	return s.ContentDisposition
+}
+
+// GetXContentTypeOptions returns the value of XContentTypeOptions.
+func (s *GetAttachmentOKTextPlainHeaders) GetXContentTypeOptions() OptString {
+	return s.XContentTypeOptions
+}
+
+// GetResponse returns the value of Response.
+func (s *GetAttachmentOKTextPlainHeaders) GetResponse() GetAttachmentOKTextPlain {
+	return s.Response
+}
+
+// SetContentDisposition sets the value of ContentDisposition.
+func (s *GetAttachmentOKTextPlainHeaders) SetContentDisposition(val OptString) {
+	s.ContentDisposition = val
+}
+
+// SetXContentTypeOptions sets the value of XContentTypeOptions.
+func (s *GetAttachmentOKTextPlainHeaders) SetXContentTypeOptions(val OptString) {
+	s.XContentTypeOptions = val
+}
+
+// SetResponse sets the value of Response.
+func (s *GetAttachmentOKTextPlainHeaders) SetResponse(val GetAttachmentOKTextPlain) {
+	s.Response = val
+}
+
+func (*GetAttachmentOKTextPlainHeaders) getAttachmentRes() {}
 
 // GetEventsOKClient reads events from the GetEventsOK SSE stream.
 type GetEventsOKClient interface {
@@ -1547,6 +2250,8 @@ type Message struct {
 	// The assistant step that produced the message. Absent for user messages.
 	Step  OptInt64 `json:"step"`
 	Usage OptUsage `json:"usage"`
+	// Attachments this message carries, in part order. Bytes are fetched from `/attachments/{id}`.
+	Attachments []Attachment `json:"attachments"`
 	// Unix milliseconds.
 	Created         int64 `json:"created"`
 	AdditionalProps MessageAdditional
@@ -1580,6 +2285,11 @@ func (s *Message) GetStep() OptInt64 {
 // GetUsage returns the value of Usage.
 func (s *Message) GetUsage() OptUsage {
 	return s.Usage
+}
+
+// GetAttachments returns the value of Attachments.
+func (s *Message) GetAttachments() []Attachment {
+	return s.Attachments
 }
 
 // GetCreated returns the value of Created.
@@ -1620,6 +2330,11 @@ func (s *Message) SetStep(val OptInt64) {
 // SetUsage sets the value of Usage.
 func (s *Message) SetUsage(val OptUsage) {
 	s.Usage = val
+}
+
+// SetAttachments sets the value of Attachments.
+func (s *Message) SetAttachments(val []Attachment) {
+	s.Attachments = val
 }
 
 // SetCreated sets the value of Created.
@@ -3079,9 +3794,13 @@ func (s *PromptAdditional) init() PromptAdditional {
 // Ref: #/components/schemas/PromptRequest
 type PromptRequest struct {
 	ID OptID `json:"id"`
-	// The prompt text. It never contains attachments yet.
-	Text     string           `json:"text"`
+	// The prompt text. It may be empty only when the prompt carries attachments.
+	Text     OptString        `json:"text"`
 	Delivery OptInboxDelivery `json:"delivery"`
+	// Attachments to attach to the message, in part order. At most 8 files and 40 MiB total; every
+	// attachment must belong to this session. Errors: `400 too_many_attachments`, `413 payload_too_large`
+	// (message attachment bytes), `400 invalid_attachment`.
+	Attachments []AttachmentRef `json:"attachments"`
 }
 
 // GetID returns the value of ID.
@@ -3090,7 +3809,7 @@ func (s *PromptRequest) GetID() OptID {
 }
 
 // GetText returns the value of Text.
-func (s *PromptRequest) GetText() string {
+func (s *PromptRequest) GetText() OptString {
 	return s.Text
 }
 
@@ -3099,19 +3818,29 @@ func (s *PromptRequest) GetDelivery() OptInboxDelivery {
 	return s.Delivery
 }
 
+// GetAttachments returns the value of Attachments.
+func (s *PromptRequest) GetAttachments() []AttachmentRef {
+	return s.Attachments
+}
+
 // SetID sets the value of ID.
 func (s *PromptRequest) SetID(val OptID) {
 	s.ID = val
 }
 
 // SetText sets the value of Text.
-func (s *PromptRequest) SetText(val string) {
+func (s *PromptRequest) SetText(val OptString) {
 	s.Text = val
 }
 
 // SetDelivery sets the value of Delivery.
 func (s *PromptRequest) SetDelivery(val OptInboxDelivery) {
 	s.Delivery = val
+}
+
+// SetAttachments sets the value of Attachments.
+func (s *PromptRequest) SetAttachments(val []AttachmentRef) {
+	s.Attachments = val
 }
 
 // Ref: #/components/schemas/SavedRule

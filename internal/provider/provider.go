@@ -26,11 +26,39 @@ const (
 
 // Message is one conversation message sent to the model. A tool result
 // carries ToolCallID; an assistant message may carry the calls of its step.
+// Parts are the message's attachments in order; Text is the message's own
+// text and is sent before them.
 type Message struct {
 	Role       Role
 	Text       string
+	Parts      []ContentPart
 	ToolCalls  []ToolCall
 	ToolCallID string
+}
+
+// ContentKind is the prepared form of one attachment part.
+type ContentKind string
+
+// Attachment kinds as the provider layer sees them.
+const (
+	ContentText      ContentKind = "text"
+	ContentImage     ContentKind = "image"
+	ContentPDF       ContentKind = "pdf"
+	ContentDirectory ContentKind = "directory"
+	ContentBinary    ContentKind = "binary"
+)
+
+// ContentPart is one attachment prepared for a provider request. Text and
+// directory parts carry their content in Text; image and PDF parts carry
+// bytes in Data with the delivered MIME. A binary part carries only its
+// metadata and is replaced by a placeholder at lowering time.
+type ContentPart struct {
+	Kind     ContentKind
+	Text     string
+	Filename string
+	MIME     string
+	Size     int64
+	Data     []byte
 }
 
 // ToolDefinition is one tool advertised to the model. Definitions are static

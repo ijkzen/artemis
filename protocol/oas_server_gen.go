@@ -8,6 +8,28 @@ import (
 
 // Handler handles operations described by OpenAPI v3 specification.
 type Handler interface {
+	// CreateAttachment implements createAttachment operation.
+	//
+	// A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
+	// content by its bytes — text, image, PDF, or binary — never by the filename or the declared type,
+	// stores it by content, and returns its durable metadata. A stream above 20 MiB is refused; a refused
+	// upload leaves no stored blob.
+	//
+	// A UTF-8 text stream, or a UTF-16 stream with a BOM that is transcoded to UTF-8, is stored as `text`.
+	// Identical bytes are stored once. Errors: `404 session_not_found`, `413 payload_too_large`,
+	// `400 invalid_body`.
+	//
+	// POST /api/v1/attachments
+	CreateAttachment(ctx context.Context, req *CreateAttachmentReq) (*Attachment, error)
+	// CreateAttachmentListing implements createAttachmentListing operation.
+	//
+	// Browses one directory inside the session's trusted roots and stores its immediate entries as a
+	// `text/markdown` attachment named `<dir>.listing.md`. Entries are not followed and `..` is never
+	// listed. The listing is capped at 500 entries and 64 KiB. Errors: `404 session_not_found`,
+	// `400 invalid_path`.
+	//
+	// POST /api/v1/attachments/listing
+	CreateAttachmentListing(ctx context.Context, req *CreateAttachmentListingRequest) (*Attachment, error)
 	// CreatePrompt implements createPrompt operation.
 	//
 	// Admits a user prompt as a durable inbox item. `delivery: steer` is consumed at the next step
@@ -17,8 +39,9 @@ type Handler interface {
 	//
 	// A client-supplied `id` makes the request idempotent within the session and type: posting the same
 	// `msg_` ID again returns the stored item without admitting it twice. Reusing an ID for a different
-	// session or content type is `409 id_conflict`. Errors: `404 session_not_found`, `409 id_conflict`,
-	// `429 inbox_full`, `503 shutting_down`.
+	// session or content type is `409 id_conflict`. A prompt needs `text` or at least one attachment.
+	// Errors: `404 session_not_found`, `409 id_conflict`, `429 inbox_full`, `503 shutting_down`,
+	// `400 empty_prompt`, `400 too_many_attachments`, `400 invalid_attachment`, `413 payload_too_large`.
 	//
 	// POST /api/v1/sessions/{id}/prompt
 	CreatePrompt(ctx context.Context, req *PromptRequest, params CreatePromptParams) (*Prompt, error)
@@ -38,6 +61,13 @@ type Handler interface {
 	//
 	// POST /api/v1/workspaces
 	CreateWorkspace(ctx context.Context, req *CreateWorkspaceRequest) (*Workspace, error)
+	// DeleteAttachment implements deleteAttachment operation.
+	//
+	// Deletes an unreferenced attachment's metadata. An attachment a message or tool result still
+	// references is retained. Errors: `404 attachment_not_found`, `409 attachment_referenced`.
+	//
+	// DELETE /api/v1/attachments/{id}
+	DeleteAttachment(ctx context.Context, params DeleteAttachmentParams) error
 	// DeleteSavedRule implements deleteSavedRule operation.
 	//
 	// Deleting a saved rule is how it is revoked. Errors: `404 saved_rule_not_found`.
@@ -61,6 +91,14 @@ type Handler interface {
 	//
 	// DELETE /api/v1/workspaces/{id}
 	DeleteWorkspace(ctx context.Context, params DeleteWorkspaceParams) error
+	// GetAttachment implements getAttachment operation.
+	//
+	// Serves the stored bytes with the stored MIME type, `Content-Disposition: attachment` with an RFC
+	// 5987 filename, and `X-Content-Type-Options: nosniff`. The blob is addressed by ID; the client never
+	// guesses a path. Errors: `404 attachment_not_found`.
+	//
+	// GET /api/v1/attachments/{id}
+	GetAttachment(ctx context.Context, params GetAttachmentParams) (GetAttachmentRes, error)
 	// GetEvents implements getEvents operation.
 	//
 	// A Server-Sent Events stream of every event the server publishes while the connection is open, across

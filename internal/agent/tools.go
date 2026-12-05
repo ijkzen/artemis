@@ -21,6 +21,8 @@ type toolOutput struct {
 	CallID string
 	Name   string
 	Text   string
+	// Parts are the media attachments the result produced.
+	Parts []provider.ContentPart
 }
 
 // toolDefinitions returns the advertised tool set, sorted by name.
@@ -119,6 +121,7 @@ func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageI
 			continue
 		}
 		outputs[i].Text = contentText(result.Content, "")
+		outputs[i].Parts = r.toolContentParts(ctx, result.Content)
 		if err := r.recordToolSuccess(ctx, sessionID, callIDs[i], call.Name, result, duration); err != nil {
 			r.log.Error("agent: record tool success", "session", sessionID, "error", err)
 			return nil, &turnFailure{code: "internal_error", message: "cannot record the tool result"}
@@ -211,8 +214,9 @@ func contentText(parts []protocol.ToolContentPart, fallback string) string {
 // calls and results are rebuilt from the log and attached to the assistant
 // message that emitted them, so a later turn sees the same exchange the
 // model produced. Empty assistant messages (an interrupt before any text)
-// carry nothing to replay unless they emitted tool calls.
-func buildProviderMessages(messages []state.Message, exchanges []state.ToolExchange) []provider.Message {
+// carry nothing to replay unless they emitted tool calls. Attachments are
+// resolved from the blob store at request build, after normalization.
+func (r *Runtime) buildProviderMessages(ctx context.Context, messages []state.Message, exchanges []state.ToolExchange) []provider.Message {
 	byMessage := map[string][]state.ToolExchange{}
 	for _, exchange := range exchanges {
 		byMessage[exchange.MessageID] = append(byMessage[exchange.MessageID], exchange)
@@ -225,7 +229,11 @@ func buildProviderMessages(messages []state.Message, exchanges []state.ToolExcha
 		}
 		switch message.Role {
 		case protocol.MessageRoleUser:
-			request = append(request, provider.Message{Role: provider.RoleUser, Text: message.Text})
+			entry := provider.Message{Role: provider.RoleUser, Text: message.Text}
+			for _, attachment := range message.Attachments {
+				entry.Parts = append(entry.Parts, r.attachmentPart(ctx, attachment))
+			}
+			request = append(request, entry)
 		case protocol.MessageRoleAssistant:
 			exchanges := byMessage[message.ID]
 			if message.Text == "" && len(exchanges) == 0 {
@@ -252,6 +260,7 @@ func buildProviderMessages(messages []state.Message, exchanges []state.ToolExcha
 					Role:       provider.RoleTool,
 					ToolCallID: exchangeCallID(exchange),
 					Text:       text,
+					Parts:      r.toolContentParts(ctx, exchange.Content),
 				})
 			}
 		}

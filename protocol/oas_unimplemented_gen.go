@@ -13,6 +13,34 @@ type UnimplementedHandler struct{}
 
 var _ Handler = UnimplementedHandler{}
 
+// CreateAttachment implements createAttachment operation.
+//
+// A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
+// content by its bytes — text, image, PDF, or binary — never by the filename or the declared type,
+// stores it by content, and returns its durable metadata. A stream above 20 MiB is refused; a refused
+// upload leaves no stored blob.
+//
+// A UTF-8 text stream, or a UTF-16 stream with a BOM that is transcoded to UTF-8, is stored as `text`.
+// Identical bytes are stored once. Errors: `404 session_not_found`, `413 payload_too_large`,
+// `400 invalid_body`.
+//
+// POST /api/v1/attachments
+func (UnimplementedHandler) CreateAttachment(ctx context.Context, req *CreateAttachmentReq) (r *Attachment, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// CreateAttachmentListing implements createAttachmentListing operation.
+//
+// Browses one directory inside the session's trusted roots and stores its immediate entries as a
+// `text/markdown` attachment named `<dir>.listing.md`. Entries are not followed and `..` is never
+// listed. The listing is capped at 500 entries and 64 KiB. Errors: `404 session_not_found`,
+// `400 invalid_path`.
+//
+// POST /api/v1/attachments/listing
+func (UnimplementedHandler) CreateAttachmentListing(ctx context.Context, req *CreateAttachmentListingRequest) (r *Attachment, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // CreatePrompt implements createPrompt operation.
 //
 // Admits a user prompt as a durable inbox item. `delivery: steer` is consumed at the next step
@@ -22,8 +50,9 @@ var _ Handler = UnimplementedHandler{}
 //
 // A client-supplied `id` makes the request idempotent within the session and type: posting the same
 // `msg_` ID again returns the stored item without admitting it twice. Reusing an ID for a different
-// session or content type is `409 id_conflict`. Errors: `404 session_not_found`, `409 id_conflict`,
-// `429 inbox_full`, `503 shutting_down`.
+// session or content type is `409 id_conflict`. A prompt needs `text` or at least one attachment.
+// Errors: `404 session_not_found`, `409 id_conflict`, `429 inbox_full`, `503 shutting_down`,
+// `400 empty_prompt`, `400 too_many_attachments`, `400 invalid_attachment`, `413 payload_too_large`.
 //
 // POST /api/v1/sessions/{id}/prompt
 func (UnimplementedHandler) CreatePrompt(ctx context.Context, req *PromptRequest, params CreatePromptParams) (r *Prompt, _ error) {
@@ -50,6 +79,16 @@ func (UnimplementedHandler) CreateSession(ctx context.Context, req *CreateSessio
 // POST /api/v1/workspaces
 func (UnimplementedHandler) CreateWorkspace(ctx context.Context, req *CreateWorkspaceRequest) (r *Workspace, _ error) {
 	return r, ht.ErrNotImplemented
+}
+
+// DeleteAttachment implements deleteAttachment operation.
+//
+// Deletes an unreferenced attachment's metadata. An attachment a message or tool result still
+// references is retained. Errors: `404 attachment_not_found`, `409 attachment_referenced`.
+//
+// DELETE /api/v1/attachments/{id}
+func (UnimplementedHandler) DeleteAttachment(ctx context.Context, params DeleteAttachmentParams) error {
+	return ht.ErrNotImplemented
 }
 
 // DeleteSavedRule implements deleteSavedRule operation.
@@ -82,6 +121,17 @@ func (UnimplementedHandler) DeleteSession(ctx context.Context, params DeleteSess
 // DELETE /api/v1/workspaces/{id}
 func (UnimplementedHandler) DeleteWorkspace(ctx context.Context, params DeleteWorkspaceParams) error {
 	return ht.ErrNotImplemented
+}
+
+// GetAttachment implements getAttachment operation.
+//
+// Serves the stored bytes with the stored MIME type, `Content-Disposition: attachment` with an RFC
+// 5987 filename, and `X-Content-Type-Options: nosniff`. The blob is addressed by ID; the client never
+// guesses a path. Errors: `404 attachment_not_found`.
+//
+// GET /api/v1/attachments/{id}
+func (UnimplementedHandler) GetAttachment(ctx context.Context, params GetAttachmentParams) (r GetAttachmentRes, _ error) {
+	return r, ht.ErrNotImplemented
 }
 
 // GetEvents implements getEvents operation.

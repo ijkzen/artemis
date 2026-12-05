@@ -106,11 +106,28 @@ type SessionRenamedData struct {
 // SessionDeletedData is the payload of session.deleted.
 type SessionDeletedData struct{}
 
-// MessageCreatedData is the payload of message.created.
+// MessageAttachmentData is one attachment referenced by a user message. It
+// carries metadata only: the bytes live in the blob store and are addressed
+// by their digest.
+type MessageAttachmentData struct {
+	AttachmentID string `json:"attachmentID"`
+	Filename     string `json:"filename"`
+	MIME         string `json:"mime"`
+	Size         int64  `json:"size"`
+	SHA256       string `json:"sha256"`
+	Kind         string `json:"kind"`
+	Width        int    `json:"width,omitempty"`
+	Height       int    `json:"height,omitempty"`
+}
+
+// MessageCreatedData is the payload of message.created. Attachments is an
+// additive optional field: a reader that predates attachments ignores it, and
+// a message without attachments encodes as before.
 type MessageCreatedData struct {
-	MessageID string      `json:"messageID"`
-	Role      MessageRole `json:"role"`
-	Text      string      `json:"text"`
+	MessageID   string                  `json:"messageID"`
+	Role        MessageRole             `json:"role"`
+	Text        string                  `json:"text"`
+	Attachments []MessageAttachmentData `json:"attachments,omitempty"`
 }
 
 // MessageStartedData is the payload of message.started.
@@ -196,11 +213,15 @@ type StepEndedData struct {
 	Step int64 `json:"step"`
 }
 
-// ToolContentPart is one part of a tool result content array. v1 defines the
-// text part; attachment file parts arrive with the attachment ticket.
+// ToolContentPart is one part of a tool result content array. A text part
+// carries Text; a file part names an attachment and repeats its display
+// metadata so a reader that has only the log can render it.
 type ToolContentPart struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
+	Type         string `json:"type"`
+	Text         string `json:"text,omitempty"`
+	AttachmentID string `json:"attachmentID,omitempty"`
+	MIME         string `json:"mime,omitempty"`
+	Name         string `json:"name,omitempty"`
 }
 
 // ToolErrorData is the typed failure of a tool call.

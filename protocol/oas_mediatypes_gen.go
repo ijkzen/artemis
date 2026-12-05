@@ -3,6 +3,14 @@
 package protocol
 
 const (
-	MediaTypeApplicationJSON string = "application/json"
-	MediaTypeTextEventStream string = "text/event-stream"
+	MediaTypeApplicationJSON        string = "application/json"
+	MediaTypeApplicationOctetStream string = "application/octet-stream"
+	MediaTypeApplicationPdf         string = "application/pdf"
+	MediaTypeImageGIF               string = "image/gif"
+	MediaTypeImageJpeg              string = "image/jpeg"
+	MediaTypeImagePNG               string = "image/png"
+	MediaTypeImageWEBP              string = "image/webp"
+	MediaTypeTextEventStream        string = "text/event-stream"
+	MediaTypeTextMarkdown           string = "text/markdown"
+	MediaTypeTextPlain              string = "text/plain"
 )

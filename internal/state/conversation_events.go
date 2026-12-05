@@ -44,6 +44,12 @@ func projectMessageCreated(ctx context.Context, tx *sql.Tx, e *Event) error {
 	if err != nil {
 		return fmt.Errorf("insert message: %w", err)
 	}
+	for i, attachment := range created.Attachments {
+		if err := insertAttachmentRef(ctx, tx, attachment.AttachmentID, AttachmentRefMessage,
+			created.MessageID, i, e.CreatedMs); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

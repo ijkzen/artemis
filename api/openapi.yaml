@@ -157,6 +157,150 @@ paths:
           description: The workspace is deleted.
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/attachments:
+    post:
+      operationId: createAttachment
+      summary: Upload an attachment
+      description: |
+        A multipart upload with exactly one `file` part and a `sessionID`
+        field. The server classifies the content by its bytes — text, image,
+        PDF, or binary — never by the filename or the declared type, stores it
+        by content, and returns its durable metadata. A stream above 20 MiB is
+        refused; a refused upload leaves no stored blob.
+
+        A UTF-8 text stream, or a UTF-16 stream with a BOM that is transcoded
+        to UTF-8, is stored as `text`. Identical bytes are stored once.
+        Errors: `404 session_not_found`, `413 payload_too_large`,
+        `400 invalid_body`.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - file
+                - sessionID
+              properties:
+                file:
+                  type: array
+                  minItems: 1
+                  maxItems: 1
+                  description: The attachment bytes, at most 20 MiB decoded.
+                  items:
+                    type: string
+                    format: binary
+                sessionID:
+                  $ref: "#/components/schemas/ID"
+      responses:
+        "201":
+          description: The stored attachment's metadata.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Attachment"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/attachments/listing:
+    post:
+      operationId: createAttachmentListing
+      summary: Create a directory-listing attachment
+      description: |
+        Browses one directory inside the session's trusted roots and stores its
+        immediate entries as a `text/markdown` attachment named
+        `<dir>.listing.md`. Entries are not followed and `..` is never listed.
+        The listing is capped at 500 entries and 64 KiB. Errors:
+        `404 session_not_found`, `400 invalid_path`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAttachmentListingRequest"
+      responses:
+        "201":
+          description: The listing attachment's metadata.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Attachment"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/attachments/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The `att_` attachment ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+    get:
+      operationId: getAttachment
+      summary: Download an attachment
+      description: |
+        Serves the stored bytes with the stored MIME type,
+        `Content-Disposition: attachment` with an RFC 5987 filename, and
+        `X-Content-Type-Options: nosniff`. The blob is addressed by ID; the
+        client never guesses a path. Errors: `404 attachment_not_found`.
+      responses:
+        "200":
+          description: The attachment bytes.
+          headers:
+            Content-Disposition:
+              description: RFC 5987 encoded attachment filename.
+              schema:
+                type: string
+            X-Content-Type-Options:
+              description: Always `nosniff`.
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/gif:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+            text/plain:
+              schema:
+                type: string
+                format: binary
+            text/markdown:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteAttachment
+      summary: Delete an attachment
+      description: |
+        Deletes an unreferenced attachment's metadata. An attachment a message
+        or tool result still references is retained. Errors:
+        `404 attachment_not_found`, `409 attachment_referenced`.
+      responses:
+        "204":
+          description: The attachment is deleted.
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/sessions:
     get:
       operationId: listSessions
@@ -270,8 +414,11 @@ paths:
         A client-supplied `id` makes the request idempotent within the session
         and type: posting the same `msg_` ID again returns the stored item
         without admitting it twice. Reusing an ID for a different session or
-        content type is `409 id_conflict`. Errors: `404 session_not_found`,
-        `409 id_conflict`, `429 inbox_full`, `503 shutting_down`.
+        content type is `409 id_conflict`. A prompt needs `text` or at least
+        one attachment. Errors: `404 session_not_found`, `409 id_conflict`,
+        `429 inbox_full`, `503 shutting_down`, `400 empty_prompt`,
+        `400 too_many_attachments`, `400 invalid_attachment`,
+        `413 payload_too_large`.
       requestBody:
         required: true
         content:
@@ -771,17 +918,24 @@ components:
           description: Opaque cursor for the next page. Absent when this is the last page.
     PromptRequest:
       type: object
-      required:
-        - text
       properties:
         id:
           $ref: "#/components/schemas/ID"
         text:
           type: string
-          minLength: 1
-          description: The prompt text. It never contains attachments yet.
+          description: The prompt text. It may be empty only when the prompt carries attachments.
         delivery:
           $ref: "#/components/schemas/InboxDelivery"
+        attachments:
+          type: array
+          description: |
+            Attachments to attach to the message, in part order. At most 8
+            files and 40 MiB total; every attachment must belong to this
+            session. Errors: `400 too_many_attachments`,
+            `413 payload_too_large` (message attachment bytes),
+            `400 invalid_attachment`.
+          items:
+            $ref: "#/components/schemas/AttachmentRef"
     Prompt:
       type: object
       additionalProperties: true
@@ -882,10 +1036,84 @@ components:
           description: The assistant step that produced the message. Absent for user messages.
         usage:
           $ref: "#/components/schemas/Usage"
+        attachments:
+          type: array
+          description: Attachments this message carries, in part order. Bytes are fetched from `/attachments/{id}`.
+          items:
+            $ref: "#/components/schemas/Attachment"
         created:
           type: integer
           format: int64
           description: Unix milliseconds.
+    AttachmentKind:
+      type: string
+      description: |
+        The server-classified form of an attachment, decided on bytes. It
+        decides how the content reaches the model.
+      enum:
+        - text
+        - image
+        - pdf
+        - directory
+        - binary
+    Attachment:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - filename
+        - mime
+        - size
+        - sha256
+        - kind
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        filename:
+          type: string
+          description: Sanitized display name; never a path.
+        mime:
+          type: string
+          description: The MIME type assigned by server-side classification.
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Stored size in bytes.
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Lowercase hex digest of the stored blob.
+        kind:
+          $ref: "#/components/schemas/AttachmentKind"
+        width:
+          type: integer
+          format: int32
+          description: Pixel width, for image attachments.
+        height:
+          type: integer
+          format: int32
+          description: Pixel height, for image attachments.
+    AttachmentRef:
+      type: object
+      additionalProperties: true
+      required:
+        - attachmentID
+      properties:
+        attachmentID:
+          $ref: "#/components/schemas/ID"
+    CreateAttachmentListingRequest:
+      type: object
+      required:
+        - sessionID
+        - path
+      properties:
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        path:
+          type: string
+          minLength: 1
+          description: A directory path resolved against the session directory and jailed to a trusted root.
     InboxItem:
       type: object
       additionalProperties: true

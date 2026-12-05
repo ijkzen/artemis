@@ -31,17 +31,20 @@ type EventInput struct {
 	Data    []byte
 }
 
-// Message is one conversation message, projected from the log.
+// Message is one conversation message, projected from the log. Attachments
+// are the prompt parts that reference stored attachment metadata; the bytes
+// never enter the log.
 type Message struct {
-	ID        string
-	SessionID string
-	Role      protocol.MessageRole
-	Text      string
-	Status    protocol.MessageStatus
-	Step      int64
-	Usage     *protocol.UsageData
-	CreatedMs int64
-	UpdatedMs int64
+	ID          string
+	SessionID   string
+	Role        protocol.MessageRole
+	Text        string
+	Status      protocol.MessageStatus
+	Step        int64
+	Usage       *protocol.UsageData
+	Attachments []Attachment
+	CreatedMs   int64
+	UpdatedMs   int64
 }
 
 // InboxItem is one admitted prompt, projected from the log. ID and MessageID
@@ -115,16 +118,28 @@ func (s *Store) AppendBatch(ctx context.Context, sessionID string, inputs ...Eve
 	return events, nil
 }
 
+// Prompt is one user prompt to admit. ClientID is optional and makes the
+// admission idempotent; AttachmentIDs name attachments already uploaded for
+// the same session, in part order.
+type Prompt struct {
+	ClientID      string
+	Text          string
+	Delivery      protocol.InboxDelivery
+	AttachmentIDs []string
+}
+
 // AdmitPrompt admits a user prompt into the session's durable inbox and
 // returns the user message and its inbox item. A non-empty clientID makes the
 // call idempotent within the session: a repeated call with the same ID returns
 // the stored message and item. Reusing it for another session or content type
 // returns ErrIDConflict. An open inbox at inboxLimit returns ErrInboxFull; a
 // non-positive limit means no cap.
-func (s *Store) AdmitPrompt(ctx context.Context, sessionID, clientID, text string, delivery protocol.InboxDelivery, inboxLimit int) (*Message, *InboxItem, error) {
+func (s *Store) AdmitPrompt(ctx context.Context, sessionID string, prompt Prompt, inboxLimit int) (*Message, *InboxItem, error) {
+	delivery := prompt.Delivery
 	if delivery != protocol.InboxDeliverySteer && delivery != protocol.InboxDeliveryQueue {
 		return nil, nil, fmt.Errorf("state: admit prompt: unknown delivery %q", delivery)
 	}
+	clientID := prompt.ClientID
 	if clientID != "" && !protocol.ValidID(clientID) {
 		return nil, nil, fmt.Errorf("%w: %q is not a prefixed ID", ErrIDConflict, clientID)
 	}
@@ -150,6 +165,11 @@ func (s *Store) AdmitPrompt(ctx context.Context, sessionID, clientID, text strin
 				if err != nil {
 					return fmt.Errorf("%w: %s names a message with no inbox item", ErrIDConflict, clientID)
 				}
+				attachments, err := readMessageAttachments(ctx, w.tx, sessionID, clientID)
+				if err != nil {
+					return err
+				}
+				existing.Attachments = attachments
 				message, item = *existing, *existingItem
 				return nil
 			case !errors.Is(err, ErrNotFound):
@@ -167,14 +187,20 @@ func (s *Store) AdmitPrompt(ctx context.Context, sessionID, clientID, text strin
 			return fmt.Errorf("%w: %d open items, limit %d", ErrInboxFull, open, inboxLimit)
 		}
 
+		attachments, err := readAttachments(ctx, w.tx, sessionID, prompt.AttachmentIDs)
+		if err != nil {
+			return err
+		}
+
 		id := clientID
 		if id == "" {
 			id = protocol.NewID(protocol.PrefixMessage)
 		}
 		created, err := json.Marshal(protocol.MessageCreatedData{
-			MessageID: id,
-			Role:      protocol.MessageRoleUser,
-			Text:      text,
+			MessageID:   id,
+			Role:        protocol.MessageRoleUser,
+			Text:        prompt.Text,
+			Attachments: attachmentData(attachments),
 		})
 		if err != nil {
 			return fmt.Errorf("state: encode message.created: %w", err)
@@ -202,6 +228,7 @@ func (s *Store) AdmitPrompt(ctx context.Context, sessionID, clientID, text strin
 		if err != nil {
 			return err
 		}
+		stored.Attachments = attachments
 		storedItem, err := readInboxItem(ctx, w.tx, id)
 		if err != nil {
 			return err
@@ -248,9 +275,26 @@ func (s *Store) GetInboxItem(ctx context.Context, id string) (*InboxItem, error)
 	return scanInboxItem(s.Read.QueryRowContext(ctx, inboxSelect+` WHERE id = ?`, id))
 }
 
-// ListMessages returns every message of the session, oldest first.
+// ListMessages returns every message of the session, oldest first, with its
+// attachment metadata.
 func (s *Store) ListMessages(ctx context.Context, sessionID string) ([]Message, error) {
-	rows, err := s.Read.QueryContext(ctx, messageSelect+`
+	messages, err := listMessages(ctx, s.Read, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	attachments, err := messageAttachments(ctx, s.Read, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	attachMessages(messages, attachments)
+	return messages, nil
+}
+
+// listMessages reads the message rows without their attachments.
+func listMessages(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, sessionID string) ([]Message, error) {
+	rows, err := q.QueryContext(ctx, messageSelect+`
 		WHERE session_id = ? ORDER BY created_ms, id`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("state: list messages: %w", err)
@@ -259,9 +303,25 @@ func (s *Store) ListMessages(ctx context.Context, sessionID string) ([]Message, 
 	return scanMessages(rows)
 }
 
-// GetMessage returns one message by ID.
+// attachMessages assigns each message the attachments keyed by its ID.
+func attachMessages(messages []Message, attachments map[string][]Attachment) {
+	for i := range messages {
+		messages[i].Attachments = attachments[messages[i].ID]
+	}
+}
+
+// GetMessage returns one message by ID, with its attachment metadata.
 func (s *Store) GetMessage(ctx context.Context, id string) (*Message, error) {
-	return readMessage(ctx, s.Read, id)
+	message, err := readMessage(ctx, s.Read, id)
+	if err != nil {
+		return nil, err
+	}
+	attachments, err := readMessageAttachments(ctx, s.Read, message.SessionID, message.ID)
+	if err != nil {
+		return nil, err
+	}
+	message.Attachments = attachments
+	return message, nil
 }
 
 // LatestExecution returns the session's newest execution, running or ended.
@@ -307,6 +367,11 @@ func (s *Store) SessionState(ctx context.Context, sessionID string) (*SessionSta
 	if err != nil {
 		return nil, err
 	}
+	attachments, err := messageAttachments(ctx, tx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	attachMessages(out.Messages, attachments)
 
 	inboxRows, err := tx.QueryContext(ctx, inboxSelect+`
 		WHERE session_id = ? AND state != 'consumed'

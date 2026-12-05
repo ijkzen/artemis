@@ -188,6 +188,28 @@ func trimTrailingSlashes(u *url.URL) {
 
 // Invoker invokes operations described by OpenAPI v3 specification.
 type Invoker interface {
+	// CreateAttachment invokes createAttachment operation.
+	//
+	// A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
+	// content by its bytes — text, image, PDF, or binary — never by the filename or the declared type,
+	// stores it by content, and returns its durable metadata. A stream above 20 MiB is refused; a refused
+	// upload leaves no stored blob.
+	//
+	// A UTF-8 text stream, or a UTF-16 stream with a BOM that is transcoded to UTF-8, is stored as `text`.
+	// Identical bytes are stored once. Errors: `404 session_not_found`, `413 payload_too_large`,
+	// `400 invalid_body`.
+	//
+	// POST /api/v1/attachments
+	CreateAttachment(ctx context.Context, request *CreateAttachmentReq) (*Attachment, error)
+	// CreateAttachmentListing invokes createAttachmentListing operation.
+	//
+	// Browses one directory inside the session's trusted roots and stores its immediate entries as a
+	// `text/markdown` attachment named `<dir>.listing.md`. Entries are not followed and `..` is never
+	// listed. The listing is capped at 500 entries and 64 KiB. Errors: `404 session_not_found`,
+	// `400 invalid_path`.
+	//
+	// POST /api/v1/attachments/listing
+	CreateAttachmentListing(ctx context.Context, request *CreateAttachmentListingRequest) (*Attachment, error)
 	// CreatePrompt invokes createPrompt operation.
 	//
 	// Admits a user prompt as a durable inbox item. `delivery: steer` is consumed at the next step
@@ -197,8 +219,9 @@ type Invoker interface {
 	//
 	// A client-supplied `id` makes the request idempotent within the session and type: posting the same
 	// `msg_` ID again returns the stored item without admitting it twice. Reusing an ID for a different
-	// session or content type is `409 id_conflict`. Errors: `404 session_not_found`, `409 id_conflict`,
-	// `429 inbox_full`, `503 shutting_down`.
+	// session or content type is `409 id_conflict`. A prompt needs `text` or at least one attachment.
+	// Errors: `404 session_not_found`, `409 id_conflict`, `429 inbox_full`, `503 shutting_down`,
+	// `400 empty_prompt`, `400 too_many_attachments`, `400 invalid_attachment`, `413 payload_too_large`.
 	//
 	// POST /api/v1/sessions/{id}/prompt
 	CreatePrompt(ctx context.Context, request *PromptRequest, params CreatePromptParams) (*Prompt, error)
@@ -218,6 +241,13 @@ type Invoker interface {
 	//
 	// POST /api/v1/workspaces
 	CreateWorkspace(ctx context.Context, request *CreateWorkspaceRequest) (*Workspace, error)
+	// DeleteAttachment invokes deleteAttachment operation.
+	//
+	// Deletes an unreferenced attachment's metadata. An attachment a message or tool result still
+	// references is retained. Errors: `404 attachment_not_found`, `409 attachment_referenced`.
+	//
+	// DELETE /api/v1/attachments/{id}
+	DeleteAttachment(ctx context.Context, params DeleteAttachmentParams) error
 	// DeleteSavedRule invokes deleteSavedRule operation.
 	//
 	// Deleting a saved rule is how it is revoked. Errors: `404 saved_rule_not_found`.
@@ -241,6 +271,14 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/workspaces/{id}
 	DeleteWorkspace(ctx context.Context, params DeleteWorkspaceParams) error
+	// GetAttachment invokes getAttachment operation.
+	//
+	// Serves the stored bytes with the stored MIME type, `Content-Disposition: attachment` with an RFC
+	// 5987 filename, and `X-Content-Type-Options: nosniff`. The blob is addressed by ID; the client never
+	// guesses a path. Errors: `404 attachment_not_found`.
+	//
+	// GET /api/v1/attachments/{id}
+	GetAttachment(ctx context.Context, params GetAttachmentParams) (GetAttachmentRes, error)
 	// GetEvents invokes getEvents operation.
 	//
 	// A Server-Sent Events stream of every event the server publishes while the connection is open, across
@@ -398,6 +436,182 @@ func (c *Client) requestURL(ctx context.Context) *url.URL {
 	return u
 }
 
+// CreateAttachment invokes createAttachment operation.
+//
+// A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
+// content by its bytes — text, image, PDF, or binary — never by the filename or the declared type,
+// stores it by content, and returns its durable metadata. A stream above 20 MiB is refused; a refused
+// upload leaves no stored blob.
+//
+// A UTF-8 text stream, or a UTF-16 stream with a BOM that is transcoded to UTF-8, is stored as `text`.
+// Identical bytes are stored once. Errors: `404 session_not_found`, `413 payload_too_large`,
+// `400 invalid_body`.
+//
+// POST /api/v1/attachments
+func (c *Client) CreateAttachment(ctx context.Context, request *CreateAttachmentReq) (*Attachment, error) {
+	res, err := c.sendCreateAttachment(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendCreateAttachment(ctx context.Context, request *CreateAttachmentReq) (res *Attachment, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("createAttachment"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/attachments"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CreateAttachmentOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/attachments"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateAttachmentRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCreateAttachmentResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreateAttachmentListing invokes createAttachmentListing operation.
+//
+// Browses one directory inside the session's trusted roots and stores its immediate entries as a
+// `text/markdown` attachment named `<dir>.listing.md`. Entries are not followed and `..` is never
+// listed. The listing is capped at 500 entries and 64 KiB. Errors: `404 session_not_found`,
+// `400 invalid_path`.
+//
+// POST /api/v1/attachments/listing
+func (c *Client) CreateAttachmentListing(ctx context.Context, request *CreateAttachmentListingRequest) (*Attachment, error) {
+	res, err := c.sendCreateAttachmentListing(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendCreateAttachmentListing(ctx context.Context, request *CreateAttachmentListingRequest) (res *Attachment, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("createAttachmentListing"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/attachments/listing"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CreateAttachmentListingOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/attachments/listing"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateAttachmentListingRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCreateAttachmentListingResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // CreatePrompt invokes createPrompt operation.
 //
 // Admits a user prompt as a durable inbox item. `delivery: steer` is consumed at the next step
@@ -407,8 +621,9 @@ func (c *Client) requestURL(ctx context.Context) *url.URL {
 //
 // A client-supplied `id` makes the request idempotent within the session and type: posting the same
 // `msg_` ID again returns the stored item without admitting it twice. Reusing an ID for a different
-// session or content type is `409 id_conflict`. Errors: `404 session_not_found`, `409 id_conflict`,
-// `429 inbox_full`, `503 shutting_down`.
+// session or content type is `409 id_conflict`. A prompt needs `text` or at least one attachment.
+// Errors: `404 session_not_found`, `409 id_conflict`, `429 inbox_full`, `503 shutting_down`,
+// `400 empty_prompt`, `400 too_many_attachments`, `400 invalid_attachment`, `413 payload_too_large`.
 //
 // POST /api/v1/sessions/{id}/prompt
 func (c *Client) CreatePrompt(ctx context.Context, request *PromptRequest, params CreatePromptParams) (*Prompt, error) {
@@ -674,6 +889,108 @@ func (c *Client) sendCreateWorkspace(ctx context.Context, request *CreateWorkspa
 
 	stage = "DecodeResponse"
 	result, err := decodeCreateWorkspaceResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// DeleteAttachment invokes deleteAttachment operation.
+//
+// Deletes an unreferenced attachment's metadata. An attachment a message or tool result still
+// references is retained. Errors: `404 attachment_not_found`, `409 attachment_referenced`.
+//
+// DELETE /api/v1/attachments/{id}
+func (c *Client) DeleteAttachment(ctx context.Context, params DeleteAttachmentParams) error {
+	_, err := c.sendDeleteAttachment(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteAttachment(ctx context.Context, params DeleteAttachmentParams) (res *DeleteAttachmentNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deleteAttachment"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/attachments/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeleteAttachmentOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/api/v1/attachments/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeleteAttachmentResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -982,6 +1299,123 @@ func (c *Client) sendDeleteWorkspace(ctx context.Context, params DeleteWorkspace
 
 	stage = "DecodeResponse"
 	result, err := decodeDeleteWorkspaceResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetAttachment invokes getAttachment operation.
+//
+// Serves the stored bytes with the stored MIME type, `Content-Disposition: attachment` with an RFC
+// 5987 filename, and `X-Content-Type-Options: nosniff`. The blob is addressed by ID; the client never
+// guesses a path. Errors: `404 attachment_not_found`.
+//
+// GET /api/v1/attachments/{id}
+func (c *Client) GetAttachment(ctx context.Context, params GetAttachmentParams) (GetAttachmentRes, error) {
+	res, err := c.sendGetAttachment(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetAttachment(ctx context.Context, params GetAttachmentParams) (res GetAttachmentRes, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getAttachment"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/attachments/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetAttachmentOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/api/v1/attachments/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "EncodeHeaderParams"
+	h := uri.NewHeaderEncoder(r.Header)
+	{
+		cfg := uri.HeaderParameterEncodingConfig{
+			Name:    "Accept",
+			Explode: false,
+		}
+		if err := h.EncodeParam(cfg, func(e uri.Encoder) error {
+			return params.Accept.EncodeURI(e)
+		}); err != nil {
+			return res, errors.Wrap(err, "encode header")
+		}
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetAttachmentResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

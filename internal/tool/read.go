@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/ijkzen/artemis/internal/media"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/protocol"
@@ -47,8 +48,9 @@ func (*Read) Name() string { return "read" }
 // Description implements Tool.
 func (*Read) Description() string {
 	return "Read a file or directory. Text files are returned with a line-number " +
-		"prefix; never include that prefix in oldString or newString. offset is a " +
-		"1-based line or directory entry; limit defaults to 2000."
+		"prefix; never include that prefix in oldString or newString. Images and " +
+		"PDFs are returned as attachments; other binary content is refused. offset " +
+		"is a 1-based line or directory entry; limit defaults to 2000."
 }
 
 // InputSchema implements Tool.
@@ -311,18 +313,8 @@ func readFile(ctx context.Context, env *Env, file *os.File, info os.FileInfo, ta
 	}
 	switch kind {
 	case kindText:
-	case kindImage:
-		return nil, &Error{
-			Type:     "binary_file",
-			Message:  fmt.Sprintf("%s is an image; image reads are attachments and are not available in this build.", display),
-			Metadata: pathMetadata(display),
-		}
-	case kindPDF:
-		return nil, &Error{
-			Type:     "binary_file",
-			Message:  fmt.Sprintf("%s is a PDF; PDF reads are attachments and are not available in this build.", display),
-			Metadata: pathMetadata(display),
-		}
+	case kindImage, kindPDF:
+		return readMedia(ctx, env, file, info, target, display, kind)
 	default:
 		return nil, &Error{
 			Type:     "binary_file",
@@ -513,21 +505,14 @@ func directoryResult(display string, start, end int, lines []string, truncated b
 
 // File kinds detected from bytes.
 const (
-	kindText  = "text"
-	kindImage = "image"
-	kindPDF   = "pdf"
+	kindText   = "text"
+	kindImage  = "image"
+	kindPDF    = "pdf"
+	kindBinary = "binary"
 )
 
-var (
-	pngMagic  = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
-	jpegMagic = []byte{0xff, 0xd8, 0xff}
-	gifMagic  = []byte("GIF8")
-	pdfMagic  = []byte("%PDF-")
-	webpMagic = []byte("WEBP")
-)
-
-// detectKind classifies a file from its first bytes and returns a typed
-// refusal for encodings the text reader cannot handle.
+// detectKind classifies a file from its first bytes and returns the kind and a
+// typed refusal for encodings the text reader cannot handle.
 func detectKind(head []byte, display string) (string, *Error) {
 	switch {
 	case bytes.HasPrefix(head, []byte{0x00, 0x00, 0xFE, 0xFF}), // UTF-32 BE
@@ -540,21 +525,74 @@ func detectKind(head []byte, display string) (string, *Error) {
 				"Convert it to UTF-8 before reading it.", display),
 			Metadata: pathMetadata(display),
 		}
-	case bytes.HasPrefix(head, pngMagic), bytes.HasPrefix(head, jpegMagic),
-		bytes.HasPrefix(head, gifMagic):
-		return kindImage, nil
-	case len(head) >= 12 && bytes.HasPrefix(head[8:], webpMagic):
-		return kindImage, nil
-	case bytes.HasPrefix(head, pdfMagic):
-		return kindPDF, nil
 	}
-	if bytes.IndexByte(head, 0) >= 0 {
-		return "binary", nil
+	if info := media.Sniff(head); info.Kind != "" {
+		return string(info.Kind), nil
 	}
-	if !validUTF8Prefix(head) {
-		return "binary", nil
+	if bytes.IndexByte(head, 0) >= 0 || !validUTF8Prefix(head) {
+		return kindBinary, nil
 	}
 	return kindText, nil
+}
+
+// readMedia stores an image or PDF as an attachment and returns its file
+// part. The bytes leave the filesystem once; the model sees a notice and the
+// attachment identity, and the content is lowered at request build.
+func readMedia(ctx context.Context, env *Env, file *os.File, info os.FileInfo, target *pathjail.Target, display, kind string) (*Result, error) {
+	if env.Attachments == nil {
+		return nil, &Error{
+			Type:     "internal_error",
+			Message:  "The read tool has no attachment store.",
+			Metadata: pathMetadata(display),
+		}
+	}
+	if info.Size() > media.MaxUploadBytes {
+		return nil, &Error{
+			Type:     "media_too_large",
+			Message:  fmt.Sprintf("%s is larger than the 20 MiB media limit.", display),
+			Metadata: pathMetadata(display),
+		}
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, readError(display, err)
+	}
+	attachment, err := env.Attachments.StoreAttachment(ctx, AttachmentInput{
+		SessionID: env.SessionID,
+		Filename:  filepath.Base(display),
+		Reader:    file,
+		RefType:   AttachmentRefToolCall,
+		RefID:     env.CallID,
+	})
+	if err != nil {
+		// The runner logs the cause and reports internal_error to the model.
+		return nil, fmt.Errorf("tool: store media attachment: %w", err)
+	}
+
+	env.Tracker.Record(env.SessionID, target.Canonical, info)
+
+	notice := "Image read successfully: " + display
+	if kind == kindPDF {
+		notice = "PDF read successfully: " + display
+	}
+	metadata := map[string]any{
+		"path":         display,
+		"kind":         kind,
+		"mime":         attachment.MIME,
+		"size":         attachment.Size,
+		"sha256":       attachment.SHA256,
+		"attachmentID": attachment.ID,
+	}
+	raw, err := json.Marshal(metadata)
+	if err != nil {
+		return nil, &Error{Type: "internal_error", Message: "The read tool could not encode its metadata."}
+	}
+	return &Result{
+		Content: []protocol.ToolContentPart{
+			{Type: "text", Text: notice},
+			{Type: "file", AttachmentID: attachment.ID, MIME: attachment.MIME, Name: attachment.Filename},
+		},
+		Metadata: raw,
+	}, nil
 }
 
 // validUTF8Prefix reports whether b is valid UTF-8, allowing a single

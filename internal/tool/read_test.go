@@ -1,16 +1,21 @@
 package tool_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/ijkzen/artemis/internal/media"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/tool"
@@ -287,8 +292,7 @@ func TestReadRefusesBinaryAndUnsupportedEncoding(t *testing.T) {
 		{"nul.bin", []byte("hello\x00world"), "binary_file"},
 		{"latin1.txt", []byte{'c', 'a', 'f', 0xe9, '\n'}, "binary_file"},
 		{"utf16.txt", []byte{0xff, 0xfe, 'h', 0, 'i', 0}, "unsupported_encoding"},
-		{"image.png", append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, make([]byte, 16)...), "binary_file"},
-		{"doc.pdf", []byte("%PDF-1.7\n"), "binary_file"},
+		{"blob.dat", append([]byte{0x00, 0x01, 0x02, 0x03}, make([]byte, 16)...), "binary_file"},
 	}
 	for _, tc := range cases {
 		if err := os.WriteFile(filepath.Join(root, tc.name), tc.content, 0o600); err != nil {
@@ -581,5 +585,159 @@ func TestReadEmptyDirectoryReportsOffsetOne(t *testing.T) {
 	}
 	if metadata.Offset != 1 {
 		t.Errorf("offset = %d, want 1", metadata.Offset)
+	}
+}
+
+// fakeAttachmentStore records stored media and returns metadata without a
+// blob store.
+type fakeAttachmentStore struct {
+	inputs  []tool.AttachmentInput
+	content [][]byte
+	err     error
+}
+
+func (f *fakeAttachmentStore) StoreAttachment(_ context.Context, in tool.AttachmentInput) (*tool.Attachment, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	data, err := io.ReadAll(in.Reader)
+	if err != nil {
+		return nil, err
+	}
+	f.inputs = append(f.inputs, in)
+	f.content = append(f.content, data)
+	info := media.Sniff(data)
+	return &tool.Attachment{
+		ID:       "att_0192f3a0-7b1c-7d2e-8f3a-123456789abc",
+		Filename: in.Filename,
+		MIME:     info.MIME,
+		Kind:     string(info.Kind),
+		Size:     int64(len(data)),
+		SHA256:   strings.Repeat("ab", 32),
+	}, nil
+}
+
+// pngBytes returns a real 2x2 PNG, which the image decoder can classify.
+func pngBytes(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	for i := range img.Pix {
+		img.Pix[i] = 0x80
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode PNG: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestReadImageStoresAnAttachment(t *testing.T) {
+	t.Parallel()
+
+	env, root := newEnv(t)
+	store := &fakeAttachmentStore{}
+	env.Attachments = store
+	data := pngBytes(t)
+	writeFile(t, root, "assets/logo.png", string(data))
+
+	result, failure := run(t, env, `{"path":"assets/logo.png"}`)
+	if failure != nil {
+		t.Fatalf("read failed: %+v", failure)
+	}
+	if len(result.Content) != 2 {
+		t.Fatalf("content parts = %d, want a notice and a file part", len(result.Content))
+	}
+	if got := result.Content[0].Text; got != "Image read successfully: assets/logo.png" {
+		t.Errorf("notice = %q", got)
+	}
+	file := result.Content[1]
+	if file.Type != "file" || file.AttachmentID == "" || file.MIME != "image/png" || file.Name != "logo.png" {
+		t.Errorf("file part = %+v", file)
+	}
+	if len(store.inputs) != 1 {
+		t.Fatalf("stored attachments = %d, want 1", len(store.inputs))
+	}
+	stored := store.inputs[0]
+	if stored.SessionID != "ses_1" || stored.Filename != "logo.png" {
+		t.Errorf("stored input = %+v", stored)
+	}
+	if stored.RefType != tool.AttachmentRefToolCall || stored.RefID != "call_1" {
+		t.Errorf("attachment owner = %q/%q, want tool_call/call_1", stored.RefType, stored.RefID)
+	}
+	if !bytes.Equal(store.content[0], data) {
+		t.Errorf("stored bytes differ from the file")
+	}
+
+	var metadata struct {
+		Kind         string `json:"kind"`
+		MIME         string `json:"mime"`
+		SHA256       string `json:"sha256"`
+		AttachmentID string `json:"attachmentID"`
+	}
+	if err := json.Unmarshal(result.Metadata, &metadata); err != nil {
+		t.Fatalf("metadata: %v", err)
+	}
+	if metadata.Kind != "image" || metadata.MIME != "image/png" ||
+		metadata.SHA256 == "" || metadata.AttachmentID != file.AttachmentID {
+		t.Errorf("metadata = %+v", metadata)
+	}
+}
+
+func TestReadPDFStoresAnAttachment(t *testing.T) {
+	t.Parallel()
+
+	env, root := newEnv(t)
+	store := &fakeAttachmentStore{}
+	env.Attachments = store
+	writeFile(t, root, "docs/spec.pdf", "%PDF-1.7\nbody\n")
+
+	result, failure := run(t, env, `{"path":"docs/spec.pdf"}`)
+	if failure != nil {
+		t.Fatalf("read failed: %+v", failure)
+	}
+	if got := resultText(t, result); got != "PDF read successfully: docs/spec.pdf" {
+		t.Errorf("notice = %q", got)
+	}
+	if len(result.Content) != 2 || result.Content[1].Type != "file" || result.Content[1].MIME != "application/pdf" {
+		t.Errorf("content = %+v", result.Content)
+	}
+	if len(store.inputs) != 1 || store.inputs[0].Filename != "spec.pdf" {
+		t.Errorf("stored = %+v", store.inputs)
+	}
+}
+
+func TestReadMediaOverTheLimitIsRefused(t *testing.T) {
+	t.Parallel()
+
+	env, root := newEnv(t)
+	env.Attachments = &fakeAttachmentStore{}
+	path := filepath.Join(root, "huge.png")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := file.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := file.Truncate(media.MaxUploadBytes + 1); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+	_ = file.Close()
+
+	_, failure := run(t, env, `{"path":"huge.png"}`)
+	if failure == nil || failure.Type != "media_too_large" {
+		t.Fatalf("failure = %+v, want media_too_large", failure)
+	}
+}
+
+func TestReadMediaWithoutAStoreFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	env, root := newEnv(t)
+	writeFile(t, root, "logo.png", string(pngBytes(t)))
+
+	_, failure := run(t, env, `{"path":"logo.png"}`)
+	if failure == nil || failure.Type != "internal_error" {
+		t.Fatalf("failure = %+v, want internal_error", failure)
 	}
 }

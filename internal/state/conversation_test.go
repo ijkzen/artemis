@@ -25,7 +25,8 @@ func eventInput(t *testing.T, eventType string, data protocol.EventData) state.E
 // admitPrompt admits a prompt with the default inbox limit.
 func admitPrompt(t *testing.T, store *state.Store, sessionID, clientID, text string, delivery protocol.InboxDelivery) (*state.Message, *state.InboxItem) {
 	t.Helper()
-	message, item, err := store.AdmitPrompt(context.Background(), sessionID, clientID, text, delivery, state.DefaultInboxLimit)
+	message, item, err := store.AdmitPrompt(context.Background(), sessionID,
+		state.Prompt{ClientID: clientID, Text: text, Delivery: delivery}, state.DefaultInboxLimit)
 	if err != nil {
 		t.Fatalf("AdmitPrompt: %v", err)
 	}
@@ -104,8 +105,9 @@ func TestAdmitPromptIsIdempotentWithinTheSession(t *testing.T) {
 	}
 
 	// The same ID in another session is a different type of reuse.
-	_, _, err := store.AdmitPrompt(context.Background(), elsewhere.ID, clientID, "elsewhere",
-		protocol.InboxDeliveryQueue, state.DefaultInboxLimit)
+	_, _, err := store.AdmitPrompt(context.Background(), elsewhere.ID,
+		state.Prompt{ClientID: clientID, Text: "elsewhere", Delivery: protocol.InboxDeliveryQueue},
+		state.DefaultInboxLimit)
 	if !errors.Is(err, state.ErrIDConflict) {
 		t.Errorf("cross-session reuse = %v, want ErrIDConflict", err)
 	}
@@ -114,8 +116,10 @@ func TestAdmitPromptIsIdempotentWithinTheSession(t *testing.T) {
 	}
 
 	// A client-supplied ID of the wrong type is refused before any write.
-	_, _, err = store.AdmitPrompt(context.Background(), session.ID, protocol.NewID(protocol.PrefixEvent),
-		"wrong type", protocol.InboxDeliveryQueue, state.DefaultInboxLimit)
+	_, _, err = store.AdmitPrompt(context.Background(), session.ID,
+		state.Prompt{ClientID: protocol.NewID(protocol.PrefixEvent), Text: "wrong type",
+			Delivery: protocol.InboxDeliveryQueue},
+		state.DefaultInboxLimit)
 	if !errors.Is(err, state.ErrIDConflict) {
 		t.Errorf("wrong-type ID = %v, want ErrIDConflict", err)
 	}
@@ -128,12 +132,12 @@ func TestAdmitPromptHonoursTheInboxLimit(t *testing.T) {
 	workspace := registerDir(t, store)
 	session := createSession(t, store, workspace.ID, "")
 
-	if _, _, err := store.AdmitPrompt(context.Background(), session.ID, "", "one",
-		protocol.InboxDeliveryQueue, 1); err != nil {
+	if _, _, err := store.AdmitPrompt(context.Background(), session.ID,
+		state.Prompt{Text: "one", Delivery: protocol.InboxDeliveryQueue}, 1); err != nil {
 		t.Fatalf("first AdmitPrompt: %v", err)
 	}
-	_, _, err := store.AdmitPrompt(context.Background(), session.ID, "", "two",
-		protocol.InboxDeliveryQueue, 1)
+	_, _, err := store.AdmitPrompt(context.Background(), session.ID,
+		state.Prompt{Text: "two", Delivery: protocol.InboxDeliveryQueue}, 1)
 	if !errors.Is(err, state.ErrInboxFull) {
 		t.Errorf("over-limit admission = %v, want ErrInboxFull", err)
 	}

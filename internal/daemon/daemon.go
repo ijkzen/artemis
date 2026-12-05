@@ -17,6 +17,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/auth"
+	"github.com/ijkzen/artemis/internal/media"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
@@ -33,8 +34,26 @@ const shutdownTimeout = 10 * time.Second
 // exists, so the managed desktop child can find its endpoint and pin.
 const discoveryFile = "server.json"
 
-// maxRequestBytes bounds a request body. A larger body is refused with 413.
+// maxRequestBytes bounds a JSON request body. A larger body is refused with 413.
 const maxRequestBytes = 1 << 20 // 1 MiB
+
+// maxUploadRequestBytes bounds the attachment multipart body: one 20 MiB file
+// plus multipart framing.
+const maxUploadRequestBytes = media.MaxUploadBytes + (1 << 20)
+
+// bodyLimit applies the JSON body limit to every route except the attachment
+// upload, which has its own larger limit.
+func bodyLimit(next http.Handler) http.Handler {
+	jsonLimit := http.MaxBytesHandler(next, maxRequestBytes)
+	uploadLimit := http.MaxBytesHandler(next, maxUploadRequestBytes)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/attachments" {
+			uploadLimit.ServeHTTP(w, r)
+			return
+		}
+		jsonLimit.ServeHTTP(w, r)
+	})
+}
 
 // Options configures a daemon instance.
 type Options struct {
@@ -183,7 +202,11 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			return store.TouchSavedRules(ctx, ids)
 		},
 	})
-	tools := tool.NewRuntime(tool.Options{Gate: gate, Logger: logger})
+	tools := tool.NewRuntime(tool.Options{
+		Gate:        gate,
+		Logger:      logger,
+		Attachments: attachmentStore{store: store},
+	})
 
 	agentOpts := opts.Agent
 	agentOpts.Logger = logger
@@ -191,11 +214,12 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	agentOpts.CancelPending = gate
 	runtime := agent.New(store, agentOpts)
 
-	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, nil), logger, runtime, gate, recovered))
+	capabilities := []string{protocol.CapabilityAttachments}
+	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered))
 	if err != nil {
 		return nil, fmt.Errorf("daemon: build API handler: %w", err)
 	}
-	handler := token.Middleware(http.MaxBytesHandler(generated, maxRequestBytes))
+	handler := token.Middleware(bodyLimit(generated))
 
 	rootCtx, cancel := context.WithCancel(context.Background())
 	srv := &Server{

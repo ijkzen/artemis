@@ -771,6 +771,7 @@ func TestPromptAdmissionIsIdempotentAndCapped(t *testing.T) {
 	if !errors.As(err, &api) || api.Status != http.StatusTooManyRequests || api.Code != "inbox_full" {
 		t.Errorf("over-cap prompt = %v, want 429 inbox_full", err)
 	}
+	waitFor(t, "the first prompt to reach the provider", func() bool { return models.Calls() == 1 })
 	if got := models.Calls(); got != 1 {
 		t.Errorf("provider calls = %d, want 1", got)
 	}
@@ -958,8 +959,8 @@ func seedOpenFacts(t *testing.T, dir string) protocol.ID {
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
-	_, item, err := store.AdmitPrompt(ctx, session.ID, "", "unfinished",
-		protocol.InboxDeliveryQueue, state.DefaultInboxLimit)
+	_, item, err := store.AdmitPrompt(ctx, session.ID,
+		state.Prompt{Text: "unfinished", Delivery: protocol.InboxDeliveryQueue}, state.DefaultInboxLimit)
 	if err != nil {
 		t.Fatalf("AdmitPrompt: %v", err)
 	}

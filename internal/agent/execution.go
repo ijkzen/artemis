@@ -268,7 +268,7 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 		}
 		return &turnFailure{code: "internal_error", message: "cannot read the tool history"}
 	}
-	request := buildProviderMessages(messages, exchanges)
+	request := r.buildProviderMessages(ctx, messages, exchanges)
 	for {
 		step, err := r.runStep(ctx, sessionID, workspaceID, execution, request)
 		if err != nil {
@@ -300,7 +300,7 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 		})
 		for _, result := range results {
 			request = append(request, provider.Message{
-				Role: provider.RoleTool, ToolCallID: result.CallID, Text: result.Text,
+				Role: provider.RoleTool, ToolCallID: result.CallID, Text: result.Text, Parts: result.Parts,
 			})
 		}
 	}

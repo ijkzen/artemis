@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+
+	ht "github.com/ogen-go/ogen/http"
 
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/protocol"
@@ -224,6 +227,9 @@ type PromptRequest struct {
 	Text string
 	// Delivery steers a running execution or queues for the next one.
 	Delivery protocol.InboxDelivery
+	// Attachments are uploaded attachment IDs to attach in order. At most
+	// eight, 40 MiB total, all uploaded for the same session.
+	Attachments []protocol.ID
 }
 
 // Prompt admits a prompt into the session's durable inbox. Admission always
@@ -235,15 +241,43 @@ func (c *Client) Prompt(ctx context.Context, sessionID protocol.ID, req PromptRe
 	if err != nil {
 		return nil, err
 	}
-	body := &protocol.PromptRequest{Text: req.Text}
+	body := &protocol.PromptRequest{Text: protocol.NewOptString(req.Text)}
 	if req.ID != "" {
 		body.ID = protocol.NewOptID(req.ID)
 	}
 	if req.Delivery != "" {
 		body.Delivery = protocol.NewOptInboxDelivery(req.Delivery)
 	}
+	for _, attachmentID := range req.Attachments {
+		body.Attachments = append(body.Attachments, protocol.AttachmentRef{AttachmentID: attachmentID})
+	}
 	prompt, err := api.CreatePrompt(ctx, body, protocol.CreatePromptParams{ID: sessionID})
 	return prompt, publicError(err)
+}
+
+// UploadAttachment stores content as an attachment of sessionID. The server
+// classifies the bytes; the filename is display metadata only. size may be
+// zero when it is not known in advance.
+func (c *Client) UploadAttachment(ctx context.Context, sessionID protocol.ID, filename string, content io.Reader, size int64) (*protocol.Attachment, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	attachment, err := api.CreateAttachment(ctx, &protocol.CreateAttachmentReq{
+		File:      []ht.MultipartFile{{Name: filename, File: content, Size: size}},
+		SessionID: sessionID,
+	})
+	return attachment, publicError(err)
+}
+
+// DeleteAttachment removes an unreferenced attachment. An attachment still
+// referenced by a message or tool result fails with a 409 APIError.
+func (c *Client) DeleteAttachment(ctx context.Context, id protocol.ID) error {
+	api, err := c.generated()
+	if err != nil {
+		return err
+	}
+	return publicError(api.DeleteAttachment(ctx, protocol.DeleteAttachmentParams{ID: id}))
 }
 
 // Interrupt asks the session's execution to stop. The server acknowledges

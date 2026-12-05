@@ -94,7 +94,21 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 	if h.runtime != nil {
 		limit = h.runtime.InboxLimit()
 	}
-	message, item, err := h.store.AdmitPrompt(ctx, sessionID, clientID, req.Text, delivery, limit)
+	attachmentIDs := make([]string, len(req.Attachments))
+	for i, ref := range req.Attachments {
+		attachmentIDs[i] = string(ref.AttachmentID)
+	}
+	text := req.Text.Or("")
+	if text == "" && len(attachmentIDs) == 0 {
+		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"empty_prompt", "a prompt needs text or at least one attachment")
+	}
+	message, item, err := h.store.AdmitPrompt(ctx, sessionID, state.Prompt{
+		ClientID:      clientID,
+		Text:          text,
+		Delivery:      delivery,
+		AttachmentIDs: attachmentIDs,
+	}, limit)
 	switch {
 	case err == nil:
 	case errors.Is(err, state.ErrIDConflict):
@@ -103,6 +117,15 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 	case errors.Is(err, state.ErrInboxFull):
 		return nil, apierr.New(http.StatusTooManyRequests, apierr.TypeTooManyRequests,
 			"inbox_full", "the session inbox is full")
+	case errors.Is(err, state.ErrTooManyAttachments):
+		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"too_many_attachments", "a message may carry at most 8 attachments")
+	case errors.Is(err, state.ErrMessageAttachmentsTooLarge):
+		return nil, apierr.New(http.StatusRequestEntityTooLarge, apierr.TypePayloadTooLarge,
+			"payload_too_large", "a message may carry at most 40 MiB of attachments")
+	case errors.Is(err, state.ErrInvalidAttachment):
+		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"invalid_attachment", "an attachment is missing or belongs to another session")
 	case errors.Is(err, state.ErrNotFound):
 		return nil, notFound(err, "session_not_found", "session not found")
 	default:
@@ -176,11 +199,12 @@ func toSession(s *state.Session) *protocol.Session {
 
 func toMessage(m *state.Message) *protocol.Message {
 	message := &protocol.Message{
-		ID:      protocol.ID(m.ID),
-		Role:    m.Role,
-		Text:    m.Text,
-		Status:  m.Status,
-		Created: m.CreatedMs,
+		ID:          protocol.ID(m.ID),
+		Role:        m.Role,
+		Text:        m.Text,
+		Status:      m.Status,
+		Attachments: toMessageAttachments(m.Attachments),
+		Created:     m.CreatedMs,
 	}
 	if m.Step != 0 {
 		message.Step = protocol.NewOptInt64(m.Step)

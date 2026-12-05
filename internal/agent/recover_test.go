@@ -62,7 +62,8 @@ func TestRecoverClosesFactsLeftOpenByAPreviousProcess(t *testing.T) {
 
 	ctx := context.Background()
 	store, _, session := openStore(t)
-	_, item, err := store.AdmitPrompt(ctx, session.ID, "", "hello", protocol.InboxDeliveryQueue, state.DefaultInboxLimit)
+	_, item, err := store.AdmitPrompt(ctx, session.ID,
+		state.Prompt{Text: "hello", Delivery: protocol.InboxDeliveryQueue}, state.DefaultInboxLimit)
 	if err != nil {
 		t.Fatalf("AdmitPrompt: %v", err)
 	}

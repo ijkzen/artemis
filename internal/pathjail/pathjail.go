@@ -263,6 +263,9 @@ type DirEntry struct {
 	Name   string
 	IsDir  bool
 	IsLink bool
+	// Size is the entry's own size. A directory's size is filesystem
+	// metadata, not the sum of its entries.
+	Size int64
 }
 
 // ReadDir lists the target directory without following symlink entries. The
@@ -294,11 +297,16 @@ func (t *Target) ReadDir() ([]DirEntry, error) {
 	out := make([]DirEntry, 0, len(entries))
 	for _, entry := range entries {
 		kind := entry.Type()
-		out = append(out, DirEntry{
+		item := DirEntry{
 			Name:   entry.Name(),
 			IsDir:  entry.IsDir(),
 			IsLink: kind&fs.ModeSymlink != 0,
-		})
+		}
+		// Info is best-effort: a vanished entry still lists, without a size.
+		if info, err := entry.Info(); err == nil {
+			item.Size = info.Size()
+		}
+		out = append(out, item)
 	}
 	return out, nil
 }

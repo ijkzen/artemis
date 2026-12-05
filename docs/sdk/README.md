@@ -153,6 +153,39 @@ the provider stream, flushes partial output, and closes the execution with
 or `server_restarted`). A stopped prompt returns to the inbox as pending and
 the session pauses: a new prompt resumes it.
 
+## Attachments
+
+Attachments are uploaded for one session and referenced by a prompt. The
+server classifies them by bytes (text, image, PDF, directory listing, or
+binary), stores identical bytes once, and never sends the bytes to the model
+verbatim: text is inlined within caps, images are normalized, PDFs are lowered
+per provider protocol, and unsupported content becomes a labeled placeholder.
+
+```go
+file, err := os.Open("diagram.png")
+if err != nil {
+	return err
+}
+defer file.Close()
+
+attachment, err := client.UploadAttachment(ctx, session.ID, "diagram.png", file, 0)
+if err != nil {
+	return err // 413 payload_too_large above 20 MiB
+}
+
+_, err = client.Prompt(ctx, session.ID, sdk.PromptRequest{
+	Text:        "What does this diagram show?",
+	Attachments: []protocol.ID{attachment.ID},
+})
+```
+
+A message may carry at most eight attachments and 40 MiB in total, all
+uploaded for the same session. `Message.Attachments` and the prompt response
+carry only metadata; `GET /api/v1/attachments/{id}` serves the bytes with
+`Content-Disposition: attachment` and `nosniff`. `DeleteAttachment` refuses an
+attachment a message or tool result still references. The `read` tool returns
+images and PDFs the same way, so a tool result can deliver media as well.
+
 `Run` submits a prompt, follows the durable log to the terminal execution
 event, and returns the outcome:
 

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sort"
 
@@ -85,10 +86,47 @@ type Tool interface {
 type Env struct {
 	SessionID   string
 	WorkspaceID string
-	Jail        *pathjail.Jail
-	Tracker     *Tracker
+	// CallID is the server-assigned call_ ID of the call being executed.
+	CallID  string
+	Jail    *pathjail.Jail
+	Tracker *Tracker
 	// Locks serializes write and edit per canonical path.
 	Locks *PathLocks
+	// Attachments stores media a tool produces, such as an image or PDF read.
+	Attachments AttachmentStore
+}
+
+// Attachment reference owners.
+const (
+	// AttachmentRefToolCall binds a produced attachment to its tool call.
+	AttachmentRefToolCall = "tool_call"
+)
+
+// AttachmentInput is one attachment a tool produces. The server classifies
+// the bytes; the tool supplies only the display name and the owning call.
+type AttachmentInput struct {
+	SessionID string
+	Filename  string
+	Reader    io.Reader
+	RefType   string
+	RefID     string
+}
+
+// Attachment is the stored metadata a tool reports back.
+type Attachment struct {
+	ID       string
+	Filename string
+	MIME     string
+	Kind     string
+	Size     int64
+	SHA256   string
+}
+
+// AttachmentStore stores media a tool produces. The composition root backs it
+// with the content-addressed attachment store; a nil store makes media reads
+// fail closed.
+type AttachmentStore interface {
+	StoreAttachment(ctx context.Context, in AttachmentInput) (*Attachment, error)
 }
 
 // Authorizer is the permission gate the runtime consults. *permission.Gate
@@ -106,6 +144,9 @@ type Options struct {
 	Logger *slog.Logger
 	// Tools are the available tools. Nil installs the built-in set.
 	Tools []Tool
+	// Attachments stores media a tool produces. Nil makes media reads fail
+	// closed.
+	Attachments AttachmentStore
 }
 
 // Runtime executes tool calls.
@@ -117,6 +158,7 @@ type Runtime struct {
 	log         *slog.Logger
 	tracker     *Tracker
 	locks       *PathLocks
+	attachments AttachmentStore
 }
 
 // NewRuntime returns a runtime with the configured tools.
@@ -128,11 +170,12 @@ func NewRuntime(opts Options) *Runtime {
 		opts.Tools = Builtins()
 	}
 	runtime := &Runtime{
-		tools:   make(map[string]Tool, len(opts.Tools)),
-		gate:    opts.Gate,
-		log:     opts.Logger,
-		tracker: NewTracker(),
-		locks:   NewPathLocks(),
+		tools:       make(map[string]Tool, len(opts.Tools)),
+		gate:        opts.Gate,
+		log:         opts.Logger,
+		tracker:     NewTracker(),
+		locks:       NewPathLocks(),
+		attachments: opts.Attachments,
 	}
 	for _, tool := range opts.Tools {
 		runtime.tools[tool.Name()] = tool
@@ -178,7 +221,7 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	if tool == nil {
 		return nil, newFailure("unknown_tool", fmt.Sprintf("Unknown tool: %s", call.Name))
 	}
-	if env.Tracker == nil || env.Locks == nil {
+	if env.Tracker == nil || env.Locks == nil || env.Attachments == nil {
 		// Fill defaults on a copy: a caller may share one Env across
 		// concurrent calls.
 		filled := *env
@@ -188,8 +231,16 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 		if filled.Locks == nil {
 			filled.Locks = r.locks
 		}
+		if filled.Attachments == nil {
+			filled.Attachments = r.attachments
+		}
 		env = &filled
 	}
+	// The call ID is tool-visible so a produced attachment can name its
+	// owner. It is copied, never mutated on a shared Env.
+	withCall := *env
+	withCall.CallID = call.ID
+	env = &withCall
 
 	plan, err := tool.Prepare(call.Input, env)
 	if err != nil {
