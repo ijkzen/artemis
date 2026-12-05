@@ -2,8 +2,8 @@
 //
 // The agent runtime consumes a Provider and never sees a wire format. The
 // hand-written adapters for OpenAI-compatible Chat, OpenAI Responses, and
-// Anthropic Messages implement this interface in a later ticket; tests use a
-// programmable fake behind the same seam.
+// Anthropic Messages implement this interface; tests use a programmable fake
+// behind the same seam.
 package provider
 
 import (
@@ -11,6 +11,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+)
+
+// Protocol names one wire protocol. A provider has one configured protocol;
+// provider types never cross this package's boundary.
+type Protocol string
+
+// Wire protocols understood by the provider layer.
+const (
+	ProtocolOpenAIChat        Protocol = "openai-chat"
+	ProtocolOpenAIResponses   Protocol = "openai-responses"
+	ProtocolAnthropicMessages Protocol = "anthropic-messages"
 )
 
 // Role is the author of one conversation message.
@@ -25,15 +36,79 @@ const (
 )
 
 // Message is one conversation message sent to the model. A tool result
-// carries ToolCallID; an assistant message may carry the calls of its step.
-// Parts are the message's attachments in order; Text is the message's own
-// text and is sent before them.
+// carries ToolCallID; an assistant message may carry the calls and reasoning
+// artifacts of its step. Parts are the message's attachments in order; Text
+// is the message's own text and is sent before them. Reasoning is assistant
+// reasoning content retained for replay.
 type Message struct {
 	Role       Role
 	Text       string
 	Parts      []ContentPart
 	ToolCalls  []ToolCall
+	Reasoning  []ReasoningPart
 	ToolCallID string
+}
+
+// ReasoningPart is one provider reasoning artifact. Meta is provider-owned
+// replay data; it is preserved, never interpreted by non-provider layers, and
+// replayed only for the exact provider and model that produced it.
+type ReasoningPart struct {
+	Text string
+	Meta *ProviderMeta
+}
+
+// ProviderMeta is the opaque provider-owned data attached to a reasoning or
+// tool-call content part so a later request can replay it. Non-provider layers
+// treat it as opaque; adapters read only their own protocol's fields.
+//
+// Caps bound stored values: a single value and a whole message. A value over
+// the cap is dropped whole, never truncated, so replay never sends a partial
+// encrypted payload.
+type ProviderMeta struct {
+	ProviderID string   `json:"providerID,omitempty"`
+	ModelID    string   `json:"modelID,omitempty"`
+	Protocol   Protocol `json:"protocol,omitempty"`
+	// Signature is the Anthropic thinking signature.
+	Signature string `json:"signature,omitempty"`
+	// RedactedData is an Anthropic redacted-thinking payload.
+	RedactedData string `json:"redactedData,omitempty"`
+	// ItemID is the OpenAI Responses output-item identifier.
+	ItemID string `json:"itemID,omitempty"`
+	// EncryptedContent is the OpenAI Responses encrypted reasoning payload.
+	EncryptedContent string `json:"encryptedContent,omitempty"`
+}
+
+// Provider metadata caps. A value over MaxProviderMetaValueBytes is dropped;
+// a message whose metadata exceeds MaxProviderMetaMessageBytes is not replayed.
+const (
+	MaxProviderMetaValueBytes   = 2 << 20
+	MaxProviderMetaMessageBytes = 8 << 20
+)
+
+// Matches reports whether the metadata belongs to exactly this provider and
+// model. Replay is gated on it: a switch never reuses foreign reasoning.
+func (m *ProviderMeta) Matches(providerID, modelID string) bool {
+	return m != nil && m.ProviderID == providerID && m.ModelID == modelID
+}
+
+// WithinCaps reports whether every stored value and the total stay under the
+// provider-metadata caps.
+func (m *ProviderMeta) WithinCaps() bool {
+	if m == nil {
+		return true
+	}
+	values := []string{
+		m.ProviderID, m.ModelID, string(m.Protocol), m.Signature,
+		m.RedactedData, m.ItemID, m.EncryptedContent,
+	}
+	total := 0
+	for _, value := range values {
+		if len(value) > MaxProviderMetaValueBytes {
+			return false
+		}
+		total += len(value)
+	}
+	return total <= MaxProviderMetaMessageBytes
 }
 
 // ContentKind is the prepared form of one attachment part.
@@ -71,8 +146,12 @@ type ToolDefinition struct {
 
 // Request is one model request.
 type Request struct {
-	// Model is the resolved model reference.
+	// Model is the resolved model reference. The provider resolver lowers it
+	// to the adapter; adapters receive the wire model ID.
 	Model string
+	// WorkspaceID names the workspace whose configuration resolved the
+	// provider. It lets a shared provider resolve project-scoped providers.
+	WorkspaceID string
 	// System is the static system prefix pinned for the turn. It carries the
 	// agent prompt, instructions, MCP guidance, skill catalog, and environment;
 	// skill bodies and command expansions never enter it.
@@ -81,6 +160,9 @@ type Request struct {
 	Messages []Message
 	// Tools are the tool definitions the model may call, sorted by name.
 	Tools []ToolDefinition
+	// MaxOutputTokens is the fitted output budget. Zero lets the adapter use
+	// its protocol default.
+	MaxOutputTokens int64
 }
 
 // Event is one streamed provider event.
@@ -93,20 +175,36 @@ type TextDelta struct {
 	Text string
 }
 
-// Usage is the normalized token counts reported for one request.
-type Usage struct {
-	InputTokens      int64
-	OutputTokens     int64
-	ReasoningTokens  int64
-	CacheReadTokens  int64
-	CacheWriteTokens int64
+// ReasoningDelta is a chunk of assistant reasoning. Meta is set when the
+// chunk carries provider replay data (a signature or encrypted reasoning) for
+// the artifact being produced.
+type ReasoningDelta struct {
+	Text string
+	Meta *ProviderMeta
 }
 
-// ToolCall is one tool invocation the model emitted.
+// Usage is the normalized token counts reported for one request. Totals and
+// cache subsets follow one shape across protocols: InputTokens includes
+// cached tokens, and OutputTokens includes reasoning tokens. CostUSD is the
+// provider-reported advisory cost when one is present.
+type Usage struct {
+	InputTokens          int64
+	OutputTokens         int64
+	ReasoningTokens      int64
+	CacheReadTokens      int64
+	CacheWriteTokens     int64
+	TotalTokens          int64
+	NonCachedInputTokens int64
+	CostUSD              *float64
+}
+
+// ToolCall is one tool invocation the model emitted. Meta is provider-owned
+// replay data for the call, when the protocol has any.
 type ToolCall struct {
 	ID    string
 	Name  string
 	Input string
+	Meta  *ProviderMeta
 }
 
 // ToolCalls carries the tool calls a step produced. It arrives before Finish.
@@ -120,10 +218,11 @@ type Finish struct {
 	Reason string
 }
 
-func (*TextDelta) providerEvent() {}
-func (*Usage) providerEvent()     {}
-func (*ToolCalls) providerEvent() {}
-func (*Finish) providerEvent()    {}
+func (*TextDelta) providerEvent()      {}
+func (*ReasoningDelta) providerEvent() {}
+func (*Usage) providerEvent()          {}
+func (*ToolCalls) providerEvent()      {}
+func (*Finish) providerEvent()         {}
 
 // Stream is one open provider stream. Next returns events until Finish; a
 // stream that ends without one (io.EOF) is incomplete and retryable. Next
@@ -146,6 +245,7 @@ const (
 	CodeAuth             = "provider_auth"
 	CodeInvalidRequest   = "invalid_request"
 	CodeContextOverflow  = "context_overflow"
+	CodePayload          = "payload_too_large"
 	CodePolicy           = "policy_denied"
 	CodeQuota            = "quota_exceeded"
 	CodeUnsupported      = "unsupported"
@@ -154,11 +254,15 @@ const (
 
 // Error is a typed provider failure. Retryable reports whether the same
 // request can succeed later; RetryAfter carries a server ask, when present.
+// StatusCode and RequestID are provider response metadata; Message is always
+// sanitized and never carries a credential.
 type Error struct {
 	Code       string
 	Message    string
 	Retryable  bool
 	RetryAfter time.Duration
+	StatusCode int
+	RequestID  string
 }
 
 func (e *Error) Error() string {

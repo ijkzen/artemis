@@ -200,14 +200,18 @@ type Auth struct {
 // credential-free loopback provider.
 type Provider struct {
 	ID       string            `json:"-"`
+	Name     string            `json:"name,omitempty"`
 	Protocol string            `json:"protocol,omitempty"`
 	BaseURL  string            `json:"baseURL,omitempty"`
 	Auth     Auth              `json:"auth,omitempty"`
 	Headers  map[string]string `json:"headers,omitempty"`
-	TLS      map[string]any    `json:"tls,omitempty"`
-	Proxy    string            `json:"proxy,omitempty"`
-	Models   map[string]any    `json:"models,omitempty"`
-	Disabled bool              `json:"disabled,omitempty"`
+	// Body is the provider request overlay merged into every request body.
+	Body   map[string]any `json:"body,omitempty"`
+	TLS    map[string]any `json:"tls,omitempty"`
+	Proxy  string         `json:"proxy,omitempty"`
+	Models map[string]any `json:"models,omitempty"`
+	// Disabled removes the provider from resolution.
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // Agent is one agent profile definition from config.

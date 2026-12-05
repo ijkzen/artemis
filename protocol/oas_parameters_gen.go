@@ -3294,6 +3294,93 @@ func decodeListPendingQuestionsParams(args [1]string, argsEscaped bool, r *http.
 	return params, nil
 }
 
+// ListProvidersParams is parameters of listProviders operation.
+type ListProvidersParams struct {
+	// The workspace whose effective providers are read. Absent reads the global config.
+	WorkspaceID OptID `json:",omitempty,omitzero"`
+}
+
+func unpackListProvidersParams(packed middleware.Parameters) (params ListProvidersParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "workspaceID",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.WorkspaceID = v.(OptID)
+		}
+	}
+	return params
+}
+
+func decodeListProvidersParams(args [0]string, argsEscaped bool, r *http.Request) (params ListProvidersParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: workspaceID.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "workspaceID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotWorkspaceIDVal ID
+				if err := func() error {
+					var paramsDotWorkspaceIDValVal string
+					if err := func() error {
+						val, err := d.DecodeValue()
+						if err != nil {
+							return err
+						}
+
+						c, err := conv.ToString(val)
+						if err != nil {
+							return err
+						}
+
+						paramsDotWorkspaceIDValVal = c
+						return nil
+					}(); err != nil {
+						return err
+					}
+					paramsDotWorkspaceIDVal = ID(paramsDotWorkspaceIDValVal)
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.WorkspaceID.SetTo(paramsDotWorkspaceIDVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.WorkspaceID.Get(); ok {
+					if err := func() error {
+						if err := value.Validate(); err != nil {
+							return err
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "workspaceID",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	return params, nil
+}
+
 // ListSavedRulesParams is parameters of listSavedRules operation.
 type ListSavedRulesParams struct {
 	// The workspace whose saved rules are listed.

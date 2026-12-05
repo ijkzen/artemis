@@ -45,6 +45,7 @@ const (
 	ListPTYsOperation                 OperationName = "ListPTYs"
 	ListPendingPermissionsOperation   OperationName = "ListPendingPermissions"
 	ListPendingQuestionsOperation     OperationName = "ListPendingQuestions"
+	ListProvidersOperation            OperationName = "ListProviders"
 	ListSavedRulesOperation           OperationName = "ListSavedRules"
 	ListSessionsOperation             OperationName = "ListSessions"
 	ListWorkspacesOperation           OperationName = "ListWorkspaces"

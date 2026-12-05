@@ -456,11 +456,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 
 		if kind == retry && attempts < r.opts.MaxRetries {
 			attempts++
-			delay := r.opts.RetryDelay(attempts)
-			var providerErr *provider.Error
-			if errors.As(err, &providerErr) && providerErr.RetryAfter > delay {
-				delay = providerErr.RetryAfter
-			}
+			delay := r.retryDelay(attempts, err)
 			if !sleep(ctx, delay) {
 				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
 				return nil, errInterrupted
@@ -508,6 +504,17 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 	return &stepResult{messageID: messageID, calls: calls}, nil
 }
 
+// retryDelay is the wait before attempt: the configured jittered backoff,
+// raised to a provider's Retry-After when that is longer.
+func (r *Runtime) retryDelay(attempt int, err error) time.Duration {
+	delay := r.opts.RetryDelay(attempt)
+	var providerErr *provider.Error
+	if errors.As(err, &providerErr) && providerErr.RetryAfter > delay {
+		delay = providerErr.RetryAfter
+	}
+	return delay
+}
+
 // closeOpenMessage flushes the streaming message before the step ends without a
 // normal completion. A write failure is logged: the step is already ending.
 func (r *Runtime) closeOpenMessage(ctx context.Context, sessionID, messageID, text string, usage *protocol.UsageData) {
@@ -552,6 +559,10 @@ func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messag
 			text.WriteString(event.Text)
 			r.appendStreamingText(sessionID, messageID, event.Text)
 			r.publishDelta(sessionID, workspaceID, messageID, event.Text)
+		case *provider.ReasoningDelta:
+			// Reasoning is normalized for adapters that replay it on a later
+			// request. It is not displayed and does not enter the message text.
+			continue
 		case *provider.Usage:
 			*usage = &protocol.UsageData{
 				InputTokens:      event.InputTokens,

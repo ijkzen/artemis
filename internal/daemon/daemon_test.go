@@ -146,7 +146,7 @@ func TestStartServesTLSHealthAndMeta(t *testing.T) {
 	if meta.Capabilities == nil {
 		t.Error("capabilities is null, want []")
 	}
-	for _, capability := range []string{protocol.CapabilitySnapshots, protocol.CapabilityRevert} {
+	for _, capability := range []string{protocol.CapabilitySnapshots, protocol.CapabilityRevert, protocol.CapabilityProviders} {
 		found := false
 		for _, advertised := range meta.Capabilities {
 			if advertised == capability {

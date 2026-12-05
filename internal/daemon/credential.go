@@ -84,6 +84,9 @@ func (h *Handler) PutCredential(ctx context.Context, req *protocol.CredentialWri
 	if err := h.credentials.Set(ctx, key, secret.New(req.Value)); err != nil {
 		return credentialError(err)
 	}
+	if h.providers != nil {
+		h.providers.Invalidate()
+	}
 	h.security("credential.stored", "credential", key.Name())
 	return nil
 }
@@ -99,6 +102,9 @@ func (h *Handler) DeleteCredential(ctx context.Context, params protocol.DeleteCr
 	}
 	if err := h.credentials.Delete(ctx, key); err != nil {
 		return credentialError(err)
+	}
+	if h.providers != nil {
+		h.providers.Invalidate()
 	}
 	h.security("credential.deleted", "credential", key.Name())
 	return nil

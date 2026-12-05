@@ -17,6 +17,7 @@ import (
 	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/internal/provider/registry"
 	"github.com/ijkzen/artemis/internal/pty"
 	"github.com/ijkzen/artemis/internal/question"
 	"github.com/ijkzen/artemis/internal/state"
@@ -63,6 +64,9 @@ type Handler struct {
 	// contexts resolves the command catalog a prompt's slash command expands
 	// through. Nil disables server-side command expansion.
 	contexts *contextsnapshot.Manager
+	// providers exposes the configured providers and opens their streams.
+	// Nil reports an empty provider list.
+	providers *registry.Registry
 }
 
 // HandlerOption configures optional handler services.
@@ -110,6 +114,11 @@ type CommandOptions struct {
 	// Contexts resolves the command catalog for the session's workspace. Nil
 	// disables slash-command expansion.
 	Contexts *contextsnapshot.Manager
+}
+
+// WithProviders attaches the provider registry that GET /providers reports.
+func WithProviders(providers *registry.Registry) HandlerOption {
+	return func(h *Handler) { h.providers = providers }
 }
 
 // WithCommands attaches the command catalog resolver. A prompt that starts

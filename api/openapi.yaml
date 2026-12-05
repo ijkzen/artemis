@@ -1338,6 +1338,35 @@ paths:
                 $ref: "#/components/schemas/ConfigRevision"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/providers:
+    get:
+      operationId: listProviders
+      summary: List configured model providers
+      description: |
+        Returns the effective providers for the server or one workspace in
+        stable ID order. Credentials, header values, request overlays, TLS
+        material, and proxies are never returned; each entry reports whether
+        the provider is available and why not. Availability requires a
+        supported protocol, an enabled provider, a base URL, and either a
+        resolved credential or an explicit no-auth configuration. Errors:
+        `404 workspace_not_found` when `workspaceID` names no registered
+        workspace.
+      parameters:
+        - name: workspaceID
+          in: query
+          required: false
+          description: The workspace whose effective providers are read. Absent reads the global config.
+          schema:
+            $ref: "#/components/schemas/ID"
+      responses:
+        "200":
+          description: The redacted provider summaries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderList"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/maintenance/projections:
     post:
       operationId: runProjectionMaintenance
@@ -1666,6 +1695,63 @@ components:
           type: integer
           format: int64
           description: Unix milliseconds when the resolution ran.
+    ProviderList:
+      type: object
+      required:
+        - providers
+      properties:
+        providers:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProviderSummary"
+    ProviderSummary:
+      type: object
+      required:
+        - id
+        - name
+        - protocol
+        - baseURL
+        - available
+        - auth
+      properties:
+        id:
+          type: string
+          description: The provider ID used in a `provider/model` reference.
+        name:
+          type: string
+        protocol:
+          type: string
+          description: The configured wire protocol, canonicalized when supported.
+        baseURL:
+          type: string
+        available:
+          type: boolean
+          description: A supported, enabled provider with a base URL and a resolved credential or explicit no-auth.
+        reason:
+          type: string
+          description: Why the provider is unavailable; absent when available.
+        auth:
+          $ref: "#/components/schemas/ProviderAuth"
+    ProviderAuth:
+      type: object
+      required:
+        - type
+        - configured
+      properties:
+        type:
+          type: string
+          description: The configured auth source or scheme, such as `value`, `env`, `store`, or `none`.
+        configured:
+          type: boolean
+          description: A credential resolved from one of the precedence sources.
+        source:
+          type: string
+          description: The winning source, such as `value`, `env`, `catalog`, `store`, or `none`.
+        env:
+          type: array
+          description: Configured auth environment variable names; never values.
+          items:
+            type: string
     ConfigPatch:
       type: object
       additionalProperties: true

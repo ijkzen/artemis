@@ -546,6 +546,16 @@ type Invoker interface {
 	//
 	// GET /api/v1/sessions/{id}/questions
 	ListPendingQuestions(ctx context.Context, params ListPendingQuestionsParams) (*QuestionList, error)
+	// ListProviders invokes listProviders operation.
+	//
+	// Returns the effective providers for the server or one workspace in stable ID order. Credentials,
+	// header values, request overlays, TLS material, and proxies are never returned; each entry reports
+	// whether the provider is available and why not. Availability requires a supported protocol, an
+	// enabled provider, a base URL, and either a resolved credential or an explicit no-auth configuration.
+	// Errors: `404 workspace_not_found` when `workspaceID` names no registered workspace.
+	//
+	// GET /api/v1/providers
+	ListProviders(ctx context.Context, params ListProvidersParams) (*ProviderList, error)
 	// ListSavedRules invokes listSavedRules operation.
 	//
 	// Returns the workspace's durable `always` rules in creation order. Errors: `404 workspace_not_found`.
@@ -5008,6 +5018,114 @@ func (c *Client) sendListPendingQuestions(ctx context.Context, params ListPendin
 
 	stage = "DecodeResponse"
 	result, err := decodeListPendingQuestionsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListProviders invokes listProviders operation.
+//
+// Returns the effective providers for the server or one workspace in stable ID order. Credentials,
+// header values, request overlays, TLS material, and proxies are never returned; each entry reports
+// whether the provider is available and why not. Availability requires a supported protocol, an
+// enabled provider, a base URL, and either a resolved credential or an explicit no-auth configuration.
+// Errors: `404 workspace_not_found` when `workspaceID` names no registered workspace.
+//
+// GET /api/v1/providers
+func (c *Client) ListProviders(ctx context.Context, params ListProvidersParams) (*ProviderList, error) {
+	res, err := c.sendListProviders(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListProviders(ctx context.Context, params ListProvidersParams) (res *ProviderList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listProviders"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/providers"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListProvidersOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/providers"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "workspaceID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "workspaceID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.WorkspaceID.Get(); ok {
+				if unwrapped := string(val); true {
+					return e.EncodeValue(conv.StringToString(unwrapped))
+				}
+				return nil
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListProvidersResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

@@ -6697,6 +6697,158 @@ func (s *PromptRequest) SetAttachments(val []AttachmentRef) {
 	s.Attachments = val
 }
 
+// Ref: #/components/schemas/ProviderAuth
+type ProviderAuth struct {
+	// The configured auth source or scheme, such as `value`, `env`, `store`, or `none`.
+	Type string `json:"type"`
+	// A credential resolved from one of the precedence sources.
+	Configured bool `json:"configured"`
+	// The winning source, such as `value`, `env`, `catalog`, `store`, or `none`.
+	Source OptString `json:"source"`
+	// Configured auth environment variable names; never values.
+	Env []string `json:"env"`
+}
+
+// GetType returns the value of Type.
+func (s *ProviderAuth) GetType() string {
+	return s.Type
+}
+
+// GetConfigured returns the value of Configured.
+func (s *ProviderAuth) GetConfigured() bool {
+	return s.Configured
+}
+
+// GetSource returns the value of Source.
+func (s *ProviderAuth) GetSource() OptString {
+	return s.Source
+}
+
+// GetEnv returns the value of Env.
+func (s *ProviderAuth) GetEnv() []string {
+	return s.Env
+}
+
+// SetType sets the value of Type.
+func (s *ProviderAuth) SetType(val string) {
+	s.Type = val
+}
+
+// SetConfigured sets the value of Configured.
+func (s *ProviderAuth) SetConfigured(val bool) {
+	s.Configured = val
+}
+
+// SetSource sets the value of Source.
+func (s *ProviderAuth) SetSource(val OptString) {
+	s.Source = val
+}
+
+// SetEnv sets the value of Env.
+func (s *ProviderAuth) SetEnv(val []string) {
+	s.Env = val
+}
+
+// Ref: #/components/schemas/ProviderList
+type ProviderList struct {
+	Providers []ProviderSummary `json:"providers"`
+}
+
+// GetProviders returns the value of Providers.
+func (s *ProviderList) GetProviders() []ProviderSummary {
+	return s.Providers
+}
+
+// SetProviders sets the value of Providers.
+func (s *ProviderList) SetProviders(val []ProviderSummary) {
+	s.Providers = val
+}
+
+// Ref: #/components/schemas/ProviderSummary
+type ProviderSummary struct {
+	// The provider ID used in a `provider/model` reference.
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// The configured wire protocol, canonicalized when supported.
+	Protocol string `json:"protocol"`
+	BaseURL  string `json:"baseURL"`
+	// A supported, enabled provider with a base URL and a resolved credential or explicit no-auth.
+	Available bool `json:"available"`
+	// Why the provider is unavailable; absent when available.
+	Reason OptString    `json:"reason"`
+	Auth   ProviderAuth `json:"auth"`
+}
+
+// GetID returns the value of ID.
+func (s *ProviderSummary) GetID() string {
+	return s.ID
+}
+
+// GetName returns the value of Name.
+func (s *ProviderSummary) GetName() string {
+	return s.Name
+}
+
+// GetProtocol returns the value of Protocol.
+func (s *ProviderSummary) GetProtocol() string {
+	return s.Protocol
+}
+
+// GetBaseURL returns the value of BaseURL.
+func (s *ProviderSummary) GetBaseURL() string {
+	return s.BaseURL
+}
+
+// GetAvailable returns the value of Available.
+func (s *ProviderSummary) GetAvailable() bool {
+	return s.Available
+}
+
+// GetReason returns the value of Reason.
+func (s *ProviderSummary) GetReason() OptString {
+	return s.Reason
+}
+
+// GetAuth returns the value of Auth.
+func (s *ProviderSummary) GetAuth() ProviderAuth {
+	return s.Auth
+}
+
+// SetID sets the value of ID.
+func (s *ProviderSummary) SetID(val string) {
+	s.ID = val
+}
+
+// SetName sets the value of Name.
+func (s *ProviderSummary) SetName(val string) {
+	s.Name = val
+}
+
+// SetProtocol sets the value of Protocol.
+func (s *ProviderSummary) SetProtocol(val string) {
+	s.Protocol = val
+}
+
+// SetBaseURL sets the value of BaseURL.
+func (s *ProviderSummary) SetBaseURL(val string) {
+	s.BaseURL = val
+}
+
+// SetAvailable sets the value of Available.
+func (s *ProviderSummary) SetAvailable(val bool) {
+	s.Available = val
+}
+
+// SetReason sets the value of Reason.
+func (s *ProviderSummary) SetReason(val OptString) {
+	s.Reason = val
+}
+
+// SetAuth sets the value of Auth.
+func (s *ProviderSummary) SetAuth(val ProviderAuth) {
+	s.Auth = val
+}
+
 // PutCredentialNoContent is response for PutCredential operation.
 type PutCredentialNoContent struct{}
 

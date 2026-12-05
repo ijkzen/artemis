@@ -35,6 +35,7 @@ const (
 	CapabilitySessionImport  = "sessionImport"
 	CapabilityCredentials    = "credentials"
 	CapabilityConfig         = "config"
+	CapabilityProviders      = "providers"
 	CapabilityMultiWorkspace = "multiWorkspace"
 	CapabilityRelay          = "relay"
 )

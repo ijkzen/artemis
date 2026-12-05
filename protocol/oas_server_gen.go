@@ -366,6 +366,16 @@ type Handler interface {
 	//
 	// GET /api/v1/sessions/{id}/questions
 	ListPendingQuestions(ctx context.Context, params ListPendingQuestionsParams) (*QuestionList, error)
+	// ListProviders implements listProviders operation.
+	//
+	// Returns the effective providers for the server or one workspace in stable ID order. Credentials,
+	// header values, request overlays, TLS material, and proxies are never returned; each entry reports
+	// whether the provider is available and why not. Availability requires a supported protocol, an
+	// enabled provider, a base URL, and either a resolved credential or an explicit no-auth configuration.
+	// Errors: `404 workspace_not_found` when `workspaceID` names no registered workspace.
+	//
+	// GET /api/v1/providers
+	ListProviders(ctx context.Context, params ListProvidersParams) (*ProviderList, error)
 	// ListSavedRules implements listSavedRules operation.
 	//
 	// Returns the workspace's durable `always` rules in creation order. Errors: `404 workspace_not_found`.

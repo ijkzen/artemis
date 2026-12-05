@@ -193,9 +193,14 @@ func decodeProviders(value any, ctx *diagnosticContext) map[string]Provider {
 			continue
 		}
 		provider := Provider{ID: id}
+		provider.Name, _ = asString(entry["name"])
 		provider.Protocol, _ = asString(entry["protocol"])
 		provider.BaseURL, _ = asString(entry["baseURL"])
+		provider.Body = cloneMapOrNil(entry["body"])
 		provider.Proxy, _ = asString(entry["proxy"])
+		if provider.Proxy == "" {
+			provider.Proxy, _ = asString(entry["proxyURL"])
+		}
 		provider.Disabled = decodeDisabled(entry, joinPath("providers", id), ctx)
 		if auth, ok := asMap(entry["auth"]); ok {
 			authType, _ := asString(auth["type"])

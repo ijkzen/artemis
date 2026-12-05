@@ -24,6 +24,7 @@ import (
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/media"
 	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/internal/provider/registry"
 	"github.com/ijkzen/artemis/internal/pty"
 	"github.com/ijkzen/artemis/internal/question"
 	"github.com/ijkzen/artemis/internal/retention"
@@ -299,6 +300,25 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	// pins.
 	watchExistingWorkspaces(ctx, store, configManager, logger)
 
+	// Providers resolve per workspace, so a project-declared loopback provider
+	// and the global providers are both reachable. Adapters are cached by
+	// config revision and credential source.
+	providers := registry.New(registry.Options{
+		Resolve: func(ctx context.Context, workspaceID string) (*config.Resolved, error) {
+			if workspaceID == "" {
+				return configManager.Global(), nil
+			}
+			workspace, err := store.GetWorkspace(ctx, workspaceID)
+			if err != nil {
+				return nil, err
+			}
+			return configManager.Resolve(workspace.Root), nil
+		},
+		Credentials: credentials,
+		Getenv:      os.Getenv,
+		Logger:      logger,
+	})
+
 	// Turn contexts resolve instructions, agent profiles, the permitted skill
 	// catalog, and command definitions from the pinned config revision.
 	urlFetcher := safeurl.New(safeurl.Options{})
@@ -395,6 +415,9 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	agentOpts := opts.Agent
 	agentOpts.Logger = logger
 	agentOpts.Tools = tools
+	if agentOpts.Provider == nil {
+		agentOpts.Provider = providers
+	}
 	agentOpts.ConfigRevision = func(ctx context.Context, workspaceID string) string {
 		workspace, err := store.GetWorkspace(ctx, workspaceID)
 		if err != nil {
@@ -484,11 +507,11 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	if credentials != nil {
 		capabilities = append(capabilities, protocol.CapabilityCredentials)
 	}
-	capabilities = append(capabilities, protocol.CapabilityConfig)
+	capabilities = append(capabilities, protocol.CapabilityConfig, protocol.CapabilityProviders)
 	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
 		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
 		WithQuestions(questions), WithWorktrees(worktrees), WithCredentials(credentials), WithConfig(configManager),
-		WithCommands(CommandOptions{Contexts: turnContexts})))
+		WithProviders(providers), WithCommands(CommandOptions{Contexts: turnContexts})))
 	if err != nil {
 		return nil, fmt.Errorf("daemon: build API handler: %w", err)
 	}
