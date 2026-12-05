@@ -489,6 +489,7 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 	// merges over an existing global provider must not inherit that provider's
 	// credentials while redirecting its base URL.
 	projectProviders := map[string]any{}
+	const projectMarker = "$project"
 	baseProviders, _ := asMap(base["providers"])
 	if providers, ok := asMap(tree["providers"]); ok {
 		for _, id := range sortedKeys(providers) {
@@ -514,6 +515,7 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 					}
 				}
 			}
+			server[projectMarker] = true
 			projectProviders[id] = server
 		}
 	}

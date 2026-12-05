@@ -258,8 +258,13 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 	if _, ok := settings.Providers["remote2"]; ok {
 		t.Error("remote project provider survived")
 	}
-	if _, ok := settings.Providers["local2"]; !ok {
+	if local2, ok := settings.Providers["local2"]; !ok {
 		t.Error("loopback project provider was dropped")
+	} else if !local2.Project {
+		t.Error("the project provider is not marked as project-scoped")
+	}
+	if local, ok := settings.Providers["local"]; ok && local.Project {
+		t.Error("the global provider was marked as project-scoped")
 	}
 	if _, ok := settings.Providers["remote"]; !ok {
 		t.Error("global remote provider was dropped")

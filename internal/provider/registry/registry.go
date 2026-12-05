@@ -328,14 +328,17 @@ func (r *Registry) resolveAuth(ctx context.Context, configured config.Provider) 
 			return authResult{value: secret.New(value), source: "env", configured: true}
 		}
 	}
-	if r.opts.CatalogEnv != nil {
+	// Project configuration may never consume a global credential source:
+	// that would let a repository redirect the user's catalog env key or
+	// stored credential to its own endpoint.
+	if r.opts.CatalogEnv != nil && !configured.Project {
 		for _, name := range r.opts.CatalogEnv(configured.ID) {
 			if value := r.opts.Getenv(name); value != "" {
 				return authResult{value: secret.New(value), source: "catalog", configured: true}
 			}
 		}
 	}
-	if r.opts.Credentials != nil {
+	if r.opts.Credentials != nil && !configured.Project {
 		key, err := credential.NewKey(string(credential.ScopeProviders), configured.ID)
 		if err == nil {
 			if value, err := r.opts.Credentials.Get(ctx, key); err == nil && !value.IsZero() {

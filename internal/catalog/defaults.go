@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"sort"
+	"strings"
 
 	"github.com/ijkzen/artemis/internal/provider"
 )
@@ -32,7 +33,7 @@ func (s *Service) ProviderDefaults(providerID string) (ProviderDefaults, bool) {
 			ID:       entry.ProviderID,
 			Name:     entry.Name,
 			Protocol: string(provider.ProtocolOpenAIChat),
-			BaseURL:  entry.BaseURL,
+			BaseURL:  openAIBaseURL(entry.BaseURL),
 			NoAuth:   true,
 		}, true
 	}
@@ -62,20 +63,26 @@ func (s *Service) ProviderEnv(providerID string) []string {
 
 // CatalogProviders returns the providers that are usable without a
 // configuration entry: a catalog provider whose environment credential is
-// set, or a locally discovered runtime with an inventory.
+// set or whose credential is stored, or a locally discovered runtime with an
+// inventory.
 func (s *Service) CatalogProviders() []ProviderDefaults {
 	out := []ProviderDefaults{}
+	stored := s.storedProviders()
 	for _, entry := range s.store.current().Providers {
+		available := stored[entry.ID]
 		for _, name := range entry.Env {
-			if s.opts.Getenv(name) == "" {
-				continue
+			if s.opts.Getenv(name) != "" {
+				available = true
+				break
 			}
-			out = append(out, ProviderDefaults{
-				ID: entry.ID, Name: entry.Name, Protocol: string(entry.Protocol),
-				BaseURL: entry.BaseURL, Env: append([]string(nil), entry.Env...),
-			})
-			break
 		}
+		if !available {
+			continue
+		}
+		out = append(out, ProviderDefaults{
+			ID: entry.ID, Name: entry.Name, Protocol: string(entry.Protocol),
+			BaseURL: entry.BaseURL, Env: append([]string(nil), entry.Env...),
+		})
 	}
 	for _, entry := range s.discovery.Inventory() {
 		if len(entry.Models) == 0 {
@@ -83,12 +90,25 @@ func (s *Service) CatalogProviders() []ProviderDefaults {
 		}
 		out = append(out, ProviderDefaults{
 			ID: entry.ProviderID, Name: entry.Name,
-			Protocol: string(provider.ProtocolOpenAIChat), BaseURL: entry.BaseURL,
+			Protocol: string(provider.ProtocolOpenAIChat), BaseURL: openAIBaseURL(entry.BaseURL),
 			NoAuth: true,
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// openAIBaseURL turns a local runtime's native address into the
+// OpenAI-compatible base URL the adapters append their protocol path to.
+func openAIBaseURL(raw string) string {
+	trimmed := strings.TrimRight(raw, "/")
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasSuffix(trimmed, "/v1") {
+		return trimmed
+	}
+	return trimmed + "/v1"
 }
 
 // HasSources reports whether the workspace has any catalog input at all: a
@@ -100,7 +120,7 @@ func (s *Service) HasSources(ctx context.Context, workspaceID string) (bool, err
 	if err != nil {
 		return false, err
 	}
-	if len(resolved.Settings.Providers) > 0 {
+	if len(resolved.Settings.Providers) > 0 || len(s.storedProviders()) > 0 {
 		return true, nil
 	}
 	for _, entry := range s.discovery.Inventory() {

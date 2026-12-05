@@ -40,6 +40,12 @@ type Options struct {
 	// Providers reports the provider registry's redacted availability without
 	// a credential. Nil treats every provider as unconfigured.
 	Providers func(ctx context.Context, workspaceID string) ([]Status, error)
+	// Credentialed returns provider IDs with a stored credential. Nil skips
+	// that availability source.
+	Credentialed func() []string
+	// Credential checks one provider's stored credential on demand. Nil
+	// disables the per-provider probe used when resolving an explicit model.
+	Credential func(ctx context.Context, providerID string) (bool, error)
 	// Discovery is the local runtime prober. Nil builds one over the three
 	// loopback defaults.
 	Discovery *Discovery

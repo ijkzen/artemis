@@ -46,6 +46,10 @@ type catalogStore struct {
 	logger *slog.Logger
 	now    func() time.Time
 
+	// trusted is the embedded snapshot, the only source allowed to establish a
+	// provider endpoint or credential-source pin.
+	trusted *Snapshot
+
 	mu           sync.RWMutex
 	snapshot     *Snapshot
 	etag         string
@@ -70,6 +74,7 @@ func newCatalogStore(opts Options) (*catalogStore, error) {
 		logger:   opts.Logger,
 		now:      opts.Now,
 		snapshot: embedded,
+		trusted:  embedded,
 	}
 	if store.url == "" {
 		store.url = DefaultURL
@@ -85,6 +90,10 @@ func newCatalogStore(opts Options) (*catalogStore, error) {
 	}
 	if store.dir != "" {
 		if envelope, cached, err := store.readCache(); err == nil {
+			cached = restrictToTrusted(cached, embedded)
+			if len(cached.Providers) == 0 {
+				cached = embedded
+			}
 			store.snapshot = cached
 			store.etag = envelope.ETag
 			store.lastModified = envelope.LastModified
@@ -182,13 +191,15 @@ func (c *catalogStore) refresh(ctx context.Context) (bool, error) {
 	}
 	newETag, newLastModified := response.Header.Get("ETag"), response.Header.Get("Last-Modified")
 	c.mu.RLock()
-	previous := c.snapshot
 	previousDigest := c.digest
+	trusted := c.trusted
 	c.mu.RUnlock()
-	if previous != nil {
-		// A runtime refresh may update model metadata but cannot change an
-		// established endpoint or credential source without explicit adoption.
-		pinProviders(previous, snapshot)
+	// A runtime refresh may update model metadata for trusted providers but
+	// cannot introduce a provider or change an established endpoint or
+	// credential source.
+	snapshot = restrictToTrusted(snapshot, trusted)
+	if len(snapshot.Providers) == 0 {
+		return false, c.fail(fmt.Errorf("catalog has no trusted provider"), "catalog refresh failed")
 	}
 	digest := sha256.Sum256(body)
 	bodyDigest := hex.EncodeToString(digest[:])
@@ -275,16 +286,22 @@ func (c *catalogStore) writeCache(envelope *cacheEnvelope) error {
 	return os.Rename(name, filepath.Join(dir, cacheFileName))
 }
 
-// pinProviders keeps the first-seen endpoint and environment credential names
-// for every provider the previous snapshot already carried.
-func pinProviders(previous, next *Snapshot) {
-	for id, pinned := range previous.Providers {
-		entry, ok := next.Providers[id]
+// restrictToTrusted keeps only providers the embedded snapshot pins, and takes
+// their endpoint and environment credential names from it. A refresh may
+// update model metadata; it can never establish a new pin.
+func restrictToTrusted(snapshot, trusted *Snapshot) *Snapshot {
+	if snapshot == nil || trusted == nil {
+		return nil
+	}
+	out := &Snapshot{Providers: make(map[string]Provider)}
+	for id, pinned := range trusted.Providers {
+		entry, ok := snapshot.Providers[id]
 		if !ok {
 			continue
 		}
 		entry.BaseURL = pinned.BaseURL
 		entry.Env = append([]string(nil), pinned.Env...)
-		next.Providers[id] = entry
+		out.Providers[id] = entry
 	}
+	return out
 }

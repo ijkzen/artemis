@@ -79,6 +79,15 @@ func (r *Runtime) spawnChild(ctx context.Context, parent *state.Session, req too
 	if err != nil {
 		return nil, fmt.Errorf("agent: create subagent session: %w", err)
 	}
+	if req.Model != "" {
+		childID := child.ID
+		updated, err := r.store.SetSessionOverrideModel(ctx, childID, req.Model)
+		if err != nil {
+			r.discardChild(childID)
+			return nil, fmt.Errorf("agent: set subagent model: %w", err)
+		}
+		child = updated
+	}
 	if _, _, err := r.store.AdmitPrompt(ctx, child.ID, state.Prompt{
 		Text:     req.Prompt,
 		Delivery: protocol.InboxDeliveryQueue,

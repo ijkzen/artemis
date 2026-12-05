@@ -18,7 +18,7 @@ const mergeDiagnosticCode = "model_config_invalid"
 // providers and models are allowed. Availability is decided last from the
 // protocol, the enabled state, and a credential, explicit no-auth, or a
 // discovered local inventory.
-func (s *Service) merged(ctx context.Context, workspaceID string) (map[string]Provider, []Diagnostic, error) {
+func (s *Service) merged(ctx context.Context, workspaceID, probeProvider string) (map[string]Provider, []Diagnostic, error) {
 	resolved, err := s.config(ctx, workspaceID)
 	if err != nil {
 		return nil, nil, err
@@ -31,6 +31,12 @@ func (s *Service) merged(ctx context.Context, workspaceID string) (map[string]Pr
 	diagnostics := mergeConfigProviders(providers, resolved.Settings)
 	discovered := map[string]bool{}
 	s.mergeDiscovery(providers, discovered)
+	stored := s.storedProviders()
+	if probeProvider != "" && !stored[probeProvider] && s.opts.Credential != nil {
+		if ok, err := s.opts.Credential(ctx, probeProvider); err == nil && ok {
+			stored[probeProvider] = true
+		}
+	}
 
 	ids := make([]string, 0, len(providers))
 	for id := range providers {
@@ -40,7 +46,7 @@ func (s *Service) merged(ctx context.Context, workspaceID string) (map[string]Pr
 	for _, id := range ids {
 		entry := providers[id]
 		status, hasStatus := statuses[id]
-		available, reason := s.providerAvailability(entry, status, hasStatus, discovered[id])
+		available, reason := s.providerAvailability(entry, status, hasStatus, discovered[id], stored[id])
 		if entry.Protocol == "" && hasStatus {
 			entry.Protocol = canonicalProtocol(status.Protocol)
 		}
@@ -73,10 +79,22 @@ func (s *Service) merged(ctx context.Context, workspaceID string) (map[string]Pr
 	return providers, diagnostics, nil
 }
 
+// storedProviders returns the provider IDs with a stored credential.
+func (s *Service) storedProviders() map[string]bool {
+	out := map[string]bool{}
+	if s.opts.Credentialed == nil {
+		return out
+	}
+	for _, id := range s.opts.Credentialed() {
+		out[id] = true
+	}
+	return out
+}
+
 // providerAvailability resolves one provider's availability. A registry
 // status wins because it knows the credential source; without one, a local
 // inventory or a catalog env credential makes the provider available.
-func (s *Service) providerAvailability(entry Provider, status Status, hasStatus, discovered bool) (bool, string) {
+func (s *Service) providerAvailability(entry Provider, status Status, hasStatus, discovered, stored bool) (bool, string) {
 	if entry.Disabled || (hasStatus && status.Disabled) {
 		return false, ReasonDisabled
 	}
@@ -89,7 +107,7 @@ func (s *Service) providerAvailability(entry Provider, status Status, hasStatus,
 		}
 		return false, ReasonNotConfigured
 	}
-	if discovered {
+	if discovered || stored {
 		return true, ""
 	}
 	for _, name := range entry.Env {
@@ -397,7 +415,7 @@ func (s *Service) mergeDiscovery(providers map[string]Provider, discovered map[s
 				ID:       entry.ProviderID,
 				Name:     entry.Name,
 				Protocol: provider.ProtocolOpenAIChat,
-				BaseURL:  entry.BaseURL,
+				BaseURL:  openAIBaseURL(entry.BaseURL),
 				Source:   SourceDiscovery,
 				Models:   map[string]Model{},
 			}

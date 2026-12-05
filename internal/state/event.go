@@ -181,14 +181,22 @@ func projectSessionModelChanged(ctx context.Context, tx *sql.Tx, e *Event) error
 	if err != nil {
 		return err
 	}
+	changed := data.(*protocol.SessionModelChangedData)
 	result, err := tx.ExecContext(ctx,
-		`UPDATE sessions SET model = ?, updated_ms = ? WHERE id = ?`,
-		data.(*protocol.SessionModelChangedData).Model, e.CreatedMs, e.SessionID,
+		`UPDATE sessions SET model = ?, model_override = ?, updated_ms = ? WHERE id = ?`,
+		changed.Model, boolInt(changed.Override), e.CreatedMs, e.SessionID,
 	)
 	if err != nil {
 		return err
 	}
 	return requireRow(result, e.SessionID)
+}
+
+func boolInt(value bool) int64 {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 func projectSessionDeleted(ctx context.Context, tx *sql.Tx, e *Event) error {

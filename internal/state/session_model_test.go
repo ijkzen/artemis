@@ -56,3 +56,61 @@ func TestSessionModelSelectionIsDurable(t *testing.T) {
 		t.Errorf("projection drift after a model change: %+v", report.Drift)
 	}
 }
+
+// TestForkKeepsTheSessionModelSelection proves a fork copies the durable
+// selection instead of failing on the model.changed event.
+func TestForkKeepsTheSessionModelSelection(t *testing.T) {
+	t.Parallel()
+
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "Source")
+	if _, err := store.SetSessionModel(context.Background(), session.ID, "anthropic/claude-sonnet-5#high"); err != nil {
+		t.Fatalf("SetSessionModel: %v", err)
+	}
+	fork, err := store.ForkSession(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	if fork.Model != "anthropic/claude-sonnet-5#high" {
+		t.Errorf("fork model = %q, want the copied selection", fork.Model)
+	}
+	events := readLog(t, store, fork.ID, 0)
+	found := false
+	for _, event := range events {
+		if event.Type == protocol.EventSessionModelChanged {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("the fork log is missing session.model.changed")
+	}
+}
+
+// TestSessionModelOverrideIsDurableAndForks proves a subagent override keeps
+// its higher precedence through a restart and a fork.
+func TestSessionModelOverrideIsDurableAndForks(t *testing.T) {
+	t.Parallel()
+
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "Child")
+	updated, err := store.SetSessionOverrideModel(context.Background(), session.ID, "p/child#fast")
+	if err != nil {
+		t.Fatalf("SetSessionOverrideModel: %v", err)
+	}
+	if updated.Model != "p/child#fast" || !updated.ModelOverride {
+		t.Errorf("session = %+v, want the override selection", updated)
+	}
+	report, err := store.CheckProjections(context.Background(), state.ProjectionTarget{SessionID: session.ID})
+	if err != nil || !report.Clean {
+		t.Fatalf("CheckProjections = %+v (%v), want clean", report, err)
+	}
+	fork, err := store.ForkSession(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	if fork.Model != "p/child#fast" || !fork.ModelOverride {
+		t.Errorf("fork = %+v, want the copied override", fork)
+	}
+}

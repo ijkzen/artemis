@@ -210,6 +210,10 @@ type Provider struct {
 	TLS    map[string]any `json:"tls,omitempty"`
 	Proxy  string         `json:"proxy,omitempty"`
 	Models map[string]any `json:"models,omitempty"`
+	// Project marks a provider contributed by project config. Such a provider
+	// may not consume global credentials, including catalog env names and the
+	// credential store; it must declare auth type none to be available.
+	Project bool `json:"-"`
 	// Disabled removes the provider from resolution.
 	Disabled bool `json:"disabled,omitempty"`
 }

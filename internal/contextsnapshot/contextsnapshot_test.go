@@ -401,3 +401,37 @@ func TestModelResolverAppliesSelectionAndPinsLimits(t *testing.T) {
 		t.Errorf("snapshot = %+v, want the resolved selection and limits", snapshot)
 	}
 }
+
+// TestSubagentModelOverrideOutranksTheAgentProfile proves a subagent's
+// override reaches the resolver's highest-precedence slot.
+func TestSubagentModelOverrideOutranksTheAgentProfile(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	if _, err := f.store.SetSessionOverrideModel(context.Background(), f.session.ID, "p/child#fast"); err != nil {
+		t.Fatalf("SetSessionOverrideModel: %v", err)
+	}
+	var requested contextsnapshot.ModelRequest
+	manager := contextsnapshot.New(contextsnapshot.Options{
+		Store:      f.store,
+		Config:     f.config,
+		Home:       f.home,
+		ConfigHome: f.configHome,
+		ModelResolver: func(_ context.Context, req contextsnapshot.ModelRequest) (contextsnapshot.ModelSelection, error) {
+			requested = req
+			return contextsnapshot.ModelSelection{Model: req.Override}, nil
+		},
+	})
+	snapshot, err := manager.Resolve(context.Background(), contextsnapshot.ResolveRequest{
+		SessionID: f.session.ID, WorkspaceID: f.workspace.ID,
+	})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if requested.Override != "p/child#fast" {
+		t.Errorf("override = %q, want the subagent selection", requested.Override)
+	}
+	if snapshot.Model != "p/child#fast" {
+		t.Errorf("snapshot model = %q, want the override", snapshot.Model)
+	}
+}

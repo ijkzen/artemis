@@ -193,6 +193,9 @@ type SessionMovedData struct {
 // the exact provider/model#variant selection.
 type SessionModelChangedData struct {
 	Model string `json:"model"`
+	// Override marks a subagent-level selection that outranks the agent
+	// profile, unlike a normal session selection.
+	Override bool `json:"override,omitempty"`
 }
 
 // MessageAttachmentData is one attachment referenced by a user message. It

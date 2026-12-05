@@ -198,14 +198,20 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 	}
 	agent, agentDiagnostics := selectAgent(set, agentID, settings.DefaultAgent)
 	model := modelFor(agent, settings)
-	if hasCommand && command.Model != "" {
-		model = command.Model
+	override := commandModel(command, hasCommand)
+	if override == "" && session.ModelOverride {
+		// A subagent spawn carries an override that outranks the inherited
+		// agent profile.
+		override = session.Model
+	}
+	if override != "" {
+		model = override
 	}
 	var contextWindow, outputLimit int64
 	if m.opts.ModelResolver != nil {
 		selection, err := m.opts.ModelResolver(ctx, ModelRequest{
 			WorkspaceID:  req.WorkspaceID,
-			Override:     commandModel(command, hasCommand),
+			Override:     override,
 			AgentModel:   agent.Model,
 			SessionModel: session.Model,
 			DefaultModel: settings.Model,

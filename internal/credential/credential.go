@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
+	"sync"
 
 	"github.com/ijkzen/artemis/internal/secret"
 	"github.com/ijkzen/artemis/internal/state"
@@ -144,6 +146,9 @@ type Options struct {
 type Store struct {
 	backend Backend
 	name    string
+
+	mu    sync.Mutex
+	known map[Scope]map[string]bool
 }
 
 // Backend is the storage behind a Store.
@@ -196,7 +201,7 @@ func ready(backend Backend, name string, logger *slog.Logger) *Store {
 	if logger != nil {
 		logger.Debug("credential store ready", "backend", name)
 	}
-	return &Store{backend: backend, name: name}
+	return &Store{backend: backend, name: name, known: map[Scope]map[string]bool{}}
 }
 
 func fileStore(opts Options, logger *slog.Logger) (*Store, error) {
@@ -271,7 +276,17 @@ func (s *Store) Get(ctx context.Context, key Key) (secret.Secret, error) {
 	if err := key.validate(); err != nil {
 		return secret.Secret{}, err
 	}
-	return s.backend.Get(ctx, key.Name())
+	value, err := s.backend.Get(ctx, key.Name())
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			s.unmark(key.scope, key.id)
+		}
+		return secret.Secret{}, err
+	}
+	if !value.IsZero() {
+		s.mark(key.scope, key.id)
+	}
+	return value, nil
 }
 
 // Set stores or replaces a credential. A failed write leaves the previous
@@ -289,7 +304,11 @@ func (s *Store) Set(ctx context.Context, key Key, value secret.Secret) error {
 	if len(value.Value()) > MaxValueBytes {
 		return fmt.Errorf("%w: value exceeds %d bytes", ErrInvalidValue, MaxValueBytes)
 	}
-	return s.backend.Set(ctx, key.Name(), value)
+	if err := s.backend.Set(ctx, key.Name(), value); err != nil {
+		return err
+	}
+	s.mark(key.scope, key.id)
+	return nil
 }
 
 // Delete removes a credential.
@@ -300,5 +319,44 @@ func (s *Store) Delete(ctx context.Context, key Key) error {
 	if err := key.validate(); err != nil {
 		return err
 	}
-	return s.backend.Delete(ctx, key.Name())
+	if err := s.backend.Delete(ctx, key.Name()); err != nil {
+		return err
+	}
+	s.unmark(key.scope, key.id)
+	return nil
+}
+
+// Known returns the provider or MCP IDs this process has stored, read, or
+// written. It is an in-memory index for availability checks; the backends do
+// not support enumeration. The result is sorted.
+func (s *Store) Known(scope Scope) []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]string, 0, len(s.known[scope]))
+	for id := range s.known[scope] {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func (s *Store) mark(scope Scope, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.known == nil {
+		s.known = map[Scope]map[string]bool{}
+	}
+	if s.known[scope] == nil {
+		s.known[scope] = map[string]bool{}
+	}
+	s.known[scope][id] = true
+}
+
+func (s *Store) unmark(scope Scope, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.known[scope], id)
 }

@@ -31,11 +31,14 @@ type Session struct {
 	AgentID     string
 	// Model is the session's durable provider/model#variant selection. Empty
 	// falls through to the agent profile and configuration default.
-	Model     string
-	Depth     int64
-	Status    string
-	CreatedMs int64
-	UpdatedMs int64
+	Model string
+	// ModelOverride marks a subagent selection that outranks the agent
+	// profile.
+	ModelOverride bool
+	Depth         int64
+	Status        string
+	CreatedMs     int64
+	UpdatedMs     int64
 }
 
 // Event errors, matched with errors.Is.
@@ -138,7 +141,18 @@ func (s *Store) RenameSession(ctx context.Context, sessionID, title string) (*Se
 // session. The exact provider/model#variant string is validated by the caller;
 // state stores it verbatim so the selection survives a restart.
 func (s *Store) SetSessionModel(ctx context.Context, sessionID, model string) (*Session, error) {
-	data, err := json.Marshal(protocol.SessionModelChangedData{Model: model})
+	return s.setSessionModel(ctx, sessionID, model, false)
+}
+
+// SetSessionOverrideModel appends session.model.changed with override=true. A
+// subagent spawn uses it so the requested model outranks the inherited agent
+// profile.
+func (s *Store) SetSessionOverrideModel(ctx context.Context, sessionID, model string) (*Session, error) {
+	return s.setSessionModel(ctx, sessionID, model, true)
+}
+
+func (s *Store) setSessionModel(ctx context.Context, sessionID, model string, override bool) (*Session, error) {
+	data, err := json.Marshal(protocol.SessionModelChangedData{Model: model, Override: override})
 	if err != nil {
 		return nil, fmt.Errorf("state: encode session.model.changed: %w", err)
 	}
@@ -165,11 +179,11 @@ func (s *Store) readSession(ctx context.Context, q queryRower, id string) (*Sess
 	var session Session
 	err := q.QueryRowContext(ctx, `
 		SELECT id, workspace_id, COALESCE(parent_id, ''), directory, title, agent_id, depth,
-		       status, created_ms, updated_ms, model
+		       status, created_ms, updated_ms, model, model_override
 		FROM sessions WHERE id = ?`, id,
 	).Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
 		&session.Title, &session.AgentID, &session.Depth, &session.Status,
-		&session.CreatedMs, &session.UpdatedMs, &session.Model)
+		&session.CreatedMs, &session.UpdatedMs, &session.Model, &session.ModelOverride)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: session %s", ErrNotFound, id)
 	}
@@ -188,12 +202,12 @@ func (s *Store) SessionSync(ctx context.Context, id string) (*Session, int64, er
 	var watermark int64
 	err := s.Read.QueryRowContext(ctx, `
 		SELECT s.id, s.workspace_id, COALESCE(s.parent_id, ''), s.directory, s.title,
-		       s.agent_id, s.depth, s.status, s.created_ms, s.updated_ms, s.model,
+		       s.agent_id, s.depth, s.status, s.created_ms, s.updated_ms, s.model, s.model_override,
 		       (SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = s.id)
 		FROM sessions s WHERE s.id = ?`, id,
 	).Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
 		&session.Title, &session.AgentID, &session.Depth, &session.Status,
-		&session.CreatedMs, &session.UpdatedMs, &session.Model, &watermark)
+		&session.CreatedMs, &session.UpdatedMs, &session.Model, &session.ModelOverride, &watermark)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, fmt.Errorf("%w: session %s", ErrNotFound, id)
 	}

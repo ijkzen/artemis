@@ -15,6 +15,7 @@ import (
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/daemon"
 	"github.com/ijkzen/artemis/internal/provider/registry"
 	"github.com/ijkzen/artemis/internal/state"
@@ -23,31 +24,33 @@ import (
 
 const modelCanary = "sk-model-catalog-canary-0123456789"
 
+type modelSummaryBody struct {
+	ID           string `json:"id"`
+	ProviderID   string `json:"providerID"`
+	ModelID      string `json:"modelID"`
+	Name         string `json:"name"`
+	Protocol     string `json:"protocol"`
+	Available    bool   `json:"available"`
+	Reason       string `json:"reason"`
+	Capabilities struct {
+		Tools  bool     `json:"tools"`
+		Input  []string `json:"input"`
+		Output []string `json:"output"`
+	} `json:"capabilities"`
+	Limits struct {
+		Context int64 `json:"context"`
+		Output  int64 `json:"output"`
+	} `json:"limits"`
+	Variants []struct {
+		ID       string `json:"id"`
+		Settings struct {
+			ReasoningEffort string `json:"reasoningEffort"`
+		} `json:"settings"`
+	} `json:"variants"`
+}
+
 type modelListBody struct {
-	Models []struct {
-		ID           string `json:"id"`
-		ProviderID   string `json:"providerID"`
-		ModelID      string `json:"modelID"`
-		Name         string `json:"name"`
-		Protocol     string `json:"protocol"`
-		Available    bool   `json:"available"`
-		Reason       string `json:"reason"`
-		Capabilities struct {
-			Tools  bool     `json:"tools"`
-			Input  []string `json:"input"`
-			Output []string `json:"output"`
-		} `json:"capabilities"`
-		Limits struct {
-			Context int64 `json:"context"`
-			Output  int64 `json:"output"`
-		} `json:"limits"`
-		Variants []struct {
-			ID       string `json:"id"`
-			Settings struct {
-				ReasoningEffort string `json:"reasoningEffort"`
-			} `json:"settings"`
-		} `json:"variants"`
-	} `json:"models"`
+	Models      []modelSummaryBody `json:"models"`
 	Diagnostics []struct {
 		Code      string `json:"code"`
 		VariantID string `json:"variantID"`
@@ -260,4 +263,61 @@ func TestSessionModelSelectionIsValidatedAndDurable(t *testing.T) {
 	if stored, err = store.GetSession(ctx, session.ID); err != nil || stored.Model != "local/m1#fast" {
 		t.Errorf("a rejected selection changed the session: %+v (%v)", stored, err)
 	}
+}
+
+// TestStoredCredentialMakesCatalogModelsAvailable proves a catalog provider
+// with no configuration entry becomes selectable once its key is in the
+// credential store, through the real daemon wiring.
+func TestStoredCredentialMakesCatalogModelsAvailable(t *testing.T) {
+	t.Setenv("ARTEMIS_TEST_CREDENTIAL_PASS", "test-passphrase")
+
+	credentials, err := credential.New(context.Background(), credential.Options{
+		Mode:             credential.ModeFile,
+		Path:             filepath.Join(t.TempDir(), "credentials.age"),
+		PassphraseEnv:    "ARTEMIS_TEST_CREDENTIAL_PASS",
+		ScryptWorkFactor: 10,
+	})
+	if err != nil {
+		t.Fatalf("credential.New: %v", err)
+	}
+	srv := startTestServer(t, daemon.Options{
+		StateDir:    t.TempDir(),
+		Listen:      "127.0.0.1:0",
+		Credentials: credentials,
+	})
+	client := testClient(t)
+	token := srv.LocalToken()
+	response, body := doJSONBody(t, client, http.MethodPut,
+		srv.Endpoint()+"/api/v1/credentials/providers/anthropic", token,
+		map[string]string{"value": "sk-stored-anthropic"})
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT credential status = %d, body = %s", response.StatusCode, body)
+	}
+	response, body = doJSON(t, client, http.MethodGet, srv.Endpoint()+"/api/v1/models", token)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET models status = %d, body = %s", response.StatusCode, body)
+	}
+	if strings.Contains(string(body), "sk-stored-anthropic") {
+		t.Fatalf("models leaked the stored credential: %s", body)
+	}
+	var list modelListBody
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode models: %v", err)
+	}
+	model, ok := findModelInList(list, "anthropic/claude-sonnet-5")
+	if !ok {
+		t.Fatal("a stored credential did not make the catalog provider available")
+	}
+	if !model.Available {
+		t.Errorf("anthropic model is unavailable: %s", model.Reason)
+	}
+}
+
+func findModelInList(list modelListBody, id string) (modelSummaryBody, bool) {
+	for _, model := range list.Models {
+		if model.ID == id {
+			return model, true
+		}
+	}
+	return modelSummaryBody{}, false
 }

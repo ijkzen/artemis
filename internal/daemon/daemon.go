@@ -347,6 +347,8 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 				}
 				return catalogStatuses(views), nil
 			},
+			Credentialed: credentialedProviders(credentials),
+			Credential:   hasStoredCredential(credentials),
 		})
 		if err != nil {
 			logger.Warn("daemon: model catalog unavailable", "error", err)
@@ -391,9 +393,6 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			if catalogService == nil {
 				return legacy, nil
 			}
-			if hasSources, err := catalogService.HasSources(ctx, req.WorkspaceID); err != nil || !hasSources {
-				return legacy, nil
-			}
 			selection, err := catalogService.Resolve(ctx, catalog.ResolveRequest{
 				WorkspaceID:   req.WorkspaceID,
 				Override:      req.Override,
@@ -402,6 +401,9 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 				ConfigDefault: req.DefaultModel,
 			})
 			if err != nil {
+				if hasSources, sourceErr := catalogService.HasSources(ctx, req.WorkspaceID); sourceErr == nil && !hasSources {
+					return legacy, nil
+				}
 				return contextsnapshot.ModelSelection{}, err
 			}
 			return contextsnapshot.ModelSelection{

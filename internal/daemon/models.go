@@ -5,11 +5,38 @@ import (
 
 	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/provider/registry"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
 )
+
+// credentialedProviders lists provider IDs with a stored credential.
+func credentialedProviders(store *credential.Store) func() []string {
+	if store == nil {
+		return nil
+	}
+	return func() []string { return store.Known(credential.ScopeProviders) }
+}
+
+// hasStoredCredential checks one provider's stored credential on demand.
+func hasStoredCredential(store *credential.Store) func(ctx context.Context, providerID string) (bool, error) {
+	if store == nil {
+		return nil
+	}
+	return func(ctx context.Context, providerID string) (bool, error) {
+		key, err := credential.NewKey(string(credential.ScopeProviders), providerID)
+		if err != nil {
+			return false, nil
+		}
+		value, err := store.Get(ctx, key)
+		if err != nil {
+			return false, nil
+		}
+		return !value.IsZero(), nil
+	}
+}
 
 // catalogStatuses converts the registry's redacted provider views into the
 // catalog's availability input.
@@ -118,8 +145,13 @@ func resolveSessionModel(ctx context.Context, store *state.Store, configs *confi
 	if profile, ok := resolved.Settings.Agents[session.AgentID]; ok {
 		agentModel = profile.Model
 	}
+	override := ""
+	sessionModel := session.Model
+	if session.ModelOverride {
+		override, sessionModel = session.Model, ""
+	}
 	if service == nil {
-		raw := firstNonEmpty("", agentModel, session.Model, resolved.Settings.Model)
+		raw := firstNonEmpty(override, agentModel, sessionModel, resolved.Settings.Model)
 		ref, err := catalog.ParseReference(raw)
 		if err != nil {
 			return catalog.Selection{}, err
@@ -128,8 +160,9 @@ func resolveSessionModel(ctx context.Context, store *state.Store, configs *confi
 	}
 	return service.Resolve(ctx, catalog.ResolveRequest{
 		WorkspaceID:   session.WorkspaceID,
+		Override:      override,
 		AgentModel:    agentModel,
-		SessionModel:  session.Model,
+		SessionModel:  sessionModel,
 		ConfigDefault: resolved.Settings.Model,
 	})
 }

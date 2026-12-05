@@ -468,3 +468,71 @@ func TestInterruptedForegroundSubagentAbortsTheParentCall(t *testing.T) {
 		t.Errorf("parent subagent failure = %+v, want aborted", failure.Error)
 	}
 }
+
+// subagentCallStepWithModel scripts a subagent call carrying a model override.
+func subagentCallStepWithModel(id, description, prompt, model string) fake.Step {
+	input, err := json.Marshal(map[string]any{
+		"description": description,
+		"prompt":      prompt,
+		"background":  false,
+		"model":       model,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return fake.Step{
+		Deltas:    []string{"Delegating."},
+		ToolCalls: []provider.ToolCall{{ID: id, Name: "subagent", Input: string(input)}},
+	}
+}
+
+// TestSubagentModelOverrideReachesTheChildRequest proves a spawn stores the
+// override on the child and the child's turn requests it.
+func TestSubagentModelOverrideReachesTheChildRequest(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store, _, session := openStore(t)
+	model := fake.New(
+		subagentCallStepWithModel("provider_call_1", "fast child", "Find the answer.", "p/child#fast"),
+		fake.Step{Deltas: []string{"The answer is 42."}},
+		fake.Step{Deltas: []string{"The child said 42."}},
+	)
+	runtime := startRuntime(t, store, model, func(opts *agent.Options) {
+		opts.SystemPrompt = func(ctx context.Context, turn agent.TurnRequest) (*agent.TurnContext, error) {
+			target, err := store.GetSession(ctx, turn.SessionID)
+			if err != nil {
+				return nil, err
+			}
+			pinned := "p/parent"
+			if target.ParentID != "" {
+				pinned = target.Model
+			}
+			return &agent.TurnContext{Model: pinned}, nil
+		}
+	})
+	promptSession(t, store, runtime, session, "delegate this")
+	if execution := waitTerminalExecution(t, store, session.ID); execution.Status != protocol.ExecutionStatusSucceeded {
+		t.Fatalf("parent execution = %+v", execution)
+	}
+	children, err := store.DescendantSessionIDs(ctx, session.ID)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("children = %v (%v)", children, err)
+	}
+	child, err := store.GetSession(ctx, children[0])
+	if err != nil {
+		t.Fatalf("GetSession child: %v", err)
+	}
+	if child.Model != "p/child#fast" || !child.ModelOverride {
+		t.Errorf("child = %+v, want the durable override", child)
+	}
+	var sawChild bool
+	for _, request := range model.Requests() {
+		if request.Model == "p/child#fast" {
+			sawChild = true
+		}
+	}
+	if !sawChild {
+		t.Errorf("provider requests = %+v, want the child's override", model.Requests())
+	}
+}

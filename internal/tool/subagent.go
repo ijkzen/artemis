@@ -46,6 +46,9 @@ type SubagentRequest struct {
 	Prompt string
 	// Background returns as soon as the child is admitted.
 	Background bool
+	// Model is an optional provider/model#variant override for the child. It
+	// outranks the inherited agent profile for every child turn.
+	Model string
 }
 
 // SubagentOutcome is one child's reported result.
@@ -93,7 +96,8 @@ func (*Subagent) InputSchema() json.RawMessage {
   "properties": {
     "description": {"type": "string", "minLength": 1, "maxLength": 120, "description": "Short title for the child session, 1-120 characters."},
     "prompt": {"type": "string", "minLength": 1, "maxLength": 65536, "description": "The complete task for the child; it sees nothing else from this conversation."},
-    "background": {"type": "boolean", "description": "Return immediately and deliver the result as a session message. Defaults to false."}
+    "background": {"type": "boolean", "description": "Return immediately and deliver the result as a session message. Defaults to false."},
+    "model": {"type": "string", "maxLength": 512, "description": "Optional model override for the child, written as provider/model#variant. It must be an available selection."}
   },
   "required": ["description", "prompt"]
 }`)
@@ -103,6 +107,7 @@ type subagentPayload struct {
 	Description string `json:"description"`
 	Prompt      string `json:"prompt"`
 	Background  bool   `json:"background"`
+	Model       string `json:"model,omitempty"`
 }
 
 // parseSubagentInput decodes the strict input shape and enforces the spawn
@@ -132,6 +137,8 @@ func parseSubagentInput(input json.RawMessage) (subagentPayload, *Error) {
 		return subagentPayload{}, invalidInput("subagent", "prompt is required")
 	case len(payload.Prompt) > maxSubagentPromptBytes:
 		return subagentPayload{}, invalidInput("subagent", "prompt is larger than %d bytes", maxSubagentPromptBytes)
+	case len(payload.Model) > 512:
+		return subagentPayload{}, invalidInput("subagent", "model is longer than 512 bytes")
 	}
 	return payload, nil
 }
@@ -158,6 +165,7 @@ func (*Subagent) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 				Description:     payload.Description,
 				Prompt:          payload.Prompt,
 				Background:      payload.Background,
+				Model:           payload.Model,
 			})
 			if err != nil {
 				return nil, err

@@ -213,6 +213,7 @@ func decodeProviders(value any, ctx *diagnosticContext) map[string]Provider {
 		provider.Headers = stringMap(entry["headers"])
 		provider.TLS = cloneMapOrNil(entry["tls"])
 		provider.Models = cloneMapOrNil(entry["models"])
+		provider.Project, _ = entry["$project"].(bool)
 		out[id] = provider
 	}
 	return out

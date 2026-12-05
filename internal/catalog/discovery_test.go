@@ -312,3 +312,48 @@ func TestReloadAppliesConfiguredLoopbackEndpoints(t *testing.T) {
 		t.Fatalf("inventory = %+v, want the reloaded endpoint's model", entry)
 	}
 }
+
+// TestDiscoveryProviderDefaultsUseTheOpenAICompatiblePath proves a native
+// runtime address becomes the /v1 base URL an adapter expects.
+func TestDiscoveryProviderDefaultsUseTheOpenAICompatiblePath(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			_, _ = w.Write([]byte(`{"models":[{"name":"llama"}]}`))
+		case "/api/show":
+			_, _ = w.Write([]byte(`{"capabilities":["completion"],"model_info":{"llama.context_length":4096}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	discovery := catalog.NewDiscovery(catalog.DiscoveryOptions{
+		HTTPClient: server.Client(),
+		Endpoints: map[string]string{
+			catalog.RuntimeOllama:   server.URL,
+			catalog.RuntimeLMStudio: "http://127.0.0.1:1",
+			catalog.RuntimeVLLM:     "http://127.0.0.1:1",
+		},
+		Timeout: 2 * time.Second,
+	})
+	if _, err := discovery.Probe(context.Background()); err == nil {
+		t.Fatal("Probe should report the two dead runtimes")
+	}
+	service, err := catalog.New(catalog.Options{Dir: t.TempDir(), Discovery: discovery, DisableRefresh: true})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defaults, ok := service.ProviderDefaults(catalog.RuntimeOllama)
+	if !ok {
+		t.Fatal("ollama defaults missing")
+	}
+	if want := server.URL + "/v1"; defaults.BaseURL != want {
+		t.Errorf("base URL = %q, want %q", defaults.BaseURL, want)
+	}
+	if !defaults.NoAuth {
+		t.Error("a discovered local runtime must report no auth")
+	}
+}

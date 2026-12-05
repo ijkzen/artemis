@@ -338,3 +338,52 @@ func TestFitOutputBudget(t *testing.T) {
 
 // Ensure the protocol constants compile against the map used by tests.
 var _ = provider.ProtocolOpenAIChat
+
+// TestStoredCredentialMakesACatalogProviderAvailable proves a credential
+// written to the store, without a config provider, is an availability source.
+func TestStoredCredentialMakesACatalogProviderAvailable(t *testing.T) {
+	t.Parallel()
+
+	service, err := catalog.New(catalog.Options{
+		Dir:            t.TempDir(),
+		DisableRefresh: true,
+		Getenv:         func(string) string { return "" },
+		Config: func(context.Context, string) (*config.Resolved, error) {
+			return &config.Resolved{Settings: config.DefaultSettings()}, nil
+		},
+		Credentialed: func() []string { return []string{"anthropic"} },
+		Credential: func(_ context.Context, providerID string) (bool, error) {
+			return providerID == "anthropic", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	list, err := service.Models(context.Background(), catalog.ListRequest{})
+	if err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	model, ok := findModel(list.Models, "anthropic/claude-sonnet-5")
+	if !ok {
+		t.Fatal("a stored credential did not make the catalog provider available")
+	}
+	if !model.Available {
+		t.Errorf("model is unavailable: %s", model.Reason)
+	}
+	if has, err := service.HasSources(context.Background(), ""); err != nil || !has {
+		t.Errorf("HasSources = %v (%v), want true from the stored credential", has, err)
+	}
+	selection, err := service.Resolve(context.Background(), catalog.ResolveRequest{
+		ConfigDefault: "anthropic/claude-sonnet-5",
+	})
+	if err != nil {
+		t.Fatalf("Resolve with a stored credential: %v", err)
+	}
+	if selection.Reference.String() != "anthropic/claude-sonnet-5" {
+		t.Errorf("selection = %q", selection.Reference.String())
+	}
+	ref, _ := catalog.ParseReference("anthropic/claude-sonnet-5")
+	if _, _, err := service.Lookup(context.Background(), "", ref); err != nil {
+		t.Errorf("Lookup with a stored credential: %v", err)
+	}
+}

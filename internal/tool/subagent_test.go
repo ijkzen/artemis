@@ -297,3 +297,22 @@ func TestSubagentPropagatesCancellation(t *testing.T) {
 		t.Fatalf("failure = %+v, want aborted", failure)
 	}
 }
+
+// TestSubagentAcceptsAModelOverride proves the strict input carries an
+// optional model reference to the starter.
+func TestSubagentAcceptsAModelOverride(t *testing.T) {
+	t.Parallel()
+
+	starter := &fakeSubagentStarter{outcome: &tool.SubagentOutcome{
+		SessionID: "ses_child", State: tool.SubagentStateCompleted,
+	}}
+	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
+	_, failure := executeTool(t, runtime, subagentEnv(starter), "subagent",
+		`{"description":"fast task","prompt":"do it","model":"p/child#fast"}`)
+	if failure != nil {
+		t.Fatalf("subagent failed: %+v", failure)
+	}
+	if len(starter.requests) != 1 || starter.requests[0].Model != "p/child#fast" {
+		t.Errorf("requests = %+v, want the model override", starter.requests)
+	}
+}

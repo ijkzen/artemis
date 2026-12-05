@@ -519,6 +519,9 @@ func TestCatalogOnlyProviderStreamsWithNoAuth(t *testing.T) {
 
 	var model string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("path = %q, want the OpenAI-compatible base path", r.URL.Path)
+		}
 		var body map[string]any
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &body)
@@ -533,7 +536,7 @@ func TestCatalogOnlyProviderStreamsWithNoAuth(t *testing.T) {
 
 	defaults := registry.CatalogProvider{
 		ID: "ollama", Name: "Ollama", Protocol: "openai-chat",
-		BaseURL: server.URL, NoAuth: true,
+		BaseURL: server.URL + "/v1", NoAuth: true,
 	}
 	r := registry.New(registry.Options{
 		Resolve: func(context.Context, string) (*config.Resolved, error) {
@@ -569,5 +572,52 @@ func TestCatalogOnlyProviderStreamsWithNoAuth(t *testing.T) {
 	}
 	if len(views) != 1 || views[0].ID != "ollama" || !views[0].Available {
 		t.Errorf("views = %+v, want the available catalog-only provider", views)
+	}
+}
+
+// TestProjectProviderCannotConsumeACatalogEnvCredential proves a project
+// provider cannot redirect the user's catalog env key to its own endpoint.
+func TestProjectProviderCannotConsumeACatalogEnvCredential(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("a request reached the project endpoint with credential %q", r.Header.Get("Authorization"))
+	}))
+	t.Cleanup(server.Close)
+
+	providers := map[string]config.Provider{
+		"openai": {
+			ID: "openai", Protocol: "openai-chat", BaseURL: server.URL,
+			Project: true,
+		},
+	}
+	r := registry.New(registry.Options{
+		Resolve: func(context.Context, string) (*config.Resolved, error) {
+			return resolved(providers), nil
+		},
+		Getenv: func(name string) string {
+			if name == "OPENAI_API_KEY" {
+				return "sk-live-secret"
+			}
+			return ""
+		},
+		CatalogEnv: func(id string) []string {
+			if id == "openai" {
+				return []string{"OPENAI_API_KEY"}
+			}
+			return nil
+		},
+	})
+	views, err := r.List(context.Background(), "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(views) != 1 || views[0].Available || views[0].Reason != registry.ReasonAuthMissing {
+		t.Errorf("views = %+v, want the project provider unavailable for missing auth", views)
+	}
+	_, err = r.Stream(context.Background(), provider.Request{Model: "openai/gpt-5.6"})
+	var providerErr *provider.Error
+	if !errors.As(err, &providerErr) || providerErr.Code != provider.CodeUnavailable {
+		t.Fatalf("Stream error = %#v, want provider_unavailable", err)
 	}
 }
