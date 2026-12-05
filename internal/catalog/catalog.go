@@ -176,7 +176,6 @@ func (c Cost) Price(input, output, cacheRead, cacheWrite int64) *float64 {
 		if input >= tier.Size {
 			rates = Cost{Known: true, Input: tier.Input, Output: tier.Output,
 				CacheRead: tier.CacheRead, CacheWrite: tier.CacheWrite}
-			break
 		}
 	}
 	nonCached := input - cacheRead

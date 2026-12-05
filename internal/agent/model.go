@@ -30,6 +30,9 @@ func (r *Runtime) outputBudget(execution *activeExecution, messages []provider.M
 	if limit > remaining {
 		limit = remaining
 	}
+	if limit < 1_024 {
+		limit = 1_024
+	}
 	if limit > 262_144 {
 		limit = 262_144
 	}

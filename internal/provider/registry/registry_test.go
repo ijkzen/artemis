@@ -511,3 +511,63 @@ func TestModelResolverAppliesTheWireModelVariantAndOverlays(t *testing.T) {
 		t.Errorf("variant header = %q, want fast", header)
 	}
 }
+
+// TestCatalogOnlyProviderStreamsWithNoAuth proves a discovered local runtime
+// needs neither a config entry nor a credential to serve a request.
+func TestCatalogOnlyProviderStreamsWithNoAuth(t *testing.T) {
+	t.Parallel()
+
+	var model string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		model = fmt.Sprint(body["model"])
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("authorization = %q, want none", got)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+
+	defaults := registry.CatalogProvider{
+		ID: "ollama", Name: "Ollama", Protocol: "openai-chat",
+		BaseURL: server.URL, NoAuth: true,
+	}
+	r := registry.New(registry.Options{
+		Resolve: func(context.Context, string) (*config.Resolved, error) {
+			return resolved(nil), nil
+		},
+		Getenv: func(string) string { return "" },
+		CatalogProvider: func(id string) (registry.CatalogProvider, bool) {
+			if id != "ollama" {
+				return registry.CatalogProvider{}, false
+			}
+			return defaults, true
+		},
+		CatalogProviders: func() []registry.CatalogProvider { return []registry.CatalogProvider{defaults} },
+	})
+	stream, err := r.Stream(context.Background(), provider.Request{Model: "ollama/llama3"})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	for {
+		if _, err := stream.Next(context.Background()); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			t.Fatalf("Next: %v", err)
+		}
+	}
+	if model != "llama3" {
+		t.Errorf("model = %q, want llama3", model)
+	}
+	views, err := r.List(context.Background(), "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(views) != 1 || views[0].ID != "ollama" || !views[0].Available {
+		t.Errorf("views = %+v, want the available catalog-only provider", views)
+	}
+}

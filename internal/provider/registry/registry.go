@@ -69,6 +69,8 @@ type CatalogProvider struct {
 	Protocol string
 	BaseURL  string
 	Env      []string
+	// NoAuth reports a local runtime that accepts no credential.
+	NoAuth bool
 }
 
 // ModelConfig is one resolved model's wire identity and request overlay.
@@ -112,7 +114,7 @@ func (r *Registry) Stream(ctx context.Context, req provider.Request) (provider.S
 	if err != nil {
 		return nil, &provider.Error{Code: provider.CodeUnavailable, Message: "configuration is unavailable"}
 	}
-	if len(resolved.Settings.Providers) == 0 {
+	if len(resolved.Settings.Providers) == 0 && len(r.catalogProviders()) == 0 {
 		return nil, &provider.Error{Code: provider.CodeUnavailable, Message: "no model provider is configured"}
 	}
 	providerID, modelID, variant, ok := splitReference(req.Model)
@@ -125,12 +127,16 @@ func (r *Registry) Stream(ctx context.Context, req provider.Request) (provider.S
 	configured, found := resolved.Settings.Providers[providerID]
 	if !found {
 		if defaults, ok := r.catalogProvider(providerID); ok {
+			auth := config.Auth{Env: append([]string(nil), defaults.Env...)}
+			if defaults.NoAuth {
+				auth.Type = config.AuthNone
+			}
 			configured = config.Provider{
 				ID:       defaults.ID,
 				Name:     defaults.Name,
 				Protocol: defaults.Protocol,
 				BaseURL:  defaults.BaseURL,
-				Auth:     config.Auth{Env: append([]string(nil), defaults.Env...)},
+				Auth:     auth,
 			}
 			found = true
 		}
@@ -216,9 +222,13 @@ func (r *Registry) List(ctx context.Context, workspaceID string) ([]ProviderView
 			if _, exists := effective[defaults.ID]; exists {
 				continue
 			}
+			auth := config.Auth{Env: append([]string(nil), defaults.Env...)}
+			if defaults.NoAuth {
+				auth.Type = config.AuthNone
+			}
 			effective[defaults.ID] = config.Provider{
 				ID: defaults.ID, Name: defaults.Name, Protocol: defaults.Protocol,
-				BaseURL: defaults.BaseURL, Auth: config.Auth{Env: append([]string(nil), defaults.Env...)},
+				BaseURL: defaults.BaseURL, Auth: auth,
 			}
 		}
 	}
@@ -272,6 +282,14 @@ func (r *Registry) catalogProvider(providerID string) (CatalogProvider, bool) {
 		return CatalogProvider{}, false
 	}
 	return r.opts.CatalogProvider(providerID)
+}
+
+// catalogProviders lists the catalog providers usable without configuration.
+func (r *Registry) catalogProviders() []CatalogProvider {
+	if r.opts.CatalogProviders == nil {
+		return nil
+	}
+	return r.opts.CatalogProviders()
 }
 
 func (r *Registry) resolve(ctx context.Context, workspaceID string) (*config.Resolved, error) {

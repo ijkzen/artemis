@@ -49,7 +49,7 @@ func catalogProviderFunc(service *catalog.Service) func(string) (registry.Catalo
 		}
 		return registry.CatalogProvider{
 			ID: defaults.ID, Name: defaults.Name, Protocol: defaults.Protocol,
-			BaseURL: defaults.BaseURL, Env: defaults.Env,
+			BaseURL: defaults.BaseURL, Env: defaults.Env, NoAuth: defaults.NoAuth,
 		}, true
 	}
 }
@@ -65,7 +65,7 @@ func catalogProvidersFunc(service *catalog.Service) func() []registry.CatalogPro
 		for _, item := range defaults {
 			out = append(out, registry.CatalogProvider{
 				ID: item.ID, Name: item.Name, Protocol: item.Protocol,
-				BaseURL: item.BaseURL, Env: item.Env,
+				BaseURL: item.BaseURL, Env: item.Env, NoAuth: item.NoAuth,
 			})
 		}
 		return out

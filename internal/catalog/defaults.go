@@ -16,22 +16,14 @@ type ProviderDefaults struct {
 	Protocol string
 	BaseURL  string
 	Env      []string
+	// NoAuth reports a built-in local runtime, which accepts no credential.
+	NoAuth bool
 }
 
 // ProviderDefaults returns the catalog metadata for one provider. A local
 // runtime with a discovered inventory counts even when models.dev does not
 // list it.
 func (s *Service) ProviderDefaults(providerID string) (ProviderDefaults, bool) {
-	if entry, ok := s.store.current().Providers[providerID]; ok {
-		defaults := ProviderDefaults{
-			ID:       entry.ID,
-			Name:     entry.Name,
-			Protocol: string(entry.Protocol),
-			BaseURL:  entry.BaseURL,
-			Env:      append([]string(nil), entry.Env...),
-		}
-		return defaults, true
-	}
 	for _, entry := range s.discovery.Inventory() {
 		if entry.ProviderID != providerID || len(entry.Models) == 0 {
 			continue
@@ -41,8 +33,18 @@ func (s *Service) ProviderDefaults(providerID string) (ProviderDefaults, bool) {
 			Name:     entry.Name,
 			Protocol: string(provider.ProtocolOpenAIChat),
 			BaseURL:  entry.BaseURL,
-			Env:      nil,
+			NoAuth:   true,
 		}, true
+	}
+	if entry, ok := s.store.current().Providers[providerID]; ok {
+		defaults := ProviderDefaults{
+			ID:       entry.ID,
+			Name:     entry.Name,
+			Protocol: string(entry.Protocol),
+			BaseURL:  entry.BaseURL,
+			Env:      append([]string(nil), entry.Env...),
+		}
+		return defaults, true
 	}
 	return ProviderDefaults{}, false
 }
@@ -82,6 +84,7 @@ func (s *Service) CatalogProviders() []ProviderDefaults {
 		out = append(out, ProviderDefaults{
 			ID: entry.ProviderID, Name: entry.Name,
 			Protocol: string(provider.ProtocolOpenAIChat), BaseURL: entry.BaseURL,
+			NoAuth: true,
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
