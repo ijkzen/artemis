@@ -439,12 +439,12 @@ func (s *Store) SessionState(ctx context.Context, sessionID string) (*SessionSta
 	var session Session
 	err = tx.QueryRowContext(ctx, `
 		SELECT s.id, s.workspace_id, COALESCE(s.parent_id, ''), s.directory, s.title,
-		       s.agent_id, s.depth, s.status, s.created_ms, s.updated_ms,
+		       s.agent_id, s.depth, s.status, s.created_ms, s.updated_ms, s.model,
 		       (SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = s.id)
 		FROM sessions s WHERE s.id = ?`, sessionID,
 	).Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
 		&session.Title, &session.AgentID, &session.Depth, &session.Status,
-		&session.CreatedMs, &session.UpdatedMs, &out.Watermark)
+		&session.CreatedMs, &session.UpdatedMs, &session.Model, &out.Watermark)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: session %s", ErrNotFound, sessionID)
 	}
@@ -549,7 +549,9 @@ func (s *Store) StreamingMessages(ctx context.Context) ([]Message, error) {
 const messageSelect = `
 	SELECT id, session_id, role, text, status, step,
 	       input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens,
-	       usage_reported, reasoning_json, created_ms, updated_ms
+	       usage_reported, total_tokens, non_cached_input_tokens, cost_usd, usage_source,
+	       provider_id, model_id, variant,
+	       reasoning_json, created_ms, updated_ms
 	FROM messages`
 
 const inboxSelect = `
@@ -578,10 +580,13 @@ func scanMessage(row scanner) (*Message, error) {
 	var m Message
 	var usageReported int64
 	var usage protocol.UsageData
+	var cost string
 	var reasoning string
 	err := row.Scan(&m.ID, &m.SessionID, &m.Role, &m.Text, &m.Status, &m.Step,
 		&usage.InputTokens, &usage.OutputTokens, &usage.ReasoningTokens,
 		&usage.CacheReadTokens, &usage.CacheWriteTokens, &usageReported,
+		&usage.TotalTokens, &usage.NonCachedInputTokens, &cost, &usage.Source,
+		&usage.ProviderID, &usage.ModelID, &usage.Variant,
 		&reasoning, &m.CreatedMs, &m.UpdatedMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: message", ErrNotFound)
@@ -590,6 +595,9 @@ func scanMessage(row scanner) (*Message, error) {
 		return nil, fmt.Errorf("state: read message: %w", err)
 	}
 	if usageReported != 0 {
+		if cost != "" {
+			usage.CostUSD = &cost
+		}
 		m.Usage = &usage
 	}
 	if reasoning != "" {

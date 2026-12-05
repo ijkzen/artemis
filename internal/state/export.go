@@ -415,11 +415,11 @@ func readSessionTx(ctx context.Context, tx *sql.Tx, id string) (*Session, error)
 	var session Session
 	err := tx.QueryRowContext(ctx, `
 		SELECT id, workspace_id, COALESCE(parent_id, ''), directory, title, agent_id, depth,
-		       status, created_ms, updated_ms
+		       status, created_ms, updated_ms, model
 		FROM sessions WHERE id = ?`, id,
 	).Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
 		&session.Title, &session.AgentID, &session.Depth, &session.Status,
-		&session.CreatedMs, &session.UpdatedMs)
+		&session.CreatedMs, &session.UpdatedMs, &session.Model)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: session %s", ErrNotFound, id)
 	}

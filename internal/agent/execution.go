@@ -167,16 +167,6 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		}
 		first = false
 
-		if _, err := r.appendEvents(ctx, sessionID, eventInput(protocol.EventInboxDelivered,
-			&protocol.InboxDeliveredData{
-				ItemID: item.ID, ExecutionID: executionID,
-				ConfigRevision: r.configRevision(ctx, workspaceID),
-			})); err != nil {
-			r.log.Error("agent: mark inbox delivery", "session", sessionID, "item", item.ID, "error", err)
-			r.finishFailed(ctx, sessionID, executionID, "internal_error", "cannot record the inbox delivery")
-			return false
-		}
-
 		execution.itemID = item.ID
 		turnContext, contextErr := r.resolveTurnContext(ctx, TurnRequest{
 			SessionID:   sessionID,
@@ -186,13 +176,31 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 			SourceID:    item.SourceID,
 		})
 		var turnErr error
+		model := ""
 		if contextErr != nil {
 			turnErr = contextErr
 		} else {
 			execution.system = turnContext.System
 			execution.model = turnContext.Model
+			execution.contextWindow = turnContext.ContextWindow
+			execution.outputLimit = turnContext.OutputLimit
 			execution.skills = turnContext.Skills
 			execution.profile = toolProfile{allow: turnContext.Tools, deny: turnContext.DenyTools}
+			model = turnContext.Model
+		}
+		// The delivery records the exact selection pinned for this turn, so a
+		// restart and every client can tell which model ran it.
+		if _, err := r.appendEvents(ctx, sessionID, eventInput(protocol.EventInboxDelivered,
+			&protocol.InboxDeliveredData{
+				ItemID: item.ID, ExecutionID: executionID,
+				ConfigRevision: r.configRevision(ctx, workspaceID),
+				Model:          model,
+			})); err != nil {
+			r.log.Error("agent: mark inbox delivery", "session", sessionID, "item", item.ID, "error", err)
+			r.finishFailed(ctx, sessionID, executionID, "internal_error", "cannot record the inbox delivery")
+			return false
+		}
+		if contextErr == nil {
 			turnErr = r.runTurn(ctx, sessionID, workspaceID, execution)
 		}
 		execution.itemID = ""
@@ -272,6 +280,17 @@ func (r *Runtime) resolveTurnContext(ctx context.Context, turn TurnRequest) (*Tu
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, errInterrupted
+		}
+		var failure *turnFailure
+		if errors.As(err, &failure) {
+			return nil, failure
+		}
+		var coded interface {
+			FailureCode() string
+			FailureMessage() string
+		}
+		if errors.As(err, &coded) {
+			return nil, &turnFailure{code: coded.FailureCode(), message: coded.FailureMessage()}
 		}
 		r.log.Error("agent: resolve the turn context", "session", turn.SessionID, "error", err)
 		return nil, &turnFailure{code: "internal_error", message: "cannot prepare the session context"}
@@ -362,6 +381,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 
 	var text strings.Builder
 	var usage *protocol.UsageData
+	var rawUsage *provider.Usage
 	var calls []provider.ToolCall
 	var reasoning []provider.ReasoningPart
 	reminder := r.todoReminder(ctx, sessionID)
@@ -386,11 +406,11 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		// A failed compaction fails the turn rather than sending an over-budget
 		// request.
 		if !autoCompactionTried && text.Len() == 0 && len(calls) == 0 && len(reasoning) == 0 &&
-			r.estimateRequestTokens(attempt) >= r.contextCeiling() {
+			r.estimateRequestTokens(attempt) >= r.contextCeiling(execution.contextWindow) {
 			autoCompactionTried = true
-			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, protocol.CompactionTriggerAuto)
+			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, execution.contextWindow, protocol.CompactionTriggerAuto)
 			if ctx.Err() != nil {
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), reasoning)
 				return nil, errInterrupted
 			}
 			switch {
@@ -400,11 +420,11 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			case errors.Is(compactErr, ErrNothingToCompact):
 				r.log.Warn("agent: context ceiling reached with no earlier turn to compact", "session", sessionID)
 			case errors.Is(compactErr, errConversationRebuild):
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), reasoning)
 				return nil, &turnFailure{code: "internal_error", message: "cannot read the conversation"}
 			default:
 				r.log.Error("agent: compact at the context ceiling", "session", sessionID, "error", compactErr)
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), reasoning)
 				return nil, &turnFailure{code: "compaction_failed", message: "cannot compact the conversation"}
 			}
 		}
@@ -414,16 +434,18 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			model = r.opts.Model
 		}
 		stream, err := r.opts.Provider.Stream(ctx, provider.Request{
-			Model:       model,
-			WorkspaceID: workspaceID,
-			System:      execution.system,
-			Messages:    attempt,
-			Tools:       r.toolDefinitionsFor(execution.profile),
+			Model:           model,
+			WorkspaceID:     workspaceID,
+			System:          execution.system,
+			Messages:        attempt,
+			Tools:           r.toolDefinitionsFor(execution.profile),
+			MaxOutputTokens: r.outputBudget(execution, attempt),
 		})
 		if err == nil {
-			err = r.readStream(ctx, sessionID, workspaceID, messageID, stream, &text, &usage, &calls, &reasoning)
+			err = r.readStream(ctx, sessionID, workspaceID, messageID, stream, &text, &rawUsage, &calls, &reasoning)
 		}
 		if err == nil {
+			usage = r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage)
 			break
 		}
 
@@ -436,22 +458,23 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		if kind == failureTerminal && code == provider.CodeContextOverflow &&
 			text.Len() == 0 && len(calls) == 0 && len(reasoning) == 0 && !overflowCompacted {
 			overflowCompacted = true
-			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, protocol.CompactionTriggerOverflow)
+			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, execution.contextWindow, protocol.CompactionTriggerOverflow)
 			if ctx.Err() != nil {
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), reasoning)
 				return nil, errInterrupted
 			}
 			if compactErr == nil {
 				request = rebuilt
 				autoCompactionTried = true
 				text.Reset()
+				rawUsage = nil
 				usage = nil
 				calls = nil
 				reasoning = nil
 				continue
 			}
 			if errors.Is(compactErr, errConversationRebuild) {
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), reasoning)
 				return nil, &turnFailure{code: "internal_error", message: "cannot read the conversation"}
 			}
 			if !errors.Is(compactErr, ErrNothingToCompact) {
@@ -465,7 +488,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			attempts++
 			delay := r.retryDelay(attempts, err)
 			if !sleep(ctx, delay) {
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), reasoning)
 				return nil, errInterrupted
 			}
 			// Before any output the same message is retried. After partial
@@ -474,7 +497,8 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			// merged across attempts.
 			if text.Len() > 0 || len(reasoning) > 0 {
 				partial := text.String()
-				if err := r.completeMessage(ctx, sessionID, messageID, partial, usage, reasoning); err != nil {
+				if err := r.completeMessage(ctx, sessionID, messageID, partial,
+					r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), reasoning); err != nil {
 					return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
 				}
 				messageID = protocol.NewID(protocol.PrefixMessage)
@@ -489,6 +513,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 					provider.Message{Role: provider.RoleUser, Text: continuationPrompt},
 				)
 				text.Reset()
+				rawUsage = nil
 				usage = nil
 				reasoning = nil
 			}
@@ -496,7 +521,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		}
 
 		// Terminal: flush whatever was produced. The caller ends the step.
-		r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
+		r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), reasoning)
 		switch kind {
 		case failureInterrupted:
 			return nil, errInterrupted
@@ -640,7 +665,7 @@ func (r *Runtime) closeOpenMessage(ctx context.Context, sessionID, messageID, te
 // readStream reads one provider stream to its finish event. A read that
 // produces nothing for the inactivity timeout ends the execution, not the
 // step: a stalled provider is never silently retried.
-func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messageID string, stream provider.Stream, text *strings.Builder, usage **protocol.UsageData, calls *[]provider.ToolCall, reasoning *[]provider.ReasoningPart) error {
+func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messageID string, stream provider.Stream, text *strings.Builder, usage **provider.Usage, calls *[]provider.ToolCall, reasoning *[]provider.ReasoningPart) error {
 	defer func() { _ = stream.Close() }()
 	for {
 		readCtx, cancel := context.WithTimeout(ctx, r.opts.InactivityTimeout)
@@ -676,13 +701,8 @@ func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messag
 		case *provider.ReasoningDelta:
 			appendReasoning(reasoning, event)
 		case *provider.Usage:
-			*usage = &protocol.UsageData{
-				InputTokens:      event.InputTokens,
-				OutputTokens:     event.OutputTokens,
-				ReasoningTokens:  event.ReasoningTokens,
-				CacheReadTokens:  event.CacheReadTokens,
-				CacheWriteTokens: event.CacheWriteTokens,
-			}
+			copied := *event
+			*usage = &copied
 		case *provider.ToolCalls:
 			*calls = append(*calls, event.Calls...)
 		case *provider.Finish:

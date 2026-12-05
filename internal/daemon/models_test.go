@@ -1,0 +1,263 @@
+package daemon_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ijkzen/artemis/internal/agent"
+	"github.com/ijkzen/artemis/internal/catalog"
+	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/daemon"
+	"github.com/ijkzen/artemis/internal/provider/registry"
+	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/protocol"
+)
+
+const modelCanary = "sk-model-catalog-canary-0123456789"
+
+type modelListBody struct {
+	Models []struct {
+		ID           string `json:"id"`
+		ProviderID   string `json:"providerID"`
+		ModelID      string `json:"modelID"`
+		Name         string `json:"name"`
+		Protocol     string `json:"protocol"`
+		Available    bool   `json:"available"`
+		Reason       string `json:"reason"`
+		Capabilities struct {
+			Tools  bool     `json:"tools"`
+			Input  []string `json:"input"`
+			Output []string `json:"output"`
+		} `json:"capabilities"`
+		Limits struct {
+			Context int64 `json:"context"`
+			Output  int64 `json:"output"`
+		} `json:"limits"`
+		Variants []struct {
+			ID       string `json:"id"`
+			Settings struct {
+				ReasoningEffort string `json:"reasoningEffort"`
+			} `json:"settings"`
+		} `json:"variants"`
+	} `json:"models"`
+	Diagnostics []struct {
+		Code      string `json:"code"`
+		VariantID string `json:"variantID"`
+		Message   string `json:"message"`
+	} `json:"diagnostics"`
+}
+
+func modelTestServer(t *testing.T) (*httptest.Server, *state.Store) {
+	t.Helper()
+	base := t.TempDir()
+	configHome := filepath.Join(base, "config")
+	if err := os.MkdirAll(configHome, 0o755); err != nil {
+		t.Fatalf("mkdir config: %v", err)
+	}
+	writeConfig(t, filepath.Join(configHome, "artemis.json"), `{
+		"model": "local/m1",
+		"providers": {
+			"local": {
+				"name": "Local Models",
+				"protocol": "openai-chat",
+				"baseURL": "http://127.0.0.1:9/v1",
+				"auth": {"type": "none"},
+				"headers": {"X-Catalog-Secret": "`+modelCanary+`"},
+				"body": {"api_key": "`+modelCanary+`"},
+				"models": {
+					"m1": {
+						"name": "Mine",
+						"limit": {"context": 4096, "output": 1024},
+						"variants": [{"id": "fast", "settings": {"reasoningEffort": "low"}}]
+					},
+					"broken": {
+						"variants": [{"id": "bad", "settings": {"unknownSetting": true}}]
+					}
+				}
+			}
+		}
+	}`)
+	manager := config.New(config.Options{Home: base, ConfigHome: configHome})
+	t.Cleanup(manager.Close)
+	store, err := state.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	var providers *registry.Registry
+	models, err := catalog.New(catalog.Options{
+		Dir:            t.TempDir(),
+		DisableRefresh: true,
+		Getenv:         func(string) string { return "" },
+		Config: func(context.Context, string) (*config.Resolved, error) {
+			return manager.Global(), nil
+		},
+		Providers: func(ctx context.Context, workspaceID string) ([]catalog.Status, error) {
+			if providers == nil {
+				return nil, nil
+			}
+			views, err := providers.List(ctx, workspaceID)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]catalog.Status, 0, len(views))
+			for _, view := range views {
+				out = append(out, catalog.Status{
+					ID: view.ID, Protocol: view.Protocol, BaseURL: view.BaseURL,
+					Available: view.Available, Reason: view.Reason,
+				})
+			}
+			return out, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("catalog.New: %v", err)
+	}
+	providers = registry.New(registry.Options{
+		Resolve: func(context.Context, string) (*config.Resolved, error) {
+			return manager.Global(), nil
+		},
+		Getenv: func(string) string { return "" },
+	})
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	handler := daemon.NewHandler(store, protocol.Meta{}, logger, agent.New(store, agent.Options{}), nil, false,
+		daemon.WithConfig(manager), daemon.WithProviders(providers), daemon.WithModels(models))
+	generated, err := protocol.NewServer(handler)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(generated)
+	t.Cleanup(ts.Close)
+	return ts, store
+}
+
+func TestListModelsMergesConfigAndRedactsSecrets(t *testing.T) {
+	t.Parallel()
+
+	ts, _ := modelTestServer(t)
+	status, body := configRequest(t, http.MethodGet, ts.URL+"/api/v1/models", "")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	if strings.Contains(string(body), modelCanary) {
+		t.Fatalf("response leaks a provider secret: %s", body)
+	}
+	var list modelListBody
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode models: %v", err)
+	}
+	byID := map[string]int{}
+	for i, model := range list.Models {
+		byID[model.ID] = i
+	}
+	index, ok := byID["local/m1"]
+	if !ok {
+		t.Fatalf("local/m1 missing from %s", body)
+	}
+	model := list.Models[index]
+	if !model.Available || model.Protocol != "openai-chat" || !model.Capabilities.Tools {
+		t.Errorf("model = %+v, want available openai-chat with tools", model)
+	}
+	if model.Limits.Context != 4_096 || model.Limits.Output != 1_024 {
+		t.Errorf("limits = %+v", model.Limits)
+	}
+	foundVariant := false
+	for _, variant := range model.Variants {
+		if variant.ID == "fast" && variant.Settings.ReasoningEffort == "low" {
+			foundVariant = true
+		}
+	}
+	if !foundVariant {
+		t.Errorf("variants = %+v, want the configured fast variant", model.Variants)
+	}
+	for _, model := range list.Models {
+		if strings.HasPrefix(model.ID, "anthropic/") {
+			t.Error("an uncredentialed catalog provider leaked into the default listing")
+		}
+	}
+	foundDiagnostic := false
+	for _, diagnostic := range list.Diagnostics {
+		if diagnostic.Code == catalog.CodeVariantInvalid && diagnostic.VariantID == "bad" {
+			foundDiagnostic = true
+		}
+	}
+	if !foundDiagnostic {
+		t.Errorf("diagnostics = %+v, want the unknown variant setting rejected", list.Diagnostics)
+	}
+
+	status, body = configRequest(t, http.MethodGet, ts.URL+"/api/v1/models?includeUnavailable=true", "")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	var all modelListBody
+	if err := json.Unmarshal(body, &all); err != nil {
+		t.Fatalf("decode models: %v", err)
+	}
+	foundUnavailable := false
+	for _, model := range all.Models {
+		if model.ID == "anthropic/claude-sonnet-5" {
+			foundUnavailable = !model.Available && model.Reason != ""
+		}
+	}
+	if !foundUnavailable {
+		t.Error("includeUnavailable must list an uncredentialed catalog model with a reason")
+	}
+}
+
+// TestSessionModelSelectionIsValidatedAndDurable proves PATCH /sessions/{id}
+// stores the exact selection and rejects an unknown variant.
+func TestSessionModelSelectionIsValidatedAndDurable(t *testing.T) {
+	t.Parallel()
+
+	ts, store := modelTestServer(t)
+	ctx := context.Background()
+	workspace, err := store.RegisterWorkspace(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("RegisterWorkspace: %v", err)
+	}
+	session, err := store.CreateSession(ctx, workspace.ID, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	status, body := configRequest(t, http.MethodPatch, ts.URL+"/api/v1/sessions/"+session.ID,
+		`{"model":"local/m1#fast"}`)
+	if status != http.StatusOK {
+		t.Fatalf("PATCH status = %d, body = %s", status, body)
+	}
+	var updated struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(body, &updated); err != nil {
+		t.Fatalf("decode session: %v", err)
+	}
+	if updated.Model != "local/m1#fast" {
+		t.Errorf("model = %q, want the exact selection", updated.Model)
+	}
+	stored, err := store.GetSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if stored.Model != "local/m1#fast" {
+		t.Errorf("stored model = %q", stored.Model)
+	}
+
+	status, body = configRequest(t, http.MethodPatch, ts.URL+"/api/v1/sessions/"+session.ID,
+		`{"model":"local/m1#missing"}`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("unknown variant status = %d, body = %s", status, body)
+	}
+	if code := decodeErrorCode(t, body); code != "model_variant_unavailable" {
+		t.Errorf("error code = %q, want model_variant_unavailable", code)
+	}
+	if stored, err = store.GetSession(ctx, session.ID); err != nil || stored.Model != "local/m1#fast" {
+		t.Errorf("a rejected selection changed the session: %+v (%v)", stored, err)
+	}
+}

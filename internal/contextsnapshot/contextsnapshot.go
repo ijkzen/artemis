@@ -38,6 +38,28 @@ type Options struct {
 	// Fetch reads configured instruction and skill URLs. Nil disables URL
 	// sources with a diagnostic.
 	Fetch func(ctx context.Context, url string) ([]byte, error)
+	// ModelResolver applies catalog selection precedence and returns the
+	// exact model plus its limits. Nil leaves the configured reference as-is.
+	ModelResolver func(ctx context.Context, req ModelRequest) (ModelSelection, error)
+}
+
+// ModelRequest names the selection inputs a turn provides. The first
+// non-empty value wins in the order Override, AgentModel, SessionModel,
+// DefaultModel.
+type ModelRequest struct {
+	WorkspaceID  string
+	Override     string
+	AgentModel   string
+	SessionModel string
+	DefaultModel string
+}
+
+// ModelSelection is the exact model a turn pins and the limits its context
+// budget uses.
+type ModelSelection struct {
+	Model         string
+	ContextWindow int64
+	OutputLimit   int64
 }
 
 // Manager resolves turn contexts.
@@ -60,10 +82,13 @@ func New(opts Options) *Manager {
 
 // Snapshot is one resolved workspace context.
 type Snapshot struct {
-	Agent  definition.Agent
-	Model  string
-	Prefix *instruction.Prefix
-	Skills *skill.Manager
+	Agent definition.Agent
+	Model string
+	// ContextWindow and OutputLimit are the selected model's limits.
+	ContextWindow int64
+	OutputLimit   int64
+	Prefix        *instruction.Prefix
+	Skills        *skill.Manager
 	// DenyTools is the profile's deny list plus every tool whose permission
 	// action is wholly denied.
 	DenyTools []string
@@ -176,6 +201,22 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 	if hasCommand && command.Model != "" {
 		model = command.Model
 	}
+	var contextWindow, outputLimit int64
+	if m.opts.ModelResolver != nil {
+		selection, err := m.opts.ModelResolver(ctx, ModelRequest{
+			WorkspaceID:  req.WorkspaceID,
+			Override:     commandModel(command, hasCommand),
+			AgentModel:   agent.Model,
+			SessionModel: session.Model,
+			DefaultModel: settings.Model,
+		})
+		if err != nil {
+			return nil, err
+		}
+		model = selection.Model
+		contextWindow = selection.ContextWindow
+		outputLimit = selection.OutputLimit
+	}
 	evaluator := evaluatorFor(settings, agent)
 	permitted := permittedSkills(set, evaluator, agent)
 	catalog := make([]instruction.SkillCatalog, 0, len(permitted))
@@ -201,14 +242,24 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 	diagnostics = append(diagnostics, prefix.Diagnostics...)
 	diagnostics = append(diagnostics, agentDiagnostics...)
 	return &Snapshot{
-		Agent:       agent,
-		Model:       model,
-		Prefix:      prefix,
-		Skills:      skill.New(m.opts.Store, permitted),
-		DenyTools:   deniedTools(agent, evaluator),
-		Commands:    set.Commands,
-		Diagnostics: diagnostics,
+		Agent:         agent,
+		Model:         model,
+		ContextWindow: contextWindow,
+		OutputLimit:   outputLimit,
+		Prefix:        prefix,
+		Skills:        skill.New(m.opts.Store, permitted),
+		DenyTools:     deniedTools(agent, evaluator),
+		Commands:      set.Commands,
+		Diagnostics:   diagnostics,
 	}, nil
+}
+
+// commandModel returns a command's model override, or an empty string.
+func commandModel(command definition.Command, ok bool) string {
+	if !ok {
+		return ""
+	}
+	return command.Model
 }
 
 func (m *Manager) resolveConfig(root string) *config.Resolved {

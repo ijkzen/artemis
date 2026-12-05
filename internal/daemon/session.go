@@ -7,6 +7,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
+	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/todo"
 	"github.com/ijkzen/artemis/protocol"
@@ -50,11 +51,55 @@ func (h *Handler) GetSession(ctx context.Context, params protocol.GetSessionPara
 	return toSession(session), nil
 }
 
-// UpdateSession implements PATCH /api/v1/sessions/{id}.
+// UpdateSession implements PATCH /api/v1/sessions/{id}. A body with neither a
+// title nor a model is invalid. A model selection is validated against the
+// merged catalog before the durable event is appended.
 func (h *Handler) UpdateSession(ctx context.Context, req *protocol.UpdateSessionRequest, params protocol.UpdateSessionParams) (*protocol.Session, error) {
-	session, err := h.store.RenameSession(ctx, string(params.ID), req.Title)
+	sessionID := string(params.ID)
+	session, err := h.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, notFound(err, "session_not_found", "session not found")
+	}
+	if !req.Title.Set && !req.Model.Set {
+		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"invalid_body", "title or model is required")
+	}
+	if req.Model.Set {
+		model := req.Model.Value
+		if model != "" {
+			ref, err := catalog.ParseReference(model)
+			if err != nil {
+				return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+					"invalid_model_reference", "model must be provider/model#variant")
+			}
+			if h.models != nil {
+				if _, _, err := h.models.Lookup(ctx, session.WorkspaceID, ref); err != nil {
+					var catalogErr *catalog.Error
+					if errors.As(err, &catalogErr) {
+						switch catalogErr.Code {
+						case catalog.CodeModelUnavailable:
+							return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+								"model_unavailable", catalogErr.Message)
+						case catalog.CodeVariantUnavailable:
+							return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+								"model_variant_unavailable", catalogErr.Message)
+						}
+					}
+					return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+						"model_unavailable", "model is unavailable")
+				}
+			}
+		}
+	}
+	if req.Title.Set {
+		if session, err = h.store.RenameSession(ctx, sessionID, req.Title.Value); err != nil {
+			return nil, notFound(err, "session_not_found", "session not found")
+		}
+	}
+	if req.Model.Set {
+		if session, err = h.store.SetSessionModel(ctx, sessionID, req.Model.Value); err != nil {
+			return nil, notFound(err, "session_not_found", "session not found")
+		}
 	}
 	return toSession(session), nil
 }
@@ -318,6 +363,9 @@ func toSession(s *state.Session) *protocol.Session {
 	if s.AgentID != "" {
 		out.AgentID = protocol.NewOptString(s.AgentID)
 	}
+	if s.Model != "" {
+		out.Model = protocol.NewOptString(s.Model)
+	}
 	return out
 }
 
@@ -334,13 +382,31 @@ func toMessage(m *state.Message) *protocol.Message {
 		message.Step = protocol.NewOptInt64(m.Step)
 	}
 	if m.Usage != nil {
-		message.Usage = protocol.NewOptUsage(protocol.Usage{
+		usage := protocol.Usage{
 			InputTokens:      m.Usage.InputTokens,
 			OutputTokens:     m.Usage.OutputTokens,
 			ReasoningTokens:  m.Usage.ReasoningTokens,
 			CacheReadTokens:  m.Usage.CacheReadTokens,
 			CacheWriteTokens: m.Usage.CacheWriteTokens,
-		})
+		}
+		usage.TotalTokens = protocol.NewOptInt64(m.Usage.TotalTokens)
+		usage.NonCachedInputTokens = protocol.NewOptInt64(m.Usage.NonCachedInputTokens)
+		if m.Usage.CostUSD != nil {
+			usage.CostUSD = protocol.NewOptString(*m.Usage.CostUSD)
+		}
+		if m.Usage.Source != "" {
+			usage.Source = protocol.NewOptUsageSource(protocol.UsageSource(m.Usage.Source))
+		}
+		if m.Usage.ProviderID != "" {
+			usage.ProviderID = protocol.NewOptString(m.Usage.ProviderID)
+		}
+		if m.Usage.ModelID != "" {
+			usage.ModelID = protocol.NewOptString(m.Usage.ModelID)
+		}
+		if m.Usage.Variant != "" {
+			usage.Variant = protocol.NewOptString(m.Usage.Variant)
+		}
+		message.Usage = protocol.NewOptUsage(usage)
 	}
 	return message
 }

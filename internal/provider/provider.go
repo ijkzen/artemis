@@ -144,6 +144,24 @@ type ToolDefinition struct {
 	InputSchema json.RawMessage
 }
 
+// RequestOptions is the canonical overlay a model or variant applies to one
+// request. Nil or zero fields keep the provider's own default.
+type RequestOptions struct {
+	Temperature     *float64
+	TopP            *float64
+	ReasoningEffort string
+	// Thinking is "off" or "adaptive" when the selected variant requests a
+	// thinking mode. Anthropic lowers it to thinking blocks; other protocols
+	// reject it at selection time.
+	Thinking             string
+	ThinkingBudgetTokens int64
+	// Headers overlay the provider's configured headers. Auth still wins.
+	Headers map[string]string
+	// Body overlays the provider's configured request body. Objects merge
+	// recursively; arrays and scalars replace.
+	Body map[string]any
+}
+
 // Request is one model request.
 type Request struct {
 	// Model is the resolved model reference. The provider resolver lowers it
@@ -163,6 +181,9 @@ type Request struct {
 	// MaxOutputTokens is the fitted output budget. Zero lets the adapter use
 	// its protocol default.
 	MaxOutputTokens int64
+	// Options is the selected model and variant overlay. It is applied after
+	// the provider's configured body and headers.
+	Options RequestOptions
 }
 
 // Event is one streamed provider event.

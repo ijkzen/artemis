@@ -44,11 +44,11 @@ func (a *Adapter) Protocol() provider.Protocol { return provider.ProtocolOpenAIR
 // Stream opens one Responses stream. It is stateless: store is false and no
 // previous response ID is sent.
 func (a *Adapter) Stream(ctx context.Context, req provider.Request) (provider.Stream, error) {
-	raw, err := wire.MarshalRequest(a.request(req), a.config.Wire.Body)
+	raw, err := wire.MarshalRequest(a.request(req), wire.MergeOverlays(a.config.Wire.Body, req.Options.Body))
 	if err != nil {
 		return nil, &provider.Error{Code: provider.CodeInvalidRequest, Message: "request could not be encoded"}
 	}
-	resp, err := a.client.Post(ctx, "/responses", raw)
+	resp, err := a.client.PostWith(ctx, "/responses", raw, req.Options.Headers)
 	if err != nil {
 		return nil, mapTransport(err)
 	}
@@ -113,6 +113,21 @@ func (a *Adapter) request(req provider.Request) map[string]any {
 			})
 		}
 		body["tools"] = tools
+	}
+	if req.Options.Temperature != nil {
+		body["temperature"] = *req.Options.Temperature
+	}
+	if req.Options.TopP != nil {
+		body["top_p"] = *req.Options.TopP
+	}
+	if req.Options.ReasoningEffort != "" || req.Options.Thinking != "" {
+		reasoning := map[string]any{"summary": "auto"}
+		if req.Options.ReasoningEffort != "" {
+			reasoning["effort"] = req.Options.ReasoningEffort
+		} else if req.Options.Thinking == "off" {
+			reasoning["effort"] = "none"
+		}
+		body["reasoning"] = reasoning
 	}
 	return body
 }

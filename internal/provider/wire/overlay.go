@@ -29,6 +29,19 @@ func MarshalRequest(base any, overlay map[string]any) ([]byte, error) {
 	return json.Marshal(merged)
 }
 
+// MergeOverlays merges body overlays in order: later layers win, objects
+// merge recursively, and reserved transport keys are ignored.
+func MergeOverlays(overlays ...map[string]any) map[string]any {
+	var out map[string]any
+	for _, overlay := range overlays {
+		if len(overlay) == 0 {
+			continue
+		}
+		out = mergeObjects(out, overlay)
+	}
+	return out
+}
+
 func mergeObjects(base, overlay map[string]any) map[string]any {
 	out := base
 	if out == nil {

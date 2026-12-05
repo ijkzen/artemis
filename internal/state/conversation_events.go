@@ -96,15 +96,24 @@ func projectMessageCompleted(ctx context.Context, tx *sql.Tx, e *Event) error {
 		}
 		reasoning = string(raw)
 	}
+	cost := ""
+	if usage.CostUSD != nil {
+		cost = *usage.CostUSD
+	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE messages SET
 			text = ?, status = 'complete',
 			input_tokens = ?, output_tokens = ?, reasoning_tokens = ?,
 			cache_read_tokens = ?, cache_write_tokens = ?, usage_reported = ?,
+			total_tokens = ?, non_cached_input_tokens = ?, cost_usd = ?,
+			usage_source = ?, provider_id = ?, model_id = ?, variant = ?,
 			reasoning_json = ?, updated_ms = ?
 		WHERE id = ? AND session_id = ?`,
 		completed.Text, usage.InputTokens, usage.OutputTokens, usage.ReasoningTokens,
-		usage.CacheReadTokens, usage.CacheWriteTokens, reported, reasoning, e.CreatedMs,
+		usage.CacheReadTokens, usage.CacheWriteTokens, reported,
+		usage.TotalTokens, usage.NonCachedInputTokens, cost,
+		usage.Source, usage.ProviderID, usage.ModelID, usage.Variant,
+		reasoning, e.CreatedMs,
 		completed.MessageID, e.SessionID)
 	if err != nil {
 		return err

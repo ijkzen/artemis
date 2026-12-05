@@ -29,10 +29,13 @@ type Session struct {
 	Directory   string
 	Title       string
 	AgentID     string
-	Depth       int64
-	Status      string
-	CreatedMs   int64
-	UpdatedMs   int64
+	// Model is the session's durable provider/model#variant selection. Empty
+	// falls through to the agent profile and configuration default.
+	Model     string
+	Depth     int64
+	Status    string
+	CreatedMs int64
+	UpdatedMs int64
 }
 
 // Event errors, matched with errors.Is.
@@ -131,6 +134,20 @@ func (s *Store) RenameSession(ctx context.Context, sessionID, title string) (*Se
 	return s.GetSession(ctx, sessionID)
 }
 
+// SetSessionModel appends session.model.changed and returns the updated
+// session. The exact provider/model#variant string is validated by the caller;
+// state stores it verbatim so the selection survives a restart.
+func (s *Store) SetSessionModel(ctx context.Context, sessionID, model string) (*Session, error) {
+	data, err := json.Marshal(protocol.SessionModelChangedData{Model: model})
+	if err != nil {
+		return nil, fmt.Errorf("state: encode session.model.changed: %w", err)
+	}
+	if _, err := s.Append(ctx, sessionID, protocol.EventSessionModelChanged, protocol.EventVersion1, data); err != nil {
+		return nil, err
+	}
+	return s.GetSession(ctx, sessionID)
+}
+
 // DeleteSession appends session.deleted and removes the session with its
 // event log and projections, all in one transaction.
 func (s *Store) DeleteSession(ctx context.Context, sessionID string) error {
@@ -148,11 +165,11 @@ func (s *Store) readSession(ctx context.Context, q queryRower, id string) (*Sess
 	var session Session
 	err := q.QueryRowContext(ctx, `
 		SELECT id, workspace_id, COALESCE(parent_id, ''), directory, title, agent_id, depth,
-		       status, created_ms, updated_ms
+		       status, created_ms, updated_ms, model
 		FROM sessions WHERE id = ?`, id,
 	).Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
 		&session.Title, &session.AgentID, &session.Depth, &session.Status,
-		&session.CreatedMs, &session.UpdatedMs)
+		&session.CreatedMs, &session.UpdatedMs, &session.Model)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: session %s", ErrNotFound, id)
 	}
@@ -171,12 +188,12 @@ func (s *Store) SessionSync(ctx context.Context, id string) (*Session, int64, er
 	var watermark int64
 	err := s.Read.QueryRowContext(ctx, `
 		SELECT s.id, s.workspace_id, COALESCE(s.parent_id, ''), s.directory, s.title,
-		       s.agent_id, s.depth, s.status, s.created_ms, s.updated_ms,
+		       s.agent_id, s.depth, s.status, s.created_ms, s.updated_ms, s.model,
 		       (SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = s.id)
 		FROM sessions s WHERE s.id = ?`, id,
 	).Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
 		&session.Title, &session.AgentID, &session.Depth, &session.Status,
-		&session.CreatedMs, &session.UpdatedMs, &watermark)
+		&session.CreatedMs, &session.UpdatedMs, &session.Model, &watermark)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, fmt.Errorf("%w: session %s", ErrNotFound, id)
 	}

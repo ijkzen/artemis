@@ -45,11 +45,38 @@ type Options struct {
 	Credentials *credential.Store
 	// Getenv reads an environment variable. Nil uses os.Getenv.
 	Getenv func(string) string
-	// CatalogEnv returns the catalog environment names for a provider. It
-	// lands with the model catalog (#52); nil skips that source.
+	// CatalogEnv returns the catalog environment names for a provider. Nil
+	// skips that source.
 	CatalogEnv func(providerID string) []string
+	// CatalogProvider returns catalog metadata for a provider that has no
+	// configuration entry. Nil keeps unconfigured providers unavailable.
+	CatalogProvider func(providerID string) (CatalogProvider, bool)
+	// CatalogProviders lists the catalog providers usable without a
+	// configuration entry, for GET /providers.
+	CatalogProviders func() []CatalogProvider
+	// Model resolves the selected model's protocol override, wire model ID,
+	// and variant overlay. Nil leaves the reference unchanged.
+	Model func(ctx context.Context, workspaceID, providerID, modelID, variant string) (ModelConfig, error)
 	// Logger receives diagnostics that never contain a credential.
 	Logger *slog.Logger
+}
+
+// CatalogProvider is the catalog metadata the registry uses when a provider
+// has no configuration entry.
+type CatalogProvider struct {
+	ID       string
+	Name     string
+	Protocol string
+	BaseURL  string
+	Env      []string
+}
+
+// ModelConfig is one resolved model's wire identity and request overlay.
+type ModelConfig struct {
+	WireID          string
+	Protocol        provider.Protocol
+	Options         provider.RequestOptions
+	MaxOutputTokens int64
 }
 
 // Registry implements provider.Provider over the configured providers.
@@ -88,7 +115,7 @@ func (r *Registry) Stream(ctx context.Context, req provider.Request) (provider.S
 	if len(resolved.Settings.Providers) == 0 {
 		return nil, &provider.Error{Code: provider.CodeUnavailable, Message: "no model provider is configured"}
 	}
-	providerID, modelID, ok := splitReference(req.Model)
+	providerID, modelID, variant, ok := splitReference(req.Model)
 	if !ok {
 		return nil, &provider.Error{
 			Code:    provider.CodeInvalidRequest,
@@ -96,10 +123,41 @@ func (r *Registry) Stream(ctx context.Context, req provider.Request) (provider.S
 		}
 	}
 	configured, found := resolved.Settings.Providers[providerID]
+	if !found {
+		if defaults, ok := r.catalogProvider(providerID); ok {
+			configured = config.Provider{
+				ID:       defaults.ID,
+				Name:     defaults.Name,
+				Protocol: defaults.Protocol,
+				BaseURL:  defaults.BaseURL,
+				Auth:     config.Auth{Env: append([]string(nil), defaults.Env...)},
+			}
+			found = true
+		}
+	}
 	if !found || configured.Disabled {
 		return nil, &provider.Error{Code: provider.CodeUnavailable, Message: "provider is not configured"}
 	}
 	protocol := canonicalProtocol(configured.Protocol)
+	wireModel := modelID
+	options := provider.RequestOptions{}
+	if r.opts.Model != nil {
+		modelConfig, err := r.opts.Model(ctx, req.WorkspaceID, providerID, modelID, variant)
+		if err != nil {
+			return nil, &provider.Error{Code: "model_unavailable", Message: err.Error()}
+		}
+		if modelConfig.Protocol != "" {
+			protocol = modelConfig.Protocol
+		}
+		if modelConfig.WireID != "" {
+			wireModel = modelConfig.WireID
+		}
+		options = modelConfig.Options
+		if modelConfig.MaxOutputTokens > 0 &&
+			(req.MaxOutputTokens == 0 || modelConfig.MaxOutputTokens < req.MaxOutputTokens) {
+			req.MaxOutputTokens = modelConfig.MaxOutputTokens
+		}
+	}
 	if protocol == "" {
 		return nil, &provider.Error{Code: provider.CodeUnsupported, Message: "provider protocol is not supported"}
 	}
@@ -117,7 +175,8 @@ func (r *Registry) Stream(ctx context.Context, req provider.Request) (provider.S
 	if err != nil {
 		return nil, err
 	}
-	req.Model = modelID
+	req.Model = wireModel
+	req.Options = options
 	return adapter.Stream(ctx, req)
 }
 
@@ -148,14 +207,29 @@ func (r *Registry) List(ctx context.Context, workspaceID string) ([]ProviderView
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(resolved.Settings.Providers))
-	for id := range resolved.Settings.Providers {
+	effective := make(map[string]config.Provider, len(resolved.Settings.Providers))
+	for id, configured := range resolved.Settings.Providers {
+		effective[id] = configured
+	}
+	if r.opts.CatalogProviders != nil {
+		for _, defaults := range r.opts.CatalogProviders() {
+			if _, exists := effective[defaults.ID]; exists {
+				continue
+			}
+			effective[defaults.ID] = config.Provider{
+				ID: defaults.ID, Name: defaults.Name, Protocol: defaults.Protocol,
+				BaseURL: defaults.BaseURL, Auth: config.Auth{Env: append([]string(nil), defaults.Env...)},
+			}
+		}
+	}
+	ids := make([]string, 0, len(effective))
+	for id := range effective {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	views := make([]ProviderView, 0, len(ids))
 	for _, id := range ids {
-		configured := resolved.Settings.Providers[id]
+		configured := effective[id]
 		protocol := canonicalProtocol(configured.Protocol)
 		auth := r.resolveAuth(ctx, configured)
 		view := ProviderView{
@@ -190,6 +264,14 @@ func (r *Registry) List(ctx context.Context, workspaceID string) ([]ProviderView
 		views = append(views, view)
 	}
 	return views, nil
+}
+
+// catalogProvider looks up metadata for an unconfigured catalog provider.
+func (r *Registry) catalogProvider(providerID string) (CatalogProvider, bool) {
+	if r.opts.CatalogProvider == nil {
+		return CatalogProvider{}, false
+	}
+	return r.opts.CatalogProvider(providerID)
 }
 
 func (r *Registry) resolve(ctx context.Context, workspaceID string) (*config.Resolved, error) {
@@ -247,7 +329,7 @@ func (r *Registry) resolveAuth(ctx context.Context, configured config.Provider) 
 }
 
 func (r *Registry) adapter(revision string, configured config.Provider, protocol provider.Protocol, auth authResult) (provider.Provider, error) {
-	key := cacheKey(revision, configured.ID, auth, configured)
+	key := cacheKey(revision, configured.ID, auth, configured, protocol)
 	r.mu.Lock()
 	cached, ok := r.cache[key]
 	r.mu.Unlock()
@@ -285,7 +367,7 @@ func (r *Registry) adapter(revision string, configured config.Provider, protocol
 	return adapter, nil
 }
 
-func cacheKey(revision, providerID string, auth authResult, configured config.Provider) string {
+func cacheKey(revision, providerID string, auth authResult, configured config.Provider, protocol provider.Protocol) string {
 	digest := sha256.New()
 	digest.Write([]byte(revision))
 	digest.Write([]byte{0})
@@ -298,23 +380,26 @@ func cacheKey(revision, providerID string, auth authResult, configured config.Pr
 	digest.Write([]byte(configured.Protocol))
 	digest.Write([]byte{0})
 	digest.Write([]byte(configured.BaseURL))
+	digest.Write([]byte{0})
+	digest.Write([]byte(protocol))
 	return hex.EncodeToString(digest.Sum(nil))
 }
 
-// splitReference splits provider/model#variant. The model may contain "/";
-// the variant is not applied here and lands with the model catalog (#52).
-func splitReference(reference string) (providerID, modelID string, ok bool) {
+// splitReference splits provider/model#variant. The model may contain "/".
+// The variant is applied by the configured model resolver.
+func splitReference(reference string) (providerID, modelID, variant string, ok bool) {
 	providerID, rest, found := strings.Cut(reference, "/")
 	if !found || providerID == "" || rest == "" {
-		return "", "", false
+		return "", "", "", false
 	}
 	if index := strings.Index(rest, "#"); index >= 0 {
+		variant = rest[index+1:]
 		rest = rest[:index]
 	}
 	if rest == "" {
-		return "", "", false
+		return "", "", "", false
 	}
-	return providerID, rest, true
+	return providerID, rest, variant, true
 }
 
 // canonicalProtocol accepts the three wire protocols and the short aliases

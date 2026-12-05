@@ -165,8 +165,8 @@ func (r *Runtime) summarize(ctx context.Context, carry string, parts []string, t
 	summary := strings.TrimSpace(carry)
 	retried := false
 	for len(parts) > 0 {
-		carry := r.promptCarry(summary)
-		chunk, rest := takeTranscript(parts, r.summaryInputBudget(carry))
+		carry := r.promptCarry(summary, target.window)
+		chunk, rest := takeTranscript(parts, r.summaryInputBudget(carry, target.window))
 		parts = rest
 		next, usedRetry, err := r.summarizeChunk(ctx, carry, chunk, retried, target)
 		if err != nil {
@@ -185,8 +185,8 @@ func (r *Runtime) summarize(ctx context.Context, carry string, parts []string, t
 
 // summaryInputBudget is how many transcript tokens one summary request may
 // carry, leaving room for the instructions, the carried summary, and output.
-func (r *Runtime) summaryInputBudget(carry string) int64 {
-	budget := r.contextCeiling() - estimateTextTokens(compactionInstructions) - estimateTextTokens(carry) - 1024
+func (r *Runtime) summaryInputBudget(carry string, window int64) int64 {
+	budget := r.contextCeiling(window) - estimateTextTokens(compactionInstructions) - estimateTextTokens(carry) - 1024
 	if budget < 2048 {
 		budget = 2048
 	}
@@ -196,8 +196,8 @@ func (r *Runtime) summaryInputBudget(carry string) int64 {
 // promptCarry bounds the previous summary that rides into one request. The
 // stored record is unchanged; only the prompt input is clipped when the
 // summary would leave too little room for new transcript.
-func (r *Runtime) promptCarry(carry string) string {
-	limit := int(r.contextCeiling()/3) * bytesPerToken
+func (r *Runtime) promptCarry(carry string, window int64) string {
+	limit := int(r.contextCeiling(window)/3) * bytesPerToken
 	return clipText(carry, limit)
 }
 

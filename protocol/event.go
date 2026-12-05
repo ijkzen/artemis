@@ -24,6 +24,9 @@ const (
 	// EventSessionMoved records that an idle session now works in another
 	// directory of the same workspace: a worktree or the workspace root.
 	EventSessionMoved = "session.moved"
+	// EventSessionModelChanged records the session's durable model selection,
+	// written as provider/model#variant.
+	EventSessionModelChanged = "session.model.changed"
 
 	// EventMessageCreated records a user message admitted with a prompt.
 	EventMessageCreated = "message.created"
@@ -186,6 +189,12 @@ type SessionMovedData struct {
 	Directory string `json:"directory"`
 }
 
+// SessionModelChangedData is the payload of session.model.changed. Model is
+// the exact provider/model#variant selection.
+type SessionModelChangedData struct {
+	Model string `json:"model"`
+}
+
 // MessageAttachmentData is one attachment referenced by a user message. It
 // carries metadata only: the bytes live in the blob store and are addressed
 // by their digest.
@@ -219,11 +228,22 @@ type MessageStartedData struct {
 // UsageData is the normalized token counts a provider reported for one
 // message. It is present only when the provider reported usage.
 type UsageData struct {
-	InputTokens      int64 `json:"inputTokens"`
-	OutputTokens     int64 `json:"outputTokens"`
-	ReasoningTokens  int64 `json:"reasoningTokens"`
-	CacheReadTokens  int64 `json:"cacheReadTokens"`
-	CacheWriteTokens int64 `json:"cacheWriteTokens"`
+	InputTokens          int64 `json:"inputTokens"`
+	OutputTokens         int64 `json:"outputTokens"`
+	ReasoningTokens      int64 `json:"reasoningTokens"`
+	CacheReadTokens      int64 `json:"cacheReadTokens"`
+	CacheWriteTokens     int64 `json:"cacheWriteTokens"`
+	TotalTokens          int64 `json:"totalTokens,omitempty"`
+	NonCachedInputTokens int64 `json:"nonCachedInputTokens,omitempty"`
+	// CostUSD is an advisory catalog-priced cost as a decimal string. It is
+	// absent when the price is unknown and is never a billing figure.
+	CostUSD *string `json:"costUSD,omitempty"`
+	// Source is "provider" when counts were reported, or "unavailable" when
+	// the provider sent none. Counts are never estimated.
+	Source     string `json:"source,omitempty"`
+	ProviderID string `json:"providerID,omitempty"`
+	ModelID    string `json:"modelID,omitempty"`
+	Variant    string `json:"variant,omitempty"`
 }
 
 // ProviderMetaData is opaque provider-owned replay data attached to a
@@ -283,6 +303,8 @@ type InboxDeliveredData struct {
 	ItemID         string `json:"itemID"`
 	ExecutionID    string `json:"executionID"`
 	ConfigRevision string `json:"configRevision,omitempty"`
+	// Model is the exact selection pinned for this turn.
+	Model string `json:"model,omitempty"`
 }
 
 // InboxConsumedData is the payload of inbox.consumed.
@@ -616,6 +638,7 @@ type JobUpdatedData struct {
 func (*SessionCreatedData) eventData()         {}
 func (*SessionForkedData) eventData()          {}
 func (*SessionMovedData) eventData()           {}
+func (*SessionModelChangedData) eventData()    {}
 func (*SessionRenamedData) eventData()         {}
 func (*SessionDeletedData) eventData()         {}
 func (*MessageCreatedData) eventData()         {}
@@ -666,6 +689,7 @@ var latestVersions = map[string]int64{
 	EventSessionCreated:         EventVersion1,
 	EventSessionForked:          EventVersion1,
 	EventSessionMoved:           EventVersion1,
+	EventSessionModelChanged:    EventVersion1,
 	EventSessionRenamed:         EventVersion1,
 	EventSessionDeleted:         EventVersion1,
 	EventMessageCreated:         EventVersion1,
@@ -726,6 +750,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &SessionForkedData{}
 	case EventSessionMoved:
 		target = &SessionMovedData{}
+	case EventSessionModelChanged:
+		target = &SessionModelChangedData{}
 	case EventSessionRenamed:
 		target = &SessionRenamedData{}
 	case EventSessionDeleted:

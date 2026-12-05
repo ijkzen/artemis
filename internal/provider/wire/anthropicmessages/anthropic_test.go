@@ -412,3 +412,54 @@ func assistantBlocks(body map[string]any) []map[string]any {
 	}
 	return nil
 }
+
+// TestAnthropicLowersVariantThinkingAndEffort proves a variant's thinking and
+// effort settings become the Messages request shape, and temperature is left
+// off while thinking is enabled.
+func TestAnthropicLowersVariantThinkingAndEffort(t *testing.T) {
+	t.Parallel()
+
+	var captured map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decodeBody(t, r, &captured)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":1}}}\n\n")
+		_, _ = fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer server.Close()
+
+	adapter := newAdapter(t, server.URL+"/v1")
+	temperature := 0.2
+	stream, err := adapter.Stream(context.Background(), provider.Request{
+		Model:           "claude-test",
+		MaxOutputTokens: 4_096,
+		Options: provider.RequestOptions{
+			ThinkingBudgetTokens: 2_048,
+			ReasoningEffort:      "high",
+			Temperature:          &temperature,
+		},
+		Messages: []provider.Message{{Role: provider.RoleUser, Text: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	for {
+		if _, err := stream.Next(context.Background()); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			t.Fatalf("Next: %v", err)
+		}
+	}
+	thinking, ok := captured["thinking"].(map[string]any)
+	if !ok || thinking["type"] != "enabled" || thinking["budget_tokens"] != float64(2_048) {
+		t.Errorf("thinking = %v, want enabled with the variant budget", captured["thinking"])
+	}
+	output, ok := captured["output_config"].(map[string]any)
+	if !ok || output["effort"] != "high" {
+		t.Errorf("output_config = %v, want the effort", captured["output_config"])
+	}
+	if _, ok := captured["temperature"]; ok {
+		t.Errorf("temperature = %v, want it omitted with thinking", captured["temperature"])
+	}
+}

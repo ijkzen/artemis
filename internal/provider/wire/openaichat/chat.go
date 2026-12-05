@@ -57,11 +57,11 @@ func (a *Adapter) Protocol() provider.Protocol { return provider.ProtocolOpenAIC
 
 // Stream opens one chat completion stream.
 func (a *Adapter) Stream(ctx context.Context, req provider.Request) (provider.Stream, error) {
-	raw, err := wire.MarshalRequest(a.request(req), a.config.Wire.Body)
+	raw, err := wire.MarshalRequest(a.request(req), wire.MergeOverlays(a.config.Wire.Body, req.Options.Body))
 	if err != nil {
 		return nil, &provider.Error{Code: provider.CodeInvalidRequest, Message: "request could not be encoded"}
 	}
-	resp, err := a.client.Post(ctx, "/chat/completions", raw)
+	resp, err := a.client.PostWith(ctx, "/chat/completions", raw, req.Options.Headers)
 	if err != nil {
 		return nil, mapTransport(err)
 	}
@@ -133,6 +133,17 @@ func (a *Adapter) request(req provider.Request) map[string]any {
 	}
 	if a.config.StreamUsage == nil || *a.config.StreamUsage {
 		body["stream_options"] = map[string]any{"include_usage": true}
+	}
+	if req.Options.Temperature != nil {
+		body["temperature"] = *req.Options.Temperature
+	}
+	if req.Options.TopP != nil {
+		body["top_p"] = *req.Options.TopP
+	}
+	if req.Options.ReasoningEffort != "" {
+		body["reasoning_effort"] = req.Options.ReasoningEffort
+	} else if req.Options.Thinking == "off" {
+		body["reasoning_effort"] = "none"
 	}
 	return body
 }

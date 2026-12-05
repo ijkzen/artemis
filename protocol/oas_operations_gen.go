@@ -42,6 +42,7 @@ const (
 	ImportSessionsOperation           OperationName = "ImportSessions"
 	InterruptSessionOperation         OperationName = "InterruptSession"
 	ListJobsOperation                 OperationName = "ListJobs"
+	ListModelsOperation               OperationName = "ListModels"
 	ListPTYsOperation                 OperationName = "ListPTYs"
 	ListPendingPermissionsOperation   OperationName = "ListPendingPermissions"
 	ListPendingQuestionsOperation     OperationName = "ListPendingQuestions"

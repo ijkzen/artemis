@@ -456,6 +456,21 @@ func (UnimplementedHandler) ListJobs(ctx context.Context, params ListJobsParams)
 	return r, ht.ErrNotImplemented
 }
 
+// ListModels implements listModels operation.
+//
+// Returns the models merged from the bundled models.dev snapshot, the effective configuration, and
+// local discovery, in stable reference order. Credentials, header values, request overlays, TLS
+// material, and proxies are never returned. A model is available only when its provider speaks a
+// supported protocol, is enabled, and has a resolved credential, explicit no-auth, or a discovered
+// local inventory. The default listing omits unavailable and disabled entries; set
+// `includeUnavailable=true` to include them with their reasons. Errors: `404 workspace_not_found` when
+// `workspaceID` names no registered workspace.
+//
+// GET /api/v1/models
+func (UnimplementedHandler) ListModels(ctx context.Context, params ListModelsParams) (r *ModelList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ListPTYs implements listPTYs operation.
 //
 // Returns the workspace's PTYs, newest first. PTYs are memory-only and workspace-owned; an optional

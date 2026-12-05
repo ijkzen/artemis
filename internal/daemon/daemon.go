@@ -18,12 +18,14 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/auth"
+	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/media"
 	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/provider/registry"
 	"github.com/ijkzen/artemis/internal/pty"
 	"github.com/ijkzen/artemis/internal/question"
@@ -124,6 +126,9 @@ type Options struct {
 	// keychain, or an age file when the keychain is unavailable and a
 	// passphrase source is configured. Tests inject a file-backed store here.
 	Credentials *credential.Store
+	// Catalog overrides the merged model catalog. Nil builds one over the
+	// state directory with the embedded snapshot and the configured refresh.
+	Catalog *catalog.Service
 }
 
 // Server is one running daemon instance.
@@ -131,6 +136,7 @@ type Server struct {
 	store    *state.Store
 	runtime  *agent.Runtime
 	config   *config.Manager
+	catalog  *catalog.Service
 	jobs     *jobs.Manager
 	ptys     *pty.Manager
 	token    *auth.LocalToken
@@ -260,6 +266,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		store.PublishTransient(state.NewTransientEvent(eventType, sessionID, workspaceID,
 			protocol.EventVersion1, raw))
 	}
+	catalogService := opts.Catalog
 	configManager := config.New(config.Options{
 		Home:         opts.Home,
 		ConfigHome:   opts.ConfigHome,
@@ -288,6 +295,17 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 				WorkspaceID: workspaceID,
 				Diagnostics: diagnostics,
 			})
+			// A reload re-probes local runtimes so a new loopback endpoint
+			// applies without a restart.
+			if catalogService != nil {
+				go func() {
+					probeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer cancel()
+					if _, err := catalogService.Reload(probeCtx); err != nil {
+						logger.Warn("daemon: local discovery after config reload", "error", err)
+					}
+				}()
+			}
 		},
 	})
 	defer func() {
@@ -300,10 +318,46 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	// pins.
 	watchExistingWorkspaces(ctx, store, configManager, logger)
 
+	// The model catalog merges the embedded models.dev snapshot with config
+	// and local discovery. It is built before the registry, which asks it for
+	// catalog env names, unconfigured provider defaults, and model variants.
+	var providers *registry.Registry
+	if catalogService == nil {
+		catalogService, err = catalog.New(catalog.Options{
+			Dir:    dir,
+			Logger: logger,
+			Getenv: os.Getenv,
+			Config: func(ctx context.Context, workspaceID string) (*config.Resolved, error) {
+				if workspaceID == "" {
+					return configManager.Global(), nil
+				}
+				workspace, err := store.GetWorkspace(ctx, workspaceID)
+				if err != nil {
+					return nil, err
+				}
+				return configManager.Resolve(workspace.Root), nil
+			},
+			Providers: func(ctx context.Context, workspaceID string) ([]catalog.Status, error) {
+				if providers == nil {
+					return nil, nil
+				}
+				views, err := providers.List(ctx, workspaceID)
+				if err != nil {
+					return nil, err
+				}
+				return catalogStatuses(views), nil
+			},
+		})
+		if err != nil {
+			logger.Warn("daemon: model catalog unavailable", "error", err)
+			catalogService = nil
+		}
+	}
+
 	// Providers resolve per workspace, so a project-declared loopback provider
 	// and the global providers are both reachable. Adapters are cached by
 	// config revision and credential source.
-	providers := registry.New(registry.Options{
+	providers = registry.New(registry.Options{
 		Resolve: func(ctx context.Context, workspaceID string) (*config.Resolved, error) {
 			if workspaceID == "" {
 				return configManager.Global(), nil
@@ -314,9 +368,13 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			}
 			return configManager.Resolve(workspace.Root), nil
 		},
-		Credentials: credentials,
-		Getenv:      os.Getenv,
-		Logger:      logger,
+		Credentials:      credentials,
+		Getenv:           os.Getenv,
+		Logger:           logger,
+		CatalogEnv:       catalogEnvFunc(catalogService),
+		CatalogProvider:  catalogProviderFunc(catalogService),
+		CatalogProviders: catalogProvidersFunc(catalogService),
+		Model:            catalogModelFunc(catalogService),
 	})
 
 	// Turn contexts resolve instructions, agent profiles, the permitted skill
@@ -328,6 +386,30 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		Home:       opts.Home,
 		ConfigHome: opts.ConfigHome,
 		Fetch:      urlFetcher.Fetch,
+		ModelResolver: func(ctx context.Context, req contextsnapshot.ModelRequest) (contextsnapshot.ModelSelection, error) {
+			legacy := contextsnapshot.ModelSelection{Model: firstNonEmpty(req.Override, req.AgentModel, req.SessionModel, req.DefaultModel)}
+			if catalogService == nil {
+				return legacy, nil
+			}
+			if hasSources, err := catalogService.HasSources(ctx, req.WorkspaceID); err != nil || !hasSources {
+				return legacy, nil
+			}
+			selection, err := catalogService.Resolve(ctx, catalog.ResolveRequest{
+				WorkspaceID:   req.WorkspaceID,
+				Override:      req.Override,
+				AgentModel:    req.AgentModel,
+				SessionModel:  req.SessionModel,
+				ConfigDefault: req.DefaultModel,
+			})
+			if err != nil {
+				return contextsnapshot.ModelSelection{}, err
+			}
+			return contextsnapshot.ModelSelection{
+				Model:         selection.Reference.String(),
+				ContextWindow: selection.Model.Context,
+				OutputLimit:   selection.Model.OutputLimit,
+			}, nil
+		},
 	})
 
 	var runtime *agent.Runtime
@@ -429,19 +511,38 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		if agentOpts.Model != "" {
 			return agentOpts.Model
 		}
-		session, err := store.GetSession(ctx, sessionID)
+		selection, err := resolveSessionModel(ctx, store, configManager, catalogService, sessionID)
 		if err != nil {
+			logger.Warn("daemon: resolve the session model", "session", sessionID, "error", err)
 			return ""
 		}
-		workspace, err := store.GetWorkspace(ctx, session.WorkspaceID)
+		return selection.Reference.String()
+	}
+	agentOpts.ContextWindowForSession = func(ctx context.Context, sessionID string) int64 {
+		selection, err := resolveSessionModel(ctx, store, configManager, catalogService, sessionID)
 		if err != nil {
-			return ""
+			return 0
 		}
-		resolved := configManager.Resolve(workspace.Root)
-		if profile, ok := resolved.Settings.Agents[session.AgentID]; ok && profile.Model != "" {
-			return profile.Model
+		return selection.Model.Context
+	}
+	agentOpts.NormalizeUsage = func(ctx context.Context, workspaceID, model string, usage *provider.Usage) *protocol.UsageData {
+		if catalogService == nil {
+			return rawUsage(usage)
 		}
-		return resolved.Settings.Model
+		ref, err := catalog.ParseReference(model)
+		if err != nil {
+			return rawUsage(usage)
+		}
+		normalized := catalogService.NormalizeUsage(ctx, workspaceID, ref, usage)
+		out := &protocol.UsageData{
+			InputTokens: normalized.InputTokens, OutputTokens: normalized.OutputTokens,
+			ReasoningTokens: normalized.ReasoningTokens, CacheReadTokens: normalized.CacheReadTokens,
+			CacheWriteTokens: normalized.CacheWriteTokens, TotalTokens: normalized.TotalTokens,
+			NonCachedInputTokens: normalized.NonCachedInputTokens,
+			CostUSD:              normalized.CostUSD, Source: normalized.Source,
+			ProviderID: normalized.ProviderID, ModelID: normalized.ModelID, Variant: normalized.Variant,
+		}
+		return out
 	}
 	agentOpts.SystemPrompt = func(ctx context.Context, turn agent.TurnRequest) (*agent.TurnContext, error) {
 		// A prompt the server expanded from a command pins that command's
@@ -463,12 +564,14 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 				"session", turn.SessionID, "code", diagnostic.Code, "message", diagnostic.Message)
 		}
 		return &agent.TurnContext{
-			System:    snapshot.Prefix.Text,
-			Model:     snapshot.Model,
-			AgentID:   snapshot.Agent.ID,
-			Skills:    snapshot.ToolSkills(),
-			Tools:     snapshot.Agent.Tools,
-			DenyTools: snapshot.DenyTools,
+			System:        snapshot.Prefix.Text,
+			Model:         snapshot.Model,
+			ContextWindow: snapshot.ContextWindow,
+			OutputLimit:   snapshot.OutputLimit,
+			AgentID:       snapshot.Agent.ID,
+			Skills:        snapshot.ToolSkills(),
+			Tools:         snapshot.Agent.Tools,
+			DenyTools:     snapshot.DenyTools,
 		}, nil
 	}
 	agentOpts.CancelPending = []agent.PendingCanceller{gate, questions}
@@ -525,11 +628,11 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	if credentials != nil {
 		capabilities = append(capabilities, protocol.CapabilityCredentials)
 	}
-	capabilities = append(capabilities, protocol.CapabilityConfig, protocol.CapabilityProviders)
+	capabilities = append(capabilities, protocol.CapabilityConfig, protocol.CapabilityProviders, protocol.CapabilityModels)
 	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
 		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
 		WithQuestions(questions), WithWorktrees(worktrees), WithCredentials(credentials), WithConfig(configManager),
-		WithProviders(providers), WithCommands(CommandOptions{Contexts: turnContexts})))
+		WithProviders(providers), WithModels(catalogService), WithCommands(CommandOptions{Contexts: turnContexts})))
 	if err != nil {
 		return nil, fmt.Errorf("daemon: build API handler: %w", err)
 	}
@@ -547,10 +650,14 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	})
 
 	rootCtx, cancel := context.WithCancel(context.Background())
+	if catalogService != nil {
+		catalogService.Start(rootCtx)
+	}
 	srv := &Server{
 		store:    store,
 		runtime:  runtime,
 		config:   configManager,
+		catalog:  catalogService,
 		jobs:     jobsManager,
 		ptys:     ptyManager,
 		token:    token,
@@ -679,6 +786,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 		if s.config != nil {
 			s.config.Close()
+		}
+		if s.catalog != nil {
+			s.catalog.Close()
 		}
 		// Then end long-lived streams so the HTTP server can drain.
 		s.cancel()

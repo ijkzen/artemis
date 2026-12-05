@@ -366,3 +366,38 @@ Review $ARGUMENTS
 		t.Errorf("Resolve with an unknown command: %v", err)
 	}
 }
+
+// TestModelResolverAppliesSelectionAndPinsLimits proves the turn asks the
+// catalog with the session and config inputs and pins the returned limits.
+func TestModelResolverAppliesSelectionAndPinsLimits(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(t, filepath.Join(f.configHome, "artemis.json"), `{"model":"p/default"}`)
+	if _, err := f.store.SetSessionModel(context.Background(), f.session.ID, "p/session#fast"); err != nil {
+		t.Fatalf("SetSessionModel: %v", err)
+	}
+	var requested contextsnapshot.ModelRequest
+	manager := contextsnapshot.New(contextsnapshot.Options{
+		Store:      f.store,
+		Config:     f.config,
+		Home:       f.home,
+		ConfigHome: f.configHome,
+		ModelResolver: func(_ context.Context, req contextsnapshot.ModelRequest) (contextsnapshot.ModelSelection, error) {
+			requested = req
+			return contextsnapshot.ModelSelection{Model: "p/resolved#fast", ContextWindow: 1234, OutputLimit: 321}, nil
+		},
+	})
+	snapshot, err := manager.Resolve(context.Background(), contextsnapshot.ResolveRequest{
+		SessionID: f.session.ID, WorkspaceID: f.workspace.ID,
+	})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if requested.SessionModel != "p/session#fast" || requested.DefaultModel != "p/default" {
+		t.Errorf("model request = %+v, want the session and config inputs", requested)
+	}
+	if snapshot.Model != "p/resolved#fast" || snapshot.ContextWindow != 1234 || snapshot.OutputLimit != 321 {
+		t.Errorf("snapshot = %+v, want the resolved selection and limits", snapshot)
+	}
+}

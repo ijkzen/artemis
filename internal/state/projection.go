@@ -121,7 +121,7 @@ var projectionTables = []projectionTable{
 		// administratively, so it is not a pure function of the log. The
 		// repair preserves the live value, as it does revert_json.
 		query: `SELECT id, workspace_id, parent_id, directory, title, agent_id, depth,
-		               status, next_event_seq, created_ms
+		               status, next_event_seq, created_ms, model
 		        FROM sessions WHERE id = ?`,
 		key: []string{"id"},
 	},
@@ -129,7 +129,9 @@ var projectionTables = []projectionTable{
 		name: "messages",
 		query: `SELECT id, session_id, role, text, status, step, input_tokens,
 		               output_tokens, reasoning_tokens, cache_read_tokens,
-		               cache_write_tokens, usage_reported, reasoning_json, created_ms, updated_ms
+		               cache_write_tokens, usage_reported, total_tokens,
+		               non_cached_input_tokens, cost_usd, usage_source, provider_id,
+		               model_id, variant, reasoning_json, created_ms, updated_ms
 		        FROM messages WHERE session_id = ?`,
 		key: []string{"id"},
 	},
@@ -303,7 +305,7 @@ func readProjectionSessions(ctx context.Context, tx *sql.Tx, target ProjectionTa
 	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, workspace_id, parent_id, directory, title, agent_id, depth,
-		       status, created_ms, updated_ms
+		       status, created_ms, updated_ms, model
 		FROM sessions ORDER BY created_ms, id`)
 	if err != nil {
 		return nil, fmt.Errorf("state: list sessions for projection maintenance: %w", err)
@@ -315,7 +317,7 @@ func readProjectionSessions(ctx context.Context, tx *sql.Tx, target ProjectionTa
 		var parentID sql.NullString
 		if err := rows.Scan(&session.ID, &session.WorkspaceID, &parentID,
 			&session.Directory, &session.Title, &session.AgentID, &session.Depth,
-			&session.Status, &session.CreatedMs, &session.UpdatedMs); err != nil {
+			&session.Status, &session.CreatedMs, &session.UpdatedMs, &session.Model); err != nil {
 			return nil, fmt.Errorf("state: read session for projection maintenance: %w", err)
 		}
 		session.ParentID = parentID.String

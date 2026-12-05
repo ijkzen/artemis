@@ -40,9 +40,10 @@ type eventKey struct {
 }
 
 var projections = map[eventKey]projection{
-	{protocol.EventSessionCreated, protocol.EventVersion1}: {origin: true, apply: projectSessionCreated},
-	{protocol.EventSessionRenamed, protocol.EventVersion1}: {apply: projectSessionRenamed},
-	{protocol.EventSessionDeleted, protocol.EventVersion1}: {apply: projectSessionDeleted},
+	{protocol.EventSessionCreated, protocol.EventVersion1}:      {origin: true, apply: projectSessionCreated},
+	{protocol.EventSessionRenamed, protocol.EventVersion1}:      {apply: projectSessionRenamed},
+	{protocol.EventSessionModelChanged, protocol.EventVersion1}: {apply: projectSessionModelChanged},
+	{protocol.EventSessionDeleted, protocol.EventVersion1}:      {apply: projectSessionDeleted},
 }
 
 func init() {
@@ -168,6 +169,21 @@ func projectSessionRenamed(ctx context.Context, tx *sql.Tx, e *Event) error {
 	result, err := tx.ExecContext(ctx,
 		`UPDATE sessions SET title = ?, updated_ms = ? WHERE id = ?`,
 		data.(*protocol.SessionRenamedData).Title, e.CreatedMs, e.SessionID,
+	)
+	if err != nil {
+		return err
+	}
+	return requireRow(result, e.SessionID)
+}
+
+func projectSessionModelChanged(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx,
+		`UPDATE sessions SET model = ?, updated_ms = ? WHERE id = ?`,
+		data.(*protocol.SessionModelChangedData).Model, e.CreatedMs, e.SessionID,
 	)
 	if err != nil {
 		return err

@@ -1367,6 +1367,44 @@ paths:
                 $ref: "#/components/schemas/ProviderList"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/models:
+    get:
+      operationId: listModels
+      summary: List the merged model catalog
+      description: |
+        Returns the models merged from the bundled models.dev snapshot, the
+        effective configuration, and local discovery, in stable reference
+        order. Credentials, header values, request overlays, TLS material,
+        and proxies are never returned. A model is available only when its
+        provider speaks a supported protocol, is enabled, and has a resolved
+        credential, explicit no-auth, or a discovered local inventory. The
+        default listing omits unavailable and disabled entries; set
+        `includeUnavailable=true` to include them with their reasons. Errors:
+        `404 workspace_not_found` when `workspaceID` names no registered
+        workspace.
+      parameters:
+        - name: workspaceID
+          in: query
+          required: false
+          description: The workspace whose effective catalog is read. Absent reads the global config.
+          schema:
+            $ref: "#/components/schemas/ID"
+        - name: includeUnavailable
+          in: query
+          required: false
+          description: Include disabled and uncredentialed entries with their reasons.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: The merged models and any configuration validation findings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelList"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/maintenance/projections:
     post:
       operationId: runProjectionMaintenance
@@ -1752,6 +1790,164 @@ components:
           description: Configured auth environment variable names; never values.
           items:
             type: string
+    ModelList:
+      type: object
+      required:
+        - models
+      properties:
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelSummary"
+        diagnostics:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelDiagnostic"
+    ModelSummary:
+      type: object
+      required:
+        - id
+        - providerID
+        - modelID
+        - name
+        - protocol
+        - available
+        - capabilities
+        - limits
+        - variants
+      properties:
+        id:
+          type: string
+          description: The stable catalog identity, `provider/model`.
+        providerID:
+          type: string
+        modelID:
+          type: string
+        name:
+          type: string
+        family:
+          type: string
+        status:
+          type: string
+        source:
+          type: string
+          enum:
+            - catalog
+            - config
+            - discovery
+        protocol:
+          type: string
+          description: The effective wire protocol; empty when unsupported.
+        available:
+          type: boolean
+        reason:
+          type: string
+          description: Why the model is unavailable; absent when available.
+        capabilities:
+          $ref: "#/components/schemas/ModelCapabilities"
+        limits:
+          $ref: "#/components/schemas/ModelLimits"
+        cost:
+          $ref: "#/components/schemas/ModelCost"
+        variants:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelVariant"
+    ModelCapabilities:
+      type: object
+      required:
+        - tools
+        - input
+        - output
+      properties:
+        tools:
+          type: boolean
+        input:
+          type: array
+          items:
+            type: string
+        output:
+          type: array
+          items:
+            type: string
+    ModelLimits:
+      type: object
+      required:
+        - context
+        - input
+        - output
+      properties:
+        context:
+          type: integer
+          format: int64
+        input:
+          type: integer
+          format: int64
+        output:
+          type: integer
+          format: int64
+    ModelCost:
+      type: object
+      required:
+        - known
+      properties:
+        known:
+          type: boolean
+          description: False when the catalog has no price; no cost is then reported.
+        input:
+          type: number
+        output:
+          type: number
+        cacheRead:
+          type: number
+        cacheWrite:
+          type: number
+    ModelVariant:
+      type: object
+      required:
+        - id
+      properties:
+        id:
+          type: string
+        settings:
+          $ref: "#/components/schemas/ModelVariantSettings"
+    ModelVariantSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        reasoningEffort:
+          type: string
+        thinking:
+          type: string
+          enum:
+            - "off"
+            - adaptive
+        thinkingBudgetTokens:
+          type: integer
+          format: int64
+        temperature:
+          type: number
+        topP:
+          type: number
+        maxOutputTokens:
+          type: integer
+          format: int64
+    ModelDiagnostic:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+        providerID:
+          type: string
+        modelID:
+          type: string
+        variantID:
+          type: string
+        message:
+          type: string
     ConfigPatch:
       type: object
       additionalProperties: true
@@ -1951,6 +2147,12 @@ components:
         agentID:
           type: string
           description: The agent profile the session runs.
+        model:
+          type: string
+          description: |
+            The durable model selection, written as `provider/model#variant`.
+            Empty when the session has none and resolution falls through to
+            the agent profile, config default, or newest available model.
         created:
           type: integer
           format: int64
@@ -1972,13 +2174,23 @@ components:
           description: Optional initial title.
     UpdateSessionRequest:
       type: object
-      required:
-        - title
+      description: |
+        At least one property must be present. `title` appends
+        `session.renamed`; `model` validates the exact
+        `provider/model#variant` selection and appends
+        `session.model.changed`.
       properties:
         title:
           type: string
           maxLength: 256
           description: The new title. An empty string clears it.
+        model:
+          type: string
+          description: |
+            The exact durable model selection, written as
+            `provider/model#variant`. A model or variant the merged catalog
+            does not offer fails with `400 model_unavailable` or
+            `400 model_variant_unavailable`.
     SessionList:
       type: object
       additionalProperties: true
@@ -2115,6 +2327,33 @@ components:
         cacheWriteTokens:
           type: integer
           format: int64
+        totalTokens:
+          type: integer
+          format: int64
+          description: Input plus output tokens as the provider reported them.
+        nonCachedInputTokens:
+          type: integer
+          format: int64
+          description: Input tokens that were neither cache reads nor cache writes.
+        costUSD:
+          type: string
+          description: |
+            Advisory catalog-priced cost as a decimal string. Absent when the
+            price is unknown; never a billing figure.
+        source:
+          type: string
+          enum:
+            - provider
+            - unavailable
+          description: |
+            `provider` when counts were reported; `unavailable` when the
+            provider sent none. Counts are never estimated.
+        providerID:
+          type: string
+        modelID:
+          type: string
+        variant:
+          type: string
     Message:
       type: object
       additionalProperties: true

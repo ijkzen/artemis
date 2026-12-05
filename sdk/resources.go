@@ -191,7 +191,7 @@ func (c *Client) RenameSession(ctx context.Context, id protocol.ID, title string
 	if err != nil {
 		return nil, err
 	}
-	session, err := api.UpdateSession(ctx, &protocol.UpdateSessionRequest{Title: title},
+	session, err := api.UpdateSession(ctx, &protocol.UpdateSessionRequest{Title: protocol.NewOptString(title)},
 		protocol.UpdateSessionParams{ID: id})
 	return session, publicError(err)
 }

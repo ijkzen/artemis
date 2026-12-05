@@ -55,6 +55,14 @@ type Options struct {
 	// ModelForSession resolves the model for work that has no turn context,
 	// such as a manual compaction. Nil falls back to Model.
 	ModelForSession func(ctx context.Context, sessionID string) string
+	// ContextWindowForSession resolves the model's context window for work
+	// without a turn context. Nil falls back to ContextWindow.
+	ContextWindowForSession func(ctx context.Context, sessionID string) int64
+	// NormalizeUsage converts the provider's raw report for the pinned model
+	// into durable usage. Nil keeps the raw counts, and leaves a missing
+	// report nil. The server wires the catalog here so missing usage is marked
+	// unavailable and known usage carries an advisory cost.
+	NormalizeUsage func(ctx context.Context, workspaceID, model string, usage *provider.Usage) *protocol.UsageData
 	// GlobalLimit bounds open executions across every workspace. Zero uses
 	// DefaultGlobalLimit.
 	GlobalLimit int
@@ -85,9 +93,8 @@ type Options struct {
 	// MaxSubagentFanOut bounds active child sessions per parent. Zero uses
 	// DefaultMaxSubagentFanOut.
 	MaxSubagentFanOut int
-	// ContextWindow is the resolved model's context window in tokens. Zero
-	// uses DefaultContextWindow until the model catalog reports a per-model
-	// limit (#52).
+	// ContextWindow is the fallback context window in tokens. A turn's
+	// catalog selection overrides it. Zero uses DefaultContextWindow.
 	ContextWindow int64
 	// CompactionKeepTokens bounds the kept window after a compaction. Zero
 	// uses DefaultCompactionKeepTokens.
@@ -131,8 +138,13 @@ type TurnRequest struct {
 type TurnContext struct {
 	// System is the rendered system prefix.
 	System string
-	// Model overrides the runtime's default model when non-empty.
+	// Model overrides the runtime's default model when non-empty. It is the
+	// exact provider/model#variant selection pinned for the turn.
 	Model string
+	// ContextWindow and OutputLimit are the selected model's limits. Zero
+	// falls back to the runtime defaults.
+	ContextWindow int64
+	OutputLimit   int64
 	// AgentID names the selected profile. It is informational; the session
 	// already carries the durable agent ID.
 	AgentID string
@@ -274,10 +286,12 @@ type activeExecution struct {
 	itemID string
 	// system, model, and skills are pinned at the turn boundary. Every step
 	// of the turn reuses them, so an edit applies to the next turn only.
-	system  string
-	model   string
-	skills  tool.SkillStore
-	profile toolProfile
+	system        string
+	model         string
+	contextWindow int64
+	outputLimit   int64
+	skills        tool.SkillStore
+	profile       toolProfile
 }
 
 func (e *activeExecution) setReason(reason protocol.InterruptReason) {

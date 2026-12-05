@@ -59,11 +59,11 @@ func (a *Adapter) Protocol() provider.Protocol { return provider.ProtocolAnthrop
 
 // Stream opens one Messages stream.
 func (a *Adapter) Stream(ctx context.Context, req provider.Request) (provider.Stream, error) {
-	raw, err := wire.MarshalRequest(a.request(req), a.config.Wire.Body)
+	raw, err := wire.MarshalRequest(a.request(req), wire.MergeOverlays(a.config.Wire.Body, req.Options.Body))
 	if err != nil {
 		return nil, &provider.Error{Code: provider.CodeInvalidRequest, Message: "request could not be encoded"}
 	}
-	resp, err := a.client.Post(ctx, "/messages", raw)
+	resp, err := a.client.PostWith(ctx, "/messages", raw, req.Options.Headers)
 	if err != nil {
 		return nil, mapTransport(err)
 	}
@@ -124,6 +124,28 @@ func (a *Adapter) request(req provider.Request) map[string]any {
 			})
 		}
 		body["tools"] = tools
+	}
+	if req.Options.Thinking == "off" {
+		body["thinking"] = map[string]any{"type": "disabled"}
+	} else if req.Options.ThinkingBudgetTokens > 0 {
+		if maxTokens <= req.Options.ThinkingBudgetTokens {
+			maxTokens = req.Options.ThinkingBudgetTokens + 1_024
+			body["max_tokens"] = maxTokens
+		}
+		body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": req.Options.ThinkingBudgetTokens}
+	} else if req.Options.Thinking == "adaptive" {
+		body["thinking"] = map[string]any{"type": "adaptive", "display": "summarized"}
+	}
+	if req.Options.ReasoningEffort != "" {
+		body["output_config"] = map[string]any{"effort": req.Options.ReasoningEffort}
+	}
+	if req.Options.Thinking == "" && req.Options.ThinkingBudgetTokens == 0 {
+		if req.Options.Temperature != nil {
+			body["temperature"] = *req.Options.Temperature
+		}
+		if req.Options.TopP != nil {
+			body["top_p"] = *req.Options.TopP
+		}
 	}
 	return body
 }

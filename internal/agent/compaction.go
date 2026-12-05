@@ -68,9 +68,14 @@ func (r *Runtime) CompactSession(ctx context.Context, sessionID string) (*state.
 	if err != nil {
 		return nil, err
 	}
-	target := compactionTarget{workspaceID: session.WorkspaceID}
+	target := compactionTarget{workspaceID: session.WorkspaceID, window: r.opts.ContextWindow}
 	if r.opts.ModelForSession != nil {
 		target.model = r.opts.ModelForSession(ctx, sessionID)
+	}
+	if r.opts.ContextWindowForSession != nil {
+		if window := r.opts.ContextWindowForSession(ctx, sessionID); window > 0 {
+			target.window = window
+		}
 	}
 	return r.compact(ctx, sessionID, target, protocol.CompactionTriggerManual)
 }
@@ -81,6 +86,9 @@ func (r *Runtime) CompactSession(ctx context.Context, sessionID string) (*state.
 type compactionTarget struct {
 	workspaceID string
 	model       string
+	// window is the selected model's context window. Zero uses the runtime
+	// default.
+	window int64
 }
 
 // compact summarizes the conversation before a user boundary and records the
@@ -152,8 +160,8 @@ func (r *Runtime) compact(ctx context.Context, sessionID string, target compacti
 // compactAndRebuild records one compaction and returns the request rebuilt
 // from the durable projection, so a compaction that lands mid-turn applies to
 // every later step and turn.
-func (r *Runtime) compactAndRebuild(ctx context.Context, sessionID, workspaceID, model string, trigger protocol.CompactionTrigger) ([]provider.Message, error) {
-	if _, err := r.compact(ctx, sessionID, compactionTarget{workspaceID: workspaceID, model: model}, trigger); err != nil {
+func (r *Runtime) compactAndRebuild(ctx context.Context, sessionID, workspaceID, model string, window int64, trigger protocol.CompactionTrigger) ([]provider.Message, error) {
+	if _, err := r.compact(ctx, sessionID, compactionTarget{workspaceID: workspaceID, model: model, window: window}, trigger); err != nil {
 		return nil, err
 	}
 	request, _, err := r.providerRequest(ctx, sessionID)
@@ -235,8 +243,10 @@ func (r *Runtime) estimateRequestTokens(messages []provider.Message) int64 {
 
 // contextCeiling is the estimated request size that triggers automatic
 // compaction: the context window minus the output reserve.
-func (r *Runtime) contextCeiling() int64 {
-	window := r.opts.ContextWindow
+func (r *Runtime) contextCeiling(window int64) int64 {
+	if window <= 0 {
+		window = r.opts.ContextWindow
+	}
 	reserve := r.opts.CompactionReserveTokens
 	if reserve >= window {
 		return window / 2

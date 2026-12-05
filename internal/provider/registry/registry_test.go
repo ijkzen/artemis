@@ -427,3 +427,87 @@ func TestTLSCAIsReadFromConfiguration(t *testing.T) {
 		}
 	}
 }
+
+// TestModelResolverAppliesTheWireModelVariantAndOverlays proves a resolved
+// model can rename the wire ID, override the protocol, and add headers/body
+// settings without rebuilding the adapter.
+func TestModelResolverAppliesTheWireModelVariantAndOverlays(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu     sync.Mutex
+		path   string
+		body   map[string]any
+		header string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		decoded := map[string]any{}
+		_ = json.Unmarshal(raw, &decoded)
+		mu.Lock()
+		path, body, header = r.URL.Path, decoded, r.Header.Get("X-Variant")
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+
+	providers := map[string]config.Provider{
+		"p": {ID: "p", Protocol: "openai-chat", BaseURL: server.URL, Auth: config.Auth{Type: config.AuthNone}},
+	}
+	r := registry.New(registry.Options{
+		Resolve: func(context.Context, string) (*config.Resolved, error) {
+			return resolved(providers), nil
+		},
+		Getenv: func(string) string { return "" },
+		Model: func(_ context.Context, _, providerID, modelID, variant string) (registry.ModelConfig, error) {
+			if providerID != "p" || modelID != "alias" || variant != "fast" {
+				t.Errorf("model resolver got %s/%s#%s", providerID, modelID, variant)
+			}
+			temperature := 0.4
+			return registry.ModelConfig{
+				WireID:   "wire-model",
+				Protocol: provider.ProtocolOpenAIChat,
+				Options: provider.RequestOptions{
+					Temperature:     &temperature,
+					ReasoningEffort: "low",
+					Headers:         map[string]string{"X-Variant": "fast"},
+					Body:            map[string]any{"service_tier": "priority"},
+				},
+				MaxOutputTokens: 4_096,
+			}, nil
+		},
+	})
+	stream, err := r.Stream(context.Background(), provider.Request{Model: "p/alias#fast", MaxOutputTokens: 8_192})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	for {
+		if _, err := stream.Next(context.Background()); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			t.Fatalf("Next: %v", err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if path != "/chat/completions" {
+		t.Errorf("path = %q", path)
+	}
+	if body["model"] != "wire-model" {
+		t.Errorf("wire model = %v, want the resolver's WireID", body["model"])
+	}
+	if body["temperature"] != 0.4 || body["reasoning_effort"] != "low" {
+		t.Errorf("variant options not applied: %v", body)
+	}
+	if body["max_tokens"] != float64(4_096) {
+		t.Errorf("max output = %v, want the variant cap", body["max_tokens"])
+	}
+	if body["service_tier"] != "priority" {
+		t.Errorf("body overlay = %v, want the variant body", body["service_tier"])
+	}
+	if header != "fast" {
+		t.Errorf("variant header = %q, want fast", header)
+	}
+}

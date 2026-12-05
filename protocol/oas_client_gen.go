@@ -523,6 +523,18 @@ type Invoker interface {
 	//
 	// GET /api/v1/sessions/{id}/jobs
 	ListJobs(ctx context.Context, params ListJobsParams) (*JobList, error)
+	// ListModels invokes listModels operation.
+	//
+	// Returns the models merged from the bundled models.dev snapshot, the effective configuration, and
+	// local discovery, in stable reference order. Credentials, header values, request overlays, TLS
+	// material, and proxies are never returned. A model is available only when its provider speaks a
+	// supported protocol, is enabled, and has a resolved credential, explicit no-auth, or a discovered
+	// local inventory. The default listing omits unavailable and disabled entries; set
+	// `includeUnavailable=true` to include them with their reasons. Errors: `404 workspace_not_found` when
+	// `workspaceID` names no registered workspace.
+	//
+	// GET /api/v1/models
+	ListModels(ctx context.Context, params ListModelsParams) (*ModelList, error)
 	// ListPTYs invokes listPTYs operation.
 	//
 	// Returns the workspace's PTYs, newest first. PTYs are memory-only and workspace-owned; an optional
@@ -4683,6 +4695,133 @@ func (c *Client) sendListJobs(ctx context.Context, params ListJobsParams) (res *
 
 	stage = "DecodeResponse"
 	result, err := decodeListJobsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListModels invokes listModels operation.
+//
+// Returns the models merged from the bundled models.dev snapshot, the effective configuration, and
+// local discovery, in stable reference order. Credentials, header values, request overlays, TLS
+// material, and proxies are never returned. A model is available only when its provider speaks a
+// supported protocol, is enabled, and has a resolved credential, explicit no-auth, or a discovered
+// local inventory. The default listing omits unavailable and disabled entries; set
+// `includeUnavailable=true` to include them with their reasons. Errors: `404 workspace_not_found` when
+// `workspaceID` names no registered workspace.
+//
+// GET /api/v1/models
+func (c *Client) ListModels(ctx context.Context, params ListModelsParams) (*ModelList, error) {
+	res, err := c.sendListModels(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListModels(ctx context.Context, params ListModelsParams) (res *ModelList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listModels"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/models"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListModelsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/models"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "workspaceID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "workspaceID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.WorkspaceID.Get(); ok {
+				if unwrapped := string(val); true {
+					return e.EncodeValue(conv.StringToString(unwrapped))
+				}
+				return nil
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "includeUnavailable" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "includeUnavailable",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IncludeUnavailable.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListModelsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

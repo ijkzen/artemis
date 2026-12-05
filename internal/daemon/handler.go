@@ -12,6 +12,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
+	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/credential"
@@ -67,6 +68,8 @@ type Handler struct {
 	// providers exposes the configured providers and opens their streams.
 	// Nil reports an empty provider list.
 	providers *registry.Registry
+	// models is the merged model catalog. Nil reports an empty model list.
+	models *catalog.Service
 }
 
 // HandlerOption configures optional handler services.
@@ -119,6 +122,11 @@ type CommandOptions struct {
 // WithProviders attaches the provider registry that GET /providers reports.
 func WithProviders(providers *registry.Registry) HandlerOption {
 	return func(h *Handler) { h.providers = providers }
+}
+
+// WithModels attaches the merged catalog that GET /models reports.
+func WithModels(models *catalog.Service) HandlerOption {
+	return func(h *Handler) { h.models = models }
 }
 
 // WithCommands attaches the command catalog resolver. A prompt that starts

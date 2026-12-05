@@ -36,6 +36,7 @@ const (
 	CapabilityCredentials    = "credentials"
 	CapabilityConfig         = "config"
 	CapabilityProviders      = "providers"
+	CapabilityModels         = "models"
 	CapabilityMultiWorkspace = "multiWorkspace"
 	CapabilityRelay          = "relay"
 )

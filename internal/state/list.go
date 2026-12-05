@@ -33,7 +33,7 @@ const (
 
 	sessionsSelect = `
 		SELECT id, workspace_id, COALESCE(parent_id, ''), directory, title, agent_id, depth,
-		       status, created_ms, updated_ms
+		       status, created_ms, updated_ms, model
 		FROM sessions`
 
 	// Sessions are listed most recently active first, across every workspace
@@ -99,7 +99,7 @@ func (s *Store) ListSessions(ctx context.Context, workspaceID, cursor string, li
 		var session Session
 		if err := rows.Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
 			&session.Title, &session.AgentID, &session.Depth, &session.Status,
-			&session.CreatedMs, &session.UpdatedMs); err != nil {
+			&session.CreatedMs, &session.UpdatedMs, &session.Model); err != nil {
 			return nil, "", fmt.Errorf("state: read session: %w", err)
 		}
 		sessions = append(sessions, session)

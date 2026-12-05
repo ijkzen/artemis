@@ -4339,6 +4339,571 @@ func (s *MetaAdditional) init() MetaAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/ModelCapabilities
+type ModelCapabilities struct {
+	Tools  bool     `json:"tools"`
+	Input  []string `json:"input"`
+	Output []string `json:"output"`
+}
+
+// GetTools returns the value of Tools.
+func (s *ModelCapabilities) GetTools() bool {
+	return s.Tools
+}
+
+// GetInput returns the value of Input.
+func (s *ModelCapabilities) GetInput() []string {
+	return s.Input
+}
+
+// GetOutput returns the value of Output.
+func (s *ModelCapabilities) GetOutput() []string {
+	return s.Output
+}
+
+// SetTools sets the value of Tools.
+func (s *ModelCapabilities) SetTools(val bool) {
+	s.Tools = val
+}
+
+// SetInput sets the value of Input.
+func (s *ModelCapabilities) SetInput(val []string) {
+	s.Input = val
+}
+
+// SetOutput sets the value of Output.
+func (s *ModelCapabilities) SetOutput(val []string) {
+	s.Output = val
+}
+
+// Ref: #/components/schemas/ModelCost
+type ModelCost struct {
+	// False when the catalog has no price; no cost is then reported.
+	Known      bool       `json:"known"`
+	Input      OptFloat64 `json:"input"`
+	Output     OptFloat64 `json:"output"`
+	CacheRead  OptFloat64 `json:"cacheRead"`
+	CacheWrite OptFloat64 `json:"cacheWrite"`
+}
+
+// GetKnown returns the value of Known.
+func (s *ModelCost) GetKnown() bool {
+	return s.Known
+}
+
+// GetInput returns the value of Input.
+func (s *ModelCost) GetInput() OptFloat64 {
+	return s.Input
+}
+
+// GetOutput returns the value of Output.
+func (s *ModelCost) GetOutput() OptFloat64 {
+	return s.Output
+}
+
+// GetCacheRead returns the value of CacheRead.
+func (s *ModelCost) GetCacheRead() OptFloat64 {
+	return s.CacheRead
+}
+
+// GetCacheWrite returns the value of CacheWrite.
+func (s *ModelCost) GetCacheWrite() OptFloat64 {
+	return s.CacheWrite
+}
+
+// SetKnown sets the value of Known.
+func (s *ModelCost) SetKnown(val bool) {
+	s.Known = val
+}
+
+// SetInput sets the value of Input.
+func (s *ModelCost) SetInput(val OptFloat64) {
+	s.Input = val
+}
+
+// SetOutput sets the value of Output.
+func (s *ModelCost) SetOutput(val OptFloat64) {
+	s.Output = val
+}
+
+// SetCacheRead sets the value of CacheRead.
+func (s *ModelCost) SetCacheRead(val OptFloat64) {
+	s.CacheRead = val
+}
+
+// SetCacheWrite sets the value of CacheWrite.
+func (s *ModelCost) SetCacheWrite(val OptFloat64) {
+	s.CacheWrite = val
+}
+
+// Ref: #/components/schemas/ModelDiagnostic
+type ModelDiagnostic struct {
+	Code       string    `json:"code"`
+	ProviderID OptString `json:"providerID"`
+	ModelID    OptString `json:"modelID"`
+	VariantID  OptString `json:"variantID"`
+	Message    string    `json:"message"`
+}
+
+// GetCode returns the value of Code.
+func (s *ModelDiagnostic) GetCode() string {
+	return s.Code
+}
+
+// GetProviderID returns the value of ProviderID.
+func (s *ModelDiagnostic) GetProviderID() OptString {
+	return s.ProviderID
+}
+
+// GetModelID returns the value of ModelID.
+func (s *ModelDiagnostic) GetModelID() OptString {
+	return s.ModelID
+}
+
+// GetVariantID returns the value of VariantID.
+func (s *ModelDiagnostic) GetVariantID() OptString {
+	return s.VariantID
+}
+
+// GetMessage returns the value of Message.
+func (s *ModelDiagnostic) GetMessage() string {
+	return s.Message
+}
+
+// SetCode sets the value of Code.
+func (s *ModelDiagnostic) SetCode(val string) {
+	s.Code = val
+}
+
+// SetProviderID sets the value of ProviderID.
+func (s *ModelDiagnostic) SetProviderID(val OptString) {
+	s.ProviderID = val
+}
+
+// SetModelID sets the value of ModelID.
+func (s *ModelDiagnostic) SetModelID(val OptString) {
+	s.ModelID = val
+}
+
+// SetVariantID sets the value of VariantID.
+func (s *ModelDiagnostic) SetVariantID(val OptString) {
+	s.VariantID = val
+}
+
+// SetMessage sets the value of Message.
+func (s *ModelDiagnostic) SetMessage(val string) {
+	s.Message = val
+}
+
+// Ref: #/components/schemas/ModelLimits
+type ModelLimits struct {
+	Context int64 `json:"context"`
+	Input   int64 `json:"input"`
+	Output  int64 `json:"output"`
+}
+
+// GetContext returns the value of Context.
+func (s *ModelLimits) GetContext() int64 {
+	return s.Context
+}
+
+// GetInput returns the value of Input.
+func (s *ModelLimits) GetInput() int64 {
+	return s.Input
+}
+
+// GetOutput returns the value of Output.
+func (s *ModelLimits) GetOutput() int64 {
+	return s.Output
+}
+
+// SetContext sets the value of Context.
+func (s *ModelLimits) SetContext(val int64) {
+	s.Context = val
+}
+
+// SetInput sets the value of Input.
+func (s *ModelLimits) SetInput(val int64) {
+	s.Input = val
+}
+
+// SetOutput sets the value of Output.
+func (s *ModelLimits) SetOutput(val int64) {
+	s.Output = val
+}
+
+// Ref: #/components/schemas/ModelList
+type ModelList struct {
+	Models      []ModelSummary    `json:"models"`
+	Diagnostics []ModelDiagnostic `json:"diagnostics"`
+}
+
+// GetModels returns the value of Models.
+func (s *ModelList) GetModels() []ModelSummary {
+	return s.Models
+}
+
+// GetDiagnostics returns the value of Diagnostics.
+func (s *ModelList) GetDiagnostics() []ModelDiagnostic {
+	return s.Diagnostics
+}
+
+// SetModels sets the value of Models.
+func (s *ModelList) SetModels(val []ModelSummary) {
+	s.Models = val
+}
+
+// SetDiagnostics sets the value of Diagnostics.
+func (s *ModelList) SetDiagnostics(val []ModelDiagnostic) {
+	s.Diagnostics = val
+}
+
+// Ref: #/components/schemas/ModelSummary
+type ModelSummary struct {
+	// The stable catalog identity, `provider/model`.
+	ID         string                `json:"id"`
+	ProviderID string                `json:"providerID"`
+	ModelID    string                `json:"modelID"`
+	Name       string                `json:"name"`
+	Family     OptString             `json:"family"`
+	Status     OptString             `json:"status"`
+	Source     OptModelSummarySource `json:"source"`
+	// The effective wire protocol; empty when unsupported.
+	Protocol  string `json:"protocol"`
+	Available bool   `json:"available"`
+	// Why the model is unavailable; absent when available.
+	Reason       OptString         `json:"reason"`
+	Capabilities ModelCapabilities `json:"capabilities"`
+	Limits       ModelLimits       `json:"limits"`
+	Cost         OptModelCost      `json:"cost"`
+	Variants     []ModelVariant    `json:"variants"`
+}
+
+// GetID returns the value of ID.
+func (s *ModelSummary) GetID() string {
+	return s.ID
+}
+
+// GetProviderID returns the value of ProviderID.
+func (s *ModelSummary) GetProviderID() string {
+	return s.ProviderID
+}
+
+// GetModelID returns the value of ModelID.
+func (s *ModelSummary) GetModelID() string {
+	return s.ModelID
+}
+
+// GetName returns the value of Name.
+func (s *ModelSummary) GetName() string {
+	return s.Name
+}
+
+// GetFamily returns the value of Family.
+func (s *ModelSummary) GetFamily() OptString {
+	return s.Family
+}
+
+// GetStatus returns the value of Status.
+func (s *ModelSummary) GetStatus() OptString {
+	return s.Status
+}
+
+// GetSource returns the value of Source.
+func (s *ModelSummary) GetSource() OptModelSummarySource {
+	return s.Source
+}
+
+// GetProtocol returns the value of Protocol.
+func (s *ModelSummary) GetProtocol() string {
+	return s.Protocol
+}
+
+// GetAvailable returns the value of Available.
+func (s *ModelSummary) GetAvailable() bool {
+	return s.Available
+}
+
+// GetReason returns the value of Reason.
+func (s *ModelSummary) GetReason() OptString {
+	return s.Reason
+}
+
+// GetCapabilities returns the value of Capabilities.
+func (s *ModelSummary) GetCapabilities() ModelCapabilities {
+	return s.Capabilities
+}
+
+// GetLimits returns the value of Limits.
+func (s *ModelSummary) GetLimits() ModelLimits {
+	return s.Limits
+}
+
+// GetCost returns the value of Cost.
+func (s *ModelSummary) GetCost() OptModelCost {
+	return s.Cost
+}
+
+// GetVariants returns the value of Variants.
+func (s *ModelSummary) GetVariants() []ModelVariant {
+	return s.Variants
+}
+
+// SetID sets the value of ID.
+func (s *ModelSummary) SetID(val string) {
+	s.ID = val
+}
+
+// SetProviderID sets the value of ProviderID.
+func (s *ModelSummary) SetProviderID(val string) {
+	s.ProviderID = val
+}
+
+// SetModelID sets the value of ModelID.
+func (s *ModelSummary) SetModelID(val string) {
+	s.ModelID = val
+}
+
+// SetName sets the value of Name.
+func (s *ModelSummary) SetName(val string) {
+	s.Name = val
+}
+
+// SetFamily sets the value of Family.
+func (s *ModelSummary) SetFamily(val OptString) {
+	s.Family = val
+}
+
+// SetStatus sets the value of Status.
+func (s *ModelSummary) SetStatus(val OptString) {
+	s.Status = val
+}
+
+// SetSource sets the value of Source.
+func (s *ModelSummary) SetSource(val OptModelSummarySource) {
+	s.Source = val
+}
+
+// SetProtocol sets the value of Protocol.
+func (s *ModelSummary) SetProtocol(val string) {
+	s.Protocol = val
+}
+
+// SetAvailable sets the value of Available.
+func (s *ModelSummary) SetAvailable(val bool) {
+	s.Available = val
+}
+
+// SetReason sets the value of Reason.
+func (s *ModelSummary) SetReason(val OptString) {
+	s.Reason = val
+}
+
+// SetCapabilities sets the value of Capabilities.
+func (s *ModelSummary) SetCapabilities(val ModelCapabilities) {
+	s.Capabilities = val
+}
+
+// SetLimits sets the value of Limits.
+func (s *ModelSummary) SetLimits(val ModelLimits) {
+	s.Limits = val
+}
+
+// SetCost sets the value of Cost.
+func (s *ModelSummary) SetCost(val OptModelCost) {
+	s.Cost = val
+}
+
+// SetVariants sets the value of Variants.
+func (s *ModelSummary) SetVariants(val []ModelVariant) {
+	s.Variants = val
+}
+
+type ModelSummarySource string
+
+const (
+	ModelSummarySourceCatalog   ModelSummarySource = "catalog"
+	ModelSummarySourceConfig    ModelSummarySource = "config"
+	ModelSummarySourceDiscovery ModelSummarySource = "discovery"
+)
+
+// AllValues returns all ModelSummarySource values.
+func (ModelSummarySource) AllValues() []ModelSummarySource {
+	return []ModelSummarySource{
+		ModelSummarySourceCatalog,
+		ModelSummarySourceConfig,
+		ModelSummarySourceDiscovery,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ModelSummarySource) MarshalText() ([]byte, error) {
+	switch s {
+	case ModelSummarySourceCatalog:
+		return []byte(s), nil
+	case ModelSummarySourceConfig:
+		return []byte(s), nil
+	case ModelSummarySourceDiscovery:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ModelSummarySource) UnmarshalText(data []byte) error {
+	switch ModelSummarySource(data) {
+	case ModelSummarySourceCatalog:
+		*s = ModelSummarySourceCatalog
+		return nil
+	case ModelSummarySourceConfig:
+		*s = ModelSummarySourceConfig
+		return nil
+	case ModelSummarySourceDiscovery:
+		*s = ModelSummarySourceDiscovery
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ModelVariant
+type ModelVariant struct {
+	ID       string                  `json:"id"`
+	Settings OptModelVariantSettings `json:"settings"`
+}
+
+// GetID returns the value of ID.
+func (s *ModelVariant) GetID() string {
+	return s.ID
+}
+
+// GetSettings returns the value of Settings.
+func (s *ModelVariant) GetSettings() OptModelVariantSettings {
+	return s.Settings
+}
+
+// SetID sets the value of ID.
+func (s *ModelVariant) SetID(val string) {
+	s.ID = val
+}
+
+// SetSettings sets the value of Settings.
+func (s *ModelVariant) SetSettings(val OptModelVariantSettings) {
+	s.Settings = val
+}
+
+// Ref: #/components/schemas/ModelVariantSettings
+type ModelVariantSettings struct {
+	ReasoningEffort      OptString                       `json:"reasoningEffort"`
+	Thinking             OptModelVariantSettingsThinking `json:"thinking"`
+	ThinkingBudgetTokens OptInt64                        `json:"thinkingBudgetTokens"`
+	Temperature          OptFloat64                      `json:"temperature"`
+	TopP                 OptFloat64                      `json:"topP"`
+	MaxOutputTokens      OptInt64                        `json:"maxOutputTokens"`
+}
+
+// GetReasoningEffort returns the value of ReasoningEffort.
+func (s *ModelVariantSettings) GetReasoningEffort() OptString {
+	return s.ReasoningEffort
+}
+
+// GetThinking returns the value of Thinking.
+func (s *ModelVariantSettings) GetThinking() OptModelVariantSettingsThinking {
+	return s.Thinking
+}
+
+// GetThinkingBudgetTokens returns the value of ThinkingBudgetTokens.
+func (s *ModelVariantSettings) GetThinkingBudgetTokens() OptInt64 {
+	return s.ThinkingBudgetTokens
+}
+
+// GetTemperature returns the value of Temperature.
+func (s *ModelVariantSettings) GetTemperature() OptFloat64 {
+	return s.Temperature
+}
+
+// GetTopP returns the value of TopP.
+func (s *ModelVariantSettings) GetTopP() OptFloat64 {
+	return s.TopP
+}
+
+// GetMaxOutputTokens returns the value of MaxOutputTokens.
+func (s *ModelVariantSettings) GetMaxOutputTokens() OptInt64 {
+	return s.MaxOutputTokens
+}
+
+// SetReasoningEffort sets the value of ReasoningEffort.
+func (s *ModelVariantSettings) SetReasoningEffort(val OptString) {
+	s.ReasoningEffort = val
+}
+
+// SetThinking sets the value of Thinking.
+func (s *ModelVariantSettings) SetThinking(val OptModelVariantSettingsThinking) {
+	s.Thinking = val
+}
+
+// SetThinkingBudgetTokens sets the value of ThinkingBudgetTokens.
+func (s *ModelVariantSettings) SetThinkingBudgetTokens(val OptInt64) {
+	s.ThinkingBudgetTokens = val
+}
+
+// SetTemperature sets the value of Temperature.
+func (s *ModelVariantSettings) SetTemperature(val OptFloat64) {
+	s.Temperature = val
+}
+
+// SetTopP sets the value of TopP.
+func (s *ModelVariantSettings) SetTopP(val OptFloat64) {
+	s.TopP = val
+}
+
+// SetMaxOutputTokens sets the value of MaxOutputTokens.
+func (s *ModelVariantSettings) SetMaxOutputTokens(val OptInt64) {
+	s.MaxOutputTokens = val
+}
+
+type ModelVariantSettingsThinking string
+
+const (
+	ModelVariantSettingsThinkingOff      ModelVariantSettingsThinking = "off"
+	ModelVariantSettingsThinkingAdaptive ModelVariantSettingsThinking = "adaptive"
+)
+
+// AllValues returns all ModelVariantSettingsThinking values.
+func (ModelVariantSettingsThinking) AllValues() []ModelVariantSettingsThinking {
+	return []ModelVariantSettingsThinking{
+		ModelVariantSettingsThinkingOff,
+		ModelVariantSettingsThinkingAdaptive,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ModelVariantSettingsThinking) MarshalText() ([]byte, error) {
+	switch s {
+	case ModelVariantSettingsThinkingOff:
+		return []byte(s), nil
+	case ModelVariantSettingsThinkingAdaptive:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ModelVariantSettingsThinking) UnmarshalText(data []byte) error {
+	switch ModelVariantSettingsThinking(data) {
+	case ModelVariantSettingsThinkingOff:
+		*s = ModelVariantSettingsThinkingOff
+		return nil
+	case ModelVariantSettingsThinkingAdaptive:
+		*s = ModelVariantSettingsThinkingAdaptive
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/MoveSessionRequest
 type MoveSessionRequest struct {
 	// The worktree to move into. Absent or empty moves the session back to its workspace root.
@@ -4699,6 +5264,52 @@ func (o OptExecutionState) Or(d ExecutionState) ExecutionState {
 	return d
 }
 
+// NewOptFloat64 returns new OptFloat64 with value set to v.
+func NewOptFloat64(v float64) OptFloat64 {
+	return OptFloat64{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptFloat64 is optional float64.
+type OptFloat64 struct {
+	Value float64
+	Set   bool
+}
+
+// IsSet returns true if OptFloat64 was set.
+func (o OptFloat64) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptFloat64) Reset() {
+	var v float64
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptFloat64) SetTo(v float64) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptFloat64) Get() (v float64, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptFloat64) Or(d float64) float64 {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptID returns new OptID with value set to v.
 func NewOptID(v ID) OptID {
 	return OptID{
@@ -5021,6 +5632,190 @@ func (o OptInterruptReason) Or(d InterruptReason) InterruptReason {
 	return d
 }
 
+// NewOptModelCost returns new OptModelCost with value set to v.
+func NewOptModelCost(v ModelCost) OptModelCost {
+	return OptModelCost{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptModelCost is optional ModelCost.
+type OptModelCost struct {
+	Value ModelCost
+	Set   bool
+}
+
+// IsSet returns true if OptModelCost was set.
+func (o OptModelCost) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptModelCost) Reset() {
+	var v ModelCost
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptModelCost) SetTo(v ModelCost) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptModelCost) Get() (v ModelCost, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptModelCost) Or(d ModelCost) ModelCost {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptModelSummarySource returns new OptModelSummarySource with value set to v.
+func NewOptModelSummarySource(v ModelSummarySource) OptModelSummarySource {
+	return OptModelSummarySource{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptModelSummarySource is optional ModelSummarySource.
+type OptModelSummarySource struct {
+	Value ModelSummarySource
+	Set   bool
+}
+
+// IsSet returns true if OptModelSummarySource was set.
+func (o OptModelSummarySource) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptModelSummarySource) Reset() {
+	var v ModelSummarySource
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptModelSummarySource) SetTo(v ModelSummarySource) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptModelSummarySource) Get() (v ModelSummarySource, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptModelSummarySource) Or(d ModelSummarySource) ModelSummarySource {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptModelVariantSettings returns new OptModelVariantSettings with value set to v.
+func NewOptModelVariantSettings(v ModelVariantSettings) OptModelVariantSettings {
+	return OptModelVariantSettings{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptModelVariantSettings is optional ModelVariantSettings.
+type OptModelVariantSettings struct {
+	Value ModelVariantSettings
+	Set   bool
+}
+
+// IsSet returns true if OptModelVariantSettings was set.
+func (o OptModelVariantSettings) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptModelVariantSettings) Reset() {
+	var v ModelVariantSettings
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptModelVariantSettings) SetTo(v ModelVariantSettings) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptModelVariantSettings) Get() (v ModelVariantSettings, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptModelVariantSettings) Or(d ModelVariantSettings) ModelVariantSettings {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptModelVariantSettingsThinking returns new OptModelVariantSettingsThinking with value set to v.
+func NewOptModelVariantSettingsThinking(v ModelVariantSettingsThinking) OptModelVariantSettingsThinking {
+	return OptModelVariantSettingsThinking{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptModelVariantSettingsThinking is optional ModelVariantSettingsThinking.
+type OptModelVariantSettingsThinking struct {
+	Value ModelVariantSettingsThinking
+	Set   bool
+}
+
+// IsSet returns true if OptModelVariantSettingsThinking was set.
+func (o OptModelVariantSettingsThinking) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptModelVariantSettingsThinking) Reset() {
+	var v ModelVariantSettingsThinking
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptModelVariantSettingsThinking) SetTo(v ModelVariantSettingsThinking) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptModelVariantSettingsThinking) Get() (v ModelVariantSettingsThinking, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptModelVariantSettingsThinking) Or(d ModelVariantSettingsThinking) ModelVariantSettingsThinking {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptRevert returns new OptRevert with value set to v.
 func NewOptRevert(v Revert) OptRevert {
 	return OptRevert{
@@ -5153,6 +5948,52 @@ func (o OptUsage) Get() (v Usage, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptUsage) Or(d Usage) Usage {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptUsageSource returns new OptUsageSource with value set to v.
+func NewOptUsageSource(v UsageSource) OptUsageSource {
+	return OptUsageSource{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptUsageSource is optional UsageSource.
+type OptUsageSource struct {
+	Value UsageSource
+	Set   bool
+}
+
+// IsSet returns true if OptUsageSource was set.
+func (o OptUsageSource) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptUsageSource) Reset() {
+	var v UsageSource
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptUsageSource) SetTo(v UsageSource) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptUsageSource) Get() (v UsageSource, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptUsageSource) Or(d UsageSource) UsageSource {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -7751,6 +8592,9 @@ type Session struct {
 	Depth OptInt64 `json:"depth"`
 	// The agent profile the session runs.
 	AgentID OptString `json:"agentID"`
+	// The durable model selection, written as `provider/model#variant`. Empty when the session has none
+	// and resolution falls through to the agent profile, config default, or newest available model.
+	Model OptString `json:"model"`
 	// Unix milliseconds.
 	Created int64 `json:"created"`
 	// Unix milliseconds of the last durable change.
@@ -7796,6 +8640,11 @@ func (s *Session) GetDepth() OptInt64 {
 // GetAgentID returns the value of AgentID.
 func (s *Session) GetAgentID() OptString {
 	return s.AgentID
+}
+
+// GetModel returns the value of Model.
+func (s *Session) GetModel() OptString {
+	return s.Model
 }
 
 // GetCreated returns the value of Created.
@@ -7851,6 +8700,11 @@ func (s *Session) SetDepth(val OptInt64) {
 // SetAgentID sets the value of AgentID.
 func (s *Session) SetAgentID(val OptString) {
 	s.AgentID = val
+}
+
+// SetModel sets the value of Model.
+func (s *Session) SetModel(val OptString) {
+	s.Model = val
 }
 
 // SetCreated sets the value of Created.
@@ -8245,20 +9099,35 @@ func (s *UpdateSavedRuleRequest) SetResource(val string) {
 	s.Resource = val
 }
 
+// At least one property must be present. `title` appends `session.renamed`; `model` validates the
+// exact `provider/model#variant` selection and appends `session.model.changed`.
 // Ref: #/components/schemas/UpdateSessionRequest
 type UpdateSessionRequest struct {
 	// The new title. An empty string clears it.
-	Title string `json:"title"`
+	Title OptString `json:"title"`
+	// The exact durable model selection, written as `provider/model#variant`. A model or variant the
+	// merged catalog does not offer fails with `400 model_unavailable` or `400 model_variant_unavailable`.
+	Model OptString `json:"model"`
 }
 
 // GetTitle returns the value of Title.
-func (s *UpdateSessionRequest) GetTitle() string {
+func (s *UpdateSessionRequest) GetTitle() OptString {
 	return s.Title
 }
 
+// GetModel returns the value of Model.
+func (s *UpdateSessionRequest) GetModel() OptString {
+	return s.Model
+}
+
 // SetTitle sets the value of Title.
-func (s *UpdateSessionRequest) SetTitle(val string) {
+func (s *UpdateSessionRequest) SetTitle(val OptString) {
 	s.Title = val
+}
+
+// SetModel sets the value of Model.
+func (s *UpdateSessionRequest) SetModel(val OptString) {
+	s.Model = val
 }
 
 // Ref: #/components/schemas/Usage
@@ -8268,7 +9137,20 @@ type Usage struct {
 	ReasoningTokens  int64 `json:"reasoningTokens"`
 	CacheReadTokens  int64 `json:"cacheReadTokens"`
 	CacheWriteTokens int64 `json:"cacheWriteTokens"`
-	AdditionalProps  UsageAdditional
+	// Input plus output tokens as the provider reported them.
+	TotalTokens OptInt64 `json:"totalTokens"`
+	// Input tokens that were neither cache reads nor cache writes.
+	NonCachedInputTokens OptInt64 `json:"nonCachedInputTokens"`
+	// Advisory catalog-priced cost as a decimal string. Absent when the price is unknown; never a billing
+	// figure.
+	CostUSD OptString `json:"costUSD"`
+	// `provider` when counts were reported; `unavailable` when the provider sent none. Counts are never
+	// estimated.
+	Source          OptUsageSource `json:"source"`
+	ProviderID      OptString      `json:"providerID"`
+	ModelID         OptString      `json:"modelID"`
+	Variant         OptString      `json:"variant"`
+	AdditionalProps UsageAdditional
 }
 
 // GetInputTokens returns the value of InputTokens.
@@ -8294,6 +9176,41 @@ func (s *Usage) GetCacheReadTokens() int64 {
 // GetCacheWriteTokens returns the value of CacheWriteTokens.
 func (s *Usage) GetCacheWriteTokens() int64 {
 	return s.CacheWriteTokens
+}
+
+// GetTotalTokens returns the value of TotalTokens.
+func (s *Usage) GetTotalTokens() OptInt64 {
+	return s.TotalTokens
+}
+
+// GetNonCachedInputTokens returns the value of NonCachedInputTokens.
+func (s *Usage) GetNonCachedInputTokens() OptInt64 {
+	return s.NonCachedInputTokens
+}
+
+// GetCostUSD returns the value of CostUSD.
+func (s *Usage) GetCostUSD() OptString {
+	return s.CostUSD
+}
+
+// GetSource returns the value of Source.
+func (s *Usage) GetSource() OptUsageSource {
+	return s.Source
+}
+
+// GetProviderID returns the value of ProviderID.
+func (s *Usage) GetProviderID() OptString {
+	return s.ProviderID
+}
+
+// GetModelID returns the value of ModelID.
+func (s *Usage) GetModelID() OptString {
+	return s.ModelID
+}
+
+// GetVariant returns the value of Variant.
+func (s *Usage) GetVariant() OptString {
+	return s.Variant
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -8326,6 +9243,41 @@ func (s *Usage) SetCacheWriteTokens(val int64) {
 	s.CacheWriteTokens = val
 }
 
+// SetTotalTokens sets the value of TotalTokens.
+func (s *Usage) SetTotalTokens(val OptInt64) {
+	s.TotalTokens = val
+}
+
+// SetNonCachedInputTokens sets the value of NonCachedInputTokens.
+func (s *Usage) SetNonCachedInputTokens(val OptInt64) {
+	s.NonCachedInputTokens = val
+}
+
+// SetCostUSD sets the value of CostUSD.
+func (s *Usage) SetCostUSD(val OptString) {
+	s.CostUSD = val
+}
+
+// SetSource sets the value of Source.
+func (s *Usage) SetSource(val OptUsageSource) {
+	s.Source = val
+}
+
+// SetProviderID sets the value of ProviderID.
+func (s *Usage) SetProviderID(val OptString) {
+	s.ProviderID = val
+}
+
+// SetModelID sets the value of ModelID.
+func (s *Usage) SetModelID(val OptString) {
+	s.ModelID = val
+}
+
+// SetVariant sets the value of Variant.
+func (s *Usage) SetVariant(val OptString) {
+	s.Variant = val
+}
+
 // SetAdditionalProps sets the value of AdditionalProps.
 func (s *Usage) SetAdditionalProps(val UsageAdditional) {
 	s.AdditionalProps = val
@@ -8340,6 +9292,49 @@ func (s *UsageAdditional) init() UsageAdditional {
 		*s = m
 	}
 	return m
+}
+
+// `provider` when counts were reported; `unavailable` when the provider sent none. Counts are never
+// estimated.
+type UsageSource string
+
+const (
+	UsageSourceProvider    UsageSource = "provider"
+	UsageSourceUnavailable UsageSource = "unavailable"
+)
+
+// AllValues returns all UsageSource values.
+func (UsageSource) AllValues() []UsageSource {
+	return []UsageSource{
+		UsageSourceProvider,
+		UsageSourceUnavailable,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s UsageSource) MarshalText() ([]byte, error) {
+	switch s {
+	case UsageSourceProvider:
+		return []byte(s), nil
+	case UsageSourceUnavailable:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *UsageSource) UnmarshalText(data []byte) error {
+	switch UsageSource(data) {
+	case UsageSourceProvider:
+		*s = UsageSourceProvider
+		return nil
+	case UsageSourceUnavailable:
+		*s = UsageSourceUnavailable
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/Workspace

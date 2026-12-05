@@ -2976,6 +2976,150 @@ func decodeListJobsParams(args [1]string, argsEscaped bool, r *http.Request) (pa
 	return params, nil
 }
 
+// ListModelsParams is parameters of listModels operation.
+type ListModelsParams struct {
+	// The workspace whose effective catalog is read. Absent reads the global config.
+	WorkspaceID OptID `json:",omitempty,omitzero"`
+	// Include disabled and uncredentialed entries with their reasons.
+	IncludeUnavailable OptBool `json:",omitempty,omitzero"`
+}
+
+func unpackListModelsParams(packed middleware.Parameters) (params ListModelsParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "workspaceID",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.WorkspaceID = v.(OptID)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "includeUnavailable",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.IncludeUnavailable = v.(OptBool)
+		}
+	}
+	return params
+}
+
+func decodeListModelsParams(args [0]string, argsEscaped bool, r *http.Request) (params ListModelsParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: workspaceID.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "workspaceID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotWorkspaceIDVal ID
+				if err := func() error {
+					var paramsDotWorkspaceIDValVal string
+					if err := func() error {
+						val, err := d.DecodeValue()
+						if err != nil {
+							return err
+						}
+
+						c, err := conv.ToString(val)
+						if err != nil {
+							return err
+						}
+
+						paramsDotWorkspaceIDValVal = c
+						return nil
+					}(); err != nil {
+						return err
+					}
+					paramsDotWorkspaceIDVal = ID(paramsDotWorkspaceIDValVal)
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.WorkspaceID.SetTo(paramsDotWorkspaceIDVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.WorkspaceID.Get(); ok {
+					if err := func() error {
+						if err := value.Validate(); err != nil {
+							return err
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "workspaceID",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Set default value for query: includeUnavailable.
+	{
+		val := bool(false)
+		params.IncludeUnavailable.SetTo(val)
+	}
+	// Decode query: includeUnavailable.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "includeUnavailable",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotIncludeUnavailableVal bool
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToBool(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotIncludeUnavailableVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.IncludeUnavailable.SetTo(paramsDotIncludeUnavailableVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "includeUnavailable",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	return params, nil
+}
+
 // ListPTYsParams is parameters of listPTYs operation.
 type ListPTYsParams struct {
 	// Restricts the listing to one session's PTYs.

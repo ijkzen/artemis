@@ -386,3 +386,53 @@ func reasoningItem(body map[string]any) map[string]any {
 	}
 	return nil
 }
+
+// TestResponsesLowersVariantReasoningAndSampling proves the variant overlay
+// reaches the Responses request body.
+func TestResponsesLowersVariantReasoningAndSampling(t *testing.T) {
+	t.Parallel()
+
+	var captured map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decodeBody(t, r, &captured)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[]}}\n\n")
+	}))
+	defer server.Close()
+
+	adapter := newAdapter(t, server.URL+"/v1")
+	temperature, topP := 0.5, 0.8
+	stream, err := adapter.Stream(context.Background(), provider.Request{
+		Model:           "gpt-test",
+		MaxOutputTokens: 1_000,
+		Options: provider.RequestOptions{
+			ReasoningEffort: "xhigh",
+			Temperature:     &temperature,
+			TopP:            &topP,
+			Headers:         map[string]string{"X-Variant": "fast"},
+			Body:            map[string]any{"service_tier": "priority"},
+		},
+		Messages: []provider.Message{{Role: provider.RoleUser, Text: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	for {
+		if _, err := stream.Next(context.Background()); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			t.Fatalf("Next: %v", err)
+		}
+	}
+	reasoning, ok := captured["reasoning"].(map[string]any)
+	if !ok || reasoning["effort"] != "xhigh" || reasoning["summary"] != "auto" {
+		t.Errorf("reasoning = %v, want the variant effort", captured["reasoning"])
+	}
+	if captured["temperature"] != 0.5 || captured["top_p"] != 0.8 {
+		t.Errorf("sampling = %v/%v", captured["temperature"], captured["top_p"])
+	}
+	if captured["service_tier"] != "priority" {
+		t.Errorf("body overlay = %v", captured["service_tier"])
+	}
+}

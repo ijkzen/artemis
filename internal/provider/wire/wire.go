@@ -221,6 +221,13 @@ func (c *Client) Redactor() *Redactor {
 // retryable provider_unavailable error; context cancellation is returned
 // unchanged.
 func (c *Client) Post(ctx context.Context, path string, payload any) (*http.Response, error) {
+	return c.PostWith(ctx, path, payload, nil)
+}
+
+// PostWith sends one JSON request with per-request headers, which overlay the
+// configured headers but never the auth header. It is how a model or variant
+// adds provider-specific headers without rebuilding the adapter.
+func (c *Client) PostWith(ctx context.Context, path string, payload any, headers map[string]string) (*http.Response, error) {
 	endpoint, err := c.Endpoint(path)
 	if err != nil {
 		return nil, &provider.Error{Code: provider.CodeInvalidRequest, Message: "invalid provider endpoint"}
@@ -243,7 +250,7 @@ func (c *Client) Post(ctx context.Context, path string, payload any) (*http.Resp
 	if err != nil {
 		return nil, &provider.Error{Code: provider.CodeInvalidRequest, Message: "invalid provider request"}
 	}
-	c.applyHeaders(req)
+	c.applyHeaders(req, headers)
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, c.transportError(ctx, err)
@@ -255,13 +262,20 @@ func (c *Client) Post(ctx context.Context, path string, payload any) (*http.Resp
 	return resp, nil
 }
 
-// applyHeaders sets the standard headers, the configured headers, then the
-// auth header. Configuration cannot override Host, Content-Length, or
-// Connection.
-func (c *Client) applyHeaders(req *http.Request) {
+// applyHeaders sets the standard headers, the configured headers, the
+// per-request headers, then the auth header. Configuration and variants
+// cannot override Host, Content-Length, or Connection.
+func (c *Client) applyHeaders(req *http.Request, extra map[string]string) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	for name, value := range c.cfg.Headers {
+		switch strings.ToLower(name) {
+		case "host", "content-length", "connection":
+			continue
+		}
+		req.Header.Set(name, value)
+	}
+	for name, value := range extra {
 		switch strings.ToLower(name) {
 		case "host", "content-length", "connection":
 			continue

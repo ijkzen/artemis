@@ -1,0 +1,12 @@
+Artemis
+=======
+
+This product bundles a snapshot of the models.dev model catalog.
+
+  Source: https://models.dev
+  Upstream: https://github.com/sst/models.dev
+  License: MIT
+
+models.dev is Copyright (c) its contributors and is used under the MIT
+License. The bundled snapshot is metadata only; it carries no credentials and
+is never treated as an entitlement.
