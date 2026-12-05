@@ -291,6 +291,17 @@ func (UnimplementedHandler) GetAttachment(ctx context.Context, params GetAttachm
 	return r, ht.ErrNotImplemented
 }
 
+// GetConfig implements getConfig operation.
+//
+// Returns the redacted resolved revision for the server or one workspace, its source summary, and its
+// diagnostics. Credential values, provider auth values, and secret headers are never returned. Errors:
+// `404 workspace_not_found` when `workspaceID` names no registered workspace.
+//
+// GET /api/v1/config
+func (UnimplementedHandler) GetConfig(ctx context.Context, params GetConfigParams) (r *ConfigRevision, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // GetCredential implements getCredential operation.
 //
 // Returns the credential's reference and never its value. No endpoint returns a credential value.
@@ -518,6 +529,19 @@ func (UnimplementedHandler) MoveSession(ctx context.Context, req *MoveSessionReq
 	return r, ht.ErrNotImplemented
 }
 
+// PatchConfig implements patchConfig operation.
+//
+// Applies values from the narrow global allowlist: `model`, `defaultAgent`, `shell`, and
+// `updateChannel`. Any other key — in particular permissions, policies, providers, or credentials
+// — is rejected with `400 config_forbidden`. The write is atomic, and a new `cfg_` revision is
+// resolved immediately. Errors: `400 invalid_body`, `400 config_forbidden`, `400 invalid_params`,
+// `409 config_invalid` when the existing global document cannot be parsed.
+//
+// PATCH /api/v1/config
+func (UnimplementedHandler) PatchConfig(ctx context.Context, req *ConfigPatch) (r *ConfigRevision, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // PutCredential implements putCredential operation.
 //
 // Stores or replaces the credential's value. The value is accepted but never echoed in the response,
@@ -527,6 +551,16 @@ func (UnimplementedHandler) MoveSession(ctx context.Context, req *MoveSessionReq
 // PUT /api/v1/credentials/{scope}/{id}
 func (UnimplementedHandler) PutCredential(ctx context.Context, req *CredentialWriteRequest, params PutCredentialParams) error {
 	return ht.ErrNotImplemented
+}
+
+// ReloadConfig implements reloadConfig operation.
+//
+// Re-resolves the selected configuration without waiting for the watcher; the returned revision is
+// what the next turn pins. Errors: `404 workspace_not_found`.
+//
+// POST /api/v1/config/reload
+func (UnimplementedHandler) ReloadConfig(ctx context.Context, params ReloadConfigParams) (r *ConfigRevision, _ error) {
+	return r, ht.ErrNotImplemented
 }
 
 // ReplyPermission implements replyPermission operation.

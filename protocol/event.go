@@ -122,6 +122,11 @@ const (
 	// EventJobUpdated reports a background job's start or terminal state. It
 	// is transient: jobs are memory-only.
 	EventJobUpdated = "session.job.updated"
+
+	// EventConfigUpdated reports that a configuration revision changed. It is
+	// transient: clients re-read GET /config rather than projecting it from
+	// the event.
+	EventConfigUpdated = "config.updated"
 )
 
 // EventVersion1 is the first shape version of every event type in protocol
@@ -248,9 +253,11 @@ type InboxEnqueuedData struct {
 
 // InboxDeliveredData is the payload of inbox.delivered. ExecutionID is the
 // ID of the execution.started event that opened the turn's execution.
+// ConfigRevision is the config revision pinned for this turn.
 type InboxDeliveredData struct {
-	ItemID      string `json:"itemID"`
-	ExecutionID string `json:"executionID"`
+	ItemID         string `json:"itemID"`
+	ExecutionID    string `json:"executionID"`
+	ConfigRevision string `json:"configRevision,omitempty"`
 }
 
 // InboxConsumedData is the payload of inbox.consumed.
@@ -263,9 +270,11 @@ type InboxResetData struct {
 	ItemID string `json:"itemID"`
 }
 
-// ExecutionStartedData is the payload of execution.started.
+// ExecutionStartedData is the payload of execution.started. ConfigRevision is
+// the config revision pinned when the execution opened.
 type ExecutionStartedData struct {
-	Model string `json:"model"`
+	Model          string `json:"model"`
+	ConfigRevision string `json:"configRevision,omitempty"`
 }
 
 // ExecutionSucceededData is the payload of execution.succeeded.
@@ -544,6 +553,26 @@ type LogSyncedData struct {
 	Watermark int64 `json:"watermark"`
 }
 
+// ConfigDiagnosticData is one configuration diagnostic carried on
+// config.updated. It never contains a secret value.
+type ConfigDiagnosticData struct {
+	Severity string `json:"severity"`
+	Code     string `json:"code"`
+	Path     string `json:"path,omitempty"`
+	Source   string `json:"source,omitempty"`
+	Message  string `json:"message"`
+}
+
+// ConfigUpdatedData is the payload of the transient config.updated event. The
+// revision is what the next turn pins; WorkspaceID is empty for a global
+// change.
+type ConfigUpdatedData struct {
+	Revision    string                 `json:"revision"`
+	Scope       string                 `json:"scope"`
+	WorkspaceID string                 `json:"workspaceID,omitempty"`
+	Diagnostics []ConfigDiagnosticData `json:"diagnostics,omitempty"`
+}
+
 // JobUpdatedData is the payload of the transient session.job.updated event.
 // Output is not carried: clients read the job's bounded ring through the job
 // endpoint.
@@ -594,6 +623,7 @@ func (*PermissionCancelledData) eventData()    {}
 func (*ServerRestartedData) eventData()        {}
 func (*LogSyncedData) eventData()              {}
 func (*JobUpdatedData) eventData()             {}
+func (*ConfigUpdatedData) eventData()          {}
 
 var (
 	// ErrUnknownEventType reports an event type this decoder does not know.
@@ -643,6 +673,7 @@ var latestVersions = map[string]int64{
 	EventServerRestarted:        EventVersion1,
 	EventLogSynced:              EventVersion1,
 	EventJobUpdated:             EventVersion1,
+	EventConfigUpdated:          EventVersion1,
 }
 
 // UnknownEventVersion reports whether eventType is known but version is not.
@@ -735,6 +766,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &LogSyncedData{}
 	case EventJobUpdated:
 		target = &JobUpdatedData{}
+	case EventConfigUpdated:
+		target = &ConfigUpdatedData{}
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnknownEventType, eventType)
 	}

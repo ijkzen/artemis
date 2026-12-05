@@ -319,3 +319,60 @@ func TestDecodeJobUpdated(t *testing.T) {
 		t.Fatalf("decoded = %+v", updated)
 	}
 }
+
+func TestConfigUpdatedEventDecodes(t *testing.T) {
+	t.Parallel()
+
+	if protocol.EventConfigUpdated != "config.updated" {
+		t.Fatalf("EventConfigUpdated = %q, want config.updated", protocol.EventConfigUpdated)
+	}
+	data := []byte(`{
+		"revision": "cfg_0123456789abcdef0123456789abcdef",
+		"scope": "project",
+		"workspaceID": "ws_0192f3a0-7b1c-7d2e-8f3a-123456789abc",
+		"diagnostics": [{"severity":"error","code":"config_parse_error","source":"artemis.json","message":"bad"}],
+		"futureField": true
+	}`)
+	decoded, err := protocol.DecodeEventData(protocol.EventConfigUpdated, protocol.EventVersion1, data)
+	if err != nil {
+		t.Fatalf("decode config.updated: %v", err)
+	}
+	updated, ok := decoded.(*protocol.ConfigUpdatedData)
+	if !ok {
+		t.Fatalf("decoded = %T, want *protocol.ConfigUpdatedData", decoded)
+	}
+	if updated.Revision != "cfg_0123456789abcdef0123456789abcdef" ||
+		updated.Scope != "project" ||
+		updated.WorkspaceID != "ws_0192f3a0-7b1c-7d2e-8f3a-123456789abc" {
+		t.Errorf("config.updated = %+v, want the revision, scope, and workspace", updated)
+	}
+	if len(updated.Diagnostics) != 1 || updated.Diagnostics[0].Code != "config_parse_error" {
+		t.Errorf("diagnostics = %+v, want the parse diagnostic", updated.Diagnostics)
+	}
+}
+
+func TestTurnEventsCarryThePinnedConfigRevision(t *testing.T) {
+	t.Parallel()
+
+	const revision = "cfg_0123456789abcdef0123456789abcdef"
+	const itemID = "msg_0192f3a0-7b1c-7d2e-8f3a-123456789abd"
+	const executionID = "evt_0192f3a0-7b1c-7d2e-8f3a-123456789abe"
+
+	started, err := protocol.DecodeEventData(protocol.EventExecutionStarted, protocol.EventVersion1,
+		[]byte(`{"model":"fake","configRevision":"`+revision+`"}`))
+	if err != nil {
+		t.Fatalf("decode execution.started: %v", err)
+	}
+	if got := started.(*protocol.ExecutionStartedData).ConfigRevision; got != revision {
+		t.Errorf("execution.started configRevision = %q, want %q", got, revision)
+	}
+
+	delivered, err := protocol.DecodeEventData(protocol.EventInboxDelivered, protocol.EventVersion1,
+		[]byte(`{"itemID":"`+itemID+`","executionID":"`+executionID+`","configRevision":"`+revision+`"}`))
+	if err != nil {
+		t.Fatalf("decode inbox.delivered: %v", err)
+	}
+	if got := delivered.(*protocol.InboxDeliveredData).ConfigRevision; got != revision {
+		t.Errorf("inbox.delivered configRevision = %q, want %q", got, revision)
+	}
+}

@@ -1,0 +1,291 @@
+package config_test
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ijkzen/artemis/internal/config"
+)
+
+func TestHotReloadDebouncesIntoOneRevisionAndEvent(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	path := filepath.Join(f.configHome, "artemis.json")
+	writeFile(t, path, `{"model": "one"}`)
+
+	events := make(chan config.Event, 16)
+	manager := newManager(t, f, config.Options{
+		ScanInterval: 20 * time.Millisecond,
+		Debounce:     120 * time.Millisecond,
+		Publish: func(event config.Event) {
+			events <- event
+		},
+	})
+	// Let the watcher record the initial fingerprint.
+	time.Sleep(80 * time.Millisecond)
+	manager.Global()
+
+	for _, model := range []string{"two", "three", "four"} {
+		writeFile(t, path, `{"model": "`+model+`"}`)
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	var got []config.Event
+	deadline := time.After(3 * time.Second)
+	for len(got) == 0 {
+		select {
+		case event := <-events:
+			got = append(got, event)
+		case <-deadline:
+			t.Fatalf("no config.updated event after the edit; loaded = %q", manager.Global().Settings.Model)
+		}
+	}
+	// No second event for the same burst.
+	select {
+	case extra := <-events:
+		t.Fatalf("a burst of edits produced a second event: %+v", extra)
+	case <-time.After(400 * time.Millisecond):
+	}
+
+	if len(got) != 1 {
+		t.Fatalf("events = %+v, want exactly one", got)
+	}
+	event := got[0]
+	if event.Scope != config.ScopeGlobal || event.WorkspaceRoot != "" {
+		t.Errorf("event scope = %q workspace = %q, want global with no workspace", event.Scope, event.WorkspaceRoot)
+	}
+	if !strings.HasPrefix(event.Revision, "cfg_") {
+		t.Errorf("event revision = %q, want a cfg_ identifier", event.Revision)
+	}
+	if manager.Global().Settings.Model != "four" {
+		t.Errorf("model = %q, want the last edit", manager.Global().Settings.Model)
+	}
+}
+
+func TestHotReloadWorkspaceEventCarriesWorkspace(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	path := filepath.Join(f.root, "artemis.json")
+	writeFile(t, path, `{"defaultAgent": "build"}`)
+
+	events := make(chan config.Event, 16)
+	manager := newManager(t, f, config.Options{
+		ScanInterval: 20 * time.Millisecond,
+		Debounce:     80 * time.Millisecond,
+		Publish: func(event config.Event) {
+			events <- event
+		},
+	})
+	manager.WatchWorkspace(f.root)
+	time.Sleep(120 * time.Millisecond)
+
+	writeFile(t, path, `{"defaultAgent": "plan"}`)
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case event := <-events:
+			if event.WorkspaceRoot != f.root {
+				continue
+			}
+			if event.Scope != config.ScopeProject {
+				t.Errorf("event scope = %q, want project", event.Scope)
+			}
+			if !strings.HasPrefix(event.Revision, "cfg_") {
+				t.Errorf("event revision = %q, want cfg_", event.Revision)
+			}
+			if got := manager.Resolve(f.root).Settings.DefaultAgent; got != "plan" {
+				t.Errorf("defaultAgent = %q, want plan", got)
+			}
+			return
+		case <-deadline:
+			t.Fatalf("no workspace config.updated event; loaded = %q", manager.Resolve(f.root).Settings.DefaultAgent)
+		}
+	}
+}
+
+func TestPatchGlobalWritesAllowlistedValues(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"model": "local/old",
+		"permissions": {"rules": [{"action": "read", "resource": "*", "effect": "allow"}]}
+	}`)
+
+	manager := newManager(t, f, config.Options{})
+	resolved, err := manager.PatchGlobal(map[string]any{
+		"model":         "local/new",
+		"defaultAgent":  "plan",
+		"updateChannel": "beta",
+		"shell":         map[string]any{"path": "/bin/zsh"},
+	})
+	if err != nil {
+		t.Fatalf("PatchGlobal: %v", err)
+	}
+	if got, want := resolved.Settings.Model, "local/new"; got != want {
+		t.Errorf("model = %q, want %q", got, want)
+	}
+	if got, want := resolved.Settings.DefaultAgent, "plan"; got != want {
+		t.Errorf("defaultAgent = %q, want %q", got, want)
+	}
+	if got, want := resolved.Settings.UpdateChannel, "beta"; got != want {
+		t.Errorf("updateChannel = %q, want %q", got, want)
+	}
+	if got, want := resolved.Settings.Shell.Path, "/bin/zsh"; got != want {
+		t.Errorf("shell path = %q, want %q", got, want)
+	}
+	if len(resolved.Settings.Permissions) != 1 {
+		t.Errorf("permissions = %+v, want the existing rule preserved", resolved.Settings.Permissions)
+	}
+
+	data, err := os.ReadFile(filepath.Join(f.configHome, "artemis.jsonc"))
+	if err != nil {
+		t.Fatalf("read patched file: %v", err)
+	}
+	var written map[string]any
+	if err := json.Unmarshal(data, &written); err != nil {
+		t.Fatalf("patched file is not JSON: %v (%s)", err, data)
+	}
+	for _, key := range []string{"model", "defaultAgent", "updateChannel", "shell"} {
+		if _, ok := written[key]; !ok {
+			t.Errorf("patched file is missing %q: %s", key, data)
+		}
+	}
+}
+
+func TestPatchGlobalRejectsForbiddenKeys(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	manager := newManager(t, f, config.Options{})
+	for _, key := range []string{"permissions", "policies", "providers", "credentials"} {
+		_, err := manager.PatchGlobal(map[string]any{key: map[string]any{}})
+		var forbidden *config.ForbiddenKeyError
+		if !errors.As(err, &forbidden) || forbidden.Key != key {
+			t.Errorf("PatchGlobal(%q) error = %v, want ForbiddenKeyError", key, err)
+		}
+	}
+	if _, err := manager.PatchGlobal(map[string]any{"shell": map[string]any{"path": "relative"}}); err == nil {
+		t.Error("PatchGlobal accepted a relative shell path")
+	}
+}
+
+func TestValuesRedactSecretsAndURLs(t *testing.T) {
+	t.Parallel()
+
+	const canary = "sk-config-canary-0123456789"
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"providers": {
+			"remote": {
+				"protocol": "openai",
+				"baseURL": "https://user:pass@api.example.com/v1?token=`+canary+`",
+				"auth": {"type": "value", "value": "`+canary+`"},
+				"headers": {"Authorization": "Bearer `+canary+`", "X-Trace": "visible"}
+			}
+		},
+		"credentials": {"remote": "`+canary+`"},
+		"relay": {"token": "`+canary+`"}
+	}`)
+
+	manager := newManager(t, f, config.Options{})
+	values := manager.Resolve(f.root).Values()
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		t.Fatalf("marshal values: %v", err)
+	}
+	text := string(encoded)
+	if strings.Contains(text, canary) {
+		t.Fatalf("redacted values contain the canary: %s", text)
+	}
+	if strings.Contains(text, "user:pass@") || strings.Contains(text, "token=") {
+		t.Errorf("baseURL was not redacted: %s", text)
+	}
+	if !strings.Contains(text, `\"[REDACTED]\"`) && !strings.Contains(text, `"[REDACTED]"`) {
+		t.Errorf("values do not contain a redaction marker: %s", text)
+	}
+}
+
+func TestResolveNeverFailsOnBrokenSources(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	// A directory where a config file is expected, and no permission to read a
+	// malformed child.
+	if err := os.MkdirAll(filepath.Join(f.configHome, "artemis.json"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Resolve(f.root)
+	if resolved == nil || resolved.Revision == "" {
+		t.Fatalf("resolve returned %+v, want a resolution", resolved)
+	}
+	if len(resolved.Diagnostics) == 0 {
+		t.Error("diagnostics = none, want a read diagnostic")
+	}
+}
+
+func TestDefaultHotReloadTimings(t *testing.T) {
+	t.Parallel()
+
+	// The documented debounce is 250 ms. The public option is the seam; a
+	// zero value must use it.
+	manager := config.New(config.Options{Home: t.TempDir(), ConfigHome: t.TempDir()})
+	t.Cleanup(manager.Close)
+	if got := manager.Debounce(); got != 250*time.Millisecond {
+		t.Errorf("default debounce = %v, want 250ms", got)
+	}
+}
+
+func TestExplicitInMemoryOverrideWins(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{"model": "local/file"}`)
+	explicitPath := filepath.Join(t.TempDir(), "explicit.jsonc")
+	writeFile(t, explicitPath, `{"model": "local/file-explicit"}`)
+
+	manager := newManager(t, f, config.Options{
+		ExplicitPath: explicitPath,
+		Explicit:     []byte(`{"model": "local/memory"}`),
+	})
+	if got, want := manager.Resolve(f.root).Settings.Model, "local/memory"; got != want {
+		t.Errorf("model = %q, want the in-memory override %q", got, want)
+	}
+}
+
+func TestConfigUpdatedEventCarriesDiagnostics(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	path := filepath.Join(f.root, "artemis.json")
+	writeFile(t, path, `{"defaultAgent": "build"}`)
+	events := make(chan config.Event, 8)
+	manager := newManager(t, f, config.Options{
+		ScanInterval: 20 * time.Millisecond,
+		Debounce:     40 * time.Millisecond,
+		Publish:      func(event config.Event) { events <- event },
+	})
+	manager.WatchWorkspace(f.root)
+	time.Sleep(80 * time.Millisecond)
+
+	writeFile(t, path, `{"defaultAgent":`)
+	select {
+	case event := <-events:
+		if event.WorkspaceRoot != f.root {
+			t.Fatalf("event workspace = %q, want %q", event.WorkspaceRoot, f.root)
+		}
+		if len(event.Diagnostics) == 0 {
+			t.Errorf("event diagnostics = none, want the parse error")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no config.updated event")
+	}
+}

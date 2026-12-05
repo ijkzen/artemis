@@ -1815,6 +1815,93 @@ func decodeGetAttachmentParams(args [1]string, argsEscaped bool, r *http.Request
 	return params, nil
 }
 
+// GetConfigParams is parameters of getConfig operation.
+type GetConfigParams struct {
+	// The workspace whose effective config is read. Absent reads the global config.
+	WorkspaceID OptID `json:",omitempty,omitzero"`
+}
+
+func unpackGetConfigParams(packed middleware.Parameters) (params GetConfigParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "workspaceID",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.WorkspaceID = v.(OptID)
+		}
+	}
+	return params
+}
+
+func decodeGetConfigParams(args [0]string, argsEscaped bool, r *http.Request) (params GetConfigParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: workspaceID.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "workspaceID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotWorkspaceIDVal ID
+				if err := func() error {
+					var paramsDotWorkspaceIDValVal string
+					if err := func() error {
+						val, err := d.DecodeValue()
+						if err != nil {
+							return err
+						}
+
+						c, err := conv.ToString(val)
+						if err != nil {
+							return err
+						}
+
+						paramsDotWorkspaceIDValVal = c
+						return nil
+					}(); err != nil {
+						return err
+					}
+					paramsDotWorkspaceIDVal = ID(paramsDotWorkspaceIDValVal)
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.WorkspaceID.SetTo(paramsDotWorkspaceIDVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.WorkspaceID.Get(); ok {
+					if err := func() error {
+						if err := value.Validate(); err != nil {
+							return err
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "workspaceID",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	return params, nil
+}
+
 // GetCredentialParams is parameters of getCredential operation.
 type GetCredentialParams struct {
 	// The credential namespace.
@@ -3958,6 +4045,93 @@ func decodePutCredentialParams(args [2]string, argsEscaped bool, r *http.Request
 		return params, &ogenerrors.DecodeParamError{
 			Name: "id",
 			In:   "path",
+			Err:  err,
+		}
+	}
+	return params, nil
+}
+
+// ReloadConfigParams is parameters of reloadConfig operation.
+type ReloadConfigParams struct {
+	// The workspace to re-resolve. Absent reloads the global and every watched workspace.
+	WorkspaceID OptID `json:",omitempty,omitzero"`
+}
+
+func unpackReloadConfigParams(packed middleware.Parameters) (params ReloadConfigParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "workspaceID",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.WorkspaceID = v.(OptID)
+		}
+	}
+	return params
+}
+
+func decodeReloadConfigParams(args [0]string, argsEscaped bool, r *http.Request) (params ReloadConfigParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: workspaceID.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "workspaceID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotWorkspaceIDVal ID
+				if err := func() error {
+					var paramsDotWorkspaceIDValVal string
+					if err := func() error {
+						val, err := d.DecodeValue()
+						if err != nil {
+							return err
+						}
+
+						c, err := conv.ToString(val)
+						if err != nil {
+							return err
+						}
+
+						paramsDotWorkspaceIDValVal = c
+						return nil
+					}(); err != nil {
+						return err
+					}
+					paramsDotWorkspaceIDVal = ID(paramsDotWorkspaceIDValVal)
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.WorkspaceID.SetTo(paramsDotWorkspaceIDVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.WorkspaceID.Get(); ok {
+					if err := func() error {
+						if err := value.Validate(); err != nil {
+							return err
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "workspaceID",
+			In:   "query",
 			Err:  err,
 		}
 	}

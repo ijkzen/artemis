@@ -12,6 +12,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
+	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/permission"
@@ -55,6 +56,9 @@ type Handler struct {
 	// credentials stores provider and MCP credentials outside the database.
 	// Nil reports the credential endpoints as unavailable.
 	credentials *credential.Store
+	// config resolves and watches configuration. Nil reports the built-in
+	// layer and refuses patches.
+	config *config.Manager
 }
 
 // HandlerOption configures optional handler services.

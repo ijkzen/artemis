@@ -483,6 +483,637 @@ func (s *CompactionTrigger) UnmarshalText(data []byte) error {
 	}
 }
 
+// Ref: #/components/schemas/ConfigDiagnostic
+type ConfigDiagnostic struct {
+	Severity ConfigDiagnosticSeverity `json:"severity"`
+	// Stable diagnostic code, for example config_project_scope_violation.
+	Code string `json:"code"`
+	// JSON path inside the document, for example permissions.rules[2].effect.
+	Path OptString `json:"path"`
+	// Document or directory the finding came from.
+	Source OptString `json:"source"`
+	// Human-readable explanation. Never contains a secret value.
+	Message         string `json:"message"`
+	AdditionalProps ConfigDiagnosticAdditional
+}
+
+// GetSeverity returns the value of Severity.
+func (s *ConfigDiagnostic) GetSeverity() ConfigDiagnosticSeverity {
+	return s.Severity
+}
+
+// GetCode returns the value of Code.
+func (s *ConfigDiagnostic) GetCode() string {
+	return s.Code
+}
+
+// GetPath returns the value of Path.
+func (s *ConfigDiagnostic) GetPath() OptString {
+	return s.Path
+}
+
+// GetSource returns the value of Source.
+func (s *ConfigDiagnostic) GetSource() OptString {
+	return s.Source
+}
+
+// GetMessage returns the value of Message.
+func (s *ConfigDiagnostic) GetMessage() string {
+	return s.Message
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ConfigDiagnostic) GetAdditionalProps() ConfigDiagnosticAdditional {
+	return s.AdditionalProps
+}
+
+// SetSeverity sets the value of Severity.
+func (s *ConfigDiagnostic) SetSeverity(val ConfigDiagnosticSeverity) {
+	s.Severity = val
+}
+
+// SetCode sets the value of Code.
+func (s *ConfigDiagnostic) SetCode(val string) {
+	s.Code = val
+}
+
+// SetPath sets the value of Path.
+func (s *ConfigDiagnostic) SetPath(val OptString) {
+	s.Path = val
+}
+
+// SetSource sets the value of Source.
+func (s *ConfigDiagnostic) SetSource(val OptString) {
+	s.Source = val
+}
+
+// SetMessage sets the value of Message.
+func (s *ConfigDiagnostic) SetMessage(val string) {
+	s.Message = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ConfigDiagnostic) SetAdditionalProps(val ConfigDiagnosticAdditional) {
+	s.AdditionalProps = val
+}
+
+type ConfigDiagnosticAdditional map[string]jx.Raw
+
+func (s *ConfigDiagnosticAdditional) init() ConfigDiagnosticAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type ConfigDiagnosticSeverity string
+
+const (
+	ConfigDiagnosticSeverityError   ConfigDiagnosticSeverity = "error"
+	ConfigDiagnosticSeverityWarning ConfigDiagnosticSeverity = "warning"
+	ConfigDiagnosticSeverityInfo    ConfigDiagnosticSeverity = "info"
+)
+
+// AllValues returns all ConfigDiagnosticSeverity values.
+func (ConfigDiagnosticSeverity) AllValues() []ConfigDiagnosticSeverity {
+	return []ConfigDiagnosticSeverity{
+		ConfigDiagnosticSeverityError,
+		ConfigDiagnosticSeverityWarning,
+		ConfigDiagnosticSeverityInfo,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ConfigDiagnosticSeverity) MarshalText() ([]byte, error) {
+	switch s {
+	case ConfigDiagnosticSeverityError:
+		return []byte(s), nil
+	case ConfigDiagnosticSeverityWarning:
+		return []byte(s), nil
+	case ConfigDiagnosticSeverityInfo:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ConfigDiagnosticSeverity) UnmarshalText(data []byte) error {
+	switch ConfigDiagnosticSeverity(data) {
+	case ConfigDiagnosticSeverityError:
+		*s = ConfigDiagnosticSeverityError
+		return nil
+	case ConfigDiagnosticSeverityWarning:
+		*s = ConfigDiagnosticSeverityWarning
+		return nil
+	case ConfigDiagnosticSeverityInfo:
+		*s = ConfigDiagnosticSeverityInfo
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The narrow global allowlist. Any other property is rejected with `config_forbidden`; this includes
+// permissions, policies, providers, and credentials.
+// Ref: #/components/schemas/ConfigPatch
+type ConfigPatch struct {
+	Model           OptString                   `json:"model"`
+	DefaultAgent    OptString                   `json:"defaultAgent"`
+	UpdateChannel   OptConfigPatchUpdateChannel `json:"updateChannel"`
+	Shell           OptConfigPatchShell         `json:"shell"`
+	AdditionalProps ConfigPatchAdditional
+}
+
+// GetModel returns the value of Model.
+func (s *ConfigPatch) GetModel() OptString {
+	return s.Model
+}
+
+// GetDefaultAgent returns the value of DefaultAgent.
+func (s *ConfigPatch) GetDefaultAgent() OptString {
+	return s.DefaultAgent
+}
+
+// GetUpdateChannel returns the value of UpdateChannel.
+func (s *ConfigPatch) GetUpdateChannel() OptConfigPatchUpdateChannel {
+	return s.UpdateChannel
+}
+
+// GetShell returns the value of Shell.
+func (s *ConfigPatch) GetShell() OptConfigPatchShell {
+	return s.Shell
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ConfigPatch) GetAdditionalProps() ConfigPatchAdditional {
+	return s.AdditionalProps
+}
+
+// SetModel sets the value of Model.
+func (s *ConfigPatch) SetModel(val OptString) {
+	s.Model = val
+}
+
+// SetDefaultAgent sets the value of DefaultAgent.
+func (s *ConfigPatch) SetDefaultAgent(val OptString) {
+	s.DefaultAgent = val
+}
+
+// SetUpdateChannel sets the value of UpdateChannel.
+func (s *ConfigPatch) SetUpdateChannel(val OptConfigPatchUpdateChannel) {
+	s.UpdateChannel = val
+}
+
+// SetShell sets the value of Shell.
+func (s *ConfigPatch) SetShell(val OptConfigPatchShell) {
+	s.Shell = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ConfigPatch) SetAdditionalProps(val ConfigPatchAdditional) {
+	s.AdditionalProps = val
+}
+
+type ConfigPatchAdditional map[string]jx.Raw
+
+func (s *ConfigPatchAdditional) init() ConfigPatchAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type ConfigPatchShell struct {
+	// Absolute path of the shell binary.
+	Path             OptString `json:"path"`
+	DefaultTimeoutMs OptInt64  `json:"defaultTimeoutMs"`
+	MaxTimeoutMs     OptInt64  `json:"maxTimeoutMs"`
+}
+
+// GetPath returns the value of Path.
+func (s *ConfigPatchShell) GetPath() OptString {
+	return s.Path
+}
+
+// GetDefaultTimeoutMs returns the value of DefaultTimeoutMs.
+func (s *ConfigPatchShell) GetDefaultTimeoutMs() OptInt64 {
+	return s.DefaultTimeoutMs
+}
+
+// GetMaxTimeoutMs returns the value of MaxTimeoutMs.
+func (s *ConfigPatchShell) GetMaxTimeoutMs() OptInt64 {
+	return s.MaxTimeoutMs
+}
+
+// SetPath sets the value of Path.
+func (s *ConfigPatchShell) SetPath(val OptString) {
+	s.Path = val
+}
+
+// SetDefaultTimeoutMs sets the value of DefaultTimeoutMs.
+func (s *ConfigPatchShell) SetDefaultTimeoutMs(val OptInt64) {
+	s.DefaultTimeoutMs = val
+}
+
+// SetMaxTimeoutMs sets the value of MaxTimeoutMs.
+func (s *ConfigPatchShell) SetMaxTimeoutMs(val OptInt64) {
+	s.MaxTimeoutMs = val
+}
+
+type ConfigPatchUpdateChannel string
+
+const (
+	ConfigPatchUpdateChannelStable ConfigPatchUpdateChannel = "stable"
+	ConfigPatchUpdateChannelBeta   ConfigPatchUpdateChannel = "beta"
+)
+
+// AllValues returns all ConfigPatchUpdateChannel values.
+func (ConfigPatchUpdateChannel) AllValues() []ConfigPatchUpdateChannel {
+	return []ConfigPatchUpdateChannel{
+		ConfigPatchUpdateChannelStable,
+		ConfigPatchUpdateChannelBeta,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ConfigPatchUpdateChannel) MarshalText() ([]byte, error) {
+	switch s {
+	case ConfigPatchUpdateChannelStable:
+		return []byte(s), nil
+	case ConfigPatchUpdateChannelBeta:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ConfigPatchUpdateChannel) UnmarshalText(data []byte) error {
+	switch ConfigPatchUpdateChannel(data) {
+	case ConfigPatchUpdateChannelStable:
+		*s = ConfigPatchUpdateChannelStable
+		return nil
+	case ConfigPatchUpdateChannelBeta:
+		*s = ConfigPatchUpdateChannelBeta
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ConfigRevision
+type ConfigRevision struct {
+	// Content-derived config revision pinned by a turn.
+	Revision string `json:"revision"`
+	// The resolution's highest authority.
+	Scope       ConfigRevisionScope `json:"scope"`
+	WorkspaceID OptID               `json:"workspaceID"`
+	// A project document could not fully load; global and built-in values apply.
+	Degraded    OptBool            `json:"degraded"`
+	Sources     []ConfigSource     `json:"sources"`
+	Diagnostics []ConfigDiagnostic `json:"diagnostics"`
+	// Redacted effective settings.
+	Values ConfigRevisionValues `json:"values"`
+	// Unix milliseconds when the resolution ran.
+	Updated         int64 `json:"updated"`
+	AdditionalProps ConfigRevisionAdditional
+}
+
+// GetRevision returns the value of Revision.
+func (s *ConfigRevision) GetRevision() string {
+	return s.Revision
+}
+
+// GetScope returns the value of Scope.
+func (s *ConfigRevision) GetScope() ConfigRevisionScope {
+	return s.Scope
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *ConfigRevision) GetWorkspaceID() OptID {
+	return s.WorkspaceID
+}
+
+// GetDegraded returns the value of Degraded.
+func (s *ConfigRevision) GetDegraded() OptBool {
+	return s.Degraded
+}
+
+// GetSources returns the value of Sources.
+func (s *ConfigRevision) GetSources() []ConfigSource {
+	return s.Sources
+}
+
+// GetDiagnostics returns the value of Diagnostics.
+func (s *ConfigRevision) GetDiagnostics() []ConfigDiagnostic {
+	return s.Diagnostics
+}
+
+// GetValues returns the value of Values.
+func (s *ConfigRevision) GetValues() ConfigRevisionValues {
+	return s.Values
+}
+
+// GetUpdated returns the value of Updated.
+func (s *ConfigRevision) GetUpdated() int64 {
+	return s.Updated
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ConfigRevision) GetAdditionalProps() ConfigRevisionAdditional {
+	return s.AdditionalProps
+}
+
+// SetRevision sets the value of Revision.
+func (s *ConfigRevision) SetRevision(val string) {
+	s.Revision = val
+}
+
+// SetScope sets the value of Scope.
+func (s *ConfigRevision) SetScope(val ConfigRevisionScope) {
+	s.Scope = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *ConfigRevision) SetWorkspaceID(val OptID) {
+	s.WorkspaceID = val
+}
+
+// SetDegraded sets the value of Degraded.
+func (s *ConfigRevision) SetDegraded(val OptBool) {
+	s.Degraded = val
+}
+
+// SetSources sets the value of Sources.
+func (s *ConfigRevision) SetSources(val []ConfigSource) {
+	s.Sources = val
+}
+
+// SetDiagnostics sets the value of Diagnostics.
+func (s *ConfigRevision) SetDiagnostics(val []ConfigDiagnostic) {
+	s.Diagnostics = val
+}
+
+// SetValues sets the value of Values.
+func (s *ConfigRevision) SetValues(val ConfigRevisionValues) {
+	s.Values = val
+}
+
+// SetUpdated sets the value of Updated.
+func (s *ConfigRevision) SetUpdated(val int64) {
+	s.Updated = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ConfigRevision) SetAdditionalProps(val ConfigRevisionAdditional) {
+	s.AdditionalProps = val
+}
+
+type ConfigRevisionAdditional map[string]jx.Raw
+
+func (s *ConfigRevisionAdditional) init() ConfigRevisionAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The resolution's highest authority.
+type ConfigRevisionScope string
+
+const (
+	ConfigRevisionScopeGlobal  ConfigRevisionScope = "global"
+	ConfigRevisionScopeProject ConfigRevisionScope = "project"
+)
+
+// AllValues returns all ConfigRevisionScope values.
+func (ConfigRevisionScope) AllValues() []ConfigRevisionScope {
+	return []ConfigRevisionScope{
+		ConfigRevisionScopeGlobal,
+		ConfigRevisionScopeProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ConfigRevisionScope) MarshalText() ([]byte, error) {
+	switch s {
+	case ConfigRevisionScopeGlobal:
+		return []byte(s), nil
+	case ConfigRevisionScopeProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ConfigRevisionScope) UnmarshalText(data []byte) error {
+	switch ConfigRevisionScope(data) {
+	case ConfigRevisionScopeGlobal:
+		*s = ConfigRevisionScopeGlobal
+		return nil
+	case ConfigRevisionScopeProject:
+		*s = ConfigRevisionScopeProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Redacted effective settings.
+type ConfigRevisionValues map[string]jx.Raw
+
+func (s *ConfigRevisionValues) init() ConfigRevisionValues {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ConfigSource
+type ConfigSource struct {
+	// Absolute path of the input.
+	Path  string            `json:"path"`
+	Scope ConfigSourceScope `json:"scope"`
+	Kind  ConfigSourceKind  `json:"kind"`
+	// Content hash of the input.
+	Hash            OptString `json:"hash"`
+	AdditionalProps ConfigSourceAdditional
+}
+
+// GetPath returns the value of Path.
+func (s *ConfigSource) GetPath() string {
+	return s.Path
+}
+
+// GetScope returns the value of Scope.
+func (s *ConfigSource) GetScope() ConfigSourceScope {
+	return s.Scope
+}
+
+// GetKind returns the value of Kind.
+func (s *ConfigSource) GetKind() ConfigSourceKind {
+	return s.Kind
+}
+
+// GetHash returns the value of Hash.
+func (s *ConfigSource) GetHash() OptString {
+	return s.Hash
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ConfigSource) GetAdditionalProps() ConfigSourceAdditional {
+	return s.AdditionalProps
+}
+
+// SetPath sets the value of Path.
+func (s *ConfigSource) SetPath(val string) {
+	s.Path = val
+}
+
+// SetScope sets the value of Scope.
+func (s *ConfigSource) SetScope(val ConfigSourceScope) {
+	s.Scope = val
+}
+
+// SetKind sets the value of Kind.
+func (s *ConfigSource) SetKind(val ConfigSourceKind) {
+	s.Kind = val
+}
+
+// SetHash sets the value of Hash.
+func (s *ConfigSource) SetHash(val OptString) {
+	s.Hash = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ConfigSource) SetAdditionalProps(val ConfigSourceAdditional) {
+	s.AdditionalProps = val
+}
+
+type ConfigSourceAdditional map[string]jx.Raw
+
+func (s *ConfigSourceAdditional) init() ConfigSourceAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type ConfigSourceKind string
+
+const (
+	ConfigSourceKindConfig        ConfigSourceKind = "config"
+	ConfigSourceKindCompatibility ConfigSourceKind = "compatibility"
+	ConfigSourceKindDefinitions   ConfigSourceKind = "definitions"
+	ConfigSourceKindExplicit      ConfigSourceKind = "explicit"
+)
+
+// AllValues returns all ConfigSourceKind values.
+func (ConfigSourceKind) AllValues() []ConfigSourceKind {
+	return []ConfigSourceKind{
+		ConfigSourceKindConfig,
+		ConfigSourceKindCompatibility,
+		ConfigSourceKindDefinitions,
+		ConfigSourceKindExplicit,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ConfigSourceKind) MarshalText() ([]byte, error) {
+	switch s {
+	case ConfigSourceKindConfig:
+		return []byte(s), nil
+	case ConfigSourceKindCompatibility:
+		return []byte(s), nil
+	case ConfigSourceKindDefinitions:
+		return []byte(s), nil
+	case ConfigSourceKindExplicit:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ConfigSourceKind) UnmarshalText(data []byte) error {
+	switch ConfigSourceKind(data) {
+	case ConfigSourceKindConfig:
+		*s = ConfigSourceKindConfig
+		return nil
+	case ConfigSourceKindCompatibility:
+		*s = ConfigSourceKindCompatibility
+		return nil
+	case ConfigSourceKindDefinitions:
+		*s = ConfigSourceKindDefinitions
+		return nil
+	case ConfigSourceKindExplicit:
+		*s = ConfigSourceKindExplicit
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type ConfigSourceScope string
+
+const (
+	ConfigSourceScopeGlobal   ConfigSourceScope = "global"
+	ConfigSourceScopeProject  ConfigSourceScope = "project"
+	ConfigSourceScopeExplicit ConfigSourceScope = "explicit"
+)
+
+// AllValues returns all ConfigSourceScope values.
+func (ConfigSourceScope) AllValues() []ConfigSourceScope {
+	return []ConfigSourceScope{
+		ConfigSourceScopeGlobal,
+		ConfigSourceScopeProject,
+		ConfigSourceScopeExplicit,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ConfigSourceScope) MarshalText() ([]byte, error) {
+	switch s {
+	case ConfigSourceScopeGlobal:
+		return []byte(s), nil
+	case ConfigSourceScopeProject:
+		return []byte(s), nil
+	case ConfigSourceScopeExplicit:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ConfigSourceScope) UnmarshalText(data []byte) error {
+	switch ConfigSourceScope(data) {
+	case ConfigSourceScopeGlobal:
+		*s = ConfigSourceScopeGlobal
+		return nil
+	case ConfigSourceScopeProject:
+		*s = ConfigSourceScopeProject
+		return nil
+	case ConfigSourceScopeExplicit:
+		*s = ConfigSourceScopeExplicit
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/CreateAttachmentListingRequest
 type CreateAttachmentListingRequest struct {
 	SessionID ID `json:"sessionID"`
@@ -3819,6 +4450,98 @@ func (o OptBool) Get() (v bool, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptBool) Or(d bool) bool {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptConfigPatchShell returns new OptConfigPatchShell with value set to v.
+func NewOptConfigPatchShell(v ConfigPatchShell) OptConfigPatchShell {
+	return OptConfigPatchShell{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptConfigPatchShell is optional ConfigPatchShell.
+type OptConfigPatchShell struct {
+	Value ConfigPatchShell
+	Set   bool
+}
+
+// IsSet returns true if OptConfigPatchShell was set.
+func (o OptConfigPatchShell) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptConfigPatchShell) Reset() {
+	var v ConfigPatchShell
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptConfigPatchShell) SetTo(v ConfigPatchShell) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptConfigPatchShell) Get() (v ConfigPatchShell, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptConfigPatchShell) Or(d ConfigPatchShell) ConfigPatchShell {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptConfigPatchUpdateChannel returns new OptConfigPatchUpdateChannel with value set to v.
+func NewOptConfigPatchUpdateChannel(v ConfigPatchUpdateChannel) OptConfigPatchUpdateChannel {
+	return OptConfigPatchUpdateChannel{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptConfigPatchUpdateChannel is optional ConfigPatchUpdateChannel.
+type OptConfigPatchUpdateChannel struct {
+	Value ConfigPatchUpdateChannel
+	Set   bool
+}
+
+// IsSet returns true if OptConfigPatchUpdateChannel was set.
+func (o OptConfigPatchUpdateChannel) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptConfigPatchUpdateChannel) Reset() {
+	var v ConfigPatchUpdateChannel
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptConfigPatchUpdateChannel) SetTo(v ConfigPatchUpdateChannel) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptConfigPatchUpdateChannel) Get() (v ConfigPatchUpdateChannel, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptConfigPatchUpdateChannel) Or(d ConfigPatchUpdateChannel) ConfigPatchUpdateChannel {
 	if v, ok := o.Get(); ok {
 		return v
 	}

@@ -1249,6 +1249,82 @@ paths:
                 $ref: "#/components/schemas/EventEnvelope"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/config:
+    get:
+      operationId: getConfig
+      summary: Read the resolved configuration
+      description: |
+        Returns the redacted resolved revision for the server or one workspace,
+        its source summary, and its diagnostics. Credential values, provider
+        auth values, and secret headers are never returned. Errors:
+        `404 workspace_not_found` when `workspaceID` names no registered
+        workspace.
+      parameters:
+        - name: workspaceID
+          in: query
+          required: false
+          description: The workspace whose effective config is read. Absent reads the global config.
+          schema:
+            $ref: "#/components/schemas/ID"
+      responses:
+        "200":
+          description: The redacted resolution.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigRevision"
+        default:
+          $ref: "#/components/responses/Error"
+    patch:
+      operationId: patchConfig
+      summary: Patch the global configuration
+      description: |
+        Applies values from the narrow global allowlist: `model`,
+        `defaultAgent`, `shell`, and `updateChannel`. Any other key — in
+        particular permissions, policies, providers, or credentials — is
+        rejected with `400 config_forbidden`. The write is atomic, and a new
+        `cfg_` revision is resolved immediately. Errors: `400 invalid_body`,
+        `400 config_forbidden`, `400 invalid_params`, `409 config_invalid`
+        when the existing global document cannot be parsed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigPatch"
+      responses:
+        "200":
+          description: The re-resolved global revision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigRevision"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/config/reload:
+    post:
+      operationId: reloadConfig
+      summary: Force configuration re-resolution
+      description: |
+        Re-resolves the selected configuration without waiting for the
+        watcher; the returned revision is what the next turn pins. Errors:
+        `404 workspace_not_found`.
+      parameters:
+        - name: workspaceID
+          in: query
+          required: false
+          description: The workspace to re-resolve. Absent reloads the global and every watched workspace.
+          schema:
+            $ref: "#/components/schemas/ID"
+      responses:
+        "200":
+          description: The re-resolved revision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigRevision"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/maintenance/projections:
     post:
       operationId: runProjectionMaintenance
@@ -1482,6 +1558,131 @@ components:
           $ref: "#/components/schemas/ID"
         durable:
           $ref: "#/components/schemas/DurableEventMeta"
+    ConfigDiagnostic:
+      type: object
+      additionalProperties: true
+      required:
+        - severity
+        - code
+        - message
+      properties:
+        severity:
+          type: string
+          enum:
+            - error
+            - warning
+            - info
+        code:
+          type: string
+          description: Stable diagnostic code, for example config_project_scope_violation.
+        path:
+          type: string
+          description: JSON path inside the document, for example permissions.rules[2].effect.
+        source:
+          type: string
+          description: Document or directory the finding came from.
+        message:
+          type: string
+          description: Human-readable explanation. Never contains a secret value.
+    ConfigSource:
+      type: object
+      additionalProperties: true
+      required:
+        - path
+        - scope
+        - kind
+      properties:
+        path:
+          type: string
+          description: Absolute path of the input.
+        scope:
+          type: string
+          enum:
+            - global
+            - project
+            - explicit
+        kind:
+          type: string
+          enum:
+            - config
+            - compatibility
+            - definitions
+            - explicit
+        hash:
+          type: string
+          description: Content hash of the input.
+    ConfigRevision:
+      type: object
+      additionalProperties: true
+      required:
+        - revision
+        - scope
+        - sources
+        - diagnostics
+        - values
+        - updated
+      properties:
+        revision:
+          type: string
+          pattern: "^cfg_[0-9a-f]{32}$"
+          description: Content-derived config revision pinned by a turn.
+        scope:
+          type: string
+          enum:
+            - global
+            - project
+          description: The resolution's highest authority.
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        degraded:
+          type: boolean
+          description: A project document could not fully load; global and built-in values apply.
+        sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConfigSource"
+        diagnostics:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConfigDiagnostic"
+        values:
+          type: object
+          additionalProperties: true
+          description: Redacted effective settings.
+        updated:
+          type: integer
+          format: int64
+          description: Unix milliseconds when the resolution ran.
+    ConfigPatch:
+      type: object
+      additionalProperties: true
+      description: |
+        The narrow global allowlist. Any other property is rejected with
+        `config_forbidden`; this includes permissions, policies, providers,
+        and credentials.
+      properties:
+        model:
+          type: string
+        defaultAgent:
+          type: string
+        updateChannel:
+          type: string
+          enum:
+            - stable
+            - beta
+        shell:
+          type: object
+          additionalProperties: false
+          properties:
+            path:
+              type: string
+              description: Absolute path of the shell binary.
+            defaultTimeoutMs:
+              type: integer
+              format: int64
+            maxTimeoutMs:
+              type: integer
+              format: int64
     Worktree:
       type: object
       additionalProperties: true

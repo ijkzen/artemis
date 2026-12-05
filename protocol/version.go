@@ -34,6 +34,7 @@ const (
 	CapabilitySessionExport  = "sessionExport"
 	CapabilitySessionImport  = "sessionImport"
 	CapabilityCredentials    = "credentials"
+	CapabilityConfig         = "config"
 	CapabilityMultiWorkspace = "multiWorkspace"
 	CapabilityRelay          = "relay"
 )

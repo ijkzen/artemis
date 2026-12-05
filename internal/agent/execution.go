@@ -132,7 +132,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 	}()
 
 	started, err := r.appendEvents(ctx, sessionID, eventInput(protocol.EventExecutionStarted,
-		&protocol.ExecutionStartedData{Model: r.opts.Model}))
+		&protocol.ExecutionStartedData{Model: r.opts.Model, ConfigRevision: r.configRevision(ctx, workspaceID)}))
 	if err != nil {
 		r.log.Error("agent: open execution", "session", sessionID, "error", err)
 		return false
@@ -168,7 +168,10 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		first = false
 
 		if _, err := r.appendEvents(ctx, sessionID, eventInput(protocol.EventInboxDelivered,
-			&protocol.InboxDeliveredData{ItemID: item.ID, ExecutionID: executionID})); err != nil {
+			&protocol.InboxDeliveredData{
+				ItemID: item.ID, ExecutionID: executionID,
+				ConfigRevision: r.configRevision(ctx, workspaceID),
+			})); err != nil {
 			r.log.Error("agent: mark inbox delivery", "session", sessionID, "item", item.ID, "error", err)
 			r.finishFailed(ctx, sessionID, executionID, "internal_error", "cannot record the inbox delivery")
 			return false

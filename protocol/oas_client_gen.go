@@ -400,6 +400,14 @@ type Invoker interface {
 	//
 	// GET /api/v1/attachments/{id}
 	GetAttachment(ctx context.Context, params GetAttachmentParams) (GetAttachmentRes, error)
+	// GetConfig invokes getConfig operation.
+	//
+	// Returns the redacted resolved revision for the server or one workspace, its source summary, and its
+	// diagnostics. Credential values, provider auth values, and secret headers are never returned. Errors:
+	// `404 workspace_not_found` when `workspaceID` names no registered workspace.
+	//
+	// GET /api/v1/config
+	GetConfig(ctx context.Context, params GetConfigParams) (*ConfigRevision, error)
 	// GetCredential invokes getCredential operation.
 	//
 	// Returns the credential's reference and never its value. No endpoint returns a credential value.
@@ -564,6 +572,16 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/move
 	MoveSession(ctx context.Context, request *MoveSessionRequest, params MoveSessionParams) (*Session, error)
+	// PatchConfig invokes patchConfig operation.
+	//
+	// Applies values from the narrow global allowlist: `model`, `defaultAgent`, `shell`, and
+	// `updateChannel`. Any other key — in particular permissions, policies, providers, or credentials
+	// — is rejected with `400 config_forbidden`. The write is atomic, and a new `cfg_` revision is
+	// resolved immediately. Errors: `400 invalid_body`, `400 config_forbidden`, `400 invalid_params`,
+	// `409 config_invalid` when the existing global document cannot be parsed.
+	//
+	// PATCH /api/v1/config
+	PatchConfig(ctx context.Context, request *ConfigPatch) (*ConfigRevision, error)
 	// PutCredential invokes putCredential operation.
 	//
 	// Stores or replaces the credential's value. The value is accepted but never echoed in the response,
@@ -572,6 +590,13 @@ type Invoker interface {
 	//
 	// PUT /api/v1/credentials/{scope}/{id}
 	PutCredential(ctx context.Context, request *CredentialWriteRequest, params PutCredentialParams) error
+	// ReloadConfig invokes reloadConfig operation.
+	//
+	// Re-resolves the selected configuration without waiting for the watcher; the returned revision is
+	// what the next turn pins. Errors: `404 workspace_not_found`.
+	//
+	// POST /api/v1/config/reload
+	ReloadConfig(ctx context.Context, params ReloadConfigParams) (*ConfigRevision, error)
 	// ReplyPermission invokes replyPermission operation.
 	//
 	// Answers a pending request with `once`, `always`, or `reject`. The first valid reply wins and is
@@ -3050,6 +3075,112 @@ func (c *Client) sendGetAttachment(ctx context.Context, params GetAttachmentPara
 	return result, nil
 }
 
+// GetConfig invokes getConfig operation.
+//
+// Returns the redacted resolved revision for the server or one workspace, its source summary, and its
+// diagnostics. Credential values, provider auth values, and secret headers are never returned. Errors:
+// `404 workspace_not_found` when `workspaceID` names no registered workspace.
+//
+// GET /api/v1/config
+func (c *Client) GetConfig(ctx context.Context, params GetConfigParams) (*ConfigRevision, error) {
+	res, err := c.sendGetConfig(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetConfig(ctx context.Context, params GetConfigParams) (res *ConfigRevision, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getConfig"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/config"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetConfigOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/config"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "workspaceID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "workspaceID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.WorkspaceID.Get(); ok {
+				if unwrapped := string(val); true {
+					return e.EncodeValue(conv.StringToString(unwrapped))
+				}
+				return nil
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetConfigResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // GetCredential invokes getCredential operation.
 //
 // Returns the credential's reference and never its value. No endpoint returns a credential value.
@@ -5436,6 +5567,93 @@ func (c *Client) sendMoveSession(ctx context.Context, request *MoveSessionReques
 	return result, nil
 }
 
+// PatchConfig invokes patchConfig operation.
+//
+// Applies values from the narrow global allowlist: `model`, `defaultAgent`, `shell`, and
+// `updateChannel`. Any other key — in particular permissions, policies, providers, or credentials
+// — is rejected with `400 config_forbidden`. The write is atomic, and a new `cfg_` revision is
+// resolved immediately. Errors: `400 invalid_body`, `400 config_forbidden`, `400 invalid_params`,
+// `409 config_invalid` when the existing global document cannot be parsed.
+//
+// PATCH /api/v1/config
+func (c *Client) PatchConfig(ctx context.Context, request *ConfigPatch) (*ConfigRevision, error) {
+	res, err := c.sendPatchConfig(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendPatchConfig(ctx context.Context, request *ConfigPatch) (res *ConfigRevision, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("patchConfig"),
+		semconv.HTTPRequestMethodKey.String("PATCH"),
+		semconv.URLTemplateKey.String("/api/v1/config"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, PatchConfigOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/config"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodePatchConfigRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodePatchConfigResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // PutCredential invokes putCredential operation.
 //
 // Stores or replaces the credential's value. The value is accepted but never echoed in the response,
@@ -5551,6 +5769,111 @@ func (c *Client) sendPutCredential(ctx context.Context, request *CredentialWrite
 
 	stage = "DecodeResponse"
 	result, err := decodePutCredentialResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ReloadConfig invokes reloadConfig operation.
+//
+// Re-resolves the selected configuration without waiting for the watcher; the returned revision is
+// what the next turn pins. Errors: `404 workspace_not_found`.
+//
+// POST /api/v1/config/reload
+func (c *Client) ReloadConfig(ctx context.Context, params ReloadConfigParams) (*ConfigRevision, error) {
+	res, err := c.sendReloadConfig(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendReloadConfig(ctx context.Context, params ReloadConfigParams) (res *ConfigRevision, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("reloadConfig"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/config/reload"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ReloadConfigOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/config/reload"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "workspaceID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "workspaceID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.WorkspaceID.Get(); ok {
+				if unwrapped := string(val); true {
+					return e.EncodeValue(conv.StringToString(unwrapped))
+				}
+				return nil
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeReloadConfigResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

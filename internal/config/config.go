@@ -1,0 +1,343 @@
+package config
+
+import (
+	"time"
+
+	"github.com/ijkzen/artemis/internal/secret"
+)
+
+// Severity is a diagnostic's importance. An error drops the affected document
+// or leaf; it never prevents startup.
+type Severity string
+
+// Diagnostic severities.
+const (
+	SeverityError   Severity = "error"
+	SeverityWarning Severity = "warning"
+	SeverityInfo    Severity = "info"
+)
+
+// Diagnostic codes. They are stable strings a client may branch on.
+const (
+	// CodeParse reports a document that could not be decoded as JSONC.
+	CodeParse = "config_parse_error"
+	// CodeInvalidType reports a leaf whose JSON type does not match its key.
+	CodeInvalidType = "config_invalid_type"
+	// CodeUnknownKey reports a key outside the supported schema. The key is
+	// dropped.
+	CodeUnknownKey = "config_unknown_key"
+	// CodeScopeViolation reports a project key that would widen authority.
+	// The key is dropped.
+	CodeScopeViolation = "config_project_scope_violation"
+	// CodeSubstitution reports a substitution in project config, which is
+	// literal-only. The value is dropped.
+	CodeSubstitution = "config_project_substitution"
+	// CodeSensitivePath reports a project instruction or skill path that
+	// resolves to a sensitive file. The path is dropped.
+	CodeSensitivePath = "config_project_sensitive_path"
+	// CodeRemoteProvider reports a project provider or model that is remote or
+	// credentialed. It is dropped.
+	CodeRemoteProvider = "config_project_remote_provider"
+	// CodeEnvUnset reports an environment reference that did not resolve. The
+	// leaf is dropped.
+	CodeEnvUnset = "config_env_unset"
+	// CodeFileUnreadable reports a {file:} reference that could not be read.
+	// The leaf is dropped.
+	CodeFileUnreadable = "config_file_unreadable"
+	// CodeDisabled reports a definition removed by disabled.
+	CodeDisabled = "config_disabled"
+	// CodeAlias reports an OpenCode V1 alias normalized at load.
+	CodeAlias = "config_alias"
+	// CodeDegraded reports a workspace whose project config could not load in
+	// full. It is an error diagnostic; startup continues.
+	CodeDegraded = "config_degraded"
+)
+
+// Diagnostic is one structured validation finding. Message never contains a
+// substituted secret value.
+type Diagnostic struct {
+	Severity Severity `json:"severity"`
+	Code     string   `json:"code"`
+	// Path is the JSON path inside the document, for example
+	// "permissions.rules[2].effect".
+	Path string `json:"path,omitempty"`
+	// Source is the document or directory the finding came from.
+	Source  string `json:"source,omitempty"`
+	Message string `json:"message"`
+}
+
+// Scope names the authority a source or resolution carries.
+type Scope string
+
+// Scopes, low to high.
+const (
+	// ScopeGlobal is the user-wide configuration. Only global and explicit
+	// scopes may carry credentials and remote provider endpoints.
+	ScopeGlobal Scope = "global"
+	// ScopeProject is a workspace's repository-controlled configuration.
+	ScopeProject Scope = "project"
+	// ScopeExplicit is a file or in-memory override supplied by the user.
+	ScopeExplicit Scope = "explicit"
+)
+
+// SourceKind names what a source contributes.
+type SourceKind string
+
+// Source kinds.
+const (
+	SourceConfig      SourceKind = "config"
+	SourceCompat      SourceKind = "compatibility"
+	SourceDefinitions SourceKind = "definitions"
+	SourceExplicit    SourceKind = "explicit"
+)
+
+// Source is one resolved input in precedence order.
+type Source struct {
+	Path  string     `json:"path"`
+	Scope Scope      `json:"scope"`
+	Kind  SourceKind `json:"kind"`
+	Hash  string     `json:"hash,omitempty"`
+}
+
+// DefinitionKind names a resolved agent or command definition file.
+type DefinitionKind string
+
+// Definition kinds discovered from the definition directories.
+const (
+	DefinitionSkill   DefinitionKind = "skill"
+	DefinitionAgent   DefinitionKind = "agent"
+	DefinitionCommand DefinitionKind = "command"
+)
+
+// Definition is one agent, command, or skill discovered from a compatibility
+// or definition directory, in precedence order.
+type Definition struct {
+	ID     string         `json:"id"`
+	Kind   DefinitionKind `json:"kind"`
+	Path   string         `json:"path"`
+	Source SourceKind     `json:"source"`
+	Scope  Scope          `json:"scope"`
+}
+
+// Rule is one ordered permission statement contributed by configuration. The
+// built-in base rules live in the permission package; these layer over them.
+type Rule struct {
+	Action   string `json:"action"`
+	Resource string `json:"resource"`
+	Effect   string `json:"effect"`
+}
+
+// Policy is one ordered hard-deny statement. A project policy may only ask or
+// deny; an allow is dropped with a diagnostic.
+type Policy struct {
+	Action   string `json:"action"`
+	Resource string `json:"resource"`
+	Effect   string `json:"effect"`
+}
+
+// ShellSettings is the configured shell. Path is global-only.
+type ShellSettings struct {
+	Path             string `json:"path,omitempty"`
+	DefaultTimeoutMs int64  `json:"defaultTimeoutMs,omitempty"`
+	MaxTimeoutMs     int64  `json:"maxTimeoutMs,omitempty"`
+}
+
+// Limits are the resource bounds configuration may lower. A project value may
+// never raise a global value.
+type Limits struct {
+	ExecutionsGlobal    int   `json:"executionsGlobal,omitempty"`
+	ExecutionsWorkspace int   `json:"executionsWorkspace,omitempty"`
+	ExecutionsProvider  int   `json:"executionsProvider,omitempty"`
+	JobsSession         int   `json:"jobsSession,omitempty"`
+	JobsGlobal          int   `json:"jobsGlobal,omitempty"`
+	PTYsWorkspace       int   `json:"ptysWorkspace,omitempty"`
+	PTYsGlobal          int   `json:"ptysGlobal,omitempty"`
+	Inbox               int   `json:"inbox,omitempty"`
+	SubagentDepth       int64 `json:"subagentDepth,omitempty"`
+	SubagentFanOut      int   `json:"subagentFanOut,omitempty"`
+}
+
+// SnapshotSettings controls step snapshots. A project may not disable them.
+type SnapshotSettings struct {
+	Enabled        *bool `json:"enabled,omitempty"`
+	Steps          int64 `json:"steps,omitempty"`
+	RetentionHours int64 `json:"retentionHours,omitempty"`
+}
+
+// RetentionSettings bounds how long Artemis keeps generated data.
+type RetentionSettings struct {
+	ToolOutputHours int64 `json:"toolOutputHours,omitempty"`
+	SnapshotHours   int64 `json:"snapshotHours,omitempty"`
+}
+
+// ToolOutputSettings bounds tool output. A project may only lower the values.
+type ToolOutputSettings struct {
+	MaxLines       int64 `json:"maxLines,omitempty"`
+	MaxBytes       int64 `json:"maxBytes,omitempty"`
+	RetentionHours int64 `json:"retentionHours,omitempty"`
+}
+
+// AuthType names how a provider authenticates.
+type AuthType string
+
+// Provider auth types.
+const (
+	AuthNone  AuthType = "none"
+	AuthValue AuthType = "value"
+	AuthEnv   AuthType = "env"
+	AuthStore AuthType = "store"
+)
+
+// Auth is a provider's credential source. Value redacts itself everywhere and
+// is never returned by the config API.
+type Auth struct {
+	Type  AuthType      `json:"type,omitempty"`
+	Value secret.Secret `json:"value,omitempty"`
+	Env   []string      `json:"env,omitempty"`
+}
+
+// Provider is one configured model provider. Project config may define only a
+// credential-free loopback provider.
+type Provider struct {
+	ID       string            `json:"-"`
+	Protocol string            `json:"protocol,omitempty"`
+	BaseURL  string            `json:"baseURL,omitempty"`
+	Auth     Auth              `json:"auth,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty"`
+	TLS      map[string]any    `json:"tls,omitempty"`
+	Proxy    string            `json:"proxy,omitempty"`
+	Models   map[string]any    `json:"models,omitempty"`
+	Disabled bool              `json:"disabled,omitempty"`
+}
+
+// Agent is one agent profile definition from config.
+type Agent struct {
+	ID          string `json:"-"`
+	Model       string `json:"model,omitempty"`
+	Prompt      string `json:"prompt,omitempty"`
+	Description string `json:"description,omitempty"`
+	Disabled    bool   `json:"disabled,omitempty"`
+}
+
+// Command is one command definition from config.
+type Command struct {
+	ID          string `json:"-"`
+	Model       string `json:"model,omitempty"`
+	Description string `json:"description,omitempty"`
+	Template    string `json:"template,omitempty"`
+	Agent       string `json:"agent,omitempty"`
+	Disabled    bool   `json:"disabled,omitempty"`
+}
+
+// MCPServer is one MCP server declaration. A project-declared server is
+// forced disabled until the user explicitly enables it.
+type MCPServer struct {
+	ID        string            `json:"-"`
+	Type      string            `json:"type,omitempty"`
+	Command   []string          `json:"command,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	TimeoutMs int64             `json:"timeoutMs,omitempty"`
+	Enabled   bool              `json:"enabled,omitempty"`
+}
+
+// Settings is the merged, typed configuration.
+type Settings struct {
+	Model         string                   `json:"model,omitempty"`
+	DefaultAgent  string                   `json:"defaultAgent,omitempty"`
+	UpdateChannel string                   `json:"updateChannel,omitempty"`
+	Shell         ShellSettings            `json:"shell,omitempty"`
+	Permissions   []Rule                   `json:"permissions,omitempty"`
+	Policies      []Policy                 `json:"policies,omitempty"`
+	Providers     map[string]Provider      `json:"providers,omitempty"`
+	Agents        map[string]Agent         `json:"agents,omitempty"`
+	Commands      map[string]Command       `json:"commands,omitempty"`
+	Instructions  []string                 `json:"instructions,omitempty"`
+	Skills        []string                 `json:"skills,omitempty"`
+	Limits        Limits                   `json:"limits,omitempty"`
+	Snapshot      SnapshotSettings         `json:"snapshot,omitempty"`
+	Retention     RetentionSettings        `json:"retention,omitempty"`
+	ToolOutput    ToolOutputSettings       `json:"toolOutput,omitempty"`
+	Server        map[string]any           `json:"server,omitempty"`
+	Relay         map[string]any           `json:"relay,omitempty"`
+	Catalog       map[string]any           `json:"catalog,omitempty"`
+	Secrets       map[string]any           `json:"secrets,omitempty"`
+	Credentials   map[string]secret.Secret `json:"credentials,omitempty"`
+	MCP           map[string]MCPServer     `json:"mcp,omitempty"`
+	Worktree      map[string]any           `json:"worktree,omitempty"`
+	Disabled      []string                 `json:"disabled,omitempty"`
+	Definitions   []Definition             `json:"definitions,omitempty"`
+}
+
+// DefaultSettings returns the built-in layer. Every later layer overwrites or
+// tightens these values.
+func DefaultSettings() Settings {
+	enabled := true
+	return Settings{
+		DefaultAgent:  "build",
+		UpdateChannel: "stable",
+		Shell: ShellSettings{
+			DefaultTimeoutMs: 120_000,
+			MaxTimeoutMs:     600_000,
+		},
+		Limits: Limits{
+			ExecutionsGlobal:    8,
+			ExecutionsWorkspace: 2,
+			ExecutionsProvider:  4,
+			JobsSession:         16,
+			JobsGlobal:          64,
+			PTYsWorkspace:       8,
+			PTYsGlobal:          16,
+			Inbox:               100,
+			SubagentDepth:       1,
+			SubagentFanOut:      4,
+		},
+		Snapshot: SnapshotSettings{
+			Enabled:        &enabled,
+			Steps:          50,
+			RetentionHours: 168,
+		},
+		Retention: RetentionSettings{
+			ToolOutputHours: 168,
+			SnapshotHours:   168,
+		},
+		ToolOutput: ToolOutputSettings{
+			MaxLines:       2000,
+			MaxBytes:       50 * 1024,
+			RetentionHours: 168,
+		},
+	}
+}
+
+// Resolved is one immutable resolution. A turn pins the Revision string.
+type Resolved struct {
+	// Revision is the content-derived cfg_ identifier.
+	Revision string `json:"revision"`
+	// Scope is the resolution's highest authority: global for the global
+	// resolution and project for a workspace resolution.
+	Scope Scope `json:"scope"`
+	// WorkspaceRoot is the canonical workspace root, empty for the global
+	// resolution.
+	WorkspaceRoot string `json:"-"`
+	// Settings is the merged configuration.
+	Settings Settings `json:"-"`
+	// Sources are the inputs that exist, in precedence order.
+	Sources []Source `json:"sources"`
+	// Diagnostics are the findings of the resolution.
+	Diagnostics []Diagnostic `json:"diagnostics"`
+	// Degraded reports a workspace whose project config could not load in
+	// full. Startup continues and the global plus built-in values apply.
+	Degraded bool `json:"degraded,omitempty"`
+	// ResolvedAt is when the resolution ran.
+	ResolvedAt time.Time `json:"-"`
+}
+
+// Event is one changed revision published to live clients.
+type Event struct {
+	Revision      string
+	Scope         Scope
+	WorkspaceRoot string
+	Diagnostics   []Diagnostic
+	At            time.Time
+}

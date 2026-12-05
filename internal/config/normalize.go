@@ -1,0 +1,963 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/ijkzen/artemis/internal/permission"
+)
+
+// diagnosticContext accumulates findings for one document.
+type diagnosticContext struct {
+	scope  Scope
+	source string
+	root   string
+	home   string
+	diags  *[]Diagnostic
+}
+
+func (c *diagnosticContext) add(severity Severity, code, path, message string) {
+	*c.diags = append(*c.diags, Diagnostic{
+		Severity: severity,
+		Code:     code,
+		Path:     path,
+		Source:   c.source,
+		Message:  message,
+	})
+}
+
+// normalizeDocument turns one parsed document into the canonical tree the
+// merger understands. OpenCode V1 aliases are normalized here and never
+// written back.
+func normalizeDocument(tree map[string]any, ctx *diagnosticContext) map[string]any {
+	out := map[string]any{}
+	keys := make([]string, 0, len(tree))
+	for key := range tree {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		value := tree[key]
+		switch key {
+		case "agent", "mode":
+			mergeKey(out, "agents", normalizeIDMap(value, joinPath("", key), ctx))
+			ctx.add(SeverityInfo, CodeAlias, key, "normalized OpenCode agent/mode key to agents")
+		case "command":
+			mergeKey(out, "commands", normalizeIDMap(value, key, ctx))
+			ctx.add(SeverityInfo, CodeAlias, key, "normalized OpenCode command key to commands")
+		case "permission":
+			mergeKey(out, "permissions", map[string]any{"rules": normalizePermissionRules(value, false, key, ctx)})
+			ctx.add(SeverityInfo, CodeAlias, key, "normalized OpenCode permission key to permissions")
+		case "tools":
+			mergeKey(out, "permissions", map[string]any{"rules": normalizePermissionRules(value, true, key, ctx)})
+			ctx.add(SeverityInfo, CodeAlias, key, "normalized OpenCode tools key to permissions")
+		case "provider":
+			mergeKey(out, "providers", normalizeIDMap(value, key, ctx))
+			ctx.add(SeverityInfo, CodeAlias, key, "normalized OpenCode provider key to providers")
+		case "small_model", "smallModel":
+			model, ok := asString(value)
+			if !ok {
+				ctx.add(SeverityError, CodeInvalidType, key, "small_model must be a string")
+				continue
+			}
+			mergeKey(out, "agents", map[string]any{"title": map[string]any{"model": model}})
+			ctx.add(SeverityInfo, CodeAlias, key, "normalized small_model to the title agent's model")
+		case "subagent_depth", "subagentDepth":
+			depth, ok := asInt64(value)
+			if !ok {
+				ctx.add(SeverityError, CodeInvalidType, key, "subagent_depth must be an integer")
+				continue
+			}
+			mergeKey(out, "limits", map[string]any{"subagentDepth": json.Number(fmt.Sprint(depth))})
+			ctx.add(SeverityInfo, CodeAlias, key, "normalized subagent_depth to limits.subagentDepth")
+		case "experimental":
+			normalizeExperimental(value, out, ctx)
+		case "autoupdate":
+			enabled, ok := asBool(value)
+			if !ok {
+				ctx.add(SeverityError, CodeInvalidType, key, "autoupdate must be a boolean")
+				continue
+			}
+			if enabled {
+				out["updateChannel"] = "stable"
+			}
+			ctx.add(SeverityInfo, CodeAlias, key, "normalized autoupdate to the stable update channel")
+		case "default_agent":
+			if _, exists := out["defaultAgent"]; !exists {
+				out["defaultAgent"] = value
+			}
+			ctx.add(SeverityInfo, CodeAlias, key, "normalized default_agent to defaultAgent")
+		default:
+			canonical, known := normalizeKey(key)
+			if !known {
+				ctx.add(SeverityWarning, CodeUnknownKey, key, "unknown configuration key dropped")
+				continue
+			}
+			switch canonical {
+			case "$schema":
+				if _, ok := asString(value); !ok {
+					ctx.add(SeverityError, CodeInvalidType, key, "$schema must be a string")
+					continue
+				}
+				out["$schema"] = value
+			case "permissions":
+				mergeKey(out, "permissions", normalizePermissionSection(value, key, ctx))
+			case "policies":
+				mergeKey(out, "policies", normalizePolicies(value, key, ctx))
+			case "providers":
+				mergeKey(out, "providers", normalizeIDMap(value, key, ctx))
+			case "agents":
+				mergeKey(out, "agents", normalizeIDMap(value, key, ctx))
+			case "commands":
+				mergeKey(out, "commands", normalizeIDMap(value, key, ctx))
+			case "mcp":
+				mergeKey(out, "mcp", normalizeMCP(value, key, ctx))
+			case "limits":
+				mergeKey(out, "limits", normalizeObject(value, key, ctx))
+			case "snapshot", "retention", "toolOutput", "server", "relay", "catalog", "secrets", "worktree":
+				mergeKey(out, canonical, normalizeObject(value, key, ctx))
+			case "credentials":
+				mergeKey(out, "credentials", normalizeStringMap(value, key, ctx))
+			case "instructions", "skills", "disabled":
+				items, ok := asStringSlice(value)
+				if !ok {
+					ctx.add(SeverityError, CodeInvalidType, key, key+" must be an array of strings")
+					continue
+				}
+				mergeKey(out, canonical, items)
+			default:
+				out[canonical] = value
+			}
+		}
+	}
+	return out
+}
+
+func normalizeExperimental(value any, out map[string]any, ctx *diagnosticContext) {
+	object, ok := asMap(value)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, "experimental", "experimental must be an object")
+		return
+	}
+	for key, entry := range object {
+		switch key {
+		case "policies":
+			mergeKey(out, "policies", normalizePolicies(entry, "experimental.policies", ctx))
+			ctx.add(SeverityInfo, CodeAlias, "experimental.policies", "normalized experimental policies")
+		default:
+			ctx.add(SeverityWarning, CodeUnknownKey, joinPath("experimental", key),
+				"experimental key has no v1 equivalent and was dropped")
+		}
+	}
+}
+
+// normalizeObject requires a JSON object and returns it.
+func normalizeObject(value any, path string, ctx *diagnosticContext) map[string]any {
+	object, ok := asMap(value)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, path, path+" must be an object")
+		return nil
+	}
+	return object
+}
+
+// normalizeStringMap requires an object of string values.
+func normalizeStringMap(value any, path string, ctx *diagnosticContext) map[string]any {
+	object, ok := asMap(value)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, path, path+" must be an object")
+		return nil
+	}
+	out := make(map[string]any, len(object))
+	for key, entry := range object {
+		text, ok := asString(entry)
+		if !ok {
+			ctx.add(SeverityError, CodeInvalidType, joinPath(path, key), path+" values must be strings")
+			continue
+		}
+		out[key] = text
+	}
+	return out
+}
+
+// normalizeIDMap accepts an object keyed by ID or an array of objects with an
+// id or name field, and returns the object form used for merge-by-ID.
+func normalizeIDMap(value any, path string, ctx *diagnosticContext) map[string]any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for id, entry := range typed {
+			object, ok := asMap(entry)
+			if !ok {
+				ctx.add(SeverityError, CodeInvalidType, joinPath(path, id), path+" entries must be objects")
+				continue
+			}
+			out[id] = object
+		}
+		return out
+	case []any:
+		out := make(map[string]any, len(typed))
+		for index, entry := range typed {
+			object, ok := asMap(entry)
+			if !ok {
+				ctx.add(SeverityError, CodeInvalidType, indexPath(path, index), path+" entries must be objects")
+				continue
+			}
+			id, _ := asString(object["id"])
+			if id == "" {
+				id, _ = asString(object["name"])
+			}
+			if id == "" {
+				ctx.add(SeverityError, CodeInvalidType, indexPath(path, index), path+" entry has no id")
+				continue
+			}
+			delete(object, "id")
+			out[id] = object
+		}
+		return out
+	default:
+		ctx.add(SeverityError, CodeInvalidType, path, path+" must be an object or an array")
+		return nil
+	}
+}
+
+// normalizePermissionSection accepts the canonical {rules, policies} object,
+// an ordered rule array, or OpenCode's action-to-effect object.
+func normalizePermissionSection(value any, path string, ctx *diagnosticContext) map[string]any {
+	object, isObject := asMap(value)
+	if isObject {
+		_, hasRules := object["rules"]
+		_, hasPolicies := object["policies"]
+		if hasRules || hasPolicies {
+			out := map[string]any{}
+			if hasRules {
+				out["rules"] = normalizePermissionRules(object["rules"], false, joinPath(path, "rules"), ctx)
+			}
+			if hasPolicies {
+				out["policies"] = normalizePolicies(object["policies"], joinPath(path, "policies"), ctx)
+			}
+			return out
+		}
+	}
+	return map[string]any{"rules": normalizePermissionRules(value, false, path, ctx)}
+}
+
+// normalizePermissionRules turns any supported permission shape into an
+// ordered array of {action, resource, effect} objects.
+func normalizePermissionRules(value any, fromTools bool, path string, ctx *diagnosticContext) []any {
+	var rules []any
+	appendRule := func(action, resource, effect string) {
+		normalized := normalizeAction(action)
+		if normalized == "" {
+			ctx.add(SeverityWarning, CodeUnknownKey, path, fmt.Sprintf("permission action %q has no v1 equivalent", action))
+			return
+		}
+		if note := actionAliasNote(action, normalized); note != "" {
+			ctx.add(SeverityInfo, CodeAlias, path, note)
+		}
+		if effect != "allow" && effect != "ask" && effect != "deny" {
+			ctx.add(SeverityError, CodeInvalidType, path, fmt.Sprintf("permission effect %q is not allow, ask, or deny", effect))
+			return
+		}
+		rules = append(rules, map[string]any{
+			"action": normalized, "resource": resource, "effect": effect,
+		})
+	}
+	switch typed := value.(type) {
+	case []any:
+		for index, entry := range typed {
+			rule, ok := asMap(entry)
+			if !ok {
+				ctx.add(SeverityError, CodeInvalidType, indexPath(path, index), "permission rule must be an object")
+				continue
+			}
+			action, _ := asString(rule["action"])
+			resource, _ := asString(rule["resource"])
+			effect, _ := asString(rule["effect"])
+			if resource == "" {
+				resource = "*"
+			}
+			appendRule(action, resource, effect)
+		}
+	case map[string]any:
+		for _, action := range sortedKeys(typed) {
+			entry := typed[action]
+			switch permission := entry.(type) {
+			case string:
+				appendRule(action, "*", permission)
+			case bool:
+				if fromTools {
+					effect := "deny"
+					if permission {
+						effect = "allow"
+					}
+					appendRule(action, "*", effect)
+					continue
+				}
+				ctx.add(SeverityError, CodeInvalidType, joinPath(path, action), "permission entry must be a string or object")
+			case map[string]any:
+				for _, resource := range sortedKeys(permission) {
+					effect, ok := asString(permission[resource])
+					if !ok {
+						ctx.add(SeverityError, CodeInvalidType, joinPath(joinPath(path, action), resource),
+							"permission effect must be a string")
+						continue
+					}
+					appendRule(action, resource, effect)
+				}
+			default:
+				ctx.add(SeverityError, CodeInvalidType, joinPath(path, action), "permission entry must be a string or object")
+			}
+		}
+	default:
+		ctx.add(SeverityError, CodeInvalidType, path, "permissions must be an object or an array")
+	}
+	return rules
+}
+
+// normalizePolicies turns an ordered list or an action-to-resource-to-effect
+// object into an ordered policy array.
+func normalizePolicies(value any, path string, ctx *diagnosticContext) []any {
+	var policies []any
+	appendPolicy := func(action, resource, effect string) {
+		if resource == "" {
+			resource = "*"
+		}
+		if effect != "allow" && effect != "ask" && effect != "deny" {
+			ctx.add(SeverityError, CodeInvalidType, path, fmt.Sprintf("policy effect %q is not allow, ask, or deny", effect))
+			return
+		}
+		policies = append(policies, map[string]any{
+			"action": action, "resource": resource, "effect": effect,
+		})
+	}
+	switch typed := value.(type) {
+	case []any:
+		for index, entry := range typed {
+			object, ok := asMap(entry)
+			if !ok {
+				ctx.add(SeverityError, CodeInvalidType, indexPath(path, index), "policy must be an object")
+				continue
+			}
+			action, _ := asString(object["action"])
+			resource, _ := asString(object["resource"])
+			effect, _ := asString(object["effect"])
+			appendPolicy(action, resource, effect)
+		}
+	case map[string]any:
+		for _, action := range sortedKeys(typed) {
+			permission, ok := asMap(typed[action])
+			if !ok {
+				ctx.add(SeverityError, CodeInvalidType, joinPath(path, action), "policy action must map resources to effects")
+				continue
+			}
+			for _, resource := range sortedKeys(permission) {
+				effect, ok := asString(permission[resource])
+				if !ok {
+					ctx.add(SeverityError, CodeInvalidType, joinPath(joinPath(path, action), resource),
+						"policy effect must be a string")
+					continue
+				}
+				appendPolicy(action, resource, effect)
+			}
+		}
+	default:
+		ctx.add(SeverityError, CodeInvalidType, path, "policies must be an array or an object")
+	}
+	return policies
+}
+
+// normalizeMCP accepts an object of server declarations and renames the
+// OpenCode timeout key.
+func normalizeMCP(value any, path string, ctx *diagnosticContext) map[string]any {
+	object, ok := asMap(value)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, path, "mcp must be an object")
+		return nil
+	}
+	out := make(map[string]any, len(object))
+	for id, entry := range object {
+		server, ok := asMap(entry)
+		if !ok {
+			ctx.add(SeverityError, CodeInvalidType, joinPath(path, id), "mcp server must be an object")
+			continue
+		}
+		copied := cloneMap(server)
+		if timeout, exists := copied["timeout"]; exists {
+			if _, has := copied["timeoutMs"]; !has {
+				copied["timeoutMs"] = timeout
+			}
+			delete(copied, "timeout")
+			ctx.add(SeverityInfo, CodeAlias, joinPath(path, id), "normalized MCP timeout to timeoutMs")
+		}
+		out[id] = copied
+	}
+	return out
+}
+
+// applyProjectRules drops every key that would widen authority and validates
+// the values a project may contribute (ADR-0002). It mutates and returns tree.
+func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[string]any {
+	// Global-only sections.
+	for _, key := range []string{"shell", "updateChannel", "server", "relay", "catalog", "secrets", "credentials"} {
+		if _, ok := tree[key]; ok {
+			delete(tree, key)
+			ctx.add(SeverityError, CodeScopeViolation, key, "this key is global-only")
+		}
+	}
+	if worktree, ok := asMap(tree["worktree"]); ok {
+		delete(worktree, "root")
+		if len(worktree) == 0 {
+			delete(tree, "worktree")
+		} else {
+			tree["worktree"] = worktree
+		}
+	}
+
+	// Limits, retention, and output caps may only lower a value.
+	lowerSection(tree, base, "limits", []string{
+		"executionsGlobal", "executionsWorkspace", "executionsProvider",
+		"jobsSession", "jobsGlobal", "ptysWorkspace", "ptysGlobal", "inbox",
+		"subagentDepth", "subagentFanOut",
+	}, ctx)
+	lowerSection(tree, base, "retention", []string{"toolOutputHours", "snapshotHours"}, ctx)
+	lowerSection(tree, base, "toolOutput", []string{"maxLines", "maxBytes", "retentionHours"}, ctx)
+
+	// Snapshots cannot be disabled, and their bounds may only lower.
+	if snapshot, ok := asMap(tree["snapshot"]); ok {
+		if enabled, exists := snapshot["enabled"]; exists {
+			if value, ok := asBool(enabled); !ok || !value {
+				delete(snapshot, "enabled")
+				ctx.add(SeverityError, CodeScopeViolation, "snapshot.enabled", "project config cannot disable snapshots")
+			}
+		}
+		for _, key := range []string{"steps", "retentionHours"} {
+			if value, exists := snapshot[key]; exists {
+				number, ok := asInt64(value)
+				if !ok {
+					delete(snapshot, key)
+					ctx.add(SeverityError, CodeInvalidType, joinPath("snapshot", key), "value must be an integer")
+					continue
+				}
+				baseValue, _ := nestedInt64(base, "snapshot", key)
+				if baseValue == 0 || number > baseValue {
+					delete(snapshot, key)
+					ctx.add(SeverityError, CodeScopeViolation, joinPath("snapshot", key),
+						"project value may only lower the global value")
+				}
+			}
+		}
+	}
+
+	// Permissions and policies may only ask or deny.
+	if permissions, ok := asMap(tree["permissions"]); ok {
+		permissions["rules"] = dropAllow(permissions["rules"], "permissions.rules", ctx)
+		if len(permissions) == 1 {
+			tree["permissions"] = permissions
+		}
+	}
+	tree["policies"] = dropAllow(tree["policies"], "policies", ctx)
+
+	// Providers must be loopback and credential-free.
+	projectProviders := map[string]any{}
+	if providers, ok := asMap(tree["providers"]); ok {
+		for id, entry := range providers {
+			server, ok := asMap(entry)
+			if !ok {
+				delete(providers, id)
+				ctx.add(SeverityError, CodeInvalidType, joinPath("providers", id), "provider must be an object")
+				continue
+			}
+			if reason := projectProviderViolation(server); reason != "" {
+				delete(providers, id)
+				ctx.add(SeverityError, CodeRemoteProvider, joinPath("providers", id), reason)
+				continue
+			}
+			projectProviders[id] = server
+		}
+	}
+
+	// A project may select only a loopback provider, and may not widen a
+	// model reference that is already inherited.
+	for _, key := range []string{"model"} {
+		if model, ok := asString(tree[key]); ok {
+			if !modelAllowed(model, base, projectProviders) {
+				delete(tree, key)
+				ctx.add(SeverityError, CodeRemoteProvider, key,
+					"project config cannot select a remote or credentialed provider")
+			}
+		}
+	}
+	if agents, ok := asMap(tree["agents"]); ok {
+		for id, entry := range agents {
+			agent, ok := asMap(entry)
+			if !ok {
+				continue
+			}
+			if model, ok := asString(agent["model"]); ok && !modelAllowed(model, base, projectProviders) {
+				delete(agent, "model")
+				ctx.add(SeverityError, CodeRemoteProvider, joinPath(joinPath("agents", id), "model"),
+					"project config cannot select a remote or credentialed provider")
+			}
+		}
+	}
+	if commands, ok := asMap(tree["commands"]); ok {
+		for id, entry := range commands {
+			command, ok := asMap(entry)
+			if !ok {
+				continue
+			}
+			if model, ok := asString(command["model"]); ok && !modelAllowed(model, base, projectProviders) {
+				delete(command, "model")
+				ctx.add(SeverityError, CodeRemoteProvider, joinPath(joinPath("commands", id), "model"),
+					"project config cannot select a remote or credentialed provider")
+			}
+		}
+	}
+
+	// Project MCP servers start disabled and cannot carry credentials.
+	if servers, ok := asMap(tree["mcp"]); ok {
+		for id, entry := range servers {
+			server, ok := asMap(entry)
+			if !ok {
+				continue
+			}
+			if _, exists := server["env"]; exists {
+				delete(server, "env")
+				ctx.add(SeverityError, CodeScopeViolation, joinPath(joinPath("mcp", id), "env"),
+					"project MCP servers cannot carry environment values")
+			}
+			if _, exists := server["headers"]; exists {
+				delete(server, "headers")
+				ctx.add(SeverityError, CodeScopeViolation, joinPath(joinPath("mcp", id), "headers"),
+					"project MCP servers cannot carry headers")
+			}
+			server["enabled"] = false
+		}
+	}
+
+	// Instruction and skill paths that name sensitive files are dropped.
+	for _, key := range []string{"instructions", "skills"} {
+		items, ok := tree[key].([]string)
+		if !ok {
+			if raw, ok := asArray(tree[key]); ok {
+				if converted, ok := asStringSlice(raw); ok {
+					items = converted
+				}
+			}
+		}
+		if items == nil {
+			continue
+		}
+		var kept []string
+		for _, item := range items {
+			if projectSensitivePath(ctx.root, ctx.home, item) {
+				ctx.add(SeverityError, CodeSensitivePath, key, "path resolves to a sensitive file and was dropped")
+				continue
+			}
+			kept = append(kept, item)
+		}
+		if len(kept) == 0 {
+			delete(tree, key)
+		} else {
+			tree[key] = kept
+		}
+	}
+	return tree
+}
+
+// lowerSection drops every numeric entry that raises the effective global
+// value. A lowered value stays.
+func lowerSection(tree, base map[string]any, section string, keys []string, ctx *diagnosticContext) {
+	current, ok := asMap(tree[section])
+	if !ok {
+		return
+	}
+	baseSection, _ := asMap(base[section])
+	for _, key := range keys {
+		raw, exists := current[key]
+		if !exists {
+			continue
+		}
+		number, ok := asInt64(raw)
+		if !ok {
+			delete(current, key)
+			ctx.add(SeverityError, CodeInvalidType, joinPath(section, key), "value must be an integer")
+			continue
+		}
+		baseNumber, _ := asInt64(baseSection[key])
+		if baseNumber == 0 || number > baseNumber {
+			delete(current, key)
+			ctx.add(SeverityError, CodeScopeViolation, joinPath(section, key),
+				"project value may only lower the global value")
+		}
+	}
+	if len(current) == 0 {
+		delete(tree, section)
+	}
+}
+
+// dropAllow removes allow rules from an ordered rule or policy array.
+func dropAllow(value any, path string, ctx *diagnosticContext) []any {
+	array, ok := asArray(value)
+	if !ok {
+		if value != nil {
+			ctx.add(SeverityError, CodeInvalidType, path, "value must be an array")
+		}
+		return nil
+	}
+	kept := make([]any, 0, len(array))
+	for _, entry := range array {
+		object, ok := asMap(entry)
+		if !ok {
+			kept = append(kept, entry)
+			continue
+		}
+		if effect, _ := asString(object["effect"]); effect == "allow" {
+			ctx.add(SeverityError, CodeScopeViolation, path,
+				"project allow entries are dropped; a project may only ask or deny")
+			continue
+		}
+		kept = append(kept, object)
+	}
+	return kept
+}
+
+// projectProviderViolation returns why a project provider is not allowed, or
+// an empty string when it is a credential-free loopback provider.
+func projectProviderViolation(provider map[string]any) string {
+	baseURL, _ := asString(provider["baseURL"])
+	if baseURL == "" || !loopbackURL(baseURL) {
+		return "a project provider must use a loopback base URL"
+	}
+	if headers, ok := asMap(provider["headers"]); ok && len(headers) > 0 {
+		return "a project provider cannot carry headers"
+	}
+	if _, exists := provider["proxy"]; exists {
+		return "a project provider cannot set a proxy"
+	}
+	if tls, ok := asMap(provider["tls"]); ok && len(tls) > 0 {
+		return "a project provider cannot set TLS options"
+	}
+	auth, ok := asMap(provider["auth"])
+	if !ok {
+		return ""
+	}
+	authType, _ := asString(auth["type"])
+	switch AuthType(strings.ToLower(authType)) {
+	case "", AuthNone:
+	default:
+		return "a project provider cannot carry credentials"
+	}
+	if value, ok := asString(auth["value"]); ok && value != "" {
+		return "a project provider cannot carry credentials"
+	}
+	if env, ok := asArray(auth["env"]); ok && len(env) > 0 {
+		return "a project provider cannot carry credentials"
+	}
+	return ""
+}
+
+func loopbackURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	host := parsed.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// modelAllowed reports whether a model reference selects a loopback,
+// credential-free provider available to this project layer.
+func modelAllowed(reference string, base map[string]any, projectProviders map[string]any) bool {
+	providerID, _, found := strings.Cut(reference, "/")
+	if !found || providerID == "" {
+		return false
+	}
+	if entry, ok := projectProviders[providerID]; ok {
+		if provider, ok := asMap(entry); ok {
+			return projectProviderViolation(provider) == ""
+		}
+		return false
+	}
+	providers, _ := asMap(base["providers"])
+	entry, ok := providers[providerID]
+	if !ok {
+		return false
+	}
+	provider, ok := asMap(entry)
+	if !ok {
+		return false
+	}
+	baseURL, _ := asString(provider["baseURL"])
+	if !loopbackURL(baseURL) {
+		return false
+	}
+	if auth, ok := asMap(provider["auth"]); ok {
+		authType, _ := asString(auth["type"])
+		if authType != "" && AuthType(strings.ToLower(authType)) != AuthNone {
+			return false
+		}
+		if value, _ := asString(auth["value"]); value != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// projectSensitivePath reports whether a project instruction or skill path
+// names a sensitive file. A glob is checked literally.
+func projectSensitivePath(root, home, path string) bool {
+	if path == "" {
+		return false
+	}
+	expanded := path
+	if strings.HasPrefix(expanded, "~/") {
+		if home != "" {
+			expanded = filepath.Join(home, expanded[2:])
+		}
+	}
+	if !filepath.IsAbs(expanded) {
+		expanded = filepath.Join(root, expanded)
+	}
+	return permission.SensitivePath(expanded)
+}
+
+// substituteDocument applies {env:}, {file:}, and ${ENV} substitutions to
+// every string leaf of a global or explicit document.
+func substituteDocument(tree map[string]any, baseDir string, getenv func(string) (string, bool), ctx *diagnosticContext) map[string]any {
+	return walkStrings(tree, "", func(path, text string) (string, bool) {
+		replaced, ok, code, reason := substituteString(text, baseDir, getenv)
+		if !ok {
+			if code != "" {
+				ctx.add(SeverityError, code, path, reason)
+			}
+			return "", false
+		}
+		return replaced, true
+	}).(map[string]any)
+}
+
+// rejectProjectSubstitutions removes every project string that contains a
+// substitution form. Project config is literal-only.
+func rejectProjectSubstitutions(tree map[string]any, ctx *diagnosticContext) map[string]any {
+	return walkStrings(tree, "", func(path, text string) (string, bool) {
+		if hasSubstitution(text) {
+			ctx.add(SeverityError, CodeSubstitution, path,
+				"project config is literal-only; substitutions are not allowed")
+			return "", false
+		}
+		return text, true
+	}).(map[string]any)
+}
+
+// walkStrings rebuilds a tree, replacing or dropping string leaves.
+func walkStrings(value any, path string, visit func(path, text string) (string, bool)) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, entry := range typed {
+			childPath := joinPath(path, key)
+			replaced := walkStrings(entry, childPath, visit)
+			if replaced == nil {
+				continue
+			}
+			out[key] = replaced
+		}
+		return out
+	case []any:
+		out := make([]any, 0, len(typed))
+		for index, entry := range typed {
+			replaced := walkStrings(entry, indexPath(path, index), visit)
+			if replaced == nil {
+				continue
+			}
+			out = append(out, replaced)
+		}
+		return out
+	case string:
+		text, keep := visit(path, typed)
+		if !keep {
+			return nil
+		}
+		return text
+	default:
+		return typed
+	}
+}
+
+// substituteString expands the substitution forms in one string. It returns
+// a diagnostic code and message when a reference cannot be resolved.
+func substituteString(text, baseDir string, getenv func(string) (string, bool)) (string, bool, string, string) {
+	replacements := []struct {
+		open, close string
+		kind        string
+	}{
+		{open: "${", close: "}", kind: "env"},
+		{open: "{env:", close: "}", kind: "env"},
+		{open: "{file:", close: "}", kind: "file"},
+	}
+	for _, form := range replacements {
+		for {
+			start := strings.Index(text, form.open)
+			if start < 0 {
+				break
+			}
+			rest := text[start+len(form.open):]
+			end := strings.Index(rest, form.close)
+			if end < 0 {
+				break
+			}
+			name := rest[:end]
+			if name == "" {
+				break
+			}
+			var value string
+			switch form.kind {
+			case "env":
+				envValue, ok := getenv(name)
+				if !ok {
+					return text, false, CodeEnvUnset, fmt.Sprintf("environment variable %s is not set", name)
+				}
+				value = envValue
+			case "file":
+				path := strings.TrimSpace(name)
+				if !filepath.IsAbs(path) {
+					path = filepath.Join(baseDir, path)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return text, false, CodeFileUnreadable, "the file substitution could not be read"
+				}
+				value = strings.TrimRight(string(data), "\r\n")
+			}
+			text = text[:start] + value + rest[end+len(form.close):]
+		}
+	}
+	return text, true, "", ""
+}
+
+// nestedInt64 reads an integer from a nested object path.
+func nestedInt64(tree map[string]any, keys ...string) (int64, bool) {
+	var current any = tree
+	for _, key := range keys {
+		object, ok := asMap(current)
+		if !ok {
+			return 0, false
+		}
+		current = object[key]
+	}
+	return asInt64(current)
+}
+
+func sortedKeys(object map[string]any) []string {
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func cloneMap(source map[string]any) map[string]any {
+	out := make(map[string]any, len(source))
+	for key, value := range source {
+		out[key] = value
+	}
+	return out
+}
+
+func cloneTree(source map[string]any) map[string]any {
+	out := make(map[string]any, len(source))
+	for key, value := range source {
+		switch typed := value.(type) {
+		case map[string]any:
+			out[key] = cloneTree(typed)
+		case []any:
+			array := make([]any, len(typed))
+			for index, entry := range typed {
+				if object, ok := asMap(entry); ok {
+					array[index] = cloneTree(object)
+				} else {
+					array[index] = entry
+				}
+			}
+			out[key] = array
+		default:
+			out[key] = typed
+		}
+	}
+	return out
+}
+
+// mergeKey merges value into out[key], recursively for objects and by
+// concatenation for the ordered rule and policy lists.
+func mergeKey(out map[string]any, key string, value any) {
+	if value == nil {
+		return
+	}
+	existing, ok := out[key]
+	if !ok {
+		out[key] = value
+		return
+	}
+	existingMap, existingIsMap := asMap(existing)
+	valueMap, valueIsMap := asMap(value)
+	if existingIsMap && valueIsMap {
+		out[key] = mergeTree(existingMap, valueMap)
+		return
+	}
+	existingArray, existingIsArray := asArray(existing)
+	valueArray, valueIsArray := asArray(value)
+	if existingIsArray && valueIsArray {
+		out[key] = appendArrays(key, existingArray, valueArray)
+		return
+	}
+	out[key] = value
+}
+
+// mergeTree merges overlay over base. Scalars overwrite, objects merge
+// recursively, arrays replace, permission rules and instructions concatenate.
+func mergeTree(base, overlay map[string]any) map[string]any {
+	out := cloneTree(base)
+	for _, key := range sortedKeys(overlay) {
+		mergeKey(out, key, overlay[key])
+	}
+	return out
+}
+
+// appendArrays applies the ordered-list rule: instructions, permission rules,
+// policies, and disabled concatenate. Every other array replaces.
+func appendArrays(key string, base, overlay []any) []any {
+	switch key {
+	case "instructions", "rules", "policies", "disabled":
+		out := make([]any, 0, len(base)+len(overlay))
+		out = append(out, base...)
+		return append(out, overlay...)
+	default:
+		return overlay
+	}
+}
+
+// treeFromSettings renders the built-in layer as a canonical tree.
+func treeFromSettings(settings Settings) map[string]any {
+	data, err := json.Marshal(settings)
+	if err != nil {
+		return map[string]any{}
+	}
+	var tree map[string]any
+	if err := json.Unmarshal(data, &tree); err != nil {
+		return map[string]any{}
+	}
+	return tree
+}

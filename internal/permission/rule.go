@@ -199,6 +199,37 @@ func sensitiveRules() []Rule {
 	return rules
 }
 
+// SensitivePath reports whether path names a credential-bearing file that the
+// built-in policy asks about. It is the single classification the config
+// loader uses to drop project instructions and skills that name secrets.
+func SensitivePath(path string) bool {
+	normalized := strings.ReplaceAll(path, `\`, "/")
+	base := normalized
+	if cut := strings.LastIndexByte(normalized, '/'); cut >= 0 {
+		base = normalized[cut+1:]
+	}
+	// .env.example is a checked-in template, not a credential file.
+	if strings.HasPrefix(base, ".env") && base != ".env.example" {
+		return true
+	}
+	for _, name := range sensitiveFiles {
+		if wildcard(name, base) || wildcard("*/"+name, normalized) || wildcard(name, normalized) {
+			return true
+		}
+	}
+	for _, dir := range sensitiveDirectories {
+		if wildcard(dir+"/*", normalized) || wildcard("*/"+dir+"/*", normalized) {
+			return true
+		}
+	}
+	for _, pattern := range privateKeyPatterns {
+		if wildcard(pattern, normalized) || wildcard(pattern, base) {
+			return true
+		}
+	}
+	return false
+}
+
 // readOnlyShellRules re-allows the starter read-only command set after the
 // blanket shell ask. The shell scanner consumes them in a later ticket.
 func readOnlyShellRules() []Rule {

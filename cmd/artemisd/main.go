@@ -41,7 +41,7 @@ func serve(args []string) error {
 	flags := flag.NewFlagSet("artemisd", flag.ContinueOnError)
 	stateDir := flags.String("state-dir", "", "state directory (default: the platform data directory)")
 	listen := flags.String("listen", "127.0.0.1:0", "TLS listen address; empty runs without a listener")
-	configPath := flags.String("config", "", "configuration file (reserved)")
+	configPath := flags.String("config", "", "explicit high-precedence configuration file")
 	showVersion := flags.Bool("version", false, "print the version and exit")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/auth"
+	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/media"
@@ -85,9 +86,15 @@ type Options struct {
 	// StateDir is the state directory. Empty means the caller must resolve
 	// state.DefaultDir first.
 	StateDir string
-	// ConfigPath is reserved for the configuration loader. It is not read by
-	// this composition root yet.
+	// ConfigPath is an explicit high-precedence configuration file. Empty uses
+	// the global and project sources only.
 	ConfigPath string
+	// Home is the user home the config manager reads compatibility directories
+	// from. Empty uses os.UserHomeDir.
+	Home string
+	// ConfigHome is the user-wide Artemis configuration directory. Empty uses
+	// os.UserConfigDir()/artemis.
+	ConfigHome string
 	// Listen is a TCP listen address. Empty starts no listener: the server is
 	// driven through Handler, which is how the SDK embeds it.
 	Listen string
@@ -120,6 +127,7 @@ type Options struct {
 type Server struct {
 	store    *state.Store
 	runtime  *agent.Runtime
+	config   *config.Manager
 	jobs     *jobs.Manager
 	ptys     *pty.Manager
 	token    *auth.LocalToken
@@ -153,10 +161,6 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	if err := disableCoreDumps(); err != nil {
 		logger.Warn("daemon: cannot disable core dumps", "error", err)
 	}
-	if opts.ConfigPath != "" {
-		logger.Warn("daemon: configuration loading is not implemented yet; ignoring ConfigPath", "path", opts.ConfigPath)
-	}
-
 	dir, err := state.EnsureDir(opts.StateDir)
 	if err != nil {
 		return nil, err
@@ -253,6 +257,46 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		store.PublishTransient(state.NewTransientEvent(eventType, sessionID, workspaceID,
 			protocol.EventVersion1, raw))
 	}
+	configManager := config.New(config.Options{
+		Home:         opts.Home,
+		ConfigHome:   opts.ConfigHome,
+		ExplicitPath: opts.ConfigPath,
+		Logger:       logger,
+		Publish: func(event config.Event) {
+			workspaceID := ""
+			if event.WorkspaceRoot != "" {
+				lookupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				workspaceID = workspaceIDForRoot(lookupCtx, store, event.WorkspaceRoot)
+				cancel()
+			}
+			diagnostics := make([]protocol.ConfigDiagnosticData, 0, len(event.Diagnostics))
+			for _, diagnostic := range event.Diagnostics {
+				diagnostics = append(diagnostics, protocol.ConfigDiagnosticData{
+					Severity: string(diagnostic.Severity),
+					Code:     diagnostic.Code,
+					Path:     diagnostic.Path,
+					Source:   diagnostic.Source,
+					Message:  diagnostic.Message,
+				})
+			}
+			publish(protocol.EventConfigUpdated, "", workspaceID, &protocol.ConfigUpdatedData{
+				Revision:    event.Revision,
+				Scope:       string(event.Scope),
+				WorkspaceID: workspaceID,
+				Diagnostics: diagnostics,
+			})
+		},
+	})
+	defer func() {
+		if retErr != nil {
+			configManager.Close()
+		}
+	}()
+	// Existing workspaces are watched before the listener serves, so an edit
+	// that happens during startup already increments the revision a turn
+	// pins.
+	watchExistingWorkspaces(ctx, store, configManager, logger)
+
 	var runtime *agent.Runtime
 	jobsManager := jobs.New(jobs.Options{
 		Dir:    toolOutputDir,
@@ -338,6 +382,13 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	agentOpts := opts.Agent
 	agentOpts.Logger = logger
 	agentOpts.Tools = tools
+	agentOpts.ConfigRevision = func(ctx context.Context, workspaceID string) string {
+		workspace, err := store.GetWorkspace(ctx, workspaceID)
+		if err != nil {
+			return ""
+		}
+		return configManager.Revision(workspace.Root)
+	}
 	agentOpts.CancelPending = []agent.PendingCanceller{gate, questions}
 	// Snapshots live beside the database. A failure to initialize the manager
 	// disables snapshots with a diagnostic; it never prevents the server from
@@ -391,9 +442,10 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	if credentials != nil {
 		capabilities = append(capabilities, protocol.CapabilityCredentials)
 	}
+	capabilities = append(capabilities, protocol.CapabilityConfig)
 	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
 		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
-		WithQuestions(questions), WithWorktrees(worktrees), WithCredentials(credentials)))
+		WithQuestions(questions), WithWorktrees(worktrees), WithCredentials(credentials), WithConfig(configManager)))
 	if err != nil {
 		return nil, fmt.Errorf("daemon: build API handler: %w", err)
 	}
@@ -414,6 +466,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	srv := &Server{
 		store:    store,
 		runtime:  runtime,
+		config:   configManager,
 		jobs:     jobsManager,
 		ptys:     ptyManager,
 		token:    token,
@@ -539,6 +592,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 		if s.jobs != nil {
 			errs = append(errs, s.jobs.Shutdown(shutdownCtx))
+		}
+		if s.config != nil {
+			s.config.Close()
 		}
 		// Then end long-lived streams so the HTTP server can drain.
 		s.cancel()

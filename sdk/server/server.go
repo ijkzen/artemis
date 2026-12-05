@@ -17,8 +17,14 @@ import (
 type Options struct {
 	// StateDir is required.
 	StateDir string
-	// ConfigPath is reserved for the configuration loader.
+	// ConfigPath is an explicit high-precedence config file.
 	ConfigPath string
+	// Home overrides the user home configuration discovery reads. Empty uses
+	// os.UserHomeDir.
+	Home string
+	// ConfigHome overrides the user-wide Artemis config directory. Empty uses
+	// os.UserConfigDir()/artemis.
+	ConfigHome string
 	// Listen optionally serves the same handler over TLS 1.3 on a TCP
 	// address. Empty keeps the server in-process only.
 	Listen string
@@ -45,6 +51,8 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	d, err := daemon.Start(ctx, daemon.Options{
 		StateDir:   opts.StateDir,
 		ConfigPath: opts.ConfigPath,
+		Home:       opts.Home,
+		ConfigHome: opts.ConfigHome,
 		Listen:     opts.Listen,
 		Logger:     opts.Logger,
 	})

@@ -1,0 +1,457 @@
+package config
+
+import (
+	"encoding/json"
+	"net/url"
+	"strings"
+
+	"github.com/ijkzen/artemis/internal/secret"
+)
+
+// decodeSettings turns the merged canonical tree into typed settings. Invalid
+// leaves are dropped with a diagnostic; they never fail the resolution.
+func decodeSettings(tree map[string]any, definitions []Definition, ctx *diagnosticContext) Settings {
+	var settings Settings
+	if value, ok := asString(tree["model"]); ok {
+		settings.Model = value
+	} else if tree["model"] != nil {
+		ctx.add(SeverityError, CodeInvalidType, "model", "model must be a string")
+	}
+	if value, ok := asString(tree["defaultAgent"]); ok {
+		settings.DefaultAgent = value
+	} else if tree["defaultAgent"] != nil {
+		ctx.add(SeverityError, CodeInvalidType, "defaultAgent", "defaultAgent must be a string")
+	}
+	if value, ok := asString(tree["updateChannel"]); ok {
+		settings.UpdateChannel = value
+	} else if tree["updateChannel"] != nil {
+		ctx.add(SeverityError, CodeInvalidType, "updateChannel", "updateChannel must be a string")
+	}
+
+	if shell, ok := asMap(tree["shell"]); ok {
+		if value, ok := asString(shell["path"]); ok {
+			settings.Shell.Path = value
+		}
+		settings.Shell.DefaultTimeoutMs = integerField(shell, "defaultTimeoutMs", settings.Shell.DefaultTimeoutMs, "shell", ctx)
+		settings.Shell.MaxTimeoutMs = integerField(shell, "maxTimeoutMs", settings.Shell.MaxTimeoutMs, "shell", ctx)
+	}
+
+	settings.Permissions = decodeRules(tree["permissions"], ctx)
+	settings.Policies = decodePolicies(tree["policies"], ctx)
+	settings.Providers = decodeProviders(tree["providers"], ctx)
+	settings.Agents = decodeAgents(tree["agents"], ctx)
+	settings.Commands = decodeCommands(tree["commands"], ctx)
+	settings.Instructions = stringSliceField(tree, "instructions", ctx)
+	settings.Skills = stringSliceField(tree, "skills", ctx)
+
+	if limits, ok := asMap(tree["limits"]); ok {
+		settings.Limits.ExecutionsGlobal = intField(limits, "executionsGlobal", "limits", ctx)
+		settings.Limits.ExecutionsWorkspace = intField(limits, "executionsWorkspace", "limits", ctx)
+		settings.Limits.ExecutionsProvider = intField(limits, "executionsProvider", "limits", ctx)
+		settings.Limits.JobsSession = intField(limits, "jobsSession", "limits", ctx)
+		settings.Limits.JobsGlobal = intField(limits, "jobsGlobal", "limits", ctx)
+		settings.Limits.PTYsWorkspace = intField(limits, "ptysWorkspace", "limits", ctx)
+		settings.Limits.PTYsGlobal = intField(limits, "ptysGlobal", "limits", ctx)
+		settings.Limits.Inbox = intField(limits, "inbox", "limits", ctx)
+		settings.Limits.SubagentDepth = integerField(limits, "subagentDepth", 0, "limits", ctx)
+		settings.Limits.SubagentFanOut = intField(limits, "subagentFanOut", "limits", ctx)
+	}
+
+	if snapshot, ok := asMap(tree["snapshot"]); ok {
+		if enabled, ok := asBool(snapshot["enabled"]); ok {
+			settings.Snapshot.Enabled = &enabled
+		}
+		settings.Snapshot.Steps = integerField(snapshot, "steps", 0, "snapshot", ctx)
+		settings.Snapshot.RetentionHours = integerField(snapshot, "retentionHours", 0, "snapshot", ctx)
+	}
+	if retention, ok := asMap(tree["retention"]); ok {
+		settings.Retention.ToolOutputHours = integerField(retention, "toolOutputHours", 0, "retention", ctx)
+		settings.Retention.SnapshotHours = integerField(retention, "snapshotHours", 0, "retention", ctx)
+	}
+	if output, ok := asMap(tree["toolOutput"]); ok {
+		settings.ToolOutput.MaxLines = integerField(output, "maxLines", 0, "toolOutput", ctx)
+		settings.ToolOutput.MaxBytes = integerField(output, "maxBytes", 0, "toolOutput", ctx)
+		settings.ToolOutput.RetentionHours = integerField(output, "retentionHours", 0, "toolOutput", ctx)
+	}
+
+	settings.Server = genericMap(tree["server"], "server", ctx)
+	settings.Relay = genericMap(tree["relay"], "relay", ctx)
+	settings.Catalog = genericMap(tree["catalog"], "catalog", ctx)
+	settings.Secrets = genericMap(tree["secrets"], "secrets", ctx)
+	settings.Worktree = genericMap(tree["worktree"], "worktree", ctx)
+	settings.MCP = decodeMCP(tree["mcp"], ctx)
+	settings.Credentials = decodeCredentials(tree["credentials"], ctx)
+	settings.Disabled = stringSliceField(tree, "disabled", ctx)
+
+	disabled := map[string]bool{}
+	for _, id := range settings.Disabled {
+		disabled[id] = true
+	}
+	for id := range settings.Agents {
+		if disabled[id] {
+			delete(settings.Agents, id)
+		}
+	}
+	for id := range settings.Commands {
+		if disabled[id] {
+			delete(settings.Commands, id)
+		}
+	}
+	for id, provider := range settings.Providers {
+		if disabled[id] || provider.Disabled {
+			delete(settings.Providers, id)
+		}
+	}
+	for id := range settings.MCP {
+		if disabled[id] {
+			delete(settings.MCP, id)
+		}
+	}
+	for _, definition := range definitions {
+		if disabled[definition.ID] {
+			ctx.add(SeverityInfo, CodeDisabled, definition.ID,
+				"definition removed by disabled")
+			continue
+		}
+		settings.Definitions = append(settings.Definitions, definition)
+	}
+	if len(settings.Agents) == 0 {
+		settings.Agents = nil
+	}
+	if len(settings.Commands) == 0 {
+		settings.Commands = nil
+	}
+	if len(settings.Providers) == 0 {
+		settings.Providers = nil
+	}
+	if len(settings.MCP) == 0 {
+		settings.MCP = nil
+	}
+	return settings
+}
+
+func decodeRules(value any, ctx *diagnosticContext) []Rule {
+	object, ok := asMap(value)
+	if !ok {
+		return nil
+	}
+	array, ok := asArray(object["rules"])
+	if !ok {
+		return nil
+	}
+	rules := make([]Rule, 0, len(array))
+	for index, entry := range array {
+		rule, ok := asMap(entry)
+		if !ok {
+			ctx.add(SeverityError, CodeInvalidType, indexPath("permissions.rules", index), "rule must be an object")
+			continue
+		}
+		action, _ := asString(rule["action"])
+		resource, _ := asString(rule["resource"])
+		effect, _ := asString(rule["effect"])
+		if resource == "" {
+			resource = "*"
+		}
+		rules = append(rules, Rule{Action: action, Resource: resource, Effect: effect})
+	}
+	return rules
+}
+
+func decodePolicies(value any, ctx *diagnosticContext) []Policy {
+	array, ok := asArray(value)
+	if !ok {
+		return nil
+	}
+	policies := make([]Policy, 0, len(array))
+	for index, entry := range array {
+		policy, ok := asMap(entry)
+		if !ok {
+			ctx.add(SeverityError, CodeInvalidType, indexPath("policies", index), "policy must be an object")
+			continue
+		}
+		action, _ := asString(policy["action"])
+		resource, _ := asString(policy["resource"])
+		effect, _ := asString(policy["effect"])
+		if resource == "" {
+			resource = "*"
+		}
+		policies = append(policies, Policy{Action: action, Resource: resource, Effect: effect})
+	}
+	return policies
+}
+
+func decodeProviders(value any, ctx *diagnosticContext) map[string]Provider {
+	object, ok := asMap(value)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]Provider, len(object))
+	for _, id := range sortedKeys(object) {
+		entry, ok := asMap(object[id])
+		if !ok {
+			ctx.add(SeverityError, CodeInvalidType, joinPath("providers", id), "provider must be an object")
+			continue
+		}
+		provider := Provider{ID: id}
+		provider.Protocol, _ = asString(entry["protocol"])
+		provider.BaseURL, _ = asString(entry["baseURL"])
+		provider.Proxy, _ = asString(entry["proxy"])
+		provider.Disabled, _ = asBool(entry["disabled"])
+		if auth, ok := asMap(entry["auth"]); ok {
+			authType, _ := asString(auth["type"])
+			provider.Auth.Type = AuthType(strings.ToLower(authType))
+			if value, ok := asString(auth["value"]); ok {
+				provider.Auth.Value = secret.New(value)
+			}
+			provider.Auth.Env = stringSlice(auth["env"])
+		}
+		provider.Headers = stringMap(entry["headers"])
+		provider.TLS = cloneMapOrNil(entry["tls"])
+		provider.Models = cloneMapOrNil(entry["models"])
+		out[id] = provider
+	}
+	return out
+}
+
+func decodeAgents(value any, ctx *diagnosticContext) map[string]Agent {
+	object, ok := asMap(value)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]Agent, len(object))
+	for _, id := range sortedKeys(object) {
+		entry, ok := asMap(object[id])
+		if !ok {
+			ctx.add(SeverityError, CodeInvalidType, joinPath("agents", id), "agent must be an object")
+			continue
+		}
+		agent := Agent{ID: id}
+		agent.Model, _ = asString(entry["model"])
+		agent.Prompt, _ = asString(entry["prompt"])
+		agent.Description, _ = asString(entry["description"])
+		agent.Disabled, _ = asBool(entry["disabled"])
+		if agent.Disabled {
+			continue
+		}
+		out[id] = agent
+	}
+	return out
+}
+
+func decodeCommands(value any, ctx *diagnosticContext) map[string]Command {
+	object, ok := asMap(value)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]Command, len(object))
+	for _, id := range sortedKeys(object) {
+		entry, ok := asMap(object[id])
+		if !ok {
+			ctx.add(SeverityError, CodeInvalidType, joinPath("commands", id), "command must be an object")
+			continue
+		}
+		command := Command{ID: id}
+		command.Model, _ = asString(entry["model"])
+		command.Description, _ = asString(entry["description"])
+		command.Template, _ = asString(entry["template"])
+		command.Agent, _ = asString(entry["agent"])
+		command.Disabled, _ = asBool(entry["disabled"])
+		if command.Disabled {
+			continue
+		}
+		out[id] = command
+	}
+	return out
+}
+
+func decodeMCP(value any, ctx *diagnosticContext) map[string]MCPServer {
+	object, ok := asMap(value)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]MCPServer, len(object))
+	for _, id := range sortedKeys(object) {
+		entry, ok := asMap(object[id])
+		if !ok {
+			ctx.add(SeverityError, CodeInvalidType, joinPath("mcp", id), "MCP server must be an object")
+			continue
+		}
+		server := MCPServer{ID: id}
+		server.Type, _ = asString(entry["type"])
+		server.URL, _ = asString(entry["url"])
+		server.Command = stringSlice(entry["command"])
+		server.Headers = stringMap(entry["headers"])
+		server.Env = stringMap(entry["env"])
+		server.Enabled, _ = asBool(entry["enabled"])
+		server.TimeoutMs = integerField(entry, "timeoutMs", 0, joinPath("mcp", id), ctx)
+		out[id] = server
+	}
+	return out
+}
+
+func decodeCredentials(value any, ctx *diagnosticContext) map[string]secret.Secret {
+	object, ok := asMap(value)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]secret.Secret, len(object))
+	for key, entry := range object {
+		text, ok := asString(entry)
+		if !ok {
+			ctx.add(SeverityError, CodeInvalidType, joinPath("credentials", key), "credential value must be a string")
+			continue
+		}
+		out[key] = secret.New(text)
+	}
+	return out
+}
+
+func stringSliceField(tree map[string]any, key string, ctx *diagnosticContext) []string {
+	value, exists := tree[key]
+	if !exists {
+		return nil
+	}
+	items, ok := asStringSlice(value)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, key, key+" must be an array of strings")
+		return nil
+	}
+	return items
+}
+
+func stringSlice(value any) []string {
+	items, _ := asStringSlice(value)
+	return items
+}
+
+func stringMap(value any) map[string]string {
+	object, ok := asMap(value)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]string, len(object))
+	for key, entry := range object {
+		if text, ok := asString(entry); ok {
+			out[key] = text
+		}
+	}
+	return out
+}
+
+func genericMap(value any, path string, ctx *diagnosticContext) map[string]any {
+	if value == nil {
+		return nil
+	}
+	object, ok := asMap(value)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, path, path+" must be an object")
+		return nil
+	}
+	return object
+}
+
+func cloneMapOrNil(value any) map[string]any {
+	object, ok := asMap(value)
+	if !ok || len(object) == 0 {
+		return nil
+	}
+	return object
+}
+
+func intField(object map[string]any, key, section string, ctx *diagnosticContext) int {
+	value, exists := object[key]
+	if !exists {
+		return 0
+	}
+	number, ok := asInt64(value)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, joinPath(section, key), "value must be an integer")
+		return 0
+	}
+	return int(number)
+}
+
+func integerField(object map[string]any, key string, fallback int64, section string, ctx *diagnosticContext) int64 {
+	value, exists := object[key]
+	if !exists {
+		return fallback
+	}
+	number, ok := asInt64(value)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, joinPath(section, key), "value must be an integer")
+		return fallback
+	}
+	return number
+}
+
+// Values returns the redacted resolved settings for the config API. Credential
+// values, provider auth values, and secret headers are never included.
+func (r *Resolved) Values() map[string]any {
+	data, err := json.Marshal(r.Settings)
+	if err != nil {
+		return map[string]any{}
+	}
+	var values map[string]any
+	if err := json.Unmarshal(data, &values); err != nil {
+		return map[string]any{}
+	}
+	redactValues(values, "")
+	return values
+}
+
+// redactValues removes secret material and strengthens URL redaction.
+func redactValues(value any, parent string) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, entry := range typed {
+			lower := strings.ToLower(key)
+			if isSecretKey(lower) && parent != "headers" {
+				typed[key] = secret.Redacted
+				continue
+			}
+			if lower == "baseurl" {
+				if text, ok := asString(entry); ok {
+					typed[key] = redactBaseURL(text)
+					continue
+				}
+			}
+			if lower == "headers" {
+				if headers, ok := asMap(entry); ok {
+					for header := range headers {
+						if isSecretKey(strings.ToLower(header)) || parent == "providers" || parent == "mcp" {
+							headers[header] = secret.Redacted
+						}
+					}
+				}
+			}
+			redactValues(entry, strings.ToLower(parent))
+		}
+	case []any:
+		for _, entry := range typed {
+			redactValues(entry, parent)
+		}
+	}
+	return value
+}
+
+func isSecretKey(key string) bool {
+	switch key {
+	case "value", "token", "secret", "password", "apikey", "api_key", "authorization", "cookie":
+		return true
+	}
+	return strings.Contains(key, "token") || strings.Contains(key, "secret") ||
+		strings.Contains(key, "password") || strings.Contains(key, "api-key") ||
+		strings.Contains(key, "apikey") || strings.Contains(key, "authorization") ||
+		strings.Contains(key, "cookie")
+}
+
+func redactBaseURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String()
+}

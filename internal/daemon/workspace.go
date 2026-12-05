@@ -15,6 +15,7 @@ func (h *Handler) CreateWorkspace(ctx context.Context, req *protocol.CreateWorks
 	workspace, err := h.store.RegisterWorkspace(ctx, req.Root)
 	switch {
 	case err == nil:
+		h.watchWorkspace(workspace.Root)
 		return toWorkspace(workspace), nil
 	case errors.Is(err, state.ErrWorkspaceExists):
 		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
@@ -69,7 +70,12 @@ func (h *Handler) DeleteWorkspace(ctx context.Context, params protocol.DeleteWor
 	if h.ptys != nil {
 		h.ptys.DeleteWorkspace(workspaceID)
 	}
-	if err := h.store.DeleteWorkspace(ctx, string(params.ID)); err != nil {
+	workspace, err := h.store.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return notFound(err, "workspace_not_found", "workspace not found")
+	}
+	h.unwatchWorkspace(workspace.Root)
+	if err := h.store.DeleteWorkspace(ctx, workspaceID); err != nil {
 		return notFound(err, "workspace_not_found", "workspace not found")
 	}
 	return nil

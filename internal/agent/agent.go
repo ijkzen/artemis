@@ -96,6 +96,20 @@ type Options struct {
 	// Nil disables both with a diagnostic; a session in a non-Git directory is
 	// likewise left without snapshots rather than failed.
 	Snapshots *snapshot.Manager
+	// ConfigRevision returns the config revision to pin for a turn. Nil pins
+	// an empty revision, which is the pre-config build's behavior. The
+	// runtime asks once when an execution opens and again at every turn
+	// boundary, so a config edit applies to the next turn.
+	ConfigRevision func(ctx context.Context, workspaceID string) string
+}
+
+// configRevision returns the revision to pin, or an empty string when no
+// resolver is configured.
+func (r *Runtime) configRevision(ctx context.Context, workspaceID string) string {
+	if r.opts.ConfigRevision == nil {
+		return ""
+	}
+	return r.opts.ConfigRevision(ctx, workspaceID)
 }
 
 // PendingCanceller ends a session's pending asks without a reply. A
