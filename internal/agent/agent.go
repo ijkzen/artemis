@@ -16,6 +16,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
+	"github.com/ijkzen/artemis/internal/snapshot"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tool"
 	"github.com/ijkzen/artemis/protocol"
@@ -91,6 +92,10 @@ type Options struct {
 	// CompactionReserveTokens is the output headroom below the context window.
 	// Zero uses DefaultCompactionReserveTokens.
 	CompactionReserveTokens int64
+	// Snapshots captures file snapshots at step boundaries and serves revert.
+	// Nil disables both with a diagnostic; a session in a non-Git directory is
+	// likewise left without snapshots rather than failed.
+	Snapshots *snapshot.Manager
 }
 
 // PendingCanceller ends a session's pending asks without a reply. A
@@ -170,6 +175,15 @@ type Runtime struct {
 	// expensive; one at a time keeps a manual and an automatic request from
 	// summarizing the same conversation twice.
 	compactMu sync.Mutex
+	// compacting reserves a session whose summary is being generated, so a
+	// revert cannot stage a boundary the summary is about to invalidate.
+	compacting map[string]bool
+	// reverting reserves a session while its files or projections are being
+	// reverted, so no execution starts against a half-restored worktree.
+	reverting map[string]bool
+	// snapshotDisabled remembers sessions whose directory is not a Git work
+	// tree, so the diagnostic is logged once instead of at every step.
+	snapshotDisabled sync.Map
 	// streaming holds the in-progress assistant text for a session. It is
 	// memory-only: a reconnecting client uses it to replace its buffer, and a
 	// restart loses it.
@@ -195,6 +209,9 @@ type activeExecution struct {
 	// step is the execution's step counter. Only the execution goroutine
 	// touches it.
 	step int64
+	// stepStart is the snapshot captured before the current step's model
+	// request, or nil when the session directory has no snapshots.
+	stepStart *snapshot.Artifact
 	// itemID is the inbox item whose turn is in progress. The panic path uses
 	// it to return the item to the inbox.
 	itemID string
@@ -215,15 +232,17 @@ func (e *activeExecution) interruptReason() protocol.InterruptReason {
 func New(store *state.Store, opts Options) *Runtime {
 	opts = opts.withDefaults()
 	return &Runtime{
-		store:     store,
-		opts:      opts,
-		log:       opts.Logger,
-		cmds:      make(chan any, 1024),
-		active:    map[string]*activeExecution{},
-		deleting:  map[string]bool{},
-		waiters:   map[string][]chan struct{}{},
-		streaming: map[string]streamState{},
-		stopped:   make(chan struct{}),
+		store:      store,
+		opts:       opts,
+		log:        opts.Logger,
+		cmds:       make(chan any, 1024),
+		active:     map[string]*activeExecution{},
+		deleting:   map[string]bool{},
+		waiters:    map[string][]chan struct{}{},
+		compacting: map[string]bool{},
+		reverting:  map[string]bool{},
+		streaming:  map[string]streamState{},
+		stopped:    make(chan struct{}),
 	}
 }
 
@@ -429,6 +448,42 @@ func (r *Runtime) Active(sessionID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.active[sessionID] != nil
+}
+
+// beginRevert reserves the session while its files or projections change. No
+// execution starts and no compaction begins until endRevert releases it, so a
+// revert can never race a step against a half-restored worktree.
+func (r *Runtime) beginRevert(sessionID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.active[sessionID] != nil || r.deleting[sessionID] ||
+		r.compacting[sessionID] || r.reverting[sessionID] {
+		return false
+	}
+	r.reverting[sessionID] = true
+	return true
+}
+
+// endRevert releases a reservation. A prompt admitted while the revert ran may
+// have been dequeued by the scheduler, so a fresh wake lets the runtime
+// re-check it.
+func (r *Runtime) endRevert(sessionID string) {
+	r.mu.Lock()
+	delete(r.reverting, sessionID)
+	started, closed, root := r.started, r.closed, r.ctx
+	r.mu.Unlock()
+	if !started || closed {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(root, stopDescendantTimeout)
+		defer cancel()
+		session, err := r.store.GetSession(ctx, sessionID)
+		if err != nil {
+			return
+		}
+		r.Wake(context.Background(), sessionID, session.WorkspaceID)
+	}()
 }
 
 // Accepting reports whether new admissions may start work. It turns false
@@ -660,7 +715,7 @@ func (r *Runtime) startActor(sessionID, workspaceID string, accounted bool) bool
 	// taken under the same lock Shutdown uses, so Shutdown's Wait can never
 	// begin before it.
 	r.mu.Lock()
-	if _, exists := r.active[sessionID]; exists || r.closed || r.deleting[sessionID] {
+	if _, exists := r.active[sessionID]; exists || r.closed || r.deleting[sessionID] || r.reverting[sessionID] {
 		r.mu.Unlock()
 		return false
 	}

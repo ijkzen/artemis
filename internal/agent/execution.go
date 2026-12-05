@@ -263,21 +263,21 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 	for {
 		step, err := r.runStep(ctx, sessionID, workspaceID, execution)
 		if err != nil {
-			r.endStep(ctx, sessionID, execution.step)
+			r.endStep(ctx, sessionID, execution)
 			return err
 		}
 		if len(step.calls) == 0 {
-			r.endStep(ctx, sessionID, execution.step)
+			r.endStep(ctx, sessionID, execution)
 			return nil
 		}
 		// A step with tool calls runs another step once every call is
 		// terminal. A failed call is fed back as its tool result; it never
 		// fails its siblings or the turn.
 		if _, err := r.runTools(ctx, sessionID, workspaceID, step.messageID, step.calls); err != nil {
-			r.endStep(ctx, sessionID, execution.step)
+			r.endStep(ctx, sessionID, execution)
 			return err
 		}
-		r.endStep(ctx, sessionID, execution.step)
+		r.endStep(ctx, sessionID, execution)
 	}
 }
 
@@ -302,8 +302,17 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 	execution.step++
 	step := execution.step
 	messageID := protocol.NewID(protocol.PrefixMessage)
+	// The start snapshot is taken before the model request, so a revert to it
+	// returns the files to the state the model saw. A session without snapshots
+	// records the step without IDs and never fails on it.
+	execution.stepStart = r.captureStep(ctx, sessionID)
+	started := &protocol.StepStartedData{Step: step, MessageID: messageID}
+	if execution.stepStart != nil {
+		started.SnapshotID = execution.stepStart.ID
+		started.SnapshotTreeID = execution.stepStart.TreeID
+	}
 	if _, err := r.appendEvents(ctx, sessionID,
-		eventInput(protocol.EventStepStarted, &protocol.StepStartedData{Step: step, MessageID: messageID}),
+		eventInput(protocol.EventStepStarted, started),
 		eventInput(protocol.EventMessageStarted, &protocol.MessageStartedData{MessageID: messageID, Step: step}),
 	); err != nil {
 		r.log.Error("agent: open step", "session", sessionID, "step", step, "error", err)
@@ -561,12 +570,24 @@ func (r *Runtime) completeMessage(ctx context.Context, sessionID, messageID, tex
 	return nil
 }
 
-func (r *Runtime) endStep(ctx context.Context, sessionID string, step int64) {
+// endStep closes the step and records its snapshot. The write is detached from
+// the execution's cancellation, so an interrupt still leaves the step's end
+// boundary durable. Snapshot failures are diagnostics, never step failures.
+func (r *Runtime) endStep(ctx context.Context, sessionID string, execution *activeExecution) {
 	persist, cancel := persistContext(ctx)
 	defer cancel()
-	if _, err := r.store.AppendBatch(persist, sessionID, eventInput(protocol.EventStepEnded,
-		&protocol.StepEndedData{Step: step})); err != nil {
-		r.log.Error("agent: end step", "session", sessionID, "step", step, "error", err)
+
+	start := execution.stepStart
+	execution.stepStart = nil
+	data := &protocol.StepEndedData{Step: execution.step}
+	end := r.captureStep(persist, sessionID)
+	if end != nil {
+		data.SnapshotID = end.ID
+		data.SnapshotTreeID = end.TreeID
+		data.SnapshotFiles = r.changedFiles(persist, sessionID, start, end)
+	}
+	if _, err := r.store.AppendBatch(persist, sessionID, eventInput(protocol.EventStepEnded, data)); err != nil {
+		r.log.Error("agent: end step", "session", sessionID, "step", execution.step, "error", err)
 	}
 }
 

@@ -146,6 +146,18 @@ func TestStartServesTLSHealthAndMeta(t *testing.T) {
 	if meta.Capabilities == nil {
 		t.Error("capabilities is null, want []")
 	}
+	for _, capability := range []string{protocol.CapabilitySnapshots, protocol.CapabilityRevert} {
+		found := false
+		for _, advertised := range meta.Capabilities {
+			if advertised == capability {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("capabilities = %v, want %s", meta.Capabilities, capability)
+		}
+	}
 	if meta.Fingerprint != srv.Fingerprint() {
 		t.Errorf("meta fingerprint = %q, want %q", meta.Fingerprint, srv.Fingerprint())
 	}

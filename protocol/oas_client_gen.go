@@ -206,6 +206,23 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/jobs/{jobID}/cancel
 	CancelJob(ctx context.Context, params CancelJobParams) error
+	// ClearRevert invokes clearRevert operation.
+	//
+	// Restores the files captured before the stage and discards the staged plan. Clearing with no staged
+	// revert succeeds. Errors: `404 session_not_found`, `409 snapshots_disabled`.
+	//
+	// DELETE /api/v1/sessions/{id}/revert
+	ClearRevert(ctx context.Context, params ClearRevertParams) error
+	// CommitRevert invokes commitRevert operation.
+	//
+	// Restores the target snapshot again (the stage already applied it), appends
+	// `session.revert.committed`, and truncates messages, inbox items, and todos after the boundary. The
+	// event log keeps the pre-revert history. Errors: `404 session_not_found`, `409 revert_not_staged`
+	// when nothing or a different revert is staged, `409 busy`, `409 crossing_compaction`,
+	// `409 active_children`, `409 snapshots_disabled`.
+	//
+	// POST /api/v1/sessions/{id}/revert/commit
+	CommitRevert(ctx context.Context, request *RevertRequest, params CommitRevertParams) error
 	// CompactSession invokes compactSession operation.
 	//
 	// Replaces the earlier conversation with a durable summary so later model requests start from it. The
@@ -383,11 +400,11 @@ type Invoker interface {
 	// GetSessionSync invokes getSessionSync operation.
 	//
 	// The sync read: one consistent read of the session, its messages, its pending inbox, its latest
-	// execution, its compaction records, and the watermark its state is valid to, the sequence of its last
-	// durable event. Attach to the session's log after the watermark to continue without a gap. While the
-	// model is streaming, `streaming` carries the assistant message text accumulated so far; it is
-	// memory-only and a reconnecting client uses it to replace its buffer instead of appending the same
-	// tokens again. Errors: `404 session_not_found`.
+	// execution, its compaction records, its staged revert, and the watermark its state is valid to, the
+	// sequence of its last durable event. Attach to the session's log after the watermark to continue
+	// without a gap. While the model is streaming, `streaming` carries the assistant message text
+	// accumulated so far; it is memory-only and a reconnecting client uses it to replace its buffer
+	// instead of appending the same tokens again. Errors: `404 session_not_found`.
 	//
 	// GET /api/v1/sessions/{id}/sync
 	GetSessionSync(ctx context.Context, params GetSessionSyncParams) (*SessionSync, error)
@@ -486,6 +503,18 @@ type Invoker interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
 	ResizePTY(ctx context.Context, request *ResizePTYRequest, params ResizePTYParams) error
+	// StageRevert invokes stageRevert operation.
+	//
+	// Captures the current files, computes the diff from the target step snapshot, records the plan, and
+	// restores the files to the snapshot. Nothing is truncated until the revert is committed. Staging a
+	// second revert while one is staged returns `409 revert_staged` unless it names the same snapshot.
+	// Errors: `404 session_not_found`, `404 snapshot_not_found`, `409 busy` while an execution is open,
+	// `409 crossing_compaction` when the boundary precedes the newest compaction, `409 active_children`
+	// when a child session created after the boundary is still working, `409 snapshots_disabled` when the
+	// session directory is not a Git work tree.
+	//
+	// POST /api/v1/sessions/{id}/revert/stage
+	StageRevert(ctx context.Context, request *RevertRequest, params StageRevertParams) (*Revert, error)
 	// UpdateSavedRule invokes updateSavedRule operation.
 	//
 	// Replaces the rule's resource. The workspace, action, and allow effect are immutable. Errors:
@@ -788,6 +817,218 @@ func (c *Client) sendCancelJob(ctx context.Context, params CancelJobParams) (res
 
 	stage = "DecodeResponse"
 	result, err := decodeCancelJobResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ClearRevert invokes clearRevert operation.
+//
+// Restores the files captured before the stage and discards the staged plan. Clearing with no staged
+// revert succeeds. Errors: `404 session_not_found`, `409 snapshots_disabled`.
+//
+// DELETE /api/v1/sessions/{id}/revert
+func (c *Client) ClearRevert(ctx context.Context, params ClearRevertParams) error {
+	_, err := c.sendClearRevert(ctx, params)
+	return err
+}
+
+func (c *Client) sendClearRevert(ctx context.Context, params ClearRevertParams) (res *ClearRevertNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("clearRevert"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/revert"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ClearRevertOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/revert"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeClearRevertResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CommitRevert invokes commitRevert operation.
+//
+// Restores the target snapshot again (the stage already applied it), appends
+// `session.revert.committed`, and truncates messages, inbox items, and todos after the boundary. The
+// event log keeps the pre-revert history. Errors: `404 session_not_found`, `409 revert_not_staged`
+// when nothing or a different revert is staged, `409 busy`, `409 crossing_compaction`,
+// `409 active_children`, `409 snapshots_disabled`.
+//
+// POST /api/v1/sessions/{id}/revert/commit
+func (c *Client) CommitRevert(ctx context.Context, request *RevertRequest, params CommitRevertParams) error {
+	_, err := c.sendCommitRevert(ctx, request, params)
+	return err
+}
+
+func (c *Client) sendCommitRevert(ctx context.Context, request *RevertRequest, params CommitRevertParams) (res *CommitRevertNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("commitRevert"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/revert/commit"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CommitRevertOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/revert/commit"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCommitRevertRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCommitRevertResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -2983,11 +3224,11 @@ func (c *Client) sendGetSessionLog(ctx context.Context, params GetSessionLogPara
 // GetSessionSync invokes getSessionSync operation.
 //
 // The sync read: one consistent read of the session, its messages, its pending inbox, its latest
-// execution, its compaction records, and the watermark its state is valid to, the sequence of its last
-// durable event. Attach to the session's log after the watermark to continue without a gap. While the
-// model is streaming, `streaming` carries the assistant message text accumulated so far; it is
-// memory-only and a reconnecting client uses it to replace its buffer instead of appending the same
-// tokens again. Errors: `404 session_not_found`.
+// execution, its compaction records, its staged revert, and the watermark its state is valid to, the
+// sequence of its last durable event. Attach to the session's log after the watermark to continue
+// without a gap. While the model is streaming, `streaming` carries the assistant message text
+// accumulated so far; it is memory-only and a reconnecting client uses it to replace its buffer
+// instead of appending the same tokens again. Errors: `404 session_not_found`.
 //
 // GET /api/v1/sessions/{id}/sync
 func (c *Client) GetSessionSync(ctx context.Context, params GetSessionSyncParams) (*SessionSync, error) {
@@ -4476,6 +4717,117 @@ func (c *Client) sendResizePTY(ctx context.Context, request *ResizePTYRequest, p
 
 	stage = "DecodeResponse"
 	result, err := decodeResizePTYResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// StageRevert invokes stageRevert operation.
+//
+// Captures the current files, computes the diff from the target step snapshot, records the plan, and
+// restores the files to the snapshot. Nothing is truncated until the revert is committed. Staging a
+// second revert while one is staged returns `409 revert_staged` unless it names the same snapshot.
+// Errors: `404 session_not_found`, `404 snapshot_not_found`, `409 busy` while an execution is open,
+// `409 crossing_compaction` when the boundary precedes the newest compaction, `409 active_children`
+// when a child session created after the boundary is still working, `409 snapshots_disabled` when the
+// session directory is not a Git work tree.
+//
+// POST /api/v1/sessions/{id}/revert/stage
+func (c *Client) StageRevert(ctx context.Context, request *RevertRequest, params StageRevertParams) (*Revert, error) {
+	res, err := c.sendStageRevert(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendStageRevert(ctx context.Context, request *RevertRequest, params StageRevertParams) (res *Revert, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("stageRevert"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/revert/stage"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, StageRevertOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/revert/stage"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeStageRevertRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeStageRevertResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

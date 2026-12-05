@@ -306,3 +306,38 @@ func (c *Client) Compact(ctx context.Context, sessionID protocol.ID) (*protocol.
 	compaction, err := api.CompactSession(ctx, protocol.CompactSessionParams{ID: sessionID})
 	return compaction, publicError(err)
 }
+
+// StageRevert returns the session's files to a step snapshot and records the
+// plan. Nothing is truncated until CommitRevert. A busy session, a boundary
+// before the newest compaction, or an active child created after the boundary
+// is a 409 APIError.
+func (c *Client) StageRevert(ctx context.Context, sessionID, snapshotID protocol.ID) (*protocol.Revert, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	revert, err := api.StageRevert(ctx, &protocol.RevertRequest{SnapshotID: snapshotID},
+		protocol.StageRevertParams{ID: sessionID})
+	return revert, publicError(err)
+}
+
+// CommitRevert truncates messages, inbox items, and todos at the staged
+// boundary. The event log keeps the pre-revert history.
+func (c *Client) CommitRevert(ctx context.Context, sessionID, snapshotID protocol.ID) error {
+	api, err := c.generated()
+	if err != nil {
+		return err
+	}
+	return publicError(api.CommitRevert(ctx, &protocol.RevertRequest{SnapshotID: snapshotID},
+		protocol.CommitRevertParams{ID: sessionID}))
+}
+
+// ClearRevert restores the files captured before the stage and discards the
+// plan. It is safe to call with no staged revert.
+func (c *Client) ClearRevert(ctx context.Context, sessionID protocol.ID) error {
+	api, err := c.generated()
+	if err != nil {
+		return err
+	}
+	return publicError(api.ClearRevert(ctx, protocol.ClearRevertParams{ID: sessionID}))
+}

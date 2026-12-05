@@ -24,6 +24,7 @@ import (
 	"github.com/ijkzen/artemis/internal/pty"
 	"github.com/ijkzen/artemis/internal/question"
 	"github.com/ijkzen/artemis/internal/searchbin"
+	"github.com/ijkzen/artemis/internal/snapshot"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
 	"github.com/ijkzen/artemis/internal/tool"
@@ -34,6 +35,10 @@ import (
 // shutdownTimeout bounds graceful shutdown when the caller supplies no
 // shorter deadline.
 const shutdownTimeout = 10 * time.Second
+
+// snapshotGCInterval is how often snapshot retention runs after the startup
+// sweep. Snapshots are on by default with a 50-step / seven-day retention.
+const snapshotGCInterval = time.Hour
 
 // discoveryFile is written next to the state database when a TCP listener
 // exists, so the managed desktop child can find its endpoint and pin.
@@ -279,6 +284,18 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	agentOpts.Logger = logger
 	agentOpts.Tools = tools
 	agentOpts.CancelPending = []agent.PendingCanceller{gate, questions}
+	// Snapshots live beside the database. A failure to initialize the manager
+	// disables snapshots with a diagnostic; it never prevents the server from
+	// starting or a session from running.
+	snapshots, err := snapshot.New(snapshot.Options{
+		Dir:    filepath.Join(dir, "snapshots"),
+		Logger: logger,
+	})
+	if err != nil {
+		logger.Warn("daemon: snapshots unavailable", "error", err)
+		snapshots = nil
+	}
+	agentOpts.Snapshots = snapshots
 	runtime = agent.New(store, agentOpts)
 
 	capabilities := []string{
@@ -286,6 +303,9 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		protocol.CapabilityJobs,
 		protocol.CapabilityPTY,
 		protocol.CapabilityCompaction,
+	}
+	if snapshots != nil {
+		capabilities = append(capabilities, protocol.CapabilitySnapshots, protocol.CapabilityRevert)
 	}
 	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
 		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
@@ -358,6 +378,11 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	// gap must never find a runtime that is not running. Listener setup has
 	// already succeeded, so a failed start here cannot leave an actor behind.
 	runtime.Start(rootCtx)
+	// Retention sweeps at startup and on a bounded timer, so abandoned
+	// snapshots cannot grow without bound.
+	if snapshots != nil {
+		go sweepSnapshots(rootCtx, snapshots, store, logger)
+	}
 	// A crashed write can leave a temp file behind; remove stale ones without
 	// delaying the listener.
 	go sweepStaleWriteTemps(rootCtx, store, logger)

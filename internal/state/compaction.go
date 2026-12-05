@@ -55,6 +55,21 @@ func init() {
 	}
 }
 
+// LatestCompactionSeq returns the sequence of the session's newest
+// session.compacted event. ok is false when the session has never compacted.
+// A revert boundary at or before it would truncate messages the summary still
+// replaces, so the runtime refuses it.
+func (s *Store) LatestCompactionSeq(ctx context.Context, sessionID string) (seq int64, ok bool, err error) {
+	err = s.Read.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ? AND type = ?`,
+		sessionID, protocol.EventSessionCompacted,
+	).Scan(&seq)
+	if err != nil {
+		return 0, false, fmt.Errorf("state: read latest compaction sequence: %w", err)
+	}
+	return seq, seq > 0, nil
+}
+
 // AppendCompaction records one session.compacted event and returns the stored
 // record. The kept window must start at a user message of the same session,
 // and the summarized-through message must precede it, so a projection rebuild

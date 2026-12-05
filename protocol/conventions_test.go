@@ -68,6 +68,7 @@ func TestValidID(t *testing.T) {
 		protocol.PrefixRule,
 		protocol.PrefixTodo,
 		protocol.PrefixCompaction,
+		protocol.PrefixSnapshot,
 	}
 	for _, prefix := range prefixes {
 		if !protocol.ValidID(prefix + suffix) {

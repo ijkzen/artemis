@@ -15,6 +15,20 @@ import (
 	"github.com/ogen-go/ogen/uri"
 )
 
+func encodeCommitRevertRequest(
+	req *RevertRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeCreateAttachmentRequest(
 	req *CreateAttachmentReq,
 	r *http.Request,
@@ -159,6 +173,20 @@ func encodeReplyQuestionRequest(
 
 func encodeResizePTYRequest(
 	req *ResizePTYRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeStageRevertRequest(
+	req *RevertRequest,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"

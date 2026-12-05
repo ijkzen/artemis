@@ -82,6 +82,15 @@ const (
 	// window starts at.
 	EventSessionCompacted = "session.compacted"
 
+	// EventSessionRevertCommitted finalizes a staged revert: the projection
+	// truncates messages, inbox items, todos, and active skills at the
+	// boundary. The event log keeps the pre-revert history.
+	EventSessionRevertCommitted = "session.revert.committed"
+	// EventSessionRevertCleared discards a staged revert after the files
+	// captured before it are restored. Its projection drops the staged plan
+	// from the session row.
+	EventSessionRevertCleared = "session.revert.cleared"
+
 	// EventPermissionAsked asks one or more clients to decide a tool call's
 	// pending resources. It is transient and memory-only.
 	EventPermissionAsked = "permission.asked"
@@ -239,15 +248,56 @@ type ExecutionInterruptedData struct {
 	Reason InterruptReason `json:"reason"`
 }
 
-// StepStartedData is the payload of step.started.
+// SnapshotFileData is one file a snapshot changed relative to the previous
+// step boundary. Status is added, modified, or deleted.
+type SnapshotFileData struct {
+	Path   string `json:"path"`
+	Status string `json:"status"`
+}
+
+// StepStartedData is the payload of step.started. SnapshotID and
+// SnapshotTreeID are additive optional fields: a snapshot is captured before
+// the model request when the session directory is a Git work tree. Snapshots
+// are directory-scoped; a child session in the same directory shares them.
 type StepStartedData struct {
 	Step      int64  `json:"step"`
 	MessageID string `json:"messageID"`
+	// SnapshotID is the opaque ID of the step-start snapshot.
+	SnapshotID string `json:"snapshotID,omitempty"`
+	// SnapshotTreeID names the snapshot's Git tree in the snapshot object
+	// database. Clients never interpret it.
+	SnapshotTreeID string `json:"snapshotTreeID,omitempty"`
 }
 
-// StepEndedData is the payload of step.ended.
+// StepEndedData is the payload of step.ended. SnapshotID and SnapshotFiles are
+// additive optional fields: the end snapshot is captured once every tool call
+// is terminal, on success and on failure.
 type StepEndedData struct {
 	Step int64 `json:"step"`
+	// SnapshotID is the opaque ID of the step-end snapshot.
+	SnapshotID string `json:"snapshotID,omitempty"`
+	// SnapshotTreeID names the snapshot's Git tree.
+	SnapshotTreeID string `json:"snapshotTreeID,omitempty"`
+	// SnapshotFiles are the files the step changed relative to its start.
+	SnapshotFiles []SnapshotFileData `json:"snapshotFiles,omitempty"`
+}
+
+// SessionRevertCommittedData is the payload of session.revert.committed. The
+// boundary keeps every message up to and including LastMessageID. LastMessageID
+// is empty when the boundary precedes every message. BoundaryEventSeq names the
+// step event whose snapshot is the boundary; projections use it to restore the
+// todo list that existed then.
+type SessionRevertCommittedData struct {
+	SnapshotID       string `json:"snapshotID"`
+	Step             int64  `json:"step"`
+	BoundaryEventSeq int64  `json:"boundaryEventSeq"`
+	LastMessageID    string `json:"lastMessageID,omitempty"`
+	LastMessageMs    int64  `json:"lastMessageMs,omitempty"`
+}
+
+// SessionRevertClearedData is the payload of session.revert.cleared.
+type SessionRevertClearedData struct {
+	SnapshotID string `json:"snapshotID"`
 }
 
 // ToolContentPart is one part of a tool result content array. A text part
@@ -466,37 +516,39 @@ type JobUpdatedData struct {
 	EndedAt   int64  `json:"endedAt,omitempty"`
 }
 
-func (*SessionCreatedData) eventData()       {}
-func (*SessionRenamedData) eventData()       {}
-func (*SessionDeletedData) eventData()       {}
-func (*MessageCreatedData) eventData()       {}
-func (*MessageStartedData) eventData()       {}
-func (*MessageCompletedData) eventData()     {}
-func (*MessageDeltaData) eventData()         {}
-func (*InboxEnqueuedData) eventData()        {}
-func (*InboxDeliveredData) eventData()       {}
-func (*InboxConsumedData) eventData()        {}
-func (*InboxResetData) eventData()           {}
-func (*ExecutionStartedData) eventData()     {}
-func (*ExecutionSucceededData) eventData()   {}
-func (*ExecutionFailedData) eventData()      {}
-func (*ExecutionInterruptedData) eventData() {}
-func (*StepStartedData) eventData()          {}
-func (*StepEndedData) eventData()            {}
-func (*ToolCalledData) eventData()           {}
-func (*ToolSuccessData) eventData()          {}
-func (*ToolFailedData) eventData()           {}
-func (*QuestionAskedData) eventData()        {}
-func (*QuestionRepliedData) eventData()      {}
-func (*QuestionCancelledData) eventData()    {}
-func (*TodoUpdatedData) eventData()          {}
-func (*SessionCompactedData) eventData()     {}
-func (*PermissionAskedData) eventData()      {}
-func (*PermissionRepliedData) eventData()    {}
-func (*PermissionCancelledData) eventData()  {}
-func (*ServerRestartedData) eventData()      {}
-func (*LogSyncedData) eventData()            {}
-func (*JobUpdatedData) eventData()           {}
+func (*SessionCreatedData) eventData()         {}
+func (*SessionRenamedData) eventData()         {}
+func (*SessionDeletedData) eventData()         {}
+func (*MessageCreatedData) eventData()         {}
+func (*MessageStartedData) eventData()         {}
+func (*MessageCompletedData) eventData()       {}
+func (*MessageDeltaData) eventData()           {}
+func (*InboxEnqueuedData) eventData()          {}
+func (*InboxDeliveredData) eventData()         {}
+func (*InboxConsumedData) eventData()          {}
+func (*InboxResetData) eventData()             {}
+func (*ExecutionStartedData) eventData()       {}
+func (*ExecutionSucceededData) eventData()     {}
+func (*ExecutionFailedData) eventData()        {}
+func (*ExecutionInterruptedData) eventData()   {}
+func (*StepStartedData) eventData()            {}
+func (*StepEndedData) eventData()              {}
+func (*ToolCalledData) eventData()             {}
+func (*ToolSuccessData) eventData()            {}
+func (*ToolFailedData) eventData()             {}
+func (*QuestionAskedData) eventData()          {}
+func (*QuestionRepliedData) eventData()        {}
+func (*QuestionCancelledData) eventData()      {}
+func (*TodoUpdatedData) eventData()            {}
+func (*SessionCompactedData) eventData()       {}
+func (*SessionRevertCommittedData) eventData() {}
+func (*SessionRevertClearedData) eventData()   {}
+func (*PermissionAskedData) eventData()        {}
+func (*PermissionRepliedData) eventData()      {}
+func (*PermissionCancelledData) eventData()    {}
+func (*ServerRestartedData) eventData()        {}
+func (*LogSyncedData) eventData()              {}
+func (*JobUpdatedData) eventData()             {}
 
 var (
 	// ErrUnknownEventType reports an event type this decoder does not know.
@@ -510,37 +562,39 @@ var (
 // latestVersions maps each known event type to the newest version this
 // decoder understands. Every version from EventVersion1 up to it is known.
 var latestVersions = map[string]int64{
-	EventSessionCreated:       EventVersion1,
-	EventSessionRenamed:       EventVersion1,
-	EventSessionDeleted:       EventVersion1,
-	EventMessageCreated:       EventVersion1,
-	EventMessageStarted:       EventVersion1,
-	EventMessageCompleted:     EventVersion1,
-	EventMessageDelta:         EventVersion1,
-	EventInboxEnqueued:        EventVersion1,
-	EventInboxDelivered:       EventVersion1,
-	EventInboxConsumed:        EventVersion1,
-	EventInboxReset:           EventVersion1,
-	EventExecutionStarted:     EventVersion1,
-	EventExecutionSucceeded:   EventVersion1,
-	EventExecutionFailed:      EventVersion1,
-	EventExecutionInterrupted: EventVersion1,
-	EventStepStarted:          EventVersion1,
-	EventStepEnded:            EventVersion1,
-	EventToolCalled:           EventVersion1,
-	EventToolSuccess:          EventVersion1,
-	EventToolFailed:           EventVersion1,
-	EventQuestionAsked:        EventVersion1,
-	EventQuestionReplied:      EventVersion1,
-	EventQuestionCancelled:    EventVersion1,
-	EventTodoUpdated:          EventVersion1,
-	EventSessionCompacted:     EventVersion1,
-	EventPermissionAsked:      EventVersion1,
-	EventPermissionReplied:    EventVersion1,
-	EventPermissionCancelled:  EventVersion1,
-	EventServerRestarted:      EventVersion1,
-	EventLogSynced:            EventVersion1,
-	EventJobUpdated:           EventVersion1,
+	EventSessionCreated:         EventVersion1,
+	EventSessionRenamed:         EventVersion1,
+	EventSessionDeleted:         EventVersion1,
+	EventMessageCreated:         EventVersion1,
+	EventMessageStarted:         EventVersion1,
+	EventMessageCompleted:       EventVersion1,
+	EventMessageDelta:           EventVersion1,
+	EventInboxEnqueued:          EventVersion1,
+	EventInboxDelivered:         EventVersion1,
+	EventInboxConsumed:          EventVersion1,
+	EventInboxReset:             EventVersion1,
+	EventExecutionStarted:       EventVersion1,
+	EventExecutionSucceeded:     EventVersion1,
+	EventExecutionFailed:        EventVersion1,
+	EventExecutionInterrupted:   EventVersion1,
+	EventStepStarted:            EventVersion1,
+	EventStepEnded:              EventVersion1,
+	EventToolCalled:             EventVersion1,
+	EventToolSuccess:            EventVersion1,
+	EventToolFailed:             EventVersion1,
+	EventQuestionAsked:          EventVersion1,
+	EventQuestionReplied:        EventVersion1,
+	EventQuestionCancelled:      EventVersion1,
+	EventTodoUpdated:            EventVersion1,
+	EventSessionCompacted:       EventVersion1,
+	EventSessionRevertCommitted: EventVersion1,
+	EventSessionRevertCleared:   EventVersion1,
+	EventPermissionAsked:        EventVersion1,
+	EventPermissionReplied:      EventVersion1,
+	EventPermissionCancelled:    EventVersion1,
+	EventServerRestarted:        EventVersion1,
+	EventLogSynced:              EventVersion1,
+	EventJobUpdated:             EventVersion1,
 }
 
 // UnknownEventVersion reports whether eventType is known but version is not.
@@ -611,6 +665,10 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &TodoUpdatedData{}
 	case EventSessionCompacted:
 		target = &SessionCompactedData{}
+	case EventSessionRevertCommitted:
+		target = &SessionRevertCommittedData{}
+	case EventSessionRevertCleared:
+		target = &SessionRevertClearedData{}
 	case EventPermissionAsked:
 		target = &PermissionAskedData{}
 	case EventPermissionReplied:

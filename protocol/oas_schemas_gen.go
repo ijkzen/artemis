@@ -296,6 +296,12 @@ func (s *AttachmentRefAdditional) init() AttachmentRefAdditional {
 // CancelJobAccepted is response for CancelJob operation.
 type CancelJobAccepted struct{}
 
+// ClearRevertNoContent is response for ClearRevert operation.
+type ClearRevertNoContent struct{}
+
+// CommitRevertNoContent is response for CommitRevert operation.
+type CommitRevertNoContent struct{}
+
 // Ref: #/components/schemas/Compaction
 type Compaction struct {
 	ID ID `json:"id"`
@@ -3934,6 +3940,52 @@ func (o OptInterruptReason) Or(d InterruptReason) InterruptReason {
 	return d
 }
 
+// NewOptRevert returns new OptRevert with value set to v.
+func NewOptRevert(v Revert) OptRevert {
+	return OptRevert{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptRevert is optional Revert.
+type OptRevert struct {
+	Value Revert
+	Set   bool
+}
+
+// IsSet returns true if OptRevert was set.
+func (o OptRevert) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptRevert) Reset() {
+	var v Revert
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptRevert) SetTo(v Revert) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptRevert) Get() (v Revert, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptRevert) Or(d Revert) Revert {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptString returns new OptString with value set to v.
 func NewOptString(v string) OptString {
 	return OptString{
@@ -5524,6 +5576,226 @@ func (s *ResizePTYRequest) SetRows(val int32) {
 	s.Rows = val
 }
 
+// Ref: #/components/schemas/Revert
+type Revert struct {
+	SnapshotID ID `json:"snapshotID"`
+	// The step whose snapshot is the revert boundary.
+	Step int64 `json:"step"`
+	// The file plan the revert applied, sorted by path.
+	Files []RevertFile `json:"files"`
+	// Unified diff from the pre-revert worktree to the snapshot, clipped at 1 MiB. Binary files appear as
+	// a Git binary marker.
+	Diff string `json:"diff"`
+	// Unix milliseconds.
+	Created         int64 `json:"created"`
+	AdditionalProps RevertAdditional
+}
+
+// GetSnapshotID returns the value of SnapshotID.
+func (s *Revert) GetSnapshotID() ID {
+	return s.SnapshotID
+}
+
+// GetStep returns the value of Step.
+func (s *Revert) GetStep() int64 {
+	return s.Step
+}
+
+// GetFiles returns the value of Files.
+func (s *Revert) GetFiles() []RevertFile {
+	return s.Files
+}
+
+// GetDiff returns the value of Diff.
+func (s *Revert) GetDiff() string {
+	return s.Diff
+}
+
+// GetCreated returns the value of Created.
+func (s *Revert) GetCreated() int64 {
+	return s.Created
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Revert) GetAdditionalProps() RevertAdditional {
+	return s.AdditionalProps
+}
+
+// SetSnapshotID sets the value of SnapshotID.
+func (s *Revert) SetSnapshotID(val ID) {
+	s.SnapshotID = val
+}
+
+// SetStep sets the value of Step.
+func (s *Revert) SetStep(val int64) {
+	s.Step = val
+}
+
+// SetFiles sets the value of Files.
+func (s *Revert) SetFiles(val []RevertFile) {
+	s.Files = val
+}
+
+// SetDiff sets the value of Diff.
+func (s *Revert) SetDiff(val string) {
+	s.Diff = val
+}
+
+// SetCreated sets the value of Created.
+func (s *Revert) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Revert) SetAdditionalProps(val RevertAdditional) {
+	s.AdditionalProps = val
+}
+
+type RevertAdditional map[string]jx.Raw
+
+func (s *RevertAdditional) init() RevertAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/RevertFile
+type RevertFile struct {
+	// Repository-relative path of the changed file.
+	Path            string           `json:"path"`
+	Status          RevertFileStatus `json:"status"`
+	AdditionalProps RevertFileAdditional
+}
+
+// GetPath returns the value of Path.
+func (s *RevertFile) GetPath() string {
+	return s.Path
+}
+
+// GetStatus returns the value of Status.
+func (s *RevertFile) GetStatus() RevertFileStatus {
+	return s.Status
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *RevertFile) GetAdditionalProps() RevertFileAdditional {
+	return s.AdditionalProps
+}
+
+// SetPath sets the value of Path.
+func (s *RevertFile) SetPath(val string) {
+	s.Path = val
+}
+
+// SetStatus sets the value of Status.
+func (s *RevertFile) SetStatus(val RevertFileStatus) {
+	s.Status = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *RevertFile) SetAdditionalProps(val RevertFileAdditional) {
+	s.AdditionalProps = val
+}
+
+type RevertFileAdditional map[string]jx.Raw
+
+func (s *RevertFileAdditional) init() RevertFileAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type RevertFileStatus string
+
+const (
+	RevertFileStatusAdded    RevertFileStatus = "added"
+	RevertFileStatusModified RevertFileStatus = "modified"
+	RevertFileStatusDeleted  RevertFileStatus = "deleted"
+)
+
+// AllValues returns all RevertFileStatus values.
+func (RevertFileStatus) AllValues() []RevertFileStatus {
+	return []RevertFileStatus{
+		RevertFileStatusAdded,
+		RevertFileStatusModified,
+		RevertFileStatusDeleted,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s RevertFileStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case RevertFileStatusAdded:
+		return []byte(s), nil
+	case RevertFileStatusModified:
+		return []byte(s), nil
+	case RevertFileStatusDeleted:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *RevertFileStatus) UnmarshalText(data []byte) error {
+	switch RevertFileStatus(data) {
+	case RevertFileStatusAdded:
+		*s = RevertFileStatusAdded
+		return nil
+	case RevertFileStatusModified:
+		*s = RevertFileStatusModified
+		return nil
+	case RevertFileStatusDeleted:
+		*s = RevertFileStatusDeleted
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/RevertRequest
+type RevertRequest struct {
+	SnapshotID      ID `json:"snapshotID"`
+	AdditionalProps RevertRequestAdditional
+}
+
+// GetSnapshotID returns the value of SnapshotID.
+func (s *RevertRequest) GetSnapshotID() ID {
+	return s.SnapshotID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *RevertRequest) GetAdditionalProps() RevertRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetSnapshotID sets the value of SnapshotID.
+func (s *RevertRequest) SetSnapshotID(val ID) {
+	s.SnapshotID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *RevertRequest) SetAdditionalProps(val RevertRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type RevertRequestAdditional map[string]jx.Raw
+
+func (s *RevertRequestAdditional) init() RevertRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/SavedRule
 type SavedRule struct {
 	ID          ID              `json:"id"`
@@ -5966,6 +6238,7 @@ type SessionSync struct {
 	// Compaction records, oldest first. Each later model request starts from the newest record's summary
 	// plus the messages from its `firstKeptMessageID` onward.
 	Compactions     []Compaction `json:"compactions"`
+	Revert          OptRevert    `json:"revert"`
 	AdditionalProps SessionSyncAdditional
 }
 
@@ -6012,6 +6285,11 @@ func (s *SessionSync) GetTodos() []TodoItem {
 // GetCompactions returns the value of Compactions.
 func (s *SessionSync) GetCompactions() []Compaction {
 	return s.Compactions
+}
+
+// GetRevert returns the value of Revert.
+func (s *SessionSync) GetRevert() OptRevert {
+	return s.Revert
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -6062,6 +6340,11 @@ func (s *SessionSync) SetTodos(val []TodoItem) {
 // SetCompactions sets the value of Compactions.
 func (s *SessionSync) SetCompactions(val []Compaction) {
 	s.Compactions = val
+}
+
+// SetRevert sets the value of Revert.
+func (s *SessionSync) SetRevert(val OptRevert) {
+	s.Revert = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.

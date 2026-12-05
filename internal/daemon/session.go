@@ -258,6 +258,9 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 	if current.Execution != nil {
 		sync.Execution = protocol.NewOptExecutionState(*toExecutionState(current.Execution))
 	}
+	if current.Revert != nil {
+		sync.Revert = protocol.NewOptRevert(*toRevert(current.Revert))
+	}
 	if h.runtime != nil {
 		if messageID, text, ok := h.runtime.Streaming(sessionID); ok {
 			sync.Streaming = protocol.NewOptActiveMessage(protocol.ActiveMessage{

@@ -83,8 +83,8 @@ type Execution struct {
 }
 
 // SessionState is one consistent sync read: the session, its messages, its
-// open inbox, its todo list, its compaction records, its latest execution, and
-// the watermark its state is valid to.
+// open inbox, its todo list, its compaction records, its staged revert, its
+// latest execution, and the watermark its state is valid to.
 type SessionState struct {
 	Session     *Session
 	Watermark   int64
@@ -92,6 +92,7 @@ type SessionState struct {
 	Inbox       []InboxItem
 	Todos       []todo.Item
 	Compactions []Compaction
+	Revert      *StagedRevert
 	Execution   *Execution
 }
 
@@ -476,6 +477,14 @@ func (s *Store) SessionState(ctx context.Context, sessionID string) (*SessionSta
 
 	out.Compactions, err = listCompactions(ctx, tx, sessionID)
 	if err != nil {
+		return nil, err
+	}
+
+	// A staged revert is administrative state on the session row, read in the
+	// same transaction as everything else.
+	if staged, err := readStagedRevert(ctx, tx, sessionID); err == nil {
+		out.Revert = staged
+	} else if !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
 

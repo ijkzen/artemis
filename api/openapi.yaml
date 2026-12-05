@@ -479,15 +479,87 @@ paths:
                 $ref: "#/components/schemas/Compaction"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/revert/stage:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    post:
+      operationId: stageRevert
+      summary: Stage a revert to a step snapshot
+      description: |
+        Captures the current files, computes the diff from the target step
+        snapshot, records the plan, and restores the files to the snapshot.
+        Nothing is truncated until the revert is committed. Staging a second
+        revert while one is staged returns `409 revert_staged` unless it names
+        the same snapshot. Errors: `404 session_not_found`,
+        `404 snapshot_not_found`, `409 busy` while an execution is open,
+        `409 crossing_compaction` when the boundary precedes the newest
+        compaction, `409 active_children` when a child session created after
+        the boundary is still working, `409 snapshots_disabled` when the
+        session directory is not a Git work tree.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevertRequest"
+      responses:
+        "200":
+          description: The staged revert, its file plan, and its diff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Revert"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/revert/commit:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    post:
+      operationId: commitRevert
+      summary: Commit a staged revert
+      description: |
+        Restores the target snapshot again (the stage already applied it),
+        appends `session.revert.committed`, and truncates messages, inbox
+        items, and todos after the boundary. The event log keeps the
+        pre-revert history. Errors: `404 session_not_found`,
+        `409 revert_not_staged` when nothing or a different revert is staged,
+        `409 busy`, `409 crossing_compaction`, `409 active_children`,
+        `409 snapshots_disabled`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevertRequest"
+      responses:
+        "204":
+          description: The revert is committed.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/revert:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    delete:
+      operationId: clearRevert
+      summary: Clear a staged revert
+      description: |
+        Restores the files captured before the stage and discards the staged
+        plan. Clearing with no staged revert succeeds. Errors:
+        `404 session_not_found`, `409 snapshots_disabled`.
+      responses:
+        "204":
+          description: No revert is staged.
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/sessions/{id}/sync:
     get:
       operationId: getSessionSync
       summary: Read a session's state and watermark
       description: |
         The sync read: one consistent read of the session, its messages, its
-        pending inbox, its latest execution, its compaction records, and the
-        watermark its state is valid to, the sequence of its last durable
-        event. Attach to the session's log after the watermark to continue
+        pending inbox, its latest execution, its compaction records, its
+        staged revert, and the watermark its state is valid to, the sequence
+        of its last durable event. Attach to the session's log after the watermark to continue
         without a gap. While the model is streaming, `streaming` carries the
         assistant message text accumulated so far; it is memory-only and a
         reconnecting client uses it to replace its buffer instead of appending
@@ -1006,7 +1078,7 @@ components:
       description: |
         Prefixed UUIDv7 identifier. The prefix names the aggregate; the UUID
         carries a 48-bit Unix millisecond timestamp and version 7.
-      pattern: "^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo|cmp)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      pattern: "^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo|cmp|snp)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     ErrorBody:
       type: object
       additionalProperties: true
@@ -1538,6 +1610,63 @@ components:
             `firstKeptMessageID` onward.
           items:
             $ref: "#/components/schemas/Compaction"
+        revert:
+          $ref: "#/components/schemas/Revert"
+    RevertRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - snapshotID
+      properties:
+        snapshotID:
+          $ref: "#/components/schemas/ID"
+    RevertFile:
+      type: object
+      additionalProperties: true
+      required:
+        - path
+        - status
+      properties:
+        path:
+          type: string
+          description: Repository-relative path of the changed file.
+        status:
+          type: string
+          enum:
+            - added
+            - modified
+            - deleted
+    Revert:
+      type: object
+      additionalProperties: true
+      required:
+        - snapshotID
+        - step
+        - files
+        - diff
+        - created
+      properties:
+        snapshotID:
+          $ref: "#/components/schemas/ID"
+        step:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The step whose snapshot is the revert boundary.
+        files:
+          type: array
+          description: The file plan the revert applied, sorted by path.
+          items:
+            $ref: "#/components/schemas/RevertFile"
+        diff:
+          type: string
+          description: |
+            Unified diff from the pre-revert worktree to the snapshot, clipped
+            at 1 MiB. Binary files appear as a Git binary marker.
+        created:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
     CompactionTrigger:
       type: string
       description: What asked for a compaction.

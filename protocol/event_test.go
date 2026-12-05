@@ -177,9 +177,55 @@ func TestDecodeEventDataConversationEvents(t *testing.T) {
 			want:      &protocol.StepStartedData{Step: 1, MessageID: messageID},
 		},
 		{
+			eventType: protocol.EventStepStarted,
+			data: `{"step":2,"messageID":"` + messageID + `",` +
+				`"snapshotID":"snp_0192f3a0-7b1c-7d2e-8f3a-123456789ab0",` +
+				`"snapshotTreeID":"1111111111111111111111111111111111111111"}`,
+			want: &protocol.StepStartedData{
+				Step:           2,
+				MessageID:      messageID,
+				SnapshotID:     "snp_0192f3a0-7b1c-7d2e-8f3a-123456789ab0",
+				SnapshotTreeID: "1111111111111111111111111111111111111111",
+			},
+		},
+		{
 			eventType: protocol.EventStepEnded,
 			data:      `{"step":1}`,
 			want:      &protocol.StepEndedData{Step: 1},
+		},
+		{
+			eventType: protocol.EventStepEnded,
+			data: `{"step":2,"snapshotID":"snp_0192f3a0-7b1c-7d2e-8f3a-123456789ab0",` +
+				`"snapshotTreeID":"2222222222222222222222222222222222222222",` +
+				`"snapshotFiles":[{"path":"main.go","status":"modified"},` +
+				`{"path":"new.txt","status":"added"}]}`,
+			want: &protocol.StepEndedData{
+				Step:           2,
+				SnapshotID:     "snp_0192f3a0-7b1c-7d2e-8f3a-123456789ab0",
+				SnapshotTreeID: "2222222222222222222222222222222222222222",
+				SnapshotFiles: []protocol.SnapshotFileData{
+					{Path: "main.go", Status: "modified"},
+					{Path: "new.txt", Status: "added"},
+				},
+			},
+		},
+		{
+			eventType: protocol.EventSessionRevertCommitted,
+			data: `{"snapshotID":"snp_0192f3a0-7b1c-7d2e-8f3a-123456789ab0","step":2,` +
+				`"boundaryEventSeq":17,"lastMessageID":"` + messageID + `",` +
+				`"lastMessageMs":1764800000000}`,
+			want: &protocol.SessionRevertCommittedData{
+				SnapshotID:       "snp_0192f3a0-7b1c-7d2e-8f3a-123456789ab0",
+				Step:             2,
+				BoundaryEventSeq: 17,
+				LastMessageID:    messageID,
+				LastMessageMs:    1764800000000,
+			},
+		},
+		{
+			eventType: protocol.EventSessionRevertCleared,
+			data:      `{"snapshotID":"snp_0192f3a0-7b1c-7d2e-8f3a-123456789ab0"}`,
+			want:      &protocol.SessionRevertClearedData{SnapshotID: "snp_0192f3a0-7b1c-7d2e-8f3a-123456789ab0"},
 		},
 		{
 			eventType: protocol.EventSessionCompacted,

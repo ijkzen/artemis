@@ -22,9 +22,8 @@ var conversationProjections = map[eventKey]projection{
 	{protocol.EventExecutionSucceeded, protocol.EventVersion1}:   {apply: projectExecutionTerminal},
 	{protocol.EventExecutionFailed, protocol.EventVersion1}:      {apply: projectExecutionTerminal},
 	{protocol.EventExecutionInterrupted, protocol.EventVersion1}: {apply: projectExecutionTerminal},
-	// Steps live only in the log: there is no step projection to mutate.
-	{protocol.EventStepStarted, protocol.EventVersion1}: {apply: projectNothing},
-	{protocol.EventStepEnded, protocol.EventVersion1}:   {apply: projectNothing},
+	// Step snapshots are projected in snapshot.go; a step without one writes
+	// no row.
 }
 
 func projectNothing(context.Context, *sql.Tx, *Event) error {

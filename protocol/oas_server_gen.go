@@ -26,6 +26,23 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/jobs/{jobID}/cancel
 	CancelJob(ctx context.Context, params CancelJobParams) error
+	// ClearRevert implements clearRevert operation.
+	//
+	// Restores the files captured before the stage and discards the staged plan. Clearing with no staged
+	// revert succeeds. Errors: `404 session_not_found`, `409 snapshots_disabled`.
+	//
+	// DELETE /api/v1/sessions/{id}/revert
+	ClearRevert(ctx context.Context, params ClearRevertParams) error
+	// CommitRevert implements commitRevert operation.
+	//
+	// Restores the target snapshot again (the stage already applied it), appends
+	// `session.revert.committed`, and truncates messages, inbox items, and todos after the boundary. The
+	// event log keeps the pre-revert history. Errors: `404 session_not_found`, `409 revert_not_staged`
+	// when nothing or a different revert is staged, `409 busy`, `409 crossing_compaction`,
+	// `409 active_children`, `409 snapshots_disabled`.
+	//
+	// POST /api/v1/sessions/{id}/revert/commit
+	CommitRevert(ctx context.Context, req *RevertRequest, params CommitRevertParams) error
 	// CompactSession implements compactSession operation.
 	//
 	// Replaces the earlier conversation with a durable summary so later model requests start from it. The
@@ -203,11 +220,11 @@ type Handler interface {
 	// GetSessionSync implements getSessionSync operation.
 	//
 	// The sync read: one consistent read of the session, its messages, its pending inbox, its latest
-	// execution, its compaction records, and the watermark its state is valid to, the sequence of its last
-	// durable event. Attach to the session's log after the watermark to continue without a gap. While the
-	// model is streaming, `streaming` carries the assistant message text accumulated so far; it is
-	// memory-only and a reconnecting client uses it to replace its buffer instead of appending the same
-	// tokens again. Errors: `404 session_not_found`.
+	// execution, its compaction records, its staged revert, and the watermark its state is valid to, the
+	// sequence of its last durable event. Attach to the session's log after the watermark to continue
+	// without a gap. While the model is streaming, `streaming` carries the assistant message text
+	// accumulated so far; it is memory-only and a reconnecting client uses it to replace its buffer
+	// instead of appending the same tokens again. Errors: `404 session_not_found`.
 	//
 	// GET /api/v1/sessions/{id}/sync
 	GetSessionSync(ctx context.Context, params GetSessionSyncParams) (*SessionSync, error)
@@ -306,6 +323,18 @@ type Handler interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
 	ResizePTY(ctx context.Context, req *ResizePTYRequest, params ResizePTYParams) error
+	// StageRevert implements stageRevert operation.
+	//
+	// Captures the current files, computes the diff from the target step snapshot, records the plan, and
+	// restores the files to the snapshot. Nothing is truncated until the revert is committed. Staging a
+	// second revert while one is staged returns `409 revert_staged` unless it names the same snapshot.
+	// Errors: `404 session_not_found`, `404 snapshot_not_found`, `409 busy` while an execution is open,
+	// `409 crossing_compaction` when the boundary precedes the newest compaction, `409 active_children`
+	// when a child session created after the boundary is still working, `409 snapshots_disabled` when the
+	// session directory is not a Git work tree.
+	//
+	// POST /api/v1/sessions/{id}/revert/stage
+	StageRevert(ctx context.Context, req *RevertRequest, params StageRevertParams) (*Revert, error)
 	// UpdateSavedRule implements updateSavedRule operation.
 	//
 	// Replaces the rule's resource. The workspace, action, and allow effect are immutable. Errors:

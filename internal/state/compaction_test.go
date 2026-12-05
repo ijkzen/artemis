@@ -99,6 +99,12 @@ func TestCompactionProjectionSurvivesReopenAndJoinsTheSyncRead(t *testing.T) {
 	if latest.ID != record.ID || latest.Summary != record.Summary || latest.CreatedMs == 0 {
 		t.Errorf("latest = %+v, want the stored record", *latest)
 	}
+	if seq, ok, err := store.LatestCompactionSeq(ctx, session.ID); err != nil || !ok || seq == 0 {
+		t.Errorf("LatestCompactionSeq = %d, %v, %v; want a compaction sequence", seq, ok, err)
+	}
+	if seq, ok, err := store.LatestCompactionSeq(ctx, createSession(t, store, session.WorkspaceID, "").ID); err != nil || ok || seq != 0 {
+		t.Errorf("LatestCompactionSeq for a fresh session = %d, %v, %v; want none", seq, ok, err)
+	}
 	all, err := store.ListCompactions(ctx, session.ID)
 	if err != nil {
 		t.Fatalf("ListCompactions: %v", err)
