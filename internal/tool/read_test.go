@@ -358,7 +358,7 @@ func TestReadUnknownTool(t *testing.T) {
 	env, _ := newEnv(t)
 	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
 	_, failure := runtime.Execute(context.Background(), env, tool.Call{
-		ID: "call_1", Name: "shell", Input: json.RawMessage(`{}`),
+		ID: "call_1", Name: "does_not_exist", Input: json.RawMessage(`{}`),
 	})
 	if failure == nil || failure.Type != "unknown_tool" {
 		t.Fatalf("failure = %+v, want unknown_tool", failure)
@@ -511,18 +511,18 @@ func TestDefinitionsAreSortedAndDescribeEveryTool(t *testing.T) {
 
 	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
 	definitions := runtime.Definitions()
-	if len(definitions) != 3 {
+	if len(definitions) != 4 {
 		t.Fatalf("definitions = %+v", definitions)
 	}
-	names := []string{definitions[0].Name, definitions[1].Name, definitions[2].Name}
-	if names[0] != "edit" || names[1] != "read" || names[2] != "write" {
-		t.Errorf("names = %v, want edit, read, write", names)
+	names := []string{definitions[0].Name, definitions[1].Name, definitions[2].Name, definitions[3].Name}
+	if names[0] != "edit" || names[1] != "read" || names[2] != "shell" || names[3] != "write" {
+		t.Errorf("names = %v, want edit, read, shell, write", names)
 	}
 	if !strings.Contains(definitions[1].Description, "line-number") {
 		t.Errorf("read description = %q", definitions[1].Description)
 	}
-	if !strings.Contains(definitions[2].Description, "read in this session") {
-		t.Errorf("write description = %q", definitions[2].Description)
+	if !strings.Contains(definitions[3].Description, "read in this session") {
+		t.Errorf("write description = %q", definitions[3].Description)
 	}
 }
 

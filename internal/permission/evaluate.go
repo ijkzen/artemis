@@ -21,6 +21,13 @@ type Check struct {
 	// ReasonHint overrides the ask's reason. The external-directory check
 	// sets it so the request says why it is asking.
 	ReasonHint Reason
+	// SavedPatterns are deterministic "always" patterns the tool derived for
+	// this resource. When set, the gate uses them instead of deriving one.
+	SavedPatterns []string
+	// NoSavedPattern suppresses "always" even when the action normally has a
+	// deterministic pattern. A dynamic shell path or an unanalyzable program
+	// uses it.
+	NoSavedPattern bool
 }
 
 func (c Check) candidates() []string {

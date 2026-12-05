@@ -41,3 +41,4 @@ modernc.org/libc v1.80.2 BSD-3-Clause
 modernc.org/mathutil v1.7.1 BSD-3-Clause
 modernc.org/memory v1.12.1 BSD-3-Clause
 modernc.org/sqlite v1.64.0 BSD-3-Clause
+mvdan.cc/sh/v3 v3.15.0 BSD-3-Clause

@@ -1,0 +1,661 @@
+package tool
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/ijkzen/artemis/internal/childenv"
+	"github.com/ijkzen/artemis/internal/pathjail"
+	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/internal/shellscan"
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// Shell limits from the core-tool contract.
+const (
+	maxShellCommand     = 64 * 1024
+	shellDefaultTimeout = 120_000
+	shellMaxTimeout     = 600_000
+	// maxShellCapture bounds one foreground run's captured bytes. The model
+	// result is far smaller; this only keeps a runaway command from consuming
+	// unbounded memory before the timeout kills it.
+	maxShellCapture = 50 << 20
+	shellKillGrace  = 2 * time.Second
+	shellDrainGrace = 500 * time.Millisecond
+)
+
+// Shell is the shell tool: a strict, fail-closed scanner in front of one
+// non-interactive child process.
+type Shell struct{}
+
+// Name implements Tool.
+func (*Shell) Name() string { return "shell" }
+
+// Description implements Tool.
+func (*Shell) Description() string {
+	return "Run a shell command in the session directory or workdir. The command " +
+		"is parsed before it runs; a command the scanner cannot analyze always asks " +
+		"for approval and cannot be saved. Exit status is reported in the result; a " +
+		"timeout, signal, or spawn failure fails the call. There is no persistent " +
+		"shell state; use workdir instead of cd for separate calls."
+}
+
+// InputSchema implements Tool.
+func (*Shell) InputSchema() json.RawMessage {
+	return json.RawMessage(`{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "command":    {"type": "string", "minLength": 1, "maxLength": 65536, "description": "Shell command to run. Parsed strictly; unanalyzable commands always require approval."},
+    "workdir":    {"type": "string", "description": "Working directory, resolved like a tool path. Defaults to the session directory."},
+    "timeout":    {"type": "integer", "minimum": 0, "description": "Foreground timeout in milliseconds. Defaults to 120000; 0 disables it. Above 600000 fails."},
+    "background": {"type": "boolean", "description": "Run as a background job. Defaults to false. Not available in this build."}
+  },
+  "required": ["command"]
+}`)
+}
+
+type shellInput struct {
+	Command    string
+	Workdir    string
+	Timeout    *int64
+	Background bool
+}
+
+type shellPayload struct {
+	Command    *string `json:"command"`
+	Workdir    *string `json:"workdir"`
+	Timeout    *int64  `json:"timeout"`
+	Background bool    `json:"background"`
+}
+
+// parseShellInput decodes and validates the strict input shape.
+func parseShellInput(input json.RawMessage) (shellInput, *Error) {
+	var in shellInput
+	if len(input) == 0 {
+		return in, invalidInput("shell", "input must be a JSON object")
+	}
+	var payload shellPayload
+	decoder := json.NewDecoder(bytes.NewReader(input))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&payload); err != nil {
+		return in, invalidInput("shell", "%v", err)
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return in, invalidInput("shell", "unexpected trailing data")
+	}
+	if payload.Command == nil || *payload.Command == "" {
+		return in, invalidInput("shell", "command is required")
+	}
+	in.Command = *payload.Command
+	in.Timeout = payload.Timeout
+	in.Background = payload.Background
+	if payload.Workdir != nil {
+		in.Workdir = *payload.Workdir
+	}
+	switch {
+	case len(in.Command) > maxShellCommand:
+		return in, &Error{
+			Type:    "content_too_large",
+			Message: "The shell command is larger than 64 KiB.",
+		}
+	case strings.ContainsRune(in.Command, 0):
+		return in, invalidInput("shell", "command contains a NUL byte")
+	case len(in.Workdir) > maxPathLen:
+		return in, invalidInput("shell", "workdir is longer than %d bytes", maxPathLen)
+	case strings.ContainsRune(in.Workdir, 0):
+		return in, invalidInput("shell", "workdir contains a NUL byte")
+	}
+	if in.Timeout != nil {
+		if *in.Timeout < 0 {
+			return in, invalidInput("shell", "timeout must not be negative")
+		}
+		if *in.Timeout > shellMaxTimeout {
+			return in, &Error{
+				Type:    "timeout_exceeds_max",
+				Message: fmt.Sprintf("The timeout exceeds the %d ms maximum.", shellMaxTimeout),
+			}
+		}
+	}
+	if in.Background {
+		return in, &Error{
+			Type:    "background_unsupported",
+			Message: "Background shell jobs are not available yet; run the command in the foreground.",
+		}
+	}
+	return in, nil
+}
+
+// Prepare implements Tool. It resolves the shell and workdir, scans the
+// command, and builds every permission check before anything runs.
+func (sh *Shell) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
+	in, inputErr := parseShellInput(input)
+	if inputErr != nil {
+		return nil, inputErr
+	}
+	if env == nil || env.Jail == nil {
+		return nil, &Error{Type: "internal_error", Message: "The shell tool has no session context."}
+	}
+	shell, err := resolveShell(env.ShellPath)
+	if err != nil {
+		return nil, err
+	}
+	workdir, err := resolveWorkdir(env, in.Workdir)
+	if err != nil {
+		return nil, err
+	}
+	analysis := shellscan.Scan(in.Command, shell.Language, workdir.Canonical)
+	checks, required := shellChecks(env, workdir, analysis)
+	metadata, err := shellApprovalMetadata(in.Command, workdir.Canonical, shell.Path)
+	if err != nil {
+		return nil, err
+	}
+	return &Plan{
+		Checks:   checks,
+		Required: required,
+		Metadata: metadata,
+		Run: func(ctx context.Context) (*Result, error) {
+			return runShell(ctx, env, shell, workdir, in)
+		},
+	}, nil
+}
+
+// shellSpec is the resolved execution shell and matching scanner grammar.
+type shellSpec struct {
+	Path     string
+	Language shellscan.Language
+	// Args run before the command; the last one is -c or the platform
+	// equivalent.
+	Args []string
+}
+
+// resolveShell resolves the configured shell or discovers bash then sh.
+func resolveShell(configured string) (shellSpec, *Error) {
+	if configured != "" {
+		if !filepath.IsAbs(configured) {
+			return shellSpec{}, &Error{
+				Type:    "spawn_failed",
+				Message: fmt.Sprintf("Unable to start the shell: %s is not an absolute path.", configured),
+			}
+		}
+		info, err := os.Stat(configured)
+		if err != nil || info.IsDir() {
+			return shellSpec{}, &Error{
+				Type:    "spawn_failed",
+				Message: fmt.Sprintf("Unable to start the shell: %s is not an executable file.", configured),
+			}
+		}
+		return newShellSpec(filepath.Clean(configured)), nil
+	}
+
+	candidates := []string{"bash", "sh"}
+	if runtime.GOOS == "windows" {
+		candidates = []string{"bash", "cmd"}
+	}
+	for _, name := range candidates {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(absolute)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		return newShellSpec(absolute), nil
+	}
+	return shellSpec{}, &Error{
+		Type:    "spawn_failed",
+		Message: "Unable to start the shell: neither bash nor sh was found on PATH.",
+	}
+}
+
+// newShellSpec derives the scanner language and non-interactive arguments
+// from the shell's invoked name.
+func newShellSpec(path string) shellSpec {
+	base := strings.ToLower(filepath.Base(path))
+	base = strings.TrimSuffix(base, ".exe")
+	spec := shellSpec{Path: path, Language: shellscan.LanguageUnknown, Args: []string{"-c"}}
+	switch base {
+	case "bash":
+		spec.Language = shellscan.LanguageBash
+		spec.Args = []string{"--noprofile", "--norc", "-c"}
+	case "zsh":
+		spec.Language = shellscan.LanguageBash
+		spec.Args = []string{"-f", "-c"}
+	case "sh", "dash":
+		spec.Language = shellscan.LanguagePOSIX
+		spec.Args = []string{"-c"}
+	case "cmd":
+		spec.Args = []string{"/d", "/s", "/c"}
+	case "powershell", "pwsh":
+		spec.Args = []string{"-NoProfile", "-NonInteractive", "-Command"}
+	}
+	return spec
+}
+
+// resolveWorkdir resolves the requested directory and requires it to exist.
+func resolveWorkdir(env *Env, requested string) (*pathjail.Target, *Error) {
+	display := requested
+	if display == "" {
+		display = env.Jail.SessionDir()
+	}
+	target, err := env.Jail.Resolve(display)
+	if err != nil {
+		return nil, invalidWorkdirError(display, err)
+	}
+	info, err := target.Info()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, &Error{
+				Type:     "invalid_workdir",
+				Message:  fmt.Sprintf("Working directory not found: %s", display),
+				Metadata: pathMetadata(display),
+			}
+		}
+		return nil, invalidWorkdirError(display, err)
+	}
+	if !info.IsDir() {
+		return nil, &Error{
+			Type:     "invalid_workdir",
+			Message:  fmt.Sprintf("%s is not a directory.", display),
+			Metadata: pathMetadata(display),
+		}
+	}
+	return target, nil
+}
+
+// shellChecks builds the permission checks in the documented order: the
+// workdir and inferred directories, then inferred reads, then one shell check
+// per simple command.
+func shellChecks(env *Env, workdir *pathjail.Target, analysis shellscan.Analysis) ([]permission.Check, bool) {
+	var checks []permission.Check
+	seen := map[string]bool{}
+	add := func(check permission.Check) {
+		key := check.Action + "\x00" + check.Resource
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		checks = append(checks, check)
+	}
+
+	if workdir.External {
+		add(externalDirectoryCheck(env, workdir))
+	}
+
+	if analysis.Unanalyzable {
+		// The whole program is one required ask and cannot be saved. The
+		// all-directories check keeps a program that may touch anywhere from
+		// running on an allow rule for the command text alone.
+		add(permission.Check{
+			Action:         permission.ActionExternalDirectory,
+			Resource:       "*",
+			Candidates:     []string{"*"},
+			FoldCase:       env.Jail.FoldCase(),
+			ReasonHint:     permission.ReasonUnanalyzable,
+			NoSavedPattern: true,
+		})
+		add(permission.Check{
+			Action:         permission.ActionShell,
+			Resource:       analysis.WholeCommand,
+			Candidates:     []string{analysis.WholeCommand},
+			ReasonHint:     permission.ReasonUnanalyzable,
+			NoSavedPattern: true,
+		})
+		return checks, true
+	}
+
+	for _, candidate := range analysis.Directories {
+		target, err := env.Jail.Resolve(candidate.Path)
+		if err != nil {
+			continue
+		}
+		if !target.External {
+			continue
+		}
+		if candidate.RequireExists && !target.Exists {
+			continue
+		}
+		add(externalDirectoryCheck(env, target))
+	}
+	if analysis.DynamicPath {
+		add(permission.Check{
+			Action:         permission.ActionExternalDirectory,
+			Resource:       "*",
+			Candidates:     []string{"*"},
+			FoldCase:       env.Jail.FoldCase(),
+			ReasonHint:     permission.ReasonExternalDirectory,
+			NoSavedPattern: true,
+		})
+	}
+
+	for _, path := range analysis.ReadPaths {
+		target, err := env.Jail.Resolve(path)
+		if err != nil {
+			continue
+		}
+		for _, check := range pathPermissionChecks(env, target, permission.ActionRead) {
+			add(check)
+		}
+	}
+
+	single := len(analysis.Commands) == 1
+	for _, command := range analysis.Commands {
+		check := permission.Check{
+			Action:     permission.ActionShell,
+			Resource:   command.Resource,
+			Candidates: []string{command.Resource},
+		}
+		pattern := command.Pattern
+		if !single {
+			// A compound program saves each exact simple command, never a
+			// prefix that would cover a different pipeline. A resource with a
+			// rule wildcard in it cannot be an exact pattern.
+			pattern = command.Resource
+			if strings.ContainsAny(pattern, "*?\\\n\r\x00") {
+				pattern = ""
+			}
+		}
+		if pattern != "" {
+			check.SavedPatterns = []string{pattern}
+		}
+		add(check)
+	}
+	return checks, false
+}
+
+// externalDirectoryCheck is the external-directory boundary check for one
+// resolved path.
+func externalDirectoryCheck(env *Env, target *pathjail.Target) permission.Check {
+	boundary := externalBoundary(target)
+	return permission.Check{
+		Action:     permission.ActionExternalDirectory,
+		Resource:   boundary,
+		Candidates: []string{boundary},
+		FoldCase:   env.Jail.FoldCase(),
+		ReasonHint: permission.ReasonExternalDirectory,
+	}
+}
+
+// shellApprovalMetadata is the approval sheet's tool metadata.
+func shellApprovalMetadata(command, workdir, shell string) (json.RawMessage, *Error) {
+	raw, err := json.Marshal(map[string]string{
+		"program": command,
+		"workdir": workdir,
+		"shell":   shell,
+	})
+	if err != nil {
+		return nil, &Error{Type: "internal_error", Message: "The shell tool could not encode its approval metadata."}
+	}
+	return raw, nil
+}
+
+// runShell executes one command after every check allowed it.
+func runShell(ctx context.Context, env *Env, shell shellSpec, workdir *pathjail.Target, in shellInput) (*Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, &Error{Type: "aborted", Message: "The shell command was cancelled."}
+	}
+	// Approval can wait: re-validate the directory the command will start in.
+	info, err := workdir.Info()
+	if err != nil || !info.IsDir() {
+		return nil, &Error{
+			Type:     "invalid_workdir",
+			Message:  fmt.Sprintf("Working directory %s is no longer a directory.", workdir.Canonical),
+			Metadata: pathMetadata(in.Workdir),
+		}
+	}
+
+	timeoutMs := int64(shellDefaultTimeout)
+	if in.Timeout != nil {
+		timeoutMs = *in.Timeout
+	}
+
+	command := exec.Command(shell.Path, append(append([]string(nil), shell.Args...), in.Command)...)
+	command.Dir = workdir.Canonical
+	agentID := env.AgentID
+	if agentID == "" {
+		// The built-in build profile is the only one until agent selection
+		// lands.
+		agentID = "build"
+	}
+	command.Env = childenv.Build(os.Environ(), childenv.Options{
+		BinDirs:     []string{env.SearchBinDir},
+		SessionID:   env.SessionID,
+		WorkspaceID: env.WorkspaceID,
+		AgentID:     agentID,
+	})
+	configureProcessGroup(command)
+
+	readEnd, writeEnd, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		return nil, spawnFailedError(pipeErr)
+	}
+	command.Stdout = writeEnd
+	command.Stderr = writeEnd
+	command.Stdin = nil
+
+	started := time.Now()
+	if err := command.Start(); err != nil {
+		_ = readEnd.Close()
+		_ = writeEnd.Close()
+		return nil, spawnFailedError(err)
+	}
+	_ = writeEnd.Close()
+
+	capture := newCaptureBuffer(maxShellCapture)
+	readDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(capture, readEnd)
+		_ = readEnd.Close()
+		close(readDone)
+	}()
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- command.Wait()
+	}()
+
+	timedOut, cancelled, waited := waitForShell(ctx, command, waitDone, timeoutMs)
+	duration := time.Since(started).Milliseconds()
+
+	// A grandchild may still hold the write end; never hang on it.
+	select {
+	case <-readDone:
+	case <-time.After(shellDrainGrace):
+		_ = readEnd.Close()
+		<-readDone
+	}
+
+	exitCode, signal := shellExit(waited)
+	if timedOut {
+		// Our own SIGTERM is not the command's exit condition.
+		exitCode, signal = nil, ""
+	}
+	// A command killed by a signal may have left children behind; end the
+	// group before reporting the failure.
+	if !timedOut && !cancelled && signal != "" {
+		killProcessGroup(command, shellKillGrace)
+	}
+
+	if cancelled {
+		return nil, &Error{
+			Type:    "aborted",
+			Message: "The shell command was cancelled.",
+			Metadata: shellResult{
+				Command: in.Command, Workdir: workdir.Canonical, Shell: shell.Path,
+				TimedOut: false, Truncated: false, OutputBytes: capture.Len(), DurationMs: duration,
+			}.metadata(),
+		}
+	}
+
+	normalized := normalizeShellOutput(capture.Bytes(), capture.Overflow())
+
+	notice := ""
+	switch {
+	case timedOut:
+		notice = fmt.Sprintf("Timed out after %d ms. Retry with a larger timeout.", timeoutMs)
+	case signal != "":
+		notice = "Killed by " + signal
+	case exitCode != nil && *exitCode != 0:
+		notice = fmt.Sprintf("Exited with code %d", *exitCode)
+	}
+
+	output := appendNotice(normalized, notice)
+	if output == "" {
+		output = "Command completed with no output."
+	}
+	bounded := boundShellOutput(output)
+	outputPath := ""
+	if bounded.Truncated {
+		outputPath = spillToolOutput(env.ToolOutputDir, env.CallID, output)
+		output = truncatedNotice(bounded, outputPath)
+	}
+
+	metadata := shellResult{
+		Command: in.Command, Workdir: workdir.Canonical, Shell: shell.Path,
+		ExitCode: exitCode, Signal: signal, TimedOut: timedOut, Truncated: bounded.Truncated,
+		OutputPath: outputPath, OutputBytes: len(normalized), DurationMs: duration,
+	}.metadata()
+
+	switch {
+	case timedOut:
+		return nil, &Error{Type: "shell_timeout", Message: output, Metadata: metadata}
+	case signal != "":
+		return nil, &Error{Type: "shell_signal", Message: output, Metadata: metadata}
+	case waited != nil && exitCode == nil:
+		return nil, &Error{Type: "shell_failed", Message: output, Metadata: metadata}
+	}
+	return &Result{
+		Content:  []protocol.ToolContentPart{{Type: "text", Text: output}},
+		Metadata: metadata,
+	}, nil
+}
+
+// waitForShell waits for the process, its timeout, or an interrupt. A timeout
+// or an interrupt terminates the whole process group.
+func waitForShell(ctx context.Context, command *exec.Cmd, waitDone <-chan error, timeoutMs int64) (timedOut, cancelled bool, waitErr error) {
+	if timeoutMs <= 0 {
+		select {
+		case waitErr = <-waitDone:
+			return false, false, waitErr
+		case <-ctx.Done():
+			killProcessGroup(command, shellKillGrace)
+			return false, true, <-waitDone
+		}
+	}
+	timer := time.NewTimer(time.Duration(timeoutMs) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case waitErr = <-waitDone:
+		return false, false, waitErr
+	case <-timer.C:
+		killProcessGroup(command, shellKillGrace)
+		return true, false, <-waitDone
+	case <-ctx.Done():
+		killProcessGroup(command, shellKillGrace)
+		return false, true, <-waitDone
+	}
+}
+
+// shellExit returns the exit code and signal name of a finished process.
+func shellExit(waitErr error) (*int, string) {
+	if waitErr == nil {
+		code := 0
+		return &code, ""
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(waitErr, &exitErr) || exitErr.ProcessState == nil {
+		return nil, ""
+	}
+	if name, ok := signalName(exitErr.ProcessState); ok {
+		return nil, name
+	}
+	code := exitErr.ExitCode()
+	if code < 0 {
+		return nil, ""
+	}
+	return &code, ""
+}
+
+// shellResult is the result metadata shape from the core-tool contract.
+type shellResult struct {
+	Command     string
+	Workdir     string
+	Shell       string
+	ExitCode    *int
+	Signal      string
+	TimedOut    bool
+	Truncated   bool
+	OutputPath  string
+	OutputBytes int
+	DurationMs  int64
+}
+
+// metadata encodes the optional fields only when they are set.
+func (r shellResult) metadata() json.RawMessage {
+	metadata := map[string]any{
+		"command":     r.Command,
+		"workdir":     r.Workdir,
+		"shell":       r.Shell,
+		"timedOut":    r.TimedOut,
+		"truncated":   r.Truncated,
+		"outputBytes": r.OutputBytes,
+		"durationMs":  r.DurationMs,
+	}
+	if r.ExitCode != nil {
+		metadata["exitCode"] = *r.ExitCode
+	}
+	if r.Signal != "" {
+		metadata["signal"] = r.Signal
+	}
+	if r.OutputPath != "" {
+		metadata["outputPath"] = r.OutputPath
+	}
+	raw, err := json.Marshal(metadata)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+// appendNotice joins normalized output and an exit notice with one newline.
+func appendNotice(output, notice string) string {
+	if notice == "" {
+		return output
+	}
+	output = strings.TrimRight(output, "\n")
+	if output == "" {
+		return notice
+	}
+	return output + "\n" + notice
+}
+
+// spawnFailedError is the documented failure for a shell that cannot start.
+func spawnFailedError(err error) *Error {
+	return &Error{
+		Type:    "spawn_failed",
+		Message: fmt.Sprintf("Unable to start the shell: %v", err),
+	}
+}
+
+// invalidWorkdirError is the failure for an unusable working directory.
+func invalidWorkdirError(display string, err error) *Error {
+	return &Error{
+		Type:     "invalid_workdir",
+		Message:  fmt.Sprintf("Invalid working directory %s: %v", display, err),
+		Metadata: pathMetadata(display),
+	}
+}

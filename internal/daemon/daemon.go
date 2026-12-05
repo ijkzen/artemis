@@ -19,6 +19,7 @@ import (
 	"github.com/ijkzen/artemis/internal/auth"
 	"github.com/ijkzen/artemis/internal/media"
 	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/internal/searchbin"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
 	"github.com/ijkzen/artemis/internal/tool"
@@ -159,6 +160,15 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		}
 	}
 
+	// The shell PATH includes the pinned search binary only when this build
+	// carries one and its digest verifies. A tampered binary is never used.
+	searchBinDir := ""
+	if binDir, err := searchbin.Default().Ensure(dir); err != nil {
+		logger.Warn("daemon: bundled search unavailable", "error", err)
+	} else {
+		searchBinDir = binDir
+	}
+
 	publish := func(eventType, sessionID, workspaceID string, data protocol.EventData) {
 		raw, err := json.Marshal(data)
 		if err != nil {
@@ -203,9 +213,10 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		},
 	})
 	tools := tool.NewRuntime(tool.Options{
-		Gate:        gate,
-		Logger:      logger,
-		Attachments: attachmentStore{store: store},
+		Gate:         gate,
+		Logger:       logger,
+		Attachments:  attachmentStore{store: store},
+		SearchBinDir: searchBinDir,
 	})
 
 	agentOpts := opts.Agent

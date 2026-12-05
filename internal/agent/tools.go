@@ -156,10 +156,11 @@ func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string) (*
 		return nil, err
 	}
 	return &tool.Env{
-		SessionID:   sessionID,
-		WorkspaceID: workspaceID,
-		Jail:        jail,
-		Tracker:     r.opts.Tools.Tracker(),
+		SessionID:     sessionID,
+		WorkspaceID:   workspaceID,
+		Jail:          jail,
+		Tracker:       r.opts.Tools.Tracker(),
+		ToolOutputDir: filepath.Join(r.store.Dir, "tool-output"),
 	}, nil
 }
 

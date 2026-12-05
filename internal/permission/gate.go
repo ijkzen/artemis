@@ -283,14 +283,15 @@ func (g *Gate) decide(ctx context.Context, req Request) ([]ask, error) {
 		if effect != Ask {
 			continue
 		}
-		if check.ReasonHint == ReasonExternalDirectory {
+		switch check.ReasonHint {
+		case ReasonExternalDirectory:
 			reason = ReasonExternalDirectory
+		case ReasonUnanalyzable:
+			reason = ReasonUnanalyzable
 		}
 		var patterns []string
-		if !req.Required && check.ReasonHint != ReasonUnanalyzable {
-			if pattern, ok := savedPattern(check); ok {
-				patterns = []string{pattern}
-			}
+		if !req.Required {
+			patterns = savedPatterns(check)
 		}
 		asks = append(asks, ask{check: check, reason: reason, patterns: patterns})
 	}
@@ -342,10 +343,17 @@ func (g *Gate) addPending(req Request, asks []ask) *pending {
 	return p
 }
 
-// primaryReason picks the request's single reason. Required wins, then the
-// most specific ask: an external directory or a sensitive file, then a
-// configured rule, otherwise the default.
+// primaryReason picks the request's single reason. An unanalyzable program
+// wins: the request is also required, so the flag still explains why nothing
+// can be saved. Otherwise required wins, then the most specific ask: an
+// external directory or a sensitive file, then a configured rule, otherwise
+// the default.
 func primaryReason(asks []ask, required bool) Reason {
+	for _, planned := range asks {
+		if planned.reason == ReasonUnanalyzable {
+			return ReasonUnanalyzable
+		}
+	}
 	if required {
 		return ReasonRequired
 	}
@@ -355,7 +363,6 @@ func primaryReason(asks []ask, required bool) Reason {
 		ReasonRule:              1,
 		ReasonSensitiveFile:     2,
 		ReasonExternalDirectory: 3,
-		ReasonUnanalyzable:      4,
 	}
 	for _, planned := range asks {
 		if rank[planned.reason] > rank[best] {
@@ -619,20 +626,28 @@ func matchSavedRule(rules []SavedRule, check Check) (SavedRule, bool) {
 	return winner, found
 }
 
-// savedPattern derives the deterministic rule resource for an "always" reply.
-func savedPattern(check Check) (string, bool) {
+// savedPatterns derives the deterministic rule resources for an "always"
+// reply. A tool that knows the command grammar supplies its own patterns;
+// unknown tools and unanalyzable resources never produce one.
+func savedPatterns(check Check) []string {
+	if check.NoSavedPattern || check.ReasonHint == ReasonUnanalyzable {
+		return nil
+	}
+	if len(check.SavedPatterns) > 0 {
+		return append([]string(nil), check.SavedPatterns...)
+	}
 	switch check.Action {
 	case ActionRead, ActionEdit, ActionExternalDirectory, ActionSubagent, ActionSkill:
 		if check.Resource == "" {
-			return "", false
+			return nil
 		}
-		return check.Resource, true
+		return []string{check.Resource}
 	case ActionQuestion:
-		return "*", true
+		return []string{"*"}
 	default:
-		// Shell needs the scanner's deterministic command pattern and is
-		// unavailable until it lands. Unknown tools never produce a pattern.
-		return "", false
+		// Shell patterns are supplied by the scanner; without them "always"
+		// is unavailable.
+		return nil
 	}
 }
 

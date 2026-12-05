@@ -94,6 +94,17 @@ type Env struct {
 	Locks *PathLocks
 	// Attachments stores media a tool produces, such as an image or PDF read.
 	Attachments AttachmentStore
+	// ToolOutputDir is the state directory's tool-output root. A result that
+	// exceeds the inline cap is spilled here; empty disables spilling.
+	ToolOutputDir string
+	// SearchBinDir is prepended to the shell PATH. It holds the pinned
+	// ripgrep; empty means this build has no bundled search binary.
+	SearchBinDir string
+	// ShellPath overrides shell discovery. Empty discovers bash then sh.
+	ShellPath string
+	// AgentID is the running agent profile, exported as ARTEMIS_AGENT. Empty
+	// means the built-in build profile until profiles land.
+	AgentID string
 }
 
 // Attachment reference owners.
@@ -147,6 +158,11 @@ type Options struct {
 	// Attachments stores media a tool produces. Nil makes media reads fail
 	// closed.
 	Attachments AttachmentStore
+	// SearchBinDir is the bundled search directory the daemon verified. Empty
+	// means no bundled ripgrep is available.
+	SearchBinDir string
+	// ShellPath overrides shell discovery.
+	ShellPath string
 }
 
 // Runtime executes tool calls.
@@ -159,6 +175,8 @@ type Runtime struct {
 	tracker     *Tracker
 	locks       *PathLocks
 	attachments AttachmentStore
+	searchBin   string
+	shellPath   string
 }
 
 // NewRuntime returns a runtime with the configured tools.
@@ -176,6 +194,8 @@ func NewRuntime(opts Options) *Runtime {
 		tracker:     NewTracker(),
 		locks:       NewPathLocks(),
 		attachments: opts.Attachments,
+		searchBin:   opts.SearchBinDir,
+		shellPath:   opts.ShellPath,
 	}
 	for _, tool := range opts.Tools {
 		runtime.tools[tool.Name()] = tool
@@ -197,10 +217,9 @@ func NewRuntime(opts Options) *Runtime {
 	return runtime
 }
 
-// Builtins returns the built-in tool set. shell and question land in their
-// own tickets.
+// Builtins returns the built-in tool set. question lands in its own ticket.
 func Builtins() []Tool {
-	return []Tool{&Read{}, &Write{}, &Edit{}}
+	return []Tool{&Read{}, &Write{}, &Edit{}, &Shell{}}
 }
 
 // Definitions returns the advertised tool definitions, sorted by name.
@@ -221,21 +240,25 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	if tool == nil {
 		return nil, newFailure("unknown_tool", fmt.Sprintf("Unknown tool: %s", call.Name))
 	}
-	if env.Tracker == nil || env.Locks == nil || env.Attachments == nil {
-		// Fill defaults on a copy: a caller may share one Env across
-		// concurrent calls.
-		filled := *env
-		if filled.Tracker == nil {
-			filled.Tracker = r.tracker
-		}
-		if filled.Locks == nil {
-			filled.Locks = r.locks
-		}
-		if filled.Attachments == nil {
-			filled.Attachments = r.attachments
-		}
-		env = &filled
+	// Fill defaults on a copy: a caller may share one Env across concurrent
+	// calls.
+	filled := *env
+	if filled.Tracker == nil {
+		filled.Tracker = r.tracker
 	}
+	if filled.Locks == nil {
+		filled.Locks = r.locks
+	}
+	if filled.Attachments == nil {
+		filled.Attachments = r.attachments
+	}
+	if filled.SearchBinDir == "" {
+		filled.SearchBinDir = r.searchBin
+	}
+	if filled.ShellPath == "" {
+		filled.ShellPath = r.shellPath
+	}
+	env = &filled
 	// The call ID is tool-visible so a produced attachment can name its
 	// owner. It is copied, never mutated on a shared Env.
 	withCall := *env

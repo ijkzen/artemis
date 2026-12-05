@@ -544,3 +544,145 @@ func TestAlwaysFailsWhenAnyResourceHasNoPattern(t *testing.T) {
 		t.Fatalf("Authorize: %v", err)
 	}
 }
+
+func TestShellAlwaysSavesTheScannerPattern(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, permission.Config{})
+	check := permission.Check{
+		Action:        permission.ActionShell,
+		Resource:      "git push origin main",
+		Candidates:    []string{"git push origin main"},
+		SavedPatterns: []string{"git push *"},
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- h.gate.Authorize(context.Background(), permission.Request{
+			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "shell",
+			Checks: []permission.Check{check},
+		})
+	}()
+	asked := h.findEvent[*protocol.PermissionAskedData](t)
+	if len(asked.Request.Resources) != 1 {
+		t.Fatalf("resources = %+v, want one", asked.Request.Resources)
+	}
+	patterns := asked.Request.Resources[0].Patterns
+	if len(patterns) != 1 || patterns[0] != "git push *" {
+		t.Fatalf("patterns = %q, want [git push *]", patterns)
+	}
+	if _, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
+		permission.DecisionAlways, "", "dev_1"); err != nil {
+		t.Fatalf("Reply: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Authorize: %v", err)
+	}
+	h.mu.Lock()
+	created := append([]permission.NewRule(nil), h.created...)
+	h.mu.Unlock()
+	if len(created) != 1 || created[0].Action != permission.ActionShell || created[0].Resource != "git push *" {
+		t.Fatalf("created = %+v, want the scanner pattern", created)
+	}
+	// The saved rule covers a later push without asking.
+	next := permission.Check{
+		Action:     permission.ActionShell,
+		Resource:   "git push --force origin main",
+		Candidates: []string{"git push --force origin main"},
+	}
+	if err := h.gate.Authorize(context.Background(), permission.Request{
+		SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_2", Tool: "shell",
+		Checks: []permission.Check{next},
+	}); err != nil {
+		t.Fatalf("Authorize with the saved shell rule: %v", err)
+	}
+}
+
+func TestNoSavedPatternMakesAlwaysUnavailable(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, permission.Config{})
+	done := make(chan error, 1)
+	go func() {
+		done <- h.gate.Authorize(context.Background(), permission.Request{
+			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "shell",
+			Checks: []permission.Check{{
+				Action:         permission.ActionExternalDirectory,
+				Resource:       "*",
+				Candidates:     []string{"*"},
+				ReasonHint:     permission.ReasonExternalDirectory,
+				NoSavedPattern: true,
+			}},
+		})
+	}()
+	asked := h.findEvent[*protocol.PermissionAskedData](t)
+	if patterns := asked.Request.Resources[0].Patterns; len(patterns) != 0 {
+		t.Fatalf("patterns = %q, want none", patterns)
+	}
+	_, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
+		permission.DecisionAlways, "", "dev_1")
+	var unavailable *permission.AlwaysNotAvailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("always error = %v, want AlwaysNotAvailableError", err)
+	}
+	if _, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
+		permission.DecisionOnce, "", "dev_1"); err != nil {
+		t.Fatalf("once Reply: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Authorize: %v", err)
+	}
+}
+
+func TestUnanalyzableRequestReportsItsReason(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, permission.Config{})
+	checks := []permission.Check{
+		{
+			Action:         permission.ActionExternalDirectory,
+			Resource:       "*",
+			Candidates:     []string{"*"},
+			ReasonHint:     permission.ReasonUnanalyzable,
+			NoSavedPattern: true,
+		},
+		{
+			Action:         permission.ActionShell,
+			Resource:       "$CMD --help",
+			Candidates:     []string{"$CMD --help"},
+			ReasonHint:     permission.ReasonUnanalyzable,
+			NoSavedPattern: true,
+		},
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- h.gate.Authorize(context.Background(), permission.Request{
+			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "shell",
+			Checks: checks, Required: true,
+		})
+	}()
+	asked := h.findEvent[*protocol.PermissionAskedData](t)
+	if !asked.Request.Required {
+		t.Error("the request is not required")
+	}
+	if asked.Request.Reason != string(permission.ReasonUnanalyzable) {
+		t.Errorf("reason = %q, want unanalyzable", asked.Request.Reason)
+	}
+	for _, resource := range asked.Request.Resources {
+		if len(resource.Patterns) != 0 {
+			t.Errorf("resource %+v offers a saved pattern", resource)
+		}
+	}
+	_, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
+		permission.DecisionAlways, "", "dev_1")
+	var unavailable *permission.AlwaysNotAvailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("always error = %v, want AlwaysNotAvailableError", err)
+	}
+	if _, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
+		permission.DecisionOnce, "", "dev_1"); err != nil {
+		t.Fatalf("once Reply: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Authorize: %v", err)
+	}
+}

@@ -276,7 +276,7 @@ func TestPromptReadApprovalResultAndFinalText(t *testing.T) {
 	if len(requests) != 2 {
 		t.Fatalf("provider requests = %d, want 2", len(requests))
 	}
-	if len(requests[1].Tools) != 3 {
+	if len(requests[1].Tools) != 4 {
 		t.Errorf("second request tools = %+v", requests[1].Tools)
 	}
 	foundRead := false
@@ -386,7 +386,7 @@ func TestUnknownToolAndInvalidInputAreFedBack(t *testing.T) {
 		fake.Step{
 			Deltas: []string{"Trying tools."},
 			ToolCalls: []provider.ToolCall{
-				{ID: "call_unknown", Name: "shell", Input: `{"command":"ls"}`},
+				{ID: "call_unknown", Name: "does_not_exist", Input: `{}`},
 				{ID: "call_bad", Name: "read", Input: `{"path":123}`},
 			},
 		},
@@ -414,8 +414,8 @@ func TestUnknownToolAndInvalidInputAreFedBack(t *testing.T) {
 		failed := decodeEvent(t, waitEvent(t, events, protocol.EventToolFailed)).(*protocol.ToolFailedData)
 		types[failed.Tool] = failed.Error.Type
 	}
-	if types["shell"] != "unknown_tool" {
-		t.Errorf("shell failure = %q, want unknown_tool", types["shell"])
+	if types["does_not_exist"] != "unknown_tool" {
+		t.Errorf("unknown tool failure = %q, want unknown_tool", types["does_not_exist"])
 	}
 	if types["read"] != "invalid_tool_input" {
 		t.Errorf("read failure = %q, want invalid_tool_input", types["read"])
