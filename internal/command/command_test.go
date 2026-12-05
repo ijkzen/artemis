@@ -8,6 +8,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/command"
 	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/protocol"
 )
 
 type fakeGate struct {
@@ -126,6 +127,47 @@ func TestShellBlockIsPermissionGatedAndReplaced(t *testing.T) {
 	}
 	if got, want := strings.Join(runner.commands, ","), "git ls-files"; got != want {
 		t.Errorf("ran %q, want %q", got, want)
+	}
+}
+
+func TestEveryShellBlockAskCarriesACallID(t *testing.T) {
+	t.Parallel()
+
+	gate := &fakeGate{}
+	runner := &fakeRunner{output: map[string]string{"first": "1", "second": "2"}}
+	if _, err := expand(t, "!`first` !`second`", "", command.Options{
+		Gate: gate, RunShell: runner,
+	}); err != nil {
+		t.Fatalf("Expand: %v", err)
+	}
+	if len(gate.requests) != 2 {
+		t.Fatalf("gate requests = %d, want one per block", len(gate.requests))
+	}
+	seen := map[string]bool{}
+	for _, request := range gate.requests {
+		if !protocol.ValidID(request.ToolCallID) || !strings.HasPrefix(request.ToolCallID, protocol.PrefixToolCall) {
+			t.Errorf("toolCallID = %q, want a call_ ID", request.ToolCallID)
+		}
+		if seen[request.ToolCallID] {
+			t.Errorf("toolCallID %q reused across blocks, want one per block", request.ToolCallID)
+		}
+		seen[request.ToolCallID] = true
+	}
+}
+
+func TestAnExplicitToolCallIDIsPreserved(t *testing.T) {
+	t.Parallel()
+
+	gate := &fakeGate{}
+	runner := &fakeRunner{output: map[string]string{"ok": "ok"}}
+	callID := protocol.NewID(protocol.PrefixToolCall)
+	if _, err := expand(t, "!`ok`", "", command.Options{
+		ToolCallID: callID, Gate: gate, RunShell: runner,
+	}); err != nil {
+		t.Fatalf("Expand: %v", err)
+	}
+	if got := gate.requests[0].ToolCallID; got != callID {
+		t.Errorf("toolCallID = %q, want the caller's %q", got, callID)
 	}
 }
 

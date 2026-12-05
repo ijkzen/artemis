@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/protocol"
 )
 
 // Expansion errors, matched with errors.Is.
@@ -44,9 +45,13 @@ type Options struct {
 	Arguments   string
 	SessionID   string
 	WorkspaceID string
-	ToolCallID  string
-	Gate        Gate
-	RunShell    ShellRunner
+	// ToolCallID names the call a shell block's permission ask belongs to. A
+	// block is not a model tool call, so an empty or invalid value mints a
+	// fresh call_ ID for every block: the wire schema requires the ask to
+	// carry a valid ID.
+	ToolCallID string
+	Gate       Gate
+	RunShell   ShellRunner
 }
 
 // segment is one piece of a parsed template.
@@ -119,10 +124,17 @@ func runBlock(ctx context.Context, shellCommand string, opts Options) (string, e
 	if opts.Gate == nil || opts.RunShell == nil {
 		return "", ErrShellUnavailable
 	}
+	// Every permission ask must name a call with a prefixed ID, and a command
+	// block has no model tool call to borrow one from. Mint one per block so a
+	// client can always list and answer the ask.
+	callID := opts.ToolCallID
+	if !protocol.ValidID(callID) {
+		callID = protocol.NewID(protocol.PrefixToolCall)
+	}
 	if err := opts.Gate.Authorize(ctx, permission.Request{
 		SessionID:   opts.SessionID,
 		WorkspaceID: opts.WorkspaceID,
-		ToolCallID:  opts.ToolCallID,
+		ToolCallID:  callID,
 		Tool:        "command",
 		Checks: []permission.Check{{
 			Action:   permission.ActionShell,

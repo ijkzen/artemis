@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/permission"
@@ -166,6 +167,118 @@ func TestADeniedCommandShellBlockAdmitsNothing(t *testing.T) {
 
 	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "/state"}); err == nil {
 		t.Fatal("Prompt succeeded, want the denied shell block to fail")
+	}
+	synced, err := client.SessionSync(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("SessionSync: %v", err)
+	}
+	if len(synced.Messages) != 0 || len(synced.Inbox) != 0 {
+		t.Errorf("messages = %+v inbox = %+v, want nothing admitted", synced.Messages, synced.Inbox)
+	}
+}
+
+// commandPromptResult carries a prompt admitted in the background.
+type commandPromptResult struct {
+	prompt *protocol.Prompt
+	err    error
+}
+
+// promptInBackground starts a prompt that may block on a permission ask.
+func promptInBackground(ctx context.Context, client *sdk.Client, sessionID protocol.ID, text string) <-chan commandPromptResult {
+	done := make(chan commandPromptResult, 1)
+	go func() {
+		prompt, err := client.Prompt(ctx, sessionID, sdk.PromptRequest{Text: text})
+		done <- commandPromptResult{prompt: prompt, err: err}
+	}()
+	return done
+}
+
+// waitPendingPermission polls the session's pending asks, which is the read
+// that fails when an ask carries a malformed ID.
+func waitPendingPermission(t *testing.T, client *sdk.Client, sessionID protocol.ID) protocol.PermissionRequest {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		pending, err := client.PendingPermissions(context.Background(), sessionID)
+		if err != nil {
+			t.Fatalf("PendingPermissions: %v", err)
+		}
+		if len(pending) > 0 {
+			return pending[0]
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for a pending permission request")
+	return protocol.PermissionRequest{}
+}
+
+func TestACommandShellBlockAskIsListableAndApprovable(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	models := fake.New(fake.Step{Deltas: []string{"ok"}})
+	// The built-in rules ask for every shell command, which is what an
+	// unconfigured server does with a command block.
+	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: models})
+	workspace, session := workspaceAndSession(t, client)
+	writeDefinition(t, workspace.Root, "commands", "state.md",
+		"---\ndescription: Show state\n---\nState: !`printf clean`\n")
+
+	done := promptInBackground(ctx, client, session.ID, "/state")
+	request := waitPendingPermission(t, client, session.ID)
+	if got := string(request.ToolCallID); !protocol.ValidID(got) || !strings.HasPrefix(got, protocol.PrefixToolCall) {
+		t.Fatalf("toolCallID = %q, want a valid call_ ID", got)
+	}
+	if request.Tool != "command" || request.Action != permission.ActionShell {
+		t.Errorf("ask tool = %q action = %q, want command and shell", request.Tool, request.Action)
+	}
+	if len(request.Resources) != 1 || request.Resources[0].Resource != "printf clean" {
+		t.Errorf("resources = %+v, want the block command", request.Resources)
+	}
+	if _, err := client.ReplyPermission(ctx, session.ID, request.ID,
+		sdk.PermissionReply{Decision: protocol.PermissionDecisionOnce}); err != nil {
+		t.Fatalf("ReplyPermission: %v", err)
+	}
+	select {
+	case result := <-done:
+		if result.err != nil {
+			t.Fatalf("Prompt after approval: %v", result.err)
+		}
+		if got, want := result.prompt.Message.Text, "State: clean"; got != want {
+			t.Errorf("admitted text = %q, want %q", got, want)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Prompt did not return after the approval")
+	}
+	waitForTurns(t, models, client, session.ID, 1)
+}
+
+func TestARejectedCommandShellBlockRejectsThePrompt(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	models := fake.New(fake.Step{Deltas: []string{"ok"}})
+	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: models})
+	workspace, session := workspaceAndSession(t, client)
+	writeDefinition(t, workspace.Root, "commands", "state.md",
+		"---\ndescription: Show state\n---\nState: !`printf clean`\n")
+
+	done := promptInBackground(ctx, client, session.ID, "/state")
+	request := waitPendingPermission(t, client, session.ID)
+	if !protocol.ValidID(string(request.ToolCallID)) {
+		t.Fatalf("toolCallID = %q, want a valid ID", request.ToolCallID)
+	}
+	if _, err := client.ReplyPermission(ctx, session.ID, request.ID,
+		sdk.PermissionReply{Decision: protocol.PermissionDecisionReject}); err != nil {
+		t.Fatalf("ReplyPermission: %v", err)
+	}
+	select {
+	case result := <-done:
+		if result.err == nil {
+			t.Fatal("Prompt succeeded, want the rejected block to fail")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Prompt did not return after the rejection")
 	}
 	synced, err := client.SessionSync(ctx, session.ID)
 	if err != nil {

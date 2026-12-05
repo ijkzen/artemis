@@ -98,6 +98,9 @@ func (h *Handler) expandCommandPrompt(ctx context.Context, session *state.Sessio
 		workspaceID:  session.WorkspaceID,
 		agentID:      session.AgentID,
 	}
+	// A block's permission ask needs a valid call_ toolCallID on the wire and
+	// a command block has no model tool call; the command package mints one
+	// per block, so ToolCallID stays unset here.
 	expansion, err := snapshot.ExpandCommand(ctx, id, arguments, commandpkg.Options{
 		SessionID:   session.ID,
 		WorkspaceID: session.WorkspaceID,
