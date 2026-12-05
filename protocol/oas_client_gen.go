@@ -414,6 +414,14 @@ type Invoker interface {
 	//
 	// GET /api/v1/sessions/{id}/permissions
 	ListPendingPermissions(ctx context.Context, params ListPendingPermissionsParams) (*PermissionRequestList, error)
+	// ListPendingQuestions invokes listPendingQuestions operation.
+	//
+	// Returns the session's pending question requests in creation order. Pending questions are
+	// memory-only: a restart drops them and the blocked tool calls fail as `server_restarted`. Errors:
+	// `404 session_not_found`.
+	//
+	// GET /api/v1/sessions/{id}/questions
+	ListPendingQuestions(ctx context.Context, params ListPendingQuestionsParams) (*QuestionList, error)
 	// ListSavedRules invokes listSavedRules operation.
 	//
 	// Returns the workspace's durable `always` rules in creation order. Errors: `404 workspace_not_found`.
@@ -444,6 +452,19 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/permissions/{requestID}/reply
 	ReplyPermission(ctx context.Context, request *PermissionReplyRequest, params ReplyPermissionParams) (*PermissionReply, error)
+	// ReplyQuestion invokes replyQuestion operation.
+	//
+	// Answers a pending question with index-aligned `answers` (one array per prompt) or an explicit Skip
+	// with `dismissed: true`. The first valid reply wins and is broadcast as `question.replied`; a later
+	// reply returns `409 already_replied` with the winning answers in `details`. `answers` shorter than
+	// the prompts are padded with empty arrays; more than one value for a single-select prompt, an answer
+	// set larger than 8 KiB, or a reply larger than 32 KiB returns `400 invalid_answers`.
+	// `dismissed: true` fails the blocked call with `question_dismissed`, and the model continues without
+	// an answer. Errors: `404 session_not_found`, `404 question_not_pending`, `409 already_replied`,
+	// `400 invalid_answers`.
+	//
+	// POST /api/v1/sessions/{id}/questions/{questionID}/reply
+	ReplyQuestion(ctx context.Context, request *QuestionReplyRequest, params ReplyQuestionParams) (*QuestionReply, error)
 	// ResizePTY invokes resizePTY operation.
 	//
 	// Applies a terminal window size over HTTP, not over the WebSocket. Errors: `404 workspace_not_found`,
@@ -3482,6 +3503,110 @@ func (c *Client) sendListPendingPermissions(ctx context.Context, params ListPend
 	return result, nil
 }
 
+// ListPendingQuestions invokes listPendingQuestions operation.
+//
+// Returns the session's pending question requests in creation order. Pending questions are
+// memory-only: a restart drops them and the blocked tool calls fail as `server_restarted`. Errors:
+// `404 session_not_found`.
+//
+// GET /api/v1/sessions/{id}/questions
+func (c *Client) ListPendingQuestions(ctx context.Context, params ListPendingQuestionsParams) (*QuestionList, error) {
+	res, err := c.sendListPendingQuestions(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListPendingQuestions(ctx context.Context, params ListPendingQuestionsParams) (res *QuestionList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listPendingQuestions"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/questions"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListPendingQuestionsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/questions"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListPendingQuestionsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListSavedRules invokes listSavedRules operation.
 //
 // Returns the workspace's durable `always` rules in creation order. Errors: `404 workspace_not_found`.
@@ -3965,6 +4090,140 @@ func (c *Client) sendReplyPermission(ctx context.Context, request *PermissionRep
 
 	stage = "DecodeResponse"
 	result, err := decodeReplyPermissionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ReplyQuestion invokes replyQuestion operation.
+//
+// Answers a pending question with index-aligned `answers` (one array per prompt) or an explicit Skip
+// with `dismissed: true`. The first valid reply wins and is broadcast as `question.replied`; a later
+// reply returns `409 already_replied` with the winning answers in `details`. `answers` shorter than
+// the prompts are padded with empty arrays; more than one value for a single-select prompt, an answer
+// set larger than 8 KiB, or a reply larger than 32 KiB returns `400 invalid_answers`.
+// `dismissed: true` fails the blocked call with `question_dismissed`, and the model continues without
+// an answer. Errors: `404 session_not_found`, `404 question_not_pending`, `409 already_replied`,
+// `400 invalid_answers`.
+//
+// POST /api/v1/sessions/{id}/questions/{questionID}/reply
+func (c *Client) ReplyQuestion(ctx context.Context, request *QuestionReplyRequest, params ReplyQuestionParams) (*QuestionReply, error) {
+	res, err := c.sendReplyQuestion(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendReplyQuestion(ctx context.Context, request *QuestionReplyRequest, params ReplyQuestionParams) (res *QuestionReply, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("replyQuestion"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/questions/{questionID}/reply"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ReplyQuestionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/questions/"
+	{
+		// Encode "questionID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "questionID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.QuestionID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/reply"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeReplyQuestionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeReplyQuestionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

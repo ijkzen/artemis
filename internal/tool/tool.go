@@ -92,9 +92,12 @@ type Env struct {
 	SessionID   string
 	WorkspaceID string
 	// CallID is the server-assigned call_ ID of the call being executed.
-	CallID  string
-	Jail    *pathjail.Jail
-	Tracker *Tracker
+	CallID string
+	// MessageID is the assistant message that emitted the call. A question
+	// request names it.
+	MessageID string
+	Jail      *pathjail.Jail
+	Tracker   *Tracker
 	// Locks serializes write and edit per canonical path.
 	Locks *PathLocks
 	// Attachments stores media a tool produces, such as an image or PDF read.
@@ -109,6 +112,11 @@ type Env struct {
 	ShellPath string
 	// Jobs starts background shell runs. Nil makes a background call fail.
 	Jobs JobStarter
+	// Questions asks the user and blocks. Nil makes a question call fail
+	// closed.
+	Questions QuestionAsker
+	// Todos owns the session todo list. Nil makes a todo call fail closed.
+	Todos TodoStore
 	// AgentID is the running agent profile, exported as ARTEMIS_AGENT. Empty
 	// means the built-in build profile until profiles land.
 	AgentID string
@@ -177,6 +185,11 @@ type Options struct {
 	ShellPath string
 	// Jobs starts background shell runs. Nil makes a background call fail.
 	Jobs JobStarter
+	// Questions asks the user and blocks. Nil makes a question call fail
+	// closed.
+	Questions QuestionAsker
+	// Todos owns the session todo list. Nil makes a todo call fail closed.
+	Todos TodoStore
 }
 
 // Runtime executes tool calls.
@@ -192,6 +205,8 @@ type Runtime struct {
 	searchBin   string
 	shellPath   string
 	jobs        JobStarter
+	questions   QuestionAsker
+	todos       TodoStore
 }
 
 // NewRuntime returns a runtime with the configured tools.
@@ -212,6 +227,8 @@ func NewRuntime(opts Options) *Runtime {
 		searchBin:   opts.SearchBinDir,
 		shellPath:   opts.ShellPath,
 		jobs:        opts.Jobs,
+		questions:   opts.Questions,
+		todos:       opts.Todos,
 	}
 	for _, tool := range opts.Tools {
 		runtime.tools[tool.Name()] = tool
@@ -233,9 +250,9 @@ func NewRuntime(opts Options) *Runtime {
 	return runtime
 }
 
-// Builtins returns the built-in tool set. question lands in its own ticket.
+// Builtins returns the built-in tool set.
 func Builtins() []Tool {
-	return []Tool{&Read{}, &Write{}, &Edit{}, &Shell{}}
+	return []Tool{&Read{}, &Write{}, &Edit{}, &Shell{}, &Question{}, &Todo{}}
 }
 
 // Definitions returns the advertised tool definitions, sorted by name.
@@ -276,6 +293,12 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	}
 	if filled.Jobs == nil {
 		filled.Jobs = r.jobs
+	}
+	if filled.Questions == nil {
+		filled.Questions = r.questions
+	}
+	if filled.Todos == nil {
+		filled.Todos = r.todos
 	}
 	env = &filled
 	// The call ID is tool-visible so a produced attachment can name its

@@ -7,6 +7,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/internal/todo"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -176,12 +177,22 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 		Watermark: current.Watermark,
 		Messages:  make([]protocol.Message, len(current.Messages)),
 		Inbox:     make([]protocol.InboxItem, len(current.Inbox)),
+		Todos:     make([]protocol.TodoItem, len(current.Todos)),
+		Questions: []protocol.Question{},
 	}
 	for i := range current.Messages {
 		sync.Messages[i] = *toMessage(&current.Messages[i])
 	}
 	for i := range current.Inbox {
 		sync.Inbox[i] = *toInboxItem(&current.Inbox[i])
+	}
+	for i, item := range current.Todos {
+		sync.Todos[i] = toTodo(item)
+	}
+	if h.questions != nil {
+		for _, pending := range h.questions.Pending(sessionID) {
+			sync.Questions = append(sync.Questions, toQuestion(pending))
+		}
 	}
 	if current.Execution != nil {
 		sync.Execution = protocol.NewOptExecutionState(*toExecutionState(current.Execution))
@@ -249,6 +260,15 @@ func toInboxItem(item *state.InboxItem) *protocol.InboxItem {
 		out.Source = protocol.NewOptInboxSource(source)
 	}
 	return out
+}
+
+// toTodo converts one projected todo item to the wire shape.
+func toTodo(item todo.Item) protocol.TodoItem {
+	return protocol.TodoItem{
+		ID:      protocol.ID(item.ID),
+		Content: item.Content,
+		Status:  protocol.TodoStatus(item.Status),
+	}
 }
 
 func toExecutionState(execution *state.Execution) *protocol.ExecutionState {

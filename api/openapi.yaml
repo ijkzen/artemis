@@ -532,6 +532,64 @@ paths:
                 $ref: "#/components/schemas/PermissionReply"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/questions:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    get:
+      operationId: listPendingQuestions
+      summary: List pending questions
+      description: |
+        Returns the session's pending question requests in creation order.
+        Pending questions are memory-only: a restart drops them and the blocked
+        tool calls fail as `server_restarted`. Errors: `404 session_not_found`.
+      responses:
+        "200":
+          description: Pending questions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuestionList"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/questions/{questionID}/reply:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+      - name: questionID
+        in: path
+        required: true
+        description: The `qst_` question ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+    post:
+      operationId: replyQuestion
+      summary: Answer a pending question
+      description: |
+        Answers a pending question with index-aligned `answers` (one array per
+        prompt) or an explicit Skip with `dismissed: true`. The first valid
+        reply wins and is broadcast as `question.replied`; a later reply
+        returns `409 already_replied` with the winning answers in `details`.
+        `answers` shorter than the prompts are padded with empty arrays; more
+        than one value for a single-select prompt, an answer set larger than
+        8 KiB, or a reply larger than 32 KiB returns `400 invalid_answers`.
+        `dismissed: true` fails the blocked call with `question_dismissed`, and
+        the model continues without an answer. Errors: `404
+        session_not_found`, `404 question_not_pending`, `409 already_replied`,
+        `400 invalid_answers`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QuestionReplyRequest"
+      responses:
+        "200":
+          description: The winning reply.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuestionReply"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/permissions/saved:
     parameters:
       - name: workspaceID
@@ -1421,6 +1479,177 @@ components:
           $ref: "#/components/schemas/ExecutionState"
         streaming:
           $ref: "#/components/schemas/ActiveMessage"
+        questions:
+          type: array
+          description: The session's pending questions, memory-only, in creation order.
+          items:
+            $ref: "#/components/schemas/Question"
+        todos:
+          type: array
+          description: The session's ordered todo list. Cancelled items remain present.
+          items:
+            $ref: "#/components/schemas/TodoItem"
+    QuestionOption:
+      type: object
+      additionalProperties: true
+      required:
+        - label
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 60
+          description: Short option label, ideally 1-5 words.
+        description:
+          type: string
+          maxLength: 200
+          description: Optional explanation of the option.
+    QuestionPrompt:
+      type: object
+      additionalProperties: true
+      required:
+        - header
+        - question
+        - multiple
+      properties:
+        header:
+          type: string
+          minLength: 1
+          maxLength: 30
+          description: Short label for the prompt.
+        question:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: The question text; markdown is allowed.
+        options:
+          type: array
+          maxItems: 4
+          description: Selectable options. A free-text answer is always available.
+          items:
+            $ref: "#/components/schemas/QuestionOption"
+        multiple:
+          type: boolean
+          description: More than one option may be selected.
+    Question:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - sessionID
+        - workspaceID
+        - callID
+        - messageID
+        - questions
+        - createdAt
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        callID:
+          $ref: "#/components/schemas/ID"
+        messageID:
+          $ref: "#/components/schemas/ID"
+        questions:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuestionPrompt"
+        createdAt:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+    QuestionList:
+      type: object
+      additionalProperties: true
+      required:
+        - questions
+      properties:
+        questions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Question"
+    QuestionReplyRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - answers
+      properties:
+        answers:
+          type: array
+          description: |
+            One array per prompt, in prompt order. A shorter array is padded
+            with empty arrays; an empty array marks an unanswered prompt.
+          items:
+            type: array
+            items:
+              type: string
+        dismissed:
+          type: boolean
+          description: Explicit Skip. The blocked call fails as `question_dismissed`.
+        message:
+          type: string
+          maxLength: 2000
+          description: An optional note carried by a dismissed reply.
+    QuestionReply:
+      type: object
+      additionalProperties: true
+      required:
+        - questionID
+        - sessionID
+        - answers
+        - dismissed
+        - actor
+        - at
+      properties:
+        questionID:
+          $ref: "#/components/schemas/ID"
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        answers:
+          type: array
+          items:
+            type: array
+            items:
+              type: string
+        dismissed:
+          type: boolean
+        message:
+          type: string
+        actor:
+          type: string
+          description: The principal that answered. This build reports `local`.
+        clientID:
+          type: string
+          description: The answering client, when the connection carries one.
+        at:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+    TodoStatus:
+      type: string
+      enum:
+        - pending
+        - in_progress
+        - completed
+        - cancelled
+    TodoItem:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - content
+        - status
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        content:
+          type: string
+          description: The task, described concisely.
+        status:
+          $ref: "#/components/schemas/TodoStatus"
     PermissionEffect:
       type: string
       description: A permission rule's outcome.

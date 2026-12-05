@@ -55,6 +55,7 @@ func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageI
 			r.log.Error("agent: prepare tool environment", "session", sessionID, "error", err)
 			return nil, &turnFailure{code: "internal_error", message: "cannot prepare the session tools"}
 		}
+		env.MessageID = messageID
 	}
 
 	inputs := make([]state.EventInput, len(calls))

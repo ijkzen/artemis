@@ -43,6 +43,7 @@ const (
 	ActionSubagent          = "subagent"
 	ActionSkill             = "skill"
 	ActionQuestion          = "question"
+	ActionTodo              = "todo"
 )
 
 // Reason is why a resource became ask. It travels on the pending request.

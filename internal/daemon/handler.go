@@ -15,6 +15,7 @@ import (
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/pty"
+	"github.com/ijkzen/artemis/internal/question"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
 	"github.com/ijkzen/artemis/internal/version"
@@ -40,6 +41,9 @@ type Handler struct {
 	jobs *jobs.Manager
 	// ptys owns the workspace-owned terminals. Nil reports pty_unsupported.
 	ptys *pty.Manager
+	// questions holds pending model questions. Nil reports none and refuses
+	// replies.
+	questions *question.Broker
 	// searchBinDir and shellPath configure the environment of a new PTY.
 	searchBinDir string
 	shellPath    string
@@ -67,6 +71,11 @@ func WithPTY(opts PTYOptions) HandlerOption {
 		h.searchBinDir = opts.SearchBinDir
 		h.shellPath = opts.ShellPath
 	}
+}
+
+// WithQuestions attaches the pending-question broker.
+func WithQuestions(broker *question.Broker) HandlerOption {
+	return func(h *Handler) { h.questions = broker }
 }
 
 // NewHandler returns the API handler serving meta from GET /meta, sessions

@@ -320,6 +320,17 @@ func (UnimplementedHandler) ListPendingPermissions(ctx context.Context, params L
 	return r, ht.ErrNotImplemented
 }
 
+// ListPendingQuestions implements listPendingQuestions operation.
+//
+// Returns the session's pending question requests in creation order. Pending questions are
+// memory-only: a restart drops them and the blocked tool calls fail as `server_restarted`. Errors:
+// `404 session_not_found`.
+//
+// GET /api/v1/sessions/{id}/questions
+func (UnimplementedHandler) ListPendingQuestions(ctx context.Context, params ListPendingQuestionsParams) (r *QuestionList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ListSavedRules implements listSavedRules operation.
 //
 // Returns the workspace's durable `always` rules in creation order. Errors: `404 workspace_not_found`.
@@ -359,6 +370,22 @@ func (UnimplementedHandler) ListWorkspaces(ctx context.Context, params ListWorks
 //
 // POST /api/v1/sessions/{id}/permissions/{requestID}/reply
 func (UnimplementedHandler) ReplyPermission(ctx context.Context, req *PermissionReplyRequest, params ReplyPermissionParams) (r *PermissionReply, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// ReplyQuestion implements replyQuestion operation.
+//
+// Answers a pending question with index-aligned `answers` (one array per prompt) or an explicit Skip
+// with `dismissed: true`. The first valid reply wins and is broadcast as `question.replied`; a later
+// reply returns `409 already_replied` with the winning answers in `details`. `answers` shorter than
+// the prompts are padded with empty arrays; more than one value for a single-select prompt, an answer
+// set larger than 8 KiB, or a reply larger than 32 KiB returns `400 invalid_answers`.
+// `dismissed: true` fails the blocked call with `question_dismissed`, and the model continues without
+// an answer. Errors: `404 session_not_found`, `404 question_not_pending`, `409 already_replied`,
+// `400 invalid_answers`.
+//
+// POST /api/v1/sessions/{id}/questions/{questionID}/reply
+func (UnimplementedHandler) ReplyQuestion(ctx context.Context, req *QuestionReplyRequest, params ReplyQuestionParams) (r *QuestionReply, _ error) {
 	return r, ht.ErrNotImplemented
 }
 

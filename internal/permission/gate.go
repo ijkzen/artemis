@@ -642,7 +642,7 @@ func savedPatterns(check Check) []string {
 			return nil
 		}
 		return []string{check.Resource}
-	case ActionQuestion:
+	case ActionQuestion, ActionTodo:
 		return []string{"*"}
 	default:
 		// Shell patterns are supplied by the scanner; without them "always"

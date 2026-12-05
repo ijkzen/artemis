@@ -13,6 +13,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/internal/todo"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -335,10 +336,19 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 	var usage *protocol.UsageData
 	var calls []provider.ToolCall
 	request := append([]provider.Message(nil), messages...)
+	reminder := r.todoReminder(ctx, sessionID)
 	attempts := 0
 	for {
+		attempt := request
+		if reminder != "" {
+			// The reminder is transient: it rides this request only and is
+			// rebuilt from the durable projection for the next one. It is
+			// appended at the tail, never into a system prefix.
+			attempt = append(append([]provider.Message(nil), request...),
+				provider.Message{Role: provider.RoleUser, Text: reminder})
+		}
 		stream, err := r.opts.Provider.Stream(ctx, provider.Request{
-			Model: r.opts.Model, Messages: request, Tools: r.toolDefinitions(),
+			Model: r.opts.Model, Messages: attempt, Tools: r.toolDefinitions(),
 		})
 		if err == nil {
 			err = r.readStream(ctx, sessionID, workspaceID, messageID, stream, &text, &usage, &calls)
@@ -503,6 +513,20 @@ func (r *Runtime) endStep(ctx context.Context, sessionID string, step int64) {
 		&protocol.StepEndedData{Step: step})); err != nil {
 		r.log.Error("agent: end step", "session", sessionID, "step", step, "error", err)
 	}
+}
+
+// todoReminder builds the transient todo text appended to a model request. It
+// is never stored: the durable conversation does not contain it, and a later
+// request rebuilds it from the projection.
+func (r *Runtime) todoReminder(ctx context.Context, sessionID string) string {
+	items, err := r.store.ListTodos(ctx, sessionID)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.log.Warn("agent: read todos for reminder", "session", sessionID, "error", err)
+		}
+		return ""
+	}
+	return todo.Reminder(items)
 }
 
 func (r *Runtime) publishDelta(sessionID, workspaceID, messageID, delta string) {

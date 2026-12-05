@@ -63,12 +63,15 @@ type Options struct {
 	// Tools executes model-emitted tool calls. Nil fails every call as
 	// unknown_tool, which is the pre-tool build's behavior.
 	Tools *tool.Runtime
-	// CancelPending ends a session's pending permission asks when its
-	// execution is interrupted or the server shuts down. Nil skips the
-	// cancellation event.
-	CancelPending interface {
-		CancelSession(sessionID, reason string) int
-	}
+	// CancelPending ends a session's pending asks (permission and question)
+	// when its execution is interrupted or the server shuts down.
+	CancelPending []PendingCanceller
+}
+
+// PendingCanceller ends a session's pending asks without a reply. A
+// permission gate and a question broker both implement it.
+type PendingCanceller interface {
+	CancelSession(sessionID, reason string) int
 }
 
 func (o Options) withDefaults() Options {
@@ -200,6 +203,16 @@ func (r *Runtime) Wake(ctx context.Context, sessionID, workspaceID string) {
 	}
 }
 
+// cancelPending ends the session's pending asks through every configured
+// canceller.
+func (r *Runtime) cancelPending(sessionID, reason string) {
+	for _, canceller := range r.opts.CancelPending {
+		if canceller != nil {
+			canceller.CancelSession(sessionID, reason)
+		}
+	}
+}
+
 // Interrupt asks the session's running execution to stop. It reports whether
 // an execution was open; an idle session is left untouched.
 func (r *Runtime) Interrupt(sessionID string) bool {
@@ -211,9 +224,7 @@ func (r *Runtime) Interrupt(sessionID string) bool {
 	}
 	// The default reason is user; shutdown may already have claimed the
 	// execution, and a user stop must not relabel it.
-	if r.opts.CancelPending != nil {
-		r.opts.CancelPending.CancelSession(sessionID, permission.CancelInterrupted)
-	}
+	r.cancelPending(sessionID, permission.CancelInterrupted)
 	execution.cancel()
 	return true
 }
@@ -228,9 +239,7 @@ func (r *Runtime) InterruptWorkspace(workspaceID string) int {
 		if execution.workspaceID != workspaceID {
 			continue
 		}
-		if r.opts.CancelPending != nil {
-			r.opts.CancelPending.CancelSession(sessionID, permission.CancelInterrupted)
-		}
+		r.cancelPending(sessionID, permission.CancelInterrupted)
 		execution.cancel()
 		count++
 	}
@@ -295,9 +304,7 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 	first := !r.closed
 	r.closed = true
 	for sessionID, execution := range r.active {
-		if r.opts.CancelPending != nil {
-			r.opts.CancelPending.CancelSession(sessionID, permission.CancelShutdown)
-		}
+		r.cancelPending(sessionID, permission.CancelShutdown)
 		execution.setReason(protocol.InterruptReasonShutdown)
 		execution.cancel()
 	}

@@ -63,6 +63,19 @@ const (
 	// open call gets exactly one terminal fact, whatever ended it.
 	EventToolFailed = "session.tool.failed"
 
+	// EventQuestionAsked asks the user to answer one or more prompts of a
+	// question tool call. It is transient and memory-only.
+	EventQuestionAsked = "question.asked"
+	// EventQuestionReplied broadcasts the winning answer to every client.
+	EventQuestionReplied = "question.replied"
+	// EventQuestionCancelled ends a pending question without an answer when
+	// the execution is interrupted, the server shuts down, or it times out.
+	EventQuestionCancelled = "question.cancelled"
+
+	// EventTodoUpdated records the session's full ordered todo list after a
+	// todo tool call. It is durable: the todo projection is rebuilt from it.
+	EventTodoUpdated = "session.todo.updated"
+
 	// EventPermissionAsked asks one or more clients to decide a tool call's
 	// pending resources. It is transient and memory-only.
 	EventPermissionAsked = "permission.asked"
@@ -268,6 +281,76 @@ type ToolFailedData struct {
 	DurationMs int64             `json:"durationMs"`
 }
 
+// QuestionOptionData is one selectable option of a question prompt.
+type QuestionOptionData struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// QuestionPromptData is one prompt of a question tool call. A free-text answer
+// is always available; Options may be empty.
+type QuestionPromptData struct {
+	Header   string               `json:"header"`
+	Question string               `json:"question"`
+	Options  []QuestionOptionData `json:"options,omitempty"`
+	Multiple bool                 `json:"multiple,omitempty"`
+}
+
+// QuestionData is one pending question request. It is memory-only; the normal
+// tool call and its result are the only durable trace.
+type QuestionData struct {
+	ID          string               `json:"id"`
+	SessionID   string               `json:"sessionID"`
+	WorkspaceID string               `json:"workspaceID"`
+	CallID      string               `json:"callID"`
+	MessageID   string               `json:"messageID"`
+	Questions   []QuestionPromptData `json:"questions"`
+	CreatedAt   int64                `json:"createdAt"`
+}
+
+// QuestionAskedData is the payload of the transient question.asked event.
+type QuestionAskedData struct {
+	Question QuestionData `json:"question"`
+}
+
+// QuestionRepliedData is the payload of the transient question.replied event.
+// Answers are index-aligned with the questions; an empty array marks an
+// unanswered question. The first valid reply wins and every client receives
+// this fact.
+type QuestionRepliedData struct {
+	QuestionID string     `json:"questionID"`
+	SessionID  string     `json:"sessionID"`
+	Answers    [][]string `json:"answers"`
+	Dismissed  bool       `json:"dismissed"`
+	Message    string     `json:"message,omitempty"`
+	Actor      string     `json:"actor"`
+	ClientID   string     `json:"clientID,omitempty"`
+	At         int64      `json:"at"`
+}
+
+// QuestionCancelledData is the payload of the transient
+// question.cancelled event.
+type QuestionCancelledData struct {
+	QuestionID string `json:"questionID"`
+	SessionID  string `json:"sessionID"`
+	Reason     string `json:"reason"`
+	At         int64  `json:"at"`
+}
+
+// TodoItemData is one item of the session todo list. Position is the item's
+// index in the ordered list the event carries.
+type TodoItemData struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
+	Status  string `json:"status"`
+}
+
+// TodoUpdatedData is the payload of session.todo.updated. It carries the full
+// ordered list, so a projection replaces the session's rows with it.
+type TodoUpdatedData struct {
+	Todos []TodoItemData `json:"todos"`
+}
+
 // PermissionResourceData is one resource a pending permission request asks
 // about.
 type PermissionResourceData struct {
@@ -363,6 +446,10 @@ func (*StepEndedData) eventData()            {}
 func (*ToolCalledData) eventData()           {}
 func (*ToolSuccessData) eventData()          {}
 func (*ToolFailedData) eventData()           {}
+func (*QuestionAskedData) eventData()        {}
+func (*QuestionRepliedData) eventData()      {}
+func (*QuestionCancelledData) eventData()    {}
+func (*TodoUpdatedData) eventData()          {}
 func (*PermissionAskedData) eventData()      {}
 func (*PermissionRepliedData) eventData()    {}
 func (*PermissionCancelledData) eventData()  {}
@@ -402,6 +489,10 @@ var latestVersions = map[string]int64{
 	EventToolCalled:           EventVersion1,
 	EventToolSuccess:          EventVersion1,
 	EventToolFailed:           EventVersion1,
+	EventQuestionAsked:        EventVersion1,
+	EventQuestionReplied:      EventVersion1,
+	EventQuestionCancelled:    EventVersion1,
+	EventTodoUpdated:          EventVersion1,
 	EventPermissionAsked:      EventVersion1,
 	EventPermissionReplied:    EventVersion1,
 	EventPermissionCancelled:  EventVersion1,
@@ -468,6 +559,14 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &ToolSuccessData{}
 	case EventToolFailed:
 		target = &ToolFailedData{}
+	case EventQuestionAsked:
+		target = &QuestionAskedData{}
+	case EventQuestionReplied:
+		target = &QuestionRepliedData{}
+	case EventQuestionCancelled:
+		target = &QuestionCancelledData{}
+	case EventTodoUpdated:
+		target = &TodoUpdatedData{}
 	case EventPermissionAsked:
 		target = &PermissionAskedData{}
 	case EventPermissionReplied:

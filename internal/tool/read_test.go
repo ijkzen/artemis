@@ -511,18 +511,33 @@ func TestDefinitionsAreSortedAndDescribeEveryTool(t *testing.T) {
 
 	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
 	definitions := runtime.Definitions()
-	if len(definitions) != 4 {
+	if len(definitions) != 6 {
 		t.Fatalf("definitions = %+v", definitions)
 	}
-	names := []string{definitions[0].Name, definitions[1].Name, definitions[2].Name, definitions[3].Name}
-	if names[0] != "edit" || names[1] != "read" || names[2] != "shell" || names[3] != "write" {
-		t.Errorf("names = %v, want edit, read, shell, write", names)
+	names := make([]string, len(definitions))
+	for i, definition := range definitions {
+		names[i] = definition.Name
 	}
-	if !strings.Contains(definitions[1].Description, "line-number") {
-		t.Errorf("read description = %q", definitions[1].Description)
+	want := []string{"edit", "question", "read", "shell", "todo", "write"}
+	for i, name := range want {
+		if names[i] != name {
+			t.Errorf("names = %v, want %v", names, want)
+			break
+		}
 	}
-	if !strings.Contains(definitions[3].Description, "read in this session") {
-		t.Errorf("write description = %q", definitions[3].Description)
+	description := func(name string) string {
+		for _, definition := range definitions {
+			if definition.Name == name {
+				return definition.Description
+			}
+		}
+		return ""
+	}
+	if !strings.Contains(description("read"), "line-number") {
+		t.Errorf("read description = %q", description("read"))
+	}
+	if !strings.Contains(description("write"), "read in this session") {
+		t.Errorf("write description = %q", description("write"))
 	}
 }
 

@@ -529,7 +529,7 @@ Endpoints:
 - `POST /api/v1/sessions/{id}/questions/{questionID}/reply` with
   `{answers: string[][], dismissed?: boolean, message?: string}`. Actor and client come from the
   token and connection.
-- First valid reply wins; a later reply returns `409 already_answered` with the winning answers.
+- First valid reply wins; a later reply returns `409 already_replied` with the winning answers.
   An unknown/expired request returns `404 question_not_pending`.
 - `answers` shorter than `questions` is padded with empty arrays; a non-array entry or a
   non-string value returns `400 invalid_answers`.
@@ -558,7 +558,7 @@ The question sheet (#15 §5, #16) renders, for each prompt: the header as a labe
 markdown, single-select or multi-select option rows with label and description, a
 `(Recommended)` badge when present, and a free-text field. With more than one question the sheet
 shows a step/tab per question and a count. Submit returns the index-aligned answers; Skip sends
-`dismissed: true`; `409 already_answered` applies the winning answers with a "Handled on another
+`dismissed: true`; `409 already_replied` applies the winning answers with a "Handled on another
 device" toast. Answers appear in the transcript as a tool result. The pending chip counts
 questions separately from approvals (#15 §5).
 
@@ -642,7 +642,7 @@ a policy denial is `policy_denied` and never produces a request (#10 §6). The a
   `POST /api/v1/sessions/{id}/questions/{questionID}/reply`; the existing job list/cancel
   endpoints return the §5.5 fields.
 - Inbox `source` types: add `{type: "job", jobID}`.
-- HTTP error codes: `question_not_pending` (404), `already_answered` (409), `invalid_answers`
+- HTTP error codes: `question_not_pending` (404), `already_replied` (409), `invalid_answers`
   (400), plus `429 job_limit` already in #8.
 - The media `file` content part uses `attachmentID` (the #22 shape), not an inline data URL;
   provider lowering resolves it.

@@ -4858,6 +4858,451 @@ func (s *PromptRequest) SetAttachments(val []AttachmentRef) {
 	s.Attachments = val
 }
 
+// Ref: #/components/schemas/Question
+type Question struct {
+	ID          ID               `json:"id"`
+	SessionID   ID               `json:"sessionID"`
+	WorkspaceID ID               `json:"workspaceID"`
+	CallID      ID               `json:"callID"`
+	MessageID   ID               `json:"messageID"`
+	Questions   []QuestionPrompt `json:"questions"`
+	// Unix milliseconds.
+	CreatedAt       int64 `json:"createdAt"`
+	AdditionalProps QuestionAdditional
+}
+
+// GetID returns the value of ID.
+func (s *Question) GetID() ID {
+	return s.ID
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *Question) GetSessionID() ID {
+	return s.SessionID
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *Question) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetCallID returns the value of CallID.
+func (s *Question) GetCallID() ID {
+	return s.CallID
+}
+
+// GetMessageID returns the value of MessageID.
+func (s *Question) GetMessageID() ID {
+	return s.MessageID
+}
+
+// GetQuestions returns the value of Questions.
+func (s *Question) GetQuestions() []QuestionPrompt {
+	return s.Questions
+}
+
+// GetCreatedAt returns the value of CreatedAt.
+func (s *Question) GetCreatedAt() int64 {
+	return s.CreatedAt
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Question) GetAdditionalProps() QuestionAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *Question) SetID(val ID) {
+	s.ID = val
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *Question) SetSessionID(val ID) {
+	s.SessionID = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *Question) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetCallID sets the value of CallID.
+func (s *Question) SetCallID(val ID) {
+	s.CallID = val
+}
+
+// SetMessageID sets the value of MessageID.
+func (s *Question) SetMessageID(val ID) {
+	s.MessageID = val
+}
+
+// SetQuestions sets the value of Questions.
+func (s *Question) SetQuestions(val []QuestionPrompt) {
+	s.Questions = val
+}
+
+// SetCreatedAt sets the value of CreatedAt.
+func (s *Question) SetCreatedAt(val int64) {
+	s.CreatedAt = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Question) SetAdditionalProps(val QuestionAdditional) {
+	s.AdditionalProps = val
+}
+
+type QuestionAdditional map[string]jx.Raw
+
+func (s *QuestionAdditional) init() QuestionAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/QuestionList
+type QuestionList struct {
+	Questions       []Question `json:"questions"`
+	AdditionalProps QuestionListAdditional
+}
+
+// GetQuestions returns the value of Questions.
+func (s *QuestionList) GetQuestions() []Question {
+	return s.Questions
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *QuestionList) GetAdditionalProps() QuestionListAdditional {
+	return s.AdditionalProps
+}
+
+// SetQuestions sets the value of Questions.
+func (s *QuestionList) SetQuestions(val []Question) {
+	s.Questions = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *QuestionList) SetAdditionalProps(val QuestionListAdditional) {
+	s.AdditionalProps = val
+}
+
+type QuestionListAdditional map[string]jx.Raw
+
+func (s *QuestionListAdditional) init() QuestionListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/QuestionOption
+type QuestionOption struct {
+	// Short option label, ideally 1-5 words.
+	Label string `json:"label"`
+	// Optional explanation of the option.
+	Description     OptString `json:"description"`
+	AdditionalProps QuestionOptionAdditional
+}
+
+// GetLabel returns the value of Label.
+func (s *QuestionOption) GetLabel() string {
+	return s.Label
+}
+
+// GetDescription returns the value of Description.
+func (s *QuestionOption) GetDescription() OptString {
+	return s.Description
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *QuestionOption) GetAdditionalProps() QuestionOptionAdditional {
+	return s.AdditionalProps
+}
+
+// SetLabel sets the value of Label.
+func (s *QuestionOption) SetLabel(val string) {
+	s.Label = val
+}
+
+// SetDescription sets the value of Description.
+func (s *QuestionOption) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *QuestionOption) SetAdditionalProps(val QuestionOptionAdditional) {
+	s.AdditionalProps = val
+}
+
+type QuestionOptionAdditional map[string]jx.Raw
+
+func (s *QuestionOptionAdditional) init() QuestionOptionAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/QuestionPrompt
+type QuestionPrompt struct {
+	// Short label for the prompt.
+	Header string `json:"header"`
+	// The question text; markdown is allowed.
+	Question string `json:"question"`
+	// Selectable options. A free-text answer is always available.
+	Options []QuestionOption `json:"options"`
+	// More than one option may be selected.
+	Multiple        bool `json:"multiple"`
+	AdditionalProps QuestionPromptAdditional
+}
+
+// GetHeader returns the value of Header.
+func (s *QuestionPrompt) GetHeader() string {
+	return s.Header
+}
+
+// GetQuestion returns the value of Question.
+func (s *QuestionPrompt) GetQuestion() string {
+	return s.Question
+}
+
+// GetOptions returns the value of Options.
+func (s *QuestionPrompt) GetOptions() []QuestionOption {
+	return s.Options
+}
+
+// GetMultiple returns the value of Multiple.
+func (s *QuestionPrompt) GetMultiple() bool {
+	return s.Multiple
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *QuestionPrompt) GetAdditionalProps() QuestionPromptAdditional {
+	return s.AdditionalProps
+}
+
+// SetHeader sets the value of Header.
+func (s *QuestionPrompt) SetHeader(val string) {
+	s.Header = val
+}
+
+// SetQuestion sets the value of Question.
+func (s *QuestionPrompt) SetQuestion(val string) {
+	s.Question = val
+}
+
+// SetOptions sets the value of Options.
+func (s *QuestionPrompt) SetOptions(val []QuestionOption) {
+	s.Options = val
+}
+
+// SetMultiple sets the value of Multiple.
+func (s *QuestionPrompt) SetMultiple(val bool) {
+	s.Multiple = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *QuestionPrompt) SetAdditionalProps(val QuestionPromptAdditional) {
+	s.AdditionalProps = val
+}
+
+type QuestionPromptAdditional map[string]jx.Raw
+
+func (s *QuestionPromptAdditional) init() QuestionPromptAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/QuestionReply
+type QuestionReply struct {
+	QuestionID ID         `json:"questionID"`
+	SessionID  ID         `json:"sessionID"`
+	Answers    [][]string `json:"answers"`
+	Dismissed  bool       `json:"dismissed"`
+	Message    OptString  `json:"message"`
+	// The principal that answered. This build reports `local`.
+	Actor string `json:"actor"`
+	// The answering client, when the connection carries one.
+	ClientID OptString `json:"clientID"`
+	// Unix milliseconds.
+	At              int64 `json:"at"`
+	AdditionalProps QuestionReplyAdditional
+}
+
+// GetQuestionID returns the value of QuestionID.
+func (s *QuestionReply) GetQuestionID() ID {
+	return s.QuestionID
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *QuestionReply) GetSessionID() ID {
+	return s.SessionID
+}
+
+// GetAnswers returns the value of Answers.
+func (s *QuestionReply) GetAnswers() [][]string {
+	return s.Answers
+}
+
+// GetDismissed returns the value of Dismissed.
+func (s *QuestionReply) GetDismissed() bool {
+	return s.Dismissed
+}
+
+// GetMessage returns the value of Message.
+func (s *QuestionReply) GetMessage() OptString {
+	return s.Message
+}
+
+// GetActor returns the value of Actor.
+func (s *QuestionReply) GetActor() string {
+	return s.Actor
+}
+
+// GetClientID returns the value of ClientID.
+func (s *QuestionReply) GetClientID() OptString {
+	return s.ClientID
+}
+
+// GetAt returns the value of At.
+func (s *QuestionReply) GetAt() int64 {
+	return s.At
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *QuestionReply) GetAdditionalProps() QuestionReplyAdditional {
+	return s.AdditionalProps
+}
+
+// SetQuestionID sets the value of QuestionID.
+func (s *QuestionReply) SetQuestionID(val ID) {
+	s.QuestionID = val
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *QuestionReply) SetSessionID(val ID) {
+	s.SessionID = val
+}
+
+// SetAnswers sets the value of Answers.
+func (s *QuestionReply) SetAnswers(val [][]string) {
+	s.Answers = val
+}
+
+// SetDismissed sets the value of Dismissed.
+func (s *QuestionReply) SetDismissed(val bool) {
+	s.Dismissed = val
+}
+
+// SetMessage sets the value of Message.
+func (s *QuestionReply) SetMessage(val OptString) {
+	s.Message = val
+}
+
+// SetActor sets the value of Actor.
+func (s *QuestionReply) SetActor(val string) {
+	s.Actor = val
+}
+
+// SetClientID sets the value of ClientID.
+func (s *QuestionReply) SetClientID(val OptString) {
+	s.ClientID = val
+}
+
+// SetAt sets the value of At.
+func (s *QuestionReply) SetAt(val int64) {
+	s.At = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *QuestionReply) SetAdditionalProps(val QuestionReplyAdditional) {
+	s.AdditionalProps = val
+}
+
+type QuestionReplyAdditional map[string]jx.Raw
+
+func (s *QuestionReplyAdditional) init() QuestionReplyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/QuestionReplyRequest
+type QuestionReplyRequest struct {
+	// One array per prompt, in prompt order. A shorter array is padded with empty arrays; an empty array
+	// marks an unanswered prompt.
+	Answers [][]string `json:"answers"`
+	// Explicit Skip. The blocked call fails as `question_dismissed`.
+	Dismissed OptBool `json:"dismissed"`
+	// An optional note carried by a dismissed reply.
+	Message         OptString `json:"message"`
+	AdditionalProps QuestionReplyRequestAdditional
+}
+
+// GetAnswers returns the value of Answers.
+func (s *QuestionReplyRequest) GetAnswers() [][]string {
+	return s.Answers
+}
+
+// GetDismissed returns the value of Dismissed.
+func (s *QuestionReplyRequest) GetDismissed() OptBool {
+	return s.Dismissed
+}
+
+// GetMessage returns the value of Message.
+func (s *QuestionReplyRequest) GetMessage() OptString {
+	return s.Message
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *QuestionReplyRequest) GetAdditionalProps() QuestionReplyRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetAnswers sets the value of Answers.
+func (s *QuestionReplyRequest) SetAnswers(val [][]string) {
+	s.Answers = val
+}
+
+// SetDismissed sets the value of Dismissed.
+func (s *QuestionReplyRequest) SetDismissed(val OptBool) {
+	s.Dismissed = val
+}
+
+// SetMessage sets the value of Message.
+func (s *QuestionReplyRequest) SetMessage(val OptString) {
+	s.Message = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *QuestionReplyRequest) SetAdditionalProps(val QuestionReplyRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type QuestionReplyRequestAdditional map[string]jx.Raw
+
+func (s *QuestionReplyRequestAdditional) init() QuestionReplyRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // ResizePTYNoContent is response for ResizePTY operation.
 type ResizePTYNoContent struct{}
 
@@ -5283,9 +5728,13 @@ type SessionSync struct {
 	// Every message in the session, oldest first.
 	Messages []Message `json:"messages"`
 	// Pending and delivering inbox items, oldest first.
-	Inbox           []InboxItem       `json:"inbox"`
-	Execution       OptExecutionState `json:"execution"`
-	Streaming       OptActiveMessage  `json:"streaming"`
+	Inbox     []InboxItem       `json:"inbox"`
+	Execution OptExecutionState `json:"execution"`
+	Streaming OptActiveMessage  `json:"streaming"`
+	// The session's pending questions, memory-only, in creation order.
+	Questions []Question `json:"questions"`
+	// The session's ordered todo list. Cancelled items remain present.
+	Todos           []TodoItem `json:"todos"`
 	AdditionalProps SessionSyncAdditional
 }
 
@@ -5317,6 +5766,16 @@ func (s *SessionSync) GetExecution() OptExecutionState {
 // GetStreaming returns the value of Streaming.
 func (s *SessionSync) GetStreaming() OptActiveMessage {
 	return s.Streaming
+}
+
+// GetQuestions returns the value of Questions.
+func (s *SessionSync) GetQuestions() []Question {
+	return s.Questions
+}
+
+// GetTodos returns the value of Todos.
+func (s *SessionSync) GetTodos() []TodoItem {
+	return s.Todos
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -5354,6 +5813,16 @@ func (s *SessionSync) SetStreaming(val OptActiveMessage) {
 	s.Streaming = val
 }
 
+// SetQuestions sets the value of Questions.
+func (s *SessionSync) SetQuestions(val []Question) {
+	s.Questions = val
+}
+
+// SetTodos sets the value of Todos.
+func (s *SessionSync) SetTodos(val []TodoItem) {
+	s.Todos = val
+}
+
 // SetAdditionalProps sets the value of AdditionalProps.
 func (s *SessionSync) SetAdditionalProps(val SessionSyncAdditional) {
 	s.AdditionalProps = val
@@ -5368,6 +5837,122 @@ func (s *SessionSyncAdditional) init() SessionSyncAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/TodoItem
+type TodoItem struct {
+	ID ID `json:"id"`
+	// The task, described concisely.
+	Content         string     `json:"content"`
+	Status          TodoStatus `json:"status"`
+	AdditionalProps TodoItemAdditional
+}
+
+// GetID returns the value of ID.
+func (s *TodoItem) GetID() ID {
+	return s.ID
+}
+
+// GetContent returns the value of Content.
+func (s *TodoItem) GetContent() string {
+	return s.Content
+}
+
+// GetStatus returns the value of Status.
+func (s *TodoItem) GetStatus() TodoStatus {
+	return s.Status
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *TodoItem) GetAdditionalProps() TodoItemAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *TodoItem) SetID(val ID) {
+	s.ID = val
+}
+
+// SetContent sets the value of Content.
+func (s *TodoItem) SetContent(val string) {
+	s.Content = val
+}
+
+// SetStatus sets the value of Status.
+func (s *TodoItem) SetStatus(val TodoStatus) {
+	s.Status = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *TodoItem) SetAdditionalProps(val TodoItemAdditional) {
+	s.AdditionalProps = val
+}
+
+type TodoItemAdditional map[string]jx.Raw
+
+func (s *TodoItemAdditional) init() TodoItemAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/TodoStatus
+type TodoStatus string
+
+const (
+	TodoStatusPending    TodoStatus = "pending"
+	TodoStatusInProgress TodoStatus = "in_progress"
+	TodoStatusCompleted  TodoStatus = "completed"
+	TodoStatusCancelled  TodoStatus = "cancelled"
+)
+
+// AllValues returns all TodoStatus values.
+func (TodoStatus) AllValues() []TodoStatus {
+	return []TodoStatus{
+		TodoStatusPending,
+		TodoStatusInProgress,
+		TodoStatusCompleted,
+		TodoStatusCancelled,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s TodoStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case TodoStatusPending:
+		return []byte(s), nil
+	case TodoStatusInProgress:
+		return []byte(s), nil
+	case TodoStatusCompleted:
+		return []byte(s), nil
+	case TodoStatusCancelled:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *TodoStatus) UnmarshalText(data []byte) error {
+	switch TodoStatus(data) {
+	case TodoStatusPending:
+		*s = TodoStatusPending
+		return nil
+	case TodoStatusInProgress:
+		*s = TodoStatusInProgress
+		return nil
+	case TodoStatusCompleted:
+		*s = TodoStatusCompleted
+		return nil
+	case TodoStatusCancelled:
+		*s = TodoStatusCancelled
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/UpdateSavedRuleRequest

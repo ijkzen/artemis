@@ -46,7 +46,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Provider metadata**: Opaque provider-owned data attached to reasoning or tool-call content so a later request can replay it. It is preserved but never interpreted by clients.
 - **Reasoning replay**: Resending provider-specific reasoning artifacts, such as thinking signatures or encrypted reasoning, on a later request when the same model is still selected.
 - **Usage**: The normalized token counts and cost a provider reports for one request, including cached and reasoning tokens.
-- **Permission action**: The kind of operation a permission rule governs: `read`, `edit`, `shell`, `external_directory`, `subagent`, `skill`, `question`, an MCP tool, or an MCP resource operation.
+- **Permission action**: The kind of operation a permission rule governs: `read`, `edit`, `shell`, `external_directory`, `subagent`, `skill`, `question`, `todo`, an MCP tool, or an MCP resource operation.
 - **Permission resource**: The normalized value a permission rule matches — a path, a shell command, an agent or skill ID, an MCP tool name, or an MCP resource URI.
 - **Permission rule**: An ordered `{action, resource, effect}` statement. The last matching rule wins; an action no rule matches asks by default.
 - **Tighten-only rule**: A permission or policy rule contributed by project config. It may ask or deny, but never allow, so a repository cannot widen authority.

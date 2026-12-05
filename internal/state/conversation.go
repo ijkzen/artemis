@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/ijkzen/artemis/internal/todo"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -82,12 +83,14 @@ type Execution struct {
 }
 
 // SessionState is one consistent sync read: the session, its messages, its
-// open inbox, its latest execution, and the watermark its state is valid to.
+// open inbox, its todo list, its latest execution, and the watermark its state
+// is valid to.
 type SessionState struct {
 	Session   *Session
 	Watermark int64
 	Messages  []Message
 	Inbox     []InboxItem
+	Todos     []todo.Item
 	Execution *Execution
 }
 
@@ -459,6 +462,11 @@ func (s *Store) SessionState(ctx context.Context, sessionID string) (*SessionSta
 	}
 	out.Inbox, err = scanInboxItems(inboxRows)
 	_ = inboxRows.Close()
+	if err != nil {
+		return nil, err
+	}
+
+	out.Todos, err = listTodos(ctx, tx, sessionID)
 	if err != nil {
 		return nil, err
 	}

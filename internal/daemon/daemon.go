@@ -22,6 +22,7 @@ import (
 	"github.com/ijkzen/artemis/internal/media"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/pty"
+	"github.com/ijkzen/artemis/internal/question"
 	"github.com/ijkzen/artemis/internal/searchbin"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
@@ -86,6 +87,9 @@ type Options struct {
 	// PTY bounds workspace terminals. The zero value uses the documented
 	// defaults.
 	PTY pty.Limits
+	// QuestionTimeout bounds how long a question waits for an answer. Zero
+	// disables the timeout until configuration loading lands.
+	QuestionTimeout time.Duration
 }
 
 // Server is one running daemon instance.
@@ -222,6 +226,11 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		},
 	})
 	ptyManager := pty.New(pty.Options{Limits: opts.PTY, Logger: logger})
+	questions := question.NewBroker(question.Options{
+		Logger:  logger,
+		Publish: publish,
+		Timeout: opts.QuestionTimeout,
+	})
 	gate := permission.NewGate(permission.Options{
 		Config:  opts.Permissions,
 		Logger:  logger,
@@ -262,12 +271,14 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		Attachments:  attachmentStore{store: store},
 		SearchBinDir: searchBinDir,
 		Jobs:         jobsManager,
+		Questions:    questions,
+		Todos:        store,
 	})
 
 	agentOpts := opts.Agent
 	agentOpts.Logger = logger
 	agentOpts.Tools = tools
-	agentOpts.CancelPending = gate
+	agentOpts.CancelPending = []agent.PendingCanceller{gate, questions}
 	runtime = agent.New(store, agentOpts)
 
 	capabilities := []string{
@@ -276,7 +287,8 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		protocol.CapabilityPTY,
 	}
 	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
-		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir})))
+		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
+		WithQuestions(questions)))
 	if err != nil {
 		return nil, fmt.Errorf("daemon: build API handler: %w", err)
 	}

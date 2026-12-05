@@ -143,6 +143,20 @@ func encodeReplyPermissionRequest(
 	return nil
 }
 
+func encodeReplyQuestionRequest(
+	req *QuestionReplyRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeResizePTYRequest(
 	req *ResizePTYRequest,
 	r *http.Request,
