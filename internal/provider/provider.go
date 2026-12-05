@@ -73,6 +73,10 @@ type ToolDefinition struct {
 type Request struct {
 	// Model is the resolved model reference.
 	Model string
+	// System is the static system prefix pinned for the turn. It carries the
+	// agent prompt, instructions, MCP guidance, skill catalog, and environment;
+	// skill bodies and command expansions never enter it.
+	System string
 	// Messages is the conversation, oldest first.
 	Messages []Message
 	// Tools are the tool definitions the model may call, sorted by name.

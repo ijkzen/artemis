@@ -289,3 +289,10 @@ func hasSubstitution(text string) bool {
 		strings.Contains(text, "{file:") ||
 		strings.Contains(text, "${")
 }
+
+// ParseDocument decodes one JSONC document into a generic tree. Definitions
+// and other JSONC files outside configuration use it so the comment and
+// trailing-comma rules stay in one place.
+func ParseDocument(data []byte) (map[string]any, error) {
+	return parseDocument(data)
+}

@@ -166,3 +166,27 @@ func isPathAction(action string) bool {
 		return false
 	}
 }
+
+// WhollyDenied reports whether action is denied for every resource. It is a
+// conservative check for hiding a tool: a later allow or ask for any resource
+// means a call can still proceed (or be decided), so the tool stays visible.
+func (e *Evaluator) WhollyDenied(action string) bool {
+	denied := false
+	for _, layer := range e.layers {
+		for i := range layer {
+			rule := &layer[i]
+			if rule.Action != ActionAll && rule.Action != action {
+				continue
+			}
+			switch {
+			case rule.Effect == Deny && rule.Resource == "*":
+				denied = true
+			case rule.Effect != Deny:
+				// A later allow or ask for any resource means the action is
+				// not denied wholesale.
+				denied = false
+			}
+		}
+	}
+	return denied
+}

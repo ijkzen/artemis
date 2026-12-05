@@ -256,3 +256,13 @@ func readOnlyShellRules() []Rule {
 	}
 	return rules
 }
+
+// ReadOnlyShellRules returns a copy of the built-in read-only shell allowlist.
+// A read-only agent profile layers it after its own shell deny, so the profile
+// keeps exactly the commands its base layer already allowed.
+func ReadOnlyShellRules() []Rule {
+	rules := readOnlyShellRules()
+	out := make([]Rule, len(rules))
+	copy(out, rules)
+	return out
+}

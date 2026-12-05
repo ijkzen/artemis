@@ -120,6 +120,9 @@ type Env struct {
 	Todos TodoStore
 	// Subagents starts child sessions. Nil makes a subagent call fail closed.
 	Subagents SubagentStarter
+	// Skills resolves and activates the session's permitted skills. Nil makes
+	// a skill call fail closed.
+	Skills SkillStore
 	// AgentID is the running agent profile, exported as ARTEMIS_AGENT. Empty
 	// means the built-in build profile until profiles land.
 	AgentID string
@@ -255,7 +258,7 @@ func NewRuntime(opts Options) *Runtime {
 
 // Builtins returns the built-in tool set.
 func Builtins() []Tool {
-	return []Tool{&Read{}, &Write{}, &Edit{}, &Shell{}, &Question{}, &Todo{}, &Subagent{}}
+	return []Tool{&Read{}, &Write{}, &Edit{}, &Shell{}, &Question{}, &Todo{}, &Subagent{}, &Skill{}}
 }
 
 // Definitions returns the advertised tool definitions, sorted by name.

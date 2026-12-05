@@ -686,3 +686,38 @@ func TestUnanalyzableRequestReportsItsReason(t *testing.T) {
 		t.Fatalf("Authorize: %v", err)
 	}
 }
+
+func TestWhollyDeniedOnlyForAUniversalDeny(t *testing.T) {
+	t.Parallel()
+
+	evaluator := permission.NewEvaluator(permission.Config{
+		Agent: []permission.Rule{
+			{Action: permission.ActionEdit, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+			{Action: permission.ActionShell, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+			{Action: permission.ActionShell, Resource: "pwd", Effect: permission.Allow, Layer: permission.LayerAgent},
+			{Action: permission.ActionAll, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+		},
+	})
+	// The last universal deny covers every action, including the one a later
+	// specific allow names, because last-match-wins applies per resource.
+	if !evaluator.WhollyDenied(permission.ActionRead) {
+		t.Error("read is not wholly denied, want the universal agent deny")
+	}
+
+	scoped := permission.NewEvaluator(permission.Config{
+		Agent: []permission.Rule{
+			{Action: permission.ActionEdit, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+			{Action: permission.ActionShell, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+			{Action: permission.ActionShell, Resource: "pwd", Effect: permission.Allow, Layer: permission.LayerAgent},
+		},
+	})
+	if !scoped.WhollyDenied(permission.ActionEdit) {
+		t.Error("edit is not wholly denied, want the universal edit deny")
+	}
+	if scoped.WhollyDenied(permission.ActionShell) {
+		t.Error("shell is wholly denied, want the read-only allow to keep it visible")
+	}
+	if scoped.WhollyDenied(permission.ActionRead) {
+		t.Error("read is wholly denied, want the default allow")
+	}
+}

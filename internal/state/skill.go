@@ -17,9 +17,9 @@ type SessionSkill struct {
 	ActivatedMs int64
 }
 
-// skillProjections registers the durable skill activation shape. The skill
-// loading and the activation tool land with #50; this projection exists so a
-// revert can truncate activations at its boundary.
+// skillProjections registers the durable skill activation shape, so a rebuild
+// restores the active set and a revert can truncate activations at its
+// boundary.
 var skillProjections = map[eventKey]projection{
 	{protocol.EventSessionSkillActivated, protocol.EventVersion1}: {apply: projectSessionSkillActivated},
 }

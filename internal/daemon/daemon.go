@@ -19,6 +19,7 @@ import (
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/auth"
 	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/media"
@@ -26,6 +27,7 @@ import (
 	"github.com/ijkzen/artemis/internal/pty"
 	"github.com/ijkzen/artemis/internal/question"
 	"github.com/ijkzen/artemis/internal/retention"
+	"github.com/ijkzen/artemis/internal/safeurl"
 	"github.com/ijkzen/artemis/internal/searchbin"
 	"github.com/ijkzen/artemis/internal/snapshot"
 	"github.com/ijkzen/artemis/internal/state"
@@ -297,6 +299,17 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	// pins.
 	watchExistingWorkspaces(ctx, store, configManager, logger)
 
+	// Turn contexts resolve instructions, agent profiles, the permitted skill
+	// catalog, and command definitions from the pinned config revision.
+	urlFetcher := safeurl.New(safeurl.Options{})
+	turnContexts := contextsnapshot.New(contextsnapshot.Options{
+		Store:      store,
+		Config:     configManager,
+		Home:       opts.Home,
+		ConfigHome: opts.ConfigHome,
+		Fetch:      urlFetcher.Fetch,
+	})
+
 	var runtime *agent.Runtime
 	jobsManager := jobs.New(jobs.Options{
 		Dir:    toolOutputDir,
@@ -388,6 +401,24 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			return ""
 		}
 		return configManager.Revision(workspace.Root)
+	}
+	agentOpts.SystemPrompt = func(ctx context.Context, sessionID, workspaceID string) (*agent.TurnContext, error) {
+		snapshot, err := turnContexts.Resolve(ctx, sessionID, workspaceID)
+		if err != nil {
+			return nil, err
+		}
+		for _, diagnostic := range snapshot.Diagnostics {
+			logger.Debug("daemon: turn context diagnostic",
+				"session", sessionID, "code", diagnostic.Code, "message", diagnostic.Message)
+		}
+		return &agent.TurnContext{
+			System:    snapshot.Prefix.Text,
+			Model:     snapshot.Model,
+			AgentID:   snapshot.Agent.ID,
+			Skills:    snapshot.ToolSkills(),
+			Tools:     snapshot.Agent.Tools,
+			DenyTools: snapshot.DenyTools,
+		}, nil
 	}
 	agentOpts.CancelPending = []agent.PendingCanceller{gate, questions}
 	// Snapshots live beside the database. A failure to initialize the manager

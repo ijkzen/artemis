@@ -33,11 +33,52 @@ func (r *Runtime) toolDefinitions() []provider.ToolDefinition {
 	return r.opts.Tools.Definitions()
 }
 
+// toolProfile is the agent profile's tool filter: a deny wins over an allow,
+// and a nil allow list means every tool.
+type toolProfile struct {
+	allow []string
+	deny  []string
+}
+
+// allows reports whether name may be advertised and executed.
+func (p toolProfile) allows(name string) bool {
+	for _, denied := range p.deny {
+		if denied == "*" || denied == name {
+			return false
+		}
+	}
+	if p.allow == nil {
+		return true
+	}
+	for _, allowed := range p.allow {
+		if allowed == name {
+			return true
+		}
+	}
+	return false
+}
+
+// toolDefinitionsFor filters the advertised tools for one agent profile.
+func (r *Runtime) toolDefinitionsFor(profile toolProfile) []provider.ToolDefinition {
+	definitions := r.toolDefinitions()
+	if profile.allow == nil && len(profile.deny) == 0 {
+		return definitions
+	}
+	out := make([]provider.ToolDefinition, 0, len(definitions))
+	for _, definition := range definitions {
+		if profile.allows(definition.Name) {
+			out = append(out, definition)
+		}
+	}
+	return out
+}
+
 // runTools runs the tool calls of one step. Every call is recorded as called
 // before any runs, so an interrupt cannot leave a call without a durable
 // fact. A failed call is fed back to the model as its tool result and never
 // fails its siblings or the turn.
-func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageID string, calls []provider.ToolCall) ([]toolOutput, error) {
+func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageID string, calls []provider.ToolCall,
+	skills tool.SkillStore, profile toolProfile) ([]toolOutput, error) {
 	outputs := make([]toolOutput, len(calls))
 	callIDs := make([]string, len(calls))
 	for i := range calls {
@@ -47,7 +88,7 @@ func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageI
 	var env *tool.Env
 	if r.opts.Tools != nil {
 		var err error
-		env, err = r.toolEnv(ctx, sessionID, workspaceID)
+		env, err = r.toolEnv(ctx, sessionID, workspaceID, skills)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, errInterrupted
@@ -105,6 +146,14 @@ func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageI
 				Message: "Tools are not available in this build.",
 				Content: []protocol.ToolContentPart{{Type: "text", Text: "Tools are not available in this build."}},
 			}
+		} else if !profile.allows(call.Name) {
+			// A profile that does not advertise a tool must not run it either,
+			// even if the model emits a call for it.
+			failure = &tool.Failure{
+				Type:    "unknown_tool",
+				Message: "Unknown tool: " + call.Name,
+				Content: []protocol.ToolContentPart{{Type: "text", Text: "Unknown tool: " + call.Name}},
+			}
 		} else {
 			result, failure = r.opts.Tools.Execute(ctx, env, tool.Call{
 				ID:         callIDs[i],
@@ -136,7 +185,7 @@ func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageI
 }
 
 // toolEnv builds the per-session environment for one step's tool batch.
-func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string) (*tool.Env, error) {
+func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, skills tool.SkillStore) (*tool.Env, error) {
 	session, err := r.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -161,6 +210,7 @@ func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string) (*
 		WorkspaceID:   workspaceID,
 		AgentID:       session.AgentID,
 		Subagents:     r,
+		Skills:        skills,
 		Jail:          jail,
 		Tracker:       r.opts.Tools.Tracker(),
 		ToolOutputDir: filepath.Join(r.store.Dir, "tool-output"),

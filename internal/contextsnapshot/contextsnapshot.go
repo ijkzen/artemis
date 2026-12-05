@@ -1,0 +1,317 @@
+// Package contextsnapshot resolves the workspace context a turn pins: the
+// selected agent profile, the static system prefix, the permitted skill
+// catalog, and the command definitions.
+//
+// It is the composition point between configuration resolution and the agent
+// runtime. The runtime asks for one snapshot per turn; a configuration edit
+// therefore applies to the next turn, never to a step in progress.
+package contextsnapshot
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+
+	commandpkg "github.com/ijkzen/artemis/internal/command"
+	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/definition"
+	"github.com/ijkzen/artemis/internal/instruction"
+	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/internal/skill"
+	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/internal/tool"
+)
+
+// Options configures a Manager.
+type Options struct {
+	Store *state.Store
+	// Config resolves the workspace's merged configuration. Nil uses the
+	// built-in defaults.
+	Config interface {
+		Resolve(root string) *config.Resolved
+	}
+	// Home and ConfigHome are the global instruction and definition roots.
+	Home       string
+	ConfigHome string
+	// Fetch reads configured instruction and skill URLs. Nil disables URL
+	// sources with a diagnostic.
+	Fetch func(ctx context.Context, url string) ([]byte, error)
+}
+
+// Manager resolves turn contexts.
+type Manager struct {
+	opts Options
+}
+
+// New returns a manager.
+func New(opts Options) *Manager {
+	if opts.Home == "" {
+		opts.Home, _ = os.UserHomeDir()
+	}
+	if opts.ConfigHome == "" {
+		if dir, err := os.UserConfigDir(); err == nil {
+			opts.ConfigHome = filepath.Join(dir, "artemis")
+		}
+	}
+	return &Manager{opts: opts}
+}
+
+// Snapshot is one resolved workspace context.
+type Snapshot struct {
+	Agent  definition.Agent
+	Model  string
+	Prefix *instruction.Prefix
+	Skills *skill.Manager
+	// DenyTools is the profile's deny list plus every tool whose permission
+	// action is wholly denied.
+	DenyTools []string
+	Commands  map[string]definition.Command
+	// Diagnostics are the definition and instruction findings. Configuration
+	// diagnostics stay on the config revision.
+	Diagnostics []config.Diagnostic
+}
+
+// ErrUnknownCommand reports a command ID outside the resolved set.
+var ErrUnknownCommand = errors.New("contextsnapshot: unknown command")
+
+// ExpandCommand expands one command template into a prompt. The caller admits
+// the result to the inbox tail; it never changes the pinned prefix.
+func (s *Snapshot) ExpandCommand(ctx context.Context, id, arguments string, opts commandpkg.Options) (string, error) {
+	command, ok := s.Commands[id]
+	if !ok {
+		return "", ErrUnknownCommand
+	}
+	opts.Arguments = arguments
+	return commandpkg.Expand(ctx, command.Template, opts)
+}
+
+// ToolSkills adapts the pinned skill catalog to the skill tool.
+func (s *Snapshot) ToolSkills() tool.SkillStore {
+	if s.Skills == nil {
+		return nil
+	}
+	return &toolSkills{manager: s.Skills}
+}
+
+type toolSkills struct {
+	manager *skill.Manager
+}
+
+func (t *toolSkills) Lookup(id string) (tool.SkillInfo, bool) {
+	found, ok := t.manager.Lookup(id)
+	if !ok {
+		return tool.SkillInfo{}, false
+	}
+	return tool.SkillInfo{ID: found.ID, Name: found.Name, Description: found.Description}, true
+}
+
+func (t *toolSkills) Activate(ctx context.Context, sessionID, id string) (*tool.SkillActivation, error) {
+	activation, err := t.manager.Activate(ctx, sessionID, id)
+	if err != nil {
+		return nil, err
+	}
+	return &tool.SkillActivation{
+		ID:            activation.Skill.ID,
+		Name:          activation.Skill.Name,
+		Body:          activation.Skill.Body,
+		BaseDir:       activation.Skill.BaseDir,
+		Paths:         activation.Skill.Paths,
+		AlreadyActive: activation.AlreadyActive,
+	}, nil
+}
+
+// Resolve builds the snapshot for one session turn.
+func (m *Manager) Resolve(ctx context.Context, sessionID, workspaceID string) (*Snapshot, error) {
+	session, err := m.opts.Store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	workspace, err := m.opts.Store.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	resolved := m.resolveConfig(workspace.Root)
+	settings := resolved.Settings
+	set := definition.Load(ctx, definition.Options{
+		Home:        m.opts.Home,
+		Root:        workspace.Root,
+		Settings:    settings,
+		Definitions: settings.Definitions,
+		Fetch:       m.opts.Fetch,
+	})
+	agent, agentDiagnostics := selectAgent(set, session.AgentID, settings.DefaultAgent)
+	evaluator := evaluatorFor(settings, agent)
+	permitted := permittedSkills(set, evaluator, agent)
+	catalog := make([]instruction.SkillCatalog, 0, len(permitted))
+	for _, item := range permitted {
+		catalog = append(catalog, instruction.SkillCatalog{
+			ID: item.ID, Name: item.Name, Description: item.Description,
+		})
+	}
+	prefix := instruction.Build(ctx, instruction.Options{
+		Home:         m.opts.Home,
+		ConfigHome:   m.opts.ConfigHome,
+		Root:         workspace.Root,
+		SessionDir:   session.Directory,
+		AgentPrompt:  agent.Prompt,
+		Instructions: settings.Instructions,
+		Fetch:        m.opts.Fetch,
+		MCPServers:   enabledMCPNames(settings),
+		Skills:       catalog,
+		AgentID:      agent.ID,
+		Model:        modelFor(agent, settings),
+	})
+	diagnostics := append([]config.Diagnostic(nil), set.Diagnostics...)
+	diagnostics = append(diagnostics, prefix.Diagnostics...)
+	diagnostics = append(diagnostics, agentDiagnostics...)
+	return &Snapshot{
+		Agent:       agent,
+		Model:       modelFor(agent, settings),
+		Prefix:      prefix,
+		Skills:      skill.New(m.opts.Store, permitted),
+		DenyTools:   deniedTools(agent, evaluator),
+		Commands:    set.Commands,
+		Diagnostics: diagnostics,
+	}, nil
+}
+
+func (m *Manager) resolveConfig(root string) *config.Resolved {
+	if m.opts.Config != nil {
+		return m.opts.Config.Resolve(root)
+	}
+	return &config.Resolved{Scope: config.ScopeGlobal, Settings: config.DefaultSettings()}
+}
+
+// selectAgent resolves the session's profile. A missing profile falls back to
+// the configured default and then to build, with a diagnostic.
+func selectAgent(set *definition.Set, sessionAgent, defaultAgent string) (definition.Agent, []config.Diagnostic) {
+	if agent, ok := set.Agents[sessionAgent]; ok {
+		return agent, nil
+	}
+	requested := sessionAgent
+	if requested == "" {
+		requested = defaultAgent
+	}
+	if agent, ok := set.Agents[requested]; ok {
+		return agent, nil
+	}
+	fallback := set.Agents["build"]
+	return fallback, []config.Diagnostic{{
+		Severity: config.SeverityWarning,
+		Code:     definition.CodeDefinitionInvalid,
+		Path:     "agents." + requested,
+		Message:  "agent profile not found; the build profile applies",
+	}}
+}
+
+// permittedSkills filters the catalog through the agent-layer and configured
+// permission rules. A denied skill is never advertised or activatable.
+func evaluatorFor(settings config.Settings, agent definition.Agent) *permission.Evaluator {
+	return permission.NewEvaluator(permission.Config{
+		Global:   rules(settings.Permissions),
+		Agent:    agent.Rules,
+		Policies: policies(settings.Policies),
+	})
+}
+
+func permittedSkills(set *definition.Set, evaluator *permission.Evaluator, agent definition.Agent) []definition.Skill {
+	if !agent.AllowSkills {
+		return nil
+	}
+	ids := make([]string, 0, len(set.Skills))
+	for id := range set.Skills {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]definition.Skill, 0, len(ids))
+	for _, id := range ids {
+		evaluation := evaluator.Evaluate(permission.ActionSkill, []string{id}, false)
+		if evaluation.Effect == permission.Deny {
+			continue
+		}
+		out = append(out, set.Skills[id])
+	}
+	return out
+}
+
+func rules(configured []config.Rule) []permission.Rule {
+	out := make([]permission.Rule, 0, len(configured))
+	for _, rule := range configured {
+		out = append(out, permission.Rule{
+			Action:   rule.Action,
+			Resource: rule.Resource,
+			Effect:   permission.Effect(rule.Effect),
+			Layer:    permission.LayerGlobal,
+		})
+	}
+	return out
+}
+
+// toolActions maps a built-in tool to the permission action it consults.
+var toolActions = map[string]string{
+	"read":     permission.ActionRead,
+	"write":    permission.ActionEdit,
+	"edit":     permission.ActionEdit,
+	"shell":    permission.ActionShell,
+	"question": permission.ActionQuestion,
+	"todo":     permission.ActionTodo,
+	"subagent": permission.ActionSubagent,
+	"skill":    permission.ActionSkill,
+}
+
+// deniedTools returns the profile's deny list plus every tool whose action is
+// denied for every resource. A resource-specific rule does not hide the tool;
+// the gate still asks per call.
+func deniedTools(agent definition.Agent, evaluator *permission.Evaluator) []string {
+	denied := append([]string(nil), agent.DenyTools...)
+	for _, name := range denied {
+		if name == "*" {
+			return denied
+		}
+	}
+	for name, action := range toolActions {
+		if evaluator.WhollyDenied(action) {
+			denied = append(denied, name)
+		}
+	}
+	sort.Strings(denied)
+	return denied
+}
+
+func policies(configured []config.Policy) []permission.Policy {
+	out := make([]permission.Policy, 0, len(configured))
+	for _, policy := range configured {
+		out = append(out, permission.Policy{
+			Action:   policy.Action,
+			Resource: policy.Resource,
+			Effect:   permission.Effect(policy.Effect),
+		})
+	}
+	return out
+}
+
+// modelFor resolves the model reference: agent override, then configured
+// default, then the runtime default.
+func modelFor(agent definition.Agent, settings config.Settings) string {
+	if agent.Model != "" {
+		return agent.Model
+	}
+	if settings.Model != "" {
+		return settings.Model
+	}
+	return "default"
+}
+
+// enabledMCPNames returns the enabled MCP servers in name order.
+func enabledMCPNames(settings config.Settings) []string {
+	names := make([]string, 0, len(settings.MCP))
+	for name, server := range settings.MCP {
+		if server.Enabled {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}

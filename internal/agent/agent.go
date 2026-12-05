@@ -101,6 +101,32 @@ type Options struct {
 	// runtime asks once when an execution opens and again at every turn
 	// boundary, so a config edit applies to the next turn.
 	ConfigRevision func(ctx context.Context, workspaceID string) string
+	// SystemPrompt resolves the agent profile and system prefix a turn pins.
+	// The runtime asks once per turn, before its first step, and reuses the
+	// result for every step so prompt caching stays stable. Nil sends no
+	// prefix, which is the pre-definition build's behavior.
+	SystemPrompt func(ctx context.Context, sessionID, workspaceID string) (*TurnContext, error)
+}
+
+// TurnContext is the context pinned at the start of one turn. The system
+// prefix is fixed for the turn's steps; skill bodies and command expansions
+// arrive later, at the conversation tail.
+type TurnContext struct {
+	// System is the rendered system prefix.
+	System string
+	// Model overrides the runtime's default model when non-empty.
+	Model string
+	// AgentID names the selected profile. It is informational; the session
+	// already carries the durable agent ID.
+	AgentID string
+	// Skills is the permitted catalog and activation path pinned for the
+	// turn. Nil makes the skill tool fail closed.
+	Skills tool.SkillStore
+	// Tools is the profile's tool allowlist. Nil advertises every tool; an
+	// empty non-nil slice advertises none.
+	Tools []string
+	// DenyTools removes named tools; "*" removes every tool.
+	DenyTools []string
 }
 
 // configRevision returns the revision to pin, or an empty string when no
@@ -229,6 +255,12 @@ type activeExecution struct {
 	// itemID is the inbox item whose turn is in progress. The panic path uses
 	// it to return the item to the inbox.
 	itemID string
+	// system, model, and skills are pinned at the turn boundary. Every step
+	// of the turn reuses them, so an edit applies to the next turn only.
+	system  string
+	model   string
+	skills  tool.SkillStore
+	profile toolProfile
 }
 
 func (e *activeExecution) setReason(reason protocol.InterruptReason) {

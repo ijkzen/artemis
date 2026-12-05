@@ -178,7 +178,17 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		}
 
 		execution.itemID = item.ID
-		turnErr := r.runTurn(ctx, sessionID, workspaceID, execution)
+		turnContext, contextErr := r.resolveTurnContext(ctx, sessionID, workspaceID)
+		var turnErr error
+		if contextErr != nil {
+			turnErr = contextErr
+		} else {
+			execution.system = turnContext.System
+			execution.model = turnContext.Model
+			execution.skills = turnContext.Skills
+			execution.profile = toolProfile{allow: turnContext.Tools, deny: turnContext.DenyTools}
+			turnErr = r.runTurn(ctx, sessionID, workspaceID, execution)
+		}
 		execution.itemID = ""
 		if turnErr == nil {
 			if _, err := r.appendEvents(ctx, sessionID, eventInput(protocol.EventInboxConsumed,
@@ -247,6 +257,25 @@ func (r *Runtime) finishFailed(ctx context.Context, sessionID, executionID, code
 	}
 }
 
+// resolveTurnContext pins the agent profile and system prefix for one turn.
+func (r *Runtime) resolveTurnContext(ctx context.Context, sessionID, workspaceID string) (*TurnContext, error) {
+	if r.opts.SystemPrompt == nil {
+		return &TurnContext{}, nil
+	}
+	resolved, err := r.opts.SystemPrompt(ctx, sessionID, workspaceID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, errInterrupted
+		}
+		r.log.Error("agent: resolve the turn context", "session", sessionID, "error", err)
+		return nil, &turnFailure{code: "internal_error", message: "cannot prepare the session context"}
+	}
+	if resolved == nil {
+		return &TurnContext{}, nil
+	}
+	return resolved, nil
+}
+
 // appendEvents records durable events with a context that survives the
 // execution's cancellation, so an interrupt or shutdown can still flush.
 func (r *Runtime) appendEvents(ctx context.Context, sessionID string, inputs ...state.EventInput) ([]state.Event, error) {
@@ -276,7 +305,8 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 		// A step with tool calls runs another step once every call is
 		// terminal. A failed call is fed back as its tool result; it never
 		// fails its siblings or the turn.
-		if _, err := r.runTools(ctx, sessionID, workspaceID, step.messageID, step.calls); err != nil {
+		if _, err := r.runTools(ctx, sessionID, workspaceID, step.messageID, step.calls,
+			execution.skills, execution.profile); err != nil {
 			r.endStep(ctx, sessionID, execution)
 			return err
 		}
@@ -371,8 +401,13 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			}
 		}
 
+		model := execution.model
+		if model == "" {
+			model = r.opts.Model
+		}
 		stream, err := r.opts.Provider.Stream(ctx, provider.Request{
-			Model: r.opts.Model, Messages: attempt, Tools: r.toolDefinitions(),
+			Model: model, System: execution.system, Messages: attempt,
+			Tools: r.toolDefinitionsFor(execution.profile),
 		})
 		if err == nil {
 			err = r.readStream(ctx, sessionID, workspaceID, messageID, stream, &text, &usage, &calls)

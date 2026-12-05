@@ -1,0 +1,304 @@
+package contextsnapshot_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ijkzen/artemis/internal/command"
+	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/contextsnapshot"
+	"github.com/ijkzen/artemis/internal/state"
+)
+
+type fixture struct {
+	home       string
+	configHome string
+	root       string
+	store      *state.Store
+	workspace  *state.Workspace
+	session    *state.Session
+	config     *config.Manager
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	ctx := context.Background()
+	base := t.TempDir()
+	f := &fixture{
+		home:       filepath.Join(base, "home"),
+		configHome: filepath.Join(base, "config"),
+		root:       filepath.Join(base, "workspace"),
+	}
+	for _, dir := range []string{f.home, f.configHome, f.root} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	store, err := state.Open(ctx, filepath.Join(base, "state"))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	workspace, err := store.RegisterWorkspace(ctx, f.root)
+	if err != nil {
+		t.Fatalf("RegisterWorkspace: %v", err)
+	}
+	session, err := store.CreateSession(ctx, workspace.ID, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	manager := config.New(config.Options{
+		Home:         f.home,
+		ConfigHome:   f.configHome,
+		ScanInterval: 200 * time.Millisecond,
+		Debounce:     30 * time.Millisecond,
+	})
+	t.Cleanup(manager.Close)
+	f.store, f.workspace, f.session, f.config = store, workspace, session, manager
+	return f
+}
+
+func (f *fixture) write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir for %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func (f *fixture) manager() *contextsnapshot.Manager {
+	return contextsnapshot.New(contextsnapshot.Options{
+		Store:      f.store,
+		Config:     f.config,
+		Home:       f.home,
+		ConfigHome: f.configHome,
+	})
+}
+
+func TestResolveBuildsTheAgentPrefixCatalogAndCommands(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(t, filepath.Join(f.configHome, "AGENTS.md"), "GLOBAL RULES")
+	f.write(t, filepath.Join(f.root, "AGENTS.md"), "ROOT RULES")
+	f.write(t, filepath.Join(f.root, ".artemis", "agents", "reviewer.md"), `---
+description: Reviews a diff
+mode: subagent
+model: local/review
+---
+REVIEW PROMPT
+`)
+	f.write(t, filepath.Join(f.root, ".artemis", "commands", "fix.md"), `---
+description: Fix a bug
+---
+Fix the bug: $ARGUMENTS
+`)
+	f.write(t, filepath.Join(f.root, ".artemis", "skills", "pdf", "SKILL.md"), `---
+description: Read PDFs
+---
+PDF BODY
+`)
+	ctx := context.Background()
+	child, err := f.store.CreateChildSession(ctx, f.session.ID, "review", "reviewer")
+	if err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+	snapshot, err := f.manager().Resolve(ctx, child.ID, f.workspace.ID)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if snapshot.Agent.ID != "reviewer" {
+		t.Errorf("agent = %q, want reviewer", snapshot.Agent.ID)
+	}
+	if snapshot.Model != "local/review" {
+		t.Errorf("model = %q, want local/review", snapshot.Model)
+	}
+	for _, want := range []string{"REVIEW PROMPT", "GLOBAL RULES", "ROOT RULES", "pdf"} {
+		if !strings.Contains(snapshot.Prefix.Text, want) {
+			t.Errorf("prefix is missing %q:\n%s", want, snapshot.Prefix.Text)
+		}
+	}
+	if strings.Contains(snapshot.Prefix.Text, "PDF BODY") {
+		t.Error("the prefix contains the skill body, want the catalog only")
+	}
+	skill, ok := snapshot.Skills.Lookup("pdf")
+	if !ok || skill.Description != "Read PDFs" || skill.Body != "PDF BODY" {
+		t.Errorf("skill = %+v, want the loaded body", skill)
+	}
+	if store := snapshot.ToolSkills(); store == nil {
+		t.Error("ToolSkills = nil, want an adapter")
+	} else if info, ok := store.Lookup("pdf"); !ok || info.Name != "pdf" {
+		t.Errorf("tool skill = %+v, want pdf", info)
+	}
+	if command, ok := snapshot.Commands["fix"]; !ok || !strings.Contains(command.Template, "$ARGUMENTS") {
+		t.Errorf("commands = %+v, want the fix command", snapshot.Commands)
+	}
+}
+
+func TestDeniedSkillIsNotAdvertisedOrActivated(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(t, filepath.Join(f.root, ".artemis", "agents", "strict.md"), `---
+description: Refuses the PDF skill
+mode: subagent
+permission:
+  edit: deny
+  skill:
+    pdf: deny
+---
+STRICT PROMPT
+`)
+	f.write(t, filepath.Join(f.root, ".artemis", "skills", "pdf", "SKILL.md"), `---
+description: Read PDFs
+---
+PDF BODY
+`)
+	ctx := context.Background()
+	child, err := f.store.CreateChildSession(ctx, f.session.ID, "strict", "strict")
+	if err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+	snapshot, err := f.manager().Resolve(ctx, child.ID, f.workspace.ID)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if _, ok := snapshot.Skills.Lookup("pdf"); ok {
+		t.Error("the denied skill is activatable, want it dropped")
+	}
+	if strings.Contains(snapshot.Prefix.Text, "- pdf:") {
+		t.Errorf("prefix = %q, want the denied skill out of the catalog", snapshot.Prefix.Text)
+	}
+	denied := strings.Join(snapshot.DenyTools, ",")
+	if !strings.Contains(denied, "write") || !strings.Contains(denied, "edit") {
+		t.Errorf("deny tools = %v, want the wholly denied edit tools removed", snapshot.DenyTools)
+	}
+}
+
+func TestMissingAgentFallsBackToBuildWithADiagnostic(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	ctx := context.Background()
+	child, err := f.store.CreateChildSession(ctx, f.session.ID, "ghost", "does-not-exist")
+	if err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+	snapshot, err := f.manager().Resolve(ctx, child.ID, f.workspace.ID)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if snapshot.Agent.ID != "build" {
+		t.Errorf("agent = %q, want the build fallback", snapshot.Agent.ID)
+	}
+	found := false
+	for _, diagnostic := range snapshot.Diagnostics {
+		if diagnostic.Code == "config_definition_invalid" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("diagnostics = %+v, want a missing-profile diagnostic", snapshot.Diagnostics)
+	}
+}
+
+func TestOnlyEnabledMCPServersAppearInGuidance(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"mcp": {
+			"docs": {"type": "http", "url": "https://example.com/mcp", "enabled": true},
+			"off": {"type": "http", "url": "https://example.com/off", "enabled": false}
+		}
+	}`)
+	snapshot, err := f.manager().Resolve(context.Background(), f.session.ID, f.workspace.ID)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if !strings.Contains(snapshot.Prefix.Text, "docs") {
+		t.Errorf("prefix = %q, want the enabled MCP server", snapshot.Prefix.Text)
+	}
+	if strings.Contains(snapshot.Prefix.Text, "off") {
+		t.Errorf("prefix = %q, want the disabled MCP server omitted", snapshot.Prefix.Text)
+	}
+}
+
+func TestDefinitionsLoadFromBothScopesWithNestedIDs(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(t, filepath.Join(f.configHome, "agents", "reviewer.md"), `---
+description: Global reviewer
+---
+GLOBAL AGENT PROMPT
+`)
+	f.write(t, filepath.Join(f.root, ".artemis", "agents", "team", "planner.md"), `---
+description: Project planner
+---
+PROJECT AGENT PROMPT
+`)
+	f.write(t, filepath.Join(f.configHome, "commands", "ops", "deploy.md"), "Deploy $ARGUMENTS")
+	f.write(t, filepath.Join(f.root, ".artemis", "commands", "ops", "fix.md"), "Fix $ARGUMENTS")
+	ctx := context.Background()
+	planner, err := f.store.CreateChildSession(ctx, f.session.ID, "planner", "team/planner")
+	if err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+	snapshot, err := f.manager().Resolve(ctx, planner.ID, f.workspace.ID)
+	if err != nil {
+		t.Fatalf("Resolve planner: %v", err)
+	}
+	if snapshot.Agent.ID != "team/planner" || !strings.Contains(snapshot.Prefix.Text, "PROJECT AGENT PROMPT") {
+		t.Errorf("agent = %+v prefix = %q, want the nested project profile", snapshot.Agent, snapshot.Prefix.Text)
+	}
+	for _, id := range []string{"ops/deploy", "ops/fix"} {
+		if _, ok := snapshot.Commands[id]; !ok {
+			t.Errorf("commands = %v, want %q", snapshot.Commands, id)
+		}
+	}
+
+	reviewer, err := f.store.CreateChildSession(ctx, f.session.ID, "reviewer", "reviewer")
+	if err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+	snapshot, err = f.manager().Resolve(ctx, reviewer.ID, f.workspace.ID)
+	if err != nil {
+		t.Fatalf("Resolve reviewer: %v", err)
+	}
+	if snapshot.Agent.ID != "reviewer" || !strings.Contains(snapshot.Prefix.Text, "GLOBAL AGENT PROMPT") {
+		t.Errorf("agent = %+v prefix = %q, want the global profile", snapshot.Agent, snapshot.Prefix.Text)
+	}
+}
+
+func TestExpandCommandProducesATailPromptNotPrefixContent(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(t, filepath.Join(f.root, ".artemis", "commands", "fix.md"), "Fix $1 and $2.")
+	snapshot, err := f.manager().Resolve(context.Background(), f.session.ID, f.workspace.ID)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	before := snapshot.Prefix.Text
+	expanded, err := snapshot.ExpandCommand(context.Background(), "fix", `one "two words"`, command.Options{})
+	if err != nil {
+		t.Fatalf("ExpandCommand: %v", err)
+	}
+	if got, want := expanded, "Fix one and two words."; got != want {
+		t.Errorf("expansion = %q, want %q", got, want)
+	}
+	if snapshot.Prefix.Text != before {
+		t.Error("command expansion changed the system prefix, want it at the tail only")
+	}
+	if _, err := snapshot.ExpandCommand(context.Background(), "missing", "", command.Options{}); !errors.Is(err, contextsnapshot.ErrUnknownCommand) {
+		t.Errorf("unknown command error = %v, want ErrUnknownCommand", err)
+	}
+}

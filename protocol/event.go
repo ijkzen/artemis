@@ -462,9 +462,9 @@ type TodoUpdatedData struct {
 }
 
 // SessionSkillActivatedData is the payload of session.skill.activated.
-// SkillID names the activated skill. The body and base directory land with
-// skill loading (#50); the projection only needs the identity and the event's
-// sequence.
+// SkillID names the activated skill. The skill tool injects the body, base
+// directory, and supporting paths as its result; the event only records the
+// durable activation.
 type SessionSkillActivatedData struct {
 	SkillID string `json:"skillID"`
 }
