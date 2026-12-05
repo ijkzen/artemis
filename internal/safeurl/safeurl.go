@@ -236,20 +236,12 @@ func (c *Client) guardedDial(ctx context.Context, network, address string) (net.
 	if err != nil {
 		return nil, err
 	}
-	allowNonPublic := c.allowNonPublic
 	var lastErr error
 	for _, target := range addresses {
 		dialer := &net.Dialer{
 			Timeout: c.timeout,
 			Control: func(_, address string, _ syscall.RawConn) error {
-				peer, err := netip.ParseAddr(address)
-				if err != nil {
-					return ErrNonPublic
-				}
-				if allowNonPublic {
-					return nil
-				}
-				return CheckAddress(peer)
+				return c.checkDialPeer(address)
 			},
 		}
 		targetAddress := net.JoinHostPort(target.String(), port)
@@ -263,6 +255,25 @@ func (c *Client) guardedDial(ctx context.Context, network, address string) (net.
 		lastErr = ErrUnresolved
 	}
 	return nil, lastErr
+}
+
+// checkDialPeer re-checks the peer the kernel is about to connect to. A
+// net.Dialer Control hook receives the remote address as "IP:port" (the
+// address it is dialing, not a bare address), so the port is split off before
+// the address is parsed. An address that cannot be parsed fails closed.
+func (c *Client) checkDialPeer(address string) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return ErrNonPublic
+	}
+	peer, err := netip.ParseAddr(host)
+	if err != nil {
+		return ErrNonPublic
+	}
+	if c.allowNonPublic {
+		return nil
+	}
+	return CheckAddress(peer)
 }
 
 // CheckAddress rejects an address in a special-purpose, private, link-local,

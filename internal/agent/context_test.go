@@ -10,6 +10,7 @@ import (
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/provider/fake"
 	"github.com/ijkzen/artemis/internal/skill"
+	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tool"
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -55,7 +56,7 @@ func TestTurnPinsTheSystemPrefixAndInjectsSkillBodyAtTheTail(t *testing.T) {
 	)
 	var resolveCalls int
 	runtime := startRuntime(t, store, model, func(opts *agent.Options) {
-		opts.SystemPrompt = func(context.Context, string, string) (*agent.TurnContext, error) {
+		opts.SystemPrompt = func(context.Context, agent.TurnRequest) (*agent.TurnContext, error) {
 			resolveCalls++
 			return &agent.TurnContext{
 				System: "PINNED PREFIX", Model: "pinned/model", AgentID: "build", Skills: storeSkill,
@@ -113,7 +114,7 @@ func TestSystemPromptIsResolvedAtEveryTurnBoundary(t *testing.T) {
 	)
 	var resolveCalls int
 	runtime := startRuntime(t, store, model, func(opts *agent.Options) {
-		opts.SystemPrompt = func(context.Context, string, string) (*agent.TurnContext, error) {
+		opts.SystemPrompt = func(context.Context, agent.TurnRequest) (*agent.TurnContext, error) {
 			resolveCalls++
 			return &agent.TurnContext{System: "PREFIX"}, nil
 		}
@@ -132,13 +133,48 @@ func TestSystemPromptIsResolvedAtEveryTurnBoundary(t *testing.T) {
 	}
 }
 
+func TestTurnRequestCarriesTheInboxSource(t *testing.T) {
+	t.Parallel()
+
+	store, session := newCompactionSession(t)
+	model := fake.New(fake.Step{Deltas: []string{"done"}})
+	var resolved agent.TurnRequest
+	runtime := startRuntime(t, store, model, func(opts *agent.Options) {
+		opts.SystemPrompt = func(_ context.Context, turn agent.TurnRequest) (*agent.TurnContext, error) {
+			resolved = turn
+			return &agent.TurnContext{}, nil
+		}
+	})
+	ctx := context.Background()
+	message, _, err := store.AdmitPrompt(ctx, session.ID, state.Prompt{
+		Text:     "EXPANDED",
+		Delivery: protocol.InboxDeliveryQueue,
+		Source:   state.InboxSource{Type: state.InboxSourceCommand, ID: "review"},
+	}, state.DefaultInboxLimit)
+	if err != nil {
+		t.Fatalf("AdmitPrompt: %v", err)
+	}
+	runtime.Wake(ctx, session.ID, session.WorkspaceID)
+	waitTerminalExecution(t, store, session.ID)
+
+	if resolved.SessionID != session.ID || resolved.WorkspaceID != session.WorkspaceID {
+		t.Errorf("turn = %+v, want the delivered session and workspace", resolved)
+	}
+	if resolved.ItemID != message.ID {
+		t.Errorf("item = %q, want %q", resolved.ItemID, message.ID)
+	}
+	if resolved.SourceType != state.InboxSourceCommand || resolved.SourceID != "review" {
+		t.Errorf("source = %s/%s, want command/review", resolved.SourceType, resolved.SourceID)
+	}
+}
+
 func TestAgentProfileFiltersAdvertisedTools(t *testing.T) {
 	t.Parallel()
 
 	store, session := newCompactionSession(t)
 	model := fake.New(fake.Step{Deltas: []string{"done"}})
 	runtime := startRuntime(t, store, model, func(opts *agent.Options) {
-		opts.SystemPrompt = func(context.Context, string, string) (*agent.TurnContext, error) {
+		opts.SystemPrompt = func(context.Context, agent.TurnRequest) (*agent.TurnContext, error) {
 			return &agent.TurnContext{DenyTools: []string{"read", "shell"}}, nil
 		}
 	})
@@ -161,7 +197,7 @@ func TestAnEmptyToolAllowlistAdvertisesNothing(t *testing.T) {
 	store, session := newCompactionSession(t)
 	model := fake.New(fake.Step{Deltas: []string{"done"}})
 	runtime := startRuntime(t, store, model, func(opts *agent.Options) {
-		opts.SystemPrompt = func(context.Context, string, string) (*agent.TurnContext, error) {
+		opts.SystemPrompt = func(context.Context, agent.TurnRequest) (*agent.TurnContext, error) {
 			return &agent.TurnContext{Tools: []string{}}, nil
 		}
 	})
@@ -187,7 +223,7 @@ func TestAProfileDeniedToolCannotRun(t *testing.T) {
 		fake.Step{Deltas: []string{"done"}},
 	)
 	runtime := startRuntime(t, store, model, func(opts *agent.Options) {
-		opts.SystemPrompt = func(context.Context, string, string) (*agent.TurnContext, error) {
+		opts.SystemPrompt = func(context.Context, agent.TurnRequest) (*agent.TurnContext, error) {
 			return &agent.TurnContext{DenyTools: []string{"read"}}, nil
 		}
 	})

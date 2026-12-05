@@ -110,7 +110,7 @@ PDF BODY
 	if err != nil {
 		t.Fatalf("CreateChildSession: %v", err)
 	}
-	snapshot, err := f.manager().Resolve(ctx, child.ID, f.workspace.ID)
+	snapshot, err := f.manager().Resolve(ctx, contextsnapshot.ResolveRequest{SessionID: child.ID, WorkspaceID: f.workspace.ID})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -166,7 +166,7 @@ PDF BODY
 	if err != nil {
 		t.Fatalf("CreateChildSession: %v", err)
 	}
-	snapshot, err := f.manager().Resolve(ctx, child.ID, f.workspace.ID)
+	snapshot, err := f.manager().Resolve(ctx, contextsnapshot.ResolveRequest{SessionID: child.ID, WorkspaceID: f.workspace.ID})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -191,7 +191,7 @@ func TestMissingAgentFallsBackToBuildWithADiagnostic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateChildSession: %v", err)
 	}
-	snapshot, err := f.manager().Resolve(ctx, child.ID, f.workspace.ID)
+	snapshot, err := f.manager().Resolve(ctx, contextsnapshot.ResolveRequest{SessionID: child.ID, WorkspaceID: f.workspace.ID})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestOnlyEnabledMCPServersAppearInGuidance(t *testing.T) {
 			"off": {"type": "http", "url": "https://example.com/off", "enabled": false}
 		}
 	}`)
-	snapshot, err := f.manager().Resolve(context.Background(), f.session.ID, f.workspace.ID)
+	snapshot, err := f.manager().Resolve(context.Background(), contextsnapshot.ResolveRequest{SessionID: f.session.ID, WorkspaceID: f.workspace.ID})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -252,7 +252,7 @@ PROJECT AGENT PROMPT
 	if err != nil {
 		t.Fatalf("CreateChildSession: %v", err)
 	}
-	snapshot, err := f.manager().Resolve(ctx, planner.ID, f.workspace.ID)
+	snapshot, err := f.manager().Resolve(ctx, contextsnapshot.ResolveRequest{SessionID: planner.ID, WorkspaceID: f.workspace.ID})
 	if err != nil {
 		t.Fatalf("Resolve planner: %v", err)
 	}
@@ -269,7 +269,7 @@ PROJECT AGENT PROMPT
 	if err != nil {
 		t.Fatalf("CreateChildSession: %v", err)
 	}
-	snapshot, err = f.manager().Resolve(ctx, reviewer.ID, f.workspace.ID)
+	snapshot, err = f.manager().Resolve(ctx, contextsnapshot.ResolveRequest{SessionID: reviewer.ID, WorkspaceID: f.workspace.ID})
 	if err != nil {
 		t.Fatalf("Resolve reviewer: %v", err)
 	}
@@ -282,23 +282,87 @@ func TestExpandCommandProducesATailPromptNotPrefixContent(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.write(t, filepath.Join(f.root, ".artemis", "commands", "fix.md"), "Fix $1 and $2.")
-	snapshot, err := f.manager().Resolve(context.Background(), f.session.ID, f.workspace.ID)
+	f.write(t, filepath.Join(f.root, ".artemis", "commands", "fix.md"), `---
+description: Fix a bug
+agent: reviewer
+model: local/fix
+---
+Fix $1 and $2.
+`)
+	snapshot, err := f.manager().Resolve(context.Background(), contextsnapshot.ResolveRequest{SessionID: f.session.ID, WorkspaceID: f.workspace.ID})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
 	before := snapshot.Prefix.Text
-	expanded, err := snapshot.ExpandCommand(context.Background(), "fix", `one "two words"`, command.Options{})
+	expansion, err := snapshot.ExpandCommand(context.Background(), "fix", `one "two words"`, command.Options{})
 	if err != nil {
 		t.Fatalf("ExpandCommand: %v", err)
 	}
-	if got, want := expanded, "Fix one and two words."; got != want {
+	if got, want := expansion.Prompt, "Fix one and two words."; got != want {
 		t.Errorf("expansion = %q, want %q", got, want)
+	}
+	if got, want := expansion.Command.Agent, "reviewer"; got != want {
+		t.Errorf("expansion agent = %q, want %q; the definition must reach the caller", got, want)
+	}
+	if got, want := expansion.Command.Model, "local/fix"; got != want {
+		t.Errorf("expansion model = %q, want %q; the definition must reach the caller", got, want)
 	}
 	if snapshot.Prefix.Text != before {
 		t.Error("command expansion changed the system prefix, want it at the tail only")
 	}
 	if _, err := snapshot.ExpandCommand(context.Background(), "missing", "", command.Options{}); !errors.Is(err, contextsnapshot.ErrUnknownCommand) {
 		t.Errorf("unknown command error = %v, want ErrUnknownCommand", err)
+	}
+}
+
+func TestCommandAgentAndModelOverrideTheTurn(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(t, filepath.Join(f.root, ".artemis", "agents", "reviewer.md"), `---
+description: Reviews a diff
+model: local/review
+---
+REVIEW PROMPT
+`)
+	f.write(t, filepath.Join(f.root, ".artemis", "commands", "review.md"), `---
+description: Review a change
+agent: reviewer
+model: local/command
+---
+Review $ARGUMENTS
+`)
+	ctx := context.Background()
+	plain, err := f.manager().Resolve(ctx, contextsnapshot.ResolveRequest{SessionID: f.session.ID, WorkspaceID: f.workspace.ID})
+	if err != nil {
+		t.Fatalf("Resolve plain: %v", err)
+	}
+	if plain.Agent.ID != "build" {
+		t.Errorf("agent = %q, want the session's build profile", plain.Agent.ID)
+	}
+
+	// The command's agent and model apply to its turn only; the session
+	// selection is untouched.
+	pinned, err := f.manager().Resolve(ctx, contextsnapshot.ResolveRequest{
+		SessionID: f.session.ID, WorkspaceID: f.workspace.ID, CommandID: "review",
+	})
+	if err != nil {
+		t.Fatalf("Resolve command: %v", err)
+	}
+	if got, want := pinned.Agent.ID, "reviewer"; got != want {
+		t.Errorf("agent = %q, want the command's %q", got, want)
+	}
+	if got, want := pinned.Model, "local/command"; got != want {
+		t.Errorf("model = %q, want the command's %q", got, want)
+	}
+	for _, want := range []string{"REVIEW PROMPT", "- Agent: reviewer", "- Model: local/command"} {
+		if !strings.Contains(pinned.Prefix.Text, want) {
+			t.Errorf("prefix = %q, want %q", pinned.Prefix.Text, want)
+		}
+	}
+	if _, err := f.manager().Resolve(ctx, contextsnapshot.ResolveRequest{
+		SessionID: f.session.ID, WorkspaceID: f.workspace.ID, CommandID: "missing",
+	}); err != nil {
+		t.Errorf("Resolve with an unknown command: %v", err)
 	}
 }

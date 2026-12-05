@@ -178,7 +178,13 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		}
 
 		execution.itemID = item.ID
-		turnContext, contextErr := r.resolveTurnContext(ctx, sessionID, workspaceID)
+		turnContext, contextErr := r.resolveTurnContext(ctx, TurnRequest{
+			SessionID:   sessionID,
+			WorkspaceID: workspaceID,
+			ItemID:      item.ID,
+			SourceType:  item.SourceType,
+			SourceID:    item.SourceID,
+		})
 		var turnErr error
 		if contextErr != nil {
 			turnErr = contextErr
@@ -258,16 +264,16 @@ func (r *Runtime) finishFailed(ctx context.Context, sessionID, executionID, code
 }
 
 // resolveTurnContext pins the agent profile and system prefix for one turn.
-func (r *Runtime) resolveTurnContext(ctx context.Context, sessionID, workspaceID string) (*TurnContext, error) {
+func (r *Runtime) resolveTurnContext(ctx context.Context, turn TurnRequest) (*TurnContext, error) {
 	if r.opts.SystemPrompt == nil {
 		return &TurnContext{}, nil
 	}
-	resolved, err := r.opts.SystemPrompt(ctx, sessionID, workspaceID)
+	resolved, err := r.opts.SystemPrompt(ctx, turn)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, errInterrupted
 		}
-		r.log.Error("agent: resolve the turn context", "session", sessionID, "error", err)
+		r.log.Error("agent: resolve the turn context", "session", turn.SessionID, "error", err)
 		return nil, &turnFailure{code: "internal_error", message: "cannot prepare the session context"}
 	}
 	if resolved == nil {

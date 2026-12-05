@@ -76,15 +76,28 @@ type Snapshot struct {
 // ErrUnknownCommand reports a command ID outside the resolved set.
 var ErrUnknownCommand = errors.New("contextsnapshot: unknown command")
 
+// Expansion is one expanded command. The prompt is admitted at the inbox
+// tail; the definition supplies the agent and model override the turn pins.
+type Expansion struct {
+	Prompt  string
+	Command definition.Command
+}
+
 // ExpandCommand expands one command template into a prompt. The caller admits
-// the result to the inbox tail; it never changes the pinned prefix.
-func (s *Snapshot) ExpandCommand(ctx context.Context, id, arguments string, opts commandpkg.Options) (string, error) {
+// the result to the inbox tail; it never changes the pinned prefix. The
+// returned command carries the agent and model override the caller applies to
+// the turn.
+func (s *Snapshot) ExpandCommand(ctx context.Context, id, arguments string, opts commandpkg.Options) (*Expansion, error) {
 	command, ok := s.Commands[id]
 	if !ok {
-		return "", ErrUnknownCommand
+		return nil, ErrUnknownCommand
 	}
 	opts.Arguments = arguments
-	return commandpkg.Expand(ctx, command.Template, opts)
+	prompt, err := commandpkg.Expand(ctx, command.Template, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &Expansion{Prompt: prompt, Command: command}, nil
 }
 
 // ToolSkills adapts the pinned skill catalog to the skill tool.
@@ -122,13 +135,23 @@ func (t *toolSkills) Activate(ctx context.Context, sessionID, id string) (*tool.
 	}, nil
 }
 
+// ResolveRequest names the session turn a snapshot is pinned for. CommandID
+// is the command whose expansion produced the turn's prompt; its agent and
+// model override the session's selection for this turn only. An ordinary
+// prompt leaves it empty.
+type ResolveRequest struct {
+	SessionID   string
+	WorkspaceID string
+	CommandID   string
+}
+
 // Resolve builds the snapshot for one session turn.
-func (m *Manager) Resolve(ctx context.Context, sessionID, workspaceID string) (*Snapshot, error) {
-	session, err := m.opts.Store.GetSession(ctx, sessionID)
+func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, error) {
+	session, err := m.opts.Store.GetSession(ctx, req.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	workspace, err := m.opts.Store.GetWorkspace(ctx, workspaceID)
+	workspace, err := m.opts.Store.GetWorkspace(ctx, req.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +164,18 @@ func (m *Manager) Resolve(ctx context.Context, sessionID, workspaceID string) (*
 		Definitions: settings.Definitions,
 		Fetch:       m.opts.Fetch,
 	})
-	agent, agentDiagnostics := selectAgent(set, session.AgentID, settings.DefaultAgent)
+	// A command may name the profile and model its turn runs under; the
+	// override applies to this turn only, never to the session.
+	command, hasCommand := set.Commands[req.CommandID]
+	agentID := session.AgentID
+	if hasCommand && command.Agent != "" {
+		agentID = command.Agent
+	}
+	agent, agentDiagnostics := selectAgent(set, agentID, settings.DefaultAgent)
+	model := modelFor(agent, settings)
+	if hasCommand && command.Model != "" {
+		model = command.Model
+	}
 	evaluator := evaluatorFor(settings, agent)
 	permitted := permittedSkills(set, evaluator, agent)
 	catalog := make([]instruction.SkillCatalog, 0, len(permitted))
@@ -161,14 +195,14 @@ func (m *Manager) Resolve(ctx context.Context, sessionID, workspaceID string) (*
 		MCPServers:   enabledMCPNames(settings),
 		Skills:       catalog,
 		AgentID:      agent.ID,
-		Model:        modelFor(agent, settings),
+		Model:        model,
 	})
 	diagnostics := append([]config.Diagnostic(nil), set.Diagnostics...)
 	diagnostics = append(diagnostics, prefix.Diagnostics...)
 	diagnostics = append(diagnostics, agentDiagnostics...)
 	return &Snapshot{
 		Agent:       agent,
-		Model:       modelFor(agent, settings),
+		Model:       model,
 		Prefix:      prefix,
 		Skills:      skill.New(m.opts.Store, permitted),
 		DenyTools:   deniedTools(agent, evaluator),

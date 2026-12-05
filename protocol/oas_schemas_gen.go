@@ -3330,10 +3330,13 @@ func (s *InboxItemAdditional) init() InboxItemAdditional {
 
 // Ref: #/components/schemas/InboxSource
 type InboxSource struct {
-	// The server-authored origin, for example `job` or `subagent`.
-	Type            string `json:"type"`
-	JobID           OptID  `json:"jobID"`
-	SubagentID      OptID  `json:"subagentID"`
+	// The server-authored origin, for example `job`, `subagent`, or `command`.
+	Type       string `json:"type"`
+	JobID      OptID  `json:"jobID"`
+	SubagentID OptID  `json:"subagentID"`
+	// The command ID when `type` is `command`. Command IDs are path-derived strings such as `ops/deploy`,
+	// not prefixed IDs.
+	CommandID       OptString `json:"commandID"`
 	AdditionalProps InboxSourceAdditional
 }
 
@@ -3350,6 +3353,11 @@ func (s *InboxSource) GetJobID() OptID {
 // GetSubagentID returns the value of SubagentID.
 func (s *InboxSource) GetSubagentID() OptID {
 	return s.SubagentID
+}
+
+// GetCommandID returns the value of CommandID.
+func (s *InboxSource) GetCommandID() OptString {
+	return s.CommandID
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -3370,6 +3378,11 @@ func (s *InboxSource) SetJobID(val OptID) {
 // SetSubagentID sets the value of SubagentID.
 func (s *InboxSource) SetSubagentID(val OptID) {
 	s.SubagentID = val
+}
+
+// SetCommandID sets the value of CommandID.
+func (s *InboxSource) SetCommandID(val OptString) {
+	s.CommandID = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -6633,7 +6646,9 @@ func (s *PromptAdditional) init() PromptAdditional {
 // Ref: #/components/schemas/PromptRequest
 type PromptRequest struct {
 	ID OptID `json:"id"`
-	// The prompt text. It may be empty only when the prompt carries attachments.
+	// The prompt text. It may be empty only when the prompt carries attachments. Text starting with
+	// `/<command ID>` invokes that workspace command; the server admits its expansion instead of the text
+	// as written.
 	Text     OptString        `json:"text"`
 	Delivery OptInboxDelivery `json:"delivery"`
 	// Attachments to attach to the message, in part order. At most 8 files and 40 MiB total; every

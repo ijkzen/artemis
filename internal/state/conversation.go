@@ -50,7 +50,9 @@ type Message struct {
 
 // InboxItem is one admitted prompt, projected from the log. ID and MessageID
 // are the same msg_ identifier: the item is the user message it admitted.
-// SourceType names a server-authored origin; a user prompt has none.
+// SourceType names a server-produced origin: a job or subagent completion, or
+// the command whose expansion became the prompt. An ordinary user prompt has
+// none.
 type InboxItem struct {
 	ID          string
 	SessionID   string
@@ -63,12 +65,16 @@ type InboxItem struct {
 	CreatedMs   int64
 }
 
-// InboxSource names a server-authored inbox item's origin, such as the job
-// whose completion it reports.
+// InboxSource names an inbox item's server-produced origin, such as the job
+// whose completion it reports or the command whose expansion it carries.
 type InboxSource struct {
 	Type string
 	ID   string
 }
+
+// InboxSourceCommand names an inbox item whose text the server produced by
+// expanding a command template. Its ID is the command's path-derived ID.
+const InboxSourceCommand = "command"
 
 // Execution is one busy period, projected from its terminal facts.
 type Execution struct {
@@ -135,12 +141,14 @@ func (s *Store) AppendBatch(ctx context.Context, sessionID string, inputs ...Eve
 
 // Prompt is one user prompt to admit. ClientID is optional and makes the
 // admission idempotent; AttachmentIDs name attachments already uploaded for
-// the same session, in part order.
+// the same session, in part order. Source names the origin of a prompt the
+// server expanded or authored; an ordinary user prompt leaves it empty.
 type Prompt struct {
 	ClientID      string
 	Text          string
 	Delivery      protocol.InboxDelivery
 	AttachmentIDs []string
+	Source        InboxSource
 }
 
 // AdmitPrompt admits a user prompt into the session's durable inbox and
@@ -221,9 +229,11 @@ func (s *Store) AdmitPrompt(ctx context.Context, sessionID string, prompt Prompt
 			return fmt.Errorf("state: encode message.created: %w", err)
 		}
 		enqueued, err := json.Marshal(protocol.InboxEnqueuedData{
-			ItemID:    id,
-			MessageID: id,
-			Delivery:  delivery,
+			ItemID:     id,
+			MessageID:  id,
+			Delivery:   delivery,
+			SourceType: prompt.Source.Type,
+			SourceID:   prompt.Source.ID,
 		})
 		if err != nil {
 			return fmt.Errorf("state: encode inbox.enqueued: %w", err)

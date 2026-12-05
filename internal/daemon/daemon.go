@@ -402,14 +402,24 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		}
 		return configManager.Revision(workspace.Root)
 	}
-	agentOpts.SystemPrompt = func(ctx context.Context, sessionID, workspaceID string) (*agent.TurnContext, error) {
-		snapshot, err := turnContexts.Resolve(ctx, sessionID, workspaceID)
+	agentOpts.SystemPrompt = func(ctx context.Context, turn agent.TurnRequest) (*agent.TurnContext, error) {
+		// A prompt the server expanded from a command pins that command's
+		// agent and model for this turn only.
+		commandID := ""
+		if turn.SourceType == state.InboxSourceCommand {
+			commandID = turn.SourceID
+		}
+		snapshot, err := turnContexts.Resolve(ctx, contextsnapshot.ResolveRequest{
+			SessionID:   turn.SessionID,
+			WorkspaceID: turn.WorkspaceID,
+			CommandID:   commandID,
+		})
 		if err != nil {
 			return nil, err
 		}
 		for _, diagnostic := range snapshot.Diagnostics {
 			logger.Debug("daemon: turn context diagnostic",
-				"session", sessionID, "code", diagnostic.Code, "message", diagnostic.Message)
+				"session", turn.SessionID, "code", diagnostic.Code, "message", diagnostic.Message)
 		}
 		return &agent.TurnContext{
 			System:    snapshot.Prefix.Text,
@@ -461,6 +471,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		protocol.CapabilityJobs,
 		protocol.CapabilityPTY,
 		protocol.CapabilityCompaction,
+		protocol.CapabilityCommands,
 		protocol.CapabilitySessionExport,
 		protocol.CapabilitySessionImport,
 	}
@@ -476,7 +487,8 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	capabilities = append(capabilities, protocol.CapabilityConfig)
 	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
 		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
-		WithQuestions(questions), WithWorktrees(worktrees), WithCredentials(credentials), WithConfig(configManager)))
+		WithQuestions(questions), WithWorktrees(worktrees), WithCredentials(credentials), WithConfig(configManager),
+		WithCommands(CommandOptions{Contexts: turnContexts})))
 	if err != nil {
 		return nil, fmt.Errorf("daemon: build API handler: %w", err)
 	}

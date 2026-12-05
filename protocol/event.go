@@ -241,8 +241,9 @@ type MessageDeltaData struct {
 
 // InboxEnqueuedData is the payload of inbox.enqueued. SourceType and SourceID
 // are additive optional fields: a user prompt leaves them empty, a background
-// job completion sets {"job", job_…}, and a background subagent result sets
-// {"subagent", ses_…}.
+// job completion sets {"job", job_…}, a background subagent result sets
+// {"subagent", ses_…}, and a prompt the server expanded from a command
+// template sets {"command", <command ID>}.
 type InboxEnqueuedData struct {
 	ItemID     string        `json:"itemID"`
 	MessageID  string        `json:"messageID"`

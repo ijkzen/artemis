@@ -5366,6 +5366,12 @@ func (s *InboxSource) encodeFields(e *jx.Encoder) {
 			s.SubagentID.Encode(e)
 		}
 	}
+	{
+		if s.CommandID.Set {
+			e.FieldStart("commandID")
+			s.CommandID.Encode(e)
+		}
+	}
 	for k, elem := range s.AdditionalProps {
 		e.FieldStart(k)
 
@@ -5375,10 +5381,11 @@ func (s *InboxSource) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfInboxSource = [3]string{
+var jsonFieldsNameOfInboxSource = [4]string{
 	0: "type",
 	1: "jobID",
 	2: "subagentID",
+	3: "commandID",
 }
 
 // Decode decodes InboxSource from json.
@@ -5422,6 +5429,16 @@ func (s *InboxSource) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"subagentID\"")
+			}
+		case "commandID":
+			if err := func() error {
+				s.CommandID.Reset()
+				if err := s.CommandID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"commandID\"")
 			}
 		default:
 			var elem jx.Raw

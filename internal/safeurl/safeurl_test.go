@@ -221,6 +221,34 @@ func TestFetchAllowsNonPublicWhenConfigured(t *testing.T) {
 	}
 }
 
+// TestGuardedDialReachesTheValidatedPeer exercises the default dialer: the
+// options carry no Dial override, so the request goes through guardedDial and
+// its Control hook. The hook receives "IP:port" from the kernel; before the
+// fix it parsed the whole string as an address and rejected every dial.
+func TestGuardedDialReachesTheValidatedPeer(t *testing.T) {
+	t.Parallel()
+
+	server, _, tlsConfig := publicServer(t)
+	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("split server address: %v", err)
+	}
+	// AllowNonPublic lets the validated loopback destination through, so the
+	// test needs no real public host while still using the guarded dialer.
+	client := safeurl.New(safeurl.Options{
+		AllowNonPublic: true,
+		Resolve:        staticResolve("127.0.0.1"),
+		TLSConfig:      tlsConfig(),
+	})
+	body, err := client.Fetch(context.Background(), "https://example.com:"+port+"/AGENTS.md")
+	if err != nil {
+		t.Fatalf("Fetch through the guarded dialer: %v", err)
+	}
+	if got, want := string(body), "# Project rules\nUse the glossary.\n"; got != want {
+		t.Errorf("body = %q, want %q", got, want)
+	}
+}
+
 func TestFetchHonorsTheTimeout(t *testing.T) {
 	t.Parallel()
 

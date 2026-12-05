@@ -13,6 +13,7 @@ import (
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/permission"
@@ -59,6 +60,9 @@ type Handler struct {
 	// config resolves and watches configuration. Nil reports the built-in
 	// layer and refuses patches.
 	config *config.Manager
+	// contexts resolves the command catalog a prompt's slash command expands
+	// through. Nil disables server-side command expansion.
+	contexts *contextsnapshot.Manager
 }
 
 // HandlerOption configures optional handler services.
@@ -99,6 +103,19 @@ func WithWorktrees(manager *worktree.Manager) HandlerOption {
 // endpoints report the store as unavailable and never accept a value.
 func WithCredentials(store *credential.Store) HandlerOption {
 	return func(h *Handler) { h.credentials = store }
+}
+
+// CommandOptions names the resolver server-side command expansion uses.
+type CommandOptions struct {
+	// Contexts resolves the command catalog for the session's workspace. Nil
+	// disables slash-command expansion.
+	Contexts *contextsnapshot.Manager
+}
+
+// WithCommands attaches the command catalog resolver. A prompt that starts
+// with "/<command ID>" is then expanded before admission.
+func WithCommands(opts CommandOptions) HandlerOption {
+	return func(h *Handler) { h.contexts = opts.Contexts }
 }
 
 // NewHandler returns the API handler serving meta from GET /meta, sessions

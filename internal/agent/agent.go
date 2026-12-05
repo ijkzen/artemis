@@ -105,7 +105,21 @@ type Options struct {
 	// The runtime asks once per turn, before its first step, and reuses the
 	// result for every step so prompt caching stays stable. Nil sends no
 	// prefix, which is the pre-definition build's behavior.
-	SystemPrompt func(ctx context.Context, sessionID, workspaceID string) (*TurnContext, error)
+	SystemPrompt func(ctx context.Context, turn TurnRequest) (*TurnContext, error)
+}
+
+// TurnRequest names the inbox item a turn is about to deliver. It lets the
+// resolver apply a command's agent and model override to that turn only.
+type TurnRequest struct {
+	SessionID   string
+	WorkspaceID string
+	// ItemID is the inbox item, which is also the user message it admitted.
+	ItemID string
+	// SourceType and SourceID name where the item came from. A prompt the
+	// server expanded from a command template carries "command" and the
+	// command's ID; an ordinary user prompt leaves both empty.
+	SourceType string
+	SourceID   string
 }
 
 // TurnContext is the context pinned at the start of one turn. The system

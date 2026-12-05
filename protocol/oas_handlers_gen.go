@@ -1388,6 +1388,16 @@ func (s *Server) handleCreatePTYRequest(args [1]string, argsEscaped bool, w http
 // A client-supplied `id` makes the request idempotent within the session and type: posting the same
 // `msg_` ID again returns the stored item without admitting it twice. Reusing an ID for a different
 // session or content type is `409 id_conflict`. A prompt needs `text` or at least one attachment.
+//
+// A prompt whose text starts with `/<command ID>` invokes a command defined for the session's
+// workspace. The server expands the template server-side (`$ARGUMENTS`, positional `$1..$N`, appended
+// arguments, and permission-gated shell blocks), admits the expansion as the user message so its
+// instructions land at the conversation tail, and tags the inbox item with
+// `source: {"type": "command", "commandID": …}`. The command's `agent` and `model` override the
+// session's selection for that turn only. A slash text that names no command is an ordinary prompt.
+// Command errors: `400 command_invalid`, `403 command_denied`, `409 command_cancelled`,
+// `502 command_failed`.
+//
 // Errors: `404 session_not_found`, `409 id_conflict`, `429 inbox_full`, `503 shutting_down`,
 // `400 empty_prompt`, `400 too_many_attachments`, `400 invalid_attachment`, `413 payload_too_large`.
 //

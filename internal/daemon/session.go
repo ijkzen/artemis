@@ -144,11 +144,21 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
 			"empty_prompt", "a prompt needs text or at least one attachment")
 	}
+	// A prompt that starts with a known command ID is the user invoking that
+	// command: the server expands it and admits the expansion at the tail.
+	source := state.InboxSource{}
+	if expanded, commandID, isCommand, expandErr := h.expandCommandPrompt(ctx, session, clientID, text); expandErr != nil {
+		return nil, expandErr
+	} else if isCommand {
+		text = expanded
+		source = state.InboxSource{Type: state.InboxSourceCommand, ID: commandID}
+	}
 	message, item, err := h.store.AdmitPrompt(ctx, sessionID, state.Prompt{
 		ClientID:      clientID,
 		Text:          text,
 		Delivery:      delivery,
 		AttachmentIDs: attachmentIDs,
+		Source:        source,
 	}, limit)
 	switch {
 	case err == nil:
@@ -353,6 +363,10 @@ func toInboxItem(item *state.InboxItem) *protocol.InboxItem {
 		case "subagent":
 			if item.SourceID != "" {
 				source.SubagentID = protocol.NewOptID(protocol.ID(item.SourceID))
+			}
+		case state.InboxSourceCommand:
+			if item.SourceID != "" {
+				source.CommandID = protocol.NewOptString(item.SourceID)
 			}
 		}
 		out.Source = protocol.NewOptInboxSource(source)

@@ -638,7 +638,20 @@ paths:
         and type: posting the same `msg_` ID again returns the stored item
         without admitting it twice. Reusing an ID for a different session or
         content type is `409 id_conflict`. A prompt needs `text` or at least
-        one attachment. Errors: `404 session_not_found`, `409 id_conflict`,
+        one attachment.
+
+        A prompt whose text starts with `/<command ID>` invokes a command
+        defined for the session's workspace. The server expands the template
+        server-side (`$ARGUMENTS`, positional `$1..$N`, appended arguments, and
+        permission-gated shell blocks), admits the expansion as the user
+        message so its instructions land at the conversation tail, and tags the
+        inbox item with `source: {"type": "command", "commandID": …}`. The
+        command's `agent` and `model` override the session's selection for that
+        turn only. A slash text that names no command is an ordinary prompt.
+        Command errors: `400 command_invalid`, `403 command_denied`,
+        `409 command_cancelled`, `502 command_failed`.
+
+        Errors: `404 session_not_found`, `409 id_conflict`,
         `429 inbox_full`, `503 shutting_down`, `400 empty_prompt`,
         `400 too_many_attachments`, `400 invalid_attachment`,
         `413 payload_too_large`.
@@ -1924,7 +1937,11 @@ components:
           $ref: "#/components/schemas/ID"
         text:
           type: string
-          description: The prompt text. It may be empty only when the prompt carries attachments.
+          description: |
+            The prompt text. It may be empty only when the prompt carries
+            attachments. Text starting with `/<command ID>` invokes that
+            workspace command; the server admits its expansion instead of the
+            text as written.
         delivery:
           $ref: "#/components/schemas/InboxDelivery"
         attachments:
@@ -2147,11 +2164,16 @@ components:
       properties:
         type:
           type: string
-          description: The server-authored origin, for example `job` or `subagent`.
+          description: The server-authored origin, for example `job`, `subagent`, or `command`.
         jobID:
           $ref: "#/components/schemas/ID"
         subagentID:
           $ref: "#/components/schemas/ID"
+        commandID:
+          type: string
+          description: |
+            The command ID when `type` is `command`. Command IDs are
+            path-derived strings such as `ops/deploy`, not prefixed IDs.
     ExecutionState:
       type: object
       additionalProperties: true
