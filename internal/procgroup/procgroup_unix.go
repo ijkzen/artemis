@@ -1,6 +1,6 @@
 //go:build unix
 
-package tool
+package procgroup
 
 import (
 	"fmt"
@@ -12,16 +12,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// configureProcessGroup gives every shell run its own process group, so a
-// cancellation reaches grandchildren too.
-func configureProcessGroup(command *exec.Cmd) {
+// Configure gives command its own process group, so a cancellation reaches
+// grandchildren too.
+func Configure(command *exec.Cmd) {
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
-// killProcessGroup sends SIGTERM to the group, waits up to grace, then
-// SIGKILLs whatever remains.
-func killProcessGroup(command *exec.Cmd, grace time.Duration) {
-	if command.Process == nil {
+// Kill sends SIGTERM to the group, waits up to grace, then SIGKILLs whatever
+// remains. A process that already exited is left alone.
+func Kill(command *exec.Cmd, grace time.Duration) {
+	if command == nil || command.Process == nil {
 		return
 	}
 	pgid := command.Process.Pid
@@ -36,8 +36,8 @@ func killProcessGroup(command *exec.Cmd, grace time.Duration) {
 	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 }
 
-// signalName returns the SIG-prefixed signal that terminated the process.
-func signalName(state *os.ProcessState) (string, bool) {
+// SignalName returns the SIG-prefixed signal that terminated the process.
+func SignalName(state *os.ProcessState) (string, bool) {
 	if state == nil {
 		return "", false
 	}

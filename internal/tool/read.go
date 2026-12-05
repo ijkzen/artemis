@@ -20,6 +20,7 @@ import (
 	"github.com/ijkzen/artemis/internal/media"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/internal/shelltext"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -665,7 +666,7 @@ func readTextPage(ctx context.Context, r io.Reader, offset, limit int) (textPage
 		if total < offset {
 			continue
 		}
-		clamped := clampLine(line, longer)
+		clamped := shelltext.ClampLine(line, longer)
 		size := len(clamped) + 12 // "N: " prefix and newline, generously
 		if len(page.lines) >= limit || (len(page.lines) > 0 && pageBytes+size > maxReadBytes) {
 			// This line exists but does not fit: more content follows.
@@ -687,22 +688,6 @@ func readTextPage(ctx context.Context, r io.Reader, offset, limit int) (textPage
 		return textPage{}, &offsetError{offset: offset, total: total, kind: "file", totalLbl: "lines"}
 	}
 	return page, nil
-}
-
-// clampLine limits a line to 2000 runes, appending the documented marker.
-func clampLine(line string, longer bool) string {
-	if !longer && utf8.RuneCountInString(line) <= maxReadLineRunes {
-		return line
-	}
-	index := 0
-	for n := 0; n < maxReadLineRunes; n++ {
-		if index >= len(line) {
-			return line
-		}
-		_, size := utf8.DecodeRuneInString(line[index:])
-		index += size
-	}
-	return line[:index] + "... (line truncated to 2000 chars)"
 }
 
 // pathMetadata is the failure metadata every read refusal carries.

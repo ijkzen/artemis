@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"sort"
 
+	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
@@ -82,6 +83,10 @@ type Tool interface {
 	Prepare(input json.RawMessage, env *Env) (*Plan, error)
 }
 
+// DefaultAgentID is the built-in agent profile exported as ARTEMIS_AGENT
+// until agent selection lands.
+const DefaultAgentID = "build"
+
 // Env is the per-session context a tool runs in.
 type Env struct {
 	SessionID   string
@@ -102,6 +107,8 @@ type Env struct {
 	SearchBinDir string
 	// ShellPath overrides shell discovery. Empty discovers bash then sh.
 	ShellPath string
+	// Jobs starts background shell runs. Nil makes a background call fail.
+	Jobs JobStarter
 	// AgentID is the running agent profile, exported as ARTEMIS_AGENT. Empty
 	// means the built-in build profile until profiles land.
 	AgentID string
@@ -131,6 +138,11 @@ type Attachment struct {
 	Kind     string
 	Size     int64
 	SHA256   string
+}
+
+// JobStarter starts a background shell job. *jobs.Manager satisfies it.
+type JobStarter interface {
+	Start(req jobs.StartRequest) (*jobs.Snapshot, error)
 }
 
 // AttachmentStore stores media a tool produces. The composition root backs it
@@ -163,6 +175,8 @@ type Options struct {
 	SearchBinDir string
 	// ShellPath overrides shell discovery.
 	ShellPath string
+	// Jobs starts background shell runs. Nil makes a background call fail.
+	Jobs JobStarter
 }
 
 // Runtime executes tool calls.
@@ -177,6 +191,7 @@ type Runtime struct {
 	attachments AttachmentStore
 	searchBin   string
 	shellPath   string
+	jobs        JobStarter
 }
 
 // NewRuntime returns a runtime with the configured tools.
@@ -196,6 +211,7 @@ func NewRuntime(opts Options) *Runtime {
 		attachments: opts.Attachments,
 		searchBin:   opts.SearchBinDir,
 		shellPath:   opts.ShellPath,
+		jobs:        opts.Jobs,
 	}
 	for _, tool := range opts.Tools {
 		runtime.tools[tool.Name()] = tool
@@ -257,6 +273,9 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	}
 	if filled.ShellPath == "" {
 		filled.ShellPath = r.shellPath
+	}
+	if filled.Jobs == nil {
+		filled.Jobs = r.jobs
 	}
 	env = &filled
 	// The call ID is tool-visible so a produced attachment can name its

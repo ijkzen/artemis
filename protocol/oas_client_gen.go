@@ -188,6 +188,24 @@ func trimTrailingSlashes(u *url.URL) {
 
 // Invoker invokes operations described by OpenAPI v3 specification.
 type Invoker interface {
+	// AttachPTY invokes attachPTY operation.
+	//
+	// Returns a single-use token valid for 60 seconds. The client opens
+	// `GET /api/v1/ptys/attach?token=<token>` as a WebSocket; the token is consumed by that connection, so
+	// a second connection with the same token is `401 invalid_attach_token`. The WebSocket replay, input,
+	// close-code, and resize behavior is documented in `docs/spec/pty-wire.md`. Errors:
+	// `404 workspace_not_found`, `404 pty_not_found`.
+	//
+	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/attach
+	AttachPTY(ctx context.Context, params AttachPTYParams) (*PTYAttach, error)
+	// CancelJob invokes cancelJob operation.
+	//
+	// Terminates the job's process group: `SIGTERM`, a two-second grace, then `SIGKILL`. The reply is
+	// `202` whether or not the job was still running, so the request is safe to repeat. Errors:
+	// `404 session_not_found`, `404 job_not_found`.
+	//
+	// POST /api/v1/sessions/{id}/jobs/{jobID}/cancel
+	CancelJob(ctx context.Context, params CancelJobParams) error
 	// CreateAttachment invokes createAttachment operation.
 	//
 	// A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
@@ -210,6 +228,16 @@ type Invoker interface {
 	//
 	// POST /api/v1/attachments/listing
 	CreateAttachmentListing(ctx context.Context, request *CreateAttachmentListingRequest) (*Attachment, error)
+	// CreatePTY invokes createPTY operation.
+	//
+	// Starts an interactive shell owned by the workspace, optionally associated with a session. The
+	// default working directory is the session directory when `sessionID` is set and the workspace root
+	// otherwise. Limits: eight PTYs per workspace and sixteen server-wide; exceeding either is
+	// `429 pty_limit`. Errors: `404 workspace_not_found`, `404 session_not_found` (or a session in another
+	// workspace), `400 invalid_body`, `501 pty_unsupported` when this build cannot allocate a PTY.
+	//
+	// POST /api/v1/workspaces/{id}/ptys
+	CreatePTY(ctx context.Context, request *CreatePTYRequest, params CreatePTYParams) (*PTY, error)
 	// CreatePrompt invokes createPrompt operation.
 	//
 	// Admits a user prompt as a durable inbox item. `delivery: steer` is consumed at the next step
@@ -248,6 +276,13 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/attachments/{id}
 	DeleteAttachment(ctx context.Context, params DeleteAttachmentParams) error
+	// DeletePTY invokes deletePTY operation.
+	//
+	// Terminates the PTY's process group and ends any attached socket with close code `1000`. Errors:
+	// `404 workspace_not_found`, `404 pty_not_found`.
+	//
+	// DELETE /api/v1/workspaces/{id}/ptys/{ptyID}
+	DeletePTY(ctx context.Context, params DeletePTYParams) error
 	// DeleteSavedRule invokes deleteSavedRule operation.
 	//
 	// Deleting a saved rule is how it is revoked. Errors: `404 saved_rule_not_found`.
@@ -294,6 +329,13 @@ type Invoker interface {
 	//
 	// GET /health
 	GetHealth(ctx context.Context) (*Health, error)
+	// GetJob invokes getJob operation.
+	//
+	// Returns one job with the last 1 MiB of its merged output. The output ring is memory-only and is lost
+	// on restart. Errors: `404 session_not_found`, `404 job_not_found`.
+	//
+	// GET /api/v1/sessions/{id}/jobs/{jobID}
+	GetJob(ctx context.Context, params GetJobParams) (*JobDetail, error)
 	// GetMeta invokes getMeta operation.
 	//
 	// Unauthenticated. Clients read this before any authenticated call to check the protocol major and the
@@ -301,6 +343,12 @@ type Invoker interface {
 	//
 	// GET /meta
 	GetMeta(ctx context.Context) (*Meta, error)
+	// GetPTY invokes getPTY operation.
+	//
+	// Errors: `404 workspace_not_found`, `404 pty_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/ptys/{ptyID}
+	GetPTY(ctx context.Context, params GetPTYParams) (*PTY, error)
 	// GetSession invokes getSession operation.
 	//
 	// Errors: `404 session_not_found`.
@@ -343,6 +391,21 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/interrupt
 	InterruptSession(ctx context.Context, params InterruptSessionParams) error
+	// ListJobs invokes listJobs operation.
+	//
+	// Returns the session's jobs, oldest first, including completed ones. Jobs are memory-only: a restart
+	// drops them while the completed tool call that started one remains in the event log. Errors:
+	// `404 session_not_found`.
+	//
+	// GET /api/v1/sessions/{id}/jobs
+	ListJobs(ctx context.Context, params ListJobsParams) (*JobList, error)
+	// ListPTYs invokes listPTYs operation.
+	//
+	// Returns the workspace's PTYs, newest first. PTYs are memory-only and workspace-owned; an optional
+	// `sessionID` filter narrows the listing to one session. Errors: `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/ptys
+	ListPTYs(ctx context.Context, params ListPTYsParams) (*PTYList, error)
 	// ListPendingPermissions invokes listPendingPermissions operation.
 	//
 	// Returns the session's pending permission requests in creation order. Pending requests are
@@ -381,6 +444,13 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/permissions/{requestID}/reply
 	ReplyPermission(ctx context.Context, request *PermissionReplyRequest, params ReplyPermissionParams) (*PermissionReply, error)
+	// ResizePTY invokes resizePTY operation.
+	//
+	// Applies a terminal window size over HTTP, not over the WebSocket. Errors: `404 workspace_not_found`,
+	// `404 pty_not_found`, `409 pty_exited`.
+	//
+	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
+	ResizePTY(ctx context.Context, request *ResizePTYRequest, params ResizePTYParams) error
 	// UpdateSavedRule invokes updateSavedRule operation.
 	//
 	// Replaces the rule's resource. The workspace, action, and allow effect are immutable. Errors:
@@ -434,6 +504,260 @@ func (c *Client) requestURL(ctx context.Context) *url.URL {
 		return c.serverURL
 	}
 	return u
+}
+
+// AttachPTY invokes attachPTY operation.
+//
+// Returns a single-use token valid for 60 seconds. The client opens
+// `GET /api/v1/ptys/attach?token=<token>` as a WebSocket; the token is consumed by that connection, so
+// a second connection with the same token is `401 invalid_attach_token`. The WebSocket replay, input,
+// close-code, and resize behavior is documented in `docs/spec/pty-wire.md`. Errors:
+// `404 workspace_not_found`, `404 pty_not_found`.
+//
+// POST /api/v1/workspaces/{id}/ptys/{ptyID}/attach
+func (c *Client) AttachPTY(ctx context.Context, params AttachPTYParams) (*PTYAttach, error) {
+	res, err := c.sendAttachPTY(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendAttachPTY(ctx context.Context, params AttachPTYParams) (res *PTYAttach, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("attachPTY"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/ptys/{ptyID}/attach"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, AttachPTYOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/ptys/"
+	{
+		// Encode "ptyID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "ptyID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.PtyID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/attach"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeAttachPTYResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CancelJob invokes cancelJob operation.
+//
+// Terminates the job's process group: `SIGTERM`, a two-second grace, then `SIGKILL`. The reply is
+// `202` whether or not the job was still running, so the request is safe to repeat. Errors:
+// `404 session_not_found`, `404 job_not_found`.
+//
+// POST /api/v1/sessions/{id}/jobs/{jobID}/cancel
+func (c *Client) CancelJob(ctx context.Context, params CancelJobParams) error {
+	_, err := c.sendCancelJob(ctx, params)
+	return err
+}
+
+func (c *Client) sendCancelJob(ctx context.Context, params CancelJobParams) (res *CancelJobAccepted, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("cancelJob"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/jobs/{jobID}/cancel"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CancelJobOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/jobs/"
+	{
+		// Encode "jobID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "jobID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.JobID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/cancel"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCancelJobResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
 }
 
 // CreateAttachment invokes createAttachment operation.
@@ -605,6 +929,115 @@ func (c *Client) sendCreateAttachmentListing(ctx context.Context, request *Creat
 
 	stage = "DecodeResponse"
 	result, err := decodeCreateAttachmentListingResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreatePTY invokes createPTY operation.
+//
+// Starts an interactive shell owned by the workspace, optionally associated with a session. The
+// default working directory is the session directory when `sessionID` is set and the workspace root
+// otherwise. Limits: eight PTYs per workspace and sixteen server-wide; exceeding either is
+// `429 pty_limit`. Errors: `404 workspace_not_found`, `404 session_not_found` (or a session in another
+// workspace), `400 invalid_body`, `501 pty_unsupported` when this build cannot allocate a PTY.
+//
+// POST /api/v1/workspaces/{id}/ptys
+func (c *Client) CreatePTY(ctx context.Context, request *CreatePTYRequest, params CreatePTYParams) (*PTY, error) {
+	res, err := c.sendCreatePTY(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreatePTY(ctx context.Context, request *CreatePTYRequest, params CreatePTYParams) (res *PTY, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("createPTY"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/ptys"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CreatePTYOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/ptys"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreatePTYRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCreatePTYResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -991,6 +1424,130 @@ func (c *Client) sendDeleteAttachment(ctx context.Context, params DeleteAttachme
 
 	stage = "DecodeResponse"
 	result, err := decodeDeleteAttachmentResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// DeletePTY invokes deletePTY operation.
+//
+// Terminates the PTY's process group and ends any attached socket with close code `1000`. Errors:
+// `404 workspace_not_found`, `404 pty_not_found`.
+//
+// DELETE /api/v1/workspaces/{id}/ptys/{ptyID}
+func (c *Client) DeletePTY(ctx context.Context, params DeletePTYParams) error {
+	_, err := c.sendDeletePTY(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeletePTY(ctx context.Context, params DeletePTYParams) (res *DeletePTYNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deletePTY"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/ptys/{ptyID}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeletePTYOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/ptys/"
+	{
+		// Encode "ptyID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "ptyID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.PtyID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeletePTYResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -1645,6 +2202,130 @@ func (c *Client) sendGetHealth(ctx context.Context) (res *Health, err error) {
 	return result, nil
 }
 
+// GetJob invokes getJob operation.
+//
+// Returns one job with the last 1 MiB of its merged output. The output ring is memory-only and is lost
+// on restart. Errors: `404 session_not_found`, `404 job_not_found`.
+//
+// GET /api/v1/sessions/{id}/jobs/{jobID}
+func (c *Client) GetJob(ctx context.Context, params GetJobParams) (*JobDetail, error) {
+	res, err := c.sendGetJob(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetJob(ctx context.Context, params GetJobParams) (res *JobDetail, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getJob"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/jobs/{jobID}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetJobOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/jobs/"
+	{
+		// Encode "jobID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "jobID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.JobID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetJobResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // GetMeta invokes getMeta operation.
 //
 // Unauthenticated. Clients read this before any authenticated call to check the protocol major and the
@@ -1719,6 +2400,129 @@ func (c *Client) sendGetMeta(ctx context.Context) (res *Meta, err error) {
 
 	stage = "DecodeResponse"
 	result, err := decodeGetMetaResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetPTY invokes getPTY operation.
+//
+// Errors: `404 workspace_not_found`, `404 pty_not_found`.
+//
+// GET /api/v1/workspaces/{id}/ptys/{ptyID}
+func (c *Client) GetPTY(ctx context.Context, params GetPTYParams) (*PTY, error) {
+	res, err := c.sendGetPTY(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetPTY(ctx context.Context, params GetPTYParams) (res *PTY, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getPTY"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/ptys/{ptyID}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetPTYOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/ptys/"
+	{
+		// Encode "ptyID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "ptyID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.PtyID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetPTYResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -2343,6 +3147,237 @@ func (c *Client) sendInterruptSession(ctx context.Context, params InterruptSessi
 	return result, nil
 }
 
+// ListJobs invokes listJobs operation.
+//
+// Returns the session's jobs, oldest first, including completed ones. Jobs are memory-only: a restart
+// drops them while the completed tool call that started one remains in the event log. Errors:
+// `404 session_not_found`.
+//
+// GET /api/v1/sessions/{id}/jobs
+func (c *Client) ListJobs(ctx context.Context, params ListJobsParams) (*JobList, error) {
+	res, err := c.sendListJobs(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListJobs(ctx context.Context, params ListJobsParams) (res *JobList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listJobs"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/jobs"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListJobsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/jobs"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListJobsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListPTYs invokes listPTYs operation.
+//
+// Returns the workspace's PTYs, newest first. PTYs are memory-only and workspace-owned; an optional
+// `sessionID` filter narrows the listing to one session. Errors: `404 workspace_not_found`.
+//
+// GET /api/v1/workspaces/{id}/ptys
+func (c *Client) ListPTYs(ctx context.Context, params ListPTYsParams) (*PTYList, error) {
+	res, err := c.sendListPTYs(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListPTYs(ctx context.Context, params ListPTYsParams) (res *PTYList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listPTYs"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/ptys"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListPTYsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/ptys"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "sessionID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sessionID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.SessionID.Get(); ok {
+				if unwrapped := string(val); true {
+					return e.EncodeValue(conv.StringToString(unwrapped))
+				}
+				return nil
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListPTYsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListPendingPermissions invokes listPendingPermissions operation.
 //
 // Returns the session's pending permission requests in creation order. Pending requests are
@@ -2930,6 +3965,134 @@ func (c *Client) sendReplyPermission(ctx context.Context, request *PermissionRep
 
 	stage = "DecodeResponse"
 	result, err := decodeReplyPermissionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ResizePTY invokes resizePTY operation.
+//
+// Applies a terminal window size over HTTP, not over the WebSocket. Errors: `404 workspace_not_found`,
+// `404 pty_not_found`, `409 pty_exited`.
+//
+// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
+func (c *Client) ResizePTY(ctx context.Context, request *ResizePTYRequest, params ResizePTYParams) error {
+	_, err := c.sendResizePTY(ctx, request, params)
+	return err
+}
+
+func (c *Client) sendResizePTY(ctx context.Context, request *ResizePTYRequest, params ResizePTYParams) (res *ResizePTYNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("resizePTY"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/ptys/{ptyID}/resize"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ResizePTYOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/ptys/"
+	{
+		// Encode "ptyID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "ptyID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.PtyID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/resize"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeResizePTYRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeResizePTYResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

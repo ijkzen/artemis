@@ -24,6 +24,7 @@ const (
 	CapabilitySkills         = "skills"
 	CapabilityCommands       = "commands"
 	CapabilityAttachments    = "attachments"
+	CapabilityJobs           = "jobs"
 	CapabilityPTY            = "pty"
 	CapabilityMultiWorkspace = "multiWorkspace"
 	CapabilityRelay          = "relay"

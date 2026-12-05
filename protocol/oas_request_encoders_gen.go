@@ -73,6 +73,20 @@ func encodeCreateAttachmentListingRequest(
 	return nil
 }
 
+func encodeCreatePTYRequest(
+	req *CreatePTYRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeCreatePromptRequest(
 	req *PromptRequest,
 	r *http.Request,
@@ -117,6 +131,20 @@ func encodeCreateWorkspaceRequest(
 
 func encodeReplyPermissionRequest(
 	req *PermissionReplyRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeResizePTYRequest(
+	req *ResizePTYRequest,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"

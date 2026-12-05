@@ -12,13 +12,16 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/auth"
+	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/media"
 	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/internal/pty"
 	"github.com/ijkzen/artemis/internal/searchbin"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
@@ -77,12 +80,20 @@ type Options struct {
 	// zero value uses the built-in defaults; configuration loading feeds the
 	// remaining layers in a later ticket.
 	Permissions permission.Config
+	// Jobs bounds background shell jobs. The zero value uses the documented
+	// defaults.
+	Jobs jobs.Limits
+	// PTY bounds workspace terminals. The zero value uses the documented
+	// defaults.
+	PTY pty.Limits
 }
 
 // Server is one running daemon instance.
 type Server struct {
 	store    *state.Store
 	runtime  *agent.Runtime
+	jobs     *jobs.Manager
+	ptys     *pty.Manager
 	token    *auth.LocalToken
 	identity *tlsutil.Identity
 	handler  http.Handler
@@ -178,6 +189,39 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		store.PublishTransient(state.NewTransientEvent(eventType, sessionID, workspaceID,
 			protocol.EventVersion1, raw))
 	}
+	var runtime *agent.Runtime
+	jobsManager := jobs.New(jobs.Options{
+		Dir:    toolOutputDir,
+		Limits: opts.Jobs,
+		Logger: logger,
+		OnUpdate: func(job jobs.Snapshot) {
+			publish(protocol.EventJobUpdated, job.SessionID, job.WorkspaceID, &protocol.JobUpdatedData{
+				JobID:     job.ID,
+				SessionID: job.SessionID,
+				Status:    string(job.Status),
+				Command:   job.Command,
+				ExitCode:  job.ExitCode,
+				Signal:    job.Signal,
+				StartedAt: job.StartedMs,
+				EndedAt:   job.EndedMs,
+			})
+		},
+		OnComplete: func(job jobs.Completion) {
+			text := jobCompletionText(job)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, _, err := store.AdmitNote(ctx, job.SessionID, text, protocol.InboxDeliverySteer, state.InboxSource{Type: "job", ID: job.ID}, state.DefaultInboxLimit); err != nil {
+				logger.Warn("daemon: deliver job completion", "job", job.ID, "error", err)
+				return
+			}
+			// A completion is a steer item: an idle session starts an
+			// execution, and a running turn picks it up at the next boundary.
+			if runtime != nil {
+				runtime.Wake(ctx, job.SessionID, job.WorkspaceID)
+			}
+		},
+	})
+	ptyManager := pty.New(pty.Options{Limits: opts.PTY, Logger: logger})
 	gate := permission.NewGate(permission.Options{
 		Config:  opts.Permissions,
 		Logger:  logger,
@@ -217,25 +261,44 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		Logger:       logger,
 		Attachments:  attachmentStore{store: store},
 		SearchBinDir: searchBinDir,
+		Jobs:         jobsManager,
 	})
 
 	agentOpts := opts.Agent
 	agentOpts.Logger = logger
 	agentOpts.Tools = tools
 	agentOpts.CancelPending = gate
-	runtime := agent.New(store, agentOpts)
+	runtime = agent.New(store, agentOpts)
 
-	capabilities := []string{protocol.CapabilityAttachments}
-	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered))
+	capabilities := []string{
+		protocol.CapabilityAttachments,
+		protocol.CapabilityJobs,
+		protocol.CapabilityPTY,
+	}
+	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
+		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir})))
 	if err != nil {
 		return nil, fmt.Errorf("daemon: build API handler: %w", err)
 	}
-	handler := token.Middleware(bodyLimit(generated))
+	authenticated := token.Middleware(bodyLimit(generated))
+	// The PTY attach route authenticates with its single-use ticket, not the
+	// bearer token: a WebSocket client cannot always set an Authorization
+	// header. It is mounted before the token middleware on purpose.
+	attach := limitAttach(ptyManager.AttachHandler(), newAttachLimiter(60, 10))
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/ptys/attach" {
+			attach.ServeHTTP(w, r)
+			return
+		}
+		authenticated.ServeHTTP(w, r)
+	})
 
 	rootCtx, cancel := context.WithCancel(context.Background())
 	srv := &Server{
 		store:    store,
 		runtime:  runtime,
+		jobs:     jobsManager,
+		ptys:     ptyManager,
 		token:    token,
 		identity: identity,
 		handler:  handler,
@@ -348,6 +411,14 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		if s.runtime != nil {
 			errs = append(errs, s.runtime.Shutdown(shutdownCtx))
 		}
+		// Terminals and jobs are memory-only; close their sockets with 1012 and
+		// end their process groups before the database closes.
+		if s.ptys != nil {
+			errs = append(errs, s.ptys.Shutdown(shutdownCtx))
+		}
+		if s.jobs != nil {
+			errs = append(errs, s.jobs.Shutdown(shutdownCtx))
+		}
 		// Then end long-lived streams so the HTTP server can drain.
 		s.cancel()
 
@@ -427,4 +498,40 @@ func writeDiscovery(dir string, d discovery) (string, error) {
 		return "", fmt.Errorf("daemon: secure discovery file: %w", err)
 	}
 	return path, nil
+}
+
+// jobCompletionText is the session inbox note a finished job leaves. The
+// bounded tail rides inside a <shell> block, as the core-tool contract
+// specifies; the full log is the job's output file in the tool-output root.
+func jobCompletionText(job jobs.Completion) string {
+	var text strings.Builder
+	fmt.Fprintf(&text, "<shell id=\"%s\" state=\"%s\" command=\"%s\">\n",
+		escapeAttr(job.ID), escapeAttr(string(job.Status)), escapeAttr(job.Command))
+	if output := job.Tail; output != "" {
+		text.WriteString(output)
+		if !strings.HasSuffix(output, "\n") {
+			text.WriteString("\n")
+		}
+	}
+	switch {
+	case job.TimedOut:
+		text.WriteString("Timed out.\n")
+	case job.Signal != "":
+		fmt.Fprintf(&text, "Killed by %s\n", job.Signal)
+	case job.ExitCode != nil:
+		fmt.Fprintf(&text, "Exited with code %d\n", *job.ExitCode)
+	}
+	text.WriteString("</shell>\n")
+	return text.String()
+}
+
+// escapeAttr escapes a value for a double-quoted attribute in the completion
+// note.
+func escapeAttr(value string) string {
+	return strings.NewReplacer(
+		"&", "&amp;",
+		"\"", "&quot;",
+		"<", "&lt;",
+		">", "&gt;",
+	).Replace(value)
 }

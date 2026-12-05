@@ -6,7 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/ijkzen/artemis/internal/shelltext"
 )
 
 // Result budget from the core-tool contract (§1.5). It is the same page and
@@ -55,24 +56,10 @@ func (c *captureBuffer) Len() int { return c.buffer.Len() }
 // Overflow reports that the stream was longer than the capture limit.
 func (c *captureBuffer) Overflow() bool { return c.overflow }
 
-// normalizeShellOutput turns a terminal byte stream into model-readable text:
-// UTF-8 with replacement, no NULs, no ANSI CSI/OSC sequences, LF endings,
-// carriage-return progress collapsed to the last segment, and lines clamped at
-// 2,000 characters.
-func normalizeShellOutput(raw []byte, overflow bool) string {
-	text := strings.ToValidUTF8(string(raw), "\uFFFD")
-	text = strings.ReplaceAll(text, "\x00", "")
-	text = stripANSI(text)
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-
-	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		if index := strings.LastIndexByte(line, '\r'); index >= 0 {
-			line = line[index+1:]
-		}
-		lines[i] = clampLine(line, utf8.RuneCountInString(line) > maxReadLineRunes)
-	}
-	text = strings.Join(lines, "\n")
+// normalizedShellOutput turns a captured foreground run into model-readable
+// text and marks a capture that hit its in-memory cap.
+func normalizedShellOutput(raw []byte, overflow bool) string {
+	text := shelltext.Normalize(raw)
 	if overflow {
 		if text != "" && !strings.HasSuffix(text, "\n") {
 			text += "\n"
@@ -80,84 +67,6 @@ func normalizeShellOutput(raw []byte, overflow bool) string {
 		text += fmt.Sprintf("[output truncated at %d MiB]", maxShellCapture>>20)
 	}
 	return text
-}
-
-// stripANSI removes CSI, OSC, and two-byte escape sequences.
-func stripANSI(text string) string {
-	if !strings.ContainsRune(text, 0x1b) && !strings.ContainsRune(text, 0x9b) {
-		return text
-	}
-	var b strings.Builder
-	b.Grow(len(text))
-	for i := 0; i < len(text); i++ {
-		switch c := text[i]; c {
-		case 0x1b:
-			i = skipEscape(text, i)
-		case 0x9b: // 8-bit CSI
-			i = skipCSI(text, i+1)
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
-}
-
-// skipEscape consumes one escape sequence starting at the ESC byte and
-// returns the index of its last byte.
-func skipEscape(text string, esc int) int {
-	if esc+1 >= len(text) {
-		return esc
-	}
-	switch text[esc+1] {
-	case '[':
-		return skipCSI(text, esc+2)
-	case ']':
-		return skipOSC(text, esc+2)
-	case 'P', 'X', '^', '_': // DCS, SOS, PM, APC
-		return skipStringTerminated(text, esc+2)
-	case '(', ')', '*', '+', '-', '.', '/', '#':
-		// Character-set designations are ESC, a designator, and one byte.
-		if esc+2 < len(text) {
-			return esc + 2
-		}
-		return len(text) - 1
-	default:
-		return esc + 1
-	}
-}
-
-// skipCSI consumes parameters and intermediates through the final byte in
-// 0x40–0x7e.
-func skipCSI(text string, start int) int {
-	for i := start; i < len(text); i++ {
-		if text[i] >= 0x40 && text[i] <= 0x7e {
-			return i
-		}
-	}
-	return len(text) - 1
-}
-
-// skipOSC consumes through BEL or the two-byte ST terminator.
-func skipOSC(text string, start int) int {
-	for i := start; i < len(text); i++ {
-		if text[i] == 0x07 {
-			return i
-		}
-		if text[i] == 0x1b && i+1 < len(text) && text[i+1] == '\\' {
-			return i + 1
-		}
-	}
-	return len(text) - 1
-}
-
-// skipStringTerminated consumes a device-control string through ST.
-func skipStringTerminated(text string, start int) int {
-	for i := start; i < len(text); i++ {
-		if text[i] == 0x1b && i+1 < len(text) && text[i+1] == '\\' {
-			return i + 1
-		}
-	}
-	return len(text) - 1
 }
 
 // boundedText is one result after the inline cap.

@@ -293,6 +293,9 @@ func (s *AttachmentRefAdditional) init() AttachmentRefAdditional {
 	return m
 }
 
+// CancelJobAccepted is response for CancelJob operation.
+type CancelJobAccepted struct{}
+
 // Ref: #/components/schemas/CreateAttachmentListingRequest
 type CreateAttachmentListingRequest struct {
 	SessionID ID `json:"sessionID"`
@@ -346,6 +349,67 @@ func (s *CreateAttachmentReq) SetSessionID(val ID) {
 	s.SessionID = val
 }
 
+// Ref: #/components/schemas/CreatePTYRequest
+type CreatePTYRequest struct {
+	SessionID OptID     `json:"sessionID"`
+	Title     OptString `json:"title"`
+	// A command to run in the PTY through the shell. When absent the PTY runs an interactive shell. A
+	// command ending the shell marks the PTY exited.
+	Command OptString `json:"command"`
+	Cols    OptInt32  `json:"cols"`
+	Rows    OptInt32  `json:"rows"`
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *CreatePTYRequest) GetSessionID() OptID {
+	return s.SessionID
+}
+
+// GetTitle returns the value of Title.
+func (s *CreatePTYRequest) GetTitle() OptString {
+	return s.Title
+}
+
+// GetCommand returns the value of Command.
+func (s *CreatePTYRequest) GetCommand() OptString {
+	return s.Command
+}
+
+// GetCols returns the value of Cols.
+func (s *CreatePTYRequest) GetCols() OptInt32 {
+	return s.Cols
+}
+
+// GetRows returns the value of Rows.
+func (s *CreatePTYRequest) GetRows() OptInt32 {
+	return s.Rows
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *CreatePTYRequest) SetSessionID(val OptID) {
+	s.SessionID = val
+}
+
+// SetTitle sets the value of Title.
+func (s *CreatePTYRequest) SetTitle(val OptString) {
+	s.Title = val
+}
+
+// SetCommand sets the value of Command.
+func (s *CreatePTYRequest) SetCommand(val OptString) {
+	s.Command = val
+}
+
+// SetCols sets the value of Cols.
+func (s *CreatePTYRequest) SetCols(val OptInt32) {
+	s.Cols = val
+}
+
+// SetRows sets the value of Rows.
+func (s *CreatePTYRequest) SetRows(val OptInt32) {
+	s.Rows = val
+}
+
 // Ref: #/components/schemas/CreateSessionRequest
 type CreateSessionRequest struct {
 	WorkspaceID ID `json:"workspaceID"`
@@ -391,6 +455,9 @@ func (s *CreateWorkspaceRequest) SetRoot(val string) {
 
 // DeleteAttachmentNoContent is response for DeleteAttachment operation.
 type DeleteAttachmentNoContent struct{}
+
+// DeletePTYNoContent is response for DeletePTY operation.
+type DeletePTYNoContent struct{}
 
 // DeleteSavedRuleNoContent is response for DeleteSavedRule operation.
 type DeleteSavedRuleNoContent struct{}
@@ -2050,7 +2117,8 @@ type InboxItem struct {
 	Delivery  InboxDelivery `json:"delivery"`
 	State     InboxState    `json:"state"`
 	// Unix milliseconds.
-	Created         int64 `json:"created"`
+	Created         int64          `json:"created"`
+	Source          OptInboxSource `json:"source"`
 	AdditionalProps InboxItemAdditional
 }
 
@@ -2077,6 +2145,11 @@ func (s *InboxItem) GetState() InboxState {
 // GetCreated returns the value of Created.
 func (s *InboxItem) GetCreated() int64 {
 	return s.Created
+}
+
+// GetSource returns the value of Source.
+func (s *InboxItem) GetSource() OptInboxSource {
+	return s.Source
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -2109,6 +2182,11 @@ func (s *InboxItem) SetCreated(val int64) {
 	s.Created = val
 }
 
+// SetSource sets the value of Source.
+func (s *InboxItem) SetSource(val OptInboxSource) {
+	s.Source = val
+}
+
 // SetAdditionalProps sets the value of AdditionalProps.
 func (s *InboxItem) SetAdditionalProps(val InboxItemAdditional) {
 	s.AdditionalProps = val
@@ -2117,6 +2195,55 @@ func (s *InboxItem) SetAdditionalProps(val InboxItemAdditional) {
 type InboxItemAdditional map[string]jx.Raw
 
 func (s *InboxItemAdditional) init() InboxItemAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/InboxSource
+type InboxSource struct {
+	// The server-authored origin, for example `job`.
+	Type            string `json:"type"`
+	JobID           OptID  `json:"jobID"`
+	AdditionalProps InboxSourceAdditional
+}
+
+// GetType returns the value of Type.
+func (s *InboxSource) GetType() string {
+	return s.Type
+}
+
+// GetJobID returns the value of JobID.
+func (s *InboxSource) GetJobID() OptID {
+	return s.JobID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *InboxSource) GetAdditionalProps() InboxSourceAdditional {
+	return s.AdditionalProps
+}
+
+// SetType sets the value of Type.
+func (s *InboxSource) SetType(val string) {
+	s.Type = val
+}
+
+// SetJobID sets the value of JobID.
+func (s *InboxSource) SetJobID(val OptID) {
+	s.JobID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *InboxSource) SetAdditionalProps(val InboxSourceAdditional) {
+	s.AdditionalProps = val
+}
+
+type InboxSourceAdditional map[string]jx.Raw
+
+func (s *InboxSourceAdditional) init() InboxSourceAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}
@@ -2239,6 +2366,529 @@ func (s *InterruptReason) UnmarshalText(data []byte) error {
 
 // InterruptSessionAccepted is response for InterruptSession operation.
 type InterruptSessionAccepted struct{}
+
+// Ref: #/components/schemas/JobDetail
+type JobDetail struct {
+	ID          ID        `json:"id"`
+	SessionID   ID        `json:"sessionID"`
+	WorkspaceID ID        `json:"workspaceID"`
+	ToolCallID  ID        `json:"toolCallID"`
+	Command     string    `json:"command"`
+	Workdir     string    `json:"workdir"`
+	Shell       string    `json:"shell"`
+	Status      JobStatus `json:"status"`
+	Started     int64     `json:"started"`
+	Ended       OptInt64  `json:"ended"`
+	ExitCode    OptInt64  `json:"exitCode"`
+	Signal      OptString `json:"signal"`
+	OutputBytes int64     `json:"outputBytes"`
+	OutputPath  OptString `json:"outputPath"`
+	Truncated   bool      `json:"truncated"`
+	TimedOut    bool      `json:"timedOut"`
+	// The last 1 MiB of the merged output as UTF-8 text, in order. The ring is memory-only and does not
+	// survive a restart.
+	Output          string `json:"output"`
+	AdditionalProps JobDetailAdditional
+}
+
+// GetID returns the value of ID.
+func (s *JobDetail) GetID() ID {
+	return s.ID
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *JobDetail) GetSessionID() ID {
+	return s.SessionID
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *JobDetail) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetToolCallID returns the value of ToolCallID.
+func (s *JobDetail) GetToolCallID() ID {
+	return s.ToolCallID
+}
+
+// GetCommand returns the value of Command.
+func (s *JobDetail) GetCommand() string {
+	return s.Command
+}
+
+// GetWorkdir returns the value of Workdir.
+func (s *JobDetail) GetWorkdir() string {
+	return s.Workdir
+}
+
+// GetShell returns the value of Shell.
+func (s *JobDetail) GetShell() string {
+	return s.Shell
+}
+
+// GetStatus returns the value of Status.
+func (s *JobDetail) GetStatus() JobStatus {
+	return s.Status
+}
+
+// GetStarted returns the value of Started.
+func (s *JobDetail) GetStarted() int64 {
+	return s.Started
+}
+
+// GetEnded returns the value of Ended.
+func (s *JobDetail) GetEnded() OptInt64 {
+	return s.Ended
+}
+
+// GetExitCode returns the value of ExitCode.
+func (s *JobDetail) GetExitCode() OptInt64 {
+	return s.ExitCode
+}
+
+// GetSignal returns the value of Signal.
+func (s *JobDetail) GetSignal() OptString {
+	return s.Signal
+}
+
+// GetOutputBytes returns the value of OutputBytes.
+func (s *JobDetail) GetOutputBytes() int64 {
+	return s.OutputBytes
+}
+
+// GetOutputPath returns the value of OutputPath.
+func (s *JobDetail) GetOutputPath() OptString {
+	return s.OutputPath
+}
+
+// GetTruncated returns the value of Truncated.
+func (s *JobDetail) GetTruncated() bool {
+	return s.Truncated
+}
+
+// GetTimedOut returns the value of TimedOut.
+func (s *JobDetail) GetTimedOut() bool {
+	return s.TimedOut
+}
+
+// GetOutput returns the value of Output.
+func (s *JobDetail) GetOutput() string {
+	return s.Output
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *JobDetail) GetAdditionalProps() JobDetailAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *JobDetail) SetID(val ID) {
+	s.ID = val
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *JobDetail) SetSessionID(val ID) {
+	s.SessionID = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *JobDetail) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetToolCallID sets the value of ToolCallID.
+func (s *JobDetail) SetToolCallID(val ID) {
+	s.ToolCallID = val
+}
+
+// SetCommand sets the value of Command.
+func (s *JobDetail) SetCommand(val string) {
+	s.Command = val
+}
+
+// SetWorkdir sets the value of Workdir.
+func (s *JobDetail) SetWorkdir(val string) {
+	s.Workdir = val
+}
+
+// SetShell sets the value of Shell.
+func (s *JobDetail) SetShell(val string) {
+	s.Shell = val
+}
+
+// SetStatus sets the value of Status.
+func (s *JobDetail) SetStatus(val JobStatus) {
+	s.Status = val
+}
+
+// SetStarted sets the value of Started.
+func (s *JobDetail) SetStarted(val int64) {
+	s.Started = val
+}
+
+// SetEnded sets the value of Ended.
+func (s *JobDetail) SetEnded(val OptInt64) {
+	s.Ended = val
+}
+
+// SetExitCode sets the value of ExitCode.
+func (s *JobDetail) SetExitCode(val OptInt64) {
+	s.ExitCode = val
+}
+
+// SetSignal sets the value of Signal.
+func (s *JobDetail) SetSignal(val OptString) {
+	s.Signal = val
+}
+
+// SetOutputBytes sets the value of OutputBytes.
+func (s *JobDetail) SetOutputBytes(val int64) {
+	s.OutputBytes = val
+}
+
+// SetOutputPath sets the value of OutputPath.
+func (s *JobDetail) SetOutputPath(val OptString) {
+	s.OutputPath = val
+}
+
+// SetTruncated sets the value of Truncated.
+func (s *JobDetail) SetTruncated(val bool) {
+	s.Truncated = val
+}
+
+// SetTimedOut sets the value of TimedOut.
+func (s *JobDetail) SetTimedOut(val bool) {
+	s.TimedOut = val
+}
+
+// SetOutput sets the value of Output.
+func (s *JobDetail) SetOutput(val string) {
+	s.Output = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *JobDetail) SetAdditionalProps(val JobDetailAdditional) {
+	s.AdditionalProps = val
+}
+
+type JobDetailAdditional map[string]jx.Raw
+
+func (s *JobDetailAdditional) init() JobDetailAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/JobList
+type JobList struct {
+	Items           []JobSummary `json:"items"`
+	AdditionalProps JobListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *JobList) GetItems() []JobSummary {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *JobList) GetAdditionalProps() JobListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *JobList) SetItems(val []JobSummary) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *JobList) SetAdditionalProps(val JobListAdditional) {
+	s.AdditionalProps = val
+}
+
+type JobListAdditional map[string]jx.Raw
+
+func (s *JobListAdditional) init() JobListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// `completed` is a process that exited, whatever its exit code; `failed` is a process ended by a
+// signal or by its timeout; `cancelled` is one a client cancelled.
+// Ref: #/components/schemas/JobStatus
+type JobStatus string
+
+const (
+	JobStatusRunning   JobStatus = "running"
+	JobStatusCompleted JobStatus = "completed"
+	JobStatusFailed    JobStatus = "failed"
+	JobStatusCancelled JobStatus = "cancelled"
+)
+
+// AllValues returns all JobStatus values.
+func (JobStatus) AllValues() []JobStatus {
+	return []JobStatus{
+		JobStatusRunning,
+		JobStatusCompleted,
+		JobStatusFailed,
+		JobStatusCancelled,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s JobStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case JobStatusRunning:
+		return []byte(s), nil
+	case JobStatusCompleted:
+		return []byte(s), nil
+	case JobStatusFailed:
+		return []byte(s), nil
+	case JobStatusCancelled:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *JobStatus) UnmarshalText(data []byte) error {
+	switch JobStatus(data) {
+	case JobStatusRunning:
+		*s = JobStatusRunning
+		return nil
+	case JobStatusCompleted:
+		*s = JobStatusCompleted
+		return nil
+	case JobStatusFailed:
+		*s = JobStatusFailed
+		return nil
+	case JobStatusCancelled:
+		*s = JobStatusCancelled
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/JobSummary
+type JobSummary struct {
+	ID          ID `json:"id"`
+	SessionID   ID `json:"sessionID"`
+	WorkspaceID ID `json:"workspaceID"`
+	ToolCallID  ID `json:"toolCallID"`
+	// The shell command the job runs.
+	Command string `json:"command"`
+	// The job's working directory.
+	Workdir string `json:"workdir"`
+	// The resolved shell executable.
+	Shell  string    `json:"shell"`
+	Status JobStatus `json:"status"`
+	// Unix milliseconds.
+	Started int64 `json:"started"`
+	// Unix milliseconds. Absent while the job is running.
+	Ended OptInt64 `json:"ended"`
+	// The process exit code, when the job completed.
+	ExitCode OptInt64 `json:"exitCode"`
+	// The signal that ended the process, when it did.
+	Signal OptString `json:"signal"`
+	// Total bytes the job wrote, before any cap.
+	OutputBytes int64 `json:"outputBytes"`
+	// The capped job log under the tool-output root.
+	OutputPath OptString `json:"outputPath"`
+	// True when the on-disk job log was capped.
+	Truncated bool `json:"truncated"`
+	// True when the job was terminated by its timeout.
+	TimedOut        bool `json:"timedOut"`
+	AdditionalProps JobSummaryAdditional
+}
+
+// GetID returns the value of ID.
+func (s *JobSummary) GetID() ID {
+	return s.ID
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *JobSummary) GetSessionID() ID {
+	return s.SessionID
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *JobSummary) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetToolCallID returns the value of ToolCallID.
+func (s *JobSummary) GetToolCallID() ID {
+	return s.ToolCallID
+}
+
+// GetCommand returns the value of Command.
+func (s *JobSummary) GetCommand() string {
+	return s.Command
+}
+
+// GetWorkdir returns the value of Workdir.
+func (s *JobSummary) GetWorkdir() string {
+	return s.Workdir
+}
+
+// GetShell returns the value of Shell.
+func (s *JobSummary) GetShell() string {
+	return s.Shell
+}
+
+// GetStatus returns the value of Status.
+func (s *JobSummary) GetStatus() JobStatus {
+	return s.Status
+}
+
+// GetStarted returns the value of Started.
+func (s *JobSummary) GetStarted() int64 {
+	return s.Started
+}
+
+// GetEnded returns the value of Ended.
+func (s *JobSummary) GetEnded() OptInt64 {
+	return s.Ended
+}
+
+// GetExitCode returns the value of ExitCode.
+func (s *JobSummary) GetExitCode() OptInt64 {
+	return s.ExitCode
+}
+
+// GetSignal returns the value of Signal.
+func (s *JobSummary) GetSignal() OptString {
+	return s.Signal
+}
+
+// GetOutputBytes returns the value of OutputBytes.
+func (s *JobSummary) GetOutputBytes() int64 {
+	return s.OutputBytes
+}
+
+// GetOutputPath returns the value of OutputPath.
+func (s *JobSummary) GetOutputPath() OptString {
+	return s.OutputPath
+}
+
+// GetTruncated returns the value of Truncated.
+func (s *JobSummary) GetTruncated() bool {
+	return s.Truncated
+}
+
+// GetTimedOut returns the value of TimedOut.
+func (s *JobSummary) GetTimedOut() bool {
+	return s.TimedOut
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *JobSummary) GetAdditionalProps() JobSummaryAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *JobSummary) SetID(val ID) {
+	s.ID = val
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *JobSummary) SetSessionID(val ID) {
+	s.SessionID = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *JobSummary) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetToolCallID sets the value of ToolCallID.
+func (s *JobSummary) SetToolCallID(val ID) {
+	s.ToolCallID = val
+}
+
+// SetCommand sets the value of Command.
+func (s *JobSummary) SetCommand(val string) {
+	s.Command = val
+}
+
+// SetWorkdir sets the value of Workdir.
+func (s *JobSummary) SetWorkdir(val string) {
+	s.Workdir = val
+}
+
+// SetShell sets the value of Shell.
+func (s *JobSummary) SetShell(val string) {
+	s.Shell = val
+}
+
+// SetStatus sets the value of Status.
+func (s *JobSummary) SetStatus(val JobStatus) {
+	s.Status = val
+}
+
+// SetStarted sets the value of Started.
+func (s *JobSummary) SetStarted(val int64) {
+	s.Started = val
+}
+
+// SetEnded sets the value of Ended.
+func (s *JobSummary) SetEnded(val OptInt64) {
+	s.Ended = val
+}
+
+// SetExitCode sets the value of ExitCode.
+func (s *JobSummary) SetExitCode(val OptInt64) {
+	s.ExitCode = val
+}
+
+// SetSignal sets the value of Signal.
+func (s *JobSummary) SetSignal(val OptString) {
+	s.Signal = val
+}
+
+// SetOutputBytes sets the value of OutputBytes.
+func (s *JobSummary) SetOutputBytes(val int64) {
+	s.OutputBytes = val
+}
+
+// SetOutputPath sets the value of OutputPath.
+func (s *JobSummary) SetOutputPath(val OptString) {
+	s.OutputPath = val
+}
+
+// SetTruncated sets the value of Truncated.
+func (s *JobSummary) SetTruncated(val bool) {
+	s.Truncated = val
+}
+
+// SetTimedOut sets the value of TimedOut.
+func (s *JobSummary) SetTimedOut(val bool) {
+	s.TimedOut = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *JobSummary) SetAdditionalProps(val JobSummaryAdditional) {
+	s.AdditionalProps = val
+}
+
+type JobSummaryAdditional map[string]jx.Raw
+
+func (s *JobSummaryAdditional) init() JobSummaryAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
 
 // Ref: #/components/schemas/Message
 type Message struct {
@@ -2862,6 +3512,52 @@ func (o OptInboxDelivery) Or(d InboxDelivery) InboxDelivery {
 	return d
 }
 
+// NewOptInboxSource returns new OptInboxSource with value set to v.
+func NewOptInboxSource(v InboxSource) OptInboxSource {
+	return OptInboxSource{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptInboxSource is optional InboxSource.
+type OptInboxSource struct {
+	Value InboxSource
+	Set   bool
+}
+
+// IsSet returns true if OptInboxSource was set.
+func (o OptInboxSource) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptInboxSource) Reset() {
+	var v InboxSource
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptInboxSource) SetTo(v InboxSource) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptInboxSource) Get() (v InboxSource, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptInboxSource) Or(d InboxSource) InboxSource {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptInt returns new OptInt with value set to v.
 func NewOptInt(v int) OptInt {
 	return OptInt{
@@ -3136,6 +3832,325 @@ func (o OptUsage) Or(d Usage) Usage {
 		return v
 	}
 	return d
+}
+
+// Ref: #/components/schemas/PTY
+type PTY struct {
+	ID          ID    `json:"id"`
+	WorkspaceID ID    `json:"workspaceID"`
+	SessionID   OptID `json:"sessionID"`
+	// Display title, defaulting to the shell's base name.
+	Title string `json:"title"`
+	// The resolved shell executable.
+	Shell string `json:"shell"`
+	// The PTY's working directory.
+	Workdir string    `json:"workdir"`
+	Status  PTYStatus `json:"status"`
+	// Terminal columns.
+	Cols int32 `json:"cols"`
+	// Terminal rows.
+	Rows int32 `json:"rows"`
+	// Unix milliseconds.
+	Created int64 `json:"created"`
+	// Unix milliseconds when the process ended. Absent while running.
+	Exited OptInt64 `json:"exited"`
+	// The process exit code, when it exited normally.
+	ExitCode OptInt64 `json:"exitCode"`
+	// The signal that ended the process, when it did.
+	Signal          OptString `json:"signal"`
+	AdditionalProps PTYAdditional
+}
+
+// GetID returns the value of ID.
+func (s *PTY) GetID() ID {
+	return s.ID
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *PTY) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *PTY) GetSessionID() OptID {
+	return s.SessionID
+}
+
+// GetTitle returns the value of Title.
+func (s *PTY) GetTitle() string {
+	return s.Title
+}
+
+// GetShell returns the value of Shell.
+func (s *PTY) GetShell() string {
+	return s.Shell
+}
+
+// GetWorkdir returns the value of Workdir.
+func (s *PTY) GetWorkdir() string {
+	return s.Workdir
+}
+
+// GetStatus returns the value of Status.
+func (s *PTY) GetStatus() PTYStatus {
+	return s.Status
+}
+
+// GetCols returns the value of Cols.
+func (s *PTY) GetCols() int32 {
+	return s.Cols
+}
+
+// GetRows returns the value of Rows.
+func (s *PTY) GetRows() int32 {
+	return s.Rows
+}
+
+// GetCreated returns the value of Created.
+func (s *PTY) GetCreated() int64 {
+	return s.Created
+}
+
+// GetExited returns the value of Exited.
+func (s *PTY) GetExited() OptInt64 {
+	return s.Exited
+}
+
+// GetExitCode returns the value of ExitCode.
+func (s *PTY) GetExitCode() OptInt64 {
+	return s.ExitCode
+}
+
+// GetSignal returns the value of Signal.
+func (s *PTY) GetSignal() OptString {
+	return s.Signal
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PTY) GetAdditionalProps() PTYAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *PTY) SetID(val ID) {
+	s.ID = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *PTY) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *PTY) SetSessionID(val OptID) {
+	s.SessionID = val
+}
+
+// SetTitle sets the value of Title.
+func (s *PTY) SetTitle(val string) {
+	s.Title = val
+}
+
+// SetShell sets the value of Shell.
+func (s *PTY) SetShell(val string) {
+	s.Shell = val
+}
+
+// SetWorkdir sets the value of Workdir.
+func (s *PTY) SetWorkdir(val string) {
+	s.Workdir = val
+}
+
+// SetStatus sets the value of Status.
+func (s *PTY) SetStatus(val PTYStatus) {
+	s.Status = val
+}
+
+// SetCols sets the value of Cols.
+func (s *PTY) SetCols(val int32) {
+	s.Cols = val
+}
+
+// SetRows sets the value of Rows.
+func (s *PTY) SetRows(val int32) {
+	s.Rows = val
+}
+
+// SetCreated sets the value of Created.
+func (s *PTY) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetExited sets the value of Exited.
+func (s *PTY) SetExited(val OptInt64) {
+	s.Exited = val
+}
+
+// SetExitCode sets the value of ExitCode.
+func (s *PTY) SetExitCode(val OptInt64) {
+	s.ExitCode = val
+}
+
+// SetSignal sets the value of Signal.
+func (s *PTY) SetSignal(val OptString) {
+	s.Signal = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PTY) SetAdditionalProps(val PTYAdditional) {
+	s.AdditionalProps = val
+}
+
+type PTYAdditional map[string]jx.Raw
+
+func (s *PTYAdditional) init() PTYAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PTYAttach
+type PTYAttach struct {
+	// Single-use attach token. It is a secret and is never logged.
+	Token string `json:"token"`
+	// Unix milliseconds after which the token is invalid.
+	ExpiresAt int64 `json:"expiresAt"`
+	// The WebSocket path, including the token query parameter.
+	WsPath          string `json:"wsPath"`
+	AdditionalProps PTYAttachAdditional
+}
+
+// GetToken returns the value of Token.
+func (s *PTYAttach) GetToken() string {
+	return s.Token
+}
+
+// GetExpiresAt returns the value of ExpiresAt.
+func (s *PTYAttach) GetExpiresAt() int64 {
+	return s.ExpiresAt
+}
+
+// GetWsPath returns the value of WsPath.
+func (s *PTYAttach) GetWsPath() string {
+	return s.WsPath
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PTYAttach) GetAdditionalProps() PTYAttachAdditional {
+	return s.AdditionalProps
+}
+
+// SetToken sets the value of Token.
+func (s *PTYAttach) SetToken(val string) {
+	s.Token = val
+}
+
+// SetExpiresAt sets the value of ExpiresAt.
+func (s *PTYAttach) SetExpiresAt(val int64) {
+	s.ExpiresAt = val
+}
+
+// SetWsPath sets the value of WsPath.
+func (s *PTYAttach) SetWsPath(val string) {
+	s.WsPath = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PTYAttach) SetAdditionalProps(val PTYAttachAdditional) {
+	s.AdditionalProps = val
+}
+
+type PTYAttachAdditional map[string]jx.Raw
+
+func (s *PTYAttachAdditional) init() PTYAttachAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PTYList
+type PTYList struct {
+	Items           []PTY `json:"items"`
+	AdditionalProps PTYListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *PTYList) GetItems() []PTY {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PTYList) GetAdditionalProps() PTYListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *PTYList) SetItems(val []PTY) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PTYList) SetAdditionalProps(val PTYListAdditional) {
+	s.AdditionalProps = val
+}
+
+type PTYListAdditional map[string]jx.Raw
+
+func (s *PTYListAdditional) init() PTYListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PTYStatus
+type PTYStatus string
+
+const (
+	PTYStatusRunning PTYStatus = "running"
+	PTYStatusExited  PTYStatus = "exited"
+)
+
+// AllValues returns all PTYStatus values.
+func (PTYStatus) AllValues() []PTYStatus {
+	return []PTYStatus{
+		PTYStatusRunning,
+		PTYStatusExited,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PTYStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case PTYStatusRunning:
+		return []byte(s), nil
+	case PTYStatusExited:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PTYStatus) UnmarshalText(data []byte) error {
+	switch PTYStatus(data) {
+	case PTYStatusRunning:
+		*s = PTYStatusRunning
+		return nil
+	case PTYStatusExited:
+		*s = PTYStatusExited
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // One reply choice.
@@ -3841,6 +4856,35 @@ func (s *PromptRequest) SetDelivery(val OptInboxDelivery) {
 // SetAttachments sets the value of Attachments.
 func (s *PromptRequest) SetAttachments(val []AttachmentRef) {
 	s.Attachments = val
+}
+
+// ResizePTYNoContent is response for ResizePTY operation.
+type ResizePTYNoContent struct{}
+
+// Ref: #/components/schemas/ResizePTYRequest
+type ResizePTYRequest struct {
+	Cols int32 `json:"cols"`
+	Rows int32 `json:"rows"`
+}
+
+// GetCols returns the value of Cols.
+func (s *ResizePTYRequest) GetCols() int32 {
+	return s.Cols
+}
+
+// GetRows returns the value of Rows.
+func (s *ResizePTYRequest) GetRows() int32 {
+	return s.Rows
+}
+
+// SetCols sets the value of Cols.
+func (s *ResizePTYRequest) SetCols(val int32) {
+	s.Cols = val
+}
+
+// SetRows sets the value of Rows.
+func (s *ResizePTYRequest) SetRows(val int32) {
+	s.Rows = val
 }
 
 // Ref: #/components/schemas/SavedRule

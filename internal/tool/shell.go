@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/ijkzen/artemis/internal/childenv"
+	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/internal/procgroup"
 	"github.com/ijkzen/artemis/internal/shellscan"
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -30,7 +32,6 @@ const (
 	// result is far smaller; this only keeps a runaway command from consuming
 	// unbounded memory before the timeout kills it.
 	maxShellCapture = 50 << 20
-	shellKillGrace  = 2 * time.Second
 	shellDrainGrace = 500 * time.Millisecond
 )
 
@@ -47,7 +48,8 @@ func (*Shell) Description() string {
 		"is parsed before it runs; a command the scanner cannot analyze always asks " +
 		"for approval and cannot be saved. Exit status is reported in the result; a " +
 		"timeout, signal, or spawn failure fails the call. There is no persistent " +
-		"shell state; use workdir instead of cd for separate calls."
+		"shell state; use workdir instead of cd for separate calls. With background " +
+		"set, the command becomes an ephemeral session job and the call returns at once."
 }
 
 // InputSchema implements Tool.
@@ -127,12 +129,6 @@ func parseShellInput(input json.RawMessage) (shellInput, *Error) {
 			}
 		}
 	}
-	if in.Background {
-		return in, &Error{
-			Type:    "background_unsupported",
-			Message: "Background shell jobs are not available yet; run the command in the foreground.",
-		}
-	}
 	return in, nil
 }
 
@@ -146,7 +142,7 @@ func (sh *Shell) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	if env == nil || env.Jail == nil {
 		return nil, &Error{Type: "internal_error", Message: "The shell tool has no session context."}
 	}
-	shell, err := resolveShell(env.ShellPath)
+	shell, err := ResolveShell(env.ShellPath)
 	if err != nil {
 		return nil, err
 	}
@@ -165,13 +161,16 @@ func (sh *Shell) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 		Required: required,
 		Metadata: metadata,
 		Run: func(ctx context.Context) (*Result, error) {
+			if in.Background {
+				return startBackground(ctx, env, shell, workdir, in)
+			}
 			return runShell(ctx, env, shell, workdir, in)
 		},
 	}, nil
 }
 
-// shellSpec is the resolved execution shell and matching scanner grammar.
-type shellSpec struct {
+// ShellSpec is the resolved execution shell and matching scanner grammar.
+type ShellSpec struct {
 	Path     string
 	Language shellscan.Language
 	// Args run before the command; the last one is -c or the platform
@@ -179,18 +178,18 @@ type shellSpec struct {
 	Args []string
 }
 
-// resolveShell resolves the configured shell or discovers bash then sh.
-func resolveShell(configured string) (shellSpec, *Error) {
+// ResolveShell resolves the configured shell or discovers bash then sh.
+func ResolveShell(configured string) (ShellSpec, *Error) {
 	if configured != "" {
 		if !filepath.IsAbs(configured) {
-			return shellSpec{}, &Error{
+			return ShellSpec{}, &Error{
 				Type:    "spawn_failed",
 				Message: fmt.Sprintf("Unable to start the shell: %s is not an absolute path.", configured),
 			}
 		}
 		info, err := os.Stat(configured)
 		if err != nil || info.IsDir() {
-			return shellSpec{}, &Error{
+			return ShellSpec{}, &Error{
 				Type:    "spawn_failed",
 				Message: fmt.Sprintf("Unable to start the shell: %s is not an executable file.", configured),
 			}
@@ -217,7 +216,7 @@ func resolveShell(configured string) (shellSpec, *Error) {
 		}
 		return newShellSpec(absolute), nil
 	}
-	return shellSpec{}, &Error{
+	return ShellSpec{}, &Error{
 		Type:    "spawn_failed",
 		Message: "Unable to start the shell: neither bash nor sh was found on PATH.",
 	}
@@ -225,10 +224,10 @@ func resolveShell(configured string) (shellSpec, *Error) {
 
 // newShellSpec derives the scanner language and non-interactive arguments
 // from the shell's invoked name.
-func newShellSpec(path string) shellSpec {
+func newShellSpec(path string) ShellSpec {
 	base := strings.ToLower(filepath.Base(path))
 	base = strings.TrimSuffix(base, ".exe")
-	spec := shellSpec{Path: path, Language: shellscan.LanguageUnknown, Args: []string{"-c"}}
+	spec := ShellSpec{Path: path, Language: shellscan.LanguageUnknown, Args: []string{"-c"}}
 	switch base {
 	case "bash":
 		spec.Language = shellscan.LanguageBash
@@ -245,6 +244,32 @@ func newShellSpec(path string) shellSpec {
 		spec.Args = []string{"-NoProfile", "-NonInteractive", "-Command"}
 	}
 	return spec
+}
+
+// InteractiveArgs returns the flags for an interactive PTY shell. The shell
+// starts without profile or rc files so the terminal matches the sanitized
+// non-interactive environment.
+func (s ShellSpec) InteractiveArgs() []string {
+	switch filepath.Base(strings.ToLower(s.Path)) {
+	case "bash":
+		return []string{"--noprofile", "--norc", "-i"}
+	case "zsh":
+		return []string{"-f", "-i"}
+	case "sh", "dash":
+		return []string{"-i"}
+	case "cmd", "cmd.exe":
+		return nil
+	case "powershell", "powershell.exe", "pwsh", "pwsh.exe":
+		return []string{"-NoProfile", "-NoLogo"}
+	default:
+		return []string{"-i"}
+	}
+}
+
+// CommandArgs returns the flags that run command through the shell.
+func (s ShellSpec) CommandArgs(command string) []string {
+	args := append([]string(nil), s.Args...)
+	return append(args, command)
 }
 
 // resolveWorkdir resolves the requested directory and requires it to exist.
@@ -404,8 +429,83 @@ func shellApprovalMetadata(command, workdir, shell string) (json.RawMessage, *Er
 	return raw, nil
 }
 
+// startBackground launches the command as a session job and returns at once.
+// The job outlives the tool call; its completion arrives in the session inbox.
+func startBackground(ctx context.Context, env *Env, shell ShellSpec, workdir *pathjail.Target, in shellInput) (*Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, &Error{Type: "aborted", Message: "The shell command was cancelled."}
+	}
+	if env.Jobs == nil {
+		return nil, &Error{Type: "internal_error", Message: "Background jobs are not available on this server."}
+	}
+	// Approval can wait: re-validate the directory the command will start in.
+	info, err := workdir.Info()
+	if err != nil || !info.IsDir() {
+		return nil, &Error{
+			Type:     "invalid_workdir",
+			Message:  fmt.Sprintf("Working directory %s is no longer a directory.", workdir.Canonical),
+			Metadata: pathMetadata(in.Workdir),
+		}
+	}
+
+	timeoutMs := int64(0)
+	if in.Timeout != nil {
+		timeoutMs = *in.Timeout
+	}
+	job, err := env.Jobs.Start(jobs.StartRequest{
+		SessionID:   env.SessionID,
+		WorkspaceID: env.WorkspaceID,
+		ToolCallID:  env.CallID,
+		Command:     in.Command,
+		ShellPath:   shell.Path,
+		ShellArgs:   shell.Args,
+		Workdir:     workdir.Canonical,
+		Env:         shellChildEnv(env),
+		TimeoutMs:   timeoutMs,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, jobs.ErrLimit):
+			return nil, &Error{
+				Type:    "job_limit",
+				Message: "The session or server has reached its background job limit; wait for a job to finish or cancel one.",
+			}
+		case errors.Is(err, jobs.ErrClosed):
+			return nil, &Error{Type: "aborted", Message: "The server is shutting down."}
+		default:
+			return nil, spawnFailedError(err)
+		}
+	}
+
+	text := fmt.Sprintf("Command moved to the background (job ID: %s).\nOutput is streaming to: %s\nYou will be notified when it completes. Do not poll.",
+		job.ID, job.OutputPath)
+	metadata := shellResult{
+		Command: in.Command, Workdir: workdir.Canonical, Shell: shell.Path,
+		JobID: job.ID, OutputPath: job.OutputPath, Status: "running",
+	}.metadata()
+	return &Result{
+		Content:  []protocol.ToolContentPart{{Type: "text", Text: text}},
+		Metadata: metadata,
+	}, nil
+}
+
+// shellChildEnv is the sanitized environment shared by foreground and
+// background shell runs.
+func shellChildEnv(env *Env) []string {
+	agentID := env.AgentID
+	if agentID == "" {
+		agentID = DefaultAgentID
+	}
+	return childenv.Build(os.Environ(), childenv.Options{
+		BinDirs:     []string{env.SearchBinDir},
+		SessionID:   env.SessionID,
+		WorkspaceID: env.WorkspaceID,
+		AgentID:     agentID,
+	})
+}
+
 // runShell executes one command after every check allowed it.
-func runShell(ctx context.Context, env *Env, shell shellSpec, workdir *pathjail.Target, in shellInput) (*Result, error) {
+func runShell(ctx context.Context, env *Env, shell ShellSpec, workdir *pathjail.Target, in shellInput) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, &Error{Type: "aborted", Message: "The shell command was cancelled."}
 	}
@@ -426,19 +526,8 @@ func runShell(ctx context.Context, env *Env, shell shellSpec, workdir *pathjail.
 
 	command := exec.Command(shell.Path, append(append([]string(nil), shell.Args...), in.Command)...)
 	command.Dir = workdir.Canonical
-	agentID := env.AgentID
-	if agentID == "" {
-		// The built-in build profile is the only one until agent selection
-		// lands.
-		agentID = "build"
-	}
-	command.Env = childenv.Build(os.Environ(), childenv.Options{
-		BinDirs:     []string{env.SearchBinDir},
-		SessionID:   env.SessionID,
-		WorkspaceID: env.WorkspaceID,
-		AgentID:     agentID,
-	})
-	configureProcessGroup(command)
+	command.Env = shellChildEnv(env)
+	procgroup.Configure(command)
 
 	readEnd, writeEnd, pipeErr := os.Pipe()
 	if pipeErr != nil {
@@ -487,7 +576,7 @@ func runShell(ctx context.Context, env *Env, shell shellSpec, workdir *pathjail.
 	// A command killed by a signal may have left children behind; end the
 	// group before reporting the failure.
 	if !timedOut && !cancelled && signal != "" {
-		killProcessGroup(command, shellKillGrace)
+		procgroup.Kill(command, procgroup.KillGrace)
 	}
 
 	if cancelled {
@@ -501,7 +590,7 @@ func runShell(ctx context.Context, env *Env, shell shellSpec, workdir *pathjail.
 		}
 	}
 
-	normalized := normalizeShellOutput(capture.Bytes(), capture.Overflow())
+	normalized := normalizedShellOutput(capture.Bytes(), capture.Overflow())
 
 	notice := ""
 	switch {
@@ -552,7 +641,7 @@ func waitForShell(ctx context.Context, command *exec.Cmd, waitDone <-chan error,
 		case waitErr = <-waitDone:
 			return false, false, waitErr
 		case <-ctx.Done():
-			killProcessGroup(command, shellKillGrace)
+			procgroup.Kill(command, procgroup.KillGrace)
 			return false, true, <-waitDone
 		}
 	}
@@ -562,10 +651,10 @@ func waitForShell(ctx context.Context, command *exec.Cmd, waitDone <-chan error,
 	case waitErr = <-waitDone:
 		return false, false, waitErr
 	case <-timer.C:
-		killProcessGroup(command, shellKillGrace)
+		procgroup.Kill(command, procgroup.KillGrace)
 		return true, false, <-waitDone
 	case <-ctx.Done():
-		killProcessGroup(command, shellKillGrace)
+		procgroup.Kill(command, procgroup.KillGrace)
 		return false, true, <-waitDone
 	}
 }
@@ -580,7 +669,7 @@ func shellExit(waitErr error) (*int, string) {
 	if !errors.As(waitErr, &exitErr) || exitErr.ProcessState == nil {
 		return nil, ""
 	}
-	if name, ok := signalName(exitErr.ProcessState); ok {
+	if name, ok := procgroup.SignalName(exitErr.ProcessState); ok {
 		return nil, name
 	}
 	code := exitErr.ExitCode()
@@ -602,6 +691,8 @@ type shellResult struct {
 	OutputPath  string
 	OutputBytes int
 	DurationMs  int64
+	JobID       string
+	Status      string
 }
 
 // metadata encodes the optional fields only when they are set.
@@ -623,6 +714,12 @@ func (r shellResult) metadata() json.RawMessage {
 	}
 	if r.OutputPath != "" {
 		metadata["outputPath"] = r.OutputPath
+	}
+	if r.JobID != "" {
+		metadata["jobID"] = r.JobID
+	}
+	if r.Status != "" {
+		metadata["status"] = r.Status
 	}
 	raw, err := json.Marshal(metadata)
 	if err != nil {

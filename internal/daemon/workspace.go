@@ -59,8 +59,15 @@ func (h *Handler) GetWorkspace(ctx context.Context, params protocol.GetWorkspace
 // executions in the workspace are interrupted first, as the server-runtime
 // decision requires.
 func (h *Handler) DeleteWorkspace(ctx context.Context, params protocol.DeleteWorkspaceParams) error {
+	workspaceID := string(params.ID)
 	if h.runtime != nil {
-		h.runtime.InterruptWorkspace(string(params.ID))
+		h.runtime.InterruptWorkspace(workspaceID)
+	}
+	if h.jobs != nil {
+		h.jobs.DeleteWorkspace(workspaceID)
+	}
+	if h.ptys != nil {
+		h.ptys.DeleteWorkspace(workspaceID)
 	}
 	if err := h.store.DeleteWorkspace(ctx, string(params.ID)); err != nil {
 		return notFound(err, "workspace_not_found", "workspace not found")

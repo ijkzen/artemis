@@ -70,6 +70,14 @@ func (h *Handler) DeleteSession(ctx context.Context, params protocol.DeleteSessi
 		}
 		defer h.runtime.EndDelete(sessionID)
 	}
+	// Only a delete that passed the busy check drops memory-only state. PTYs
+	// are workspace-owned, so they are released rather than killed.
+	if h.jobs != nil {
+		h.jobs.DeleteSession(sessionID)
+	}
+	if h.ptys != nil {
+		h.ptys.ReleaseSession(sessionID)
+	}
 	if err := h.store.DeleteSession(ctx, sessionID); err != nil {
 		return notFound(err, "session_not_found", "session not found")
 	}
@@ -148,6 +156,10 @@ func (h *Handler) InterruptSession(ctx context.Context, params protocol.Interrup
 	if h.runtime != nil {
 		h.runtime.Interrupt(sessionID)
 	}
+	// An interrupt is a session-wide stop: its background jobs go with it.
+	if h.jobs != nil {
+		h.jobs.CancelSession(sessionID)
+	}
 	return nil
 }
 
@@ -222,13 +234,21 @@ func toMessage(m *state.Message) *protocol.Message {
 }
 
 func toInboxItem(item *state.InboxItem) *protocol.InboxItem {
-	return &protocol.InboxItem{
+	out := &protocol.InboxItem{
 		ID:        protocol.ID(item.ID),
 		MessageID: protocol.ID(item.MessageID),
 		Delivery:  item.Delivery,
 		State:     item.State,
 		Created:   item.CreatedMs,
 	}
+	if item.SourceType != "" {
+		source := protocol.InboxSource{Type: item.SourceType}
+		if item.SourceType == "job" && item.SourceID != "" {
+			source.JobID = protocol.NewOptID(protocol.ID(item.SourceID))
+		}
+		out.Source = protocol.NewOptInboxSource(source)
+	}
+	return out
 }
 
 func toExecutionState(execution *state.Execution) *protocol.ExecutionState {

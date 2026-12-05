@@ -31,6 +31,14 @@ func projectNothing(context.Context, *sql.Tx, *Event) error {
 	return nil
 }
 
+// nullString stores an optional string as SQL NULL when it is empty.
+func nullString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
 func projectMessageCreated(ctx context.Context, tx *sql.Tx, e *Event) error {
 	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
 	if err != nil {
@@ -103,9 +111,10 @@ func projectInboxEnqueued(ctx context.Context, tx *sql.Tx, e *Event) error {
 	}
 	enqueued := data.(*protocol.InboxEnqueuedData)
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO inbox_items (id, session_id, message_id, delivery, state, created_ms)
-		VALUES (?, ?, ?, ?, 'pending', ?)`,
-		enqueued.ItemID, e.SessionID, enqueued.MessageID, enqueued.Delivery, e.CreatedMs)
+		INSERT INTO inbox_items (id, session_id, message_id, delivery, state, source_type, source_id, created_ms)
+		VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)`,
+		enqueued.ItemID, e.SessionID, enqueued.MessageID, enqueued.Delivery,
+		nullString(enqueued.SourceType), nullString(enqueued.SourceID), e.CreatedMs)
 	if err != nil {
 		return fmt.Errorf("insert inbox item: %w", err)
 	}

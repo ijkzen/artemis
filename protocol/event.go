@@ -79,6 +79,9 @@ const (
 	// EventLogSynced is a control event carrying the sequence a log replay is
 	// complete to. It is written to one stream and never stored.
 	EventLogSynced = "log.synced"
+	// EventJobUpdated reports a background job's start or terminal state. It
+	// is transient: jobs are memory-only.
+	EventJobUpdated = "session.job.updated"
 )
 
 // EventVersion1 is the first shape version of every event type in protocol
@@ -159,11 +162,15 @@ type MessageDeltaData struct {
 	Text      string `json:"text"`
 }
 
-// InboxEnqueuedData is the payload of inbox.enqueued.
+// InboxEnqueuedData is the payload of inbox.enqueued. SourceType and SourceID
+// are additive optional fields: a user prompt leaves them empty, and a
+// background job completion sets {"job", job_…}.
 type InboxEnqueuedData struct {
-	ItemID    string        `json:"itemID"`
-	MessageID string        `json:"messageID"`
-	Delivery  InboxDelivery `json:"delivery"`
+	ItemID     string        `json:"itemID"`
+	MessageID  string        `json:"messageID"`
+	Delivery   InboxDelivery `json:"delivery"`
+	SourceType string        `json:"sourceType,omitempty"`
+	SourceID   string        `json:"sourceID,omitempty"`
 }
 
 // InboxDeliveredData is the payload of inbox.delivered. ExecutionID is the
@@ -322,6 +329,20 @@ type LogSyncedData struct {
 	Watermark int64 `json:"watermark"`
 }
 
+// JobUpdatedData is the payload of the transient session.job.updated event.
+// Output is not carried: clients read the job's bounded ring through the job
+// endpoint.
+type JobUpdatedData struct {
+	JobID     string `json:"jobID"`
+	SessionID string `json:"sessionID"`
+	Status    string `json:"status"`
+	Command   string `json:"command"`
+	ExitCode  *int   `json:"exitCode,omitempty"`
+	Signal    string `json:"signal,omitempty"`
+	StartedAt int64  `json:"startedAt"`
+	EndedAt   int64  `json:"endedAt,omitempty"`
+}
+
 func (*SessionCreatedData) eventData()       {}
 func (*SessionRenamedData) eventData()       {}
 func (*SessionDeletedData) eventData()       {}
@@ -347,6 +368,7 @@ func (*PermissionRepliedData) eventData()    {}
 func (*PermissionCancelledData) eventData()  {}
 func (*ServerRestartedData) eventData()      {}
 func (*LogSyncedData) eventData()            {}
+func (*JobUpdatedData) eventData()           {}
 
 var (
 	// ErrUnknownEventType reports an event type this decoder does not know.
@@ -385,6 +407,7 @@ var latestVersions = map[string]int64{
 	EventPermissionCancelled:  EventVersion1,
 	EventServerRestarted:      EventVersion1,
 	EventLogSynced:            EventVersion1,
+	EventJobUpdated:           EventVersion1,
 }
 
 // UnknownEventVersion reports whether eventType is known but version is not.
@@ -455,6 +478,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &ServerRestartedData{}
 	case EventLogSynced:
 		target = &LogSyncedData{}
+	case EventJobUpdated:
+		target = &JobUpdatedData{}
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnknownEventType, eventType)
 	}

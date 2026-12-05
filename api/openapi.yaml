@@ -596,6 +596,191 @@ paths:
           description: The rule is deleted.
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/jobs:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    get:
+      operationId: listJobs
+      summary: List a session's background jobs
+      description: |
+        Returns the session's jobs, oldest first, including completed ones.
+        Jobs are memory-only: a restart drops them while the completed tool
+        call that started one remains in the event log. Errors:
+        `404 session_not_found`.
+      responses:
+        "200":
+          description: The session's jobs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobList"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/jobs/{jobID}:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+      - $ref: "#/components/parameters/JobID"
+    get:
+      operationId: getJob
+      summary: Read a background job and its bounded output
+      description: |
+        Returns one job with the last 1 MiB of its merged output. The output
+        ring is memory-only and is lost on restart. Errors:
+        `404 session_not_found`, `404 job_not_found`.
+      responses:
+        "200":
+          description: The job and its recent output.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobDetail"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/jobs/{jobID}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+      - $ref: "#/components/parameters/JobID"
+    post:
+      operationId: cancelJob
+      summary: Cancel a background job
+      description: |
+        Terminates the job's process group: `SIGTERM`, a two-second grace, then
+        `SIGKILL`. The reply is `202` whether or not the job was still running,
+        so the request is safe to repeat. Errors: `404 session_not_found`,
+        `404 job_not_found`.
+      responses:
+        "202":
+          description: The cancellation was accepted.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/ptys:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: listPTYs
+      summary: List a workspace's PTYs
+      description: |
+        Returns the workspace's PTYs, newest first. PTYs are memory-only and
+        workspace-owned; an optional `sessionID` filter narrows the listing to
+        one session. Errors: `404 workspace_not_found`.
+      parameters:
+        - name: sessionID
+          in: query
+          description: Restricts the listing to one session's PTYs.
+          schema:
+            $ref: "#/components/schemas/ID"
+      responses:
+        "200":
+          description: The workspace's PTYs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PTYList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createPTY
+      summary: Start a PTY
+      description: |
+        Starts an interactive shell owned by the workspace, optionally
+        associated with a session. The default working directory is the
+        session directory when `sessionID` is set and the workspace root
+        otherwise. Limits: eight PTYs per workspace and sixteen server-wide;
+        exceeding either is `429 pty_limit`. Errors: `404
+        workspace_not_found`, `404 session_not_found` (or a session in another
+        workspace), `400 invalid_body`, `501 pty_unsupported` when this build
+        cannot allocate a PTY.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePTYRequest"
+      responses:
+        "201":
+          description: The new PTY.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PTY"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/ptys/{ptyID}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/PTYID"
+    get:
+      operationId: getPTY
+      summary: Read a PTY
+      description: |
+        Errors: `404 workspace_not_found`, `404 pty_not_found`.
+      responses:
+        "200":
+          description: The PTY.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PTY"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deletePTY
+      summary: Close and remove a PTY
+      description: |
+        Terminates the PTY's process group and ends any attached socket with
+        close code `1000`. Errors: `404 workspace_not_found`,
+        `404 pty_not_found`.
+      responses:
+        "204":
+          description: The PTY is removed.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/ptys/{ptyID}/resize:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/PTYID"
+    post:
+      operationId: resizePTY
+      summary: Resize a PTY
+      description: |
+        Applies a terminal window size over HTTP, not over the WebSocket.
+        Errors: `404 workspace_not_found`, `404 pty_not_found`,
+        `409 pty_exited`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResizePTYRequest"
+      responses:
+        "204":
+          description: The size was applied.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/ptys/{ptyID}/attach:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/PTYID"
+    post:
+      operationId: attachPTY
+      summary: Exchange a single-use attach token
+      description: |
+        Returns a single-use token valid for 60 seconds. The client opens
+        `GET /api/v1/ptys/attach?token=<token>` as a WebSocket; the token is
+        consumed by that connection, so a second connection with the same
+        token is `401 invalid_attach_token`. The WebSocket replay, input,
+        close-code, and resize behavior is documented in
+        `docs/spec/pty-wire.md`. Errors: `404 workspace_not_found`,
+        `404 pty_not_found`.
+      responses:
+        "200":
+          description: The attach token and the WebSocket path.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PTYAttach"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/sessions/{id}/log:
     get:
       operationId: getSessionLog
@@ -663,6 +848,20 @@ components:
       in: path
       required: true
       description: The session ID.
+      schema:
+        $ref: "#/components/schemas/ID"
+    JobID:
+      name: jobID
+      in: path
+      required: true
+      description: The `job_` job ID.
+      schema:
+        $ref: "#/components/schemas/ID"
+    PTYID:
+      name: ptyID
+      in: path
+      required: true
+      description: The `pty_` PTY ID.
       schema:
         $ref: "#/components/schemas/ID"
   responses:
@@ -1136,6 +1335,19 @@ components:
           type: integer
           format: int64
           description: Unix milliseconds.
+        source:
+          $ref: "#/components/schemas/InboxSource"
+    InboxSource:
+      type: object
+      additionalProperties: true
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          description: The server-authored origin, for example `job`.
+        jobID:
+          $ref: "#/components/schemas/ID"
     ExecutionState:
       type: object
       additionalProperties: true
@@ -1412,3 +1624,277 @@ components:
         resource:
           type: string
           minLength: 1
+    JobStatus:
+      type: string
+      description: |
+        `completed` is a process that exited, whatever its exit code;
+        `failed` is a process ended by a signal or by its timeout; `cancelled`
+        is one a client cancelled.
+      enum:
+        - running
+        - completed
+        - failed
+        - cancelled
+    JobSummary:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - sessionID
+        - workspaceID
+        - toolCallID
+        - command
+        - workdir
+        - shell
+        - status
+        - started
+        - outputBytes
+        - truncated
+        - timedOut
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        toolCallID:
+          $ref: "#/components/schemas/ID"
+        command:
+          type: string
+          description: The shell command the job runs.
+        workdir:
+          type: string
+          description: The job's working directory.
+        shell:
+          type: string
+          description: The resolved shell executable.
+        status:
+          $ref: "#/components/schemas/JobStatus"
+        started:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+        ended:
+          type: integer
+          format: int64
+          description: Unix milliseconds. Absent while the job is running.
+        exitCode:
+          type: integer
+          format: int64
+          description: The process exit code, when the job completed.
+        signal:
+          type: string
+          description: The signal that ended the process, when it did.
+        outputBytes:
+          type: integer
+          format: int64
+          description: Total bytes the job wrote, before any cap.
+        outputPath:
+          type: string
+          description: The capped job log under the tool-output root.
+        truncated:
+          type: boolean
+          description: True when the on-disk job log was capped.
+        timedOut:
+          type: boolean
+          description: True when the job was terminated by its timeout.
+    JobDetail:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - sessionID
+        - workspaceID
+        - toolCallID
+        - command
+        - workdir
+        - shell
+        - status
+        - started
+        - outputBytes
+        - truncated
+        - timedOut
+        - output
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        toolCallID:
+          $ref: "#/components/schemas/ID"
+        command:
+          type: string
+        workdir:
+          type: string
+        shell:
+          type: string
+        status:
+          $ref: "#/components/schemas/JobStatus"
+        started:
+          type: integer
+          format: int64
+        ended:
+          type: integer
+          format: int64
+        exitCode:
+          type: integer
+          format: int64
+        signal:
+          type: string
+        outputBytes:
+          type: integer
+          format: int64
+        outputPath:
+          type: string
+        truncated:
+          type: boolean
+        timedOut:
+          type: boolean
+        output:
+          type: string
+          description: |
+            The last 1 MiB of the merged output as UTF-8 text, in order. The
+            ring is memory-only and does not survive a restart.
+    JobList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/JobSummary"
+    PTYStatus:
+      type: string
+      enum:
+        - running
+        - exited
+    PTY:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - workspaceID
+        - title
+        - shell
+        - workdir
+        - status
+        - cols
+        - rows
+        - created
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        title:
+          type: string
+          description: Display title, defaulting to the shell's base name.
+        shell:
+          type: string
+          description: The resolved shell executable.
+        workdir:
+          type: string
+          description: The PTY's working directory.
+        status:
+          $ref: "#/components/schemas/PTYStatus"
+        cols:
+          type: integer
+          format: int32
+          description: Terminal columns.
+        rows:
+          type: integer
+          format: int32
+          description: Terminal rows.
+        created:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+        exited:
+          type: integer
+          format: int64
+          description: Unix milliseconds when the process ended. Absent while running.
+        exitCode:
+          type: integer
+          format: int64
+          description: The process exit code, when it exited normally.
+        signal:
+          type: string
+          description: The signal that ended the process, when it did.
+    CreatePTYRequest:
+      type: object
+      properties:
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        title:
+          type: string
+          maxLength: 128
+        command:
+          type: string
+          maxLength: 65536
+          description: |
+            A command to run in the PTY through the shell. When absent the PTY
+            runs an interactive shell. A command ending the shell marks the PTY
+            exited.
+        cols:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 1000
+          default: 80
+        rows:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 1000
+          default: 24
+    PTYList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PTY"
+    ResizePTYRequest:
+      type: object
+      required:
+        - cols
+        - rows
+      properties:
+        cols:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 1000
+        rows:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 1000
+    PTYAttach:
+      type: object
+      additionalProperties: true
+      required:
+        - token
+        - expiresAt
+        - wsPath
+      properties:
+        token:
+          type: string
+          description: Single-use attach token. It is a secret and is never logged.
+        expiresAt:
+          type: integer
+          format: int64
+          description: Unix milliseconds after which the token is invalid.
+        wsPath:
+          type: string
+          description: The WebSocket path, including the token query parameter.

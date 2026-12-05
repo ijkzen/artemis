@@ -31,6 +31,10 @@ var denied = map[string]bool{
 
 	// PWD and OLDPWD would describe the server's directory, not the child's.
 	"PWD": true, "OLDPWD": true,
+
+	// NO_COLOR is re-added for non-terminal children below. An interactive PTY
+	// must not inherit the server's setting and lose color.
+	"NO_COLOR": true,
 }
 
 // deniedPrefixes remove whole variable families.
@@ -50,6 +54,10 @@ type Options struct {
 	SessionID   string
 	WorkspaceID string
 	AgentID     string
+	// Terminal marks an interactive PTY child: TERM becomes xterm-256color and
+	// color is not disabled. Non-interactive children keep TERM=dumb and
+	// NO_COLOR=1.
+	Terminal bool
 	// GitConfig, when non-empty, is applied as the GIT_CONFIG_COUNT /
 	// GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n overrides internal git runs need
 	// (WS-7). The user shell passes none: a typed git command keeps the
@@ -90,11 +98,15 @@ func Build(base []string, opts Options) []string {
 		set("PATH", cleanPath(DefaultPath(), opts.BinDirs))
 	}
 
-	set("TERM", "dumb")
+	if opts.Terminal {
+		set("TERM", "xterm-256color")
+	} else {
+		set("TERM", "dumb")
+		set("NO_COLOR", "1")
+	}
 	set("PAGER", "cat")
 	set("GIT_PAGER", "cat")
 	set("GIT_TERMINAL_PROMPT", "0")
-	set("NO_COLOR", "1")
 	set("ARTEMIS", "1")
 	if opts.SessionID != "" {
 		set("ARTEMIS_SESSION_ID", opts.SessionID)

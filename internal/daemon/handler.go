@@ -12,7 +12,9 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
+	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/internal/pty"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
 	"github.com/ijkzen/artemis/internal/version"
@@ -33,23 +35,59 @@ type Handler struct {
 	actor string
 	// keepAlive is how often an idle event stream sends a keep-alive comment.
 	keepAlive time.Duration
+	// jobs owns the session-scoped background shell jobs. Nil means this
+	// handler has no job manager.
+	jobs *jobs.Manager
+	// ptys owns the workspace-owned terminals. Nil reports pty_unsupported.
+	ptys *pty.Manager
+	// searchBinDir and shellPath configure the environment of a new PTY.
+	searchBinDir string
+	shellPath    string
+}
+
+// HandlerOption configures optional handler services.
+type HandlerOption func(*Handler)
+
+// WithJobs attaches the background job manager.
+func WithJobs(manager *jobs.Manager) HandlerOption {
+	return func(h *Handler) { h.jobs = manager }
+}
+
+// PTYOptions names the PTY manager and the shell settings new terminals use.
+type PTYOptions struct {
+	Manager      *pty.Manager
+	SearchBinDir string
+	ShellPath    string
+}
+
+// WithPTY attaches the PTY manager and its shell settings.
+func WithPTY(opts PTYOptions) HandlerOption {
+	return func(h *Handler) {
+		h.ptys = opts.Manager
+		h.searchBinDir = opts.SearchBinDir
+		h.shellPath = opts.ShellPath
+	}
 }
 
 // NewHandler returns the API handler serving meta from GET /meta, sessions
 // and events from store, prompt admission and interrupts through runtime, and
 // pending permissions through gate.
-func NewHandler(store *state.Store, meta protocol.Meta, logger *slog.Logger, runtime *agent.Runtime, gate *permission.Gate, recovered bool) *Handler {
+func NewHandler(store *state.Store, meta protocol.Meta, logger *slog.Logger, runtime *agent.Runtime, gate *permission.Gate, recovered bool, opts ...HandlerOption) *Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	if gate == nil {
 		gate = permission.NewGate(permission.Options{})
 	}
-	return &Handler{
+	handler := &Handler{
 		store: store, runtime: runtime, gate: gate, meta: meta, logger: logger,
 		recovered: recovered, actor: permission.LocalActor,
 		keepAlive: sse.DefaultKeepAliveInterval,
 	}
+	for _, opt := range opts {
+		opt(handler)
+	}
+	return handler
 }
 
 // GetHealth implements GET /health.

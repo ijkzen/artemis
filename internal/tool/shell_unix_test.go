@@ -91,6 +91,16 @@ func writeExecutable(t *testing.T, path, body string) {
 	}
 }
 
+func TestShellBackgroundWithoutManagerFails(t *testing.T) {
+	env, _, gate := shellEnv(t)
+	_, failure := runShellTool(t, gate, env, shellInputJSON(t, map[string]any{
+		"command": "printf hi", "background": true,
+	}))
+	if failure == nil || failure.Type != "internal_error" {
+		t.Fatalf("background without a job manager = %+v, want internal_error", failure)
+	}
+}
+
 func TestShellRunsCommand(t *testing.T) {
 	env, _, gate := shellEnv(t)
 	result, failure := runShellTool(t, gate, env, shellInputJSON(t, map[string]any{

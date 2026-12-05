@@ -13,6 +13,30 @@ type UnimplementedHandler struct{}
 
 var _ Handler = UnimplementedHandler{}
 
+// AttachPTY implements attachPTY operation.
+//
+// Returns a single-use token valid for 60 seconds. The client opens
+// `GET /api/v1/ptys/attach?token=<token>` as a WebSocket; the token is consumed by that connection, so
+// a second connection with the same token is `401 invalid_attach_token`. The WebSocket replay, input,
+// close-code, and resize behavior is documented in `docs/spec/pty-wire.md`. Errors:
+// `404 workspace_not_found`, `404 pty_not_found`.
+//
+// POST /api/v1/workspaces/{id}/ptys/{ptyID}/attach
+func (UnimplementedHandler) AttachPTY(ctx context.Context, params AttachPTYParams) (r *PTYAttach, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// CancelJob implements cancelJob operation.
+//
+// Terminates the job's process group: `SIGTERM`, a two-second grace, then `SIGKILL`. The reply is
+// `202` whether or not the job was still running, so the request is safe to repeat. Errors:
+// `404 session_not_found`, `404 job_not_found`.
+//
+// POST /api/v1/sessions/{id}/jobs/{jobID}/cancel
+func (UnimplementedHandler) CancelJob(ctx context.Context, params CancelJobParams) error {
+	return ht.ErrNotImplemented
+}
+
 // CreateAttachment implements createAttachment operation.
 //
 // A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
@@ -38,6 +62,19 @@ func (UnimplementedHandler) CreateAttachment(ctx context.Context, req *CreateAtt
 //
 // POST /api/v1/attachments/listing
 func (UnimplementedHandler) CreateAttachmentListing(ctx context.Context, req *CreateAttachmentListingRequest) (r *Attachment, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// CreatePTY implements createPTY operation.
+//
+// Starts an interactive shell owned by the workspace, optionally associated with a session. The
+// default working directory is the session directory when `sessionID` is set and the workspace root
+// otherwise. Limits: eight PTYs per workspace and sixteen server-wide; exceeding either is
+// `429 pty_limit`. Errors: `404 workspace_not_found`, `404 session_not_found` (or a session in another
+// workspace), `400 invalid_body`, `501 pty_unsupported` when this build cannot allocate a PTY.
+//
+// POST /api/v1/workspaces/{id}/ptys
+func (UnimplementedHandler) CreatePTY(ctx context.Context, req *CreatePTYRequest, params CreatePTYParams) (r *PTY, _ error) {
 	return r, ht.ErrNotImplemented
 }
 
@@ -88,6 +125,16 @@ func (UnimplementedHandler) CreateWorkspace(ctx context.Context, req *CreateWork
 //
 // DELETE /api/v1/attachments/{id}
 func (UnimplementedHandler) DeleteAttachment(ctx context.Context, params DeleteAttachmentParams) error {
+	return ht.ErrNotImplemented
+}
+
+// DeletePTY implements deletePTY operation.
+//
+// Terminates the PTY's process group and ends any attached socket with close code `1000`. Errors:
+// `404 workspace_not_found`, `404 pty_not_found`.
+//
+// DELETE /api/v1/workspaces/{id}/ptys/{ptyID}
+func (UnimplementedHandler) DeletePTY(ctx context.Context, params DeletePTYParams) error {
 	return ht.ErrNotImplemented
 }
 
@@ -155,6 +202,16 @@ func (UnimplementedHandler) GetHealth(ctx context.Context) (r *Health, _ error) 
 	return r, ht.ErrNotImplemented
 }
 
+// GetJob implements getJob operation.
+//
+// Returns one job with the last 1 MiB of its merged output. The output ring is memory-only and is lost
+// on restart. Errors: `404 session_not_found`, `404 job_not_found`.
+//
+// GET /api/v1/sessions/{id}/jobs/{jobID}
+func (UnimplementedHandler) GetJob(ctx context.Context, params GetJobParams) (r *JobDetail, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // GetMeta implements getMeta operation.
 //
 // Unauthenticated. Clients read this before any authenticated call to check the protocol major and the
@@ -162,6 +219,15 @@ func (UnimplementedHandler) GetHealth(ctx context.Context) (r *Health, _ error) 
 //
 // GET /meta
 func (UnimplementedHandler) GetMeta(ctx context.Context) (r *Meta, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// GetPTY implements getPTY operation.
+//
+// Errors: `404 workspace_not_found`, `404 pty_not_found`.
+//
+// GET /api/v1/workspaces/{id}/ptys/{ptyID}
+func (UnimplementedHandler) GetPTY(ctx context.Context, params GetPTYParams) (r *PTY, _ error) {
 	return r, ht.ErrNotImplemented
 }
 
@@ -222,6 +288,27 @@ func (UnimplementedHandler) InterruptSession(ctx context.Context, params Interru
 	return ht.ErrNotImplemented
 }
 
+// ListJobs implements listJobs operation.
+//
+// Returns the session's jobs, oldest first, including completed ones. Jobs are memory-only: a restart
+// drops them while the completed tool call that started one remains in the event log. Errors:
+// `404 session_not_found`.
+//
+// GET /api/v1/sessions/{id}/jobs
+func (UnimplementedHandler) ListJobs(ctx context.Context, params ListJobsParams) (r *JobList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// ListPTYs implements listPTYs operation.
+//
+// Returns the workspace's PTYs, newest first. PTYs are memory-only and workspace-owned; an optional
+// `sessionID` filter narrows the listing to one session. Errors: `404 workspace_not_found`.
+//
+// GET /api/v1/workspaces/{id}/ptys
+func (UnimplementedHandler) ListPTYs(ctx context.Context, params ListPTYsParams) (r *PTYList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ListPendingPermissions implements listPendingPermissions operation.
 //
 // Returns the session's pending permission requests in creation order. Pending requests are
@@ -273,6 +360,16 @@ func (UnimplementedHandler) ListWorkspaces(ctx context.Context, params ListWorks
 // POST /api/v1/sessions/{id}/permissions/{requestID}/reply
 func (UnimplementedHandler) ReplyPermission(ctx context.Context, req *PermissionReplyRequest, params ReplyPermissionParams) (r *PermissionReply, _ error) {
 	return r, ht.ErrNotImplemented
+}
+
+// ResizePTY implements resizePTY operation.
+//
+// Applies a terminal window size over HTTP, not over the WebSocket. Errors: `404 workspace_not_found`,
+// `404 pty_not_found`, `409 pty_exited`.
+//
+// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
+func (UnimplementedHandler) ResizePTY(ctx context.Context, req *ResizePTYRequest, params ResizePTYParams) error {
+	return ht.ErrNotImplemented
 }
 
 // UpdateSavedRule implements updateSavedRule operation.

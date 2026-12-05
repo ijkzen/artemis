@@ -152,3 +152,13 @@ func TestBuildLeavesUserGitConfigAlone(t *testing.T) {
 		t.Fatal("an override was added to the user shell environment")
 	}
 }
+
+func TestBuildTerminalModeKeepsColor(t *testing.T) {
+	env := childenv.Build([]string{"PATH=/bin", "NO_COLOR=1"}, childenv.Options{Terminal: true})
+	if got, _ := childenv.Lookup(env, "TERM"); got != "xterm-256color" {
+		t.Fatalf("TERM = %q, want xterm-256color", got)
+	}
+	if _, ok := childenv.Lookup(env, "NO_COLOR"); ok {
+		t.Fatal("a terminal child was told to disable color")
+	}
+}

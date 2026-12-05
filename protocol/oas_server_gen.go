@@ -8,6 +8,24 @@ import (
 
 // Handler handles operations described by OpenAPI v3 specification.
 type Handler interface {
+	// AttachPTY implements attachPTY operation.
+	//
+	// Returns a single-use token valid for 60 seconds. The client opens
+	// `GET /api/v1/ptys/attach?token=<token>` as a WebSocket; the token is consumed by that connection, so
+	// a second connection with the same token is `401 invalid_attach_token`. The WebSocket replay, input,
+	// close-code, and resize behavior is documented in `docs/spec/pty-wire.md`. Errors:
+	// `404 workspace_not_found`, `404 pty_not_found`.
+	//
+	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/attach
+	AttachPTY(ctx context.Context, params AttachPTYParams) (*PTYAttach, error)
+	// CancelJob implements cancelJob operation.
+	//
+	// Terminates the job's process group: `SIGTERM`, a two-second grace, then `SIGKILL`. The reply is
+	// `202` whether or not the job was still running, so the request is safe to repeat. Errors:
+	// `404 session_not_found`, `404 job_not_found`.
+	//
+	// POST /api/v1/sessions/{id}/jobs/{jobID}/cancel
+	CancelJob(ctx context.Context, params CancelJobParams) error
 	// CreateAttachment implements createAttachment operation.
 	//
 	// A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
@@ -30,6 +48,16 @@ type Handler interface {
 	//
 	// POST /api/v1/attachments/listing
 	CreateAttachmentListing(ctx context.Context, req *CreateAttachmentListingRequest) (*Attachment, error)
+	// CreatePTY implements createPTY operation.
+	//
+	// Starts an interactive shell owned by the workspace, optionally associated with a session. The
+	// default working directory is the session directory when `sessionID` is set and the workspace root
+	// otherwise. Limits: eight PTYs per workspace and sixteen server-wide; exceeding either is
+	// `429 pty_limit`. Errors: `404 workspace_not_found`, `404 session_not_found` (or a session in another
+	// workspace), `400 invalid_body`, `501 pty_unsupported` when this build cannot allocate a PTY.
+	//
+	// POST /api/v1/workspaces/{id}/ptys
+	CreatePTY(ctx context.Context, req *CreatePTYRequest, params CreatePTYParams) (*PTY, error)
 	// CreatePrompt implements createPrompt operation.
 	//
 	// Admits a user prompt as a durable inbox item. `delivery: steer` is consumed at the next step
@@ -68,6 +96,13 @@ type Handler interface {
 	//
 	// DELETE /api/v1/attachments/{id}
 	DeleteAttachment(ctx context.Context, params DeleteAttachmentParams) error
+	// DeletePTY implements deletePTY operation.
+	//
+	// Terminates the PTY's process group and ends any attached socket with close code `1000`. Errors:
+	// `404 workspace_not_found`, `404 pty_not_found`.
+	//
+	// DELETE /api/v1/workspaces/{id}/ptys/{ptyID}
+	DeletePTY(ctx context.Context, params DeletePTYParams) error
 	// DeleteSavedRule implements deleteSavedRule operation.
 	//
 	// Deleting a saved rule is how it is revoked. Errors: `404 saved_rule_not_found`.
@@ -114,6 +149,13 @@ type Handler interface {
 	//
 	// GET /health
 	GetHealth(ctx context.Context) (*Health, error)
+	// GetJob implements getJob operation.
+	//
+	// Returns one job with the last 1 MiB of its merged output. The output ring is memory-only and is lost
+	// on restart. Errors: `404 session_not_found`, `404 job_not_found`.
+	//
+	// GET /api/v1/sessions/{id}/jobs/{jobID}
+	GetJob(ctx context.Context, params GetJobParams) (*JobDetail, error)
 	// GetMeta implements getMeta operation.
 	//
 	// Unauthenticated. Clients read this before any authenticated call to check the protocol major and the
@@ -121,6 +163,12 @@ type Handler interface {
 	//
 	// GET /meta
 	GetMeta(ctx context.Context) (*Meta, error)
+	// GetPTY implements getPTY operation.
+	//
+	// Errors: `404 workspace_not_found`, `404 pty_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/ptys/{ptyID}
+	GetPTY(ctx context.Context, params GetPTYParams) (*PTY, error)
 	// GetSession implements getSession operation.
 	//
 	// Errors: `404 session_not_found`.
@@ -163,6 +211,21 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/interrupt
 	InterruptSession(ctx context.Context, params InterruptSessionParams) error
+	// ListJobs implements listJobs operation.
+	//
+	// Returns the session's jobs, oldest first, including completed ones. Jobs are memory-only: a restart
+	// drops them while the completed tool call that started one remains in the event log. Errors:
+	// `404 session_not_found`.
+	//
+	// GET /api/v1/sessions/{id}/jobs
+	ListJobs(ctx context.Context, params ListJobsParams) (*JobList, error)
+	// ListPTYs implements listPTYs operation.
+	//
+	// Returns the workspace's PTYs, newest first. PTYs are memory-only and workspace-owned; an optional
+	// `sessionID` filter narrows the listing to one session. Errors: `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/ptys
+	ListPTYs(ctx context.Context, params ListPTYsParams) (*PTYList, error)
 	// ListPendingPermissions implements listPendingPermissions operation.
 	//
 	// Returns the session's pending permission requests in creation order. Pending requests are
@@ -201,6 +264,13 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/permissions/{requestID}/reply
 	ReplyPermission(ctx context.Context, req *PermissionReplyRequest, params ReplyPermissionParams) (*PermissionReply, error)
+	// ResizePTY implements resizePTY operation.
+	//
+	// Applies a terminal window size over HTTP, not over the WebSocket. Errors: `404 workspace_not_found`,
+	// `404 pty_not_found`, `409 pty_exited`.
+	//
+	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
+	ResizePTY(ctx context.Context, req *ResizePTYRequest, params ResizePTYParams) error
 	// UpdateSavedRule implements updateSavedRule operation.
 	//
 	// Replaces the rule's resource. The workspace, action, and allow effect are immutable. Errors:

@@ -215,3 +215,25 @@ func TestDecodeEventDataRejectsMalformedJSON(t *testing.T) {
 		t.Error("DecodeEventData accepted a non-object payload")
 	}
 }
+
+func TestDecodeJobUpdated(t *testing.T) {
+	t.Parallel()
+
+	if protocol.EventJobUpdated != "session.job.updated" {
+		t.Fatalf("EventJobUpdated = %q, want session.job.updated", protocol.EventJobUpdated)
+	}
+	data := []byte(`{"jobID":"job_0192f3a0-7b1c-7d2e-8f3a-123456789abc",` +
+		`"sessionID":"ses_0192f3a0-7b1c-7d2e-8f3a-123456789abc",` +
+		`"status":"running","command":"make test","startedAt":1764800000000}`)
+	decoded, err := protocol.DecodeEventData(protocol.EventJobUpdated, protocol.EventVersion1, data)
+	if err != nil {
+		t.Fatalf("DecodeEventData: %v", err)
+	}
+	updated, ok := decoded.(*protocol.JobUpdatedData)
+	if !ok {
+		t.Fatalf("decoded = %T, want *protocol.JobUpdatedData", decoded)
+	}
+	if updated.Status != "running" || updated.Command != "make test" || updated.StartedAt != 1764800000000 {
+		t.Fatalf("decoded = %+v", updated)
+	}
+}

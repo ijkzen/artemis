@@ -49,6 +49,7 @@ type Message struct {
 
 // InboxItem is one admitted prompt, projected from the log. ID and MessageID
 // are the same msg_ identifier: the item is the user message it admitted.
+// SourceType names a server-authored origin; a user prompt has none.
 type InboxItem struct {
 	ID          string
 	SessionID   string
@@ -56,7 +57,16 @@ type InboxItem struct {
 	Delivery    protocol.InboxDelivery
 	State       protocol.InboxState
 	ExecutionID string
+	SourceType  string
+	SourceID    string
 	CreatedMs   int64
+}
+
+// InboxSource names a server-authored inbox item's origin, such as the job
+// whose completion it reports.
+type InboxSource struct {
+	Type string
+	ID   string
 }
 
 // Execution is one busy period, projected from its terminal facts.
@@ -229,6 +239,74 @@ func (s *Store) AdmitPrompt(ctx context.Context, sessionID string, prompt Prompt
 			return err
 		}
 		stored.Attachments = attachments
+		storedItem, err := readInboxItem(ctx, w.tx, id)
+		if err != nil {
+			return err
+		}
+		message, item = *stored, *storedItem
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return &message, &item, nil
+}
+
+// AdmitNote appends a server-authored user message and admits it with the
+// given delivery. It is how a background job completion reaches the session
+// inbox: the text is durable, the job itself is memory-only. A non-positive
+// inboxLimit disables the cap.
+func (s *Store) AdmitNote(ctx context.Context, sessionID, text string, delivery protocol.InboxDelivery, source InboxSource, inboxLimit int) (*Message, *InboxItem, error) {
+	if delivery != protocol.InboxDeliverySteer && delivery != protocol.InboxDeliveryQueue {
+		return nil, nil, fmt.Errorf("state: admit note: unknown delivery %q", delivery)
+	}
+	var message Message
+	var item InboxItem
+	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		if _, err := s.readSession(ctx, w.tx, sessionID); err != nil {
+			return err
+		}
+		var open int
+		if err := w.tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM inbox_items WHERE session_id = ? AND state != 'consumed'`, sessionID,
+		).Scan(&open); err != nil {
+			return fmt.Errorf("state: count inbox: %w", err)
+		}
+		if inboxLimit > 0 && open >= inboxLimit {
+			return fmt.Errorf("%w: %d open items, limit %d", ErrInboxFull, open, inboxLimit)
+		}
+
+		id := protocol.NewID(protocol.PrefixMessage)
+		created, err := json.Marshal(protocol.MessageCreatedData{
+			MessageID: id,
+			Role:      protocol.MessageRoleUser,
+			Text:      text,
+		})
+		if err != nil {
+			return fmt.Errorf("state: encode message.created: %w", err)
+		}
+		enqueued, err := json.Marshal(protocol.InboxEnqueuedData{
+			ItemID:     id,
+			MessageID:  id,
+			Delivery:   delivery,
+			SourceType: source.Type,
+			SourceID:   source.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("state: encode inbox.enqueued: %w", err)
+		}
+		if _, err := w.append(ctx, sessionID, protocol.EventMessageCreated, protocol.EventVersion1, created,
+			projections[eventKey{protocol.EventMessageCreated, protocol.EventVersion1}]); err != nil {
+			return err
+		}
+		if _, err := w.append(ctx, sessionID, protocol.EventInboxEnqueued, protocol.EventVersion1, enqueued,
+			projections[eventKey{protocol.EventInboxEnqueued, protocol.EventVersion1}]); err != nil {
+			return err
+		}
+		stored, err := readMessage(ctx, w.tx, id)
+		if err != nil {
+			return err
+		}
 		storedItem, err := readInboxItem(ctx, w.tx, id)
 		if err != nil {
 			return err
@@ -439,7 +517,8 @@ const messageSelect = `
 	FROM messages`
 
 const inboxSelect = `
-	SELECT id, session_id, message_id, delivery, state, COALESCE(execution_id, ''), created_ms
+	SELECT id, session_id, message_id, delivery, state, COALESCE(execution_id, ''),
+	       COALESCE(source_type, ''), COALESCE(source_id, ''), created_ms
 	FROM inbox_items`
 
 const executionSelect = `
@@ -497,7 +576,7 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 func scanInboxItem(row scanner) (*InboxItem, error) {
 	var item InboxItem
 	err := row.Scan(&item.ID, &item.SessionID, &item.MessageID, &item.Delivery, &item.State,
-		&item.ExecutionID, &item.CreatedMs)
+		&item.ExecutionID, &item.SourceType, &item.SourceID, &item.CreatedMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: inbox item", ErrNotFound)
 	}

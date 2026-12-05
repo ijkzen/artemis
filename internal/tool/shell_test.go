@@ -25,7 +25,6 @@ func TestShellInputValidation(t *testing.T) {
 		{"trailing data", `{"command":"ls"}{}`, "invalid_tool_input"},
 		{"negative timeout", `{"command":"ls","timeout":-1}`, "invalid_tool_input"},
 		{"timeout over max", `{"command":"ls","timeout":600001}`, "timeout_exceeds_max"},
-		{"background", `{"command":"ls","background":true}`, "background_unsupported"},
 		{"nul command", `{"command":"ls\u0000"}`, "invalid_tool_input"},
 		{"long command", fmt.Sprintf(`{"command":%q}`, strings.Repeat("a", 65537)), "content_too_large"},
 	}
