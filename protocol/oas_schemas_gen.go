@@ -1158,6 +1158,46 @@ func (s *ExecutionStatus) UnmarshalText(data []byte) error {
 	}
 }
 
+type ExportSessionOK struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s ExportSessionOK) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+// ExportSessionOKHeaders wraps ExportSessionOK with response headers.
+type ExportSessionOKHeaders struct {
+	ContentDisposition OptString
+	Response           ExportSessionOK
+}
+
+// GetContentDisposition returns the value of ContentDisposition.
+func (s *ExportSessionOKHeaders) GetContentDisposition() OptString {
+	return s.ContentDisposition
+}
+
+// GetResponse returns the value of Response.
+func (s *ExportSessionOKHeaders) GetResponse() ExportSessionOK {
+	return s.Response
+}
+
+// SetContentDisposition sets the value of ContentDisposition.
+func (s *ExportSessionOKHeaders) SetContentDisposition(val OptString) {
+	s.ContentDisposition = val
+}
+
+// SetResponse sets the value of Response.
+func (s *ExportSessionOKHeaders) SetResponse(val ExportSessionOK) {
+	s.Response = val
+}
+
 type GetAttachmentOKApplicationOctetStream struct {
 	Data io.Reader
 }
@@ -2252,6 +2292,105 @@ func (s *HealthStatus) UnmarshalText(data []byte) error {
 }
 
 type ID string
+
+// Ref: #/components/schemas/ImportResult
+type ImportResult struct {
+	RootSessionID ID `json:"rootSessionID"`
+	// Every session the archive names, parents first.
+	SessionIDs []ID `json:"sessionIDs"`
+	// Sessions this call added.
+	Created int64 `json:"created"`
+	// Sessions already present through a completed import or identical content.
+	Skipped         int64 `json:"skipped"`
+	AdditionalProps ImportResultAdditional
+}
+
+// GetRootSessionID returns the value of RootSessionID.
+func (s *ImportResult) GetRootSessionID() ID {
+	return s.RootSessionID
+}
+
+// GetSessionIDs returns the value of SessionIDs.
+func (s *ImportResult) GetSessionIDs() []ID {
+	return s.SessionIDs
+}
+
+// GetCreated returns the value of Created.
+func (s *ImportResult) GetCreated() int64 {
+	return s.Created
+}
+
+// GetSkipped returns the value of Skipped.
+func (s *ImportResult) GetSkipped() int64 {
+	return s.Skipped
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ImportResult) GetAdditionalProps() ImportResultAdditional {
+	return s.AdditionalProps
+}
+
+// SetRootSessionID sets the value of RootSessionID.
+func (s *ImportResult) SetRootSessionID(val ID) {
+	s.RootSessionID = val
+}
+
+// SetSessionIDs sets the value of SessionIDs.
+func (s *ImportResult) SetSessionIDs(val []ID) {
+	s.SessionIDs = val
+}
+
+// SetCreated sets the value of Created.
+func (s *ImportResult) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetSkipped sets the value of Skipped.
+func (s *ImportResult) SetSkipped(val int64) {
+	s.Skipped = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ImportResult) SetAdditionalProps(val ImportResultAdditional) {
+	s.AdditionalProps = val
+}
+
+type ImportResultAdditional map[string]jx.Raw
+
+func (s *ImportResultAdditional) init() ImportResultAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type ImportSessionsReq struct {
+	// The session archive, at most 250 MiB.
+	File        []ht.MultipartFile `json:"file"`
+	WorkspaceID ID                 `json:"workspaceID"`
+}
+
+// GetFile returns the value of File.
+func (s *ImportSessionsReq) GetFile() []ht.MultipartFile {
+	return s.File
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *ImportSessionsReq) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// SetFile sets the value of File.
+func (s *ImportSessionsReq) SetFile(val []ht.MultipartFile) {
+	s.File = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *ImportSessionsReq) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
 
 // `steer` is consumed at the next step boundary of a running execution; `queue` waits until the next
 // execution.

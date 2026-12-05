@@ -51,15 +51,26 @@ const maxRequestBytes = 1 << 20 // 1 MiB
 // plus multipart framing.
 const maxUploadRequestBytes = media.MaxUploadBytes + (1 << 20)
 
-// bodyLimit applies the JSON body limit to every route except the attachment
-// upload, which has its own larger limit.
+// maxImportRequestBytes bounds the session import multipart body: one archive
+// plus multipart framing.
+const maxImportRequestBytes = state.MaxImportBytes + (1 << 20)
+
+// bodyLimit applies the JSON body limit to every route except the two large
+// multipart uploads, which have their own limits.
 func bodyLimit(next http.Handler) http.Handler {
 	jsonLimit := http.MaxBytesHandler(next, maxRequestBytes)
 	uploadLimit := http.MaxBytesHandler(next, maxUploadRequestBytes)
+	importLimit := http.MaxBytesHandler(next, maxImportRequestBytes)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/attachments" {
-			uploadLimit.ServeHTTP(w, r)
-			return
+		if r.Method == http.MethodPost {
+			switch r.URL.Path {
+			case "/api/v1/attachments":
+				uploadLimit.ServeHTTP(w, r)
+				return
+			case "/api/v1/sessions/import":
+				importLimit.ServeHTTP(w, r)
+				return
+			}
 		}
 		jsonLimit.ServeHTTP(w, r)
 	})
@@ -303,6 +314,8 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		protocol.CapabilityJobs,
 		protocol.CapabilityPTY,
 		protocol.CapabilityCompaction,
+		protocol.CapabilitySessionExport,
+		protocol.CapabilitySessionImport,
 	}
 	if snapshots != nil {
 		capabilities = append(capabilities, protocol.CapabilitySnapshots, protocol.CapabilityRevert)

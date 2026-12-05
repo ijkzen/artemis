@@ -1194,6 +1194,145 @@ func decodeDeleteWorkspaceParams(args [1]string, argsEscaped bool, r *http.Reque
 	return params, nil
 }
 
+// ExportSessionParams is parameters of exportSession operation.
+type ExportSessionParams struct {
+	// Include the session's descendant sessions.
+	IncludeChildren OptBool `json:",omitempty,omitzero"`
+	// The session ID.
+	ID ID
+}
+
+func unpackExportSessionParams(packed middleware.Parameters) (params ExportSessionParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "includeChildren",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.IncludeChildren = v.(OptBool)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "id",
+			In:   "path",
+		}
+		params.ID = packed[key].(ID)
+	}
+	return params
+}
+
+func decodeExportSessionParams(args [1]string, argsEscaped bool, r *http.Request) (params ExportSessionParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Set default value for query: includeChildren.
+	{
+		val := bool(true)
+		params.IncludeChildren.SetTo(val)
+	}
+	// Decode query: includeChildren.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "includeChildren",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotIncludeChildrenVal bool
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToBool(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotIncludeChildrenVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.IncludeChildren.SetTo(paramsDotIncludeChildrenVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "includeChildren",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode path: id.
+	if err := func() error {
+		param := args[0]
+		if argsEscaped {
+			unescaped, err := url.PathUnescape(args[0])
+			if err != nil {
+				return errors.Wrap(err, "unescape path")
+			}
+			param = unescaped
+		}
+		if len(param) > 0 {
+			d := uri.NewPathDecoder(uri.PathDecoderConfig{
+				Param:   "id",
+				Value:   param,
+				Style:   uri.PathStyleSimple,
+				Explode: false,
+			})
+
+			if err := func() error {
+				var paramsDotIDVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotIDVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.ID = ID(paramsDotIDVal)
+				return nil
+			}(); err != nil {
+				return err
+			}
+			if err := func() error {
+				if err := params.ID.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		} else {
+			return validate.ErrFieldRequired
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "id",
+			In:   "path",
+			Err:  err,
+		}
+	}
+	return params, nil
+}
+
 // ForkSessionParams is parameters of forkSession operation.
 type ForkSessionParams struct {
 	// The session ID.

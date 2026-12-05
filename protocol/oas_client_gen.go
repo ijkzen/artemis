@@ -337,6 +337,17 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/workspaces/{id}
 	DeleteWorkspace(ctx context.Context, params DeleteWorkspaceParams) error
+	// ExportSession invokes exportSession operation.
+	//
+	// Streams a versioned zip archive of an idle session and, by default, its descendant sessions. The
+	// archive carries a manifest, each session's event and message NDJSON and state, and attachment bytes.
+	// Exporting a child session includes its ancestor chain so parent links stay resolvable. Absolute host
+	// paths are never exported: a session directory is recorded relative to its workspace root. Snapshots
+	// are not portable and are not carried. Errors: `404 session_not_found`, `409 busy` while an execution
+	// is open (interrupt it first), `413 export_too_large` when the contents exceed 250 MiB.
+	//
+	// GET /api/v1/sessions/{id}/export
+	ExportSession(ctx context.Context, params ExportSessionParams) (*ExportSessionOKHeaders, error)
 	// ForkSession invokes forkSession operation.
 	//
 	// Copies the session's durable history into a new, independent root session. The fork's first event is
@@ -429,6 +440,19 @@ type Invoker interface {
 	//
 	// GET /api/v1/workspaces/{id}
 	GetWorkspace(ctx context.Context, params GetWorkspaceParams) (*Workspace, error)
+	// ImportSessions invokes importSessions operation.
+	//
+	// Imports a zip archive produced by session export into an explicit workspace. The server validates
+	// the format and version, zip path hygiene, attachment hashes, session topology, and counts before it
+	// commits anything, then commits each session with an import row so an interrupted import resumes.
+	// Session and event IDs, event sequences, and attachment references are preserved; an identical
+	// re-import is a no-op, and different content under an existing session ID returns `409 id_conflict`.
+	// Imported sessions are replayable and watchable but have no snapshots. The upload is capped at 250
+	// MiB. Errors: `404 workspace_not_found`, `400 invalid_import`, `409 id_conflict`,
+	// `413 import_too_large`.
+	//
+	// POST /api/v1/sessions/import
+	ImportSessions(ctx context.Context, request *ImportSessionsReq) (*ImportResult, error)
 	// InterruptSession invokes interruptSession operation.
 	//
 	// Asks the session to stop: the provider stream is aborted, partial output is flushed, running tools
@@ -2264,6 +2288,134 @@ func (c *Client) sendDeleteWorkspace(ctx context.Context, params DeleteWorkspace
 	return result, nil
 }
 
+// ExportSession invokes exportSession operation.
+//
+// Streams a versioned zip archive of an idle session and, by default, its descendant sessions. The
+// archive carries a manifest, each session's event and message NDJSON and state, and attachment bytes.
+// Exporting a child session includes its ancestor chain so parent links stay resolvable. Absolute host
+// paths are never exported: a session directory is recorded relative to its workspace root. Snapshots
+// are not portable and are not carried. Errors: `404 session_not_found`, `409 busy` while an execution
+// is open (interrupt it first), `413 export_too_large` when the contents exceed 250 MiB.
+//
+// GET /api/v1/sessions/{id}/export
+func (c *Client) ExportSession(ctx context.Context, params ExportSessionParams) (*ExportSessionOKHeaders, error) {
+	res, err := c.sendExportSession(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendExportSession(ctx context.Context, params ExportSessionParams) (res *ExportSessionOKHeaders, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("exportSession"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/export"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ExportSessionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/export"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "includeChildren" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "includeChildren",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IncludeChildren.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeExportSessionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ForkSession invokes forkSession operation.
 //
 // Copies the session's durable history into a new, independent root session. The fork's first event is
@@ -3548,6 +3700,96 @@ func (c *Client) sendGetWorkspace(ctx context.Context, params GetWorkspaceParams
 
 	stage = "DecodeResponse"
 	result, err := decodeGetWorkspaceResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ImportSessions invokes importSessions operation.
+//
+// Imports a zip archive produced by session export into an explicit workspace. The server validates
+// the format and version, zip path hygiene, attachment hashes, session topology, and counts before it
+// commits anything, then commits each session with an import row so an interrupted import resumes.
+// Session and event IDs, event sequences, and attachment references are preserved; an identical
+// re-import is a no-op, and different content under an existing session ID returns `409 id_conflict`.
+// Imported sessions are replayable and watchable but have no snapshots. The upload is capped at 250
+// MiB. Errors: `404 workspace_not_found`, `400 invalid_import`, `409 id_conflict`,
+// `413 import_too_large`.
+//
+// POST /api/v1/sessions/import
+func (c *Client) ImportSessions(ctx context.Context, request *ImportSessionsReq) (*ImportResult, error) {
+	res, err := c.sendImportSessions(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendImportSessions(ctx context.Context, request *ImportSessionsReq) (res *ImportResult, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("importSessions"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/import"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ImportSessionsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/sessions/import"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeImportSessionsRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeImportSessionsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

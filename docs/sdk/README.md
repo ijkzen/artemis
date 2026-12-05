@@ -104,8 +104,35 @@ and sequences, message, todo, inbox, compaction, snapshot, and attachment IDs
 are remapped, and the fork starts idle with no memory-only state. A fork can be
 watched, renamed, and deleted on its own. Its log and projections name only the
 fork's own rows and IDs, so a session export never reaches back into the
-source; the export capability itself is separate and not implemented yet. A
-busy session or a session with a staged revert is a `409` APIError.
+source. A busy session or a session with a staged revert is a `409` APIError.
+
+## Export and import
+
+`ExportSession` streams a versioned zip archive of an idle session and, by
+default, its descendants. The archive carries a manifest, per-session event and
+message NDJSON, the projected session state, and attachment bytes. A session
+directory is recorded relative to its workspace root, so no absolute host path
+is exported. A busy session is a `409` APIError; contents over 250 MiB are
+`413`.
+
+```go
+var archive bytes.Buffer
+err := client.ExportSession(ctx, session.ID, true, &archive)
+```
+
+`ImportSessions` imports an archive into an explicit workspace. The server
+validates the format, zip hygiene, hashes, topology, and counts before it
+commits anything, then commits each session with an import row so an
+interrupted import resumes. IDs, event sequences, and attachment references
+are preserved, and imported sessions are fully watchable. Re-importing
+identical content is a no-op; different content under an existing session ID
+is a `409 id_conflict` APIError. Snapshots are not portable, so imported
+sessions offer no revert boundaries.
+
+```go
+result, err := client.ImportSessions(ctx, workspace.ID, "session.zip",
+	bytes.NewReader(archive.Bytes()), int64(archive.Len()))
+```
 
 Events are read three ways, one per job:
 

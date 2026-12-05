@@ -31,6 +31,8 @@ const (
 	CapabilityAttachments    = "attachments"
 	CapabilityJobs           = "jobs"
 	CapabilityPTY            = "pty"
+	CapabilitySessionExport  = "sessionExport"
+	CapabilitySessionImport  = "sessionImport"
 	CapabilityMultiWorkspace = "multiWorkspace"
 	CapabilityRelay          = "relay"
 )

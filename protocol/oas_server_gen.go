@@ -157,6 +157,17 @@ type Handler interface {
 	//
 	// DELETE /api/v1/workspaces/{id}
 	DeleteWorkspace(ctx context.Context, params DeleteWorkspaceParams) error
+	// ExportSession implements exportSession operation.
+	//
+	// Streams a versioned zip archive of an idle session and, by default, its descendant sessions. The
+	// archive carries a manifest, each session's event and message NDJSON and state, and attachment bytes.
+	// Exporting a child session includes its ancestor chain so parent links stay resolvable. Absolute host
+	// paths are never exported: a session directory is recorded relative to its workspace root. Snapshots
+	// are not portable and are not carried. Errors: `404 session_not_found`, `409 busy` while an execution
+	// is open (interrupt it first), `413 export_too_large` when the contents exceed 250 MiB.
+	//
+	// GET /api/v1/sessions/{id}/export
+	ExportSession(ctx context.Context, params ExportSessionParams) (*ExportSessionOKHeaders, error)
 	// ForkSession implements forkSession operation.
 	//
 	// Copies the session's durable history into a new, independent root session. The fork's first event is
@@ -249,6 +260,19 @@ type Handler interface {
 	//
 	// GET /api/v1/workspaces/{id}
 	GetWorkspace(ctx context.Context, params GetWorkspaceParams) (*Workspace, error)
+	// ImportSessions implements importSessions operation.
+	//
+	// Imports a zip archive produced by session export into an explicit workspace. The server validates
+	// the format and version, zip path hygiene, attachment hashes, session topology, and counts before it
+	// commits anything, then commits each session with an import row so an interrupted import resumes.
+	// Session and event IDs, event sequences, and attachment references are preserved; an identical
+	// re-import is a no-op, and different content under an existing session ID returns `409 id_conflict`.
+	// Imported sessions are replayable and watchable but have no snapshots. The upload is capped at 250
+	// MiB. Errors: `404 workspace_not_found`, `400 invalid_import`, `409 id_conflict`,
+	// `413 import_too_large`.
+	//
+	// POST /api/v1/sessions/import
+	ImportSessions(ctx context.Context, req *ImportSessionsReq) (*ImportResult, error)
 	// InterruptSession implements interruptSession operation.
 	//
 	// Asks the session to stop: the provider stream is aborted, partial output is flushed, running tools

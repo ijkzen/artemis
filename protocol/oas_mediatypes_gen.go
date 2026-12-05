@@ -6,6 +6,7 @@ const (
 	MediaTypeApplicationJSON        string = "application/json"
 	MediaTypeApplicationOctetStream string = "application/octet-stream"
 	MediaTypeApplicationPdf         string = "application/pdf"
+	MediaTypeApplicationZip         string = "application/zip"
 	MediaTypeImageGIF               string = "image/gif"
 	MediaTypeImageJpeg              string = "image/jpeg"
 	MediaTypeImagePNG               string = "image/png"
