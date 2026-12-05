@@ -184,9 +184,10 @@ func readLogEvents(ctx context.Context, q queryContexter, sessionID string) ([]E
 }
 
 // retainedSnapshotIDs returns the snapshot IDs the source still has rows for.
-// Snapshot GC deletes rows before it prunes their trees, so a step event may
-// name a snapshot the source no longer has; the fork must not project a row for
-// it.
+// Snapshot GC deletes expired rows before it prunes their trees and pins every
+// surviving row before it reclaims objects, so a visible row still names a
+// restorable tree. A step event may name a snapshot the source no longer has;
+// the fork must not project a row for it.
 func retainedSnapshotIDs(ctx context.Context, q queryContexter, sessionID string) (map[string]struct{}, error) {
 	rows, err := q.QueryContext(ctx, `SELECT id FROM snapshots WHERE session_id = ?`, sessionID)
 	if err != nil {
@@ -211,9 +212,9 @@ func retainedSnapshotIDs(ctx context.Context, q queryContexter, sessionID string
 // forkIDs maps every identifier the copy replaces. A message ID is also its
 // inbox item ID, so both share one map; event IDs are kept because
 // inbox.delivered names the execution.started event that opened its turn.
-// retained holds the snapshot IDs the source still has rows for: snapshot GC
-// deletes rows and prunes their trees, so a copied step event must not recreate
-// a row for one the source no longer has.
+// retained holds the snapshot IDs the source still has rows for. Snapshot GC
+// deletes rows before it prunes their trees, so a copied step event must not
+// recreate a row for one the source no longer has.
 type forkIDs struct {
 	events      map[string]string
 	messages    map[string]string
@@ -278,9 +279,9 @@ func (f *forkIDs) snapshot(id string) string {
 }
 
 // stepSnapshot returns the fork's ID for a step snapshot only when the source
-// still has its row. A pruned snapshot has no row and its tree is gone, so its
-// metadata is dropped from the copied event instead of resurrecting a revert
-// boundary the fork could not restore.
+// still has its row. Retention removes the row before its tree, so a row that
+// is gone names a tree the fork must not copy; dropping the metadata avoids
+// resurrecting a revert boundary the fork could not restore.
 func (f *forkIDs) stepSnapshot(id string) (string, bool) {
 	if id == "" {
 		return "", false

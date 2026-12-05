@@ -1,6 +1,7 @@
 package state_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -689,9 +690,8 @@ func TestForkDoesNotResurrectPrunedSnapshots(t *testing.T) {
 // TestForkIsSelfContainedForExport proves the fork-side precondition for the
 // export criterion: every message, inbox item, execution, todo, compaction,
 // snapshot, attachment, and tool-call ID its log names resolves within the
-// fork, so an export never reaches back into the source. The export archive
-// itself belongs to the session export ticket and is not implemented here; this
-// test runs today and can guard the fork side when export lands.
+// fork, so an export never reaches back into the source.
+// TestForkIsIndependentlyExportable exercises the archive itself.
 func TestForkIsSelfContainedForExport(t *testing.T) {
 	t.Parallel()
 
@@ -765,6 +765,126 @@ func TestForkIsSelfContainedForExport(t *testing.T) {
 				t.Errorf("fork event %s names %q, which the fork does not own", event.Type, id)
 			}
 		}
+	}
+}
+
+// TestForkIsIndependentlyExportable proves the export half of the fork
+// acceptance criterion end to end. After the source is deleted, the fork
+// exports, imports into a fresh store and workspace, and replays without the
+// source. The archive carries only the fork's own session; session.forked keeps
+// the source as a historical pointer.
+func TestForkIsIndependentlyExportable(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	session, _, _ := forkHistory(t, store)
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	forkLog := readLog(t, store, fork.ID, 0)
+	forkState, err := store.SessionState(ctx, fork.ID)
+	if err != nil {
+		t.Fatalf("SessionState(fork): %v", err)
+	}
+
+	// Deleting the source must not take the fork's history, attachments, or
+	// event log with it.
+	if err := store.DeleteSession(ctx, session.ID); err != nil {
+		t.Fatalf("DeleteSession(source): %v", err)
+	}
+	if _, err := store.GetSession(ctx, session.ID); !errors.Is(err, state.ErrNotFound) {
+		t.Fatalf("GetSession(source) after delete = %v, want ErrNotFound", err)
+	}
+
+	archive := exportArchive(t, store, fork.ID, false)
+	entries := readArchiveEntries(t, archive)
+	manifest := manifestOf(t, entries)
+	if manifest.RootSessionID != fork.ID || len(manifest.Sessions) != 1 ||
+		manifest.Sessions[0].ID != fork.ID || manifest.Sessions[0].ParentID != "" {
+		t.Fatalf("manifest = root %s sessions %+v, want only the root fork %s",
+			manifest.RootSessionID, manifest.Sessions, fork.ID)
+	}
+	if manifest.Counts.Sessions != 1 || manifest.Counts.Messages != int64(len(forkState.Messages)) {
+		t.Errorf("manifest counts = %+v, want one session and %d messages",
+			manifest.Counts, len(forkState.Messages))
+	}
+	if _, ok := entryMap(entries)["sessions/"+session.ID+"/events.ndjson"]; ok {
+		t.Error("fork export carries the deleted source's event log")
+	}
+
+	// Import into another server: the fork must replay without its source.
+	target := newStore(t)
+	workspace := registerDir(t, target)
+	result, err := target.ImportSessions(ctx, workspace.ID, bytes.NewReader(archive))
+	if err != nil {
+		t.Fatalf("ImportSessions: %v", err)
+	}
+	if result.RootSessionID != fork.ID || result.Created != 1 || result.Skipped != 0 {
+		t.Errorf("import result = %+v, want root %s created once", *result, fork.ID)
+	}
+	assertImportedLog(t, forkLog, readLog(t, target, fork.ID, 0), workspace)
+
+	imported, err := target.GetSession(ctx, fork.ID)
+	if err != nil {
+		t.Fatalf("GetSession(imported): %v", err)
+	}
+	if imported.WorkspaceID != workspace.ID || imported.Directory != workspace.Root ||
+		imported.Title != fork.Title || imported.ParentID != "" || imported.Depth != 0 ||
+		imported.Status != state.StatusIdle {
+		t.Errorf("imported fork = %+v, want the fork rebound as a root in %s", *imported, workspace.ID)
+	}
+	importedState, err := target.SessionState(ctx, fork.ID)
+	if err != nil {
+		t.Fatalf("SessionState(imported): %v", err)
+	}
+	if len(importedState.Messages) != len(forkState.Messages) {
+		t.Fatalf("imported messages = %d, want the fork's %d",
+			len(importedState.Messages), len(forkState.Messages))
+	}
+	for i := range forkState.Messages {
+		want, got := forkState.Messages[i], importedState.Messages[i]
+		if got.ID != want.ID || got.Role != want.Role || got.Text != want.Text ||
+			len(got.Attachments) != len(want.Attachments) {
+			t.Errorf("imported message %d = %+v, want %+v", i, got, want)
+		}
+	}
+
+	// The fork's attachment bytes survive deleting the source and importing.
+	var attachmentID string
+	for _, message := range forkState.Messages {
+		for _, attachment := range message.Attachments {
+			attachmentID = attachment.ID
+		}
+	}
+	if attachmentID == "" {
+		t.Fatal("fork has no attachment to verify")
+	}
+	content, metadata, err := target.OpenAttachment(ctx, attachmentID)
+	if err != nil {
+		t.Fatalf("OpenAttachment(imported): %v", err)
+	}
+	data, readErr := io.ReadAll(content)
+	closeErr := content.Close()
+	if readErr != nil || closeErr != nil || string(data) != "attached bytes" ||
+		metadata.SessionID != fork.ID {
+		t.Errorf("imported attachment = %q, %+v, %v/%v; want the fork's bytes",
+			data, metadata, readErr, closeErr)
+	}
+
+	// The forked origin is a historical pointer to the deleted source; import
+	// neither needs nor rejects it.
+	first := readLog(t, target, fork.ID, 0)[0]
+	if first.Type != protocol.EventSessionForked {
+		t.Fatalf("imported first event = %s, want session.forked", first.Type)
+	}
+	decoded, err := protocol.DecodeEventData(first.Type, first.Version, first.Data)
+	if err != nil {
+		t.Fatalf("decode session.forked: %v", err)
+	}
+	if got := decoded.(*protocol.SessionForkedData).ForkedFromSessionID; got != session.ID {
+		t.Errorf("imported session.forked source = %q, want the historical %q", got, session.ID)
 	}
 }
 

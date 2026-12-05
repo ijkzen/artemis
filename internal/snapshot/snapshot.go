@@ -354,20 +354,36 @@ func (m *Manager) restoreFile(ctx context.Context, root *os.Root, repo *reposito
 
 // GC enforces snapshot retention for every session sharing this manager: the
 // newest RetentionSteps steps, snapshots younger than RetentionAge, and any
-// snapshot pinned by a staged revert. Pruned trees are unreachable once their
-// refs are removed, so one `git gc --prune=now` per object database reclaims
-// them.
+// snapshot pinned by a staged revert. It deletes expired rows before pruning
+// their trees, then pins every surviving row before reclaiming unreachable
+// objects. Deleting the row first is what lets a fork treat a visible snapshot
+// row as a restorable tree: a fork that starts after the deletion can only copy
+// a kept row, and a fork that copied a row just before it is covered by the
+// re-read that pins every surviving row before pruning.
 func (m *Manager) GC(ctx context.Context, store *state.Store) error {
 	if m.steps < 0 && m.age < 0 {
 		return nil
 	}
-	entries, err := store.SnapshotsForGC(ctx)
+	read, err := m.deleteExpiredSnapshots(ctx, store)
 	if err != nil {
 		return err
 	}
+	return m.pruneSnapshotObjects(ctx, store, read)
+}
+
+// deleteExpiredSnapshots computes retention, deletes the rows outside it, and
+// returns the entries it read so object pruning still visits every directory,
+// including one whose snapshots are all expired. It runs before
+// pruneSnapshotObjects; a crash between the two leaves trees behind, never a
+// row without a tree.
+func (m *Manager) deleteExpiredSnapshots(ctx context.Context, store *state.Store) ([]state.SnapshotEntry, error) {
+	entries, err := store.SnapshotsForGC(ctx)
+	if err != nil {
+		return nil, err
+	}
 	staged, err := store.StagedReverts(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	pinned := make(map[string]bool)
 	for _, entry := range staged {
@@ -375,37 +391,53 @@ func (m *Manager) GC(ctx context.Context, store *state.Store) error {
 		pinned[entry.Staged.OriginalSnapshotID] = true
 	}
 
-	now := m.now()
-	keep := retentionKeep(entries, now, m.steps, m.age, pinned)
-	groups := map[string][]state.SnapshotEntry{}
+	keep := retentionKeep(entries, m.now(), m.steps, m.age, pinned)
+	var pruned []string
 	for _, entry := range entries {
-		key := entry.WorkspaceID + "\x00" + entry.Directory
+		if !keep[entry.ID] {
+			pruned = append(pruned, entry.ID)
+		}
+	}
+	if len(pruned) == 0 {
+		return entries, nil
+	}
+	if err := store.DeleteSnapshots(ctx, pruned); err != nil {
+		return nil, err
+	}
+	m.log.Info("snapshot: pruned", "count", len(pruned))
+	return entries, nil
+}
+
+// pruneSnapshotObjects pins the tree of every row still present, then deletes
+// stale snapshot refs and runs one `git gc --prune=now` per object database.
+// The rows are re-read after expiry: a fork may have copied a retained row
+// under a new ID in the meantime, and its tree must stay reachable even though
+// the retention pass had already chosen its source row.
+func (m *Manager) pruneSnapshotObjects(ctx context.Context, store *state.Store, read []state.SnapshotEntry) error {
+	remaining, err := store.SnapshotsForGC(ctx)
+	if err != nil {
+		return err
+	}
+	type repositoryKey struct {
+		workspaceID string
+		directory   string
+	}
+	repositories := make(map[repositoryKey]struct{}, len(read)+len(remaining))
+	groups := make(map[repositoryKey][]state.SnapshotEntry, len(read)+len(remaining))
+	for _, entry := range read {
+		repositories[repositoryKey{entry.WorkspaceID, entry.Directory}] = struct{}{}
+	}
+	for _, entry := range remaining {
+		key := repositoryKey{entry.WorkspaceID, entry.Directory}
+		repositories[key] = struct{}{}
 		groups[key] = append(groups[key], entry)
 	}
-
-	var pruned []string
-	for key, group := range groups {
-		var retained []state.SnapshotEntry
-		for _, entry := range group {
-			if keep[entry.ID] {
-				retained = append(retained, entry)
-			} else {
-				pruned = append(pruned, entry.ID)
-			}
+	for key := range repositories {
+		if err := m.pruneRepository(ctx, key.workspaceID, key.directory, groups[key]); err != nil {
+			// A directory that disappeared is not a reason to resurrect a row;
+			// its objects become unreachable when the directory returns.
+			m.log.Warn("snapshot: prune object database", "directory", key.directory, "error", err)
 		}
-		workspaceID, dir, _ := strings.Cut(key, "\x00")
-		if err := m.pruneRepository(ctx, workspaceID, dir, retained); err != nil {
-			// A directory that disappeared is not a reason to keep stale rows;
-			// the rows are dropped below and their objects become unreachable
-			// when the directory returns.
-			m.log.Warn("snapshot: prune object database", "directory", dir, "error", err)
-		}
-	}
-	if len(pruned) > 0 {
-		if err := store.DeleteSnapshots(ctx, pruned); err != nil {
-			return err
-		}
-		m.log.Info("snapshot: pruned", "count", len(pruned))
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"iter"
@@ -140,6 +141,14 @@ func TestForkCopiesTheHistoryIntoAnIndependentRoot(t *testing.T) {
 	}
 	if got := durableEvents(readLog(t, ctx, client, fork.ID, 0)); len(got) != len(durableFork)+1 {
 		t.Errorf("fork log after deleting the source has %d events, want %d", len(got), len(durableFork)+1)
+	}
+	// The fork is exportable while the source is gone.
+	var archive bytes.Buffer
+	if err := client.ExportSession(ctx, fork.ID, false, &archive); err != nil {
+		t.Fatalf("ExportSession(fork) after deleting the source: %v", err)
+	}
+	if archive.Len() == 0 {
+		t.Fatal("ExportSession(fork) wrote an empty archive")
 	}
 	if err := client.DeleteSession(ctx, fork.ID); err != nil {
 		t.Fatalf("DeleteSession(fork): %v", err)
