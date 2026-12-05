@@ -98,6 +98,13 @@ _, err = client.RenameSession(ctx, session.ID, "Refactor the scheduler")
 `*sdk.APIError` values carrying the server's stable `Code`, such as
 `workspace_exists` or `session_not_found`.
 
+`ForkSession` copies a session's durable history into a new, independent root
+session. The fork's first event is `session.forked`; copied events get new IDs
+and sequences, message, todo, inbox, compaction, snapshot, and attachment IDs
+are remapped, and the fork starts idle with no memory-only state. A fork can be
+watched, renamed, and deleted on its own. A busy session or a session with a
+staged revert is a `409` APIError.
+
 Events are read three ways, one per job:
 
 - `SessionSync` returns the session record, its compaction records, and the

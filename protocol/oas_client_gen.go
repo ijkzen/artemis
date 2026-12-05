@@ -337,6 +337,19 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/workspaces/{id}
 	DeleteWorkspace(ctx context.Context, params DeleteWorkspaceParams) error
+	// ForkSession invokes forkSession operation.
+	//
+	// Copies the session's durable history into a new, independent root session. The fork's first event is
+	// `session.forked`, which names the source session; later events get new IDs and a fresh sequence
+	// space, and message, todo, inbox, compaction, snapshot, and attachment IDs are remapped before the
+	// events are replayed into fresh projections. The fork inherits no memory-only state: it starts idle,
+	// without the read-before-write tracker, pending asks, jobs, background outputs, or streaming text. It
+	// can be watched, renamed, and deleted on its own, and deleting the source leaves it untouched.
+	// Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt it first),
+	// `409 revert_staged` while a revert is staged (commit or clear it first).
+	//
+	// POST /api/v1/sessions/{id}/fork
+	ForkSession(ctx context.Context, params ForkSessionParams) (*Session, error)
 	// GetAttachment invokes getAttachment operation.
 	//
 	// Serves the stored bytes with the stored MIME type, `Content-Disposition: attachment` with an RFC
@@ -2242,6 +2255,115 @@ func (c *Client) sendDeleteWorkspace(ctx context.Context, params DeleteWorkspace
 
 	stage = "DecodeResponse"
 	result, err := decodeDeleteWorkspaceResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ForkSession invokes forkSession operation.
+//
+// Copies the session's durable history into a new, independent root session. The fork's first event is
+// `session.forked`, which names the source session; later events get new IDs and a fresh sequence
+// space, and message, todo, inbox, compaction, snapshot, and attachment IDs are remapped before the
+// events are replayed into fresh projections. The fork inherits no memory-only state: it starts idle,
+// without the read-before-write tracker, pending asks, jobs, background outputs, or streaming text. It
+// can be watched, renamed, and deleted on its own, and deleting the source leaves it untouched.
+// Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt it first),
+// `409 revert_staged` while a revert is staged (commit or clear it first).
+//
+// POST /api/v1/sessions/{id}/fork
+func (c *Client) ForkSession(ctx context.Context, params ForkSessionParams) (*Session, error) {
+	res, err := c.sendForkSession(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendForkSession(ctx context.Context, params ForkSessionParams) (res *Session, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("forkSession"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/fork"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ForkSessionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/fork"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeForkSessionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

@@ -316,7 +316,13 @@ func (s *Store) GetAttachment(ctx context.Context, id string) (*Attachment, erro
 
 // ListAttachments returns a session's attachments, oldest first.
 func (s *Store) ListAttachments(ctx context.Context, sessionID string) ([]Attachment, error) {
-	rows, err := s.Read.QueryContext(ctx, attachmentSelect+`
+	return listAttachments(ctx, s.Read, sessionID)
+}
+
+// listAttachments reads a session's attachment rows through q. Fork uses it
+// inside its write transaction.
+func listAttachments(ctx context.Context, q queryContexter, sessionID string) ([]Attachment, error) {
+	rows, err := q.QueryContext(ctx, attachmentSelect+`
 		WHERE session_id = ? ORDER BY created_ms, id`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("state: list attachments: %w", err)

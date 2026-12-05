@@ -157,6 +157,19 @@ type Handler interface {
 	//
 	// DELETE /api/v1/workspaces/{id}
 	DeleteWorkspace(ctx context.Context, params DeleteWorkspaceParams) error
+	// ForkSession implements forkSession operation.
+	//
+	// Copies the session's durable history into a new, independent root session. The fork's first event is
+	// `session.forked`, which names the source session; later events get new IDs and a fresh sequence
+	// space, and message, todo, inbox, compaction, snapshot, and attachment IDs are remapped before the
+	// events are replayed into fresh projections. The fork inherits no memory-only state: it starts idle,
+	// without the read-before-write tracker, pending asks, jobs, background outputs, or streaming text. It
+	// can be watched, renamed, and deleted on its own, and deleting the source leaves it untouched.
+	// Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt it first),
+	// `409 revert_staged` while a revert is staged (commit or clear it first).
+	//
+	// POST /api/v1/sessions/{id}/fork
+	ForkSession(ctx context.Context, params ForkSessionParams) (*Session, error)
 	// GetAttachment implements getAttachment operation.
 	//
 	// Serves the stored bytes with the stored MIME type, `Content-Disposition: attachment` with an RFC

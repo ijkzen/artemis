@@ -205,6 +205,20 @@ func (c *Client) DeleteSession(ctx context.Context, id protocol.ID) error {
 	return publicError(api.DeleteSession(ctx, protocol.DeleteSessionParams{ID: id}))
 }
 
+// ForkSession copies a session's durable history into a new, independent root
+// session. The fork's first event is session.forked and names the source;
+// message, todo, inbox, compaction, snapshot, and attachment IDs are remapped,
+// and the fork inherits no memory-only state. A busy session or a session with
+// a staged revert is a 409 APIError.
+func (c *Client) ForkSession(ctx context.Context, id protocol.ID) (*protocol.Session, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	session, err := api.ForkSession(ctx, protocol.ForkSessionParams{ID: id})
+	return session, publicError(err)
+}
+
 // SessionSync performs the session's sync read: its state and the watermark
 // that state is valid to. Attach to the log after the watermark to continue
 // without a gap.

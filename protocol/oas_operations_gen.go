@@ -22,6 +22,7 @@ const (
 	DeleteSavedRuleOperation         OperationName = "DeleteSavedRule"
 	DeleteSessionOperation           OperationName = "DeleteSession"
 	DeleteWorkspaceOperation         OperationName = "DeleteWorkspace"
+	ForkSessionOperation             OperationName = "ForkSession"
 	GetAttachmentOperation           OperationName = "GetAttachment"
 	GetEventsOperation               OperationName = "GetEvents"
 	GetHealthOperation               OperationName = "GetHealth"

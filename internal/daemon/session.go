@@ -98,6 +98,25 @@ func (h *Handler) DeleteSession(ctx context.Context, params protocol.DeleteSessi
 	return nil
 }
 
+// ForkSession implements POST /api/v1/sessions/{id}/fork. The fork copies the
+// session's durable history into a new root session; the source must be idle
+// with no staged revert, because neither can be copied consistently.
+func (h *Handler) ForkSession(ctx context.Context, params protocol.ForkSessionParams) (*protocol.Session, error) {
+	session, err := h.store.ForkSession(ctx, string(params.ID))
+	switch {
+	case err == nil:
+	case errors.Is(err, state.ErrSessionBusy):
+		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"busy", "session has an active execution; interrupt it first")
+	case errors.Is(err, state.ErrRevertStaged):
+		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"revert_staged", "a revert is staged; commit or clear it first")
+	default:
+		return nil, notFound(err, "session_not_found", "session not found")
+	}
+	return toSession(session), nil
+}
+
 // CreatePrompt implements POST /api/v1/sessions/{id}/prompt.
 func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest, params protocol.CreatePromptParams) (*protocol.Prompt, error) {
 	if h.runtime != nil && !h.runtime.Accepting() {

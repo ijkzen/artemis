@@ -1,0 +1,432 @@
+package state
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// Fork errors, matched with errors.Is.
+var (
+	// ErrSessionBusy reports a fork while the session has an open execution.
+	// The caller interrupts it first, so the copy never races a running turn.
+	ErrSessionBusy = errors.New("state: session has an active execution")
+	// ErrRevertStaged reports a fork while a revert is staged. The staged plan
+	// pins files and projections the fork cannot copy consistently.
+	ErrRevertStaged = errors.New("state: a revert is staged")
+)
+
+// forkProjections registers session.forked, the first event of a forked
+// session. Like session.created it creates its session row before the event
+// row is written.
+var forkProjections = map[eventKey]projection{
+	{protocol.EventSessionForked, protocol.EventVersion1}: {origin: true, apply: projectSessionForked},
+}
+
+func init() {
+	for key, p := range forkProjections {
+		projections[key] = p
+	}
+}
+
+// projectSessionForked creates the forked session's row. A fork is a root
+// session: it carries no parent, starts at depth zero, and is independent of
+// the session it was copied from.
+func projectSessionForked(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	forked := data.(*protocol.SessionForkedData)
+	agentID := forked.AgentID
+	if agentID == "" {
+		agentID = protocol.DefaultAgentID
+	}
+	e.WorkspaceID = forked.WorkspaceID
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO sessions (id, workspace_id, directory, title, agent_id, depth,
+		                      status, next_event_seq, created_ms, updated_ms)
+		VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+		e.SessionID, forked.WorkspaceID, forked.Directory, forked.Title, agentID,
+		StatusIdle, e.Seq+1, e.CreatedMs, e.CreatedMs)
+	if err != nil {
+		return fmt.Errorf("create forked session row: %w", err)
+	}
+	return nil
+}
+
+// ForkSession copies the session's durable history into a new root session and
+// returns it. The copy's first event is session.forked, which names the source;
+// every copied event gets a new ID and a fresh sequence number while keeping
+// the source event's timestamp, and the message, inbox, todo, compaction,
+// snapshot, and attachment IDs inside the payloads are remapped before the
+// events are replayed into fresh projections. The source log is only read. A
+// busy session or a staged revert is refused, because neither can be copied
+// consistently.
+func (s *Store) ForkSession(ctx context.Context, sourceID string) (*Session, error) {
+	var fork Session
+	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		source, err := s.readSession(ctx, w.tx, sourceID)
+		if err != nil {
+			return err
+		}
+		if source.Status != StatusIdle {
+			return fmt.Errorf("%w: session %s", ErrSessionBusy, sourceID)
+		}
+		switch _, err := readStagedRevert(ctx, w.tx, sourceID); {
+		case err == nil:
+			return fmt.Errorf("%w: session %s", ErrRevertStaged, sourceID)
+		case !errors.Is(err, ErrNotFound):
+			return err
+		}
+
+		events, err := readLogEvents(ctx, w.tx, sourceID)
+		if err != nil {
+			return err
+		}
+		if len(events) == 0 || events[0].Seq != 1 {
+			return fmt.Errorf("state: fork: session %s has no origin event", sourceID)
+		}
+		switch events[0].Type {
+		case protocol.EventSessionCreated, protocol.EventSessionForked:
+		default:
+			return fmt.Errorf("state: fork: session %s starts with %s", sourceID, events[0].Type)
+		}
+
+		forkID := protocol.NewID(protocol.PrefixSession)
+		payload, err := json.Marshal(protocol.SessionForkedData{
+			WorkspaceID:         source.WorkspaceID,
+			Directory:           source.Directory,
+			Title:               source.Title,
+			AgentID:             source.AgentID,
+			ForkedFromSessionID: source.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("state: encode session.forked: %w", err)
+		}
+		origin, err := w.appendAt(ctx, forkID, protocol.EventSessionForked, protocol.EventVersion1, payload,
+			projections[eventKey{protocol.EventSessionForked, protocol.EventVersion1}], events[0].CreatedMs)
+		if err != nil {
+			return err
+		}
+
+		ids := newForkIDs()
+		ids.events[events[0].ID] = origin.ID
+		ids.seqs[1] = origin.Seq
+		if err := copyForkAttachments(ctx, w.tx, sourceID, forkID, ids); err != nil {
+			return err
+		}
+
+		for _, event := range events[1:] {
+			eventType, data, err := remapForkEvent(event, ids)
+			if err != nil {
+				return err
+			}
+			p, ok := projections[eventKey{eventType, event.Version}]
+			if !ok {
+				return fmt.Errorf("%w: %s version %d", ErrUnknownEvent, eventType, event.Version)
+			}
+			stored, err := w.appendAt(ctx, forkID, eventType, event.Version, data, p, event.CreatedMs)
+			if err != nil {
+				return err
+			}
+			ids.events[event.ID] = stored.ID
+			ids.seqs[event.Seq] = stored.Seq
+		}
+
+		created, err := s.readSession(ctx, w.tx, forkID)
+		if err != nil {
+			return err
+		}
+		fork = *created
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &fork, nil
+}
+
+// readLogEvents reads a session's whole durable log in sequence order. It runs
+// inside the fork transaction, so the copy sees one consistent log.
+func readLogEvents(ctx context.Context, q queryContexter, sessionID string) ([]Event, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT id, seq, type, version, created_ms, data_json
+		FROM events WHERE session_id = ? ORDER BY seq`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("state: read session log: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var events []Event
+	for rows.Next() {
+		var event Event
+		var data string
+		if err := rows.Scan(&event.ID, &event.Seq, &event.Type, &event.Version,
+			&event.CreatedMs, &data); err != nil {
+			return nil, fmt.Errorf("state: read session event: %w", err)
+		}
+		event.SessionID = sessionID
+		event.Data = []byte(data)
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("state: read session log: %w", err)
+	}
+	return events, nil
+}
+
+// forkIDs maps every identifier the copy replaces. A message ID is also its
+// inbox item ID, so both share one map; event IDs are kept because
+// inbox.delivered names the execution.started event that opened its turn.
+type forkIDs struct {
+	events      map[string]string
+	messages    map[string]string
+	todos       map[string]string
+	attachments map[string]string
+	snapshots   map[string]string
+	compactions map[string]string
+	seqs        map[int64]int64
+}
+
+func newForkIDs() *forkIDs {
+	return &forkIDs{
+		events:      map[string]string{},
+		messages:    map[string]string{},
+		todos:       map[string]string{},
+		attachments: map[string]string{},
+		snapshots:   map[string]string{},
+		compactions: map[string]string{},
+		seqs:        map[int64]int64{},
+	}
+}
+
+// message returns the fork's ID for a message (or inbox item) of the source,
+// minting one on first reference so a message that was written down only in a
+// later event still gets one.
+func (f *forkIDs) message(id string) string {
+	if id == "" {
+		return ""
+	}
+	if mapped, ok := f.messages[id]; ok {
+		return mapped
+	}
+	mapped := protocol.NewID(protocol.PrefixMessage)
+	f.messages[id] = mapped
+	return mapped
+}
+
+func (f *forkIDs) todo(id string) string {
+	if id == "" {
+		return ""
+	}
+	if mapped, ok := f.todos[id]; ok {
+		return mapped
+	}
+	mapped := protocol.NewID(protocol.PrefixTodo)
+	f.todos[id] = mapped
+	return mapped
+}
+
+func (f *forkIDs) snapshot(id string) string {
+	if id == "" {
+		return ""
+	}
+	if mapped, ok := f.snapshots[id]; ok {
+		return mapped
+	}
+	mapped := protocol.NewID(protocol.PrefixSnapshot)
+	f.snapshots[id] = mapped
+	return mapped
+}
+
+// remapForkEvent rewrites one copied event payload so it names the fork's own
+// IDs. The event type and version never change: the shape is the same, only
+// its references move.
+func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
+	data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+	if err != nil {
+		return "", nil, err
+	}
+	switch typed := data.(type) {
+	case *protocol.SessionCreatedData, *protocol.SessionForkedData:
+		return "", nil, fmt.Errorf("state: fork: source log contains %s after its origin event", event.Type)
+	case *protocol.SessionDeletedData:
+		return "", nil, fmt.Errorf("state: fork: source log contains session.deleted")
+	case *protocol.SessionRenamedData:
+	case *protocol.MessageCreatedData:
+		original := typed.MessageID
+		typed.MessageID = ids.message(typed.MessageID)
+		for i := range typed.Attachments {
+			mapped, ok := ids.attachments[typed.Attachments[i].AttachmentID]
+			if !ok {
+				return "", nil, fmt.Errorf("state: fork: message %s names unknown attachment %s",
+					original, typed.Attachments[i].AttachmentID)
+			}
+			typed.Attachments[i].AttachmentID = mapped
+		}
+	case *protocol.MessageStartedData:
+		typed.MessageID = ids.message(typed.MessageID)
+	case *protocol.MessageCompletedData:
+		typed.MessageID = ids.message(typed.MessageID)
+	case *protocol.InboxEnqueuedData:
+		typed.ItemID = ids.message(typed.ItemID)
+		typed.MessageID = ids.message(typed.MessageID)
+	case *protocol.InboxDeliveredData:
+		typed.ItemID = ids.message(typed.ItemID)
+		if typed.ExecutionID != "" {
+			mapped, ok := ids.events[typed.ExecutionID]
+			if !ok {
+				return "", nil, fmt.Errorf("state: fork: inbox item %s names unknown execution %s",
+					typed.ItemID, typed.ExecutionID)
+			}
+			typed.ExecutionID = mapped
+		}
+	case *protocol.InboxConsumedData:
+		typed.ItemID = ids.message(typed.ItemID)
+	case *protocol.InboxResetData:
+		typed.ItemID = ids.message(typed.ItemID)
+	case *protocol.StepStartedData:
+		typed.MessageID = ids.message(typed.MessageID)
+		typed.SnapshotID = ids.snapshot(typed.SnapshotID)
+	case *protocol.StepEndedData:
+		typed.SnapshotID = ids.snapshot(typed.SnapshotID)
+	case *protocol.ToolCalledData:
+		typed.MessageID = ids.message(typed.MessageID)
+	case *protocol.ToolSuccessData:
+		for i := range typed.Content {
+			if err := remapToolAttachment(&typed.Content[i], ids); err != nil {
+				return "", nil, err
+			}
+		}
+	case *protocol.ToolFailedData:
+		for i := range typed.Content {
+			if err := remapToolAttachment(&typed.Content[i], ids); err != nil {
+				return "", nil, err
+			}
+		}
+	case *protocol.TodoUpdatedData:
+		for i := range typed.Todos {
+			typed.Todos[i].ID = ids.todo(typed.Todos[i].ID)
+		}
+	case *protocol.SessionCompactedData:
+		original := typed.CompactionID
+		mapped, ok := ids.compactions[original]
+		if !ok {
+			mapped = protocol.NewID(protocol.PrefixCompaction)
+			ids.compactions[original] = mapped
+		}
+		typed.CompactionID = mapped
+		typed.FirstKeptMessageID = ids.message(typed.FirstKeptMessageID)
+		typed.SummarizedThroughMessageID = ids.message(typed.SummarizedThroughMessageID)
+	case *protocol.SessionRevertCommittedData:
+		typed.SnapshotID = ids.snapshot(typed.SnapshotID)
+		typed.LastMessageID = ids.message(typed.LastMessageID)
+		mapped, ok := ids.seqs[typed.BoundaryEventSeq]
+		if !ok {
+			return "", nil, fmt.Errorf("state: fork: revert boundary %d is not in the copied log",
+				typed.BoundaryEventSeq)
+		}
+		typed.BoundaryEventSeq = mapped
+	case *protocol.SessionRevertClearedData:
+		typed.SnapshotID = ids.snapshot(typed.SnapshotID)
+	case *protocol.ExecutionStartedData, *protocol.ExecutionSucceededData,
+		*protocol.ExecutionFailedData, *protocol.ExecutionInterruptedData,
+		*protocol.SessionSkillActivatedData:
+	default:
+		return "", nil, fmt.Errorf("%w: %s", ErrUnknownEvent, event.Type)
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return "", nil, fmt.Errorf("state: encode %s: %w", event.Type, err)
+	}
+	return event.Type, raw, nil
+}
+
+func remapToolAttachment(part *protocol.ToolContentPart, ids *forkIDs) error {
+	if part.AttachmentID == "" {
+		return nil
+	}
+	mapped, ok := ids.attachments[part.AttachmentID]
+	if !ok {
+		return fmt.Errorf("state: fork: tool result names unknown attachment %s", part.AttachmentID)
+	}
+	part.AttachmentID = mapped
+	return nil
+}
+
+// copyForkAttachments duplicates the source's attachment metadata under the
+// fork's session, keeping the content-addressed bytes shared. A message or
+// tool result in the copied log always names the fork's own row, so deleting
+// the source cannot take the fork's attachments with it. Message references
+// are re-created by the message.created projection; tool-call references are
+// copied here.
+func copyForkAttachments(ctx context.Context, tx *sql.Tx, sourceID, forkID string, ids *forkIDs) error {
+	attachments, err := listAttachments(ctx, tx, sourceID)
+	if err != nil {
+		return err
+	}
+	for _, attachment := range attachments {
+		newID := protocol.NewID(protocol.PrefixAttachment)
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO attachments (id, session_id, workspace_id, filename, mime, size, sha256,
+			                         kind, width, height, created_ms)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			newID, forkID, attachment.WorkspaceID, attachment.Filename, attachment.MIME,
+			attachment.Size, attachment.SHA256, attachment.Kind, attachment.Width,
+			attachment.Height, attachment.CreatedMs)
+		if err != nil {
+			return fmt.Errorf("state: fork: copy attachment: %w", err)
+		}
+		ids.attachments[attachment.ID] = newID
+		if err := copyForkAttachmentRefs(ctx, tx, attachment.ID, newID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyForkAttachmentRefs copies a tool result's reference from a source
+// attachment to its fork copy. Message references are left to the copied
+// message.created projection, which names the same attachment under its new
+// ID.
+func copyForkAttachmentRefs(ctx context.Context, tx *sql.Tx, sourceAttachmentID, forkAttachmentID string) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT ref_type, ref_id, ord, created_ms FROM attachment_refs
+		WHERE attachment_id = ? ORDER BY ref_type, ref_id, ord`, sourceAttachmentID)
+	if err != nil {
+		return fmt.Errorf("state: fork: read attachment refs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	type ref struct {
+		refType   string
+		refID     string
+		ord       int
+		createdMs int64
+	}
+	var refs []ref
+	for rows.Next() {
+		var current ref
+		if err := rows.Scan(&current.refType, &current.refID, &current.ord, &current.createdMs); err != nil {
+			return fmt.Errorf("state: fork: read attachment ref: %w", err)
+		}
+		refs = append(refs, current)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("state: fork: read attachment refs: %w", err)
+	}
+	for _, current := range refs {
+		if current.refType != AttachmentRefToolCall {
+			continue
+		}
+		if err := insertAttachmentRef(ctx, tx, forkAttachmentID, current.refType, current.refID,
+			current.ord, current.createdMs); err != nil {
+			return err
+		}
+	}
+	return nil
+}

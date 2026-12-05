@@ -62,10 +62,18 @@ func (s *Store) Append(ctx context.Context, sessionID, eventType string, version
 	return events[0], nil
 }
 
-// append sequences and records one event, applies its projection, and queues
-// the event for publication after the transaction commits.
+// append sequences and records one event at the current time, applies its
+// projection, and queues the event for publication after the transaction
+// commits.
 func (w *writeTx) append(ctx context.Context, sessionID, eventType string, version int64, data []byte, p projection) (Event, error) {
-	event, err := appendEvent(ctx, w.tx, sessionID, eventType, version, data, p)
+	return w.appendAt(ctx, sessionID, eventType, version, data, p, nowMs())
+}
+
+// appendAt records one event at createdMs instead of the current time. A fork
+// copy uses it to keep the source event's timestamp, which message ordering and
+// the revert boundary depend on.
+func (w *writeTx) appendAt(ctx context.Context, sessionID, eventType string, version int64, data []byte, p projection, createdMs int64) (Event, error) {
+	event, err := appendEvent(ctx, w.tx, sessionID, eventType, version, data, p, createdMs)
 	if err != nil {
 		return Event{}, err
 	}
@@ -73,13 +81,13 @@ func (w *writeTx) append(ctx context.Context, sessionID, eventType string, versi
 	return event, nil
 }
 
-func appendEvent(ctx context.Context, tx *sql.Tx, sessionID, eventType string, version int64, data []byte, p projection) (Event, error) {
+func appendEvent(ctx context.Context, tx *sql.Tx, sessionID, eventType string, version int64, data []byte, p projection, createdMs int64) (Event, error) {
 	event := Event{
 		ID:        protocol.NewID(protocol.PrefixEvent),
 		SessionID: sessionID,
 		Type:      eventType,
 		Version:   version,
-		CreatedMs: nowMs(),
+		CreatedMs: createdMs,
 		Data:      data,
 	}
 

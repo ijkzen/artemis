@@ -17,6 +17,10 @@ const (
 	// EventSessionDeleted is the last durable event of a session. The session
 	// and its log are removed in the same transaction that appends it.
 	EventSessionDeleted = "session.deleted"
+	// EventSessionForked is the first durable event of a forked session. Its
+	// payload carries everything the fork's session record is rebuilt from and
+	// names the session it was copied from.
+	EventSessionForked = "session.forked"
 
 	// EventMessageCreated records a user message admitted with a prompt.
 	EventMessageCreated = "message.created"
@@ -151,6 +155,21 @@ type SessionRenamedData struct {
 
 // SessionDeletedData is the payload of session.deleted.
 type SessionDeletedData struct{}
+
+// SessionForkedData is the payload of session.forked, the first event of a
+// forked session. The fork is a root session: it carries no parent and its
+// history is independent of the session it was copied from. ForkedFromSessionID
+// names that source session; the source may be deleted without affecting the
+// fork.
+type SessionForkedData struct {
+	WorkspaceID string `json:"workspaceID"`
+	Directory   string `json:"directory"`
+	Title       string `json:"title"`
+	// AgentID is the agent profile the forked session runs.
+	AgentID string `json:"agentID,omitempty"`
+	// ForkedFromSessionID names the session this one was copied from.
+	ForkedFromSessionID string `json:"forkedFromSessionID"`
+}
 
 // MessageAttachmentData is one attachment referenced by a user message. It
 // carries metadata only: the bytes live in the blob store and are addressed
@@ -530,6 +549,7 @@ type JobUpdatedData struct {
 }
 
 func (*SessionCreatedData) eventData()         {}
+func (*SessionForkedData) eventData()          {}
 func (*SessionRenamedData) eventData()         {}
 func (*SessionDeletedData) eventData()         {}
 func (*MessageCreatedData) eventData()         {}
@@ -577,6 +597,7 @@ var (
 // decoder understands. Every version from EventVersion1 up to it is known.
 var latestVersions = map[string]int64{
 	EventSessionCreated:         EventVersion1,
+	EventSessionForked:          EventVersion1,
 	EventSessionRenamed:         EventVersion1,
 	EventSessionDeleted:         EventVersion1,
 	EventMessageCreated:         EventVersion1,
@@ -632,6 +653,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 	switch eventType {
 	case EventSessionCreated:
 		target = &SessionCreatedData{}
+	case EventSessionForked:
+		target = &SessionForkedData{}
 	case EventSessionRenamed:
 		target = &SessionRenamedData{}
 	case EventSessionDeleted:

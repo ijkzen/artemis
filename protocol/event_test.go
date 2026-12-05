@@ -53,6 +53,20 @@ func TestDecodeEventDataKnownEvents(t *testing.T) {
 		t.Errorf("session.deleted = %T, want *protocol.SessionDeletedData", deleted)
 	}
 
+	const sourceID = "ses_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
+	forked, err := protocol.DecodeEventData(protocol.EventSessionForked, protocol.EventVersion1,
+		[]byte(`{"workspaceID":"ws_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
+			`"directory":"/repo","title":"Fork","agentID":"build",`+
+			`"forkedFromSessionID":"`+sourceID+`"}`))
+	if err != nil {
+		t.Fatalf("decode session.forked: %v", err)
+	}
+	forkedData, ok := forked.(*protocol.SessionForkedData)
+	if !ok || forkedData.ForkedFromSessionID != sourceID || forkedData.Directory != "/repo" ||
+		forkedData.Title != "Fork" || forkedData.AgentID != "build" {
+		t.Errorf("session.forked = %#v, want the source and the fork's fixed fields", forked)
+	}
+
 	synced, err := protocol.DecodeEventData(protocol.EventLogSynced, protocol.EventVersion1, []byte(`{"watermark":41}`))
 	if err != nil {
 		t.Fatalf("decode log.synced: %v", err)
