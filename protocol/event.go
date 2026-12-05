@@ -76,6 +76,12 @@ const (
 	// todo tool call. It is durable: the todo projection is rebuilt from it.
 	EventTodoUpdated = "session.todo.updated"
 
+	// EventSessionCompacted replaces the earlier conversation with a durable
+	// summary for every later model request. The event log keeps the full
+	// history; the projection names the summary and the message the kept
+	// window starts at.
+	EventSessionCompacted = "session.compacted"
+
 	// EventPermissionAsked asks one or more clients to decide a tool call's
 	// pending resources. It is transient and memory-only.
 	EventPermissionAsked = "permission.asked"
@@ -362,6 +368,29 @@ type TodoUpdatedData struct {
 	Todos []TodoItemData `json:"todos"`
 }
 
+// SessionCompactedData is the payload of session.compacted. Summary replaces
+// every message before FirstKeptMessageID; later model requests start from the
+// summary and the messages from FirstKeptMessageID onward. FirstKeptMessageID
+// is a complete user message and SummarizedThroughMessageID is the durable
+// message immediately before it, so a rebuild does not depend on positions.
+type SessionCompactedData struct {
+	CompactionID string `json:"compactionID"`
+	// Agent names the hidden profile that generated the summary.
+	Agent string `json:"agent"`
+	// Trigger is what caused the compaction.
+	Trigger CompactionTrigger `json:"trigger"`
+	// Summary is the Markdown summary with the fixed headings.
+	Summary string `json:"summary"`
+	// FirstKeptMessageID is the user message the kept window starts at.
+	FirstKeptMessageID string `json:"firstKeptMessageID"`
+	// SummarizedThroughMessageID is the newest message before the kept window.
+	SummarizedThroughMessageID string `json:"summarizedThroughMessageID"`
+	// BeforeTokens and AfterTokens are the estimated context sizes before and
+	// after compaction. They are estimates, never billed usage.
+	BeforeTokens int64 `json:"beforeTokens"`
+	AfterTokens  int64 `json:"afterTokens"`
+}
+
 // PermissionResourceData is one resource a pending permission request asks
 // about.
 type PermissionResourceData struct {
@@ -461,6 +490,7 @@ func (*QuestionAskedData) eventData()        {}
 func (*QuestionRepliedData) eventData()      {}
 func (*QuestionCancelledData) eventData()    {}
 func (*TodoUpdatedData) eventData()          {}
+func (*SessionCompactedData) eventData()     {}
 func (*PermissionAskedData) eventData()      {}
 func (*PermissionRepliedData) eventData()    {}
 func (*PermissionCancelledData) eventData()  {}
@@ -504,6 +534,7 @@ var latestVersions = map[string]int64{
 	EventQuestionReplied:      EventVersion1,
 	EventQuestionCancelled:    EventVersion1,
 	EventTodoUpdated:          EventVersion1,
+	EventSessionCompacted:     EventVersion1,
 	EventPermissionAsked:      EventVersion1,
 	EventPermissionReplied:    EventVersion1,
 	EventPermissionCancelled:  EventVersion1,
@@ -578,6 +609,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &QuestionCancelledData{}
 	case EventTodoUpdated:
 		target = &TodoUpdatedData{}
+	case EventSessionCompacted:
+		target = &SessionCompactedData{}
 	case EventPermissionAsked:
 		target = &PermissionAskedData{}
 	case EventPermissionReplied:

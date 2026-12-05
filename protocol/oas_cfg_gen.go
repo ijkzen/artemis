@@ -18,7 +18,7 @@ import (
 )
 
 var regexMap = map[string]ogenregex.Regexp{
-	"^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$": ogenregex.MustCompile("^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
+	"^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo|cmp)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$": ogenregex.MustCompile("^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo|cmp)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
 	"^[0-9a-f]{64}$":        ogenregex.MustCompile("^[0-9a-f]{64}$"),
 	"^sha256:[0-9a-f]{64}$": ogenregex.MustCompile("^sha256:[0-9a-f]{64}$"),
 }

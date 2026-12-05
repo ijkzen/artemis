@@ -100,8 +100,8 @@ _, err = client.RenameSession(ctx, session.ID, "Refactor the scheduler")
 
 Events are read three ways, one per job:
 
-- `SessionSync` returns the session record and the watermark its log is
-  complete to. It is a consistent read, not a stream.
+- `SessionSync` returns the session record, its compaction records, and the
+  watermark its log is complete to. It is a consistent read, not a stream.
 - `SessionLog(ctx, id, after, follow)` replays the durable events after
   `after`, emits exactly one `log.synced` control event carrying the
   watermark, and with `follow` keeps delivering live events until the session
@@ -152,6 +152,28 @@ the provider stream, flushes partial output, and closes the execution with
 `execution.interrupted` (reason `user`, `shutdown`, `superseded`, `inactivity`,
 or `server_restarted`). A stopped prompt returns to the inbox as pending and
 the session pauses: a new prompt resumes it.
+
+## Compaction
+
+The server compacts automatically before a request at its context ceiling and
+after a pre-output context overflow. `Compact` runs it on request and blocks
+until the summary is stored:
+
+```go
+compaction, err := client.Compact(ctx, session.ID)
+```
+
+It requires an idle session: a running execution is a `409 busy` APIError, so
+interrupt it first. A session with no earlier exchange to replace is
+`409 nothing_to_compact`. The durable summary carries the fixed headings
+Objective, Requirements, Decisions, Work State, Next Move, Relevant Files,
+Important Context, Active Skills, and Background Work; a summary missing any of
+them is retried once and then fails as `502 compaction_failed`.
+
+The full transcript is kept. `SessionSync` returns the compaction records in
+`compactions`, and the newest one names the `firstKeptMessageID` the model's
+next request starts from. The synthetic summary message is rebuilt from the
+record, never stored as a message.
 
 ## Attachments
 

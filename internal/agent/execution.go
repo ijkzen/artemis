@@ -254,24 +254,14 @@ func (r *Runtime) appendEvents(ctx context.Context, sessionID string, inputs ...
 
 // runTurn handles the model loop for one admitted item. It runs steps until
 // the model emits no tool calls.
+//
+// Every step rebuilds its request from the durable projection. A step's
+// assistant message and tool results are durable before the next step opens,
+// so the rebuild is exact, and a compaction that lands mid-turn (automatic or
+// manual) applies to every later step.
 func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, execution *activeExecution) error {
-	messages, err := r.store.ListMessages(ctx, sessionID)
-	if err != nil {
-		if ctx.Err() != nil {
-			return errInterrupted
-		}
-		return &turnFailure{code: "internal_error", message: "cannot read the conversation"}
-	}
-	exchanges, err := r.store.ToolExchanges(ctx, sessionID)
-	if err != nil {
-		if ctx.Err() != nil {
-			return errInterrupted
-		}
-		return &turnFailure{code: "internal_error", message: "cannot read the tool history"}
-	}
-	request := r.buildProviderMessages(ctx, messages, exchanges)
 	for {
-		step, err := r.runStep(ctx, sessionID, workspaceID, execution, request)
+		step, err := r.runStep(ctx, sessionID, workspaceID, execution)
 		if err != nil {
 			r.endStep(ctx, sessionID, execution.step)
 			return err
@@ -283,27 +273,11 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 		// A step with tool calls runs another step once every call is
 		// terminal. A failed call is fed back as its tool result; it never
 		// fails its siblings or the turn.
-		results, err := r.runTools(ctx, sessionID, workspaceID, step.messageID, step.calls)
-		r.endStep(ctx, sessionID, execution.step)
-		if err != nil {
+		if _, err := r.runTools(ctx, sessionID, workspaceID, step.messageID, step.calls); err != nil {
+			r.endStep(ctx, sessionID, execution.step)
 			return err
 		}
-		// The assistant message and the tool results must name each call the
-		// same way; a provider that omitted a call ID is served the
-		// server-assigned one.
-		calls := make([]provider.ToolCall, len(step.calls))
-		for i, call := range step.calls {
-			call.ID = results[i].CallID
-			calls[i] = call
-		}
-		request = append(request, provider.Message{
-			Role: provider.RoleAssistant, Text: step.text, ToolCalls: calls,
-		})
-		for _, result := range results {
-			request = append(request, provider.Message{
-				Role: provider.RoleTool, ToolCallID: result.CallID, Text: result.Text, Parts: result.Parts,
-			})
-		}
+		r.endStep(ctx, sessionID, execution.step)
 	}
 }
 
@@ -311,14 +285,20 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 // tool calls the model emitted.
 type stepResult struct {
 	messageID string
-	text      string
 	calls     []provider.ToolCall
 }
 
 // runStep performs one model request and records its durable message
 // boundaries. It returns the assistant message and the tool calls the model
 // emitted; the caller ends the step once those calls are terminal.
-func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, execution *activeExecution, messages []provider.Message) (*stepResult, error) {
+func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, execution *activeExecution) (*stepResult, error) {
+	request, _, err := r.providerRequest(ctx, sessionID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, errInterrupted
+		}
+		return nil, &turnFailure{code: "internal_error", message: "cannot read the conversation"}
+	}
 	execution.step++
 	step := execution.step
 	messageID := protocol.NewID(protocol.PrefixMessage)
@@ -335,9 +315,12 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 	var text strings.Builder
 	var usage *protocol.UsageData
 	var calls []provider.ToolCall
-	request := append([]provider.Message(nil), messages...)
 	reminder := r.todoReminder(ctx, sessionID)
 	attempts := 0
+	// autoCompactionTried bounds the ceiling trigger to one summary per step;
+	// overflowCompacted bounds the provider-overflow retry to one.
+	autoCompactionTried := false
+	overflowCompacted := false
 	for {
 		attempt := request
 		if reminder != "" {
@@ -347,6 +330,35 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			attempt = append(append([]provider.Message(nil), request...),
 				provider.Message{Role: provider.RoleUser, Text: reminder})
 		}
+
+		// The automatic trigger runs before the request at the ceiling. It only
+		// fires before any output: after partial output the request carries the
+		// continuation prompt, which a durable rebuild would lose. A failed
+		// compaction fails the turn rather than sending an over-budget request.
+		if !autoCompactionTried && text.Len() == 0 && len(calls) == 0 &&
+			r.estimateRequestTokens(attempt) >= r.contextCeiling() {
+			autoCompactionTried = true
+			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, protocol.CompactionTriggerAuto)
+			if ctx.Err() != nil {
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
+				return nil, errInterrupted
+			}
+			switch {
+			case compactErr == nil:
+				request = rebuilt
+				continue
+			case errors.Is(compactErr, ErrNothingToCompact):
+				r.log.Warn("agent: context ceiling reached with no earlier turn to compact", "session", sessionID)
+			case errors.Is(compactErr, errConversationRebuild):
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
+				return nil, &turnFailure{code: "internal_error", message: "cannot read the conversation"}
+			default:
+				r.log.Error("agent: compact at the context ceiling", "session", sessionID, "error", compactErr)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
+				return nil, &turnFailure{code: "compaction_failed", message: "cannot compact the conversation"}
+			}
+		}
+
 		stream, err := r.opts.Provider.Stream(ctx, provider.Request{
 			Model: r.opts.Model, Messages: attempt, Tools: r.toolDefinitions(),
 		})
@@ -358,6 +370,37 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		}
 
 		kind, code, message := r.classify(ctx, err)
+
+		// A pre-output overflow compacts and retries the same step once. After
+		// any output, the partial message stands and the failure is terminal:
+		// replaying it under a new summary would duplicate tokens.
+		if kind == failureTerminal && code == provider.CodeContextOverflow &&
+			text.Len() == 0 && len(calls) == 0 && !overflowCompacted {
+			overflowCompacted = true
+			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, protocol.CompactionTriggerOverflow)
+			if ctx.Err() != nil {
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
+				return nil, errInterrupted
+			}
+			if compactErr == nil {
+				request = rebuilt
+				autoCompactionTried = true
+				text.Reset()
+				usage = nil
+				calls = nil
+				continue
+			}
+			if errors.Is(compactErr, errConversationRebuild) {
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
+				return nil, &turnFailure{code: "internal_error", message: "cannot read the conversation"}
+			}
+			if !errors.Is(compactErr, ErrNothingToCompact) {
+				r.log.Warn("agent: compact after context overflow", "session", sessionID, "error", compactErr)
+			}
+			// Fall through: a second overflow, or an unhelpful compaction,
+			// fails the turn instead of looping.
+		}
+
 		if kind == retry && attempts < r.opts.MaxRetries {
 			attempts++
 			delay := r.opts.RetryDelay(attempts)
@@ -366,7 +409,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 				delay = providerErr.RetryAfter
 			}
 			if !sleep(ctx, delay) {
-				_ = r.completeMessage(ctx, sessionID, messageID, text.String(), usage)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
 				return nil, errInterrupted
 			}
 			// Before any output the same message is retried. After partial
@@ -395,9 +438,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		}
 
 		// Terminal: flush whatever was produced. The caller ends the step.
-		if err := r.completeMessage(ctx, sessionID, messageID, text.String(), usage); err != nil {
-			r.log.Error("agent: flush message", "session", sessionID, "message", messageID, "error", err)
-		}
+		r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
 		switch kind {
 		case failureInterrupted:
 			return nil, errInterrupted
@@ -411,7 +452,15 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 	if err := r.completeMessage(ctx, sessionID, messageID, text.String(), usage); err != nil {
 		return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
 	}
-	return &stepResult{messageID: messageID, text: text.String(), calls: calls}, nil
+	return &stepResult{messageID: messageID, calls: calls}, nil
+}
+
+// closeOpenMessage flushes the streaming message before the step ends without a
+// normal completion. A write failure is logged: the step is already ending.
+func (r *Runtime) closeOpenMessage(ctx context.Context, sessionID, messageID, text string, usage *protocol.UsageData) {
+	if err := r.completeMessage(ctx, sessionID, messageID, text, usage); err != nil {
+		r.log.Error("agent: flush message", "session", sessionID, "message", messageID, "error", err)
+	}
 }
 
 // readStream reads one provider stream to its finish event. A read that
@@ -486,6 +535,12 @@ func (r *Runtime) classify(ctx context.Context, err error) (failureKind, string,
 	var providerErr *provider.Error
 	if errors.As(err, &providerErr) {
 		detail := sanitizeFailure(providerErr.Message)
+		// A context overflow is terminal whatever an adapter's retry flag says:
+		// the same request cannot fit, and the runtime decides whether to
+		// compact and retry it once.
+		if providerErr.Code == provider.CodeContextOverflow {
+			return failureTerminal, providerErr.Code, detail
+		}
 		if providerErr.Retryable {
 			return retry, providerErr.Code, detail
 		}

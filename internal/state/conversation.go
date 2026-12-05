@@ -83,15 +83,16 @@ type Execution struct {
 }
 
 // SessionState is one consistent sync read: the session, its messages, its
-// open inbox, its todo list, its latest execution, and the watermark its state
-// is valid to.
+// open inbox, its todo list, its compaction records, its latest execution, and
+// the watermark its state is valid to.
 type SessionState struct {
-	Session   *Session
-	Watermark int64
-	Messages  []Message
-	Inbox     []InboxItem
-	Todos     []todo.Item
-	Execution *Execution
+	Session     *Session
+	Watermark   int64
+	Messages    []Message
+	Inbox       []InboxItem
+	Todos       []todo.Item
+	Compactions []Compaction
+	Execution   *Execution
 }
 
 // AppendBatch records several durable events for one session in a single
@@ -469,6 +470,11 @@ func (s *Store) SessionState(ctx context.Context, sessionID string) (*SessionSta
 	}
 
 	out.Todos, err = listTodos(ctx, tx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	out.Compactions, err = listCompactions(ctx, tx, sessionID)
 	if err != nil {
 		return nil, err
 	}

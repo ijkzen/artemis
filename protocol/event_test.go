@@ -182,6 +182,23 @@ func TestDecodeEventDataConversationEvents(t *testing.T) {
 			want:      &protocol.StepEndedData{Step: 1},
 		},
 		{
+			eventType: protocol.EventSessionCompacted,
+			data: `{"compactionID":"cmp_0192f3a0-7b1c-7d2e-8f3a-123456789abf",` +
+				`"agent":"compaction","trigger":"manual","summary":"## Objective\nShip.",` +
+				`"firstKeptMessageID":"` + itemID + `","summarizedThroughMessageID":"` + messageID + `",` +
+				`"beforeTokens":900,"afterTokens":120}`,
+			want: &protocol.SessionCompactedData{
+				CompactionID:               "cmp_0192f3a0-7b1c-7d2e-8f3a-123456789abf",
+				Agent:                      "compaction",
+				Trigger:                    protocol.CompactionTriggerManual,
+				Summary:                    "## Objective\nShip.",
+				FirstKeptMessageID:         itemID,
+				SummarizedThroughMessageID: messageID,
+				BeforeTokens:               900,
+				AfterTokens:                120,
+			},
+		},
+		{
 			eventType: protocol.EventServerRestarted,
 			data:      `{}`,
 			want:      &protocol.ServerRestartedData{},

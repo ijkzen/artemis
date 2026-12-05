@@ -26,6 +26,7 @@ const (
 	PrefixDevice     = "dev_"
 	PrefixRule       = "rule_"
 	PrefixTodo       = "todo_"
+	PrefixCompaction = "cmp_"
 )
 
 // idPrefixes is the single list of known prefixes; the validation pattern is
@@ -44,6 +45,7 @@ var idPrefixes = []string{
 	PrefixDevice,
 	PrefixRule,
 	PrefixTodo,
+	PrefixCompaction,
 }
 
 // prefixedIDPattern mirrors api/openapi.yaml#/components/schemas/ID. Keep the

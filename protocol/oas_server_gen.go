@@ -26,6 +26,20 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/jobs/{jobID}/cancel
 	CancelJob(ctx context.Context, params CancelJobParams) error
+	// CompactSession implements compactSession operation.
+	//
+	// Replaces the earlier conversation with a durable summary so later model requests start from it. The
+	// summary is generated through the hidden compaction agent (no tools) and carries the fixed headings
+	// Objective, Requirements, Decisions, Work State, Next Move, Relevant Files, Important Context, Active
+	// Skills, and Background Work. Generation is blocking; the reply carries the stored compaction record,
+	// which the sync read and the durable log also expose. The kept window starts at a user message and
+	// never splits a tool call from its result. Errors: `404 session_not_found`, `409 busy` while an
+	// execution is open (interrupt it first), `409 nothing_to_compact` when there is no earlier exchange
+	// to replace, `502 compaction_failed` when no summary with all headings could be generated,
+	// `503 shutting_down`.
+	//
+	// POST /api/v1/sessions/{id}/compact
+	CompactSession(ctx context.Context, params CompactSessionParams) (*Compaction, error)
 	// CreateAttachment implements createAttachment operation.
 	//
 	// A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
@@ -189,11 +203,11 @@ type Handler interface {
 	// GetSessionSync implements getSessionSync operation.
 	//
 	// The sync read: one consistent read of the session, its messages, its pending inbox, its latest
-	// execution, and the watermark its state is valid to, the sequence of its last durable event. Attach
-	// to the session's log after the watermark to continue without a gap. While the model is streaming,
-	// `streaming` carries the assistant message text accumulated so far; it is memory-only and a
-	// reconnecting client uses it to replace its buffer instead of appending the same tokens again.
-	// Errors: `404 session_not_found`.
+	// execution, its compaction records, and the watermark its state is valid to, the sequence of its last
+	// durable event. Attach to the session's log after the watermark to continue without a gap. While the
+	// model is streaming, `streaming` carries the assistant message text accumulated so far; it is
+	// memory-only and a reconnecting client uses it to replace its buffer instead of appending the same
+	// tokens again. Errors: `404 session_not_found`.
 	//
 	// GET /api/v1/sessions/{id}/sync
 	GetSessionSync(ctx context.Context, params GetSessionSyncParams) (*SessionSync, error)

@@ -81,6 +81,16 @@ type Options struct {
 	// MaxSubagentFanOut bounds active child sessions per parent. Zero uses
 	// DefaultMaxSubagentFanOut.
 	MaxSubagentFanOut int
+	// ContextWindow is the resolved model's context window in tokens. Zero
+	// uses DefaultContextWindow until the model catalog reports a per-model
+	// limit (#52).
+	ContextWindow int64
+	// CompactionKeepTokens bounds the kept window after a compaction. Zero
+	// uses DefaultCompactionKeepTokens.
+	CompactionKeepTokens int64
+	// CompactionReserveTokens is the output headroom below the context window.
+	// Zero uses DefaultCompactionReserveTokens.
+	CompactionReserveTokens int64
 }
 
 // PendingCanceller ends a session's pending asks without a reply. A
@@ -123,6 +133,15 @@ func (o Options) withDefaults() Options {
 	if o.MaxSubagentFanOut <= 0 {
 		o.MaxSubagentFanOut = DefaultMaxSubagentFanOut
 	}
+	if o.ContextWindow <= 0 {
+		o.ContextWindow = DefaultContextWindow
+	}
+	if o.CompactionKeepTokens <= 0 {
+		o.CompactionKeepTokens = DefaultCompactionKeepTokens
+	}
+	if o.CompactionReserveTokens <= 0 {
+		o.CompactionReserveTokens = DefaultCompactionReserveTokens
+	}
 	return o
 }
 
@@ -147,6 +166,10 @@ type Runtime struct {
 	// subagentMu makes one spawn's depth/fan-out check and its child creation
 	// atomic, so concurrent spawns from one parent cannot exceed the bounds.
 	subagentMu sync.Mutex
+	// compactMu serializes summary generation. Generation is blocking and
+	// expensive; one at a time keeps a manual and an automatic request from
+	// summarizing the same conversation twice.
+	compactMu sync.Mutex
 	// streaming holds the in-progress assistant text for a session. It is
 	// memory-only: a reconnecting client uses it to replace its buffer, and a
 	// restart loses it.

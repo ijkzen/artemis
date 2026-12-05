@@ -12,7 +12,7 @@ info:
     - Timestamps are Unix milliseconds in a signed 64-bit integer.
     - Identifiers are prefixed UUIDv7 strings (`ws_`, `ses_`, `msg_`, `evt_`,
       `per_`, `call_`, `qst_`, `job_`, `pty_`, `att_`, `dev_`, `rule_`,
-      `todo_`). Identifiers are not secrets.
+      `todo_`, `cmp_`). Identifiers are not secrets.
     - `GET /health` and `GET /meta` are the only routes outside `/api/v1`, and
       the only unauthenticated ones.
     - Lists are ordered and paged with an opaque cursor. The default page size
@@ -451,19 +451,47 @@ paths:
           description: The interrupt was accepted.
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/compact:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    post:
+      operationId: compactSession
+      summary: Compact the session's conversation
+      description: |
+        Replaces the earlier conversation with a durable summary so later model
+        requests start from it. The summary is generated through the hidden
+        compaction agent (no tools) and carries the fixed headings Objective,
+        Requirements, Decisions, Work State, Next Move, Relevant Files,
+        Important Context, Active Skills, and Background Work. Generation is
+        blocking; the reply carries the stored compaction record, which the
+        sync read and the durable log also expose. The kept window starts at a
+        user message and never splits a tool call from its result. Errors:
+        `404 session_not_found`, `409 busy` while an execution is open (interrupt
+        it first), `409 nothing_to_compact` when there is no earlier exchange
+        to replace, `502 compaction_failed` when no summary with all headings
+        could be generated, `503 shutting_down`.
+      responses:
+        "200":
+          description: The stored compaction.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Compaction"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/sessions/{id}/sync:
     get:
       operationId: getSessionSync
       summary: Read a session's state and watermark
       description: |
         The sync read: one consistent read of the session, its messages, its
-        pending inbox, its latest execution, and the watermark its state is
-        valid to, the sequence of its last durable event. Attach to the
-        session's log after the watermark to continue without a gap. While the
-        model is streaming, `streaming` carries the assistant message text
-        accumulated so far; it is memory-only and a reconnecting client uses it
-        to replace its buffer instead of appending the same tokens again.
-        Errors: `404 session_not_found`.
+        pending inbox, its latest execution, its compaction records, and the
+        watermark its state is valid to, the sequence of its last durable
+        event. Attach to the session's log after the watermark to continue
+        without a gap. While the model is streaming, `streaming` carries the
+        assistant message text accumulated so far; it is memory-only and a
+        reconnecting client uses it to replace its buffer instead of appending
+        the same tokens again. Errors: `404 session_not_found`.
       parameters:
         - $ref: "#/components/parameters/SessionID"
       responses:
@@ -978,7 +1006,7 @@ components:
       description: |
         Prefixed UUIDv7 identifier. The prefix names the aggregate; the UUID
         carries a 48-bit Unix millisecond timestamp and version 7.
-      pattern: "^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      pattern: "^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo|cmp)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     ErrorBody:
       type: object
       additionalProperties: true
@@ -1502,6 +1530,66 @@ components:
           description: The session's ordered todo list. Cancelled items remain present.
           items:
             $ref: "#/components/schemas/TodoItem"
+        compactions:
+          type: array
+          description: |
+            Compaction records, oldest first. Each later model request starts
+            from the newest record's summary plus the messages from its
+            `firstKeptMessageID` onward.
+          items:
+            $ref: "#/components/schemas/Compaction"
+    CompactionTrigger:
+      type: string
+      description: What asked for a compaction.
+      enum:
+        - auto
+        - overflow
+        - manual
+    Compaction:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - agent
+        - trigger
+        - summary
+        - firstKeptMessageID
+        - summarizedThroughMessageID
+        - beforeTokens
+        - afterTokens
+        - created
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        agent:
+          type: string
+          description: The hidden profile that generated the summary.
+        trigger:
+          $ref: "#/components/schemas/CompactionTrigger"
+        summary:
+          type: string
+          description: |
+            Markdown summary with the fixed headings Objective, Requirements,
+            Decisions, Work State, Next Move, Relevant Files, Important
+            Context, Active Skills, and Background Work.
+        firstKeptMessageID:
+          $ref: "#/components/schemas/ID"
+        summarizedThroughMessageID:
+          $ref: "#/components/schemas/ID"
+        beforeTokens:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Estimated context size before compaction.
+        afterTokens:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Estimated context size after compaction.
+        created:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
     QuestionOption:
       type: object
       additionalProperties: true

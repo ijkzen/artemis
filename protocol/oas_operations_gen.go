@@ -8,6 +8,7 @@ type OperationName = string
 const (
 	AttachPTYOperation               OperationName = "AttachPTY"
 	CancelJobOperation               OperationName = "CancelJob"
+	CompactSessionOperation          OperationName = "CompactSession"
 	CreateAttachmentOperation        OperationName = "CreateAttachment"
 	CreateAttachmentListingOperation OperationName = "CreateAttachmentListing"
 	CreatePTYOperation               OperationName = "CreatePTY"

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/todo"
@@ -159,6 +160,44 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 	return &protocol.Prompt{Message: *toMessage(message), Inbox: *toInboxItem(item)}, nil
 }
 
+// CompactSession implements POST /api/v1/sessions/{id}/compact. Generation is
+// blocking; the reply carries the stored record, which the sync read and the
+// durable log also expose.
+func (h *Handler) CompactSession(ctx context.Context, params protocol.CompactSessionParams) (*protocol.Compaction, error) {
+	sessionID := string(params.ID)
+	if _, err := h.store.GetSession(ctx, sessionID); err != nil {
+		return nil, notFound(err, "session_not_found", "session not found")
+	}
+	if h.runtime == nil {
+		return nil, apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
+			"compaction_unavailable", "compaction is not available in this build")
+	}
+	if !h.runtime.Accepting() {
+		return nil, apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
+			"shutting_down", "the server is shutting down")
+	}
+	record, err := h.runtime.CompactSession(ctx, sessionID)
+	switch {
+	case err == nil:
+	case errors.Is(err, agent.ErrSessionBusy):
+		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"busy", "session has an active execution; interrupt it first")
+	case errors.Is(err, agent.ErrNothingToCompact):
+		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"nothing_to_compact", "there is no earlier exchange to replace")
+	case errors.Is(err, agent.ErrSummaryIncomplete):
+		return nil, apierr.New(http.StatusBadGateway, apierr.TypeUnavailable,
+			"compaction_failed", "the summary is missing required sections")
+	case errors.Is(err, state.ErrNotFound):
+		return nil, notFound(err, "session_not_found", "session not found")
+	default:
+		h.logger.ErrorContext(ctx, "daemon: compact session", "session", sessionID, "error", err)
+		return nil, apierr.New(http.StatusBadGateway, apierr.TypeUnavailable,
+			"compaction_failed", "the summary could not be generated")
+	}
+	return toCompaction(record), nil
+}
+
 // InterruptSession implements POST /api/v1/sessions/{id}/interrupt. It
 // acknowledges with 202 whether or not an execution is running.
 func (h *Handler) InterruptSession(ctx context.Context, params protocol.InterruptSessionParams) error {
@@ -191,12 +230,13 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 	}
 
 	sync := &protocol.SessionSync{
-		Session:   *toSession(current.Session),
-		Watermark: current.Watermark,
-		Messages:  make([]protocol.Message, len(current.Messages)),
-		Inbox:     make([]protocol.InboxItem, len(current.Inbox)),
-		Todos:     make([]protocol.TodoItem, len(current.Todos)),
-		Questions: []protocol.Question{},
+		Session:     *toSession(current.Session),
+		Watermark:   current.Watermark,
+		Messages:    make([]protocol.Message, len(current.Messages)),
+		Inbox:       make([]protocol.InboxItem, len(current.Inbox)),
+		Todos:       make([]protocol.TodoItem, len(current.Todos)),
+		Compactions: make([]protocol.Compaction, len(current.Compactions)),
+		Questions:   []protocol.Question{},
 	}
 	for i := range current.Messages {
 		sync.Messages[i] = *toMessage(&current.Messages[i])
@@ -206,6 +246,9 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 	}
 	for i, item := range current.Todos {
 		sync.Todos[i] = toTodo(item)
+	}
+	for i := range current.Compactions {
+		sync.Compactions[i] = *toCompaction(&current.Compactions[i])
 	}
 	if h.questions != nil {
 		for _, pending := range h.questions.Pending(sessionID) {
@@ -301,6 +344,21 @@ func toTodo(item todo.Item) protocol.TodoItem {
 		ID:      protocol.ID(item.ID),
 		Content: item.Content,
 		Status:  protocol.TodoStatus(item.Status),
+	}
+}
+
+// toCompaction converts one projected compaction record to the wire shape.
+func toCompaction(record *state.Compaction) *protocol.Compaction {
+	return &protocol.Compaction{
+		ID:                         protocol.ID(record.ID),
+		Agent:                      record.Agent,
+		Trigger:                    protocol.CompactionTrigger(record.Trigger),
+		Summary:                    record.Summary,
+		FirstKeptMessageID:         protocol.ID(record.FirstKeptMessageID),
+		SummarizedThroughMessageID: protocol.ID(record.SummarizedThroughMessageID),
+		BeforeTokens:               record.BeforeTokens,
+		AfterTokens:                record.AfterTokens,
+		Created:                    record.CreatedMs,
 	}
 }
 

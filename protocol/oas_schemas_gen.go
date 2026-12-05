@@ -296,6 +296,187 @@ func (s *AttachmentRefAdditional) init() AttachmentRefAdditional {
 // CancelJobAccepted is response for CancelJob operation.
 type CancelJobAccepted struct{}
 
+// Ref: #/components/schemas/Compaction
+type Compaction struct {
+	ID ID `json:"id"`
+	// The hidden profile that generated the summary.
+	Agent   string            `json:"agent"`
+	Trigger CompactionTrigger `json:"trigger"`
+	// Markdown summary with the fixed headings Objective, Requirements, Decisions, Work State, Next Move,
+	// Relevant Files, Important Context, Active Skills, and Background Work.
+	Summary                    string `json:"summary"`
+	FirstKeptMessageID         ID     `json:"firstKeptMessageID"`
+	SummarizedThroughMessageID ID     `json:"summarizedThroughMessageID"`
+	// Estimated context size before compaction.
+	BeforeTokens int64 `json:"beforeTokens"`
+	// Estimated context size after compaction.
+	AfterTokens int64 `json:"afterTokens"`
+	// Unix milliseconds.
+	Created         int64 `json:"created"`
+	AdditionalProps CompactionAdditional
+}
+
+// GetID returns the value of ID.
+func (s *Compaction) GetID() ID {
+	return s.ID
+}
+
+// GetAgent returns the value of Agent.
+func (s *Compaction) GetAgent() string {
+	return s.Agent
+}
+
+// GetTrigger returns the value of Trigger.
+func (s *Compaction) GetTrigger() CompactionTrigger {
+	return s.Trigger
+}
+
+// GetSummary returns the value of Summary.
+func (s *Compaction) GetSummary() string {
+	return s.Summary
+}
+
+// GetFirstKeptMessageID returns the value of FirstKeptMessageID.
+func (s *Compaction) GetFirstKeptMessageID() ID {
+	return s.FirstKeptMessageID
+}
+
+// GetSummarizedThroughMessageID returns the value of SummarizedThroughMessageID.
+func (s *Compaction) GetSummarizedThroughMessageID() ID {
+	return s.SummarizedThroughMessageID
+}
+
+// GetBeforeTokens returns the value of BeforeTokens.
+func (s *Compaction) GetBeforeTokens() int64 {
+	return s.BeforeTokens
+}
+
+// GetAfterTokens returns the value of AfterTokens.
+func (s *Compaction) GetAfterTokens() int64 {
+	return s.AfterTokens
+}
+
+// GetCreated returns the value of Created.
+func (s *Compaction) GetCreated() int64 {
+	return s.Created
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Compaction) GetAdditionalProps() CompactionAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *Compaction) SetID(val ID) {
+	s.ID = val
+}
+
+// SetAgent sets the value of Agent.
+func (s *Compaction) SetAgent(val string) {
+	s.Agent = val
+}
+
+// SetTrigger sets the value of Trigger.
+func (s *Compaction) SetTrigger(val CompactionTrigger) {
+	s.Trigger = val
+}
+
+// SetSummary sets the value of Summary.
+func (s *Compaction) SetSummary(val string) {
+	s.Summary = val
+}
+
+// SetFirstKeptMessageID sets the value of FirstKeptMessageID.
+func (s *Compaction) SetFirstKeptMessageID(val ID) {
+	s.FirstKeptMessageID = val
+}
+
+// SetSummarizedThroughMessageID sets the value of SummarizedThroughMessageID.
+func (s *Compaction) SetSummarizedThroughMessageID(val ID) {
+	s.SummarizedThroughMessageID = val
+}
+
+// SetBeforeTokens sets the value of BeforeTokens.
+func (s *Compaction) SetBeforeTokens(val int64) {
+	s.BeforeTokens = val
+}
+
+// SetAfterTokens sets the value of AfterTokens.
+func (s *Compaction) SetAfterTokens(val int64) {
+	s.AfterTokens = val
+}
+
+// SetCreated sets the value of Created.
+func (s *Compaction) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Compaction) SetAdditionalProps(val CompactionAdditional) {
+	s.AdditionalProps = val
+}
+
+type CompactionAdditional map[string]jx.Raw
+
+func (s *CompactionAdditional) init() CompactionAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// What asked for a compaction.
+// Ref: #/components/schemas/CompactionTrigger
+type CompactionTrigger string
+
+const (
+	CompactionTriggerAuto     CompactionTrigger = "auto"
+	CompactionTriggerOverflow CompactionTrigger = "overflow"
+	CompactionTriggerManual   CompactionTrigger = "manual"
+)
+
+// AllValues returns all CompactionTrigger values.
+func (CompactionTrigger) AllValues() []CompactionTrigger {
+	return []CompactionTrigger{
+		CompactionTriggerAuto,
+		CompactionTriggerOverflow,
+		CompactionTriggerManual,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CompactionTrigger) MarshalText() ([]byte, error) {
+	switch s {
+	case CompactionTriggerAuto:
+		return []byte(s), nil
+	case CompactionTriggerOverflow:
+		return []byte(s), nil
+	case CompactionTriggerManual:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CompactionTrigger) UnmarshalText(data []byte) error {
+	switch CompactionTrigger(data) {
+	case CompactionTriggerAuto:
+		*s = CompactionTriggerAuto
+		return nil
+	case CompactionTriggerOverflow:
+		*s = CompactionTriggerOverflow
+		return nil
+	case CompactionTriggerManual:
+		*s = CompactionTriggerManual
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/CreateAttachmentListingRequest
 type CreateAttachmentListingRequest struct {
 	SessionID ID `json:"sessionID"`
@@ -5781,7 +5962,10 @@ type SessionSync struct {
 	// The session's pending questions, memory-only, in creation order.
 	Questions []Question `json:"questions"`
 	// The session's ordered todo list. Cancelled items remain present.
-	Todos           []TodoItem `json:"todos"`
+	Todos []TodoItem `json:"todos"`
+	// Compaction records, oldest first. Each later model request starts from the newest record's summary
+	// plus the messages from its `firstKeptMessageID` onward.
+	Compactions     []Compaction `json:"compactions"`
 	AdditionalProps SessionSyncAdditional
 }
 
@@ -5823,6 +6007,11 @@ func (s *SessionSync) GetQuestions() []Question {
 // GetTodos returns the value of Todos.
 func (s *SessionSync) GetTodos() []TodoItem {
 	return s.Todos
+}
+
+// GetCompactions returns the value of Compactions.
+func (s *SessionSync) GetCompactions() []Compaction {
+	return s.Compactions
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -5868,6 +6057,11 @@ func (s *SessionSync) SetQuestions(val []Question) {
 // SetTodos sets the value of Todos.
 func (s *SessionSync) SetTodos(val []TodoItem) {
 	s.Todos = val
+}
+
+// SetCompactions sets the value of Compactions.
+func (s *SessionSync) SetCompactions(val []Compaction) {
+	s.Compactions = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.

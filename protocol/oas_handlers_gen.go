@@ -365,6 +365,173 @@ func (s *Server) handleCancelJobRequest(args [2]string, argsEscaped bool, w http
 	}
 }
 
+// handleCompactSessionRequest handles compactSession operation.
+//
+// Replaces the earlier conversation with a durable summary so later model requests start from it. The
+// summary is generated through the hidden compaction agent (no tools) and carries the fixed headings
+// Objective, Requirements, Decisions, Work State, Next Move, Relevant Files, Important Context, Active
+// Skills, and Background Work. Generation is blocking; the reply carries the stored compaction record,
+// which the sync read and the durable log also expose. The kept window starts at a user message and
+// never splits a tool call from its result. Errors: `404 session_not_found`, `409 busy` while an
+// execution is open (interrupt it first), `409 nothing_to_compact` when there is no earlier exchange
+// to replace, `502 compaction_failed` when no summary with all headings could be generated,
+// `503 shutting_down`.
+//
+// POST /api/v1/sessions/{id}/compact
+func (s *Server) handleCompactSessionRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/api/v1/sessions/{id}/compact"
+	statusWriter := &codeRecorder{ResponseWriter: w}
+	w = statusWriter
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("compactSession"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.HTTPRouteKey.String("/api/v1/sessions/{id}/compact"),
+	}
+	// Add attributes from config.
+	otelAttrs = append(otelAttrs, s.cfg.Attributes...)
+
+	// Start a span for this request.
+	ctx, span := s.cfg.Tracer.Start(r.Context(), CompactSessionOperation,
+		trace.WithAttributes(otelAttrs...),
+		serverSpanKind,
+	)
+	defer span.End()
+
+	// Add Labeler to context.
+	labeler := &Labeler{attrs: otelAttrs}
+	ctx = contextWithLabeler(ctx, labeler)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		elapsedDuration := time.Since(startTime)
+
+		attrSet := labeler.AttributeSet()
+		attrs := attrSet.ToSlice()
+		code := statusWriter.status
+		if code != 0 {
+			codeAttr := semconv.HTTPResponseStatusCode(code)
+			attrs = append(attrs, codeAttr)
+			span.SetAttributes(attrs...)
+		}
+		attrOpt := metric.WithAttributes(attrs...)
+
+		// Increment request counter.
+		s.requests.Add(ctx, 1, attrOpt)
+
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		s.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), attrOpt)
+	}()
+
+	var (
+		recordError = func(stage string, err error) {
+			span.RecordError(err)
+
+			// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status
+			// Span Status MUST be left unset if HTTP status code was in the 1xx, 2xx or 3xx ranges,
+			// unless there was another error (e.g., network error receiving the response body; or 3xx codes with
+			// max redirects exceeded), in which case status MUST be set to Error.
+			code := statusWriter.status
+			if code < 100 || code >= 500 {
+				span.SetStatus(codes.Error, stage)
+			}
+
+			attrSet := labeler.AttributeSet()
+			attrs := attrSet.ToSlice()
+			if code != 0 {
+				attrs = append(attrs, semconv.HTTPResponseStatusCode(code))
+			}
+
+			s.errors.Add(ctx, 1, metric.WithAttributes(attrs...))
+		}
+		err          error
+		opErrContext = ogenerrors.OperationContext{
+			Name: CompactSessionOperation,
+			ID:   "compactSession",
+		}
+	)
+	params, err := decodeCompactSessionParams(args, argsEscaped, r)
+	if err != nil {
+		err = &ogenerrors.DecodeParamsError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
+			defer recordError("DecodeParams", err)
+		}
+		return
+	}
+
+	var rawBody []byte
+
+	var response *Compaction
+	if m := s.cfg.Middleware; m != nil {
+		mreq := middleware.Request{
+			Context:          ctx,
+			OperationName:    CompactSessionOperation,
+			OperationSummary: "Compact the session's conversation",
+			OperationID:      "compactSession",
+			Body:             nil,
+			RawBody:          rawBody,
+			Params: middleware.Parameters{
+				{
+					Name: "id",
+					In:   "path",
+				}: params.ID,
+			},
+			ParamsStruct: params,
+			Raw:          r,
+		}
+
+		type (
+			Request  = struct{}
+			Params   = CompactSessionParams
+			Response = *Compaction
+		)
+		response, err = middleware.HookMiddleware[
+			Request,
+			Params,
+			Response,
+		](
+			m,
+			mreq,
+			unpackCompactSessionParams,
+			func(ctx context.Context, request Request, params Params) (response Response, err error) {
+				response, err = s.h.CompactSession(ctx, params)
+				return response, err
+			},
+		)
+	} else {
+		response, err = s.h.CompactSession(ctx, params)
+	}
+	if err != nil {
+		if errRes, ok := errors.Into[*ErrorStatusCode](err); ok {
+			if err := encodeErrorResponse(errRes, w, span); err != nil {
+				defer recordError("Internal", err)
+			}
+			return
+		}
+		if errors.Is(err, ht.ErrNotImplemented) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+			return
+		}
+		if err := encodeErrorResponse(s.h.NewError(ctx, err), w, span); err != nil {
+			defer recordError("Internal", err)
+		}
+		return
+	}
+
+	if err := encodeCompactSessionResponse(response, w, span); err != nil {
+		defer recordError("EncodeResponse", err)
+		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+		}
+		return
+	}
+}
+
 // handleCreateAttachmentRequest handles createAttachment operation.
 //
 // A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
@@ -3431,11 +3598,11 @@ func (s *Server) handleGetSessionLogRequest(args [1]string, argsEscaped bool, w 
 // handleGetSessionSyncRequest handles getSessionSync operation.
 //
 // The sync read: one consistent read of the session, its messages, its pending inbox, its latest
-// execution, and the watermark its state is valid to, the sequence of its last durable event. Attach
-// to the session's log after the watermark to continue without a gap. While the model is streaming,
-// `streaming` carries the assistant message text accumulated so far; it is memory-only and a
-// reconnecting client uses it to replace its buffer instead of appending the same tokens again.
-// Errors: `404 session_not_found`.
+// execution, its compaction records, and the watermark its state is valid to, the sequence of its last
+// durable event. Attach to the session's log after the watermark to continue without a gap. While the
+// model is streaming, `streaming` carries the assistant message text accumulated so far; it is
+// memory-only and a reconnecting client uses it to replace its buffer instead of appending the same
+// tokens again. Errors: `404 session_not_found`.
 //
 // GET /api/v1/sessions/{id}/sync
 func (s *Server) handleGetSessionSyncRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {

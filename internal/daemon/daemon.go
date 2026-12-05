@@ -285,6 +285,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		protocol.CapabilityAttachments,
 		protocol.CapabilityJobs,
 		protocol.CapabilityPTY,
+		protocol.CapabilityCompaction,
 	}
 	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
 		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
