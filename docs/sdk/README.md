@@ -158,6 +158,27 @@ result, err := client.ImportSessions(ctx, workspace.ID, "session.zip",
 	bytes.NewReader(archive.Bytes()), int64(archive.Len()))
 ```
 
+## Maintenance
+
+Projection maintenance is a local operator operation, not a client workflow.
+`check` replays each selected session's durable log into a shadow projection
+and reports drift without writing live data; `rebuild` performs the same
+replay and replaces the drifted projections. Both run under the server's
+state-directory lock: `artemisd db check` and `artemisd db rebuild` route
+through a running daemon, or open the state directory themselves when no
+server is live. A rebuild skips a session with an active execution, so a live
+session is never disturbed.
+
+```sh
+artemisd db check --all --json
+artemisd db rebuild --session ses_01234567-89ab-cdef-0123-456789abcdef --json
+```
+
+The same operation is available from the generated client as
+`RunProjectionMaintenance` via `Client.API()`; the curated SDK does not wrap
+it because it is administrative. The structured report lists every drift by
+session, table, key, and field, plus skipped sessions and replay failures.
+
 Events are read three ways, one per job:
 
 - `SessionSync` returns the session record, its compaction records, and the

@@ -15,7 +15,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Step budget**: An optional per-agent cap on the number of steps in one turn. When reached, tools are disabled and the model is asked to summarize; new admitted input resets the allowance.
 - **Tool call**: One model-emitted invocation of a tool, identified by a `call_` ID and running from `tool.called` to exactly one terminal success or failure. Tool calls are content parts of an assistant message, not a separate table.
 - **Tool result**: The bounded text and attachments returned to the model for one tool call. Text beyond the result cap is replaced by a truncation marker and a tool-output file.
-- **Tool-output file**: The per-call file under the state directory that holds a truncated tool result in full, so the model can page the remainder with the `read` tool.
+- **Tool-output file**: The per-call file under the state directory that holds a truncated tool result in full, so the model can page the remainder with the `read` tool. Tool output and job logs are retained for seven days.
 - **Read-before-write**: The rule that an existing file must have been read in the session before the write or edit tool may change it; a write also fails if the file changed since that read.
 - **Inbox**: The durable queue of admitted prompts and steer items for a session, ordered by admission and consumed at safe step boundaries.
 - **Steer**: An inbox item delivered before the next model call, adjusting the work in progress.
@@ -74,6 +74,10 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Durable event**: A session state transition that is recorded and survives a restart. Only state transitions are durable; token deltas, progress, and similar signals are transient.
 - **Event log**: The ordered, append-only record of a session's durable events. It is the source of truth from which the session's queryable state is rebuilt.
 - **Projection**: Queryable state derived from the event log — messages, inbox, todos, active skills, compaction records, execution status. Projections are rebuilt from events and are never edited as the source of truth.
+- **Projection check**: A maintenance operation that replays each selected session's durable log into a shadow projection and reports exact field-level drift without writing live data.
+- **Projection rebuild**: A maintenance operation that replays the durable log into a shadow projection and replaces the drifted live projections from it. It skips a session with an active execution, and it never recreates a snapshot row that retention has pruned.
+- **Retention sweep**: The startup and bounded-timer pass that deletes expired tool output, unreferenced attachments and blobs, stale staging files, expired snapshots, and old pre-migration backups. It runs under the state-directory lock.
+- **Pre-migration backup**: A `VACUUM INTO` copy of the database taken before pending migrations run. The last three are kept, and a copy named by a pending migration marker is never deleted.
 - **Security event**: A structured, secret-free log record of an auditable security decision — an approval, policy denial, pairing, revocation, or update verification.
 - **Attachment**: A file or directory listing supplied with or produced for a message, stored once by content and referenced by its attachment identity.
 - **Attachment kind**: The server-classified form of an attachment — text, image, PDF, directory listing, or binary — which decides how it reaches the model.

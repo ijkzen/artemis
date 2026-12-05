@@ -73,7 +73,7 @@ func (w *writeTx) append(ctx context.Context, sessionID, eventType string, versi
 // copy uses it to keep the source event's timestamp, which message ordering and
 // the revert boundary depend on.
 func (w *writeTx) appendAt(ctx context.Context, sessionID, eventType string, version int64, data []byte, p projection, createdMs int64) (Event, error) {
-	event, err := appendEvent(ctx, w.tx, sessionID, eventType, version, data, p, createdMs)
+	event, err := appendEvent(ctx, w.tx, "", sessionID, eventType, version, data, p, createdMs)
 	if err != nil {
 		return Event{}, err
 	}
@@ -81,9 +81,12 @@ func (w *writeTx) appendAt(ctx context.Context, sessionID, eventType string, ver
 	return event, nil
 }
 
-func appendEvent(ctx context.Context, tx *sql.Tx, sessionID, eventType string, version int64, data []byte, p projection, createdMs int64) (Event, error) {
+func appendEvent(ctx context.Context, tx *sql.Tx, id, sessionID, eventType string, version int64, data []byte, p projection, createdMs int64) (Event, error) {
+	if id == "" {
+		id = protocol.NewID(protocol.PrefixEvent)
+	}
 	event := Event{
-		ID:        protocol.NewID(protocol.PrefixEvent),
+		ID:        id,
 		SessionID: sessionID,
 		Type:      eventType,
 		Version:   version,

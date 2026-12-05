@@ -6,31 +6,44 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/ijkzen/artemis/internal/daemon"
+	"github.com/ijkzen/artemis/internal/logging"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/version"
 )
 
 func main() {
-	if err := run(); err != nil {
-		slog.Error("artemisd", "error", err)
-		os.Exit(1)
-	}
+	os.Exit(run(os.Args[1:]))
 }
 
-func run() error {
+// run dispatches the maintenance commands and otherwise serves. `db` is the
+// only subcommand; the bare invocation keeps its historical meaning.
+func run(args []string) int {
+	if len(args) > 0 && args[0] == "db" {
+		return runDB(args[1:])
+	}
+	if err := serve(args); err != nil {
+		slog.Error("artemisd", "error", err)
+		return 1
+	}
+	return 0
+}
+
+func serve(args []string) error {
 	flags := flag.NewFlagSet("artemisd", flag.ContinueOnError)
 	stateDir := flags.String("state-dir", "", "state directory (default: the platform data directory)")
 	listen := flags.String("listen", "127.0.0.1:0", "TLS listen address; empty runs without a listener")
 	configPath := flags.String("config", "", "configuration file (reserved)")
 	showVersion := flags.Bool("version", false, "print the version and exit")
-	if err := flags.Parse(os.Args[1:]); err != nil {
+	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
@@ -41,9 +54,6 @@ func run() error {
 		return nil
 	}
 
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	slog.SetDefault(logger)
-
 	dir := *stateDir
 	if dir == "" {
 		var err error
@@ -52,6 +62,10 @@ func run() error {
 			return err
 		}
 	}
+
+	logger, closeLogs := newLogger(dir)
+	defer closeLogs()
+	slog.SetDefault(logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -75,4 +89,17 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return server.Shutdown(shutdownCtx)
+}
+
+// newLogger writes to stderr and to the state directory's bounded log file.
+// A log setup failure is not fatal: the server still serves and reports to
+// stderr.
+func newLogger(dir string) (*slog.Logger, func()) {
+	writer, err := logging.Open(filepath.Join(dir, "logs", "artemisd.log"),
+		logging.DefaultSegmentBytes, logging.DefaultSegments)
+	if err != nil {
+		return slog.New(slog.NewTextHandler(os.Stderr, nil)), func() {}
+	}
+	logger := slog.New(slog.NewTextHandler(io.MultiWriter(os.Stderr, writer), nil))
+	return logger, func() { _ = writer.Close() }
 }

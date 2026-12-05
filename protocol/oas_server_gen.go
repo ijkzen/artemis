@@ -403,6 +403,17 @@ type Handler interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
 	ResizePTY(ctx context.Context, req *ResizePTYRequest, params ResizePTYParams) error
+	// RunProjectionMaintenance implements runProjectionMaintenance operation.
+	//
+	// Local operator maintenance. A `check` replays each selected session's durable log into a shadow
+	// projection and reports exact drift without writing live data. A `rebuild` performs the same replay
+	// and replaces the drifted projections from the shadow. Both run against the live server under the
+	// state-directory lock, so they are safe while it serves; a session with an active execution is
+	// skipped rather than disturbed. Exactly one of `sessionID` and `all` must be set. Errors:
+	// `400 invalid_body` for an ambiguous target, `404 session_not_found`.
+	//
+	// POST /api/v1/maintenance/projections
+	RunProjectionMaintenance(ctx context.Context, req *ProjectionMaintenanceRequest) (*ProjectionMaintenanceReport, error)
 	// StageRevert implements stageRevert operation.
 	//
 	// Captures the current files, computes the diff from the target step snapshot, records the plan, and

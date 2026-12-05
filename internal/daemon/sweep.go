@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/ijkzen/artemis/internal/pathjail"
-	"github.com/ijkzen/artemis/internal/snapshot"
+	"github.com/ijkzen/artemis/internal/retention"
 	"github.com/ijkzen/artemis/internal/state"
 )
 
@@ -14,30 +14,29 @@ import (
 // it. A file younger than this may belong to a write that is still running.
 const staleTempAge = time.Hour
 
-// snapshotSweepTimeout bounds one retention pass, so a slow object database
-// cannot hold the shutdown path.
-const snapshotSweepTimeout = 2 * time.Minute
+// retentionSweepTimeout bounds one retention pass, so a slow object database
+// cannot hold startup or shutdown.
+const retentionSweepTimeout = 2 * time.Minute
 
-// sweepSnapshots enforces snapshot retention at startup and on a bounded timer.
-// The first pass runs immediately; a failure is logged and the loop keeps its
-// schedule rather than stopping.
-func sweepSnapshots(ctx context.Context, manager *snapshot.Manager, store *state.Store, logger *slog.Logger) {
-	run := func() {
-		sweepCtx, cancel := context.WithTimeout(ctx, snapshotSweepTimeout)
-		defer cancel()
-		if err := manager.GC(sweepCtx, store); err != nil && ctx.Err() == nil {
-			logger.Warn("daemon: snapshot retention sweep", "error", err)
-		}
-	}
-	run()
-	ticker := time.NewTicker(snapshotGCInterval)
+// sweepRetention repeats the startup retention pass on a bounded timer. It
+// does not run another pass immediately: Start already performed one before
+// the listener opened.
+func sweepRetention(ctx context.Context, sweeper *retention.Sweeper, logger *slog.Logger) {
+	ticker := time.NewTicker(retentionInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			run()
+			sweepCtx, cancel := context.WithTimeout(ctx, retentionSweepTimeout)
+			report, err := sweeper.Sweep(sweepCtx)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				logger.Warn("daemon: retention sweep", "error", err)
+			} else {
+				logger.Info("daemon: retention sweep", "report", report)
+			}
 		}
 	}
 }

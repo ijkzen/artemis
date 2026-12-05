@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -78,6 +77,8 @@ type NewAttachment struct {
 // only after the whole stream is read, classified, and within the limit, so a
 // refused intake leaves no partial blob.
 func (s *Store) CreateAttachment(ctx context.Context, in NewAttachment) (*Attachment, error) {
+	s.blobMu.RLock()
+	defer s.blobMu.RUnlock()
 	session, err := s.GetSession(ctx, in.SessionID)
 	if err != nil {
 		return nil, err
@@ -115,6 +116,8 @@ func (s *Store) CreateAttachment(ctx context.Context, in NewAttachment) (*Attach
 // supplies the classified form because a listing is synthesized, not
 // uploaded; every byte still goes through the blob store.
 func (s *Store) CreateDirectoryAttachment(ctx context.Context, sessionID, filename string, content []byte) (*Attachment, error) {
+	s.blobMu.RLock()
+	defer s.blobMu.RUnlock()
 	session, err := s.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -333,17 +336,22 @@ func listAttachments(ctx context.Context, q queryContexter, sessionID string) ([
 
 // OpenAttachment returns the stored bytes and the metadata they belong to.
 func (s *Store) OpenAttachment(ctx context.Context, id string) (io.ReadCloser, *Attachment, error) {
+	s.blobMu.RLock()
 	attachment, err := s.GetAttachment(ctx, id)
 	if err != nil {
+		s.blobMu.RUnlock()
 		return nil, nil, err
 	}
-	var hash Hash
-	decoded, err := hex.DecodeString(attachment.SHA256)
-	if err != nil || len(decoded) != len(hash) {
+	hash, err := decodeDigest(attachment.SHA256)
+	if err != nil {
+		s.blobMu.RUnlock()
 		return nil, nil, fmt.Errorf("state: attachment %s has a malformed digest", id)
 	}
-	copy(hash[:], decoded)
 	file, err := s.Blobs.Open(hash)
+	// The lease covers lookup and open. After that the caller holds an open
+	// file descriptor: an unlink cannot break the read, and a Windows removal
+	// simply fails and is retried by the next sweep.
+	s.blobMu.RUnlock()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil, fmt.Errorf("%w: attachment blob %s", ErrNotFound, id)

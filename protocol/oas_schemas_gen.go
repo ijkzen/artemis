@@ -5222,6 +5222,518 @@ func (s *PermissionResourceAdditional) init() PermissionResourceAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/ProjectionDrift
+type ProjectionDrift struct {
+	SessionID ID     `json:"sessionID"`
+	Table     string `json:"table"`
+	Key       string `json:"key"`
+	// Empty for a whole-row difference.
+	Field           OptString           `json:"field"`
+	Kind            ProjectionDriftKind `json:"kind"`
+	LiveValue       OptString           `json:"liveValue"`
+	RebuiltValue    OptString           `json:"rebuiltValue"`
+	AdditionalProps ProjectionDriftAdditional
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *ProjectionDrift) GetSessionID() ID {
+	return s.SessionID
+}
+
+// GetTable returns the value of Table.
+func (s *ProjectionDrift) GetTable() string {
+	return s.Table
+}
+
+// GetKey returns the value of Key.
+func (s *ProjectionDrift) GetKey() string {
+	return s.Key
+}
+
+// GetField returns the value of Field.
+func (s *ProjectionDrift) GetField() OptString {
+	return s.Field
+}
+
+// GetKind returns the value of Kind.
+func (s *ProjectionDrift) GetKind() ProjectionDriftKind {
+	return s.Kind
+}
+
+// GetLiveValue returns the value of LiveValue.
+func (s *ProjectionDrift) GetLiveValue() OptString {
+	return s.LiveValue
+}
+
+// GetRebuiltValue returns the value of RebuiltValue.
+func (s *ProjectionDrift) GetRebuiltValue() OptString {
+	return s.RebuiltValue
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectionDrift) GetAdditionalProps() ProjectionDriftAdditional {
+	return s.AdditionalProps
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *ProjectionDrift) SetSessionID(val ID) {
+	s.SessionID = val
+}
+
+// SetTable sets the value of Table.
+func (s *ProjectionDrift) SetTable(val string) {
+	s.Table = val
+}
+
+// SetKey sets the value of Key.
+func (s *ProjectionDrift) SetKey(val string) {
+	s.Key = val
+}
+
+// SetField sets the value of Field.
+func (s *ProjectionDrift) SetField(val OptString) {
+	s.Field = val
+}
+
+// SetKind sets the value of Kind.
+func (s *ProjectionDrift) SetKind(val ProjectionDriftKind) {
+	s.Kind = val
+}
+
+// SetLiveValue sets the value of LiveValue.
+func (s *ProjectionDrift) SetLiveValue(val OptString) {
+	s.LiveValue = val
+}
+
+// SetRebuiltValue sets the value of RebuiltValue.
+func (s *ProjectionDrift) SetRebuiltValue(val OptString) {
+	s.RebuiltValue = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectionDrift) SetAdditionalProps(val ProjectionDriftAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectionDriftAdditional map[string]jx.Raw
+
+func (s *ProjectionDriftAdditional) init() ProjectionDriftAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type ProjectionDriftKind string
+
+const (
+	ProjectionDriftKindMissing    ProjectionDriftKind = "missing"
+	ProjectionDriftKindUnexpected ProjectionDriftKind = "unexpected"
+	ProjectionDriftKindChanged    ProjectionDriftKind = "changed"
+)
+
+// AllValues returns all ProjectionDriftKind values.
+func (ProjectionDriftKind) AllValues() []ProjectionDriftKind {
+	return []ProjectionDriftKind{
+		ProjectionDriftKindMissing,
+		ProjectionDriftKindUnexpected,
+		ProjectionDriftKindChanged,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectionDriftKind) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectionDriftKindMissing:
+		return []byte(s), nil
+	case ProjectionDriftKindUnexpected:
+		return []byte(s), nil
+	case ProjectionDriftKindChanged:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectionDriftKind) UnmarshalText(data []byte) error {
+	switch ProjectionDriftKind(data) {
+	case ProjectionDriftKindMissing:
+		*s = ProjectionDriftKindMissing
+		return nil
+	case ProjectionDriftKindUnexpected:
+		*s = ProjectionDriftKindUnexpected
+		return nil
+	case ProjectionDriftKindChanged:
+		*s = ProjectionDriftKindChanged
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ProjectionFailure
+type ProjectionFailure struct {
+	SessionID       ID     `json:"sessionID"`
+	Error           string `json:"error"`
+	AdditionalProps ProjectionFailureAdditional
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *ProjectionFailure) GetSessionID() ID {
+	return s.SessionID
+}
+
+// GetError returns the value of Error.
+func (s *ProjectionFailure) GetError() string {
+	return s.Error
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectionFailure) GetAdditionalProps() ProjectionFailureAdditional {
+	return s.AdditionalProps
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *ProjectionFailure) SetSessionID(val ID) {
+	s.SessionID = val
+}
+
+// SetError sets the value of Error.
+func (s *ProjectionFailure) SetError(val string) {
+	s.Error = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectionFailure) SetAdditionalProps(val ProjectionFailureAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectionFailureAdditional map[string]jx.Raw
+
+func (s *ProjectionFailureAdditional) init() ProjectionFailureAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ProjectionMaintenanceReport
+type ProjectionMaintenanceReport struct {
+	Mode            ProjectionMaintenanceReportMode `json:"mode"`
+	Sessions        int64                           `json:"sessions"`
+	Drift           []ProjectionDrift               `json:"drift"`
+	Repaired        int64                           `json:"repaired"`
+	Skipped         []ProjectionSkip                `json:"skipped"`
+	Failures        []ProjectionFailure             `json:"failures"`
+	Clean           bool                            `json:"clean"`
+	AdditionalProps ProjectionMaintenanceReportAdditional
+}
+
+// GetMode returns the value of Mode.
+func (s *ProjectionMaintenanceReport) GetMode() ProjectionMaintenanceReportMode {
+	return s.Mode
+}
+
+// GetSessions returns the value of Sessions.
+func (s *ProjectionMaintenanceReport) GetSessions() int64 {
+	return s.Sessions
+}
+
+// GetDrift returns the value of Drift.
+func (s *ProjectionMaintenanceReport) GetDrift() []ProjectionDrift {
+	return s.Drift
+}
+
+// GetRepaired returns the value of Repaired.
+func (s *ProjectionMaintenanceReport) GetRepaired() int64 {
+	return s.Repaired
+}
+
+// GetSkipped returns the value of Skipped.
+func (s *ProjectionMaintenanceReport) GetSkipped() []ProjectionSkip {
+	return s.Skipped
+}
+
+// GetFailures returns the value of Failures.
+func (s *ProjectionMaintenanceReport) GetFailures() []ProjectionFailure {
+	return s.Failures
+}
+
+// GetClean returns the value of Clean.
+func (s *ProjectionMaintenanceReport) GetClean() bool {
+	return s.Clean
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectionMaintenanceReport) GetAdditionalProps() ProjectionMaintenanceReportAdditional {
+	return s.AdditionalProps
+}
+
+// SetMode sets the value of Mode.
+func (s *ProjectionMaintenanceReport) SetMode(val ProjectionMaintenanceReportMode) {
+	s.Mode = val
+}
+
+// SetSessions sets the value of Sessions.
+func (s *ProjectionMaintenanceReport) SetSessions(val int64) {
+	s.Sessions = val
+}
+
+// SetDrift sets the value of Drift.
+func (s *ProjectionMaintenanceReport) SetDrift(val []ProjectionDrift) {
+	s.Drift = val
+}
+
+// SetRepaired sets the value of Repaired.
+func (s *ProjectionMaintenanceReport) SetRepaired(val int64) {
+	s.Repaired = val
+}
+
+// SetSkipped sets the value of Skipped.
+func (s *ProjectionMaintenanceReport) SetSkipped(val []ProjectionSkip) {
+	s.Skipped = val
+}
+
+// SetFailures sets the value of Failures.
+func (s *ProjectionMaintenanceReport) SetFailures(val []ProjectionFailure) {
+	s.Failures = val
+}
+
+// SetClean sets the value of Clean.
+func (s *ProjectionMaintenanceReport) SetClean(val bool) {
+	s.Clean = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectionMaintenanceReport) SetAdditionalProps(val ProjectionMaintenanceReportAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectionMaintenanceReportAdditional map[string]jx.Raw
+
+func (s *ProjectionMaintenanceReportAdditional) init() ProjectionMaintenanceReportAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type ProjectionMaintenanceReportMode string
+
+const (
+	ProjectionMaintenanceReportModeCheck   ProjectionMaintenanceReportMode = "check"
+	ProjectionMaintenanceReportModeRebuild ProjectionMaintenanceReportMode = "rebuild"
+)
+
+// AllValues returns all ProjectionMaintenanceReportMode values.
+func (ProjectionMaintenanceReportMode) AllValues() []ProjectionMaintenanceReportMode {
+	return []ProjectionMaintenanceReportMode{
+		ProjectionMaintenanceReportModeCheck,
+		ProjectionMaintenanceReportModeRebuild,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectionMaintenanceReportMode) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectionMaintenanceReportModeCheck:
+		return []byte(s), nil
+	case ProjectionMaintenanceReportModeRebuild:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectionMaintenanceReportMode) UnmarshalText(data []byte) error {
+	switch ProjectionMaintenanceReportMode(data) {
+	case ProjectionMaintenanceReportModeCheck:
+		*s = ProjectionMaintenanceReportModeCheck
+		return nil
+	case ProjectionMaintenanceReportModeRebuild:
+		*s = ProjectionMaintenanceReportModeRebuild
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ProjectionMaintenanceRequest
+type ProjectionMaintenanceRequest struct {
+	Mode      ProjectionMaintenanceRequestMode `json:"mode"`
+	SessionID OptID                            `json:"sessionID"`
+	// Select every session. It is exclusive with sessionID.
+	All OptBool `json:"all"`
+}
+
+// GetMode returns the value of Mode.
+func (s *ProjectionMaintenanceRequest) GetMode() ProjectionMaintenanceRequestMode {
+	return s.Mode
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *ProjectionMaintenanceRequest) GetSessionID() OptID {
+	return s.SessionID
+}
+
+// GetAll returns the value of All.
+func (s *ProjectionMaintenanceRequest) GetAll() OptBool {
+	return s.All
+}
+
+// SetMode sets the value of Mode.
+func (s *ProjectionMaintenanceRequest) SetMode(val ProjectionMaintenanceRequestMode) {
+	s.Mode = val
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *ProjectionMaintenanceRequest) SetSessionID(val OptID) {
+	s.SessionID = val
+}
+
+// SetAll sets the value of All.
+func (s *ProjectionMaintenanceRequest) SetAll(val OptBool) {
+	s.All = val
+}
+
+type ProjectionMaintenanceRequestMode string
+
+const (
+	ProjectionMaintenanceRequestModeCheck   ProjectionMaintenanceRequestMode = "check"
+	ProjectionMaintenanceRequestModeRebuild ProjectionMaintenanceRequestMode = "rebuild"
+)
+
+// AllValues returns all ProjectionMaintenanceRequestMode values.
+func (ProjectionMaintenanceRequestMode) AllValues() []ProjectionMaintenanceRequestMode {
+	return []ProjectionMaintenanceRequestMode{
+		ProjectionMaintenanceRequestModeCheck,
+		ProjectionMaintenanceRequestModeRebuild,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectionMaintenanceRequestMode) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectionMaintenanceRequestModeCheck:
+		return []byte(s), nil
+	case ProjectionMaintenanceRequestModeRebuild:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectionMaintenanceRequestMode) UnmarshalText(data []byte) error {
+	switch ProjectionMaintenanceRequestMode(data) {
+	case ProjectionMaintenanceRequestModeCheck:
+		*s = ProjectionMaintenanceRequestModeCheck
+		return nil
+	case ProjectionMaintenanceRequestModeRebuild:
+		*s = ProjectionMaintenanceRequestModeRebuild
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ProjectionSkip
+type ProjectionSkip struct {
+	SessionID       ID                   `json:"sessionID"`
+	Reason          ProjectionSkipReason `json:"reason"`
+	AdditionalProps ProjectionSkipAdditional
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *ProjectionSkip) GetSessionID() ID {
+	return s.SessionID
+}
+
+// GetReason returns the value of Reason.
+func (s *ProjectionSkip) GetReason() ProjectionSkipReason {
+	return s.Reason
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectionSkip) GetAdditionalProps() ProjectionSkipAdditional {
+	return s.AdditionalProps
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *ProjectionSkip) SetSessionID(val ID) {
+	s.SessionID = val
+}
+
+// SetReason sets the value of Reason.
+func (s *ProjectionSkip) SetReason(val ProjectionSkipReason) {
+	s.Reason = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectionSkip) SetAdditionalProps(val ProjectionSkipAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectionSkipAdditional map[string]jx.Raw
+
+func (s *ProjectionSkipAdditional) init() ProjectionSkipAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type ProjectionSkipReason string
+
+const (
+	ProjectionSkipReasonSessionBusy ProjectionSkipReason = "session_busy"
+	ProjectionSkipReasonStale       ProjectionSkipReason = "stale"
+)
+
+// AllValues returns all ProjectionSkipReason values.
+func (ProjectionSkipReason) AllValues() []ProjectionSkipReason {
+	return []ProjectionSkipReason{
+		ProjectionSkipReasonSessionBusy,
+		ProjectionSkipReasonStale,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectionSkipReason) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectionSkipReasonSessionBusy:
+		return []byte(s), nil
+	case ProjectionSkipReasonStale:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectionSkipReason) UnmarshalText(data []byte) error {
+	switch ProjectionSkipReason(data) {
+	case ProjectionSkipReasonSessionBusy:
+		*s = ProjectionSkipReasonSessionBusy
+		return nil
+	case ProjectionSkipReasonStale:
+		*s = ProjectionSkipReasonStale
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/Prompt
 type Prompt struct {
 	Message         Message   `json:"message"`

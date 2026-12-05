@@ -23,6 +23,7 @@ import (
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/pty"
 	"github.com/ijkzen/artemis/internal/question"
+	"github.com/ijkzen/artemis/internal/retention"
 	"github.com/ijkzen/artemis/internal/searchbin"
 	"github.com/ijkzen/artemis/internal/snapshot"
 	"github.com/ijkzen/artemis/internal/state"
@@ -37,9 +38,10 @@ import (
 // shorter deadline.
 const shutdownTimeout = 10 * time.Second
 
-// snapshotGCInterval is how often snapshot retention runs after the startup
-// sweep. Snapshots are on by default with a 50-step / seven-day retention.
-const snapshotGCInterval = time.Hour
+// retentionInterval is how often the storage retention sweep repeats after
+// startup. The storage model bounds sweeps at once per 24 hours rather than a
+// polling loop.
+const retentionInterval = 24 * time.Hour
 
 // discoveryFile is written next to the state database when a TCP listener
 // exists, so the managed desktop child can find its endpoint and pin.
@@ -327,6 +329,27 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	agentOpts.Snapshots = snapshots
 	runtime = agent.New(store, agentOpts)
 
+	// Retention runs once before the listener serves and then on a bounded
+	// timer: stale staging files, expired tool output, unreferenced
+	// attachments and blobs, old backups, and snapshot GC. A failure is
+	// reported but never prevents startup.
+	sweeper, err := retention.New(retention.Options{
+		Dir: dir, Store: store, Snapshots: snapshots, Logger: logger,
+	})
+	if err != nil {
+		logger.Warn("daemon: retention unavailable", "error", err)
+		sweeper = nil
+	} else {
+		sweepCtx, cancel := context.WithTimeout(ctx, retentionSweepTimeout)
+		report, err := sweeper.Sweep(sweepCtx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			logger.Warn("daemon: startup retention sweep", "error", err)
+		} else {
+			logger.Debug("daemon: startup retention sweep", "report", report)
+		}
+	}
+
 	capabilities := []string{
 		protocol.CapabilityAttachments,
 		protocol.CapabilityJobs,
@@ -412,13 +435,12 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	// gap must never find a runtime that is not running. Listener setup has
 	// already succeeded, so a failed start here cannot leave an actor behind.
 	runtime.Start(rootCtx)
-	// Retention sweeps at startup and on a bounded timer, so abandoned
-	// snapshots cannot grow without bound.
-	if snapshots != nil {
-		go sweepSnapshots(rootCtx, snapshots, store, logger)
+	// The startup sweep already ran; the timer repeats it. A crashed write
+	// can leave a temp file behind in a workspace root; remove stale ones
+	// without delaying the listener.
+	if sweeper != nil {
+		go sweepRetention(rootCtx, sweeper, logger)
 	}
-	// A crashed write can leave a temp file behind; remove stale ones without
-	// delaying the listener.
 	go sweepStaleWriteTemps(rootCtx, store, logger)
 
 	if srv.http != nil {

@@ -66,7 +66,10 @@ func migrationsFS() fs.FS {
 
 // migrate applies pending forward-only migrations. A database whose recorded
 // version is above the newest embedded migration is refused before any write.
-func migrate(ctx context.Context, db *sql.DB, fsys fs.FS) (int64, error) {
+// When dataDir is non-empty and migrations are pending, the database is copied
+// to a pre-migration backup first and a marker protects that backup until the
+// migration commits. The shadow projection passes an empty dataDir.
+func migrate(ctx context.Context, db *sql.DB, fsys fs.FS, dataDir string) (int64, error) {
 	provider, err := goose.NewProvider(goose.DialectSQLite3, db, fsys)
 	if err != nil {
 		return 0, fmt.Errorf("state: load migrations: %w", err)
@@ -90,8 +93,28 @@ func migrate(ctx context.Context, db *sql.DB, fsys fs.FS) (int64, error) {
 		return 0, &SchemaTooNewError{Database: current, Supported: maxSupported}
 	}
 
+	backup := ""
+	if dataDir != "" && current > 0 && current < maxSupported {
+		var err error
+		backup, err = backupBeforeMigration(ctx, db, dataDir, current, maxSupported)
+		if err != nil {
+			// Pending migrations are mandatory to back up: a failed schema
+			// change must always be recoverable from a known copy.
+			return 0, err
+		}
+	}
+
 	if _, err := provider.Up(ctx); err != nil {
+		if backup != "" {
+			return 0, fmt.Errorf("state: migrate database: %w (restore the pre-migration backup: %s)", err, backup)
+		}
 		return 0, fmt.Errorf("state: migrate database: %w", err)
+	}
+	if dataDir != "" {
+		// The migration committed. The marker no longer protects the copy,
+		// and retention may now prune old backups.
+		_ = clearPendingMigration(dataDir)
+		_, _ = TrimBackups(dataDir, DefaultBackupRetention)
 	}
 
 	version, err := provider.GetDBVersion(ctx)

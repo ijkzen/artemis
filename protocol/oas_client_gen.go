@@ -583,6 +583,17 @@ type Invoker interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
 	ResizePTY(ctx context.Context, request *ResizePTYRequest, params ResizePTYParams) error
+	// RunProjectionMaintenance invokes runProjectionMaintenance operation.
+	//
+	// Local operator maintenance. A `check` replays each selected session's durable log into a shadow
+	// projection and reports exact drift without writing live data. A `rebuild` performs the same replay
+	// and replaces the drifted projections from the shadow. Both run against the live server under the
+	// state-directory lock, so they are safe while it serves; a session with an active execution is
+	// skipped rather than disturbed. Exactly one of `sessionID` and `all` must be set. Errors:
+	// `400 invalid_body` for an ambiguous target, `404 session_not_found`.
+	//
+	// POST /api/v1/maintenance/projections
+	RunProjectionMaintenance(ctx context.Context, request *ProjectionMaintenanceRequest) (*ProjectionMaintenanceReport, error)
 	// StageRevert invokes stageRevert operation.
 	//
 	// Captures the current files, computes the diff from the target step snapshot, records the plan, and
@@ -5557,6 +5568,94 @@ func (c *Client) sendResizePTY(ctx context.Context, request *ResizePTYRequest, p
 
 	stage = "DecodeResponse"
 	result, err := decodeResizePTYResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// RunProjectionMaintenance invokes runProjectionMaintenance operation.
+//
+// Local operator maintenance. A `check` replays each selected session's durable log into a shadow
+// projection and reports exact drift without writing live data. A `rebuild` performs the same replay
+// and replaces the drifted projections from the shadow. Both run against the live server under the
+// state-directory lock, so they are safe while it serves; a session with an active execution is
+// skipped rather than disturbed. Exactly one of `sessionID` and `all` must be set. Errors:
+// `400 invalid_body` for an ambiguous target, `404 session_not_found`.
+//
+// POST /api/v1/maintenance/projections
+func (c *Client) RunProjectionMaintenance(ctx context.Context, request *ProjectionMaintenanceRequest) (*ProjectionMaintenanceReport, error) {
+	res, err := c.sendRunProjectionMaintenance(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendRunProjectionMaintenance(ctx context.Context, request *ProjectionMaintenanceRequest) (res *ProjectionMaintenanceReport, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("runProjectionMaintenance"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/maintenance/projections"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, RunProjectionMaintenanceOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/maintenance/projections"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeRunProjectionMaintenanceRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeRunProjectionMaintenanceResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

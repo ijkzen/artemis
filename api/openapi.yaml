@@ -1200,6 +1200,34 @@ paths:
                 $ref: "#/components/schemas/EventEnvelope"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/maintenance/projections:
+    post:
+      operationId: runProjectionMaintenance
+      summary: Check or rebuild session projections
+      description: |
+        Local operator maintenance. A `check` replays each selected session's
+        durable log into a shadow projection and reports exact drift without
+        writing live data. A `rebuild` performs the same replay and replaces
+        the drifted projections from the shadow. Both run against the live
+        server under the state-directory lock, so they are safe while it
+        serves; a session with an active execution is skipped rather than
+        disturbed. Exactly one of `sessionID` and `all` must be set. Errors:
+        `400 invalid_body` for an ambiguous target, `404 session_not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProjectionMaintenanceRequest"
+      responses:
+        "200":
+          description: The structured maintenance report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectionMaintenanceReport"
+        default:
+          $ref: "#/components/responses/Error"
 components:
   parameters:
     Cursor:
@@ -2697,3 +2725,108 @@ components:
         wsPath:
           type: string
           description: The WebSocket path, including the token query parameter.
+
+    ProjectionMaintenanceRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - mode
+      properties:
+        mode:
+          type: string
+          enum:
+            - check
+            - rebuild
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        all:
+          type: boolean
+          description: Select every session. It is exclusive with sessionID.
+    ProjectionDrift:
+      type: object
+      additionalProperties: true
+      required:
+        - sessionID
+        - table
+        - key
+        - kind
+      properties:
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        table:
+          type: string
+        key:
+          type: string
+        field:
+          type: string
+          description: Empty for a whole-row difference.
+        kind:
+          type: string
+          enum:
+            - missing
+            - unexpected
+            - changed
+        liveValue:
+          type: string
+        rebuiltValue:
+          type: string
+    ProjectionSkip:
+      type: object
+      additionalProperties: true
+      required:
+        - sessionID
+        - reason
+      properties:
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        reason:
+          type: string
+          enum:
+            - session_busy
+            - stale
+    ProjectionFailure:
+      type: object
+      additionalProperties: true
+      required:
+        - sessionID
+        - error
+      properties:
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        error:
+          type: string
+    ProjectionMaintenanceReport:
+      type: object
+      additionalProperties: true
+      required:
+        - mode
+        - sessions
+        - drift
+        - repaired
+        - clean
+      properties:
+        mode:
+          type: string
+          enum:
+            - check
+            - rebuild
+        sessions:
+          type: integer
+          format: int64
+        drift:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectionDrift"
+        repaired:
+          type: integer
+          format: int64
+        skipped:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectionSkip"
+        failures:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectionFailure"
+        clean:
+          type: boolean

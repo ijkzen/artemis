@@ -20,6 +20,9 @@ var (
 	rn25AllowedHeaders = map[string]string{
 		"GET": "Accept",
 	}
+	rn54AllowedHeaders = map[string]string{
+		"POST": "Content-Type",
+	}
 	rn27AllowedHeaders = map[string]string{
 		"PATCH": "Content-Type",
 	}
@@ -47,7 +50,7 @@ var (
 	rn14AllowedHeaders = map[string]string{
 		"POST": "Content-Type",
 	}
-	rn55AllowedHeaders = map[string]string{
+	rn56AllowedHeaders = map[string]string{
 		"POST": "Content-Type",
 	}
 	rn21AllowedHeaders = map[string]string{
@@ -242,6 +245,31 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 								allowedMethods: "GET",
 								allowedHeaders: nil,
 								acceptPost:     "",
+								acceptPatch:    "",
+							})
+						}
+
+						return
+					}
+
+				case 'm': // Prefix: "maintenance/projections"
+
+					if l := len("maintenance/projections"); len(elem) >= l && elem[0:l] == "maintenance/projections" {
+						elem = elem[l:]
+					} else {
+						break
+					}
+
+					if len(elem) == 0 {
+						// Leaf node.
+						switch r.Method {
+						case "POST":
+							s.handleRunProjectionMaintenanceRequest([0]string{}, elemIsEscaped, w, r)
+						default:
+							s.notAllowed(w, r, notAllowedParams{
+								allowedMethods: "POST",
+								allowedHeaders: rn54AllowedHeaders,
+								acceptPost:     "application/json",
 								acceptPatch:    "",
 							})
 						}
@@ -965,7 +993,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 											default:
 												s.notAllowed(w, r, notAllowedParams{
 													allowedMethods: "POST",
-													allowedHeaders: rn55AllowedHeaders,
+													allowedHeaders: rn56AllowedHeaders,
 													acceptPost:     "application/json",
 													acceptPatch:    "",
 												})
@@ -1584,6 +1612,31 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 							r.operationID = "getEvents"
 							r.operationGroup = ""
 							r.pathPattern = "/api/v1/events"
+							r.args = args
+							r.count = 0
+							return r, true
+						default:
+							return
+						}
+					}
+
+				case 'm': // Prefix: "maintenance/projections"
+
+					if l := len("maintenance/projections"); len(elem) >= l && elem[0:l] == "maintenance/projections" {
+						elem = elem[l:]
+					} else {
+						break
+					}
+
+					if len(elem) == 0 {
+						// Leaf node.
+						switch method {
+						case "POST":
+							r.name = RunProjectionMaintenanceOperation
+							r.summary = "Check or rebuild session projections"
+							r.operationID = "runProjectionMaintenance"
+							r.operationGroup = ""
+							r.pathPattern = "/api/v1/maintenance/projections"
 							r.args = args
 							r.count = 0
 							return r, true

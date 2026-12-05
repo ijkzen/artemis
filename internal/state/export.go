@@ -12,6 +12,7 @@ import (
 	"io"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/ijkzen/artemis/internal/version"
@@ -220,21 +221,29 @@ type ExportPlan struct {
 	sessions    []exportSessionPlan
 	attachments []ExportAttachment
 	exportedAt  int64
+	releaseOnce sync.Once
+	release     func()
 }
 
 // PrepareExport checks that the session tree is idle and builds the archive
 // plan. A missing session returns ErrNotFound, a busy one ErrSessionBusy, and
 // a tree whose raw contents already exceed MaxExportBytes ErrExportTooLarge.
 func (s *Store) PrepareExport(ctx context.Context, sessionID string, includeChildren bool) (*ExportPlan, error) {
+	// Hold the blob lease for the whole archive: retention may not remove an
+	// attachment or blob while an export is reading it.
+	s.blobMu.RLock()
 	tx, err := s.Read.BeginTx(ctx, nil)
 	if err != nil {
+		s.blobMu.RUnlock()
 		return nil, fmt.Errorf("state: begin export: %w", err)
 	}
 	plan, err := s.prepareExport(ctx, tx, sessionID, includeChildren)
 	if err != nil {
 		_ = tx.Rollback()
+		s.blobMu.RUnlock()
 		return nil, err
 	}
+	plan.release = s.blobMu.RUnlock
 	return plan, nil
 }
 
@@ -467,7 +476,16 @@ func exportAttachment(attachment Attachment) ExportAttachment {
 
 // Close releases the export read transaction.
 func (p *ExportPlan) Close() error {
-	if p == nil || p.tx == nil {
+	if p == nil {
+		return nil
+	}
+	p.releaseOnce.Do(func() {
+		if p.release != nil {
+			p.release()
+			p.release = nil
+		}
+	})
+	if p.tx == nil {
 		return nil
 	}
 	err := p.tx.Rollback()

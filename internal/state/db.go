@@ -30,9 +30,12 @@ type Store struct {
 	// SchemaVersion is the migration version applied at open.
 	SchemaVersion int64
 
-	broker    *broker
-	lock      *Lock
-	writeMu   sync.Mutex
+	broker  *broker
+	lock    *Lock
+	writeMu sync.Mutex
+	// blobMu holds retention off an upload, download, or export that is
+	// using blob bytes. A sweep takes the write side.
+	blobMu    sync.RWMutex
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -69,7 +72,14 @@ func openWithMigrations(ctx context.Context, dir string, migrations fs.FS) (_ *S
 		}
 	}()
 
-	version, err := migrate(ctx, db, migrations)
+	if err := quickCheck(ctx, db); err != nil {
+		newest := NewestBackup(abs)
+		if newest != "" {
+			return nil, fmt.Errorf("state: database integrity check failed: %w; newest backup: %s", err, newest)
+		}
+		return nil, fmt.Errorf("state: database integrity check failed: %w", err)
+	}
+	version, err := migrate(ctx, db, migrations, abs)
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +151,34 @@ func (s *Store) CloseContext(ctx context.Context) error {
 		s.closeErr = errors.Join(errs...)
 	})
 	return s.closeErr
+}
+
+// quickCheck runs SQLite's fast integrity check. A failure refuses startup
+// rather than letting the server write to a damaged database.
+func quickCheck(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, "PRAGMA quick_check")
+	if err != nil {
+		return fmt.Errorf("state: run quick_check: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var results []string
+	for rows.Next() {
+		var result string
+		if err := rows.Scan(&result); err != nil {
+			return fmt.Errorf("state: read quick_check: %w", err)
+		}
+		results = append(results, result)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("state: read quick_check: %w", err)
+	}
+	if len(results) == 1 && results[0] == "ok" {
+		return nil
+	}
+	if len(results) == 0 {
+		return errors.New("state: quick_check returned no result")
+	}
+	return fmt.Errorf("state: quick_check reported %s", strings.Join(results, "; "))
 }
 
 func openWriter(ctx context.Context, path string) (*sql.DB, error) {
