@@ -12,6 +12,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
+	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/pty"
@@ -51,6 +52,9 @@ type Handler struct {
 	// searchBinDir and shellPath configure the environment of a new PTY.
 	searchBinDir string
 	shellPath    string
+	// credentials stores provider and MCP credentials outside the database.
+	// Nil reports the credential endpoints as unavailable.
+	credentials *credential.Store
 }
 
 // HandlerOption configures optional handler services.
@@ -85,6 +89,12 @@ func WithQuestions(broker *question.Broker) HandlerOption {
 // WithWorktrees attaches the Git worktree manager.
 func WithWorktrees(manager *worktree.Manager) HandlerOption {
 	return func(h *Handler) { h.worktrees = manager }
+}
+
+// WithCredentials attaches the credential store. Without it the credential
+// endpoints report the store as unavailable and never accept a value.
+func WithCredentials(store *credential.Store) HandlerOption {
+	return func(h *Handler) { h.credentials = store }
 }
 
 // NewHandler returns the API handler serving meta from GET /meta, sessions

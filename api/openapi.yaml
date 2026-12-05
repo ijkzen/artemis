@@ -977,6 +977,55 @@ paths:
           description: The rule is deleted.
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/credentials/{scope}/{id}:
+    parameters:
+      - $ref: "#/components/parameters/CredentialScopeParam"
+      - $ref: "#/components/parameters/CredentialIDParam"
+    get:
+      operationId: getCredential
+      summary: Check whether a credential is configured
+      description: |
+        Returns the credential's reference and never its value. No endpoint
+        returns a credential value. Errors: `404 credential_not_found`,
+        `503 secret_store_unavailable`.
+      responses:
+        "200":
+          description: The credential exists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CredentialRef"
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      operationId: putCredential
+      summary: Store a credential (write-only)
+      description: |
+        Stores or replaces the credential's value. The value is accepted but
+        never echoed in the response, logged, persisted in the database, or
+        returned by a later read. Errors: `400 invalid_body`,
+        `503 secret_store_unavailable`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CredentialWriteRequest"
+      responses:
+        "204":
+          description: The credential is stored.
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteCredential
+      summary: Delete a credential
+      description: |
+        Errors: `404 credential_not_found`, `503 secret_store_unavailable`.
+      responses:
+        "204":
+          description: The credential is deleted.
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/sessions/{id}/jobs:
     parameters:
       - $ref: "#/components/parameters/SessionID"
@@ -1280,6 +1329,21 @@ components:
       description: The `pty_` PTY ID.
       schema:
         $ref: "#/components/schemas/ID"
+    CredentialScopeParam:
+      name: scope
+      in: path
+      required: true
+      description: The credential namespace.
+      schema:
+        $ref: "#/components/schemas/CredentialScope"
+    CredentialIDParam:
+      name: id
+      in: path
+      required: true
+      description: The provider or MCP server identifier.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
   responses:
     Error:
       description: Error envelope.
@@ -2451,6 +2515,44 @@ components:
         resource:
           type: string
           minLength: 1
+    CredentialScope:
+      type: string
+      description: |
+        The credential namespace: a provider credential or an MCP server
+        credential. Both are global: project configuration can never write
+        one.
+      enum:
+        - providers
+        - mcp
+    CredentialRef:
+      type: object
+      additionalProperties: true
+      required:
+        - scope
+        - id
+        - name
+      properties:
+        scope:
+          $ref: "#/components/schemas/CredentialScope"
+        id:
+          type: string
+          description: The provider or MCP server identifier.
+        name:
+          type: string
+          description: The store name, such as `providers/openai`.
+    CredentialWriteRequest:
+      type: object
+      required:
+        - value
+      properties:
+        value:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 2048
+          description: |
+            The secret value. It is never echoed, logged, persisted in the
+            database, or returned by a later read.
     JobStatus:
       type: string
       description: |

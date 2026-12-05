@@ -184,6 +184,15 @@ func (UnimplementedHandler) DeleteAttachment(ctx context.Context, params DeleteA
 	return ht.ErrNotImplemented
 }
 
+// DeleteCredential implements deleteCredential operation.
+//
+// Errors: `404 credential_not_found`, `503 secret_store_unavailable`.
+//
+// DELETE /api/v1/credentials/{scope}/{id}
+func (UnimplementedHandler) DeleteCredential(ctx context.Context, params DeleteCredentialParams) error {
+	return ht.ErrNotImplemented
+}
+
 // DeletePTY implements deletePTY operation.
 //
 // Terminates the PTY's process group and ends any attached socket with close code `1000`. Errors:
@@ -279,6 +288,16 @@ func (UnimplementedHandler) ForkSession(ctx context.Context, params ForkSessionP
 //
 // GET /api/v1/attachments/{id}
 func (UnimplementedHandler) GetAttachment(ctx context.Context, params GetAttachmentParams) (r GetAttachmentRes, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// GetCredential implements getCredential operation.
+//
+// Returns the credential's reference and never its value. No endpoint returns a credential value.
+// Errors: `404 credential_not_found`, `503 secret_store_unavailable`.
+//
+// GET /api/v1/credentials/{scope}/{id}
+func (UnimplementedHandler) GetCredential(ctx context.Context, params GetCredentialParams) (r *CredentialRef, _ error) {
 	return r, ht.ErrNotImplemented
 }
 
@@ -497,6 +516,17 @@ func (UnimplementedHandler) ListWorktrees(ctx context.Context, params ListWorktr
 // POST /api/v1/sessions/{id}/move
 func (UnimplementedHandler) MoveSession(ctx context.Context, req *MoveSessionRequest, params MoveSessionParams) (r *Session, _ error) {
 	return r, ht.ErrNotImplemented
+}
+
+// PutCredential implements putCredential operation.
+//
+// Stores or replaces the credential's value. The value is accepted but never echoed in the response,
+// logged, persisted in the database, or returned by a later read. Errors: `400 invalid_body`,
+// `503 secret_store_unavailable`.
+//
+// PUT /api/v1/credentials/{scope}/{id}
+func (UnimplementedHandler) PutCredential(ctx context.Context, req *CredentialWriteRequest, params PutCredentialParams) error {
+	return ht.ErrNotImplemented
 }
 
 // ReplyPermission implements replyPermission operation.

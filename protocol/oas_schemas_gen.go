@@ -680,8 +680,133 @@ func (s *CreateWorktreeRequest) SetBase(val OptString) {
 	s.Base = val
 }
 
+// Ref: #/components/schemas/CredentialRef
+type CredentialRef struct {
+	Scope CredentialScope `json:"scope"`
+	// The provider or MCP server identifier.
+	ID string `json:"id"`
+	// The store name, such as `providers/openai`.
+	Name            string `json:"name"`
+	AdditionalProps CredentialRefAdditional
+}
+
+// GetScope returns the value of Scope.
+func (s *CredentialRef) GetScope() CredentialScope {
+	return s.Scope
+}
+
+// GetID returns the value of ID.
+func (s *CredentialRef) GetID() string {
+	return s.ID
+}
+
+// GetName returns the value of Name.
+func (s *CredentialRef) GetName() string {
+	return s.Name
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CredentialRef) GetAdditionalProps() CredentialRefAdditional {
+	return s.AdditionalProps
+}
+
+// SetScope sets the value of Scope.
+func (s *CredentialRef) SetScope(val CredentialScope) {
+	s.Scope = val
+}
+
+// SetID sets the value of ID.
+func (s *CredentialRef) SetID(val string) {
+	s.ID = val
+}
+
+// SetName sets the value of Name.
+func (s *CredentialRef) SetName(val string) {
+	s.Name = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CredentialRef) SetAdditionalProps(val CredentialRefAdditional) {
+	s.AdditionalProps = val
+}
+
+type CredentialRefAdditional map[string]jx.Raw
+
+func (s *CredentialRefAdditional) init() CredentialRefAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The credential namespace: a provider credential or an MCP server credential. Both are global:
+// project configuration can never write one.
+// Ref: #/components/schemas/CredentialScope
+type CredentialScope string
+
+const (
+	CredentialScopeProviders CredentialScope = "providers"
+	CredentialScopeMcp       CredentialScope = "mcp"
+)
+
+// AllValues returns all CredentialScope values.
+func (CredentialScope) AllValues() []CredentialScope {
+	return []CredentialScope{
+		CredentialScopeProviders,
+		CredentialScopeMcp,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CredentialScope) MarshalText() ([]byte, error) {
+	switch s {
+	case CredentialScopeProviders:
+		return []byte(s), nil
+	case CredentialScopeMcp:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CredentialScope) UnmarshalText(data []byte) error {
+	switch CredentialScope(data) {
+	case CredentialScopeProviders:
+		*s = CredentialScopeProviders
+		return nil
+	case CredentialScopeMcp:
+		*s = CredentialScopeMcp
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/CredentialWriteRequest
+type CredentialWriteRequest struct {
+	// The secret value. It is never echoed, logged, persisted in the database, or returned by a later
+	// read.
+	Value string `json:"value"`
+}
+
+// GetValue returns the value of Value.
+func (s *CredentialWriteRequest) GetValue() string {
+	return s.Value
+}
+
+// SetValue sets the value of Value.
+func (s *CredentialWriteRequest) SetValue(val string) {
+	s.Value = val
+}
+
 // DeleteAttachmentNoContent is response for DeleteAttachment operation.
 type DeleteAttachmentNoContent struct{}
+
+// DeleteCredentialNoContent is response for DeleteCredential operation.
+type DeleteCredentialNoContent struct{}
 
 // DeletePTYNoContent is response for DeletePTY operation.
 type DeletePTYNoContent struct{}
@@ -5833,6 +5958,9 @@ func (s *PromptRequest) SetDelivery(val OptInboxDelivery) {
 func (s *PromptRequest) SetAttachments(val []AttachmentRef) {
 	s.Attachments = val
 }
+
+// PutCredentialNoContent is response for PutCredential operation.
+type PutCredentialNoContent struct{}
 
 // Ref: #/components/schemas/Question
 type Question struct {

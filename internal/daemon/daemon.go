@@ -18,6 +18,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/auth"
+	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/media"
 	"github.com/ijkzen/artemis/internal/permission"
@@ -109,6 +110,10 @@ type Options struct {
 	// QuestionTimeout bounds how long a question waits for an answer. Zero
 	// disables the timeout until configuration loading lands.
 	QuestionTimeout time.Duration
+	// Credentials is the credential store. Nil opens the default store: the OS
+	// keychain, or an age file when the keychain is unavailable and a
+	// passphrase source is configured. Tests inject a file-backed store here.
+	Credentials *credential.Store
 }
 
 // Server is one running daemon instance.
@@ -173,6 +178,25 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	identity, err := tlsutil.LoadOrCreate(dir, listenHosts(opts.Listen))
 	if err != nil {
 		return nil, err
+	}
+
+	// Credentials live outside the database. The default store is the OS
+	// keychain; when it is unavailable the age file is used only if a
+	// passphrase source is configured. An unusable store never stops the
+	// server: the credential endpoints report it as unavailable instead.
+	credentials := opts.Credentials
+	if credentials == nil {
+		credentials, err = credential.New(ctx, credential.Options{
+			Path:   filepath.Join(dir, "credentials.age"),
+			Logger: logger,
+		})
+		if err != nil {
+			logger.Warn("daemon: credential store unavailable", "error", err)
+			credentials = nil
+		}
+	}
+	if credentials != nil {
+		logger.Info("daemon: credential store ready", "backend", credentials.Backend())
 	}
 
 	// Reconcile facts left open by a previous process before serving. This
@@ -364,9 +388,12 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	if worktrees != nil {
 		capabilities = append(capabilities, protocol.CapabilityWorktrees)
 	}
+	if credentials != nil {
+		capabilities = append(capabilities, protocol.CapabilityCredentials)
+	}
 	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
 		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
-		WithQuestions(questions), WithWorktrees(worktrees)))
+		WithQuestions(questions), WithWorktrees(worktrees), WithCredentials(credentials)))
 	if err != nil {
 		return nil, fmt.Errorf("daemon: build API handler: %w", err)
 	}

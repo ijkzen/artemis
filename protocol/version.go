@@ -33,6 +33,7 @@ const (
 	CapabilityPTY            = "pty"
 	CapabilitySessionExport  = "sessionExport"
 	CapabilitySessionImport  = "sessionImport"
+	CapabilityCredentials    = "credentials"
 	CapabilityMultiWorkspace = "multiWorkspace"
 	CapabilityRelay          = "relay"
 )

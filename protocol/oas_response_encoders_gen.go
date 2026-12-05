@@ -193,6 +193,12 @@ func encodeDeleteAttachmentResponse(response *DeleteAttachmentNoContent, w http.
 	return nil
 }
 
+func encodeDeleteCredentialResponse(response *DeleteCredentialNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
 func encodeDeletePTYResponse(response *DeletePTYNoContent, w http.ResponseWriter, span trace.Span) error {
 	w.WriteHeader(204)
 
@@ -670,6 +676,19 @@ func encodeGetAttachmentResponse(response GetAttachmentRes, w http.ResponseWrite
 	}
 }
 
+func encodeGetCredentialResponse(response *CredentialRef, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodeGetEventsResponse(ctx context.Context, response *GetEventsOK, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "text/event-stream")
 	// Event stream must not be cached, otherwise events may be delayed.
@@ -981,6 +1000,12 @@ func encodeMoveSessionResponse(response *Session, w http.ResponseWriter, span tr
 	if _, err := e.WriteTo(w); err != nil {
 		return errors.Wrap(err, "write")
 	}
+
+	return nil
+}
+
+func encodePutCredentialResponse(response *PutCredentialNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
 
 	return nil
 }

@@ -320,6 +320,12 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/attachments/{id}
 	DeleteAttachment(ctx context.Context, params DeleteAttachmentParams) error
+	// DeleteCredential invokes deleteCredential operation.
+	//
+	// Errors: `404 credential_not_found`, `503 secret_store_unavailable`.
+	//
+	// DELETE /api/v1/credentials/{scope}/{id}
+	DeleteCredential(ctx context.Context, params DeleteCredentialParams) error
 	// DeletePTY invokes deletePTY operation.
 	//
 	// Terminates the PTY's process group and ends any attached socket with close code `1000`. Errors:
@@ -394,6 +400,13 @@ type Invoker interface {
 	//
 	// GET /api/v1/attachments/{id}
 	GetAttachment(ctx context.Context, params GetAttachmentParams) (GetAttachmentRes, error)
+	// GetCredential invokes getCredential operation.
+	//
+	// Returns the credential's reference and never its value. No endpoint returns a credential value.
+	// Errors: `404 credential_not_found`, `503 secret_store_unavailable`.
+	//
+	// GET /api/v1/credentials/{scope}/{id}
+	GetCredential(ctx context.Context, params GetCredentialParams) (*CredentialRef, error)
 	// GetEvents invokes getEvents operation.
 	//
 	// A Server-Sent Events stream of every event the server publishes while the connection is open, across
@@ -551,6 +564,14 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/move
 	MoveSession(ctx context.Context, request *MoveSessionRequest, params MoveSessionParams) (*Session, error)
+	// PutCredential invokes putCredential operation.
+	//
+	// Stores or replaces the credential's value. The value is accepted but never echoed in the response,
+	// logged, persisted in the database, or returned by a later read. Errors: `400 invalid_body`,
+	// `503 secret_store_unavailable`.
+	//
+	// PUT /api/v1/credentials/{scope}/{id}
+	PutCredential(ctx context.Context, request *CredentialWriteRequest, params PutCredentialParams) error
 	// ReplyPermission invokes replyPermission operation.
 	//
 	// Answers a pending request with `once`, `always`, or `reject`. The first valid reply wins and is
@@ -1998,6 +2019,123 @@ func (c *Client) sendDeleteAttachment(ctx context.Context, params DeleteAttachme
 	return result, nil
 }
 
+// DeleteCredential invokes deleteCredential operation.
+//
+// Errors: `404 credential_not_found`, `503 secret_store_unavailable`.
+//
+// DELETE /api/v1/credentials/{scope}/{id}
+func (c *Client) DeleteCredential(ctx context.Context, params DeleteCredentialParams) error {
+	_, err := c.sendDeleteCredential(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteCredential(ctx context.Context, params DeleteCredentialParams) (res *DeleteCredentialNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deleteCredential"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/credentials/{scope}/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeleteCredentialOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/credentials/"
+	{
+		// Encode "scope" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "scope",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(string(params.Scope)))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeleteCredentialResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // DeletePTY invokes deletePTY operation.
 //
 // Terminates the PTY's process group and ends any attached socket with close code `1000`. Errors:
@@ -2905,6 +3043,124 @@ func (c *Client) sendGetAttachment(ctx context.Context, params GetAttachmentPara
 
 	stage = "DecodeResponse"
 	result, err := decodeGetAttachmentResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetCredential invokes getCredential operation.
+//
+// Returns the credential's reference and never its value. No endpoint returns a credential value.
+// Errors: `404 credential_not_found`, `503 secret_store_unavailable`.
+//
+// GET /api/v1/credentials/{scope}/{id}
+func (c *Client) GetCredential(ctx context.Context, params GetCredentialParams) (*CredentialRef, error) {
+	res, err := c.sendGetCredential(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetCredential(ctx context.Context, params GetCredentialParams) (res *CredentialRef, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getCredential"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/credentials/{scope}/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetCredentialOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/credentials/"
+	{
+		// Encode "scope" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "scope",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(string(params.Scope)))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetCredentialResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -5173,6 +5429,128 @@ func (c *Client) sendMoveSession(ctx context.Context, request *MoveSessionReques
 
 	stage = "DecodeResponse"
 	result, err := decodeMoveSessionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// PutCredential invokes putCredential operation.
+//
+// Stores or replaces the credential's value. The value is accepted but never echoed in the response,
+// logged, persisted in the database, or returned by a later read. Errors: `400 invalid_body`,
+// `503 secret_store_unavailable`.
+//
+// PUT /api/v1/credentials/{scope}/{id}
+func (c *Client) PutCredential(ctx context.Context, request *CredentialWriteRequest, params PutCredentialParams) error {
+	_, err := c.sendPutCredential(ctx, request, params)
+	return err
+}
+
+func (c *Client) sendPutCredential(ctx context.Context, request *CredentialWriteRequest, params PutCredentialParams) (res *PutCredentialNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("putCredential"),
+		semconv.HTTPRequestMethodKey.String("PUT"),
+		semconv.URLTemplateKey.String("/api/v1/credentials/{scope}/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, PutCredentialOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/credentials/"
+	{
+		// Encode "scope" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "scope",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(string(params.Scope)))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PUT", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodePutCredentialRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodePutCredentialResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
