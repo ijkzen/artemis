@@ -76,6 +76,11 @@ const (
 	// todo tool call. It is durable: the todo projection is rebuilt from it.
 	EventTodoUpdated = "session.todo.updated"
 
+	// EventSessionSkillActivated records one durable skill activation. The
+	// active-skill projection is rebuilt from it, and a revert truncates the
+	// activations after its boundary.
+	EventSessionSkillActivated = "session.skill.activated"
+
 	// EventSessionCompacted replaces the earlier conversation with a durable
 	// summary for every later model request. The event log keeps the full
 	// history; the projection names the summary and the message the kept
@@ -418,6 +423,14 @@ type TodoUpdatedData struct {
 	Todos []TodoItemData `json:"todos"`
 }
 
+// SessionSkillActivatedData is the payload of session.skill.activated.
+// SkillID names the activated skill. The body and base directory land with
+// skill loading (#50); the projection only needs the identity and the event's
+// sequence.
+type SessionSkillActivatedData struct {
+	SkillID string `json:"skillID"`
+}
+
 // SessionCompactedData is the payload of session.compacted. Summary replaces
 // every message before FirstKeptMessageID; later model requests start from the
 // summary and the messages from FirstKeptMessageID onward. FirstKeptMessageID
@@ -540,6 +553,7 @@ func (*QuestionAskedData) eventData()          {}
 func (*QuestionRepliedData) eventData()        {}
 func (*QuestionCancelledData) eventData()      {}
 func (*TodoUpdatedData) eventData()            {}
+func (*SessionSkillActivatedData) eventData()  {}
 func (*SessionCompactedData) eventData()       {}
 func (*SessionRevertCommittedData) eventData() {}
 func (*SessionRevertClearedData) eventData()   {}
@@ -586,6 +600,7 @@ var latestVersions = map[string]int64{
 	EventQuestionReplied:        EventVersion1,
 	EventQuestionCancelled:      EventVersion1,
 	EventTodoUpdated:            EventVersion1,
+	EventSessionSkillActivated:  EventVersion1,
 	EventSessionCompacted:       EventVersion1,
 	EventSessionRevertCommitted: EventVersion1,
 	EventSessionRevertCleared:   EventVersion1,
@@ -663,6 +678,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &QuestionCancelledData{}
 	case EventTodoUpdated:
 		target = &TodoUpdatedData{}
+	case EventSessionSkillActivated:
+		target = &SessionSkillActivatedData{}
 	case EventSessionCompacted:
 		target = &SessionCompactedData{}
 	case EventSessionRevertCommitted:

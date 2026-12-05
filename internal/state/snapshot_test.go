@@ -129,6 +129,10 @@ func TestRevertCommitTruncatesMessagesInboxAndTodosAtTheBoundary(t *testing.T) {
 	if _, _, err := store.ReplaceTodos(ctx, session.ID, []todo.Input{{Content: "keep the boundary todo", Status: todo.Pending}}); err != nil {
 		t.Fatalf("ReplaceTodos: %v", err)
 	}
+	if _, err := store.AppendBatch(ctx, session.ID, eventInput(t, protocol.EventSessionSkillActivated,
+		&protocol.SessionSkillActivatedData{SkillID: "skill_keep"})); err != nil {
+		t.Fatalf("activate skill_keep: %v", err)
+	}
 
 	// The boundary keeps the first user and assistant message.
 	boundary, err := store.ListMessages(ctx, session.ID)
@@ -155,6 +159,10 @@ func TestRevertCommitTruncatesMessagesInboxAndTodosAtTheBoundary(t *testing.T) {
 	}
 	if _, _, err := store.ReplaceTodos(ctx, session.ID, []todo.Input{{Content: "later todo", Status: todo.Pending}}); err != nil {
 		t.Fatalf("ReplaceTodos: %v", err)
+	}
+	if _, err := store.AppendBatch(ctx, session.ID, eventInput(t, protocol.EventSessionSkillActivated,
+		&protocol.SessionSkillActivatedData{SkillID: "skill_drop"})); err != nil {
+		t.Fatalf("activate skill_drop: %v", err)
 	}
 	// A step beyond the boundary records its own snapshots; the commit must
 	// drop their rows so they are no longer revert targets.
@@ -237,6 +245,13 @@ func TestRevertCommitTruncatesMessagesInboxAndTodosAtTheBoundary(t *testing.T) {
 	}
 	if _, err := store.GetSnapshot(ctx, eventSnapshotID(t, postBoundary)); !errors.Is(err, state.ErrNotFound) {
 		t.Errorf("post-boundary snapshot after commit = %v, want it removed", err)
+	}
+	skills, err := store.ListSessionSkills(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ListSessionSkills: %v", err)
+	}
+	if len(skills) != 1 || skills[0].SkillID != "skill_keep" {
+		t.Errorf("skills after commit = %+v, want only skill_keep", skills)
 	}
 	if _, err := store.GetSnapshot(ctx, staged.SnapshotID); err != nil {
 		t.Errorf("boundary snapshot after commit = %v, want it kept", err)

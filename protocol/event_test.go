@@ -228,6 +228,11 @@ func TestDecodeEventDataConversationEvents(t *testing.T) {
 			want:      &protocol.SessionRevertClearedData{SnapshotID: "snp_0192f3a0-7b1c-7d2e-8f3a-123456789ab0"},
 		},
 		{
+			eventType: protocol.EventSessionSkillActivated,
+			data:      `{"skillID":"review","futureField":true}`,
+			want:      &protocol.SessionSkillActivatedData{SkillID: "review"},
+		},
+		{
 			eventType: protocol.EventSessionCompacted,
 			data: `{"compactionID":"cmp_0192f3a0-7b1c-7d2e-8f3a-123456789abf",` +
 				`"agent":"compaction","trigger":"manual","summary":"## Objective\nShip.",` +

@@ -411,31 +411,32 @@ func (m *Manager) GC(ctx context.Context, store *state.Store) error {
 }
 
 // retentionKeep decides which snapshot rows survive. The newest steps stay by
-// step number; anything younger than age stays; a staged revert pins its target
-// and original.
+// their session-wide StepOrd — Step itself restarts at 1 for every execution —
+// anything younger than age stays, and a staged revert pins its target and
+// original.
 func retentionKeep(entries []state.SnapshotEntry, now time.Time, steps int, age time.Duration, pinned map[string]bool) map[string]bool {
 	keep := make(map[string]bool, len(entries))
 	cutoff := map[string]int64{}
 	if steps > 0 {
-		bySession := map[string][]int64{}
+		bySession := map[string]map[int64]bool{}
 		for _, entry := range entries {
-			bySession[entry.SessionID] = append(bySession[entry.SessionID], entry.Step)
-		}
-		for sessionID, all := range bySession {
-			sort.Slice(all, func(i, j int) bool { return all[i] > all[j] })
-			distinct := 0
-			last := int64(-1)
-			for _, step := range all {
-				if step == last {
-					continue
-				}
-				distinct++
-				last = step
-				if distinct == steps {
-					break
-				}
+			if entry.StepOrd <= 0 {
+				continue
 			}
-			cutoff[sessionID] = last
+			if bySession[entry.SessionID] == nil {
+				bySession[entry.SessionID] = map[int64]bool{}
+			}
+			bySession[entry.SessionID][entry.StepOrd] = true
+		}
+		for sessionID, ords := range bySession {
+			all := make([]int64, 0, len(ords))
+			for ord := range ords {
+				all = append(all, ord)
+			}
+			sort.Slice(all, func(i, j int) bool { return all[i] > all[j] })
+			// Keep the newest step groups; a session with fewer keeps all.
+			// Both snapshots of a kept step share its ordinal and survive.
+			cutoff[sessionID] = all[min(steps, len(all))-1]
 		}
 	}
 	for _, entry := range entries {
@@ -444,7 +445,7 @@ func retentionKeep(entries []state.SnapshotEntry, now time.Time, steps int, age 
 			keep[entry.ID] = true
 		case age > 0 && now.Sub(time.UnixMilli(entry.CreatedMs)) < age:
 			keep[entry.ID] = true
-		case steps > 0 && entry.Step >= cutoff[entry.SessionID]:
+		case steps > 0 && entry.StepOrd > 0 && entry.StepOrd >= cutoff[entry.SessionID]:
 			keep[entry.ID] = true
 		}
 	}

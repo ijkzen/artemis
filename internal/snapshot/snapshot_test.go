@@ -344,6 +344,100 @@ func TestGCDefaultRetentionKeepsTheNewestFiftySteps(t *testing.T) {
 	}
 }
 
+func TestGCRetentionCountsStepsAcrossExecutions(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	repo := initGitRepo(t)
+	writeFile(t, repo, "tracked.txt", "first\n")
+
+	manager, err := snapshot.New(snapshot.Options{
+		Dir:          t.TempDir(),
+		RetentionAge: -1, // isolate step-based retention
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	store, err := state.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	workspace, err := store.RegisterWorkspace(ctx, repo)
+	if err != nil {
+		t.Fatalf("RegisterWorkspace: %v", err)
+	}
+	session, err := store.CreateSession(ctx, workspace.ID, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	artifact, err := manager.Capture(ctx, workspace.ID, repo)
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+
+	// Sixty executions, each running two steps. Step numbers restart at 1 for
+	// every execution, exactly as the runtime numbers them; only the session
+	// wide step ordinal can order these snapshots.
+	var ids []string
+	for execution := 0; execution < 60; execution++ {
+		for step := int64(1); step <= 2; step++ {
+			for _, kind := range []string{state.SnapshotKindStepStart, state.SnapshotKindStepEnd} {
+				id := protocol.NewID(protocol.PrefixSnapshot)
+				if err := store.RecordSnapshot(ctx, state.Snapshot{
+					ID:        id,
+					SessionID: session.ID,
+					Step:      step,
+					Kind:      kind,
+					TreeID:    artifact.TreeID,
+				}); err != nil {
+					t.Fatalf("RecordSnapshot: %v", err)
+				}
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) != 240 {
+		t.Fatalf("recorded %d snapshots, want 240", len(ids))
+	}
+	if err := manager.GC(ctx, store); err != nil {
+		t.Fatalf("GC: %v", err)
+	}
+	// The newest 50 steps are the last 25 executions, two steps and two
+	// snapshots each: rows 140..239.
+	for index, id := range ids {
+		_, err := store.GetSnapshot(ctx, id)
+		switch {
+		case index < 140 && !errors.Is(err, state.ErrNotFound):
+			t.Errorf("old snapshot %d (execution %d) survived GC (%v)", index, index/4, err)
+		case index >= 140 && err != nil:
+			t.Errorf("newest snapshot %d (execution %d) was pruned: %v", index, index/4, err)
+		}
+	}
+	retained, err := store.ListSnapshots(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ListSnapshots: %v", err)
+	}
+	if len(retained) != 100 {
+		t.Errorf("retained %d snapshots, want 100 (50 steps with start and end)", len(retained))
+	}
+	groups := map[int64]int{}
+	for _, snapshot := range retained {
+		if snapshot.StepOrd <= 0 {
+			t.Errorf("snapshot %s has no step ordinal", snapshot.ID)
+		}
+		groups[snapshot.StepOrd]++
+	}
+	if len(groups) != 50 {
+		t.Errorf("retained %d step groups, want 50", len(groups))
+	}
+	for ord, count := range groups {
+		if count != 2 {
+			t.Errorf("step ordinal %d has %d snapshots, want start and end", ord, count)
+		}
+	}
+}
+
 func TestSubdirectorySnapshotsStayInsideTheSessionDirectory(t *testing.T) {
 	t.Parallel()
 

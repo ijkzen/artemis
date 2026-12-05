@@ -30,8 +30,12 @@ type Snapshot struct {
 	ID        string
 	SessionID string
 	Step      int64
-	Kind      string
-	TreeID    string
+	// StepOrd is the session-wide monotonic ordinal of the step this snapshot
+	// belongs to. Step restarts at 1 for every execution, so retention counts
+	// StepOrd instead; the start and end snapshots of one step share it.
+	StepOrd int64
+	Kind    string
+	TreeID  string
 	// MessageOrd is how many messages existed at the boundary. A revert keeps
 	// exactly these and deletes those created later.
 	MessageOrd int64
@@ -194,7 +198,14 @@ func projectSessionRevertCommitted(ctx context.Context, tx *sql.Tx, e *Event) er
 		return err
 	}
 
-	// Skills have no projection yet (#50); there is nothing to truncate.
+	// A skill activated after the boundary must not stay active: its body was
+	// injected into a conversation the revert removed.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM session_skills WHERE session_id = ? AND event_seq > ?`,
+		e.SessionID, committed.BoundaryEventSeq); err != nil {
+		return fmt.Errorf("truncate skills: %w", err)
+	}
+
 	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revert_json = NULL WHERE id = ?`, e.SessionID); err != nil {
 		return fmt.Errorf("clear staged revert: %w", err)
 	}
@@ -257,9 +268,47 @@ func messageCount(ctx context.Context, tx *sql.Tx, sessionID string) (int64, err
 	return count, nil
 }
 
+// nextStepOrd assigns the session-wide ordinal of a new snapshot. A step has
+// exactly two snapshots (start and end), so the two are paired by their equal
+// Step number while the current group holds fewer than two rows. A repeated
+// Step number with a full group means a new execution restarted the step
+// counter, and a different Step number means the next step. An administrative
+// revert_original row gets no ordinal: it exists only while a staged revert
+// pins it.
+func nextStepOrd(ctx context.Context, tx *sql.Tx, sessionID string, step int64, kind string) (int64, error) {
+	if kind == SnapshotKindRevertOriginal {
+		return 0, nil
+	}
+	var maxOrd, previousStep, previousCount int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT s.step_ord, s.step,
+		       (SELECT COUNT(*) FROM snapshots x
+		        WHERE x.session_id = s.session_id AND x.step_ord = s.step_ord)
+		FROM snapshots s WHERE s.session_id = ?
+		ORDER BY s.step_ord DESC, s.created_ms DESC, s.id DESC LIMIT 1`, sessionID,
+	).Scan(&maxOrd, &previousStep, &previousCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 1, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("state: read latest step ordinal: %w", err)
+	}
+	if previousStep == step && previousCount < 2 {
+		return maxOrd, nil
+	}
+	return maxOrd + 1, nil
+}
+
 func insertSnapshot(ctx context.Context, tx *sql.Tx, snapshot Snapshot) error {
 	if snapshot.CreatedMs == 0 {
 		snapshot.CreatedMs = nowMs()
+	}
+	if snapshot.StepOrd == 0 {
+		ord, err := nextStepOrd(ctx, tx, snapshot.SessionID, snapshot.Step, snapshot.Kind)
+		if err != nil {
+			return err
+		}
+		snapshot.StepOrd = ord
 	}
 	files := snapshot.Files
 	if files == nil {
@@ -270,9 +319,9 @@ func insertSnapshot(ctx context.Context, tx *sql.Tx, snapshot Snapshot) error {
 		return fmt.Errorf("encode snapshot files: %w", err)
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO snapshots (id, session_id, step, kind, tree_id, message_ord, event_seq, files_json, created_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		snapshot.ID, snapshot.SessionID, snapshot.Step, snapshot.Kind, snapshot.TreeID,
+		INSERT INTO snapshots (id, session_id, step, step_ord, kind, tree_id, message_ord, event_seq, files_json, created_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		snapshot.ID, snapshot.SessionID, snapshot.Step, snapshot.StepOrd, snapshot.Kind, snapshot.TreeID,
 		snapshot.MessageOrd, snapshot.EventSeq, string(raw), snapshot.CreatedMs,
 	)
 	if err != nil {
@@ -316,14 +365,15 @@ func (s *Store) DeleteSnapshot(ctx context.Context, id string) error {
 }
 
 const snapshotSelect = `
-	SELECT id, session_id, step, kind, tree_id, message_ord, event_seq, files_json, created_ms
+	SELECT id, session_id, step, step_ord, kind, tree_id, message_ord, event_seq, files_json, created_ms
 	FROM snapshots`
 
 func scanSnapshot(row scanner) (*Snapshot, error) {
 	var snapshot Snapshot
 	var raw string
-	err := row.Scan(&snapshot.ID, &snapshot.SessionID, &snapshot.Step, &snapshot.Kind,
-		&snapshot.TreeID, &snapshot.MessageOrd, &snapshot.EventSeq, &raw, &snapshot.CreatedMs)
+	err := row.Scan(&snapshot.ID, &snapshot.SessionID, &snapshot.Step, &snapshot.StepOrd,
+		&snapshot.Kind, &snapshot.TreeID, &snapshot.MessageOrd, &snapshot.EventSeq, &raw,
+		&snapshot.CreatedMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: snapshot", ErrNotFound)
 	}
@@ -503,7 +553,7 @@ func requireStaged(ctx context.Context, q queryRower, sessionID, snapshotID stri
 // object database holds its tree.
 func (s *Store) SnapshotsForGC(ctx context.Context) ([]SnapshotEntry, error) {
 	rows, err := s.Read.QueryContext(ctx, `
-		SELECT snap.id, snap.session_id, snap.step, snap.kind, snap.tree_id,
+		SELECT snap.id, snap.session_id, snap.step, snap.step_ord, snap.kind, snap.tree_id,
 		       snap.message_ord, snap.event_seq, snap.files_json, snap.created_ms,
 		       ses.directory, ses.workspace_id
 		FROM snapshots snap JOIN sessions ses ON ses.id = snap.session_id
@@ -518,9 +568,9 @@ func (s *Store) SnapshotsForGC(ctx context.Context) ([]SnapshotEntry, error) {
 		var snapshot Snapshot
 		var raw string
 		var entry SnapshotEntry
-		if err := rows.Scan(&snapshot.ID, &snapshot.SessionID, &snapshot.Step, &snapshot.Kind,
-			&snapshot.TreeID, &snapshot.MessageOrd, &snapshot.EventSeq, &raw, &snapshot.CreatedMs,
-			&entry.Directory, &entry.WorkspaceID); err != nil {
+		if err := rows.Scan(&snapshot.ID, &snapshot.SessionID, &snapshot.Step, &snapshot.StepOrd,
+			&snapshot.Kind, &snapshot.TreeID, &snapshot.MessageOrd, &snapshot.EventSeq, &raw,
+			&snapshot.CreatedMs, &entry.Directory, &entry.WorkspaceID); err != nil {
 			return nil, fmt.Errorf("state: read snapshot for gc: %w", err)
 		}
 		if err := json.Unmarshal([]byte(raw), &snapshot.Files); err != nil {
