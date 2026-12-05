@@ -102,8 +102,10 @@ _, err = client.RenameSession(ctx, session.ID, "Refactor the scheduler")
 session. The fork's first event is `session.forked`; copied events get new IDs
 and sequences, message, todo, inbox, compaction, snapshot, and attachment IDs
 are remapped, and the fork starts idle with no memory-only state. A fork can be
-watched, renamed, and deleted on its own. A busy session or a session with a
-staged revert is a `409` APIError.
+watched, renamed, and deleted on its own. Its log and projections name only the
+fork's own rows and IDs, so a session export never reaches back into the
+source; the export capability itself is separate and not implemented yet. A
+busy session or a session with a staged revert is a `409` APIError.
 
 Events are read three ways, one per job:
 

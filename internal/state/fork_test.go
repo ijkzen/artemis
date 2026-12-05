@@ -419,6 +419,29 @@ func TestForkSnapshotsAreRemappedAndKeepTheirTrees(t *testing.T) {
 	if err != nil || len(sourceSnapshots) != 2 {
 		t.Fatalf("ListSnapshots(source) = %d, %v; want 2", len(sourceSnapshots), err)
 	}
+	// A committed revert names its boundary snapshot. The fork must point that
+	// event at the fork's own remapped snapshot row.
+	messages, err := store.ListMessages(ctx, session.ID)
+	if err != nil || len(messages) == 0 {
+		t.Fatalf("ListMessages(source) = %d, %v; want the fixture's messages", len(messages), err)
+	}
+	last := messages[len(messages)-1]
+	sourceLog := readLog(t, store, session.ID, 0)
+	committed, err := json.Marshal(protocol.SessionRevertCommittedData{
+		SnapshotID:       sourceSnapshots[1].ID,
+		Step:             sourceSnapshots[1].Step,
+		BoundaryEventSeq: sourceLog[len(sourceLog)-1].Seq,
+		LastMessageID:    last.ID,
+		LastMessageMs:    last.CreatedMs,
+	})
+	if err != nil {
+		t.Fatalf("encode session.revert.committed: %v", err)
+	}
+	if _, err := store.Append(ctx, session.ID, protocol.EventSessionRevertCommitted,
+		protocol.EventVersion1, committed); err != nil {
+		t.Fatalf("append session.revert.committed: %v", err)
+	}
+
 	fork, err := store.ForkSession(ctx, session.ID)
 	if err != nil {
 		t.Fatalf("ForkSession: %v", err)
@@ -435,7 +458,8 @@ func TestForkSnapshotsAreRemappedAndKeepTheirTrees(t *testing.T) {
 			t.Errorf("fork snapshot %d = %+v, want a remapped copy of %+v", i, got, want)
 		}
 	}
-	// The copied step events name the fork's snapshots, not the source's.
+	// The copied step and revert events name the fork's snapshots, not the
+	// source's.
 	byID := map[string]bool{forkSnapshots[0].ID: true, forkSnapshots[1].ID: true}
 	for _, e := range readLog(t, store, fork.ID, 0) {
 		data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
@@ -450,6 +474,11 @@ func TestForkSnapshotsAreRemappedAndKeepTheirTrees(t *testing.T) {
 		case *protocol.StepEndedData:
 			if !byID[typed.SnapshotID] {
 				t.Errorf("fork step.ended snapshot = %q, want a fork snapshot", typed.SnapshotID)
+			}
+		case *protocol.SessionRevertCommittedData:
+			if typed.SnapshotID != forkSnapshots[1].ID {
+				t.Errorf("fork revert snapshot = %q, want the fork's %q",
+					typed.SnapshotID, forkSnapshots[1].ID)
 			}
 		}
 	}
@@ -543,6 +572,199 @@ func TestForkReplaysACommittedRevertAtItsBoundary(t *testing.T) {
 		forked.Messages[0].ID == kept.ID || forked.Messages[1].ID == after.ID ||
 		forked.Messages[0].CreatedMs != kept.CreatedMs || forked.Messages[1].CreatedMs != after.CreatedMs {
 		t.Errorf("fork messages = %+v, want the source's content and timestamps under new IDs", forked.Messages)
+	}
+	// The fixture's snapshot never existed as a row (as if GC had pruned it),
+	// so the copied revert event names no snapshot the fork cannot restore.
+	for _, event := range readLog(t, store, fork.ID, 0) {
+		if event.Type != protocol.EventSessionRevertCommitted {
+			continue
+		}
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			t.Fatalf("decode session.revert.committed: %v", err)
+		}
+		if got := data.(*protocol.SessionRevertCommittedData).SnapshotID; got != "" {
+			t.Errorf("fork revert snapshot = %q, want none for a pruned snapshot", got)
+		}
+	}
+}
+
+func TestForkDoesNotResurrectPrunedSnapshots(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	session, _, _ := forkHistory(t, store)
+	sourceSnapshots, err := store.ListSnapshots(ctx, session.ID)
+	if err != nil || len(sourceSnapshots) != 2 {
+		t.Fatalf("ListSnapshots(source) = %d, %v; want the step's two snapshots", len(sourceSnapshots), err)
+	}
+	var startID, endID string
+	var endTree string
+	for _, snapshot := range sourceSnapshots {
+		switch snapshot.Kind {
+		case state.SnapshotKindStepStart:
+			startID = snapshot.ID
+		case state.SnapshotKindStepEnd:
+			endID, endTree = snapshot.ID, snapshot.TreeID
+		}
+	}
+	if startID == "" || endID == "" {
+		t.Fatalf("source snapshots = %+v, want one start and one end", sourceSnapshots)
+	}
+
+	// Snapshot GC deletes rows and prunes their trees. A copied step event must
+	// not recreate a row for a snapshot the source no longer has: the row would
+	// point at a tree the object database has already pruned, and revert would
+	// offer a boundary it cannot restore.
+	if err := store.DeleteSnapshots(ctx, []string{startID}); err != nil {
+		t.Fatalf("DeleteSnapshots(start): %v", err)
+	}
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	forkSnapshots, err := store.ListSnapshots(ctx, fork.ID)
+	if err != nil || len(forkSnapshots) != 1 {
+		t.Fatalf("ListSnapshots(fork) = %d, %v; want only the source's retained end snapshot",
+			len(forkSnapshots), err)
+	}
+	if got := forkSnapshots[0]; got.ID == endID || got.Kind != state.SnapshotKindStepEnd ||
+		got.TreeID != endTree {
+		t.Errorf("fork snapshot = %+v, want the retained end snapshot remapped", got)
+	}
+	for _, event := range readLog(t, store, fork.ID, 0) {
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			t.Fatalf("decode %s: %v", event.Type, err)
+		}
+		switch typed := data.(type) {
+		case *protocol.StepStartedData:
+			if typed.SnapshotID != "" || typed.SnapshotTreeID != "" {
+				t.Errorf("pruned step.started snapshot = %q/%q, want no resurrected snapshot",
+					typed.SnapshotID, typed.SnapshotTreeID)
+			}
+		case *protocol.StepEndedData:
+			if typed.SnapshotID != forkSnapshots[0].ID || typed.SnapshotTreeID != endTree {
+				t.Errorf("retained step.ended snapshot = %q/%q, want the fork's %q",
+					typed.SnapshotID, typed.SnapshotTreeID, forkSnapshots[0].ID)
+			}
+		}
+	}
+
+	// Pruning the source's last snapshot as well leaves the second fork with no
+	// snapshot rows, exactly like the source's projection.
+	if err := store.DeleteSnapshots(ctx, []string{endID}); err != nil {
+		t.Fatalf("DeleteSnapshots(end): %v", err)
+	}
+	if snapshots, err := store.ListSnapshots(ctx, fork.ID); err != nil || len(snapshots) != 1 {
+		t.Errorf("first fork snapshots after pruning the source = %d, %v; want its own row untouched",
+			len(snapshots), err)
+	}
+	second, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession(second): %v", err)
+	}
+	if snapshots, err := store.ListSnapshots(ctx, second.ID); err != nil || len(snapshots) != 0 {
+		t.Errorf("ListSnapshots(second fork) = %d, %v; want none for a fully pruned source", len(snapshots), err)
+	}
+	for _, event := range readLog(t, store, second.ID, 0) {
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			t.Fatalf("decode %s: %v", event.Type, err)
+		}
+		switch typed := data.(type) {
+		case *protocol.StepStartedData:
+			if typed.SnapshotID != "" || typed.SnapshotTreeID != "" {
+				t.Errorf("fully pruned step.started snapshot = %q/%q, want none", typed.SnapshotID, typed.SnapshotTreeID)
+			}
+		case *protocol.StepEndedData:
+			if typed.SnapshotID != "" || typed.SnapshotTreeID != "" || len(typed.SnapshotFiles) != 0 {
+				t.Errorf("fully pruned step.ended snapshot = %+v, want none", typed)
+			}
+		}
+	}
+}
+
+// TestForkIsSelfContainedForExport proves the fork-side precondition for the
+// export criterion: every message, inbox item, execution, todo, compaction,
+// snapshot, attachment, and tool-call ID its log names resolves within the
+// fork, so an export never reaches back into the source. The export archive
+// itself belongs to the session export ticket and is not implemented here; this
+// test runs today and can guard the fork side when export lands.
+func TestForkIsSelfContainedForExport(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	session, _, _ := forkHistory(t, store)
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	events := readLog(t, store, fork.ID, 0)
+	owned := map[string]struct{}{fork.ID: {}}
+	for _, event := range events {
+		owned[event.ID] = struct{}{}
+		if event.Type == protocol.EventToolCalled {
+			data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+			if err != nil {
+				t.Fatalf("decode %s: %v", event.Type, err)
+			}
+			owned[data.(*protocol.ToolCalledData).ToolCallID] = struct{}{}
+		}
+	}
+	forkState, err := store.SessionState(ctx, fork.ID)
+	if err != nil {
+		t.Fatalf("SessionState(fork): %v", err)
+	}
+	for _, message := range forkState.Messages {
+		owned[message.ID] = struct{}{}
+		for _, attachment := range message.Attachments {
+			owned[attachment.ID] = struct{}{}
+		}
+	}
+	for _, item := range forkState.Inbox {
+		owned[item.ID] = struct{}{}
+		owned[item.MessageID] = struct{}{}
+	}
+	for _, item := range forkState.Todos {
+		owned[item.ID] = struct{}{}
+	}
+	for _, compaction := range forkState.Compactions {
+		owned[compaction.ID] = struct{}{}
+	}
+	snapshots, err := store.ListSnapshots(ctx, fork.ID)
+	if err != nil {
+		t.Fatalf("ListSnapshots(fork): %v", err)
+	}
+	for _, snapshot := range snapshots {
+		owned[snapshot.ID] = struct{}{}
+	}
+	attachments, err := store.ListAttachments(ctx, fork.ID)
+	if err != nil {
+		t.Fatalf("ListAttachments(fork): %v", err)
+	}
+	for _, attachment := range attachments {
+		owned[attachment.ID] = struct{}{}
+	}
+
+	for _, event := range events {
+		if event.Type == protocol.EventSessionForked {
+			data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+			if err != nil {
+				t.Fatalf("decode session.forked: %v", err)
+			}
+			if got := data.(*protocol.SessionForkedData).ForkedFromSessionID; got != session.ID {
+				t.Errorf("session.forked source = %q, want the historical pointer %q", got, session.ID)
+			}
+			continue
+		}
+		for _, id := range payloadIDs(t, event) {
+			if _, ok := owned[id]; !ok {
+				t.Errorf("fork event %s names %q, which the fork does not own", event.Type, id)
+			}
+		}
 	}
 }
 

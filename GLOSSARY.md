@@ -7,7 +7,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Hostile repository**: A workspace whose files or Git configuration may be attacker-authored. Its instructions and configuration are untrusted, and internal Git operations must not execute its configured programs.
 - **Session**: A durable unit of conversation and work bound to one workspace and one directory. A session owns messages, an inbox, permission requests, and child sessions. At most one execution is active at a time.
 - **Child session (subagent)**: A session whose `parentID` names another session. It has its own execution and delivers its result back to the parent session.
-- **Fork**: A root session copied from another session's durable history under new IDs and sequences, opening with `session.forked`. It inherits no memory-only state and remains independent after the source is deleted.
+- **Fork**: A root session copied from another session's durable history under new IDs and sequences, opening with `session.forked`. It inherits no memory-only state, remains independent after the source is deleted, and is self-contained so an export carries it without the source.
 - **Subagent result**: The bounded outcome a child session reports to its parent — the tool result when foreground, or an inbox item when background.
 - **Execution**: One busy period of a session. It opens with `execution.started` and closes with exactly one terminal event. An execution may consume several inbox items.
 - **Turn**: The work triggered by one admitted prompt or steer item, ending when that item has been fully handled. Several turns may run inside one execution when items were queued.

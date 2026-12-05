@@ -2697,9 +2697,11 @@ func (s *Server) handleDeleteWorkspaceRequest(args [1]string, argsEscaped bool, 
 // space, and message, todo, inbox, compaction, snapshot, and attachment IDs are remapped before the
 // events are replayed into fresh projections. The fork inherits no memory-only state: it starts idle,
 // without the read-before-write tracker, pending asks, jobs, background outputs, or streaming text. It
-// can be watched, renamed, and deleted on its own, and deleting the source leaves it untouched.
-// Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt it first),
-// `409 revert_staged` while a revert is staged (commit or clear it first).
+// can be watched, renamed, and deleted on its own, and deleting the source leaves it untouched. The
+// fork is self-contained: every message, attachment, snapshot, and id its log names belongs to the
+// fork, so a session export never has to reach back into the source. Session export itself is not part
+// of this operation. Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt
+// it first), `409 revert_staged` while a revert is staged (commit or clear it first).
 //
 // POST /api/v1/sessions/{id}/fork
 func (s *Server) handleForkSessionRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {

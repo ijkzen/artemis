@@ -117,6 +117,9 @@ func (s *Store) ForkSession(ctx context.Context, sourceID string) (*Session, err
 		ids := newForkIDs()
 		ids.events[events[0].ID] = origin.ID
 		ids.seqs[1] = origin.Seq
+		if ids.retained, err = retainedSnapshotIDs(ctx, w.tx, sourceID); err != nil {
+			return err
+		}
 		if err := copyForkAttachments(ctx, w.tx, sourceID, forkID, ids); err != nil {
 			return err
 		}
@@ -180,9 +183,37 @@ func readLogEvents(ctx context.Context, q queryContexter, sessionID string) ([]E
 	return events, nil
 }
 
+// retainedSnapshotIDs returns the snapshot IDs the source still has rows for.
+// Snapshot GC deletes rows before it prunes their trees, so a step event may
+// name a snapshot the source no longer has; the fork must not project a row for
+// it.
+func retainedSnapshotIDs(ctx context.Context, q queryContexter, sessionID string) (map[string]struct{}, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id FROM snapshots WHERE session_id = ?`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("state: fork: read source snapshots: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	ids := map[string]struct{}{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("state: fork: read source snapshot: %w", err)
+		}
+		ids[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("state: fork: read source snapshots: %w", err)
+	}
+	return ids, nil
+}
+
 // forkIDs maps every identifier the copy replaces. A message ID is also its
 // inbox item ID, so both share one map; event IDs are kept because
 // inbox.delivered names the execution.started event that opened its turn.
+// retained holds the snapshot IDs the source still has rows for: snapshot GC
+// deletes rows and prunes their trees, so a copied step event must not recreate
+// a row for one the source no longer has.
 type forkIDs struct {
 	events      map[string]string
 	messages    map[string]string
@@ -191,6 +222,7 @@ type forkIDs struct {
 	snapshots   map[string]string
 	compactions map[string]string
 	seqs        map[int64]int64
+	retained    map[string]struct{}
 }
 
 func newForkIDs() *forkIDs {
@@ -202,6 +234,7 @@ func newForkIDs() *forkIDs {
 		snapshots:   map[string]string{},
 		compactions: map[string]string{},
 		seqs:        map[int64]int64{},
+		retained:    map[string]struct{}{},
 	}
 }
 
@@ -242,6 +275,20 @@ func (f *forkIDs) snapshot(id string) string {
 	mapped := protocol.NewID(protocol.PrefixSnapshot)
 	f.snapshots[id] = mapped
 	return mapped
+}
+
+// stepSnapshot returns the fork's ID for a step snapshot only when the source
+// still has its row. A pruned snapshot has no row and its tree is gone, so its
+// metadata is dropped from the copied event instead of resurrecting a revert
+// boundary the fork could not restore.
+func (f *forkIDs) stepSnapshot(id string) (string, bool) {
+	if id == "" {
+		return "", false
+	}
+	if _, ok := f.retained[id]; !ok {
+		return "", false
+	}
+	return f.snapshot(id), true
 }
 
 // remapForkEvent rewrites one copied event payload so it names the fork's own
@@ -292,9 +339,17 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 		typed.ItemID = ids.message(typed.ItemID)
 	case *protocol.StepStartedData:
 		typed.MessageID = ids.message(typed.MessageID)
-		typed.SnapshotID = ids.snapshot(typed.SnapshotID)
+		if mapped, ok := ids.stepSnapshot(typed.SnapshotID); ok {
+			typed.SnapshotID = mapped
+		} else {
+			typed.SnapshotID, typed.SnapshotTreeID = "", ""
+		}
 	case *protocol.StepEndedData:
-		typed.SnapshotID = ids.snapshot(typed.SnapshotID)
+		if mapped, ok := ids.stepSnapshot(typed.SnapshotID); ok {
+			typed.SnapshotID = mapped
+		} else {
+			typed.SnapshotID, typed.SnapshotTreeID, typed.SnapshotFiles = "", "", nil
+		}
 	case *protocol.ToolCalledData:
 		typed.MessageID = ids.message(typed.MessageID)
 	case *protocol.ToolSuccessData:
@@ -324,7 +379,11 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 		typed.FirstKeptMessageID = ids.message(typed.FirstKeptMessageID)
 		typed.SummarizedThroughMessageID = ids.message(typed.SummarizedThroughMessageID)
 	case *protocol.SessionRevertCommittedData:
-		typed.SnapshotID = ids.snapshot(typed.SnapshotID)
+		if mapped, ok := ids.stepSnapshot(typed.SnapshotID); ok {
+			typed.SnapshotID = mapped
+		} else {
+			typed.SnapshotID = ""
+		}
 		typed.LastMessageID = ids.message(typed.LastMessageID)
 		mapped, ok := ids.seqs[typed.BoundaryEventSeq]
 		if !ok {
@@ -333,7 +392,11 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 		}
 		typed.BoundaryEventSeq = mapped
 	case *protocol.SessionRevertClearedData:
-		typed.SnapshotID = ids.snapshot(typed.SnapshotID)
+		if mapped, ok := ids.stepSnapshot(typed.SnapshotID); ok {
+			typed.SnapshotID = mapped
+		} else {
+			typed.SnapshotID = ""
+		}
 	case *protocol.ExecutionStartedData, *protocol.ExecutionSucceededData,
 		*protocol.ExecutionFailedData, *protocol.ExecutionInterruptedData,
 		*protocol.SessionSkillActivatedData:
