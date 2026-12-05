@@ -395,40 +395,71 @@ func (r *Resolved) Values() map[string]any {
 	if err := json.Unmarshal(data, &values); err != nil {
 		return map[string]any{}
 	}
-	redactValues(values, "")
+	redactValues(values, nil)
 	return values
 }
 
-// redactValues removes secret material and strengthens URL redaction.
-func redactValues(value any, parent string) any {
+// redactValues removes secret material and strengthens URL redaction. The
+// path is the key chain to the current value, so provider and MCP header
+// values can be redacted as a group even when their names are opaque.
+func redactValues(value any, path []string) any {
 	switch typed := value.(type) {
 	case map[string]any:
 		for key, entry := range typed {
 			lower := strings.ToLower(key)
-			if isSecretKey(lower) && parent != "headers" {
-				typed[key] = secret.Redacted
+			child := append(append([]string(nil), path...), lower)
+			underProviders := len(path) >= 1 && path[0] == "providers"
+			underMCP := len(path) >= 1 && path[0] == "mcp"
+			switch lower {
+			case "headers":
+				headers, ok := asMap(entry)
+				if !ok {
+					continue
+				}
+				for header := range headers {
+					if underProviders || underMCP || isSecretKey(strings.ToLower(header)) {
+						headers[header] = secret.Redacted
+					}
+				}
 				continue
-			}
-			if lower == "baseurl" {
+			case "env":
+				if underMCP {
+					env, ok := asMap(entry)
+					if !ok {
+						continue
+					}
+					for name := range env {
+						env[name] = secret.Redacted
+					}
+					continue
+				}
+			case "proxy":
+				if text, ok := asString(entry); ok {
+					typed[key] = redactBaseURL(text)
+					continue
+				}
+			case "url":
+				if underMCP {
+					if text, ok := asString(entry); ok {
+						typed[key] = redactBaseURL(text)
+						continue
+					}
+				}
+			case "baseurl":
 				if text, ok := asString(entry); ok {
 					typed[key] = redactBaseURL(text)
 					continue
 				}
 			}
-			if lower == "headers" {
-				if headers, ok := asMap(entry); ok {
-					for header := range headers {
-						if isSecretKey(strings.ToLower(header)) || parent == "providers" || parent == "mcp" {
-							headers[header] = secret.Redacted
-						}
-					}
-				}
+			if isSecretKey(lower) {
+				typed[key] = secret.Redacted
+				continue
 			}
-			redactValues(entry, strings.ToLower(parent))
+			redactValues(entry, child)
 		}
 	case []any:
 		for _, entry := range typed {
-			redactValues(entry, parent)
+			redactValues(entry, path)
 		}
 	}
 	return value

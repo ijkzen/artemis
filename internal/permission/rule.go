@@ -208,8 +208,10 @@ func SensitivePath(path string) bool {
 	if cut := strings.LastIndexByte(normalized, '/'); cut >= 0 {
 		base = normalized[cut+1:]
 	}
-	// .env.example is a checked-in template, not a credential file.
-	if strings.HasPrefix(base, ".env") && base != ".env.example" {
+	// .env.example is a checked-in template, not a credential file. The
+	// env rules match *.env and *.env.*, including a leading dot.
+	if base != ".env.example" &&
+		(strings.HasPrefix(base, ".env") || strings.HasSuffix(base, ".env") || strings.Contains(base, ".env.")) {
 		return true
 	}
 	for _, name := range sensitiveFiles {

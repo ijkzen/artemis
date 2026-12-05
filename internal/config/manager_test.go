@@ -182,17 +182,24 @@ func TestValuesRedactSecretsAndURLs(t *testing.T) {
 
 	const canary = "sk-config-canary-0123456789"
 	f := newFixture(t)
+	const (
+		headerCanary = "header-canary-0123456789"
+		proxyCanary  = "proxy-pass-canary-0123456789"
+		mcpCanary    = "mcp-env-canary-0123456789"
+	)
 	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
 		"providers": {
 			"remote": {
 				"protocol": "openai",
 				"baseURL": "https://user:pass@api.example.com/v1?token=`+canary+`",
 				"auth": {"type": "value", "value": "`+canary+`"},
-				"headers": {"Authorization": "Bearer `+canary+`", "X-Trace": "visible"}
+				"headers": {"Authorization": "Bearer `+canary+`", "X-Org-Key": "`+headerCanary+`"},
+				"proxy": "http://proxy-user:`+proxyCanary+`@proxy.corp:8080"
 			}
 		},
 		"credentials": {"remote": "`+canary+`"},
-		"relay": {"token": "`+canary+`"}
+		"relay": {"token": "`+canary+`"},
+		"mcp": {"files": {"type": "stdio", "command": ["mcp-files"], "env": {"OPENAI_API_KEY": "`+mcpCanary+`"}}}
 	}`)
 
 	manager := newManager(t, f, config.Options{})
@@ -202,11 +209,15 @@ func TestValuesRedactSecretsAndURLs(t *testing.T) {
 		t.Fatalf("marshal values: %v", err)
 	}
 	text := string(encoded)
-	if strings.Contains(text, canary) {
-		t.Fatalf("redacted values contain the canary: %s", text)
+	for _, leaked := range []string{canary, headerCanary, proxyCanary, mcpCanary} {
+		if strings.Contains(text, leaked) {
+			t.Fatalf("redacted values contain %q: %s", leaked, text)
+		}
 	}
-	if strings.Contains(text, "user:pass@") || strings.Contains(text, "token=") {
-		t.Errorf("baseURL was not redacted: %s", text)
+	for _, leaked := range []string{"user:pass@", "token=", "proxy-user:", "proxy-pass-"} {
+		if strings.Contains(text, leaked) {
+			t.Errorf("URL material %q was not redacted: %s", leaked, text)
+		}
 	}
 	if !strings.Contains(text, `\"[REDACTED]\"`) && !strings.Contains(text, `"[REDACTED]"`) {
 		t.Errorf("values do not contain a redaction marker: %s", text)

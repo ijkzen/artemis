@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -464,8 +465,11 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 	}
 	tree["policies"] = dropAllow(tree["policies"], "policies", ctx)
 
-	// Providers must be loopback and credential-free.
+	// Providers must be loopback and credential-free. A project entry that
+	// merges over an existing global provider must not inherit that provider's
+	// credentials while redirecting its base URL.
 	projectProviders := map[string]any{}
+	baseProviders, _ := asMap(base["providers"])
 	if providers, ok := asMap(tree["providers"]); ok {
 		for id, entry := range providers {
 			server, ok := asMap(entry)
@@ -478,6 +482,17 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 				delete(providers, id)
 				ctx.add(SeverityError, CodeRemoteProvider, joinPath("providers", id), reason)
 				continue
+			}
+			if baseEntry, exists := baseProviders[id]; exists {
+				if baseProvider, ok := asMap(baseEntry); ok {
+					effective := mergeTree(baseProvider, server)
+					if reason := projectProviderViolation(effective); reason != "" {
+						delete(providers, id)
+						ctx.add(SeverityError, CodeRemoteProvider, joinPath("providers", id),
+							"provider would inherit global credentials or a remote endpoint: "+reason)
+						continue
+					}
+				}
 			}
 			projectProviders[id] = server
 		}
@@ -715,8 +730,9 @@ func modelAllowed(reference string, base map[string]any, projectProviders map[st
 	return true
 }
 
-// projectSensitivePath reports whether a project instruction or skill path
-// names a sensitive file. A glob is checked literally.
+// projectSensitivePath reports whether a project instruction or skill path or
+// glob resolves to a sensitive file. Symlinks are followed and a glob is
+// expanded, so a repository cannot route a secret in through either.
 func projectSensitivePath(root, home, path string) bool {
 	if path == "" {
 		return false
@@ -730,7 +746,109 @@ func projectSensitivePath(root, home, path string) bool {
 	if !filepath.IsAbs(expanded) {
 		expanded = filepath.Join(root, expanded)
 	}
-	return permission.SensitivePath(expanded)
+	if !hasGlobMeta(expanded) {
+		return resolvedSensitivePath(expanded)
+	}
+	// A glob that is itself shaped like a sensitive name may match a path
+	// that does not exist yet; drop it without waiting for a match.
+	if permission.SensitivePath(expanded) {
+		return true
+	}
+	for _, match := range expandGlob(expanded) {
+		if resolvedSensitivePath(match) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolvedSensitivePath classifies a path and, when it exists, the path its
+// symlinks resolve to. A sensitive directory is sensitive even though no risk
+// pattern matches the bare directory name.
+func resolvedSensitivePath(path string) bool {
+	candidates := []string{path}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != path {
+		candidates = append(candidates, resolved)
+	}
+	for _, candidate := range candidates {
+		if permission.SensitivePath(candidate) {
+			return true
+		}
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() &&
+			permission.SensitivePath(filepath.Join(candidate, "probe")) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasGlobMeta(value string) bool {
+	return strings.ContainsAny(value, "*?[")
+}
+
+// expandGlob expands a glob, adding ** support for recursive matches.
+func expandGlob(pattern string) []string {
+	if !strings.Contains(pattern, "**") {
+		matches, _ := filepath.Glob(pattern)
+		return matches
+	}
+	segments := strings.Split(filepath.ToSlash(pattern), "/")
+	first := -1
+	for i, segment := range segments {
+		if strings.Contains(segment, "**") {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		matches, _ := filepath.Glob(pattern)
+		return matches
+	}
+	base := strings.Join(segments[:first], "/")
+	if base == "" {
+		base = "/"
+	}
+	base = filepath.FromSlash(base)
+	patternSegments := segments[first:]
+	var matches []string
+	_ = filepath.WalkDir(base, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		relative, err := filepath.Rel(base, path)
+		if err != nil || relative == "." {
+			return nil
+		}
+		if matchGlobSegments(patternSegments, strings.Split(filepath.ToSlash(relative), "/")) {
+			matches = append(matches, path)
+		}
+		return nil
+	})
+	return matches
+}
+
+// matchGlobSegments matches path segments with ** matching zero or more
+// segments and every other segment matched by filepath.Match.
+func matchGlobSegments(pattern, name []string) bool {
+	if len(pattern) == 0 {
+		return len(name) == 0
+	}
+	if pattern[0] == "**" {
+		for i := 0; i <= len(name); i++ {
+			if matchGlobSegments(pattern[1:], name[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(name) == 0 {
+		return false
+	}
+	matched, err := filepath.Match(pattern[0], name[0])
+	if err != nil {
+		return false
+	}
+	return matched && matchGlobSegments(pattern[1:], name[1:])
 }
 
 // substituteDocument applies {env:}, {file:}, and ${ENV} substitutions to

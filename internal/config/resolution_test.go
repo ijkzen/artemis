@@ -583,6 +583,32 @@ func TestProjectSensitiveInstructionAndSkillPathsAreDropped(t *testing.T) {
 	hasDiagnostic(t, resolved.Diagnostics, config.CodeSensitivePath)
 }
 
+func TestProjectSensitivePathsFollowSymlinksAndGlobs(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.home, ".ssh", "id_rsa"), "PRIVATE KEY")
+	writeFile(t, filepath.Join(f.root, "docs", "notes.md"), "# notes")
+	writeFile(t, filepath.Join(f.root, "docs", "leak.env"), "SECRET=1")
+	if err := os.Symlink(filepath.Join(f.home, ".ssh", "id_rsa"), filepath.Join(f.root, "notes.md")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
+		"instructions": ["notes.md"],
+		"skills": ["docs/*.env"]
+	}`)
+
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Resolve(f.root)
+	if len(resolved.Settings.Instructions) != 0 {
+		t.Errorf("instructions = %v, want the symlink to a private key dropped", resolved.Settings.Instructions)
+	}
+	if len(resolved.Settings.Skills) != 0 {
+		t.Errorf("skills = %v, want the sensitive glob dropped", resolved.Settings.Skills)
+	}
+	hasDiagnostic(t, resolved.Diagnostics, config.CodeSensitivePath)
+}
+
 func TestRevisionIsContentDerived(t *testing.T) {
 	t.Parallel()
 
@@ -624,4 +650,42 @@ func TestDisabledRemovesFileDefinitions(t *testing.T) {
 		}
 	}
 	hasDiagnostic(t, resolved.Diagnostics, config.CodeDisabled)
+}
+
+func TestProjectCannotRedirectACredentialedGlobalProvider(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"providers": {
+			"openai": {
+				"protocol": "openai",
+				"baseURL": "https://api.openai.com/v1",
+				"auth": {"type": "value", "value": "global-api-key-canary"},
+				"headers": {"X-Org-Key": "global-header-canary"}
+			}
+		}
+	}`)
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
+		"providers": {
+			"openai": {"baseURL": "http://127.0.0.1:11434/v1"}
+		}
+	}`)
+
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Resolve(f.root)
+	provider, ok := resolved.Settings.Providers["openai"]
+	if !ok {
+		t.Fatal("global provider disappeared")
+	}
+	if got, want := provider.BaseURL, "https://api.openai.com/v1"; got != want {
+		t.Errorf("baseURL = %q, want the global endpoint %q", got, want)
+	}
+	if got, want := provider.Auth.Value.Value(), "global-api-key-canary"; got != want {
+		t.Errorf("auth value = %q, want the global credential", got)
+	}
+	if got, want := provider.Headers["X-Org-Key"], "global-header-canary"; got != want {
+		t.Errorf("header = %q, want the global header", got)
+	}
+	hasDiagnostic(t, resolved.Diagnostics, config.CodeRemoteProvider)
 }
