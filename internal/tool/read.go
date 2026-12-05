@@ -30,7 +30,7 @@ const (
 	// maxLineCapture bounds one line's in-memory copy. 2,000 four-byte runes
 	// need 8 KiB; the extra remainder is headroom for the clamp marker.
 	maxLineCapture = 16 * 1024
-	maxReadPathLen = 4 * 1024
+	maxPathLen     = 4 * 1024
 	mediaHeadBytes = 8 * 1024
 )
 
@@ -88,8 +88,8 @@ func parseReadInput(input json.RawMessage) (readInput, *Error) {
 	switch {
 	case in.Path == "":
 		return in, invalidInput("read", "path is required")
-	case len(in.Path) > maxReadPathLen:
-		return in, invalidInput("read", "path is longer than %d bytes", maxReadPathLen)
+	case len(in.Path) > maxPathLen:
+		return in, invalidInput("read", "path is longer than %d bytes", maxPathLen)
 	case strings.ContainsRune(in.Path, 0):
 		return in, invalidInput("read", "path contains a NUL byte")
 	}
@@ -132,28 +132,7 @@ func (r *Read) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 		}
 	}
 
-	fold := env.Jail.FoldCase()
-	checks := make([]permission.Check, 0, 2)
-	if target.External {
-		boundary := externalBoundary(target)
-		checks = append(checks, permission.Check{
-			Action:     permission.ActionExternalDirectory,
-			Resource:   boundary,
-			Candidates: []string{boundary},
-			FoldCase:   fold,
-			ReasonHint: permission.ReasonExternalDirectory,
-		})
-	}
-	candidates := []string{target.Canonical}
-	if !target.External {
-		candidates = append([]string{target.Relative}, candidates...)
-	}
-	checks = append(checks, permission.Check{
-		Action:     permission.ActionRead,
-		Resource:   target.Canonical,
-		Candidates: candidates,
-		FoldCase:   fold,
-	})
+	checks := pathPermissionChecks(env, target, permission.ActionRead)
 
 	kind := "file"
 	if target.Exists && target.IsDir {

@@ -1,0 +1,49 @@
+package tool
+
+import "sync"
+
+// PathLocks is a process-local keyed mutex. Write and edit hold the lock for
+// one canonical path across their whole read/check/write transaction. Locks
+// are never held while a permission ask waits.
+type PathLocks struct {
+	mu    sync.Mutex
+	keyed map[string]*pathLock
+}
+
+// pathLock is one key's mutex with a waiter count, so the map does not grow
+// with every path a session has ever touched.
+type pathLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// NewPathLocks returns an empty lock set.
+func NewPathLocks() *PathLocks {
+	return &PathLocks{keyed: map[string]*pathLock{}}
+}
+
+// Lock blocks until the key is free and returns its unlock function.
+func (l *PathLocks) Lock(key string) func() {
+	if l == nil {
+		return func() {}
+	}
+	l.mu.Lock()
+	entry := l.keyed[key]
+	if entry == nil {
+		entry = &pathLock{}
+		l.keyed[key] = entry
+	}
+	entry.refs++
+	l.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		l.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.keyed, key)
+		}
+		l.mu.Unlock()
+	}
+}

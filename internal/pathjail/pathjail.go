@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 )
 
@@ -30,6 +31,8 @@ var (
 	// ErrEscapesRoot reports an access os.Root refused because the resolved
 	// entry points outside the opened root.
 	ErrEscapesRoot = errors.New("pathjail: access escapes the root")
+	// ErrIsDirectory reports a write targeting a directory.
+	ErrIsDirectory = errors.New("pathjail: target is a directory")
 )
 
 // RootKind classifies a trusted root.
@@ -110,6 +113,11 @@ func New(opts Options) (*Jail, error) {
 		jail.readOnlyRoots[canonical] = true
 		addRoot(canonical, RootReadOnly)
 	}
+	// Match the most specific root first, so a session or read-only root
+	// nested inside the workspace root is classified by the tighter boundary.
+	sort.SliceStable(jail.roots, func(i, j int) bool {
+		return len(jail.roots[i].Path) > len(jail.roots[j].Path)
+	})
 	return jail, nil
 }
 

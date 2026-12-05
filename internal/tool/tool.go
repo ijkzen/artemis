@@ -87,6 +87,8 @@ type Env struct {
 	WorkspaceID string
 	Jail        *pathjail.Jail
 	Tracker     *Tracker
+	// Locks serializes write and edit per canonical path.
+	Locks *PathLocks
 }
 
 // Authorizer is the permission gate the runtime consults. *permission.Gate
@@ -114,6 +116,7 @@ type Runtime struct {
 	gate        Authorizer
 	log         *slog.Logger
 	tracker     *Tracker
+	locks       *PathLocks
 }
 
 // NewRuntime returns a runtime with the configured tools.
@@ -129,6 +132,7 @@ func NewRuntime(opts Options) *Runtime {
 		gate:    opts.Gate,
 		log:     opts.Logger,
 		tracker: NewTracker(),
+		locks:   NewPathLocks(),
 	}
 	for _, tool := range opts.Tools {
 		runtime.tools[tool.Name()] = tool
@@ -150,10 +154,10 @@ func NewRuntime(opts Options) *Runtime {
 	return runtime
 }
 
-// Builtins returns the built-in tool set. Only read exists in this build;
-// write, edit, shell, and question land in their own tickets.
+// Builtins returns the built-in tool set. shell and question land in their
+// own tickets.
 func Builtins() []Tool {
-	return []Tool{&Read{}}
+	return []Tool{&Read{}, &Write{}, &Edit{}}
 }
 
 // Definitions returns the advertised tool definitions, sorted by name.
@@ -173,6 +177,18 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	tool := r.tools[call.Name]
 	if tool == nil {
 		return nil, newFailure("unknown_tool", fmt.Sprintf("Unknown tool: %s", call.Name))
+	}
+	if env.Tracker == nil || env.Locks == nil {
+		// Fill defaults on a copy: a caller may share one Env across
+		// concurrent calls.
+		filled := *env
+		if filled.Tracker == nil {
+			filled.Tracker = r.tracker
+		}
+		if filled.Locks == nil {
+			filled.Locks = r.locks
+		}
+		env = &filled
 	}
 
 	plan, err := tool.Prepare(call.Input, env)

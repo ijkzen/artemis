@@ -247,6 +247,9 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	// gap must never find a runtime that is not running. Listener setup has
 	// already succeeded, so a failed start here cannot leave an actor behind.
 	runtime.Start(rootCtx)
+	// A crashed write can leave a temp file behind; remove stale ones without
+	// delaying the listener.
+	go sweepStaleWriteTemps(rootCtx, store, logger)
 
 	if srv.http != nil {
 		go func() {
