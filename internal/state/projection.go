@@ -648,6 +648,9 @@ func (s *Store) repairProjection(ctx context.Context, sessionID string, watermar
 		if err := updateSnapshotProjections(ctx, w.tx, rebuilt["snapshots"]); err != nil {
 			return err
 		}
+		if err := deleteUnexpectedSnapshots(ctx, w.tx, sessionID, rebuilt["snapshots"]); err != nil {
+			return err
+		}
 		for _, name := range []string{"messages", "inbox_items", "executions",
 			"todos", "compactions", "session_skills", "attachment_refs"} {
 			if err := insertProjectionRows(ctx, w.tx, name, rebuilt[name]); err != nil {
@@ -701,6 +704,45 @@ func updateSnapshotProjections(ctx context.Context, tx *sql.Tx, set projectionRo
 			row["tree_id"], row["message_ord"], row["event_seq"],
 			row["files_json"], row["created_ms"], row["id"]); err != nil {
 			return fmt.Errorf("state: update snapshot projection: %w", err)
+		}
+	}
+	return nil
+}
+
+// deleteUnexpectedSnapshots removes step rows the log does not describe. A
+// rebuilt-only row is left absent because retention pruned it without
+// rewriting the log; a live revert_original row is administrative and has no
+// event behind it, so both survive. A live step row with no rebuilt twin is
+// drift and must go, or the rebuild would report a repair it did not make.
+func deleteUnexpectedSnapshots(ctx context.Context, tx *sql.Tx, sessionID string, rebuilt projectionRowSet) error {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, kind FROM snapshots WHERE session_id = ?`, sessionID)
+	if err != nil {
+		return fmt.Errorf("state: read snapshots for repair: %w", err)
+	}
+	var stale []string
+	for rows.Next() {
+		var id, kind string
+		if err := rows.Scan(&id, &kind); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("state: read snapshot for repair: %w", err)
+		}
+		if kind == SnapshotKindRevertOriginal {
+			continue
+		}
+		if _, ok := rebuilt.rows[id]; ok {
+			continue
+		}
+		stale = append(stale, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("state: read snapshots for repair: %w", err)
+	}
+	_ = rows.Close()
+	for _, id := range stale {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM snapshots WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("state: delete unexpected snapshot: %w", err)
 		}
 	}
 	return nil

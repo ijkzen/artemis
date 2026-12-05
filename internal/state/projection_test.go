@@ -447,3 +447,92 @@ func TestCheckProjectionsIsCleanOnARichSession(t *testing.T) {
 		t.Errorf("rich session drift: %+v failures: %+v", report.Drift, report.Failures)
 	}
 }
+
+func TestRebuildProjectionsRemovesUnexpectedStepSnapshots(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "")
+	if _, err := store.Append(ctx, session.ID, protocol.EventStepStarted, protocol.EventVersion1,
+		mustJSON(t, &protocol.StepStartedData{
+			Step: 1, MessageID: protocol.NewID(protocol.PrefixMessage),
+			SnapshotID: "snp_expected", SnapshotTreeID: "tree-expected",
+		})); err != nil {
+		t.Fatalf("append step.started: %v", err)
+	}
+	// A step snapshot row no event rebuilds: this is real drift, not a row
+	// retention pruned, and a rebuild must remove it.
+	if _, err := store.DB.ExecContext(ctx, `
+		INSERT INTO snapshots (id, session_id, step, step_ord, kind, tree_id,
+		                       message_ord, event_seq, files_json, created_ms)
+		VALUES ('snp_orphan', ?, 2, 2, 'step_start', 'tree-orphan', 0, 0, '[]', 1)`,
+		session.ID); err != nil {
+		t.Fatalf("insert unexpected snapshot: %v", err)
+	}
+	// A revert_original row is administrative and must survive.
+	if _, err := store.DB.ExecContext(ctx, `
+		INSERT INTO snapshots (id, session_id, step, step_ord, kind, tree_id,
+		                       message_ord, event_seq, files_json, created_ms)
+		VALUES ('snp_revert_original', ?, 0, 0, 'revert_original', 'tree-pinned', 0, 0, '[]', 1)`,
+		session.ID); err != nil {
+		t.Fatalf("insert revert_original snapshot: %v", err)
+	}
+
+	check, err := store.CheckProjections(ctx, state.ProjectionTarget{SessionID: session.ID})
+	if err != nil {
+		t.Fatalf("CheckProjections: %v", err)
+	}
+	found := false
+	for _, drift := range check.Drift {
+		if drift.Table == "snapshots" && drift.Key == "snp_orphan" &&
+			drift.Kind == state.ProjectionDriftUnexpected {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("check did not report the unexpected snapshot: %+v", check.Drift)
+	}
+
+	rebuilt, err := store.RebuildProjections(ctx, state.ProjectionTarget{SessionID: session.ID})
+	if err != nil {
+		t.Fatalf("RebuildProjections: %v", err)
+	}
+	if rebuilt.Repaired != 1 || !rebuilt.Clean || len(rebuilt.Skipped) != 0 || len(rebuilt.Failures) != 0 {
+		t.Errorf("rebuild report = %+v, want one clean repair", rebuilt)
+	}
+	var unexpected, expected, pinned int
+	for _, id := range []string{"snp_orphan", "snp_expected", "snp_revert_original"} {
+		var count int
+		if err := store.Read.QueryRowContext(ctx,
+			`SELECT count(*) FROM snapshots WHERE id = ?`, id).Scan(&count); err != nil {
+			t.Fatalf("count snapshot %s: %v", id, err)
+		}
+		switch id {
+		case "snp_orphan":
+			unexpected = count
+		case "snp_expected":
+			expected = count
+		default:
+			pinned = count
+		}
+	}
+	if unexpected != 0 {
+		t.Error("rebuild left the unexpected step snapshot in place")
+	}
+	if expected != 1 {
+		t.Error("rebuild removed the snapshot its log describes")
+	}
+	if pinned != 1 {
+		t.Error("rebuild removed the administrative revert_original snapshot")
+	}
+
+	after, err := store.CheckProjections(ctx, state.ProjectionTarget{SessionID: session.ID})
+	if err != nil {
+		t.Fatalf("CheckProjections after rebuild: %v", err)
+	}
+	if !after.Clean || len(after.Drift) != 0 {
+		t.Errorf("drift remains after rebuild: %+v", after.Drift)
+	}
+}
