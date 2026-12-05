@@ -65,15 +65,15 @@ func TestSecurityKeychainReadsTheValueFromStdout(t *testing.T) {
 func TestSecurityKeychainMapsNotInstalledAndNotFound(t *testing.T) {
 	t.Parallel()
 
-	keychain := &securityKeychain{name: "security", run: func(context.Context, string, string, ...string) (string, error) {
-		return "", errors.New("boom")
+	keychain := &securityKeychain{name: "security", run: func(context.Context, string, string, ...string) (string, string, error) {
+		return "", "", errors.New("boom")
 	}}
 	if _, err := keychain.Get(context.Background(), Service, "providers/openai"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Get error = %v, want ErrUnavailable", err)
 	}
 
-	keychain.run = func(context.Context, string, string, ...string) (string, error) {
-		return "", exitError{code: 44}
+	keychain.run = func(context.Context, string, string, ...string) (string, string, error) {
+		return "", "", exitError{code: 44}
 	}
 	if _, err := keychain.Get(context.Background(), Service, "providers/openai"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Get error = %v, want ErrNotFound", err)
@@ -86,8 +86,8 @@ func TestSecurityKeychainMapsNotInstalledAndNotFound(t *testing.T) {
 func TestSecurityKeychainAvailableRequiresTheTool(t *testing.T) {
 	t.Parallel()
 
-	keychain := &securityKeychain{name: "artemis-no-such-security-tool", run: func(context.Context, string, string, ...string) (string, error) {
-		return "", nil
+	keychain := &securityKeychain{name: "artemis-no-such-security-tool", run: func(context.Context, string, string, ...string) (string, string, error) {
+		return "", "", nil
 	}}
 	if err := keychain.Available(context.Background()); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Available error = %v, want ErrUnavailable", err)
@@ -97,8 +97,8 @@ func TestSecurityKeychainAvailableRequiresTheTool(t *testing.T) {
 func TestSecurityKeychainRejectsACorruptItem(t *testing.T) {
 	t.Parallel()
 
-	keychain := &securityKeychain{name: "security", run: func(context.Context, string, string, ...string) (string, error) {
-		return "not base64!\n", nil
+	keychain := &securityKeychain{name: "security", run: func(context.Context, string, string, ...string) (string, string, error) {
+		return "not base64!\n", "", nil
 	}}
 	if _, err := keychain.Get(context.Background(), Service, "providers/openai"); err == nil {
 		t.Fatal("Get accepted a corrupt keychain item")
@@ -148,8 +148,8 @@ func TestSecretToolKeychainCommands(t *testing.T) {
 func TestSecretToolKeychainMapsNotFound(t *testing.T) {
 	t.Parallel()
 
-	keychain := &secretToolKeychain{name: "secret-tool", run: func(context.Context, string, string, ...string) (string, error) {
-		return "", exitError{code: 1}
+	keychain := &secretToolKeychain{name: "secret-tool", run: func(context.Context, string, string, ...string) (string, string, error) {
+		return "", "", exitError{code: 1}
 	}}
 	if _, err := keychain.Get(context.Background(), Service, "providers/openai"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Get error = %v, want ErrNotFound", err)
@@ -159,18 +159,50 @@ func TestSecretToolKeychainMapsNotFound(t *testing.T) {
 	}
 }
 
+func TestSecretToolKeychainServiceDownIsUnavailable(t *testing.T) {
+	t.Parallel()
+
+	const diagnostics = "secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY"
+	keychain := &secretToolKeychain{name: "secret-tool", run: func(context.Context, string, string, ...string) (string, string, error) {
+		return "", diagnostics, exitError{code: 1}
+	}}
+	ctx := context.Background()
+	if _, err := keychain.Get(ctx, Service, "providers/openai"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Get error = %v, want ErrUnavailable", err)
+	}
+	if err := keychain.Delete(ctx, Service, "providers/openai"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Delete error = %v, want ErrUnavailable", err)
+	}
+	if err := keychain.probe(ctx); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("probe error = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestSecretToolKeychainProbesTheSecretService(t *testing.T) {
+	t.Parallel()
+
+	// Exit 1 without diagnostics is secret-tool's answer for a missing item,
+	// which proves the service is reachable.
+	reachable := &secretToolKeychain{name: "secret-tool", run: func(context.Context, string, string, ...string) (string, string, error) {
+		return "", "", exitError{code: 1}
+	}}
+	if err := reachable.probe(context.Background()); err != nil {
+		t.Fatalf("probe with a reachable service: %v", err)
+	}
+}
+
 func TestKeychainWriteFailuresAreUnavailable(t *testing.T) {
 	t.Parallel()
 
-	security := &securityKeychain{name: "security", run: func(context.Context, string, string, ...string) (string, error) {
-		return "", exitError{code: securityNotFound}
+	security := &securityKeychain{name: "security", run: func(context.Context, string, string, ...string) (string, string, error) {
+		return "", "", exitError{code: securityNotFound}
 	}}
 	if err := security.Set(context.Background(), Service, "providers/openai", secret.New(adapterCanary)); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("security Set error = %v, want ErrUnavailable", err)
 	}
 
-	secretTool := &secretToolKeychain{name: "secret-tool", run: func(context.Context, string, string, ...string) (string, error) {
-		return "", exitError{code: 1}
+	secretTool := &secretToolKeychain{name: "secret-tool", run: func(context.Context, string, string, ...string) (string, string, error) {
+		return "", "", exitError{code: 1}
 	}}
 	if err := secretTool.Set(context.Background(), Service, "providers/openai", secret.New(adapterCanary)); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("secret-tool Set error = %v, want ErrUnavailable", err)
@@ -184,14 +216,15 @@ type recordedCall struct {
 }
 
 type fakeRunner struct {
-	calls []recordedCall
-	out   string
-	err   error
+	calls  []recordedCall
+	out    string
+	stderr string
+	err    error
 }
 
-func (f *fakeRunner) run(_ context.Context, stdin, name string, args ...string) (string, error) {
+func (f *fakeRunner) run(_ context.Context, stdin, name string, args ...string) (string, string, error) {
 	f.calls = append(f.calls, recordedCall{name: name, args: args, stdin: stdin})
-	return f.out, f.err
+	return f.out, f.stderr, f.err
 }
 
 type exitError struct{ code int }

@@ -42,16 +42,23 @@ func (b *keychainBackend) Delete(ctx context.Context, name string) error {
 }
 
 // commandRunner runs one secret-service command. stdin carries the script or
-// secret so it never appears in the process arguments.
-type commandRunner func(ctx context.Context, stdin, name string, args ...string) (string, error)
+// secret so it never appears in the process arguments. stderr is returned
+// separately because secret-tool reports both a missing item and a broken
+// Secret Service with exit status 1.
+type commandRunner func(ctx context.Context, stdin, name string, args ...string) (stdout, stderr string, err error)
 
-func runCommand(ctx context.Context, stdin, name string, args ...string) (string, error) {
+func runCommand(ctx context.Context, stdin, name string, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 	out, err := cmd.Output()
-	return string(out), err
+	var stderr string
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		stderr = string(exitErr.Stderr)
+	}
+	return string(out), stderr, err
 }
 
 // encodeValue base64url-encodes a value so it can pass through an interactive
@@ -91,7 +98,7 @@ func (k *securityKeychain) Available(ctx context.Context) error {
 	if _, err := exec.LookPath(k.name); err != nil {
 		return fmt.Errorf("%w: %s is not installed", ErrUnavailable, k.name)
 	}
-	if _, err := k.run(ctx, "", k.name, "list-keychains"); err != nil {
+	if _, _, err := k.run(ctx, "", k.name, "list-keychains"); err != nil {
 		return fmt.Errorf("%w: %s is not usable: %v", ErrUnavailable, k.name, err)
 	}
 	return nil
@@ -100,7 +107,7 @@ func (k *securityKeychain) Available(ctx context.Context) error {
 // Get implements Keychain.
 func (k *securityKeychain) Get(ctx context.Context, service, account string) (secret.Secret, error) {
 	script := fmt.Sprintf("find-generic-password -a %s -s %s -w\n", account, service)
-	out, err := k.run(ctx, script, k.name, "-i")
+	out, _, err := k.run(ctx, script, k.name, "-i")
 	if err != nil {
 		return secret.Secret{}, k.notFoundOrUnavailable(err)
 	}
@@ -115,7 +122,7 @@ func (k *securityKeychain) Get(ctx context.Context, service, account string) (se
 func (k *securityKeychain) Set(ctx context.Context, service, account string, value secret.Secret) error {
 	script := fmt.Sprintf("add-generic-password -U -a %s -s %s -w %s\n",
 		account, service, encodeValue(value.Value()))
-	if _, err := k.run(ctx, script, k.name, "-i"); err != nil {
+	if _, _, err := k.run(ctx, script, k.name, "-i"); err != nil {
 		return k.unavailable(err)
 	}
 	return nil
@@ -124,7 +131,7 @@ func (k *securityKeychain) Set(ctx context.Context, service, account string, val
 // Delete implements Keychain.
 func (k *securityKeychain) Delete(ctx context.Context, service, account string) error {
 	script := fmt.Sprintf("delete-generic-password -a %s -s %s\n", account, service)
-	if _, err := k.run(ctx, script, k.name, "-i"); err != nil {
+	if _, _, err := k.run(ctx, script, k.name, "-i"); err != nil {
 		return k.notFoundOrUnavailable(err)
 	}
 	return nil
@@ -156,19 +163,39 @@ type secretToolKeychain struct {
 	run  commandRunner
 }
 
-// Available implements Keychain.
+// Available implements Keychain. Finding the binary is not enough: the Secret
+// Service must answer, or ModeAuto would pick a keychain that cannot store a
+// credential and never try the age fallback.
 func (k *secretToolKeychain) Available(ctx context.Context) error {
 	if _, err := exec.LookPath(k.name); err != nil {
 		return fmt.Errorf("%w: %s is not installed", ErrUnavailable, k.name)
 	}
-	return nil
+	return k.probe(ctx)
+}
+
+// probe asks the Secret Service for a key that is never stored. A normal
+// "no such item" answer (exit 1 with no diagnostics) proves the service is
+// reachable; a missing binary or an error with diagnostics means it cannot
+// be used.
+func (k *secretToolKeychain) probe(ctx context.Context) error {
+	_, stderr, err := k.run(ctx, "", k.name, "lookup", "service", Service, "account", "artemis-availability")
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, exec.ErrNotFound):
+		return fmt.Errorf("%w: %s is not installed", ErrUnavailable, k.name)
+	case exitCode(err) == 1 && strings.TrimSpace(stderr) == "":
+		return nil
+	default:
+		return fmt.Errorf("%w: %s is not usable: %v", ErrUnavailable, k.name, err)
+	}
 }
 
 // Get implements Keychain.
 func (k *secretToolKeychain) Get(ctx context.Context, service, account string) (secret.Secret, error) {
-	out, err := k.run(ctx, "", k.name, "lookup", "service", service, "account", account)
+	out, stderr, err := k.run(ctx, "", k.name, "lookup", "service", service, "account", account)
 	if err != nil {
-		return secret.Secret{}, k.notFoundOrUnavailable(err)
+		return secret.Secret{}, k.notFoundOrUnavailable(err, stderr)
 	}
 	encoded := strings.TrimRight(out, "\r\n")
 	if encoded == "" {
@@ -179,7 +206,7 @@ func (k *secretToolKeychain) Get(ctx context.Context, service, account string) (
 
 // Set implements Keychain.
 func (k *secretToolKeychain) Set(ctx context.Context, service, account string, value secret.Secret) error {
-	_, err := k.run(ctx, encodeValue(value.Value()), k.name,
+	_, _, err := k.run(ctx, encodeValue(value.Value()), k.name,
 		"store", "--label=Artemis", "service", service, "account", account)
 	if err != nil {
 		return k.unavailable(err)
@@ -189,21 +216,25 @@ func (k *secretToolKeychain) Set(ctx context.Context, service, account string, v
 
 // Delete implements Keychain.
 func (k *secretToolKeychain) Delete(ctx context.Context, service, account string) error {
-	if _, err := k.run(ctx, "", k.name, "clear", "service", service, "account", account); err != nil {
-		return k.notFoundOrUnavailable(err)
+	_, stderr, err := k.run(ctx, "", k.name, "clear", "service", service, "account", account)
+	if err != nil {
+		return k.notFoundOrUnavailable(err, stderr)
 	}
 	return nil
 }
 
 // notFoundOrUnavailable classifies a read or delete failure. secret-tool exits
-// 1 both for a missing item and for a service that is not running; treating
-// both as not-found fails closed without exposing a partial store.
-func (k *secretToolKeychain) notFoundOrUnavailable(err error) error {
+// 1 both for a missing item (no diagnostics) and for a service that is not
+// running (diagnostics on stderr); only the first is a 404.
+func (k *secretToolKeychain) notFoundOrUnavailable(err error, stderr string) error {
 	if errors.Is(err, exec.ErrNotFound) {
 		return fmt.Errorf("%w: %s is not installed", ErrUnavailable, k.name)
 	}
 	if exitCode(err) == 1 {
-		return ErrNotFound
+		if strings.TrimSpace(stderr) == "" {
+			return ErrNotFound
+		}
+		return fmt.Errorf("%w: %s is not usable: %v", ErrUnavailable, k.name, err)
 	}
 	return fmt.Errorf("%w: %s command failed: %v", ErrUnavailable, k.name, err)
 }

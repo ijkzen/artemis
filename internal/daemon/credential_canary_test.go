@@ -121,34 +121,9 @@ func TestCredentialsNeverEnterStateEventsExportsLogsOrChildEnvironments(t *testi
 	if err := json.Unmarshal(body, &session); err != nil {
 		t.Fatalf("decode session: %v (%s)", err, body)
 	}
-	// A prompt makes the durable event log carry an execution, so the export
-	// and database scans cover more than the session row. The no-provider
-	// runtime fails it immediately; wait for the session to be idle again so
-	// the export is allowed.
-	status, body = request(http.MethodPost, "/api/v1/sessions/"+string(session.ID)+"/prompt",
-		`{"text":"hello from the canary test"}`)
-	if status != http.StatusOK {
-		t.Fatalf("prompt status = %d, want 200 (%s)", status, body)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		status, body = request(http.MethodGet, "/api/v1/sessions/"+string(session.ID), "")
-		if status != http.StatusOK {
-			t.Fatalf("GET session status = %d, want 200 (%s)", status, body)
-		}
-		var current protocol.Session
-		if err := json.Unmarshal(body, &current); err != nil {
-			t.Fatalf("decode session: %v (%s)", err, body)
-		}
-		if current.Status == protocol.SessionStatusIdle {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the prompt execution did not finish")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
+	// Export while the session is idle. Prompt admission wakes the runtime
+	// asynchronously, so exporting after a prompt would race the execution and
+	// intermittently answer 409 instead of exercising the export path.
 	status, export := request(http.MethodGet,
 		"/api/v1/sessions/"+string(session.ID)+"/export?includeChildren=true", "")
 	if status != http.StatusOK {
@@ -156,6 +131,15 @@ func TestCredentialsNeverEnterStateEventsExportsLogsOrChildEnvironments(t *testi
 	}
 	if bytes.Contains(export, []byte(canary)) {
 		t.Fatal("session export contains the credential value")
+	}
+
+	// A prompt makes the durable event log carry an execution. Admission only
+	// enqueues it; shutdown below stops and flushes the execution, and the
+	// state-directory scan covers whatever the runtime wrote.
+	status, body = request(http.MethodPost, "/api/v1/sessions/"+string(session.ID)+"/prompt",
+		`{"text":"hello from the canary test"}`)
+	if status != http.StatusOK {
+		t.Fatalf("prompt status = %d, want 200 (%s)", status, body)
 	}
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
