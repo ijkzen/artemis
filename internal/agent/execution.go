@@ -381,10 +381,11 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		}
 
 		// The automatic trigger runs before the request at the ceiling. It only
-		// fires before any output: after partial output the request carries the
-		// continuation prompt, which a durable rebuild would lose. A failed
-		// compaction fails the turn rather than sending an over-budget request.
-		if !autoCompactionTried && text.Len() == 0 && len(calls) == 0 &&
+		// fires before any output: after partial text or reasoning the request
+		// carries the continuation prompt, which a durable rebuild would lose.
+		// A failed compaction fails the turn rather than sending an over-budget
+		// request.
+		if !autoCompactionTried && text.Len() == 0 && len(calls) == 0 && len(reasoning) == 0 &&
 			r.estimateRequestTokens(attempt) >= r.contextCeiling() {
 			autoCompactionTried = true
 			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, protocol.CompactionTriggerAuto)
@@ -429,10 +430,11 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		kind, code, message := r.classify(ctx, err)
 
 		// A pre-output overflow compacts and retries the same step once. After
-		// any output, the partial message stands and the failure is terminal:
-		// replaying it under a new summary would duplicate tokens.
+		// any output, including reasoning, the partial message stands and the
+		// failure is terminal: replaying it under a new summary would duplicate
+		// tokens.
 		if kind == failureTerminal && code == provider.CodeContextOverflow &&
-			text.Len() == 0 && len(calls) == 0 && !overflowCompacted {
+			text.Len() == 0 && len(calls) == 0 && len(reasoning) == 0 && !overflowCompacted {
 			overflowCompacted = true
 			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, protocol.CompactionTriggerOverflow)
 			if ctx.Err() != nil {
@@ -445,6 +447,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 				text.Reset()
 				usage = nil
 				calls = nil
+				reasoning = nil
 				continue
 			}
 			if errors.Is(compactErr, errConversationRebuild) {
@@ -466,9 +469,10 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 				return nil, errInterrupted
 			}
 			// Before any output the same message is retried. After partial
-			// output the message is completed and a new one continues it, so
-			// tokens are never delivered twice under one message.
-			if text.Len() > 0 {
+			// output — text or reasoning — the message is completed and a new
+			// one continues it, so tokens and reasoning artifacts are never
+			// merged across attempts.
+			if text.Len() > 0 || len(reasoning) > 0 {
 				partial := text.String()
 				if err := r.completeMessage(ctx, sessionID, messageID, partial, usage, reasoning); err != nil {
 					return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
