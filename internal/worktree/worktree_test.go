@@ -328,6 +328,9 @@ func TestCreateWorktreeAndReconcileDoNotRunRepositoryPrograms(t *testing.T) {
 	git(t, repo, "commit", "--quiet", "-m", "attributes")
 
 	manager, store, workspace, root := newManager(t, repo)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("create worktrees root: %v", err)
+	}
 	// The manually created worktree is set up while the repository is still
 	// benign; only the reconciler and the manager must run under the hostile
 	// configuration below.
@@ -396,5 +399,76 @@ func TestCreateWorktreeAndReconcileDoNotRunRepositoryPrograms(t *testing.T) {
 	}
 	if rows, err := store.ListWorktrees(ctx, workspace.ID); err != nil || len(rows) == 0 {
 		t.Errorf("reconcile dropped the database row behind the missing directory: %+v, %v", rows, err)
+	}
+}
+
+func TestDeleteWorktreeRefusesAForkWorkingInTheDirectory(t *testing.T) {
+	ctx := context.Background()
+	repo := initRepo(t)
+	manager, store, workspace, _ := newManager(t, repo)
+	created, err := manager.Create(ctx, workspace.ID, "feature", "")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	source, err := store.CreateSession(ctx, workspace.ID, "source")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := store.MoveSession(ctx, source.ID, created.ID); err != nil {
+		t.Fatalf("MoveSession source: %v", err)
+	}
+	fork, err := store.ForkSession(ctx, source.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	if fork.Directory != created.Path {
+		t.Fatalf("fork directory = %q, want %q", fork.Directory, created.Path)
+	}
+	// Moving the source out clears the administrative binding; the fork still
+	// works in the checkout, so deleting it must stay refused.
+	if _, err := store.MoveSession(ctx, source.ID, ""); err != nil {
+		t.Fatalf("MoveSession source back: %v", err)
+	}
+	if err := manager.Delete(ctx, created.ID, true); !errors.Is(err, worktree.ErrInUse) {
+		t.Fatalf("Delete with a fork working there = %v, want ErrInUse", err)
+	}
+	if _, err := os.Stat(created.Path); err != nil {
+		t.Errorf("worktree was removed while a session still works in it: %v", err)
+	}
+	row, err := store.GetWorktree(ctx, created.ID)
+	if err != nil || row.State != state.WorktreeStateReady {
+		t.Errorf("worktree = %+v, %v; want ready after the refused delete", row, err)
+	}
+}
+
+func TestCreateWorktreeRefusesARootInsideTheWorkspace(t *testing.T) {
+	ctx := context.Background()
+	repo := initRepo(t)
+	store, err := state.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	workspace, err := store.RegisterWorkspace(ctx, repo)
+	if err != nil {
+		t.Fatalf("RegisterWorkspace: %v", err)
+	}
+	root := filepath.Join(repo, "nested", "worktrees")
+	manager, err := worktree.New(worktree.Options{Store: store, Dir: root})
+	if err != nil {
+		t.Fatalf("worktree.New: %v", err)
+	}
+
+	if _, err := manager.Create(ctx, workspace.ID, "feature", ""); !errors.Is(err, worktree.ErrRootInsideWorkspace) {
+		t.Fatalf("Create with a root inside the workspace = %v, want ErrRootInsideWorkspace", err)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("worktrees root was created inside the workspace: %v", err)
+	}
+	if status := git(t, repo, "status", "--porcelain"); status != "" {
+		t.Errorf("repository status after a refused create = %q, want clean", status)
+	}
+	if rows, err := store.ListWorktrees(ctx, workspace.ID); err != nil || len(rows) != 0 {
+		t.Errorf("worktrees after a refused create = %+v, %v; want none", rows, err)
 	}
 }

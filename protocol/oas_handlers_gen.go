@@ -1892,6 +1892,7 @@ func (s *Server) handleCreateWorkspaceRequest(args [0]string, argsEscaped bool, 
 // fsmonitor, or diff program runs, and the worktree is locked when complete. Only `.worktreeinclude`
 // matches are copied from the workspace; an entry or symlink that leaves the workspace is refused.
 // Errors: `404 workspace_not_found`, `409 unsupported` when the workspace is not a Git repository,
+// `409 worktree_root_inside_workspace` when the configured worktrees root is inside the workspace,
 // `400 invalid_name` or `invalid_base`.
 //
 // POST /api/v1/worktrees

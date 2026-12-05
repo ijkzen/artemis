@@ -216,6 +216,50 @@ func (s *Store) UpdateWorktreeState(ctx context.Context, id, status string) erro
 	})
 }
 
+// BeginWorktreeRemoval atomically checks that no session works in the
+// worktree and records the removing state. A session whose directory is the
+// worktree path counts even when worktrees.session_id is empty: a fork copies
+// its source's directory without claiming the administrative binding, and a
+// binding cleared by another move must not hide a session still working there.
+// The check and the state write share one transaction, so a concurrent move
+// either commits first (and is refused) or sees the removing state.
+func (s *Store) BeginWorktreeRemoval(ctx context.Context, id string) (*Worktree, error) {
+	var removing Worktree
+	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		worktree, err := readWorktree(ctx, w.tx, id)
+		if err != nil {
+			return err
+		}
+		if worktree.SessionID != "" {
+			return fmt.Errorf("%w: session %s", ErrWorktreeInUse, worktree.SessionID)
+		}
+		var user string
+		err = w.tx.QueryRowContext(ctx,
+			`SELECT id FROM sessions WHERE directory = ? ORDER BY id LIMIT 1`, worktree.Path,
+		).Scan(&user)
+		switch {
+		case err == nil:
+			return fmt.Errorf("%w: session %s works in %s", ErrWorktreeInUse, user, worktree.Path)
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("state: find worktree user: %w", err)
+		}
+		removedMs := nowMs()
+		if _, err := w.tx.ExecContext(ctx,
+			`UPDATE worktrees SET state = ?, removed_ms = ? WHERE id = ?`,
+			WorktreeStateRemoving, removedMs, id); err != nil {
+			return fmt.Errorf("state: begin worktree removal: %w", err)
+		}
+		worktree.State = WorktreeStateRemoving
+		worktree.RemovedMs = removedMs
+		removing = *worktree
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &removing, nil
+}
+
 // DeleteWorktreeRow removes one worktree row. The directory and Git metadata
 // are the caller's responsibility; this is only the database fact.
 func (s *Store) DeleteWorktreeRow(ctx context.Context, id string) error {
@@ -276,6 +320,25 @@ func (s *Store) MoveSession(ctx context.Context, sessionID, worktreeID string) (
 			target = workspace.Root
 		}
 		if sameDirectory(session.Directory, target) {
+			// The directory already matches, but the administrative binding
+			// may not: a fork inherits its source's directory without claiming
+			// the worktree, and an earlier move may have cleared the binding.
+			// Reconcile it so deletion sees every session working here.
+			if worktree != nil {
+				if worktree.SessionID != sessionID {
+					if _, err := w.tx.ExecContext(ctx,
+						`UPDATE worktrees SET session_id = NULL WHERE session_id = ?`, sessionID); err != nil {
+						return fmt.Errorf("state: detach worktree: %w", err)
+					}
+					if _, err := w.tx.ExecContext(ctx,
+						`UPDATE worktrees SET session_id = ? WHERE id = ?`, sessionID, worktree.ID); err != nil {
+						return fmt.Errorf("state: bind worktree: %w", err)
+					}
+				}
+			} else if _, err := w.tx.ExecContext(ctx,
+				`UPDATE worktrees SET session_id = NULL WHERE session_id = ?`, sessionID); err != nil {
+				return fmt.Errorf("state: detach worktree: %w", err)
+			}
 			moved = *session
 			return nil
 		}

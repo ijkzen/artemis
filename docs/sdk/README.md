@@ -113,7 +113,8 @@ source. A busy session or a session with a staged revert is a `409` APIError.
 suffix. The checkout is populated without a normal `git checkout`, so no
 repository hook, filter, fsmonitor, or diff program runs, and only
 `.worktreeinclude` matches are copied. A non-Git workspace is a `409` APIError
-with code `unsupported`.
+with code `unsupported`; a worktrees root inside the workspace is
+`worktree_root_inside_workspace`.
 
 ```go
 worktree, err := client.CreateWorktree(ctx, sdk.CreateWorktreeRequest{

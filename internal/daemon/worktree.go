@@ -47,6 +47,9 @@ func (h *Handler) CreateWorktree(ctx context.Context, req *protocol.CreateWorktr
 	case errors.Is(err, worktree.ErrNotGit):
 		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
 			"unsupported", "the workspace is not a Git repository")
+	case errors.Is(err, worktree.ErrRootInsideWorkspace):
+		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"worktree_root_inside_workspace", "the worktrees root is inside the workspace")
 	case errors.Is(err, worktree.ErrNameExhausted):
 		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
 			"name_exhausted", "no free name suffix remains")

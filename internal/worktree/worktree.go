@@ -20,6 +20,9 @@ var (
 	// ErrNotGit reports a workspace that is not a Git work tree. Worktrees are
 	// Git-only: a non-Git workspace cannot create one.
 	ErrNotGit = errors.New("worktree: the workspace is not a Git repository")
+	// ErrRootInsideWorkspace reports a worktrees root configured inside the
+	// workspace root. A checkout there would nest in the user's repository.
+	ErrRootInsideWorkspace = errors.New("worktree: the worktrees root is inside the workspace")
 	// ErrInvalidName reports a name that cannot become a safe path component
 	// and branch suffix.
 	ErrInvalidName = errors.New("worktree: invalid worktree name")
@@ -90,23 +93,13 @@ func New(opts Options) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("worktree: resolve worktrees root: %w", err)
 	}
-	if err := os.MkdirAll(raw, state.DirMode); err != nil {
-		return nil, fmt.Errorf("worktree: create worktrees root: %w", err)
-	}
-	if err := state.SecureDir(raw); err != nil {
-		return nil, err
-	}
-	root, err := filepath.EvalSymlinks(raw)
+	// Resolve symlinks without creating anything: the root may turn out to be
+	// inside a workspace, in which case Create refuses before touching it.
+	root, err := canonicalPath(raw)
 	if err != nil {
 		return nil, fmt.Errorf("worktree: resolve worktrees root: %w", err)
 	}
 	noHooks := filepath.Join(root, ".no-hooks")
-	if err := os.MkdirAll(noHooks, state.DirMode); err != nil {
-		return nil, fmt.Errorf("worktree: create hooks directory: %w", err)
-	}
-	if err := state.SecureDir(noHooks); err != nil {
-		return nil, err
-	}
 	git, err := newGitRunner(opts.GitPath, noHooks)
 	if err != nil {
 		return nil, err
@@ -116,6 +109,51 @@ func New(opts Options) (*Manager, error) {
 		logger = slog.Default()
 	}
 	return &Manager{store: opts.Store, root: root, git: git, log: logger}, nil
+}
+
+// canonicalPath resolves every symlink in path, including in the longest
+// existing ancestor when the target itself does not exist. It never creates a
+// directory.
+func canonicalPath(path string) (string, error) {
+	ancestor := path
+	var remainder []string
+	for {
+		if _, err := os.Lstat(ancestor); err == nil {
+			resolved, err := filepath.EvalSymlinks(ancestor)
+			if err != nil {
+				return "", err
+			}
+			for i := len(remainder) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, remainder[i])
+			}
+			return resolved, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			return "", fmt.Errorf("worktree: cannot resolve %s", path)
+		}
+		remainder = append(remainder, filepath.Base(ancestor))
+		ancestor = parent
+	}
+}
+
+// ensureRoots creates the private worktrees root and the empty hooks directory
+// the hardened environment points core.hooksPath at. Create calls it only
+// after confirming the root is outside the workspace.
+func (m *Manager) ensureRoots() error {
+	if err := os.MkdirAll(m.root, state.DirMode); err != nil {
+		return fmt.Errorf("worktree: create worktrees root: %w", err)
+	}
+	if err := state.SecureDir(m.root); err != nil {
+		return err
+	}
+	noHooks := filepath.Join(m.root, ".no-hooks")
+	if err := os.MkdirAll(noHooks, state.DirMode); err != nil {
+		return fmt.Errorf("worktree: create hooks directory: %w", err)
+	}
+	return state.SecureDir(noHooks)
 }
 
 // Create makes one ready worktree for the workspace and returns its row. The
@@ -134,6 +172,12 @@ func (m *Manager) Create(ctx context.Context, workspaceID, name, base string) (*
 	}
 	if !validName(name) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidName, name)
+	}
+	if within(workspace.Root, m.root) {
+		return nil, fmt.Errorf("%w: %s is inside %s", ErrRootInsideWorkspace, m.root, workspace.Root)
+	}
+	if err := m.ensureRoots(); err != nil {
+		return nil, err
 	}
 	commit, err := m.resolveBase(ctx, workspace.Root, base)
 	if err != nil {
@@ -174,6 +218,9 @@ func (m *Manager) Create(ctx context.Context, workspaceID, name, base string) (*
 			continue
 		}
 		path := filepath.Join(parent, slug)
+		if within(workspace.Root, path) {
+			return nil, fmt.Errorf("%w: %s is inside %s", ErrRootInsideWorkspace, path, workspace.Root)
+		}
 		if takenPaths[filepath.Clean(path)] {
 			continue
 		}
@@ -238,9 +285,6 @@ func (m *Manager) Delete(ctx context.Context, worktreeID string, force bool) err
 	if err != nil {
 		return err
 	}
-	if worktree.SessionID != "" {
-		return fmt.Errorf("%w: %s", ErrInUse, worktree.SessionID)
-	}
 	if !within(m.root, filepath.Clean(worktree.Path)) {
 		return fmt.Errorf("worktree: refusing to remove %q outside the worktrees root", worktree.Path)
 	}
@@ -251,25 +295,33 @@ func (m *Manager) Delete(ctx context.Context, worktreeID string, force bool) err
 	if err := m.requireGit(ctx, workspace.Root); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(worktree.Path); errors.Is(err, os.ErrNotExist) {
-		if err := m.store.UpdateWorktreeState(ctx, worktree.ID, state.WorktreeStateRemoving); err != nil {
-			return err
+	// BeginWorktreeRemoval is the authoritative in-use check. It examines the
+	// session directory as well as the administrative binding, in the same
+	// transaction that records the removing state, so a session that a fork
+	// inherited the directory for (or that just moved) cannot lose its working
+	// tree underneath it.
+	if worktree, err = m.store.BeginWorktreeRemoval(ctx, worktree.ID); err != nil {
+		if errors.Is(err, state.ErrWorktreeInUse) {
+			return fmt.Errorf("%w: %v", ErrInUse, err)
 		}
+		return err
+	}
+	if _, err := os.Lstat(worktree.Path); errors.Is(err, os.ErrNotExist) {
 		m.unlockStale(ctx, workspace.Root, worktree.Path)
 		_ = m.prune(ctx, workspace.Root)
 		return m.store.DeleteWorktreeRow(ctx, worktree.ID)
 	} else if err != nil {
+		_ = m.store.UpdateWorktreeState(context.WithoutCancel(ctx), worktree.ID, state.WorktreeStateReady)
 		return fmt.Errorf("worktree: inspect worktree: %w", err)
 	}
 	dirty, err := m.isDirty(ctx, worktree.Path)
 	if err != nil {
+		_ = m.store.UpdateWorktreeState(context.WithoutCancel(ctx), worktree.ID, state.WorktreeStateReady)
 		return err
 	}
 	if dirty && !force {
+		_ = m.store.UpdateWorktreeState(context.WithoutCancel(ctx), worktree.ID, state.WorktreeStateReady)
 		return fmt.Errorf("%w: %s", ErrDirty, worktree.Path)
-	}
-	if err := m.store.UpdateWorktreeState(ctx, worktree.ID, state.WorktreeStateRemoving); err != nil {
-		return err
 	}
 	if err := m.removeWorktree(ctx, workspace.Root, worktree.Path, force); err != nil {
 		_ = m.store.UpdateWorktreeState(context.WithoutCancel(ctx), worktree.ID, state.WorktreeStateReady)

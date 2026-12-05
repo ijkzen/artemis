@@ -296,3 +296,31 @@ func TestStartReconcilesWorktrees(t *testing.T) {
 		t.Errorf("startup log does not report the orphaned worktree:\n%s", logs.String())
 	}
 }
+
+func TestCreateWorktreeMapsARootInsideTheWorkspace(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store, err := state.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	repo := gitRepo(t)
+	workspace, err := store.RegisterWorkspace(ctx, repo)
+	if err != nil {
+		t.Fatalf("RegisterWorkspace: %v", err)
+	}
+	manager, err := worktree.New(worktree.Options{
+		Store: store,
+		Dir:   filepath.Join(workspace.Root, ".state", "worktrees"),
+	})
+	if err != nil {
+		t.Fatalf("worktree.New: %v", err)
+	}
+	handler := daemon.NewHandler(store, protocol.Meta{}, nil, nil, nil, false, daemon.WithWorktrees(manager))
+	_, err = handler.CreateWorktree(ctx, &protocol.CreateWorktreeRequest{
+		WorkspaceID: protocol.ID(workspace.ID), Name: "feature",
+	})
+	wantAPICode(t, err, http.StatusConflict, "worktree_root_inside_workspace")
+}

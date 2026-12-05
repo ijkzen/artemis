@@ -200,3 +200,83 @@ func TestForkCopiesAMovedSession(t *testing.T) {
 		t.Errorf("last fork event = %s, want session.moved", events[1].Type)
 	}
 }
+
+func TestBeginWorktreeRemovalRefusesASessionWorkingInTheDirectory(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "source")
+	worktree := insertWorktree(t, store, workspace.ID, "feature")
+	if _, err := store.MoveSession(ctx, session.ID, worktree.ID); err != nil {
+		t.Fatalf("MoveSession: %v", err)
+	}
+	// A fork inherits the source's directory without claiming the worktree
+	// binding; moving the source out clears the binding but the fork still
+	// works in the checkout.
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	if fork.Directory != worktree.Path {
+		t.Fatalf("fork directory = %q, want %q", fork.Directory, worktree.Path)
+	}
+	if _, err := store.MoveSession(ctx, session.ID, ""); err != nil {
+		t.Fatalf("MoveSession source back: %v", err)
+	}
+	if _, err := store.BeginWorktreeRemoval(ctx, worktree.ID); !errors.Is(err, state.ErrWorktreeInUse) {
+		t.Fatalf("BeginWorktreeRemoval with a fork working there = %v, want ErrWorktreeInUse", err)
+	}
+	row, err := store.GetWorktree(ctx, worktree.ID)
+	if err != nil || row.State != state.WorktreeStateReady {
+		t.Errorf("worktree = %+v, %v; want ready after the refused removal", row, err)
+	}
+
+	if _, err := store.MoveSession(ctx, fork.ID, ""); err != nil {
+		t.Fatalf("MoveSession fork back: %v", err)
+	}
+	removing, err := store.BeginWorktreeRemoval(ctx, worktree.ID)
+	if err != nil {
+		t.Fatalf("BeginWorktreeRemoval after the fork left: %v", err)
+	}
+	if removing.State != state.WorktreeStateRemoving || removing.RemovedMs == 0 {
+		t.Errorf("removing = %+v, want removing with a timestamp", *removing)
+	}
+}
+
+func TestMoveSessionBindsAnUnboundWorktreeDirectory(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "source")
+	worktree := insertWorktree(t, store, workspace.ID, "feature")
+	if _, err := store.MoveSession(ctx, session.ID, worktree.ID); err != nil {
+		t.Fatalf("MoveSession source: %v", err)
+	}
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	if _, err := store.MoveSession(ctx, session.ID, ""); err != nil {
+		t.Fatalf("MoveSession source back: %v", err)
+	}
+	before := readLog(t, store, fork.ID, 0)
+
+	rebound, err := store.MoveSession(ctx, fork.ID, worktree.ID)
+	if err != nil {
+		t.Fatalf("MoveSession fork into the same directory: %v", err)
+	}
+	if rebound.Directory != worktree.Path {
+		t.Errorf("directory = %q, want %q", rebound.Directory, worktree.Path)
+	}
+	row, err := store.GetWorktree(ctx, worktree.ID)
+	if err != nil || row.SessionID != fork.ID {
+		t.Errorf("worktree session = %q, %v; want the fork %q", row.SessionID, err, fork.ID)
+	}
+	if after := readLog(t, store, fork.ID, 0); len(after) != len(before) {
+		t.Errorf("no-op move appended %d events, want none", len(after)-len(before))
+	}
+}
