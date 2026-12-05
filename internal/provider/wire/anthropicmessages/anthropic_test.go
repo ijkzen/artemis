@@ -273,6 +273,9 @@ func TestAnthropicMapsHTTPAndStreamFailures(t *testing.T) {
 			if tc.status == http.StatusOK {
 				w.Header().Set("Content-Type", "text/event-stream")
 			} else {
+				if tc.status == http.StatusServiceUnavailable {
+					w.Header().Set("Retry-After", "3")
+				}
 				w.WriteHeader(tc.status)
 			}
 			_, _ = fmt.Fprint(w, tc.body)
@@ -289,6 +292,9 @@ func TestAnthropicMapsHTTPAndStreamFailures(t *testing.T) {
 		}
 		if providerErr.Code != tc.code || providerErr.Retryable != tc.retryable {
 			t.Errorf("%s: error = %+v, want %s retryable %v", tc.name, providerErr, tc.code, tc.retryable)
+		}
+		if tc.name == "overloaded http" && providerErr.RetryAfter.Seconds() != 3 {
+			t.Errorf("overloaded http retry after = %v, want 3s", providerErr.RetryAfter)
 		}
 		if strings.Contains(providerErr.Message, anthropicCanary) {
 			t.Errorf("%s: message leaks the credential", tc.name)

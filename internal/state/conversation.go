@@ -43,6 +43,7 @@ type Message struct {
 	Status      protocol.MessageStatus
 	Step        int64
 	Usage       *protocol.UsageData
+	Reasoning   []protocol.MessageReasoningData
 	Attachments []Attachment
 	CreatedMs   int64
 	UpdatedMs   int64
@@ -548,7 +549,7 @@ func (s *Store) StreamingMessages(ctx context.Context) ([]Message, error) {
 const messageSelect = `
 	SELECT id, session_id, role, text, status, step,
 	       input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens,
-	       usage_reported, created_ms, updated_ms
+	       usage_reported, reasoning_json, created_ms, updated_ms
 	FROM messages`
 
 const inboxSelect = `
@@ -577,10 +578,11 @@ func scanMessage(row scanner) (*Message, error) {
 	var m Message
 	var usageReported int64
 	var usage protocol.UsageData
+	var reasoning string
 	err := row.Scan(&m.ID, &m.SessionID, &m.Role, &m.Text, &m.Status, &m.Step,
 		&usage.InputTokens, &usage.OutputTokens, &usage.ReasoningTokens,
 		&usage.CacheReadTokens, &usage.CacheWriteTokens, &usageReported,
-		&m.CreatedMs, &m.UpdatedMs)
+		&reasoning, &m.CreatedMs, &m.UpdatedMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: message", ErrNotFound)
 	}
@@ -589,6 +591,11 @@ func scanMessage(row scanner) (*Message, error) {
 	}
 	if usageReported != 0 {
 		m.Usage = &usage
+	}
+	if reasoning != "" {
+		if err := json.Unmarshal([]byte(reasoning), &m.Reasoning); err != nil {
+			return nil, fmt.Errorf("state: decode message reasoning: %w", err)
+		}
 	}
 	return &m, nil
 }

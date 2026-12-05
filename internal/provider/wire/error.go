@@ -108,9 +108,12 @@ func ReadHTTPError(resp *http.Response, redactor *Redactor) error {
 		RequestID:  requestID(resp.Header),
 	}
 	providerErr.Code, providerErr.Retryable = classify(resp.StatusCode, code, kind, message)
-	if resp.StatusCode == http.StatusTooManyRequests {
-		providerErr.RetryAfter = retryAfter(resp.Header.Get("Retry-After"), time.Now())
-		if providerErr.RetryAfter > MaxRetryAfter {
+	// A server ask is honored for every retryable failure, including a
+	// provider 5xx (Anthropic overloaded, gateway maintenance) and a rate
+	// limit. A delay beyond the cap fails instead of stalling the execution.
+	if after := retryAfter(resp.Header.Get("Retry-After"), time.Now()); after > 0 {
+		providerErr.RetryAfter = after
+		if after > MaxRetryAfter {
 			providerErr.Retryable = false
 		}
 	}

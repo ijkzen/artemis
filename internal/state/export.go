@@ -136,6 +136,7 @@ type exportMessage struct {
 	Status      protocol.MessageStatus           `json:"status"`
 	Step        int64                            `json:"step"`
 	Usage       *protocol.UsageData              `json:"usage,omitempty"`
+	Reasoning   []protocol.MessageReasoningData  `json:"reasoning,omitempty"`
 	Attachments []protocol.MessageAttachmentData `json:"attachments,omitempty"`
 	Created     int64                            `json:"created"`
 	Updated     int64                            `json:"updated"`
@@ -642,6 +643,7 @@ func (p *ExportPlan) writeMessages(ctx context.Context, archive *zip.Writer, pla
 			Status:      message.Status,
 			Step:        message.Step,
 			Usage:       message.Usage,
+			Reasoning:   message.Reasoning,
 			Attachments: attachmentData(message.Attachments),
 			Created:     message.CreatedMs,
 			Updated:     message.UpdatedMs,

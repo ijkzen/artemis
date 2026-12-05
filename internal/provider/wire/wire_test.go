@@ -103,6 +103,7 @@ func TestHTTPErrorClassifiesStatuses(t *testing.T) {
 		{"rate limit", http.StatusTooManyRequests, `{"error":{"message":"slow down"}}`, http.Header{"Retry-After": {"7"}}, provider.CodeRateLimited, true, 7 * time.Second},
 		{"rate limit date", http.StatusTooManyRequests, `{}`, http.Header{"Retry-After": {time.Now().Add(2 * time.Minute).UTC().Format(http.TimeFormat)}}, provider.CodeRateLimited, true, 0},
 		{"server", http.StatusBadGateway, `oops`, nil, provider.CodeServerError, true, 0},
+		{"server retry after", http.StatusServiceUnavailable, `oops`, http.Header{"Retry-After": {"9"}}, provider.CodeServerError, true, 9 * time.Second},
 		{"context", http.StatusBadRequest, `{"error":{"message":"maximum context length is 8192 tokens","code":"context_length_exceeded"}}`, nil, provider.CodeContextOverflow, false, 0},
 		{"payload", http.StatusRequestEntityTooLarge, `{"error":{"message":"request entity too large"}}`, nil, provider.CodePayload, false, 0},
 		{"policy", http.StatusBadRequest, `{"error":{"message":"blocked by content policy"}}`, nil, provider.CodePolicy, false, 0},

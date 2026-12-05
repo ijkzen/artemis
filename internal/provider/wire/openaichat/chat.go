@@ -68,6 +68,7 @@ func (a *Adapter) Stream(ctx context.Context, req provider.Request) (provider.St
 	stream := &stream{
 		adapter: a,
 		ctx:     ctx,
+		model:   req.Model,
 		body:    resp.Body,
 		calls:   map[int]*callState{},
 	}
@@ -224,6 +225,16 @@ func toolCalls(calls []provider.ToolCall) []any {
 		})
 	}
 	return out
+}
+
+// reasoningMeta marks a reasoning artifact with the provider and model that
+// produced it, so replay is gated on an exact match.
+func (a *Adapter) reasoningMeta(model string) *provider.ProviderMeta {
+	return &provider.ProviderMeta{
+		ProviderID: a.config.Wire.ProviderID,
+		ModelID:    model,
+		Protocol:   provider.ProtocolOpenAIChat,
+	}
 }
 
 // reasoning joins the reasoning parts that belong to exactly this provider and

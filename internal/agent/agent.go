@@ -52,6 +52,9 @@ type Options struct {
 	Logger *slog.Logger
 	// Model is the resolved model reference pinned for a run.
 	Model string
+	// ModelForSession resolves the model for work that has no turn context,
+	// such as a manual compaction. Nil falls back to Model.
+	ModelForSession func(ctx context.Context, sessionID string) string
 	// GlobalLimit bounds open executions across every workspace. Zero uses
 	// DefaultGlobalLimit.
 	GlobalLimit int

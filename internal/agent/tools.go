@@ -113,6 +113,7 @@ func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageI
 			Input:          input,
 			MessageID:      messageID,
 			ProviderCallID: call.ID,
+			ProviderMeta:   providerMetaData(call.Meta),
 		})
 	}
 	if len(inputs) > 0 {
@@ -290,15 +291,17 @@ func (r *Runtime) buildProviderMessages(ctx context.Context, messages []state.Me
 			request = append(request, entry)
 		case protocol.MessageRoleAssistant:
 			exchanges := byMessage[message.ID]
-			if message.Text == "" && len(exchanges) == 0 {
+			if message.Text == "" && len(exchanges) == 0 && len(message.Reasoning) == 0 {
 				continue
 			}
 			entry := provider.Message{Role: provider.RoleAssistant, Text: message.Text}
+			entry.Reasoning = reasoningParts(message.Reasoning)
 			for _, exchange := range exchanges {
 				entry.ToolCalls = append(entry.ToolCalls, provider.ToolCall{
 					ID:    exchangeCallID(exchange),
 					Name:  exchange.Tool,
 					Input: string(exchange.Input),
+					Meta:  providerMeta(exchange.Meta),
 				})
 			}
 			request = append(request, entry)
@@ -320,6 +323,50 @@ func (r *Runtime) buildProviderMessages(ctx context.Context, messages []state.Me
 		}
 	}
 	return request
+}
+
+// reasoningParts lowers durable reasoning to the provider contract.
+func reasoningParts(data []protocol.MessageReasoningData) []provider.ReasoningPart {
+	if len(data) == 0 {
+		return nil
+	}
+	out := make([]provider.ReasoningPart, 0, len(data))
+	for _, item := range data {
+		out = append(out, provider.ReasoningPart{Text: item.Text, Meta: providerMeta(item.Meta)})
+	}
+	return out
+}
+
+// providerMeta lowers opaque durable metadata to the provider contract.
+func providerMeta(data *protocol.ProviderMetaData) *provider.ProviderMeta {
+	if data == nil {
+		return nil
+	}
+	return &provider.ProviderMeta{
+		ProviderID:       data.ProviderID,
+		ModelID:          data.ModelID,
+		Protocol:         provider.Protocol(data.Protocol),
+		Signature:        data.Signature,
+		RedactedData:     data.RedactedData,
+		ItemID:           data.ItemID,
+		EncryptedContent: data.EncryptedContent,
+	}
+}
+
+// providerMetaData raises provider metadata to the durable event shape.
+func providerMetaData(meta *provider.ProviderMeta) *protocol.ProviderMetaData {
+	if meta == nil {
+		return nil
+	}
+	return &protocol.ProviderMetaData{
+		ProviderID:       meta.ProviderID,
+		ModelID:          meta.ModelID,
+		Protocol:         string(meta.Protocol),
+		Signature:        meta.Signature,
+		RedactedData:     meta.RedactedData,
+		ItemID:           meta.ItemID,
+		EncryptedContent: meta.EncryptedContent,
+	}
 }
 
 // exchangeCallID returns the ID a provider request uses for one call.

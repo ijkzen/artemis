@@ -32,6 +32,9 @@ type ToolExchange struct {
 	ProviderCallID string
 	Tool           string
 	Input          json.RawMessage
+	// Meta is provider-owned replay data for the call, when the protocol
+	// supplied any.
+	Meta *protocol.ProviderMetaData
 	// Status is empty while the call has no terminal fact.
 	Status  string
 	Content []protocol.ToolContentPart
@@ -73,6 +76,7 @@ func (s *Store) ToolExchanges(ctx context.Context, sessionID string) ([]ToolExch
 				ProviderCallID: typed.ProviderCallID,
 				Tool:           typed.Tool,
 				Input:          typed.Input,
+				Meta:           typed.ProviderMeta,
 			})
 		case *protocol.ToolSuccessData:
 			i, ok := index[typed.ToolCallID]

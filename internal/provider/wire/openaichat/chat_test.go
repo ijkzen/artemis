@@ -180,6 +180,8 @@ func TestChatLowersTheRequestAndNormalizesTheStream(t *testing.T) {
 	}
 	if delta, ok := events[0].(*provider.ReasoningDelta); !ok || delta.Text != "think " {
 		t.Errorf("event 0 = %#v, want the reasoning delta", events[0])
+	} else if delta.Meta == nil || delta.Meta.ProviderID != "openai" || delta.Meta.ModelID != "gpt-test" {
+		t.Errorf("reasoning meta = %+v, want the producing provider and model", delta.Meta)
 	}
 	if delta, ok := events[1].(*provider.TextDelta); !ok || delta.Text != "Hel" {
 		t.Errorf("event 1 = %#v", events[1])

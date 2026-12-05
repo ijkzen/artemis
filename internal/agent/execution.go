@@ -94,7 +94,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 			if !terminal && executionID != "" {
 				persist, cancel := persistContext(context.Background())
 				if messageID, text, ok := r.Streaming(sessionID); ok {
-					_ = r.completeMessage(persist, sessionID, messageID, text, nil)
+					_ = r.completeMessage(persist, sessionID, messageID, text, nil, nil)
 				}
 				// A panic can leave a call without its terminal fact. Close
 				// those calls before the execution, so nothing stays open.
@@ -363,6 +363,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 	var text strings.Builder
 	var usage *protocol.UsageData
 	var calls []provider.ToolCall
+	var reasoning []provider.ReasoningPart
 	reminder := r.todoReminder(ctx, sessionID)
 	attempts := 0
 	// autoCompactionTried bounds the ceiling trigger to one summary per step;
@@ -386,9 +387,9 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		if !autoCompactionTried && text.Len() == 0 && len(calls) == 0 &&
 			r.estimateRequestTokens(attempt) >= r.contextCeiling() {
 			autoCompactionTried = true
-			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, protocol.CompactionTriggerAuto)
+			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, protocol.CompactionTriggerAuto)
 			if ctx.Err() != nil {
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
 				return nil, errInterrupted
 			}
 			switch {
@@ -398,11 +399,11 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			case errors.Is(compactErr, ErrNothingToCompact):
 				r.log.Warn("agent: context ceiling reached with no earlier turn to compact", "session", sessionID)
 			case errors.Is(compactErr, errConversationRebuild):
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
 				return nil, &turnFailure{code: "internal_error", message: "cannot read the conversation"}
 			default:
 				r.log.Error("agent: compact at the context ceiling", "session", sessionID, "error", compactErr)
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
 				return nil, &turnFailure{code: "compaction_failed", message: "cannot compact the conversation"}
 			}
 		}
@@ -412,11 +413,14 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			model = r.opts.Model
 		}
 		stream, err := r.opts.Provider.Stream(ctx, provider.Request{
-			Model: model, System: execution.system, Messages: attempt,
-			Tools: r.toolDefinitionsFor(execution.profile),
+			Model:       model,
+			WorkspaceID: workspaceID,
+			System:      execution.system,
+			Messages:    attempt,
+			Tools:       r.toolDefinitionsFor(execution.profile),
 		})
 		if err == nil {
-			err = r.readStream(ctx, sessionID, workspaceID, messageID, stream, &text, &usage, &calls)
+			err = r.readStream(ctx, sessionID, workspaceID, messageID, stream, &text, &usage, &calls, &reasoning)
 		}
 		if err == nil {
 			break
@@ -430,9 +434,9 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		if kind == failureTerminal && code == provider.CodeContextOverflow &&
 			text.Len() == 0 && len(calls) == 0 && !overflowCompacted {
 			overflowCompacted = true
-			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, protocol.CompactionTriggerOverflow)
+			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, protocol.CompactionTriggerOverflow)
 			if ctx.Err() != nil {
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
 				return nil, errInterrupted
 			}
 			if compactErr == nil {
@@ -444,7 +448,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 				continue
 			}
 			if errors.Is(compactErr, errConversationRebuild) {
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
 				return nil, &turnFailure{code: "internal_error", message: "cannot read the conversation"}
 			}
 			if !errors.Is(compactErr, ErrNothingToCompact) {
@@ -458,7 +462,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			attempts++
 			delay := r.retryDelay(attempts, err)
 			if !sleep(ctx, delay) {
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
 				return nil, errInterrupted
 			}
 			// Before any output the same message is retried. After partial
@@ -466,7 +470,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			// tokens are never delivered twice under one message.
 			if text.Len() > 0 {
 				partial := text.String()
-				if err := r.completeMessage(ctx, sessionID, messageID, partial, usage); err != nil {
+				if err := r.completeMessage(ctx, sessionID, messageID, partial, usage, reasoning); err != nil {
 					return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
 				}
 				messageID = protocol.NewID(protocol.PrefixMessage)
@@ -477,17 +481,18 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 				}
 				r.setStreaming(sessionID, messageID, "")
 				request = append(request,
-					provider.Message{Role: provider.RoleAssistant, Text: partial},
+					provider.Message{Role: provider.RoleAssistant, Text: partial, Reasoning: reasoning},
 					provider.Message{Role: provider.RoleUser, Text: continuationPrompt},
 				)
 				text.Reset()
 				usage = nil
+				reasoning = nil
 			}
 			continue
 		}
 
 		// Terminal: flush whatever was produced. The caller ends the step.
-		r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage)
+		r.closeOpenMessage(ctx, sessionID, messageID, text.String(), usage, reasoning)
 		switch kind {
 		case failureInterrupted:
 			return nil, errInterrupted
@@ -498,7 +503,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		}
 	}
 
-	if err := r.completeMessage(ctx, sessionID, messageID, text.String(), usage); err != nil {
+	if err := r.completeMessage(ctx, sessionID, messageID, text.String(), usage, reasoning); err != nil {
 		return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
 	}
 	return &stepResult{messageID: messageID, calls: calls}, nil
@@ -515,10 +520,115 @@ func (r *Runtime) retryDelay(attempt int, err error) time.Duration {
 	return delay
 }
 
+// appendReasoning merges one normalized reasoning event into the message's
+// artifacts. Text deltas of one artifact accumulate; a later metadata-only
+// delta (a signature or encrypted payload) attaches to the artifact it closes.
+// A new artifact starts after an indexed or signed one, so a multi-block
+// response keeps its original order.
+func appendReasoning(parts *[]provider.ReasoningPart, event *provider.ReasoningDelta) {
+	if event.Meta != nil && event.Meta.ProviderID == "" && event.Meta.ModelID == "" &&
+		event.Meta.Protocol == "" && event.Meta.Signature == "" && event.Meta.RedactedData == "" &&
+		event.Meta.ItemID == "" && event.Meta.EncryptedContent == "" {
+		event.Meta = nil
+	}
+	if event.Text != "" {
+		if n := len(*parts); n > 0 {
+			last := &(*parts)[n-1]
+			if !hasReasoningArtifact(last.Meta) &&
+				(last.Meta == nil || sameReasoningOrigin(last.Meta, event.Meta)) {
+				last.Text += event.Text
+				if last.Meta == nil {
+					last.Meta = event.Meta
+				}
+				return
+			}
+		}
+		*parts = append(*parts, provider.ReasoningPart{Text: event.Text, Meta: event.Meta})
+		return
+	}
+	if event.Meta == nil {
+		return
+	}
+	if n := len(*parts); n > 0 {
+		last := &(*parts)[n-1]
+		if !hasReasoningArtifact(last.Meta) &&
+			(last.Meta == nil || sameReasoningOrigin(last.Meta, event.Meta)) {
+			if last.Meta == nil {
+				last.Meta = event.Meta
+			} else {
+				mergeReasoningMeta(last.Meta, event.Meta)
+			}
+			return
+		}
+	}
+	*parts = append(*parts, provider.ReasoningPart{Meta: event.Meta})
+}
+
+func hasReasoningArtifact(meta *provider.ProviderMeta) bool {
+	return meta != nil && (meta.Signature != "" || meta.RedactedData != "" ||
+		meta.EncryptedContent != "" || meta.ItemID != "")
+}
+
+func sameReasoningOrigin(left, right *provider.ProviderMeta) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return left.ProviderID == right.ProviderID && left.ModelID == right.ModelID &&
+		left.Protocol == right.Protocol
+}
+
+func mergeReasoningMeta(target, source *provider.ProviderMeta) {
+	if source.ProviderID != "" {
+		target.ProviderID = source.ProviderID
+	}
+	if source.ModelID != "" {
+		target.ModelID = source.ModelID
+	}
+	if source.Protocol != "" {
+		target.Protocol = source.Protocol
+	}
+	if source.Signature != "" {
+		target.Signature = source.Signature
+	}
+	if source.RedactedData != "" {
+		target.RedactedData = source.RedactedData
+	}
+	if source.ItemID != "" {
+		target.ItemID = source.ItemID
+	}
+	if source.EncryptedContent != "" {
+		target.EncryptedContent = source.EncryptedContent
+	}
+}
+
+// reasoningData lowers accumulated reasoning to the durable event shape.
+func reasoningData(parts []provider.ReasoningPart) []protocol.MessageReasoningData {
+	if len(parts) == 0 {
+		return nil
+	}
+	out := make([]protocol.MessageReasoningData, 0, len(parts))
+	for _, part := range parts {
+		item := protocol.MessageReasoningData{Text: part.Text}
+		if part.Meta != nil {
+			item.Meta = &protocol.ProviderMetaData{
+				ProviderID:       part.Meta.ProviderID,
+				ModelID:          part.Meta.ModelID,
+				Protocol:         string(part.Meta.Protocol),
+				Signature:        part.Meta.Signature,
+				RedactedData:     part.Meta.RedactedData,
+				ItemID:           part.Meta.ItemID,
+				EncryptedContent: part.Meta.EncryptedContent,
+			}
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
 // closeOpenMessage flushes the streaming message before the step ends without a
 // normal completion. A write failure is logged: the step is already ending.
-func (r *Runtime) closeOpenMessage(ctx context.Context, sessionID, messageID, text string, usage *protocol.UsageData) {
-	if err := r.completeMessage(ctx, sessionID, messageID, text, usage); err != nil {
+func (r *Runtime) closeOpenMessage(ctx context.Context, sessionID, messageID, text string, usage *protocol.UsageData, reasoning []provider.ReasoningPart) {
+	if err := r.completeMessage(ctx, sessionID, messageID, text, usage, reasoning); err != nil {
 		r.log.Error("agent: flush message", "session", sessionID, "message", messageID, "error", err)
 	}
 }
@@ -526,7 +636,7 @@ func (r *Runtime) closeOpenMessage(ctx context.Context, sessionID, messageID, te
 // readStream reads one provider stream to its finish event. A read that
 // produces nothing for the inactivity timeout ends the execution, not the
 // step: a stalled provider is never silently retried.
-func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messageID string, stream provider.Stream, text *strings.Builder, usage **protocol.UsageData, calls *[]provider.ToolCall) error {
+func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messageID string, stream provider.Stream, text *strings.Builder, usage **protocol.UsageData, calls *[]provider.ToolCall, reasoning *[]provider.ReasoningPart) error {
 	defer func() { _ = stream.Close() }()
 	for {
 		readCtx, cancel := context.WithTimeout(ctx, r.opts.InactivityTimeout)
@@ -560,9 +670,7 @@ func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messag
 			r.appendStreamingText(sessionID, messageID, event.Text)
 			r.publishDelta(sessionID, workspaceID, messageID, event.Text)
 		case *provider.ReasoningDelta:
-			// Reasoning is normalized for adapters that replay it on a later
-			// request. It is not displayed and does not enter the message text.
-			continue
+			appendReasoning(reasoning, event)
 		case *provider.Usage:
 			*usage = &protocol.UsageData{
 				InputTokens:      event.InputTokens,
@@ -614,11 +722,16 @@ func (r *Runtime) classify(ctx context.Context, err error) (failureKind, string,
 }
 
 // completeMessage records the final text of the message being streamed.
-func (r *Runtime) completeMessage(ctx context.Context, sessionID, messageID, text string, usage *protocol.UsageData) error {
+func (r *Runtime) completeMessage(ctx context.Context, sessionID, messageID, text string, usage *protocol.UsageData, reasoning []provider.ReasoningPart) error {
 	persist, cancel := persistContext(ctx)
 	defer cancel()
 	_, err := r.store.AppendBatch(persist, sessionID, eventInput(protocol.EventMessageCompleted,
-		&protocol.MessageCompletedData{MessageID: messageID, Text: text, Usage: usage}))
+		&protocol.MessageCompletedData{
+			MessageID: messageID,
+			Text:      text,
+			Usage:     usage,
+			Reasoning: reasoningData(reasoning),
+		}))
 	if err != nil {
 		return fmt.Errorf("agent: complete message: %w", err)
 	}

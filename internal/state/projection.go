@@ -129,7 +129,7 @@ var projectionTables = []projectionTable{
 		name: "messages",
 		query: `SELECT id, session_id, role, text, status, step, input_tokens,
 		               output_tokens, reasoning_tokens, cache_read_tokens,
-		               cache_write_tokens, usage_reported, created_ms, updated_ms
+		               cache_write_tokens, usage_reported, reasoning_json, created_ms, updated_ms
 		        FROM messages WHERE session_id = ?`,
 		key: []string{"id"},
 	},

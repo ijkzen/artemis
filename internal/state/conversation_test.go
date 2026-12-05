@@ -257,6 +257,12 @@ func TestMessagesAndUsageAreProjected(t *testing.T) {
 			MessageID: messageID,
 			Text:      "done",
 			Usage:     &protocol.UsageData{InputTokens: 7, OutputTokens: 2},
+			Reasoning: []protocol.MessageReasoningData{{
+				Text: "why",
+				Meta: &protocol.ProviderMetaData{
+					ProviderID: "p", ModelID: "m", Protocol: "anthropic-messages", Signature: "sig",
+				},
+			}},
 		}),
 	); err != nil {
 		t.Fatalf("append message events: %v", err)
@@ -273,6 +279,39 @@ func TestMessagesAndUsageAreProjected(t *testing.T) {
 	}
 	if message.Usage == nil || message.Usage.InputTokens != 7 || message.Usage.OutputTokens != 2 {
 		t.Errorf("usage = %+v, want 7 input and 2 output tokens", message.Usage)
+	}
+	if len(message.Reasoning) != 1 || message.Reasoning[0].Text != "why" ||
+		message.Reasoning[0].Meta == nil || message.Reasoning[0].Meta.Signature != "sig" {
+		t.Errorf("reasoning = %+v, want the durable artifact", message.Reasoning)
+	}
+}
+
+func TestToolExchangeProviderMetadataIsDurable(t *testing.T) {
+	t.Parallel()
+
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "")
+	messageID := protocol.NewID(protocol.PrefixMessage)
+	callID := protocol.NewID(protocol.PrefixToolCall)
+	if _, err := store.AppendBatch(context.Background(), session.ID,
+		eventInput(t, protocol.EventMessageStarted, &protocol.MessageStartedData{MessageID: messageID, Step: 1}),
+		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
+			ToolCallID: callID, Tool: "read", Input: json.RawMessage(`{"path":"a"}`),
+			MessageID: messageID, ProviderCallID: "call_prov",
+			ProviderMeta: &protocol.ProviderMetaData{
+				ProviderID: "p", ModelID: "m", Protocol: "openai-responses", ItemID: "fc_1",
+			},
+		}),
+	); err != nil {
+		t.Fatalf("append tool events: %v", err)
+	}
+	exchanges, err := store.ToolExchanges(context.Background(), session.ID)
+	if err != nil || len(exchanges) != 1 {
+		t.Fatalf("ToolExchanges = %+v, %v", exchanges, err)
+	}
+	if exchanges[0].Meta == nil || exchanges[0].Meta.ItemID != "fc_1" {
+		t.Errorf("meta = %+v, want the durable call metadata", exchanges[0].Meta)
 	}
 }
 

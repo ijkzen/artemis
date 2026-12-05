@@ -425,6 +425,24 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		}
 		return configManager.Revision(workspace.Root)
 	}
+	agentOpts.ModelForSession = func(ctx context.Context, sessionID string) string {
+		if agentOpts.Model != "" {
+			return agentOpts.Model
+		}
+		session, err := store.GetSession(ctx, sessionID)
+		if err != nil {
+			return ""
+		}
+		workspace, err := store.GetWorkspace(ctx, session.WorkspaceID)
+		if err != nil {
+			return ""
+		}
+		resolved := configManager.Resolve(workspace.Root)
+		if profile, ok := resolved.Settings.Agents[session.AgentID]; ok && profile.Model != "" {
+			return profile.Model
+		}
+		return resolved.Settings.Model
+	}
 	agentOpts.SystemPrompt = func(ctx context.Context, turn agent.TurnRequest) (*agent.TurnContext, error) {
 		// A prompt the server expanded from a command pins that command's
 		// agent and model for this turn only.

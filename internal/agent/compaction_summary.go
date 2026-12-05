@@ -161,14 +161,14 @@ func truncateTranscript(text string) string {
 // (empty on the first compaction); parts are the rendered messages to absorb.
 // Long conversations are summarized in chunks, oldest first, so each request
 // stays within the ceiling and the model updates one running summary.
-func (r *Runtime) summarize(ctx context.Context, carry string, parts []string) (string, error) {
+func (r *Runtime) summarize(ctx context.Context, carry string, parts []string, target compactionTarget) (string, error) {
 	summary := strings.TrimSpace(carry)
 	retried := false
 	for len(parts) > 0 {
 		carry := r.promptCarry(summary)
 		chunk, rest := takeTranscript(parts, r.summaryInputBudget(carry))
 		parts = rest
-		next, usedRetry, err := r.summarizeChunk(ctx, carry, chunk, retried)
+		next, usedRetry, err := r.summarizeChunk(ctx, carry, chunk, retried, target)
 		if err != nil {
 			return "", err
 		}
@@ -241,9 +241,9 @@ func takeTranscript(parts []string, budget int64) (chunk, rest []string) {
 
 // summarizeChunk runs one chunk through the hidden agent. retried reports that
 // the one heading retry for this compaction is already spent.
-func (r *Runtime) summarizeChunk(ctx context.Context, carry string, chunk []string, retried bool) (summary string, usedRetry bool, err error) {
+func (r *Runtime) summarizeChunk(ctx context.Context, carry string, chunk []string, retried bool, target compactionTarget) (summary string, usedRetry bool, err error) {
 	request := []provider.Message{{Role: provider.RoleUser, Text: summaryPrompt(carry, chunk)}}
-	summary, err = r.summaryRequest(ctx, request)
+	summary, err = r.summaryRequest(ctx, request, target)
 	if err != nil {
 		return "", false, err
 	}
@@ -264,7 +264,7 @@ func (r *Runtime) summarizeChunk(ctx context.Context, carry string, chunk []stri
 			"The summary is missing required headings: %s. Return the complete summary again with every required heading in order, keeping the sections that were already correct.",
 			strings.Join(missing, ", "))},
 	)
-	summary, err = r.summaryRequest(ctx, request)
+	summary, err = r.summaryRequest(ctx, request, target)
 	if err != nil {
 		return "", false, err
 	}
@@ -303,10 +303,15 @@ func wrapUntrusted(nonce, content string) string {
 // summaryRequest runs one no-tool request to completion. Provider retries are
 // not layered here: the caller's context, the inactivity timeout, and the
 // heading retry are the bounds on summary generation.
-func (r *Runtime) summaryRequest(ctx context.Context, messages []provider.Message) (string, error) {
+func (r *Runtime) summaryRequest(ctx context.Context, messages []provider.Message, target compactionTarget) (string, error) {
+	model := target.model
+	if model == "" {
+		model = r.opts.Model
+	}
 	stream, err := r.opts.Provider.Stream(ctx, provider.Request{
-		Model:    r.opts.Model,
-		Messages: messages,
+		Model:       model,
+		WorkspaceID: target.workspaceID,
+		Messages:    messages,
 	})
 	if err != nil {
 		return "", err

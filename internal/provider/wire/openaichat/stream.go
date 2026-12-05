@@ -15,6 +15,7 @@ import (
 type stream struct {
 	adapter *Adapter
 	ctx     context.Context
+	model   string
 	body    io.ReadCloser
 	sse     *wire.SSE
 
@@ -161,7 +162,10 @@ func (s *stream) consume(data []byte) error {
 			s.queue = append(s.queue, &provider.TextDelta{Text: text})
 		}
 		if reasoning := s.reasoning(choice.Delta); reasoning != "" {
-			s.queue = append(s.queue, &provider.ReasoningDelta{Text: reasoning})
+			s.queue = append(s.queue, &provider.ReasoningDelta{
+				Text: reasoning,
+				Meta: s.adapter.reasoningMeta(s.model),
+			})
 		}
 		for _, call := range choice.Delta.ToolCalls {
 			index := 0
@@ -308,7 +312,10 @@ func (s *stream) synthesize(body io.ReadCloser) error {
 			s.queue = append(s.queue, &provider.TextDelta{Text: text})
 		}
 		if reasoning := choice.Message.ReasoningContent + choice.Message.Reasoning; reasoning != "" {
-			s.queue = append(s.queue, &provider.ReasoningDelta{Text: reasoning})
+			s.queue = append(s.queue, &provider.ReasoningDelta{
+				Text: reasoning,
+				Meta: s.adapter.reasoningMeta(s.model),
+			})
 		}
 		if len(choice.Message.ToolCalls) > 0 {
 			calls := make([]provider.ToolCall, 0, len(choice.Message.ToolCalls))

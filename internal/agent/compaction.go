@@ -64,13 +64,29 @@ func (r *Runtime) CompactSession(ctx context.Context, sessionID string) (*state.
 		delete(r.compacting, sessionID)
 		r.mu.Unlock()
 	}()
-	return r.compact(ctx, sessionID, protocol.CompactionTriggerManual)
+	session, err := r.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	target := compactionTarget{workspaceID: session.WorkspaceID}
+	if r.opts.ModelForSession != nil {
+		target.model = r.opts.ModelForSession(ctx, sessionID)
+	}
+	return r.compact(ctx, sessionID, target, protocol.CompactionTriggerManual)
+}
+
+// compactionTarget names the model and workspace a summary request uses. A
+// turn supplies its pinned model; a manual compaction resolves the session's
+// model through Options.ModelForSession.
+type compactionTarget struct {
+	workspaceID string
+	model       string
 }
 
 // compact summarizes the conversation before a user boundary and records the
 // durable compaction. One summary runs at a time across sessions: generation
 // is blocking and a second concurrent request would waste a provider call.
-func (r *Runtime) compact(ctx context.Context, sessionID string, trigger protocol.CompactionTrigger) (*state.Compaction, error) {
+func (r *Runtime) compact(ctx context.Context, sessionID string, target compactionTarget, trigger protocol.CompactionTrigger) (*state.Compaction, error) {
 	r.compactMu.Lock()
 	defer r.compactMu.Unlock()
 
@@ -99,7 +115,7 @@ func (r *Runtime) compact(ctx context.Context, sessionID string, trigger protoco
 	if snapshot.latest != nil {
 		carry = snapshot.latest.Summary
 	}
-	summary, err := r.summarize(ctx, carry, compactionTranscript(snapshot.messages[start:boundary], snapshot.exchanges))
+	summary, err := r.summarize(ctx, carry, compactionTranscript(snapshot.messages[start:boundary], snapshot.exchanges), target)
 	if err != nil {
 		return nil, err
 	}
@@ -136,8 +152,8 @@ func (r *Runtime) compact(ctx context.Context, sessionID string, trigger protoco
 // compactAndRebuild records one compaction and returns the request rebuilt
 // from the durable projection, so a compaction that lands mid-turn applies to
 // every later step and turn.
-func (r *Runtime) compactAndRebuild(ctx context.Context, sessionID string, trigger protocol.CompactionTrigger) ([]provider.Message, error) {
-	if _, err := r.compact(ctx, sessionID, trigger); err != nil {
+func (r *Runtime) compactAndRebuild(ctx context.Context, sessionID, workspaceID, model string, trigger protocol.CompactionTrigger) ([]provider.Message, error) {
+	if _, err := r.compact(ctx, sessionID, compactionTarget{workspaceID: workspaceID, model: model}, trigger); err != nil {
 		return nil, err
 	}
 	request, _, err := r.providerRequest(ctx, sessionID)

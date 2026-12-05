@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 
 	"github.com/ijkzen/artemis/protocol"
@@ -87,15 +88,23 @@ func projectMessageCompleted(ctx context.Context, tx *sql.Tx, e *Event) error {
 	if completed.Usage != nil {
 		usage, reported = *completed.Usage, 1
 	}
+	reasoning := ""
+	if len(completed.Reasoning) > 0 {
+		raw, err := json.Marshal(completed.Reasoning)
+		if err != nil {
+			return fmt.Errorf("encode message reasoning: %w", err)
+		}
+		reasoning = string(raw)
+	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE messages SET
 			text = ?, status = 'complete',
 			input_tokens = ?, output_tokens = ?, reasoning_tokens = ?,
 			cache_read_tokens = ?, cache_write_tokens = ?, usage_reported = ?,
-			updated_ms = ?
+			reasoning_json = ?, updated_ms = ?
 		WHERE id = ? AND session_id = ?`,
 		completed.Text, usage.InputTokens, usage.OutputTokens, usage.ReasoningTokens,
-		usage.CacheReadTokens, usage.CacheWriteTokens, reported, e.CreatedMs,
+		usage.CacheReadTokens, usage.CacheWriteTokens, reported, reasoning, e.CreatedMs,
 		completed.MessageID, e.SessionID)
 	if err != nil {
 		return err

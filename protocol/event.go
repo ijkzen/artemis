@@ -226,11 +226,35 @@ type UsageData struct {
 	CacheWriteTokens int64 `json:"cacheWriteTokens"`
 }
 
-// MessageCompletedData is the payload of message.completed.
+// ProviderMetaData is opaque provider-owned replay data attached to a
+// reasoning artifact or tool call. Clients preserve and round-trip it but never
+// interpret it.
+type ProviderMetaData struct {
+	ProviderID       string `json:"providerID,omitempty"`
+	ModelID          string `json:"modelID,omitempty"`
+	Protocol         string `json:"protocol,omitempty"`
+	Signature        string `json:"signature,omitempty"`
+	RedactedData     string `json:"redactedData,omitempty"`
+	ItemID           string `json:"itemID,omitempty"`
+	EncryptedContent string `json:"encryptedContent,omitempty"`
+}
+
+// MessageReasoningData is one provider reasoning artifact of an assistant
+// message. It is durable so a later request can replay it for the same
+// provider and model.
+type MessageReasoningData struct {
+	Text string            `json:"text,omitempty"`
+	Meta *ProviderMetaData `json:"providerMeta,omitempty"`
+}
+
+// MessageCompletedData is the payload of message.completed. Reasoning is an
+// additive optional field: a reader that predates it ignores it, and a message
+// without reasoning encodes as before.
 type MessageCompletedData struct {
-	MessageID string     `json:"messageID"`
-	Text      string     `json:"text"`
-	Usage     *UsageData `json:"usage,omitempty"`
+	MessageID string                 `json:"messageID"`
+	Text      string                 `json:"text"`
+	Usage     *UsageData             `json:"usage,omitempty"`
+	Reasoning []MessageReasoningData `json:"reasoning,omitempty"`
 }
 
 // MessageDeltaData is the payload of the transient message.delta event.
@@ -365,12 +389,13 @@ type ToolErrorData struct {
 // ToolCalledData is the payload of session.tool.called. Input is the final
 // parsed model input, kept as raw JSON so a client can render it verbatim.
 type ToolCalledData struct {
-	ToolCallID     string          `json:"toolCallID"`
-	Tool           string          `json:"tool"`
-	Title          string          `json:"title,omitempty"`
-	Input          json.RawMessage `json:"input"`
-	MessageID      string          `json:"messageID"`
-	ProviderCallID string          `json:"providerCallID,omitempty"`
+	ToolCallID     string            `json:"toolCallID"`
+	Tool           string            `json:"tool"`
+	Title          string            `json:"title,omitempty"`
+	Input          json.RawMessage   `json:"input"`
+	MessageID      string            `json:"messageID"`
+	ProviderCallID string            `json:"providerCallID,omitempty"`
+	ProviderMeta   *ProviderMetaData `json:"providerMeta,omitempty"`
 }
 
 // ToolSuccessData is the payload of session.tool.success.
