@@ -59,25 +59,37 @@ func (h *Handler) UpdateSession(ctx context.Context, req *protocol.UpdateSession
 }
 
 // DeleteSession implements DELETE /api/v1/sessions/{id}. A session with an
-// open execution is refused: the client interrupts it first.
+// open execution is refused: the client interrupts it first. Deleting a
+// session deletes its subagent subtree; running children are stopped first and
+// their reservations released whatever the outcome.
 func (h *Handler) DeleteSession(ctx context.Context, params protocol.DeleteSessionParams) error {
 	sessionID := string(params.ID)
+	var reserved []string
 	if h.runtime != nil {
-		// Reserve the session so a wake queued behind this request cannot
-		// start an execution between the check and the delete.
-		if !h.runtime.BeginDelete(sessionID) {
+		// Reserve the tree so a wake queued behind this request cannot start
+		// an execution between the checks and the delete.
+		var ok bool
+		reserved, ok = h.runtime.BeginDeleteTree(ctx, sessionID)
+		if !ok {
 			return apierr.New(http.StatusConflict, apierr.TypeConflict,
-				"busy", "session has an active execution; interrupt it first")
+				"busy", "session or a subagent has an active execution; interrupt it first")
 		}
-		defer h.runtime.EndDelete(sessionID)
+		defer h.runtime.EndDeleteTree(reserved)
+	} else if descendants, err := h.store.DescendantSessionIDs(ctx, sessionID); err == nil {
+		reserved = append([]string{sessionID}, descendants...)
+	}
+	if len(reserved) == 0 {
+		reserved = []string{sessionID}
 	}
 	// Only a delete that passed the busy check drops memory-only state. PTYs
 	// are workspace-owned, so they are released rather than killed.
-	if h.jobs != nil {
-		h.jobs.DeleteSession(sessionID)
-	}
-	if h.ptys != nil {
-		h.ptys.ReleaseSession(sessionID)
+	for _, id := range reserved {
+		if h.jobs != nil {
+			h.jobs.DeleteSession(id)
+		}
+		if h.ptys != nil {
+			h.ptys.ReleaseSession(id)
+		}
 	}
 	if err := h.store.DeleteSession(ctx, sessionID); err != nil {
 		return notFound(err, "session_not_found", "session not found")
@@ -157,9 +169,15 @@ func (h *Handler) InterruptSession(ctx context.Context, params protocol.Interrup
 	if h.runtime != nil {
 		h.runtime.Interrupt(sessionID)
 	}
-	// An interrupt is a session-wide stop: its background jobs go with it.
+	// An interrupt is a session-wide stop: its background jobs, and those of
+	// its subagent tree, go with it.
 	if h.jobs != nil {
 		h.jobs.CancelSession(sessionID)
+		if children, err := h.store.DescendantSessionIDs(ctx, sessionID); err == nil {
+			for _, id := range children {
+				h.jobs.CancelSession(id)
+			}
+		}
 	}
 	return nil
 }
@@ -209,15 +227,23 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 }
 
 func toSession(s *state.Session) *protocol.Session {
-	return &protocol.Session{
+	out := &protocol.Session{
 		ID:          protocol.ID(s.ID),
 		WorkspaceID: protocol.ID(s.WorkspaceID),
 		Directory:   s.Directory,
 		Title:       s.Title,
 		Status:      protocol.SessionStatus(s.Status),
+		Depth:       protocol.NewOptInt64(s.Depth),
 		Created:     s.CreatedMs,
 		Updated:     s.UpdatedMs,
 	}
+	if s.ParentID != "" {
+		out.ParentID = protocol.NewOptID(protocol.ID(s.ParentID))
+	}
+	if s.AgentID != "" {
+		out.AgentID = protocol.NewOptString(s.AgentID)
+	}
+	return out
 }
 
 func toMessage(m *state.Message) *protocol.Message {
@@ -254,8 +280,15 @@ func toInboxItem(item *state.InboxItem) *protocol.InboxItem {
 	}
 	if item.SourceType != "" {
 		source := protocol.InboxSource{Type: item.SourceType}
-		if item.SourceType == "job" && item.SourceID != "" {
-			source.JobID = protocol.NewOptID(protocol.ID(item.SourceID))
+		switch item.SourceType {
+		case "job":
+			if item.SourceID != "" {
+				source.JobID = protocol.NewOptID(protocol.ID(item.SourceID))
+			}
+		case "subagent":
+			if item.SourceID != "" {
+				source.SubagentID = protocol.NewOptID(protocol.ID(item.SourceID))
+			}
 		}
 		out.Source = protocol.NewOptInboxSource(source)
 	}

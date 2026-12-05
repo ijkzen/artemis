@@ -84,8 +84,9 @@ type Tool interface {
 }
 
 // DefaultAgentID is the built-in agent profile exported as ARTEMIS_AGENT
-// until agent selection lands.
-const DefaultAgentID = "build"
+// until agent selection lands. It is the protocol's default so a child session
+// and its parent agree on the profile.
+const DefaultAgentID = protocol.DefaultAgentID
 
 // Env is the per-session context a tool runs in.
 type Env struct {
@@ -117,6 +118,8 @@ type Env struct {
 	Questions QuestionAsker
 	// Todos owns the session todo list. Nil makes a todo call fail closed.
 	Todos TodoStore
+	// Subagents starts child sessions. Nil makes a subagent call fail closed.
+	Subagents SubagentStarter
 	// AgentID is the running agent profile, exported as ARTEMIS_AGENT. Empty
 	// means the built-in build profile until profiles land.
 	AgentID string
@@ -252,7 +255,7 @@ func NewRuntime(opts Options) *Runtime {
 
 // Builtins returns the built-in tool set.
 func Builtins() []Tool {
-	return []Tool{&Read{}, &Write{}, &Edit{}, &Shell{}, &Question{}, &Todo{}}
+	return []Tool{&Read{}, &Write{}, &Edit{}, &Shell{}, &Question{}, &Todo{}, &Subagent{}}
 }
 
 // Definitions returns the advertised tool definitions, sorted by name.

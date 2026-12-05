@@ -1,0 +1,367 @@
+package server_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/ijkzen/artemis/internal/agent"
+	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/internal/provider"
+	"github.com/ijkzen/artemis/internal/provider/fake"
+	"github.com/ijkzen/artemis/protocol"
+	"github.com/ijkzen/artemis/sdk"
+)
+
+// subagentStep scripts a model that asks for one subagent.
+func subagentStep(id, description, prompt string, background bool) fake.Step {
+	input, err := json.Marshal(map[string]any{
+		"description": description,
+		"prompt":      prompt,
+		"background":  background,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return fake.Step{
+		Deltas: []string{"Delegating."},
+		ToolCalls: []provider.ToolCall{{
+			ID:    id,
+			Name:  "subagent",
+			Input: string(input),
+		}},
+	}
+}
+
+// shellStep scripts a model that asks for one shell command.
+func shellStep(id, command string) fake.Step {
+	input, err := json.Marshal(map[string]string{"command": command})
+	if err != nil {
+		panic(err)
+	}
+	return fake.Step{
+		Deltas:    []string{"Running it."},
+		ToolCalls: []provider.ToolCall{{ID: id, Name: "shell", Input: string(input)}},
+	}
+}
+
+// waitSessionIdle waits until the session's execution is terminal and returns
+// the sync read.
+func waitSessionIdle(t *testing.T, client *sdk.Client, id protocol.ID) *protocol.SessionSync {
+	t.Helper()
+	ctx := context.Background()
+	var synced *protocol.SessionSync
+	waitFor(t, "the session to finish", func() bool {
+		current, err := client.SessionSync(ctx, id)
+		if err != nil {
+			return false
+		}
+		if current.Session.Status != protocol.SessionStatusIdle {
+			return false
+		}
+		execution, ok := current.Execution.Get()
+		if !ok || execution.Status == protocol.ExecutionStatusRunning {
+			return false
+		}
+		synced = current
+		return true
+	})
+	return synced
+}
+
+// waitSessionStatus waits until the session reports status.
+func waitSessionStatus(t *testing.T, client *sdk.Client, id protocol.ID, status protocol.SessionStatus) {
+	t.Helper()
+	ctx := context.Background()
+	waitFor(t, "the session to report "+string(status), func() bool {
+		current, err := client.GetSession(ctx, id)
+		return err == nil && current.Status == status
+	})
+}
+
+// toolSuccessOf returns the decoded success fact of the named tool.
+func toolSuccessOf(t *testing.T, events []protocol.EventEnvelope, name string) *protocol.ToolSuccessData {
+	t.Helper()
+	for _, envelope := range ofType(events, protocol.EventToolSuccess) {
+		success := decodeEvent(t, envelope).(*protocol.ToolSuccessData)
+		if success.Tool == name {
+			return success
+		}
+	}
+	t.Fatalf("no %s tool success in the log", name)
+	return nil
+}
+
+// toolFailedOf returns the decoded failure fact of the named tool.
+func toolFailedOf(t *testing.T, events []protocol.EventEnvelope, name string) *protocol.ToolFailedData {
+	t.Helper()
+	for _, envelope := range ofType(events, protocol.EventToolFailed) {
+		failure := decodeEvent(t, envelope).(*protocol.ToolFailedData)
+		if failure.Tool == name {
+			return failure
+		}
+	}
+	t.Fatalf("no %s tool failure in the log", name)
+	return nil
+}
+
+// subagentChildID reads the child session ID from a subagent result.
+func subagentChildID(t *testing.T, success *protocol.ToolSuccessData) protocol.ID {
+	t.Helper()
+	var metadata struct {
+		SessionID string `json:"sessionID"`
+	}
+	if err := json.Unmarshal(success.Metadata, &metadata); err != nil {
+		t.Fatalf("subagent metadata: %v", err)
+	}
+	if metadata.SessionID == "" {
+		t.Fatal("subagent metadata has no session ID")
+	}
+	return protocol.ID(metadata.SessionID)
+}
+
+func TestSubagentRunsAsAChildSessionInTheTree(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	model := fake.New(
+		subagentStep("provider_call_1", "inspect the repo", "Find the answer.", false),
+		fake.Step{Deltas: []string{"The child answer."}},
+		fake.Step{Deltas: []string{"The parent reported it."}},
+	)
+	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: model})
+	workspace, session := workspaceAndSession(t, client)
+
+	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "delegate this"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	waitSessionIdle(t, client, session.ID)
+
+	events := readLog(t, ctx, client, session.ID, 0)
+	success := toolSuccessOf(t, events, "subagent")
+	if got := contentText(success.Content); !strings.Contains(got, "The child answer.") ||
+		!strings.Contains(got, `state="completed"`) {
+		t.Errorf("parent tool result = %q, want the child's result", got)
+	}
+	childID := subagentChildID(t, success)
+
+	list, err := client.ListSessions(ctx, sdk.ListSessionsRequest{WorkspaceID: workspace.ID})
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	var child *protocol.Session
+	for i := range list.Items {
+		if list.Items[i].ID == childID {
+			child = &list.Items[i]
+		}
+	}
+	if child == nil {
+		t.Fatalf("sessions = %+v, want the child session in the tree", list.Items)
+	}
+	if parentID, ok := child.ParentID.Get(); !ok || parentID != session.ID {
+		t.Errorf("child parentID = %v/%v, want %s", parentID, ok, session.ID)
+	}
+	if depth, ok := child.Depth.Get(); !ok || depth != 1 {
+		t.Errorf("child depth = %v/%v, want 1", depth, ok)
+	}
+	if agentID, ok := child.AgentID.Get(); !ok || agentID != protocol.DefaultAgentID {
+		t.Errorf("child agentID = %v/%v, want %q", agentID, ok, protocol.DefaultAgentID)
+	}
+	if child.Title != "inspect the repo" {
+		t.Errorf("child title = %q, want the description", child.Title)
+	}
+
+	childSync, err := client.SessionSync(ctx, childID)
+	if err != nil {
+		t.Fatalf("SessionSync child: %v", err)
+	}
+	if childSync.Session.Status != protocol.SessionStatusIdle {
+		t.Errorf("child status = %q, want idle", childSync.Session.Status)
+	}
+	var childText string
+	for _, message := range childSync.Messages {
+		if message.Role == protocol.MessageRoleAssistant {
+			childText = message.Text
+		}
+	}
+	if childText != "The child answer." {
+		t.Errorf("child messages = %+v, want the child's answer", childSync.Messages)
+	}
+
+	// An interrupt cascades to the tree but leaves completed results in place.
+	if err := client.Interrupt(ctx, session.ID); err != nil {
+		t.Fatalf("Interrupt: %v", err)
+	}
+	after, err := client.SessionSync(ctx, childID)
+	if err != nil {
+		t.Fatalf("SessionSync child after interrupt: %v", err)
+	}
+	found := false
+	for _, message := range after.Messages {
+		if message.Role == protocol.MessageRoleAssistant && message.Text == "The child answer." {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("child messages after the parent interrupt = %+v, want the completed result kept", after.Messages)
+	}
+}
+
+func TestDeleteParentCascadesToARunningSubagent(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	const childPrompt = "Work in the background."
+	model := fake.New(
+		subagentStep("provider_call_1", "background task", childPrompt, true),
+		fake.Step{Deltas: []string{"Started."}},
+		fake.Step{Hold: func(ctx context.Context) { <-ctx.Done() }},
+	)
+	// The parent's second request and the background child's first request
+	// race for the provider, so route by conversation instead of call order.
+	model.Route = func(req provider.Request) int {
+		for _, message := range req.Messages {
+			if message.Role == provider.RoleUser && message.Text == childPrompt {
+				return 2
+			}
+		}
+		for _, message := range req.Messages {
+			if message.Role == provider.RoleAssistant && len(message.ToolCalls) > 0 {
+				return 1
+			}
+		}
+		return 0
+	}
+	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: model})
+	_, session := workspaceAndSession(t, client)
+
+	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "delegate in the background"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	waitSessionIdle(t, client, session.ID)
+
+	events := readLog(t, ctx, client, session.ID, 0)
+	childID := subagentChildID(t, toolSuccessOf(t, events, "subagent"))
+	waitSessionStatus(t, client, childID, protocol.SessionStatusBusy)
+
+	if err := client.DeleteSession(ctx, session.ID); err != nil {
+		t.Fatalf("DeleteSession parent: %v", err)
+	}
+	if _, err := client.GetSession(ctx, childID); err == nil {
+		t.Fatal("the child session survived its parent's delete")
+	} else {
+		var apiErr *sdk.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != 404 {
+			t.Errorf("GetSession child error = %v, want 404", err)
+		}
+	}
+}
+
+func TestSubagentDeniedByPermissionRule(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	model := fake.New(
+		subagentStep("provider_call_1", "blocked", "Do the work.", false),
+		fake.Step{Deltas: []string{"I could not delegate."}},
+	)
+	_, client := runtimeServerWith(t, agent.Options{Provider: model}, permission.Config{
+		Global: []permission.Rule{{
+			Action: permission.ActionSubagent, Resource: "*", Effect: permission.Deny, Layer: permission.LayerGlobal,
+		}},
+	})
+	workspace, session := workspaceAndSession(t, client)
+
+	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "delegate"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	waitSessionIdle(t, client, session.ID)
+
+	events := readLog(t, ctx, client, session.ID, 0)
+	failure := toolFailedOf(t, events, "subagent")
+	if failure.Error.Type != "permission_denied" {
+		t.Errorf("subagent failure = %+v, want permission_denied", failure.Error)
+	}
+	list, err := client.ListSessions(ctx, sdk.ListSessionsRequest{WorkspaceID: workspace.ID})
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(list.Items) != 1 {
+		t.Errorf("sessions = %+v, want no child after a denied spawn", list.Items)
+	}
+}
+
+func TestChildToolCallCannotExceedTheParentPermissionDecision(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	model := fake.New(
+		subagentStep("provider_call_1", "run a command", "Run echo.", false),
+		shellStep("provider_call_2", "echo hello"),
+		fake.Step{Deltas: []string{"The command was blocked."}},
+		fake.Step{Deltas: []string{"The child reported the block."}},
+	)
+	_, client := runtimeServerWith(t, agent.Options{Provider: model}, permission.Config{
+		Global: []permission.Rule{{
+			Action: permission.ActionShell, Resource: "*", Effect: permission.Deny, Layer: permission.LayerGlobal,
+		}},
+	})
+	_, session := workspaceAndSession(t, client)
+
+	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "delegate a shell call"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	waitSessionIdle(t, client, session.ID)
+
+	parentEvents := readLog(t, ctx, client, session.ID, 0)
+	childID := subagentChildID(t, toolSuccessOf(t, parentEvents, "subagent"))
+	if got := contentText(toolSuccessOf(t, parentEvents, "subagent").Content); !strings.Contains(got, "The command was blocked.") {
+		t.Errorf("parent result = %q, want the child's report", got)
+	}
+
+	childEvents := readLog(t, ctx, client, childID, 0)
+	failure := toolFailedOf(t, childEvents, "shell")
+	if failure.Error.Type != "permission_denied" {
+		t.Errorf("child shell failure = %+v, want the denied shell rule to apply", failure.Error)
+	}
+	// Nothing ran: a denied shell call has no successful sibling fact.
+	for _, envelope := range ofType(childEvents, protocol.EventToolSuccess) {
+		success := decodeEvent(t, envelope).(*protocol.ToolSuccessData)
+		if success.Tool == "shell" {
+			t.Error("the child's shell call succeeded despite the deny rule")
+		}
+	}
+}
+
+func TestSubagentResultIsBoundedOnTheWire(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	var child strings.Builder
+	for i := 0; i < 2500; i++ {
+		child.WriteString("child line\n")
+	}
+	model := fake.New(
+		subagentStep("provider_call_1", "huge", "Print a lot.", false),
+		fake.Step{Deltas: []string{child.String()}},
+		fake.Step{Deltas: []string{"Done."}},
+	)
+	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: model})
+	_, session := workspaceAndSession(t, client)
+
+	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "delegate"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	waitSessionIdle(t, client, session.ID)
+
+	events := readLog(t, ctx, client, session.ID, 0)
+	got := contentText(toolSuccessOf(t, events, "subagent").Content)
+	if !strings.Contains(got, "[showing lines 1-2000 of 2500; full output saved to ") {
+		t.Errorf("parent result is not bounded: %q", got[len(got)-200:])
+	}
+	if !strings.Contains(got, "tool-output/") {
+		t.Errorf("bounded result names no tool-output file: %q", got[len(got)-200:])
+	}
+}

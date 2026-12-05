@@ -425,11 +425,13 @@ func (s *Store) SessionState(ctx context.Context, sessionID string) (*SessionSta
 	var out SessionState
 	var session Session
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, workspace_id, directory, title, status, created_ms, updated_ms,
+		SELECT s.id, s.workspace_id, COALESCE(s.parent_id, ''), s.directory, s.title,
+		       s.agent_id, s.depth, s.status, s.created_ms, s.updated_ms,
 		       (SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = s.id)
 		FROM sessions s WHERE s.id = ?`, sessionID,
-	).Scan(&session.ID, &session.WorkspaceID, &session.Directory, &session.Title,
-		&session.Status, &session.CreatedMs, &session.UpdatedMs, &out.Watermark)
+	).Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
+		&session.Title, &session.AgentID, &session.Depth, &session.Status,
+		&session.CreatedMs, &session.UpdatedMs, &out.Watermark)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: session %s", ErrNotFound, sessionID)
 	}

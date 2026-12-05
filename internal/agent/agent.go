@@ -30,6 +30,15 @@ const (
 	DefaultInactivityTimeout = 5 * time.Minute
 	DefaultMaxRetries        = 4
 	DefaultModel             = "default"
+	// DefaultMaxSubagentDepth is how many child levels are allowed: a root
+	// session (depth 0) may start a child, and that child may not start
+	// another.
+	DefaultMaxSubagentDepth int64 = 1
+	// DefaultMaxSubagentFanOut bounds active child sessions per parent.
+	DefaultMaxSubagentFanOut = 4
+	// stopDescendantTimeout bounds how long a delete waits for a stopped
+	// descendant execution to flush its terminal events.
+	stopDescendantTimeout = 5 * time.Second
 )
 
 // Options configures a runtime.
@@ -66,6 +75,12 @@ type Options struct {
 	// CancelPending ends a session's pending asks (permission and question)
 	// when its execution is interrupted or the server shuts down.
 	CancelPending []PendingCanceller
+	// MaxSubagentDepth bounds child-session nesting. Zero uses
+	// DefaultMaxSubagentDepth.
+	MaxSubagentDepth int64
+	// MaxSubagentFanOut bounds active child sessions per parent. Zero uses
+	// DefaultMaxSubagentFanOut.
+	MaxSubagentFanOut int
 }
 
 // PendingCanceller ends a session's pending asks without a reply. A
@@ -102,6 +117,12 @@ func (o Options) withDefaults() Options {
 	if o.RetryDelay == nil {
 		o.RetryDelay = defaultRetryDelay
 	}
+	if o.MaxSubagentDepth <= 0 {
+		o.MaxSubagentDepth = DefaultMaxSubagentDepth
+	}
+	if o.MaxSubagentFanOut <= 0 {
+		o.MaxSubagentFanOut = DefaultMaxSubagentFanOut
+	}
 	return o
 }
 
@@ -120,6 +141,12 @@ type Runtime struct {
 	// deleting reserves a session that the API is deleting, so a queued wake
 	// cannot start an execution for it mid-delete.
 	deleting map[string]bool
+	// waiters are the in-process completions a foreground subagent call and a
+	// tree delete wait on. They are memory-only: a restart has no waiter left.
+	waiters map[string][]chan struct{}
+	// subagentMu makes one spawn's depth/fan-out check and its child creation
+	// atomic, so concurrent spawns from one parent cannot exceed the bounds.
+	subagentMu sync.Mutex
 	// streaming holds the in-progress assistant text for a session. It is
 	// memory-only: a reconnecting client uses it to replace its buffer, and a
 	// restart loses it.
@@ -171,6 +198,7 @@ func New(store *state.Store, opts Options) *Runtime {
 		cmds:      make(chan any, 1024),
 		active:    map[string]*activeExecution{},
 		deleting:  map[string]bool{},
+		waiters:   map[string][]chan struct{}{},
 		streaming: map[string]streamState{},
 		stopped:   make(chan struct{}),
 	}
@@ -213,20 +241,147 @@ func (r *Runtime) cancelPending(sessionID, reason string) {
 	}
 }
 
-// Interrupt asks the session's running execution to stop. It reports whether
-// an execution was open; an idle session is left untouched.
+// Interrupt asks the session's running execution to stop and cascades to every
+// running descendant, so a parent interrupt stops its subagent tree. It
+// reports whether the requested session itself had an open execution; an idle
+// session is left untouched except for its running children.
 func (r *Runtime) Interrupt(sessionID string) bool {
+	// Read the tree before taking the runtime lock: the query can wait on the
+	// store, and a child spawned after this read is covered by the parent's
+	// canceled context in StartSubagent.
+	ctx, cancel := context.WithTimeout(context.Background(), stopDescendantTimeout)
+	descendants, err := r.store.DescendantSessionIDs(ctx, sessionID)
+	cancel()
+	if err != nil {
+		r.log.Warn("agent: read subagent tree for interrupt", "session", sessionID, "error", err)
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	execution := r.active[sessionID]
-	if execution == nil {
-		return false
+	open := r.active[sessionID] != nil
+	for _, id := range append(descendants, sessionID) {
+		execution := r.active[id]
+		if execution == nil {
+			continue
+		}
+		// The default reason is user; shutdown may already have claimed the
+		// execution, and a user stop must not relabel it.
+		r.cancelPending(id, permission.CancelInterrupted)
+		execution.cancel()
 	}
-	// The default reason is user; shutdown may already have claimed the
-	// execution, and a user stop must not relabel it.
-	r.cancelPending(sessionID, permission.CancelInterrupted)
-	execution.cancel()
-	return true
+	return open
+}
+
+// BeginDeleteTree reserves sessionID and its descendants for deletion and
+// stops descendant executions that are still running. It returns the reserved
+// IDs, or false when the requested session is running or a descendant did not
+// stop in time. EndDeleteTree releases the reservation whatever the deletion's
+// outcome.
+func (r *Runtime) BeginDeleteTree(ctx context.Context, sessionID string) ([]string, bool) {
+	descendants, err := r.store.DescendantSessionIDs(ctx, sessionID)
+	if err != nil {
+		r.log.Warn("agent: read subagent tree for delete", "session", sessionID, "error", err)
+		return nil, false
+	}
+	ids := append([]string{sessionID}, descendants...)
+
+	r.mu.Lock()
+	if r.active[sessionID] != nil {
+		r.mu.Unlock()
+		return nil, false
+	}
+	for _, id := range ids {
+		r.deleting[id] = true
+	}
+	var waits []chan struct{}
+	for _, id := range descendants {
+		execution := r.active[id]
+		if execution == nil {
+			continue
+		}
+		// Register before cancelling, so a descendant that finishes in the
+		// gap still closes a channel this call is waiting on.
+		waits = append(waits, r.addWaiterLocked(id))
+		r.cancelPending(id, permission.CancelInterrupted)
+		execution.cancel()
+	}
+	r.mu.Unlock()
+
+	deadline := time.Now().Add(stopDescendantTimeout)
+	for _, wait := range waits {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			r.releaseDeleting(ids)
+			return nil, false
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-wait:
+			timer.Stop()
+		case <-timer.C:
+			r.releaseDeleting(ids)
+			return nil, false
+		case <-ctx.Done():
+			timer.Stop()
+			r.releaseDeleting(ids)
+			return nil, false
+		}
+	}
+	return ids, true
+}
+
+// EndDeleteTree releases a reservation taken by BeginDeleteTree.
+func (r *Runtime) EndDeleteTree(ids []string) {
+	r.releaseDeleting(ids)
+}
+
+func (r *Runtime) releaseDeleting(ids []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, id := range ids {
+		delete(r.deleting, id)
+	}
+}
+
+// registerWaiter returns a channel closed when the session's next execution
+// ends. The caller must unregister it if it stops waiting.
+func (r *Runtime) registerWaiter(sessionID string) chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.addWaiterLocked(sessionID)
+}
+
+func (r *Runtime) addWaiterLocked(sessionID string) chan struct{} {
+	wait := make(chan struct{})
+	r.waiters[sessionID] = append(r.waiters[sessionID], wait)
+	return wait
+}
+
+// unregisterWaiter drops a waiter that is no longer interested. A waiter whose
+// channel is already closed was signalled and is simply absent.
+func (r *Runtime) unregisterWaiter(sessionID string, wait chan struct{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	list := r.waiters[sessionID]
+	for i, candidate := range list {
+		if candidate == wait {
+			list = append(list[:i], list[i+1:]...)
+			break
+		}
+	}
+	if len(list) == 0 {
+		delete(r.waiters, sessionID)
+		return
+	}
+	r.waiters[sessionID] = list
+}
+
+// signalWaitersLocked detaches and returns the session's waiters. The caller
+// closes them after releasing the lock.
+func (r *Runtime) signalWaitersLocked(sessionID string) []chan struct{} {
+	waiters := r.waiters[sessionID]
+	delete(r.waiters, sessionID)
+	return waiters
 }
 
 // InterruptWorkspace interrupts every running execution in one workspace and
@@ -244,26 +399,6 @@ func (r *Runtime) InterruptWorkspace(workspaceID string) int {
 		count++
 	}
 	return count
-}
-
-// BeginDelete reserves a session for deletion. It reports false when an
-// execution is still open, which the caller reports as busy. EndDelete
-// releases the reservation whatever the deletion's outcome.
-func (r *Runtime) BeginDelete(sessionID string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.active[sessionID] != nil {
-		return false
-	}
-	r.deleting[sessionID] = true
-	return true
-}
-
-// EndDelete releases a reservation taken by BeginDelete.
-func (r *Runtime) EndDelete(sessionID string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.deleting, sessionID)
 }
 
 // Active reports whether the session has an open execution.
@@ -366,6 +501,9 @@ type wakeCmd struct {
 type doneCmd struct {
 	sessionID   string
 	workspaceID string
+	// accounted reports that the actor took a scheduler slot, so its
+	// completion returns one.
+	accounted bool
 	// pause keeps the session from auto-starting pending items after an
 	// interruption; a later wake resumes it.
 	pause bool
@@ -448,7 +586,7 @@ func (r *Runtime) loop() {
 			}
 			activeGlobal++
 			activeWorkspace[workspaceID]++
-			if !r.startActor(sessionID, workspaceID) {
+			if !r.startActor(sessionID, workspaceID, true) {
 				activeGlobal--
 				activeWorkspace[workspaceID]--
 			}
@@ -471,9 +609,11 @@ func (r *Runtime) loop() {
 				}
 				enqueue(cmd.workspaceID, cmd.sessionID)
 			case doneCmd:
-				activeGlobal--
-				if activeWorkspace[cmd.workspaceID] > 0 {
-					activeWorkspace[cmd.workspaceID]--
+				if cmd.accounted {
+					activeGlobal--
+					if activeWorkspace[cmd.workspaceID] > 0 {
+						activeWorkspace[cmd.workspaceID]--
+					}
 				}
 				woke := wokeWhileActive[cmd.sessionID]
 				delete(wokeWhileActive, cmd.sessionID)
@@ -488,9 +628,10 @@ func (r *Runtime) loop() {
 	}
 }
 
-// startActor launches one execution goroutine. It reports false when the
-// session is already running or the runtime is shutting down.
-func (r *Runtime) startActor(sessionID, workspaceID string) bool {
+// startActor launches one execution goroutine. accounted reports whether the
+// actor took a scheduler slot. It reports false when the session is already
+// running or the runtime is shutting down.
+func (r *Runtime) startActor(sessionID, workspaceID string, accounted bool) bool {
 	// A session that is already running must not get a second actor. The
 	// scheduler checks first; this guards the handoff. The wait-group count is
 	// taken under the same lock Shutdown uses, so Shutdown's Wait can never
@@ -513,9 +654,15 @@ func (r *Runtime) startActor(sessionID, workspaceID string) bool {
 		cancel()
 		r.mu.Lock()
 		delete(r.active, sessionID)
+		waiters := r.signalWaitersLocked(sessionID)
 		r.mu.Unlock()
+		// A foreground subagent call waits for terminal facts, so signal only
+		// after the execution's events are flushed above.
+		for _, wait := range waiters {
+			close(wait)
+		}
 		select {
-		case r.cmds <- doneCmd{sessionID: sessionID, workspaceID: workspaceID, pause: pause}:
+		case r.cmds <- doneCmd{sessionID: sessionID, workspaceID: workspaceID, accounted: accounted, pause: pause}:
 		case <-r.ctx.Done():
 		}
 	}()

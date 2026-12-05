@@ -13,6 +13,11 @@ const (
 	EventSchemaVersion int64 = 1
 )
 
+// DefaultAgentID is the built-in agent profile a session runs when no explicit
+// agent was chosen. Built-in profiles themselves land with the definitions
+// ticket; until then every session and child session runs this profile.
+const DefaultAgentID = "build"
+
 // Capability names a server advertises in GET /meta. A client checks a
 // capability before calling endpoints that depend on it.
 const (

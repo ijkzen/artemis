@@ -159,6 +159,8 @@ func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string) (*
 	return &tool.Env{
 		SessionID:     sessionID,
 		WorkspaceID:   workspaceID,
+		AgentID:       session.AgentID,
+		Subagents:     r,
 		Jail:          jail,
 		Tracker:       r.opts.Tools.Tracker(),
 		ToolOutputDir: filepath.Join(r.store.Dir, "tool-output"),

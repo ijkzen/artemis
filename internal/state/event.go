@@ -132,12 +132,17 @@ func projectSessionCreated(ctx context.Context, tx *sql.Tx, e *Event) error {
 		return err
 	}
 	created := data.(*protocol.SessionCreatedData)
+	agentID := created.AgentID
+	if agentID == "" {
+		agentID = protocol.DefaultAgentID
+	}
 	e.WorkspaceID = created.WorkspaceID
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO sessions (id, workspace_id, directory, title, status, next_event_seq, created_ms, updated_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.SessionID, created.WorkspaceID, created.Directory, created.Title, StatusIdle,
-		e.Seq+1, e.CreatedMs, e.CreatedMs)
+		INSERT INTO sessions (id, workspace_id, parent_id, directory, title, agent_id, depth,
+		                      status, next_event_seq, created_ms, updated_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.SessionID, created.WorkspaceID, nullString(created.ParentID), created.Directory,
+		created.Title, agentID, created.Depth, StatusIdle, e.Seq+1, e.CreatedMs, e.CreatedMs)
 	if err != nil {
 		return fmt.Errorf("create session row: %w", err)
 	}

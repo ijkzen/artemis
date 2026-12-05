@@ -111,8 +111,10 @@ func (s *Store) DeleteWorkspace(ctx context.Context, workspaceID string) error {
 
 		// Read the session IDs before appending: each append deletes its
 		// session row, and a deleted session can no longer be sequenced.
+		// Children come first: deleting a parent cascades over its subtree, so
+		// a later child append would find its row already gone.
 		rows, err := w.tx.QueryContext(ctx,
-			`SELECT id FROM sessions WHERE workspace_id = ? ORDER BY created_ms, id`, workspaceID)
+			`SELECT id FROM sessions WHERE workspace_id = ? ORDER BY depth DESC, created_ms, id`, workspaceID)
 		if err != nil {
 			return fmt.Errorf("state: list workspace sessions: %w", err)
 		}

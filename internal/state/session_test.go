@@ -70,7 +70,12 @@ func TestCreateSessionAppendsACreatedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode payload: %v", err)
 	}
-	want := protocol.SessionCreatedData{WorkspaceID: workspace.ID, Directory: workspace.Root, Title: "First"}
+	want := protocol.SessionCreatedData{
+		WorkspaceID: workspace.ID,
+		Directory:   workspace.Root,
+		Title:       "First",
+		AgentID:     protocol.DefaultAgentID,
+	}
 	if got, ok := decoded.(*protocol.SessionCreatedData); !ok || *got != want {
 		t.Errorf("payload = %#v, want %+v", decoded, want)
 	}

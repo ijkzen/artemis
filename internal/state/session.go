@@ -18,12 +18,16 @@ const (
 )
 
 // Session is one session record, projected from its event log. WorkspaceID
-// and Directory are fixed at creation.
+// and Directory are fixed at creation. A child session (subagent) names its
+// parent in ParentID and records its Depth; a root session has both zero.
 type Session struct {
 	ID          string
 	WorkspaceID string
+	ParentID    string
 	Directory   string
 	Title       string
+	AgentID     string
+	Depth       int64
 	Status      string
 	CreatedMs   int64
 	UpdatedMs   int64
@@ -42,8 +46,8 @@ var (
 // blob or tool-output file, never in the log.
 const MaxEventDataBytes = 2 << 20 // 2 MiB
 
-// CreateSession creates a session in the workspace and returns it. Its first
-// durable event is session.created; the session record is that event's
+// CreateSession creates a root session in the workspace and returns it. Its
+// first durable event is session.created; the session record is that event's
 // projection. The session's directory is the workspace root.
 func (s *Store) CreateSession(ctx context.Context, workspaceID, title string) (*Session, error) {
 	workspace, err := s.GetWorkspace(ctx, workspaceID)
@@ -54,6 +58,7 @@ func (s *Store) CreateSession(ctx context.Context, workspaceID, title string) (*
 		WorkspaceID: workspace.ID,
 		Directory:   workspace.Root,
 		Title:       title,
+		AgentID:     protocol.DefaultAgentID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("state: encode session.created: %w", err)
@@ -63,6 +68,53 @@ func (s *Store) CreateSession(ctx context.Context, workspaceID, title string) (*
 		return nil, err
 	}
 	return s.GetSession(ctx, id)
+}
+
+// CreateChildSession creates a child session under parentID and returns it.
+// The child inherits the parent's workspace and directory, records a depth one
+// past the parent's, and runs agentID or, when that is empty, the parent's
+// profile. The parent and child are read and written in one transaction, so a
+// concurrent parent delete cannot leave an orphan.
+func (s *Store) CreateChildSession(ctx context.Context, parentID, title, agentID string) (*Session, error) {
+	var child Session
+	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		parent, err := s.readSession(ctx, w.tx, parentID)
+		if err != nil {
+			return err
+		}
+		if agentID == "" {
+			agentID = parent.AgentID
+		}
+		if agentID == "" {
+			agentID = protocol.DefaultAgentID
+		}
+		id := protocol.NewID(protocol.PrefixSession)
+		data, err := json.Marshal(protocol.SessionCreatedData{
+			WorkspaceID: parent.WorkspaceID,
+			Directory:   parent.Directory,
+			Title:       title,
+			ParentID:    parent.ID,
+			Depth:       parent.Depth + 1,
+			AgentID:     agentID,
+		})
+		if err != nil {
+			return fmt.Errorf("state: encode session.created: %w", err)
+		}
+		if _, err := w.append(ctx, id, protocol.EventSessionCreated, protocol.EventVersion1, data,
+			projections[eventKey{protocol.EventSessionCreated, protocol.EventVersion1}]); err != nil {
+			return err
+		}
+		created, err := s.readSession(ctx, w.tx, id)
+		if err != nil {
+			return err
+		}
+		child = *created
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &child, nil
 }
 
 // RenameSession appends session.renamed and returns the renamed session.
@@ -93,10 +145,12 @@ func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 func (s *Store) readSession(ctx context.Context, q queryRower, id string) (*Session, error) {
 	var session Session
 	err := q.QueryRowContext(ctx, `
-		SELECT id, workspace_id, directory, title, status, created_ms, updated_ms
+		SELECT id, workspace_id, COALESCE(parent_id, ''), directory, title, agent_id, depth,
+		       status, created_ms, updated_ms
 		FROM sessions WHERE id = ?`, id,
-	).Scan(&session.ID, &session.WorkspaceID, &session.Directory, &session.Title,
-		&session.Status, &session.CreatedMs, &session.UpdatedMs)
+	).Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
+		&session.Title, &session.AgentID, &session.Depth, &session.Status,
+		&session.CreatedMs, &session.UpdatedMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: session %s", ErrNotFound, id)
 	}
@@ -114,11 +168,13 @@ func (s *Store) SessionSync(ctx context.Context, id string) (*Session, int64, er
 	var session Session
 	var watermark int64
 	err := s.Read.QueryRowContext(ctx, `
-		SELECT s.id, s.workspace_id, s.directory, s.title, s.status, s.created_ms, s.updated_ms,
+		SELECT s.id, s.workspace_id, COALESCE(s.parent_id, ''), s.directory, s.title,
+		       s.agent_id, s.depth, s.status, s.created_ms, s.updated_ms,
 		       (SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = s.id)
 		FROM sessions s WHERE s.id = ?`, id,
-	).Scan(&session.ID, &session.WorkspaceID, &session.Directory, &session.Title,
-		&session.Status, &session.CreatedMs, &session.UpdatedMs, &watermark)
+	).Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
+		&session.Title, &session.AgentID, &session.Depth, &session.Status,
+		&session.CreatedMs, &session.UpdatedMs, &watermark)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, fmt.Errorf("%w: session %s", ErrNotFound, id)
 	}

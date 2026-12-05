@@ -606,7 +606,7 @@ func runShell(ctx context.Context, env *Env, shell ShellSpec, workdir *pathjail.
 	if output == "" {
 		output = "Command completed with no output."
 	}
-	bounded := boundShellOutput(output)
+	bounded := boundResultText(output)
 	outputPath := ""
 	if bounded.Truncated {
 		outputPath = spillToolOutput(env.ToolOutputDir, env.CallID, output)

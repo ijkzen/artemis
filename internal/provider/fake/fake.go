@@ -34,6 +34,12 @@ type Step struct {
 
 // Provider is a scripted provider. It is safe for concurrent use.
 type Provider struct {
+	// Route, when set, chooses the step for a request instead of consuming the
+	// steps in call order. It is for tests whose sessions race for one
+	// provider, such as a parent and its background child. The chosen step is
+	// not consumed.
+	Route func(req Request) int
+
 	mu       sync.Mutex
 	steps    []Step
 	calls    int
@@ -51,7 +57,11 @@ func (p *Provider) Stream(ctx context.Context, req Request) (provider.Stream, er
 	p.calls++
 	p.requests = append(p.requests, Request(req))
 	step := Step{Deltas: []string{"fake response"}}
-	if len(p.steps) > 0 {
+	if p.Route != nil {
+		if index := p.Route(Request(req)); index >= 0 && index < len(p.steps) {
+			step = p.steps[index]
+		}
+	} else if len(p.steps) > 0 {
 		step, p.steps = p.steps[0], p.steps[1:]
 	}
 	p.mu.Unlock()

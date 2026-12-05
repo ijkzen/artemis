@@ -2205,9 +2205,10 @@ func (s *InboxItemAdditional) init() InboxItemAdditional {
 
 // Ref: #/components/schemas/InboxSource
 type InboxSource struct {
-	// The server-authored origin, for example `job`.
+	// The server-authored origin, for example `job` or `subagent`.
 	Type            string `json:"type"`
 	JobID           OptID  `json:"jobID"`
+	SubagentID      OptID  `json:"subagentID"`
 	AdditionalProps InboxSourceAdditional
 }
 
@@ -2219,6 +2220,11 @@ func (s *InboxSource) GetType() string {
 // GetJobID returns the value of JobID.
 func (s *InboxSource) GetJobID() OptID {
 	return s.JobID
+}
+
+// GetSubagentID returns the value of SubagentID.
+func (s *InboxSource) GetSubagentID() OptID {
+	return s.SubagentID
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -2234,6 +2240,11 @@ func (s *InboxSource) SetType(val string) {
 // SetJobID sets the value of JobID.
 func (s *InboxSource) SetJobID(val OptID) {
 	s.JobID = val
+}
+
+// SetSubagentID sets the value of SubagentID.
+func (s *InboxSource) SetSubagentID(val OptID) {
+	s.SubagentID = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -5522,14 +5533,20 @@ func (s *SavedRuleListAdditional) init() SavedRuleListAdditional {
 
 // Ref: #/components/schemas/Session
 type Session struct {
-	ID          ID `json:"id"`
-	WorkspaceID ID `json:"workspaceID"`
+	ID          ID    `json:"id"`
+	WorkspaceID ID    `json:"workspaceID"`
+	ParentID    OptID `json:"parentID"`
 	// Absolute path the session works in. Fixed at creation.
 	Directory string `json:"directory"`
 	// Display title. Empty until the session is named.
 	Title string `json:"title"`
 	// `busy` while an execution is open, otherwise `idle`.
 	Status SessionStatus `json:"status"`
+	// Distance from the root session: 0 for a root, 1 for a subagent of a root. Children form the session
+	// tree through `parentID`.
+	Depth OptInt64 `json:"depth"`
+	// The agent profile the session runs.
+	AgentID OptString `json:"agentID"`
 	// Unix milliseconds.
 	Created int64 `json:"created"`
 	// Unix milliseconds of the last durable change.
@@ -5547,6 +5564,11 @@ func (s *Session) GetWorkspaceID() ID {
 	return s.WorkspaceID
 }
 
+// GetParentID returns the value of ParentID.
+func (s *Session) GetParentID() OptID {
+	return s.ParentID
+}
+
 // GetDirectory returns the value of Directory.
 func (s *Session) GetDirectory() string {
 	return s.Directory
@@ -5560,6 +5582,16 @@ func (s *Session) GetTitle() string {
 // GetStatus returns the value of Status.
 func (s *Session) GetStatus() SessionStatus {
 	return s.Status
+}
+
+// GetDepth returns the value of Depth.
+func (s *Session) GetDepth() OptInt64 {
+	return s.Depth
+}
+
+// GetAgentID returns the value of AgentID.
+func (s *Session) GetAgentID() OptString {
+	return s.AgentID
 }
 
 // GetCreated returns the value of Created.
@@ -5587,6 +5619,11 @@ func (s *Session) SetWorkspaceID(val ID) {
 	s.WorkspaceID = val
 }
 
+// SetParentID sets the value of ParentID.
+func (s *Session) SetParentID(val OptID) {
+	s.ParentID = val
+}
+
 // SetDirectory sets the value of Directory.
 func (s *Session) SetDirectory(val string) {
 	s.Directory = val
@@ -5600,6 +5637,16 @@ func (s *Session) SetTitle(val string) {
 // SetStatus sets the value of Status.
 func (s *Session) SetStatus(val SessionStatus) {
 	s.Status = val
+}
+
+// SetDepth sets the value of Depth.
+func (s *Session) SetDepth(val OptInt64) {
+	s.Depth = val
+}
+
+// SetAgentID sets the value of AgentID.
+func (s *Session) SetAgentID(val OptString) {
+	s.AgentID = val
 }
 
 // SetCreated sets the value of Created.

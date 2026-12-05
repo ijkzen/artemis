@@ -641,7 +641,7 @@ a policy denial is `policy_denied` and never produces a request (#10 §6). The a
 - Endpoints: `GET /api/v1/sessions/{id}/questions`,
   `POST /api/v1/sessions/{id}/questions/{questionID}/reply`; the existing job list/cancel
   endpoints return the §5.5 fields.
-- Inbox `source` types: add `{type: "job", jobID}`.
+- Inbox `source` types: add `{type: "job", jobID}` and `{type: "subagent", subagentID}`.
 - HTTP error codes: `question_not_pending` (404), `already_replied` (409), `invalid_answers`
   (400), plus `429 job_limit` already in #8.
 - The media `file` content part uses `attachmentID` (the #22 shape), not an inline data URL;

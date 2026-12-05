@@ -276,7 +276,7 @@ func TestPromptReadApprovalResultAndFinalText(t *testing.T) {
 	if len(requests) != 2 {
 		t.Fatalf("provider requests = %d, want 2", len(requests))
 	}
-	if len(requests[1].Tools) != 6 {
+	if len(requests[1].Tools) != 7 {
 		t.Errorf("second request tools = %+v", requests[1].Tools)
 	}
 	foundRead := false

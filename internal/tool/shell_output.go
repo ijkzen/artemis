@@ -81,8 +81,8 @@ type boundedText struct {
 	Truncated bool
 }
 
-// boundShellOutput keeps the first 2,000 lines and 50 KiB.
-func boundShellOutput(text string) boundedText {
+// boundResultText keeps the first 2,000 lines and 50 KiB of one tool result.
+func boundResultText(text string) boundedText {
 	out := boundedText{Total: countLines(text)}
 	if text == "" {
 		return out

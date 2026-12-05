@@ -107,11 +107,21 @@ type EventData interface {
 	eventData()
 }
 
-// SessionCreatedData is the payload of session.created.
+// SessionCreatedData is the payload of session.created. ParentID, Depth, and
+// AgentID are additive optional fields: a root session leaves ParentID empty
+// and a reader that predates subagents sees the old shape.
 type SessionCreatedData struct {
 	WorkspaceID string `json:"workspaceID"`
 	Directory   string `json:"directory"`
 	Title       string `json:"title"`
+	// ParentID names the session that spawned this child session. Empty for a
+	// root session.
+	ParentID string `json:"parentID,omitempty"`
+	// Depth is the child's distance from the root: a root session is 0 and a
+	// child of a root session is 1.
+	Depth int64 `json:"depth,omitempty"`
+	// AgentID is the agent profile the session runs.
+	AgentID string `json:"agentID,omitempty"`
 }
 
 // SessionRenamedData is the payload of session.renamed.
@@ -176,8 +186,9 @@ type MessageDeltaData struct {
 }
 
 // InboxEnqueuedData is the payload of inbox.enqueued. SourceType and SourceID
-// are additive optional fields: a user prompt leaves them empty, and a
-// background job completion sets {"job", job_…}.
+// are additive optional fields: a user prompt leaves them empty, a background
+// job completion sets {"job", job_…}, and a background subagent result sets
+// {"subagent", ses_…}.
 type InboxEnqueuedData struct {
 	ItemID     string        `json:"itemID"`
 	MessageID  string        `json:"messageID"`

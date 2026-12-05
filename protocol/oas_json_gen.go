@@ -2994,6 +2994,12 @@ func (s *InboxSource) encodeFields(e *jx.Encoder) {
 			s.JobID.Encode(e)
 		}
 	}
+	{
+		if s.SubagentID.Set {
+			e.FieldStart("subagentID")
+			s.SubagentID.Encode(e)
+		}
+	}
 	for k, elem := range s.AdditionalProps {
 		e.FieldStart(k)
 
@@ -3003,9 +3009,10 @@ func (s *InboxSource) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfInboxSource = [2]string{
+var jsonFieldsNameOfInboxSource = [3]string{
 	0: "type",
 	1: "jobID",
+	2: "subagentID",
 }
 
 // Decode decodes InboxSource from json.
@@ -3039,6 +3046,16 @@ func (s *InboxSource) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"jobID\"")
+			}
+		case "subagentID":
+			if err := func() error {
+				s.SubagentID.Reset()
+				if err := s.SubagentID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"subagentID\"")
 			}
 		default:
 			var elem jx.Raw
@@ -10027,6 +10044,12 @@ func (s *Session) encodeFields(e *jx.Encoder) {
 		s.WorkspaceID.Encode(e)
 	}
 	{
+		if s.ParentID.Set {
+			e.FieldStart("parentID")
+			s.ParentID.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("directory")
 		e.Str(s.Directory)
 	}
@@ -10037,6 +10060,18 @@ func (s *Session) encodeFields(e *jx.Encoder) {
 	{
 		e.FieldStart("status")
 		s.Status.Encode(e)
+	}
+	{
+		if s.Depth.Set {
+			e.FieldStart("depth")
+			s.Depth.Encode(e)
+		}
+	}
+	{
+		if s.AgentID.Set {
+			e.FieldStart("agentID")
+			s.AgentID.Encode(e)
+		}
 	}
 	{
 		e.FieldStart("created")
@@ -10055,14 +10090,17 @@ func (s *Session) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfSession = [7]string{
+var jsonFieldsNameOfSession = [10]string{
 	0: "id",
 	1: "workspaceID",
-	2: "directory",
-	3: "title",
-	4: "status",
-	5: "created",
-	6: "updated",
+	2: "parentID",
+	3: "directory",
+	4: "title",
+	5: "status",
+	6: "depth",
+	7: "agentID",
+	8: "created",
+	9: "updated",
 }
 
 // Decode decodes Session from json.
@@ -10070,7 +10108,7 @@ func (s *Session) Decode(d *jx.Decoder) error {
 	if s == nil {
 		return errors.New("invalid: unable to decode Session to nil")
 	}
-	var requiredBitSet [1]uint8
+	var requiredBitSet [2]uint8
 	s.AdditionalProps = map[string]jx.Raw{}
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
@@ -10095,8 +10133,18 @@ func (s *Session) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"workspaceID\"")
 			}
+		case "parentID":
+			if err := func() error {
+				s.ParentID.Reset()
+				if err := s.ParentID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"parentID\"")
+			}
 		case "directory":
-			requiredBitSet[0] |= 1 << 2
+			requiredBitSet[0] |= 1 << 3
 			if err := func() error {
 				v, err := d.Str()
 				s.Directory = string(v)
@@ -10108,7 +10156,7 @@ func (s *Session) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"directory\"")
 			}
 		case "title":
-			requiredBitSet[0] |= 1 << 3
+			requiredBitSet[0] |= 1 << 4
 			if err := func() error {
 				v, err := d.Str()
 				s.Title = string(v)
@@ -10120,7 +10168,7 @@ func (s *Session) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"title\"")
 			}
 		case "status":
-			requiredBitSet[0] |= 1 << 4
+			requiredBitSet[0] |= 1 << 5
 			if err := func() error {
 				if err := s.Status.Decode(d); err != nil {
 					return err
@@ -10129,8 +10177,28 @@ func (s *Session) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"status\"")
 			}
+		case "depth":
+			if err := func() error {
+				s.Depth.Reset()
+				if err := s.Depth.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"depth\"")
+			}
+		case "agentID":
+			if err := func() error {
+				s.AgentID.Reset()
+				if err := s.AgentID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"agentID\"")
+			}
 		case "created":
-			requiredBitSet[0] |= 1 << 5
+			requiredBitSet[1] |= 1 << 0
 			if err := func() error {
 				v, err := d.Int64()
 				s.Created = int64(v)
@@ -10142,7 +10210,7 @@ func (s *Session) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"created\"")
 			}
 		case "updated":
-			requiredBitSet[0] |= 1 << 6
+			requiredBitSet[1] |= 1 << 1
 			if err := func() error {
 				v, err := d.Int64()
 				s.Updated = int64(v)
@@ -10173,8 +10241,9 @@ func (s *Session) Decode(d *jx.Decoder) error {
 	}
 	// Validate required fields.
 	var failures []validate.FieldError
-	for i, mask := range [1]uint8{
-		0b01111111,
+	for i, mask := range [2]uint8{
+		0b00111011,
+		0b00000011,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

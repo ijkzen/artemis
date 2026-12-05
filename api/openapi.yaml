@@ -1119,6 +1119,8 @@ components:
           $ref: "#/components/schemas/ID"
         workspaceID:
           $ref: "#/components/schemas/ID"
+        parentID:
+          $ref: "#/components/schemas/ID"
         directory:
           type: string
           description: Absolute path the session works in. Fixed at creation.
@@ -1132,6 +1134,15 @@ components:
             - busy
           description: |
             `busy` while an execution is open, otherwise `idle`.
+        depth:
+          type: integer
+          format: int64
+          description: |
+            Distance from the root session: 0 for a root, 1 for a subagent of a
+            root. Children form the session tree through `parentID`.
+        agentID:
+          type: string
+          description: The agent profile the session runs.
         created:
           type: integer
           format: int64
@@ -1403,8 +1414,10 @@ components:
       properties:
         type:
           type: string
-          description: The server-authored origin, for example `job`.
+          description: The server-authored origin, for example `job` or `subagent`.
         jobID:
+          $ref: "#/components/schemas/ID"
+        subagentID:
           $ref: "#/components/schemas/ID"
     ExecutionState:
       type: object
