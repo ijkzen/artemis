@@ -391,3 +391,131 @@ func TestProjectServerIgnoresItsOwnEnabledFlag(t *testing.T) {
 		t.Error("a pending project server reports no target hash")
 	}
 }
+
+// TestConfigureRefreshKeepsADisconnectedServerAndItsPins is the review's
+// regression: the off switch a disconnect records is process state, so a
+// configuration refresh of an unchanged declaration must neither reconnect the
+// server nor delete the tool pins the user approved.
+func TestConfigureRefreshKeepsADisconnectedServerAndItsPins(t *testing.T) {
+	t.Parallel()
+
+	store, workspace := managerStore(t)
+	manager := artemismcp.NewManager(artemismcp.ManagerOptions{
+		Store:          store,
+		Logger:         quietLogger(),
+		ConnectOptions: artemismcp.ConnectOptions{Logger: quietLogger(), Guard: testGuard()},
+	})
+	t.Cleanup(func() { manager.Close() })
+	ctx := context.Background()
+	declaration := artemismcp.ServerConfig{
+		Name: "local", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv(),
+	}
+	if err := manager.Configure(ctx, workspace.ID, []artemismcp.ServerConfig{declaration}, nil); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if err := manager.ConnectAll(ctx); err != nil {
+		t.Fatalf("ConnectAll: %v", err)
+	}
+	if err := manager.Approve(ctx, workspace.ID, "local", "echo"); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	if err := manager.Disable(ctx, workspace.ID, "local"); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if status := manager.Server(workspace.ID, "local"); status.State != artemismcp.StateDisabled {
+		t.Fatalf("state after Disable = %q, want disabled", status.State)
+	}
+
+	// A refresh with an edited environment — a declaration whose target is
+	// unchanged — must not resurrect the server. The connect cycle runs, as
+	// the daemon's refreshMCP does after every configuration write.
+	refreshed := declaration
+	refreshed.Env = map[string]string{"ARTEMIS_MCP_HELPER": "1", "ARTEMIS_MCP_HELPER_MODE": "stdio", "EXTRA": "1"}
+	if err := manager.Configure(ctx, workspace.ID, []artemismcp.ServerConfig{refreshed}, nil); err != nil {
+		t.Fatalf("refresh Configure: %v", err)
+	}
+	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatalf("refresh ConnectWorkspace: %v", err)
+	}
+	if status := manager.Server(workspace.ID, "local"); status.State != artemismcp.StateDisabled {
+		t.Fatalf("state after the refresh = %q, want the disconnect to survive it", status.State)
+	}
+	pins, err := store.ListMCPToolPins(ctx, workspace.ID, "local")
+	if err != nil || len(pins) != 1 || !pins[0].Approved() {
+		t.Fatalf("pins after the refresh = %+v, %v, want the approval kept", pins, err)
+	}
+
+	// The explicit connect brings the server back with its approval intact.
+	status, err := manager.Connect(ctx, workspace.ID, "local")
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if status.State != artemismcp.StateReady {
+		t.Fatalf("state after Connect = %q, want ready (%s)", status.State, status.Error)
+	}
+	pins, err = store.ListMCPToolPins(ctx, workspace.ID, "local")
+	if err != nil || len(pins) != 1 || !pins[0].Approved() {
+		t.Fatalf("pins after the reconnect = %+v, %v, want the approval kept", pins, err)
+	}
+}
+
+// TestADocumentSwitchStopsAConnectedServerWithoutDroppingItsPins proves that
+// editing the declaration's own `enabled` value applies without resetting the
+// trust state: the switch is not part of the approved target.
+func TestADocumentSwitchStopsAConnectedServerWithoutDroppingItsPins(t *testing.T) {
+	t.Parallel()
+
+	store, workspace := managerStore(t)
+	manager := artemismcp.NewManager(artemismcp.ManagerOptions{
+		Store:          store,
+		Logger:         quietLogger(),
+		ConnectOptions: artemismcp.ConnectOptions{Logger: quietLogger(), Guard: testGuard()},
+	})
+	t.Cleanup(func() { manager.Close() })
+	ctx := context.Background()
+	declaration := artemismcp.ServerConfig{
+		Name: "local", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv(),
+	}
+	if err := manager.Configure(ctx, workspace.ID, []artemismcp.ServerConfig{declaration}, nil); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if err := manager.ConnectAll(ctx); err != nil {
+		t.Fatalf("ConnectAll: %v", err)
+	}
+	if err := manager.Approve(ctx, workspace.ID, "local", "echo"); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+
+	// The document switches the server off: the connection ends, and the pins
+	// the user approved for the same command stay.
+	off := declaration
+	off.Disabled = true
+	if err := manager.Configure(ctx, workspace.ID, []artemismcp.ServerConfig{off}, nil); err != nil {
+		t.Fatalf("Configure after the switch: %v", err)
+	}
+	status := manager.Server(workspace.ID, "local")
+	if status.State != artemismcp.StateDisabled {
+		t.Fatalf("state after the switch = %q, want disabled", status.State)
+	}
+	pins, err := store.ListMCPToolPins(ctx, workspace.ID, "local")
+	if err != nil || len(pins) != 1 || !pins[0].Approved() {
+		t.Fatalf("pins after the switch = %+v, %v, want the approval kept", pins, err)
+	}
+
+	// Switching the document back on reconnects on the next connect cycle,
+	// with the approval still governing.
+	if err := manager.Configure(ctx, workspace.ID, []artemismcp.ServerConfig{declaration}, nil); err != nil {
+		t.Fatalf("Configure after the switch back: %v", err)
+	}
+	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatalf("ConnectWorkspace after the switch back: %v", err)
+	}
+	status = manager.Server(workspace.ID, "local")
+	if status.State != artemismcp.StateReady {
+		t.Fatalf("state after the switch back = %q, want ready (%s)", status.State, status.Error)
+	}
+	pins, err = store.ListMCPToolPins(ctx, workspace.ID, "local")
+	if err != nil || len(pins) != 1 || !pins[0].Approved() {
+		t.Fatalf("pins after the reconnect = %+v, %v, want the approval kept", pins, err)
+	}
+}

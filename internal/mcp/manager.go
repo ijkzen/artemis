@@ -120,6 +120,15 @@ type CallableTool struct {
 // liveServer is one managed server's connection and recorded state.
 type liveServer struct {
 	cfg ManagerServer
+	// off is the process-local switch a disconnect recorded. It is not part
+	// of the declaration: a configuration refresh must neither clear it nor
+	// drop the server's trust state, and only an explicit connect or a
+	// restart ends it.
+	off bool
+	// override records that a manual connect started a server whose own
+	// declaration switches it off. Like off it lasts for this process only,
+	// and a restart re-derives the declaration's switch.
+	override bool
 	// connecting guards one in-flight connect of this server.
 	connecting bool
 	state      State
@@ -196,10 +205,24 @@ func (m *Manager) Configure(ctx context.Context, workspaceID string, globals []S
 	existing := m.spaces[workspaceID]
 	merged := make(map[string]*liveServer, len(next))
 	var stale []*liveServer
+	var switched []*liveServer
 	for name, live := range next {
 		previous, ok := existing[name]
 		if ok && sameTarget(previous.cfg, live.cfg) {
+			// The same declaration: keep the connection, the trust state, and
+			// the process-local switches. The declaration itself is refreshed,
+			// so an edited `enabled` flag takes effect without touching the
+			// pins the user approved for this target.
+			wasDisabled := previous.cfg.Disabled
+			previous.cfg = live.cfg
 			merged[name] = previous
+			if live.cfg.Disabled && !wasDisabled {
+				// The document switched the server off. That is the durable
+				// user decision, so it supersedes a manual connect recorded
+				// earlier in this process.
+				previous.override = false
+				switched = append(switched, previous)
+			}
 			continue
 		}
 		if ok {
@@ -222,6 +245,10 @@ func (m *Manager) Configure(ctx context.Context, workspaceID string, globals []S
 	m.spaces[workspaceID] = merged
 	m.mu.Unlock()
 
+	for _, previous := range switched {
+		m.disconnect(previous)
+		m.record(previous, StateDisabled, "", nil)
+	}
 	for _, previous := range stale {
 		m.disconnect(previous)
 		if m.opts.Store != nil {
@@ -235,9 +262,13 @@ func (m *Manager) Configure(ctx context.Context, workspaceID string, globals []S
 }
 
 // sameTarget reports whether two declarations describe the same connection and
-// trust state.
+// trust state. The Disabled flag is deliberately absent: it is the document's
+// own switch and the process-local one a disconnect records, and neither
+// changes what the user approved. A switch edit is applied to the running
+// server by Configure; it never resets the enable or the tool pins, which
+// cover the command or URL that TargetHash carries.
 func sameTarget(left, right ManagerServer) bool {
-	if left.Source != right.Source || left.Disabled != right.Disabled {
+	if left.Source != right.Source {
 		return false
 	}
 	return TargetHash(left.Config) == TargetHash(right.Config)
@@ -316,12 +347,16 @@ func (m *Manager) ConnectAll(ctx context.Context) error {
 
 // connectOne brings one server to its resting state.
 func (m *Manager) connectOne(ctx context.Context, workspaceID string, live *liveServer) error {
-	if live.cfg.Disabled {
+	m.mu.RLock()
+	cfg := live.cfg
+	off := live.switchedOff()
+	m.mu.RUnlock()
+	if off {
 		m.record(live, StateDisabled, "", nil)
 		return nil
 	}
-	target := TargetHash(live.cfg.Config)
-	if live.cfg.Source == SourceProject {
+	target := TargetHash(cfg.Config)
+	if cfg.Source == SourceProject {
 		approved := false
 		if m.opts.Store != nil {
 			record, err := m.opts.Store.GetMCPServerApproval(ctx, workspaceID, live.cfg.Config.Name)
@@ -420,7 +455,6 @@ func (m *Manager) Enable(ctx context.Context, workspaceID, name, expected string
 		m.mu.Unlock()
 		return nil, fmt.Errorf("mcp: the server declaration changed; enable it again")
 	}
-	live.cfg.Disabled = false
 	m.mu.Unlock()
 
 	if m.opts.Store == nil {
@@ -434,10 +468,11 @@ func (m *Manager) Enable(ctx context.Context, workspaceID, name, expected string
 }
 
 // Disable switches a server off and disconnects it. It changes no
-// configuration. A global server records the off switch for this process, and
-// Connect brings it back without a restart. A project server loses its
-// recorded enable, so it returns to a pending state instead of reconnecting at
-// the next turn.
+// configuration. A global server records the off switch as process state, and
+// Connect brings it back without a restart; a configuration refresh keeps the
+// switch and the server's trust state. A project server loses its recorded
+// enable, so it returns to a pending state instead of reconnecting at the next
+// turn.
 func (m *Manager) Disable(ctx context.Context, workspaceID, name string) error {
 	m.mu.Lock()
 	live := m.spaces[workspaceID][name]
@@ -447,7 +482,13 @@ func (m *Manager) Disable(ctx context.Context, workspaceID, name string) error {
 	}
 	project := live.cfg.Source == SourceProject
 	target := TargetHash(live.cfg.Config)
-	live.cfg.Disabled = true
+	if project {
+		// A project server is gated by its recorded enable, not by a switch;
+		// its declaration's flag is never user authority.
+	} else {
+		live.off = true
+	}
+	live.override = false
 	m.mu.Unlock()
 	m.disconnect(live)
 	if project && m.opts.Store != nil {
@@ -480,7 +521,12 @@ func (m *Manager) Connect(ctx context.Context, workspaceID, name string) (*Serve
 		return m.Server(workspaceID, name), nil
 	}
 	m.mu.Lock()
-	live.cfg.Disabled = false
+	cfg := live.cfg
+	live.off = false
+	// A manual connect starts a server the declaration itself switches off
+	// for this process; the declaration is untouched, so a restart falls back
+	// to it.
+	live.override = cfg.Disabled
 	m.mu.Unlock()
 	m.disconnect(live)
 	err := m.connectOne(ctx, workspaceID, live)
@@ -536,16 +582,25 @@ func (m *Manager) Remove(ctx context.Context, workspaceID, name string) error {
 func (m *Manager) Reconnect(ctx context.Context, workspaceID, name string) (*ServerStatus, error) {
 	m.mu.RLock()
 	live := m.spaces[workspaceID][name]
+	off := live != nil && live.switchedOff()
 	m.mu.RUnlock()
 	if live == nil {
 		return nil, fmt.Errorf("mcp: unknown server %s", name)
 	}
-	if live.cfg.Disabled {
+	if off {
 		return m.Server(workspaceID, name), nil
 	}
 	m.disconnect(live)
 	err := m.connectOne(ctx, workspaceID, live)
 	return m.Server(workspaceID, name), err
+}
+
+// switchedOff reports whether the off switches block a connect: the
+// process-local disconnect a user recorded, or the declaration's own
+// `enabled: false`, unless a manual connect overrode the declaration for this
+// process. Callers hold the manager lock.
+func (live *liveServer) switchedOff() bool {
+	return live.off || (live.cfg.Disabled && !live.override)
 }
 
 // Server returns one server's status, or nil when the workspace does not

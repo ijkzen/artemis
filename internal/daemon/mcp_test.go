@@ -550,3 +550,54 @@ func TestDisconnectThenConnectRestoresAGlobalServer(t *testing.T) {
 		t.Errorf("toolCount = %d, want the server's tool", server.ToolCount)
 	}
 }
+
+// TestRefreshAfterACreateKeepsADisconnectedServerOff drives the review's
+// trigger path: every management write refreshes the workspace, and the
+// refresh must keep the off switch a disconnect recorded instead of
+// reconnecting the server and dropping its approved pins.
+func TestRefreshAfterACreateKeepsADisconnectedServerOff(t *testing.T) {
+	t.Parallel()
+
+	endpoint := mcpHTTPServer(t)
+	f := newMCPFixture(t, `{
+		"mcp": {"remote": {"type": "http", "url": "`+endpoint+`"}}
+	}`, "")
+	path := "/api/v1/workspaces/" + f.workspace.ID + "/mcp"
+
+	status, body := f.request(t, http.MethodPost, path+"/remote/connect", "")
+	if status != http.StatusAccepted {
+		t.Fatalf("connect = %d (%s)", status, body)
+	}
+	status, body = f.request(t, http.MethodPost, path+"/remote/disconnect", "")
+	if status != http.StatusNoContent {
+		t.Fatalf("disconnect = %d (%s)", status, body)
+	}
+
+	// Creating a second server refreshes the workspace through the same path
+	// a reload or a workspace creation uses. The unchanged declaration keeps
+	// the disconnect: the listing must not report the server back as ready.
+	status, body = f.request(t, http.MethodPost, path,
+		`{"name":"other","type":"http","url":"https://mcp.example.com/mcp","enabled":true}`)
+	if status != http.StatusOK {
+		t.Fatalf("POST other = %d (%s)", status, body)
+	}
+	status, body = f.request(t, http.MethodGet, path, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET after the refresh = %d (%s)", status, body)
+	}
+	var list protocol.MCPServerList
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode: %v (%s)", err, body)
+	}
+	for _, server := range list.Servers {
+		if server.Name != "remote" {
+			continue
+		}
+		if server.State != protocol.MCPServerStateDisabled {
+			t.Errorf("state after the refresh = %q, want disabled", server.State)
+		}
+		if server.ToolCount != 0 || len(server.Tools) != 0 {
+			t.Errorf("a disconnected server advertises tools: %+v", server.Tools)
+		}
+	}
+}
