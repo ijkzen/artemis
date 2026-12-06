@@ -459,6 +459,150 @@ func TestProjectServerIgnoresItsOwnEnabledFlag(t *testing.T) {
 	}
 }
 
+// TestAChangedTargetDropsAServersSavedRulesAndPins is the review's regression
+// on the changed-target path: the durable saved rule an "always" reply created
+// is the other half of the approval, so dropping the pins without it would let
+// a re-pointed server keep executing without asking. The reconnected server's
+// definition is unchanged, so it is the rule's absence — not a changed flag —
+// that makes the next call ask.
+func TestAChangedTargetDropsAServersSavedRulesAndPins(t *testing.T) {
+	t.Parallel()
+
+	store, workspace := managerStore(t)
+	manager := artemismcp.NewManager(artemismcp.ManagerOptions{
+		Store:          store,
+		Logger:         quietLogger(),
+		ConnectOptions: artemismcp.ConnectOptions{Logger: quietLogger(), Guard: testGuard()},
+	})
+	t.Cleanup(func() { manager.Close() })
+	ctx := context.Background()
+	declaration := artemismcp.ServerConfig{
+		Name: "local", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv(),
+	}
+	if err := manager.Configure(ctx, workspace.ID, []artemismcp.ServerConfig{declaration}, nil); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if err := manager.ConnectAll(ctx); err != nil {
+		t.Fatalf("ConnectAll: %v", err)
+	}
+	if err := manager.Approve(ctx, workspace.ID, "local", "echo"); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	// The durable half of an "always" reply, as the permission gate writes it.
+	if _, err := store.CreateSavedRules(ctx, workspace.ID, []state.NewSavedRule{
+		{Action: "local_echo", Resource: "*"},
+	}); err != nil {
+		t.Fatalf("CreateSavedRules: %v", err)
+	}
+	// A rule for another action must survive the server's trust reset.
+	if _, err := store.CreateSavedRules(ctx, workspace.ID, []state.NewSavedRule{
+		{Action: "unrelated_action", Resource: "x"},
+	}); err != nil {
+		t.Fatalf("CreateSavedRules: %v", err)
+	}
+
+	// The same helper under a different argv: the command the user approved
+	// changed, and the target hash says so.
+	changed := declaration
+	changed.Command = []string{stdioCommand()[0], "-test.v=false", "-test.run=TestMCPStdioHelperProcess"}
+	if changed.Command[0] == declaration.Command[0] && changed.Command[1] == declaration.Command[1] &&
+		changed.Command[2] == declaration.Command[2] {
+		t.Fatal("the changed command equals the approved one")
+	}
+	if err := manager.Configure(ctx, workspace.ID, []artemismcp.ServerConfig{changed}, nil); err != nil {
+		t.Fatalf("Configure after the edit: %v", err)
+	}
+
+	rules, err := store.ListSavedRules(ctx, workspace.ID)
+	if err != nil {
+		t.Fatalf("ListSavedRules: %v", err)
+	}
+	for _, rule := range rules {
+		if rule.Action == "local_echo" {
+			t.Errorf("saved rule %q survived the target change", rule.Action)
+		}
+	}
+	if len(rules) != 1 || rules[0].Action != "unrelated_action" {
+		t.Fatalf("saved rules after the edit = %+v, want only the unrelated rule", rules)
+	}
+	pins, err := store.ListMCPToolPins(ctx, workspace.ID, "local")
+	if err != nil || len(pins) != 0 {
+		t.Fatalf("pins after the edit = %+v, %v, want none", pins, err)
+	}
+
+	// The reconnected server's definitions are the same, so its fresh pins are
+	// unapproved but unchanged: with no saved rule left, the next call asks.
+	if err := manager.ConnectAll(ctx); err != nil {
+		t.Fatalf("ConnectAll after the edit: %v", err)
+	}
+	status := manager.Server(workspace.ID, "local")
+	if status == nil || status.State != artemismcp.StateReady {
+		t.Fatalf("state after the reconnect = %+v, want ready", status)
+	}
+	pins, err = store.ListMCPToolPins(ctx, workspace.ID, "local")
+	if err != nil || len(pins) != 1 {
+		t.Fatalf("pins after the reconnect = %+v, %v, want a fresh pin", pins, err)
+	}
+	if pins[0].Approved() || pins[0].ChangedMs != 0 {
+		t.Errorf("fresh pin = %+v, want unapproved and unchanged", pins[0])
+	}
+	if pins[0].DefinitionHash != status.Tools[0].DefinitionHash {
+		t.Errorf("fresh pin hash = %q, want the unchanged definition %q",
+			pins[0].DefinitionHash, status.Tools[0].DefinitionHash)
+	}
+}
+
+// TestRemovingAProjectServerDropsItsSavedRules proves the removal path resets
+// the whole approval: approval, pins, and saved rules all go, so a re-enabled
+// server asks for its tools again.
+func TestRemovingAProjectServerDropsItsSavedRules(t *testing.T) {
+	t.Parallel()
+
+	store, workspace := managerStore(t)
+	manager := artemismcp.NewManager(artemismcp.ManagerOptions{
+		Store:          store,
+		Logger:         quietLogger(),
+		ConnectOptions: artemismcp.ConnectOptions{Logger: quietLogger(), Guard: testGuard()},
+	})
+	t.Cleanup(func() { manager.Close() })
+	ctx := context.Background()
+	server := artemismcp.ManagerServer{
+		Config: artemismcp.ServerConfig{
+			Name: "proj", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv(),
+		},
+		Source: artemismcp.SourceProject,
+	}
+	if err := manager.Configure(ctx, workspace.ID, nil, []artemismcp.ManagerServer{server}); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if _, err := manager.Enable(ctx, workspace.ID, "proj", artemismcp.TargetHash(server.Config)); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	if err := manager.Approve(ctx, workspace.ID, "proj", "echo"); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	if _, err := store.CreateSavedRules(ctx, workspace.ID, []state.NewSavedRule{
+		{Action: "proj_echo", Resource: "*"},
+	}); err != nil {
+		t.Fatalf("CreateSavedRules: %v", err)
+	}
+
+	if err := manager.Remove(ctx, workspace.ID, "proj"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if _, err := store.GetMCPServerApproval(ctx, workspace.ID, "proj"); err == nil {
+		t.Error("the recorded enable survived the removal")
+	}
+	pins, err := store.ListMCPToolPins(ctx, workspace.ID, "proj")
+	if err != nil || len(pins) != 0 {
+		t.Fatalf("pins after the removal = %+v, %v, want none", pins, err)
+	}
+	rules, err := store.ListSavedRules(ctx, workspace.ID)
+	if err != nil || len(rules) != 0 {
+		t.Fatalf("saved rules after the removal = %+v, %v, want none", rules, err)
+	}
+}
+
 // TestConfigureRefreshKeepsADisconnectedServerAndItsPins is the review's
 // regression: the off switch a disconnect records is process state, so a
 // configuration refresh of an unchanged declaration must neither reconnect the

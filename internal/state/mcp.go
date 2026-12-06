@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // MCP trust anchors: the tool-definition pins and the project-server enables.
@@ -168,10 +169,29 @@ func (s *Store) ApproveMCPTool(ctx context.Context, workspaceID, server, tool, h
 	return approved, nil
 }
 
-// DeleteMCPServerPins drops every pin of one server. Removing a server or
-// changing its command or URL starts its tools unapproved again.
-func (s *Store) DeleteMCPServerPins(ctx context.Context, workspaceID, server string) error {
+// DeleteMCPServerTrust drops every pin of one server together with the saved
+// rules its tools earned, in one transaction. Removing a server or changing
+// its command or URL starts its tools unapproved again, and a saved rule is
+// the durable half of the approval: kept alone it would let a tool the user
+// re-pointed keep executing without asking. actions are the model-visible
+// tool names the rules were saved under; the caller derives them from the
+// recorded pins, which are being deleted here.
+func (s *Store) DeleteMCPServerTrust(ctx context.Context, workspaceID, server string, actions []string) error {
 	return s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		if len(actions) > 0 {
+			placeholders := strings.Repeat("?,", len(actions))
+			args := make([]any, 0, len(actions)+1)
+			args = append(args, workspaceID)
+			for _, action := range actions {
+				args = append(args, action)
+			}
+			if _, err := w.tx.ExecContext(ctx,
+				`DELETE FROM saved_permission_rules
+				WHERE workspace_id = ? AND action IN (`+placeholders[:len(placeholders)-1]+`)`,
+				args...); err != nil {
+				return fmt.Errorf("state: delete saved rules of MCP server %s: %w", server, err)
+			}
+		}
 		if _, err := w.tx.ExecContext(ctx,
 			`DELETE FROM mcp_tool_pins WHERE workspace_id = ? AND server = ?`,
 			workspaceID, server); err != nil {

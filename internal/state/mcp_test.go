@@ -133,6 +133,78 @@ func TestMCPToolPinIsScopedToTheWorkspace(t *testing.T) {
 	}
 }
 
+// TestDeleteMCPServerTrustDropsPinsAndSavedRules proves a server's recorded
+// trust is one unit: the pins and the saved rules its tools earned go in one
+// transaction, nothing of other servers or actions is touched.
+func TestDeleteMCPServerTrustDropsPinsAndSavedRules(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store, err := state.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	workspace, err := store.RegisterWorkspace(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("RegisterWorkspace: %v", err)
+	}
+	if _, err := store.SyncMCPToolPins(ctx, workspace.ID, "docs", []state.MCPToolDefinition{
+		{Tool: "search", Hash: "aaaa"},
+	}); err != nil {
+		t.Fatalf("SyncMCPToolPins: %v", err)
+	}
+	if _, err := store.SyncMCPToolPins(ctx, workspace.ID, "other", []state.MCPToolDefinition{
+		{Tool: "list", Hash: "bbbb"},
+	}); err != nil {
+		t.Fatalf("SyncMCPToolPins: %v", err)
+	}
+	if _, err := store.CreateSavedRules(ctx, workspace.ID, []state.NewSavedRule{
+		{Action: "docs_search", Resource: "*"},
+		{Action: "other_list", Resource: "*"},
+		{Action: "unrelated_action", Resource: "x"},
+	}); err != nil {
+		t.Fatalf("CreateSavedRules: %v", err)
+	}
+
+	if err := store.DeleteMCPServerTrust(ctx, workspace.ID, "docs", []string{"docs_search"}); err != nil {
+		t.Fatalf("DeleteMCPServerTrust: %v", err)
+	}
+	pins, err := store.ListMCPToolPins(ctx, workspace.ID, "docs")
+	if err != nil || len(pins) != 0 {
+		t.Fatalf("docs pins after the drop = %+v, %v, want none", pins, err)
+	}
+	kept, err := store.ListMCPToolPins(ctx, workspace.ID, "other")
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("other pins after the drop = %+v, %v, want one", kept, err)
+	}
+	rules, err := store.ListSavedRules(ctx, workspace.ID)
+	if err != nil {
+		t.Fatalf("ListSavedRules: %v", err)
+	}
+	actions := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		actions = append(actions, rule.Action)
+	}
+	if len(actions) != 2 || actions[0] != "other_list" || actions[1] != "unrelated_action" {
+		t.Fatalf("saved rules after the drop = %v, want other_list and unrelated_action", actions)
+	}
+
+	// Dropping a server with no recorded actions still clears its pins.
+	if _, err := store.SyncMCPToolPins(ctx, workspace.ID, "bare", []state.MCPToolDefinition{
+		{Tool: "probe", Hash: "cccc"},
+	}); err != nil {
+		t.Fatalf("SyncMCPToolPins: %v", err)
+	}
+	if err := store.DeleteMCPServerTrust(ctx, workspace.ID, "bare", nil); err != nil {
+		t.Fatalf("DeleteMCPServerTrust without actions: %v", err)
+	}
+	pins, err = store.ListMCPToolPins(ctx, workspace.ID, "bare")
+	if err != nil || len(pins) != 0 {
+		t.Fatalf("bare pins after the drop = %+v, %v, want none", pins, err)
+	}
+}
+
 func TestMCPServerApprovalsCoverTheTargetHash(t *testing.T) {
 	t.Parallel()
 

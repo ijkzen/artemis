@@ -177,8 +177,9 @@ func NewManager(opts ManagerOptions) *Manager {
 
 // Configure replaces one workspace's server set. A server whose declaration is
 // unchanged keeps its connection and trust state; a changed or removed server
-// is disconnected and its pins are dropped, because the user approved a
-// different command or URL. Configure never connects; ConnectWorkspace does.
+// is disconnected and its recorded trust is dropped — the pins and the saved
+// rules its tools earned — because the user approved a different command or
+// URL. Configure never connects; ConnectWorkspace does.
 func (m *Manager) Configure(ctx context.Context, workspaceID string, globals []ServerConfig, projects []ManagerServer) error {
 	if len(globals)+len(projects) > MaxServersPerWorkspace {
 		return fmt.Errorf("mcp: a workspace may declare at most %d servers", MaxServersPerWorkspace)
@@ -251,14 +252,51 @@ func (m *Manager) Configure(ctx context.Context, workspaceID string, globals []S
 	}
 	for _, previous := range stale {
 		m.disconnect(previous)
-		if m.opts.Store != nil {
-			if err := m.opts.Store.DeleteMCPServerPins(ctx, workspaceID, previous.cfg.Config.Name); err != nil {
-				m.log.Warn("mcp: clear pins of a removed server",
-					"server", previous.cfg.Config.Name, "error", err)
-			}
-		}
+		m.dropServerTrust(ctx, workspaceID, previous.cfg.Config.Name)
 	}
 	return nil
+}
+
+// dropServerTrust ends one server's recorded trust: its pins and the durable
+// saved rules its tools earned. Configure drops both when a server's command
+// or URL changed or it left the configuration, because the user approved a
+// different target: a kept rule would let a tool of the new target keep
+// executing without asking.
+func (m *Manager) dropServerTrust(ctx context.Context, workspaceID, server string) {
+	if m.opts.Store == nil {
+		return
+	}
+	actions, err := m.recordedActions(ctx, workspaceID, server)
+	if err != nil {
+		// Without the recorded tool names the rules cannot be matched; the
+		// pins still go, so nothing reports the server as approved.
+		m.log.Warn("mcp: list pins of a dropped server", "server", server, "error", err)
+	}
+	if err := m.opts.Store.DeleteMCPServerTrust(ctx, workspaceID, server, actions); err != nil {
+		m.log.Warn("mcp: clear the trust of a dropped server", "server", server, "error", err)
+	}
+}
+
+// recordedActions lists a server's recorded pins and derives the model-visible
+// tool names its saved rules were written under. The names are re-derived
+// through the same deterministic naming the listing used.
+func (m *Manager) recordedActions(ctx context.Context, workspaceID, server string) ([]string, error) {
+	pins, err := m.opts.Store.ListMCPToolPins(ctx, workspaceID, server)
+	if err != nil {
+		return nil, err
+	}
+	pairs := make([]Pair, 0, len(pins))
+	for _, pin := range pins {
+		pairs = append(pairs, Pair{Server: server, Tool: pin.Tool})
+	}
+	names := AssignNames(pairs)
+	actions := make([]string, 0, len(pins))
+	for _, pin := range pins {
+		if name := names[Pair{Server: server, Tool: pin.Tool}]; name != "" {
+			actions = append(actions, name)
+		}
+	}
+	return actions, nil
 }
 
 // sameTarget reports whether two declarations describe the same connection and
@@ -567,7 +605,14 @@ func (m *Manager) Remove(ctx context.Context, workspaceID, name string) error {
 		if err := m.opts.Store.DeleteMCPServerApproval(ctx, workspaceID, name); err != nil {
 			return err
 		}
-		if err := m.opts.Store.DeleteMCPServerPins(ctx, workspaceID, name); err != nil {
+		// The recorded pins go with the approval, and so do the durable saved
+		// rules the tools earned: a re-enabled server asks for its tools
+		// again instead of executing under the removed approval.
+		actions, err := m.recordedActions(ctx, workspaceID, name)
+		if err != nil {
+			return err
+		}
+		if err := m.opts.Store.DeleteMCPServerTrust(ctx, workspaceID, name, actions); err != nil {
 			return err
 		}
 	}
