@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -331,6 +332,7 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 	case *protocol.MessageCreatedData:
 		original := typed.MessageID
 		typed.MessageID = ids.message(typed.MessageID)
+		typed.Text = scrubForkText(typed.Text)
 		for i := range typed.Attachments {
 			mapped, ok := ids.attachments[typed.Attachments[i].AttachmentID]
 			if !ok {
@@ -388,6 +390,7 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 			if err := remapToolAttachment(&typed.Content[i], ids); err != nil {
 				return "", nil, err
 			}
+			typed.Content[i].Text = scrubForkText(typed.Content[i].Text)
 		}
 		metadata, err := remapToolMetadata(typed.Metadata, ids)
 		if err != nil {
@@ -399,6 +402,7 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 			if err := remapToolAttachment(&typed.Content[i], ids); err != nil {
 				return "", nil, err
 			}
+			typed.Content[i].Text = scrubForkText(typed.Content[i].Text)
 		}
 		metadata, err := remapToolMetadata(typed.Error.Metadata, ids)
 		if err != nil {
@@ -461,6 +465,83 @@ func remapToolAttachment(part *protocol.ToolContentPart, ids *forkIDs) error {
 	}
 	part.AttachmentID = mapped
 	return nil
+}
+
+// Fork-copied text that names a row the fork does not own. The subagent tool
+// writes `<subagent id="ses_…" state="…" description="…">` into its result
+// text, and the runtime reuses that block as the body of the background
+// completion note; the shell tool's background job note is the same shape with
+// `<shell id="job_…">`. A fork copies neither child sessions nor jobs, so the
+// id attribute of a copied block would point outside the fork.
+const forkDetachedID = "detached"
+
+// forkBlockTags are the server-generated opening tags whose id attribute can
+// name a child session or a job.
+var forkBlockTags = []string{"<subagent ", "<shell "}
+
+// scrubForkText replaces the id attribute of a server-generated subagent or
+// shell opening tag in copied text when it names a prefixed session or job ID.
+// Only those tags are touched, so the rest of a block — state, description,
+// command, and body — and a user's own prose are preserved byte for byte; the
+// id becomes forkDetachedID, which names no row. The same shape can appear in a
+// pasted result block, and scrubbing it keeps the fork self-contained either
+// way.
+func scrubForkText(text string) string {
+	if text == "" {
+		return text
+	}
+	for _, tag := range forkBlockTags {
+		if strings.Contains(text, tag) {
+			text = scrubForkBlockIDs(text, tag)
+		}
+	}
+	return text
+}
+
+// scrubForkBlockIDs rewrites the id attribute of every opening tag with the
+// given prefix.
+func scrubForkBlockIDs(text, tag string) string {
+	var out strings.Builder
+	out.Grow(len(text))
+	rest := text
+	for {
+		start := strings.Index(rest, tag)
+		if start < 0 {
+			out.WriteString(rest)
+			break
+		}
+		// The tag ends at the next '>'. An unterminated tag is left alone.
+		end := strings.IndexByte(rest[start:], '>')
+		if end < 0 {
+			out.WriteString(rest)
+			break
+		}
+		out.WriteString(rest[:start])
+		out.WriteString(scrubForkBlockIDAttr(rest[start : start+end+1]))
+		rest = rest[start+end+1:]
+	}
+	return out.String()
+}
+
+// scrubForkBlockIDAttr rewrites one opening tag's id attribute when its value
+// names a source session or job.
+func scrubForkBlockIDAttr(tag string) string {
+	const attr = `id="`
+	start := strings.Index(tag, attr)
+	if start < 0 {
+		return tag
+	}
+	valueStart := start + len(attr)
+	end := strings.IndexByte(tag[valueStart:], '"')
+	if end < 0 {
+		return tag
+	}
+	value := tag[valueStart : valueStart+end]
+	if !protocol.ValidID(value) ||
+		(!strings.HasPrefix(value, protocol.PrefixSession) && !strings.HasPrefix(value, protocol.PrefixJob)) {
+		return tag
+	}
+	return tag[:valueStart] + forkDetachedID + tag[valueStart+end:]
 }
 
 // Tool-result metadata keys that name a session-scoped row. The read tool

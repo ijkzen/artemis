@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/todo"
+	"github.com/ijkzen/artemis/internal/tool"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -1190,6 +1192,137 @@ func TestForkDropsToolResultMetadataThatNamesTheSourceTree(t *testing.T) {
 	}
 }
 
+// TestForkScrubsServerBlocksFromCopiedText proves a fork's copied text never
+// names the source's child session or job. The subagent tool writes the
+// child's ses_ ID into the <subagent id="…"> block of its result text, and the
+// runtime reuses that block as the body of the background completion note; the
+// shell tool's background note carries <shell id="job_…">. A fork copies
+// neither, so the copied tool result and note must not point outside the fork,
+// while the block's content and the user's own prose stay intact.
+func TestForkScrubsServerBlocksFromCopiedText(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "source")
+	child, err := store.CreateChildSession(ctx, session.ID, "child", "")
+	if err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+	jobID := protocol.NewID(protocol.PrefixJob)
+
+	// The real producer: the tool result text a foreground spawn records and
+	// the background note the runtime writes for the same child.
+	outcome := &tool.SubagentOutcome{
+		SessionID: child.ID,
+		State:     tool.SubagentStateCompleted,
+		Text:      "Found three call sites.\n",
+	}
+	resultText := tool.SubagentResultText("find call sites", outcome, "")
+	noteText := tool.SubagentResultText("child", outcome, "")
+	// The shell tool's background note has the same shape with a job ID.
+	shellText := fmt.Sprintf("<shell id=%q state=%q command=%q>\n", jobID, "running", "echo hi") +
+		"Command moved to the background.\n</shell>\n"
+	// A user's own text that merely looks like a block must survive untouched.
+	prose := `The model wrote <subagent id="ses_example" state="x"> in its answer.`
+	if !strings.Contains(resultText, child.ID) || !strings.Contains(noteText, child.ID) ||
+		!strings.Contains(shellText, jobID) {
+		t.Fatalf("fixture text does not name the source: %q / %q / %q", resultText, noteText, shellText)
+	}
+
+	callID := protocol.NewID(protocol.PrefixToolCall)
+	assistantID := protocol.NewID(protocol.PrefixMessage)
+	if _, err := store.AppendBatch(ctx, session.ID,
+		eventInput(t, protocol.EventMessageStarted, &protocol.MessageStartedData{
+			MessageID: assistantID, Step: 1,
+		}),
+		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
+			ToolCallID: callID, Tool: "subagent", Input: []byte(`{"description":"find call sites"}`),
+			MessageID: assistantID,
+		}),
+		eventInput(t, protocol.EventToolSuccess, &protocol.ToolSuccessData{
+			ToolCallID: callID, Tool: "subagent", DurationMs: 3,
+			Content: []protocol.ToolContentPart{
+				{Type: "text", Text: resultText},
+				{Type: "text", Text: shellText},
+			},
+		}),
+		eventInput(t, protocol.EventMessageCompleted, &protocol.MessageCompletedData{
+			MessageID: assistantID, Text: "spawned the child",
+		}),
+	); err != nil {
+		t.Fatalf("append completed turn: %v", err)
+	}
+	// The background note is an ordinary user message under a subagent inbox
+	// origin; the prose message is user-authored and must be copied verbatim.
+	if _, _, err := store.AdmitNote(ctx, session.ID, noteText, protocol.InboxDeliverySteer,
+		state.InboxSource{Type: "subagent", ID: child.ID}, state.DefaultInboxLimit); err != nil {
+		t.Fatalf("AdmitNote: %v", err)
+	}
+	if _, _, err := store.AdmitPrompt(ctx, session.ID, state.Prompt{
+		Text: prose, Delivery: protocol.InboxDeliveryQueue,
+	}, state.DefaultInboxLimit); err != nil {
+		t.Fatalf("AdmitPrompt: %v", err)
+	}
+
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	var sawProse bool
+	for _, event := range readLog(t, store, fork.ID, 0) {
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			t.Fatalf("decode %s: %v", event.Type, err)
+		}
+		switch typed := data.(type) {
+		case *protocol.ToolSuccessData:
+			joined := strings.Join(partTexts(typed.Content), "")
+			if strings.Contains(joined, child.ID) {
+				t.Errorf("fork tool result text still names the source's child %s: %q", child.ID, joined)
+			}
+			if strings.Contains(joined, jobID) {
+				t.Errorf("fork tool result text still names the source's job %s: %q", jobID, joined)
+			}
+			if !strings.Contains(joined, "Found three call sites.") ||
+				!strings.Contains(joined, "Command moved to the background.") {
+				t.Errorf("fork tool result lost the copied content: %q", joined)
+			}
+		case *protocol.MessageCreatedData:
+			if strings.Contains(typed.Text, child.ID) {
+				t.Errorf("fork message text still names the source's child %s: %q", child.ID, typed.Text)
+			}
+			if typed.Text == prose {
+				sawProse = true
+			}
+		}
+	}
+	if !sawProse {
+		t.Error("fork changed the user's own prose that merely looks like a block")
+	}
+	forkState, err := store.SessionState(ctx, fork.ID)
+	if err != nil {
+		t.Fatalf("SessionState(fork): %v", err)
+	}
+	for _, message := range forkState.Messages {
+		if strings.Contains(message.Text, child.ID) || strings.Contains(message.Text, jobID) {
+			t.Errorf("fork projection message still names the source: %q", message.Text)
+		}
+	}
+}
+
+// partTexts returns the text of every text part.
+func partTexts(parts []protocol.ToolContentPart) []string {
+	var out []string
+	for _, part := range parts {
+		if part.Type == "text" {
+			out = append(out, part.Text)
+		}
+	}
+	return out
+}
+
 // TestForkDropsInboxOriginsItCannotCarry proves a pending inbox item keeps its
 // origin type but loses a job or subagent pointer the fork does not own. The
 // fork copies no child session and no memory-only job, so a copied origin ID
@@ -1264,8 +1397,7 @@ func TestForkDropsInboxOriginsItCannotCarry(t *testing.T) {
 	}
 }
 
-// TestForkStartsAsRecentlyActive proves the fork's session row is stamped at
-// the copy, not at the source's creation. updated is the last durable change,
+// TestForkStartsAsRecentlyActive proves the fork's session row is stamped at// the copy, not at the source's creation. updated is the last durable change,
 // and the copy is one, so ListSessions' most-recently-active order must rank
 // the fork above an older source.
 func TestForkStartsAsRecentlyActive(t *testing.T) {

@@ -255,11 +255,13 @@ type Handler interface {
 	// fork inherits no memory-only state: it starts idle, without the read-before-write tracker, pending
 	// asks, jobs, background outputs, or streaming text. It can be watched, renamed, and deleted on its
 	// own, and deleting the source leaves it untouched. The fork is self-contained: every message,
-	// attachment, snapshot, session, and other id its log or tool-result metadata names belongs to the
-	// fork. An inbox item from a job or subagent keeps its source type but drops the pointer, because the
-	// fork owns neither; a command origin keeps its command ID. Session export itself is not part of this
-	// operation. Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt it
-	// first), `409 revert_staged` while a revert is staged (commit or clear it first).
+	// attachment, snapshot, session, and other id its log, tool-result metadata, or generated text names
+	// belongs to the fork. A copied subagent or shell block keeps its body but its `id` attribute becomes
+	// `detached`, because the fork owns neither the child session nor the job. An inbox item from a job or
+	// subagent keeps its source type but drops the pointer; a command origin keeps its command ID. Session
+	// export itself is not part of this operation. Errors: `404 session_not_found`, `409 busy` while an
+	// execution is open (interrupt it first), `409 revert_staged` while a revert is staged (commit or
+	// clear it first).
 	//
 	// POST /api/v1/sessions/{id}/fork
 	ForkSession(ctx context.Context, params ForkSessionParams) (*Session, error)
