@@ -99,13 +99,16 @@ _, err = client.RenameSession(ctx, session.ID, "Refactor the scheduler")
 `workspace_exists` or `session_not_found`.
 
 `ForkSession` copies a session's durable history into a new, independent root
-session. The fork's first event is `session.forked`; copied events get new IDs
-and sequences, message, todo, inbox, compaction, snapshot, and attachment IDs
-are remapped, and the fork starts idle with no memory-only state. A fork can be
-watched, renamed, exported, and deleted on its own. Its log and projections name
-only the fork's own rows and IDs, so `ExportSession` carries it without reaching
-back into the source. A busy session or a session with a staged revert is a `409`
-APIError.
+session. The fork's first event is `session.forked`, stamped at the copy so the
+new session lists as recently active; copied events keep their source
+timestamps but get new IDs and sequences, message, todo, inbox, compaction,
+snapshot, attachment, and tool-result metadata IDs are remapped, and the fork
+starts idle with no memory-only state. An inbox item from a job or subagent
+keeps its origin type but drops the pointer, because the fork owns neither. A
+fork can be watched, renamed, exported, and deleted on its own. Its log and
+projections name only the fork's own rows and IDs, so `ExportSession` carries it
+without reaching back into the source. A busy session or a session with a staged
+revert is a `409` APIError.
 
 ## Worktrees and session move
 

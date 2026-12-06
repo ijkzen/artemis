@@ -138,7 +138,13 @@ func payloadIDs(t *testing.T, e state.Event) []string {
 	case *protocol.MessageCompletedData:
 		return []string{typed.MessageID}
 	case *protocol.InboxEnqueuedData:
-		return []string{typed.ItemID, typed.MessageID}
+		ids := []string{typed.ItemID, typed.MessageID}
+		// A command origin is a path-derived string, not a prefixed ID; a job
+		// or subagent origin names a row of the source.
+		if protocol.ValidID(typed.SourceID) {
+			ids = append(ids, typed.SourceID)
+		}
+		return ids
 	case *protocol.InboxDeliveredData:
 		return []string{typed.ItemID, typed.ExecutionID}
 	case *protocol.InboxConsumedData:
@@ -158,7 +164,7 @@ func payloadIDs(t *testing.T, e state.Event) []string {
 				ids = append(ids, part.AttachmentID)
 			}
 		}
-		return ids
+		return append(ids, metadataIDs(typed.Metadata)...)
 	case *protocol.ToolFailedData:
 		ids := []string{typed.ToolCallID}
 		for _, part := range typed.Content {
@@ -166,7 +172,7 @@ func payloadIDs(t *testing.T, e state.Event) []string {
 				ids = append(ids, part.AttachmentID)
 			}
 		}
-		return ids
+		return append(ids, metadataIDs(typed.Error.Metadata)...)
 	case *protocol.TodoUpdatedData:
 		ids := make([]string, len(typed.Todos))
 		for i, item := range typed.Todos {
@@ -182,6 +188,38 @@ func payloadIDs(t *testing.T, e state.Event) []string {
 	}
 	t.Fatalf("event %s carries IDs this test does not model", e.Type)
 	return nil
+}
+
+// metadataIDs returns the prefixed IDs a tool result recorded in its opaque
+// metadata.
+func metadataIDs(metadata json.RawMessage) []string {
+	if len(metadata) == 0 {
+		return nil
+	}
+	var ids []string
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(metadata, &fields); err != nil {
+		return nil
+	}
+	for key, raw := range fields {
+		switch key {
+		case "attachmentID", "sessionID", "jobID":
+			var id string
+			if err := json.Unmarshal(raw, &id); err == nil && protocol.ValidID(id) {
+				ids = append(ids, id)
+			}
+		case "attachmentIDs":
+			var values []string
+			if err := json.Unmarshal(raw, &values); err == nil {
+				for _, id := range values {
+					if protocol.ValidID(id) {
+						ids = append(ids, id)
+					}
+				}
+			}
+		}
+	}
+	return ids
 }
 
 // idSet collects the event IDs and payload IDs of a log.
@@ -689,9 +727,11 @@ func TestForkDoesNotResurrectPrunedSnapshots(t *testing.T) {
 
 // TestForkIsSelfContainedForExport proves the fork-side precondition for the
 // export criterion: every message, inbox item, execution, todo, compaction,
-// snapshot, attachment, and tool-call ID its log names resolves within the
-// fork, so an export never reaches back into the source.
-// TestForkIsIndependentlyExportable exercises the archive itself.
+// snapshot, attachment, tool-call, and tool-result metadata ID its log names
+// resolves within the fork. It then exports the fork while the source still
+// exists and checks the archive carries only the fork, so nothing in it can
+// reach back into the source.
+// TestForkIsIndependentlyExportable exercises the round trip after a delete.
 func TestForkIsSelfContainedForExport(t *testing.T) {
 	t.Parallel()
 
@@ -765,6 +805,25 @@ func TestForkIsSelfContainedForExport(t *testing.T) {
 				t.Errorf("fork event %s names %q, which the fork does not own", event.Type, id)
 			}
 		}
+	}
+
+	// The property has to hold in the archive the export actually writes, not
+	// only in the log: the fork exports while its source still exists and the
+	// archive carries the fork's own rows alone.
+	archive := exportArchive(t, store, fork.ID, true)
+	manifest := manifestOf(t, readArchiveEntries(t, archive))
+	if manifest.RootSessionID != fork.ID || len(manifest.Sessions) != 1 ||
+		manifest.Sessions[0].ID != fork.ID {
+		t.Fatalf("manifest = root %s sessions %+v, want the fork alone",
+			manifest.RootSessionID, manifest.Sessions)
+	}
+	for _, attachment := range manifest.Attachments {
+		if _, ok := owned[attachment.ID]; !ok {
+			t.Errorf("exported attachment %s is not the fork's", attachment.ID)
+		}
+	}
+	if _, ok := entryMap(readArchiveEntries(t, archive))["sessions/"+session.ID+"/events.ndjson"]; ok {
+		t.Error("fork export carries the source's event log")
 	}
 }
 
@@ -949,5 +1008,308 @@ func TestForkOfAMissingSessionIsNotFound(t *testing.T) {
 	id := protocol.NewID(protocol.PrefixSession)
 	if _, err := store.ForkSession(context.Background(), id); !errors.Is(err, state.ErrNotFound) {
 		t.Errorf("ForkSession(unknown) = %v, want ErrNotFound", err)
+	}
+}
+
+// TestForkRemapsToolResultMetadataAttachments proves a fork's copied tool
+// result names its own attachment in the opaque result metadata too. The read
+// tool records the attachment it stored under "attachmentID"; a fork that
+// copies only the content part leaves that metadata pointing at the source's
+// row, which its session delete cascades away.
+func TestForkRemapsToolResultMetadataAttachments(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "source")
+
+	callID := protocol.NewID(protocol.PrefixToolCall)
+	attachment, err := store.CreateAttachment(ctx, state.NewAttachment{
+		SessionID: session.ID,
+		Filename:  "diagram.png",
+		Reader:    strings.NewReader("image bytes"),
+		RefType:   state.AttachmentRefToolCall,
+		RefID:     callID,
+	})
+	if err != nil {
+		t.Fatalf("CreateAttachment: %v", err)
+	}
+	assistantID := protocol.NewID(protocol.PrefixMessage)
+	metadata, err := json.Marshal(map[string]any{
+		"path":         "diagram.png",
+		"kind":         "image",
+		"mime":         "image/png",
+		"size":         attachment.Size,
+		"sha256":       attachment.SHA256,
+		"attachmentID": attachment.ID,
+	})
+	if err != nil {
+		t.Fatalf("encode metadata: %v", err)
+	}
+	if _, err := store.AppendBatch(ctx, session.ID,
+		eventInput(t, protocol.EventMessageStarted, &protocol.MessageStartedData{
+			MessageID: assistantID, Step: 1,
+		}),
+		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
+			ToolCallID: callID, Tool: "read", Input: []byte(`{"path":"diagram.png"}`),
+			MessageID: assistantID,
+		}),
+		eventInput(t, protocol.EventToolSuccess, &protocol.ToolSuccessData{
+			ToolCallID: callID, Tool: "read", DurationMs: 3,
+			Content: []protocol.ToolContentPart{
+				{Type: "text", Text: "Image read successfully: diagram.png"},
+				{Type: "file", AttachmentID: attachment.ID, MIME: "image/png", Name: "diagram.png"},
+			},
+			Metadata: metadata,
+		}),
+		eventInput(t, protocol.EventMessageCompleted, &protocol.MessageCompletedData{
+			MessageID: assistantID, Text: "read the image",
+		}),
+	); err != nil {
+		t.Fatalf("append completed turn: %v", err)
+	}
+
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	var forkAttachment string
+	for _, event := range readLog(t, store, fork.ID, 0) {
+		if event.Type != protocol.EventToolSuccess {
+			continue
+		}
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			t.Fatalf("decode %s: %v", event.Type, err)
+		}
+		success := data.(*protocol.ToolSuccessData)
+		var got struct {
+			AttachmentID string `json:"attachmentID"`
+			Path         string `json:"path"`
+		}
+		if err := json.Unmarshal(success.Metadata, &got); err != nil {
+			t.Fatalf("decode fork tool metadata: %v", err)
+		}
+		if got.AttachmentID == "" {
+			t.Fatalf("fork tool metadata has no attachmentID: %s", success.Metadata)
+		}
+		if got.AttachmentID == attachment.ID {
+			t.Errorf("fork tool metadata attachmentID = %q, want the fork's own attachment", got.AttachmentID)
+		}
+		if got.Path != "diagram.png" {
+			t.Errorf("fork tool metadata path = %q, want the copied value", got.Path)
+		}
+		forkAttachment = got.AttachmentID
+	}
+	if forkAttachment == "" {
+		t.Fatal("fork log has no tool result to check")
+	}
+	if _, metadata, err := store.OpenAttachment(ctx, forkAttachment); err != nil || metadata.SessionID != fork.ID {
+		t.Errorf("fork tool metadata attachment = %+v, %v; want a row owned by the fork", metadata, err)
+	}
+
+	// Deleting the source must not leave the fork naming a dangling ID.
+	if err := store.DeleteSession(ctx, session.ID); err != nil {
+		t.Fatalf("DeleteSession(source): %v", err)
+	}
+	if _, _, err := store.OpenAttachment(ctx, forkAttachment); err != nil {
+		t.Errorf("fork attachment after deleting the source: %v", err)
+	}
+}
+
+// TestForkDropsToolResultMetadataThatNamesTheSourceTree proves the subagent
+// and job IDs a tool result records do not survive a fork: the fork copies
+// neither child sessions nor memory-only jobs, so those pointers would name
+// rows it does not own.
+func TestForkDropsToolResultMetadataThatNamesTheSourceTree(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "source")
+	child, err := store.CreateChildSession(ctx, session.ID, "child", "")
+	if err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+	callID := protocol.NewID(protocol.PrefixToolCall)
+	assistantID := protocol.NewID(protocol.PrefixMessage)
+	metadata, err := json.Marshal(map[string]any{
+		"sessionID":   child.ID,
+		"state":       "completed",
+		"background":  false,
+		"description": "inspect the repo",
+	})
+	if err != nil {
+		t.Fatalf("encode metadata: %v", err)
+	}
+	if _, err := store.AppendBatch(ctx, session.ID,
+		eventInput(t, protocol.EventMessageStarted, &protocol.MessageStartedData{
+			MessageID: assistantID, Step: 1,
+		}),
+		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
+			ToolCallID: callID, Tool: "subagent", Input: []byte(`{"description":"inspect the repo"}`),
+			MessageID: assistantID,
+		}),
+		eventInput(t, protocol.EventToolSuccess, &protocol.ToolSuccessData{
+			ToolCallID: callID, Tool: "subagent", DurationMs: 3,
+			Content:  []protocol.ToolContentPart{{Type: "text", Text: "done"}},
+			Metadata: metadata,
+		}),
+		eventInput(t, protocol.EventMessageCompleted, &protocol.MessageCompletedData{
+			MessageID: assistantID, Text: "spawned the child",
+		}),
+	); err != nil {
+		t.Fatalf("append completed turn: %v", err)
+	}
+
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	for _, event := range readLog(t, store, fork.ID, 0) {
+		if event.Type != protocol.EventToolSuccess {
+			continue
+		}
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			t.Fatalf("decode %s: %v", event.Type, err)
+		}
+		success := data.(*protocol.ToolSuccessData)
+		var got map[string]any
+		if err := json.Unmarshal(success.Metadata, &got); err != nil {
+			t.Fatalf("decode fork tool metadata: %v", err)
+		}
+		if _, ok := got["sessionID"]; ok {
+			t.Errorf("fork tool metadata still names a child session: %s", success.Metadata)
+		}
+		if got["state"] != "completed" || got["description"] != "inspect the repo" {
+			t.Errorf("fork tool metadata = %s, want the non-ID fields preserved", success.Metadata)
+		}
+	}
+}
+
+// TestForkDropsInboxOriginsItCannotCarry proves a pending inbox item keeps its
+// origin type but loses a job or subagent pointer the fork does not own. The
+// fork copies no child session and no memory-only job, so a copied origin ID
+// would name a row outside the fork; a command ID is workspace configuration
+// and survives.
+func TestForkDropsInboxOriginsItCannotCarry(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "source")
+	child, err := store.CreateChildSession(ctx, session.ID, "child", "")
+	if err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+	jobID := protocol.NewID(protocol.PrefixJob)
+	for _, source := range []state.InboxSource{
+		{Type: "subagent", ID: child.ID},
+		{Type: "job", ID: jobID},
+		{Type: state.InboxSourceCommand, ID: "ops/deploy"},
+	} {
+		if _, _, err := store.AdmitNote(ctx, session.ID, "note from "+source.Type,
+			protocol.InboxDeliverySteer, source, state.DefaultInboxLimit); err != nil {
+			t.Fatalf("AdmitNote(%s): %v", source.Type, err)
+		}
+	}
+
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	forkState, err := store.SessionState(ctx, fork.ID)
+	if err != nil {
+		t.Fatalf("SessionState(fork): %v", err)
+	}
+	if len(forkState.Inbox) != 3 {
+		t.Fatalf("fork inbox = %+v, want the source's three notes", forkState.Inbox)
+	}
+	byType := map[string]state.InboxItem{}
+	for _, item := range forkState.Inbox {
+		byType[item.SourceType] = item
+	}
+	for _, origin := range []string{"subagent", "job"} {
+		item, ok := byType[origin]
+		if !ok {
+			t.Fatalf("fork inbox has no %s item: %+v", origin, forkState.Inbox)
+		}
+		if item.SourceID != "" {
+			t.Errorf("fork inbox %s source = %q, want no pointer into the source tree", origin, item.SourceID)
+		}
+	}
+	if command := byType[state.InboxSourceCommand]; command.SourceID != "ops/deploy" {
+		t.Errorf("fork inbox command source = %q, want the workspace command ID preserved", command.SourceID)
+	}
+
+	// The copied log must agree with the projection.
+	for _, event := range readLog(t, store, fork.ID, 0) {
+		if event.Type != protocol.EventInboxEnqueued {
+			continue
+		}
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			t.Fatalf("decode %s: %v", event.Type, err)
+		}
+		enqueued := data.(*protocol.InboxEnqueuedData)
+		if enqueued.SourceType == "subagent" || enqueued.SourceType == "job" {
+			if enqueued.SourceID != "" {
+				t.Errorf("fork inbox.enqueued %s source = %q, want none", enqueued.SourceType, enqueued.SourceID)
+			}
+		}
+	}
+}
+
+// TestForkStartsAsRecentlyActive proves the fork's session row is stamped at
+// the copy, not at the source's creation. updated is the last durable change,
+// and the copy is one, so ListSessions' most-recently-active order must rank
+// the fork above an older source.
+func TestForkStartsAsRecentlyActive(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "old source")
+	// Age the source, its origin event included, so any copied timestamp is
+	// clearly in the past.
+	if _, err := store.DB.ExecContext(ctx,
+		`UPDATE events SET created_ms = created_ms - 3600000 WHERE session_id = ?`,
+		session.ID); err != nil {
+		t.Fatalf("age the source's events: %v", err)
+	}
+	if _, err := store.DB.ExecContext(ctx,
+		`UPDATE sessions SET created_ms = created_ms - 3600000, updated_ms = updated_ms - 3600000 WHERE id = ?`,
+		session.ID); err != nil {
+		t.Fatalf("age the source: %v", err)
+	}
+	aged, err := store.GetSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("GetSession(source): %v", err)
+	}
+
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	if fork.CreatedMs <= aged.CreatedMs || fork.UpdatedMs <= aged.UpdatedMs {
+		t.Errorf("fork created/updated = %d/%d, want both after the source's %d/%d",
+			fork.CreatedMs, fork.UpdatedMs, aged.CreatedMs, aged.UpdatedMs)
+	}
+	if fork.UpdatedMs < fork.CreatedMs {
+		t.Errorf("fork updated = %d, want at or after created %d", fork.UpdatedMs, fork.CreatedMs)
+	}
+
+	listed, _, err := store.ListSessions(ctx, workspace.ID, "", 50)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(listed) != 2 || listed[0].ID != fork.ID {
+		t.Errorf("sessions = %v, want the fork first as the most recently active",
+			[]string{listed[0].ID, listed[1].ID})
 	}
 }

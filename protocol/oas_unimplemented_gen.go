@@ -326,15 +326,17 @@ func (UnimplementedHandler) ExportSession(ctx context.Context, params ExportSess
 // ForkSession implements forkSession operation.
 //
 // Copies the session's durable history into a new, independent root session. The fork's first event is
-// `session.forked`, which names the source session; later events get new IDs and a fresh sequence
-// space, and message, todo, inbox, compaction, snapshot, and attachment IDs are remapped before the
-// events are replayed into fresh projections. The fork inherits no memory-only state: it starts idle,
-// without the read-before-write tracker, pending asks, jobs, background outputs, or streaming text. It
-// can be watched, renamed, and deleted on its own, and deleting the source leaves it untouched. The
-// fork is self-contained: every message, attachment, snapshot, and id its log names belongs to the
-// fork, so a session export never has to reach back into the source. Session export itself is not part
-// of this operation. Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt
-// it first), `409 revert_staged` while a revert is staged (commit or clear it first).
+// `session.forked`, which names the source session and is stamped at the copy; later events keep their
+// source timestamps but get new IDs and a fresh sequence space, and message, todo, inbox, compaction,
+// snapshot, and attachment IDs are remapped before the events are replayed into fresh projections. The
+// fork inherits no memory-only state: it starts idle, without the read-before-write tracker, pending
+// asks, jobs, background outputs, or streaming text. It can be watched, renamed, and deleted on its
+// own, and deleting the source leaves it untouched. The fork is self-contained: every message,
+// attachment, snapshot, session, and other id its log or tool-result metadata names belongs to the
+// fork. An inbox item from a job or subagent keeps its source type but drops the pointer, because the
+// fork owns neither; a command origin keeps its command ID. Session export itself is not part of this
+// operation. Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt it
+// first), `409 revert_staged` while a revert is staged (commit or clear it first).
 //
 // POST /api/v1/sessions/{id}/fork
 func (UnimplementedHandler) ForkSession(ctx context.Context, params ForkSessionParams) (r *Session, _ error) {

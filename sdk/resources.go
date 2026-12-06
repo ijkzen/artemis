@@ -206,10 +206,11 @@ func (c *Client) DeleteSession(ctx context.Context, id protocol.ID) error {
 }
 
 // ForkSession copies a session's durable history into a new, independent root
-// session. The fork's first event is session.forked and names the source;
-// message, todo, inbox, compaction, snapshot, and attachment IDs are remapped,
-// and the fork inherits no memory-only state. A busy session or a session with
-// a staged revert is a 409 APIError.
+// session. The fork's first event is session.forked, stamped at the copy and
+// naming the source; message, todo, inbox, compaction, snapshot, attachment,
+// and tool-result metadata IDs are remapped, and the fork inherits no
+// memory-only state. A busy session or a session with a staged revert is a 409
+// APIError.
 func (c *Client) ForkSession(ctx context.Context, id protocol.ID) (*protocol.Session, error) {
 	api, err := c.generated()
 	if err != nil {

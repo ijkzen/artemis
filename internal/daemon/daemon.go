@@ -659,6 +659,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		protocol.CapabilityPTY,
 		protocol.CapabilityCompaction,
 		protocol.CapabilityCommands,
+		protocol.CapabilitySessionFork,
 		protocol.CapabilitySessionExport,
 		protocol.CapabilitySessionImport,
 	}

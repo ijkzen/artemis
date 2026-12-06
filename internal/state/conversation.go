@@ -77,6 +77,14 @@ type InboxSource struct {
 // expanding a command template. Its ID is the command's path-derived ID.
 const InboxSourceCommand = "command"
 
+// Inbox source types the fork cannot carry an origin ID for. A job is
+// memory-only and a child session does not follow a fork, so its ID names no
+// row in the fork.
+const (
+	inboxSourceJob      = "job"
+	inboxSourceSubagent = "subagent"
+)
+
 // Execution is one busy period, projected from its terminal facts.
 type Execution struct {
 	ID        string

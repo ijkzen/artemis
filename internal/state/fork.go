@@ -35,7 +35,9 @@ func init() {
 
 // projectSessionForked creates the forked session's row. A fork is a root
 // session: it carries no parent, starts at depth zero, and is independent of
-// the session it was copied from.
+// the session it was copied from. The row's created and updated times are the
+// origin event's timestamp, which ForkSession stamps at the copy, so a fresh
+// fork lists as recently active instead of inheriting the source's age.
 func projectSessionForked(ctx context.Context, tx *sql.Tx, e *Event) error {
 	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
 	if err != nil {
@@ -60,13 +62,13 @@ func projectSessionForked(ctx context.Context, tx *sql.Tx, e *Event) error {
 }
 
 // ForkSession copies the session's durable history into a new root session and
-// returns it. The copy's first event is session.forked, which names the source;
-// every copied event gets a new ID and a fresh sequence number while keeping
-// the source event's timestamp, and the message, inbox, todo, compaction,
-// snapshot, and attachment IDs inside the payloads are remapped before the
-// events are replayed into fresh projections. The source log is only read. A
-// busy session or a staged revert is refused, because neither can be copied
-// consistently.
+// returns it. The copy's first event is session.forked, stamped with the copy
+// time, which names the source; every copied event gets a new ID and a fresh
+// sequence number while keeping the source event's timestamp, and the message,
+// inbox, todo, compaction, snapshot, and attachment IDs inside the payloads are
+// remapped before the events are replayed into fresh projections. The source
+// log is only read. A busy session or a staged revert is refused, because
+// neither can be copied consistently.
 func (s *Store) ForkSession(ctx context.Context, sourceID string) (*Session, error) {
 	var fork Session
 	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
@@ -108,8 +110,12 @@ func (s *Store) ForkSession(ctx context.Context, sourceID string) (*Session, err
 		if err != nil {
 			return fmt.Errorf("state: encode session.forked: %w", err)
 		}
+		// The copy is a durable change of its own, so the fork's origin event
+		// carries the copy time rather than the source's creation time. The
+		// session row's created and updated times follow it.
+		copiedAt := nowMs()
 		origin, err := w.appendAt(ctx, forkID, protocol.EventSessionForked, protocol.EventVersion1, payload,
-			projections[eventKey{protocol.EventSessionForked, protocol.EventVersion1}], events[0].CreatedMs)
+			projections[eventKey{protocol.EventSessionForked, protocol.EventVersion1}], copiedAt)
 		if err != nil {
 			return err
 		}
@@ -139,6 +145,17 @@ func (s *Store) ForkSession(ctx context.Context, sourceID string) (*Session, err
 			}
 			ids.events[event.ID] = stored.ID
 			ids.seqs[event.Seq] = stored.Seq
+		}
+
+		// Copied events keep their source timestamps, and several projections
+		// write that timestamp into sessions.updated_ms. The fork's last
+		// durable change is the copy itself, so its row is stamped with the
+		// copy time and never with the source's last event. max keeps a source
+		// dated ahead of the clock from leaving updated behind the facts the
+		// fork carries.
+		if _, err := w.tx.ExecContext(ctx,
+			`UPDATE sessions SET updated_ms = max(updated_ms, ?) WHERE id = ?`, copiedAt, forkID); err != nil {
+			return fmt.Errorf("state: fork: stamp the fork's update time: %w", err)
 		}
 
 		created, err := s.readSession(ctx, w.tx, forkID)
@@ -329,6 +346,14 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 	case *protocol.InboxEnqueuedData:
 		typed.ItemID = ids.message(typed.ItemID)
 		typed.MessageID = ids.message(typed.MessageID)
+		// A job or subagent origin names a row the fork does not own: jobs are
+		// memory-only and child sessions do not follow a fork. The type stays
+		// as provenance, but the pointer is dropped so the fork's inbox never
+		// names the source's child or a job that no longer exists. A command ID
+		// is workspace configuration, not a session-tree row, so it survives.
+		if typed.SourceType == inboxSourceJob || typed.SourceType == inboxSourceSubagent {
+			typed.SourceID = ""
+		}
 	case *protocol.InboxDeliveredData:
 		typed.ItemID = ids.message(typed.ItemID)
 		if typed.ExecutionID != "" {
@@ -364,12 +389,22 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 				return "", nil, err
 			}
 		}
+		metadata, err := remapToolMetadata(typed.Metadata, ids)
+		if err != nil {
+			return "", nil, err
+		}
+		typed.Metadata = metadata
 	case *protocol.ToolFailedData:
 		for i := range typed.Content {
 			if err := remapToolAttachment(&typed.Content[i], ids); err != nil {
 				return "", nil, err
 			}
 		}
+		metadata, err := remapToolMetadata(typed.Error.Metadata, ids)
+		if err != nil {
+			return "", nil, err
+		}
+		typed.Error.Metadata = metadata
 	case *protocol.TodoUpdatedData:
 		for i := range typed.Todos {
 			typed.Todos[i].ID = ids.todo(typed.Todos[i].ID)
@@ -426,6 +461,98 @@ func remapToolAttachment(part *protocol.ToolContentPart, ids *forkIDs) error {
 	}
 	part.AttachmentID = mapped
 	return nil
+}
+
+// Tool-result metadata keys that name a session-scoped row. The read tool
+// records the attachment it stored under attachmentID; the MCP adapter records
+// the attachments it stored as an array; the subagent tool records the child
+// session it spawned. A fork copies its attachments under new IDs but copies
+// neither child sessions nor jobs, so the first two keys are remapped and the
+// latter two are dropped: their rows do not exist in the fork.
+const (
+	toolMetadataAttachmentID  = "attachmentID"
+	toolMetadataAttachmentIDs = "attachmentIDs"
+	toolMetadataSessionID     = "sessionID"
+	toolMetadataJobID         = "jobID"
+)
+
+// remapToolMetadata rewrites the identifiers a tool put in its opaque result
+// metadata. Metadata is what a client renders beside a copied tool result, so
+// a fork must not point it at the source's attachment, child session, or job.
+// A shape this function cannot interpret is copied byte for byte: the metadata
+// is tool-owned, and only the keys named above are understood.
+func remapToolMetadata(metadata json.RawMessage, ids *forkIDs) (json.RawMessage, error) {
+	if len(metadata) == 0 {
+		return metadata, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(metadata, &fields); err != nil {
+		return metadata, nil
+	}
+	changed := false
+	if raw, ok := fields[toolMetadataAttachmentID]; ok {
+		var original string
+		if err := json.Unmarshal(raw, &original); err != nil {
+			return nil, fmt.Errorf("state: fork: tool metadata has a malformed %s", toolMetadataAttachmentID)
+		}
+		if original != "" {
+			mapped, ok := ids.attachments[original]
+			if !ok {
+				return nil, fmt.Errorf("state: fork: tool metadata names unknown attachment %s", original)
+			}
+			encoded, err := json.Marshal(mapped)
+			if err != nil {
+				return nil, fmt.Errorf("state: fork: encode %s: %w", toolMetadataAttachmentID, err)
+			}
+			fields[toolMetadataAttachmentID] = encoded
+			changed = true
+		}
+	}
+	if raw, ok := fields[toolMetadataAttachmentIDs]; ok {
+		var originals []string
+		if err := json.Unmarshal(raw, &originals); err != nil {
+			return nil, fmt.Errorf("state: fork: tool metadata has a malformed %s", toolMetadataAttachmentIDs)
+		}
+		mappedIDs := make([]string, len(originals))
+		for i, original := range originals {
+			mapped, ok := ids.attachments[original]
+			if !ok {
+				return nil, fmt.Errorf("state: fork: tool metadata names unknown attachment %s", original)
+			}
+			mappedIDs[i] = mapped
+		}
+		encoded, err := json.Marshal(mappedIDs)
+		if err != nil {
+			return nil, fmt.Errorf("state: fork: encode %s: %w", toolMetadataAttachmentIDs, err)
+		}
+		fields[toolMetadataAttachmentIDs] = encoded
+		changed = true
+	}
+	for _, key := range []string{toolMetadataSessionID, toolMetadataJobID} {
+		raw, ok := fields[key]
+		if !ok {
+			continue
+		}
+		var original string
+		if err := json.Unmarshal(raw, &original); err != nil || original == "" {
+			continue
+		}
+		// Only a prefixed ID names a row. Anything else is the tool's own
+		// vocabulary and is left alone.
+		if !protocol.ValidID(original) {
+			continue
+		}
+		delete(fields, key)
+		changed = true
+	}
+	if !changed {
+		return metadata, nil
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return nil, fmt.Errorf("state: fork: encode tool metadata: %w", err)
+	}
+	return encoded, nil
 }
 
 // copyForkAttachments duplicates the source's attachment metadata under the
