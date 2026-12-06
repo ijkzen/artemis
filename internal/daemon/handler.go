@@ -17,6 +17,7 @@ import (
 	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/jobs"
+	"github.com/ijkzen/artemis/internal/mcp"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider/registry"
 	"github.com/ijkzen/artemis/internal/pty"
@@ -70,6 +71,12 @@ type Handler struct {
 	providers *registry.Registry
 	// models is the merged model catalog. Nil reports an empty model list.
 	models *catalog.Service
+	// mcp is the MCP client manager. Nil reports the MCP endpoints as
+	// unavailable and advertises no MCP tool.
+	mcp *mcp.Manager
+	// publish emits transient events. It is the same publisher the gate and
+	// question broker use.
+	publish func(eventType, sessionID, workspaceID string, data protocol.EventData)
 }
 
 // HandlerOption configures optional handler services.

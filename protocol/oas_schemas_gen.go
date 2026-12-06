@@ -1439,6 +1439,9 @@ type DeleteAttachmentNoContent struct{}
 // DeleteCredentialNoContent is response for DeleteCredential operation.
 type DeleteCredentialNoContent struct{}
 
+// DeleteMCPServerNoContent is response for DeleteMCPServer operation.
+type DeleteMCPServerNoContent struct{}
+
 // DeletePTYNoContent is response for DeletePTY operation.
 type DeletePTYNoContent struct{}
 
@@ -1453,6 +1456,9 @@ type DeleteWorkspaceNoContent struct{}
 
 // DeleteWorktreeNoContent is response for DeleteWorktree operation.
 type DeleteWorktreeNoContent struct{}
+
+// DisconnectMCPServerNoContent is response for DisconnectMCPServer operation.
+type DisconnectMCPServerNoContent struct{}
 
 // Ref: #/components/schemas/DurableEventMeta
 type DurableEventMeta struct {
@@ -4039,6 +4045,838 @@ func (s *JobSummaryAdditional) init() JobSummaryAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/MCPConnectRequest
+type MCPConnectRequest struct {
+	// The hash the listing reported for a project server. Required to enable one; it must match the
+	// current declaration.
+	TargetHash OptString `json:"targetHash"`
+}
+
+// GetTargetHash returns the value of TargetHash.
+func (s *MCPConnectRequest) GetTargetHash() OptString {
+	return s.TargetHash
+}
+
+// SetTargetHash sets the value of TargetHash.
+func (s *MCPConnectRequest) SetTargetHash(val OptString) {
+	s.TargetHash = val
+}
+
+// Ref: #/components/schemas/MCPReadResourceRequest
+type MCPReadResourceRequest struct {
+	URI string `json:"uri"`
+}
+
+// GetURI returns the value of URI.
+func (s *MCPReadResourceRequest) GetURI() string {
+	return s.URI
+}
+
+// SetURI sets the value of URI.
+func (s *MCPReadResourceRequest) SetURI(val string) {
+	s.URI = val
+}
+
+// Ref: #/components/schemas/MCPResource
+type MCPResource struct {
+	// The resource URI, or a URI template.
+	URI             string    `json:"uri"`
+	Name            string    `json:"name"`
+	Description     OptString `json:"description"`
+	MimeType        OptString `json:"mimeType"`
+	AdditionalProps MCPResourceAdditional
+}
+
+// GetURI returns the value of URI.
+func (s *MCPResource) GetURI() string {
+	return s.URI
+}
+
+// GetName returns the value of Name.
+func (s *MCPResource) GetName() string {
+	return s.Name
+}
+
+// GetDescription returns the value of Description.
+func (s *MCPResource) GetDescription() OptString {
+	return s.Description
+}
+
+// GetMimeType returns the value of MimeType.
+func (s *MCPResource) GetMimeType() OptString {
+	return s.MimeType
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *MCPResource) GetAdditionalProps() MCPResourceAdditional {
+	return s.AdditionalProps
+}
+
+// SetURI sets the value of URI.
+func (s *MCPResource) SetURI(val string) {
+	s.URI = val
+}
+
+// SetName sets the value of Name.
+func (s *MCPResource) SetName(val string) {
+	s.Name = val
+}
+
+// SetDescription sets the value of Description.
+func (s *MCPResource) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetMimeType sets the value of MimeType.
+func (s *MCPResource) SetMimeType(val OptString) {
+	s.MimeType = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *MCPResource) SetAdditionalProps(val MCPResourceAdditional) {
+	s.AdditionalProps = val
+}
+
+type MCPResourceAdditional map[string]jx.Raw
+
+func (s *MCPResourceAdditional) init() MCPResourceAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/MCPResourceContents
+type MCPResourceContents struct {
+	Contents        []MCPResourceContentsContentsItem `json:"contents"`
+	AdditionalProps MCPResourceContentsAdditional
+}
+
+// GetContents returns the value of Contents.
+func (s *MCPResourceContents) GetContents() []MCPResourceContentsContentsItem {
+	return s.Contents
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *MCPResourceContents) GetAdditionalProps() MCPResourceContentsAdditional {
+	return s.AdditionalProps
+}
+
+// SetContents sets the value of Contents.
+func (s *MCPResourceContents) SetContents(val []MCPResourceContentsContentsItem) {
+	s.Contents = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *MCPResourceContents) SetAdditionalProps(val MCPResourceContentsAdditional) {
+	s.AdditionalProps = val
+}
+
+type MCPResourceContentsAdditional map[string]jx.Raw
+
+func (s *MCPResourceContentsAdditional) init() MCPResourceContentsAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type MCPResourceContentsContentsItem struct {
+	URI      string    `json:"uri"`
+	MimeType OptString `json:"mimeType"`
+	// Inline text, when the content fits the cap and is text.
+	Text OptString `json:"text"`
+	// The stored attachment for larger or binary content. The bytes are fetched from `/attachments/{id}`.
+	AttachmentID    OptID `json:"attachmentID"`
+	AdditionalProps MCPResourceContentsContentsItemAdditional
+}
+
+// GetURI returns the value of URI.
+func (s *MCPResourceContentsContentsItem) GetURI() string {
+	return s.URI
+}
+
+// GetMimeType returns the value of MimeType.
+func (s *MCPResourceContentsContentsItem) GetMimeType() OptString {
+	return s.MimeType
+}
+
+// GetText returns the value of Text.
+func (s *MCPResourceContentsContentsItem) GetText() OptString {
+	return s.Text
+}
+
+// GetAttachmentID returns the value of AttachmentID.
+func (s *MCPResourceContentsContentsItem) GetAttachmentID() OptID {
+	return s.AttachmentID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *MCPResourceContentsContentsItem) GetAdditionalProps() MCPResourceContentsContentsItemAdditional {
+	return s.AdditionalProps
+}
+
+// SetURI sets the value of URI.
+func (s *MCPResourceContentsContentsItem) SetURI(val string) {
+	s.URI = val
+}
+
+// SetMimeType sets the value of MimeType.
+func (s *MCPResourceContentsContentsItem) SetMimeType(val OptString) {
+	s.MimeType = val
+}
+
+// SetText sets the value of Text.
+func (s *MCPResourceContentsContentsItem) SetText(val OptString) {
+	s.Text = val
+}
+
+// SetAttachmentID sets the value of AttachmentID.
+func (s *MCPResourceContentsContentsItem) SetAttachmentID(val OptID) {
+	s.AttachmentID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *MCPResourceContentsContentsItem) SetAdditionalProps(val MCPResourceContentsContentsItemAdditional) {
+	s.AdditionalProps = val
+}
+
+type MCPResourceContentsContentsItemAdditional map[string]jx.Raw
+
+func (s *MCPResourceContentsContentsItemAdditional) init() MCPResourceContentsContentsItemAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/MCPResourceList
+type MCPResourceList struct {
+	Items           []MCPResource `json:"items"`
+	AdditionalProps MCPResourceListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *MCPResourceList) GetItems() []MCPResource {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *MCPResourceList) GetAdditionalProps() MCPResourceListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *MCPResourceList) SetItems(val []MCPResource) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *MCPResourceList) SetAdditionalProps(val MCPResourceListAdditional) {
+	s.AdditionalProps = val
+}
+
+type MCPResourceListAdditional map[string]jx.Raw
+
+func (s *MCPResourceListAdditional) init() MCPResourceListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/MCPServer
+type MCPServer struct {
+	// The configured server name.
+	Name string `json:"name"`
+	// Where the declaration came from.
+	Source MCPServerSource `json:"source"`
+	// The connection state.
+	State MCPServerState `json:"state"`
+	// Why a server failed, sanitized. Never carries a secret.
+	Error OptString `json:"error"`
+	// The negotiated MCP protocol revision.
+	ProtocolVersion OptString `json:"protocolVersion"`
+	// The number of advertised tools.
+	ToolCount int64 `json:"toolCount"`
+	// Tools dropped beyond the per-server cap.
+	OmittedTools OptInt64 `json:"omittedTools"`
+	// The last listing returned at least one resource.
+	ResourcesKnown OptBool `json:"resourcesKnown"`
+	// The hash a project server must be enabled for. Present only while the server waits for an enable.
+	TargetHash OptString `json:"targetHash"`
+	// The captured stderr tail of a stdio server, bounded and sanitized. Diagnostic only; it never reaches
+	// the model.
+	Diagnostics     OptString `json:"diagnostics"`
+	Tools           []MCPTool `json:"tools"`
+	AdditionalProps MCPServerAdditional
+}
+
+// GetName returns the value of Name.
+func (s *MCPServer) GetName() string {
+	return s.Name
+}
+
+// GetSource returns the value of Source.
+func (s *MCPServer) GetSource() MCPServerSource {
+	return s.Source
+}
+
+// GetState returns the value of State.
+func (s *MCPServer) GetState() MCPServerState {
+	return s.State
+}
+
+// GetError returns the value of Error.
+func (s *MCPServer) GetError() OptString {
+	return s.Error
+}
+
+// GetProtocolVersion returns the value of ProtocolVersion.
+func (s *MCPServer) GetProtocolVersion() OptString {
+	return s.ProtocolVersion
+}
+
+// GetToolCount returns the value of ToolCount.
+func (s *MCPServer) GetToolCount() int64 {
+	return s.ToolCount
+}
+
+// GetOmittedTools returns the value of OmittedTools.
+func (s *MCPServer) GetOmittedTools() OptInt64 {
+	return s.OmittedTools
+}
+
+// GetResourcesKnown returns the value of ResourcesKnown.
+func (s *MCPServer) GetResourcesKnown() OptBool {
+	return s.ResourcesKnown
+}
+
+// GetTargetHash returns the value of TargetHash.
+func (s *MCPServer) GetTargetHash() OptString {
+	return s.TargetHash
+}
+
+// GetDiagnostics returns the value of Diagnostics.
+func (s *MCPServer) GetDiagnostics() OptString {
+	return s.Diagnostics
+}
+
+// GetTools returns the value of Tools.
+func (s *MCPServer) GetTools() []MCPTool {
+	return s.Tools
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *MCPServer) GetAdditionalProps() MCPServerAdditional {
+	return s.AdditionalProps
+}
+
+// SetName sets the value of Name.
+func (s *MCPServer) SetName(val string) {
+	s.Name = val
+}
+
+// SetSource sets the value of Source.
+func (s *MCPServer) SetSource(val MCPServerSource) {
+	s.Source = val
+}
+
+// SetState sets the value of State.
+func (s *MCPServer) SetState(val MCPServerState) {
+	s.State = val
+}
+
+// SetError sets the value of Error.
+func (s *MCPServer) SetError(val OptString) {
+	s.Error = val
+}
+
+// SetProtocolVersion sets the value of ProtocolVersion.
+func (s *MCPServer) SetProtocolVersion(val OptString) {
+	s.ProtocolVersion = val
+}
+
+// SetToolCount sets the value of ToolCount.
+func (s *MCPServer) SetToolCount(val int64) {
+	s.ToolCount = val
+}
+
+// SetOmittedTools sets the value of OmittedTools.
+func (s *MCPServer) SetOmittedTools(val OptInt64) {
+	s.OmittedTools = val
+}
+
+// SetResourcesKnown sets the value of ResourcesKnown.
+func (s *MCPServer) SetResourcesKnown(val OptBool) {
+	s.ResourcesKnown = val
+}
+
+// SetTargetHash sets the value of TargetHash.
+func (s *MCPServer) SetTargetHash(val OptString) {
+	s.TargetHash = val
+}
+
+// SetDiagnostics sets the value of Diagnostics.
+func (s *MCPServer) SetDiagnostics(val OptString) {
+	s.Diagnostics = val
+}
+
+// SetTools sets the value of Tools.
+func (s *MCPServer) SetTools(val []MCPTool) {
+	s.Tools = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *MCPServer) SetAdditionalProps(val MCPServerAdditional) {
+	s.AdditionalProps = val
+}
+
+type MCPServerAdditional map[string]jx.Raw
+
+func (s *MCPServerAdditional) init() MCPServerAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/MCPServerList
+type MCPServerList struct {
+	Servers         []MCPServer `json:"servers"`
+	AdditionalProps MCPServerListAdditional
+}
+
+// GetServers returns the value of Servers.
+func (s *MCPServerList) GetServers() []MCPServer {
+	return s.Servers
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *MCPServerList) GetAdditionalProps() MCPServerListAdditional {
+	return s.AdditionalProps
+}
+
+// SetServers sets the value of Servers.
+func (s *MCPServerList) SetServers(val []MCPServer) {
+	s.Servers = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *MCPServerList) SetAdditionalProps(val MCPServerListAdditional) {
+	s.AdditionalProps = val
+}
+
+type MCPServerListAdditional map[string]jx.Raw
+
+func (s *MCPServerListAdditional) init() MCPServerListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Where the declaration came from.
+type MCPServerSource string
+
+const (
+	MCPServerSourceGlobal  MCPServerSource = "global"
+	MCPServerSourceProject MCPServerSource = "project"
+)
+
+// AllValues returns all MCPServerSource values.
+func (MCPServerSource) AllValues() []MCPServerSource {
+	return []MCPServerSource{
+		MCPServerSourceGlobal,
+		MCPServerSourceProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s MCPServerSource) MarshalText() ([]byte, error) {
+	switch s {
+	case MCPServerSourceGlobal:
+		return []byte(s), nil
+	case MCPServerSourceProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *MCPServerSource) UnmarshalText(data []byte) error {
+	switch MCPServerSource(data) {
+	case MCPServerSourceGlobal:
+		*s = MCPServerSourceGlobal
+		return nil
+	case MCPServerSourceProject:
+		*s = MCPServerSourceProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The connection state.
+type MCPServerState string
+
+const (
+	MCPServerStateDisabled      MCPServerState = "disabled"
+	MCPServerStateNeedsApproval MCPServerState = "needs_approval"
+	MCPServerStateConnecting    MCPServerState = "connecting"
+	MCPServerStateReady         MCPServerState = "ready"
+	MCPServerStateFailed        MCPServerState = "failed"
+)
+
+// AllValues returns all MCPServerState values.
+func (MCPServerState) AllValues() []MCPServerState {
+	return []MCPServerState{
+		MCPServerStateDisabled,
+		MCPServerStateNeedsApproval,
+		MCPServerStateConnecting,
+		MCPServerStateReady,
+		MCPServerStateFailed,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s MCPServerState) MarshalText() ([]byte, error) {
+	switch s {
+	case MCPServerStateDisabled:
+		return []byte(s), nil
+	case MCPServerStateNeedsApproval:
+		return []byte(s), nil
+	case MCPServerStateConnecting:
+		return []byte(s), nil
+	case MCPServerStateReady:
+		return []byte(s), nil
+	case MCPServerStateFailed:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *MCPServerState) UnmarshalText(data []byte) error {
+	switch MCPServerState(data) {
+	case MCPServerStateDisabled:
+		*s = MCPServerStateDisabled
+		return nil
+	case MCPServerStateNeedsApproval:
+		*s = MCPServerStateNeedsApproval
+		return nil
+	case MCPServerStateConnecting:
+		*s = MCPServerStateConnecting
+		return nil
+	case MCPServerStateReady:
+		*s = MCPServerStateReady
+		return nil
+	case MCPServerStateFailed:
+		*s = MCPServerStateFailed
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/MCPServerWriteRequest
+type MCPServerWriteRequest struct {
+	Name string                    `json:"name"`
+	Type MCPServerWriteRequestType `json:"type"`
+	// The stdio argv, executed directly and never through a shell.
+	Command []string `json:"command"`
+	// The Streamable HTTP endpoint. It must be HTTPS to a public host.
+	URL OptString `json:"url"`
+	// The stdio working directory. Absent uses the workspace root.
+	Cwd OptString `json:"cwd"`
+	// Environment values merged into the sanitized child environment.
+	Env OptMCPServerWriteRequestEnv `json:"env"`
+	// Static HTTP headers. A value is never returned by a read.
+	Headers OptMCPServerWriteRequestHeaders `json:"headers"`
+	// The `mcp/<server>` credential object naming extra headers or environment.
+	Credential OptString `json:"credential"`
+	TimeoutMs  OptInt64  `json:"timeoutMs"`
+	// The durable off switch. A project server always starts disabled.
+	Enabled OptBool `json:"enabled"`
+}
+
+// GetName returns the value of Name.
+func (s *MCPServerWriteRequest) GetName() string {
+	return s.Name
+}
+
+// GetType returns the value of Type.
+func (s *MCPServerWriteRequest) GetType() MCPServerWriteRequestType {
+	return s.Type
+}
+
+// GetCommand returns the value of Command.
+func (s *MCPServerWriteRequest) GetCommand() []string {
+	return s.Command
+}
+
+// GetURL returns the value of URL.
+func (s *MCPServerWriteRequest) GetURL() OptString {
+	return s.URL
+}
+
+// GetCwd returns the value of Cwd.
+func (s *MCPServerWriteRequest) GetCwd() OptString {
+	return s.Cwd
+}
+
+// GetEnv returns the value of Env.
+func (s *MCPServerWriteRequest) GetEnv() OptMCPServerWriteRequestEnv {
+	return s.Env
+}
+
+// GetHeaders returns the value of Headers.
+func (s *MCPServerWriteRequest) GetHeaders() OptMCPServerWriteRequestHeaders {
+	return s.Headers
+}
+
+// GetCredential returns the value of Credential.
+func (s *MCPServerWriteRequest) GetCredential() OptString {
+	return s.Credential
+}
+
+// GetTimeoutMs returns the value of TimeoutMs.
+func (s *MCPServerWriteRequest) GetTimeoutMs() OptInt64 {
+	return s.TimeoutMs
+}
+
+// GetEnabled returns the value of Enabled.
+func (s *MCPServerWriteRequest) GetEnabled() OptBool {
+	return s.Enabled
+}
+
+// SetName sets the value of Name.
+func (s *MCPServerWriteRequest) SetName(val string) {
+	s.Name = val
+}
+
+// SetType sets the value of Type.
+func (s *MCPServerWriteRequest) SetType(val MCPServerWriteRequestType) {
+	s.Type = val
+}
+
+// SetCommand sets the value of Command.
+func (s *MCPServerWriteRequest) SetCommand(val []string) {
+	s.Command = val
+}
+
+// SetURL sets the value of URL.
+func (s *MCPServerWriteRequest) SetURL(val OptString) {
+	s.URL = val
+}
+
+// SetCwd sets the value of Cwd.
+func (s *MCPServerWriteRequest) SetCwd(val OptString) {
+	s.Cwd = val
+}
+
+// SetEnv sets the value of Env.
+func (s *MCPServerWriteRequest) SetEnv(val OptMCPServerWriteRequestEnv) {
+	s.Env = val
+}
+
+// SetHeaders sets the value of Headers.
+func (s *MCPServerWriteRequest) SetHeaders(val OptMCPServerWriteRequestHeaders) {
+	s.Headers = val
+}
+
+// SetCredential sets the value of Credential.
+func (s *MCPServerWriteRequest) SetCredential(val OptString) {
+	s.Credential = val
+}
+
+// SetTimeoutMs sets the value of TimeoutMs.
+func (s *MCPServerWriteRequest) SetTimeoutMs(val OptInt64) {
+	s.TimeoutMs = val
+}
+
+// SetEnabled sets the value of Enabled.
+func (s *MCPServerWriteRequest) SetEnabled(val OptBool) {
+	s.Enabled = val
+}
+
+// Environment values merged into the sanitized child environment.
+type MCPServerWriteRequestEnv map[string]string
+
+func (s *MCPServerWriteRequestEnv) init() MCPServerWriteRequestEnv {
+	m := *s
+	if m == nil {
+		m = map[string]string{}
+		*s = m
+	}
+	return m
+}
+
+// Static HTTP headers. A value is never returned by a read.
+type MCPServerWriteRequestHeaders map[string]string
+
+func (s *MCPServerWriteRequestHeaders) init() MCPServerWriteRequestHeaders {
+	m := *s
+	if m == nil {
+		m = map[string]string{}
+		*s = m
+	}
+	return m
+}
+
+type MCPServerWriteRequestType string
+
+const (
+	MCPServerWriteRequestTypeStdio MCPServerWriteRequestType = "stdio"
+	MCPServerWriteRequestTypeHTTP  MCPServerWriteRequestType = "http"
+)
+
+// AllValues returns all MCPServerWriteRequestType values.
+func (MCPServerWriteRequestType) AllValues() []MCPServerWriteRequestType {
+	return []MCPServerWriteRequestType{
+		MCPServerWriteRequestTypeStdio,
+		MCPServerWriteRequestTypeHTTP,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s MCPServerWriteRequestType) MarshalText() ([]byte, error) {
+	switch s {
+	case MCPServerWriteRequestTypeStdio:
+		return []byte(s), nil
+	case MCPServerWriteRequestTypeHTTP:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *MCPServerWriteRequestType) UnmarshalText(data []byte) error {
+	switch MCPServerWriteRequestType(data) {
+	case MCPServerWriteRequestTypeStdio:
+		*s = MCPServerWriteRequestTypeStdio
+		return nil
+	case MCPServerWriteRequestTypeHTTP:
+		*s = MCPServerWriteRequestTypeHTTP
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/MCPTool
+type MCPTool struct {
+	// The server's own tool name.
+	Name string `json:"name"`
+	// The provider-safe `<server>_<tool>` name, which is also its permission action.
+	ModelName   string    `json:"modelName"`
+	Description OptString `json:"description"`
+	// SHA-256 of the canonical definition. A saved approval covers this hash; a different one forces
+	// re-approval.
+	DefinitionHash string `json:"definitionHash"`
+	// The advertised definition changed after it was approved.
+	Changed bool `json:"changed"`
+	// The untrusted `readOnlyHint`, for display only. It never authorizes a call.
+	ReadOnly        bool `json:"readOnly"`
+	AdditionalProps MCPToolAdditional
+}
+
+// GetName returns the value of Name.
+func (s *MCPTool) GetName() string {
+	return s.Name
+}
+
+// GetModelName returns the value of ModelName.
+func (s *MCPTool) GetModelName() string {
+	return s.ModelName
+}
+
+// GetDescription returns the value of Description.
+func (s *MCPTool) GetDescription() OptString {
+	return s.Description
+}
+
+// GetDefinitionHash returns the value of DefinitionHash.
+func (s *MCPTool) GetDefinitionHash() string {
+	return s.DefinitionHash
+}
+
+// GetChanged returns the value of Changed.
+func (s *MCPTool) GetChanged() bool {
+	return s.Changed
+}
+
+// GetReadOnly returns the value of ReadOnly.
+func (s *MCPTool) GetReadOnly() bool {
+	return s.ReadOnly
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *MCPTool) GetAdditionalProps() MCPToolAdditional {
+	return s.AdditionalProps
+}
+
+// SetName sets the value of Name.
+func (s *MCPTool) SetName(val string) {
+	s.Name = val
+}
+
+// SetModelName sets the value of ModelName.
+func (s *MCPTool) SetModelName(val string) {
+	s.ModelName = val
+}
+
+// SetDescription sets the value of Description.
+func (s *MCPTool) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetDefinitionHash sets the value of DefinitionHash.
+func (s *MCPTool) SetDefinitionHash(val string) {
+	s.DefinitionHash = val
+}
+
+// SetChanged sets the value of Changed.
+func (s *MCPTool) SetChanged(val bool) {
+	s.Changed = val
+}
+
+// SetReadOnly sets the value of ReadOnly.
+func (s *MCPTool) SetReadOnly(val bool) {
+	s.ReadOnly = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *MCPTool) SetAdditionalProps(val MCPToolAdditional) {
+	s.AdditionalProps = val
+}
+
+type MCPToolAdditional map[string]jx.Raw
+
+func (s *MCPToolAdditional) init() MCPToolAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/Message
 type Message struct {
 	ID   ID          `json:"id"`
@@ -5626,6 +6464,144 @@ func (o OptInterruptReason) Get() (v InterruptReason, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptInterruptReason) Or(d InterruptReason) InterruptReason {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptMCPConnectRequest returns new OptMCPConnectRequest with value set to v.
+func NewOptMCPConnectRequest(v MCPConnectRequest) OptMCPConnectRequest {
+	return OptMCPConnectRequest{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMCPConnectRequest is optional MCPConnectRequest.
+type OptMCPConnectRequest struct {
+	Value MCPConnectRequest
+	Set   bool
+}
+
+// IsSet returns true if OptMCPConnectRequest was set.
+func (o OptMCPConnectRequest) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMCPConnectRequest) Reset() {
+	var v MCPConnectRequest
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMCPConnectRequest) SetTo(v MCPConnectRequest) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMCPConnectRequest) Get() (v MCPConnectRequest, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMCPConnectRequest) Or(d MCPConnectRequest) MCPConnectRequest {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptMCPServerWriteRequestEnv returns new OptMCPServerWriteRequestEnv with value set to v.
+func NewOptMCPServerWriteRequestEnv(v MCPServerWriteRequestEnv) OptMCPServerWriteRequestEnv {
+	return OptMCPServerWriteRequestEnv{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMCPServerWriteRequestEnv is optional MCPServerWriteRequestEnv.
+type OptMCPServerWriteRequestEnv struct {
+	Value MCPServerWriteRequestEnv
+	Set   bool
+}
+
+// IsSet returns true if OptMCPServerWriteRequestEnv was set.
+func (o OptMCPServerWriteRequestEnv) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMCPServerWriteRequestEnv) Reset() {
+	var v MCPServerWriteRequestEnv
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMCPServerWriteRequestEnv) SetTo(v MCPServerWriteRequestEnv) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMCPServerWriteRequestEnv) Get() (v MCPServerWriteRequestEnv, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMCPServerWriteRequestEnv) Or(d MCPServerWriteRequestEnv) MCPServerWriteRequestEnv {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptMCPServerWriteRequestHeaders returns new OptMCPServerWriteRequestHeaders with value set to v.
+func NewOptMCPServerWriteRequestHeaders(v MCPServerWriteRequestHeaders) OptMCPServerWriteRequestHeaders {
+	return OptMCPServerWriteRequestHeaders{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMCPServerWriteRequestHeaders is optional MCPServerWriteRequestHeaders.
+type OptMCPServerWriteRequestHeaders struct {
+	Value MCPServerWriteRequestHeaders
+	Set   bool
+}
+
+// IsSet returns true if OptMCPServerWriteRequestHeaders was set.
+func (o OptMCPServerWriteRequestHeaders) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMCPServerWriteRequestHeaders) Reset() {
+	var v MCPServerWriteRequestHeaders
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMCPServerWriteRequestHeaders) SetTo(v MCPServerWriteRequestHeaders) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMCPServerWriteRequestHeaders) Get() (v MCPServerWriteRequestHeaders, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMCPServerWriteRequestHeaders) Or(d MCPServerWriteRequestHeaders) MCPServerWriteRequestHeaders {
 	if v, ok := o.Get(); ok {
 		return v
 	}

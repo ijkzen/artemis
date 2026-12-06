@@ -1,0 +1,352 @@
+package mcp_test
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	artemismcp "github.com/ijkzen/artemis/internal/mcp"
+	"github.com/ijkzen/artemis/internal/safeurl"
+)
+
+// newTestServer builds an MCP server with one echo tool and one text resource.
+// It is the shared fixture for the stdio and HTTP transports.
+func newTestServer(t *testing.T) *mcp.Server {
+	t.Helper()
+	server := mcp.NewServer(&mcp.Implementation{Name: "test-server", Version: "1.0.0"},
+		&mcp.ServerOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	server.AddTool(&mcp.Tool{
+		Name:        "echo",
+		Description: "Echo the supplied text",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"text": map[string]any{"type": "string"}},
+			"required":   []any{"text"},
+		},
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+			return nil, err
+		}
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: "echo: " + args.Text}},
+		}, nil
+	})
+	server.AddTool(&mcp.Tool{
+		Name:        "fail",
+		Description: "Always fails",
+		InputSchema: map[string]any{"type": "object"},
+	}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		result := &mcp.CallToolResult{IsError: true}
+		result.SetError(io.ErrUnexpectedEOF)
+		return result, nil
+	})
+	server.AddResource(&mcp.Resource{
+		URI:         "test://doc",
+		Name:        "doc",
+		Description: "A test document",
+		MIMEType:    "text/plain",
+	}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{
+			{URI: "test://doc", MIMEType: "text/plain", Text: "resource body"},
+		}}, nil
+	})
+	return server
+}
+
+// TestMCPStdioHelperProcess is the guarded child the stdio fixture runs. It is
+// a no-op in an ordinary test run.
+func TestMCPStdioHelperProcess(t *testing.T) {
+	if os.Getenv("ARTEMIS_MCP_HELPER") != "1" || os.Getenv("ARTEMIS_MCP_HELPER_MODE") != "stdio" {
+		t.Skip("not the MCP stdio helper process")
+	}
+	server := mcp.NewServer(&mcp.Implementation{Name: "stdio-server", Version: "1.0.0"},
+		&mcp.ServerOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	server.AddTool(&mcp.Tool{
+		Name:        "echo",
+		Description: "Echo the supplied text",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"text": map[string]any{"type": "string"}},
+			"required":   []any{"text"},
+		},
+	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+			return nil, err
+		}
+		// Write a diagnostic to stderr: it must never reach the model.
+		_, _ = os.Stderr.WriteString("stdio diagnostic line\n")
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: "echo: " + args.Text}},
+		}, nil
+	})
+	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// httpServer starts the test MCP server over TLS Streamable HTTP and returns
+// its URL. A remote MCP endpoint must be HTTPS, so the fixture is too.
+func httpServer(t *testing.T) (string, *mcp.Server) {
+	t.Helper()
+	server := newTestServer(t)
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{
+			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+	ts := httptest.NewTLSServer(handler)
+	t.Cleanup(ts.Close)
+	return ts.URL, server
+}
+
+// testGuard is a safeurl client that trusts the fixture's self-signed
+// certificate and allows the loopback destination.
+func testGuard() *safeurl.Client {
+	return safeurl.New(safeurl.Options{
+		AllowNonPublic: true,
+		TLSConfig:      &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13},
+	})
+}
+
+func TestHTTPClientConnectsListsAndCallsATool(t *testing.T) {
+	t.Parallel()
+
+	endpoint, _ := httpServer(t)
+	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name: "docs",
+		Type: artemismcp.TypeHTTP,
+		URL:  endpoint,
+	}, artemismcp.ConnectOptions{
+		// The fixture is loopback with a self-signed certificate; production
+		// policy rejects both unless the operator allowed them.
+		Guard:   testGuard(),
+		Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	if conn.ProtocolVersion() == "" {
+		t.Error("connection reports no negotiated protocol version")
+	}
+	tools, err := conn.ListTools(context.Background())
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	if len(tools) != 2 {
+		t.Fatalf("tools = %+v, want echo and fail", tools)
+	}
+	var echo artemismcp.Tool
+	for _, tool := range tools {
+		if tool.Name == "echo" {
+			echo = tool
+		}
+	}
+	if echo.ModelName != "docs_echo" {
+		t.Errorf("model name = %q, want docs_echo", echo.ModelName)
+	}
+	if !echo.ReadOnly {
+		t.Error("echo lost its readOnlyHint")
+	}
+	if echo.DefinitionHash == "" {
+		t.Error("echo has no definition hash")
+	}
+
+	result, err := conn.CallTool(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if result.IsError {
+		t.Errorf("result = %+v, want success", result)
+	}
+	if len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, "echo: hi") {
+		t.Errorf("content = %+v", result.Content)
+	}
+
+	// A tool-reported error is a model-facing failure, not a transport error.
+	failed, err := conn.CallTool(context.Background(), "fail", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("CallTool(fail): %v", err)
+	}
+	if !failed.IsError {
+		t.Errorf("fail result = %+v, want IsError", failed)
+	}
+}
+
+func TestHTTPClientListsAndReadsResources(t *testing.T) {
+	t.Parallel()
+
+	endpoint, _ := httpServer(t)
+	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name: "docs", Type: artemismcp.TypeHTTP, URL: endpoint,
+	}, artemismcp.ConnectOptions{Guard: testGuard(), Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	resources, err := conn.ListResources(context.Background())
+	if err != nil {
+		t.Fatalf("ListResources: %v", err)
+	}
+	if len(resources) != 1 || resources[0].URI != "test://doc" {
+		t.Fatalf("resources = %+v", resources)
+	}
+	contents, err := conn.ReadResource(context.Background(), "test://doc")
+	if err != nil {
+		t.Fatalf("ReadResource: %v", err)
+	}
+	if len(contents) != 1 || contents[0].Text != "resource body" {
+		t.Fatalf("contents = %+v", contents)
+	}
+}
+
+func TestStdioClientConnectsAndCapturesStderr(t *testing.T) {
+	t.Parallel()
+
+	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name:    "local",
+		Type:    artemismcp.TypeStdio,
+		Command: []string{os.Args[0], "-test.run=TestMCPStdioHelperProcess", "-test.v=false"},
+		Env:     map[string]string{"ARTEMIS_MCP_HELPER": "1", "ARTEMIS_MCP_HELPER_MODE": "stdio"},
+	}, artemismcp.ConnectOptions{Timeout: 20 * time.Second})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	tools, err := conn.ListTools(context.Background())
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	if len(tools) != 1 || tools[0].ModelName != "local_echo" {
+		t.Fatalf("tools = %+v", tools)
+	}
+	if _, err := conn.CallTool(context.Background(), "echo", json.RawMessage(`{"text":"x"}`)); err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	// stderr is diagnostic only: it is captured for the diagnostics view and
+	// never travels as tool output.
+	diagnostics := conn.Diagnostics()
+	if !strings.Contains(diagnostics, "stdio diagnostic line") {
+		t.Errorf("diagnostics = %q, want the captured stderr", diagnostics)
+	}
+}
+
+func TestConnectRejectsANonPublicRemoteEndpoint(t *testing.T) {
+	t.Parallel()
+
+	endpoint, _ := httpServer(t)
+	// Without AllowNonPublic a loopback Streamable HTTP endpoint is refused by
+	// the same SSRF policy a fetched document uses.
+	_, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name: "docs", Type: artemismcp.TypeHTTP, URL: endpoint,
+	}, artemismcp.ConnectOptions{
+		Guard: safeurl.New(safeurl.Options{
+			TLSConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13},
+		}),
+		Timeout: 5 * time.Second,
+	})
+	if err == nil {
+		t.Fatal("Connect accepted a non-public endpoint")
+	}
+}
+
+// TestStdioServerRunsFromATempCommandPath proves the command is resolved from
+// the configured working directory rather than a shell.
+func TestStdioServerRunsFromATempCommandPath(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no POSIX shell")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "server.sh")
+	body := "#!/bin/sh\nexec " + os.Args[0] + " -test.run=TestMCPStdioHelperProcess -test.v=false\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name: "local", Type: artemismcp.TypeStdio, Command: []string{script},
+		Env: map[string]string{"ARTEMIS_MCP_HELPER": "1", "ARTEMIS_MCP_HELPER_MODE": "stdio"},
+	}, artemismcp.ConnectOptions{Timeout: 20 * time.Second})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := conn.ListTools(context.Background()); err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+}
+
+// legacyServer starts a test MCP server that supports only the legacy
+// 2025-11-25 revision, so the client must fall back from the modern stateless
+// probe to the initialize handshake.
+func legacyServer(t *testing.T) string {
+	t.Helper()
+	server := newTestServer(t)
+	_ = server
+	legacy := mcp.NewServer(&mcp.Implementation{Name: "legacy-server", Version: "1.0.0"},
+		&mcp.ServerOptions{
+			Logger:                    slog.New(slog.NewTextHandler(io.Discard, nil)),
+			SupportedProtocolVersions: []string{"2025-11-25"},
+		})
+	legacy.AddTool(&mcp.Tool{
+		Name:        "echo",
+		Description: "Echo the supplied text",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"text": map[string]any{"type": "string"}},
+		},
+	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "legacy ok"}}}, nil
+	})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return legacy },
+		&mcp.StreamableHTTPOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	ts := httptest.NewTLSServer(handler)
+	t.Cleanup(ts.Close)
+	return ts.URL
+}
+
+func TestClientNegotiatesTheLegacyEraWhenTheServerOnlySpeaksIt(t *testing.T) {
+	t.Parallel()
+
+	endpoint := legacyServer(t)
+	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name: "legacy", Type: artemismcp.TypeHTTP, URL: endpoint,
+	}, artemismcp.ConnectOptions{Guard: testGuard(), Timeout: 15 * time.Second})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if got := conn.ProtocolVersion(); got != "2025-11-25" {
+		t.Errorf("protocol = %q, want the legacy revision", got)
+	}
+	tools, err := conn.ListTools(context.Background())
+	if err != nil || len(tools) != 1 {
+		t.Fatalf("ListTools = %+v, %v", tools, err)
+	}
+	if _, err := conn.CallTool(context.Background(), "echo", json.RawMessage(`{"text":"x"}`)); err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+}

@@ -34,6 +34,8 @@ const (
 
 // Action names a permission action. Actions are open strings so a new tool
 // does not need a protocol change; the constant set names the built-ins.
+// Every MCP tool uses its model-visible <server>_<tool> name as its action, so
+// an MCP call and its approval rule share one identifier.
 const (
 	ActionAll               = "*"
 	ActionRead              = "read"
@@ -44,6 +46,13 @@ const (
 	ActionSkill             = "skill"
 	ActionQuestion          = "question"
 	ActionTodo              = "todo"
+	// ActionMCPListResources names the built-in tool that lists the resources
+	// of every ready MCP server.
+	ActionMCPListResources = "mcp_list_resources"
+	// ActionMCPReadResource names the built-in tool that reads one MCP
+	// resource. Its resource is "<server>:<uri>", so "<server>:*" is a valid
+	// rule.
+	ActionMCPReadResource = "mcp_read_resource"
 )
 
 // Reason is why a resource became ask. It travels on the pending request.
@@ -57,6 +66,12 @@ const (
 	ReasonExternalDirectory Reason = "external_directory"
 	ReasonUnanalyzable      Reason = "unanalyzable"
 	ReasonRequired          Reason = "required"
+	// ReasonMCPTool marks an MCP tool call, which asks by default because no
+	// base rule allows it.
+	ReasonMCPTool Reason = "mcp_tool"
+	// ReasonMCPChanged marks an MCP tool whose definition changed after it was
+	// approved. The runtime forces the ask; the reason explains it.
+	ReasonMCPChanged Reason = "mcp_changed"
 )
 
 // Rule is one ordered permission statement.

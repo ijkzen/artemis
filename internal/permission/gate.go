@@ -128,6 +128,10 @@ type Options struct {
 	CreateRules func(ctx context.Context, workspaceID string, rules []NewRule) ([]SavedRule, error)
 	// TouchRules updates the advisory last-used timestamp of saved rules.
 	TouchRules func(ctx context.Context, ids []string) error
+	// OnAlways observes an accepted "always" reply after its saved rules are
+	// written. The MCP client uses it to re-pin a tool definition the user
+	// just approved; a nil hook does nothing.
+	OnAlways func(ctx context.Context, workspaceID string, checks []Check)
 	// Now supplies timestamps. Nil uses time.Now.
 	Now func() time.Time
 }
@@ -250,8 +254,7 @@ func (g *Gate) decide(ctx context.Context, req Request) ([]ask, error) {
 			return nil, ErrPolicyDenied
 		}
 
-		candidates := check.candidates()
-		evaluation := g.eval.Evaluate(check.Action, candidates, check.FoldCase)
+		evaluation := g.eval.EvaluateCheck(check)
 		effect, reason := evaluation.Effect, evaluation.Reason
 
 		if effect == Deny {
@@ -267,9 +270,11 @@ func (g *Gate) decide(ctx context.Context, req Request) ([]ask, error) {
 			return nil, fmt.Errorf("%w: %s %s", ErrDeniedByRule, check.Action, check.Resource)
 		}
 		savedRule := ""
-		if rule, ok := matchSavedRule(saved, check); ok {
-			effect, reason = Allow, ReasonRule
-			savedRule = rule.ID
+		if !check.IgnoreSaved {
+			if rule, ok := matchSavedRule(saved, check); ok {
+				effect, reason = Allow, ReasonRule
+				savedRule = rule.ID
+			}
 		}
 		if req.Required {
 			// Required forces an ask even after a rule or saved rule allowed
@@ -288,6 +293,13 @@ func (g *Gate) decide(ctx context.Context, req Request) ([]ask, error) {
 			reason = ReasonExternalDirectory
 		case ReasonUnanalyzable:
 			reason = ReasonUnanalyzable
+		case ReasonMCPTool:
+			reason = ReasonMCPTool
+		case ReasonMCPChanged:
+			// The runtime marks a changed MCP definition required, so the
+			// request says why re-approval is needed rather than the generic
+			// required text.
+			reason = ReasonMCPChanged
 		}
 		var patterns []string
 		if !req.Required {
@@ -345,13 +357,19 @@ func (g *Gate) addPending(req Request, asks []ask) *pending {
 
 // primaryReason picks the request's single reason. An unanalyzable program
 // wins: the request is also required, so the flag still explains why nothing
-// can be saved. Otherwise required wins, then the most specific ask: an
-// external directory or a sensitive file, then a configured rule, otherwise
-// the default.
+// can be saved. A changed MCP definition comes next, because the banner is the
+// point of that ask. Otherwise required wins, then the most specific ask: an
+// external directory or a sensitive file, an MCP tool, then a configured rule,
+// otherwise the default.
 func primaryReason(asks []ask, required bool) Reason {
 	for _, planned := range asks {
 		if planned.reason == ReasonUnanalyzable {
 			return ReasonUnanalyzable
+		}
+	}
+	for _, planned := range asks {
+		if planned.reason == ReasonMCPChanged {
+			return ReasonMCPChanged
 		}
 	}
 	if required {
@@ -361,8 +379,9 @@ func primaryReason(asks []ask, required bool) Reason {
 	rank := map[Reason]int{
 		ReasonDefault:           0,
 		ReasonRule:              1,
-		ReasonSensitiveFile:     2,
-		ReasonExternalDirectory: 3,
+		ReasonMCPTool:           2,
+		ReasonSensitiveFile:     3,
+		ReasonExternalDirectory: 4,
 	}
 	for _, planned := range asks {
 		if rank[planned.reason] > rank[best] {
@@ -497,6 +516,16 @@ func (g *Gate) Reply(ctx context.Context, sessionID, requestID string, decision 
 	g.noteResolvedLocked(requestID)
 	close(p.done)
 	g.mu.Unlock()
+
+	if decision == DecisionAlways && g.opts.OnAlways != nil {
+		// The hook runs after the durable rules are written, outside the
+		// gate's lock, so a slow pin write cannot block another decision.
+		checks := make([]Check, 0, len(p.asks))
+		for _, planned := range p.asks {
+			checks = append(checks, planned.check)
+		}
+		g.opts.OnAlways(ctx, p.request.WorkspaceID, checks)
+	}
 
 	g.publishReplied(p)
 	g.log.Info("security event", "event", "permission.replied",

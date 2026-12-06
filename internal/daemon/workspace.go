@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/state"
@@ -16,6 +17,19 @@ func (h *Handler) CreateWorkspace(ctx context.Context, req *protocol.CreateWorks
 	switch {
 	case err == nil:
 		h.watchWorkspace(workspace.Root)
+		// The workspace may declare MCP servers. Connecting them here would
+		// delay registration behind a slow server, so the refresh runs in the
+		// background and reports through the status event.
+		if h.mcp != nil {
+			go func() {
+				refreshCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				if err := h.refreshMCP(refreshCtx, workspace); err != nil {
+					h.logger.Warn("daemon: connect MCP servers for a new workspace",
+						"workspace", workspace.ID, "error", err)
+				}
+			}()
+		}
 		return toWorkspace(workspace), nil
 	case errors.Is(err, state.ErrWorkspaceExists):
 		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
@@ -75,6 +89,13 @@ func (h *Handler) DeleteWorkspace(ctx context.Context, params protocol.DeleteWor
 		return notFound(err, "workspace_not_found", "workspace not found")
 	}
 	h.unwatchWorkspace(workspace.Root)
+	if h.mcp != nil {
+		// Dropping the workspace's servers closes their connections and
+		// clears the cached set; the state rows cascade with the workspace.
+		if err := h.mcp.Configure(ctx, workspaceID, nil, nil); err != nil {
+			h.logger.Warn("daemon: drop MCP servers of a deleted workspace", "workspace", workspaceID, "error", err)
+		}
+	}
 	if err := h.store.DeleteWorkspace(ctx, workspaceID); err != nil {
 		return notFound(err, "workspace_not_found", "workspace not found")
 	}

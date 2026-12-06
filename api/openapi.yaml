@@ -1433,6 +1433,174 @@ paths:
                 $ref: "#/components/schemas/ProjectionMaintenanceReport"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/mcp:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: listMCPServers
+      summary: List a workspace's MCP servers
+      description: |
+        Returns every MCP server the workspace resolves, whether declared
+        globally or by the project, in name order. This is the MCP settings
+        page's data source. A project-declared server starts `needs_approval`
+        and cannot run until it is enabled with the target hash the listing
+        reports. Credentials, header values, and environment values are never
+        returned. Errors: `404 workspace_not_found`.
+      responses:
+        "200":
+          description: The workspace's MCP servers.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MCPServerList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createMCPServer
+      summary: Create or replace a global MCP server
+      description: |
+        Writes one global server declaration atomically and hot-reloads it. A
+        project-declared entry of the same name is refused with
+        `409 mcp_managed` rather than shadowed. Errors: `400 invalid_body`,
+        `409 config_conflict` when the name exists unless `replace=true`,
+        `409 mcp_managed`, `503 config_unavailable`.
+      parameters:
+        - name: replace
+          in: query
+          required: false
+          description: Replace an existing declaration instead of conflicting.
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MCPServerWriteRequest"
+      responses:
+        "200":
+          description: The re-resolved workspace MCP servers.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MCPServerList"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/mcp/{server}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/MCPServerName"
+    delete:
+      operationId: deleteMCPServer
+      summary: Remove a project server's approval
+      description: |
+        Deletes the recorded enable of a project-declared server and its tool
+        pins, returning it to `needs_approval`. A globally configured server is
+        managed by configuration rather than this route and answers
+        `409 mcp_managed`. Errors: `404 workspace_not_found`, `404
+        mcp_server_not_found`, `409 mcp_managed`.
+      responses:
+        "204":
+          description: The approval is removed.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/mcp/{server}/connect:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/MCPServerName"
+    post:
+      operationId: connectMCPServer
+      summary: Connect a server, or enable a project server
+      description: |
+        Records the explicit enable of a `needs_approval` project server and
+        connects it. `targetHash` must be the hash the listing reported; a
+        mismatch is `409 mcp_target_changed`, so a stale page cannot approve a
+        command the user never saw. Reconnecting a ready server re-lists its
+        tools and resources. Errors: `404 workspace_not_found`, `404
+        mcp_server_not_found`, `409 mcp_target_changed`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MCPConnectRequest"
+      responses:
+        "202":
+          description: The server is connecting or ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MCPServer"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/mcp/{server}/disconnect:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/MCPServerName"
+    post:
+      operationId: disconnectMCPServer
+      summary: Switch a server off
+      description: |
+        Disconnects the server and records its durable off switch until an
+        explicit connect or a server restart. It changes no configuration.
+        Errors: `404 workspace_not_found`, `404 mcp_server_not_found`.
+      responses:
+        "204":
+          description: The server is disconnected.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/mcp/{server}/resources:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/MCPServerName"
+    get:
+      operationId: listMCPResources
+      summary: List a server's resources and templates
+      description: |
+        Returns the resources and resource templates a ready server exposes,
+        capped at 200 entries. A server that is not ready answers
+        `409 mcp_server_not_ready`. Errors: `404 workspace_not_found`,
+        `404 mcp_server_not_found`, `409 mcp_server_not_ready`.
+      responses:
+        "200":
+          description: The server's resources.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MCPResourceList"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/mcp/{server}/resources/read:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/MCPServerName"
+    post:
+      operationId: readMCPResource
+      summary: Read one resource
+      description: |
+        Reads one resource the server lists. Text up to 50 KiB is returned
+        inline; larger or binary content is stored as an attachment and
+        referenced by ID, so the value is never truncated silently. This is the
+        UI's read path; the model reaches the same data through the
+        `mcp_read_resource` tool and its per-server permission. Errors: `400
+        invalid_body`, `404 workspace_not_found`, `404 mcp_server_not_found`,
+        `409 mcp_server_not_ready`, `409 mcp_resource_not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MCPReadResourceRequest"
+      responses:
+        "200":
+          description: The resource contents.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MCPResourceContents"
+        default:
+          $ref: "#/components/responses/Error"
 components:
   parameters:
     Cursor:
@@ -1457,6 +1625,14 @@ components:
       description: The workspace ID.
       schema:
         $ref: "#/components/schemas/ID"
+    MCPServerName:
+      name: server
+      in: path
+      required: true
+      description: The MCP server name.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
     SessionID:
       name: id
       in: path
@@ -3063,6 +3239,219 @@ components:
         resource:
           type: string
           minLength: 1
+    MCPServerList:
+      type: object
+      additionalProperties: true
+      required:
+        - servers
+      properties:
+        servers:
+          type: array
+          items:
+            $ref: "#/components/schemas/MCPServer"
+    MCPServer:
+      type: object
+      additionalProperties: true
+      required:
+        - name
+        - source
+        - state
+        - toolCount
+        - tools
+      properties:
+        name:
+          type: string
+          description: The configured server name.
+        source:
+          type: string
+          enum:
+            - global
+            - project
+          description: Where the declaration came from.
+        state:
+          type: string
+          enum:
+            - disabled
+            - needs_approval
+            - connecting
+            - ready
+            - failed
+          description: The connection state.
+        error:
+          type: string
+          description: Why a server failed, sanitized. Never carries a secret.
+        protocolVersion:
+          type: string
+          description: The negotiated MCP protocol revision.
+        toolCount:
+          type: integer
+          format: int64
+          description: The number of advertised tools.
+        omittedTools:
+          type: integer
+          format: int64
+          description: Tools dropped beyond the per-server cap.
+        resourcesKnown:
+          type: boolean
+          description: The last listing returned at least one resource.
+        targetHash:
+          type: string
+          description: |
+            The hash a project server must be enabled for. Present only while
+            the server waits for an enable.
+        diagnostics:
+          type: string
+          description: |
+            The captured stderr tail of a stdio server, bounded and sanitized.
+            Diagnostic only; it never reaches the model.
+        tools:
+          type: array
+          items:
+            $ref: "#/components/schemas/MCPTool"
+    MCPTool:
+      type: object
+      additionalProperties: true
+      required:
+        - name
+        - modelName
+        - definitionHash
+        - changed
+        - readOnly
+      properties:
+        name:
+          type: string
+          description: The server's own tool name.
+        modelName:
+          type: string
+          description: The provider-safe `<server>_<tool>` name, which is also its permission action.
+        description:
+          type: string
+        definitionHash:
+          type: string
+          description: |
+            SHA-256 of the canonical definition. A saved approval covers this
+            hash; a different one forces re-approval.
+        changed:
+          type: boolean
+          description: The advertised definition changed after it was approved.
+        readOnly:
+          type: boolean
+          description: The untrusted `readOnlyHint`, for display only. It never authorizes a call.
+    MCPServerWriteRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - type
+      properties:
+        name:
+          type: string
+          pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+        type:
+          type: string
+          enum:
+            - stdio
+            - http
+        command:
+          type: array
+          items:
+            type: string
+          description: The stdio argv, executed directly and never through a shell.
+        url:
+          type: string
+          description: The Streamable HTTP endpoint. It must be HTTPS to a public host.
+        cwd:
+          type: string
+          description: The stdio working directory. Absent uses the workspace root.
+        env:
+          type: object
+          additionalProperties:
+            type: string
+          description: Environment values merged into the sanitized child environment.
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: Static HTTP headers. A value is never returned by a read.
+        credential:
+          type: string
+          description: The `mcp/<server>` credential object naming extra headers or environment.
+        timeoutMs:
+          type: integer
+          format: int64
+          minimum: 0
+        enabled:
+          type: boolean
+          description: The durable off switch. A project server always starts disabled.
+    MCPConnectRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        targetHash:
+          type: string
+          description: |
+            The hash the listing reported for a project server. Required to
+            enable one; it must match the current declaration.
+    MCPResourceList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MCPResource"
+    MCPResource:
+      type: object
+      additionalProperties: true
+      required:
+        - uri
+        - name
+      properties:
+        uri:
+          type: string
+          description: The resource URI, or a URI template.
+        name:
+          type: string
+        description:
+          type: string
+        mimeType:
+          type: string
+    MCPReadResourceRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - uri
+      properties:
+        uri:
+          type: string
+          minLength: 1
+          maxLength: 2048
+    MCPResourceContents:
+      type: object
+      additionalProperties: true
+      required:
+        - contents
+      properties:
+        contents:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            required:
+              - uri
+            properties:
+              uri:
+                type: string
+              mimeType:
+                type: string
+              text:
+                type: string
+                description: Inline text, when the content fits the cap and is text.
+              attachmentID:
+                $ref: "#/components/schemas/ID"
+                description: The stored attachment for larger or binary content. The bytes are fetched from `/attachments/{id}`.
     CredentialScope:
       type: string
       description: |

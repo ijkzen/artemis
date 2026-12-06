@@ -96,6 +96,19 @@ func encodeCompactSessionResponse(response *Compaction, w http.ResponseWriter, s
 	return nil
 }
 
+func encodeConnectMCPServerResponse(response *MCPServer, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(202)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodeCreateAttachmentResponse(response *Attachment, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(201)
@@ -112,6 +125,19 @@ func encodeCreateAttachmentResponse(response *Attachment, w http.ResponseWriter,
 func encodeCreateAttachmentListingResponse(response *Attachment, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(201)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeCreateMCPServerResponse(response *MCPServerList, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
 
 	e := new(jx.Encoder)
 	response.Encode(e)
@@ -199,6 +225,12 @@ func encodeDeleteCredentialResponse(response *DeleteCredentialNoContent, w http.
 	return nil
 }
 
+func encodeDeleteMCPServerResponse(response *DeleteMCPServerNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
 func encodeDeletePTYResponse(response *DeletePTYNoContent, w http.ResponseWriter, span trace.Span) error {
 	w.WriteHeader(204)
 
@@ -224,6 +256,12 @@ func encodeDeleteWorkspaceResponse(response *DeleteWorkspaceNoContent, w http.Re
 }
 
 func encodeDeleteWorktreeResponse(response *DeleteWorktreeNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
+func encodeDisconnectMCPServerResponse(response *DisconnectMCPServerNoContent, w http.ResponseWriter, span trace.Span) error {
 	w.WriteHeader(204)
 
 	return nil
@@ -913,6 +951,32 @@ func encodeListJobsResponse(response *JobList, w http.ResponseWriter, span trace
 	return nil
 }
 
+func encodeListMCPResourcesResponse(response *MCPResourceList, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeListMCPServersResponse(response *MCPServerList, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodeListModelsResponse(response *ModelList, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
@@ -1058,6 +1122,19 @@ func encodePatchConfigResponse(response *ConfigRevision, w http.ResponseWriter, 
 
 func encodePutCredentialResponse(response *PutCredentialNoContent, w http.ResponseWriter, span trace.Span) error {
 	w.WriteHeader(204)
+
+	return nil
+}
+
+func encodeReadMCPResourceResponse(response *MCPResourceContents, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
 
 	return nil
 }

@@ -721,3 +721,90 @@ func TestWhollyDeniedOnlyForAUniversalDeny(t *testing.T) {
 		t.Error("read is wholly denied, want the default allow")
 	}
 }
+
+func TestMCPToolCheckAsksByDefaultAndSavesAnApproval(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, permission.Config{})
+	// An MCP tool action has no configured rule, so it asks by default even
+	// though the base layer allows "*".
+	check := permission.Check{
+		Action:        "docs_search",
+		Resource:      "*",
+		AskByDefault:  true,
+		ReasonHint:    permission.ReasonMCPTool,
+		SavedPatterns: []string{"*"},
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- h.gate.Authorize(context.Background(), permission.Request{
+			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "docs_search",
+			Checks: []permission.Check{check},
+		})
+	}()
+	asked := h.findEvent[*protocol.PermissionAskedData](t)
+	if got := asked.Request.Resources[0].Action; got != "docs_search" {
+		t.Errorf("action = %q, want the model-visible tool name", got)
+	}
+	if got := asked.Request.Reason; got != string(permission.ReasonMCPTool) {
+		t.Errorf("reason = %q, want mcp_tool", got)
+	}
+	if _, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
+		permission.DecisionAlways, "", "dev_1"); err != nil {
+		t.Fatalf("always Reply: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Authorize: %v", err)
+	}
+	h.mu.Lock()
+	created := append([]permission.NewRule(nil), h.created...)
+	h.mu.Unlock()
+	if len(created) != 1 || created[0].Action != "docs_search" || created[0].Resource != "*" {
+		t.Fatalf("created rules = %+v, want one per-tool allow", created)
+	}
+}
+
+func TestMCPChangedDefinitionBypassesASavedAllow(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, permission.Config{})
+	h.mu.Lock()
+	h.rules = []permission.SavedRule{{ID: "rule_1", Action: "docs_search", Resource: "*"}}
+	h.mu.Unlock()
+
+	// A changed definition makes the check required, which is exactly how the
+	// runtime expresses "the saved approval no longer covers this tool".
+	check := permission.Check{
+		Action:        "docs_search",
+		Resource:      "*",
+		AskByDefault:  true,
+		IgnoreSaved:   true,
+		ReasonHint:    permission.ReasonMCPChanged,
+		SavedPatterns: []string{"*"},
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- h.gate.Authorize(context.Background(), permission.Request{
+			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "docs_search",
+			Checks: []permission.Check{check}, Required: true,
+			Message: "The tool definition changed since it was approved.",
+		})
+	}()
+	asked := h.findEvent[*protocol.PermissionAskedData](t)
+	if !asked.Request.Required {
+		t.Error("a changed definition did not force a required ask")
+	}
+	if asked.Request.Reason != string(permission.ReasonMCPChanged) {
+		t.Errorf("reason = %q, want mcp_changed", asked.Request.Reason)
+	}
+	if asked.Request.Message == "" {
+		t.Error("the changed-definition banner is missing")
+	}
+	if _, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
+		permission.DecisionOnce, "", "dev_1"); err != nil {
+		t.Fatalf("once Reply: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Authorize: %v", err)
+	}
+}

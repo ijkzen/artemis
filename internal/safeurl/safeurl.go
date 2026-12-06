@@ -133,6 +133,27 @@ func New(opts Options) *Client {
 	return client
 }
 
+// Transport returns the guarded transport and redirect policy as an
+// http.Client a caller can reuse for its own requests. A Streamable HTTP MCP
+// client uses it, so a remote server gets the same SSRF policy, proxy
+// suppression, and redirect validation as a fetched document. The client's
+// own byte cap and timeout do not apply: the caller bounds its protocol.
+func (c *Client) Transport() *http.Client {
+	client := *c.http
+	return &client
+}
+
+// CheckTarget validates an absolute URL against the same policy Fetch uses.
+// A caller that speaks its own protocol, such as an MCP client, validates the
+// endpoint once before connecting.
+func (c *Client) CheckTarget(ctx context.Context, rawURL string) error {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return ErrScheme
+	}
+	return c.validateTarget(ctx, parsed, false)
+}
+
 // Fetch retrieves one document. It returns the raw body, never a transformed
 // form.
 func (c *Client) Fetch(ctx context.Context, rawURL string) ([]byte, error) {

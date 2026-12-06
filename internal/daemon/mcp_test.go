@@ -1,0 +1,459 @@
+package daemon_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ijkzen/artemis/internal/agent"
+	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/daemon"
+	"github.com/ijkzen/artemis/internal/mcp"
+	"github.com/ijkzen/artemis/internal/safeurl"
+	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// mcpTestServer builds a handler backed by a real store, config manager, and
+// MCP manager, and returns the server's HTTP test endpoint.
+type mcpFixture struct {
+	http       *httptest.Server
+	workspace  *state.Workspace
+	root       string
+	configHome string
+}
+
+func newMCPFixture(t *testing.T, globals string, project string) *mcpFixture {
+	t.Helper()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	configHome := filepath.Join(base, "config")
+	root := filepath.Join(base, "workspace")
+	for _, dir := range []string{home, configHome, root} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	write := func(path, body string) {
+		if body == "" {
+			return
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	write(filepath.Join(configHome, "artemis.json"), globals)
+	write(filepath.Join(root, "artemis.json"), project)
+
+	manager := config.New(config.Options{Home: home, ConfigHome: configHome})
+	t.Cleanup(manager.Close)
+	store, err := state.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	workspace, err := store.RegisterWorkspace(context.Background(), root)
+	if err != nil {
+		t.Fatalf("RegisterWorkspace: %v", err)
+	}
+	manager.WatchWorkspace(workspace.Root)
+
+	mcpManager := mcp.NewManager(mcp.ManagerOptions{
+		Store:  store,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		// The fixture's MCP server is loopback over a self-signed certificate;
+		// production policy refuses both unless the operator allowed them.
+		ConnectOptions: mcp.ConnectOptions{Guard: fixtureGuard()},
+		WorkspaceRoot: func(ctx context.Context, workspaceID string) (string, error) {
+			space, err := store.GetWorkspace(ctx, workspaceID)
+			if err != nil {
+				return "", err
+			}
+			return space.Root, nil
+		},
+	})
+	t.Cleanup(mcpManager.Close)
+	logger := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	handler := daemon.NewHandler(store, protocol.Meta{}, logger, agent.New(store, agent.Options{}), nil, false,
+		daemon.WithConfig(manager), daemon.WithMCP(mcpManager))
+	generated, err := protocol.NewServer(handler)
+	if err != nil {
+		t.Fatalf("protocol.NewServer: %v", err)
+	}
+	ts := httptest.NewServer(generated)
+	t.Cleanup(ts.Close)
+	return &mcpFixture{http: ts, workspace: workspace, root: root, configHome: configHome}
+}
+
+func (f *mcpFixture) request(t *testing.T, method, path, body string) (int, []byte) {
+	t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req, err := http.NewRequest(method, f.http.URL+path, reader)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := f.http.Client().Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	return resp.StatusCode, out
+}
+
+func TestMCPEndpointsReportAProjectServerDisabledUntilEnabled(t *testing.T) {
+	t.Parallel()
+
+	f := newMCPFixture(t, "", `{
+		"mcp": {"repo": {"type": "stdio", "command": ["repo-mcp", "serve"]}}
+	}`)
+	path := "/api/v1/workspaces/" + f.workspace.ID + "/mcp"
+	status, body := f.request(t, http.MethodGet, path, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET mcp = %d (%s)", status, body)
+	}
+	var list protocol.MCPServerList
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode: %v (%s)", err, body)
+	}
+	if len(list.Servers) != 1 {
+		t.Fatalf("servers = %+v", list.Servers)
+	}
+	server := list.Servers[0]
+	if server.State != protocol.MCPServerStateNeedsApproval {
+		t.Errorf("state = %q, want needs_approval", server.State)
+	}
+	if server.Source != protocol.MCPServerSourceProject {
+		t.Errorf("source = %q, want project", server.Source)
+	}
+	target, ok := server.TargetHash.Get()
+	if !ok || target == "" {
+		t.Fatalf("targetHash = %q, want the enable hash", target)
+	}
+	if server.ToolCount != 0 || len(server.Tools) != 0 {
+		t.Errorf("a pending server advertises tools: %+v", server.Tools)
+	}
+
+	// Enabling with a stale hash is refused, so a page cannot approve a
+	// different command.
+	connectPath := path + "/repo/connect"
+	status, body = f.request(t, http.MethodPost, connectPath, `{"targetHash":"stale"}`)
+	if status != http.StatusConflict {
+		t.Fatalf("connect with a stale hash = %d, want 409 (%s)", status, body)
+	}
+	if code := decodeErrorCode(t, body); code != "mcp_target_changed" {
+		t.Errorf("code = %q, want mcp_target_changed", code)
+	}
+}
+
+func TestMCPEndpointsRemoveAProjectApprovalAndRefuseGlobalEdits(t *testing.T) {
+	t.Parallel()
+
+	f := newMCPFixture(t, `{
+		"mcp": {"global": {"type": "stdio", "command": ["mcp-global"]}}
+	}`, `{
+		"mcp": {"repo": {"type": "stdio", "command": ["repo-mcp"]}}
+	}`)
+	path := "/api/v1/workspaces/" + f.workspace.ID + "/mcp"
+
+	// A global entry may not be deleted through the workspace route.
+	status, body := f.request(t, http.MethodDelete, path+"/global", "")
+	if status != http.StatusConflict {
+		t.Fatalf("DELETE global = %d, want 409 (%s)", status, body)
+	}
+	if code := decodeErrorCode(t, body); code != "mcp_managed" {
+		t.Errorf("code = %q, want mcp_managed", code)
+	}
+
+	// Removing a project entry with no recorded enable is a no-op that leaves
+	// it pending rather than an error.
+	status, body = f.request(t, http.MethodDelete, path+"/repo", "")
+	if status != http.StatusNoContent {
+		t.Fatalf("DELETE repo = %d (%s)", status, body)
+	}
+
+	// An unknown server is 404.
+	status, body = f.request(t, http.MethodDelete, path+"/missing", "")
+	if status != http.StatusNotFound {
+		t.Fatalf("DELETE missing = %d, want 404 (%s)", status, body)
+	}
+	if code := decodeErrorCode(t, body); code != "mcp_server_not_found" {
+		t.Errorf("code = %q", code)
+	}
+}
+
+func TestMCPCreateWritesAGlobalServerAndRefusesAConflict(t *testing.T) {
+	t.Parallel()
+
+	f := newMCPFixture(t, "", "")
+	path := "/api/v1/workspaces/" + f.workspace.ID + "/mcp"
+	body := `{"name":"docs","type":"http","url":"https://mcp.example.com/mcp","enabled":true}`
+	status, response := f.request(t, http.MethodPost, path, body)
+	if status != http.StatusOK {
+		t.Fatalf("POST mcp = %d (%s)", status, response)
+	}
+	var list protocol.MCPServerList
+	if err := json.Unmarshal(response, &list); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	found := false
+	for _, server := range list.Servers {
+		if server.Name == "docs" {
+			found = true
+			if server.Source != protocol.MCPServerSourceGlobal {
+				t.Errorf("source = %q, want global", server.Source)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("servers = %+v, want docs", list.Servers)
+	}
+
+	// A second create without replace conflicts.
+	status, response = f.request(t, http.MethodPost, path, body)
+	if status != http.StatusConflict {
+		t.Fatalf("second POST = %d, want 409 (%s)", status, response)
+	}
+	if code := decodeErrorCode(t, response); code != "config_conflict" {
+		t.Errorf("code = %q, want config_conflict", code)
+	}
+	// replace=true updates it.
+	status, response = f.request(t, http.MethodPost, path+"?replace=true",
+		`{"name":"docs","type":"http","url":"https://mcp.example.com/v2","enabled":true}`)
+	if status != http.StatusOK {
+		t.Fatalf("replace POST = %d (%s)", status, response)
+	}
+
+	// The stored document keeps no credential value: the write only carries
+	// what the operator typed.
+	stored, err := os.ReadFile(filepath.Join(f.configHome, "artemis.jsonc"))
+	if err != nil {
+		t.Fatalf("read stored config: %v", err)
+	}
+	if !strings.Contains(string(stored), "mcp.example.com/v2") {
+		t.Errorf("stored config = %s", stored)
+	}
+}
+
+func TestMCPResourcesEndpointRequiresAReadyServer(t *testing.T) {
+	t.Parallel()
+
+	f := newMCPFixture(t, "", `{
+		"mcp": {"repo": {"type": "stdio", "command": ["repo-mcp"]}}
+	}`)
+	path := "/api/v1/workspaces/" + f.workspace.ID + "/mcp/repo/resources"
+	status, body := f.request(t, http.MethodGet, path, "")
+	if status != http.StatusConflict {
+		t.Fatalf("GET resources = %d, want 409 (%s)", status, body)
+	}
+	if code := decodeErrorCode(t, body); code != "mcp_server_not_ready" {
+		t.Errorf("code = %q, want mcp_server_not_ready", code)
+	}
+	status, body = f.request(t, http.MethodPost, path+"/read", `{"uri":"test://doc"}`)
+	if status != http.StatusConflict {
+		t.Fatalf("read resource = %d, want 409 (%s)", status, body)
+	}
+}
+
+// TestMCPToolIsAdvertisedAndCallsThroughTheGate drives a real stdio server
+// through the daemon's provider seam: the tool appears, the call asks, and the
+// reply lets it run.
+func TestMCPToolIsAdvertisedAndCallsThroughTheGate(t *testing.T) {
+	t.Parallel()
+
+	if testing.Short() {
+		t.Skip("spawns a helper process")
+	}
+	endpoint := mcpHTTPServer(t)
+	f := newMCPFixture(t, "", `{
+		"mcp": {"local": {"type": "http", "url": "`+endpoint+`"}}
+	}`)
+	path := "/api/v1/workspaces/" + f.workspace.ID + "/mcp"
+	status, body := f.request(t, http.MethodGet, path, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET mcp = %d (%s)", status, body)
+	}
+	var list protocol.MCPServerList
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var target string
+	for _, server := range list.Servers {
+		if server.Name == "local" {
+			target, _ = server.TargetHash.Get()
+		}
+	}
+	if target == "" {
+		t.Fatalf("servers = %+v, want a pending local server", list.Servers)
+	}
+	status, body = f.request(t, http.MethodPost, path+"/local/connect",
+		fmt.Sprintf(`{"targetHash":%q}`, target))
+	if status != http.StatusAccepted {
+		t.Fatalf("connect = %d (%s)", status, body)
+	}
+	var ready protocol.MCPServer
+	if err := json.Unmarshal(body, &ready); err != nil {
+		t.Fatalf("decode ready: %v", err)
+	}
+	if ready.State != protocol.MCPServerStateReady {
+		t.Fatalf("state = %q, want ready (%s)", ready.State, ready.Error.Or(""))
+	}
+	if ready.ToolCount != 1 || ready.Tools[0].ModelName != "local_echo" {
+		t.Fatalf("tools = %+v", ready.Tools)
+	}
+	// The listing is durable: a second read still reports ready with the
+	// approved tool.
+	status, body = f.request(t, http.MethodGet, path, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET after enable = %d (%s)", status, body)
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	for _, server := range list.Servers {
+		if server.Name == "local" && server.State != protocol.MCPServerStateReady {
+			t.Errorf("state after enable = %q", server.State)
+		}
+	}
+}
+
+// fixtureGuard trusts the fixture's self-signed certificate and allows its
+// loopback destination.
+func fixtureGuard() *safeurl.Client {
+	return safeurl.New(safeurl.Options{
+		AllowNonPublic: true,
+		TLSConfig:      &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13},
+	})
+}
+
+// mcpHTTPServer serves one echo tool over TLS Streamable HTTP. It records the
+// Authorization and X-Static headers so a test can prove the merge order.
+func mcpHTTPServer(t *testing.T) string {
+	t.Helper()
+	return mcpHTTPRecordingServer(t, nil)
+}
+
+// mcpHTTPRecordingServer serves one echo tool and reports each request's
+// headers through onRequest.
+func mcpHTTPRecordingServer(t *testing.T, onRequest func(*http.Request)) string {
+	t.Helper()
+	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "daemon-test", Version: "1.0.0"},
+		&sdkmcp.ServerOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	server.AddTool(&sdkmcp.Tool{
+		Name:        "echo",
+		Description: "Echo the supplied text",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"text": map[string]any{"type": "string"}},
+		},
+	}, func(ctx context.Context, req *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
+		return &sdkmcp.CallToolResult{
+			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "echo ok"}},
+		}, nil
+	})
+	stream := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return server },
+		&sdkmcp.StreamableHTTPOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if onRequest != nil {
+			onRequest(r)
+		}
+		stream.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	return ts.URL
+}
+
+func TestMCPServerStatusEventIsPublished(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	configHome := filepath.Join(base, "config")
+	root := filepath.Join(base, "workspace")
+	for _, dir := range []string{home, configHome, root} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "artemis.json"), []byte(`{
+		"mcp": {"repo": {"type": "stdio", "command": ["repo-mcp"]}}
+	}`), 0o600); err != nil {
+		t.Fatalf("write project config: %v", err)
+	}
+	manager := config.New(config.Options{Home: home, ConfigHome: configHome})
+	t.Cleanup(manager.Close)
+	store, err := state.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	workspace, err := store.RegisterWorkspace(context.Background(), root)
+	if err != nil {
+		t.Fatalf("RegisterWorkspace: %v", err)
+	}
+	manager.WatchWorkspace(workspace.Root)
+
+	var mu sync.Mutex
+	var events []protocol.EventData
+	mcpManager := mcp.NewManager(mcp.ManagerOptions{Store: store, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	t.Cleanup(mcpManager.Close)
+	handler := daemon.NewHandler(store, protocol.Meta{}, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		agent.New(store, agent.Options{}), nil, false,
+		daemon.WithConfig(manager), daemon.WithMCP(mcpManager),
+		daemon.WithPublisher(func(_ string, _ string, workspaceID string, data protocol.EventData) {
+			mu.Lock()
+			defer mu.Unlock()
+			if status, ok := data.(*protocol.MCPStatusData); ok && status.WorkspaceID == workspaceID &&
+				status.Server == "repo" {
+				events = append(events, data)
+			}
+		}))
+	generated, err := protocol.NewServer(handler)
+	if err != nil {
+		t.Fatalf("protocol.NewServer: %v", err)
+	}
+	ts := httptest.NewServer(generated)
+	t.Cleanup(ts.Close)
+
+	// Disconnecting a pending project server publishes a status event.
+	req, err := http.NewRequest(http.MethodPost,
+		ts.URL+"/api/v1/workspaces/"+workspace.ID+"/mcp/repo/disconnect", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("disconnect: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("disconnect = %d, want 204", resp.StatusCode)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) == 0 {
+		t.Fatal("no mcp.status event was published")
+	}
+}

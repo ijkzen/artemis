@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"sync"
 	"time"
@@ -19,6 +20,28 @@ import (
 // ErrInvalidGlobal reports a global config file that could not be parsed, so
 // a patch would destroy settings it cannot see.
 var ErrInvalidGlobal = errors.New("config: global configuration is not valid JSONC")
+
+// MCPConflictError reports a server name that already exists and was not
+// replaced.
+type MCPConflictError struct {
+	Name string
+}
+
+func (e *MCPConflictError) Error() string {
+	return "config: MCP server " + e.Name + " already exists"
+}
+
+// MCPManagedError reports a management call that would edit a project-declared
+// server. Those are file-authored, never written through the API.
+type MCPManagedError struct {
+	Name string
+	// Source names where the server came from.
+	Source string
+}
+
+func (e *MCPManagedError) Error() string {
+	return "config: MCP server " + e.Name + " is managed by " + e.Source + " configuration"
+}
 
 // ForbiddenKeyError reports a PATCH key outside the global allowlist.
 type ForbiddenKeyError struct {
@@ -46,6 +69,10 @@ var patchAllowlist = map[string]bool{
 	"shell":         true,
 	"updateChannel": true,
 }
+
+// mcpServerNamePattern is the accepted MCP server name shape. It matches the
+// credential-store ID shape, so every server can name an mcp/<server> object.
+var mcpServerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
 // Manager owns the resolved global configuration and one resolution per
 // watched workspace. It watches sources recursively, debounces edits, and
@@ -435,6 +462,151 @@ func (m *Manager) PatchGlobal(patch map[string]any) (*Resolved, error) {
 		m.resetFingerprint(root)
 	}
 	return resolved, nil
+}
+
+// PutMCPServer creates or replaces one global MCP server declaration. A
+// project-declared server is refused: it is file-authored, and the API may not
+// turn a repository's entry into a trusted one. replace must be true to
+// overwrite an existing declaration, so a concurrent edit is not lost
+// silently.
+func (m *Manager) PutMCPServer(name string, server MCPServer, replace bool) (*Resolved, error) {
+	if !mcpServerNamePattern.MatchString(name) {
+		return nil, &InvalidPatchError{Message: "an MCP server name must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"}
+	}
+	if server.Type != "stdio" && server.Type != "http" && server.Type != "sse" {
+		if server.Type == "" {
+			server.Type = "stdio"
+		} else {
+			return nil, &InvalidPatchError{Message: "an MCP server type must be stdio or http"}
+		}
+	}
+	if server.Type == "stdio" && len(server.Command) == 0 {
+		return nil, &InvalidPatchError{Message: "a stdio MCP server needs a command"}
+	}
+	if server.Type == "http" && server.URL == "" {
+		return nil, &InvalidPatchError{Message: "an HTTP MCP server needs a URL"}
+	}
+
+	m.patchMu.Lock()
+	defer m.patchMu.Unlock()
+
+	// A repository that already declares the name keeps its own entry in that
+	// workspace; writing a global server under the same name would be
+	// shadowed there and confusing everywhere else. Refuse it rather than
+	// create two authorities for one name.
+	for _, root := range m.WatchedRoots() {
+		if existing, ok := m.Resolve(root).Settings.MCP[name]; ok && existing.Project {
+			return nil, &MCPManagedError{Name: name, Source: "project"}
+		}
+	}
+	entry, err := mcpServerTree(server)
+	if err != nil {
+		return nil, err
+	}
+	return m.writeGlobalMCPLocked(name, entry, replace)
+}
+
+// writeGlobalMCPLocked writes one server entry into the highest-precedence
+// global document. A nil entry removes it. The caller holds patchMu.
+func (m *Manager) writeGlobalMCPLocked(name string, entry map[string]any, replace bool) (*Resolved, error) {
+	if err := os.MkdirAll(m.opts.ConfigHome, 0o700); err != nil {
+		return nil, fmt.Errorf("config: create config directory: %w", err)
+	}
+	target := filepath.Join(m.opts.ConfigHome, "artemis.jsonc")
+	tree := map[string]any{}
+	if data, err := os.ReadFile(target); err == nil {
+		parsed, parseErr := parseDocument(data)
+		if parseErr != nil {
+			return nil, ErrInvalidGlobal
+		}
+		tree = parsed
+	}
+	servers, _ := asMap(tree["mcp"])
+	if servers == nil {
+		servers = map[string]any{}
+	}
+	// The conflict is decided on the effective settings, not only this
+	// document: an existing entry in a lower-precedence global file is still
+	// an entry the caller must replace explicitly.
+	_, exists := m.Global().Settings.MCP[name]
+	if _, inDocument := servers[name]; inDocument {
+		exists = true
+	}
+	if exists && !replace {
+		return nil, &MCPConflictError{Name: name}
+	}
+	if entry == nil {
+		delete(servers, name)
+	} else {
+		servers[name] = entry
+	}
+	if len(servers) == 0 {
+		delete(tree, "mcp")
+	} else {
+		tree["mcp"] = servers
+	}
+	data, err := json.MarshalIndent(tree, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("config: encode global configuration: %w", err)
+	}
+	data = append(data, '\n')
+	if err := writeFileAtomic(target, data, 0o600); err != nil {
+		return nil, err
+	}
+	resolved := m.refresh("", ScopeGlobal, "", true)
+	for _, root := range m.WatchedRoots() {
+		m.refresh(root, ScopeProject, root, false)
+	}
+	m.resetFingerprint("")
+	for _, root := range m.WatchedRoots() {
+		m.resetFingerprint(root)
+	}
+	return resolved, nil
+}
+
+// mcpServerTree renders one typed declaration as the tree a config document
+// stores. Only fields the operator can manage through the API appear; a
+// credential value is never written here.
+func mcpServerTree(server MCPServer) (map[string]any, error) {
+	entry := map[string]any{}
+	if server.Type != "" {
+		entry["type"] = server.Type
+	}
+	if len(server.Command) > 0 {
+		command := make([]any, len(server.Command))
+		for i, part := range server.Command {
+			command[i] = part
+		}
+		entry["command"] = command
+	}
+	if server.URL != "" {
+		entry["url"] = server.URL
+	}
+	if server.Cwd != "" {
+		entry["cwd"] = server.Cwd
+	}
+	if len(server.Env) > 0 {
+		env := make(map[string]any, len(server.Env))
+		for key, value := range server.Env {
+			env[key] = value
+		}
+		entry["env"] = env
+	}
+	if len(server.Headers) > 0 {
+		headers := make(map[string]any, len(server.Headers))
+		for key, value := range server.Headers {
+			headers[key] = value
+		}
+		entry["headers"] = headers
+	}
+	if server.Credential != "" {
+		entry["credential"] = server.Credential
+	}
+	if server.TimeoutMs > 0 {
+		entry["timeoutMs"] = server.TimeoutMs
+	}
+	entry["enabled"] = server.Enabled
+	return entry, nil
 }
 
 // validatePatch checks the small shape PATCH /config accepts.

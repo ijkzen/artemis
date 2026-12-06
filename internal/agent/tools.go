@@ -25,12 +25,14 @@ type toolOutput struct {
 	Parts []provider.ContentPart
 }
 
-// toolDefinitions returns the advertised tool set, sorted by name.
-func (r *Runtime) toolDefinitions() []provider.ToolDefinition {
+// toolDefinitionsIn returns the tools advertised for one workspace: the static
+// set plus that workspace's ready MCP tools. It is what a provider request
+// carries, so a turn never sees a tool of a failed or pending server.
+func (r *Runtime) toolDefinitionsIn(workspaceID string) []provider.ToolDefinition {
 	if r.opts.Tools == nil {
 		return nil
 	}
-	return r.opts.Tools.Definitions()
+	return r.opts.Tools.DefinitionsFor(workspaceID)
 }
 
 // toolProfile is the agent profile's tool filter: a deny wins over an allow,
@@ -59,8 +61,8 @@ func (p toolProfile) allows(name string) bool {
 }
 
 // toolDefinitionsFor filters the advertised tools for one agent profile.
-func (r *Runtime) toolDefinitionsFor(profile toolProfile) []provider.ToolDefinition {
-	definitions := r.toolDefinitions()
+func (r *Runtime) toolDefinitionsFor(profile toolProfile, workspaceID string) []provider.ToolDefinition {
+	definitions := r.toolDefinitionsIn(workspaceID)
 	if profile.allow == nil && len(profile.deny) == 0 {
 		return definitions
 	}

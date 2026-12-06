@@ -94,9 +94,28 @@ func (h *Handler) ReloadConfig(ctx context.Context, params protocol.ReloadConfig
 			return nil, notFound(err, "workspace_not_found", "workspace not found")
 		}
 		resolved := h.config.Reload(workspace.Root)
+		// A reload may add, remove, or edit MCP servers. Re-resolving is
+		// cheap; the connection work runs in the background so the reload
+		// answer is not held behind a slow server.
+		if h.mcp != nil {
+			go func() {
+				refreshCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				if err := h.refreshMCP(refreshCtx, workspace); err != nil {
+					h.logger.Warn("daemon: refresh MCP after a reload", "workspace", workspace.ID, "error", err)
+				}
+			}()
+		}
 		return toProtocolConfig(resolved, workspace.ID), nil
 	}
 	h.config.ReloadAll()
+	if h.mcp != nil {
+		go func() {
+			refreshCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			connectMCPWorkspaces(refreshCtx, h.store, h, h.logger)
+		}()
+	}
 	return toProtocolConfig(h.config.Global(), ""), nil
 }
 
@@ -124,9 +143,17 @@ func configForbidden(key string) error {
 func configError(err error) error {
 	var forbidden *config.ForbiddenKeyError
 	var invalid *config.InvalidPatchError
+	var conflict *config.MCPConflictError
+	var managed *config.MCPManagedError
 	switch {
 	case errors.As(err, &forbidden):
 		return configForbidden(forbidden.Key)
+	case errors.As(err, &conflict):
+		return apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"config_conflict", "an MCP server with this name already exists")
+	case errors.As(err, &managed):
+		return apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"mcp_managed", "the MCP server is managed by configuration")
 	case errors.As(err, &invalid):
 		return apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
 			"config_invalid", invalid.Message)

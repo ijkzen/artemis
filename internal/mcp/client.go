@@ -1,0 +1,738 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ijkzen/artemis/internal/childenv"
+	"github.com/ijkzen/artemis/internal/procgroup"
+	"github.com/ijkzen/artemis/internal/ringbuf"
+	"github.com/ijkzen/artemis/internal/safeurl"
+)
+
+// Transport type names, matching the configuration's `type` values.
+const (
+	TypeStdio = "stdio"
+	TypeHTTP  = "http"
+)
+
+// Documented limits.
+const (
+	// DefaultStartupTimeout bounds connecting and the initial listing.
+	DefaultStartupTimeout = 30 * time.Second
+	// DefaultExecutionTimeout bounds one tool call.
+	DefaultExecutionTimeout = 60 * time.Second
+	// MaxFrameBytes bounds one stdio frame or one HTTP response body.
+	MaxFrameBytes = 20 << 20
+	// MaxStderrBytes is the diagnostic ring kept per stdio server.
+	MaxStderrBytes = 64 << 10
+	// MaxSchemaBytes bounds one tool's input schema. A larger or malformed
+	// schema suspends the whole server: a broken definition is a trust signal.
+	MaxSchemaBytes = 256 << 10
+	// MaxToolsPerServer bounds the tools one server may expose.
+	MaxToolsPerServer = 64
+	// MaxResourcesPerServer bounds the entries one resource listing returns.
+	MaxResourcesPerServer = 200
+	// MaxToolTextBytes bounds the text of one tool result.
+	MaxToolTextBytes = 50 << 10
+	// clientName and clientVersion identify this client to a server.
+	clientName    = "artemis"
+	clientVersion = "1.0.0"
+)
+
+// Errors, matched with errors.Is.
+var (
+	// ErrServerLost reports that an established connection dropped. The call
+	// that observes it fails and is never retried automatically.
+	ErrServerLost = errors.New("mcp: server connection lost")
+	// ErrNotConnected reports a call on a connection that was never opened or
+	// was closed.
+	ErrNotConnected = errors.New("mcp: not connected")
+	// ErrInputUnsupported reports a server result that asks the client for
+	// input. V1 offers no elicitation, sampling, or roots, so the call fails.
+	ErrInputUnsupported = errors.New("mcp: server asked for client input")
+	// ErrResponseTooLarge reports a result over the transport or text cap.
+	ErrResponseTooLarge = errors.New("mcp: response exceeds the size cap")
+	// ErrInvalidSchema reports a tool input schema that is not valid JSON or
+	// is over the cap. It suspends the whole server.
+	ErrInvalidSchema = errors.New("mcp: invalid tool input schema")
+	// ErrUnknownTool reports a call naming a tool the server does not expose.
+	ErrUnknownTool = errors.New("mcp: unknown tool")
+	// ErrUnknownResource reports a read naming a URI the server does not list.
+	ErrUnknownResource = errors.New("mcp: unknown resource")
+	// ErrConnect reports a connection that never reached the ready state.
+	ErrConnect = errors.New("mcp: cannot connect")
+)
+
+// ServerConfig is one server's resolved connection settings. It is built from
+// configuration and the credential store; it never carries a loggable secret.
+type ServerConfig struct {
+	// Name is the configured server name.
+	Name string
+	// Type is TypeStdio or TypeHTTP.
+	Type string
+	// Command is the stdio argv. It is executed directly, never through a
+	// shell.
+	Command []string
+	// URL is the Streamable HTTP endpoint.
+	URL string
+	// Env is merged into the sanitized child environment. Stdio only.
+	Env map[string]string
+	// Headers are the static HTTP headers. HTTP only.
+	Headers map[string]string
+	// Workdir is the stdio working directory. Empty uses the process working
+	// directory; the manager always resolves it to the workspace root.
+	Workdir string
+	// StartupTimeout, CatalogTimeout, and ExecutionTimeout override the
+	// shared defaults when non-zero.
+	StartupTimeout   time.Duration
+	CatalogTimeout   time.Duration
+	ExecutionTimeout time.Duration
+}
+
+func (c ServerConfig) startup() time.Duration {
+	if c.StartupTimeout > 0 {
+		return c.StartupTimeout
+	}
+	return DefaultStartupTimeout
+}
+
+func (c ServerConfig) catalog() time.Duration {
+	if c.CatalogTimeout > 0 {
+		return c.CatalogTimeout
+	}
+	return DefaultStartupTimeout
+}
+
+func (c ServerConfig) execution() time.Duration {
+	if c.ExecutionTimeout > 0 {
+		return c.ExecutionTimeout
+	}
+	return DefaultExecutionTimeout
+}
+
+// ConnectOptions configures one connection.
+type ConnectOptions struct {
+	// Logger receives lifecycle messages. Nil means slog.Default. A message
+	// never carries a header value, an environment value, or a credential.
+	Logger *slog.Logger
+	// Guard supplies the Streamable HTTP SSRF policy. Nil builds one from
+	// AllowNonPublic. Tests inject a permissive one.
+	Guard *safeurl.Client
+	// AllowNonPublic permits a loopback or private HTTP endpoint. It is the
+	// caller's configuration decision; a project-declared remote server never
+	// gets it.
+	AllowNonPublic bool
+	// Timeout overrides the startup timeout.
+	Timeout time.Duration
+	// BaseEnv is the parent environment the sanitized child environment is
+	// built from. Nil uses os.Environ.
+	BaseEnv []string
+}
+
+// Tool is one tool a server advertises.
+type Tool struct {
+	// Name is the server's own tool name.
+	Name string
+	// ModelName is the provider-safe "<server>_<tool>" name.
+	ModelName string
+	// Description is the server's description, or a synthesized one.
+	Description string
+	// InputSchema is the raw JSON Schema, validated and bounded.
+	InputSchema []byte
+	// ReadOnly is the untrusted readOnlyHint. It classifies concurrency and
+	// never authorizes a call.
+	ReadOnly bool
+	// DefinitionHash pins the model name, description, and schema.
+	DefinitionHash string
+}
+
+// Resource is one resource a server advertises.
+type Resource struct {
+	URI         string
+	Name        string
+	Description string
+	MIMEType    string
+}
+
+// Content is one part of a tool result or resource read.
+type Content struct {
+	// Type is "text" or "file".
+	Type string
+	// Text carries a text part.
+	Text string
+	// Data carries binary content; the caller stores it as an attachment.
+	Data []byte
+	// MIME names the binary part's media type.
+	MIME string
+	// Filename suggests a name for a stored attachment.
+	Filename string
+}
+
+// ToolResult is one completed call.
+type ToolResult struct {
+	// IsError reports a tool-reported failure. It is still model-facing
+	// content, not a transport error.
+	IsError bool
+	Content []Content
+	// Truncated reports that text was capped at MaxToolTextBytes.
+	Truncated bool
+}
+
+// Conn is one live MCP connection.
+type Conn struct {
+	cfg       ServerConfig
+	log       *slog.Logger
+	session   *sdkmcp.ClientSession
+	execution time.Duration
+	tools     []Tool
+	resources []Resource
+	protocol  string
+	closeOnce sync.Once
+	closeErr  error
+	stderr    *ringbuf.Buffer
+	stderrMu  sync.Mutex
+	command   *exec.Cmd
+}
+
+// Connect opens one server connection, negotiates the protocol, and lists its
+// tools and resources. A malformed tool schema fails the whole connection with
+// ErrInvalidSchema.
+func Connect(ctx context.Context, cfg ServerConfig, opts ConnectOptions) (*Conn, error) {
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	conn := &Conn{
+		cfg:       cfg,
+		log:       logger.With("mcp_server", cfg.Name),
+		execution: cfg.execution(),
+	}
+	startup := cfg.startup()
+	if opts.Timeout > 0 {
+		startup = opts.Timeout
+	}
+	connectCtx, cancel := context.WithTimeout(ctx, startup)
+	defer cancel()
+
+	// V1 offers no roots, sampling, or elicitation, and it does not answer a
+	// multi-round-trip request: an input-required result fails the call
+	// instead of being retried with nothing.
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: clientName, Version: clientVersion},
+		&sdkmcp.ClientOptions{
+			Logger:         logger,
+			Capabilities:   &sdkmcp.ClientCapabilities{},
+			MultiRoundTrip: &sdkmcp.MultiRoundTripOptions{Disabled: true},
+		})
+	transport, err := conn.transport(opts)
+	if err != nil {
+		return nil, err
+	}
+	session, err := client.Connect(connectCtx, transport, nil)
+	if err != nil {
+		conn.closeTransport()
+		return nil, fmt.Errorf("%w: %s: %s", ErrConnect, cfg.Name, boundedError(err))
+	}
+	conn.session = session
+	if result := session.InitializeResult(); result != nil {
+		conn.protocol = result.ProtocolVersion
+	}
+	if err := conn.refreshTools(connectCtx); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	// A server without the resources capability fails this listing. That is
+	// not a connection failure: the server simply has no known resources.
+	if err := conn.refreshResources(connectCtx); err != nil {
+		logger.Debug("mcp: resources unavailable", "server", cfg.Name, "error", boundedError(err))
+		conn.resources = nil
+	}
+	logger.Info("mcp: connected", "server", cfg.Name, "protocol", conn.protocol,
+		"tools", len(conn.tools), "resources", len(conn.resources))
+	return conn, nil
+}
+
+// transport builds the SDK transport for the server's type.
+func (c *Conn) transport(opts ConnectOptions) (sdkmcp.Transport, error) {
+	switch c.cfg.Type {
+	case TypeStdio:
+		if len(c.cfg.Command) == 0 {
+			return nil, fmt.Errorf("%w: %s has no command", ErrConnect, c.cfg.Name)
+		}
+		// The argv is executed directly, never through a shell. Resolving the
+		// program here keeps the error a configuration finding rather than a
+		// failed spawn.
+		resolved, err := exec.LookPath(c.cfg.Command[0])
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %s not found", ErrConnect, c.cfg.Name, c.cfg.Command[0])
+		}
+		cmd := exec.Command(resolved, c.cfg.Command[1:]...)
+		base := opts.BaseEnv
+		if base == nil {
+			base = os.Environ()
+		}
+		// stdio MCP servers use the same sanitized environment as every other
+		// child, with no bundled search directory.
+		env := childenv.Build(base, childenv.Options{})
+		keys := make([]string, 0, len(c.cfg.Env))
+		for key := range c.cfg.Env {
+			keys = append(keys, key)
+		}
+		sortStrings(keys)
+		for _, key := range keys {
+			env = append(env, key+"="+c.cfg.Env[key])
+		}
+		cmd.Env = env
+		cmd.Dir = c.cfg.Workdir
+		procgroup.Configure(cmd)
+		c.stderr = ringbuf.New(MaxStderrBytes)
+		cmd.Stderr = &lockedWriter{buffer: c.stderr, mu: &c.stderrMu}
+		c.command = cmd
+		c.log.Debug("mcp: starting stdio server", "server", c.cfg.Name,
+			"command", c.cfg.Command[0], "arguments", len(c.cfg.Command)-1)
+		return &sdkmcp.CommandTransport{Command: cmd, MaxLineLength: MaxFrameBytes}, nil
+	case TypeHTTP, "":
+		if c.cfg.URL == "" {
+			return nil, fmt.Errorf("%w: %s has no URL", ErrConnect, c.cfg.Name)
+		}
+		guard := opts.Guard
+		if guard == nil {
+			guard = safeurl.New(safeurl.Options{AllowNonPublic: opts.AllowNonPublic})
+		}
+		if err := guard.CheckTarget(context.Background(), c.cfg.URL); err != nil {
+			return nil, fmt.Errorf("%w: %s endpoint refused: %s", ErrConnect, c.cfg.Name, err)
+		}
+		httpClient := guard.Transport()
+		if len(c.cfg.Headers) > 0 {
+			httpClient.Transport = &headerRoundTripper{
+				base:    httpClient.Transport,
+				headers: c.cfg.Headers,
+			}
+		}
+		return &sdkmcp.StreamableClientTransport{
+			Endpoint:     c.cfg.URL,
+			HTTPClient:   httpClient,
+			MaxEventSize: MaxFrameBytes,
+		}, nil
+	default:
+		return nil, fmt.Errorf("%w: %s has unsupported type %q", ErrConnect, c.cfg.Name, c.cfg.Type)
+	}
+}
+
+// headerRoundTripper adds the configured static headers to every request. The
+// values are never logged or echoed.
+type headerRoundTripper struct {
+	base    http.RoundTripper
+	headers map[string]string
+}
+
+// RoundTrip implements http.RoundTripper.
+func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	for key, value := range t.headers {
+		clone.Header.Set(key, value)
+	}
+	return t.base.RoundTrip(clone)
+}
+
+// lockedWriter serializes writes into the diagnostic ring.
+type lockedWriter struct {
+	buffer *ringbuf.Buffer
+	mu     *sync.Mutex
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, _ = w.buffer.Write(p)
+	return len(p), nil
+}
+
+// refreshTools re-lists the server's tools and re-validates every definition.
+func (c *Conn) refreshTools(ctx context.Context) error {
+	catalogCtx, cancel := context.WithTimeout(ctx, c.cfg.catalog())
+	defer cancel()
+	raw := make([]*sdkmcp.Tool, 0, 8)
+	pairs := make([]Pair, 0, 8)
+	for tool, err := range c.session.Tools(catalogCtx, nil) {
+		if err != nil {
+			return fmt.Errorf("%w: list tools of %s: %s", ErrServerLost, c.cfg.Name, boundedError(err))
+		}
+		if len(raw) >= MaxToolsPerServer {
+			break
+		}
+		raw = append(raw, tool)
+		pairs = append(pairs, Pair{Server: c.cfg.Name, Tool: tool.Name})
+	}
+	names := AssignNames(pairs)
+	tools := make([]Tool, 0, len(raw))
+	for _, tool := range raw {
+		modelName := names[Pair{Server: c.cfg.Name, Tool: tool.Name}]
+		if modelName == "" {
+			c.log.Debug("mcp: skip a tool without a provider-safe name",
+				"server", c.cfg.Name, "tool", tool.Name)
+			continue
+		}
+		schema, err := encodeSchema(tool.InputSchema)
+		if err != nil {
+			return fmt.Errorf("%w: %s/%s: %s", ErrInvalidSchema, c.cfg.Name, tool.Name, err)
+		}
+		description := strings.TrimSpace(sanitizeText(tool.Description))
+		if description == "" {
+			description = "The " + tool.Name + " tool of the " + c.cfg.Name + " MCP server."
+		}
+		readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+		tools = append(tools, Tool{
+			Name:           tool.Name,
+			ModelName:      modelName,
+			Description:    description,
+			InputSchema:    schema,
+			ReadOnly:       readOnly,
+			DefinitionHash: DefinitionHash(modelName, description, schema),
+		})
+	}
+	c.tools = tools
+	return nil
+}
+
+// refreshResources lists the server's resources and resource templates.
+func (c *Conn) refreshResources(ctx context.Context) error {
+	catalogCtx, cancel := context.WithTimeout(ctx, c.cfg.catalog())
+	defer cancel()
+	resources := make([]Resource, 0, 8)
+	for resource, err := range c.session.Resources(catalogCtx, nil) {
+		if err != nil {
+			return err
+		}
+		if len(resources) >= MaxResourcesPerServer {
+			break
+		}
+		resources = append(resources, Resource{
+			URI:         resource.URI,
+			Name:        resource.Name,
+			Description: sanitizeText(resource.Description),
+			MIMEType:    resource.MIMEType,
+		})
+	}
+	for template, err := range c.session.ResourceTemplates(catalogCtx, nil) {
+		if err != nil {
+			return err
+		}
+		if len(resources) >= MaxResourcesPerServer {
+			break
+		}
+		resources = append(resources, Resource{
+			URI:         template.URITemplate,
+			Name:        template.Name,
+			Description: sanitizeText(template.Description),
+			MIMEType:    template.MIMEType,
+		})
+	}
+	c.resources = resources
+	return nil
+}
+
+// Tools returns the advertised tools in listing order.
+func (c *Conn) Tools() []Tool {
+	return append([]Tool(nil), c.tools...)
+}
+
+// Resources returns the listed resources and templates.
+func (c *Conn) Resources() []Resource {
+	return append([]Resource(nil), c.resources...)
+}
+
+// ProtocolVersion reports the negotiated protocol revision.
+func (c *Conn) ProtocolVersion() string {
+	return c.protocol
+}
+
+// ListTools re-lists the server's tools, which is how a tool-list change is
+// detected.
+func (c *Conn) ListTools(ctx context.Context) ([]Tool, error) {
+	if c.session == nil {
+		return nil, ErrNotConnected
+	}
+	if err := c.refreshTools(ctx); err != nil {
+		return nil, err
+	}
+	return c.Tools(), nil
+}
+
+// ListResources re-lists the server's resources and templates.
+func (c *Conn) ListResources(ctx context.Context) ([]Resource, error) {
+	if c.session == nil {
+		return nil, ErrNotConnected
+	}
+	if err := c.refreshResources(ctx); err != nil {
+		return nil, err
+	}
+	return c.Resources(), nil
+}
+
+// CallTool executes one tool. Arguments are passed through verbatim. A
+// transport failure is ErrServerLost, and the call is never retried.
+func (c *Conn) CallTool(ctx context.Context, name string, arguments []byte) (*ToolResult, error) {
+	if c.session == nil {
+		return nil, ErrNotConnected
+	}
+	callCtx, cancel := context.WithTimeout(ctx, c.execution)
+	defer cancel()
+	var parsed any
+	if len(arguments) > 0 {
+		if err := json.Unmarshal(arguments, &parsed); err != nil {
+			return nil, fmt.Errorf("mcp: invalid tool arguments: %w", err)
+		}
+	}
+	result, err := c.session.CallTool(callCtx, &sdkmcp.CallToolParams{Name: name, Arguments: parsed})
+	if err != nil {
+		return nil, c.transportError(err)
+	}
+	if result.NeedsInput() {
+		return nil, ErrInputUnsupported
+	}
+	return c.toToolResult(result)
+}
+
+// ReadResource reads one resource. The text cap applies to every text part.
+func (c *Conn) ReadResource(ctx context.Context, uri string) ([]Content, error) {
+	if c.session == nil {
+		return nil, ErrNotConnected
+	}
+	known := false
+	for _, resource := range c.resources {
+		if resource.URI == uri {
+			known = true
+			break
+		}
+	}
+	if !known {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownResource, uri)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, c.cfg.execution())
+	defer cancel()
+	result, err := c.session.ReadResource(readCtx, &sdkmcp.ReadResourceParams{URI: uri})
+	if err != nil {
+		return nil, c.transportError(err)
+	}
+	if result.NeedsInput() {
+		return nil, ErrInputUnsupported
+	}
+	return contentsOf(result.Contents)
+}
+
+// toToolResult lowers an SDK result into the transport-neutral shape, applying
+// the text and media caps.
+func (c *Conn) toToolResult(result *sdkmcp.CallToolResult) (*ToolResult, error) {
+	out := &ToolResult{IsError: result.IsError}
+	var text strings.Builder
+	flushText := func() {
+		if text.Len() == 0 {
+			return
+		}
+		capped, truncated := capText(text.String())
+		out.Content = append(out.Content, Content{Type: "text", Text: capped})
+		out.Truncated = out.Truncated || truncated
+		text.Reset()
+	}
+	for _, part := range result.Content {
+		switch typed := part.(type) {
+		case *sdkmcp.TextContent:
+			if text.Len() > 0 {
+				text.WriteString("\n")
+			}
+			text.WriteString(typed.Text)
+			if text.Len() > MaxToolTextBytes {
+				flushText()
+			}
+		case *sdkmcp.ImageContent:
+			flushText()
+			if len(typed.Data) > MaxFrameBytes {
+				return nil, ErrResponseTooLarge
+			}
+			out.Content = append(out.Content, Content{
+				Type: "file", Data: typed.Data, MIME: typed.MIMEType, Filename: "mcp-image",
+			})
+		case *sdkmcp.AudioContent:
+			flushText()
+			if len(typed.Data) > MaxFrameBytes {
+				return nil, ErrResponseTooLarge
+			}
+			out.Content = append(out.Content, Content{
+				Type: "file", Data: typed.Data, MIME: typed.MIMEType, Filename: "mcp-audio",
+			})
+		case *sdkmcp.EmbeddedResource:
+			flushText()
+			if typed.Resource == nil {
+				continue
+			}
+			parts, err := contentsOf([]*sdkmcp.ResourceContents{typed.Resource})
+			if err != nil {
+				return nil, err
+			}
+			out.Content = append(out.Content, parts...)
+		case *sdkmcp.ResourceLink:
+			flushText()
+			out.Content = append(out.Content, Content{
+				Type: "text", Text: "Resource link: " + sanitizeText(typed.URI),
+			})
+		}
+	}
+	flushText()
+	if len(out.Content) == 0 {
+		out.Content = []Content{{Type: "text", Text: "The tool returned no content."}}
+	}
+	return out, nil
+}
+
+// contentsOf lowers resource contents into the transport-neutral shape.
+func contentsOf(contents []*sdkmcp.ResourceContents) ([]Content, error) {
+	out := make([]Content, 0, len(contents))
+	for _, item := range contents {
+		if item == nil {
+			continue
+		}
+		if item.Blob != nil {
+			if len(item.Blob) > MaxFrameBytes {
+				return nil, ErrResponseTooLarge
+			}
+			out = append(out, Content{
+				Type: "file", Data: item.Blob, MIME: item.MIMEType, Filename: "mcp-resource",
+			})
+			continue
+		}
+		text, truncated := capText(item.Text)
+		if truncated {
+			text += "\n[truncated]"
+		}
+		out = append(out, Content{Type: "text", Text: text, MIME: item.MIMEType})
+	}
+	if len(out) == 0 {
+		out = []Content{{Type: "text", Text: "The resource returned no content."}}
+	}
+	return out, nil
+}
+
+// Diagnostics returns the captured stderr tail. It is diagnostic only and
+// never reaches the model.
+func (c *Conn) Diagnostics() string {
+	if c.stderr == nil {
+		return ""
+	}
+	c.stderrMu.Lock()
+	defer c.stderrMu.Unlock()
+	return string(c.stderr.Bytes())
+}
+
+// Close ends the connection and the stdio process group.
+func (c *Conn) Close() error {
+	c.closeOnce.Do(func() {
+		if c.session != nil {
+			c.closeErr = c.session.Close()
+		}
+		c.closeTransport()
+	})
+	return c.closeErr
+}
+
+// closeTransport ends the stdio child if it is still running.
+func (c *Conn) closeTransport() {
+	if c.command != nil && c.command.Process != nil {
+		procgroup.Kill(c.command, procgroup.KillGrace)
+	}
+}
+
+// transportError maps an SDK failure to this package's errors. A closed
+// connection is ErrServerLost: the call that observes it fails and is not
+// retried.
+func (c *Conn) transportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return fmt.Errorf("%w: %s", ErrServerLost, boundedError(err))
+}
+
+// boundedError bounds and sanitizes an error message. A server controls the
+// text, so it is treated as untrusted content.
+func boundedError(err error) string {
+	message := sanitizeText(err.Error())
+	if len(message) > 512 {
+		message = message[:512] + "..."
+	}
+	return message
+}
+
+// encodeSchema validates and bounds one tool input schema.
+func encodeSchema(schema any) ([]byte, error) {
+	if schema == nil {
+		return []byte(`{"type":"object"}`), nil
+	}
+	encoded, err := json.Marshal(schema)
+	if err != nil {
+		return nil, fmt.Errorf("schema is not valid JSON")
+	}
+	if len(encoded) > MaxSchemaBytes {
+		return nil, fmt.Errorf("schema exceeds %d bytes", MaxSchemaBytes)
+	}
+	var object map[string]any
+	if err := json.Unmarshal(encoded, &object); err != nil {
+		return nil, fmt.Errorf("schema is not a JSON object")
+	}
+	return encoded, nil
+}
+
+// capText truncates text at MaxToolTextBytes and reports whether it did.
+func capText(text string) (string, bool) {
+	if len(text) <= MaxToolTextBytes {
+		return text, false
+	}
+	cut := MaxToolTextBytes
+	// Do not split a multi-byte rune.
+	for cut > 0 && !utf8Start(text[cut]) {
+		cut--
+	}
+	return text[:cut], true
+}
+
+// utf8Start reports whether b starts a UTF-8 rune.
+func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
+
+// sanitizeText flattens control characters other than a newline or a tab, so
+// server-authored text cannot drive a terminal or forge a record.
+func sanitizeText(value string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\n', '\t':
+			return r
+		}
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, value)
+}
+
+// sortStrings sorts in place; it exists so the environment order is stable
+// without pulling sort into this file's import list twice.
+func sortStrings(values []string) {
+	for i := 1; i < len(values); i++ {
+		for j := i; j > 0 && values[j] < values[j-1]; j-- {
+			values[j], values[j-1] = values[j-1], values[j]
+		}
+	}
+}

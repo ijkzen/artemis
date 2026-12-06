@@ -417,10 +417,40 @@ func normalizeMCP(value any, path string, ctx *diagnosticContext) map[string]any
 			delete(copied, "timeout")
 			ctx.add(SeverityInfo, CodeAlias, joinPath(path, id), "normalized MCP timeout to timeoutMs")
 		}
+		if reason := unsupportedMCP(server); reason != "" {
+			ctx.add(SeverityError, CodeUnsupportedMCP, joinPath(path, id), reason)
+			continue
+		}
 		out[id] = copied
 	}
 	return out
 }
+
+// unsupportedMCP reports why a server declaration is outside v1. Legacy
+// HTTP+SSE is not implemented, and OAuth is out of scope; the declaration is
+// dropped with a diagnostic instead of silently ignored. `codemode`, `pool`,
+// and `oauth: false` stay parsed and inert, so an imported document keeps its
+// shape.
+func unsupportedMCP(server map[string]any) string {
+	if kind, ok := asString(server["type"]); ok {
+		switch kind {
+		case "sse":
+			return "MCP over legacy HTTP+SSE is not supported; use Streamable HTTP"
+		case "stdio", "http", "local", "remote", "":
+		default:
+			return "unsupported MCP server type " + kind
+		}
+	}
+	if oauth, ok := asBool(server["oauth"]); ok && oauth {
+		return "MCP OAuth is not supported in v1; supply a static header instead"
+	}
+	return ""
+}
+
+// projectMarker is the internal flag that records which entries came from
+// project configuration. The typed settings read it back, so a project server
+// and a project provider stay distinguishable after the merge.
+const projectMarker = "$project"
 
 // applyProjectRules drops every key that would widen authority and validates
 // the values a project may contribute (ADR-0002). It mutates and returns tree.
@@ -489,7 +519,6 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 	// merges over an existing global provider must not inherit that provider's
 	// credentials while redirecting its base URL.
 	projectProviders := map[string]any{}
-	const projectMarker = "$project"
 	baseProviders, _ := asMap(base["providers"])
 	if providers, ok := asMap(tree["providers"]); ok {
 		for _, id := range sortedKeys(providers) {
@@ -582,7 +611,10 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 		}
 	}
 
-	// Project MCP servers start disabled and cannot carry credentials.
+	// Project MCP servers start disabled, cannot carry credentials, and may
+	// not choose their working directory. Every one is marked so the typed
+	// settings can tell a project server from a global one: the marker decides
+	// that it needs a recorded enable.
 	if servers, ok := asMap(tree["mcp"]); ok {
 		for _, id := range sortedKeys(servers) {
 			server, ok := asMap(servers[id])
@@ -599,7 +631,18 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 				ctx.add(SeverityError, CodeScopeViolation, joinPath(joinPath("mcp", id), "headers"),
 					"project MCP servers cannot carry headers")
 			}
+			if _, exists := server["credential"]; exists {
+				delete(server, "credential")
+				ctx.add(SeverityError, CodeScopeViolation, joinPath(joinPath("mcp", id), "credential"),
+					"project MCP servers cannot name a credential")
+			}
+			if _, exists := server["cwd"]; exists {
+				delete(server, "cwd")
+				ctx.add(SeverityError, CodeScopeViolation, joinPath(joinPath("mcp", id), "cwd"),
+					"project MCP servers cannot choose their working directory")
+			}
 			server["enabled"] = false
+			server["$project"] = true
 		}
 	}
 

@@ -51,6 +51,9 @@ const (
 	// CodeDegraded reports a workspace whose project config could not load in
 	// full. It is an error diagnostic; startup continues.
 	CodeDegraded = "config_degraded"
+	// CodeUnsupportedMCP reports an MCP transport or feature outside v1. The
+	// server entry is dropped.
+	CodeUnsupportedMCP = "config_unsupported_mcp"
 )
 
 // Diagnostic is one structured validation finding. Message never contains a
@@ -238,16 +241,34 @@ type Command struct {
 }
 
 // MCPServer is one MCP server declaration. A project-declared server is
-// forced disabled until the user explicitly enables it.
+// forced disabled until the user explicitly enables it, and its enable is
+// recorded with the hash of the command or URL it was shown for.
 type MCPServer struct {
-	ID        string            `json:"-"`
-	Type      string            `json:"type,omitempty"`
-	Command   []string          `json:"command,omitempty"`
-	URL       string            `json:"url,omitempty"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	TimeoutMs int64             `json:"timeoutMs,omitempty"`
-	Enabled   bool              `json:"enabled,omitempty"`
+	ID      string   `json:"-"`
+	Type    string   `json:"type,omitempty"`
+	Command []string `json:"command,omitempty"`
+	URL     string   `json:"url,omitempty"`
+	// Cwd is the stdio working directory. Empty uses the workspace root. A
+	// project-declared server may not set it.
+	Cwd string `json:"cwd,omitempty"`
+	// Headers are the static Streamable HTTP headers. Global-only.
+	Headers map[string]string `json:"headers,omitempty"`
+	// Env is merged into the sanitized stdio child environment. Global-only.
+	Env map[string]string `json:"env,omitempty"`
+	// Credential names a credential-store object under mcp/<server> shaped
+	// {"headers": {...}, "environment": {...}}; its values merge under the
+	// explicit ones. Global-only.
+	Credential string `json:"credential,omitempty"`
+	TimeoutMs  int64  `json:"timeoutMs,omitempty"`
+	// Enabled is the durable switch. A global server connects unless the
+	// document explicitly says false; EnabledSet distinguishes that from an
+	// absent key.
+	Enabled bool `json:"enabled,omitempty"`
+	// EnabledSet reports that the document named `enabled` explicitly.
+	EnabledSet bool `json:"-"`
+	// Project marks a server contributed by project config. It never connects
+	// until an explicit enable records its target hash.
+	Project bool `json:"-"`
 }
 
 // Settings is the merged, typed configuration.

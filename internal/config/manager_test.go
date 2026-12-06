@@ -321,3 +321,56 @@ func TestConfigUpdatedEventCarriesDiagnostics(t *testing.T) {
 		t.Fatal("no config.updated event")
 	}
 }
+
+func TestPutMCPServerWritesAndReplacesAGlobalEntry(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"mcp": {"docs": {"type": "http", "url": "https://old.example/mcp", "enabled": true}},
+		"model": "local/keep"
+	}`)
+	manager := newManager(t, f, config.Options{})
+
+	_, err := manager.PutMCPServer("docs", config.MCPServer{
+		Type: "stdio", Command: []string{"mcp-docs"}, Enabled: true,
+	}, false)
+	var conflict *config.MCPConflictError
+	if !errors.As(err, &conflict) || conflict.Name != "docs" {
+		t.Fatalf("PutMCPServer without replace = %v, want MCPConflictError", err)
+	}
+
+	resolved, err := manager.PutMCPServer("docs", config.MCPServer{
+		Type: "stdio", Command: []string{"mcp-docs"}, Env: map[string]string{"K": "v"}, Enabled: true,
+	}, true)
+	if err != nil {
+		t.Fatalf("PutMCPServer replace: %v", err)
+	}
+	server := resolved.Settings.MCP["docs"]
+	if server.Type != "stdio" || len(server.Command) != 1 || !server.Enabled {
+		t.Errorf("server = %+v", server)
+	}
+	if resolved.Settings.Model != "local/keep" {
+		t.Errorf("model = %q, want the untouched existing setting", resolved.Settings.Model)
+	}
+	// The write is durable and redaction still applies on read.
+	again := newManager(t, f, config.Options{})
+	if stored := again.Global().Settings.MCP["docs"]; stored.Env["K"] != "v" {
+		t.Errorf("stored server = %+v, want the environment value", stored)
+	}
+
+	// A project-declared server may never be turned into a global one through
+	// the API: it stays under the repository's authority until the user edits
+	// the file or enables it explicitly.
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
+		"mcp": {"repo": {"type": "stdio", "command": ["repo-mcp"]}}
+	}`)
+	manager.WatchWorkspace(f.root)
+	_, err = manager.PutMCPServer("repo", config.MCPServer{
+		Type: "stdio", Command: []string{"mcp-repo"},
+	}, true)
+	var managed *config.MCPManagedError
+	if !errors.As(err, &managed) || managed.Name != "repo" {
+		t.Fatalf("PutMCPServer on a project server = %v, want MCPManagedError", err)
+	}
+}

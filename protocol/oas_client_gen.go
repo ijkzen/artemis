@@ -237,6 +237,15 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/compact
 	CompactSession(ctx context.Context, params CompactSessionParams) (*Compaction, error)
+	// ConnectMCPServer invokes connectMCPServer operation.
+	//
+	// Records the explicit enable of a `needs_approval` project server and connects it. `targetHash` must
+	// be the hash the listing reported; a mismatch is `409 mcp_target_changed`, so a stale page cannot
+	// approve a command the user never saw. Reconnecting a ready server re-lists its tools and resources.
+	// Errors: `404 workspace_not_found`, `404 mcp_server_not_found`, `409 mcp_target_changed`.
+	//
+	// POST /api/v1/workspaces/{id}/mcp/{server}/connect
+	ConnectMCPServer(ctx context.Context, request OptMCPConnectRequest, params ConnectMCPServerParams) (*MCPServer, error)
 	// CreateAttachment invokes createAttachment operation.
 	//
 	// A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
@@ -259,6 +268,15 @@ type Invoker interface {
 	//
 	// POST /api/v1/attachments/listing
 	CreateAttachmentListing(ctx context.Context, request *CreateAttachmentListingRequest) (*Attachment, error)
+	// CreateMCPServer invokes createMCPServer operation.
+	//
+	// Writes one global server declaration atomically and hot-reloads it. A project-declared entry of the
+	// same name is refused with `409 mcp_managed` rather than shadowed. Errors: `400 invalid_body`,
+	// `409 config_conflict` when the name exists unless `replace=true`, `409 mcp_managed`,
+	// `503 config_unavailable`.
+	//
+	// POST /api/v1/workspaces/{id}/mcp
+	CreateMCPServer(ctx context.Context, request *MCPServerWriteRequest, params CreateMCPServerParams) (*MCPServerList, error)
 	// CreatePTY invokes createPTY operation.
 	//
 	// Starts an interactive shell owned by the workspace, optionally associated with a session. The
@@ -336,6 +354,15 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/credentials/{scope}/{id}
 	DeleteCredential(ctx context.Context, params DeleteCredentialParams) error
+	// DeleteMCPServer invokes deleteMCPServer operation.
+	//
+	// Deletes the recorded enable of a project-declared server and its tool pins, returning it to
+	// `needs_approval`. A globally configured server is managed by configuration rather than this route
+	// and answers `409 mcp_managed`. Errors: `404 workspace_not_found`, `404 mcp_server_not_found`,
+	// `409 mcp_managed`.
+	//
+	// DELETE /api/v1/workspaces/{id}/mcp/{server}
+	DeleteMCPServer(ctx context.Context, params DeleteMCPServerParams) error
 	// DeletePTY invokes deletePTY operation.
 	//
 	// Terminates the PTY's process group and ends any attached socket with close code `1000`. Errors:
@@ -376,6 +403,13 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/worktrees/{id}
 	DeleteWorktree(ctx context.Context, params DeleteWorktreeParams) error
+	// DisconnectMCPServer invokes disconnectMCPServer operation.
+	//
+	// Disconnects the server and records its durable off switch until an explicit connect or a server
+	// restart. It changes no configuration. Errors: `404 workspace_not_found`, `404 mcp_server_not_found`.
+	//
+	// POST /api/v1/workspaces/{id}/mcp/{server}/disconnect
+	DisconnectMCPServer(ctx context.Context, params DisconnectMCPServerParams) error
 	// ExportSession invokes exportSession operation.
 	//
 	// Streams a versioned zip archive of an idle session and, by default, its descendant sessions. The
@@ -523,6 +557,24 @@ type Invoker interface {
 	//
 	// GET /api/v1/sessions/{id}/jobs
 	ListJobs(ctx context.Context, params ListJobsParams) (*JobList, error)
+	// ListMCPResources invokes listMCPResources operation.
+	//
+	// Returns the resources and resource templates a ready server exposes, capped at 200 entries. A server
+	// that is not ready answers `409 mcp_server_not_ready`. Errors: `404 workspace_not_found`,
+	// `404 mcp_server_not_found`, `409 mcp_server_not_ready`.
+	//
+	// GET /api/v1/workspaces/{id}/mcp/{server}/resources
+	ListMCPResources(ctx context.Context, params ListMCPResourcesParams) (*MCPResourceList, error)
+	// ListMCPServers invokes listMCPServers operation.
+	//
+	// Returns every MCP server the workspace resolves, whether declared globally or by the project, in
+	// name order. This is the MCP settings page's data source. A project-declared server starts
+	// `needs_approval` and cannot run until it is enabled with the target hash the listing reports.
+	// Credentials, header values, and environment values are never returned. Errors:
+	// `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/mcp
+	ListMCPServers(ctx context.Context, params ListMCPServersParams) (*MCPServerList, error)
 	// ListModels invokes listModels operation.
 	//
 	// Returns the models merged from the bundled models.dev snapshot, the effective configuration, and
@@ -622,6 +674,16 @@ type Invoker interface {
 	//
 	// PUT /api/v1/credentials/{scope}/{id}
 	PutCredential(ctx context.Context, request *CredentialWriteRequest, params PutCredentialParams) error
+	// ReadMCPResource invokes readMCPResource operation.
+	//
+	// Reads one resource the server lists. Text up to 50 KiB is returned inline; larger or binary content
+	// is stored as an attachment and referenced by ID, so the value is never truncated silently. This is
+	// the UI's read path; the model reaches the same data through the `mcp_read_resource` tool and its
+	// per-server permission. Errors: `400 invalid_body`, `404 workspace_not_found`,
+	// `404 mcp_server_not_found`, `409 mcp_server_not_ready`, `409 mcp_resource_not_found`.
+	//
+	// POST /api/v1/workspaces/{id}/mcp/{server}/resources/read
+	ReadMCPResource(ctx context.Context, request *MCPReadResourceRequest, params ReadMCPResourceParams) (*MCPResourceContents, error)
 	// ReloadConfig invokes reloadConfig operation.
 	//
 	// Re-resolves the selected configuration without waiting for the watcher; the returned revision is
@@ -1315,6 +1377,133 @@ func (c *Client) sendCompactSession(ctx context.Context, params CompactSessionPa
 	return result, nil
 }
 
+// ConnectMCPServer invokes connectMCPServer operation.
+//
+// Records the explicit enable of a `needs_approval` project server and connects it. `targetHash` must
+// be the hash the listing reported; a mismatch is `409 mcp_target_changed`, so a stale page cannot
+// approve a command the user never saw. Reconnecting a ready server re-lists its tools and resources.
+// Errors: `404 workspace_not_found`, `404 mcp_server_not_found`, `409 mcp_target_changed`.
+//
+// POST /api/v1/workspaces/{id}/mcp/{server}/connect
+func (c *Client) ConnectMCPServer(ctx context.Context, request OptMCPConnectRequest, params ConnectMCPServerParams) (*MCPServer, error) {
+	res, err := c.sendConnectMCPServer(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendConnectMCPServer(ctx context.Context, request OptMCPConnectRequest, params ConnectMCPServerParams) (res *MCPServer, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("connectMCPServer"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/mcp/{server}/connect"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ConnectMCPServerOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/mcp/"
+	{
+		// Encode "server" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "server",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Server))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/connect"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeConnectMCPServerRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeConnectMCPServerResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // CreateAttachment invokes createAttachment operation.
 //
 // A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
@@ -1484,6 +1673,135 @@ func (c *Client) sendCreateAttachmentListing(ctx context.Context, request *Creat
 
 	stage = "DecodeResponse"
 	result, err := decodeCreateAttachmentListingResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreateMCPServer invokes createMCPServer operation.
+//
+// Writes one global server declaration atomically and hot-reloads it. A project-declared entry of the
+// same name is refused with `409 mcp_managed` rather than shadowed. Errors: `400 invalid_body`,
+// `409 config_conflict` when the name exists unless `replace=true`, `409 mcp_managed`,
+// `503 config_unavailable`.
+//
+// POST /api/v1/workspaces/{id}/mcp
+func (c *Client) CreateMCPServer(ctx context.Context, request *MCPServerWriteRequest, params CreateMCPServerParams) (*MCPServerList, error) {
+	res, err := c.sendCreateMCPServer(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateMCPServer(ctx context.Context, request *MCPServerWriteRequest, params CreateMCPServerParams) (res *MCPServerList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("createMCPServer"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/mcp"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CreateMCPServerOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/mcp"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "replace" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "replace",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Replace.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateMCPServerRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCreateMCPServerResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -2203,6 +2521,129 @@ func (c *Client) sendDeleteCredential(ctx context.Context, params DeleteCredenti
 	return result, nil
 }
 
+// DeleteMCPServer invokes deleteMCPServer operation.
+//
+// Deletes the recorded enable of a project-declared server and its tool pins, returning it to
+// `needs_approval`. A globally configured server is managed by configuration rather than this route
+// and answers `409 mcp_managed`. Errors: `404 workspace_not_found`, `404 mcp_server_not_found`,
+// `409 mcp_managed`.
+//
+// DELETE /api/v1/workspaces/{id}/mcp/{server}
+func (c *Client) DeleteMCPServer(ctx context.Context, params DeleteMCPServerParams) error {
+	_, err := c.sendDeleteMCPServer(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteMCPServer(ctx context.Context, params DeleteMCPServerParams) (res *DeleteMCPServerNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deleteMCPServer"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/mcp/{server}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeleteMCPServerOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/mcp/"
+	{
+		// Encode "server" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "server",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Server))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeleteMCPServerResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // DeletePTY invokes deletePTY operation.
 //
 // Terminates the PTY's process group and ends any attached socket with close code `1000`. Errors:
@@ -2754,6 +3195,128 @@ func (c *Client) sendDeleteWorktree(ctx context.Context, params DeleteWorktreePa
 
 	stage = "DecodeResponse"
 	result, err := decodeDeleteWorktreeResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// DisconnectMCPServer invokes disconnectMCPServer operation.
+//
+// Disconnects the server and records its durable off switch until an explicit connect or a server
+// restart. It changes no configuration. Errors: `404 workspace_not_found`, `404 mcp_server_not_found`.
+//
+// POST /api/v1/workspaces/{id}/mcp/{server}/disconnect
+func (c *Client) DisconnectMCPServer(ctx context.Context, params DisconnectMCPServerParams) error {
+	_, err := c.sendDisconnectMCPServer(ctx, params)
+	return err
+}
+
+func (c *Client) sendDisconnectMCPServer(ctx context.Context, params DisconnectMCPServerParams) (res *DisconnectMCPServerNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("disconnectMCPServer"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/mcp/{server}/disconnect"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DisconnectMCPServerOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/mcp/"
+	{
+		// Encode "server" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "server",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Server))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/disconnect"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDisconnectMCPServerResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -4702,6 +5265,235 @@ func (c *Client) sendListJobs(ctx context.Context, params ListJobsParams) (res *
 	return result, nil
 }
 
+// ListMCPResources invokes listMCPResources operation.
+//
+// Returns the resources and resource templates a ready server exposes, capped at 200 entries. A server
+// that is not ready answers `409 mcp_server_not_ready`. Errors: `404 workspace_not_found`,
+// `404 mcp_server_not_found`, `409 mcp_server_not_ready`.
+//
+// GET /api/v1/workspaces/{id}/mcp/{server}/resources
+func (c *Client) ListMCPResources(ctx context.Context, params ListMCPResourcesParams) (*MCPResourceList, error) {
+	res, err := c.sendListMCPResources(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListMCPResources(ctx context.Context, params ListMCPResourcesParams) (res *MCPResourceList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listMCPResources"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/mcp/{server}/resources"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListMCPResourcesOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/mcp/"
+	{
+		// Encode "server" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "server",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Server))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/resources"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListMCPResourcesResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListMCPServers invokes listMCPServers operation.
+//
+// Returns every MCP server the workspace resolves, whether declared globally or by the project, in
+// name order. This is the MCP settings page's data source. A project-declared server starts
+// `needs_approval` and cannot run until it is enabled with the target hash the listing reports.
+// Credentials, header values, and environment values are never returned. Errors:
+// `404 workspace_not_found`.
+//
+// GET /api/v1/workspaces/{id}/mcp
+func (c *Client) ListMCPServers(ctx context.Context, params ListMCPServersParams) (*MCPServerList, error) {
+	res, err := c.sendListMCPServers(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListMCPServers(ctx context.Context, params ListMCPServersParams) (res *MCPServerList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listMCPServers"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/mcp"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListMCPServersOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/mcp"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListMCPServersResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListModels invokes listModels operation.
 //
 // Returns the models merged from the bundled models.dev snapshot, the effective configuration, and
@@ -6046,6 +6838,134 @@ func (c *Client) sendPutCredential(ctx context.Context, request *CredentialWrite
 
 	stage = "DecodeResponse"
 	result, err := decodePutCredentialResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ReadMCPResource invokes readMCPResource operation.
+//
+// Reads one resource the server lists. Text up to 50 KiB is returned inline; larger or binary content
+// is stored as an attachment and referenced by ID, so the value is never truncated silently. This is
+// the UI's read path; the model reaches the same data through the `mcp_read_resource` tool and its
+// per-server permission. Errors: `400 invalid_body`, `404 workspace_not_found`,
+// `404 mcp_server_not_found`, `409 mcp_server_not_ready`, `409 mcp_resource_not_found`.
+//
+// POST /api/v1/workspaces/{id}/mcp/{server}/resources/read
+func (c *Client) ReadMCPResource(ctx context.Context, request *MCPReadResourceRequest, params ReadMCPResourceParams) (*MCPResourceContents, error) {
+	res, err := c.sendReadMCPResource(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendReadMCPResource(ctx context.Context, request *MCPReadResourceRequest, params ReadMCPResourceParams) (res *MCPResourceContents, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("readMCPResource"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/mcp/{server}/resources/read"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ReadMCPResourceOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/mcp/"
+	{
+		// Encode "server" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "server",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Server))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/resources/read"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeReadMCPResourceRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeReadMCPResourceResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

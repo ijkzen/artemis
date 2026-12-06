@@ -57,6 +57,15 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/compact
 	CompactSession(ctx context.Context, params CompactSessionParams) (*Compaction, error)
+	// ConnectMCPServer implements connectMCPServer operation.
+	//
+	// Records the explicit enable of a `needs_approval` project server and connects it. `targetHash` must
+	// be the hash the listing reported; a mismatch is `409 mcp_target_changed`, so a stale page cannot
+	// approve a command the user never saw. Reconnecting a ready server re-lists its tools and resources.
+	// Errors: `404 workspace_not_found`, `404 mcp_server_not_found`, `409 mcp_target_changed`.
+	//
+	// POST /api/v1/workspaces/{id}/mcp/{server}/connect
+	ConnectMCPServer(ctx context.Context, req OptMCPConnectRequest, params ConnectMCPServerParams) (*MCPServer, error)
 	// CreateAttachment implements createAttachment operation.
 	//
 	// A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
@@ -79,6 +88,15 @@ type Handler interface {
 	//
 	// POST /api/v1/attachments/listing
 	CreateAttachmentListing(ctx context.Context, req *CreateAttachmentListingRequest) (*Attachment, error)
+	// CreateMCPServer implements createMCPServer operation.
+	//
+	// Writes one global server declaration atomically and hot-reloads it. A project-declared entry of the
+	// same name is refused with `409 mcp_managed` rather than shadowed. Errors: `400 invalid_body`,
+	// `409 config_conflict` when the name exists unless `replace=true`, `409 mcp_managed`,
+	// `503 config_unavailable`.
+	//
+	// POST /api/v1/workspaces/{id}/mcp
+	CreateMCPServer(ctx context.Context, req *MCPServerWriteRequest, params CreateMCPServerParams) (*MCPServerList, error)
 	// CreatePTY implements createPTY operation.
 	//
 	// Starts an interactive shell owned by the workspace, optionally associated with a session. The
@@ -156,6 +174,15 @@ type Handler interface {
 	//
 	// DELETE /api/v1/credentials/{scope}/{id}
 	DeleteCredential(ctx context.Context, params DeleteCredentialParams) error
+	// DeleteMCPServer implements deleteMCPServer operation.
+	//
+	// Deletes the recorded enable of a project-declared server and its tool pins, returning it to
+	// `needs_approval`. A globally configured server is managed by configuration rather than this route
+	// and answers `409 mcp_managed`. Errors: `404 workspace_not_found`, `404 mcp_server_not_found`,
+	// `409 mcp_managed`.
+	//
+	// DELETE /api/v1/workspaces/{id}/mcp/{server}
+	DeleteMCPServer(ctx context.Context, params DeleteMCPServerParams) error
 	// DeletePTY implements deletePTY operation.
 	//
 	// Terminates the PTY's process group and ends any attached socket with close code `1000`. Errors:
@@ -196,6 +223,13 @@ type Handler interface {
 	//
 	// DELETE /api/v1/worktrees/{id}
 	DeleteWorktree(ctx context.Context, params DeleteWorktreeParams) error
+	// DisconnectMCPServer implements disconnectMCPServer operation.
+	//
+	// Disconnects the server and records its durable off switch until an explicit connect or a server
+	// restart. It changes no configuration. Errors: `404 workspace_not_found`, `404 mcp_server_not_found`.
+	//
+	// POST /api/v1/workspaces/{id}/mcp/{server}/disconnect
+	DisconnectMCPServer(ctx context.Context, params DisconnectMCPServerParams) error
 	// ExportSession implements exportSession operation.
 	//
 	// Streams a versioned zip archive of an idle session and, by default, its descendant sessions. The
@@ -343,6 +377,24 @@ type Handler interface {
 	//
 	// GET /api/v1/sessions/{id}/jobs
 	ListJobs(ctx context.Context, params ListJobsParams) (*JobList, error)
+	// ListMCPResources implements listMCPResources operation.
+	//
+	// Returns the resources and resource templates a ready server exposes, capped at 200 entries. A server
+	// that is not ready answers `409 mcp_server_not_ready`. Errors: `404 workspace_not_found`,
+	// `404 mcp_server_not_found`, `409 mcp_server_not_ready`.
+	//
+	// GET /api/v1/workspaces/{id}/mcp/{server}/resources
+	ListMCPResources(ctx context.Context, params ListMCPResourcesParams) (*MCPResourceList, error)
+	// ListMCPServers implements listMCPServers operation.
+	//
+	// Returns every MCP server the workspace resolves, whether declared globally or by the project, in
+	// name order. This is the MCP settings page's data source. A project-declared server starts
+	// `needs_approval` and cannot run until it is enabled with the target hash the listing reports.
+	// Credentials, header values, and environment values are never returned. Errors:
+	// `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/mcp
+	ListMCPServers(ctx context.Context, params ListMCPServersParams) (*MCPServerList, error)
 	// ListModels implements listModels operation.
 	//
 	// Returns the models merged from the bundled models.dev snapshot, the effective configuration, and
@@ -442,6 +494,16 @@ type Handler interface {
 	//
 	// PUT /api/v1/credentials/{scope}/{id}
 	PutCredential(ctx context.Context, req *CredentialWriteRequest, params PutCredentialParams) error
+	// ReadMCPResource implements readMCPResource operation.
+	//
+	// Reads one resource the server lists. Text up to 50 KiB is returned inline; larger or binary content
+	// is stored as an attachment and referenced by ID, so the value is never truncated silently. This is
+	// the UI's read path; the model reaches the same data through the `mcp_read_resource` tool and its
+	// per-server permission. Errors: `400 invalid_body`, `404 workspace_not_found`,
+	// `404 mcp_server_not_found`, `409 mcp_server_not_ready`, `409 mcp_resource_not_found`.
+	//
+	// POST /api/v1/workspaces/{id}/mcp/{server}/resources/read
+	ReadMCPResource(ctx context.Context, req *MCPReadResourceRequest, params ReadMCPResourceParams) (*MCPResourceContents, error)
 	// ReloadConfig implements reloadConfig operation.
 	//
 	// Re-resolves the selected configuration without waiting for the watcher; the returned revision is

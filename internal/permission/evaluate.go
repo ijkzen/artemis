@@ -28,6 +28,16 @@ type Check struct {
 	// deterministic pattern. A dynamic shell path or an unanalyzable program
 	// uses it.
 	NoSavedPattern bool
+	// AskByDefault makes only a configured rule decide this check: the base
+	// layer's blanket allow does not apply. An MCP tool uses it, because every
+	// MCP call asks by default while a global or project rule may still allow
+	// or deny it.
+	AskByDefault bool
+	// IgnoreSaved excludes durable "always" rules from this check. A changed
+	// MCP tool definition uses it: the earlier approval covered a definition
+	// the server no longer advertises, so only a fresh reply can allow the
+	// call. A configured rule still decides as usual.
+	IgnoreSaved bool
 }
 
 func (c Check) candidates() []string {
@@ -96,7 +106,27 @@ func (e *Evaluator) Evaluate(action string, candidates []string, foldCase bool) 
 	if isPathAction(action) {
 		candidates = normalizePathCandidates(candidates, foldCase)
 	}
-	for _, layer := range e.layers {
+	return e.evaluateLayers(e.layers, action, candidates, foldCase, out)
+}
+
+// EvaluateCheck evaluates one check, honoring its AskByDefault flag. An
+// ask-by-default action skips the base layer, so only configured rules can
+// decide it: the built-in blanket allow never covers an MCP tool.
+func (e *Evaluator) EvaluateCheck(check Check) Evaluation {
+	action, candidates, foldCase := check.Action, check.candidates(), check.FoldCase
+	if !check.AskByDefault {
+		return e.Evaluate(action, candidates, foldCase)
+	}
+	if isPathAction(action) {
+		candidates = normalizePathCandidates(candidates, foldCase)
+	}
+	out := Evaluation{Effect: Ask, Reason: ReasonMCPTool}
+	return e.evaluateLayers(e.layers[1:], action, candidates, foldCase, out)
+}
+
+// evaluateLayers runs the last-match-wins pass over layers starting from out.
+func (e *Evaluator) evaluateLayers(layers [][]Rule, action string, candidates []string, foldCase bool, out Evaluation) Evaluation {
+	for _, layer := range layers {
 		for i := range layer {
 			rule := &layer[i]
 			if !rule.Matches(action, candidates, foldCase) {

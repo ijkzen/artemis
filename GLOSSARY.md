@@ -32,7 +32,8 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Compatibility directory**: A Claude or agents directory whose skills Artemis reads in place, without importing or modifying them.
 - **MCP server**: An external tool server, configured globally or per workspace, that Artemis connects to as a client and whose tools and resources it makes available to the model. A project-declared MCP server stays disabled until the user enables it.
 - **MCP tool name**: The model-visible, provider-safe name of a tool from an MCP server, formed from the server and tool names and used unchanged as its permission action.
-- **Tool definition pin**: The recorded hash of an MCP tool's name, description, and input schema. A change invalidates saved approvals for that tool until the user approves it again.
+- **Tool definition pin**: The recorded hash of an MCP tool's name, description, and input schema. A change invalidates saved approvals for that tool until the user approves it again. Pins are workspace-scoped and never exported or imported.
+- **MCP server enable**: The recorded decision that lets one project-declared MCP server run, carrying the hash of the command or URL the user was shown. Editing either changes the hash and returns the server to a pending state.
 - **MCP resource**: A named, URI-addressed item an MCP server exposes for reading; Artemis reads one only on an explicit request from the user or the model.
 - **Provider**: An external model service or local model server that Artemis reaches through a configured endpoint and one wire protocol. A provider owns credentials and supplies models.
 - **Wire protocol**: The request and response format a provider speaks: OpenAI-compatible chat, OpenAI Responses, or Anthropic Messages. A provider has one default protocol; a model may override it.

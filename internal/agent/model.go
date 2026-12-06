@@ -22,7 +22,7 @@ func (r *Runtime) outputBudget(execution *activeExecution, messages []provider.M
 	if limit <= 0 {
 		limit = defaultOutputLimit
 	}
-	estimated := r.estimateRequestTokens(messages) + estimateTextTokens(execution.system)
+	estimated := r.estimateRequestTokens(messages, execution.workspaceID) + estimateTextTokens(execution.system)
 	remaining := window - estimated - 1_024
 	if remaining < 1_024 {
 		remaining = 1_024

@@ -406,7 +406,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		// A failed compaction fails the turn rather than sending an over-budget
 		// request.
 		if !autoCompactionTried && text.Len() == 0 && len(calls) == 0 && len(reasoning) == 0 &&
-			r.estimateRequestTokens(attempt) >= r.contextCeiling(execution.contextWindow) {
+			r.estimateRequestTokens(attempt, workspaceID) >= r.contextCeiling(execution.contextWindow) {
 			autoCompactionTried = true
 			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, execution.contextWindow, protocol.CompactionTriggerAuto)
 			if ctx.Err() != nil {
@@ -438,7 +438,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			WorkspaceID:     workspaceID,
 			System:          execution.system,
 			Messages:        attempt,
-			Tools:           r.toolDefinitionsFor(execution.profile),
+			Tools:           r.toolDefinitionsFor(execution.profile, workspaceID),
 			MaxOutputTokens: r.outputBudget(execution, attempt),
 		})
 		if err == nil {

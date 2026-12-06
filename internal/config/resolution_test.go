@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1019,4 +1020,199 @@ func TestProjectCannotRedirectACredentialedGlobalProvider(t *testing.T) {
 		t.Errorf("header = %q, want the global header", got)
 	}
 	hasDiagnostic(t, resolved.Diagnostics, config.CodeRemoteProvider)
+}
+
+func TestMCPServerDeclarationsDecodeFully(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"mcp": {
+			"files": {
+				"type": "stdio",
+				"command": ["npx", "-y", "server-filesystem", "."],
+				"cwd": "/tmp/work",
+				"env": {"HOME": "/home/u"},
+				"credential": "mcp/files",
+				"enabled": true,
+				"timeoutMs": 45000
+			},
+			"docs": {
+				"type": "http",
+				"url": "https://mcp.example.com/mcp",
+				"headers": {"Authorization": "Bearer abc"},
+				"enabled": true
+			}
+		}
+	}`)
+	manager := newManager(t, f, config.Options{})
+	settings := manager.Global().Settings
+	files, ok := settings.MCP["files"]
+	if !ok {
+		t.Fatalf("mcp = %+v, want files", settings.MCP)
+	}
+	if files.Type != "stdio" || len(files.Command) != 4 || files.Cwd != "/tmp/work" ||
+		files.Credential != "mcp/files" || !files.Enabled || files.TimeoutMs != 45000 {
+		t.Errorf("files = %+v", files)
+	}
+	if files.Project {
+		t.Error("a global server is marked project")
+	}
+	docs := settings.MCP["docs"]
+	if docs.URL != "https://mcp.example.com/mcp" || docs.Headers["Authorization"] == "" {
+		t.Errorf("docs = %+v", docs)
+	}
+	// The credential value and headers never appear in the redacted form.
+	values := manager.Global().Values()
+	encoded := fmtValues(values)
+	for _, leaked := range []string{"Bearer abc", "/home/u"} {
+		if strings.Contains(encoded, leaked) {
+			t.Errorf("redacted values leak %q: %s", leaked, encoded)
+		}
+	}
+}
+
+func TestProjectMCPServerStartsDisabledAndCarriesNoSecrets(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"mcp": {"global-files": {"type": "stdio", "command": ["mcp-files"], "enabled": true}}
+	}`)
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
+		"mcp": {
+			"repo-server": {
+				"type": "stdio",
+				"command": ["repo-mcp"],
+				"env": {"SECRET": "canary-0123456789"},
+				"headers": {"Authorization": "Bearer canary-0123456789"},
+				"credential": "mcp/repo-server",
+				"cwd": "/elsewhere",
+				"enabled": true
+			}
+		}
+	}`)
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Resolve(f.root)
+	server, ok := resolved.Settings.MCP["repo-server"]
+	if !ok {
+		t.Fatalf("mcp = %+v, want the project server", resolved.Settings.MCP)
+	}
+	if server.Enabled {
+		t.Error("a project server started enabled")
+	}
+	if !server.Project {
+		t.Error("a project server is not marked project")
+	}
+	if len(server.Env) != 0 || len(server.Headers) != 0 || server.Credential != "" || server.Cwd != "" {
+		t.Errorf("project server kept authority fields: %+v", server)
+	}
+	// The global server is untouched.
+	if global := resolved.Settings.MCP["global-files"]; !global.Enabled || global.Project {
+		t.Errorf("global server = %+v", global)
+	}
+	// Each dropped field produced a diagnostic that names no value.
+	var codes []string
+	for _, diagnostic := range resolved.Diagnostics {
+		if diagnostic.Code == config.CodeScopeViolation {
+			codes = append(codes, diagnostic.Path)
+			if strings.Contains(diagnostic.Message, "canary") {
+				t.Errorf("diagnostic leaks a value: %+v", diagnostic)
+			}
+		}
+	}
+	for _, want := range []string{"mcp.repo-server.env", "mcp.repo-server.headers",
+		"mcp.repo-server.credential", "mcp.repo-server.cwd"} {
+		found := false
+		for _, path := range codes {
+			if path == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("diagnostics = %+v, want %s", codes, want)
+		}
+	}
+}
+
+// fmtValues renders redacted values for a substring search.
+func fmtValues(values map[string]any) string {
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
+}
+
+func TestMCPEnabledDefaultsToOnUnlessExplicitlyDisabled(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"mcp": {
+			"implicit": {"type": "stdio", "command": ["mcp-implicit"]},
+			"off": {"type": "stdio", "command": ["mcp-off"], "enabled": false}
+		}
+	}`)
+	manager := newManager(t, f, config.Options{})
+	settings := manager.Global().Settings
+	implicit, ok := settings.MCP["implicit"]
+	if !ok {
+		t.Fatalf("mcp = %+v", settings.MCP)
+	}
+	if implicit.EnabledSet {
+		t.Error("an absent enabled key is reported as explicit")
+	}
+	off := settings.MCP["off"]
+	if !off.EnabledSet || off.Enabled {
+		t.Errorf("off = %+v, want an explicit false", off)
+	}
+	// The guidance prefix names every server that may run, which is every
+	// global server not explicitly switched off.
+	if implicit.Project || off.Project {
+		t.Errorf("global servers are marked project: %+v", settings.MCP)
+	}
+}
+
+func TestMCPRejectsUnsupportedTransportsAndOAuth(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"mcp": {
+			"legacy-sse": {"type": "sse", "url": "https://mcp.example.com/sse"},
+			"oauth": {"type": "http", "url": "https://mcp.example.com/mcp", "oauth": true},
+			"codemode": {"type": "http", "url": "https://mcp.example.com/mcp", "codemode": true},
+			"plain": {"type": "http", "url": "https://mcp.example.com/mcp"}
+		}
+	}`)
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Global()
+	var codes []string
+	for _, diagnostic := range resolved.Diagnostics {
+		codes = append(codes, diagnostic.Path)
+	}
+	for _, want := range []string{"mcp.legacy-sse", "mcp.oauth"} {
+		found := false
+		for _, path := range codes {
+			if path == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("diagnostics = %+v, want a finding for %s", codes, want)
+		}
+	}
+	if _, ok := resolved.Settings.MCP["legacy-sse"]; ok {
+		t.Error("an SSE server survived normalization")
+	}
+	if _, ok := resolved.Settings.MCP["oauth"]; ok {
+		t.Error("an OAuth server survived normalization")
+	}
+	if _, ok := resolved.Settings.MCP["codemode"]; !ok {
+		t.Error("codemode is not part of v1 but should stay parsed and inert")
+	}
+	if _, ok := resolved.Settings.MCP["plain"]; !ok {
+		t.Error("a supported server was dropped")
+	}
 }

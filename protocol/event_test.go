@@ -268,6 +268,32 @@ func TestDecodeEventDataConversationEvents(t *testing.T) {
 			data:      `{}`,
 			want:      &protocol.ServerRestartedData{},
 		},
+		{
+			eventType: protocol.EventMCPStatus,
+			data:      `{"server":"docs","workspaceID":"ws_0192f3a0-7b1c-7d2e-8f3a-123456789abc","state":"ready","toolCount":2,"protocolVersion":"2026-07-28"}`,
+			want: &protocol.MCPStatusData{
+				Server:          "docs",
+				WorkspaceID:     "ws_0192f3a0-7b1c-7d2e-8f3a-123456789abc",
+				State:           "ready",
+				ToolCount:       2,
+				ProtocolVersion: "2026-07-28",
+			},
+		},
+		{
+			eventType: protocol.EventMCPToolsChanged,
+			data:      `{"server":"docs","added":["new_tool"],"removed":["old_tool"],"changed":["search"]}`,
+			want: &protocol.MCPToolsChangedData{
+				Server:  "docs",
+				Added:   []string{"new_tool"},
+				Removed: []string{"old_tool"},
+				Changed: []string{"search"},
+			},
+		},
+		{
+			eventType: protocol.EventMCPResourcesChanged,
+			data:      `{"server":"docs"}`,
+			want:      &protocol.MCPResourcesChangedData{Server: "docs"},
+		},
 	}
 	for _, tc := range tests {
 		got, err := protocol.DecodeEventData(tc.eventType, protocol.EventVersion1, []byte(tc.data))

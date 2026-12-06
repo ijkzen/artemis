@@ -130,6 +130,17 @@ const (
 	// transient: clients re-read GET /config rather than projecting it from
 	// the event.
 	EventConfigUpdated = "config.updated"
+
+	// EventMCPStatus reports one MCP server's connection state. It is
+	// transient: the client re-reads GET /workspaces/{id}/mcp rather than
+	// projecting it.
+	EventMCPStatus = "mcp.status"
+	// EventMCPToolsChanged reports that one MCP server's tool set changed. It
+	// is transient and names the added, removed, and changed tools.
+	EventMCPToolsChanged = "mcp.tools_changed"
+	// EventMCPResourcesChanged reports that one MCP server's resource list
+	// changed. It is transient.
+	EventMCPResourcesChanged = "mcp.resources_changed"
 )
 
 // EventVersion1 is the first shape version of every event type in protocol
@@ -624,6 +635,31 @@ type ConfigUpdatedData struct {
 	Diagnostics []ConfigDiagnosticData `json:"diagnostics,omitempty"`
 }
 
+// MCPStatusData is the payload of the transient mcp.status event. It carries
+// no credential, header, or environment value.
+type MCPStatusData struct {
+	Server          string `json:"server"`
+	WorkspaceID     string `json:"workspaceID"`
+	State           string `json:"state"`
+	Error           string `json:"error,omitempty"`
+	ToolCount       int64  `json:"toolCount"`
+	ProtocolVersion string `json:"protocolVersion,omitempty"`
+}
+
+// MCPToolsChangedData is the payload of the transient mcp.tools_changed event.
+type MCPToolsChangedData struct {
+	Server  string   `json:"server"`
+	Added   []string `json:"added,omitempty"`
+	Removed []string `json:"removed,omitempty"`
+	Changed []string `json:"changed,omitempty"`
+}
+
+// MCPResourcesChangedData is the payload of the transient mcp.resources_changed
+// event.
+type MCPResourcesChangedData struct {
+	Server string `json:"server"`
+}
+
 // JobUpdatedData is the payload of the transient session.job.updated event.
 // Output is not carried: clients read the job's bounded ring through the job
 // endpoint.
@@ -675,6 +711,9 @@ func (*PermissionCancelledData) eventData()    {}
 func (*ServerRestartedData) eventData()        {}
 func (*LogSyncedData) eventData()              {}
 func (*JobUpdatedData) eventData()             {}
+func (*MCPStatusData) eventData()              {}
+func (*MCPToolsChangedData) eventData()        {}
+func (*MCPResourcesChangedData) eventData()    {}
 func (*ConfigUpdatedData) eventData()          {}
 
 var (
@@ -727,6 +766,9 @@ var latestVersions = map[string]int64{
 	EventLogSynced:              EventVersion1,
 	EventJobUpdated:             EventVersion1,
 	EventConfigUpdated:          EventVersion1,
+	EventMCPStatus:              EventVersion1,
+	EventMCPToolsChanged:        EventVersion1,
+	EventMCPResourcesChanged:    EventVersion1,
 }
 
 // UnknownEventVersion reports whether eventType is known but version is not.
@@ -823,6 +865,12 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &JobUpdatedData{}
 	case EventConfigUpdated:
 		target = &ConfigUpdatedData{}
+	case EventMCPStatus:
+		target = &MCPStatusData{}
+	case EventMCPToolsChanged:
+		target = &MCPToolsChangedData{}
+	case EventMCPResourcesChanged:
+		target = &MCPResourcesChangedData{}
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnknownEventType, eventType)
 	}

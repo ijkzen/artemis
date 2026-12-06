@@ -285,10 +285,15 @@ func decodeMCP(value any, ctx *diagnosticContext) map[string]MCPServer {
 		server := MCPServer{ID: id}
 		server.Type, _ = asString(entry["type"])
 		server.URL, _ = asString(entry["url"])
+		server.Cwd, _ = asString(entry["cwd"])
 		server.Command = stringSlice(entry["command"])
 		server.Headers = stringMap(entry["headers"])
 		server.Env = stringMap(entry["env"])
-		server.Enabled, _ = asBool(entry["enabled"])
+		server.Credential, _ = asString(entry["credential"])
+		if enabled, ok := asBool(entry["enabled"]); ok {
+			server.Enabled, server.EnabledSet = enabled, true
+		}
+		server.Project, _ = entry[projectMarker].(bool)
 		server.TimeoutMs = integerField(entry, "timeoutMs", 0, joinPath("mcp", id), ctx)
 		out[id] = server
 	}

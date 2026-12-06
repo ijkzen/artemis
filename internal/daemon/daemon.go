@@ -23,6 +23,7 @@ import (
 	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/jobs"
+	"github.com/ijkzen/artemis/internal/mcp"
 	"github.com/ijkzen/artemis/internal/media"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
@@ -139,6 +140,7 @@ type Server struct {
 	catalog  *catalog.Service
 	jobs     *jobs.Manager
 	ptys     *pty.Manager
+	mcp      *mcp.Manager
 	token    *auth.LocalToken
 	identity *tlsutil.Identity
 	handler  http.Handler
@@ -452,6 +454,23 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		Publish: publish,
 		Timeout: opts.QuestionTimeout,
 	})
+	// The MCP manager owns every stdio and Streamable HTTP connection. It is
+	// created before the tool runtime so the runtime can advertise a
+	// workspace's ready MCP tools through the dynamic provider.
+	mcpManager := mcp.NewManager(mcp.ManagerOptions{
+		Store:  store,
+		Logger: logger,
+		ConnectOptions: mcp.ConnectOptions{
+			Logger: logger,
+		},
+		WorkspaceRoot: func(ctx context.Context, workspaceID string) (string, error) {
+			workspace, err := store.GetWorkspace(ctx, workspaceID)
+			if err != nil {
+				return "", err
+			}
+			return workspace.Root, nil
+		},
+	})
 	gate := permission.NewGate(permission.Options{
 		Config:  opts.Permissions,
 		Logger:  logger,
@@ -485,6 +504,27 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		TouchRules: func(ctx context.Context, ids []string) error {
 			return store.TouchSavedRules(ctx, ids)
 		},
+		// An "always" reply for an MCP tool re-pins its current definition, so
+		// a changed tool is approved for exactly what the server now
+		// advertises. The hook is per-workspace and per-tool: any other action
+		// is ignored.
+		OnAlways: func(ctx context.Context, workspaceID string, checks []permission.Check) {
+			if mcpManager == nil {
+				return
+			}
+			for _, check := range checks {
+				for _, item := range mcpManager.Tools(workspaceID) {
+					if item.Tool.ModelName != check.Action {
+						continue
+					}
+					if err := mcpManager.Approve(ctx, workspaceID, item.Server, item.Tool.Name); err != nil {
+						logger.Warn("daemon: re-pin an approved MCP tool",
+							"server", item.Server, "tool", item.Tool.Name, "error", err)
+					}
+					break
+				}
+			}
+		},
 	})
 	tools := tool.NewRuntime(tool.Options{
 		Gate:         gate,
@@ -494,6 +534,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		Jobs:         jobsManager,
 		Questions:    questions,
 		Todos:        store,
+		Dynamic:      mcpTools{manager: mcpManager, credentials: credentials},
 	})
 
 	agentOpts := opts.Agent
@@ -631,10 +672,15 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		capabilities = append(capabilities, protocol.CapabilityCredentials)
 	}
 	capabilities = append(capabilities, protocol.CapabilityConfig, protocol.CapabilityProviders, protocol.CapabilityModels)
-	generated, err := protocol.NewServer(NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
+	if mcpManager != nil {
+		capabilities = append(capabilities, protocol.CapabilityMCP)
+	}
+	handlerInstance := NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
 		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
 		WithQuestions(questions), WithWorktrees(worktrees), WithCredentials(credentials), WithConfig(configManager),
-		WithProviders(providers), WithModels(catalogService), WithCommands(CommandOptions{Contexts: turnContexts})))
+		WithProviders(providers), WithModels(catalogService), WithCommands(CommandOptions{Contexts: turnContexts}),
+		WithMCP(mcpManager), WithPublisher(publish))
+	generated, err := protocol.NewServer(handlerInstance)
 	if err != nil {
 		return nil, fmt.Errorf("daemon: build API handler: %w", err)
 	}
@@ -655,6 +701,10 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	if catalogService != nil {
 		catalogService.Start(rootCtx)
 	}
+	// Connect the configured MCP servers in the background: a slow or broken
+	// server must not delay the listener, and a global server connects
+	// automatically while a project server waits for an enable.
+	go connectMCPWorkspaces(rootCtx, store, handlerInstance, logger)
 	srv := &Server{
 		store:    store,
 		runtime:  runtime,
@@ -662,6 +712,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		catalog:  catalogService,
 		jobs:     jobsManager,
 		ptys:     ptyManager,
+		mcp:      mcpManager,
 		token:    token,
 		identity: identity,
 		handler:  handler,
@@ -785,6 +836,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 		if s.jobs != nil {
 			errs = append(errs, s.jobs.Shutdown(shutdownCtx))
+		}
+		if s.mcp != nil {
+			s.mcp.Close()
 		}
 		if s.config != nil {
 			s.config.Close()

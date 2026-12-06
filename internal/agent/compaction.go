@@ -132,8 +132,8 @@ func (r *Runtime) compact(ctx context.Context, sessionID string, target compacti
 	if snapshot.latest != nil {
 		previousBoundary = snapshot.latest.FirstKeptMessageID
 	}
-	before := r.estimateRequestTokens(r.requestFor(ctx, snapshot, carry, previousBoundary))
-	after := r.estimateRequestTokens(r.requestFor(ctx, snapshot, summary, firstKept.ID))
+	before := r.estimateRequestTokens(r.requestFor(ctx, snapshot, carry, previousBoundary), target.workspaceID)
+	after := r.estimateRequestTokens(r.requestFor(ctx, snapshot, summary, firstKept.ID), target.workspaceID)
 
 	record, err := r.store.AppendCompaction(ctx, sessionID, state.CompactionInput{
 		Agent:                      CompactionAgentID,
@@ -235,10 +235,11 @@ func (r *Runtime) loadConversation(ctx context.Context, sessionID string) (*conv
 	return &conversationSnapshot{messages: messages, exchanges: exchanges, latest: latest}, nil
 }
 
-// estimateRequestTokens estimates one provider request, including the
-// advertised tools.
-func (r *Runtime) estimateRequestTokens(messages []provider.Message) int64 {
-	return estimateMessagesTokens(messages) + estimateToolTokens(r.toolDefinitions())
+// estimateRequestTokens estimates one provider request, including the tools
+// advertised for the workspace. A workspace's MCP tools count, so a large MCP
+// catalog triggers compaction at the same real size the provider sees.
+func (r *Runtime) estimateRequestTokens(messages []provider.Message, workspaceID string) int64 {
+	return estimateMessagesTokens(messages) + estimateToolTokens(r.toolDefinitionsIn(workspaceID))
 }
 
 // contextCeiling is the estimated request size that triggers automatic

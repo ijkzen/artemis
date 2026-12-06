@@ -172,6 +172,16 @@ type Authorizer interface {
 	Authorize(ctx context.Context, req permission.Request) error
 }
 
+// DynamicTools supplies the workspace-scoped tool set that is not static: the
+// MCP client's tools and resource tools. It is asked per workspace, so a
+// server that becomes ready or failed changes the advertised set without a
+// restart. A nil provider advertises only the static tools.
+type DynamicTools interface {
+	// Tools returns the workspace's extra tools. They are advertised alongside
+	// the built-ins and dispatched through the same permission path.
+	Tools(workspaceID string) []Tool
+}
+
 // Options configures a runtime.
 type Options struct {
 	// Gate decides every call. A nil gate fails every call closed; there is
@@ -181,6 +191,9 @@ type Options struct {
 	Logger *slog.Logger
 	// Tools are the available tools. Nil installs the built-in set.
 	Tools []Tool
+	// Dynamic supplies workspace-scoped tools such as the MCP client's. Nil
+	// advertises only the static set.
+	Dynamic DynamicTools
 	// Attachments stores media a tool produces. Nil makes media reads fail
 	// closed.
 	Attachments AttachmentStore
@@ -200,9 +213,11 @@ type Options struct {
 
 // Runtime executes tool calls.
 type Runtime struct {
-	tools map[string]Tool
-	// definitions is the sorted advertised set.
+	// builtins are the static tools keyed by name.
+	builtins map[string]Tool
+	// definitions is the sorted advertised static set.
 	definitions []provider.ToolDefinition
+	dynamic     DynamicTools
 	gate        Authorizer
 	log         *slog.Logger
 	tracker     *Tracker
@@ -224,7 +239,7 @@ func NewRuntime(opts Options) *Runtime {
 		opts.Tools = Builtins()
 	}
 	runtime := &Runtime{
-		tools:       make(map[string]Tool, len(opts.Tools)),
+		builtins:    make(map[string]Tool, len(opts.Tools)),
 		gate:        opts.Gate,
 		log:         opts.Logger,
 		tracker:     NewTracker(),
@@ -235,25 +250,32 @@ func NewRuntime(opts Options) *Runtime {
 		jobs:        opts.Jobs,
 		questions:   opts.Questions,
 		todos:       opts.Todos,
+		dynamic:     opts.Dynamic,
 	}
 	for _, tool := range opts.Tools {
-		runtime.tools[tool.Name()] = tool
+		runtime.builtins[tool.Name()] = tool
 	}
-	names := make([]string, 0, len(runtime.tools))
-	for name := range runtime.tools {
+	runtime.definitions = definitionsOf(runtime.builtins)
+	return runtime
+}
+
+// definitionsOf renders a tool map as the sorted advertised set.
+func definitionsOf(tools map[string]Tool) []provider.ToolDefinition {
+	names := make([]string, 0, len(tools))
+	for name := range tools {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	runtime.definitions = make([]provider.ToolDefinition, 0, len(names))
+	definitions := make([]provider.ToolDefinition, 0, len(names))
 	for _, name := range names {
-		tool := runtime.tools[name]
-		runtime.definitions = append(runtime.definitions, provider.ToolDefinition{
+		tool := tools[name]
+		definitions = append(definitions, provider.ToolDefinition{
 			Name:        name,
 			Description: tool.Description(),
 			InputSchema: tool.InputSchema(),
 		})
 	}
-	return runtime
+	return definitions
 }
 
 // Builtins returns the built-in tool set.
@@ -261,9 +283,67 @@ func Builtins() []Tool {
 	return []Tool{&Read{}, &Write{}, &Edit{}, &Shell{}, &Question{}, &Todo{}, &Subagent{}, &Skill{}}
 }
 
-// Definitions returns the advertised tool definitions, sorted by name.
+// Definitions returns the advertised static tool definitions, sorted by name.
 func (r *Runtime) Definitions() []provider.ToolDefinition {
 	return append([]provider.ToolDefinition(nil), r.definitions...)
+}
+
+// DefinitionsFor returns the advertised tools of one workspace: the static set
+// plus whatever dynamic tools the provider supplies. It is what a turn's
+// provider request carries, so a tool of a failed server is never advertised.
+func (r *Runtime) DefinitionsFor(workspaceID string) []provider.ToolDefinition {
+	static := r.Definitions()
+	if r.dynamic == nil {
+		return static
+	}
+	extra := r.dynamic.Tools(workspaceID)
+	if len(extra) == 0 {
+		return static
+	}
+	byName := make(map[string]Tool, len(static)+len(extra))
+	for _, name := range sortedNames(static) {
+		if tool, ok := r.builtins[name]; ok {
+			byName[name] = tool
+		}
+	}
+	for _, tool := range extra {
+		if tool == nil || tool.Name() == "" {
+			continue
+		}
+		// A static tool always wins a name conflict: an MCP server cannot
+		// shadow read, shell, or another built-in.
+		if _, exists := byName[tool.Name()]; exists {
+			continue
+		}
+		byName[tool.Name()] = tool
+	}
+	return definitionsOf(byName)
+}
+
+// sortedNames returns the definition names in order.
+func sortedNames(definitions []provider.ToolDefinition) []string {
+	names := make([]string, len(definitions))
+	for i, definition := range definitions {
+		names[i] = definition.Name
+	}
+	return names
+}
+
+// resolve returns the tool for one call: a static tool first, then the
+// workspace's dynamic set.
+func (r *Runtime) resolve(workspaceID, name string) Tool {
+	if tool, ok := r.builtins[name]; ok {
+		return tool
+	}
+	if r.dynamic == nil {
+		return nil
+	}
+	for _, tool := range r.dynamic.Tools(workspaceID) {
+		if tool != nil && tool.Name() == name {
+			return tool
+		}
+	}
+	return nil
 }
 
 // Tracker returns the runtime's read tracker.
@@ -275,7 +355,7 @@ func (r *Runtime) Tracker() *Tracker {
 // A nil failure means the call succeeded. Execute never panics on bad model
 // input.
 func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *Failure) {
-	tool := r.tools[call.Name]
+	tool := r.resolve(env.WorkspaceID, call.Name)
 	if tool == nil {
 		return nil, newFailure("unknown_tool", fmt.Sprintf("Unknown tool: %s", call.Name))
 	}

@@ -77,6 +77,18 @@ func (UnimplementedHandler) CompactSession(ctx context.Context, params CompactSe
 	return r, ht.ErrNotImplemented
 }
 
+// ConnectMCPServer implements connectMCPServer operation.
+//
+// Records the explicit enable of a `needs_approval` project server and connects it. `targetHash` must
+// be the hash the listing reported; a mismatch is `409 mcp_target_changed`, so a stale page cannot
+// approve a command the user never saw. Reconnecting a ready server re-lists its tools and resources.
+// Errors: `404 workspace_not_found`, `404 mcp_server_not_found`, `409 mcp_target_changed`.
+//
+// POST /api/v1/workspaces/{id}/mcp/{server}/connect
+func (UnimplementedHandler) ConnectMCPServer(ctx context.Context, req OptMCPConnectRequest, params ConnectMCPServerParams) (r *MCPServer, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // CreateAttachment implements createAttachment operation.
 //
 // A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
@@ -102,6 +114,18 @@ func (UnimplementedHandler) CreateAttachment(ctx context.Context, req *CreateAtt
 //
 // POST /api/v1/attachments/listing
 func (UnimplementedHandler) CreateAttachmentListing(ctx context.Context, req *CreateAttachmentListingRequest) (r *Attachment, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// CreateMCPServer implements createMCPServer operation.
+//
+// Writes one global server declaration atomically and hot-reloads it. A project-declared entry of the
+// same name is refused with `409 mcp_managed` rather than shadowed. Errors: `400 invalid_body`,
+// `409 config_conflict` when the name exists unless `replace=true`, `409 mcp_managed`,
+// `503 config_unavailable`.
+//
+// POST /api/v1/workspaces/{id}/mcp
+func (UnimplementedHandler) CreateMCPServer(ctx context.Context, req *MCPServerWriteRequest, params CreateMCPServerParams) (r *MCPServerList, _ error) {
 	return r, ht.ErrNotImplemented
 }
 
@@ -203,6 +227,18 @@ func (UnimplementedHandler) DeleteCredential(ctx context.Context, params DeleteC
 	return ht.ErrNotImplemented
 }
 
+// DeleteMCPServer implements deleteMCPServer operation.
+//
+// Deletes the recorded enable of a project-declared server and its tool pins, returning it to
+// `needs_approval`. A globally configured server is managed by configuration rather than this route
+// and answers `409 mcp_managed`. Errors: `404 workspace_not_found`, `404 mcp_server_not_found`,
+// `409 mcp_managed`.
+//
+// DELETE /api/v1/workspaces/{id}/mcp/{server}
+func (UnimplementedHandler) DeleteMCPServer(ctx context.Context, params DeleteMCPServerParams) error {
+	return ht.ErrNotImplemented
+}
+
 // DeletePTY implements deletePTY operation.
 //
 // Terminates the PTY's process group and ends any attached socket with close code `1000`. Errors:
@@ -255,6 +291,16 @@ func (UnimplementedHandler) DeleteWorkspace(ctx context.Context, params DeleteWo
 //
 // DELETE /api/v1/worktrees/{id}
 func (UnimplementedHandler) DeleteWorktree(ctx context.Context, params DeleteWorktreeParams) error {
+	return ht.ErrNotImplemented
+}
+
+// DisconnectMCPServer implements disconnectMCPServer operation.
+//
+// Disconnects the server and records its durable off switch until an explicit connect or a server
+// restart. It changes no configuration. Errors: `404 workspace_not_found`, `404 mcp_server_not_found`.
+//
+// POST /api/v1/workspaces/{id}/mcp/{server}/disconnect
+func (UnimplementedHandler) DisconnectMCPServer(ctx context.Context, params DisconnectMCPServerParams) error {
 	return ht.ErrNotImplemented
 }
 
@@ -456,6 +502,30 @@ func (UnimplementedHandler) ListJobs(ctx context.Context, params ListJobsParams)
 	return r, ht.ErrNotImplemented
 }
 
+// ListMCPResources implements listMCPResources operation.
+//
+// Returns the resources and resource templates a ready server exposes, capped at 200 entries. A server
+// that is not ready answers `409 mcp_server_not_ready`. Errors: `404 workspace_not_found`,
+// `404 mcp_server_not_found`, `409 mcp_server_not_ready`.
+//
+// GET /api/v1/workspaces/{id}/mcp/{server}/resources
+func (UnimplementedHandler) ListMCPResources(ctx context.Context, params ListMCPResourcesParams) (r *MCPResourceList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// ListMCPServers implements listMCPServers operation.
+//
+// Returns every MCP server the workspace resolves, whether declared globally or by the project, in
+// name order. This is the MCP settings page's data source. A project-declared server starts
+// `needs_approval` and cannot run until it is enabled with the target hash the listing reports.
+// Credentials, header values, and environment values are never returned. Errors:
+// `404 workspace_not_found`.
+//
+// GET /api/v1/workspaces/{id}/mcp
+func (UnimplementedHandler) ListMCPServers(ctx context.Context, params ListMCPServersParams) (r *MCPServerList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ListModels implements listModels operation.
 //
 // Returns the models merged from the bundled models.dev snapshot, the effective configuration, and
@@ -589,6 +659,19 @@ func (UnimplementedHandler) PatchConfig(ctx context.Context, req *ConfigPatch) (
 // PUT /api/v1/credentials/{scope}/{id}
 func (UnimplementedHandler) PutCredential(ctx context.Context, req *CredentialWriteRequest, params PutCredentialParams) error {
 	return ht.ErrNotImplemented
+}
+
+// ReadMCPResource implements readMCPResource operation.
+//
+// Reads one resource the server lists. Text up to 50 KiB is returned inline; larger or binary content
+// is stored as an attachment and referenced by ID, so the value is never truncated silently. This is
+// the UI's read path; the model reaches the same data through the `mcp_read_resource` tool and its
+// per-server permission. Errors: `400 invalid_body`, `404 workspace_not_found`,
+// `404 mcp_server_not_found`, `409 mcp_server_not_ready`, `409 mcp_resource_not_found`.
+//
+// POST /api/v1/workspaces/{id}/mcp/{server}/resources/read
+func (UnimplementedHandler) ReadMCPResource(ctx context.Context, req *MCPReadResourceRequest, params ReadMCPResourceParams) (r *MCPResourceContents, _ error) {
+	return r, ht.ErrNotImplemented
 }
 
 // ReloadConfig implements reloadConfig operation.
