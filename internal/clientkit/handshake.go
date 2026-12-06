@@ -23,9 +23,10 @@ const maxMetaBytes = 1 << 20
 // payload limit, so a focused session at its documented message bound fits.
 const maxJSONBodyBytes = 4 << 20
 
-// requestTimeout bounds every non-stream request. The server cuts requests at
-// 30 seconds; a client that waits longer waits on a dead peer.
-const requestTimeout = 30 * time.Second
+// DefaultRequestTimeout bounds every non-stream request, including the /meta
+// handshake: the server cuts requests at 30 seconds, and a client that waits
+// longer waits on a dead peer.
+const DefaultRequestTimeout = 30 * time.Second
 
 // IncompatibleError reports that the server speaks a different protocol major,
 // requires a newer client, or reported metadata the client cannot act on.
@@ -60,9 +61,12 @@ func (e *MissingCapabilityError) Error() string {
 var ErrCapabilityAbsent = fmt.Errorf("clientkit: the server does not advertise this capability")
 
 // fetchMeta performs the unauthenticated GET /meta with the connection's
-// client.
+// client. The handshake is bounded like every non-stream request, so a peer
+// that black-holes it cannot hold the machine in connecting.
 func (c *Connection) fetchMeta(ctx context.Context) (*protocol.Meta, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/meta", nil)
+	reqCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, c.base+"/meta", nil)
 	if err != nil {
 		return nil, fmt.Errorf("clientkit: build handshake request: %w", err)
 	}
@@ -227,7 +231,7 @@ func (c *Connection) fetchPermissions(ctx context.Context, id protocol.ID) (*pro
 
 // getJSON issues an authenticated GET and decodes the JSON body.
 func (c *Connection) getJSON(ctx context.Context, path string, into any) error {
-	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	reqCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, c.base+path, nil)
 	if err != nil {

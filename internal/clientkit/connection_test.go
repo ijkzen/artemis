@@ -288,6 +288,16 @@ func (f *fakeConnServer) dropFeeds() {
 	}
 }
 
+// dropLogs ends every attached session log.
+func (f *fakeConnServer) dropLogs() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for log := range f.logs {
+		close(log)
+		delete(f.logs, log)
+	}
+}
+
 func (f *fakeConnServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	f.mu.Lock()
@@ -1194,4 +1204,168 @@ func TestConnectionCapabilityGate(t *testing.T) {
 	if !called {
 		t.Error("the gated call did not run although the capability is advertised")
 	}
+}
+
+// TestConnectionSuccessClearsThePendingRetry: a Connect during a pending
+// retry fires at once, and once it succeeds the old retry tick must not fire
+// a second attempt while the connection is live.
+func TestConnectionSuccessClearsThePendingRetry(t *testing.T) {
+	t.Parallel()
+
+	const base = 2 * time.Second
+	fake := newFakeConnServer()
+	// The first attempt fails on its workspace list.
+	fake.failAuth(1, http.StatusServiceUnavailable, "/api/v1/workspaces")
+	conn, hooks, _ := newConn(t, fake, func(cfg *clientkit.ConnectionConfig) {
+		cfg.BackoffBase = base
+		cfg.BackoffMax = 30 * time.Second
+	})
+	_ = conn.Connect()
+	awaitState(t, &hooks.states, clientkit.StateServerOffline)
+
+	// Connect again while the retry is pending: it fires at once, and this
+	// time it succeeds.
+	_ = conn.Connect()
+	awaitOccurrence(t, &hooks.states, clientkit.StateLive, 1)
+
+	// The stale tick from the first failure would land within the base
+	// delay; give it every chance and require silence.
+	time.Sleep(2500 * time.Millisecond)
+	if got := fake.hits("/meta"); got != 2 {
+		t.Errorf("/meta attempted %d times, want 2: a stale retry tick must not reconnect a live connection", got)
+	}
+	if state := conn.State(); state != clientkit.StateLive {
+		t.Errorf("state = %s, want live", state)
+	}
+}
+
+// TestConnectionTerminalParkClearsThePendingRetry: once an attempt parks the
+// connection in a terminal state, the previous failure's retry tick must not
+// start a new attempt on its own.
+func TestConnectionTerminalParkClearsThePendingRetry(t *testing.T) {
+	t.Parallel()
+
+	const base = 2 * time.Second
+	fake := newFakeConnServer()
+	// The first attempt fails transiently.
+	fake.failAuth(1, http.StatusServiceUnavailable, "/api/v1/workspaces")
+	conn, hooks, _ := newConn(t, fake, func(cfg *clientkit.ConnectionConfig) {
+		cfg.BackoffBase = base
+		cfg.BackoffMax = 30 * time.Second
+	})
+	_ = conn.Connect()
+	awaitState(t, &hooks.states, clientkit.StateServerOffline)
+
+	// The next Connect is refused terminally.
+	fake.failAuth(1, http.StatusUnauthorized, "/api/v1/workspaces")
+	_ = conn.Connect()
+	awaitState(t, &hooks.states, clientkit.StateUnauthorized)
+
+	time.Sleep(2500 * time.Millisecond)
+	if got := fake.hits("/meta"); got != 2 {
+		t.Errorf("/meta attempted %d times, want 2: a parked connection must not retry on a stale tick", got)
+	}
+	if state := conn.State(); state != clientkit.StateUnauthorized {
+		t.Errorf("state = %s, want unauthorized", state)
+	}
+}
+
+// TestConnectionLiveTerminalFailureParksTheConnection: a feed reattach that
+// is refused terminally while the connection is up parks the whole
+// connection and is not retried again.
+func TestConnectionLiveTerminalFeedFailureParksTheConnection(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeConnServer()
+	conn, hooks, _ := newConn(t, fake, nil)
+	mustConnect(t, conn, hooks, watchSession)
+
+	// The feed drops; every reattach is refused with 401.
+	fake.failAuth(1<<20, http.StatusUnauthorized, "/api/v1/events")
+	fake.dropFeeds()
+
+	last := awaitState(t, &hooks.states, clientkit.StateUnauthorized)
+	var api *clientkit.APIError
+	if !errors.As(last.err, &api) || api.Status != http.StatusUnauthorized {
+		t.Fatalf("terminal error = %v, want the 401 APIError", last.err)
+	}
+	if state := conn.State(); state != clientkit.StateUnauthorized {
+		t.Errorf("state = %s, want unauthorized", state)
+	}
+
+	// A terminal stream failure is never retried: the event endpoint stays
+	// quiet.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	hits := fake.hits("/api/v1/events")
+	for time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		if got := fake.hits("/api/v1/events"); got != hits {
+			t.Fatalf("/api/v1/events attempted %d times after parking, want %d", got, hits)
+		}
+	}
+}
+
+// TestConnectionLiveTerminalSessionFailureParksTheConnection: a ledger
+// resync that is refused terminally while the connection is up parks the
+// connection.
+func TestConnectionLiveTerminalSessionFailureParksTheConnection(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeConnServer()
+	conn, hooks, _ := newConn(t, fake, nil)
+	mustConnect(t, conn, hooks, watchSession)
+
+	// The ledger drops; its resync sync read is refused with 401 forever.
+	fake.failAuth(1<<20, http.StatusUnauthorized, "/sync")
+	fake.dropLogs()
+
+	last := awaitState(t, &hooks.states, clientkit.StateUnauthorized)
+	var api *clientkit.APIError
+	if !errors.As(last.err, &api) || api.Status != http.StatusUnauthorized {
+		t.Fatalf("terminal error = %v, want the 401 APIError", last.err)
+	}
+	if state := conn.State(); state != clientkit.StateUnauthorized {
+		t.Errorf("state = %s, want unauthorized", state)
+	}
+}
+
+// TestConnectionMetaBlackHoleDoesNotStallTheMachine: a /meta that never
+// answers cannot hold the machine in connecting forever; the request timeout
+// ends it and the machine keeps cycling.
+func TestConnectionMetaBlackHoleDoesNotStallTheMachine(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeConnServer()
+	blocked := make(chan struct{})
+	t.Cleanup(func() { close(blocked) })
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/meta" {
+			<-blocked // a black-holed peer: the request never answers
+			return
+		}
+		fake.ServeHTTP(w, r)
+	})
+
+	hooks := newConnHooks()
+	cfg := clientkit.ConnectionConfig{
+		Endpoint:       "http://artemis.invalid",
+		Pin:            connPin,
+		Tokens:         clientkit.StaticToken("test-token"),
+		Transport:      clientkit.NewHandlerTransport(handler),
+		RequestTimeout: 50 * time.Millisecond,
+		BackoffBase:    20 * time.Millisecond,
+		BackoffMax:     100 * time.Millisecond,
+		Hooks:          hooks.hookSet(),
+	}
+	conn, err := clientkit.NewConnection(cfg)
+	if err != nil {
+		t.Fatalf("NewConnection: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	_ = conn.Connect()
+
+	awaitState(t, &hooks.states, clientkit.StateUnreachable)
+	// The machine keeps cycling instead of waiting on a dead peer forever:
+	// another attempt starts after the first one timed out.
+	awaitOccurrence(t, &hooks.states, clientkit.StateConnecting, 2)
 }

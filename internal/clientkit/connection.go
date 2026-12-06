@@ -146,6 +146,9 @@ type ConnectionConfig struct {
 	// HeartbeatTimeout fails a stream that sends nothing for this long. Zero
 	// uses the documented 45 seconds.
 	HeartbeatTimeout time.Duration
+	// RequestTimeout bounds every non-stream request, including the /meta
+	// handshake. Zero uses the documented 30 seconds.
+	RequestTimeout time.Duration
 	// Classify, when set, maps a transport failure to a State before the
 	// built-in classification runs. The relay link uses it to report
 	// relay_denied for a refused ticket. Returning false falls through.
@@ -168,15 +171,16 @@ type ConnectionConfig struct {
 type Connection struct {
 	cfg ConnectionConfig
 
-	base          string
-	direct        bool
-	client        *http.Client
-	clientVersion string
-	heartbeat     time.Duration
-	backoffBase   time.Duration
-	backoffMax    time.Duration
-	liveReset     time.Duration
-	schedule      *Backoff
+	base           string
+	direct         bool
+	client         *http.Client
+	clientVersion  string
+	heartbeat      time.Duration
+	requestTimeout time.Duration
+	backoffBase    time.Duration
+	backoffMax     time.Duration
+	liveReset      time.Duration
+	schedule       *Backoff
 
 	mu            sync.Mutex
 	state         State
@@ -311,6 +315,10 @@ func NewConnection(cfg ConnectionConfig) (*Connection, error) {
 	if heartbeat <= 0 {
 		heartbeat = DefaultHeartbeatTimeout
 	}
+	requestTimeout := cfg.RequestTimeout
+	if requestTimeout <= 0 {
+		requestTimeout = DefaultRequestTimeout
+	}
 	if cfg.Link == "" {
 		cfg.Link = protocol.ServerLinkKindDirect
 	}
@@ -326,20 +334,21 @@ func NewConnection(cfg ConnectionConfig) (*Connection, error) {
 		},
 	}
 	return &Connection{
-		cfg:           cfg,
-		base:          endpoint,
-		direct:        direct,
-		client:        client,
-		clientVersion: clientVersion,
-		heartbeat:     heartbeat,
-		backoffBase:   backoffBase,
-		backoffMax:    backoffMax,
-		liveReset:     liveReset,
-		schedule:      NewBackoff(backoffBase, backoffMax),
-		state:         StateDisconnected,
-		watchers:      map[protocol.ID]*sessionWatch{},
-		cmds:          make(chan connCmd, maxCommands),
-		outcomes:      make(chan connOutcome, maxCommands),
+		cfg:            cfg,
+		base:           endpoint,
+		direct:         direct,
+		client:         client,
+		clientVersion:  clientVersion,
+		heartbeat:      heartbeat,
+		requestTimeout: requestTimeout,
+		backoffBase:    backoffBase,
+		backoffMax:     backoffMax,
+		liveReset:      liveReset,
+		schedule:       NewBackoff(backoffBase, backoffMax),
+		state:          StateDisconnected,
+		watchers:       map[protocol.ID]*sessionWatch{},
+		cmds:           make(chan connCmd, maxCommands),
+		outcomes:       make(chan connOutcome, maxCommands),
 	}, nil
 }
 
@@ -559,14 +568,26 @@ func (c *Connection) focusList() []protocol.ID {
 	return append([]protocol.ID(nil), c.focus...)
 }
 
-// beginEpoch starts the lifetime that owns one attempt and its streams.
-// Cancelling it ends every stream it created.
+// beginEpoch starts the lifetime that owns one attempt and its streams, and
+// ends any lifetime still running: its streams stop at once, so two
+// lifetimes never deliver at the same time. Cancelling the returned context
+// ends every stream it created.
 func (c *Connection) beginEpoch() (context.Context, uint64) {
-	ctx, cancel := context.WithCancel(context.Background())
+	c.mu.Lock()
+	cancel := c.epochCancel
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	// The previous lifetime's bookkeeping goes with it; its goroutines end
+	// by their own cancelled contexts and deliver nothing further.
+	c.clearStreams()
+
+	ctx, cancelNew := context.WithCancel(context.Background())
 	c.mu.Lock()
 	c.gen++
 	gen := c.gen
-	c.epochCancel = cancel
+	c.epochCancel = cancelNew
 	c.epochCtx = ctx
 	c.mu.Unlock()
 	return ctx, gen
@@ -643,6 +664,13 @@ func (c *Connection) run() {
 	for {
 		if attemptNow {
 			attemptNow = false
+			// This attempt supersedes whatever retry was pending: a success
+			// or a terminal park must not leave a stale tick behind, and a
+			// tick must never outlive the failure it was scheduled for.
+			if pending {
+				stopTimer(timer)
+				pending = false
+			}
 			if res := c.runAttempt(); res.retried {
 				pending = true
 				timer.Reset(res.delay)
@@ -700,10 +728,20 @@ func (c *Connection) run() {
 			if oc.gen != c.currentGen() {
 				continue // a stream of an ended lifetime
 			}
-			c.absorb(oc)
+			// A stream that failed terminally while the connection was up
+			// parks the whole connection; no other stream retries for it.
+			if fail := c.absorb(oc); fail != nil && fail.terminal {
+				c.cancelEpoch()
+				c.clearStreams()
+				c.set(fail.state, fail.err)
+			}
 		case <-timer.C:
 			pending = false
-			if c.State() != StateSuspended {
+			// A stale tick must not start an attempt while the machine is
+			// being established, running, or parked.
+			switch c.State() {
+			case StateConnecting, StateAuthenticating, StateSyncing, StateLive, StateDegraded, StateSuspended:
+			default:
 				attemptNow = true
 			}
 		}
@@ -1148,7 +1186,7 @@ func (c *Connection) runFeed(gen uint64, epochCtx context.Context, backoff *Back
 				_ = stream.Close()
 				return
 			}
-			c.deliverFeedEvent(epochCtx, envelope, hook)
+			c.deliverFeedEvent(gen, epochCtx, envelope, hook)
 		}
 	}
 }
@@ -1156,10 +1194,11 @@ func (c *Connection) runFeed(gen uint64, epochCtx context.Context, backoff *Back
 // deliverFeedEvent buffers the event while the initial sync runs, or delivers
 // it live. The decision and the buffer append happen under one lock, so an
 // event is either in the buffer the owner flushes or delivered live — never
-// lost between the two.
-func (c *Connection) deliverFeedEvent(epochCtx context.Context, envelope protocol.EventEnvelope, hook func(context.Context, protocol.EventEnvelope)) {
+// lost between the two. An event from an ended lifetime does neither.
+func (c *Connection) deliverFeedEvent(gen uint64, epochCtx context.Context, envelope protocol.EventEnvelope, hook func(context.Context, protocol.EventEnvelope)) {
 	c.mu.Lock()
-	buffering := c.feedBuffering
+	stale := gen != c.gen
+	buffering := !stale && c.feedBuffering
 	if buffering {
 		if len(c.feedBuf) >= DefaultFastPathBuffer {
 			copy(c.feedBuf, c.feedBuf[1:])
@@ -1169,7 +1208,7 @@ func (c *Connection) deliverFeedEvent(epochCtx context.Context, envelope protoco
 		}
 	}
 	c.mu.Unlock()
-	if !buffering && hook != nil {
+	if !stale && !buffering && hook != nil {
 		hook(epochCtx, envelope)
 	}
 }
@@ -1214,11 +1253,18 @@ func (c *Connection) watchSession(gen uint64, watchCtx context.Context, id proto
 			if err != nil {
 				return nil, err
 			}
+			if ctx.Err() != nil {
+				// The lifetime ended while the read was in flight; nothing
+				// of it may reach the hooks.
+				return nil, ctx.Err()
+			}
 			if hooks.OnSync != nil {
 				hooks.OnSync(ctx, sync)
 			}
-			// Pending permission requests are memory-only, so they are
-			// refetched with every sync read.
+			// Pending permission requests are part of the sync snapshot the
+			// spec defines — session, inbox, pending permissions, pending
+			// questions, and watermark — but the wire carries them on their
+			// own endpoint, so every sync read refetches them.
 			permissions, err := c.fetchPermissions(ctx, id)
 			if err != nil {
 				return nil, err
@@ -1245,6 +1291,11 @@ func (c *Connection) watchSession(gen uint64, watchCtx context.Context, id proto
 			endErr = err
 			break
 		}
+		if !c.isCurrent(gen) {
+			// The lifetime ended; stop following so a replaced session's
+			// ledger never delivers again.
+			break
+		}
 		if !attached {
 			attached = true
 			c.outcomes <- connOutcome{kind: outcomeSessionAttached, gen: gen, id: id}
@@ -1256,6 +1307,13 @@ func (c *Connection) watchSession(gen uint64, watchCtx context.Context, id proto
 	if endErr != nil && watchCtx.Err() == nil {
 		c.outcomes <- connOutcome{kind: outcomeSessionEnded, gen: gen, id: id, err: endErr}
 	}
+}
+
+// isCurrent reports whether gen is the running lifetime's generation.
+func (c *Connection) isCurrent(gen uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return gen == c.gen
 }
 
 // stopTimer stops a timer and drains a pending tick.
