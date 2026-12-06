@@ -1,11 +1,9 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -17,7 +15,6 @@ import (
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/mcp"
-	"github.com/ijkzen/artemis/internal/media"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tool"
 	"github.com/ijkzen/artemis/protocol"
@@ -308,60 +305,25 @@ func (h *Handler) ReadMCPResource(ctx context.Context, req *protocol.MCPReadReso
 		}
 		return nil, mcpError(err)
 	}
-	// Session ownership is workspace-derived: a resource read is not bound to
-	// a session, so larger or binary content is stored as a workspace-scoped
-	// attachment and named by its ID; the bytes are fetched from
-	// /attachments/{id}. The sweep prunes these rows with the other
-	// unreferenced uploads, so a read's storage is as transient as the read.
+	// A resource read is not bound to a session, so its bytes have no
+	// attachment owner: text within the cap rides inline, and larger text
+	// arrives capped with the truncation marker. Binary content has no
+	// inline form, so the read is refused instead of corrupting it through a
+	// JSON string.
 	out := &protocol.MCPResourceContents{Contents: make([]protocol.MCPResourceContentsContentsItem, 0, len(contents))}
 	for _, content := range contents {
+		if content.Type != "text" {
+			return nil, apierr.New(http.StatusUnprocessableEntity, apierr.TypeInvalidRequest,
+				"mcp_binary_content", "the resource's content is binary; this endpoint serves text inline only")
+		}
 		item := protocol.MCPResourceContentsContentsItem{URI: req.URI}
 		if content.MIME != "" {
 			item.MimeType = protocol.NewOptString(content.MIME)
 		}
-		if content.Type == "text" && content.FullText == "" {
-			item.Text = protocol.NewOptString(content.Text)
-		} else {
-			stored, err := h.store.CreateWorkspaceAttachment(ctx, workspace.ID,
-				mcpResourceFilename(params.Server, req.URI), mcpResourceReader(content),
-				media.MaxUploadBytes)
-			if err != nil {
-				return nil, err
-			}
-			item.AttachmentID = protocol.NewOptID(protocol.ID(stored.ID))
-		}
+		item.Text = protocol.NewOptString(content.Text)
 		out.Contents = append(out.Contents, item)
 	}
 	return out, nil
-}
-
-// mcpResourceReader wraps one read's content for the attachment store: the
-// uncapped text of a truncated text part, or the raw bytes of a binary one.
-func mcpResourceReader(content mcp.Content) io.Reader {
-	if content.Type == "text" {
-		return strings.NewReader(content.FullText)
-	}
-	return bytes.NewReader(content.Data)
-}
-
-// mcpResourceFilename derives an attachment's display name from the server
-// and resource URI. It is metadata only: the store sanitizes it before use.
-func mcpResourceFilename(server, uri string) string {
-	name := uri
-	if _, rest, ok := strings.Cut(uri, "://"); ok {
-		name = rest
-	}
-	if idx := strings.IndexAny(name, "?#"); idx >= 0 {
-		name = name[:idx]
-	}
-	base := strings.Trim(name, "/")
-	if idx := strings.LastIndex(base, "/"); idx >= 0 {
-		base = base[idx+1:]
-	}
-	if base == "" {
-		base = "resource"
-	}
-	return "mcp-" + server + "-" + base
 }
 
 // mcpError maps a transport failure to the wire envelope.

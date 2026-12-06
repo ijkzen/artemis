@@ -441,11 +441,12 @@ func mcpResourceHTTPServer(t *testing.T) string {
 	return ts.URL
 }
 
-// TestMCPResourceReadStoresLargerOrBinaryContentAsAnAttachment proves the
-// read endpoint keeps its contract: text within the cap is inline, and larger
-// or binary content is an attachment whose bytes are fetched by ID — exactly,
-// so a non-UTF-8 payload is never re-encoded through a JSON string.
-func TestMCPResourceReadStoresLargerOrBinaryContentAsAnAttachment(t *testing.T) {
+// TestMCPResourceReadServesTextInlineOnly proves the read endpoint's inline
+// contract: text within the cap rides inline, oversized text arrives capped
+// with the truncation marker, and binary content — which has no honest inline
+// form — is refused with a typed error instead of being re-encoded through a
+// JSON string.
+func TestMCPResourceReadServesTextInlineOnly(t *testing.T) {
 	t.Parallel()
 
 	endpoint := mcpResourceHTTPServer(t)
@@ -474,35 +475,8 @@ func TestMCPResourceReadStoresLargerOrBinaryContentAsAnAttachment(t *testing.T) 
 		t.Errorf("small text carries an attachment: %+v", inline)
 	}
 
-	// Binary content is an attachment; no text rides along.
-	status, body = f.request(t, http.MethodPost, readPath, `{"uri":"bin://payload"}`)
-	if status != http.StatusOK {
-		t.Fatalf("read binary = %d (%s)", status, body)
-	}
-	if err := json.Unmarshal(body, &contents); err != nil {
-		t.Fatalf("decode: %v (%s)", err, body)
-	}
-	if len(contents.Contents) != 1 {
-		t.Fatalf("contents = %+v", contents.Contents)
-	}
-	binary := contents.Contents[0]
-	if _, ok := binary.Text.Get(); ok {
-		t.Errorf("binary content carries inline text: %+v", binary)
-	}
-	attachmentID, ok := binary.AttachmentID.Get()
-	if !ok || !strings.HasPrefix(string(attachmentID), "att_") {
-		t.Fatalf("attachmentID = %+v, want an att_ ID", binary.AttachmentID)
-	}
-	status, body = f.request(t, http.MethodGet, "/api/v1/attachments/"+string(attachmentID), "")
-	if status != http.StatusOK {
-		t.Fatalf("GET attachment = %d (%s)", status, body)
-	}
-	if want := []byte{0x00, 0x01, 0xFF, 0x02, 0x03}; !bytes.Equal(body, want) {
-		t.Errorf("attachment body = %x, want %x", body, want)
-	}
-
-	// Text beyond the cap is an attachment carrying the whole value, so the
-	// read is never truncated silently.
+	// Text beyond the cap arrives capped and marked, so a short read never
+	// passes for the whole resource.
 	status, body = f.request(t, http.MethodPost, readPath, `{"uri":"big://doc"}`)
 	if status != http.StatusOK {
 		t.Fatalf("read large text = %d (%s)", status, body)
@@ -514,16 +488,28 @@ func TestMCPResourceReadStoresLargerOrBinaryContentAsAnAttachment(t *testing.T) 
 		t.Fatalf("contents = %+v", contents.Contents)
 	}
 	large := contents.Contents[0]
-	largeID, ok := large.AttachmentID.Get()
+	if _, ok := large.AttachmentID.Get(); ok {
+		t.Errorf("oversized text carries an attachment: %+v", large)
+	}
+	text, ok := large.Text.Get()
 	if !ok {
-		t.Fatalf("oversized text has no attachment: %+v", large)
+		t.Fatalf("oversized text has no inline text: %+v", large)
 	}
-	status, body = f.request(t, http.MethodGet, "/api/v1/attachments/"+string(largeID), "")
-	if status != http.StatusOK {
-		t.Fatalf("GET large attachment = %d (%s)", status, body)
+	capped, marker := strings.CutSuffix(text, "\n[truncated]")
+	if !marker {
+		t.Errorf("capped text does not end in the truncation marker: %d bytes", len(text))
 	}
-	if want := strings.Repeat("x", 60<<10); string(body) != want {
-		t.Errorf("attachment body is %d bytes, want the full %d", len(body), len(want))
+	if len(capped) != mcp.MaxToolTextBytes {
+		t.Errorf("capped text = %d bytes, want %d", len(capped), mcp.MaxToolTextBytes)
+	}
+
+	// Binary content is refused: no corrupted inline bytes, no attachment.
+	status, body = f.request(t, http.MethodPost, readPath, `{"uri":"bin://payload"}`)
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("read binary = %d (%s), want 422", status, body)
+	}
+	if !strings.Contains(string(body), "mcp_binary_content") {
+		t.Errorf("binary refusal = %s, want the mcp_binary_content code", body)
 	}
 }
 

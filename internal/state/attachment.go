@@ -134,80 +134,6 @@ func (s *Store) CreateDirectoryAttachment(ctx context.Context, sessionID, filena
 	})
 }
 
-// CreateWorkspaceAttachment stores bytes with no session owner, such as the
-// larger or binary content of an MCP resource read. The row names only its
-// workspace; it is served by its ID, swept with the other unreferenced
-// uploads, and never exported, because no session carries it.
-func (s *Store) CreateWorkspaceAttachment(ctx context.Context, workspaceID, filename string, reader io.Reader, maxBytes int64) (*Attachment, error) {
-	s.blobMu.RLock()
-	defer s.blobMu.RUnlock()
-	if _, err := s.GetWorkspace(ctx, workspaceID); err != nil {
-		return nil, err
-	}
-	if reader == nil {
-		return nil, fmt.Errorf("state: create workspace attachment: nil reader")
-	}
-	limit := maxBytes
-	if limit <= 0 {
-		limit = media.MaxUploadBytes
-	}
-
-	staged, size, err := stageAttachment(ctx, s.Dir, reader, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = removeStaged(staged) }()
-
-	info, err := classifyAttachment(ctx, staged, size)
-	if err != nil {
-		return nil, err
-	}
-	// A UTF-16 stream was transcoded in place, so the stored size is the
-	// transcoded one, not the uploaded one.
-	if stat, err := staged.File.Stat(); err == nil {
-		size = stat.Size()
-	}
-	if _, err := staged.File.Seek(0, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("state: read staged attachment: %w", err)
-	}
-	hash, stored, err := s.Blobs.Put(ctx, staged.File)
-	if err != nil {
-		return nil, err
-	}
-	if stored != size {
-		return nil, fmt.Errorf("state: create workspace attachment: stored %d of %d bytes", stored, size)
-	}
-
-	attachment := &Attachment{
-		ID:          protocol.NewID(protocol.PrefixAttachment),
-		WorkspaceID: workspaceID,
-		Filename:    sanitizeFilename(filename),
-		MIME:        info.MIME,
-		Size:        size,
-		SHA256:      hash.String(),
-		Kind:        info.Kind,
-		Width:       info.Width,
-		Height:      info.Height,
-		CreatedMs:   nowMs(),
-	}
-	err = s.write(ctx, func(ctx context.Context, w *writeTx) error {
-		if _, err := w.tx.ExecContext(ctx, `
-			INSERT INTO attachments (id, session_id, workspace_id, filename, mime, size, sha256,
-			                         kind, width, height, created_ms)
-			VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			attachment.ID, attachment.WorkspaceID, attachment.Filename,
-			attachment.MIME, attachment.Size, attachment.SHA256, attachment.Kind,
-			attachment.Width, attachment.Height, attachment.CreatedMs); err != nil {
-			return fmt.Errorf("state: insert workspace attachment: %w", err)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return attachment, nil
-}
-
 // storeStagedAttachment publishes a classified staged file and records its
 // metadata. It owns the staged file's lifecycle.
 func (s *Store) storeStagedAttachment(ctx context.Context, session *Session, staged *stagedAttachment, size int64, info media.Info, in NewAttachment) (*Attachment, error) {
@@ -586,7 +512,7 @@ func readMessageAttachments(ctx context.Context, q queryContexter, sessionID, me
 }
 
 const attachmentSelect = `
-	SELECT id, COALESCE(session_id, ''), workspace_id, filename, mime, size, sha256, kind, width, height, created_ms
+	SELECT id, session_id, workspace_id, filename, mime, size, sha256, kind, width, height, created_ms
 	FROM attachments`
 
 func scanAttachment(row scanner) (*Attachment, error) {

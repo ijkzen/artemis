@@ -343,8 +343,7 @@ func TestHTTPClientListsAndReadsResources(t *testing.T) {
 		t.Fatalf("contents = %+v", contents)
 	}
 
-	// A resource past the cap must reach the model carrying the marker, and
-	// keep the uncapped text for the caller that stores it as an attachment.
+	// A resource past the cap must reach the model carrying the marker.
 	big, err := conn.ReadResource(context.Background(), "test://big")
 	if err != nil {
 		t.Fatalf("ReadResource(big): %v", err)
@@ -358,9 +357,6 @@ func TestHTTPClientListsAndReadsResources(t *testing.T) {
 	}
 	if len(capped) != artemismcp.MaxToolTextBytes {
 		t.Errorf("capped text = %d bytes, want %d", len(capped), artemismcp.MaxToolTextBytes)
-	}
-	if len(big[0].FullText) != artemismcp.MaxToolTextBytes+1 {
-		t.Errorf("FullText = %d bytes, want the uncapped original", len(big[0].FullText))
 	}
 }
 
