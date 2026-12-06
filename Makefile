@@ -17,7 +17,7 @@ GO_FILES := $(shell find . -name '*.go' \
 	-not -path './bin/*' \
 	-not -path './dist/*')
 
-.PHONY: all gen gen-check fmt fmt-check vet lint test check build licenses vulncheck clean
+.PHONY: all gen gen-check fmt fmt-check vet lint test snapshot-check check build licenses vulncheck clean
 
 all: check
 
@@ -68,9 +68,22 @@ lint: vet
 test:
 	$(GO) test -race -shuffle=on -count=1 $(PACKAGES)
 
-check: gen-check fmt-check lint test build
+# The embedded models.dev snapshot is a supply-chain trust anchor (SUP-5): its
+# SHA-256 digest is committed next to it and every build verifies it, so a
+# snapshot edited without regenerating the pin fails. Regenerate the pin with
+# `cd internal/catalog && shasum -a 256 models.dev.json.gz > models.dev.json.gz.sha256`
+# after deliberately refreshing the snapshot.
+snapshot-check:
+	@cd internal/catalog && { \
+		if command -v sha256sum >/dev/null 2>&1; then \
+			sha256sum -c models.dev.json.gz.sha256; \
+		else \
+			shasum -a 256 -c models.dev.json.gz.sha256; \
+		fi; }
 
-build:
+check: snapshot-check gen-check fmt-check lint test build
+
+build: snapshot-check
 	@mkdir -p $(BIN)
 	@for binary in $(BINARIES); do \
 		echo "building $(BIN)/$$binary"; \

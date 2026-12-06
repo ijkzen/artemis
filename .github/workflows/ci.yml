@@ -23,6 +23,8 @@ jobs:
         with:
           go-version: "1.27.4"
           cache: true
+      - name: Verify models.dev snapshot digest
+        run: make snapshot-check
       - name: Verify generated protocol is current
         run: make gen-check
       - name: Verify formatting
