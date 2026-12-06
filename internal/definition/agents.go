@@ -9,6 +9,94 @@ import (
 	"github.com/ijkzen/artemis/internal/permission"
 )
 
+// ValidateDefinition applies the loader's acceptance rules to one definition
+// file's contents without loading a catalog: the agent/command parse rules and,
+// for a project-sourced file, the tighten-only constraints (ADR-0002). The
+// OpenCode import uses it because it cannot import this package; the caller
+// has already applied the path and sensitive-file rules when it read the data.
+// It reports whether the file loads and the diagnostics the loader would
+// record for it.
+func ValidateDefinition(def config.Definition, data []byte, providers map[string]config.Provider) (bool, []config.Diagnostic) {
+	var (
+		ok          bool
+		constrained []config.Diagnostic
+	)
+	switch def.Kind {
+	case config.DefinitionAgent:
+		var agent Agent
+		if isJSONCDefinition(def.Path) {
+			agent, ok = parseJSONAgent(def, data)
+		} else {
+			agent, ok = parseMarkdownAgent(def, data)
+		}
+		if !ok {
+			return false, []config.Diagnostic{{
+				Severity: config.SeverityError,
+				Code:     CodeDefinitionInvalid,
+				Path:     "agents." + def.ID,
+				Source:   def.Path,
+				Message:  "agent definition is invalid",
+			}}
+		}
+		_, constrained = constrainProjectAgent(def, agent, providers)
+		return true, constrained
+	case config.DefinitionCommand:
+		var command Command
+		if isJSONCDefinition(def.Path) {
+			tree, err := config.ParseDocument(data)
+			if err != nil {
+				return false, []config.Diagnostic{{
+					Severity: config.SeverityError,
+					Code:     CodeDefinitionInvalid,
+					Path:     "commands." + def.ID,
+					Source:   def.Path,
+					Message:  "command definition is not valid JSONC",
+				}}
+			}
+			command.Description = strings.TrimSpace(scalarString(tree["description"]))
+			command.Agent = strings.TrimSpace(scalarString(tree["agent"]))
+			command.Model = strings.TrimSpace(scalarString(tree["model"]))
+			command.Template = scalarString(tree["template"])
+		} else {
+			meta, body, err := splitFrontmatter(data)
+			if err != nil {
+				return false, []config.Diagnostic{{
+					Severity: config.SeverityError,
+					Code:     CodeDefinitionInvalid,
+					Path:     "commands." + def.ID,
+					Source:   def.Path,
+					Message:  "command frontmatter is invalid",
+				}}
+			}
+			command.Description = strings.TrimSpace(scalarString(meta["description"]))
+			command.Agent = strings.TrimSpace(scalarString(meta["agent"]))
+			command.Model = strings.TrimSpace(scalarString(meta["model"]))
+			command.Template = body
+		}
+		command.ID, command.Path, command.Scope = def.ID, def.Path, def.Scope
+		command.Template = strings.TrimSpace(command.Template)
+		if command.Template == "" {
+			return false, []config.Diagnostic{{
+				Severity: config.SeverityError,
+				Code:     CodeDefinitionInvalid,
+				Path:     "commands." + def.ID,
+				Source:   def.Path,
+				Message:  "command has no template",
+			}}
+		}
+		command, constrained = constrainProjectCommand(def, command, providers)
+		return true, constrained
+	default:
+		return false, []config.Diagnostic{{
+			Severity: config.SeverityError,
+			Code:     CodeDefinitionInvalid,
+			Path:     string(def.Kind) + "." + def.ID,
+			Source:   def.Path,
+			Message:  "unsupported definition kind",
+		}}
+	}
+}
+
 // defFailure explains why one definition was dropped.
 type defFailure struct {
 	code    string

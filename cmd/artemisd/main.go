@@ -24,11 +24,15 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
-// run dispatches the maintenance commands and otherwise serves. `db` is the
-// only subcommand; the bare invocation keeps its historical meaning.
+// run dispatches the maintenance commands and otherwise serves. `db` and
+// `import` are the subcommands; the bare invocation keeps its historical
+// meaning.
 func run(args []string) int {
 	if len(args) > 0 && args[0] == "db" {
 		return runDB(args[1:])
+	}
+	if len(args) > 0 && args[0] == "import" {
+		return runImport(args[1:])
 	}
 	if err := serve(args); err != nil {
 		slog.Error("artemisd", "error", err)

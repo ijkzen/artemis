@@ -13,6 +13,11 @@
 // disabled: true removes a definition even when a higher layer declares it.
 // OpenCode V1 keys normalize at load and are never written back.
 //
+// The one-way OpenCode import (ImportOpenCode, run by `artemisd import`)
+// converts OpenCode configuration and definition files into the regular
+// Artemis paths once, with the same alias, substitution, and tighten-only
+// rules a resolution applies. OpenCode files are never a runtime source.
+//
 // Validation never prevents startup: an unreadable or malformed document is
 // skipped with a structured diagnostic, invalid leaves are dropped, and the
 // remaining layers still load. Project config is literal-only and may only

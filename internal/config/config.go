@@ -54,6 +54,10 @@ const (
 	// CodeUnsupportedMCP reports an MCP transport or feature outside v1. The
 	// server entry is dropped.
 	CodeUnsupportedMCP = "config_unsupported_mcp"
+	// CodeImportRejected reports a source entry the one-way OpenCode import
+	// refuses: an escaping or oversized definition file, an unsupported file
+	// type, or a credential that is not an API key. The entry is not copied.
+	CodeImportRejected = "config_import_rejected"
 )
 
 // Diagnostic is one structured validation finding. Message never contains a
