@@ -301,6 +301,11 @@ func (c *Client) checkDialPeer(address string) error {
 // metadata, multicast, documentation, or benchmark range. It is exported so
 // configuration validation can reuse the same policy.
 //
+// A scoped address (fe80::1%en0) is checked by its address part: the zone only
+// names the interface the address is scoped to, and netip.Prefix.Contains
+// reports false for any zoned address, so leaving the zone in place would let
+// link-local destinations pass every denied prefix.
+//
 // netip.Addr.IsPrivate is deliberately not the policy: it misses CGNAT,
 // link-local metadata, documentation, benchmark, multicast, and reserved
 // ranges.
@@ -308,7 +313,7 @@ func CheckAddress(address netip.Addr) error {
 	if !address.IsValid() {
 		return ErrNonPublic
 	}
-	address = address.Unmap()
+	address = address.Unmap().WithZone("")
 	if address.Is4() {
 		if containsAny(v4Denied, address) {
 			return ErrNonPublic

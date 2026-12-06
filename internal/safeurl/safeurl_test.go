@@ -80,6 +80,36 @@ func TestFetchRejectsAHostWithAnyNonPublicAddress(t *testing.T) {
 	}
 }
 
+// TestCheckAddressJudgesZonedAddressesByTheirAddressPart covers scoped IPv6
+// literals: a zone names the interface, so the policy sees the address part.
+// netip.Prefix.Contains reports false for any zoned address, so leaving the
+// zone in place would let link-local and loopback destinations pass every
+// denied prefix.
+func TestCheckAddressJudgesZonedAddressesByTheirAddressPart(t *testing.T) {
+	t.Parallel()
+
+	for _, address := range []string{"fe80::1%en0", "::1%lo0", "fe80::1"} {
+		if err := safeurl.CheckAddress(netip.MustParseAddr(address)); !errors.Is(err, safeurl.ErrNonPublic) {
+			t.Errorf("CheckAddress(%s) = %v, want ErrNonPublic", address, err)
+		}
+	}
+	if err := safeurl.CheckAddress(netip.MustParseAddr("2606:4700:4700::1111%en0")); err != nil {
+		t.Errorf("CheckAddress(zoned global address) = %v, want nil", err)
+	}
+}
+
+func TestFetchRejectsAZonedLinkLocalHost(t *testing.T) {
+	t.Parallel()
+
+	// The bare literal branch of the validation runs before any dial, so the
+	// scoped host needs no resolver and no listener.
+	client := safeurl.New(safeurl.Options{})
+	_, err := client.Fetch(context.Background(), "https://[fe80::1%25en0]/AGENTS.md")
+	if !errors.Is(err, safeurl.ErrNonPublic) {
+		t.Fatalf("Fetch with a zoned link-local host = %v, want ErrNonPublic", err)
+	}
+}
+
 // publicServer starts a TLS server whose certificate names example.com and
 // returns it plus a dialer that ignores the requested address, so the guarded
 // client can be exercised without real DNS.

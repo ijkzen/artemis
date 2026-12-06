@@ -29,6 +29,7 @@ func TestCheckDialPeerParsesTheControlAddress(t *testing.T) {
 		"10.0.0.1:443",
 		"169.254.169.254:80",
 		"[fd00::1]:443",
+		"[fe80::1%en0]:443",
 		"not-an-address",
 		"93.184.216.34",
 	} {
