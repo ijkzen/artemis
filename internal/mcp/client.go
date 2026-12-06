@@ -547,10 +547,47 @@ func (c *Conn) ReadResource(ctx context.Context, uri string) ([]Content, error) 
 }
 
 // toToolResult lowers an SDK result into the transport-neutral shape, applying
-// the text and media caps.
+// the text and media caps. The text cap is a total: however many parts the
+// server splits its text into, the model reads at most MaxToolTextBytes of
+// one result, the same budget the built-in tools bound.
 func (c *Conn) toToolResult(result *sdkmcp.CallToolResult) (*ToolResult, error) {
 	out := &ToolResult{IsError: result.IsError}
 	var text strings.Builder
+	// remaining is the text budget the result has left. appendText spends it
+	// across every text-bearing part, flushes included; once it runs out,
+	// later text is dropped and the truncation flag marks the cut.
+	remaining := MaxToolTextBytes
+	appendText := func(value string) {
+		if value == "" {
+			return
+		}
+		if remaining <= 0 {
+			out.Truncated = true
+			return
+		}
+		budget := remaining
+		if text.Len() > 0 {
+			budget-- // the newline that joins consecutive parts
+		}
+		if budget <= 0 {
+			out.Truncated = true
+			return
+		}
+		take := len(value)
+		if take > budget {
+			take = budget
+			// Do not split a multi-byte rune.
+			for take > 0 && !utf8Start(value[take]) {
+				take--
+			}
+			out.Truncated = true
+		}
+		if text.Len() > 0 {
+			text.WriteString("\n")
+		}
+		text.WriteString(value[:take])
+		remaining = budget - take
+	}
 	flushText := func() {
 		if text.Len() == 0 {
 			return
@@ -563,13 +600,7 @@ func (c *Conn) toToolResult(result *sdkmcp.CallToolResult) (*ToolResult, error) 
 	for _, part := range result.Content {
 		switch typed := part.(type) {
 		case *sdkmcp.TextContent:
-			if text.Len() > 0 {
-				text.WriteString("\n")
-			}
-			text.WriteString(typed.Text)
-			if text.Len() > MaxToolTextBytes {
-				flushText()
-			}
+			appendText(typed.Text)
 		case *sdkmcp.ImageContent:
 			flushText()
 			if len(typed.Data) > MaxFrameBytes {
@@ -595,12 +626,17 @@ func (c *Conn) toToolResult(result *sdkmcp.CallToolResult) (*ToolResult, error) 
 			if err != nil {
 				return nil, err
 			}
-			out.Content = append(out.Content, parts...)
+			for _, item := range parts {
+				if item.Type == "text" {
+					appendText(item.Text)
+					continue
+				}
+				flushText()
+				out.Content = append(out.Content, item)
+			}
 		case *sdkmcp.ResourceLink:
 			flushText()
-			out.Content = append(out.Content, Content{
-				Type: "text", Text: "Resource link: " + sanitizeText(typed.URI),
-			})
+			appendText("Resource link: " + sanitizeText(typed.URI))
 		}
 	}
 	flushText()

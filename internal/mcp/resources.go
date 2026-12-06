@@ -248,16 +248,27 @@ func readResourceMetadata(server, uri string) json.RawMessage {
 }
 
 // readResourceResult lowers read contents into a tool result. Text up to the
-// cap is inline; anything larger or binary becomes an attachment.
+// cap is inline; anything larger or binary becomes an attachment. The inline
+// text is a total: however many parts the server returns, the model reads at
+// most MaxToolTextBytes of one read, the same budget the built-in tools bound.
 func readResourceResult(env *tool.Env, contents []Content) (*tool.Result, error) {
 	parts := make([]protocol.ToolContentPart, 0, len(contents))
 	var text strings.Builder
+	// over reports that the text budget is spent; later text parts are
+	// dropped and the summary ends in the truncation marker.
+	over := false
 	for _, part := range contents {
 		if part.Type != "file" {
+			if over {
+				continue
+			}
 			if text.Len() > 0 {
 				text.WriteString("\n")
 			}
 			text.WriteString(part.Text)
+			if text.Len() > MaxToolTextBytes {
+				over = true
+			}
 			continue
 		}
 		if env.Attachments == nil {
@@ -280,8 +291,16 @@ func readResourceResult(env *tool.Env, contents []Content) (*tool.Result, error)
 			Type: "file", AttachmentID: stored.ID, MIME: stored.MIME, Name: stored.Filename,
 		})
 	}
+	summary := sanitizeText(text.String())
+	if over {
+		capped, _ := capText(summary)
+		summary = capped
+		if !strings.Contains(summary, "[truncated]") {
+			summary += "\n[truncated]"
+		}
+	}
 	out := make([]protocol.ToolContentPart, 0, len(parts)+1)
-	if summary := sanitizeText(text.String()); summary != "" {
+	if summary != "" {
 		out = append(out, protocol.ToolContentPart{Type: "text", Text: summary})
 	}
 	out = append(out, parts...)

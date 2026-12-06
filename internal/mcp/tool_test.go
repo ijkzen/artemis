@@ -229,6 +229,45 @@ func TestResourceToolsListAndReadWithPerServerPermission(t *testing.T) {
 	}
 }
 
+// TestResourceReadTextIsCappedInTotal pins the same total budget the tool
+// results carry: a read split over many text parts shows the model at most
+// MaxToolTextBytes, ending in the truncation marker.
+func TestResourceReadTextIsCappedInTotal(t *testing.T) {
+	t.Parallel()
+
+	part := strings.Repeat("x", 30<<10)
+	read := mcp.NewReadResourceTool("ws_1", &resourceCaller{
+		resources: map[string][]mcp.Resource{"docs": {{URI: "test://doc", Name: "doc"}}},
+		ready:     []string{"docs"},
+		contents: []mcp.Content{
+			{Type: "text", Text: part},
+			{Type: "text", Text: part},
+			{Type: "text", Text: part},
+		},
+	})
+	plan, err := read.Prepare(json.RawMessage(`{"server":"docs","uri":"test://doc"}`), &tool.Env{WorkspaceID: "ws_1"})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	result, err := plan.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(result.Content) != 1 {
+		t.Fatalf("content = %+v, want one text part", result.Content)
+	}
+	text := result.Content[0].Text
+	if want := mcp.MaxToolTextBytes + len("\n[truncated]"); len(text) != want {
+		t.Errorf("read text = %d bytes, want exactly %d", len(text), want)
+	}
+	if !strings.HasPrefix(text, part) {
+		t.Error("the cap did not keep the first part's content")
+	}
+	if !strings.HasSuffix(text, "[truncated]") {
+		t.Error("read text does not end in the truncation marker")
+	}
+}
+
 // resourceCaller is the resource half of a manager.
 type resourceCaller struct {
 	resources map[string][]mcp.Resource

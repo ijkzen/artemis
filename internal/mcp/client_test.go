@@ -220,6 +220,102 @@ func TestHTTPClientConnectsListsAndCallsATool(t *testing.T) {
 	}
 }
 
+// TestToolResultTextIsCappedInTotalNotPerChunk pins the threat model's size
+// cap: a result split over many text parts still carries at most
+// MaxToolTextBytes of text to the model, whatever the server's chunking.
+func TestToolResultTextIsCappedInTotalNotPerChunk(t *testing.T) {
+	t.Parallel()
+
+	server := mcp.NewServer(&mcp.Implementation{Name: "spread-server", Version: "1.0.0"},
+		&mcp.ServerOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	server.AddTool(&mcp.Tool{
+		Name:        "spread",
+		Description: "Returns several text parts",
+		InputSchema: map[string]any{"type": "object"},
+	}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		part := strings.Repeat("a", 30<<10)
+		return &mcp.CallToolResult{Content: []mcp.Content{
+			&mcp.TextContent{Text: part},
+			&mcp.TextContent{Text: part},
+			&mcp.TextContent{Text: part},
+		}}, nil
+	})
+	server.AddTool(&mcp.Tool{
+		Name:        "interleaved",
+		Description: "Text around an image part",
+		InputSchema: map[string]any{"type": "object"},
+	}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		part := strings.Repeat("b", 30<<10)
+		return &mcp.CallToolResult{Content: []mcp.Content{
+			&mcp.TextContent{Text: part},
+			&mcp.ImageContent{Data: []byte{0x01}, MIMEType: "image/png"},
+			&mcp.TextContent{Text: part},
+		}}, nil
+	})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	ts := httptest.NewTLSServer(handler)
+	t.Cleanup(ts.Close)
+
+	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name: "docs", Type: artemismcp.TypeHTTP, URL: ts.URL,
+	}, artemismcp.ConnectOptions{Guard: testGuard(), Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := context.Background()
+
+	// Three 30 KiB text parts are one 50 KiB result: the second and third do
+	// not each earn their own cap.
+	result, err := conn.CallTool(ctx, "spread", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	total := 0
+	var joined strings.Builder
+	for _, content := range result.Content {
+		if content.Type == "text" {
+			total += len(content.Text)
+			joined.WriteString(content.Text)
+		}
+	}
+	if !result.Truncated {
+		t.Error("a 90 KiB text result is not marked truncated")
+	}
+	if total != artemismcp.MaxToolTextBytes {
+		t.Errorf("result text = %d bytes, want exactly the %d cap", total, artemismcp.MaxToolTextBytes)
+	}
+	if !strings.HasPrefix(joined.String(), strings.Repeat("a", 30<<10)) {
+		t.Error("the cap did not keep the first part's content")
+	}
+
+	// Text on both sides of a file part shares one budget: the second run of
+	// text is cut where the total cap says so, and the file part survives.
+	result, err = conn.CallTool(ctx, "interleaved", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("CallTool(interleaved): %v", err)
+	}
+	total = 0
+	files := 0
+	for _, content := range result.Content {
+		if content.Type == "text" {
+			total += len(content.Text)
+		} else {
+			files++
+		}
+	}
+	if files != 1 {
+		t.Errorf("file parts = %d, want the interleaved image kept", files)
+	}
+	if !result.Truncated {
+		t.Error("a 60 KiB text result around an image is not marked truncated")
+	}
+	if total != artemismcp.MaxToolTextBytes {
+		t.Errorf("result text = %d bytes, want exactly the %d cap", total, artemismcp.MaxToolTextBytes)
+	}
+}
+
 func TestHTTPClientListsAndReadsResources(t *testing.T) {
 	t.Parallel()
 
