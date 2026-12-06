@@ -123,8 +123,15 @@ func TestMCPCredentialsAreWriteOnlyAndMergeUnderExplicitValues(t *testing.T) {
 		},
 	})
 	t.Cleanup(mcpManager.Close)
+	var eventMu sync.Mutex
+	var events []protocol.EventData
 	handler := daemon.NewHandler(store, protocol.Meta{}, logger, agent.New(store, agent.Options{}), nil, false,
-		daemon.WithConfig(manager), daemon.WithMCP(mcpManager), daemon.WithCredentials(credStore))
+		daemon.WithConfig(manager), daemon.WithMCP(mcpManager), daemon.WithCredentials(credStore),
+		daemon.WithPublisher(func(_ string, _ string, _ string, data protocol.EventData) {
+			eventMu.Lock()
+			defer eventMu.Unlock()
+			events = append(events, data)
+		}))
 	generated, err := protocol.NewServer(handler)
 	if err != nil {
 		t.Fatalf("protocol.NewServer: %v", err)
@@ -188,6 +195,19 @@ func TestMCPCredentialsAreWriteOnlyAndMergeUnderExplicitValues(t *testing.T) {
 	status, body = get("/api/v1/credentials/mcp/remote")
 	if status == http.StatusOK && strings.Contains(string(body), canary) {
 		t.Fatalf("GET credential leaked the value: %s", body)
+	}
+	// No transient event carries the value either.
+	eventMu.Lock()
+	encoded, err := json.Marshal(events)
+	eventMu.Unlock()
+	if err != nil {
+		t.Fatalf("marshal events: %v", err)
+	}
+	if len(events) == 0 {
+		t.Fatal("no MCP status event was published")
+	}
+	if strings.Contains(string(encoded), canary) {
+		t.Fatalf("an event leaked the credential: %s", encoded)
 	}
 	// The resolved config is redacted too.
 	status, body = get("/api/v1/config?workspaceID=" + workspace.ID)

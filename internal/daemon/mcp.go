@@ -423,6 +423,11 @@ func (h *Handler) ensureMCP(ctx context.Context, workspace *state.Workspace) {
 	if err := h.mcp.ConnectWorkspace(ctx, workspace.ID); err != nil {
 		h.logger.Warn("daemon: connect MCP servers", "workspace", workspace.ID, "error", err)
 	}
+	// The connect is the status change a client waits for, so it is published
+	// even when the request that triggered it was a listing.
+	for _, status := range h.mcp.Servers(workspace.ID) {
+		h.publishMCPStatus(workspace.ID, status.Name)
+	}
 }
 
 // refreshMCP re-resolves the workspace's servers and connects the ones that

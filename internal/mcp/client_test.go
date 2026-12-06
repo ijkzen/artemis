@@ -98,6 +98,16 @@ func TestMCPStdioHelperProcess(t *testing.T) {
 			Content: []mcp.Content{&mcp.TextContent{Text: "echo: " + args.Text}},
 		}, nil
 	})
+	server.AddResource(&mcp.Resource{
+		URI:         "stdio://doc",
+		Name:        "doc",
+		Description: "A stdio document",
+		MIMEType:    "text/plain",
+	}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{
+			{URI: "stdio://doc", MIMEType: "text/plain", Text: "stdio resource body"},
+		}}, nil
+	})
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		os.Exit(1)
 	}
@@ -245,6 +255,22 @@ func TestStdioClientConnectsAndCapturesStderr(t *testing.T) {
 	if _, err := conn.CallTool(context.Background(), "echo", json.RawMessage(`{"text":"x"}`)); err != nil {
 		t.Fatalf("CallTool: %v", err)
 	}
+	// The stdio path lists and reads resources too, with the same caps.
+	resources, err := conn.ListResources(context.Background())
+	if err != nil {
+		t.Fatalf("ListResources: %v", err)
+	}
+	if len(resources) != 1 || resources[0].URI != "stdio://doc" {
+		t.Fatalf("resources = %+v", resources)
+	}
+	contents, err := conn.ReadResource(context.Background(), "stdio://doc")
+	if err != nil {
+		t.Fatalf("ReadResource: %v", err)
+	}
+	if len(contents) != 1 || contents[0].Text != "stdio resource body" {
+		t.Fatalf("contents = %+v", contents)
+	}
+
 	// stderr is diagnostic only: it is captured for the diagnostics view and
 	// never travels as tool output.
 	diagnostics := conn.Diagnostics()
