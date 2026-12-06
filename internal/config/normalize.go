@@ -59,7 +59,7 @@ func normalizeDocument(tree map[string]any, ctx *diagnosticContext) map[string]a
 			mergeKey(out, "permissions", map[string]any{"rules": normalizePermissionRules(value, true, key, ctx)})
 			ctx.add(SeverityInfo, CodeAlias, key, "normalized OpenCode tools key to permissions")
 		case "provider":
-			mergeKey(out, "providers", normalizeIDMap(value, key, ctx))
+			mergeKey(out, "providers", normalizeProviders(value, joinPath("", key), ctx))
 			ctx.add(SeverityInfo, CodeAlias, key, "normalized OpenCode provider key to providers")
 		case "small_model", "smallModel":
 			model, ok := asString(value)
@@ -112,7 +112,7 @@ func normalizeDocument(tree map[string]any, ctx *diagnosticContext) map[string]a
 			case "policies":
 				mergeKey(out, "policies", normalizePolicies(value, key, ctx))
 			case "providers":
-				mergeKey(out, "providers", normalizeIDMap(value, key, ctx))
+				mergeKey(out, "providers", normalizeProviders(value, key, ctx))
 			case "agents":
 				mergeKey(out, "agents", normalizeIDMap(value, key, ctx))
 			case "commands":
@@ -232,6 +232,30 @@ func normalizeIDMap(value any, path string, ctx *diagnosticContext) map[string]a
 		ctx.add(SeverityError, CodeInvalidType, path, path+" must be an object or an array")
 		return nil
 	}
+}
+
+// normalizeProviders normalizes a provider section: the ID-map form plus the
+// entry-level proxy alias. The rename happens before the tighten-only pass so
+// a project provider cannot reach the decoder under a spelling the proxy ban
+// does not check.
+func normalizeProviders(value any, path string, ctx *diagnosticContext) map[string]any {
+	out := normalizeIDMap(value, path, ctx)
+	for _, id := range sortedKeys(out) {
+		entry, ok := asMap(out[id])
+		if !ok {
+			continue
+		}
+		raw, exists := entry["proxyURL"]
+		if !exists {
+			continue
+		}
+		if _, has := entry["proxy"]; !has {
+			entry["proxy"] = raw
+		}
+		delete(entry, "proxyURL")
+		ctx.add(SeverityInfo, CodeAlias, joinPath(path, id), "normalized provider proxyURL to proxy")
+	}
+	return out
 }
 
 // normalizeDisabled drops a definition's disabled leaf when it is not a
