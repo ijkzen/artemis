@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -109,8 +110,40 @@ func (t *LocalToken) Path() string {
 	return t.path
 }
 
-// Middleware authenticates every request except GET /health and GET /meta.
-func (t *LocalToken) Middleware(next http.Handler) http.Handler {
+// PairClaimPath is the pairing-code claim route. It is the only
+// unauthenticated state-changing route: the single-use code in its body is
+// the credential.
+const PairClaimPath = "/api/v1/pair/claim"
+
+// DeviceAuth verifies device bearer tokens for the middleware.
+type DeviceAuth interface {
+	// VerifyToken reports the ID of the active device the presented token
+	// authenticates. An empty ID with a nil error means no match. A non-nil
+	// error is an unexpected failure the middleware answers with 500.
+	VerifyToken(ctx context.Context, presented string) (string, error)
+}
+
+// deviceIDKey carries the authenticated device through the request context.
+type deviceIDKey struct{}
+
+// WithDeviceID records the authenticated device in ctx.
+func WithDeviceID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, deviceIDKey{}, id)
+}
+
+// DeviceIDFrom returns the device ID the request authenticated as, or the
+// empty string for the local token.
+func DeviceIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(deviceIDKey{}).(string)
+	return id
+}
+
+// Middleware authenticates every request except GET /health and GET /meta and
+// the pairing-code claim. A request carries either the local token or a
+// device token, always as a bearer Authorization header; tokens are never
+// accepted in query strings, and requests carrying an Origin header are
+// rejected so a browser cannot reach the loopback API.
+func (t *LocalToken) Middleware(next http.Handler, devices DeviceAuth) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Origin") != "" {
 			apierr.Write(w, apierr.New(http.StatusForbidden, apierr.TypeForbidden,
@@ -130,25 +163,37 @@ func (t *LocalToken) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		presented := header[len(scheme):]
-		if subtle.ConstantTimeCompare([]byte(presented), []byte(t.value)) != 1 {
-			apierr.Write(w, apierr.New(http.StatusUnauthorized, apierr.TypeAuthenticationRequired,
-				"invalid_token", "authentication failed"))
+		if subtle.ConstantTimeCompare([]byte(presented), []byte(t.value)) == 1 {
+			next.ServeHTTP(w, r)
 			return
 		}
-		next.ServeHTTP(w, r)
+		if devices != nil {
+			id, err := devices.VerifyToken(r.Context(), presented)
+			if err != nil {
+				apierr.Write(w, apierr.Internal())
+				return
+			}
+			if id != "" {
+				next.ServeHTTP(w, r.WithContext(WithDeviceID(r.Context(), id)))
+				return
+			}
+		}
+		apierr.Write(w, apierr.New(http.StatusUnauthorized, apierr.TypeAuthenticationRequired,
+			"invalid_token", "authentication failed"))
 	})
 }
 
 func publicRequest(r *http.Request) bool {
-	if r.Method != http.MethodGet {
-		return false
+	if r.Method == http.MethodGet {
+		switch r.URL.Path {
+		case "/health", "/meta":
+			return true
+		}
 	}
-	switch r.URL.Path {
-	case "/health", "/meta":
+	if r.Method == http.MethodPost && r.URL.Path == PairClaimPath {
 		return true
-	default:
-		return false
 	}
+	return false
 }
 
 func newToken() (string, error) {

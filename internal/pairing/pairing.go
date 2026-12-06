@@ -1,0 +1,319 @@
+// Package pairing owns device enrollment: the short-lived single-use codes a
+// paired device or the local operator mints, the atomic claim that turns one
+// code into one device token, the constant-time verification of those tokens,
+// and per-device revocation.
+//
+// The server stores only SHA-256 hashes of codes and tokens; the clear values
+// exist once, in the mint response and the claim response, and are the
+// caller's to carry in the QR payload and the platform secret store.
+package pairing
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/ijkzen/artemis/internal/state"
+)
+
+// Secret entropy. Codes and device tokens are both 32 random bytes rendered
+// in base64url without padding, so a screenshot of an unused QR is as strong
+// as the token it carries.
+const (
+	secretBytes = 32
+	secretLen   = 43 // base64url of 32 bytes, no padding
+)
+
+// Defaults of the zero-value Limits.
+const (
+	// DefaultCodeTTL is the five minutes a pairing code stays redeemable.
+	DefaultCodeTTL = 5 * time.Minute
+	// DefaultMaxDevices caps the active devices one server holds.
+	DefaultMaxDevices = 32
+	// DefaultMaxOutstanding caps the unclaimed codes one minter holds.
+	DefaultMaxOutstanding = 8
+	// DefaultNameLimit caps a device name in runes.
+	DefaultNameLimit = 64
+	// DefaultDeviceName is the name a device claims with no name of its own.
+	DefaultDeviceName = "Device"
+)
+
+// Errors the service returns; the HTTP handler maps each to its own wire
+// error. They never carry a code or a token value.
+var (
+	// ErrCodeInvalid reports a claim whose code is not a 32-byte base64url value.
+	ErrCodeInvalid = errors.New("pairing: code is malformed")
+	// ErrCodeUnknown reports a claim of a code this server never minted.
+	ErrCodeUnknown = errors.New("pairing: code is unknown")
+	// ErrCodeUsed reports the second claim of a single-use code.
+	ErrCodeUsed = errors.New("pairing: code is already used")
+	// ErrCodeExpired reports a claim after the code expired.
+	ErrCodeExpired = errors.New("pairing: code is expired")
+	// ErrCodeLimit reports a minter holding too many outstanding codes.
+	ErrCodeLimit = errors.New("pairing: too many outstanding codes")
+	// ErrDeviceLimit reports the server's device cap.
+	ErrDeviceLimit = errors.New("pairing: device limit reached")
+	// ErrNameTooLong reports a device name beyond the rune limit.
+	ErrNameTooLong = errors.New("pairing: device name is too long")
+)
+
+// Limits bound enrollment. The zero value uses the documented defaults.
+type Limits struct {
+	// CodeTTL is how long a minted code stays redeemable. Zero uses the
+	// documented five minutes.
+	CodeTTL time.Duration
+	// MaxDevices caps the active devices. Zero uses the documented default.
+	MaxDevices int
+	// MaxOutstanding caps the unclaimed codes one minter may hold. Zero uses
+	// the documented default.
+	MaxOutstanding int
+	// NameLimit caps a device name in runes. Zero uses the documented default.
+	NameLimit int
+}
+
+// Options configures the service.
+type Options struct {
+	// Store is the state store. Required.
+	Store *state.Store
+	// Logger receives security events. Nil means slog.Default.
+	Logger *slog.Logger
+	// Limits bound enrollment. Zero values use the documented defaults.
+	Limits Limits
+	// Now is the clock. Nil means time.Now.
+	Now func() time.Time
+}
+
+// Service issues pairing codes, claims them into devices, verifies device
+// tokens, and revokes devices.
+type Service struct {
+	store  *state.Store
+	logger *slog.Logger
+	limits Limits
+	now    func() time.Time
+}
+
+// New builds the service.
+func New(opts Options) *Service {
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	limits := opts.Limits
+	if limits.CodeTTL <= 0 {
+		limits.CodeTTL = DefaultCodeTTL
+	}
+	if limits.MaxDevices <= 0 {
+		limits.MaxDevices = DefaultMaxDevices
+	}
+	if limits.MaxOutstanding <= 0 {
+		limits.MaxOutstanding = DefaultMaxOutstanding
+	}
+	if limits.NameLimit <= 0 {
+		limits.NameLimit = DefaultNameLimit
+	}
+	return &Service{store: opts.Store, logger: opts.Logger, limits: limits, now: now}
+}
+
+// Issued is one minted pairing code. The clear code exists here and in the
+// response of the caller; the server keeps only its hash.
+type Issued struct {
+	Code      string
+	ExpiresAt int64
+}
+
+// Issue mints one single-use code for minter, whose empty value names the
+// local first pairing. Minting requires a paired device or local access; the
+// caller has already authenticated.
+func (s *Service) Issue(ctx context.Context, minter string) (*Issued, error) {
+	now := s.nowMs()
+	devices, err := s.store.CountActiveDevices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if devices >= s.limits.MaxDevices {
+		return nil, fmt.Errorf("%w: %d active devices", ErrDeviceLimit, devices)
+	}
+	outstanding, err := s.store.CountOutstandingCodes(ctx, minter, now)
+	if err != nil {
+		return nil, err
+	}
+	if outstanding >= s.limits.MaxOutstanding {
+		return nil, fmt.Errorf("%w: %d outstanding for %q", ErrCodeLimit, outstanding, minterName(minter))
+	}
+
+	code, raw, err := newSecret()
+	if err != nil {
+		return nil, err
+	}
+	expiresAt := now + s.limits.CodeTTL.Milliseconds()
+	if err := s.store.InsertPairingCode(ctx, hashHex(raw), minter, now, expiresAt); err != nil {
+		return nil, err
+	}
+	s.log(ctx, "pairing.code_issued", "device", minterName(minter))
+	return &Issued{Code: code, ExpiresAt: expiresAt}, nil
+}
+
+// Claimed is one enrolled device with the token that authenticates it. The
+// clear token exists here and in the response of the caller; the server keeps
+// only its hash.
+type Claimed struct {
+	Device *state.Device
+	Token  string
+}
+
+// Claim redeems one code and enrolls the device it authorizes. The claim is
+// atomic: a code enrolls at most one device, and an expired code enrolls
+// none. The token is returned exactly once.
+func (s *Service) Claim(ctx context.Context, code, name string) (*Claimed, error) {
+	raw, err := decodeSecret(code)
+	if err != nil {
+		return nil, ErrCodeInvalid
+	}
+	deviceName, err := normalizeName(name, s.limits.NameLimit)
+	if err != nil {
+		return nil, err
+	}
+
+	token, tokenRaw, err := newSecret()
+	if err != nil {
+		return nil, err
+	}
+	device, err := s.store.ClaimPairing(ctx, hashHex(raw), deviceName, hashHex(tokenRaw), s.nowMs())
+	switch {
+	case err == nil:
+	case errors.Is(err, state.ErrPairingCodeUnknown):
+		return nil, ErrCodeUnknown
+	case errors.Is(err, state.ErrPairingCodeUsed):
+		return nil, ErrCodeUsed
+	case errors.Is(err, state.ErrPairingCodeExpired):
+		return nil, ErrCodeExpired
+	default:
+		return nil, err
+	}
+	s.log(ctx, "pairing.claimed", "device", device.ID, "name", device.Name)
+	return &Claimed{Device: device, Token: token}, nil
+}
+
+// VerifyToken reports the ID of the active device the presented token
+// authenticates. An empty ID with a nil error means no match: the token is
+// malformed, unknown, or revoked. The comparison of the computed hash against
+// the stored hash is constant time, and a miss still walks that comparison so
+// the failure path does not leak which hashes exist.
+func (s *Service) VerifyToken(ctx context.Context, presented string) (string, error) {
+	raw, err := decodeSecret(presented)
+	if err != nil {
+		return "", nil
+	}
+	computed := sha256.Sum256(raw)
+	device, err := s.store.DeviceByTokenHash(ctx, hex.EncodeToString(computed[:]))
+	switch {
+	case err == nil:
+	case errors.Is(err, state.ErrNotFound):
+		// Keep the compare path: the digest of a fixed stand-in.
+		var dummy [32]byte
+		subtle.ConstantTimeCompare(computed[:], dummy[:])
+		return "", nil
+	default:
+		return "", err
+	}
+	stored, err := hex.DecodeString(device.TokenHash)
+	if err != nil {
+		return "", fmt.Errorf("pairing: stored token hash: %w", err)
+	}
+	if subtle.ConstantTimeCompare(computed[:], stored) != 1 {
+		return "", nil
+	}
+	return device.ID, nil
+}
+
+// Devices lists every device, active and revoked, in creation order.
+func (s *Service) Devices(ctx context.Context) ([]state.Device, error) {
+	return s.store.ListDevices(ctx)
+}
+
+// Revoke revokes one device and discards its token hash. It reports whether
+// the device existed; revoking an already-revoked device is a no-op that
+// still reports it.
+func (s *Service) Revoke(ctx context.Context, id string) (bool, error) {
+	found, err := s.store.RevokeDevice(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		s.log(ctx, "device.revoked", "device", id)
+	}
+	return found, nil
+}
+
+// normalizeName trims a claimed device name and applies the default and the
+// rune limit.
+func normalizeName(name string, limit int) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return DefaultDeviceName, nil
+	}
+	if utf8.RuneCountInString(name) > limit {
+		return "", fmt.Errorf("%w: %d runes", ErrNameTooLong, utf8.RuneCountInString(name))
+	}
+	return name, nil
+}
+
+// newSecret returns 32 random bytes and their base64url form without padding.
+func newSecret() (string, []byte, error) {
+	raw := make([]byte, secretBytes)
+	if _, err := rand.Read(raw); err != nil {
+		return "", nil, fmt.Errorf("pairing: generate secret: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), raw, nil
+}
+
+// decodeSecret decodes a presented code or token: exactly 32 bytes of
+// base64url without padding. Anything else fails closed.
+func decodeSecret(value string) ([]byte, error) {
+	if len(value) != secretLen {
+		return nil, ErrCodeInvalid
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || len(raw) != secretBytes {
+		return nil, ErrCodeInvalid
+	}
+	return raw, nil
+}
+
+// hashHex is the lowercase hex SHA-256 of the secret's bytes. The server
+// stores only this.
+func hashHex(decoded []byte) string {
+	sum := sha256.Sum256(decoded)
+	return hex.EncodeToString(sum[:])
+}
+
+// nowMs is the clock in Unix milliseconds.
+func (s *Service) nowMs() int64 {
+	return s.now().UnixMilli()
+}
+
+// minterName names the minting principal in events; the local first pairing
+// has no device.
+func minterName(minter string) string {
+	if minter == "" {
+		return "local"
+	}
+	return minter
+}
+
+func (s *Service) log(ctx context.Context, event string, attrs ...any) {
+	args := append([]any{"event", event}, attrs...)
+	s.logger.InfoContext(ctx, "security event", args...)
+}

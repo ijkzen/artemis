@@ -36,7 +36,7 @@ func (h *Handler) ReplyPermission(ctx context.Context, req *protocol.PermissionR
 	}
 
 	reply, err := h.gate.Reply(ctx, sessionID, string(params.RequestID),
-		permission.Decision(req.Decision), req.Message.Or(""), h.actor)
+		permission.Decision(req.Decision), req.Message.Or(""), h.actorFor(ctx))
 	switch {
 	case err == nil:
 		return toPermissionReply(*reply), nil

@@ -8,7 +8,7 @@ import (
 func TestAttachLimiterBurstAndRefill(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(0, 0)
-	limiter := newAttachLimiter(60, 2)
+	limiter := newRateLimiter(60, 2)
 	limiter.now = func() time.Time { return now }
 
 	first := limiter.Allow("192.0.2.1")

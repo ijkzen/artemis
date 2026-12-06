@@ -3,10 +3,8 @@ package sdk
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -209,33 +207,7 @@ func (c *Client) API() *protocol.Client {
 }
 
 func (c *Client) fetchMeta(ctx context.Context) (*protocol.Meta, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/meta", nil)
-	if err != nil {
-		return nil, fmt.Errorf("sdk: build handshake request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("sdk: handshake with %s: %w", c.baseURL, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUpgradeRequired {
-			return nil, &IncompatibleError{
-				ClientProtocol: protocol.ProtocolVersion,
-				Reason:         clientkit.APIErrorFromResponse(resp).Message,
-			}
-		}
-		return nil, toAPIError(clientkit.APIErrorFromResponse(resp))
-	}
-
-	var meta protocol.Meta
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxMetaBytes)).Decode(&meta); err != nil {
-		return nil, fmt.Errorf("sdk: decode server metadata: %w", err)
-	}
-	return &meta, nil
+	return getMeta(ctx, c.http, c.baseURL)
 }
 
 func (c *Client) validateMeta(meta *protocol.Meta) error {
@@ -300,12 +272,7 @@ func missingCapabilities(required, advertised []string) []string {
 }
 
 func majorVersion(v string) (int, bool) {
-	major, _, _ := strings.Cut(v, ".")
-	n, err := strconv.Atoi(major)
-	if err != nil || n <= 0 {
-		return 0, false
-	}
-	return n, true
+	return protocol.MajorVersion(v)
 }
 
 // versionAtLeast reports whether version >= minimum for dotted numeric

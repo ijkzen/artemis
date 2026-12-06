@@ -10,10 +10,11 @@ import (
 	"github.com/ijkzen/artemis/internal/apierr"
 )
 
-// attachLimiter is a per-remote-IP token bucket for the unauthenticated PTY
-// attach route. It bounds ticket probing and connection floods before any
-// lookup; the attach ticket remains the credential.
-type attachLimiter struct {
+// rateLimiter is a keyed token bucket. The PTY attach route keys it on the
+// remote IP to bound ticket probing; the pairing routes key it on the remote
+// IP and on the presented code to bound pairing floods and code guessing.
+// The ticket or code remains the credential; the limiter only slows probing.
+type rateLimiter struct {
 	mu      sync.Mutex
 	buckets map[string]*tokenBucket
 	rate    float64 // tokens per second
@@ -27,9 +28,9 @@ type tokenBucket struct {
 }
 
 // newAttachLimiter rate-limits perMinute attempts per IP with the given burst.
-func newAttachLimiter(perMinute, burst int) *attachLimiter {
+func newRateLimiter(perMinute, burst int) *rateLimiter {
 	rate := float64(perMinute) / 60
-	return &attachLimiter{
+	return &rateLimiter{
 		buckets: map[string]*tokenBucket{},
 		rate:    rate,
 		burst:   float64(burst),
@@ -38,7 +39,7 @@ func newAttachLimiter(perMinute, burst int) *attachLimiter {
 }
 
 // Allow consumes one token for key, reporting whether it was available.
-func (l *attachLimiter) Allow(key string) bool {
+func (l *rateLimiter) Allow(key string) bool {
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -59,7 +60,7 @@ func (l *attachLimiter) Allow(key string) bool {
 }
 
 // pruneLocked keeps a spoofed-IP flood from growing the map without bound.
-func (l *attachLimiter) pruneLocked(now time.Time) {
+func (l *rateLimiter) pruneLocked(now time.Time) {
 	if len(l.buckets) <= 4096 {
 		return
 	}
@@ -70,8 +71,8 @@ func (l *attachLimiter) pruneLocked(now time.Time) {
 	}
 }
 
-// limitAttach wraps the attach route with the per-IP limiter.
-func limitAttach(next http.Handler, limiter *attachLimiter) http.Handler {
+// limitIP wraps a route with the per-IP limiter.
+func limitIP(next http.Handler, limiter *rateLimiter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil {

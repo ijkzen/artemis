@@ -19,6 +19,7 @@ type harness struct {
 	events  []protocol.EventData
 	rules   []permission.SavedRule
 	created []permission.NewRule
+	actor   string
 }
 
 func newHarness(t *testing.T, cfg permission.Config) *harness {
@@ -36,10 +37,11 @@ func newHarness(t *testing.T, cfg permission.Config) *harness {
 			defer h.mu.Unlock()
 			return append([]permission.SavedRule(nil), h.rules...), nil
 		},
-		CreateRules: func(_ context.Context, _ string, rules []permission.NewRule) ([]permission.SavedRule, error) {
+		CreateRules: func(_ context.Context, _ string, rules []permission.NewRule, actor string) ([]permission.SavedRule, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			h.created = append(h.created, rules...)
+			h.actor = actor
 			var stored []permission.SavedRule
 			for _, rule := range rules {
 				stored = append(stored, permission.SavedRule{
@@ -278,7 +280,11 @@ func TestAlwaysSavesEveryAskedResource(t *testing.T) {
 	}
 	h.mu.Lock()
 	created := append([]permission.NewRule(nil), h.created...)
+	actor := h.actor
 	h.mu.Unlock()
+	if actor != "dev_1" {
+		t.Errorf("CreateRules actor = %q, want dev_1; the answering device owns the rule", actor)
+	}
 	want := map[string]string{
 		permission.ActionRead:              "/work/repo/.env",
 		permission.ActionExternalDirectory: "/other/*",

@@ -206,6 +206,19 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/jobs/{jobID}/cancel
 	CancelJob(ctx context.Context, params CancelJobParams) error
+	// ClaimPairing invokes claimPairing operation.
+	//
+	// The only unauthenticated state-changing route. Redeems one single-use pairing code and enrolls the
+	// calling device, returning its device token exactly once. The code is claimed atomically: a second
+	// claim of the same code fails, and an expired code is never accepted. Requests carrying an `Origin`
+	// header are rejected, per-IP and per-code rate limits apply, and the bearer token is accepted only in
+	// the Authorization header. Errors: `400 pairing_code_invalid` when the code is malformed,
+	// `400 pairing_code_expired` after the five minutes, `404 pairing_code_unknown` when no code with that
+	// value was minted, `409 pairing_code_used` on reuse, `429 too_many_requests` when rate limited,
+	// `503 pairing_unavailable` when pairing is not available in this build.
+	//
+	// POST /api/v1/pair/claim
+	ClaimPairing(ctx context.Context, request *ClaimPairingRequest) (*PairingClaim, error)
 	// ClearRevert invokes clearRevert operation.
 	//
 	// Restores the files captured before the stage and discards the staged plan. Clearing with no staged
@@ -288,6 +301,19 @@ type Invoker interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys
 	CreatePTY(ctx context.Context, request *CreatePTYRequest, params CreatePTYParams) (*PTY, error)
+	// CreatePairing invokes createPairing operation.
+	//
+	// Mints a short-lived single-use pairing code for one new device and returns it with the server
+	// identity, the certificate fingerprint, the typed server link the new device will store, and the
+	// ready-made `artemis://pair` QR and deep-link payload. The code expires five minutes after minting
+	// and is claimed at `POST /api/v1/pair/claim` exactly once.
+	//
+	// Minting requires a paired device or local access. Errors: `409 device_limit` when the device cap is
+	// reached, `429 pairing_code_limit` when the caller already holds too many outstanding codes,
+	// `503 pairing_unavailable` when pairing is not available in this build.
+	//
+	// POST /api/v1/pair
+	CreatePairing(ctx context.Context) (*PairingGrant, error)
 	// CreatePrompt invokes createPrompt operation.
 	//
 	// Admits a user prompt as a durable inbox item. `delivery: steer` is consumed at the next step
@@ -563,6 +589,12 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/interrupt
 	InterruptSession(ctx context.Context, params InterruptSessionParams) error
+	// ListDevices invokes listDevices operation.
+	//
+	// Returns every paired device, active and revoked, in creation order.
+	//
+	// GET /api/v1/devices
+	ListDevices(ctx context.Context) (*DeviceList, error)
 	// ListJobs invokes listJobs operation.
 	//
 	// Returns the session's jobs, oldest first, including completed ones. Jobs are memory-only: a restart
@@ -737,6 +769,14 @@ type Invoker interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
 	ResizePTY(ctx context.Context, request *ResizePTYRequest, params ResizePTYParams) error
+	// RevokeDevice invokes revokeDevice operation.
+	//
+	// Revokes one device: its token stops authenticating immediately and its stored hash is discarded.
+	// Revoking an already-revoked device succeeds without change. Errors: `404 device_not_found`, `503
+	// pairing_unavailable` when pairing is not available in this build.
+	//
+	// DELETE /api/v1/devices/{id}
+	RevokeDevice(ctx context.Context, params RevokeDeviceParams) error
 	// RunProjectionMaintenance invokes runProjectionMaintenance operation.
 	//
 	// Local operator maintenance. A `check` replays each selected session's durable log into a shadow
@@ -1062,6 +1102,96 @@ func (c *Client) sendCancelJob(ctx context.Context, params CancelJobParams) (res
 
 	stage = "DecodeResponse"
 	result, err := decodeCancelJobResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ClaimPairing invokes claimPairing operation.
+//
+// The only unauthenticated state-changing route. Redeems one single-use pairing code and enrolls the
+// calling device, returning its device token exactly once. The code is claimed atomically: a second
+// claim of the same code fails, and an expired code is never accepted. Requests carrying an `Origin`
+// header are rejected, per-IP and per-code rate limits apply, and the bearer token is accepted only in
+// the Authorization header. Errors: `400 pairing_code_invalid` when the code is malformed,
+// `400 pairing_code_expired` after the five minutes, `404 pairing_code_unknown` when no code with that
+// value was minted, `409 pairing_code_used` on reuse, `429 too_many_requests` when rate limited,
+// `503 pairing_unavailable` when pairing is not available in this build.
+//
+// POST /api/v1/pair/claim
+func (c *Client) ClaimPairing(ctx context.Context, request *ClaimPairingRequest) (*PairingClaim, error) {
+	res, err := c.sendClaimPairing(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendClaimPairing(ctx context.Context, request *ClaimPairingRequest) (res *PairingClaim, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("claimPairing"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/pair/claim"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ClaimPairingOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/pair/claim"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeClaimPairingRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeClaimPairingResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -1926,6 +2056,93 @@ func (c *Client) sendCreatePTY(ctx context.Context, request *CreatePTYRequest, p
 
 	stage = "DecodeResponse"
 	result, err := decodeCreatePTYResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreatePairing invokes createPairing operation.
+//
+// Mints a short-lived single-use pairing code for one new device and returns it with the server
+// identity, the certificate fingerprint, the typed server link the new device will store, and the
+// ready-made `artemis://pair` QR and deep-link payload. The code expires five minutes after minting
+// and is claimed at `POST /api/v1/pair/claim` exactly once.
+//
+// Minting requires a paired device or local access. Errors: `409 device_limit` when the device cap is
+// reached, `429 pairing_code_limit` when the caller already holds too many outstanding codes,
+// `503 pairing_unavailable` when pairing is not available in this build.
+//
+// POST /api/v1/pair
+func (c *Client) CreatePairing(ctx context.Context) (*PairingGrant, error) {
+	res, err := c.sendCreatePairing(ctx)
+	return res, err
+}
+
+func (c *Client) sendCreatePairing(ctx context.Context) (res *PairingGrant, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("createPairing"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/pair"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CreatePairingOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/pair"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCreatePairingResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -5189,6 +5406,86 @@ func (c *Client) sendInterruptSession(ctx context.Context, params InterruptSessi
 	return result, nil
 }
 
+// ListDevices invokes listDevices operation.
+//
+// Returns every paired device, active and revoked, in creation order.
+//
+// GET /api/v1/devices
+func (c *Client) ListDevices(ctx context.Context) (*DeviceList, error) {
+	res, err := c.sendListDevices(ctx)
+	return res, err
+}
+
+func (c *Client) sendListDevices(ctx context.Context) (res *DeviceList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listDevices"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/devices"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListDevicesOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/devices"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListDevicesResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListJobs invokes listJobs operation.
 //
 // Returns the session's jobs, oldest first, including completed ones. Jobs are memory-only: a restart
@@ -7494,6 +7791,109 @@ func (c *Client) sendResizePTY(ctx context.Context, request *ResizePTYRequest, p
 
 	stage = "DecodeResponse"
 	result, err := decodeResizePTYResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// RevokeDevice invokes revokeDevice operation.
+//
+// Revokes one device: its token stops authenticating immediately and its stored hash is discarded.
+// Revoking an already-revoked device succeeds without change. Errors: `404 device_not_found`, `503
+// pairing_unavailable` when pairing is not available in this build.
+//
+// DELETE /api/v1/devices/{id}
+func (c *Client) RevokeDevice(ctx context.Context, params RevokeDeviceParams) error {
+	_, err := c.sendRevokeDevice(ctx, params)
+	return err
+}
+
+func (c *Client) sendRevokeDevice(ctx context.Context, params RevokeDeviceParams) (res *RevokeDeviceNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("revokeDevice"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/devices/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, RevokeDeviceOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/api/v1/devices/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeRevokeDeviceResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

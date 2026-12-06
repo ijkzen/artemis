@@ -55,6 +55,52 @@ instead of retrying.
 Tokens come from a `TokenSource`, are requested per call, and are never stored,
 logged, or placed in a URL.
 
+## Pairing
+
+`Probe` and `Pair` mirror the client pairing flow: validate the payload before
+any network call, read the server identity, redeem the code, and return the
+credentials for the caller to store.
+
+```go
+payload, err := protocol.ParsePairLink("artemis://pair?...") // QR or deep link
+if err != nil {
+	return err // validated before any network call
+}
+pin, err := protocol.ParseFingerprint(payload.Fingerprint)
+if err != nil {
+	return err
+}
+
+probe, err := sdk.Probe(ctx, payload.Endpoint, pin)
+if err != nil {
+	return err // show probe identity and fingerprint for confirmation
+}
+fmt.Println(probe.ServerVersion, probe.Fingerprint)
+
+pair, err := sdk.Pair(ctx, payload.Endpoint, pin, payload.Code,
+	sdk.PairOptions{Name: "My phone"})
+if err != nil {
+	return err
+}
+storeSecret(pair.Token) // the caller stores it; the SDK never keeps it
+
+client, err := sdk.NewClient(sdk.Config{
+	Endpoint: payload.Endpoint,
+	Pin:      pin,
+	Token:    sdk.StaticToken(pair.Token),
+})
+```
+
+`Probe` reads `GET /meta` without authenticating and verifies both the
+presented certificate and the fingerprint `/meta` advertises against the pin.
+`Pair` redeems the single-use code at `POST /api/v1/pair/claim`, the only
+unauthenticated state-changing route, and returns the device token exactly
+once: a reused code is the APIError `pairing_code_used`, an expired one
+`pairing_code_expired`. The claim response's fingerprint is verified against
+the pin before any credential is returned. The server stores only the SHA-256
+hash of the token; revoke the device from the server's device list to shut it
+out.
+
 ## Embedded server
 
 ```go

@@ -71,6 +71,19 @@ func encodeCancelJobResponse(response *CancelJobAccepted, w http.ResponseWriter,
 	return nil
 }
 
+func encodeClaimPairingResponse(response *PairingClaim, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(201)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodeClearRevertResponse(response *ClearRevertNoContent, w http.ResponseWriter, span trace.Span) error {
 	w.WriteHeader(204)
 
@@ -149,6 +162,19 @@ func encodeCreateMCPServerResponse(response *MCPServerList, w http.ResponseWrite
 }
 
 func encodeCreatePTYResponse(response *PTY, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(201)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeCreatePairingResponse(response *PairingGrant, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(201)
 
@@ -938,6 +964,19 @@ func encodeInterruptSessionResponse(response *InterruptSessionAccepted, w http.R
 	return nil
 }
 
+func encodeListDevicesResponse(response *DeviceList, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodeListJobsResponse(response *JobList, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
@@ -1179,6 +1218,12 @@ func encodeReplyQuestionResponse(response *QuestionReply, w http.ResponseWriter,
 }
 
 func encodeResizePTYResponse(response *ResizePTYNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
+func encodeRevokeDeviceResponse(response *RevokeDeviceNoContent, w http.ResponseWriter, span trace.Span) error {
 	w.WriteHeader(204)
 
 	return nil

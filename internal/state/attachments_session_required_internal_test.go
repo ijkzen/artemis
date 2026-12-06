@@ -139,8 +139,8 @@ func TestMigrationRestoresSessionAttachmentsInPlace(t *testing.T) {
 		t.Fatalf("reopen with the restoring migration: %v", err)
 	}
 	t.Cleanup(func() { _ = migrated.Close() })
-	if migrated.SchemaVersion != 21 {
-		t.Fatalf("SchemaVersion = %d, want 21", migrated.SchemaVersion)
+	if migrated.SchemaVersion != LatestSchemaVersion {
+		t.Fatalf("SchemaVersion = %d, want %d", migrated.SchemaVersion, LatestSchemaVersion)
 	}
 
 	list, err := migrated.ListAttachments(ctx, session.ID)

@@ -26,6 +26,19 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/jobs/{jobID}/cancel
 	CancelJob(ctx context.Context, params CancelJobParams) error
+	// ClaimPairing implements claimPairing operation.
+	//
+	// The only unauthenticated state-changing route. Redeems one single-use pairing code and enrolls the
+	// calling device, returning its device token exactly once. The code is claimed atomically: a second
+	// claim of the same code fails, and an expired code is never accepted. Requests carrying an `Origin`
+	// header are rejected, per-IP and per-code rate limits apply, and the bearer token is accepted only in
+	// the Authorization header. Errors: `400 pairing_code_invalid` when the code is malformed,
+	// `400 pairing_code_expired` after the five minutes, `404 pairing_code_unknown` when no code with that
+	// value was minted, `409 pairing_code_used` on reuse, `429 too_many_requests` when rate limited,
+	// `503 pairing_unavailable` when pairing is not available in this build.
+	//
+	// POST /api/v1/pair/claim
+	ClaimPairing(ctx context.Context, req *ClaimPairingRequest) (*PairingClaim, error)
 	// ClearRevert implements clearRevert operation.
 	//
 	// Restores the files captured before the stage and discards the staged plan. Clearing with no staged
@@ -108,6 +121,19 @@ type Handler interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys
 	CreatePTY(ctx context.Context, req *CreatePTYRequest, params CreatePTYParams) (*PTY, error)
+	// CreatePairing implements createPairing operation.
+	//
+	// Mints a short-lived single-use pairing code for one new device and returns it with the server
+	// identity, the certificate fingerprint, the typed server link the new device will store, and the
+	// ready-made `artemis://pair` QR and deep-link payload. The code expires five minutes after minting
+	// and is claimed at `POST /api/v1/pair/claim` exactly once.
+	//
+	// Minting requires a paired device or local access. Errors: `409 device_limit` when the device cap is
+	// reached, `429 pairing_code_limit` when the caller already holds too many outstanding codes,
+	// `503 pairing_unavailable` when pairing is not available in this build.
+	//
+	// POST /api/v1/pair
+	CreatePairing(ctx context.Context) (*PairingGrant, error)
 	// CreatePrompt implements createPrompt operation.
 	//
 	// Admits a user prompt as a durable inbox item. `delivery: steer` is consumed at the next step
@@ -383,6 +409,12 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/interrupt
 	InterruptSession(ctx context.Context, params InterruptSessionParams) error
+	// ListDevices implements listDevices operation.
+	//
+	// Returns every paired device, active and revoked, in creation order.
+	//
+	// GET /api/v1/devices
+	ListDevices(ctx context.Context) (*DeviceList, error)
 	// ListJobs implements listJobs operation.
 	//
 	// Returns the session's jobs, oldest first, including completed ones. Jobs are memory-only: a restart
@@ -557,6 +589,14 @@ type Handler interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
 	ResizePTY(ctx context.Context, req *ResizePTYRequest, params ResizePTYParams) error
+	// RevokeDevice implements revokeDevice operation.
+	//
+	// Revokes one device: its token stops authenticating immediately and its stored hash is discarded.
+	// Revoking an already-revoked device succeeds without change. Errors: `404 device_not_found`, `503
+	// pairing_unavailable` when pairing is not available in this build.
+	//
+	// DELETE /api/v1/devices/{id}
+	RevokeDevice(ctx context.Context, params RevokeDeviceParams) error
 	// RunProjectionMaintenance implements runProjectionMaintenance operation.
 	//
 	// Local operator maintenance. A `check` replays each selected session's durable log into a shadow

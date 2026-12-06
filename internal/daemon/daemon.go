@@ -25,6 +25,7 @@ import (
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/mcp"
 	"github.com/ijkzen/artemis/internal/media"
+	"github.com/ijkzen/artemis/internal/pairing"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/provider/registry"
@@ -486,10 +487,16 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			}
 			return out, nil
 		},
-		CreateRules: func(ctx context.Context, workspaceID string, rules []permission.NewRule) ([]permission.SavedRule, error) {
+		CreateRules: func(ctx context.Context, workspaceID string, rules []permission.NewRule, actor string) ([]permission.SavedRule, error) {
 			inputs := make([]state.NewSavedRule, len(rules))
 			for i := range rules {
-				inputs[i] = state.NewSavedRule{Action: rules[i].Action, Resource: rules[i].Resource}
+				// The device that answered owns the rule; the local operator
+				// is not a device and leaves the column empty.
+				device := actor
+				if device == permission.LocalActor {
+					device = ""
+				}
+				inputs[i] = state.NewSavedRule{Action: rules[i].Action, Resource: rules[i].Resource, CreatedByDeviceID: device}
 			}
 			stored, err := store.CreateSavedRules(ctx, workspaceID, inputs)
 			if err != nil {
@@ -662,6 +669,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		protocol.CapabilitySessionFork,
 		protocol.CapabilitySessionExport,
 		protocol.CapabilitySessionImport,
+		protocol.CapabilityPairing,
 	}
 	if snapshots != nil {
 		capabilities = append(capabilities, protocol.CapabilitySnapshots, protocol.CapabilityRevert)
@@ -676,32 +684,63 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	if mcpManager != nil {
 		capabilities = append(capabilities, protocol.CapabilityMCP)
 	}
-	handlerInstance := NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
-		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
-		WithQuestions(questions), WithWorktrees(worktrees), WithCredentials(credentials), WithConfig(configManager),
-		WithProviders(providers), WithModels(catalogService), WithCommands(CommandOptions{Contexts: turnContexts}),
-		WithMCP(mcpManager), WithPublisher(publish))
-	generated, err := protocol.NewServer(handlerInstance)
-	if err != nil {
-		return nil, fmt.Errorf("daemon: build API handler: %w", err)
-	}
-	authenticated := token.Middleware(bodyLimit(generated))
-	// The PTY attach route authenticates with its single-use ticket, not the
-	// bearer token: a WebSocket client cannot always set an Authorization
-	// header. It is mounted before the token middleware on purpose.
-	attach := limitAttach(ptyManager.AttachHandler(), newAttachLimiter(60, 10))
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/ptys/attach" {
-			attach.ServeHTTP(w, r)
-			return
-		}
-		authenticated.ServeHTTP(w, r)
+
+	// Pairing owns device enrollment. The middleware authenticates device
+	// tokens through it and the handler serves the pairing routes.
+	pairingService := pairing.New(pairing.Options{
+		Store:  store,
+		Logger: logger,
 	})
 
 	rootCtx, cancel := context.WithCancel(context.Background())
 	if catalogService != nil {
 		catalogService.Start(rootCtx)
 	}
+
+	// The listener comes before the handler, so pairing payloads carry the
+	// endpoint the server will actually answer on.
+	var rawListener net.Listener
+	endpoint := ""
+	if opts.Listen != "" {
+		raw, err := net.Listen("tcp", opts.Listen)
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("daemon: listen on %s: %w", opts.Listen, err)
+		}
+		rawListener = raw
+		endpoint = endpointFor(raw.Addr())
+	}
+
+	handlerInstance := NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
+		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
+		WithQuestions(questions), WithWorktrees(worktrees), WithCredentials(credentials), WithConfig(configManager),
+		WithProviders(providers), WithModels(catalogService), WithCommands(CommandOptions{Contexts: turnContexts}),
+		WithMCP(mcpManager), WithPairing(pairingService), WithEndpoint(endpoint), WithPublisher(publish))
+	generated, err := protocol.NewServer(handlerInstance)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("daemon: build API handler: %w", err)
+	}
+	authenticated := token.Middleware(bodyLimit(generated), pairingService)
+	// The PTY attach route authenticates with its single-use ticket, not the
+	// bearer token: a WebSocket client cannot always set an Authorization
+	// header. It is mounted before the token middleware on purpose. The
+	// pairing routes are bounded per remote IP: minting is authenticated, and
+	// the claim is the only public state-changing route.
+	attach := limitIP(ptyManager.AttachHandler(), newRateLimiter(60, 10))
+	pair := limitPair(authenticated, newRateLimiter(30, 10))
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/ptys/attach" {
+			attach.ServeHTTP(w, r)
+			return
+		}
+		if r.Method == http.MethodPost && (r.URL.Path == pairPath || r.URL.Path == pairClaimPath) {
+			pair.ServeHTTP(w, r)
+			return
+		}
+		authenticated.ServeHTTP(w, r)
+	})
+
 	// Connect the configured MCP servers in the background: a slow or broken
 	// server must not delay the listener, and a global server connects
 	// automatically while a project server waits for an enable.
@@ -723,14 +762,9 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		cancel:   cancel,
 	}
 
-	if opts.Listen != "" {
-		raw, err := net.Listen("tcp", opts.Listen)
-		if err != nil {
-			cancel()
-			return nil, fmt.Errorf("daemon: listen on %s: %w", opts.Listen, err)
-		}
-		srv.listener = tls.NewListener(raw, identity.ServerConfig())
-		srv.endpoint = endpointFor(raw.Addr())
+	if rawListener != nil {
+		srv.listener = tls.NewListener(rawListener, identity.ServerConfig())
+		srv.endpoint = endpoint
 		srv.http = &http.Server{
 			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
@@ -786,8 +820,9 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	return srv, nil
 }
 
-// Handler returns the authenticated HTTP API. Health and metadata are public;
-// every other path requires the local token.
+// Handler returns the authenticated HTTP API. Health, metadata, and the
+// pairing-code claim are public; every other path requires the local token or
+// a paired device's token.
 func (s *Server) Handler() http.Handler {
 	return s.handler
 }

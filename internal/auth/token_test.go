@@ -1,8 +1,10 @@
 package auth_test
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -69,10 +71,16 @@ func TestMiddleware(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadOrCreateLocalToken: %v", err)
 	}
+	verifier := &fakeDevices{tokens: map[string]string{
+		"devicetokenvalue": "dev_device",
+	}}
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id := auth.DeviceIDFrom(r.Context()); id != "" {
+			w.Header().Set("X-Device", id)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	handler := token.Middleware(next)
+	handler := token.Middleware(next, verifier)
 
 	tests := []struct {
 		name       string
@@ -83,6 +91,7 @@ func TestMiddleware(t *testing.T) {
 		queryToken string
 		wantStatus int
 		wantCode   string
+		wantDevice string
 	}{
 		{name: "health is public", method: http.MethodGet, path: "/health", wantStatus: http.StatusNoContent},
 		{name: "meta is public", method: http.MethodGet, path: "/meta", wantStatus: http.StatusNoContent},
@@ -94,6 +103,11 @@ func TestMiddleware(t *testing.T) {
 		{name: "query token is ignored", method: http.MethodGet, path: "/sessions?token=" + token.Value(), wantStatus: http.StatusUnauthorized, wantCode: "missing_token"},
 		{name: "origin rejected", method: http.MethodGet, path: "/sessions", header: "Bearer " + token.Value(), origin: "https://evil.example", wantStatus: http.StatusForbidden, wantCode: "forbidden_origin"},
 		{name: "empty bearer", method: http.MethodGet, path: "/sessions", header: "Bearer ", wantStatus: http.StatusUnauthorized, wantCode: "invalid_token"},
+		{name: "device token authenticates", method: http.MethodGet, path: "/sessions", header: "Bearer devicetokenvalue", wantStatus: http.StatusNoContent, wantDevice: "dev_device"},
+		{name: "device token with the local-token shape is unknown", method: http.MethodGet, path: "/sessions", header: "Bearer unknowndevice", wantStatus: http.StatusUnauthorized, wantCode: "invalid_token"},
+		{name: "claim is public", method: http.MethodPost, path: "/api/v1/pair/claim", wantStatus: http.StatusNoContent},
+		{name: "claim rejects Origin", method: http.MethodPost, path: "/api/v1/pair/claim", origin: "https://evil.example", wantStatus: http.StatusForbidden, wantCode: "forbidden_origin"},
+		{name: "claim without a token carries no device", method: http.MethodPost, path: "/api/v1/pair/claim", header: "Bearer devicetokenvalue", wantStatus: http.StatusNoContent, wantDevice: ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,6 +124,9 @@ func TestMiddleware(t *testing.T) {
 
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+			if got := rec.Header().Get("X-Device"); got != tc.wantDevice {
+				t.Errorf("device = %q, want %q", got, tc.wantDevice)
 			}
 			if tc.wantCode == "" {
 				return
@@ -138,5 +155,51 @@ func TestMiddleware(t *testing.T) {
 				t.Errorf("incomplete error envelope: %+v", envelope.Error)
 			}
 		})
+	}
+}
+
+// fakeDevices is a DeviceAuth stub with a fixed token table.
+type fakeDevices struct {
+	tokens map[string]string
+	err    error
+}
+
+func (f *fakeDevices) VerifyToken(_ context.Context, presented string) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.tokens[presented], nil
+}
+
+func TestMiddlewareDeviceVerifierFailure(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	token, err := auth.LoadOrCreateLocalToken(dir)
+	if err != nil {
+		t.Fatalf("LoadOrCreateLocalToken: %v", err)
+	}
+	verifier := &fakeDevices{err: errors.New("store down")}
+	handler := token.Middleware(http.NotFoundHandler(), verifier)
+
+	req := httptest.NewRequest(http.MethodGet, "/sessions", nil)
+	req.Header.Set("Authorization", "Bearer sometoken")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+}
+
+func TestDeviceContext(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	if id := auth.DeviceIDFrom(ctx); id != "" {
+		t.Errorf("empty context device = %q, want empty", id)
+	}
+	if got := auth.DeviceIDFrom(auth.WithDeviceID(ctx, "dev_x")); got != "dev_x" {
+		t.Errorf("device = %q, want dev_x", got)
 	}
 }

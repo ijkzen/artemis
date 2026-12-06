@@ -108,6 +108,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Device**: A paired client identity with its own token and revocation state.
 - **Device token**: The bearer credential a paired device presents to a server. The server stores only its hash; the client stores the value in the platform secret store.
 - **Pairing code**: A short-lived, single-use secret that authorizes one device to pair with one server. It is bound to the server fingerprint and cannot be reused.
+- **Pairing payload**: The QR and deep-link document `artemis://pair` that carries exactly the payload version, endpoint, code, fingerprint, and protocol major of one pairing. A client validates it before any network call.
 - **Client core**: The platform-independent part of a client that maintains server connections and the client-side projection shared by every client UI.
 - **Server registry**: The durable list of servers a client can attach to, each entry carrying its server link, device identity, and pinned certificate fingerprint.
 - **Pin**: The stored SHA-256 fingerprint of a server's TLS certificate. A client connects only to a certificate with that fingerprint; a mismatch is terminal and requires re-pairing.

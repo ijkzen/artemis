@@ -12,12 +12,14 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
+	"github.com/ijkzen/artemis/internal/auth"
 	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/mcp"
+	"github.com/ijkzen/artemis/internal/pairing"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider/registry"
 	"github.com/ijkzen/artemis/internal/pty"
@@ -74,6 +76,15 @@ type Handler struct {
 	// mcp is the MCP client manager. Nil reports the MCP endpoints as
 	// unavailable and advertises no MCP tool.
 	mcp *mcp.Manager
+	// pairing owns device enrollment. Nil reports the pairing and device
+	// endpoints as unavailable.
+	pairing *pairing.Service
+	// codeLimiter bounds repeated claims of one pairing code, whether or not
+	// the code exists.
+	codeLimiter *rateLimiter
+	// endpoint is the HTTPS base URL this server answers on, when it has a
+	// listener. Pairing payloads carry it.
+	endpoint string
 	// publish emits transient events. It is the same publisher the gate and
 	// question broker use.
 	publish func(eventType, sessionID, workspaceID string, data protocol.EventData)
@@ -142,6 +153,21 @@ func WithCommands(opts CommandOptions) HandlerOption {
 	return func(h *Handler) { h.contexts = opts.Contexts }
 }
 
+// WithPairing attaches the device-enrollment service.
+func WithPairing(service *pairing.Service) HandlerOption {
+	return func(h *Handler) {
+		h.pairing = service
+		// A valid claim succeeds on its first attempt; the small burst only
+		// slows repeated guessing of one code value.
+		h.codeLimiter = newRateLimiter(10, 3)
+	}
+}
+
+// WithEndpoint records the HTTPS base URL pairing payloads carry.
+func WithEndpoint(endpoint string) HandlerOption {
+	return func(h *Handler) { h.endpoint = endpoint }
+}
+
 // NewHandler returns the API handler serving meta from GET /meta, sessions
 // and events from store, prompt admission and interrupts through runtime, and
 // pending permissions through gate.
@@ -175,6 +201,15 @@ func (h *Handler) GetMeta(context.Context) (*protocol.Meta, error) {
 		meta.Capabilities = []string{}
 	}
 	return &meta, nil
+}
+
+// actorFor names the principal of a request: the paired device the token
+// belongs to, or the local operator.
+func (h *Handler) actorFor(ctx context.Context) string {
+	if id := auth.DeviceIDFrom(ctx); id != "" {
+		return id
+	}
+	return h.actor
 }
 
 // NewError converts a handler or request-decoding failure into the wire

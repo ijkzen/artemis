@@ -14,7 +14,8 @@ info:
       `per_`, `call_`, `qst_`, `job_`, `pty_`, `att_`, `dev_`, `rule_`,
       `todo_`, `cmp_`). Identifiers are not secrets.
     - `GET /health` and `GET /meta` are the only routes outside `/api/v1`, and
-      the only unauthenticated ones.
+      `GET /health`, `GET /meta`, and `POST /api/v1/pair/claim` are the only
+      unauthenticated routes.
     - Lists are ordered and paged with an opaque cursor. The default page size
       is 50 and the maximum is 200. An absent `nextCursor` marks the last page.
     - Errors use the `Error` envelope with a stable `code`. Every route under
@@ -82,6 +83,95 @@ paths:
             text/event-stream:
               schema:
                 $ref: "#/components/schemas/EventEnvelope"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/pair:
+    post:
+      operationId: createPairing
+      summary: Mint a pairing code
+      description: |
+        Mints a short-lived single-use pairing code for one new device and
+        returns it with the server identity, the certificate fingerprint, the
+        typed server link the new device will store, and the ready-made
+        `artemis://pair` QR and deep-link payload. The code expires five
+        minutes after minting and is claimed at `POST /api/v1/pair/claim`
+        exactly once.
+
+        Minting requires a paired device or local access. Errors: `409
+        device_limit` when the device cap is reached, `429
+        pairing_code_limit` when the caller already holds too many
+        outstanding codes, `503 pairing_unavailable` when pairing is not
+        available in this build.
+      responses:
+        "201":
+          description: The minted pairing code with the pairing payload.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PairingGrant"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/pair/claim:
+    post:
+      operationId: claimPairing
+      summary: Redeem a pairing code
+      description: |
+        The only unauthenticated state-changing route. Redeems one single-use
+        pairing code and enrolls the calling device, returning its device
+        token exactly once. The code is claimed atomically: a second claim of
+        the same code fails, and an expired code is never accepted. Requests
+        carrying an `Origin` header are rejected, per-IP and per-code rate
+        limits apply, and the bearer token is accepted only in the
+        Authorization header. Errors: `400 pairing_code_invalid` when the
+        code is malformed, `400 pairing_code_expired` after the five minutes,
+        `404 pairing_code_unknown` when no code with that value was minted,
+        `409 pairing_code_used` on reuse, `429 too_many_requests` when rate
+        limited, `503 pairing_unavailable` when pairing is not available in
+        this build.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClaimPairingRequest"
+      responses:
+        "201":
+          description: The enrolled device with its one-time token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PairingClaim"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/devices:
+    get:
+      operationId: listDevices
+      summary: List paired devices
+      description: |
+        Returns every paired device, active and revoked, in creation order.
+      responses:
+        "200":
+          description: The paired devices.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceList"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/devices/{id}:
+    delete:
+      operationId: revokeDevice
+      summary: Revoke a device
+      description: |
+        Revokes one device: its token stops authenticating immediately and
+        its stored hash is discarded. Revoking an already-revoked device
+        succeeds without change. Errors: `404 device_not_found`, `503
+        pairing_unavailable` when pairing is not available in this build.
+      parameters:
+        - $ref: "#/components/parameters/DeviceID"
+      responses:
+        "204":
+          description: The device is revoked.
         default:
           $ref: "#/components/responses/Error"
   /api/v1/workspaces:
@@ -1658,6 +1748,13 @@ components:
       description: The session ID.
       schema:
         $ref: "#/components/schemas/ID"
+    DeviceID:
+      name: id
+      in: path
+      required: true
+      description: The `dev_` device ID.
+      schema:
+        $ref: "#/components/schemas/ID"
     WorktreeID:
       name: id
       in: path
@@ -3189,7 +3286,9 @@ components:
           description: The reject message, when there is one.
         actor:
           type: string
-          description: The principal that answered. Device identity lands with pairing; this build reports `local`.
+          description: |
+            The principal that answered: the `dev_` ID of the authenticated
+            device, or `local` when the request carried the local token.
         clientID:
           type: string
           description: The answering client, when the connection carries one.
@@ -3887,3 +3986,147 @@ components:
             $ref: "#/components/schemas/ProjectionFailure"
         clean:
           type: boolean
+    PairingGrant:
+      type: object
+      additionalProperties: true
+      required:
+        - code
+        - expiresAt
+        - server
+        - link
+      properties:
+        code:
+          type: string
+          description: |
+            The single-use pairing code: 32 random bytes in base64url without
+            padding. The server stores only its SHA-256 hash and accepts it
+            exactly once within five minutes.
+        expiresAt:
+          type: integer
+          format: int64
+          description: Unix milliseconds when the code expires.
+        server:
+          $ref: "#/components/schemas/ServerIdentity"
+        link:
+          $ref: "#/components/schemas/ServerLink"
+        pairLink:
+          type: string
+          description: |
+            The `artemis://pair` deep-link and QR payload built from the code,
+            endpoint, fingerprint, and protocol major. Clients validate it
+            before any network call. Absent when the server has no endpoint.
+    ClaimPairingRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - code
+      properties:
+        code:
+          type: string
+          description: The pairing code to redeem.
+          minLength: 1
+        name:
+          type: string
+          description: |
+            Optional device name shown in the device list. Defaults to
+            `Device`.
+    PairingClaim:
+      type: object
+      additionalProperties: true
+      required:
+        - device
+        - token
+        - server
+        - link
+      properties:
+        device:
+          $ref: "#/components/schemas/Device"
+        token:
+          type: string
+          description: |
+            The device bearer token: 32 random bytes in base64url without
+            padding. It is returned exactly once and the server stores only
+            its SHA-256 hash; the client stores the value in the platform
+            secret store.
+        server:
+          $ref: "#/components/schemas/ServerIdentity"
+        link:
+          $ref: "#/components/schemas/ServerLink"
+    ServerIdentity:
+      type: object
+      additionalProperties: true
+      required:
+        - endpoint
+        - protocolVersion
+        - serverVersion
+        - fingerprint
+      properties:
+        endpoint:
+          type: string
+          format: uri
+          description: The HTTPS base URL of this server.
+        protocolVersion:
+          type: string
+          description: Protocol major and minor, for example `1.0`.
+        serverVersion:
+          type: string
+          description: Human-readable server build version.
+        fingerprint:
+          type: string
+          description: SHA-256 fingerprint of the server TLS certificate.
+          pattern: "^sha256:[0-9a-f]{64}$"
+    ServerLink:
+      type: object
+      additionalProperties: true
+      required:
+        - kind
+        - endpoint
+      properties:
+        kind:
+          type: string
+          enum:
+            - managed
+            - direct
+            - relay
+          description: |
+            The typed connection path the client stores for this server. It is
+            fixed when the server is paired; changing it requires removing the
+            server and pairing again.
+        endpoint:
+          type: string
+          format: uri
+          description: The base URL the client connects to.
+        relayId:
+          type: string
+          description: The relay ID, when the link kind is `relay`.
+    Device:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - name
+        - createdAt
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        name:
+          type: string
+          description: Human-readable device name.
+        createdAt:
+          type: integer
+          format: int64
+          description: Unix milliseconds of the pairing.
+        revokedAt:
+          type: integer
+          format: int64
+          description: Unix milliseconds of the revocation, when the device is revoked.
+    DeviceList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Device"

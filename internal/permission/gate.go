@@ -125,8 +125,9 @@ type Options struct {
 	Publish Publish
 	// ListRules loads the workspace's saved rules.
 	ListRules func(ctx context.Context, workspaceID string) ([]SavedRule, error)
-	// CreateRules stores an "always" reply's rules in one transaction.
-	CreateRules func(ctx context.Context, workspaceID string, rules []NewRule) ([]SavedRule, error)
+	// CreateRules stores an "always" reply's rules in one transaction. actor
+	// names the principal that answered: a paired device ID or LocalActor.
+	CreateRules func(ctx context.Context, workspaceID string, rules []NewRule, actor string) ([]SavedRule, error)
 	// TouchRules updates the advisory last-used timestamp of saved rules.
 	TouchRules func(ctx context.Context, ids []string) error
 	// OnAlways observes an accepted "always" reply after its saved rules are
@@ -499,7 +500,7 @@ func (g *Gate) Reply(ctx context.Context, sessionID, requestID string, decision 
 		if g.opts.CreateRules != nil {
 			// The request stays pending if the durable write fails, so the
 			// client can retry the reply instead of losing the decision.
-			saved, err := g.opts.CreateRules(ctx, p.request.WorkspaceID, rules)
+			saved, err := g.opts.CreateRules(ctx, p.request.WorkspaceID, rules, actor)
 			if err != nil {
 				g.mu.Unlock()
 				return nil, fmt.Errorf("permission: save rules: %w", err)

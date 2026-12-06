@@ -1,5 +1,10 @@
 package protocol
 
+import (
+	"strconv"
+	"strings"
+)
+
 // Protocol v1 constants. Clients read these values from GET /meta and refuse a
 // server whose major version differs or whose client version is below the
 // minimum.
@@ -12,6 +17,17 @@ const (
 	// EventSchemaVersion is the version of the durable event schema.
 	EventSchemaVersion int64 = 1
 )
+
+// MajorVersion returns the major component of a major.minor version string,
+// reporting false when the input carries no positive major.
+func MajorVersion(v string) (int, bool) {
+	major, _, _ := strings.Cut(v, ".")
+	n, err := strconv.Atoi(major)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
 
 // DefaultAgentID is the built-in agent profile a session runs when no explicit
 // agent was chosen. Built-in profiles themselves land with the definitions
@@ -35,6 +51,7 @@ const (
 	CapabilitySessionExport  = "sessionExport"
 	CapabilitySessionImport  = "sessionImport"
 	CapabilityCredentials    = "credentials"
+	CapabilityPairing        = "pairing"
 	CapabilityConfig         = "config"
 	CapabilityProviders      = "providers"
 	CapabilityModels         = "models"

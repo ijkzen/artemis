@@ -8,6 +8,7 @@ import (
 	"io"
 	"iter"
 	"net/http"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -295,6 +296,56 @@ func (s *AttachmentRefAdditional) init() AttachmentRefAdditional {
 
 // CancelJobAccepted is response for CancelJob operation.
 type CancelJobAccepted struct{}
+
+// Ref: #/components/schemas/ClaimPairingRequest
+type ClaimPairingRequest struct {
+	// The pairing code to redeem.
+	Code string `json:"code"`
+	// Optional device name shown in the device list. Defaults to `Device`.
+	Name            OptString `json:"name"`
+	AdditionalProps ClaimPairingRequestAdditional
+}
+
+// GetCode returns the value of Code.
+func (s *ClaimPairingRequest) GetCode() string {
+	return s.Code
+}
+
+// GetName returns the value of Name.
+func (s *ClaimPairingRequest) GetName() OptString {
+	return s.Name
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ClaimPairingRequest) GetAdditionalProps() ClaimPairingRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetCode sets the value of Code.
+func (s *ClaimPairingRequest) SetCode(val string) {
+	s.Code = val
+}
+
+// SetName sets the value of Name.
+func (s *ClaimPairingRequest) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ClaimPairingRequest) SetAdditionalProps(val ClaimPairingRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type ClaimPairingRequestAdditional map[string]jx.Raw
+
+func (s *ClaimPairingRequestAdditional) init() ClaimPairingRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
 
 // ClearRevertNoContent is response for ClearRevert operation.
 type ClearRevertNoContent struct{}
@@ -1456,6 +1507,116 @@ type DeleteWorkspaceNoContent struct{}
 
 // DeleteWorktreeNoContent is response for DeleteWorktree operation.
 type DeleteWorktreeNoContent struct{}
+
+// Ref: #/components/schemas/Device
+type Device struct {
+	ID ID `json:"id"`
+	// Human-readable device name.
+	Name string `json:"name"`
+	// Unix milliseconds of the pairing.
+	CreatedAt int64 `json:"createdAt"`
+	// Unix milliseconds of the revocation, when the device is revoked.
+	RevokedAt       OptInt64 `json:"revokedAt"`
+	AdditionalProps DeviceAdditional
+}
+
+// GetID returns the value of ID.
+func (s *Device) GetID() ID {
+	return s.ID
+}
+
+// GetName returns the value of Name.
+func (s *Device) GetName() string {
+	return s.Name
+}
+
+// GetCreatedAt returns the value of CreatedAt.
+func (s *Device) GetCreatedAt() int64 {
+	return s.CreatedAt
+}
+
+// GetRevokedAt returns the value of RevokedAt.
+func (s *Device) GetRevokedAt() OptInt64 {
+	return s.RevokedAt
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Device) GetAdditionalProps() DeviceAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *Device) SetID(val ID) {
+	s.ID = val
+}
+
+// SetName sets the value of Name.
+func (s *Device) SetName(val string) {
+	s.Name = val
+}
+
+// SetCreatedAt sets the value of CreatedAt.
+func (s *Device) SetCreatedAt(val int64) {
+	s.CreatedAt = val
+}
+
+// SetRevokedAt sets the value of RevokedAt.
+func (s *Device) SetRevokedAt(val OptInt64) {
+	s.RevokedAt = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Device) SetAdditionalProps(val DeviceAdditional) {
+	s.AdditionalProps = val
+}
+
+type DeviceAdditional map[string]jx.Raw
+
+func (s *DeviceAdditional) init() DeviceAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/DeviceList
+type DeviceList struct {
+	Items           []Device `json:"items"`
+	AdditionalProps DeviceListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *DeviceList) GetItems() []Device {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *DeviceList) GetAdditionalProps() DeviceListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *DeviceList) SetItems(val []Device) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *DeviceList) SetAdditionalProps(val DeviceListAdditional) {
+	s.AdditionalProps = val
+}
+
+type DeviceListAdditional map[string]jx.Raw
+
+func (s *DeviceListAdditional) init() DeviceListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
 
 // DisconnectMCPServerNoContent is response for DisconnectMCPServer operation.
 type DisconnectMCPServerNoContent struct{}
@@ -7295,6 +7456,165 @@ func (s *PTYStatus) UnmarshalText(data []byte) error {
 	}
 }
 
+// Ref: #/components/schemas/PairingClaim
+type PairingClaim struct {
+	Device Device `json:"device"`
+	// The device bearer token: 32 random bytes in base64url without padding. It is returned exactly once
+	// and the server stores only its SHA-256 hash; the client stores the value in the platform secret
+	// store.
+	Token           string         `json:"token"`
+	Server          ServerIdentity `json:"server"`
+	Link            ServerLink     `json:"link"`
+	AdditionalProps PairingClaimAdditional
+}
+
+// GetDevice returns the value of Device.
+func (s *PairingClaim) GetDevice() Device {
+	return s.Device
+}
+
+// GetToken returns the value of Token.
+func (s *PairingClaim) GetToken() string {
+	return s.Token
+}
+
+// GetServer returns the value of Server.
+func (s *PairingClaim) GetServer() ServerIdentity {
+	return s.Server
+}
+
+// GetLink returns the value of Link.
+func (s *PairingClaim) GetLink() ServerLink {
+	return s.Link
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PairingClaim) GetAdditionalProps() PairingClaimAdditional {
+	return s.AdditionalProps
+}
+
+// SetDevice sets the value of Device.
+func (s *PairingClaim) SetDevice(val Device) {
+	s.Device = val
+}
+
+// SetToken sets the value of Token.
+func (s *PairingClaim) SetToken(val string) {
+	s.Token = val
+}
+
+// SetServer sets the value of Server.
+func (s *PairingClaim) SetServer(val ServerIdentity) {
+	s.Server = val
+}
+
+// SetLink sets the value of Link.
+func (s *PairingClaim) SetLink(val ServerLink) {
+	s.Link = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PairingClaim) SetAdditionalProps(val PairingClaimAdditional) {
+	s.AdditionalProps = val
+}
+
+type PairingClaimAdditional map[string]jx.Raw
+
+func (s *PairingClaimAdditional) init() PairingClaimAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PairingGrant
+type PairingGrant struct {
+	// The single-use pairing code: 32 random bytes in base64url without padding. The server stores only
+	// its SHA-256 hash and accepts it exactly once within five minutes.
+	Code string `json:"code"`
+	// Unix milliseconds when the code expires.
+	ExpiresAt int64          `json:"expiresAt"`
+	Server    ServerIdentity `json:"server"`
+	Link      ServerLink     `json:"link"`
+	// The `artemis://pair` deep-link and QR payload built from the code, endpoint, fingerprint, and
+	// protocol major. Clients validate it before any network call. Absent when the server has no endpoint.
+	PairLink        OptString `json:"pairLink"`
+	AdditionalProps PairingGrantAdditional
+}
+
+// GetCode returns the value of Code.
+func (s *PairingGrant) GetCode() string {
+	return s.Code
+}
+
+// GetExpiresAt returns the value of ExpiresAt.
+func (s *PairingGrant) GetExpiresAt() int64 {
+	return s.ExpiresAt
+}
+
+// GetServer returns the value of Server.
+func (s *PairingGrant) GetServer() ServerIdentity {
+	return s.Server
+}
+
+// GetLink returns the value of Link.
+func (s *PairingGrant) GetLink() ServerLink {
+	return s.Link
+}
+
+// GetPairLink returns the value of PairLink.
+func (s *PairingGrant) GetPairLink() OptString {
+	return s.PairLink
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PairingGrant) GetAdditionalProps() PairingGrantAdditional {
+	return s.AdditionalProps
+}
+
+// SetCode sets the value of Code.
+func (s *PairingGrant) SetCode(val string) {
+	s.Code = val
+}
+
+// SetExpiresAt sets the value of ExpiresAt.
+func (s *PairingGrant) SetExpiresAt(val int64) {
+	s.ExpiresAt = val
+}
+
+// SetServer sets the value of Server.
+func (s *PairingGrant) SetServer(val ServerIdentity) {
+	s.Server = val
+}
+
+// SetLink sets the value of Link.
+func (s *PairingGrant) SetLink(val ServerLink) {
+	s.Link = val
+}
+
+// SetPairLink sets the value of PairLink.
+func (s *PairingGrant) SetPairLink(val OptString) {
+	s.PairLink = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PairingGrant) SetAdditionalProps(val PairingGrantAdditional) {
+	s.AdditionalProps = val
+}
+
+type PairingGrantAdditional map[string]jx.Raw
+
+func (s *PairingGrantAdditional) init() PairingGrantAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // One reply choice.
 // Ref: #/components/schemas/PermissionDecision
 type PermissionDecision string
@@ -7473,7 +7793,8 @@ type PermissionReply struct {
 	Decision  PermissionDecision `json:"decision"`
 	// The reject message, when there is one.
 	Message OptString `json:"message"`
-	// The principal that answered. Device identity lands with pairing; this build reports `local`.
+	// The principal that answered: the `dev_` ID of the authenticated device, or `local` when the request
+	// carried the local token.
 	Actor string `json:"actor"`
 	// The answering client, when the connection carries one.
 	ClientID OptString `json:"clientID"`
@@ -9363,6 +9684,9 @@ func (s *RevertRequestAdditional) init() RevertRequestAdditional {
 	return m
 }
 
+// RevokeDeviceNoContent is response for RevokeDevice operation.
+type RevokeDeviceNoContent struct{}
+
 // Ref: #/components/schemas/SavedRule
 type SavedRule struct {
 	ID          ID              `json:"id"`
@@ -9549,6 +9873,193 @@ func (s *SavedRuleListAdditional) init() SavedRuleListAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/ServerIdentity
+type ServerIdentity struct {
+	// The HTTPS base URL of this server.
+	Endpoint url.URL `json:"endpoint"`
+	// Protocol major and minor, for example `1.0`.
+	ProtocolVersion string `json:"protocolVersion"`
+	// Human-readable server build version.
+	ServerVersion string `json:"serverVersion"`
+	// SHA-256 fingerprint of the server TLS certificate.
+	Fingerprint     string `json:"fingerprint"`
+	AdditionalProps ServerIdentityAdditional
+}
+
+// GetEndpoint returns the value of Endpoint.
+func (s *ServerIdentity) GetEndpoint() url.URL {
+	return s.Endpoint
+}
+
+// GetProtocolVersion returns the value of ProtocolVersion.
+func (s *ServerIdentity) GetProtocolVersion() string {
+	return s.ProtocolVersion
+}
+
+// GetServerVersion returns the value of ServerVersion.
+func (s *ServerIdentity) GetServerVersion() string {
+	return s.ServerVersion
+}
+
+// GetFingerprint returns the value of Fingerprint.
+func (s *ServerIdentity) GetFingerprint() string {
+	return s.Fingerprint
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ServerIdentity) GetAdditionalProps() ServerIdentityAdditional {
+	return s.AdditionalProps
+}
+
+// SetEndpoint sets the value of Endpoint.
+func (s *ServerIdentity) SetEndpoint(val url.URL) {
+	s.Endpoint = val
+}
+
+// SetProtocolVersion sets the value of ProtocolVersion.
+func (s *ServerIdentity) SetProtocolVersion(val string) {
+	s.ProtocolVersion = val
+}
+
+// SetServerVersion sets the value of ServerVersion.
+func (s *ServerIdentity) SetServerVersion(val string) {
+	s.ServerVersion = val
+}
+
+// SetFingerprint sets the value of Fingerprint.
+func (s *ServerIdentity) SetFingerprint(val string) {
+	s.Fingerprint = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ServerIdentity) SetAdditionalProps(val ServerIdentityAdditional) {
+	s.AdditionalProps = val
+}
+
+type ServerIdentityAdditional map[string]jx.Raw
+
+func (s *ServerIdentityAdditional) init() ServerIdentityAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ServerLink
+type ServerLink struct {
+	// The typed connection path the client stores for this server. It is fixed when the server is paired;
+	// changing it requires removing the server and pairing again.
+	Kind ServerLinkKind `json:"kind"`
+	// The base URL the client connects to.
+	Endpoint url.URL `json:"endpoint"`
+	// The relay ID, when the link kind is `relay`.
+	RelayId         OptString `json:"relayId"`
+	AdditionalProps ServerLinkAdditional
+}
+
+// GetKind returns the value of Kind.
+func (s *ServerLink) GetKind() ServerLinkKind {
+	return s.Kind
+}
+
+// GetEndpoint returns the value of Endpoint.
+func (s *ServerLink) GetEndpoint() url.URL {
+	return s.Endpoint
+}
+
+// GetRelayId returns the value of RelayId.
+func (s *ServerLink) GetRelayId() OptString {
+	return s.RelayId
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ServerLink) GetAdditionalProps() ServerLinkAdditional {
+	return s.AdditionalProps
+}
+
+// SetKind sets the value of Kind.
+func (s *ServerLink) SetKind(val ServerLinkKind) {
+	s.Kind = val
+}
+
+// SetEndpoint sets the value of Endpoint.
+func (s *ServerLink) SetEndpoint(val url.URL) {
+	s.Endpoint = val
+}
+
+// SetRelayId sets the value of RelayId.
+func (s *ServerLink) SetRelayId(val OptString) {
+	s.RelayId = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ServerLink) SetAdditionalProps(val ServerLinkAdditional) {
+	s.AdditionalProps = val
+}
+
+type ServerLinkAdditional map[string]jx.Raw
+
+func (s *ServerLinkAdditional) init() ServerLinkAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The typed connection path the client stores for this server. It is fixed when the server is paired;
+// changing it requires removing the server and pairing again.
+type ServerLinkKind string
+
+const (
+	ServerLinkKindManaged ServerLinkKind = "managed"
+	ServerLinkKindDirect  ServerLinkKind = "direct"
+	ServerLinkKindRelay   ServerLinkKind = "relay"
+)
+
+// AllValues returns all ServerLinkKind values.
+func (ServerLinkKind) AllValues() []ServerLinkKind {
+	return []ServerLinkKind{
+		ServerLinkKindManaged,
+		ServerLinkKindDirect,
+		ServerLinkKindRelay,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ServerLinkKind) MarshalText() ([]byte, error) {
+	switch s {
+	case ServerLinkKindManaged:
+		return []byte(s), nil
+	case ServerLinkKindDirect:
+		return []byte(s), nil
+	case ServerLinkKindRelay:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ServerLinkKind) UnmarshalText(data []byte) error {
+	switch ServerLinkKind(data) {
+	case ServerLinkKindManaged:
+		*s = ServerLinkKindManaged
+		return nil
+	case ServerLinkKindDirect:
+		*s = ServerLinkKindDirect
+		return nil
+	case ServerLinkKindRelay:
+		*s = ServerLinkKindRelay
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/Session

@@ -38,7 +38,7 @@ func (h *Handler) ReplyQuestion(ctx context.Context, req *protocol.QuestionReply
 	}
 
 	reply, err := h.questions.Reply(ctx, sessionID, string(params.QuestionID), req.Answers,
-		req.Dismissed.Or(false), req.Message.Or(""), h.actor)
+		req.Dismissed.Or(false), req.Message.Or(""), h.actorFor(ctx))
 	switch {
 	case err == nil:
 		return toQuestionReply(reply), nil

@@ -123,7 +123,7 @@ func TestMCPToolCallRunsOnlyThroughThePermissionGate(t *testing.T) {
 		ListRules: func(context.Context, string) ([]permission.SavedRule, error) {
 			return nil, nil
 		},
-		CreateRules: func(_ context.Context, _ string, rules []permission.NewRule) ([]permission.SavedRule, error) {
+		CreateRules: func(_ context.Context, _ string, rules []permission.NewRule, _ string) ([]permission.SavedRule, error) {
 			out := make([]permission.SavedRule, len(rules))
 			for i, rule := range rules {
 				out[i] = permission.SavedRule{ID: protocol.NewID(protocol.PrefixRule),
@@ -258,7 +258,7 @@ func TestChangedDefinitionForcesReapproval(t *testing.T) {
 		ListRules: func(context.Context, string) ([]permission.SavedRule, error) {
 			return harness.rules(), nil
 		},
-		CreateRules: func(_ context.Context, _ string, rules []permission.NewRule) ([]permission.SavedRule, error) {
+		CreateRules: func(_ context.Context, _ string, rules []permission.NewRule, _ string) ([]permission.SavedRule, error) {
 			out := make([]permission.SavedRule, len(rules))
 			for i, rule := range rules {
 				out[i] = permission.SavedRule{ID: fmt.Sprintf("rule_%d", i), Action: rule.Action, Resource: rule.Resource}
@@ -329,7 +329,7 @@ func TestChangedDefinitionForcesReapproval(t *testing.T) {
 		ListRules: func(context.Context, string) ([]permission.SavedRule, error) {
 			return harness.rules(), nil
 		},
-		CreateRules: func(_ context.Context, _ string, rules []permission.NewRule) ([]permission.SavedRule, error) {
+		CreateRules: func(_ context.Context, _ string, rules []permission.NewRule, _ string) ([]permission.SavedRule, error) {
 			out := make([]permission.SavedRule, len(rules))
 			for i, rule := range rules {
 				out[i] = permission.SavedRule{ID: fmt.Sprintf("rule_re%d", i), Action: rule.Action, Resource: rule.Resource}
