@@ -66,6 +66,16 @@ func newTestServer(t *testing.T) *mcp.Server {
 			{URI: "test://doc", MIMEType: "text/plain", Text: "resource body"},
 		}}, nil
 	})
+	server.AddResource(&mcp.Resource{
+		URI:         "test://big",
+		Name:        "big",
+		Description: "A document past the text cap",
+		MIMEType:    "text/plain",
+	}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{
+			{URI: "test://big", MIMEType: "text/plain", Text: strings.Repeat("x", artemismcp.MaxToolTextBytes+1)},
+		}}, nil
+	})
 	return server
 }
 
@@ -226,8 +236,8 @@ func TestHTTPClientListsAndReadsResources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListResources: %v", err)
 	}
-	if len(resources) != 1 || resources[0].URI != "test://doc" {
-		t.Fatalf("resources = %+v", resources)
+	if len(resources) != 2 {
+		t.Fatalf("resources = %+v, want the text and the oversized document", resources)
 	}
 	contents, err := conn.ReadResource(context.Background(), "test://doc")
 	if err != nil {
@@ -235,6 +245,26 @@ func TestHTTPClientListsAndReadsResources(t *testing.T) {
 	}
 	if len(contents) != 1 || contents[0].Text != "resource body" {
 		t.Fatalf("contents = %+v", contents)
+	}
+
+	// A resource past the cap must reach the model carrying the marker, and
+	// keep the uncapped text for the caller that stores it as an attachment.
+	big, err := conn.ReadResource(context.Background(), "test://big")
+	if err != nil {
+		t.Fatalf("ReadResource(big): %v", err)
+	}
+	if len(big) != 1 {
+		t.Fatalf("big contents = %+v", big)
+	}
+	capped, marker := strings.CutSuffix(big[0].Text, "\n[truncated]")
+	if !marker {
+		t.Errorf("capped text does not end in the truncation marker: %d bytes", len(big[0].Text))
+	}
+	if len(capped) != artemismcp.MaxToolTextBytes {
+		t.Errorf("capped text = %d bytes, want %d", len(capped), artemismcp.MaxToolTextBytes)
+	}
+	if len(big[0].FullText) != artemismcp.MaxToolTextBytes+1 {
+		t.Errorf("FullText = %d bytes, want the uncapped original", len(big[0].FullText))
 	}
 }
 

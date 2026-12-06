@@ -627,11 +627,14 @@ func contentsOf(contents []*sdkmcp.ResourceContents) ([]Content, error) {
 			continue
 		}
 		text, truncated := capText(item.Text)
+		if truncated {
+			// The model sees the capped form with a marker, so a short reply
+			// does not read as the whole resource. The uncapped original
+			// rides along for a caller that stores it as an attachment.
+			text += "\n[truncated]"
+		}
 		content := Content{Type: "text", Text: text, MIME: item.MIMEType}
 		if truncated {
-			// The model sees the capped form; the uncapped original rides
-			// along for a caller that stores the whole value as an attachment.
-			text += "\n[truncated]"
 			content.FullText = item.Text
 		}
 		out = append(out, content)
