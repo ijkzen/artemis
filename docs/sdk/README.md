@@ -103,13 +103,17 @@ session. The fork's first event is `session.forked`, stamped at the copy so the
 new session lists as recently active; copied events keep their source
 timestamps but get new IDs and sequences, message, todo, inbox, compaction,
 snapshot, attachment, and tool-result metadata IDs are remapped, and the fork
-starts idle with no memory-only state. An inbox item from a job or subagent
-keeps its origin type but drops the pointer, and a copied `<subagent>` or
-`<shell>` block keeps its body but its `id` becomes `detached`, because the fork
-owns neither the child session nor the job. A fork can be watched, renamed,
-exported, and deleted on its own. Its log and projections name only the fork's
-own rows and IDs, so `ExportSession` carries it without reaching back into the
-source. A busy session or a session with a staged revert is a `409` APIError.
+starts idle with no memory-only state. Text the user wrote is copied byte for
+byte, even when it quotes a block that names a child session. In the text the
+server authored — an assistant reply, a compaction summary, a tool result, or a
+job or subagent completion note — a subagent or shell block's `id` becomes
+`detached`, and so does the job ID a shell start-up notice states, because the
+fork owns neither the child session nor the job. An inbox item from a job or
+subagent keeps its origin type but drops the pointer. A fork can be watched,
+renamed, exported, and deleted on its own. Its log and projections name only
+the fork's own rows and IDs, so `ExportSession` carries it without reaching
+back into the source. A busy session or a session with a staged revert is a
+`409` APIError.
 
 ## Worktrees and session move
 

@@ -99,7 +99,6 @@ func (s *Store) ForkSession(ctx context.Context, sourceID string) (*Session, err
 		default:
 			return fmt.Errorf("state: fork: session %s starts with %s", sourceID, events[0].Type)
 		}
-
 		forkID := protocol.NewID(protocol.PrefixSession)
 		payload, err := json.Marshal(protocol.SessionForkedData{
 			WorkspaceID:         source.WorkspaceID,
@@ -130,9 +129,16 @@ func (s *Store) ForkSession(ctx context.Context, sourceID string) (*Session, err
 		if err := copyForkAttachments(ctx, w.tx, sourceID, forkID, ids); err != nil {
 			return err
 		}
+		// A user message carries either the user's own words or a note the
+		// server wrote on its behalf. Only the latter is generated text a fork
+		// may rewrite, and the note's inbox origin is what tells them apart.
+		notes, err := serverAuthoredNotes(events)
+		if err != nil {
+			return err
+		}
 
 		for _, event := range events[1:] {
-			eventType, data, err := remapForkEvent(event, ids)
+			eventType, data, err := remapForkEvent(event, ids, notes)
 			if err != nil {
 				return err
 			}
@@ -310,10 +316,33 @@ func (f *forkIDs) stepSnapshot(id string) (string, bool) {
 	return f.snapshot(id), true
 }
 
+// serverAuthoredNotes returns the message IDs whose text the server generated
+// on the user's behalf: an inbox item delivering a job or subagent completion.
+// A prompt the user wrote is copied byte for byte; only a note like this one
+// can name a row the fork does not own, so only it is scrubbed.
+func serverAuthoredNotes(events []Event) (map[string]struct{}, error) {
+	notes := map[string]struct{}{}
+	for _, event := range events {
+		if event.Type != protocol.EventInboxEnqueued {
+			continue
+		}
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			return nil, err
+		}
+		enqueued := data.(*protocol.InboxEnqueuedData)
+		if enqueued.SourceType == inboxSourceJob || enqueued.SourceType == inboxSourceSubagent {
+			notes[enqueued.MessageID] = struct{}{}
+		}
+	}
+	return notes, nil
+}
+
 // remapForkEvent rewrites one copied event payload so it names the fork's own
 // IDs. The event type and version never change: the shape is the same, only
-// its references move.
-func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
+// its references move. notes names the messages the server wrote, whose text
+// the fork may scrub; a user's own prompt is copied verbatim.
+func remapForkEvent(event Event, ids *forkIDs, notes map[string]struct{}) (string, []byte, error) {
 	data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
 	if err != nil {
 		return "", nil, err
@@ -332,7 +361,12 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 	case *protocol.MessageCreatedData:
 		original := typed.MessageID
 		typed.MessageID = ids.message(typed.MessageID)
-		typed.Text = scrubForkText(typed.Text)
+		// A user message is the user's own words unless the server wrote it as
+		// a completion note. Rewriting a prompt would change what the user
+		// said, so only a note's generated text is scrubbed.
+		if _, generated := notes[original]; generated {
+			typed.Text = scrubForkText(typed.Text)
+		}
 		for i := range typed.Attachments {
 			mapped, ok := ids.attachments[typed.Attachments[i].AttachmentID]
 			if !ok {
@@ -345,6 +379,9 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 		typed.MessageID = ids.message(typed.MessageID)
 	case *protocol.MessageCompletedData:
 		typed.MessageID = ids.message(typed.MessageID)
+		// Assistant text is generated: a subagent or shell block quoted in it
+		// names the source's child or job, and the fork owns neither.
+		typed.Text = scrubForkText(typed.Text)
 	case *protocol.InboxEnqueuedData:
 		typed.ItemID = ids.message(typed.ItemID)
 		typed.MessageID = ids.message(typed.MessageID)
@@ -390,7 +427,9 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 			if err := remapToolAttachment(&typed.Content[i], ids); err != nil {
 				return "", nil, err
 			}
-			typed.Content[i].Text = scrubForkText(typed.Content[i].Text)
+			if forkBlockTool(typed.Tool) {
+				typed.Content[i].Text = scrubForkText(typed.Content[i].Text)
+			}
 		}
 		metadata, err := remapToolMetadata(typed.Metadata, ids)
 		if err != nil {
@@ -402,7 +441,9 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 			if err := remapToolAttachment(&typed.Content[i], ids); err != nil {
 				return "", nil, err
 			}
-			typed.Content[i].Text = scrubForkText(typed.Content[i].Text)
+			if forkBlockTool(typed.Tool) {
+				typed.Content[i].Text = scrubForkText(typed.Content[i].Text)
+			}
 		}
 		metadata, err := remapToolMetadata(typed.Error.Metadata, ids)
 		if err != nil {
@@ -423,6 +464,9 @@ func remapForkEvent(event Event, ids *forkIDs) (string, []byte, error) {
 		typed.CompactionID = mapped
 		typed.FirstKeptMessageID = ids.message(typed.FirstKeptMessageID)
 		typed.SummarizedThroughMessageID = ids.message(typed.SummarizedThroughMessageID)
+		// The summary is model-generated text; a subagent or shell block it
+		// quotes names the source's child or job.
+		typed.Summary = scrubForkText(typed.Summary)
 	case *protocol.SessionRevertCommittedData:
 		if mapped, ok := ids.stepSnapshot(typed.SnapshotID); ok {
 			typed.SnapshotID = mapped
@@ -470,22 +514,45 @@ func remapToolAttachment(part *protocol.ToolContentPart, ids *forkIDs) error {
 // Fork-copied text that names a row the fork does not own. The subagent tool
 // writes `<subagent id="ses_…" state="…" description="…">` into its result
 // text, and the runtime reuses that block as the body of the background
-// completion note; the shell tool's background job note is the same shape with
-// `<shell id="job_…">`. A fork copies neither child sessions nor jobs, so the
-// id attribute of a copied block would point outside the fork.
+// completion note. The shell tool's start text names the job in prose —
+// `(job ID: job_…)` and its output file `<job_…>.log` — and the daemon's
+// completion note is a `<shell id="job_…">` block. A fork copies neither child
+// sessions nor jobs, so any of those pointers in copied text would name a row
+// outside the fork.
 const forkDetachedID = "detached"
 
 // forkBlockTags are the server-generated opening tags whose id attribute can
 // name a child session or a job.
 var forkBlockTags = []string{"<subagent ", "<shell "}
 
-// scrubForkText replaces the id attribute of a server-generated subagent or
-// shell opening tag in copied text when it names a prefixed session or job ID.
-// Only those tags are touched, so the rest of a block — state, description,
-// command, and body — and a user's own prose are preserved byte for byte; the
-// id becomes forkDetachedID, which names no row. The same shape can appear in a
-// pasted result block, and scrubbing it keeps the fork self-contained either
-// way.
+// forkBlockTools are the tools whose own result text carries a subagent or
+// shell block. A file quoted by another tool (read, grep) is content, not a
+// pointer, so its text is copied byte for byte.
+var forkBlockTools = []string{"subagent", "shell"}
+
+// forkBlockTool reports whether a tool writes the blocks scrubForkText knows.
+func forkBlockTool(name string) bool {
+	for _, candidate := range forkBlockTools {
+		if name == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+// forkJobNotice is the prose lead-in the shell tool writes before a job ID; it
+// marks the text as the tool's own start-up notice rather than quoted content.
+const forkJobNotice = "job ID: "
+
+// forkJobStartNotice is the sentence that opens the shell tool's start-up text.
+const forkJobStartNotice = "Command moved to the background"
+
+// scrubForkText replaces the source pointers a server-generated block or job
+// notice carries with forkDetachedID, which names no row. Only the shapes the
+// server itself writes are touched — a subagent or shell opening tag's id
+// attribute, and the job ID a shell start-up notice states together with its
+// output file name — so a block's body, a user's prose, and a file's contents
+// quoted in a tool result are preserved byte for byte.
 func scrubForkText(text string) string {
 	if text == "" {
 		return text
@@ -494,6 +561,9 @@ func scrubForkText(text string) string {
 		if strings.Contains(text, tag) {
 			text = scrubForkBlockIDs(text, tag)
 		}
+	}
+	if strings.Contains(text, forkJobStartNotice) {
+		text = scrubForkJobNoticeIDs(text)
 	}
 	return text
 }
@@ -542,6 +612,72 @@ func scrubForkBlockIDAttr(tag string) string {
 		return tag
 	}
 	return tag[:valueStart] + forkDetachedID + tag[valueStart+end:]
+}
+
+// scrubForkJobNoticeIDs rewrites the job IDs a shell start-up text names in
+// prose: the value after "job ID: " and the output file's base name.
+func scrubForkJobNoticeIDs(text string) string {
+	var out strings.Builder
+	out.Grow(len(text))
+	for i := 0; i < len(text); {
+		if end, ok := forkJobNoticeIDAt(text, i); ok {
+			out.WriteString(forkDetachedID)
+			i = end
+			continue
+		}
+		out.WriteByte(text[i])
+		i++
+	}
+	return out.String()
+}
+
+// forkJobNoticeIDAt reports whether a job ID starts at start in one of the two
+// positions the shell tool writes: after its "job ID: " lead-in, or as the
+// output file's base name. Only a complete prefixed ID counts, so a longer
+// token that merely begins with the prefix is left alone.
+func forkJobNoticeIDAt(text string, start int) (int, bool) {
+	end, ok := forkJobIDAt(text, start)
+	if !ok {
+		return 0, false
+	}
+	if strings.HasPrefix(text[end:], ".log") {
+		return end, true
+	}
+	if start >= len(forkJobNotice) && text[start-len(forkJobNotice):start] == forkJobNotice {
+		return end, true
+	}
+	return 0, false
+}
+
+// forkJobIDAt reports whether a job ID starts at start and returns the index
+// just past it.
+func forkJobIDAt(text string, start int) (int, bool) {
+	if !strings.HasPrefix(text[start:], protocol.PrefixJob) {
+		return 0, false
+	}
+	end := start + len(protocol.PrefixJob) + forkIDShapeLen
+	if end > len(text) || !protocol.ValidID(text[start:end]) {
+		return 0, false
+	}
+	if end < len(text) && isForkIDChar(text[end]) {
+		return 0, false
+	}
+	return end, true
+}
+
+// forkIDShapeLen is the number of characters a prefixed ID appends to its
+// prefix: a hyphenated UUIDv7.
+const forkIDShapeLen = 36
+
+// isForkIDChar reports whether c would extend an ID-shaped token.
+func isForkIDChar(c byte) bool {
+	switch {
+	case c >= '0' && c <= '9', c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		return true
+	case c == '_' || c == '-':
+		return true
+	}
+	return false
 }
 
 // Tool-result metadata keys that name a session-scoped row. The read tool

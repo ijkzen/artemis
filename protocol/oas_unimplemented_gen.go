@@ -333,12 +333,16 @@ func (UnimplementedHandler) ExportSession(ctx context.Context, params ExportSess
 // asks, jobs, background outputs, or streaming text. It can be watched, renamed, and deleted on its
 // own, and deleting the source leaves it untouched. The fork is self-contained: every message,
 // attachment, snapshot, session, and other id its log, tool-result metadata, or generated text names
-// belongs to the fork. A copied subagent or shell block keeps its body but its `id` attribute becomes
-// `detached`, because the fork owns neither the child session nor the job. An inbox item from a job or
-// subagent keeps its source type but drops the pointer; a command origin keeps its command ID. Session
-// export itself is not part of this operation. Errors: `404 session_not_found`, `409 busy` while an
-// execution is open (interrupt it first), `409 revert_staged` while a revert is staged (commit or
-// clear it first).
+// belongs to the fork. Text the user wrote — a prompt or a command expansion — is copied byte for
+// byte, including a block it quotes. In the server-authored text a fork copies — an assistant reply,
+// a compaction summary, a tool result, or a job or subagent completion note — a subagent or shell
+// block's `id` attribute, and the job ID a shell start-up notice states (after "job ID: " and in its
+// output file name), become `detached`, because the fork owns neither the child session nor the job.
+// Provider reasoning artifacts are opaque replay data and are copied verbatim. An inbox item from a
+// job or subagent keeps its source type but drops the pointer; a command origin keeps its command ID.
+// Session export itself is not part of this operation. Errors: `404 session_not_found`, `409 busy`
+// while an execution is open (interrupt it first), `409 revert_staged` while a revert is staged
+// (commit or clear it first).
 //
 // POST /api/v1/sessions/{id}/fork
 func (UnimplementedHandler) ForkSession(ctx context.Context, params ForkSessionParams) (r *Session, _ error) {

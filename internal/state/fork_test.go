@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/ijkzen/artemis/internal/jobs"
+	"github.com/ijkzen/artemis/internal/pathjail"
+	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/todo"
 	"github.com/ijkzen/artemis/internal/tool"
@@ -1192,13 +1196,15 @@ func TestForkDropsToolResultMetadataThatNamesTheSourceTree(t *testing.T) {
 	}
 }
 
-// TestForkScrubsServerBlocksFromCopiedText proves a fork's copied text never
-// names the source's child session or job. The subagent tool writes the
-// child's ses_ ID into the <subagent id="…"> block of its result text, and the
-// runtime reuses that block as the body of the background completion note; the
-// shell tool's background note carries <shell id="job_…">. A fork copies
-// neither, so the copied tool result and note must not point outside the fork,
-// while the block's content and the user's own prose stay intact.
+// TestForkScrubsServerBlocksFromCopiedText proves a fork's server-generated
+// text never names the source's child session or job. The subagent tool writes
+// the child's ses_ ID into the <subagent id="…"> block of its result text, and
+// the runtime reuses that block as the body of the background completion note;
+// the shell tool's start text names the job in prose (`job ID: job_…` and the
+// output file name), and the daemon's completion note is the same job as a
+// <shell id="job_…"> block. A fork copies neither, so neither the copied tool
+// results nor the note may point outside the fork, while the content stays
+// intact.
 func TestForkScrubsServerBlocksFromCopiedText(t *testing.T) {
 	t.Parallel()
 
@@ -1210,10 +1216,10 @@ func TestForkScrubsServerBlocksFromCopiedText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateChildSession: %v", err)
 	}
-	jobID := protocol.NewID(protocol.PrefixJob)
 
-	// The real producer: the tool result text a foreground spawn records and
-	// the background note the runtime writes for the same child.
+	// The real producers: the subagent tool's result text, the shell tool's
+	// background start text, and the background note the runtime builds from
+	// the same subagent text.
 	outcome := &tool.SubagentOutcome{
 		SessionID: child.ID,
 		State:     tool.SubagentStateCompleted,
@@ -1221,31 +1227,42 @@ func TestForkScrubsServerBlocksFromCopiedText(t *testing.T) {
 	}
 	resultText := tool.SubagentResultText("find call sites", outcome, "")
 	noteText := tool.SubagentResultText("child", outcome, "")
-	// The shell tool's background note has the same shape with a job ID.
-	shellText := fmt.Sprintf("<shell id=%q state=%q command=%q>\n", jobID, "running", "echo hi") +
-		"Command moved to the background.\n</shell>\n"
-	// A user's own text that merely looks like a block must survive untouched.
-	prose := `The model wrote <subagent id="ses_example" state="x"> in its answer.`
-	if !strings.Contains(resultText, child.ID) || !strings.Contains(noteText, child.ID) ||
-		!strings.Contains(shellText, jobID) {
-		t.Fatalf("fixture text does not name the source: %q / %q / %q", resultText, noteText, shellText)
+	startText, jobID := forkShellBackgroundText(t)
+	noteBlock := `<shell id="` + jobID + `" state="exited" command="echo hi">` + "\nhi\n</shell>\n"
+	if !strings.Contains(resultText, child.ID) || !strings.Contains(noteText, child.ID) {
+		t.Fatalf("fixture text does not name the child: %q / %q", resultText, noteText)
+	}
+	if !strings.Contains(startText, "job ID: "+jobID) || !strings.Contains(startText, jobID+".log") {
+		t.Fatalf("shell start text = %q, want the job named in prose", startText)
+	}
+	if !strings.Contains(noteBlock, `id="`+jobID+`"`) {
+		t.Fatalf("completion note = %q, want the job named in a block", noteBlock)
 	}
 
-	callID := protocol.NewID(protocol.PrefixToolCall)
 	assistantID := protocol.NewID(protocol.PrefixMessage)
+	subagentCall := protocol.NewID(protocol.PrefixToolCall)
+	shellCall := protocol.NewID(protocol.PrefixToolCall)
 	if _, err := store.AppendBatch(ctx, session.ID,
 		eventInput(t, protocol.EventMessageStarted, &protocol.MessageStartedData{
 			MessageID: assistantID, Step: 1,
 		}),
 		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
-			ToolCallID: callID, Tool: "subagent", Input: []byte(`{"description":"find call sites"}`),
+			ToolCallID: subagentCall, Tool: "subagent", Input: []byte(`{"description":"find call sites"}`),
 			MessageID: assistantID,
 		}),
 		eventInput(t, protocol.EventToolSuccess, &protocol.ToolSuccessData{
-			ToolCallID: callID, Tool: "subagent", DurationMs: 3,
+			ToolCallID: subagentCall, Tool: "subagent", DurationMs: 3,
+			Content: []protocol.ToolContentPart{{Type: "text", Text: resultText}},
+		}),
+		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
+			ToolCallID: shellCall, Tool: "shell", Input: []byte(`{"command":"echo hi","background":true}`),
+			MessageID: assistantID,
+		}),
+		eventInput(t, protocol.EventToolSuccess, &protocol.ToolSuccessData{
+			ToolCallID: shellCall, Tool: "shell", DurationMs: 3,
 			Content: []protocol.ToolContentPart{
-				{Type: "text", Text: resultText},
-				{Type: "text", Text: shellText},
+				{Type: "text", Text: startText},
+				{Type: "text", Text: noteBlock},
 			},
 		}),
 		eventInput(t, protocol.EventMessageCompleted, &protocol.MessageCompletedData{
@@ -1255,22 +1272,16 @@ func TestForkScrubsServerBlocksFromCopiedText(t *testing.T) {
 		t.Fatalf("append completed turn: %v", err)
 	}
 	// The background note is an ordinary user message under a subagent inbox
-	// origin; the prose message is user-authored and must be copied verbatim.
+	// origin; the server wrote it and the fork may rewrite it.
 	if _, _, err := store.AdmitNote(ctx, session.ID, noteText, protocol.InboxDeliverySteer,
 		state.InboxSource{Type: "subagent", ID: child.ID}, state.DefaultInboxLimit); err != nil {
 		t.Fatalf("AdmitNote: %v", err)
-	}
-	if _, _, err := store.AdmitPrompt(ctx, session.ID, state.Prompt{
-		Text: prose, Delivery: protocol.InboxDeliveryQueue,
-	}, state.DefaultInboxLimit); err != nil {
-		t.Fatalf("AdmitPrompt: %v", err)
 	}
 
 	fork, err := store.ForkSession(ctx, session.ID)
 	if err != nil {
 		t.Fatalf("ForkSession: %v", err)
 	}
-	var sawProse bool
 	for _, event := range readLog(t, store, fork.ID, 0) {
 		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
 		if err != nil {
@@ -1280,26 +1291,30 @@ func TestForkScrubsServerBlocksFromCopiedText(t *testing.T) {
 		case *protocol.ToolSuccessData:
 			joined := strings.Join(partTexts(typed.Content), "")
 			if strings.Contains(joined, child.ID) {
-				t.Errorf("fork tool result text still names the source's child %s: %q", child.ID, joined)
+				t.Errorf("fork %s result still names the source's child %s: %q", typed.Tool, child.ID, joined)
 			}
 			if strings.Contains(joined, jobID) {
-				t.Errorf("fork tool result text still names the source's job %s: %q", jobID, joined)
+				t.Errorf("fork %s result still names the source's job %s: %q", typed.Tool, jobID, joined)
 			}
-			if !strings.Contains(joined, "Found three call sites.") ||
-				!strings.Contains(joined, "Command moved to the background.") {
-				t.Errorf("fork tool result lost the copied content: %q", joined)
+			switch typed.Tool {
+			case "subagent":
+				if !strings.Contains(joined, "Found three call sites.") {
+					t.Errorf("fork subagent result lost the copied body: %q", joined)
+				}
+			case "shell":
+				if !strings.Contains(joined, "Command moved to the background") ||
+					!strings.Contains(joined, "streaming to:") || !strings.Contains(joined, "\nhi\n") {
+					t.Errorf("fork shell result lost the copied content: %q", joined)
+				}
 			}
 		case *protocol.MessageCreatedData:
 			if strings.Contains(typed.Text, child.ID) {
-				t.Errorf("fork message text still names the source's child %s: %q", child.ID, typed.Text)
+				t.Errorf("fork note text still names the source's child %s: %q", child.ID, typed.Text)
 			}
-			if typed.Text == prose {
-				sawProse = true
+			if !strings.Contains(typed.Text, "Found three call sites.") {
+				t.Errorf("fork note lost the copied body: %q", typed.Text)
 			}
 		}
-	}
-	if !sawProse {
-		t.Error("fork changed the user's own prose that merely looks like a block")
 	}
 	forkState, err := store.SessionState(ctx, fork.ID)
 	if err != nil {
@@ -1310,6 +1325,302 @@ func TestForkScrubsServerBlocksFromCopiedText(t *testing.T) {
 			t.Errorf("fork projection message still names the source: %q", message.Text)
 		}
 	}
+}
+
+// TestForkKeepsQuotedFileContentVerbatim proves a fork does not rewrite the
+// text of a tool that merely quotes content. A file the read tool returns that
+// happens to contain a subagent block is data, not a pointer, so the copied
+// result keeps it byte for byte.
+func TestForkKeepsQuotedFileContentVerbatim(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "source")
+	child, err := store.CreateChildSession(ctx, session.ID, "child", "")
+	if err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+	jobID := protocol.NewID(protocol.PrefixJob)
+	quoted := "docs/fixture.md contains:\n" +
+		`<subagent id="` + child.ID + `" state="failed">boom</subagent>` + "\n" +
+		"job ID: " + jobID + ".log\n"
+
+	callID := protocol.NewID(protocol.PrefixToolCall)
+	assistantID := protocol.NewID(protocol.PrefixMessage)
+	if _, err := store.AppendBatch(ctx, session.ID,
+		eventInput(t, protocol.EventMessageStarted, &protocol.MessageStartedData{
+			MessageID: assistantID, Step: 1,
+		}),
+		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
+			ToolCallID: callID, Tool: "read", Input: []byte(`{"path":"docs/fixture.md"}`),
+			MessageID: assistantID,
+		}),
+		eventInput(t, protocol.EventToolSuccess, &protocol.ToolSuccessData{
+			ToolCallID: callID, Tool: "read", DurationMs: 3,
+			Content: []protocol.ToolContentPart{{Type: "text", Text: quoted}},
+		}),
+		eventInput(t, protocol.EventMessageCompleted, &protocol.MessageCompletedData{
+			MessageID: assistantID, Text: "read it",
+		}),
+	); err != nil {
+		t.Fatalf("append completed turn: %v", err)
+	}
+
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	var sawRead bool
+	for _, event := range readLog(t, store, fork.ID, 0) {
+		if event.Type != protocol.EventToolSuccess {
+			continue
+		}
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			t.Fatalf("decode %s: %v", event.Type, err)
+		}
+		success := data.(*protocol.ToolSuccessData)
+		if success.Tool != "read" {
+			continue
+		}
+		sawRead = true
+		if got := strings.Join(partTexts(success.Content), ""); got != quoted {
+			t.Errorf("fork rewrote a read result:\n got %q\nwant %q", got, quoted)
+		}
+	}
+	if !sawRead {
+		t.Fatal("fork log has no copied read result")
+	}
+}
+
+// TestForkKeepsUserPromptVerbatim proves a fork does not rewrite what the user
+// said. A prompt that quotes a real subagent block is the user's own words, so
+// the copied message stays byte for byte identical.
+func TestForkKeepsUserPromptVerbatim(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "source")
+	child, err := store.CreateChildSession(ctx, session.ID, "child", "")
+	if err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+	prompt := `Why did this fail? <subagent id="` + child.ID + `" state="failed" description="x">boom</subagent>`
+	if _, _, err := store.AdmitPrompt(ctx, session.ID, state.Prompt{
+		Text: prompt, Delivery: protocol.InboxDeliveryQueue,
+	}, state.DefaultInboxLimit); err != nil {
+		t.Fatalf("AdmitPrompt: %v", err)
+	}
+
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	var sawPrompt bool
+	for _, event := range readLog(t, store, fork.ID, 0) {
+		if event.Type != protocol.EventMessageCreated {
+			continue
+		}
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			t.Fatalf("decode %s: %v", event.Type, err)
+		}
+		created := data.(*protocol.MessageCreatedData)
+		if created.Role != protocol.MessageRoleUser {
+			continue
+		}
+		if created.Text != prompt {
+			t.Errorf("fork rewrote the user's prompt:\n got %q\nwant %q", created.Text, prompt)
+		}
+		sawPrompt = true
+	}
+	if !sawPrompt {
+		t.Fatal("fork log has no copied user prompt")
+	}
+	forkState, err := store.SessionState(ctx, fork.ID)
+	if err != nil {
+		t.Fatalf("SessionState(fork): %v", err)
+	}
+	for _, message := range forkState.Messages {
+		if message.Role == protocol.MessageRoleUser && message.Text != prompt {
+			t.Errorf("fork projection rewrote the user's prompt: %q", message.Text)
+		}
+	}
+}
+
+// TestForkScrubsGeneratedAssistantAndCompactionText proves the two other text
+// carriers of the durable log lose the source's pointers too: the assistant's
+// final message and the compaction summary are model-generated, so a subagent
+// or shell block quoted there cannot survive a fork.
+func TestForkScrubsGeneratedAssistantAndCompactionText(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "source")
+	child, err := store.CreateChildSession(ctx, session.ID, "child", "")
+	if err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+	jobID := protocol.NewID(protocol.PrefixJob)
+	block := `<subagent id="` + child.ID + `" state="completed" description="x">done</subagent>`
+	shellBlock := `<shell id="` + jobID + `" state="exited" command="make">ok</shell>`
+
+	first, _, err := store.AdmitPrompt(ctx, session.ID, state.Prompt{
+		Text: "first question", Delivery: protocol.InboxDeliveryQueue,
+	}, state.DefaultInboxLimit)
+	if err != nil {
+		t.Fatalf("AdmitPrompt: %v", err)
+	}
+	second, _, err := store.AdmitPrompt(ctx, session.ID, state.Prompt{
+		Text: "second question", Delivery: protocol.InboxDeliveryQueue,
+	}, state.DefaultInboxLimit)
+	if err != nil {
+		t.Fatalf("AdmitPrompt second: %v", err)
+	}
+	assistantID := protocol.NewID(protocol.PrefixMessage)
+	if _, err := store.AppendBatch(ctx, session.ID,
+		eventInput(t, protocol.EventMessageStarted, &protocol.MessageStartedData{
+			MessageID: assistantID, Step: 1,
+		}),
+		eventInput(t, protocol.EventMessageCompleted, &protocol.MessageCompletedData{
+			MessageID: assistantID, Text: "answer:\n" + block + "\n" + shellBlock,
+		}),
+	); err != nil {
+		t.Fatalf("append completed turn: %v", err)
+	}
+	if _, err := store.AppendCompaction(ctx, session.ID, state.CompactionInput{
+		Agent:                      "compaction",
+		Trigger:                    protocol.CompactionTriggerManual,
+		Summary:                    "## Background Work\n" + block + "\n" + shellBlock,
+		FirstKeptMessageID:         second.ID,
+		SummarizedThroughMessageID: first.ID,
+		BeforeTokens:               100,
+		AfterTokens:                40,
+	}); err != nil {
+		t.Fatalf("AppendCompaction: %v", err)
+	}
+
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	forkState, err := store.SessionState(ctx, fork.ID)
+	if err != nil {
+		t.Fatalf("SessionState(fork): %v", err)
+	}
+	var sawAssistant bool
+	for _, message := range forkState.Messages {
+		if message.Role != protocol.MessageRoleAssistant {
+			continue
+		}
+		sawAssistant = true
+		if strings.Contains(message.Text, child.ID) || strings.Contains(message.Text, jobID) {
+			t.Errorf("fork assistant message still names the source: %q", message.Text)
+		}
+		if !strings.Contains(message.Text, "done") || !strings.Contains(message.Text, "ok") {
+			t.Errorf("fork assistant message lost the copied body: %q", message.Text)
+		}
+	}
+	if !sawAssistant {
+		t.Fatal("fork has no assistant message")
+	}
+	if len(forkState.Compactions) != 1 {
+		t.Fatalf("fork compactions = %+v, want one", forkState.Compactions)
+	}
+	summary := forkState.Compactions[0].Summary
+	if strings.Contains(summary, child.ID) || strings.Contains(summary, jobID) {
+		t.Errorf("fork compaction summary still names the source: %q", summary)
+	}
+	if !strings.Contains(summary, "## Background Work") || !strings.Contains(summary, "done") {
+		t.Errorf("fork compaction summary lost the copied body: %q", summary)
+	}
+	// The copied log must agree with the projection.
+	for _, event := range readLog(t, store, fork.ID, 0) {
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			t.Fatalf("decode %s: %v", event.Type, err)
+		}
+		switch typed := data.(type) {
+		case *protocol.MessageCompletedData:
+			if strings.Contains(typed.Text, child.ID) || strings.Contains(typed.Text, jobID) {
+				t.Errorf("fork message.completed text still names the source: %q", typed.Text)
+			}
+		case *protocol.SessionCompactedData:
+			if strings.Contains(typed.Summary, child.ID) || strings.Contains(typed.Summary, jobID) {
+				t.Errorf("fork session.compacted summary still names the source: %q", typed.Summary)
+			}
+		}
+	}
+}
+
+// forkShellBackgroundText runs the real shell tool in background mode and
+// returns the start text it hands the model. The fake job manager mints the job
+// ID and an output path the way the daemon's manager does.
+func forkShellBackgroundText(t *testing.T) (string, string) {
+	t.Helper()
+	shellPath := ""
+	for _, name := range []string{"bash", "sh"} {
+		if path, err := exec.LookPath(name); err == nil {
+			if absolute, err := filepath.Abs(path); err == nil {
+				shellPath = absolute
+				break
+			}
+		}
+	}
+	if shellPath == "" {
+		t.Skip("no bash or sh available")
+	}
+	root := t.TempDir()
+	jail, err := pathjail.New(pathjail.Options{SessionDir: root, WorkspaceRoot: root})
+	if err != nil {
+		t.Fatalf("pathjail.New: %v", err)
+	}
+	jobID := protocol.NewID(protocol.PrefixJob)
+	rt := tool.NewRuntime(tool.Options{Gate: forkGate{}})
+	result, failure := rt.Execute(context.Background(), &tool.Env{
+		SessionID:   protocol.NewID(protocol.PrefixSession),
+		WorkspaceID: protocol.NewID(protocol.PrefixWorkspace),
+		Jail:        jail,
+		Tracker:     tool.NewTracker(),
+		ShellPath:   shellPath,
+		Jobs:        forkJobs{jobID: jobID, outputPath: filepath.Join(root, jobID+".log")},
+	}, tool.Call{
+		ID:    protocol.NewID(protocol.PrefixToolCall),
+		Name:  "shell",
+		Input: []byte(`{"command":"echo hi","background":true}`),
+	})
+	if failure != nil {
+		t.Fatalf("shell background: %+v", failure)
+	}
+	if len(result.Content) == 0 || result.Content[0].Type != "text" {
+		t.Fatalf("shell background result = %+v, want text content", result)
+	}
+	return result.Content[0].Text, jobID
+}
+
+// forkGate allows every call; the fork test only needs the tool to run.
+type forkGate struct{}
+
+func (forkGate) Authorize(context.Context, permission.Request) error { return nil }
+
+// forkJobs is a job manager that hands back one running job.
+type forkJobs struct {
+	jobID      string
+	outputPath string
+}
+
+func (j forkJobs) Start(req jobs.StartRequest) (*jobs.Snapshot, error) {
+	return &jobs.Snapshot{
+		ID: j.jobID, SessionID: req.SessionID, WorkspaceID: req.WorkspaceID,
+		ToolCallID: req.ToolCallID, Command: req.Command, Workdir: req.Workdir,
+		Shell: req.ShellPath, OutputPath: j.outputPath, Status: jobs.StatusRunning,
+	}, nil
 }
 
 // partTexts returns the text of every text part.
