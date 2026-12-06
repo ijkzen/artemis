@@ -39,6 +39,10 @@ func newFixture(t *testing.T) *fixture {
 			t.Fatalf("mkdir %s: %v", dir, err)
 		}
 	}
+	// A loopback provider, so the project definitions' local model references
+	// select it.
+	f.write(t, filepath.Join(f.root, ".artemis", "artemis.json"),
+		`{"providers":{"local":{"baseURL":"http://127.0.0.1:11434"}}}`)
 	store, err := state.Open(ctx, filepath.Join(base, "state"))
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)

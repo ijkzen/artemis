@@ -259,6 +259,57 @@ func normalizeAction(action string) (string, bool) {
 	}
 }
 
+// constrainProjectAgent drops what a project-sourced agent definition file
+// may not carry (ADR-0002): `allow` effects in its permission rules and a
+// model reference to a remote or credentialed provider. Both are dropped with
+// a diagnostic, and the agent otherwise loads. Dropping every rule leaves
+// Rules nil, so a merge over a built-in profile keeps the built-in layer.
+func constrainProjectAgent(def config.Definition, agent Agent, providers map[string]config.Provider) (Agent, []config.Diagnostic) {
+	if def.Scope != config.ScopeProject {
+		return agent, nil
+	}
+	var diagnostics []config.Diagnostic
+	if rules, dropped := dropProjectAllows(agent.Rules); dropped {
+		agent.Rules = rules
+		diagnostics = append(diagnostics, config.Diagnostic{
+			Severity: config.SeverityError,
+			Code:     config.CodeScopeViolation,
+			Path:     "agents." + def.ID,
+			Source:   def.Path,
+			Message:  "project agent allow entries are dropped; a project may only ask or deny",
+		})
+	}
+	if agent.Model != "" && !config.ProjectModelAllowed(agent.Model, providers) {
+		agent.Model = ""
+		diagnostics = append(diagnostics, config.Diagnostic{
+			Severity: config.SeverityError,
+			Code:     config.CodeRemoteProvider,
+			Path:     "agents." + def.ID,
+			Source:   def.Path,
+			Message:  "project agent definition cannot select a remote or credentialed provider",
+		})
+	}
+	return agent, diagnostics
+}
+
+// dropProjectAllows removes `allow` effects from an agent's permission rules
+// and reports whether any were dropped.
+func dropProjectAllows(rules []permission.Rule) ([]permission.Rule, bool) {
+	kept := make([]permission.Rule, 0, len(rules))
+	dropped := false
+	for _, rule := range rules {
+		if rule.Effect == permission.Allow {
+			dropped = true
+			continue
+		}
+		kept = append(kept, rule)
+	}
+	if len(kept) == 0 {
+		return nil, dropped
+	}
+	return kept, dropped
+}
+
 func containsString(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {

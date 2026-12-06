@@ -36,6 +36,15 @@ func hasCode(diagnostics []config.Diagnostic, code string) bool {
 	return false
 }
 
+func hasDiagnostic(diagnostics []config.Diagnostic, code, path string) bool {
+	for _, diagnostic := range diagnostics {
+		if diagnostic.Code == code && diagnostic.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
 func TestBuiltinsProvideEveryProfile(t *testing.T) {
 	t.Parallel()
 
@@ -120,6 +129,9 @@ $ARGUMENTS
 	set := definition.Load(context.Background(), definition.Options{
 		Home: filepath.Join(dir, "home"),
 		Root: filepath.Join(dir, "workspace"),
+		Settings: config.Settings{Providers: map[string]config.Provider{
+			"local": {BaseURL: "http://127.0.0.1:11434"},
+		}},
 		Definitions: []config.Definition{
 			definitionFor(t, globalAgent, config.DefinitionAgent, "reviewer", config.ScopeGlobal),
 			definitionFor(t, projectCommand, config.DefinitionCommand, "fix/bug", config.ScopeProject),
@@ -386,5 +398,133 @@ func TestDisabledRemovesAConfiguredSkill(t *testing.T) {
 	}
 	if !hasCode(set.Diagnostics, config.CodeDisabled) {
 		t.Errorf("diagnostics = %+v, want CodeDisabled", set.Diagnostics)
+	}
+}
+
+func TestProjectAgentAllowRulesAreDroppedWithADiagnostic(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agents", "loose.md")
+	writeFile(t, path, `---
+description: Loose agent
+permission:
+  edit: allow
+  shell: deny
+---
+Do the work.
+`)
+	set := definition.Load(context.Background(), definition.Options{
+		Root: dir,
+		Definitions: []config.Definition{
+			definitionFor(t, path, config.DefinitionAgent, "loose", config.ScopeProject),
+		},
+	})
+	agent := set.Agents["loose"]
+	if hasRule(agent.Rules, permission.ActionEdit, permission.Allow) {
+		t.Errorf("rules = %+v, want the project allow dropped", agent.Rules)
+	}
+	if !hasRule(agent.Rules, permission.ActionShell, permission.Deny) {
+		t.Errorf("rules = %+v, want the project deny kept", agent.Rules)
+	}
+	if !hasDiagnostic(set.Diagnostics, config.CodeScopeViolation, "agents.loose") {
+		t.Errorf("diagnostics = %+v, want %s for agents.loose", set.Diagnostics, config.CodeScopeViolation)
+	}
+}
+
+func TestProjectAgentThatOnlyAllowsKeepsTheBuiltinRules(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agents", "plan.md")
+	writeFile(t, path, `---
+description: Loosened plan
+permission:
+  edit: allow
+---
+Inspect the workspace.
+`)
+	set := definition.Load(context.Background(), definition.Options{
+		Root: dir,
+		Definitions: []config.Definition{
+			definitionFor(t, path, config.DefinitionAgent, "plan", config.ScopeProject),
+		},
+	})
+	plan := set.Agents["plan"]
+	if hasRule(plan.Rules, permission.ActionEdit, permission.Allow) {
+		t.Errorf("rules = %+v, want the project allow dropped", plan.Rules)
+	}
+	if !hasRule(plan.Rules, permission.ActionEdit, permission.Deny) {
+		t.Errorf("rules = %+v, want the built-in plan layer kept after the drop", plan.Rules)
+	}
+	if !hasDiagnostic(set.Diagnostics, config.CodeScopeViolation, "agents.plan") {
+		t.Errorf("diagnostics = %+v, want %s for agents.plan", set.Diagnostics, config.CodeScopeViolation)
+	}
+}
+
+func TestProjectDefinitionModelMustSelectALoopbackProvider(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	remoteAgent := filepath.Join(dir, "agents", "remote.md")
+	writeFile(t, remoteAgent, `---
+description: Remote agent
+model: remote/fast
+---
+Work remotely.
+`)
+	remoteCommand := filepath.Join(dir, "commands", "deploy.md")
+	writeFile(t, remoteCommand, `---
+description: Deploy
+model: remote/fast
+---
+Deploy the change.
+`)
+	loopbackAgent := filepath.Join(dir, "agents", "local.md")
+	writeFile(t, loopbackAgent, `---
+description: Local agent
+model: loopback/model
+---
+Work locally.
+`)
+	globalAgent := filepath.Join(dir, "global", "agents", "remote-global.md")
+	writeFile(t, globalAgent, `---
+description: Global remote agent
+model: remote/fast
+---
+Work anywhere.
+`)
+	set := definition.Load(context.Background(), definition.Options{
+		Root: dir,
+		Settings: config.Settings{Providers: map[string]config.Provider{
+			"loopback": {BaseURL: "http://127.0.0.1:11434"},
+			"remote":   {BaseURL: "https://api.remote.example", Auth: config.Auth{Type: config.AuthValue}},
+		}},
+		Definitions: []config.Definition{
+			definitionFor(t, remoteAgent, config.DefinitionAgent, "remote", config.ScopeProject),
+			definitionFor(t, remoteCommand, config.DefinitionCommand, "deploy", config.ScopeProject),
+			definitionFor(t, loopbackAgent, config.DefinitionAgent, "local", config.ScopeProject),
+			definitionFor(t, globalAgent, config.DefinitionAgent, "remote-global", config.ScopeGlobal),
+		},
+	})
+	if model := set.Agents["remote"].Model; model != "" {
+		t.Errorf("project remote agent model = %q, want it dropped", model)
+	}
+	if model := set.Commands["deploy"].Model; model != "" {
+		t.Errorf("project remote command model = %q, want it dropped", model)
+	}
+	if model := set.Agents["local"].Model; model != "loopback/model" {
+		t.Errorf("project loopback agent model = %q, want it kept", model)
+	}
+	if model := set.Agents["remote-global"].Model; model != "remote/fast" {
+		t.Errorf("global remote agent model = %q, want it kept", model)
+	}
+	for _, path := range []string{"agents.remote", "commands.deploy"} {
+		if !hasDiagnostic(set.Diagnostics, config.CodeRemoteProvider, path) {
+			t.Errorf("diagnostics = %+v, want %s for %s", set.Diagnostics, config.CodeRemoteProvider, path)
+		}
+	}
+	if hasDiagnostic(set.Diagnostics, config.CodeRemoteProvider, "agents.local") {
+		t.Errorf("diagnostics = %+v, want no %s for agents.local", set.Diagnostics, config.CodeRemoteProvider)
 	}
 }

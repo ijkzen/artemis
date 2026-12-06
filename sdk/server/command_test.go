@@ -9,12 +9,53 @@ import (
 	"time"
 
 	"github.com/ijkzen/artemis/internal/agent"
+	"github.com/ijkzen/artemis/internal/catalog"
+	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/daemon"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/provider/fake"
 	"github.com/ijkzen/artemis/protocol"
 	"github.com/ijkzen/artemis/sdk"
 )
+
+// runtimeServerWithCatalog starts a daemon whose catalog has no configuration
+// sources, so a model reference pins as written instead of resolving through
+// the catalog. The definition layer still applies the project model policy,
+// which is why the test declares the loopback provider it references.
+func runtimeServerWithCatalog(t *testing.T, dir string, opts agent.Options) (*daemon.Server, *sdk.Client) {
+	t.Helper()
+	catalogService, err := catalog.New(catalog.Options{DisableRefresh: true})
+	if err != nil {
+		t.Fatalf("catalog.New: %v", err)
+	}
+	d, err := daemon.Start(context.Background(), daemon.Options{
+		StateDir: dir,
+		Logger:   quietLogger(),
+		Agent:    opts,
+		Catalog:  catalogService,
+	})
+	if err != nil {
+		t.Fatalf("daemon.Start: %v", err)
+	}
+	transport := clientkit.NewHandlerTransport(d.Handler())
+	client, err := sdk.NewClient(sdk.Config{
+		Transport: transport,
+		Token:     sdk.StaticToken(d.LocalToken()),
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	if err := client.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = transport.Close()
+		_ = d.Shutdown(context.Background())
+	})
+	return d, client
+}
 
 // writeDefinition writes one definition file under the workspace's .artemis
 // directory tree.
@@ -297,8 +338,17 @@ func TestSlashCommandPinsItsAgentAndModelForOneTurn(t *testing.T) {
 		fake.Step{Deltas: []string{"reviewed"}},
 		fake.Step{Deltas: []string{"plain"}},
 	)
-	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: models})
+	_, client := runtimeServerWithCatalog(t, t.TempDir(), agent.Options{Provider: models})
 	workspace, session := workspaceAndSession(t, client)
+	// A loopback provider, so the project definitions' local model references
+	// satisfy the project model policy.
+	if err := os.MkdirAll(filepath.Join(workspace.Root, ".artemis"), 0o755); err != nil {
+		t.Fatalf("mkdir .artemis: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace.Root, ".artemis", "artemis.json"),
+		[]byte(`{"providers":{"local":{"baseURL":"http://127.0.0.1:11434"}}}`), 0o600); err != nil {
+		t.Fatalf("write provider config: %v", err)
+	}
 	writeDefinition(t, workspace.Root, "agents", "reviewer.md",
 		"---\ndescription: Reviews a diff\nmodel: local/review\n---\nREVIEW PROMPT\n")
 	writeDefinition(t, workspace.Root, "commands", "review.md",

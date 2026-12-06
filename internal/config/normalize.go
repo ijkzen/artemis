@@ -864,6 +864,37 @@ func modelAllowed(reference string, base map[string]any, projectProviders map[st
 	return true
 }
 
+// ProjectModelAllowed reports whether a project-sourced definition file may
+// select the model reference (ADR-0002). Like modelAllowed, the reference
+// must name its provider, and that provider must be a loopback,
+// credential-free provider of the merged configuration; a remote or
+// credentialed reference is dropped and the inherited model applies.
+func ProjectModelAllowed(reference string, providers map[string]Provider) bool {
+	providerID, _, found := strings.Cut(reference, "/")
+	if !found || providerID == "" {
+		return false
+	}
+	provider, ok := providers[providerID]
+	if !ok {
+		return false
+	}
+	if !loopbackURL(provider.BaseURL) {
+		return false
+	}
+	switch AuthType(strings.ToLower(string(provider.Auth.Type))) {
+	case "", AuthNone:
+	default:
+		return false
+	}
+	if !provider.Auth.Value.IsZero() {
+		return false
+	}
+	if len(provider.Auth.Env) > 0 {
+		return false
+	}
+	return true
+}
+
 // projectAgentViolation reports why a project may not select the agent id, and
 // an empty reason when the selection stays inside the project's authority. The
 // effective definition merges the accumulated tree with this layer, so an

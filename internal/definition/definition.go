@@ -142,6 +142,8 @@ func Load(ctx context.Context, opts Options) *Set {
 				set.addFailure("agents."+def.ID, def.Path, failure)
 				continue
 			}
+			agent, constrained := constrainProjectAgent(def, agent, opts.Settings.Providers)
+			set.Diagnostics = append(set.Diagnostics, constrained...)
 			set.Agents[def.ID] = mergeAgent(set.Agents[def.ID], agent)
 		case config.DefinitionCommand:
 			command, failure := loadCommand(def)
@@ -149,6 +151,8 @@ func Load(ctx context.Context, opts Options) *Set {
 				set.addFailure("commands."+def.ID, def.Path, failure)
 				continue
 			}
+			command, constrained := constrainProjectCommand(def, command, opts.Settings.Providers)
+			set.Diagnostics = append(set.Diagnostics, constrained...)
 			set.Commands[def.ID] = command
 		case config.DefinitionSkill:
 			skill, failure := loadSkill(def)

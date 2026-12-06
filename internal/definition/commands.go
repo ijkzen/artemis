@@ -46,3 +46,21 @@ func loadCommand(def config.Definition) (Command, *defFailure) {
 	}
 	return command, nil
 }
+
+// constrainProjectCommand drops a project-sourced command definition file's
+// model reference to a remote or credentialed provider (ADR-0002), with a
+// diagnostic; the inherited model applies.
+func constrainProjectCommand(def config.Definition, command Command, providers map[string]config.Provider) (Command, []config.Diagnostic) {
+	if def.Scope != config.ScopeProject || command.Model == "" ||
+		config.ProjectModelAllowed(command.Model, providers) {
+		return command, nil
+	}
+	command.Model = ""
+	return command, []config.Diagnostic{{
+		Severity: config.SeverityError,
+		Code:     config.CodeRemoteProvider,
+		Path:     "commands." + def.ID,
+		Source:   def.Path,
+		Message:  "project command definition cannot select a remote or credentialed provider",
+	}}
+}
