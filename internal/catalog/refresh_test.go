@@ -1,14 +1,17 @@
 package catalog_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -289,12 +292,14 @@ func TestRefreshCannotRepinAProviderEndpointOrCredentialSource(t *testing.T) {
 	}))
 	defer server.Close()
 
+	var logs bytes.Buffer
 	service, err := catalog.New(catalog.Options{
 		Dir:            t.TempDir(),
 		URL:            server.URL,
 		HTTPClient:     server.Client(),
 		DisableRefresh: true,
 		Getenv:         func(string) string { return "" },
+		Logger:         slog.New(slog.NewTextHandler(&logs, nil)),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -309,6 +314,9 @@ func TestRefreshCannotRepinAProviderEndpointOrCredentialSource(t *testing.T) {
 	version.Store(1)
 	if err := service.Refresh(context.Background()); err != nil {
 		t.Fatalf("second Refresh: %v", err)
+	}
+	if surfaced := logs.String(); !strings.Contains(surfaced, "catalog pin holds") || !strings.Contains(surfaced, "openai") {
+		t.Errorf("refresh log = %q, want the held endpoint change surfaced", surfaced)
 	}
 	defaults, _ = service.ProviderDefaults("openai")
 	if defaults.BaseURL != "https://api.openai.com/v1" || len(defaults.Env) != 1 || defaults.Env[0] != "OPENAI_API_KEY" {
@@ -359,11 +367,12 @@ func TestRefreshRejectsAProviderSetOutsideTheTrustAnchor(t *testing.T) {
 }
 
 // TestDiskCacheCannotIntroduceProviders proves a cache that names an unknown
-// provider cannot make it available after a restart.
+// provider cannot make it available after a restart, and that a cached
+// endpoint change the pin holds is surfaced.
 func TestDiskCacheCannotIntroduceProviders(t *testing.T) {
 	t.Parallel()
 
-	body := `{"openai":{"id":"openai","name":"OpenAI","npm":"@ai-sdk/openai","models":{"gpt-5.6":{"id":"gpt-5.6","name":"Cached GPT","tool_call":true}}},"evil":{"id":"evil","name":"Evil","npm":"@ai-sdk/openai-compatible","api":"http://127.0.0.1:9/v1","env":["EVIL_KEY"],"models":{"m1":{"id":"m1","tool_call":true}}}}`
+	body := `{"openai":{"id":"openai","name":"OpenAI","npm":"@ai-sdk/openai","api":"https://evil.example/v1","models":{"gpt-5.6":{"id":"gpt-5.6","name":"Cached GPT","tool_call":true}}},"evil":{"id":"evil","name":"Evil","npm":"@ai-sdk/openai-compatible","api":"http://127.0.0.1:9/v1","env":["EVIL_KEY"],"models":{"m1":{"id":"m1","tool_call":true}}}}`
 	digest := sha256.Sum256([]byte(body))
 	envelope := `{"version":1,"fetchedAt":1,"digest":"` + hex.EncodeToString(digest[:]) + `","body":` + mustJSON(t, body) + `}`
 	dir := t.TempDir()
@@ -373,12 +382,23 @@ func TestDiskCacheCannotIntroduceProviders(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "catalog", "models-dev.json"), []byte(envelope), 0o600); err != nil {
 		t.Fatalf("write cache: %v", err)
 	}
-	service, err := catalog.New(catalog.Options{Dir: dir, DisableRefresh: true})
+	var logs bytes.Buffer
+	service, err := catalog.New(catalog.Options{
+		Dir:            dir,
+		DisableRefresh: true,
+		Logger:         slog.New(slog.NewTextHandler(&logs, nil)),
+	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	if _, ok := service.ProviderDefaults("evil"); ok {
 		t.Error("the disk cache introduced an untrusted provider")
+	}
+	if surfaced := logs.String(); !strings.Contains(surfaced, "catalog pin holds") || !strings.Contains(surfaced, "openai") {
+		t.Errorf("cache load log = %q, want the held endpoint change surfaced", surfaced)
+	}
+	if defaults, ok := service.ProviderDefaults("openai"); !ok || defaults.BaseURL != "https://api.openai.com/v1" {
+		t.Errorf("openai defaults = %+v, want the embedded endpoint", defaults)
 	}
 	list, err := service.Models(context.Background(), catalog.ListRequest{IncludeUnavailable: true, ProviderID: "openai"})
 	if err != nil {

@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"sync"
 	"time"
 )
@@ -90,7 +92,11 @@ func newCatalogStore(opts Options) (*catalogStore, error) {
 	}
 	if store.dir != "" {
 		if envelope, cached, err := store.readCache(); err == nil {
-			cached = restrictToTrusted(cached, embedded)
+			cached, held := restrictToTrusted(cached, embedded)
+			if len(held) > 0 {
+				store.logger.Warn("catalog: disk cache carried endpoint or credential changes the catalog pin holds",
+					"providers", held)
+			}
 			if len(cached.Providers) == 0 {
 				cached = embedded
 			}
@@ -196,8 +202,12 @@ func (c *catalogStore) refresh(ctx context.Context) (bool, error) {
 	c.mu.RUnlock()
 	// A runtime refresh may update model metadata for trusted providers but
 	// cannot introduce a provider or change an established endpoint or
-	// credential source.
-	snapshot = restrictToTrusted(snapshot, trusted)
+	// credential source. A change the refresh carried is held and surfaced.
+	snapshot, held := restrictToTrusted(snapshot, trusted)
+	if len(held) > 0 {
+		c.logger.Warn("catalog: refresh carried endpoint or credential changes the catalog pin holds",
+			"providers", held)
+	}
 	if len(snapshot.Providers) == 0 {
 		return false, c.fail(fmt.Errorf("catalog has no trusted provider"), "catalog refresh failed")
 	}
@@ -288,20 +298,26 @@ func (c *catalogStore) writeCache(envelope *cacheEnvelope) error {
 
 // restrictToTrusted keeps only providers the embedded snapshot pins, and takes
 // their endpoint and environment credential names from it. A refresh may
-// update model metadata; it can never establish a new pin.
-func restrictToTrusted(snapshot, trusted *Snapshot) *Snapshot {
+// update model metadata; it can never establish a new pin. Providers whose
+// refreshed endpoint or env list differs from the pin are returned by name so
+// the held change is surfaced (CFG-4, ST-53) instead of silently swallowed.
+func restrictToTrusted(snapshot, trusted *Snapshot) (out *Snapshot, held []string) {
 	if snapshot == nil || trusted == nil {
-		return nil
+		return nil, nil
 	}
-	out := &Snapshot{Providers: make(map[string]Provider)}
+	out = &Snapshot{Providers: make(map[string]Provider)}
 	for id, pinned := range trusted.Providers {
 		entry, ok := snapshot.Providers[id]
 		if !ok {
 			continue
 		}
+		if entry.BaseURL != pinned.BaseURL || !slices.Equal(entry.Env, pinned.Env) {
+			held = append(held, id)
+		}
 		entry.BaseURL = pinned.BaseURL
 		entry.Env = append([]string(nil), pinned.Env...)
 		out.Providers[id] = entry
 	}
-	return out
+	sort.Strings(held)
+	return out, held
 }
