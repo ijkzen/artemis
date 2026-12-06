@@ -359,7 +359,7 @@ func (m *Manager) connectOne(ctx context.Context, workspaceID string, live *live
 	if cfg.Source == SourceProject {
 		approved := false
 		if m.opts.Store != nil {
-			record, err := m.opts.Store.GetMCPServerApproval(ctx, workspaceID, live.cfg.Config.Name)
+			record, err := m.opts.Store.GetMCPServerApproval(ctx, workspaceID, cfg.Config.Name)
 			switch {
 			case err == nil && record.TargetHash == target:
 				approved = true
@@ -513,15 +513,18 @@ func (m *Manager) Disable(ctx context.Context, workspaceID, name string) error {
 func (m *Manager) Connect(ctx context.Context, workspaceID, name string) (*ServerStatus, error) {
 	m.mu.RLock()
 	live := m.spaces[workspaceID][name]
+	var cfg ManagerServer
+	if live != nil {
+		cfg = live.cfg
+	}
 	m.mu.RUnlock()
 	if live == nil {
 		return nil, fmt.Errorf("mcp: unknown server %s", name)
 	}
-	if live.cfg.Source == SourceProject && !m.projectEnabled(ctx, workspaceID, live) {
+	if cfg.Source == SourceProject && !m.projectEnabled(ctx, workspaceID, cfg) {
 		return m.Server(workspaceID, name), nil
 	}
 	m.mu.Lock()
-	cfg := live.cfg
 	live.off = false
 	// A manual connect starts a server the declaration itself switches off
 	// for this process; the declaration is untouched, so a restart falls back
@@ -534,13 +537,14 @@ func (m *Manager) Connect(ctx context.Context, workspaceID, name string) (*Serve
 }
 
 // projectEnabled reports whether a project server's recorded enable still
-// matches its declaration.
-func (m *Manager) projectEnabled(ctx context.Context, workspaceID string, live *liveServer) bool {
+// matches its declaration. cfg is the caller's snapshot, so the store lookup
+// judges the declaration the caller saw.
+func (m *Manager) projectEnabled(ctx context.Context, workspaceID string, cfg ManagerServer) bool {
 	if m.opts.Store == nil {
 		return false
 	}
-	record, err := m.opts.Store.GetMCPServerApproval(ctx, workspaceID, live.cfg.Config.Name)
-	return err == nil && record.TargetHash == TargetHash(live.cfg.Config)
+	record, err := m.opts.Store.GetMCPServerApproval(ctx, workspaceID, cfg.Config.Name)
+	return err == nil && record.TargetHash == TargetHash(cfg.Config)
 }
 
 // Remove drops a project server's approval and pins, returning it to a pending
@@ -705,11 +709,15 @@ func (m *Manager) toolOf(conn *Conn, name string) (Tool, bool) {
 func (m *Manager) Approve(ctx context.Context, workspaceID, server, tool string) error {
 	m.mu.RLock()
 	live := m.spaces[workspaceID][server]
+	var conn *Conn
+	if live != nil {
+		conn = live.conn
+	}
 	m.mu.RUnlock()
-	if live == nil || live.conn == nil {
+	if live == nil || conn == nil {
 		return fmt.Errorf("%w: %s", ErrNotConnected, server)
 	}
-	advertised, ok := m.toolOf(live.conn, tool)
+	advertised, ok := m.toolOf(conn, tool)
 	if !ok {
 		return fmt.Errorf("%w: %s/%s", ErrUnknownTool, server, tool)
 	}

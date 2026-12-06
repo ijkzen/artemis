@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	artemismcp "github.com/ijkzen/artemis/internal/mcp"
 	"github.com/ijkzen/artemis/internal/state"
@@ -315,6 +316,72 @@ func TestStatusAndApproveAreConcurrencySafe(t *testing.T) {
 			t.Fatalf("Approve: %v", err)
 		}
 	}
+	close(done)
+	wg.Wait()
+}
+
+// TestConnectAndDisableAreConcurrencySafe exercises the pair the review found
+// racy: the switch writes a Disable and a Connect record while connectOne,
+// Reconnect, and the listings read the server's declaration and switches. The
+// reads used to run without the lock; with -race the test fails when the
+// snapshots are reverted to unlocked field reads.
+func TestConnectAndDisableAreConcurrencySafe(t *testing.T) {
+	t.Parallel()
+
+	store, workspace := managerStore(t)
+	manager := artemismcp.NewManager(artemismcp.ManagerOptions{
+		Store:          store,
+		Logger:         quietLogger(),
+		ConnectOptions: artemismcp.ConnectOptions{Logger: quietLogger(), Guard: testGuard()},
+	})
+	t.Cleanup(func() { manager.Close() })
+	ctx := context.Background()
+	if err := manager.Configure(ctx, workspace.ID, []artemismcp.ServerConfig{{
+		Name: "local", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv(),
+	}}, nil); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatalf("ConnectWorkspace: %v", err)
+	}
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				_ = manager.Disable(ctx, workspace.ID, "local")
+				_, _ = manager.Connect(ctx, workspace.ID, "local")
+			}
+		}()
+	}
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				_ = manager.ConnectWorkspace(ctx, workspace.ID)
+				_, _ = manager.Reconnect(ctx, workspace.ID, "local")
+				for _, status := range manager.Servers(workspace.ID) {
+					_ = status.State
+				}
+			}
+		}()
+	}
+	// Bounded by time so a slow machine cannot pile up child processes.
+	time.Sleep(300 * time.Millisecond)
 	close(done)
 	wg.Wait()
 }
