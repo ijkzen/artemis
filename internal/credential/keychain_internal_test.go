@@ -231,3 +231,176 @@ type exitError struct{ code int }
 
 func (e exitError) Error() string { return "exit status" }
 func (e exitError) ExitCode() int { return e.code }
+
+// securityDumpFixture mirrors real dump-keychain output: item blocks open
+// with a keychain line and a class line, attribute values are quoted or
+// <NULL>, and items from other services must not leak into the Artemis list.
+const securityDumpFixture = `keychain: "/Users/test/Library/Keychains/login.keychain-db"
+version: 512
+class: 0x0000000F
+attributes:
+    0x00000001 <blob>="<key>"
+    "acct"<blob>="some-cert-account"
+keychain: "/Users/test/Library/Keychains/login.keychain-db"
+version: 512
+class: "genp"
+attributes:
+    0x00000007 <blob>="com.apple.other"
+    0x00000008 <blob>=<NULL>
+    "acct"<blob>="someone-else"
+    "svce"<blob>="com.apple.other"
+keychain: "/Users/test/Library/Keychains/login.keychain-db"
+version: 512
+class: "genp"
+attributes:
+    0x00000007 <blob>="artemis"
+    0x00000008 <blob>=<NULL>
+    "acct"<blob>=<NULL>
+    "svce"<blob>="artemis"
+keychain: "/Users/test/Library/Keychains/login.keychain-db"
+version: 512
+class: "genp"
+attributes:
+    0x00000007 <blob>="artemis"
+    0x00000008 <blob>=<NULL>
+    "acct"<blob>="providers/openai"
+    "svce"<blob>="artemis"
+keychain: "/Users/test/Library/Keychains/login.keychain-db"
+version: 512
+class: "genp"
+attributes:
+    0x00000007 <blob>="artemis"
+    0x00000008 <blob>=<NULL>
+    "acct"<blob>="mcp/github"
+    "svce"<blob>="artemis"
+`
+
+// TestSecurityKeychainNamesParsesTheDump proves Names lists only the
+// generic-password items whose service is the Artemis service, reading
+// attributes only.
+func TestSecurityKeychainNamesParsesTheDump(t *testing.T) {
+	t.Parallel()
+
+	runner := &fakeRunner{out: securityDumpFixture}
+	keychain := &securityKeychain{name: "security", run: runner.run}
+	names, err := keychain.Names(context.Background())
+	if err != nil {
+		t.Fatalf("Names: %v", err)
+	}
+	if len(names) != 2 || names[0] != "providers/openai" || names[1] != "mcp/github" {
+		t.Errorf("names = %q, want the two Artemis accounts", names)
+	}
+	if len(runner.calls) != 1 || runner.calls[0].args[0] != "dump-keychain" {
+		t.Errorf("calls = %+v, want one dump-keychain call", runner.calls)
+	}
+}
+
+func TestSecurityKeychainNamesReportsACommandFailure(t *testing.T) {
+	t.Parallel()
+
+	runner := &fakeRunner{err: errors.New("boom")}
+	keychain := &securityKeychain{name: "security", run: runner.run}
+	if _, err := keychain.Names(context.Background()); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Names = %v, want ErrUnavailable", err)
+	}
+}
+
+// TestKeychainBackendNamesSorts proves the backend dispatch sorts the names
+// and the store primes its index with them.
+func TestKeychainBackendNamesSorts(t *testing.T) {
+	t.Parallel()
+
+	runner := &fakeRunner{out: securityDumpFixture}
+	backend := &keychainBackend{keychain: &securityKeychain{name: "security", run: runner.run}}
+	names, err := backend.Names(context.Background())
+	if err != nil {
+		t.Fatalf("Names: %v", err)
+	}
+	if len(names) != 2 || names[0] != "mcp/github" || names[1] != "providers/openai" {
+		t.Errorf("names = %q, want the sorted Artemis accounts", names)
+	}
+}
+
+// bareKeychain implements only the Keychain interface: a keychain without
+// enumeration support.
+type bareKeychain struct{}
+
+func (bareKeychain) Available(context.Context) error { return nil }
+
+func (bareKeychain) Get(context.Context, string, string) (secret.Secret, error) {
+	return secret.Secret{}, ErrNotFound
+}
+
+func (bareKeychain) Set(context.Context, string, string, secret.Secret) error { return nil }
+
+func (bareKeychain) Delete(context.Context, string, string) error { return ErrNotFound }
+
+func TestKeychainBackendNamesWithoutEnumerationFails(t *testing.T) {
+	t.Parallel()
+
+	backend := &keychainBackend{keychain: bareKeychain{}}
+	if _, err := backend.Names(context.Background()); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Names = %v, want ErrUnavailable", err)
+	}
+}
+
+// secretToolSearchFixture mirrors secret-tool search --all output: one
+// "searchN:" line per item, attributes as "attribute.name = value", and
+// items from other services must not leak into the Artemis list.
+const secretToolSearchFixture = `search1: /org/freedesktop/secrets/collection/login/11
+secret	NOT locked
+attribute.service = artemis
+attribute.account = providers/openai
+attribute.xdg:schema = org.gnome.keyring.NetworkPassword
+
+search2: /org/freedesktop/secrets/collection/session/12
+secret	locked
+attribute.service = other-service
+attribute.account = foreign-account
+
+search3: /org/freedesktop/secrets/collection/login/13
+secret	locked
+attribute.service = artemis
+attribute.account = mcp/github
+`
+
+func TestSecretToolKeychainNamesParsesTheSearch(t *testing.T) {
+	t.Parallel()
+
+	runner := &fakeRunner{out: secretToolSearchFixture}
+	keychain := &secretToolKeychain{name: "secret-tool", run: runner.run}
+	names, err := keychain.Names(context.Background())
+	if err != nil {
+		t.Fatalf("Names: %v", err)
+	}
+	if len(names) != 2 || names[0] != "providers/openai" || names[1] != "mcp/github" {
+		t.Errorf("names = %q, want the two Artemis accounts", names)
+	}
+	call := runner.calls[0]
+	if call.name != "secret-tool" || len(call.args) != 4 ||
+		call.args[0] != "search" || call.args[1] != "--all" ||
+		call.args[2] != "service" || call.args[3] != "artemis" {
+		t.Errorf("command = %s %v, want secret-tool search --all service artemis", call.name, call.args)
+	}
+	if call.stdin != "" {
+		t.Errorf("stdin = %q, want none: search carries no secret", call.stdin)
+	}
+}
+
+func TestSecretToolKeychainNamesWithoutMatchesIsEmpty(t *testing.T) {
+	t.Parallel()
+
+	keychain := &secretToolKeychain{name: "secret-tool", run: (&fakeRunner{err: exitError{code: 1}}).run}
+	names, err := keychain.Names(context.Background())
+	if err != nil {
+		t.Fatalf("Names: %v", err)
+	}
+	if len(names) != 0 {
+		t.Errorf("names = %q, want none", names)
+	}
+
+	keychain = &secretToolKeychain{name: "secret-tool", run: (&fakeRunner{err: exitError{code: 1}, stderr: "service is down"}).run}
+	if _, err := keychain.Names(context.Background()); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Names with diagnostics = %v, want ErrUnavailable", err)
+	}
+}

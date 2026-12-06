@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/ijkzen/artemis/internal/agent"
@@ -378,6 +380,109 @@ func TestStoredCredentialSurvivesARestart(t *testing.T) {
 	model, ok := findModelInList(list, "anthropic/claude-sonnet-5")
 	if !ok {
 		t.Fatal("the catalog lost a provider whose credential was stored before the restart")
+	}
+	if !model.Available {
+		t.Errorf("anthropic model is unavailable after restart: %s", model.Reason)
+	}
+}
+
+// restartKeychain is an enumerable in-memory keychain standing in for the OS
+// secret service. Its Names method satisfies the credential store's optional
+// enumeration seam, like the macOS dump or the Secret Service search do.
+type restartKeychain struct {
+	mu    sync.Mutex
+	items map[string]string
+}
+
+func (k *restartKeychain) Available(context.Context) error { return nil }
+
+func (k *restartKeychain) Get(_ context.Context, service, account string) (secret.Secret, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if value, ok := k.items[service+"/"+account]; ok {
+		return secret.New(value), nil
+	}
+	return secret.Secret{}, credential.ErrNotFound
+}
+
+func (k *restartKeychain) Set(_ context.Context, service, account string, value secret.Secret) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.items[service+"/"+account] = value.Value()
+	return nil
+}
+
+func (k *restartKeychain) Delete(_ context.Context, service, account string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.items, service+"/"+account)
+	return nil
+}
+
+func (k *restartKeychain) Names(context.Context) ([]string, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	names := make([]string, 0, len(k.items))
+	for key := range k.items {
+		if name, ok := strings.CutPrefix(key, credential.Service+"/"); ok && name != "" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// TestKeychainStoredCredentialSurvivesARestart proves the keychain path of
+// the restart fix: a catalog provider whose only credential sits in an
+// enumerable keychain is available in GET /models immediately after a
+// restart, before any explicit selection probes the key.
+func TestKeychainStoredCredentialSurvivesARestart(t *testing.T) {
+	keychain := &restartKeychain{items: map[string]string{}}
+	newStore := func() *credential.Store {
+		t.Helper()
+		store, err := credential.New(context.Background(), credential.Options{
+			Mode:     credential.ModeKeychain,
+			Keychain: keychain,
+		})
+		if err != nil {
+			t.Fatalf("credential.New: %v", err)
+		}
+		return store
+	}
+
+	// The previous run stored the key without any configuration entry.
+	previous := newStore()
+	key, err := credential.NewKey(string(credential.ScopeProviders), "anthropic")
+	if err != nil {
+		t.Fatalf("NewKey: %v", err)
+	}
+	if err := previous.Set(context.Background(), key, secret.New("sk-stored-anthropic")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	// A fresh store over the same keychain is the restarted daemon's store.
+	restarted := newStore()
+	srv := startTestServer(t, daemon.Options{
+		StateDir:    t.TempDir(),
+		Listen:      "127.0.0.1:0",
+		Credentials: restarted,
+	})
+	client := testClient(t)
+	token := srv.LocalToken()
+	response, body := doJSON(t, client, http.MethodGet, srv.Endpoint()+"/api/v1/models", token)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET models status = %d, body = %s", response.StatusCode, body)
+	}
+	if strings.Contains(string(body), "sk-stored-anthropic") {
+		t.Fatalf("models leaked the stored credential: %s", body)
+	}
+	var list modelListBody
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode models: %v", err)
+	}
+	model, ok := findModelInList(list, "anthropic/claude-sonnet-5")
+	if !ok {
+		t.Fatal("the catalog lost a provider whose keychain credential was stored before the restart")
 	}
 	if !model.Available {
 		t.Errorf("anthropic model is unavailable after restart: %s", model.Reason)

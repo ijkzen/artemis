@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -557,8 +558,8 @@ func (f *fakeKeychain) snapshot() map[string]string {
 
 // TestFileStoreEnumeratesKnownKeysOnOpen proves a fresh store over an existing
 // age file reports its keys in Known before any first use, so a restarted
-// server sees stored credentials immediately. A keychain cannot enumerate; its
-// index keeps filling on use.
+// server sees stored credentials immediately. A keychain without enumeration
+// keeps filling on use.
 func TestFileStoreEnumeratesKnownKeysOnOpen(t *testing.T) {
 	t.Parallel()
 
@@ -623,5 +624,74 @@ func TestFileStoreEnumeratesKnownKeysOnOpen(t *testing.T) {
 	}
 	if got := keychainStore.Known(credential.ScopeProviders); len(got) != 1 || got[0] != "anthropic" {
 		t.Errorf("keychain Known after Set = %q, want [anthropic]", got)
+	}
+}
+
+// fakeEnumerableKeychain stands in for a platform keychain whose tooling can
+// list the items it holds, such as the macOS dump or the Secret Service
+// search. It satisfies the store's optional enumeration seam by name.
+type fakeEnumerableKeychain struct {
+	*fakeKeychain
+}
+
+// Names lists the stored account names. It reads names only, like a real
+// keychain enumeration.
+func (f *fakeEnumerableKeychain) Names(context.Context) ([]string, error) {
+	var names []string
+	for key := range f.snapshot() {
+		if name, ok := strings.CutPrefix(key, credential.Service+"/"); ok && name != "" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// TestKeychainStoreEnumeratesKnownKeysOnOpen proves a store over an
+// enumerable keychain primes its known index at open, so a restarted server
+// sees stored credentials before any first use.
+func TestKeychainStoreEnumeratesKnownKeysOnOpen(t *testing.T) {
+	t.Parallel()
+
+	keychain := &fakeEnumerableKeychain{newFakeKeychain()}
+	open := func() *credential.Store {
+		t.Helper()
+		store, err := credential.New(context.Background(), credential.Options{
+			Mode:     credential.ModeKeychain,
+			Keychain: keychain,
+		})
+		if err != nil {
+			t.Fatalf("credential.New: %v", err)
+		}
+		return store
+	}
+
+	first := open()
+	providerKey := mustKey(t, "providers", "anthropic")
+	mcpKey := mustKey(t, "mcp", "github")
+	if err := first.Set(context.Background(), providerKey, secret.New(canary)); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if err := first.Set(context.Background(), mcpKey, secret.New(otherCanary)); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	second := open()
+	if got := second.Known(credential.ScopeProviders); len(got) != 1 || got[0] != "anthropic" {
+		t.Errorf("Known(providers) = %q, want [anthropic]", got)
+	}
+	if got := second.Known(credential.ScopeMCP); len(got) != 1 || got[0] != "github" {
+		t.Errorf("Known(mcp) = %q, want [github]", got)
+	}
+
+	if err := second.Delete(context.Background(), providerKey); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	third := open()
+	if got := third.Known(credential.ScopeProviders); len(got) != 0 {
+		t.Errorf("Known(providers) after delete = %q, want none", got)
+	}
+	if got := third.Known(credential.ScopeMCP); len(got) != 1 || got[0] != "github" {
+		t.Errorf("Known(mcp) after delete = %q, want [github]", got)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -20,11 +21,12 @@ const (
 )
 
 var (
-	modadvapi32     = syscall.NewLazyDLL("advapi32.dll")
-	procCredReadW   = modadvapi32.NewProc("CredReadW")
-	procCredWriteW  = modadvapi32.NewProc("CredWriteW")
-	procCredDeleteW = modadvapi32.NewProc("CredDeleteW")
-	procCredFree    = modadvapi32.NewProc("CredFree")
+	modadvapi32        = syscall.NewLazyDLL("advapi32.dll")
+	procCredReadW      = modadvapi32.NewProc("CredReadW")
+	procCredWriteW     = modadvapi32.NewProc("CredWriteW")
+	procCredDeleteW    = modadvapi32.NewProc("CredDeleteW")
+	procCredEnumerateW = modadvapi32.NewProc("CredEnumerateW")
+	procCredFree       = modadvapi32.NewProc("CredFree")
 )
 
 // windowsFiletime mirrors FILETIME.
@@ -133,4 +135,53 @@ func (windowsKeychain) Delete(_ context.Context, service, account string) error 
 		return fmt.Errorf("%w: delete Windows credential: %v", ErrUnavailable, callErr)
 	}
 	return nil
+}
+
+// Names implements keychainEnumerator. It lists the Artemis credential
+// targets in the Credential Manager by their target prefix and never reads a
+// secret blob.
+func (windowsKeychain) Names(_ context.Context) ([]string, error) {
+	filter, err := syscall.UTF16PtrFromString(windowsTargetPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("%w: encode Windows credential filter", ErrUnavailable)
+	}
+	var count uint32
+	var list **windowsCredential
+	ok, _, callErr := procCredEnumerateW.Call(
+		uintptr(unsafe.Pointer(filter)), 0,
+		uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&list)))
+	if ok == 0 {
+		if errors.Is(callErr, windowsErrorNotFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("%w: enumerate Windows credentials: %v", ErrUnavailable, callErr)
+	}
+	defer func() { _, _, _ = procCredFree.Call(uintptr(unsafe.Pointer(list))) }()
+	names := make([]string, 0, count)
+	for _, credential := range unsafe.Slice(list, count) {
+		target, err := windowsTargetName(credential)
+		if err != nil {
+			continue
+		}
+		if name, ok := strings.CutPrefix(target, windowsTargetPrefix); ok && name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// windowsTargetPrefix is the Credential Manager filter naming every Artemis
+// item: the service, a slash, and any account.
+const windowsTargetPrefix = Service + "/"
+
+// windowsTargetName reads a credential's NUL-terminated target name.
+func windowsTargetName(credential *windowsCredential) (string, error) {
+	if credential == nil || credential.TargetName == nil {
+		return "", fmt.Errorf("%w: Windows credential has no target", ErrUnavailable)
+	}
+	length := 0
+	for pointer := credential.TargetName; *pointer != 0; pointer = (*uint16)(unsafe.Pointer(uintptr(unsafe.Pointer(pointer)) + 2)) {
+		length++
+	}
+	return syscall.UTF16ToString(unsafe.Slice(credential.TargetName, length)), nil
 }

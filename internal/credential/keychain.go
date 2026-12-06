@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"sort"
 	"strings"
 
 	"github.com/ijkzen/artemis/internal/secret"
@@ -21,9 +22,32 @@ type Keychain interface {
 	Delete(ctx context.Context, service, account string) error
 }
 
+// keychainEnumerator is implemented by keychains that can list the Artemis
+// items they hold. Enumeration reads item attributes only; it never reads a
+// secret value.
+type keychainEnumerator interface {
+	Names(ctx context.Context) ([]string, error)
+}
+
 // keychainBackend adapts a Keychain to a Backend.
 type keychainBackend struct {
 	keychain Keychain
+}
+
+// Names lists the Artemis credential names this keychain holds. A platform
+// keychain that cannot enumerate reports ErrUnavailable, and the store keeps
+// filling its known index on use.
+func (b *keychainBackend) Names(ctx context.Context) ([]string, error) {
+	lister, ok := b.keychain.(keychainEnumerator)
+	if !ok {
+		return nil, fmt.Errorf("%w: keychain cannot enumerate its items", ErrUnavailable)
+	}
+	names, err := lister.Names(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // Get implements Backend.
@@ -137,6 +161,64 @@ func (k *securityKeychain) Delete(ctx context.Context, service, account string) 
 	return nil
 }
 
+// Names implements keychainEnumerator. It lists the account names of the
+// generic-password items whose service is the Artemis service. dump-keychain
+// without -d prints item attributes only; it never prints secret data.
+func (k *securityKeychain) Names(ctx context.Context) ([]string, error) {
+	out, _, err := k.run(ctx, "", k.name, "dump-keychain")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s dump failed: %v", ErrUnavailable, k.name, err)
+	}
+	return parseSecurityDump(out), nil
+}
+
+// parseSecurityDump extracts the "acct" values of the genp items whose "svce"
+// is the Artemis service. An item block opens with a class line and closes at
+// the next one.
+func parseSecurityDump(out string) []string {
+	var names []string
+	class, service, account := "", "", ""
+	flush := func() {
+		if class == "genp" && service == Service && account != "" {
+			names = append(names, account)
+		}
+	}
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "class:"):
+			flush()
+			class = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "class:")), `"`)
+			service, account = "", ""
+		case strings.Contains(line, `"svce"<blob>=`):
+			service = quotedDumpValue(line)
+		case strings.Contains(line, `"acct"<blob>=`):
+			account = quotedDumpValue(line)
+		}
+	}
+	flush()
+	return names
+}
+
+// quotedDumpValue reads the quoted value of a dump-keychain attribute line
+// such as `"acct"<blob>="providers/openai"`. A <NULL> or a raw hex value
+// without a quoted form reads as empty.
+func quotedDumpValue(line string) string {
+	at := strings.LastIndexByte(line, '=')
+	if at < 0 {
+		return ""
+	}
+	value := line[at+1:]
+	if len(value) < 2 || value[0] != '"' {
+		return ""
+	}
+	value = value[1:]
+	end := strings.LastIndexByte(value, '"')
+	if end < 0 {
+		return ""
+	}
+	return value[:end]
+}
+
 // notFoundOrUnavailable classifies a read or delete failure. A write failure
 // must never be reported as a missing item.
 func (k *securityKeychain) notFoundOrUnavailable(err error) error {
@@ -221,6 +303,54 @@ func (k *secretToolKeychain) Delete(ctx context.Context, service, account string
 		return k.notFoundOrUnavailable(err, stderr)
 	}
 	return nil
+}
+
+// Names implements keychainEnumerator. It lists the account names of the
+// items whose service attribute is the Artemis service. secret-tool search
+// prints item attributes only; it never prints a secret.
+func (k *secretToolKeychain) Names(ctx context.Context) ([]string, error) {
+	out, stderr, err := k.run(ctx, "", k.name, "search", "--all", "service", Service)
+	if err != nil {
+		// An exit of 1 with no diagnostics means no items match, as with
+		// lookup in Available.
+		if exitCode(err) == 1 && strings.TrimSpace(stderr) == "" {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("%w: %s search failed: %v", ErrUnavailable, k.name, err)
+	}
+	return parseSecretToolSearch(out), nil
+}
+
+// parseSecretToolSearch extracts the "attribute.account" values of the search
+// blocks whose "attribute.service" is the Artemis service. A block opens with
+// each "searchN:" line.
+func parseSecretToolSearch(out string) []string {
+	var names []string
+	service, account := "", ""
+	flush := func() {
+		if service == Service && account != "" {
+			names = append(names, account)
+		}
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "search") && strings.Contains(line, ":") {
+			flush()
+			service, account = "", ""
+			continue
+		}
+		attribute, value, ok := strings.Cut(line, " = ")
+		if !ok || !strings.HasPrefix(attribute, "attribute.") {
+			continue
+		}
+		switch strings.TrimPrefix(attribute, "attribute.") {
+		case "service":
+			service = strings.TrimSpace(value)
+		case "account":
+			account = strings.TrimSpace(value)
+		}
+	}
+	flush()
+	return names
 }
 
 // notFoundOrUnavailable classifies a read or delete failure. secret-tool exits
