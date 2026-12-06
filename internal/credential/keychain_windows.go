@@ -141,7 +141,7 @@ func (windowsKeychain) Delete(_ context.Context, service, account string) error 
 // targets in the Credential Manager by their target prefix and never reads a
 // secret blob.
 func (windowsKeychain) Names(_ context.Context) ([]string, error) {
-	filter, err := syscall.UTF16PtrFromString(windowsTargetPrefix)
+	filter, err := syscall.UTF16PtrFromString(windowsTargetFilter)
 	if err != nil {
 		return nil, fmt.Errorf("%w: encode Windows credential filter", ErrUnavailable)
 	}
@@ -170,9 +170,16 @@ func (windowsKeychain) Names(_ context.Context) ([]string, error) {
 	return names, nil
 }
 
-// windowsTargetPrefix is the Credential Manager filter naming every Artemis
-// item: the service, a slash, and any account.
+// windowsTargetPrefix is the Credential Manager target prefix naming every
+// Artemis item: the service, a slash, and any account.
 const windowsTargetPrefix = Service + "/"
+
+// windowsTargetFilter is the CredEnumerateW filter for that prefix. The
+// Credential Manager only treats a filter as a TargetName prefix when it ends
+// with an asterisk (CredEnumerateW: "the filter specifies a name prefix
+// followed by an asterisk"); a bare prefix matches no target at all, so the
+// filter carries the wildcard and windowsTargetPrefix stays bare for the cut.
+const windowsTargetFilter = windowsTargetPrefix + "*"
 
 // windowsTargetName reads a credential's NUL-terminated target name.
 func windowsTargetName(credential *windowsCredential) (string, error) {
