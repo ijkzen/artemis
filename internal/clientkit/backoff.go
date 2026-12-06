@@ -39,11 +39,16 @@ type Backoff struct {
 	base    time.Duration
 	max     time.Duration
 	attempt int
+	cut     chan struct{}
 }
 
 // NewBackoff returns a schedule that starts at base and never exceeds max.
 func NewBackoff(base, max time.Duration) *Backoff {
-	return &Backoff{base: base, max: max}
+	return &Backoff{
+		base: base,
+		max:  max,
+		cut:  make(chan struct{}, 1),
+	}
 }
 
 // Next returns the delay before the next attempt and advances the schedule.
@@ -77,4 +82,47 @@ func (b *Backoff) Reset() {
 // Base is the first delay of the schedule.
 func (b *Backoff) Base() time.Duration {
 	return b.base
+}
+
+// Cut wakes a Wait this schedule started. It never blocks and is safe to call
+// from any goroutine. A cut with no wait in flight does nothing: the signal
+// cannot fire before its time, so a stray cut never fast-forwards a later
+// reconnect.
+func (b *Backoff) Cut() {
+	if b == nil || b.cut == nil {
+		return
+	}
+	select {
+	case b.cut <- struct{}{}:
+	default:
+	}
+}
+
+// Wait sleeps d unless ctx ends or the schedule is cut, and reports whether d
+// elapsed. A cut ends the wait at once, reporting false while ctx is still
+// alive, so the caller knows to retry now rather than to give up. Callers that
+// reconnect on a schedule use it so cancellation is always honored, including
+// for the zero delay.
+func (b *Backoff) Wait(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	if b == nil || b.cut == nil {
+		return SleepFor(ctx, d)
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	// A cut fired while nothing waited is spent, not pending.
+	select {
+	case <-b.cut:
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-b.cut:
+		return false
+	case <-timer.C:
+		return true
+	}
 }

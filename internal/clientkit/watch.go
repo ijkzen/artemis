@@ -67,7 +67,9 @@ func (w *Watcher) Watch(ctx context.Context) iter.Seq2[protocol.EventEnvelope, e
 				if retryAfter > delay {
 					delay = retryAfter
 				}
-				if !sleepFor(ctx, delay) {
+				// A cut by the owner ends the wait while ctx lives, and the
+				// reconnect happens at once instead of on the schedule.
+				if !backoff.Wait(ctx, delay) && ctx.Err() != nil {
 					yield(protocol.EventEnvelope{}, ctx.Err())
 					return
 				}
@@ -190,9 +192,4 @@ func logWatermark(envelope protocol.EventEnvelope) (int64, error) {
 		return 0, fmt.Errorf("%w: log.synced payload: %v", ErrMalformedEvent, err)
 	}
 	return data.(*protocol.LogSyncedData).Watermark, nil
-}
-
-// sleepFor waits for d unless ctx ends first. It reports whether d elapsed.
-func sleepFor(ctx context.Context, d time.Duration) bool {
-	return SleepFor(ctx, d)
 }
