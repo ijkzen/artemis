@@ -163,11 +163,21 @@ func TestDeleteMCPServerTrustDropsPinsAndSavedRules(t *testing.T) {
 		{Action: "docs_search", Resource: "*"},
 		{Action: "other_list", Resource: "*"},
 		{Action: "unrelated_action", Resource: "x"},
+		// The server-scoped resource reads: the wildcard and one a user edit
+		// narrowed to a URI.
+		{Action: "mcp_read_resource", Resource: "docs:*"},
+		{Action: "mcp_read_resource", Resource: "docs:file:///notes"},
+		// A read of another server, a read under another action, and the
+		// blanket resource-list rule all outlive docs.
+		{Action: "mcp_read_resource", Resource: "other:*"},
+		{Action: "mcp_read_resource", Resource: "docs_extra:*"},
+		{Action: "unrelated_action", Resource: "docs:*"},
+		{Action: "mcp_list_resources", Resource: "*"},
 	}); err != nil {
 		t.Fatalf("CreateSavedRules: %v", err)
 	}
 
-	if err := store.DeleteMCPServerTrust(ctx, workspace.ID, "docs", []string{"docs_search"}); err != nil {
+	if err := store.DeleteMCPServerTrust(ctx, workspace.ID, "docs", "mcp_read_resource", "docs:", []string{"docs_search"}); err != nil {
 		t.Fatalf("DeleteMCPServerTrust: %v", err)
 	}
 	pins, err := store.ListMCPToolPins(ctx, workspace.ID, "docs")
@@ -182,12 +192,25 @@ func TestDeleteMCPServerTrustDropsPinsAndSavedRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListSavedRules: %v", err)
 	}
-	actions := make([]string, 0, len(rules))
+	keptRules := make([]string, 0, len(rules))
 	for _, rule := range rules {
-		actions = append(actions, rule.Action)
+		keptRules = append(keptRules, rule.Action+" "+rule.Resource)
 	}
-	if len(actions) != 2 || actions[0] != "other_list" || actions[1] != "unrelated_action" {
-		t.Fatalf("saved rules after the drop = %v, want other_list and unrelated_action", actions)
+	want := []string{
+		"other_list *",
+		"unrelated_action x",
+		"mcp_read_resource other:*",
+		"mcp_read_resource docs_extra:*",
+		"unrelated_action docs:*",
+		"mcp_list_resources *",
+	}
+	if len(keptRules) != len(want) {
+		t.Fatalf("saved rules after the drop = %v, want %v", keptRules, want)
+	}
+	for i, rule := range keptRules {
+		if rule != want[i] {
+			t.Errorf("kept rule %d = %q, want %q", i, rule, want[i])
+		}
 	}
 
 	// Dropping a server with no recorded actions still clears its pins.
@@ -196,7 +219,7 @@ func TestDeleteMCPServerTrustDropsPinsAndSavedRules(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SyncMCPToolPins: %v", err)
 	}
-	if err := store.DeleteMCPServerTrust(ctx, workspace.ID, "bare", nil); err != nil {
+	if err := store.DeleteMCPServerTrust(ctx, workspace.ID, "bare", "mcp_read_resource", "bare:", nil); err != nil {
 		t.Fatalf("DeleteMCPServerTrust without actions: %v", err)
 	}
 	pins, err = store.ListMCPToolPins(ctx, workspace.ID, "bare")

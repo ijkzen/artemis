@@ -488,9 +488,14 @@ func TestAChangedTargetDropsAServersSavedRulesAndPins(t *testing.T) {
 	if err := manager.Approve(ctx, workspace.ID, "local", "echo"); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
-	// The durable half of an "always" reply, as the permission gate writes it.
+	// The durable half of an "always" reply, as the permission gate writes it:
+	// one rule per tool call, one rule for the server's resource reads, and
+	// the blanket resource-list rule that is not server-scoped.
 	if _, err := store.CreateSavedRules(ctx, workspace.ID, []state.NewSavedRule{
 		{Action: "local_echo", Resource: "*"},
+		{Action: "mcp_read_resource", Resource: "local:*"},
+		{Action: "mcp_read_resource", Resource: "other:*"},
+		{Action: "mcp_list_resources", Resource: "*"},
 	}); err != nil {
 		t.Fatalf("CreateSavedRules: %v", err)
 	}
@@ -521,9 +526,17 @@ func TestAChangedTargetDropsAServersSavedRulesAndPins(t *testing.T) {
 		if rule.Action == "local_echo" {
 			t.Errorf("saved rule %q survived the target change", rule.Action)
 		}
+		if rule.Action == "mcp_read_resource" && rule.Resource == "local:*" {
+			t.Errorf("the server's resource-read rule survived the target change")
+		}
 	}
-	if len(rules) != 1 || rules[0].Action != "unrelated_action" {
-		t.Fatalf("saved rules after the edit = %+v, want only the unrelated rule", rules)
+	if len(rules) != 3 {
+		t.Fatalf("saved rules after the edit = %+v, want the other server's read, the list, and the unrelated rule", rules)
+	}
+	for _, rule := range rules {
+		if rule.Action == "mcp_read_resource" && rule.Resource != "other:*" {
+			t.Errorf("read rule %q survived the target change", rule.Resource)
+		}
 	}
 	pins, err := store.ListMCPToolPins(ctx, workspace.ID, "local")
 	if err != nil || len(pins) != 0 {
@@ -583,6 +596,8 @@ func TestRemovingAProjectServerDropsItsSavedRules(t *testing.T) {
 	}
 	if _, err := store.CreateSavedRules(ctx, workspace.ID, []state.NewSavedRule{
 		{Action: "proj_echo", Resource: "*"},
+		{Action: "mcp_read_resource", Resource: "proj:*"},
+		{Action: "mcp_read_resource", Resource: "unrelated:*"},
 	}); err != nil {
 		t.Fatalf("CreateSavedRules: %v", err)
 	}
@@ -598,8 +613,8 @@ func TestRemovingAProjectServerDropsItsSavedRules(t *testing.T) {
 		t.Fatalf("pins after the removal = %+v, %v, want none", pins, err)
 	}
 	rules, err := store.ListSavedRules(ctx, workspace.ID)
-	if err != nil || len(rules) != 0 {
-		t.Fatalf("saved rules after the removal = %+v, %v, want none", rules, err)
+	if err != nil || len(rules) != 1 || rules[0].Resource != "unrelated:*" {
+		t.Fatalf("saved rules after the removal = %+v, %v, want only the unrelated read rule", rules, err)
 	}
 }
 

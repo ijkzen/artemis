@@ -11,6 +11,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/state"
 )
 
@@ -257,11 +258,11 @@ func (m *Manager) Configure(ctx context.Context, workspaceID string, globals []S
 	return nil
 }
 
-// dropServerTrust ends one server's recorded trust: its pins and the durable
-// saved rules its tools earned. Configure drops both when a server's command
-// or URL changed or it left the configuration, because the user approved a
-// different target: a kept rule would let a tool of the new target keep
-// executing without asking.
+// dropServerTrust ends one server's recorded trust: its pins, the durable
+// saved rules its tools earned, and the resource-read rules scoped to it. The
+// read tool's checks carry the "<server>:" resource prefix and save
+// "<server>:*", so those rules name this server's resources and a kept one
+// would let reads of the re-pointed server continue without asking.
 func (m *Manager) dropServerTrust(ctx context.Context, workspaceID, server string) {
 	if m.opts.Store == nil {
 		return
@@ -269,10 +270,11 @@ func (m *Manager) dropServerTrust(ctx context.Context, workspaceID, server strin
 	actions, err := m.recordedActions(ctx, workspaceID, server)
 	if err != nil {
 		// Without the recorded tool names the rules cannot be matched; the
-		// pins still go, so nothing reports the server as approved.
+		// resource-read rules and the pins still go.
 		m.log.Warn("mcp: list pins of a dropped server", "server", server, "error", err)
 	}
-	if err := m.opts.Store.DeleteMCPServerTrust(ctx, workspaceID, server, actions); err != nil {
+	if err := m.opts.Store.DeleteMCPServerTrust(ctx, workspaceID, server,
+		permission.ActionMCPReadResource, server+":", actions); err != nil {
 		m.log.Warn("mcp: clear the trust of a dropped server", "server", server, "error", err)
 	}
 }
@@ -606,13 +608,15 @@ func (m *Manager) Remove(ctx context.Context, workspaceID, name string) error {
 			return err
 		}
 		// The recorded pins go with the approval, and so do the durable saved
-		// rules the tools earned: a re-enabled server asks for its tools
-		// again instead of executing under the removed approval.
+		// rules the tools earned and the resource reads saved under this
+		// server: a re-enabled server asks for its tools and its reads again
+		// instead of executing under the removed approval.
 		actions, err := m.recordedActions(ctx, workspaceID, name)
 		if err != nil {
 			return err
 		}
-		if err := m.opts.Store.DeleteMCPServerTrust(ctx, workspaceID, name, actions); err != nil {
+		if err := m.opts.Store.DeleteMCPServerTrust(ctx, workspaceID, name,
+			permission.ActionMCPReadResource, name+":", actions); err != nil {
 			return err
 		}
 	}

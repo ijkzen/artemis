@@ -176,7 +176,12 @@ func (s *Store) ApproveMCPTool(ctx context.Context, workspaceID, server, tool, h
 // re-pointed keep executing without asking. actions are the model-visible
 // tool names the rules were saved under; the caller derives them from the
 // recorded pins, which are being deleted here.
-func (s *Store) DeleteMCPServerTrust(ctx context.Context, workspaceID, server string, actions []string) error {
+//
+// resourceAction and resourcePrefix name the server-scoped resource reads:
+// every rule under resourceAction whose resource starts with resourcePrefix
+// (the reads of this server) belongs to the same approval and goes with it.
+// An empty resourceAction skips that deletion.
+func (s *Store) DeleteMCPServerTrust(ctx context.Context, workspaceID, server, resourceAction, resourcePrefix string, actions []string) error {
 	return s.write(ctx, func(ctx context.Context, w *writeTx) error {
 		if len(actions) > 0 {
 			placeholders := strings.Repeat("?,", len(actions))
@@ -189,6 +194,14 @@ func (s *Store) DeleteMCPServerTrust(ctx context.Context, workspaceID, server st
 				`DELETE FROM saved_permission_rules
 				WHERE workspace_id = ? AND action IN (`+placeholders[:len(placeholders)-1]+`)`,
 				args...); err != nil {
+				return fmt.Errorf("state: delete saved rules of MCP server %s: %w", server, err)
+			}
+		}
+		if resourceAction != "" {
+			if _, err := w.tx.ExecContext(ctx,
+				`DELETE FROM saved_permission_rules
+				WHERE workspace_id = ? AND action = ? AND substr(resource, 1, ?) = ?`,
+				workspaceID, resourceAction, len(resourcePrefix), resourcePrefix); err != nil {
 				return fmt.Errorf("state: delete saved rules of MCP server %s: %w", server, err)
 			}
 		}
