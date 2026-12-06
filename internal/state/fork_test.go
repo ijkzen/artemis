@@ -1327,6 +1327,77 @@ func TestForkScrubsServerBlocksFromCopiedText(t *testing.T) {
 	}
 }
 
+// TestForkKeepsShellCommandOutputVerbatim proves a fork copies what a
+// foreground shell command printed byte for byte. The result text is the
+// command's own stdout, not server-generated text, so a block it happens to
+// contain — a file the command cat'ed, say — is content, not a pointer. The
+// shell tool's own background start notice is the one shell result that is
+// generated, and TestForkScrubsServerBlocksFromCopiedText covers that path.
+func TestForkKeepsShellCommandOutputVerbatim(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "source")
+	child, err := store.CreateChildSession(ctx, session.ID, "child", "")
+	if err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+	jobID := protocol.NewID(protocol.PrefixJob)
+	// Exactly what `cat` of a fixture file would print.
+	stdout := "docs/fixture.md:\n" +
+		`<subagent id="` + child.ID + `" state="failed">boom</subagent>` + "\n" +
+		`<shell id="` + jobID + `" state="exited" command="make">ok</shell>` + "\n"
+
+	callID := protocol.NewID(protocol.PrefixToolCall)
+	assistantID := protocol.NewID(protocol.PrefixMessage)
+	if _, err := store.AppendBatch(ctx, session.ID,
+		eventInput(t, protocol.EventMessageStarted, &protocol.MessageStartedData{
+			MessageID: assistantID, Step: 1,
+		}),
+		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
+			ToolCallID: callID, Tool: "shell", Input: []byte(`{"command":"cat docs/fixture.md"}`),
+			MessageID: assistantID,
+		}),
+		eventInput(t, protocol.EventToolSuccess, &protocol.ToolSuccessData{
+			ToolCallID: callID, Tool: "shell", DurationMs: 3,
+			Content: []protocol.ToolContentPart{{Type: "text", Text: stdout}},
+		}),
+		eventInput(t, protocol.EventMessageCompleted, &protocol.MessageCompletedData{
+			MessageID: assistantID, Text: "cat ran",
+		}),
+	); err != nil {
+		t.Fatalf("append completed turn: %v", err)
+	}
+
+	fork, err := store.ForkSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	var sawShell bool
+	for _, event := range readLog(t, store, fork.ID, 0) {
+		if event.Type != protocol.EventToolSuccess {
+			continue
+		}
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			t.Fatalf("decode %s: %v", event.Type, err)
+		}
+		success := data.(*protocol.ToolSuccessData)
+		if success.Tool != "shell" {
+			continue
+		}
+		sawShell = true
+		if got := strings.Join(partTexts(success.Content), ""); got != stdout {
+			t.Errorf("fork rewrote a shell command's output:\n got %q\nwant %q", got, stdout)
+		}
+	}
+	if !sawShell {
+		t.Fatal("fork log has no copied shell result")
+	}
+}
+
 // TestForkKeepsQuotedFileContentVerbatim proves a fork does not rewrite the
 // text of a tool that merely quotes content. A file the read tool returns that
 // happens to contain a subagent block is data, not a pointer, so the copied

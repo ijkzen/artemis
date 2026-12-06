@@ -136,9 +136,13 @@ func (s *Store) ForkSession(ctx context.Context, sourceID string) (*Session, err
 		if err != nil {
 			return err
 		}
+		authored, err := serverAuthoredToolCalls(events)
+		if err != nil {
+			return err
+		}
 
 		for _, event := range events[1:] {
-			eventType, data, err := remapForkEvent(event, ids, notes)
+			eventType, data, err := remapForkEvent(event, ids, notes, authored)
 			if err != nil {
 				return err
 			}
@@ -338,11 +342,55 @@ func serverAuthoredNotes(events []Event) (map[string]struct{}, error) {
 	return notes, nil
 }
 
+// serverAuthoredToolCalls returns the tool calls whose result text the server
+// itself wrote: a subagent call, whose result renders the child's block, and a
+// background shell call, whose result is the job's start notice. A foreground
+// shell call's text is the command's own stdout and stderr, so it is content
+// and never scrubbed, even when it quotes a block. The call's input, not its
+// tool name, decides: the shell tool writes both kinds of text.
+func serverAuthoredToolCalls(events []Event) (map[string]struct{}, error) {
+	calls := map[string]struct{}{}
+	for _, event := range events {
+		if event.Type != protocol.EventToolCalled {
+			continue
+		}
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			return nil, err
+		}
+		called := data.(*protocol.ToolCalledData)
+		switch called.Tool {
+		case "subagent":
+			calls[called.ToolCallID] = struct{}{}
+		case "shell":
+			if shellCallIsBackground(called.Input) {
+				calls[called.ToolCallID] = struct{}{}
+			}
+		}
+	}
+	return calls, nil
+}
+
+// shellCallIsBackground reports whether a shell call asked for a background
+// job, which is what makes its result the tool's start notice rather than
+// command output. Input this function cannot read counts as foreground, so a
+// malformed call's text is preserved rather than rewritten.
+func shellCallIsBackground(input json.RawMessage) bool {
+	var parsed struct {
+		Background bool `json:"background"`
+	}
+	if len(input) == 0 || json.Unmarshal(input, &parsed) != nil {
+		return false
+	}
+	return parsed.Background
+}
+
 // remapForkEvent rewrites one copied event payload so it names the fork's own
 // IDs. The event type and version never change: the shape is the same, only
-// its references move. notes names the messages the server wrote, whose text
-// the fork may scrub; a user's own prompt is copied verbatim.
-func remapForkEvent(event Event, ids *forkIDs, notes map[string]struct{}) (string, []byte, error) {
+// its references move. notes names the messages the server wrote and authored
+// names the tool calls whose result text it wrote; only that text may be
+// scrubbed, while a user's prompt and a command's output are copied verbatim.
+func remapForkEvent(event Event, ids *forkIDs, notes, authored map[string]struct{}) (string, []byte, error) {
 	data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
 	if err != nil {
 		return "", nil, err
@@ -423,11 +471,14 @@ func remapForkEvent(event Event, ids *forkIDs, notes map[string]struct{}) (strin
 	case *protocol.ToolCalledData:
 		typed.MessageID = ids.message(typed.MessageID)
 	case *protocol.ToolSuccessData:
+		_, generated := authored[typed.ToolCallID]
 		for i := range typed.Content {
 			if err := remapToolAttachment(&typed.Content[i], ids); err != nil {
 				return "", nil, err
 			}
-			if forkBlockTool(typed.Tool) {
+			// Only a subagent result or a background shell's start notice is
+			// server-written; a foreground command's output is content.
+			if generated {
 				typed.Content[i].Text = scrubForkText(typed.Content[i].Text)
 			}
 		}
@@ -437,11 +488,12 @@ func remapForkEvent(event Event, ids *forkIDs, notes map[string]struct{}) (strin
 		}
 		typed.Metadata = metadata
 	case *protocol.ToolFailedData:
+		_, generated := authored[typed.ToolCallID]
 		for i := range typed.Content {
 			if err := remapToolAttachment(&typed.Content[i], ids); err != nil {
 				return "", nil, err
 			}
-			if forkBlockTool(typed.Tool) {
+			if generated {
 				typed.Content[i].Text = scrubForkText(typed.Content[i].Text)
 			}
 		}
@@ -514,31 +566,22 @@ func remapToolAttachment(part *protocol.ToolContentPart, ids *forkIDs) error {
 // Fork-copied text that names a row the fork does not own. The subagent tool
 // writes `<subagent id="ses_…" state="…" description="…">` into its result
 // text, and the runtime reuses that block as the body of the background
-// completion note. The shell tool's start text names the job in prose —
+// completion note. A background shell's start text names the job in prose —
 // `(job ID: job_…)` and its output file `<job_…>.log` — and the daemon's
 // completion note is a `<shell id="job_…">` block. A fork copies neither child
 // sessions nor jobs, so any of those pointers in copied text would name a row
 // outside the fork.
+//
+// Only server-authored text is scrubbed: a subagent result, a background
+// shell's start notice, an assistant reply, a compaction summary, or a
+// completion note. A foreground shell's result is the command's own output and
+// is copied verbatim, so a file the command printed that quotes a block keeps
+// its bytes.
 const forkDetachedID = "detached"
 
 // forkBlockTags are the server-generated opening tags whose id attribute can
 // name a child session or a job.
 var forkBlockTags = []string{"<subagent ", "<shell "}
-
-// forkBlockTools are the tools whose own result text carries a subagent or
-// shell block. A file quoted by another tool (read, grep) is content, not a
-// pointer, so its text is copied byte for byte.
-var forkBlockTools = []string{"subagent", "shell"}
-
-// forkBlockTool reports whether a tool writes the blocks scrubForkText knows.
-func forkBlockTool(name string) bool {
-	for _, candidate := range forkBlockTools {
-		if name == candidate {
-			return true
-		}
-	}
-	return false
-}
 
 // forkJobNotice is the prose lead-in the shell tool writes before a job ID; it
 // marks the text as the tool's own start-up notice rather than quoted content.

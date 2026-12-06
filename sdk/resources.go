@@ -209,10 +209,10 @@ func (c *Client) DeleteSession(ctx context.Context, id protocol.ID) error {
 // session. The fork's first event is session.forked, stamped at the copy and
 // naming the source; message, todo, inbox, compaction, snapshot, attachment,
 // and tool-result metadata IDs are remapped, and the fork inherits no
-// memory-only state. Text the user wrote is copied verbatim; in server-authored
-// text a subagent or shell block's id and a shell start-up notice's job ID
-// become "detached". A busy session or a session with a staged revert is a 409
-// APIError.
+// memory-only state. Text the user wrote and a shell command's output are copied
+// verbatim; in server-authored text a subagent or shell block's id and a shell
+// start-up notice's job ID become "detached". A busy session or a session with a
+// staged revert is a 409 APIError.
 func (c *Client) ForkSession(ctx context.Context, id protocol.ID) (*protocol.Session, error) {
 	api, err := c.generated()
 	if err != nil {
