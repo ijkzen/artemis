@@ -320,14 +320,19 @@ func (m *Manager) watchLoop() {
 			if globalDirty {
 				// A global edit changes every workspace resolution. Resolve
 				// each workspace once here; its own dirty mark is redundant.
-				m.refresh("", ScopeGlobal, "", true)
+				//
+				// The refresh publishes on a new revision by itself. Forcing
+				// the event would re-publish a revision the reconcile tick
+				// already delivered when it caught the same edit inside this
+				// debounce window.
+				m.refresh("", ScopeGlobal, "", false)
 				for _, root := range m.WatchedRoots() {
 					m.refresh(root, ScopeProject, root, false)
 				}
 				continue
 			}
 			for _, key := range keys {
-				m.refresh(key, ScopeProject, key, true)
+				m.refresh(key, ScopeProject, key, false)
 			}
 		}
 	}

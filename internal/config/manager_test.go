@@ -110,6 +110,64 @@ func TestHotReloadWorkspaceEventCarriesWorkspace(t *testing.T) {
 	}
 }
 
+func TestReloadWithoutChangesPublishesNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	path := filepath.Join(f.root, "artemis.json")
+	writeFile(t, path, `{"defaultAgent": "build"}`)
+
+	events := make(chan config.Event, 8)
+	manager := newManager(t, f, config.Options{
+		// A short reconcile tick: the forced rescan runs several times with
+		// no edits and must not publish for unchanged content.
+		ReconcileInterval: 80 * time.Millisecond,
+		ScanInterval:      20 * time.Millisecond,
+		Debounce:          40 * time.Millisecond,
+		Publish:           func(event config.Event) { events <- event },
+	})
+	manager.WatchWorkspace(f.root)
+	manager.Resolve(f.root)
+	manager.Global()
+	// The no-edit paths: an explicit reload and the reconcile tick.
+	manager.Reload("")
+	manager.Reload(f.root)
+
+	select {
+	case event := <-events:
+		t.Fatalf("unchanged content published an event: %+v", event)
+	case <-time.After(600 * time.Millisecond):
+	}
+
+	// The positive control: one real edit publishes exactly one event for the
+	// workspace. The write is atomic — temp file plus rename, the same shape
+	// the patch path uses — so the watcher never resolves a truncated
+	// intermediate document as a second revision.
+	temp := path + ".tmp"
+	if err := os.WriteFile(temp, []byte(`{"defaultAgent": "plan"}`), 0o600); err != nil {
+		t.Fatalf("write temp config: %v", err)
+	}
+	if err := os.Rename(temp, path); err != nil {
+		t.Fatalf("rename config: %v", err)
+	}
+	select {
+	case event := <-events:
+		if event.Scope != config.ScopeProject || event.WorkspaceRoot != f.root {
+			t.Fatalf("event scope = %q workspace = %q, want the edited workspace", event.Scope, event.WorkspaceRoot)
+		}
+		if !strings.HasPrefix(event.Revision, "cfg_") {
+			t.Errorf("event revision = %q, want cfg_", event.Revision)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the edit published no config.updated event")
+	}
+	select {
+	case extra := <-events:
+		t.Fatalf("one edit published a second event: %+v", extra)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
 func TestPatchGlobalWritesAllowlistedValues(t *testing.T) {
 	t.Parallel()
 
