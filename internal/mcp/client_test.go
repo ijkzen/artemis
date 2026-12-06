@@ -94,8 +94,10 @@ func TestMCPStdioHelperProcess(t *testing.T) {
 		}
 		// Write a diagnostic to stderr: it must never reach the model. The
 		// helper also echoes a planted environment value, which is what a
-		// careless server does and what the diagnostics must redact.
+		// careless server does and what the diagnostics must redact, plus a
+		// line whose word merely contains a two-letter value a test plants.
 		_, _ = os.Stderr.WriteString("stdio diagnostic line\n")
+		_, _ = os.Stderr.WriteString("server about to accept requests\n")
 		if planted := os.Getenv("MCP_PLANTED_SECRET"); planted != "" {
 			_, _ = os.Stderr.WriteString("env MCP_PLANTED_SECRET=" + planted + "\n")
 		}
@@ -277,10 +279,14 @@ func TestStdioClientConnectsAndCapturesStderr(t *testing.T) {
 	}
 
 	// stderr is diagnostic only: it is captured for the diagnostics view and
-	// never travels as tool output.
+	// never travels as tool output. The configured value "stdio" is hidden
+	// from the captured line, which is what a configured short value costs.
 	diagnostics := conn.Diagnostics()
-	if !strings.Contains(diagnostics, "stdio diagnostic line") {
+	if !strings.Contains(diagnostics, "diagnostic line") {
 		t.Errorf("diagnostics = %q, want the captured stderr", diagnostics)
+	}
+	if strings.Contains(diagnostics, "stdio diagnostic line") {
+		t.Errorf("diagnostics = %q, want the configured value hidden", diagnostics)
 	}
 }
 
@@ -413,6 +419,50 @@ func TestStdioDiagnosticsRedactConfiguredSecrets(t *testing.T) {
 			}
 			if !strings.Contains(diagnostics, "[REDACTED]") {
 				t.Fatalf("diagnostics = %q, want the redaction marker", diagnostics)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("diagnostics = %q, want the echoed line", conn.Diagnostics())
+}
+
+// TestStdioDiagnosticsRedactAShortSecret proves the acceptance bar holds for
+// values shorter than the long-value threshold: a two-character secret echoed
+// by the server is hidden, while ordinary text the value merely appears
+// inside is left alone.
+func TestStdioDiagnosticsRedactAShortSecret(t *testing.T) {
+	t.Parallel()
+
+	const secret = "ab"
+	env := stdioEnv()
+	env["MCP_PLANTED_SECRET"] = secret
+	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name:    "local",
+		Type:    artemismcp.TypeStdio,
+		Command: []string{os.Args[0], "-test.run=TestMCPStdioHelperProcess", "-test.v=false"},
+		Env:     env,
+	}, artemismcp.ConnectOptions{Timeout: 20 * time.Second})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	// The echo happens on the first tool call.
+	if _, err := conn.CallTool(context.Background(), "echo", json.RawMessage(`{"text":"x"}`)); err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		diagnostics := conn.Diagnostics()
+		if strings.Contains(diagnostics, "MCP_PLANTED_SECRET") {
+			if strings.Contains(diagnostics, "MCP_PLANTED_SECRET=ab") {
+				t.Fatalf("diagnostics leaked the short secret: %s", diagnostics)
+			}
+			if strings.Contains(diagnostics, "server [REDACTED]out to") {
+				t.Fatalf("diagnostics shredded ordinary text: %s", diagnostics)
+			}
+			if !strings.Contains(diagnostics, "server about to accept requests") {
+				t.Fatalf("diagnostics = %q, want the ordinary line intact", diagnostics)
 			}
 			return
 		}

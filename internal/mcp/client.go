@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -750,35 +751,49 @@ func sanitizeText(value string) string {
 // to us. A stdio server's stderr is the place a credential is most likely to
 // leak: its environment carries the mcp/<server> object, and a server that
 // dumps its environment would otherwise publish the value through the
-// diagnostics endpoint.
+// diagnostics endpoint. No configured value is exempt, whatever its length: a
+// short value is hidden only as a whole token, so ordinary words it happens to
+// appear inside survive.
 type redactor struct {
+	// values are the long values, replaced wherever they appear.
 	values []string
+	// tokens are the short values, replaced only as standalone tokens.
+	tokens []string
 }
 
-// newRedactor collects every value worth hiding. Short values are skipped: a
-// two-character token cannot be told apart from ordinary text, and replacing
-// it would corrupt the diagnostic.
+// newRedactor collects every value worth hiding.
 func newRedactor(cfg ServerConfig) *redactor {
 	values := make([]string, 0, len(cfg.Env)+len(cfg.Headers))
-	for _, value := range cfg.Env {
+	tokens := make([]string, 0, len(cfg.Env)+len(cfg.Headers))
+	collect := func(value string) {
+		if value == "" {
+			return
+		}
 		if len(value) >= 8 {
 			values = append(values, value)
+			return
 		}
+		// A short value cannot be told apart from ordinary text by shape, so
+		// it is replaced only as a whole token: an echoed assignment, a JSON
+		// pair, or a header line still delimits it.
+		tokens = append(tokens, value)
+	}
+	for _, value := range cfg.Env {
+		collect(value)
 	}
 	for _, value := range cfg.Headers {
 		// A static header value may be a compound form such as "Bearer abc";
 		// the whole value and its credential part are both hidden.
-		if len(value) >= 8 {
-			values = append(values, value)
-		}
-		if _, tail, ok := strings.Cut(value, " "); ok && len(tail) >= 8 {
-			values = append(values, tail)
+		collect(value)
+		if _, tail, ok := strings.Cut(value, " "); ok {
+			collect(tail)
 		}
 	}
 	// Longest first, so a shorter value that is a substring of a longer one
 	// cannot leave the longer one's prefix behind.
 	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
-	return &redactor{values: values}
+	sort.Slice(tokens, func(i, j int) bool { return len(tokens[i]) > len(tokens[j]) })
+	return &redactor{values: values, tokens: tokens}
 }
 
 // redact replaces every recorded value with the standard marker.
@@ -787,12 +802,60 @@ func (r *redactor) redact(text string) string {
 		return text
 	}
 	for _, value := range r.values {
-		if value != "" {
-			text = strings.ReplaceAll(text, value, secretMarker)
-		}
+		text = strings.ReplaceAll(text, value, secretMarker)
+	}
+	for _, value := range r.tokens {
+		text = replaceWholeToken(text, value, secretMarker)
 	}
 	return text
 }
+
+// replaceWholeToken replaces every standalone occurrence of value with the
+// marker. An occurrence is standalone when neither neighbor is a letter or a
+// digit, which is how an echoed assignment, a JSON pair, or a header line
+// delimits a value; a match inside a larger word stays alone.
+func replaceWholeToken(text, value, marker string) string {
+	if value == "" {
+		return text
+	}
+	var out strings.Builder
+	out.Grow(len(text))
+	for {
+		i := strings.Index(text, value)
+		if i < 0 {
+			out.WriteString(text)
+			return out.String()
+		}
+		end := i + len(value)
+		if tokenBoundary(text, i, end) {
+			out.WriteString(text[:i])
+			out.WriteString(marker)
+		} else {
+			out.WriteString(text[:end])
+		}
+		text = text[end:]
+	}
+}
+
+// tokenBoundary reports whether the runes just before and just after
+// text[start:end] are not letters or digits.
+func tokenBoundary(text string, start, end int) bool {
+	if start > 0 {
+		if r, _ := utf8.DecodeLastRuneInString(text[:start]); isTokenRune(r) {
+			return false
+		}
+	}
+	if end < len(text) {
+		if r, _ := utf8.DecodeRuneInString(text[end:]); isTokenRune(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// isTokenRune reports whether r continues a word a token boundary must not
+// cut into.
+func isTokenRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
 // secretMarker is the literal a redacted diagnostic carries.
 const secretMarker = "[REDACTED]"
