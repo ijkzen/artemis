@@ -440,7 +440,7 @@ func (s *Service) mergeDiscovery(providers map[string]Provider, discovered map[s
 			}
 			model.Source = SourceDiscovery
 			if found.Name != "" {
-				model.Name = found.Name
+				model.Name = bounded(found.Name)
 			}
 			if found.Context > 0 {
 				model.Context = found.Context

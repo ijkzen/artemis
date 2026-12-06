@@ -357,3 +357,64 @@ func TestDiscoveryProviderDefaultsUseTheOpenAICompatiblePath(t *testing.T) {
 		t.Error("a discovered local runtime must report no auth")
 	}
 }
+
+// TestDiscoverySanitizesLocalModelText proves names a local runtime reports
+// are sanitized before they reach the inventory or the merged catalog
+// (INJ-8, ST-29): control characters are flattened, never carried through.
+func TestDiscoverySanitizesLocalModelText(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			_, _ = w.Write([]byte(`{"models":[{"name":"llama\u00073:latest"},{"name":"bad\nname"}]}`))
+		case "/api/show":
+			_, _ = w.Write([]byte(`{"capabilities":["completion","tools"]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	discovery := catalog.NewDiscovery(catalog.DiscoveryOptions{
+		HTTPClient: server.Client(),
+		Endpoints: map[string]string{
+			catalog.RuntimeOllama:   server.URL,
+			catalog.RuntimeLMStudio: "http://127.0.0.1:1",
+			catalog.RuntimeVLLM:     "http://127.0.0.1:1",
+		},
+		Timeout: 2 * time.Second,
+	})
+	report, err := discovery.Probe(context.Background())
+	if err == nil {
+		t.Fatal("Probe should report the two dead runtimes")
+	}
+	entry := findInventory(report.Providers, catalog.RuntimeOllama)
+	if len(entry.Models) != 2 {
+		t.Fatalf("ollama models = %+v, want two sanitized models", entry.Models)
+	}
+	first := entry.Models[0]
+	if first.ID != "llama3:latest" || first.Name != "llama3:latest" {
+		t.Errorf("first model = %+v, want the sanitized id llama3:latest", first)
+	}
+	second := entry.Models[1]
+	if second.ID != "bad name" || second.Name != "bad name" {
+		t.Errorf("second model = %+v, want the flattened name %q", second, "bad name")
+	}
+
+	service, err := catalog.New(catalog.Options{Dir: t.TempDir(), Discovery: discovery, DisableRefresh: true})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	list, err := service.Models(context.Background(), catalog.ListRequest{})
+	if err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	model, ok := findModel(list.Models, "ollama/llama3:latest")
+	if !ok {
+		t.Fatalf("models = %+v, want the discovered ollama model", list.Models)
+	}
+	if model.Name != "llama3:latest" {
+		t.Errorf("merged model name = %q, want llama3:latest", model.Name)
+	}
+}

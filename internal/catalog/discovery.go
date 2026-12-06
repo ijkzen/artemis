@@ -294,9 +294,11 @@ func (d *Discovery) probeOllama(ctx context.Context, baseURL string) ([]Discover
 		if len(show.Capabilities) > 0 && !capabilities["completion"] {
 			continue
 		}
+		// The runtime keeps its raw name for the /api/show request; the
+		// inventory carries the sanitized, bounded form.
 		model := DiscoveredModel{
-			ID:       name,
-			Name:     name,
+			ID:       bounded(name),
+			Name:     bounded(name),
 			Tools:    capabilities["tools"],
 			Vision:   capabilities["vision"],
 			Thinking: capabilities["thinking"],
@@ -341,11 +343,12 @@ func (d *Discovery) probeLMStudio(ctx context.Context, baseURL string) ([]Discov
 		}
 		out := make([]DiscoveredModel, 0, len(compatible.Data))
 		for _, item := range compatible.Data {
-			if item.ID == "" {
+			id := bounded(item.ID)
+			if id == "" {
 				continue
 			}
 			output := clampLocalOutput(defaultOutputLimit)
-			out = append(out, DiscoveredModel{ID: item.ID, Name: item.ID, OutputLimit: output})
+			out = append(out, DiscoveredModel{ID: id, Name: id, OutputLimit: output})
 			if len(out) >= maxDiscoveryModels {
 				break
 			}
@@ -372,15 +375,15 @@ func (d *Discovery) probeLMStudio(ctx context.Context, baseURL string) ([]Discov
 			capabilities[capability] = true
 		}
 		model := DiscoveredModel{
-			ID:          id,
-			Name:        item.DisplayName,
+			ID:          bounded(id),
+			Name:        bounded(item.DisplayName),
 			Context:     item.MaxContextLength,
 			OutputLimit: clampLocalOutput(defaultOutputLimit),
 			Tools:       capabilities["tool_use"] || capabilities["tools"],
 			Vision:      item.Type == "vlm" || capabilities["vision"],
 		}
 		if model.Name == "" {
-			model.Name = id
+			model.Name = bounded(id)
 		}
 		out = append(out, model)
 	}
@@ -425,8 +428,8 @@ func (d *Discovery) probeVLLM(ctx context.Context, baseURL string) ([]Discovered
 			continue
 		}
 		model := DiscoveredModel{
-			ID:          item.ID,
-			Name:        item.ID,
+			ID:          bounded(item.ID),
+			Name:        bounded(item.ID),
 			Context:     item.MaxModelLen,
 			OutputLimit: clampLocalOutput(defaultOutputLimit),
 		}

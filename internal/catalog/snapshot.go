@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/ijkzen/artemis/internal/provider"
 )
@@ -154,6 +155,7 @@ func parseSnapshot(raw []byte) (*Snapshot, error) {
 	snapshot := &Snapshot{Providers: make(map[string]Provider, len(providers))}
 	for _, id := range sortedKeys(providers) {
 		rawProvider := providers[id]
+		id = sanitizeText(id)
 		if id == "" || len(id) > maxCatalogNameBytes || rawProvider.Name == "" && len(rawProvider.Models) == 0 {
 			continue
 		}
@@ -177,12 +179,14 @@ func parseSnapshot(raw []byte) (*Snapshot, error) {
 			continue
 		}
 		for modelID, rawModel := range models {
+			modelID = sanitizeText(modelID)
 			if modelID == "" || len(modelID) > maxCatalogNameBytes {
 				continue
 			}
 			model := normalizeModel(id, modelID, rawModel)
 			entry.Models[modelID] = model
 			for modeID, mode := range rawModel.Experimental.Modes {
+				modeID = sanitizeText(modeID)
 				modeModelID := modelID + "-" + modeID
 				if modeID == "" || len(modeModelID) > maxCatalogNameBytes {
 					continue
@@ -400,7 +404,27 @@ var builtinBaseURLs = map[string]string{
 	"google":     "https://generativelanguage.googleapis.com/v1beta/openai/",
 }
 
+// sanitizeText flattens control characters the way provider error text is
+// flattened: a newline, a carriage return, or a tab becomes a space and every
+// other control character is dropped. Catalog and discovery text comes from
+// untrusted runtime data and is always plain data (INJ-8), never a prompt or
+// an instruction.
+func sanitizeText(value string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			return ' '
+		case unicode.IsControl(r):
+			return -1
+		default:
+			return r
+		}
+	}, value)
+}
+
+// bounded sanitizes and truncates one piece of catalog text.
 func bounded(value string) string {
+	value = sanitizeText(value)
 	if len(value) <= maxCatalogNameBytes {
 		return value
 	}
@@ -413,6 +437,7 @@ func boundedStrings(values []string, max int) []string {
 	}
 	out := make([]string, 0, len(values))
 	for _, value := range values {
+		value = sanitizeText(value)
 		if value == "" || len(value) > maxCatalogNameBytes {
 			continue
 		}
