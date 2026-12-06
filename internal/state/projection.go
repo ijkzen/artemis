@@ -347,6 +347,13 @@ func openShadow(ctx context.Context) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("state: migrate shadow projection: %w", err)
 	}
+	// The rebuild migration re-enables foreign keys on its way out, but the
+	// shadow seeds attachment rows before their sessions are replayed, so its
+	// own switch decides.
+	if _, err := db.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("state: configure shadow projection: %w", err)
+	}
 	return db, nil
 }
 

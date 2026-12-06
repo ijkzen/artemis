@@ -176,8 +176,12 @@ type Resource struct {
 type Content struct {
 	// Type is "text" or "file".
 	Type string
-	// Text carries a text part.
+	// Text carries a text part, capped at MaxToolTextBytes.
 	Text string
+	// FullText is the uncapped text when Text was capped, so a caller that
+	// does not feed the model — the REST resource read — can store the whole
+	// value as an attachment. It is empty when nothing was capped.
+	FullText string
 	// Data carries binary content; the caller stores it as an attachment.
 	Data []byte
 	// MIME names the binary part's media type.
@@ -622,10 +626,14 @@ func contentsOf(contents []*sdkmcp.ResourceContents) ([]Content, error) {
 			continue
 		}
 		text, truncated := capText(item.Text)
+		content := Content{Type: "text", Text: text, MIME: item.MIMEType}
 		if truncated {
+			// The model sees the capped form; the uncapped original rides
+			// along for a caller that stores the whole value as an attachment.
 			text += "\n[truncated]"
+			content.FullText = item.Text
 		}
-		out = append(out, Content{Type: "text", Text: text, MIME: item.MIMEType})
+		out = append(out, content)
 	}
 	if len(out) == 0 {
 		out = []Content{{Type: "text", Text: "The resource returned no content."}}

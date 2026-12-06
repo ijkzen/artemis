@@ -1284,7 +1284,7 @@ func insertImportedAttachments(ctx context.Context, tx *sql.Tx, archive *importA
 	for _, attachment := range spec.attachmentList {
 		var existingID string
 		err := tx.QueryRowContext(ctx, `
-			SELECT session_id FROM attachments WHERE id = ?`, attachment.ID).Scan(&existingID)
+			SELECT COALESCE(session_id, '') FROM attachments WHERE id = ?`, attachment.ID).Scan(&existingID)
 		switch {
 		case err == nil:
 			if existingID != spec.manifest.ID {

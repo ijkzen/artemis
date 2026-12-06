@@ -405,6 +405,128 @@ func mcpHTTPRecordingServer(t *testing.T, onRequest func(*http.Request)) string 
 	return ts.URL
 }
 
+// mcpResourceHTTPServer serves three resources: a short text, an oversized
+// text, and a binary blob. They are what the read endpoint's contract needs.
+func mcpResourceHTTPServer(t *testing.T) string {
+	t.Helper()
+	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "daemon-resources", Version: "1.0.0"},
+		&sdkmcp.ServerOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	server.AddResource(&sdkmcp.Resource{
+		URI: "text://doc", Name: "doc", Description: "A small text", MIMEType: "text/plain",
+	}, func(context.Context, *sdkmcp.ReadResourceRequest) (*sdkmcp.ReadResourceResult, error) {
+		return &sdkmcp.ReadResourceResult{Contents: []*sdkmcp.ResourceContents{
+			{URI: "text://doc", MIMEType: "text/plain", Text: "resource body"},
+		}}, nil
+	})
+	server.AddResource(&sdkmcp.Resource{
+		URI: "big://doc", Name: "big", Description: "A large text", MIMEType: "text/plain",
+	}, func(context.Context, *sdkmcp.ReadResourceRequest) (*sdkmcp.ReadResourceResult, error) {
+		return &sdkmcp.ReadResourceResult{Contents: []*sdkmcp.ResourceContents{
+			{URI: "big://doc", MIMEType: "text/plain", Text: strings.Repeat("x", 60<<10)},
+		}}, nil
+	})
+	server.AddResource(&sdkmcp.Resource{
+		URI: "bin://payload", Name: "payload", Description: "A binary payload",
+		MIMEType: "application/octet-stream",
+	}, func(context.Context, *sdkmcp.ReadResourceRequest) (*sdkmcp.ReadResourceResult, error) {
+		return &sdkmcp.ReadResourceResult{Contents: []*sdkmcp.ResourceContents{
+			{URI: "bin://payload", MIMEType: "application/octet-stream",
+				Blob: []byte{0x00, 0x01, 0xFF, 0x02, 0x03}},
+		}}, nil
+	})
+	handler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return server },
+		&sdkmcp.StreamableHTTPOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	ts := httptest.NewTLSServer(handler)
+	t.Cleanup(ts.Close)
+	return ts.URL
+}
+
+// TestMCPResourceReadStoresLargerOrBinaryContentAsAnAttachment proves the
+// read endpoint keeps its contract: text within the cap is inline, and larger
+// or binary content is an attachment whose bytes are fetched by ID — exactly,
+// so a non-UTF-8 payload is never re-encoded through a JSON string.
+func TestMCPResourceReadStoresLargerOrBinaryContentAsAnAttachment(t *testing.T) {
+	t.Parallel()
+
+	endpoint := mcpResourceHTTPServer(t)
+	f := newMCPFixture(t, `{
+		"mcp": {"docs": {"type": "http", "url": "`+endpoint+`"}}
+	}`, "")
+	readPath := "/api/v1/workspaces/" + f.workspace.ID + "/mcp/docs/resources/read"
+
+	// Text within the cap stays inline.
+	status, body := f.request(t, http.MethodPost, readPath, `{"uri":"text://doc"}`)
+	if status != http.StatusOK {
+		t.Fatalf("read text = %d (%s)", status, body)
+	}
+	var contents protocol.MCPResourceContents
+	if err := json.Unmarshal(body, &contents); err != nil {
+		t.Fatalf("decode: %v (%s)", err, body)
+	}
+	if len(contents.Contents) != 1 {
+		t.Fatalf("contents = %+v", contents.Contents)
+	}
+	inline := contents.Contents[0]
+	if text, ok := inline.Text.Get(); !ok || text != "resource body" {
+		t.Errorf("inline text = %q, want resource body", text)
+	}
+	if _, ok := inline.AttachmentID.Get(); ok {
+		t.Errorf("small text carries an attachment: %+v", inline)
+	}
+
+	// Binary content is an attachment; no text rides along.
+	status, body = f.request(t, http.MethodPost, readPath, `{"uri":"bin://payload"}`)
+	if status != http.StatusOK {
+		t.Fatalf("read binary = %d (%s)", status, body)
+	}
+	if err := json.Unmarshal(body, &contents); err != nil {
+		t.Fatalf("decode: %v (%s)", err, body)
+	}
+	if len(contents.Contents) != 1 {
+		t.Fatalf("contents = %+v", contents.Contents)
+	}
+	binary := contents.Contents[0]
+	if _, ok := binary.Text.Get(); ok {
+		t.Errorf("binary content carries inline text: %+v", binary)
+	}
+	attachmentID, ok := binary.AttachmentID.Get()
+	if !ok || !strings.HasPrefix(string(attachmentID), "att_") {
+		t.Fatalf("attachmentID = %+v, want an att_ ID", binary.AttachmentID)
+	}
+	status, body = f.request(t, http.MethodGet, "/api/v1/attachments/"+string(attachmentID), "")
+	if status != http.StatusOK {
+		t.Fatalf("GET attachment = %d (%s)", status, body)
+	}
+	if want := []byte{0x00, 0x01, 0xFF, 0x02, 0x03}; !bytes.Equal(body, want) {
+		t.Errorf("attachment body = %x, want %x", body, want)
+	}
+
+	// Text beyond the cap is an attachment carrying the whole value, so the
+	// read is never truncated silently.
+	status, body = f.request(t, http.MethodPost, readPath, `{"uri":"big://doc"}`)
+	if status != http.StatusOK {
+		t.Fatalf("read large text = %d (%s)", status, body)
+	}
+	if err := json.Unmarshal(body, &contents); err != nil {
+		t.Fatalf("decode: %v (%s)", err, body)
+	}
+	if len(contents.Contents) != 1 {
+		t.Fatalf("contents = %+v", contents.Contents)
+	}
+	large := contents.Contents[0]
+	largeID, ok := large.AttachmentID.Get()
+	if !ok {
+		t.Fatalf("oversized text has no attachment: %+v", large)
+	}
+	status, body = f.request(t, http.MethodGet, "/api/v1/attachments/"+string(largeID), "")
+	if status != http.StatusOK {
+		t.Fatalf("GET large attachment = %d (%s)", status, body)
+	}
+	if want := strings.Repeat("x", 60<<10); string(body) != want {
+		t.Errorf("attachment body is %d bytes, want the full %d", len(body), len(want))
+	}
+}
+
 func TestMCPServerStatusEventIsPublished(t *testing.T) {
 	t.Parallel()
 
