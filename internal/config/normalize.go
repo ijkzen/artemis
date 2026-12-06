@@ -1104,7 +1104,11 @@ func walkStrings(value any, path string, visit func(path, text string) (string, 
 }
 
 // substituteString expands the substitution forms in one string. It returns
-// a diagnostic code and message when a reference cannot be resolved.
+// a diagnostic code and message when a reference cannot be resolved. A
+// replacement is inserted literally and never rescanned by the pass that made
+// it: the scan cursor only moves forward, so a value that contains its own
+// opener — an environment variable or file holding the same reference —
+// terminates instead of looping or growing the text without bound.
 func substituteString(text, baseDir string, getenv func(string) (string, bool)) (string, bool, string, string) {
 	replacements := []struct {
 		open, close string
@@ -1115,11 +1119,15 @@ func substituteString(text, baseDir string, getenv func(string) (string, bool)) 
 		{open: "{file:", close: "}", kind: "file"},
 	}
 	for _, form := range replacements {
+		// scanned is the offset the pass has settled past. Every replacement
+		// advances it, so the scan cannot revisit the bytes it inserted.
+		scanned := 0
 		for {
-			start := strings.Index(text, form.open)
-			if start < 0 {
+			found := strings.Index(text[scanned:], form.open)
+			if found < 0 {
 				break
 			}
+			start := scanned + found
 			rest := text[start+len(form.open):]
 			end := strings.Index(rest, form.close)
 			if end < 0 {
@@ -1149,6 +1157,7 @@ func substituteString(text, baseDir string, getenv func(string) (string, bool)) 
 				value = strings.TrimRight(string(data), "\r\n")
 			}
 			text = text[:start] + value + rest[end+len(form.close):]
+			scanned = start + len(value)
 		}
 	}
 	return text, true, "", ""

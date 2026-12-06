@@ -386,6 +386,66 @@ func TestGlobalAndExplicitSubstitutions(t *testing.T) {
 	}
 }
 
+func TestSelfReferentialSubstitutionTerminates(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	// A file whose content is the same {file:} reference: a self-referential
+	// substitution value.
+	loopFile := filepath.Join(t.TempDir(), "loop")
+	writeFile(t, loopFile, "{file:"+loopFile+"}")
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"model": "${ARTEMIS_TEST_SELF}",
+		"agents": {
+			"envloop": {"description": "{env:ARTEMIS_TEST_SELF_ENV}"},
+			"fileloop": {"description": "{file:`+loopFile+`}"}
+		}
+	}`)
+
+	// Construction resolves the global document, so the resolver runs inside
+	// config.New. A hung substitution must fail the test instead of hanging
+	// the suite.
+	done := make(chan *config.Resolved, 1)
+	go func() {
+		manager := config.New(config.Options{
+			Home:         f.home,
+			ConfigHome:   f.configHome,
+			ScanInterval: 100 * time.Millisecond,
+			Debounce:     30 * time.Millisecond,
+			Getenv: func(key string) (string, bool) {
+				switch key {
+				case "ARTEMIS_TEST_SELF":
+					return "${ARTEMIS_TEST_SELF}", true
+				case "ARTEMIS_TEST_SELF_ENV":
+					return "{env:ARTEMIS_TEST_SELF_ENV} and more", true
+				}
+				return "", false
+			},
+		})
+		t.Cleanup(manager.Close)
+		done <- manager.Global()
+	}()
+	select {
+	case resolved := <-done:
+		if got, want := resolved.Settings.Model, "${ARTEMIS_TEST_SELF}"; got != want {
+			t.Errorf("model = %q, want the value substituted once, literally", got)
+		}
+		if got, want := resolved.Settings.Agents["envloop"].Description, "{env:ARTEMIS_TEST_SELF_ENV} and more"; got != want {
+			t.Errorf("envloop description = %q, want the value substituted once, literally", got)
+		}
+		if got, want := resolved.Settings.Agents["fileloop"].Description, "{file:"+loopFile+"}"; got != want {
+			t.Errorf("fileloop description = %q, want the file content substituted once, literally", got)
+		}
+		for _, code := range diagnosticCodes(resolved.Diagnostics) {
+			if code == config.CodeEnvUnset || code == config.CodeFileUnreadable {
+				t.Errorf("diagnostics contain %s, want a clean self-referential resolution", code)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Resolve did not return: a self-referential substitution hung the resolver")
+	}
+}
+
 func TestProjectSubstitutionsAreRejected(t *testing.T) {
 	t.Parallel()
 
