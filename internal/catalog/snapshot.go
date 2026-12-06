@@ -63,6 +63,7 @@ const (
 	maxCatalogProviders  = 4096
 	maxModelsPerProvider = 50_000
 	maxCatalogNameBytes  = 1024
+	maxCatalogHeaders    = 16
 )
 
 // Fallbacks for a model the catalog does not describe. They are deliberately
@@ -209,15 +210,7 @@ func parseSnapshot(raw []byte) (*Snapshot, error) {
 					}
 				}
 				if headers, ok := mode.Provider["headers"].(map[string]any); ok {
-					modeModel.Headers = cloneStringMap(model.Headers)
-					for key, value := range headers {
-						if text, ok := value.(string); ok {
-							if modeModel.Headers == nil {
-								modeModel.Headers = map[string]string{}
-							}
-							modeModel.Headers[key] = text
-						}
-					}
+					modeModel.Headers = modeHeaders(model.Headers, headers)
 				}
 				entry.Models[modeModelID] = modeModel
 			}
@@ -442,6 +435,33 @@ func boundedStrings(values []string, max int) []string {
 			continue
 		}
 		out = append(out, value)
+	}
+	return out
+}
+
+// modeHeaders overlays the headers a mode's provider block sets on the model's
+// headers. The block is runtime refresh data (INJ-8, ST-29): names and values
+// are sanitized, a name that is empty or oversized after sanitizing is dropped,
+// values are sanitized and truncated, non-string values are ignored, and the
+// count is capped so a poisoned mode cannot bloat or steer provider requests.
+func modeHeaders(base map[string]string, raw map[string]any) map[string]string {
+	out := cloneStringMap(base)
+	for _, key := range sortedKeys(raw) {
+		if len(out) >= maxCatalogHeaders {
+			break
+		}
+		value, ok := raw[key].(string)
+		if !ok {
+			continue
+		}
+		name := sanitizeText(key)
+		if name == "" || len(name) > maxCatalogNameBytes {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[name] = bounded(value)
 	}
 	return out
 }
