@@ -44,13 +44,6 @@ func mcpNotReady() error {
 		"mcp_server_not_ready", "the MCP server is not ready")
 }
 
-// mcpNotManaged is the answer for an edit the route may not perform because
-// configuration owns the entry.
-func mcpNotManaged() error {
-	return apierr.New(http.StatusConflict, apierr.TypeConflict,
-		"mcp_managed", "the MCP server is managed by configuration")
-}
-
 // mcpTargetChanged is the answer for an enable whose hash no longer matches.
 func mcpTargetChanged() error {
 	return apierr.New(http.StatusConflict, apierr.TypeConflict,
@@ -131,8 +124,10 @@ func (h *Handler) CreateMCPServer(ctx context.Context, req *protocol.MCPServerWr
 	return list, nil
 }
 
-// DeleteMCPServer implements DELETE /api/v1/workspaces/{id}/mcp/{server}. It
-// removes a project server's approval; a global entry answers mcp_managed.
+// DeleteMCPServer implements DELETE /api/v1/workspaces/{id}/mcp/{server}. A
+// project entry loses its recorded approval and returns to pending; a global
+// entry is removed from the global configuration document, which is the only
+// way the UI can delete a server it created.
 func (h *Handler) DeleteMCPServer(ctx context.Context, params protocol.DeleteMCPServerParams) error {
 	workspace, err := h.workspaceForMCP(ctx, params.ID)
 	if err != nil {
@@ -142,21 +137,41 @@ func (h *Handler) DeleteMCPServer(ctx context.Context, params protocol.DeleteMCP
 		return mcpUnavailable()
 	}
 	h.ensureMCP(ctx, workspace)
-	if h.mcp.Server(workspace.ID, params.Server) == nil {
+	status := h.mcp.Server(workspace.ID, params.Server)
+	if status == nil {
 		return mcpNotFound()
+	}
+	if status.Source == mcp.SourceGlobal {
+		return h.deleteGlobalMCPServer(ctx, workspace, params.Server)
 	}
 	err = h.mcp.Remove(ctx, workspace.ID, params.Server)
 	switch {
 	case err == nil:
 		h.publishMCPStatus(workspace.ID, params.Server)
 		return nil
-	case isMCPMessage(err, "managed by global configuration"):
-		return mcpNotManaged()
 	case isMCPMessage(err, "unknown server"):
 		return mcpNotFound()
 	default:
 		return err
 	}
+}
+
+// deleteGlobalMCPServer removes a global declaration and its connection. The
+// write goes through the config manager, so the change is atomic and the
+// watcher publishes the new revision.
+func (h *Handler) deleteGlobalMCPServer(ctx context.Context, workspace *state.Workspace, name string) error {
+	if h.config == nil {
+		return apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
+			"config_unavailable", "configuration manager unavailable")
+	}
+	if err := h.config.DeleteMCPServer(name); err != nil {
+		return configError(err)
+	}
+	if err := h.refreshMCP(ctx, workspace); err != nil {
+		h.logger.Warn("daemon: refresh MCP after a delete", "workspace", workspace.ID, "error", err)
+	}
+	h.security("mcp.removed", "server", name, "workspace", workspace.ID)
+	return nil
 }
 
 // ConnectMCPServer implements POST /api/v1/workspaces/{id}/mcp/{server}/connect.
@@ -175,11 +190,13 @@ func (h *Handler) ConnectMCPServer(ctx context.Context, req protocol.OptMCPConne
 	}
 	target, _ := req.Get()
 	var status2 *mcp.ServerStatus
-	if status.State == mcp.StateNeedsApproval {
+	if status.State == mcp.StateNeedsApproval && status.Source == mcp.SourceProject {
 		hash := target.TargetHash.Or("")
 		status2, err = h.mcp.Enable(ctx, workspace.ID, params.Server, hash)
 	} else {
-		status2, err = h.mcp.Reconnect(ctx, workspace.ID, params.Server)
+		// A manual connect: it also clears the off switch a disconnect
+		// recorded, so a disabled global server comes back without a restart.
+		status2, err = h.mcp.Connect(ctx, workspace.ID, params.Server)
 	}
 	if err != nil {
 		if isMCPMessage(err, "declaration changed") || isMCPMessage(err, "enable it again") {
@@ -188,15 +205,7 @@ func (h *Handler) ConnectMCPServer(ctx context.Context, req protocol.OptMCPConne
 		if isMCPMessage(err, "unknown server") {
 			return nil, mcpNotFound()
 		}
-		if isMCPMessage(err, "needs no enable") {
-			// A global server is already connectable; a reconnect is enough.
-			status2, err = h.mcp.Reconnect(ctx, workspace.ID, params.Server)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			return nil, err
-		}
+		return nil, err
 	}
 	if status2 == nil {
 		status2 = h.mcp.Server(workspace.ID, params.Server)
@@ -212,7 +221,9 @@ func (h *Handler) ConnectMCPServer(ctx context.Context, req protocol.OptMCPConne
 }
 
 // DisconnectMCPServer implements
-// POST /api/v1/workspaces/{id}/mcp/{server}/disconnect.
+// POST /api/v1/workspaces/{id}/mcp/{server}/disconnect. A global server keeps
+// its declaration and comes back on an explicit connect; a project server
+// loses its enable and returns to pending.
 func (h *Handler) DisconnectMCPServer(ctx context.Context, params protocol.DisconnectMCPServerParams) error {
 	workspace, err := h.workspaceForMCP(ctx, params.ID)
 	if err != nil {
@@ -460,6 +471,7 @@ func (h *Handler) mcpDeclarations(ctx context.Context, workspace *state.Workspac
 		declaration := settings.MCP[name]
 		cfg := mcp.ServerConfig{
 			Name:             name,
+			Disabled:         declaration.EnabledSet && !declaration.Enabled,
 			Type:             mcpServerType(declaration.Type, declaration.URL),
 			Command:          append([]string(nil), declaration.Command...),
 			URL:              declaration.URL,
@@ -477,7 +489,8 @@ func (h *Handler) mcpDeclarations(ctx context.Context, workspace *state.Workspac
 		}
 		h.mergeMCPCredential(ctx, name, declaration.Credential, &cfg)
 		// A global server is the user's own configuration, so it connects
-		// unless the document explicitly switches it off.
+		// unless the document explicitly switches it off; cfg.Disabled carries
+		// that decision to the manager.
 		globals = append(globals, cfg)
 	}
 	return globals, projects

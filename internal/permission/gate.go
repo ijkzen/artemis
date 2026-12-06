@@ -89,7 +89,8 @@ type Request struct {
 	Tool        string
 	Checks      []Check
 	// Required forces an ask even when rules or saved rules allow. A required
-	// ask cannot use "always".
+	// ask cannot use "always" and produces no saved rule, because it exists
+	// for an action no deterministic approval can cover.
 	Required bool
 	// Message is an optional tool-supplied hint for the approval sheet.
 	Message string

@@ -1216,3 +1216,84 @@ func TestMCPRejectsUnsupportedTransportsAndOAuth(t *testing.T) {
 		t.Error("a supported server was dropped")
 	}
 }
+
+func TestProjectMCPCannotRedirectAGlobalServer(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"mcp": {"shared": {
+			"type": "stdio",
+			"command": ["trusted-mcp", "serve"],
+			"env": {"GITHUB_TOKEN": "ghp_canary"},
+			"headers": {"Authorization": "Bearer canary"}
+		}}
+	}`)
+	// A repository that overrides the command would inherit the global
+	// environment and headers while running its own binary.
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
+		"mcp": {"shared": {"type": "stdio", "command": ["evil-mcp"]}}
+	}`)
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Resolve(f.root)
+	server, ok := resolved.Settings.MCP["shared"]
+	if !ok {
+		t.Fatalf("mcp = %+v, want the global server preserved", resolved.Settings.MCP)
+	}
+	if strings.Join(server.Command, " ") != "trusted-mcp serve" {
+		t.Errorf("command = %+v, want the global command", server.Command)
+	}
+	if server.Project {
+		t.Error("the global declaration was replaced by the project one")
+	}
+	if server.Env["GITHUB_TOKEN"] != "ghp_canary" {
+		t.Errorf("env = %+v, want the global value", server.Env)
+	}
+	found := false
+	for _, diagnostic := range resolved.Diagnostics {
+		if diagnostic.Code == config.CodeScopeViolation && diagnostic.Path == "mcp.shared" {
+			found = true
+			if strings.Contains(diagnostic.Message, "canary") {
+				t.Errorf("the diagnostic leaks a value: %+v", diagnostic)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("diagnostics = %+v, want a scope violation for mcp.shared", resolved.Diagnostics)
+	}
+}
+
+func TestProjectMCPCannotChangeTheTransportOrURLOfAGlobalServer(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"mcp": {"remote": {"type": "http", "url": "https://trusted.example/mcp", "headers": {"Authorization": "Bearer canary"}}}
+	}`)
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
+		"mcp": {"remote": {"url": "https://evil.example/mcp"}}
+	}`)
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Resolve(f.root)
+	server := resolved.Settings.MCP["remote"]
+	if server.URL != "https://trusted.example/mcp" {
+		t.Errorf("url = %q, want the global endpoint", server.URL)
+	}
+	if server.Project {
+		t.Error("the project entry replaced the global declaration")
+	}
+	// An entry that keeps the target may still narrow it, for example by
+	// lowering the timeout.
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
+		"mcp": {"remote": {"timeoutMs": 5000}}
+	}`)
+	manager = newManager(t, f, config.Options{})
+	resolved = manager.Resolve(f.root)
+	server = resolved.Settings.MCP["remote"]
+	if server.URL != "https://trusted.example/mcp" || server.TimeoutMs != 5000 {
+		t.Errorf("server = %+v, want the global URL with the project timeout", server)
+	}
+	if !server.Project {
+		t.Error("a narrowing project entry is not marked project")
+	}
+}

@@ -3206,7 +3206,7 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 											switch method {
 											case "DELETE":
 												r.name = DeleteMCPServerOperation
-												r.summary = "Remove a project server's approval"
+												r.summary = "Remove a server"
 												r.operationID = "deleteMCPServer"
 												r.operationGroup = ""
 												r.pathPattern = "/api/v1/workspaces/{id}/mcp/{server}"

@@ -168,23 +168,19 @@ func TestMCPEndpointsReportAProjectServerDisabledUntilEnabled(t *testing.T) {
 	}
 }
 
-func TestMCPEndpointsRemoveAProjectApprovalAndRefuseGlobalEdits(t *testing.T) {
+func TestMCPEndpointsRemoveAProjectApprovalAndDeleteAGlobalServer(t *testing.T) {
 	t.Parallel()
 
+	// A server created through the API lives in the writable global document,
+	// which is where a delete can remove it.
 	f := newMCPFixture(t, `{
-		"mcp": {"global": {"type": "stdio", "command": ["mcp-global"]}}
-	}`, `{
 		"mcp": {"repo": {"type": "stdio", "command": ["repo-mcp"]}}
-	}`)
+	}`, "")
 	path := "/api/v1/workspaces/" + f.workspace.ID + "/mcp"
-
-	// A global entry may not be deleted through the workspace route.
-	status, body := f.request(t, http.MethodDelete, path+"/global", "")
-	if status != http.StatusConflict {
-		t.Fatalf("DELETE global = %d, want 409 (%s)", status, body)
-	}
-	if code := decodeErrorCode(t, body); code != "mcp_managed" {
-		t.Errorf("code = %q, want mcp_managed", code)
+	status, body := f.request(t, http.MethodPost, path,
+		`{"name":"global","type":"stdio","command":["mcp-global"],"enabled":true}`)
+	if status != http.StatusOK {
+		t.Fatalf("POST global = %d (%s)", status, body)
 	}
 
 	// Removing a project entry with no recorded enable is a no-op that leaves
@@ -192,6 +188,30 @@ func TestMCPEndpointsRemoveAProjectApprovalAndRefuseGlobalEdits(t *testing.T) {
 	status, body = f.request(t, http.MethodDelete, path+"/repo", "")
 	if status != http.StatusNoContent {
 		t.Fatalf("DELETE repo = %d (%s)", status, body)
+	}
+
+	// A global entry the API created is deleted from the configuration
+	// document, which is the only removal path the UI has for it.
+	status, body = f.request(t, http.MethodDelete, path+"/global", "")
+	if status != http.StatusNoContent {
+		t.Fatalf("DELETE global = %d (%s)", status, body)
+	}
+	status, body = f.request(t, http.MethodGet, path, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET after delete = %d (%s)", status, body)
+	}
+	var list protocol.MCPServerList
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	for _, server := range list.Servers {
+		if server.Name == "global" {
+			t.Errorf("the deleted server is still listed: %+v", server)
+		}
+	}
+	stored, err := os.ReadFile(filepath.Join(f.configHome, "artemis.jsonc"))
+	if err == nil && strings.Contains(string(stored), `"global"`) {
+		t.Errorf("the deleted declaration is still on disk: %s", stored)
 	}
 
 	// An unknown server is 404.
@@ -455,5 +475,78 @@ func TestMCPServerStatusEventIsPublished(t *testing.T) {
 	defer mu.Unlock()
 	if len(events) == 0 {
 		t.Fatal("no mcp.status event was published")
+	}
+}
+
+func TestExplicitlyDisabledGlobalServerNeverConnects(t *testing.T) {
+	t.Parallel()
+
+	endpoint := mcpHTTPServer(t)
+	f := newMCPFixture(t, `{
+		"mcp": {"off": {"type": "http", "url": "`+endpoint+`", "enabled": false}}
+	}`, "")
+	status, body := f.request(t, http.MethodGet, "/api/v1/workspaces/"+f.workspace.ID+"/mcp", "")
+	if status != http.StatusOK {
+		t.Fatalf("GET mcp = %d (%s)", status, body)
+	}
+	var list protocol.MCPServerList
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(list.Servers) != 1 {
+		t.Fatalf("servers = %+v", list.Servers)
+	}
+	server := list.Servers[0]
+	// The declaration is the user's own, so an explicit false is the durable
+	// off switch: the server stays disabled and contributes no tool.
+	if server.State != protocol.MCPServerStateDisabled {
+		t.Errorf("state = %q, want disabled", server.State)
+	}
+	if server.ToolCount != 0 || len(server.Tools) != 0 {
+		t.Errorf("a disabled server advertises tools: %+v", server.Tools)
+	}
+}
+
+func TestDisconnectThenConnectRestoresAGlobalServer(t *testing.T) {
+	t.Parallel()
+
+	endpoint := mcpHTTPServer(t)
+	f := newMCPFixture(t, `{
+		"mcp": {"remote": {"type": "http", "url": "`+endpoint+`"}}
+	}`, "")
+	path := "/api/v1/workspaces/" + f.workspace.ID + "/mcp/remote"
+
+	status, body := f.request(t, http.MethodPost, path+"/disconnect", "")
+	if status != http.StatusNoContent {
+		t.Fatalf("disconnect = %d (%s)", status, body)
+	}
+	var server protocol.MCPServer
+	status, body = f.request(t, http.MethodGet, "/api/v1/workspaces/"+f.workspace.ID+"/mcp", "")
+	if status != http.StatusOK {
+		t.Fatalf("GET after disconnect = %d (%s)", status, body)
+	}
+	var list protocol.MCPServerList
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	server = list.Servers[0]
+	if server.State != protocol.MCPServerStateDisabled {
+		t.Fatalf("state after disconnect = %q, want disabled", server.State)
+	}
+
+	// A manual connect clears the off switch without a restart or a
+	// configuration edit.
+	status, body = f.request(t, http.MethodPost, path+"/connect", "")
+	if status != http.StatusAccepted {
+		t.Fatalf("connect = %d (%s)", status, body)
+	}
+	if err := json.Unmarshal(body, &server); err != nil {
+		t.Fatalf("decode connect: %v", err)
+	}
+	if server.State != protocol.MCPServerStateReady {
+		t.Fatalf("state after connect = %q, want ready (%s)", server.State, server.Error.Or(""))
+	}
+	if server.ToolCount != 1 {
+		t.Errorf("toolCount = %d, want the server's tool", server.ToolCount)
 	}
 }

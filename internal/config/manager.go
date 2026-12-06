@@ -21,6 +21,9 @@ import (
 // a patch would destroy settings it cannot see.
 var ErrInvalidGlobal = errors.New("config: global configuration is not valid JSONC")
 
+// ErrMCPServerNotFound reports a management call naming no declared server.
+var ErrMCPServerNotFound = errors.New("config: MCP server not found")
+
 // MCPConflictError reports a server name that already exists and was not
 // replaced.
 type MCPConflictError struct {
@@ -504,6 +507,25 @@ func (m *Manager) PutMCPServer(name string, server MCPServer, replace bool) (*Re
 		return nil, err
 	}
 	return m.writeGlobalMCPLocked(name, entry, replace)
+}
+
+// DeleteMCPServer removes one global MCP server declaration. A server declared
+// only by a project is refused with ErrMCPManaged: the API never edits
+// repository-owned configuration.
+func (m *Manager) DeleteMCPServer(name string) error {
+	m.patchMu.Lock()
+	defer m.patchMu.Unlock()
+
+	resolved := m.Global()
+	server, ok := resolved.Settings.MCP[name]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrMCPServerNotFound, name)
+	}
+	if server.Project {
+		return &MCPManagedError{Name: name, Source: "project"}
+	}
+	_, err := m.writeGlobalMCPLocked(name, nil, true)
+	return err
 }
 
 // writeGlobalMCPLocked writes one server entry into the highest-precedence

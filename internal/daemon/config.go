@@ -154,6 +154,9 @@ func configError(err error) error {
 	case errors.As(err, &managed):
 		return apierr.New(http.StatusConflict, apierr.TypeConflict,
 			"mcp_managed", "the MCP server is managed by configuration")
+	case errors.Is(err, config.ErrMCPServerNotFound):
+		return apierr.New(http.StatusNotFound, apierr.TypeNotFound,
+			"mcp_server_not_found", "MCP server not found")
 	case errors.As(err, &invalid):
 		return apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
 			"config_invalid", invalid.Message)

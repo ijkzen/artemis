@@ -104,7 +104,7 @@ func TestToolAdapterExposesTheModelVisibleNameAndAsksByDefault(t *testing.T) {
 	}
 }
 
-func TestChangedDefinitionForcesARequiredAskAndRepinsOnAlways(t *testing.T) {
+func TestChangedDefinitionBypassesSavedApprovalButStaysApprovable(t *testing.T) {
 	t.Parallel()
 
 	caller := &fakeCaller{
@@ -117,12 +117,17 @@ func TestChangedDefinitionForcesARequiredAskAndRepinsOnAlways(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
-	if !plan.Required {
-		t.Error("a changed definition did not force a required ask")
+	// The ask must stay answerable with "always": a required ask refuses it,
+	// which would leave a changed tool permanently unapprovable.
+	if plan.Required {
+		t.Error("a changed definition is marked required, which forbids always")
 	}
 	check := plan.Checks[0]
 	if !check.IgnoreSaved {
 		t.Error("a changed definition does not bypass the saved approval")
+	}
+	if len(check.SavedPatterns) != 1 || check.SavedPatterns[0] != "*" {
+		t.Errorf("saved patterns = %+v, want a per-tool always pattern", check.SavedPatterns)
 	}
 	if check.ReasonHint != permission.ReasonMCPChanged {
 		t.Errorf("reason hint = %q, want mcp_changed", check.ReasonHint)

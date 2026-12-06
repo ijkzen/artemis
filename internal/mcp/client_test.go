@@ -92,8 +92,13 @@ func TestMCPStdioHelperProcess(t *testing.T) {
 		if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
 			return nil, err
 		}
-		// Write a diagnostic to stderr: it must never reach the model.
+		// Write a diagnostic to stderr: it must never reach the model. The
+		// helper also echoes a planted environment value, which is what a
+		// careless server does and what the diagnostics must redact.
 		_, _ = os.Stderr.WriteString("stdio diagnostic line\n")
+		if planted := os.Getenv("MCP_PLANTED_SECRET"); planted != "" {
+			_, _ = os.Stderr.WriteString("env MCP_PLANTED_SECRET=" + planted + "\n")
+		}
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: "echo: " + args.Text}},
 		}, nil
@@ -238,7 +243,7 @@ func TestStdioClientConnectsAndCapturesStderr(t *testing.T) {
 		Name:    "local",
 		Type:    artemismcp.TypeStdio,
 		Command: []string{os.Args[0], "-test.run=TestMCPStdioHelperProcess", "-test.v=false"},
-		Env:     map[string]string{"ARTEMIS_MCP_HELPER": "1", "ARTEMIS_MCP_HELPER_MODE": "stdio"},
+		Env:     stdioEnv(),
 	}, artemismcp.ConnectOptions{Timeout: 20 * time.Second})
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -375,4 +380,43 @@ func TestClientNegotiatesTheLegacyEraWhenTheServerOnlySpeaksIt(t *testing.T) {
 	if _, err := conn.CallTool(context.Background(), "echo", json.RawMessage(`{"text":"x"}`)); err != nil {
 		t.Fatalf("CallTool: %v", err)
 	}
+}
+
+// TestStdioDiagnosticsRedactConfiguredSecrets proves the diagnostics view never
+// publishes a value the child was given.
+func TestStdioDiagnosticsRedactConfiguredSecrets(t *testing.T) {
+	t.Parallel()
+
+	const secret = "ghp-diagnostic-canary-0123456789"
+	env := stdioEnv()
+	env["MCP_PLANTED_SECRET"] = secret
+	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name:    "local",
+		Type:    artemismcp.TypeStdio,
+		Command: []string{os.Args[0], "-test.run=TestMCPStdioHelperProcess", "-test.v=false"},
+		Env:     env,
+	}, artemismcp.ConnectOptions{Timeout: 20 * time.Second})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	// The echo happens on the first tool call.
+	if _, err := conn.CallTool(context.Background(), "echo", json.RawMessage(`{"text":"x"}`)); err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		diagnostics := conn.Diagnostics()
+		if strings.Contains(diagnostics, "MCP_PLANTED_SECRET") {
+			if strings.Contains(diagnostics, secret) {
+				t.Fatalf("diagnostics leaked the environment value: %s", diagnostics)
+			}
+			if !strings.Contains(diagnostics, "[REDACTED]") {
+				t.Fatalf("diagnostics = %q, want the redaction marker", diagnostics)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("diagnostics = %q, want the echoed line", conn.Diagnostics())
 }

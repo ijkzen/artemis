@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -95,6 +96,10 @@ type ServerConfig struct {
 	// Workdir is the stdio working directory. Empty uses the process working
 	// directory; the manager always resolves it to the workspace root.
 	Workdir string
+	// Disabled is a global declaration's `enabled: false`. The manager never
+	// connects a disabled server; a project server ignores it in favor of its
+	// recorded enable.
+	Disabled bool
 	// StartupTimeout, CatalogTimeout, and ExecutionTimeout override the
 	// shared defaults when non-zero.
 	StartupTimeout   time.Duration
@@ -205,6 +210,8 @@ type Conn struct {
 	stderr    *ringbuf.Buffer
 	stderrMu  sync.Mutex
 	command   *exec.Cmd
+	// redact hides configured secret values in text a server reports back.
+	redact *redactor
 }
 
 // Connect opens one server connection, negotiates the protocol, and lists its
@@ -219,6 +226,7 @@ func Connect(ctx context.Context, cfg ServerConfig, opts ConnectOptions) (*Conn,
 		cfg:       cfg,
 		log:       logger.With("mcp_server", cfg.Name),
 		execution: cfg.execution(),
+		redact:    newRedactor(cfg),
 	}
 	startup := cfg.startup()
 	if opts.Timeout > 0 {
@@ -290,7 +298,7 @@ func (c *Conn) transport(opts ConnectOptions) (sdkmcp.Transport, error) {
 		for key := range c.cfg.Env {
 			keys = append(keys, key)
 		}
-		sortStrings(keys)
+		sort.Strings(keys)
 		for _, key := range keys {
 			env = append(env, key+"="+c.cfg.Env[key])
 		}
@@ -632,8 +640,11 @@ func (c *Conn) Diagnostics() string {
 		return ""
 	}
 	c.stderrMu.Lock()
-	defer c.stderrMu.Unlock()
-	return string(c.stderr.Bytes())
+	raw := string(c.stderr.Bytes())
+	c.stderrMu.Unlock()
+	// The tail is server-authored and may echo the environment it was given,
+	// so the configured values are removed before the text leaves the client.
+	return sanitizeText(c.redact.redact(raw))
 }
 
 // Close ends the connection and the stdio process group.
@@ -727,12 +738,53 @@ func sanitizeText(value string) string {
 	}, value)
 }
 
-// sortStrings sorts in place; it exists so the environment order is stable
-// without pulling sort into this file's import list twice.
-func sortStrings(values []string) {
-	for i := 1; i < len(values); i++ {
-		for j := i; j > 0 && values[j] < values[j-1]; j-- {
-			values[j], values[j-1] = values[j-1], values[j]
+// redactor replaces configured secret values in text the server publishes back
+// to us. A stdio server's stderr is the place a credential is most likely to
+// leak: its environment carries the mcp/<server> object, and a server that
+// dumps its environment would otherwise publish the value through the
+// diagnostics endpoint.
+type redactor struct {
+	values []string
+}
+
+// newRedactor collects every value worth hiding. Short values are skipped: a
+// two-character token cannot be told apart from ordinary text, and replacing
+// it would corrupt the diagnostic.
+func newRedactor(cfg ServerConfig) *redactor {
+	values := make([]string, 0, len(cfg.Env)+len(cfg.Headers))
+	for _, value := range cfg.Env {
+		if len(value) >= 8 {
+			values = append(values, value)
 		}
 	}
+	for _, value := range cfg.Headers {
+		// A static header value may be a compound form such as "Bearer abc";
+		// the whole value and its credential part are both hidden.
+		if len(value) >= 8 {
+			values = append(values, value)
+		}
+		if _, tail, ok := strings.Cut(value, " "); ok && len(tail) >= 8 {
+			values = append(values, tail)
+		}
+	}
+	// Longest first, so a shorter value that is a substring of a longer one
+	// cannot leave the longer one's prefix behind.
+	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	return &redactor{values: values}
 }
+
+// redact replaces every recorded value with the standard marker.
+func (r *redactor) redact(text string) string {
+	if r == nil {
+		return text
+	}
+	for _, value := range r.values {
+		if value != "" {
+			text = strings.ReplaceAll(text, value, secretMarker)
+		}
+	}
+	return text
+}
+
+// secretMarker is the literal a redacted diagnostic carries.
+const secretMarker = "[REDACTED]"

@@ -875,8 +875,9 @@ func (s *Server) handleCompactSessionRequest(args [1]string, argsEscaped bool, w
 //
 // Records the explicit enable of a `needs_approval` project server and connects it. `targetHash` must
 // be the hash the listing reported; a mismatch is `409 mcp_target_changed`, so a stale page cannot
-// approve a command the user never saw. Reconnecting a ready server re-lists its tools and resources.
-// Errors: `404 workspace_not_found`, `404 mcp_server_not_found`, `409 mcp_target_changed`.
+// approve a command the user never saw. For any other server, including a global one a disconnect
+// switched off, the call clears the off switch and re-lists the server's tools and resources. Errors:
+// `404 workspace_not_found`, `404 mcp_server_not_found`, `409 mcp_target_changed`.
 //
 // POST /api/v1/workspaces/{id}/mcp/{server}/connect
 func (s *Server) handleConnectMCPServerRequest(args [2]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
@@ -2749,10 +2750,11 @@ func (s *Server) handleDeleteCredentialRequest(args [2]string, argsEscaped bool,
 
 // handleDeleteMCPServerRequest handles deleteMCPServer operation.
 //
-// Deletes the recorded enable of a project-declared server and its tool pins, returning it to
-// `needs_approval`. A globally configured server is managed by configuration rather than this route
-// and answers `409 mcp_managed`. Errors: `404 workspace_not_found`, `404 mcp_server_not_found`,
-// `409 mcp_managed`.
+// A project-declared server loses its recorded enable and tool pins and returns to `needs_approval`;
+// the file-authored declaration stays. A global server is removed from the global configuration
+// document, which is how the UI deletes a server it created. Errors: `404 workspace_not_found`,
+// `404 mcp_server_not_found`, `503 config_unavailable` for a global server when no configuration
+// manager is attached.
 //
 // DELETE /api/v1/workspaces/{id}/mcp/{server}
 func (s *Server) handleDeleteMCPServerRequest(args [2]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
@@ -2848,7 +2850,7 @@ func (s *Server) handleDeleteMCPServerRequest(args [2]string, argsEscaped bool, 
 		mreq := middleware.Request{
 			Context:          ctx,
 			OperationName:    DeleteMCPServerOperation,
-			OperationSummary: "Remove a project server's approval",
+			OperationSummary: "Remove a server",
 			OperationID:      "deleteMCPServer",
 			Body:             nil,
 			RawBody:          rawBody,
@@ -3728,8 +3730,11 @@ func (s *Server) handleDeleteWorktreeRequest(args [1]string, argsEscaped bool, w
 
 // handleDisconnectMCPServerRequest handles disconnectMCPServer operation.
 //
-// Disconnects the server and records its durable off switch until an explicit connect or a server
-// restart. It changes no configuration. Errors: `404 workspace_not_found`, `404 mcp_server_not_found`.
+// Disconnects the server and records the off switch until an explicit connect or a server restart. A
+// global declaration keeps its `enabled` value, so the disconnect lasts for this process only. A
+// project server loses its recorded enable and returns to `needs_approval`, which means connecting it
+// again needs a fresh enable with its target hash. Errors: `404 workspace_not_found`,
+// `404 mcp_server_not_found`.
 //
 // POST /api/v1/workspaces/{id}/mcp/{server}/disconnect
 func (s *Server) handleDisconnectMCPServerRequest(args [2]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {

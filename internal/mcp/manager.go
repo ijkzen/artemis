@@ -60,9 +60,11 @@ const (
 type ManagerServer struct {
 	Config ServerConfig
 	Source Source
-	// Disabled is the durable off switch. A disabled server never connects. A
-	// project server is never disabled this way: it waits for an enable
-	// instead, because its declaration is not user authority.
+	// Disabled is the switch a global declaration's `enabled: false` sets. A
+	// disabled server never connects and a disconnect records it until an
+	// explicit connect or a restart. A project server ignores it: it waits for
+	// a recorded enable instead, because its declaration is not user
+	// authority.
 	Disabled bool
 }
 
@@ -175,11 +177,14 @@ func (m *Manager) Configure(ctx context.Context, workspaceID string, globals []S
 	next := make(map[string]*liveServer, len(globals)+len(projects))
 	for _, cfg := range globals {
 		next[cfg.Name] = &liveServer{
-			cfg: ManagerServer{Config: cfg, Source: SourceGlobal},
+			cfg: ManagerServer{Config: cfg, Source: SourceGlobal, Disabled: cfg.Disabled},
 		}
 	}
 	for _, server := range projects {
 		server.Source = SourceProject
+		// A project server's own `enabled` is not an authority signal: the
+		// recorded enable is.
+		server.Disabled = false
 		next[server.Config.Name] = &liveServer{cfg: server}
 	}
 
@@ -429,10 +434,10 @@ func (m *Manager) Enable(ctx context.Context, workspaceID, name, expected string
 }
 
 // Disable switches a server off and disconnects it. It changes no
-// configuration. A global server stays off for this process only, since its
-// declaration is the user's own and a restart reconnects it. A project server
-// loses its recorded enable, so it returns to a pending state instead of
-// reconnecting at the next turn.
+// configuration. A global server records the off switch for this process, and
+// Connect brings it back without a restart. A project server loses its
+// recorded enable, so it returns to a pending state instead of reconnecting at
+// the next turn.
 func (m *Manager) Disable(ctx context.Context, workspaceID, name string) error {
 	m.mu.Lock()
 	live := m.spaces[workspaceID][name]
@@ -458,6 +463,38 @@ func (m *Manager) Disable(ctx context.Context, workspaceID, name string) error {
 	}
 	m.record(live, StateDisabled, "", nil)
 	return nil
+}
+
+// Connect connects a server that is not waiting for an enable, clearing the
+// process-local off switch a disconnect recorded. It is the manual connect for
+// a global server and a reconnect for a ready one; a project server that
+// needs an enable must use Enable instead.
+func (m *Manager) Connect(ctx context.Context, workspaceID, name string) (*ServerStatus, error) {
+	m.mu.RLock()
+	live := m.spaces[workspaceID][name]
+	m.mu.RUnlock()
+	if live == nil {
+		return nil, fmt.Errorf("mcp: unknown server %s", name)
+	}
+	if live.cfg.Source == SourceProject && !m.projectEnabled(ctx, workspaceID, live) {
+		return m.Server(workspaceID, name), nil
+	}
+	m.mu.Lock()
+	live.cfg.Disabled = false
+	m.mu.Unlock()
+	m.disconnect(live)
+	err := m.connectOne(ctx, workspaceID, live)
+	return m.Server(workspaceID, name), err
+}
+
+// projectEnabled reports whether a project server's recorded enable still
+// matches its declaration.
+func (m *Manager) projectEnabled(ctx context.Context, workspaceID string, live *liveServer) bool {
+	if m.opts.Store == nil {
+		return false
+	}
+	record, err := m.opts.Store.GetMCPServerApproval(ctx, workspaceID, live.cfg.Config.Name)
+	return err == nil && record.TargetHash == TargetHash(live.cfg.Config)
 }
 
 // Remove drops a project server's approval and pins, returning it to a pending
@@ -494,7 +531,8 @@ func (m *Manager) Remove(ctx context.Context, workspaceID, name string) error {
 }
 
 // Reconnect disconnects one server and connects it again, re-listing its
-// tools. It is the manual connect and the tool-list refresh.
+// tools. It is the tool-list refresh, not the manual connect: a server that is
+// switched off or waiting for an enable stays as it is.
 func (m *Manager) Reconnect(ctx context.Context, workspaceID, name string) (*ServerStatus, error) {
 	m.mu.RLock()
 	live := m.spaces[workspaceID][name]
@@ -746,26 +784,29 @@ func (m *Manager) Close() {
 func (m *Manager) statusOf(live *liveServer) *ServerStatus {
 	m.mu.RLock()
 	cfg := live.cfg
-	state := live.state
+	serverState := live.state
 	errText := live.err
-	target := live.target
 	conn := live.conn
-	pins := live.pins
+	// Copy the pin map under the lock: Approve mutates the live map in place,
+	// so reading it after the unlock races a concurrent "always" reply.
+	pins := make(map[string]state.MCPToolPin, len(live.pins))
+	for key, pin := range live.pins {
+		pins[key] = pin
+	}
 	m.mu.RUnlock()
 
 	status := &ServerStatus{
 		Name:   cfg.Config.Name,
 		Source: cfg.Source,
-		State:  state,
+		State:  serverState,
 		Error:  errText,
 	}
-	if state == StateNeedsApproval && cfg.Source == SourceProject {
+	if serverState == StateNeedsApproval && cfg.Source == SourceProject {
 		// The caller must echo this hash to enable the server. It is computed
 		// from the declaration, so a fresh process answers with it before any
 		// connect attempt.
 		status.TargetHash = TargetHash(cfg.Config)
 	}
-	_ = target
 	if conn == nil {
 		return status
 	}

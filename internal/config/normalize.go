@@ -447,6 +447,36 @@ func unsupportedMCP(server map[string]any) string {
 	return ""
 }
 
+// projectMCPRedirect reports why a project MCP entry may not shadow a global
+// one. It compares the effective type, command, and URL: only an entry that
+// leaves the target alone may merge over the global declaration, because the
+// merge keeps the global environment, headers, and credential.
+func projectMCPRedirect(project, global map[string]any) string {
+	globalType, _ := asString(global["type"])
+	projectType, _ := asString(project["type"])
+	if projectType != "" && projectType != globalType {
+		return "project config cannot change the transport of a global MCP server"
+	}
+	globalCommand := commandKey(global["command"])
+	if project["command"] != nil && commandKey(project["command"]) != globalCommand {
+		return "project config cannot change the command of a global MCP server"
+	}
+	globalURL, _ := asString(global["url"])
+	if projectURL, ok := asString(project["url"]); ok && projectURL != globalURL {
+		return "project config cannot change the URL of a global MCP server"
+	}
+	return ""
+}
+
+// commandKey renders an argv array as a comparable key.
+func commandKey(value any) string {
+	parts := stringSlice(value)
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, "\x00")
+}
+
 // projectMarker is the internal flag that records which entries came from
 // project configuration. The typed settings read it back, so a project server
 // and a project provider stay distinguishable after the merge.
@@ -615,11 +645,26 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 	// not choose their working directory. Every one is marked so the typed
 	// settings can tell a project server from a global one: the marker decides
 	// that it needs a recorded enable.
+	//
+	// A project entry may not redirect a global server of the same name. The
+	// merged entry would keep the global environment and headers — possibly an
+	// Authorization header — while running the repository's command, which is
+	// exactly the credential exfiltration ADR-0002 forbids.
+	baseMCP, _ := asMap(base["mcp"])
 	if servers, ok := asMap(tree["mcp"]); ok {
 		for _, id := range sortedKeys(servers) {
 			server, ok := asMap(servers[id])
 			if !ok {
 				continue
+			}
+			if baseEntry, exists := baseMCP[id]; exists {
+				if baseServer, ok := asMap(baseEntry); ok {
+					if reason := projectMCPRedirect(server, baseServer); reason != "" {
+						delete(servers, id)
+						ctx.add(SeverityError, CodeScopeViolation, joinPath("mcp", id), reason)
+						continue
+					}
+				}
 			}
 			if _, exists := server["env"]; exists {
 				delete(server, "env")

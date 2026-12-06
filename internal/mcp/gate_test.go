@@ -40,10 +40,28 @@ func (d dynamicBridge) Tools(workspaceID string) []tool.Tool {
 	return out
 }
 
-// gateHarness records published permission events.
+// gateHarness records published permission events and saved rules.
 type gateHarness struct {
 	mu     sync.Mutex
 	events []protocol.EventData
+	saved  []permission.SavedRule
+	// seen is how many ask events the test has already consumed, so a second
+	// call can wait for a new ask instead of re-reading the first.
+	seen int
+}
+
+// rules returns a copy of the saved rules.
+func (h *gateHarness) rules() []permission.SavedRule {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]permission.SavedRule(nil), h.saved...)
+}
+
+// setRules replaces the saved rules.
+func (h *gateHarness) setRules(rules []permission.SavedRule) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.saved = append(h.saved, rules...)
 }
 
 func (h *gateHarness) publish(_ string, _ string, _ string, data protocol.EventData) {
@@ -57,16 +75,22 @@ func (h *gateHarness) asked(t *testing.T) protocol.PermissionRequestData {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		h.mu.Lock()
+		asks := make([]protocol.PermissionRequestData, 0, len(h.events))
 		for _, event := range h.events {
 			if asked, ok := event.(*protocol.PermissionAskedData); ok {
-				h.mu.Unlock()
-				return asked.Request
+				asks = append(asks, asked.Request)
 			}
+		}
+		if len(asks) > h.seen {
+			next := asks[h.seen]
+			h.seen++
+			h.mu.Unlock()
+			return next
 		}
 		h.mu.Unlock()
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatal("no permission.asked event")
+	t.Fatal("no new permission.asked event")
 	return protocol.PermissionRequestData{}
 }
 
@@ -232,13 +256,14 @@ func TestChangedDefinitionForcesReapproval(t *testing.T) {
 	gate := permission.NewGate(permission.Options{
 		Publish: harness.publish,
 		ListRules: func(context.Context, string) ([]permission.SavedRule, error) {
-			return nil, nil
+			return harness.rules(), nil
 		},
 		CreateRules: func(_ context.Context, _ string, rules []permission.NewRule) ([]permission.SavedRule, error) {
 			out := make([]permission.SavedRule, len(rules))
 			for i, rule := range rules {
 				out[i] = permission.SavedRule{ID: fmt.Sprintf("rule_%d", i), Action: rule.Action, Resource: rule.Resource}
 			}
+			harness.setRules(out)
 			return out, nil
 		},
 	})
@@ -294,6 +319,91 @@ func TestChangedDefinitionForcesReapproval(t *testing.T) {
 	status := manager.Server(workspace.ID, "docs")
 	if !status.Tools[0].Changed {
 		t.Fatalf("the changed definition was not detected: %+v", status.Tools[0])
+	}
+
+	// The next call must ask again, and "always" must be accepted so the new
+	// definition can be pinned. The reply runs the gate's OnAlways hook, which
+	// is what the daemon wires to Manager.Approve.
+	gate = permission.NewGate(permission.Options{
+		Publish: harness.publish,
+		ListRules: func(context.Context, string) ([]permission.SavedRule, error) {
+			return harness.rules(), nil
+		},
+		CreateRules: func(_ context.Context, _ string, rules []permission.NewRule) ([]permission.SavedRule, error) {
+			out := make([]permission.SavedRule, len(rules))
+			for i, rule := range rules {
+				out[i] = permission.SavedRule{ID: fmt.Sprintf("rule_re%d", i), Action: rule.Action, Resource: rule.Resource}
+			}
+			harness.setRules(out)
+			return out, nil
+		},
+		OnAlways: func(hookCtx context.Context, workspaceID string, checks []permission.Check) {
+			for _, check := range checks {
+				for _, item := range manager.Tools(workspaceID) {
+					if item.Tool.ModelName == check.Action {
+						if err := manager.Approve(hookCtx, workspaceID, item.Server, item.Tool.Name); err != nil {
+							t.Errorf("Approve after always: %v", err)
+						}
+					}
+				}
+			}
+		},
+	})
+	t.Cleanup(func() { gate.CancelSession("ses_1", permission.CancelShutdown) })
+	runtime = tool.NewRuntime(tool.Options{Gate: gate, Dynamic: dynamicBridge{manager: manager}})
+
+	secondDone := make(chan struct {
+		result  *tool.Result
+		failure *tool.Failure
+	}, 1)
+	go func() {
+		result, failure := runtime.Execute(context.Background(), env, tool.Call{
+			ID: "call_second", Name: "docs_echo", Input: json.RawMessage(`{"text":"x"}`),
+		})
+		secondDone <- struct {
+			result  *tool.Result
+			failure *tool.Failure
+		}{result, failure}
+	}()
+	second := harness.asked(t)
+	if second.Reason != string(permission.ReasonMCPChanged) {
+		t.Errorf("second reason = %q, want mcp_changed", second.Reason)
+	}
+	if second.Required {
+		t.Error("the changed-definition ask is required, so always is refused")
+	}
+	if _, err := gate.Reply(context.Background(), "ses_1", second.ID, permission.DecisionAlways, "", "dev_1"); err != nil {
+		t.Fatalf("always after a change: %v", err)
+	}
+	outcome = <-secondDone
+	if outcome.failure != nil {
+		t.Fatalf("second Execute: %+v", outcome.failure)
+	}
+	// The approval re-pinned the new definition, so the tool is no longer
+	// marked changed and the next call rides the saved rule.
+	if manager.Server(workspace.ID, "docs").Tools[0].Changed {
+		t.Fatal("the tool is still marked changed after always")
+	}
+	thirdDone := make(chan struct {
+		result  *tool.Result
+		failure *tool.Failure
+	}, 1)
+	go func() {
+		result, failure := runtime.Execute(context.Background(), env, tool.Call{
+			ID: "call_third", Name: "docs_echo", Input: json.RawMessage(`{"text":"x"}`),
+		})
+		thirdDone <- struct {
+			result  *tool.Result
+			failure *tool.Failure
+		}{result, failure}
+	}()
+	select {
+	case third := <-thirdDone:
+		if third.failure != nil {
+			t.Fatalf("third Execute: %+v", third.failure)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the third call asked again after the re-approval")
 	}
 }
 

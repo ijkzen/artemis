@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	artemismcp "github.com/ijkzen/artemis/internal/mcp"
@@ -262,5 +263,131 @@ func TestManagerCloseEndsEveryConnection(t *testing.T) {
 	status := manager.Server(workspace.ID, "local")
 	if status != nil && status.State == artemismcp.StateReady {
 		t.Errorf("state after Close = %q, want not ready", status.State)
+	}
+}
+
+// TestStatusAndApproveAreConcurrencySafe exercises the pair the review found
+// racy: a listing read of the pin map while an "always" reply re-pins it.
+func TestStatusAndApproveAreConcurrencySafe(t *testing.T) {
+	t.Parallel()
+
+	store, workspace := managerStore(t)
+	manager := artemismcp.NewManager(artemismcp.ManagerOptions{
+		Store:          store,
+		Logger:         quietLogger(),
+		ConnectOptions: artemismcp.ConnectOptions{Logger: quietLogger(), Guard: testGuard()},
+	})
+	t.Cleanup(func() { manager.Close() })
+	ctx := context.Background()
+	if err := manager.Configure(ctx, workspace.ID, []artemismcp.ServerConfig{{
+		Name: "local", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv(),
+	}}, nil); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatalf("ConnectWorkspace: %v", err)
+	}
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				statuses := manager.Servers(workspace.ID)
+				for _, status := range statuses {
+					_ = len(status.Tools)
+					for _, tool := range status.Tools {
+						_ = tool.Changed
+					}
+				}
+			}
+		}()
+	}
+	for i := 0; i < 200; i++ {
+		if err := manager.Approve(ctx, workspace.ID, "local", "echo"); err != nil {
+			t.Fatalf("Approve: %v", err)
+		}
+	}
+	close(done)
+	wg.Wait()
+}
+
+func TestDisabledGlobalServerStaysOffUntilConnect(t *testing.T) {
+	t.Parallel()
+
+	store, workspace := managerStore(t)
+	manager := artemismcp.NewManager(artemismcp.ManagerOptions{
+		Store:          store,
+		Logger:         quietLogger(),
+		ConnectOptions: artemismcp.ConnectOptions{Logger: quietLogger(), Guard: testGuard()},
+	})
+	t.Cleanup(func() { manager.Close() })
+	ctx := context.Background()
+	if err := manager.Configure(ctx, workspace.ID, []artemismcp.ServerConfig{{
+		Name: "local", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv(),
+		Disabled: true,
+	}}, nil); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatalf("ConnectWorkspace: %v", err)
+	}
+	status := manager.Server(workspace.ID, "local")
+	if status.State != artemismcp.StateDisabled {
+		t.Fatalf("state = %q, want disabled", status.State)
+	}
+	if len(manager.Tools(workspace.ID)) != 0 {
+		t.Errorf("a disabled server contributes tools: %+v", manager.Tools(workspace.ID))
+	}
+
+	// The manual connect clears the switch; the process never restarted.
+	status, err := manager.Connect(ctx, workspace.ID, "local")
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if status.State != artemismcp.StateReady {
+		t.Fatalf("state after Connect = %q, want ready (%s)", status.State, status.Error)
+	}
+	if len(manager.Tools(workspace.ID)) != 1 {
+		t.Errorf("tools = %+v, want the server's tool", manager.Tools(workspace.ID))
+	}
+}
+
+func TestProjectServerIgnoresItsOwnEnabledFlag(t *testing.T) {
+	t.Parallel()
+
+	store, workspace := managerStore(t)
+	manager := artemismcp.NewManager(artemismcp.ManagerOptions{
+		Store:          store,
+		Logger:         quietLogger(),
+		ConnectOptions: artemismcp.ConnectOptions{Logger: quietLogger(), Guard: testGuard()},
+	})
+	t.Cleanup(func() { manager.Close() })
+	ctx := context.Background()
+	server := artemismcp.ManagerServer{
+		Config:   artemismcp.ServerConfig{Name: "proj", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv()},
+		Disabled: true,
+	}
+	if err := manager.Configure(ctx, workspace.ID, nil, []artemismcp.ManagerServer{server}); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatalf("ConnectWorkspace: %v", err)
+	}
+	// A project server's field is not an authority signal: it waits for an
+	// enable, which is what the pending state reports.
+	status := manager.Server(workspace.ID, "proj")
+	if status.State != artemismcp.StateNeedsApproval {
+		t.Fatalf("state = %q, want needs_approval", status.State)
+	}
+	if status.TargetHash == "" {
+		t.Error("a pending project server reports no target hash")
 	}
 }

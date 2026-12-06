@@ -77,10 +77,13 @@ func (a *ToolAdapter) Prepare(input json.RawMessage, env *tool.Env) (*tool.Plan,
 	}
 	plan := &tool.Plan{Checks: []permission.Check{check}}
 	if changed {
+		// Only a durable saved approval is bypassed: a configured rule still
+		// decides, and the ask stays answerable with "always" so the new
+		// definition can be approved. Making the ask required would instead
+		// refuse "always" and leave the tool permanently unapprovable.
 		check.IgnoreSaved = true
 		check.ReasonHint = permission.ReasonMCPChanged
 		plan.Checks = []permission.Check{check}
-		plan.Required = true
 		plan.Message = changedBanner
 	}
 	raw := append([]byte(nil), input...)
