@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"errors"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -91,33 +93,35 @@ func TestParsePairLink(t *testing.T) {
 	}
 }
 
-func TestParsePairLinkLoopbackHTTP(t *testing.T) {
+func TestParsePairLinkRejectsPlainHTTP(t *testing.T) {
 	t.Parallel()
 
-	// Loopback servers without TLS termination (the embedded facade) pair over
-	// plain HTTP on the loopback interface only.
-	payload := PairingPayload{
-		Version:       PairLinkVersion,
-		Endpoint:      "http://127.0.0.1:8080",
-		Code:          testCode,
-		Fingerprint:   "sha256:" + strings.Repeat("ab", 32),
-		ProtocolMajor: 1,
-	}
-	link, err := FormatPairLink(payload)
-	if err != nil {
-		t.Fatalf("FormatPairLink loopback http: %v", err)
-	}
-	parsed, err := ParsePairLink(link)
-	if err != nil {
-		t.Fatalf("ParsePairLink loopback http: %v", err)
-	}
-	if parsed.Endpoint != payload.Endpoint {
-		t.Errorf("Endpoint = %q, want %q", parsed.Endpoint, payload.Endpoint)
-	}
-
-	payload.Endpoint = "http://example.com:8080"
-	if _, err := FormatPairLink(payload); err == nil {
-		t.Error("FormatPairLink accepted plain HTTP to a remote host")
+	// The pinned sha256: fingerprint the payload carries can only refer to an
+	// https listener: the server always speaks TLS (TLS 1.3 minimum, pin
+	// enforced in VerifyConnection). A plain-HTTP endpoint — loopback
+	// included — names a connection the pin protects nothing on, so it is
+	// never accepted.
+	for _, endpoint := range []string{
+		"http://127.0.0.1:8080",
+		"http://localhost:8080",
+		"http://[::1]:8080",
+		"http://example.com:8080",
+	} {
+		payload := PairingPayload{
+			Version:       PairLinkVersion,
+			Endpoint:      endpoint,
+			Code:          testCode,
+			Fingerprint:   "sha256:" + strings.Repeat("ab", 32),
+			ProtocolMajor: 1,
+		}
+		if _, err := FormatPairLink(payload); err == nil {
+			t.Errorf("FormatPairLink accepted plain HTTP endpoint %q", endpoint)
+		}
+		link := "artemis://pair?version=1&endpoint=" + url.QueryEscape(endpoint) +
+			"&code=" + testCode + "&fingerprint=sha256%3A" + strings.Repeat("ab", 32) + "&protocol=1"
+		if _, err := ParsePairLink(link); !errors.Is(err, ErrPairLinkInvalid) {
+			t.Errorf("ParsePairLink accepted plain HTTP endpoint %q: %v", endpoint, err)
+		}
 	}
 }
 

@@ -3,7 +3,6 @@ package protocol
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"regexp"
 	"sort"
@@ -33,8 +32,9 @@ var pairingCodePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 type PairingPayload struct {
 	// Version is the payload format version.
 	Version int
-	// Endpoint is the HTTPS base URL of the server, or plain HTTP only when
-	// the host is loopback.
+	// Endpoint is the HTTPS base URL of the server. There is no plain-HTTP
+	// endpoint: the server always speaks TLS, so the pinned fingerprint the
+	// payload carries can only refer to an https listener.
 	Endpoint string
 	// Code is the single-use pairing code.
 	Code string
@@ -84,7 +84,7 @@ var ErrPairLinkInvalid = errors.New("protocol: invalid artemis://pair link")
 
 // ParsePairLink parses and validates an artemis://pair link strictly: the
 // fixed head, exactly the five documented fields in canonical form, an
-// endpoint that is HTTPS anywhere or loopback HTTP, a canonical sha256:
+// HTTPS-only endpoint with an explicit port, a canonical sha256:
 // fingerprint, a 32-byte code, and a positive protocol major. Anything else
 // fails before the caller touches the network.
 func ParsePairLink(link string) (PairingPayload, error) {
@@ -146,9 +146,11 @@ func ParsePairLink(link string) (PairingPayload, error) {
 	return payload, nil
 }
 
-// parsePairEndpoint validates the endpoint field: HTTPS anywhere, or plain
-// HTTP only for loopback hosts — the server always speaks TLS, so a remote
-// plain-HTTP endpoint can only be an attacker.
+// parsePairEndpoint validates the endpoint field: HTTPS everywhere. The
+// server always speaks TLS (pinned, TLS 1.3 minimum), so a plain-HTTP
+// endpoint can only name a listener the pinned fingerprint cannot refer to —
+// accepting one would pair a client to a connection its pin protects nothing
+// on.
 func parsePairEndpoint(raw string) (string, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil {
@@ -160,37 +162,14 @@ func parsePairEndpoint(raw string) (string, error) {
 	if parsed.Path != "" && parsed.Path != "/" {
 		return "", fmt.Errorf("%w: endpoint must not carry a path", ErrPairLinkInvalid)
 	}
-	host := parsed.Hostname()
-	if host == "" {
+	if parsed.Hostname() == "" {
 		return "", fmt.Errorf("%w: endpoint has no host", ErrPairLinkInvalid)
 	}
-	switch parsed.Scheme {
-	case "https":
-		if parsed.Port() == "" {
-			return "", fmt.Errorf("%w: endpoint has no port", ErrPairLinkInvalid)
-		}
-	case "http":
-		if !isLoopbackHost(host) {
-			return "", fmt.Errorf("%w: plain HTTP is allowed only on loopback", ErrPairLinkInvalid)
-		}
-	default:
+	if parsed.Scheme != "https" {
 		return "", fmt.Errorf("%w: endpoint scheme must be https", ErrPairLinkInvalid)
 	}
+	if parsed.Port() == "" {
+		return "", fmt.Errorf("%w: endpoint has no port", ErrPairLinkInvalid)
+	}
 	return raw, nil
-}
-
-// isLoopbackHost reports whether host addresses this machine. Literal IPv6
-// zone identifiers are rejected: a scoped address is not a stable endpoint.
-func isLoopbackHost(host string) bool {
-	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
-		if i := strings.Index(host, "%"); i >= 0 {
-			return false
-		}
-	}
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
