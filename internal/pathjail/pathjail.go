@@ -314,6 +314,50 @@ func (t *Target) ReadDir() ([]DirEntry, error) {
 // ErrNotDirectory reports a directory listing of a non-directory.
 var ErrNotDirectory = errors.New("pathjail: not a directory")
 
+// Document resolves a path for a configuration, instruction, or skill
+// document read that happens outside any session's jail. It runs the same
+// resolution the jail does — local-name validation and full symlink
+// resolution — and hands back a Target whose Open reads the resolved file
+// through an os.Root opened at its canonical parent, so a link swapped in
+// after the check cannot leave the directory the path resolved into. The
+// caller classifies the canonical path before opening it; for a document
+// that reaches model context that includes the sensitive-file check.
+func Document(requested string) (*Target, error) {
+	if err := validateRequested(requested); err != nil {
+		return nil, err
+	}
+	expanded, err := expandHome(requested)
+	if err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(expanded) {
+		absolute, err := filepath.Abs(expanded)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		expanded = absolute
+	}
+	expanded = filepath.Clean(expanded)
+	canonical, exists, info, err := canonicalize(expanded)
+	if err != nil {
+		return nil, err
+	}
+	target := &Target{Canonical: canonical, Exists: exists}
+	if info != nil {
+		target.IsDir = info.IsDir()
+	}
+	if exists && target.IsDir {
+		// The approved boundary for a directory is the directory itself.
+		target.RootPath = canonical
+		target.Relative = "."
+	} else {
+		// The approved boundary for a file is its containing directory.
+		target.RootPath = filepath.Dir(canonical)
+		target.Relative = filepath.Base(canonical)
+	}
+	return target, nil
+}
+
 // Sibling returns the target of name inside the same directory as t.
 func (t *Target) Sibling(name string) (*Target, error) {
 	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {

@@ -2,6 +2,7 @@ package pathjail_test
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -374,4 +375,55 @@ func swapCase(s string) string {
 		}
 	}
 	return string(out)
+}
+
+func TestDocumentResolvesSymlinksAndOpensThroughTheBoundary(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir for %s: %v", path, err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	write(filepath.Join(root, "notes.md"), "NOTES")
+	linked := filepath.Join(root, "linked.md")
+	if err := os.Symlink(filepath.Join(root, "notes.md"), linked); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	target, err := pathjail.Document(linked)
+	if err != nil {
+		t.Fatalf("Document: %v", err)
+	}
+	if !target.Exists {
+		t.Error("target is missing, want the resolved file")
+	}
+	if got, want := target.Canonical, canonicalPath(t, filepath.Join(root, "notes.md")); got != want {
+		t.Errorf("canonical = %q, want %q", got, want)
+	}
+	file, _, err := target.Open()
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(file)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(data) != "NOTES" {
+		t.Errorf("content = %q, want NOTES", data)
+	}
+}
+
+func TestDocumentRefusesNonLocalNames(t *testing.T) {
+	t.Parallel()
+
+	if _, err := pathjail.Document("bad\x00path"); err == nil {
+		t.Error("Document accepted a NUL byte, want an error")
+	}
 }

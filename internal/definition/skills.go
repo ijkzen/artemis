@@ -13,7 +13,10 @@ import (
 // loadSkill reads one skill file. A SKILL.md directory contributes its
 // supporting files; a flat Markdown file does not.
 func loadSkill(def config.Definition) (Skill, *defFailure) {
-	data, err := os.ReadFile(def.Path)
+	data, sensitive, err := readDefinition(def.Path)
+	if sensitive {
+		return Skill{}, unreadable("skill definition resolves to a sensitive file")
+	}
 	if err != nil {
 		return Skill{}, unreadable("skill definition could not be read")
 	}

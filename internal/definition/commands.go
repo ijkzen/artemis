@@ -1,7 +1,6 @@
 package definition
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -11,7 +10,10 @@ import (
 // loadCommand reads one command definition file. A Markdown command's body is
 // its template; a JSONC command carries a "template" field.
 func loadCommand(def config.Definition) (Command, *defFailure) {
-	data, err := os.ReadFile(def.Path)
+	data, sensitive, err := readDefinition(def.Path)
+	if sensitive {
+		return Command{}, unreadable("command definition resolves to a sensitive file")
+	}
 	if err != nil {
 		return Command{}, unreadable("command definition could not be read")
 	}

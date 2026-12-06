@@ -1,7 +1,6 @@
 package definition
 
 import (
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -26,7 +25,10 @@ func invalid(message string) *defFailure {
 
 // loadAgent reads one agent definition file.
 func loadAgent(def config.Definition) (Agent, *defFailure) {
-	data, err := os.ReadFile(def.Path)
+	data, sensitive, err := readDefinition(def.Path)
+	if sensitive {
+		return Agent{}, unreadable("agent definition resolves to a sensitive file")
+	}
 	if err != nil {
 		return Agent{}, unreadable("agent definition could not be read")
 	}

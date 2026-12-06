@@ -328,3 +328,69 @@ func TestWorktreeSessionOutsideRootReadsOnlyTheSessionDirectory(t *testing.T) {
 		t.Errorf("prefix = %q, want the worktree instructions", prefix.Text)
 	}
 }
+
+func TestSymlinkedInstructionIntoASensitiveFileIsRefused(t *testing.T) {
+	t.Parallel()
+
+	home, configHome, root, session := newTree(t)
+	secret := filepath.Join(home, ".ssh", "id_ed25519")
+	writeFile(t, secret, "SECRET KEY MATERIAL")
+	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := os.Symlink(secret, filepath.Join(root, "docs", "api.md")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	prefix := instruction.Build(context.Background(), instruction.Options{
+		Home:         home,
+		ConfigHome:   configHome,
+		Root:         root,
+		SessionDir:   session,
+		Instructions: []string{"docs/*.md"},
+	})
+	if strings.Contains(prefix.Text, "SECRET KEY MATERIAL") {
+		t.Errorf("prefix = %q, want the symlinked secret kept out of the context", prefix.Text)
+	}
+	if len(prefix.Diagnostics) != 2 {
+		t.Fatalf("diagnostics = %+v, want one for the workspace file and one for the glob match", prefix.Diagnostics)
+	}
+	for _, diagnostic := range prefix.Diagnostics {
+		if diagnostic.Code != instruction.CodeInstructionUnavailable {
+			t.Errorf("diagnostic code = %q, want %q", diagnostic.Code, instruction.CodeInstructionUnavailable)
+		}
+		if !strings.Contains(diagnostic.Message, "sensitive") {
+			t.Errorf("diagnostic message = %q, want the sensitive-file reason", diagnostic.Message)
+		}
+	}
+}
+
+func TestSymlinkedInstructionToAPlainFileStillLoads(t *testing.T) {
+	t.Parallel()
+
+	home, configHome, root, session := newTree(t)
+	writeFile(t, filepath.Join(home, "team.md"), "TEAM_RULES")
+	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "team.md"), filepath.Join(root, "docs", "team.md")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	prefix := instruction.Build(context.Background(), instruction.Options{
+		Home:         home,
+		ConfigHome:   configHome,
+		Root:         root,
+		SessionDir:   session,
+		Instructions: []string{"docs/team.md"},
+	})
+	if !strings.Contains(prefix.Text, "TEAM_RULES") {
+		t.Errorf("prefix = %q, want the symlinked plain file still read", prefix.Text)
+	}
+	if len(prefix.Diagnostics) != 0 {
+		t.Errorf("diagnostics = %+v, want none", prefix.Diagnostics)
+	}
+}

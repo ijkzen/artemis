@@ -16,7 +16,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -25,6 +27,7 @@ import (
 	"time"
 
 	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
 )
 
@@ -198,6 +201,36 @@ func Build(ctx context.Context, opts Options) *Prefix {
 	return prefix
 }
 
+// errSensitive reports that a resolved instruction path names a credential
+// file. The lexical check catches a sensitive name as written; this one
+// catches a symlink that resolves into one.
+var errSensitive = errors.New("instruction: path resolves to a sensitive file")
+
+// readDocument resolves path through the path jail and reads it. A target
+// whose canonical path names a sensitive file is refused, so a repository
+// cannot route a secret into the prefix through a symlink.
+func readDocument(path string) ([]byte, error) {
+	target, err := pathjail.Document(path)
+	if err != nil {
+		return nil, err
+	}
+	if permission.SensitivePath(target.Canonical) {
+		return nil, errSensitive
+	}
+	return readTarget(target)
+}
+
+// readTarget opens a resolved target through its jail boundary and returns
+// the file's bytes.
+func readTarget(target *pathjail.Target) ([]byte, error) {
+	file, _, err := target.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	return io.ReadAll(file)
+}
+
 // readInstruction reads one instruction file, reporting a diagnostic when it
 // cannot be read or names a sensitive file.
 func readInstruction(prefix *Prefix, path string) string {
@@ -205,8 +238,12 @@ func readInstruction(prefix *Prefix, path string) string {
 		prefix.diagnostic(path, "instruction file names a sensitive file")
 		return ""
 	}
-	data, err := os.ReadFile(path)
+	data, err := readDocument(path)
 	if err != nil {
+		if errors.Is(err, errSensitive) {
+			prefix.diagnostic(path, "instruction file resolves to a sensitive file")
+			return ""
+		}
 		prefix.diagnostic(path, "instruction file could not be read")
 		return ""
 	}
@@ -261,16 +298,16 @@ func loadConfigured(ctx context.Context, opts Options, item string, prefix *Pref
 	}
 	var bodies []string
 	for _, match := range matches {
-		info, err := os.Stat(match)
-		if err != nil || info.IsDir() {
+		target, err := pathjail.Document(match)
+		if err != nil || !target.Exists || target.IsDir {
 			prefix.diagnostic(match, "instruction path is not a file")
 			continue
 		}
-		if permission.SensitivePath(match) {
+		if permission.SensitivePath(match) || permission.SensitivePath(target.Canonical) {
 			prefix.diagnostic(match, "instruction file names a sensitive file")
 			continue
 		}
-		data, err := os.ReadFile(match)
+		data, err := readTarget(target)
 		if err != nil {
 			prefix.diagnostic(match, "instruction file could not be read")
 			continue

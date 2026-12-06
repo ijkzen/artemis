@@ -10,12 +10,12 @@ package definition
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
 )
 
@@ -429,18 +429,25 @@ func (s *Set) loadConfiguredSkill(ctx context.Context, item string, opts Options
 		return
 	}
 	for _, match := range matches {
-		if permission.SensitivePath(match) {
-			s.unavailable("skills", match, "skill path names a sensitive file")
-			continue
-		}
-		info, err := os.Stat(match)
+		target, err := pathjail.Document(match)
 		if err != nil {
 			s.unavailable("skills", match, "skill path could not be read")
 			continue
 		}
-		if info.IsDir() {
+		// The lexical check catches a sensitive name as written; the canonical
+		// check catches a symlink that resolves into one.
+		if permission.SensitivePath(match) || permission.SensitivePath(target.Canonical) {
+			s.unavailable("skills", match, "skill path names a sensitive file")
+			continue
+		}
+		if !target.Exists {
+			s.unavailable("skills", match, "skill path could not be read")
+			continue
+		}
+		if target.IsDir {
 			skillFile := filepath.Join(match, "SKILL.md")
-			if _, err := os.Stat(skillFile); err != nil {
+			fileTarget, err := pathjail.Document(skillFile)
+			if err != nil || !fileTarget.Exists || fileTarget.IsDir {
 				s.unavailable("skills", match, "skill directory has no SKILL.md")
 				continue
 			}

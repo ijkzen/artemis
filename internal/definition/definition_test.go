@@ -401,6 +401,51 @@ func TestDisabledRemovesAConfiguredSkill(t *testing.T) {
 	}
 }
 
+func TestDefinitionSymlinksIntoSensitiveFilesAreRefused(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	secret := filepath.Join(home, ".env")
+	writeFile(t, secret, "SECRET=value")
+	if err := os.MkdirAll(filepath.Join(dir, "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(dir, "agents", "helper.md")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := os.Symlink(secret, filepath.Join(dir, "skills", "leak.md")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	set := definition.Load(context.Background(), definition.Options{
+		Root:     dir,
+		Settings: config.Settings{Skills: []string{"skills/*"}},
+		Definitions: []config.Definition{
+			definitionFor(t, filepath.Join(dir, "agents", "helper.md"), config.DefinitionAgent, "helper", config.ScopeProject),
+		},
+	})
+	if _, ok := set.Agents["helper"]; ok {
+		t.Error("symlinked agent was loaded, want it dropped")
+	}
+	if _, ok := set.Skills["leak"]; ok {
+		t.Error("symlinked skill was loaded, want it dropped")
+	}
+	if !strings.Contains(strings.Join(diagnosticMessages(set.Diagnostics), " "), "sensitive") {
+		t.Errorf("diagnostics = %+v, want a sensitive-file reason", set.Diagnostics)
+	}
+}
+
+func diagnosticMessages(diagnostics []config.Diagnostic) []string {
+	out := make([]string, 0, len(diagnostics))
+	for _, diagnostic := range diagnostics {
+		out = append(out, diagnostic.Message)
+	}
+	return out
+}
+
 func TestProjectAgentAllowRulesAreDroppedWithADiagnostic(t *testing.T) {
 	t.Parallel()
 
