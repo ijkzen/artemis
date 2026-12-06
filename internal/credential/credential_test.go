@@ -554,3 +554,74 @@ func (f *fakeKeychain) snapshot() map[string]string {
 	}
 	return out
 }
+
+// TestFileStoreEnumeratesKnownKeysOnOpen proves a fresh store over an existing
+// age file reports its keys in Known before any first use, so a restarted
+// server sees stored credentials immediately. A keychain cannot enumerate; its
+// index keeps filling on use.
+func TestFileStoreEnumeratesKnownKeysOnOpen(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "credentials.age")
+	passphraseFile := writePassphraseFile(t, testPassphrase)
+	open := func() *credential.Store {
+		t.Helper()
+		store, err := credential.New(context.Background(), credential.Options{
+			Path:             path,
+			Mode:             credential.ModeFile,
+			PassphraseEnv:    testPassphraseEnv,
+			PassphraseFile:   passphraseFile,
+			ScryptWorkFactor: 10,
+		})
+		if err != nil {
+			t.Fatalf("credential.New: %v", err)
+		}
+		return store
+	}
+
+	first := open()
+	providerKey := mustKey(t, "providers", "anthropic")
+	mcpKey := mustKey(t, "mcp", "github")
+	if err := first.Set(context.Background(), providerKey, secret.New(canary)); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if err := first.Set(context.Background(), mcpKey, secret.New(otherCanary)); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	second := open()
+	if got := second.Known(credential.ScopeProviders); len(got) != 1 || got[0] != "anthropic" {
+		t.Errorf("Known(providers) = %q, want [anthropic]", got)
+	}
+	if got := second.Known(credential.ScopeMCP); len(got) != 1 || got[0] != "github" {
+		t.Errorf("Known(mcp) = %q, want [github]", got)
+	}
+
+	if err := second.Delete(context.Background(), providerKey); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	third := open()
+	if got := third.Known(credential.ScopeProviders); len(got) != 0 {
+		t.Errorf("Known(providers) after delete = %q, want none", got)
+	}
+	if got := third.Known(credential.ScopeMCP); len(got) != 1 || got[0] != "github" {
+		t.Errorf("Known(mcp) after delete = %q, want [github]", got)
+	}
+
+	keychainStore, err := credential.New(context.Background(), credential.Options{
+		Mode:     credential.ModeKeychain,
+		Keychain: newFakeKeychain(),
+	})
+	if err != nil {
+		t.Fatalf("keychain New: %v", err)
+	}
+	if got := keychainStore.Known(credential.ScopeProviders); len(got) != 0 {
+		t.Errorf("keychain Known before use = %q, want none", got)
+	}
+	if err := keychainStore.Set(context.Background(), providerKey, secret.New(canary)); err != nil {
+		t.Fatalf("keychain Set: %v", err)
+	}
+	if got := keychainStore.Known(credential.ScopeProviders); len(got) != 1 || got[0] != "anthropic" {
+		t.Errorf("keychain Known after Set = %q, want [anthropic]", got)
+	}
+}

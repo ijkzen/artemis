@@ -77,6 +77,25 @@ func (f *fileBackend) Delete(_ context.Context, name string) error {
 	return f.save(items)
 }
 
+// Names implements enumerator. It decrypts the vault once and lists every
+// non-empty credential name; the values themselves are never returned.
+func (f *fileBackend) Names(_ context.Context) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	items, err := f.load()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(items))
+	for name, value := range items {
+		if value == "" {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
 // load decrypts the file. A missing file is an empty store; a file that cannot
 // be decrypted is unavailable rather than silently empty.
 func (f *fileBackend) load() (map[string]string, error) {

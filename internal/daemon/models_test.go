@@ -18,6 +18,7 @@ import (
 	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/daemon"
 	"github.com/ijkzen/artemis/internal/provider/registry"
+	"github.com/ijkzen/artemis/internal/secret"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -320,4 +321,65 @@ func findModelInList(list modelListBody, id string) (modelSummaryBody, bool) {
 		}
 	}
 	return modelSummaryBody{}, false
+}
+
+// TestStoredCredentialSurvivesARestart proves a catalog provider whose only
+// credential is in the store is available immediately after a restart, before
+// any explicit selection probes the key: the file backend enumerates its keys
+// when it opens.
+func TestStoredCredentialSurvivesARestart(t *testing.T) {
+	t.Setenv("ARTEMIS_TEST_CREDENTIAL_PASS", "test-passphrase")
+
+	path := filepath.Join(t.TempDir(), "credentials.age")
+	open := func() *credential.Store {
+		t.Helper()
+		store, err := credential.New(context.Background(), credential.Options{
+			Mode:             credential.ModeFile,
+			Path:             path,
+			PassphraseEnv:    "ARTEMIS_TEST_CREDENTIAL_PASS",
+			ScryptWorkFactor: 10,
+		})
+		if err != nil {
+			t.Fatalf("credential.New: %v", err)
+		}
+		return store
+	}
+
+	// The previous run stored the key without any configuration entry.
+	previous := open()
+	key, err := credential.NewKey(string(credential.ScopeProviders), "anthropic")
+	if err != nil {
+		t.Fatalf("NewKey: %v", err)
+	}
+	if err := previous.Set(context.Background(), key, secret.New("sk-stored-anthropic")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	// A fresh store over the same file is the restarted daemon's store.
+	restarted := open()
+	srv := startTestServer(t, daemon.Options{
+		StateDir:    t.TempDir(),
+		Listen:      "127.0.0.1:0",
+		Credentials: restarted,
+	})
+	client := testClient(t)
+	token := srv.LocalToken()
+	response, body := doJSON(t, client, http.MethodGet, srv.Endpoint()+"/api/v1/models", token)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET models status = %d, body = %s", response.StatusCode, body)
+	}
+	if strings.Contains(string(body), "sk-stored-anthropic") {
+		t.Fatalf("models leaked the stored credential: %s", body)
+	}
+	var list modelListBody
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode models: %v", err)
+	}
+	model, ok := findModelInList(list, "anthropic/claude-sonnet-5")
+	if !ok {
+		t.Fatal("the catalog lost a provider whose credential was stored before the restart")
+	}
+	if !model.Available {
+		t.Errorf("anthropic model is unavailable after restart: %s", model.Reason)
+	}
 }

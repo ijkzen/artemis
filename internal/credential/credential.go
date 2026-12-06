@@ -158,6 +158,12 @@ type Backend interface {
 	Delete(ctx context.Context, name string) error
 }
 
+// enumerator is implemented by backends that can list every stored key. The
+// OS keychains cannot enumerate their items; the encrypted file can.
+type enumerator interface {
+	Names(ctx context.Context) ([]string, error)
+}
+
 // New opens a store. ModeAuto uses the keychain when it is available and falls
 // back to the age file only when a passphrase source is configured. A store
 // that cannot work returns ErrUnavailable; it never degrades to plaintext.
@@ -172,27 +178,34 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		keychain = platformKeychain()
 	}
 
+	var store *Store
+	var err error
 	switch opts.Mode {
 	case ModeKeychain:
 		if err := keychain.Available(ctx); err != nil {
 			return nil, err
 		}
-		return ready(&keychainBackend{keychain: keychain}, BackendKeychain, logger), nil
+		store = ready(&keychainBackend{keychain: keychain}, BackendKeychain, logger)
 	case ModeFile:
-		return fileStore(opts, logger)
+		store, err = fileStore(opts, logger)
+		if err != nil {
+			return nil, err
+		}
 	case ModeAuto:
 		keychainErr := keychain.Available(ctx)
 		if keychainErr == nil {
-			return ready(&keychainBackend{keychain: keychain}, BackendKeychain, logger), nil
+			store = ready(&keychainBackend{keychain: keychain}, BackendKeychain, logger)
+			break
 		}
-		store, err := fileStore(opts, logger)
-		if err == nil {
-			return store, nil
+		store, err = fileStore(opts, logger)
+		if err != nil {
+			return nil, fmt.Errorf("%w: keychain: %v; file: %v", ErrUnavailable, keychainErr, err)
 		}
-		return nil, fmt.Errorf("%w: keychain: %v; file: %v", ErrUnavailable, keychainErr, err)
 	default:
 		return nil, fmt.Errorf("%w: unknown store mode %q", ErrUnavailable, opts.Mode)
 	}
+	primeKnown(ctx, store, logger)
+	return store, nil
 }
 
 // ready builds a store and records the selected backend. The log line names
@@ -202,6 +215,32 @@ func ready(backend Backend, name string, logger *slog.Logger) *Store {
 		logger.Debug("credential store ready", "backend", name)
 	}
 	return &Store{backend: backend, name: name, known: map[Scope]map[string]bool{}}
+}
+
+// primeKnown fills the in-memory known index from a backend that can
+// enumerate, so a restarted server sees stored credentials before any first
+// use. A keychain cannot enumerate; its index keeps filling on use.
+func primeKnown(ctx context.Context, store *Store, logger *slog.Logger) {
+	lister, ok := store.backend.(enumerator)
+	if !ok {
+		return
+	}
+	names, err := lister.Names(ctx)
+	if err != nil {
+		logger.Debug("credential: store enumeration failed; known credentials fill on use", "error", err)
+		return
+	}
+	for _, name := range names {
+		scopeName, id, found := strings.Cut(name, "/")
+		if !found {
+			continue
+		}
+		key, err := NewKey(scopeName, id)
+		if err != nil {
+			continue
+		}
+		store.mark(key.scope, key.id)
+	}
 }
 
 func fileStore(opts Options, logger *slog.Logger) (*Store, error) {
@@ -327,8 +366,10 @@ func (s *Store) Delete(ctx context.Context, key Key) error {
 }
 
 // Known returns the provider or MCP IDs this process has stored, read, or
-// written. It is an in-memory index for availability checks; the backends do
-// not support enumeration. The result is sorted.
+// written, plus the keys a file-backed store enumerated when it opened. It is
+// an in-memory index for availability checks; the keychain backends do not
+// support enumeration, so a keychain index fills on use. The result is
+// sorted.
 func (s *Store) Known(scope Scope) []string {
 	if s == nil {
 		return nil
