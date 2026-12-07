@@ -263,6 +263,12 @@ func encodeDeletePTYResponse(response *DeletePTYNoContent, w http.ResponseWriter
 	return nil
 }
 
+func encodeDeleteProviderDocumentResponse(response *DeleteProviderDocumentNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
 func encodeDeleteSavedRuleResponse(response *DeleteSavedRuleNoContent, w http.ResponseWriter, span trace.Span) error {
 	w.WriteHeader(204)
 
@@ -862,6 +868,19 @@ func encodeGetPTYResponse(response *PTY, w http.ResponseWriter, span trace.Span)
 	return nil
 }
 
+func encodeGetProviderDocumentResponse(response *ProviderDocument, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodeGetSessionResponse(response *Session, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
@@ -1200,6 +1219,19 @@ func encodePatchConfigResponse(response *ConfigRevision, w http.ResponseWriter, 
 
 func encodePutCredentialResponse(response *PutCredentialNoContent, w http.ResponseWriter, span trace.Span) error {
 	w.WriteHeader(204)
+
+	return nil
+}
+
+func encodePutProviderDocumentResponse(response *ProviderDocument, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
 
 	return nil
 }

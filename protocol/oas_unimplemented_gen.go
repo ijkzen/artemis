@@ -283,6 +283,19 @@ func (UnimplementedHandler) DeletePTY(ctx context.Context, params DeletePTYParam
 	return ht.ErrNotImplemented
 }
 
+// DeleteProviderDocument implements deleteProviderDocument operation.
+//
+// Removes the provider's configuration entry, with the revision the editor read as `baseRevision`. A
+// catalog provider — one whose entry is the catalog defaults — has nothing to remove; the delete
+// is its reset and answers the unchanged revision. The provider the default model reference resolves
+// through is refused. Errors: `409 provider_conflict`, `409 provider_managed`, `409 provider_default`,
+// `404 provider_not_found` when the ID names neither a configured nor a catalog provider.
+//
+// DELETE /api/v1/providers/{id}
+func (UnimplementedHandler) DeleteProviderDocument(ctx context.Context, params DeleteProviderDocumentParams) error {
+	return ht.ErrNotImplemented
+}
+
 // DeleteSavedRule implements deleteSavedRule operation.
 //
 // Deleting a saved rule is how it is revoked. Errors: `404 saved_rule_not_found`.
@@ -461,6 +474,19 @@ func (UnimplementedHandler) GetMeta(ctx context.Context) (r *Meta, _ error) {
 //
 // GET /api/v1/workspaces/{id}/ptys/{ptyID}
 func (UnimplementedHandler) GetPTY(ctx context.Context, params GetPTYParams) (r *PTY, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// GetProviderDocument implements getProviderDocument operation.
+//
+// Returns the redacted provider the settings editor opens: the configured global declaration, or the
+// catalog defaults when no configuration entry exists. The document carries the revision the editor
+// writes against and where the entry came from. Credential values, header values, request overlays,
+// TLS material, and proxies are never returned. Errors: `404 provider_not_found` when the ID names
+// neither a configured nor a catalog provider.
+//
+// GET /api/v1/providers/{id}
+func (UnimplementedHandler) GetProviderDocument(ctx context.Context, params GetProviderDocumentParams) (r *ProviderDocument, _ error) {
 	return r, ht.ErrNotImplemented
 }
 
@@ -750,6 +776,23 @@ func (UnimplementedHandler) PatchConfig(ctx context.Context, req *ConfigPatch) (
 // PUT /api/v1/credentials/{scope}/{id}
 func (UnimplementedHandler) PutCredential(ctx context.Context, req *CredentialWriteRequest, params PutCredentialParams) error {
 	return ht.ErrNotImplemented
+}
+
+// PutProviderDocument implements putProviderDocument operation.
+//
+// Writes the editor's fields of one provider into the highest-precedence global configuration
+// document, preserving the JSONC comments around them. The write is structured: name, protocol, base
+// URL, credential source, and the disabled switch replace their keys; header values, request overlays,
+// TLS material, and proxies in the same entry are left exactly as they were. A literal credential
+// value is rejected — credentials travel only through the write-only credential endpoint.
+// `baseRevision` must be the revision the editor read; a stale one is refused. A provider a project
+// document declares is refused, as is a provider whose ID names neither a configured nor a catalog
+// entry. Errors: `400 invalid_body`, `400 provider_invalid`, `400 provider_credential`,
+// `409 provider_conflict`, `409 provider_managed`, `404 provider_not_found`.
+//
+// PUT /api/v1/providers/{id}
+func (UnimplementedHandler) PutProviderDocument(ctx context.Context, req *ProviderWrite, params PutProviderDocumentParams) (r *ProviderDocument, _ error) {
+	return r, ht.ErrNotImplemented
 }
 
 // ReadMCPResource implements readMCPResource operation.

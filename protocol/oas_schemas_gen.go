@@ -1583,6 +1583,9 @@ type DeleteMCPServerNoContent struct{}
 // DeletePTYNoContent is response for DeletePTY operation.
 type DeletePTYNoContent struct{}
 
+// DeleteProviderDocumentNoContent is response for DeleteProviderDocument operation.
+type DeleteProviderDocumentNoContent struct{}
+
 // DeleteSavedRuleNoContent is response for DeleteSavedRule operation.
 type DeleteSavedRuleNoContent struct{}
 
@@ -9109,6 +9112,206 @@ func (s *ProviderAuth) SetEnv(val []string) {
 	s.Env = val
 }
 
+// Ref: #/components/schemas/ProviderDetail
+type ProviderDetail struct {
+	Name OptString `json:"name"`
+	// The wire protocol, canonical: `openai-chat`, `openai-responses`, or `anthropic-messages`.
+	Protocol string             `json:"protocol"`
+	BaseURL  string             `json:"baseURL"`
+	Auth     ProviderDetailAuth `json:"auth"`
+	// The provider is removed from resolution while set.
+	Disabled bool `json:"disabled"`
+}
+
+// GetName returns the value of Name.
+func (s *ProviderDetail) GetName() OptString {
+	return s.Name
+}
+
+// GetProtocol returns the value of Protocol.
+func (s *ProviderDetail) GetProtocol() string {
+	return s.Protocol
+}
+
+// GetBaseURL returns the value of BaseURL.
+func (s *ProviderDetail) GetBaseURL() string {
+	return s.BaseURL
+}
+
+// GetAuth returns the value of Auth.
+func (s *ProviderDetail) GetAuth() ProviderDetailAuth {
+	return s.Auth
+}
+
+// GetDisabled returns the value of Disabled.
+func (s *ProviderDetail) GetDisabled() bool {
+	return s.Disabled
+}
+
+// SetName sets the value of Name.
+func (s *ProviderDetail) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetProtocol sets the value of Protocol.
+func (s *ProviderDetail) SetProtocol(val string) {
+	s.Protocol = val
+}
+
+// SetBaseURL sets the value of BaseURL.
+func (s *ProviderDetail) SetBaseURL(val string) {
+	s.BaseURL = val
+}
+
+// SetAuth sets the value of Auth.
+func (s *ProviderDetail) SetAuth(val ProviderDetailAuth) {
+	s.Auth = val
+}
+
+// SetDisabled sets the value of Disabled.
+func (s *ProviderDetail) SetDisabled(val bool) {
+	s.Disabled = val
+}
+
+type ProviderDetailAuth struct {
+	// The credential source: `none`, `env`, or `store`. A literal value is never accepted here.
+	Type string `json:"type"`
+	// Auth environment variable names; never values.
+	Env []string `json:"env"`
+}
+
+// GetType returns the value of Type.
+func (s *ProviderDetailAuth) GetType() string {
+	return s.Type
+}
+
+// GetEnv returns the value of Env.
+func (s *ProviderDetailAuth) GetEnv() []string {
+	return s.Env
+}
+
+// SetType sets the value of Type.
+func (s *ProviderDetailAuth) SetType(val string) {
+	s.Type = val
+}
+
+// SetEnv sets the value of Env.
+func (s *ProviderDetailAuth) SetEnv(val []string) {
+	s.Env = val
+}
+
+// Ref: #/components/schemas/ProviderDocument
+type ProviderDocument struct {
+	// The provider ID used in a `provider/model` reference.
+	ID string `json:"id"`
+	// The config revision the editor writes against.
+	Revision string `json:"revision"`
+	// Where the entry comes from.
+	Source ProviderDocumentSource `json:"source"`
+	// The ID names a catalog provider, whose defaults back the entry when no configuration exists.
+	Catalog  OptBool        `json:"catalog"`
+	Provider ProviderDetail `json:"provider"`
+}
+
+// GetID returns the value of ID.
+func (s *ProviderDocument) GetID() string {
+	return s.ID
+}
+
+// GetRevision returns the value of Revision.
+func (s *ProviderDocument) GetRevision() string {
+	return s.Revision
+}
+
+// GetSource returns the value of Source.
+func (s *ProviderDocument) GetSource() ProviderDocumentSource {
+	return s.Source
+}
+
+// GetCatalog returns the value of Catalog.
+func (s *ProviderDocument) GetCatalog() OptBool {
+	return s.Catalog
+}
+
+// GetProvider returns the value of Provider.
+func (s *ProviderDocument) GetProvider() ProviderDetail {
+	return s.Provider
+}
+
+// SetID sets the value of ID.
+func (s *ProviderDocument) SetID(val string) {
+	s.ID = val
+}
+
+// SetRevision sets the value of Revision.
+func (s *ProviderDocument) SetRevision(val string) {
+	s.Revision = val
+}
+
+// SetSource sets the value of Source.
+func (s *ProviderDocument) SetSource(val ProviderDocumentSource) {
+	s.Source = val
+}
+
+// SetCatalog sets the value of Catalog.
+func (s *ProviderDocument) SetCatalog(val OptBool) {
+	s.Catalog = val
+}
+
+// SetProvider sets the value of Provider.
+func (s *ProviderDocument) SetProvider(val ProviderDetail) {
+	s.Provider = val
+}
+
+// Where the entry comes from.
+type ProviderDocumentSource string
+
+const (
+	ProviderDocumentSourceConfigured ProviderDocumentSource = "configured"
+	ProviderDocumentSourceCatalog    ProviderDocumentSource = "catalog"
+	ProviderDocumentSourceProject    ProviderDocumentSource = "project"
+)
+
+// AllValues returns all ProviderDocumentSource values.
+func (ProviderDocumentSource) AllValues() []ProviderDocumentSource {
+	return []ProviderDocumentSource{
+		ProviderDocumentSourceConfigured,
+		ProviderDocumentSourceCatalog,
+		ProviderDocumentSourceProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProviderDocumentSource) MarshalText() ([]byte, error) {
+	switch s {
+	case ProviderDocumentSourceConfigured:
+		return []byte(s), nil
+	case ProviderDocumentSourceCatalog:
+		return []byte(s), nil
+	case ProviderDocumentSourceProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProviderDocumentSource) UnmarshalText(data []byte) error {
+	switch ProviderDocumentSource(data) {
+	case ProviderDocumentSourceConfigured:
+		*s = ProviderDocumentSourceConfigured
+		return nil
+	case ProviderDocumentSourceCatalog:
+		*s = ProviderDocumentSourceCatalog
+		return nil
+	case ProviderDocumentSourceProject:
+		*s = ProviderDocumentSourceProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/ProviderList
 type ProviderList struct {
 	Providers []ProviderSummary `json:"providers"`
@@ -9207,6 +9410,33 @@ func (s *ProviderSummary) SetReason(val OptString) {
 // SetAuth sets the value of Auth.
 func (s *ProviderSummary) SetAuth(val ProviderAuth) {
 	s.Auth = val
+}
+
+// Ref: #/components/schemas/ProviderWrite
+type ProviderWrite struct {
+	// The revision the editor read before the write.
+	BaseRevision string         `json:"baseRevision"`
+	Provider     ProviderDetail `json:"provider"`
+}
+
+// GetBaseRevision returns the value of BaseRevision.
+func (s *ProviderWrite) GetBaseRevision() string {
+	return s.BaseRevision
+}
+
+// GetProvider returns the value of Provider.
+func (s *ProviderWrite) GetProvider() ProviderDetail {
+	return s.Provider
+}
+
+// SetBaseRevision sets the value of BaseRevision.
+func (s *ProviderWrite) SetBaseRevision(val string) {
+	s.BaseRevision = val
+}
+
+// SetProvider sets the value of Provider.
+func (s *ProviderWrite) SetProvider(val ProviderDetail) {
+	s.Provider = val
 }
 
 // PutCredentialNoContent is response for PutCredential operation.

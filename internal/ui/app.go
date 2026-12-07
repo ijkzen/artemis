@@ -28,6 +28,21 @@ func Run(managed ManagedConfig) error {
 	mygo.App.OnSecondInstance(func([]string, string) {
 		d.showWindow()
 	})
+	// The artemis://pair deep links: validated before any network call, and
+	// confirmed on a screen of their own before anything is stored.
+	mygo.App.OnOpenURL(func(link string) {
+		d.handleDeepLink(link)
+	})
+	// A notification's click opens the app and routes to the session the
+	// intent was about — even one from an earlier run.
+	mygo.App.OnNotificationClick(func(id string) {
+		intent, ok := intentOfID(id)
+		if !ok {
+			d.showWindow()
+			return
+		}
+		d.routeNotification(intent)
+	})
 	mygo.App.WhenReady(func() { d.startApp() })
 	return mygo.App.Run()
 }
@@ -44,6 +59,7 @@ func (d *Desktop) startApp() {
 	}
 	d.subscribe()
 	d.wireComposerSources()
+	d.watchAttention()
 	d.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:     "Artemis",
 		Width:     1280,
@@ -65,6 +81,14 @@ func (d *Desktop) startApp() {
 	})
 	d.applyMenu()
 	d.applyTray()
+	// A deep link that arrived before the window existed opens its screen
+	// now.
+	d.mu.Lock()
+	pending := d.pairConfirm != nil
+	d.mu.Unlock()
+	if pending {
+		d.openPairWindow()
+	}
 	mygo.App.OnActivate(func(bool) { d.showWindow() })
 	d.win.Show()
 }
@@ -129,7 +153,25 @@ func (d *Desktop) applyTray() {
 		log.Printf("ui: tray: %v", err)
 		return
 	}
-	_ = tray
+	d.mu.Lock()
+	d.tray = tray
+	d.mu.Unlock()
+}
+
+// setTrayWaiting mirrors what waits for the user in the tray's title: the
+// count of live attention intents, empty when nothing waits.
+func (d *Desktop) setTrayWaiting(count int) {
+	d.mu.Lock()
+	tray := d.tray
+	d.mu.Unlock()
+	if tray == nil {
+		return
+	}
+	if count > 0 {
+		tray.SetTitle(itoa(count))
+	} else {
+		tray.SetTitle("")
+	}
 }
 
 // requestQuit runs the quit path from the menu or tray.

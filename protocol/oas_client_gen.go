@@ -398,6 +398,16 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/workspaces/{id}/ptys/{ptyID}
 	DeletePTY(ctx context.Context, params DeletePTYParams) error
+	// DeleteProviderDocument invokes deleteProviderDocument operation.
+	//
+	// Removes the provider's configuration entry, with the revision the editor read as `baseRevision`. A
+	// catalog provider — one whose entry is the catalog defaults — has nothing to remove; the delete
+	// is its reset and answers the unchanged revision. The provider the default model reference resolves
+	// through is refused. Errors: `409 provider_conflict`, `409 provider_managed`, `409 provider_default`,
+	// `404 provider_not_found` when the ID names neither a configured nor a catalog provider.
+	//
+	// DELETE /api/v1/providers/{id}
+	DeleteProviderDocument(ctx context.Context, params DeleteProviderDocumentParams) error
 	// DeleteSavedRule invokes deleteSavedRule operation.
 	//
 	// Deleting a saved rule is how it is revoked. Errors: `404 saved_rule_not_found`.
@@ -534,6 +544,16 @@ type Invoker interface {
 	//
 	// GET /api/v1/workspaces/{id}/ptys/{ptyID}
 	GetPTY(ctx context.Context, params GetPTYParams) (*PTY, error)
+	// GetProviderDocument invokes getProviderDocument operation.
+	//
+	// Returns the redacted provider the settings editor opens: the configured global declaration, or the
+	// catalog defaults when no configuration entry exists. The document carries the revision the editor
+	// writes against and where the entry came from. Credential values, header values, request overlays,
+	// TLS material, and proxies are never returned. Errors: `404 provider_not_found` when the ID names
+	// neither a configured nor a catalog provider.
+	//
+	// GET /api/v1/providers/{id}
+	GetProviderDocument(ctx context.Context, params GetProviderDocumentParams) (*ProviderDocument, error)
 	// GetSession invokes getSession operation.
 	//
 	// Errors: `404 session_not_found`.
@@ -747,6 +767,20 @@ type Invoker interface {
 	//
 	// PUT /api/v1/credentials/{scope}/{id}
 	PutCredential(ctx context.Context, request *CredentialWriteRequest, params PutCredentialParams) error
+	// PutProviderDocument invokes putProviderDocument operation.
+	//
+	// Writes the editor's fields of one provider into the highest-precedence global configuration
+	// document, preserving the JSONC comments around them. The write is structured: name, protocol, base
+	// URL, credential source, and the disabled switch replace their keys; header values, request overlays,
+	// TLS material, and proxies in the same entry are left exactly as they were. A literal credential
+	// value is rejected — credentials travel only through the write-only credential endpoint.
+	// `baseRevision` must be the revision the editor read; a stale one is refused. A provider a project
+	// document declares is refused, as is a provider whose ID names neither a configured nor a catalog
+	// entry. Errors: `400 invalid_body`, `400 provider_invalid`, `400 provider_credential`,
+	// `409 provider_conflict`, `409 provider_managed`, `404 provider_not_found`.
+	//
+	// PUT /api/v1/providers/{id}
+	PutProviderDocument(ctx context.Context, request *ProviderWrite, params PutProviderDocumentParams) (*ProviderDocument, error)
 	// ReadMCPResource invokes readMCPResource operation.
 	//
 	// Reads one resource the server lists. Text up to 50 KiB is returned inline; larger or binary content
@@ -3028,6 +3062,126 @@ func (c *Client) sendDeletePTY(ctx context.Context, params DeletePTYParams) (res
 	return result, nil
 }
 
+// DeleteProviderDocument invokes deleteProviderDocument operation.
+//
+// Removes the provider's configuration entry, with the revision the editor read as `baseRevision`. A
+// catalog provider — one whose entry is the catalog defaults — has nothing to remove; the delete
+// is its reset and answers the unchanged revision. The provider the default model reference resolves
+// through is refused. Errors: `409 provider_conflict`, `409 provider_managed`, `409 provider_default`,
+// `404 provider_not_found` when the ID names neither a configured nor a catalog provider.
+//
+// DELETE /api/v1/providers/{id}
+func (c *Client) DeleteProviderDocument(ctx context.Context, params DeleteProviderDocumentParams) error {
+	_, err := c.sendDeleteProviderDocument(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteProviderDocument(ctx context.Context, params DeleteProviderDocumentParams) (res *DeleteProviderDocumentNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deleteProviderDocument"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/providers/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeleteProviderDocumentOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/api/v1/providers/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "baseRevision" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "baseRevision",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			return e.EncodeValue(conv.StringToString(params.BaseRevision))
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeleteProviderDocumentResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // DeleteSavedRule invokes deleteSavedRule operation.
 //
 // Deleting a saved rule is how it is revoked. Errors: `404 saved_rule_not_found`.
@@ -4719,6 +4873,108 @@ func (c *Client) sendGetPTY(ctx context.Context, params GetPTYParams) (res *PTY,
 
 	stage = "DecodeResponse"
 	result, err := decodeGetPTYResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetProviderDocument invokes getProviderDocument operation.
+//
+// Returns the redacted provider the settings editor opens: the configured global declaration, or the
+// catalog defaults when no configuration entry exists. The document carries the revision the editor
+// writes against and where the entry came from. Credential values, header values, request overlays,
+// TLS material, and proxies are never returned. Errors: `404 provider_not_found` when the ID names
+// neither a configured nor a catalog provider.
+//
+// GET /api/v1/providers/{id}
+func (c *Client) GetProviderDocument(ctx context.Context, params GetProviderDocumentParams) (*ProviderDocument, error) {
+	res, err := c.sendGetProviderDocument(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetProviderDocument(ctx context.Context, params GetProviderDocumentParams) (res *ProviderDocument, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getProviderDocument"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/providers/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetProviderDocumentOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/api/v1/providers/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetProviderDocumentResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -7612,6 +7868,115 @@ func (c *Client) sendPutCredential(ctx context.Context, request *CredentialWrite
 
 	stage = "DecodeResponse"
 	result, err := decodePutCredentialResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// PutProviderDocument invokes putProviderDocument operation.
+//
+// Writes the editor's fields of one provider into the highest-precedence global configuration
+// document, preserving the JSONC comments around them. The write is structured: name, protocol, base
+// URL, credential source, and the disabled switch replace their keys; header values, request overlays,
+// TLS material, and proxies in the same entry are left exactly as they were. A literal credential
+// value is rejected — credentials travel only through the write-only credential endpoint.
+// `baseRevision` must be the revision the editor read; a stale one is refused. A provider a project
+// document declares is refused, as is a provider whose ID names neither a configured nor a catalog
+// entry. Errors: `400 invalid_body`, `400 provider_invalid`, `400 provider_credential`,
+// `409 provider_conflict`, `409 provider_managed`, `404 provider_not_found`.
+//
+// PUT /api/v1/providers/{id}
+func (c *Client) PutProviderDocument(ctx context.Context, request *ProviderWrite, params PutProviderDocumentParams) (*ProviderDocument, error) {
+	res, err := c.sendPutProviderDocument(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendPutProviderDocument(ctx context.Context, request *ProviderWrite, params PutProviderDocumentParams) (res *ProviderDocument, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("putProviderDocument"),
+		semconv.HTTPRequestMethodKey.String("PUT"),
+		semconv.URLTemplateKey.String("/api/v1/providers/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, PutProviderDocumentOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/api/v1/providers/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PUT", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodePutProviderDocumentRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodePutProviderDocumentResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

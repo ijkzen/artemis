@@ -60,6 +60,16 @@ type wireServer struct {
 	commands     map[string]string
 	failCommands bool
 	failModels   bool
+	meta         string
+	pairClaim    string
+	pairClaims   int
+	routes       map[string]routeAnswer
+}
+
+// routeAnswer is one scripted response for a method and path.
+type routeAnswer struct {
+	status int
+	body   string
 }
 
 func newWireServer() *wireServer {
@@ -191,6 +201,37 @@ func (f *wireServer) setCommands(workspace, body string) {
 	f.commands[workspace] = body
 }
 
+// setRoute scripts one response for a method and path.
+func (f *wireServer) setRoute(method, path string, status int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.routes == nil {
+		f.routes = map[string]routeAnswer{}
+	}
+	f.routes[method+" "+path] = routeAnswer{status: status, body: body}
+}
+
+// setMeta scripts the /meta response, for the pairing probe.
+func (f *wireServer) setMeta(body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.meta = body
+}
+
+// setPairClaim scripts the pairing claim's response.
+func (f *wireServer) setPairClaim(body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pairClaim = body
+}
+
+// pairClaimCount reports how many claims reached the endpoint.
+func (f *wireServer) pairClaimCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pairClaims
+}
+
 // deleteHits reports how many DELETEs reached a path suffix.
 func (f *wireServer) deleteHits(suffix string) int {
 	f.mu.Lock()
@@ -244,8 +285,39 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.posts[pathSuffixOf(r.URL.Path)] = append(f.posts[pathSuffixOf(r.URL.Path)], string(data))
 		f.mu.Unlock()
 	}
+	if answer, ok := f.routes[r.Method+" "+r.URL.Path]; ok {
+		writeRawJSON(w, answer.status, answer.body)
+		return
+	}
 	switch {
 	case r.URL.Path == "/meta":
+		f.mu.Lock()
+		meta := f.meta
+		f.mu.Unlock()
+		if meta != "" {
+			writeRawJSON(w, http.StatusOK, meta)
+			return
+		}
+		writeRawJSON(w, http.StatusOK, fmt.Sprintf(
+			`{"protocolVersion":%q,"minClientVersion":%q,"eventSchemaVersion":1,`+
+				`"capabilities":["worktrees"],"serverVersion":"wire","fingerprint":%q}`,
+			"1.0.0", "0.1.0",
+			"sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"))
+	case r.URL.Path == "/api/v1/pair/claim" && r.Method == http.MethodPost:
+		data, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.posts[pathSuffixOf(r.URL.Path)] = append(f.posts[pathSuffixOf(r.URL.Path)], string(data))
+		f.pairClaims++
+		claim := f.pairClaim
+		f.mu.Unlock()
+		if claim == "" {
+			writeRawJSON(w, http.StatusOK, `{"device":{"id":"dev_0192f3a0-7b1c-7d2e-8f3a-123456789abc","name":"desktop","createdAt":1},
+				"token":"dev_token_pair","server":{"endpoint":"https://artemis.example.test","protocolVersion":"1.0.0",
+				"serverVersion":"1","fingerprint":"sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"},
+				"link":{"kind":"direct","endpoint":"https://artemis.example.test"}}`)
+			return
+		}
+		writeRawJSON(w, http.StatusOK, claim)
 		writeRawJSON(w, http.StatusOK, fmt.Sprintf(
 			`{"protocolVersion":%q,"minClientVersion":%q,"eventSchemaVersion":1,`+
 				`"capabilities":["worktrees"],"serverVersion":"wire","fingerprint":%q}`,

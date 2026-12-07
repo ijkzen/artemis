@@ -24,7 +24,7 @@ const (
 // and the right context panel. The app's own theme carries its accent on
 // the current appearance and follows the desktop's preferences.
 func (d *Desktop) view(c *ui.Context) {
-	c.SetTheme(ThemeFor(c.Theme().Dark).WithPreferences(c.Preferences()))
+	c.SetTheme(d.themeFor(c))
 	d.syncSessionView()
 	d.syncSheet()
 	d.syncPanel()
@@ -727,13 +727,4 @@ func (d *Desktop) selectServer(serverID string) {
 	d.clearPanel()
 	d.clearTerminals()
 	d.saveNavigation()
-}
-
-// openSettings shows the singleton Settings window.
-func (d *Desktop) openSettings() {
-	if d.settings != nil {
-		d.settings.Show()
-		return
-	}
-	d.settings = newSettingsWindow(d)
 }

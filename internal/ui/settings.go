@@ -1,42 +1,33 @@
 package ui
 
 import (
+	"context"
+	"encoding/json"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/version"
 )
 
-// newSettingsWindow builds the singleton Settings window: the shell's
-// settings categories with the managed server's live identity on the
-// General page and the registry's servers with an add form on the Servers
-// page. The remaining categories' full editors are the settings ticket's
-// scope.
-func newSettingsWindow(d *Desktop) *mygo.Window {
-	return mygo.NewWindow(mygo.WindowOptions{
-		Title:   "Artemis Settings",
-		Width:   720,
-		Height:  480,
-		Content: ui.View(d.settingsView),
-	})
-}
+// The Settings window. Eleven categories, each with its documented actions:
+// General, Notifications, Servers, Providers & Models, Agents, Commands,
+// Skills, Permissions, Config, MCP, and About & Updates. Agents, Commands,
+// and Skills are read-only; the data pages fetch once per server or
+// workspace and repaint when the workers land.
 
-// settingsCategories is the settings window's category list.
-var settingsCategories = []string{
-	"General",
-	"Notifications",
-	"Servers",
-	"Providers & Models",
-	"Agents",
-	"Commands",
-	"Skills",
-	"Permissions",
-	"Config",
-	"MCP",
-	"About & Updates",
+// settingsCategories is the settings window's category list, in the
+// documented order. The nav says each one in the language the app shows.
+var settingsCategories = []string{"general", "notifications", "servers", "providers", "agents",
+	"commands", "skills", "permissions", "config", "mcp", "about"}
+
+// settingsCategoryKey is a category's message key.
+func settingsCategoryKey(category string) string {
+	return "settings.cat." + category
 }
 
 // addServerForm is the Servers page's add form. Memory-only: nothing about
@@ -96,115 +87,613 @@ func (d *Desktop) submitAddServer() {
 	}()
 }
 
-// settingsView builds the Settings window's content, with the app's theme
-// like the main window's.
+// newSettingsWindow builds the singleton Settings window.
+func newSettingsWindow(d *Desktop) *mygo.Window {
+	return mygo.NewWindow(mygo.WindowOptions{
+		Title:   "Artemis Settings",
+		Width:   760,
+		Height:  560,
+		Content: ui.View(d.settingsView),
+	})
+}
+
+// openSettings shows the Settings window.
+func (d *Desktop) openSettings() {
+	if d.settings != nil {
+		d.settings.Show()
+		return
+	}
+	d.settings = newSettingsWindow(d)
+}
+
+// settingsView builds the Settings window's content, with the app's theme,
+// its appearance preference, and the desktop's accessibility preferences.
 func (d *Desktop) settingsView(c *ui.Context) {
-	c.SetTheme(ThemeFor(c.Theme().Dark).WithPreferences(c.Preferences()))
+	c.SetTheme(d.themeFor(c))
 	t := c.Theme()
 	ui.Row(c).Fill().Background(t.Background).Children(func() {
 		ui.Column(c.Key("settings-nav")).Width(200).FillHeight().Padding(12, 12).Gap(4).
+			Role(ui.RoleList).Label(msg(c, "settings.title", nil)).
 			BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
-			ui.Text(c, "Settings").Bold()
+			ui.Text(c, msg(c, "settings.title", nil)).Bold()
 			for i, category := range settingsCategories {
 				i, category := i, category
-				button := ui.Button(c, category).Justify(ui.Start)
+				button := ui.Button(c, msg(c, settingsCategoryKey(category), nil)).Justify(ui.Start).
+					Role(ui.RoleTab)
 				if d.settingsNav == i {
 					button.Background(t.SurfacePressed)
 				}
 				if button.Clicked() {
 					d.settingsNav = i
+					// A page re-entry refetches its data: the marks go off,
+					// so the next build starts the workers again. A failed
+					// fetch keeps its error until then, and no page refetches
+					// itself every frame.
+					d.refetchSettingsPage(i)
 				}
 			}
 		})
-		ui.Column(c).Grow(1).Padding(16, 20).Gap(8).Children(func() {
-			switch d.settingsNav {
-			case 0:
-				d.generalSettings(c)
-			case 2:
-				d.serversSettings(c)
-			default:
-				ui.Text(c, settingsCategories[d.settingsNav]).Bold().Role(ui.RoleHeading).Level(2)
-				ui.Text(c, "This category's editors are the settings ticket's scope.").
-					TextColor(t.TextMuted)
-			}
+		ui.Column(c).Grow(1).Padding(16, 20).Gap(10).Children(func() {
+			ui.Scroll(c).Grow(1).Children(func() {
+				ui.Column(c).Gap(10).Children(func() {
+					switch d.settingsNav {
+					case 0:
+						d.generalSettings(c)
+					case 1:
+						d.notificationsSettings(c)
+					case 2:
+						d.serversSettings(c)
+					case 3:
+						d.providersSettings(c)
+					case 4:
+						d.readonlySettings(c, readonlyAgents)
+					case 5:
+						d.readonlySettings(c, readonlyCommands)
+					case 6:
+						d.readonlySettings(c, readonlySkills)
+					case 7:
+						d.permissionsSettings(c)
+					case 8:
+						d.configSettings(c)
+					case 9:
+						d.mcpSettings(c)
+					case 10:
+						d.aboutSettings(c)
+					}
+				})
+			})
 		})
 	})
 }
 
-// generalSettings is the General page: the managed server's live identity.
+// refetchSettingsPage clears a page's fetched-once marks, so the next build
+// refetches its data. A failing page's error stays up until the user leaves
+// and comes back — no page retries in a loop under the frame.
+func (d *Desktop) refetchSettingsPage(nav int) {
+	switch settingsCategories[nav] {
+	case "servers":
+		d.mu.Lock()
+		d.devicesTried = nil
+		d.mu.Unlock()
+	case "providers":
+		d.mu.Lock()
+		d.providersTried = nil
+		d.mu.Unlock()
+	case "agents", "commands", "skills", "config", "about":
+		d.mu.Lock()
+		d.configTried = nil
+		d.mu.Unlock()
+	case "permissions":
+		d.mu.Lock()
+		d.rulesTried = nil
+		d.mu.Unlock()
+	case "mcp":
+		d.mu.Lock()
+		d.mcpTried = nil
+		d.mu.Unlock()
+	}
+}
+
+// settingsHeading is a page's title.
+func settingsHeading(c *ui.Context, key string) {
+	ui.Text(c, msg(c, key, nil)).Bold().Role(ui.RoleHeading).Level(2)
+}
+
+// settingsNote is a page's muted hint line.
+func settingsNote(c *ui.Context, key string, args map[string]any) {
+	ui.Text(c, msg(c, key, args)).TextColor(c.Theme().TextMuted).FontSize(12)
+}
+
+// settingsError is a page's error line, announced when it appears.
+func settingsError(c *ui.Context, text string) {
+	ui.Text(c, text).TextColor(c.Theme().Danger).
+		Role(ui.RoleAlert).Label(text)
+}
+
+// settingsSuccess is a page's confirmation line, announced when it appears.
+func settingsSuccess(c *ui.Context, text string) {
+	ui.Text(c, text).TextColor(c.Theme().Success).
+		Role(ui.RoleStatus).Label(text)
+}
+
+// generalSettings is the General page: the appearance and the language the
+// app owns, the accessibility preferences it follows, and the managed
+// server's live identity.
 func (d *Desktop) generalSettings(c *ui.Context) {
 	t := c.Theme()
-	ui.Text(c, "General").Bold().Role(ui.RoleHeading).Level(2)
+	settingsHeading(c, "settings.cat.general")
 	serverID, endpoint, state := d.managedSnapshot()
-	ui.Text(c, "Managed server").TextColor(t.TextMuted).FontSize(12)
-	ui.Text(c, "Identity: "+shortID(serverID))
-	ui.Text(c, "Endpoint: "+endpoint)
-	ui.Text(c, "Connection: "+string(state))
-	ui.Text(c, "Version: "+version.Version).TextColor(t.TextMuted).FontSize(12)
+	ui.Column(c).Gap(2).Children(func() {
+		ui.Text(c, msg(c, "settings.general.server", nil)).TextColor(t.TextMuted).FontSize(12)
+		ui.Text(c, msg(c, "settings.general.identity", map[string]any{"id": shortID(serverID)}))
+		ui.Text(c, msg(c, "settings.general.endpoint", map[string]any{"endpoint": endpoint}))
+		ui.Text(c, msg(c, "settings.general.connection", map[string]any{"state": string(state)}))
+		ui.Text(c, msg(c, "settings.general.version", map[string]any{"version": version.Version})).
+			TextColor(t.TextMuted).FontSize(12)
+	})
+
+	ui.Text(c, msg(c, "settings.appearance", nil)).Bold().Role(ui.RoleHeading).Level(3)
+	d.mu.Lock()
+	appearance := d.prefs.Appearance
+	d.mu.Unlock()
+	// The selection lives in a shell field, so it persists across frames and
+	// a change is written once, not once per frame.
+	if d.settingsTheme == nil {
+		d.settingsTheme = &appearance
+	}
+	ui.RadioGroup(c, func() {
+		ui.Row(c).Gap(12).Children(func() {
+			ui.Radio(c, d.settingsTheme, appearanceSystem, msg(c, "settings.appearance.system", nil))
+			ui.Radio(c, d.settingsTheme, appearanceLight, msg(c, "settings.appearance.light", nil))
+			ui.Radio(c, d.settingsTheme, appearanceDark, msg(c, "settings.appearance.dark", nil))
+		})
+	})
+	if *d.settingsTheme != appearance {
+		d.setAppearance(*d.settingsTheme)
+	}
+
+	ui.Text(c, msg(c, "settings.language", nil)).Bold().Role(ui.RoleHeading).Level(3)
+	d.mu.Lock()
+	chosen := ""
+	if d.win != nil {
+		// ChosenLocale waits for the main thread when called off it; the
+		// view runs on it once the app is up.
+		chosen = mygo.App.ChosenLocale()
+	}
+	d.mu.Unlock()
+	if d.settingsLocale == nil {
+		d.settingsLocale = &chosen
+	}
+	ui.RadioGroup(c, func() {
+		ui.Row(c).Gap(12).Children(func() {
+			ui.Radio(c, d.settingsLocale, "", msg(c, "settings.language.system", nil))
+			ui.Radio(c, d.settingsLocale, "en", "English")
+			ui.Radio(c, d.settingsLocale, "zh-Hans", "简体中文")
+		})
+	})
+	if *d.settingsLocale != chosen {
+		mygo.App.SetLocale(*d.settingsLocale)
+	}
+	settingsNote(c, "settings.language.restart", nil)
+
+	ui.Text(c, msg(c, "settings.a11y", nil)).Bold().Role(ui.RoleHeading).Level(3)
+	prefs := c.Preferences()
+	settingsNote(c, "settings.a11y.follows", map[string]any{"scale": prefs.TextScale})
 }
 
-// serversSettings is the Servers page: the registry's servers with their
-// attached state, and the form that adds one. Pairing by QR or code, device
-// management, and revocation are the settings ticket's scope; the pasted
-// direct link is how the shell attaches to an existing server meanwhile.
-func (d *Desktop) serversSettings(c *ui.Context) {
-	t := c.Theme()
-	// Apply a completed add before the fields are bound: a success clears the
-	// form, a failure shows beside it. The worker recorded the outcome under
-	// mu, so the form itself is only ever written here.
+// notificationsSettings is the Notifications page: the click-only behavior,
+// the enable switch, and what the tray mirrors.
+func (d *Desktop) notificationsSettings(c *ui.Context) {
+	settingsHeading(c, "settings.cat.notifications")
 	d.mu.Lock()
-	if d.addServerDone {
-		d.addServer = addServerForm{}
-		d.addServerDone = false
-	}
-	err := d.addServerErr
+	enabled := d.prefs.Notifications
 	d.mu.Unlock()
-	ui.Text(c, "Servers").Bold().Role(ui.RoleHeading).Level(2)
-	for _, entry := range d.registry.Servers() {
-		state := "not attached"
-		if server, err := d.core.Server(entry.ID); err == nil {
-			state = string(server.State())
-		}
-		ui.Row(c.Key("server-" + entry.ID)).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, entry.Name).Grow(1)
-			ui.Text(c, shortID(entry.Endpoint)).TextColor(t.TextMuted).FontSize(12)
-			ui.Text(c, state).TextColor(t.TextMuted).FontSize(12)
+	on := &enabled
+	ui.Switch(c, on).Label(msg(c, "settings.notifications.enable", nil))
+	if *on != enabled {
+		d.setNotifications(*on)
+	}
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, msg(c, "settings.notifications.enable", nil))
+	})
+	settingsNote(c, "settings.notifications.clickonly", nil)
+	settingsNote(c, "settings.notifications.tray", nil)
+}
+
+// configSettings is the Config page: the redacted resolution's diagnostics
+// and sources, and the narrow global allowlist the PATCH endpoint accepts.
+func (d *Desktop) configSettings(c *ui.Context) {
+	settingsHeading(c, "settings.cat.config")
+	server, _, ok := d.activeServer()
+	if !ok {
+		settingsNote(c, "settings.servers.none", nil)
+		return
+	}
+	d.mu.Lock()
+	err := d.configErr
+	note := d.configNote
+	doc := d.configDoc
+	d.mu.Unlock()
+	if err != "" {
+		settingsError(c, err)
+	}
+	if note != "" {
+		settingsSuccess(c, note)
+	}
+	d.mu.Lock()
+	tried := d.configTried[server.ID()]
+	d.mu.Unlock()
+	if !tried {
+		d.refreshConfig(server)
+	}
+	if doc == nil {
+		ui.Text(c, "…").TextColor(c.Theme().TextMuted)
+		return
+	}
+
+	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, msg(c, "settings.config.revision", nil)).TextColor(c.Theme().TextMuted)
+		ui.Text(c, doc.revision).FontSize(12)
+		ui.Text(c, msg(c, "settings.config.scope", nil)).TextColor(c.Theme().TextMuted)
+		ui.Text(c, doc.scope).FontSize(12)
+		ui.Text(c, msg(c, "settings.config.sources", map[string]any{"count": doc.sources})).
+			TextColor(c.Theme().TextMuted).FontSize(12)
+	})
+	t := c.Theme()
+	ui.Text(c, msg(c, "settings.config.diagnostics", nil)).Bold().Role(ui.RoleHeading).Level(3)
+	if len(doc.diagnostics) == 0 {
+		ui.Text(c, msg(c, "settings.config.diagnosticsNone", nil)).TextColor(t.TextMuted)
+	}
+	for i, diagnostic := range doc.diagnostics {
+		i, diagnostic := i, diagnostic
+		ui.Row(c.Key("diag-" + itoa(i))).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, diagnostic.severity).FontSize(12).TextColor(diagnosticColor(t, diagnostic.severity))
+			ui.Text(c, diagnostic.code).FontSize(12)
+			ui.Text(c, diagnostic.message).FontSize(12).TextColor(t.TextMuted)
 		})
 	}
-	if len(d.registry.Servers()) == 0 {
-		ui.Text(c, "No servers yet").TextColor(t.TextMuted)
+
+	ui.Text(c, msg(c, "settings.config.editable", nil)).Bold().Role(ui.RoleHeading).Level(3)
+	settingsNote(c, "settings.config.allowlist", nil)
+	d.mu.Lock()
+	if d.configReset {
+		d.configReset = false
+		d.mu.Unlock()
+		d.resetConfigForm()
+	} else {
+		d.mu.Unlock()
 	}
-	ui.Text(c, "Add a server").Bold().Role(ui.RoleHeading).Level(3)
-	ui.Text(c, "A direct link to an existing server: its endpoint, the certificate fingerprint it pairs with, and the device token it issued. Pairing by QR or code is the settings ticket's scope.").
-		TextColor(t.TextMuted).FontSize(12)
-	ui.TextInput(c.Key("add-name"), &d.addServer.name).Label("Name").Placeholder("Build box")
-	ui.TextInput(c.Key("add-endpoint"), &d.addServer.endpoint).Label("Endpoint").Placeholder("https://artemis.example.com")
-	ui.TextInput(c.Key("add-pin"), &d.addServer.pin).Label("Certificate fingerprint").Placeholder("sha256:…")
-	ui.TextInput(c.Key("add-token"), &d.addServer.token).Label("Device token").Placeholder("dev_…")
-	if ui.PrimaryButton(c.Key("add-server"), "Add server").Disabled(!d.addServer.complete()).Clicked() {
-		d.submitAddServer()
-	}
-	if err != "" {
-		ui.Text(c, err).TextColor(t.Danger)
+	form := &d.configForm
+	ui.TextInput(c.Key("cfg-model"), &form.model).Label(msg(c, "settings.config.model", nil)).
+		Placeholder(doc.model)
+	ui.TextInput(c.Key("cfg-agent"), &form.defaultAgent).Label(msg(c, "settings.config.defaultAgent", nil)).
+		Placeholder(doc.defaultAgent)
+	channel := form.channel
+	ui.RadioGroup(c, func() {
+		ui.Row(c).Gap(12).Children(func() {
+			ui.Radio(c, &channel, "stable", msg(c, "settings.config.channelStable", nil))
+			ui.Radio(c, &channel, "beta", msg(c, "settings.config.channelBeta", nil))
+		})
+	})
+	form.channel = channel
+	ui.Text(c, msg(c, "settings.config.shellTimeouts", nil)).Bold().Role(ui.RoleHeading).Level(3)
+	ui.Row(c).Gap(8).Children(func() {
+		ui.TextInput(c.Key("cfg-timeout-default"), &form.defaultTimeoutMs).
+			Label(msg(c, "settings.config.defaultTimeout", nil)).Width(140)
+		ui.TextInput(c.Key("cfg-timeout-max"), &form.maxTimeoutMs).
+			Label(msg(c, "settings.config.maxTimeout", nil)).Width(140)
+	})
+	if ui.PrimaryButton(c, msg(c, "settings.config.apply", nil)).Clicked() {
+		d.applyConfig(server)
 	}
 }
 
-// managedSnapshot copies the managed child's identity for the settings
-// page. The local token never appears here.
-func (d *Desktop) managedSnapshot() (serverID, endpoint string, state clientkit.State) {
-	if d.managed == nil {
-		return "", "", clientkit.StateDisconnected
-	}
-	return d.managed.Fingerprint(), d.managed.Endpoint(), clientkit.State(d.managed.State())
+// configForm are the Config page's editable fields, owned by the UI thread.
+// The zero form starts with the resolution's own values as placeholders.
+type configForm struct {
+	model            string
+	defaultAgent     string
+	channel          string
+	defaultTimeoutMs string
+	maxTimeoutMs     string
 }
 
-// shortID shortens a long identity for display.
-func shortID(id string) string {
-	if id == "" {
-		return "none"
+// configDiagnosticRow is one diagnostic for the Config page.
+type configDiagnosticRow struct {
+	severity, code, message string
+}
+
+// configViewState is the fetched redacted resolution the Config page shows.
+type configViewState struct {
+	revision, scope     string
+	model, defaultAgent string
+	channel             string
+	defaultTimeoutMs    int64
+	maxTimeoutMs        int64
+	sources             int
+	diagnostics         []configDiagnosticRow
+	agents              map[string]agentValue
+	skills              []string
+}
+
+// agentValue is one resolved agent profile's read-only summary.
+type agentValue struct {
+	model    string
+	disabled bool
+}
+
+// diagnosticColor maps a severity to its color.
+func diagnosticColor(t *ui.Theme, severity string) ui.Color {
+	switch severity {
+	case "error":
+		return t.Danger
+	case "warning":
+		return t.Warning
 	}
-	if len(id) > 16 {
-		return id[:16] + "…"
+	return t.TextMuted
+}
+
+// refreshConfig fetches the redacted resolution once per server. The tried
+// mark goes on before the fetch leaves, so a repaint during the fetch does
+// not start a second one; the view rebuilds the form from the answer on the
+// UI thread.
+func (d *Desktop) refreshConfig(server *clientcore.ServerCore) {
+	serverID := server.ID()
+	d.mu.Lock()
+	if d.configTried == nil {
+		d.configTried = map[string]bool{}
 	}
-	return id
+	d.configTried[serverID] = true
+	d.mu.Unlock()
+	go func() {
+		revision, err := server.Connection().Config(context.Background())
+		d.onMain(func() {
+			d.mu.Lock()
+			if err != nil {
+				d.configErr = err.Error()
+				d.configTried[serverID] = false
+				d.mu.Unlock()
+				return
+			}
+			d.configErr = ""
+			// The view is built from the revision's fields alone; the page
+			// never names the wire type.
+			view := &configViewState{
+				revision: revision.Revision,
+				scope:    string(revision.Scope),
+				sources:  len(revision.Sources),
+			}
+			for _, diagnostic := range revision.Diagnostics {
+				view.diagnostics = append(view.diagnostics, configDiagnosticRow{
+					severity: string(diagnostic.Severity),
+					code:     diagnostic.Code,
+					message:  diagnostic.Message,
+				})
+			}
+			for key, into := range map[string]*string{
+				"model":         &view.model,
+				"defaultAgent":  &view.defaultAgent,
+				"updateChannel": &view.channel,
+			} {
+				if raw, ok := revision.Values[key]; ok {
+					_ = json.Unmarshal(raw, into)
+				}
+			}
+			if raw, ok := revision.Values["shell"]; ok {
+				var shell any
+				if err := json.Unmarshal(raw, &shell); err == nil {
+					view.defaultTimeoutMs, view.maxTimeoutMs = shellTimeouts(shell)
+				}
+			}
+			if raw, ok := revision.Values["agents"]; ok {
+				var agents any
+				if err := json.Unmarshal(raw, &agents); err == nil {
+					view.agents = configAgentsOf(agents)
+				}
+			}
+			if raw, ok := revision.Values["skills"]; ok {
+				var skills any
+				if err := json.Unmarshal(raw, &skills); err == nil {
+					view.skills = configSkillsOf(skills)
+				}
+			}
+			d.configDoc = view
+			d.configReset = true
+			d.mu.Unlock()
+		})
+	}()
+}
+
+// configAgentsOf decodes the redacted agents map for the read-only page.
+func configAgentsOf(raw any) map[string]agentValue {
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]agentValue, len(object))
+	for id, entry := range object {
+		agent, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		value := agentValue{}
+		if model, ok := agent["model"].(string); ok {
+			value.model = model
+		}
+		if disabled, ok := agent["disabled"].(bool); ok {
+			value.disabled = disabled
+		}
+		out[id] = value
+	}
+	return out
+}
+
+// configSkillsOf decodes the redacted skills list for the read-only page.
+func configSkillsOf(raw any) []string {
+	array, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(array))
+	for _, entry := range array {
+		if text, ok := entry.(string); ok {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+// resetConfigForm rebinds the Config page's form from the fetched
+// resolution. It runs on the UI thread only: the worker that fetched the
+// resolution leaves configReset set, and the view applies it before the
+// fields bind.
+func (d *Desktop) resetConfigForm() {
+	d.mu.Lock()
+	doc := d.configDoc
+	d.mu.Unlock()
+	if doc == nil {
+		return
+	}
+	form := configForm{
+		model:            doc.model,
+		defaultAgent:     doc.defaultAgent,
+		channel:          "stable",
+		defaultTimeoutMs: strconv.FormatInt(doc.defaultTimeoutMs, 10),
+		maxTimeoutMs:     strconv.FormatInt(doc.maxTimeoutMs, 10),
+	}
+	if doc.channel != "" {
+		form.channel = doc.channel
+	}
+	d.configForm = form
+}
+
+// shellTimeouts reads the shell timeout values out of a decoded shell
+// object.
+func shellTimeouts(shell any) (defaultMs, maxMs int64) {
+	object, ok := shell.(map[string]any)
+	if !ok {
+		return 0, 0
+	}
+	if value, ok := object["defaultTimeoutMs"].(float64); ok {
+		defaultMs = int64(value)
+	}
+	if value, ok := object["maxTimeoutMs"].(float64); ok {
+		maxMs = int64(value)
+	}
+	return defaultMs, maxMs
+}
+
+// applyConfig patches the global allowlist with the form's changed values.
+// It runs off the UI thread; the result lands under the shell's lock.
+func (d *Desktop) applyConfig(server *clientcore.ServerCore) {
+	d.mu.Lock()
+	form := d.configForm
+	doc := d.configDoc
+	d.mu.Unlock()
+	if doc == nil {
+		return
+	}
+	values := clientkit.ConfigPatchValues{}
+	if text := strings.TrimSpace(form.model); text != "" && text != doc.model {
+		values.Model = &text
+	}
+	if text := strings.TrimSpace(form.defaultAgent); text != "" && text != doc.defaultAgent {
+		values.DefaultAgent = &text
+	}
+	if form.channel != "" && form.channel != doc.channel {
+		values.UpdateChannel = &form.channel
+	}
+	if form.defaultTimeoutMs != "" {
+		if value, err := strconv.ParseInt(strings.TrimSpace(form.defaultTimeoutMs), 10, 64); err == nil &&
+			value != doc.defaultTimeoutMs {
+			values.DefaultTimeoutMs = &value
+		}
+	}
+	if form.maxTimeoutMs != "" {
+		if value, err := strconv.ParseInt(strings.TrimSpace(form.maxTimeoutMs), 10, 64); err == nil &&
+			value != doc.maxTimeoutMs {
+			values.MaxTimeoutMs = &value
+		}
+	}
+	if values.Model == nil && values.DefaultAgent == nil && values.UpdateChannel == nil &&
+		values.DefaultTimeoutMs == nil && values.MaxTimeoutMs == nil {
+		return
+	}
+	go func() {
+		_, err := server.Connection().PatchConfigValues(context.Background(), values)
+		d.onMain(func() {
+			d.mu.Lock()
+			if err != nil {
+				d.configErr = err.Error()
+				d.configNote = ""
+			} else {
+				d.configErr = ""
+				d.configNote = msgNow("settings.config.applied", nil)
+				delete(d.configTried, server.ID())
+			}
+			d.mu.Unlock()
+		})
+	}()
+}
+
+// aboutSettings is the About & Updates page: the versions this build
+// carries, and the release channel the global config follows.
+func (d *Desktop) aboutSettings(c *ui.Context) {
+	t := c.Theme()
+	settingsHeading(c, "settings.cat.about")
+	ui.Text(c, msg(c, "settings.about.version", map[string]any{"version": version.Version}))
+	if server, _, ok := d.activeServer(); ok {
+		meta := server.Connection().Meta()
+		ui.Text(c, msg(c, "settings.about.server", map[string]any{
+			"server": meta.ServerVersion, "protocol": meta.ProtocolVersion,
+		})).TextColor(t.TextMuted).FontSize(12)
+	}
+	ui.Text(c, msg(c, "settings.about.channel", nil)).Bold().Role(ui.RoleHeading).Level(3)
+	d.mu.Lock()
+	chosen := ""
+	busy := d.configChannelBusy
+	if d.configDoc != nil {
+		chosen = d.configDoc.channel
+	}
+	d.mu.Unlock()
+	// The selection persists across frames, and a write waits out the one
+	// in flight, so a radio click patches once.
+	if d.settingsChannel == nil {
+		d.settingsChannel = &chosen
+	}
+	ui.RadioGroup(c, func() {
+		ui.Row(c).Gap(12).Children(func() {
+			ui.Radio(c, d.settingsChannel, "stable", msg(c, "settings.config.channelStable", nil))
+			ui.Radio(c, d.settingsChannel, "beta", msg(c, "settings.config.channelBeta", nil))
+		})
+	})
+	if *d.settingsChannel != chosen && *d.settingsChannel != "" && !busy {
+		if server, _, ok := d.activeServer(); ok {
+			d.applyChannel(server, *d.settingsChannel)
+		}
+	}
+	settingsNote(c, "settings.about.updates", nil)
+}
+
+// applyChannel patches the update channel. It runs off the UI thread.
+func (d *Desktop) applyChannel(server *clientcore.ServerCore, channel string) {
+	d.mu.Lock()
+	d.configChannelBusy = true
+	d.mu.Unlock()
+	go func() {
+		values := clientkit.ConfigPatchValues{UpdateChannel: &channel}
+		_, err := server.Connection().PatchConfigValues(context.Background(), values)
+		d.onMain(func() {
+			d.mu.Lock()
+			d.configChannelBusy = false
+			if err != nil {
+				d.configErr = err.Error()
+			} else {
+				d.configErr = ""
+				d.configNote = msgNow("settings.config.applied", nil)
+				delete(d.configTried, server.ID())
+			}
+			d.mu.Unlock()
+		})
+	}()
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/auth"
 	"github.com/ijkzen/artemis/internal/clientcore"
@@ -65,6 +66,14 @@ type DesktopConfig struct {
 	// minimal VT grid when the native terminal library is unavailable;
 	// tests inject their own factory.
 	TerminalFactory func(conn io.ReadWriteCloser) (TerminalWidget, error)
+	// Notify posts one attention notification: the ID a click routes back
+	// through, the title, the body that names the kind alone, and the
+	// click's action. Nil uses the platform's notifications; tests inject
+	// their own.
+	Notify Notifier
+	// OnDeepLink handles one artemis:// URL. Nil uses the shell's pairing
+	// confirmation; tests inject their own handler.
+	OnDeepLink func(link string)
 }
 
 // Desktop is the desktop client shell: one memory-only client core, the
@@ -81,6 +90,8 @@ type Desktop struct {
 
 	win      *mygo.Window
 	settings *mygo.Window
+	pairWin  *mygo.Window
+	tray     *mygo.Tray
 
 	transcript *transcript
 	composer   *composer
@@ -164,6 +175,62 @@ type Desktop struct {
 	addServerDone bool
 	addServerErr  string
 
+	// prefs are the desktop's own presentation preferences: the appearance
+	// and whether attention intents post notifications. They are read once
+	// at start and written on change.
+	prefs desktopPrefs
+	// prefsPath is the preference file's location.
+	prefsPath string
+
+	// pairConfirm is the deep link's pending pairing confirmation, and
+	// pairWin its singleton window. The confirm's fields are guarded by mu;
+	// the window is owned by the UI thread.
+	pairConfirm *pairConfirm
+
+	// The Settings pages' fetched data and in-flight marks, under mu; the
+	// pages' forms are owned by the UI thread.
+	//
+	// servers: the paired devices and the minted pairing link, per server.
+	serverDevices map[string][]deviceRow
+	devicesTried  map[string]bool
+	devicesErr    string
+	pairLinks     map[string]string
+	pairBusy      bool
+	pairErr       string
+
+	// providers: the redacted list, the open editor's document, and the
+	// notes the workers leave.
+	providers      []providerRow
+	providersTried map[string]bool
+	providersErr   string
+	providersNote  string
+	openProvider   string
+	providerDoc    *providerDocState
+
+	// data pages: the config resolution, the saved rules, and the MCP
+	// servers, each fetched once per server or workspace.
+	configDoc         *configViewState
+	configChannelBusy bool
+	configTried       map[string]bool
+	configErr         string
+	configNote        string
+	configReset       bool
+	configForm        configForm
+	mcpForm           mcpAddForm
+	mcpReset          bool
+
+	// The General and About pages' radio selections, owned by the UI thread:
+	// each is a pointer the radios write through, so a change applies once.
+	settingsTheme   *string
+	settingsLocale  *string
+	settingsChannel *string
+	rules           []ruleRow
+	rulesTried      map[string]bool
+	rulesErr        string
+	mcpList         []mcpRow
+	mcpTried        map[string]bool
+	mcpErr          string
+
 	// attachMu serializes the managed child's attach attempts: the bounded
 	// wait under Start and the state watcher can both reach for a freshly
 	// healthy child. managedAttached records, per fingerprint, the endpoint
@@ -196,6 +263,8 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 		composer:   newComposer(),
 		rightOpen:  true,
 	}
+	d.prefsPath = prefsPath(d.cfg.RegistryPath)
+	d.prefs = loadPrefs(d.prefsPath)
 	registry, err := clientcore.OpenRegistry(d.cfg.RegistryPath)
 	if err != nil {
 		return nil, err
@@ -216,6 +285,39 @@ func (d *Desktop) Core() *clientcore.Core { return d.core }
 
 // Managed exposes the managed child's supervisor.
 func (d *Desktop) Managed() *ManagedServer { return d.managed }
+
+// themeFor is the theme a view builds with: the app's own palette for the
+// appearance, following the system when the user chose System, and carrying
+// the desktop's text scale, contrast, and motion preferences.
+func (d *Desktop) themeFor(c *ui.Context) *ui.Theme {
+	dark := c.Theme().Dark
+	d.mu.Lock()
+	appearance := d.prefs.Appearance
+	d.mu.Unlock()
+	switch appearance {
+	case appearanceLight:
+		dark = false
+	case appearanceDark:
+		dark = true
+	}
+	return ThemeFor(dark).WithPreferences(c.Preferences())
+}
+
+// setAppearance records the appearance choice and re-themes the windows.
+func (d *Desktop) setAppearance(value string) {
+	d.mu.Lock()
+	d.prefs.Appearance = value
+	d.mu.Unlock()
+	savePrefs(d.prefsPath, d.prefs)
+}
+
+// setNotifications records whether attention intents post notifications.
+func (d *Desktop) setNotifications(on bool) {
+	d.mu.Lock()
+	d.prefs.Notifications = on
+	d.mu.Unlock()
+	savePrefs(d.prefsPath, d.prefs)
+}
 
 // Start brings the shell's data plane up: the managed child (when
 // configured) and, once it or an existing instance is healthy, the core
@@ -587,6 +689,36 @@ func (d *Desktop) AddServer(spec AddServerSpec) (string, error) {
 	}
 	d.setServerName(fingerprint, spec.Name)
 	return fingerprint, nil
+}
+
+// RemoveServer removes one registry entry: the attach drops, the entry and
+// its device token go with it, and the shell moves off the server when it
+// was the one showing.
+func (d *Desktop) RemoveServer(serverID string) {
+	d.core.Detach(serverID)
+	_ = d.registry.Remove(serverID)
+	_ = d.secrets().Delete(serverID)
+	d.mu.Lock()
+	if d.activeServerID == serverID {
+		d.activeServerID = ""
+		d.activeSessionID = ""
+	}
+	d.mu.Unlock()
+	d.composer.Reset()
+	d.transcript = newTranscript()
+	d.clearSheet()
+	d.clearPanel()
+	d.clearTerminals()
+	d.saveNavigation()
+}
+
+// managedSnapshot copies the managed child's identity for the settings
+// page. The local token never appears here.
+func (d *Desktop) managedSnapshot() (serverID, endpoint string, state clientkit.State) {
+	if d.managed == nil {
+		return "", "", clientkit.StateDisconnected
+	}
+	return d.managed.Fingerprint(), d.managed.Endpoint(), clientkit.State(d.managed.State())
 }
 
 // restoreNavigation reopens where the user was: the saved server and

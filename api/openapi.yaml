@@ -1562,6 +1562,86 @@ paths:
                 $ref: "#/components/schemas/ProviderList"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/providers/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ProviderIDParam"
+    get:
+      operationId: getProviderDocument
+      summary: Read one provider for the editor
+      description: |
+        Returns the redacted provider the settings editor opens: the
+        configured global declaration, or the catalog defaults when no
+        configuration entry exists. The document carries the revision the
+        editor writes against and where the entry came from. Credential
+        values, header values, request overlays, TLS material, and proxies
+        are never returned. Errors: `404 provider_not_found` when the ID
+        names neither a configured nor a catalog provider.
+      responses:
+        "200":
+          description: The redacted provider document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderDocument"
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      operationId: putProviderDocument
+      summary: Write one provider through the editor
+      description: |
+        Writes the editor's fields of one provider into the highest-precedence
+        global configuration document, preserving the JSONC comments around
+        them. The write is structured: name, protocol, base URL, credential
+        source, and the disabled switch replace their keys; header values,
+        request overlays, TLS material, and proxies in the same entry are
+        left exactly as they were. A literal credential value is rejected —
+        credentials travel only through the write-only credential endpoint.
+        `baseRevision` must be the revision the editor read; a stale one is
+        refused. A provider a project document declares is refused, as is a
+        provider whose ID names neither a configured nor a catalog entry.
+        Errors: `400 invalid_body`, `400 provider_invalid`,
+        `400 provider_credential`, `409 provider_conflict`,
+        `409 provider_managed`, `404 provider_not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProviderWrite"
+      responses:
+        "200":
+          description: The written provider document, with the new revision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderDocument"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteProviderDocument
+      summary: Delete one provider or reset a catalog provider
+      description: |
+        Removes the provider's configuration entry, with the revision the
+        editor read as `baseRevision`. A catalog provider — one whose entry
+        is the catalog defaults — has nothing to remove; the delete is its
+        reset and answers the unchanged revision. The provider the default
+        model reference resolves through is refused. Errors:
+        `409 provider_conflict`, `409 provider_managed`,
+        `409 provider_default`, `404 provider_not_found` when the ID names
+        neither a configured nor a catalog provider.
+      parameters:
+        - name: baseRevision
+          in: query
+          required: true
+          description: The revision the editor read before the delete.
+          schema:
+            type: string
+            pattern: "^cfg_[0-9a-f]{32}$"
+      responses:
+        "204":
+          description: The entry is removed, or the catalog provider's reset changed nothing.
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/models:
     get:
       operationId: listModels
@@ -1885,6 +1965,14 @@ components:
       schema:
         type: string
         pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    ProviderIDParam:
+      name: id
+      in: path
+      required: true
+      description: The provider ID used in a `provider/model` reference.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
   responses:
     Error:
       description: Error envelope.
@@ -2175,6 +2263,76 @@ components:
           description: Configured auth environment variable names; never values.
           items:
             type: string
+    ProviderDocument:
+      type: object
+      required:
+        - id
+        - revision
+        - source
+        - provider
+      properties:
+        id:
+          type: string
+          description: The provider ID used in a `provider/model` reference.
+        revision:
+          type: string
+          pattern: "^cfg_[0-9a-f]{32}$"
+          description: The config revision the editor writes against.
+        source:
+          type: string
+          enum:
+            - configured
+            - catalog
+            - project
+          description: Where the entry comes from.
+        catalog:
+          type: boolean
+          description: The ID names a catalog provider, whose defaults back the entry when no configuration exists.
+        provider:
+          $ref: "#/components/schemas/ProviderDetail"
+    ProviderDetail:
+      type: object
+      required:
+        - protocol
+        - baseURL
+        - auth
+        - disabled
+      properties:
+        name:
+          type: string
+        protocol:
+          type: string
+          description: "The wire protocol, canonical: `openai-chat`, `openai-responses`, or `anthropic-messages`."
+        baseURL:
+          type: string
+        auth:
+          type: object
+          required:
+            - type
+          properties:
+            type:
+              type: string
+              description: "The credential source: `none`, `env`, or `store`. A literal value is never accepted here."
+            env:
+              type: array
+              description: Auth environment variable names; never values.
+              items:
+                type: string
+        disabled:
+          type: boolean
+          description: The provider is removed from resolution while set.
+    ProviderWrite:
+      type: object
+      required:
+        - baseRevision
+        - provider
+      properties:
+        baseRevision:
+          type: string
+          pattern: "^cfg_[0-9a-f]{32}$"
+          description: The revision the editor read before the write.
+        provider:
+          $ref: "#/components/schemas/ProviderDetail"
     ModelList:
       type: object
       required:

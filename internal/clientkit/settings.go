@@ -1,0 +1,408 @@
+package clientkit
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/ijkzen/artemis/internal/version"
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// The Settings window's endpoints. Each method posts to its documented path
+// over the connection's pinned-TLS client with its token source, and decodes
+// the documented shape. A credential value travels through the write-only
+// credential endpoint alone, and never comes back.
+
+// Providers reads the redacted provider summaries: GET /api/v1/providers.
+func (c *Connection) Providers(ctx context.Context) (*protocol.ProviderList, error) {
+	var out protocol.ProviderList
+	if err := c.sendJSON(ctx, http.MethodGet, "/api/v1/providers", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ProviderDocument reads one provider for the settings editor: its redacted
+// fields with the revision a write goes against. A catalog provider's
+// defaults serve when no configuration entry exists.
+func (c *Connection) ProviderDocument(ctx context.Context, providerID string) (*protocol.ProviderDocument, error) {
+	var out protocol.ProviderDocument
+	path := "/api/v1/providers/" + url.PathEscape(providerID)
+	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PutProviderDocument writes one provider's editor fields with the revision
+// they were read under. The server enforces the base revision and refuses a
+// literal credential; the credential itself travels through
+// StoreProviderCredential.
+func (c *Connection) PutProviderDocument(ctx context.Context, providerID string, req *protocol.ProviderWrite) (*protocol.ProviderDocument, error) {
+	var out protocol.ProviderDocument
+	path := "/api/v1/providers/" + url.PathEscape(providerID)
+	if err := c.sendJSON(ctx, http.MethodPut, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteProviderDocument removes one provider's configuration entry — a
+// catalog provider's reset — with the revision the editor read.
+func (c *Connection) DeleteProviderDocument(ctx context.Context, providerID, baseRevision string) error {
+	query := url.Values{"baseRevision": {baseRevision}}
+	path := "/api/v1/providers/" + url.PathEscape(providerID) + "?" + query.Encode()
+	return c.sendJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// StoreProviderCredential writes one provider's credential value into the
+// server's secret store through the write-only credential endpoint. The
+// value is never echoed or returned by any endpoint.
+func (c *Connection) StoreProviderCredential(ctx context.Context, providerID, value string) error {
+	req := &protocol.CredentialWriteRequest{Value: value}
+	path := "/api/v1/credentials/providers/" + url.PathEscape(providerID)
+	return c.sendJSON(ctx, http.MethodPut, path, req, nil)
+}
+
+// DeleteProviderCredential removes one provider's stored credential.
+func (c *Connection) DeleteProviderCredential(ctx context.Context, providerID string) error {
+	path := "/api/v1/credentials/providers/" + url.PathEscape(providerID)
+	return c.sendJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// The pairing flow's wire pieces. The desktop validates an artemis://pair
+// link before any network call, probes the endpoint over its pinned
+// certificate, and claims the code only on the user's confirm.
+
+// PairingPayload is the QR and deep-link document one device hands to
+// another. It is the protocol's own type.
+type PairingPayload = protocol.PairingPayload
+
+// PairLinkVersion is the current version of the artemis://pair payload.
+const PairLinkVersion = protocol.PairLinkVersion
+
+// ParsePairLink parses and validates an artemis://pair link strictly,
+// before any network call.
+func ParsePairLink(link string) (PairingPayload, error) {
+	return protocol.ParsePairLink(link)
+}
+
+// FormatPairLink renders the payload as its canonical artemis://pair URL.
+func FormatPairLink(payload PairingPayload) (string, error) {
+	return protocol.FormatPairLink(payload)
+}
+
+// ParseFingerprint reads a canonical sha256: fingerprint.
+func ParseFingerprint(fingerprint string) ([32]byte, error) {
+	return protocol.ParseFingerprint(fingerprint)
+}
+
+// MajorVersion reads a protocol version string's major.
+func MajorVersion(version string) (int, bool) {
+	return protocol.MajorVersion(version)
+}
+
+// PairProbe is what a pairing probe learns of the server: the identity the
+// probed /meta carries.
+type PairProbe struct {
+	ServerVersion   string
+	ProtocolVersion string
+}
+
+// ProbePairIdentity performs the pinned GET /meta the confirmation screen
+// shows, and checks the protocol major the payload requires.
+func ProbePairIdentity(payload PairingPayload) (PairProbe, error) {
+	pin, err := protocol.ParseFingerprint(payload.Fingerprint)
+	if err != nil {
+		return PairProbe{}, fmt.Errorf("clientkit: the link's fingerprint is not canonical: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		trimEndpoint(payload.Endpoint)+"/meta", nil)
+	if err != nil {
+		return PairProbe{}, fmt.Errorf("clientkit: build the pairing probe: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "artemis-desktop/"+version.Version)
+
+	resp, err := PinnedHTTPClient(pin).Do(req)
+	if err != nil {
+		return PairProbe{}, fmt.Errorf("clientkit: reach the server: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return PairProbe{}, fmt.Errorf("clientkit: the server answered %d", resp.StatusCode)
+	}
+	var meta protocol.Meta
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxMetaBytes)).Decode(&meta); err != nil {
+		return PairProbe{}, fmt.Errorf("clientkit: decode the server's identity: %w", err)
+	}
+	major, ok := protocol.MajorVersion(meta.ProtocolVersion)
+	if !ok || major != payload.ProtocolMajor {
+		return PairProbe{}, fmt.Errorf("clientkit: the server speaks protocol %s, the link requires major %d",
+			meta.ProtocolVersion, payload.ProtocolMajor)
+	}
+	return PairProbe{ServerVersion: meta.ServerVersion, ProtocolVersion: meta.ProtocolVersion}, nil
+}
+
+// PairClaim is what a successful pairing claim carries: the device the
+// server enrolled and the token it issued, carried once.
+type PairClaim struct {
+	DeviceName string
+	Token      string
+}
+
+// ClaimPair posts the payload's code to the endpoint's claim route over the
+// pinned TLS client. The token it returns is carried once, to the secret
+// store; it is never logged.
+func ClaimPair(payload PairingPayload) (PairClaim, error) {
+	pin, err := protocol.ParseFingerprint(payload.Fingerprint)
+	if err != nil {
+		return PairClaim{}, fmt.Errorf("clientkit: the link's fingerprint is not canonical: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	body, err := json.Marshal(&protocol.ClaimPairingRequest{Code: payload.Code})
+	if err != nil {
+		return PairClaim{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		trimEndpoint(payload.Endpoint)+"/api/v1/pair/claim", bytes.NewReader(body))
+	if err != nil {
+		return PairClaim{}, fmt.Errorf("clientkit: build the pairing claim: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "artemis-desktop/"+version.Version)
+
+	resp, err := PinnedHTTPClient(pin).Do(req)
+	if err != nil {
+		return PairClaim{}, fmt.Errorf("clientkit: reach the server: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return PairClaim{}, APIErrorFromResponse(resp)
+	}
+	var claim protocol.PairingClaim
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBodyBytes)).Decode(&claim); err != nil {
+		return PairClaim{}, fmt.Errorf("clientkit: decode the pairing: %w", err)
+	}
+	if claim.Token == "" {
+		return PairClaim{}, fmt.Errorf("clientkit: the server answered no pairing token")
+	}
+	return PairClaim{DeviceName: claim.Device.Name, Token: claim.Token}, nil
+}
+
+// ConfigPatchValues are the global allowlist values a client may patch, in
+// the client's own shape. Nil leaves a field untouched.
+type ConfigPatchValues struct {
+	Model            *string
+	DefaultAgent     *string
+	UpdateChannel    *string
+	DefaultTimeoutMs *int64
+	MaxTimeoutMs     *int64
+}
+
+// PatchConfigValues applies the global allowlist patch:
+// PATCH /api/v1/config.
+func (c *Connection) PatchConfigValues(ctx context.Context, in ConfigPatchValues) (*protocol.ConfigRevision, error) {
+	patch := &protocol.ConfigPatch{}
+	if in.Model != nil {
+		patch.Model = protocol.NewOptString(*in.Model)
+	}
+	if in.DefaultAgent != nil {
+		patch.DefaultAgent = protocol.NewOptString(*in.DefaultAgent)
+	}
+	if in.UpdateChannel != nil {
+		patch.UpdateChannel = protocol.NewOptConfigPatchUpdateChannel(protocol.ConfigPatchUpdateChannel(*in.UpdateChannel))
+	}
+	if in.DefaultTimeoutMs != nil || in.MaxTimeoutMs != nil {
+		shell := protocol.ConfigPatchShell{}
+		if in.DefaultTimeoutMs != nil {
+			shell.DefaultTimeoutMs = protocol.NewOptInt64(*in.DefaultTimeoutMs)
+		}
+		if in.MaxTimeoutMs != nil {
+			shell.MaxTimeoutMs = protocol.NewOptInt64(*in.MaxTimeoutMs)
+		}
+		patch.Shell = protocol.NewOptConfigPatchShell(shell)
+	}
+	return c.PatchConfig(ctx, patch)
+}
+
+// ProviderWriteInput are the provider editor's fields, in the client's own
+// shape.
+type ProviderWriteInput struct {
+	BaseRevision string
+	Name         string
+	Protocol     string
+	BaseURL      string
+	AuthType     string
+	AuthEnv      []string
+	Disabled     bool
+}
+
+// PutProviderInput writes one provider's editor fields with the revision
+// they were read under: PUT /api/v1/providers/{id}.
+func (c *Connection) PutProviderInput(ctx context.Context, providerID string, in ProviderWriteInput) (*protocol.ProviderDocument, error) {
+	req := &protocol.ProviderWrite{
+		BaseRevision: in.BaseRevision,
+		Provider: protocol.ProviderDetail{
+			Name:     protocol.NewOptString(in.Name),
+			Protocol: in.Protocol,
+			BaseURL:  in.BaseURL,
+			Auth: protocol.ProviderDetailAuth{
+				Type: in.AuthType,
+				Env:  in.AuthEnv,
+			},
+			Disabled: in.Disabled,
+		},
+	}
+	return c.PutProviderDocument(ctx, providerID, req)
+}
+
+// Devices reads the server's paired devices: GET /api/v1/devices.
+func (c *Connection) Devices(ctx context.Context) (*protocol.DeviceList, error) {
+	var out protocol.DeviceList
+	if err := c.sendJSON(ctx, http.MethodGet, "/api/v1/devices", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RevokeDevice revokes one paired device: DELETE /api/v1/devices/{id}.
+func (c *Connection) RevokeDevice(ctx context.Context, device string) error {
+	path := "/api/v1/devices/" + url.PathEscape(device)
+	return c.sendJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// Pair mints one single-use pairing code with the server identity and the
+// ready-made artemis://pair payload: POST /api/v1/pair.
+func (c *Connection) Pair(ctx context.Context) (*protocol.PairingGrant, error) {
+	var out protocol.PairingGrant
+	if err := c.sendJSON(ctx, http.MethodPost, "/api/v1/pair", emptyBody(), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// emptyBody is the pointer a POST with no fields sends, so the wire type's
+// pointer-receiver marshaling emits an empty object.
+func emptyBody() *struct{} { return &struct{}{} }
+
+// SavedRules reads one workspace's durable always rules:
+// GET /api/v1/permissions/saved?workspaceID=…
+func (c *Connection) SavedRules(ctx context.Context, workspace string) (*protocol.SavedRuleList, error) {
+	query := url.Values{"workspaceID": {workspace}}
+	var out protocol.SavedRuleList
+	if err := c.sendJSON(ctx, http.MethodGet, "/api/v1/permissions/saved?"+query.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteSavedRule revokes one saved rule — deleting it is how it is revoked:
+// DELETE /api/v1/permissions/saved/{id}.
+func (c *Connection) DeleteSavedRule(ctx context.Context, rule, workspace string) error {
+	query := url.Values{"workspaceID": {workspace}}
+	path := "/api/v1/permissions/saved/" + url.PathEscape(rule) + "?" + query.Encode()
+	return c.sendJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// Config reads the redacted resolved configuration: GET /api/v1/config.
+func (c *Connection) Config(ctx context.Context) (*protocol.ConfigRevision, error) {
+	var out protocol.ConfigRevision
+	if err := c.sendJSON(ctx, http.MethodGet, "/api/v1/config", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PatchConfig applies the global allowlist patch: PATCH /api/v1/config.
+func (c *Connection) PatchConfig(ctx context.Context, req *protocol.ConfigPatch) (*protocol.ConfigRevision, error) {
+	var out protocol.ConfigRevision
+	if err := c.sendJSON(ctx, http.MethodPatch, "/api/v1/config", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MCPServers reads one workspace's MCP servers: GET /api/v1/workspaces/{id}/mcp.
+func (c *Connection) MCPServers(ctx context.Context, workspace string) (*protocol.MCPServerList, error) {
+	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/mcp"
+	var out protocol.MCPServerList
+	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// EnableMCPServer enables a project-declared server with the target hash the
+// listing reported: POST …/mcp/{server}/connect.
+func (c *Connection) EnableMCPServer(ctx context.Context, workspace string, server, targetHash string) error {
+	req := &protocol.MCPConnectRequest{TargetHash: protocol.NewOptString(targetHash)}
+	path := mcpServerPath(workspace, server) + "/connect"
+	return c.sendJSON(ctx, http.MethodPost, path, req, nil)
+}
+
+// DisableMCPServer disconnects a connected server: POST …/mcp/{server}/disconnect.
+func (c *Connection) DisableMCPServer(ctx context.Context, workspace string, server string) error {
+	path := mcpServerPath(workspace, server) + "/disconnect"
+	return c.sendJSON(ctx, http.MethodPost, path, emptyBody(), nil)
+}
+
+// DeleteMCPServer removes a global server declaration: DELETE …/mcp/{server}.
+func (c *Connection) DeleteMCPServer(ctx context.Context, workspace string, server string) error {
+	return c.sendJSON(ctx, http.MethodDelete, mcpServerPath(workspace, server), nil, nil)
+}
+
+// MCPServerInput is one global MCP server declaration, in the client's own
+// shape.
+type MCPServerInput struct {
+	Name    string
+	Kind    string
+	Command []string
+	URL     string
+}
+
+// CreateMCPServer writes one global server declaration:
+// POST /api/v1/workspaces/{id}/mcp.
+func (c *Connection) CreateMCPServer(ctx context.Context, workspace string, in MCPServerInput) error {
+	req := &protocol.MCPServerWriteRequest{Name: in.Name}
+	switch in.Kind {
+	case "http":
+		req.Type = protocol.MCPServerWriteRequestTypeHTTP
+		req.URL = protocol.NewOptString(in.URL)
+	default:
+		req.Type = protocol.MCPServerWriteRequestTypeStdio
+		req.Command = in.Command
+	}
+	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/mcp"
+	return c.sendJSON(ctx, http.MethodPost, path, req, nil)
+}
+
+// mcpServerPath is one workspace MCP server's base path.
+func mcpServerPath(workspace, server string) string {
+	return "/api/v1/workspaces/" + url.PathEscape(workspace) +
+		"/mcp/" + url.PathEscape(server)
+}
+
+// TrimEndpoint normalizes an endpoint the way every caller does: the
+// trailing slashes and the surrounding space go.
+func TrimEndpoint(endpoint string) string {
+	return trimEndpoint(endpoint)
+}
+
+// IsPinMismatch reports whether err is the pinned client's certificate
+// refusal: the server's certificate did not match the pin.
+func IsPinMismatch(err error) bool {
+	var mismatch *PinMismatchError
+	return errors.As(err, &mismatch)
+}
