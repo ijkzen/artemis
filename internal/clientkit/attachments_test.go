@@ -3,6 +3,7 @@ package clientkit_test
 import (
 	"context"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"strings"
 	"testing"
@@ -69,5 +70,50 @@ func TestConnectionUploadAttachment(t *testing.T) {
 	}
 	if !strings.Contains(body, `name="sessionID"`) || !strings.Contains(body, watchSession) {
 		t.Errorf("the upload lost the session ID: %s", body)
+	}
+}
+
+// A filename carrying CR or LF cannot inject or break the part header: the
+// breaks are neutralized and the body stays one well-formed multipart form
+// whose file part names the neutralized filename.
+func TestConnectionUploadAttachmentNeutralizesLineBreaksInTheFilename(t *testing.T) {
+	t.Parallel()
+
+	fake := newCmdServer()
+	fake.answer("/attachments", http.StatusCreated,
+		`{"id":"att_0192f3a0-7b1c-7d2e-8f3a-123456789abc","filename":"evil.md","mime":"text/markdown","size":5,"sha256":"aa","kind":"text"}`)
+	conn := newCmdConn(t, fake)
+
+	_, err := conn.UploadAttachment(context.Background(), protocol.ID(watchSession),
+		"evil\r\nX-Injected: 1\r\nnotes.md", "text/markdown", strings.NewReader("hello"))
+	if err != nil {
+		t.Fatalf("UploadAttachment: %v", err)
+	}
+
+	// The raw breaks never reached the part header.
+	body := fake.lastPost("/attachments")
+	if strings.Contains(body, "\nX-Injected") || strings.Contains(body, "\rX-Injected") {
+		t.Errorf("the filename injected a part header: %s", body)
+	}
+
+	// The form still parses, and the file part names the neutralized
+	// filename.
+	_, params, err := mime.ParseMediaType(fake.lastContentType("/attachments"))
+	if err != nil {
+		t.Fatalf("the upload carried no multipart content type: %v", err)
+	}
+	form, err := multipart.NewReader(strings.NewReader(body), params["boundary"]).ReadForm(int64(len(body)) + 1)
+	if err != nil {
+		t.Fatalf("the upload is not a parseable multipart form: %v", err)
+	}
+	files := form.File["file"]
+	if len(files) != 1 {
+		t.Fatalf("the form carries %d file parts, want 1", len(files))
+	}
+	if got := files[0].Filename; got != "evil  X-Injected: 1  notes.md" {
+		t.Errorf("file part name = %q, want the neutralized filename", got)
+	}
+	if got := form.Value["sessionID"]; len(got) != 1 || got[0] != watchSession {
+		t.Errorf("sessionID field = %v, want the session", got)
 	}
 }

@@ -164,9 +164,15 @@ func (c *Connection) UploadAttachment(ctx context.Context, session protocol.ID, 
 	return &out, nil
 }
 
-// escapeQuotes quotes a filename for a Content-Disposition header.
+// escapeQuotes makes a filename safe inside a quoted Content-Disposition
+// parameter: quotes are escaped, and a CR or LF is replaced with a space —
+// a raw line break would end the part header early, inject header lines,
+// and mangle the upload.
 func escapeQuotes(s string) string {
-	return strings.ReplaceAll(s, `"`, `\"`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return s
 }
 
 // postJSON issues an authenticated POST with a JSON body and decodes a JSON
