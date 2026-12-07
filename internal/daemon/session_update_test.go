@@ -3,9 +3,9 @@ package daemon_test
 import (
 	"context"
 	"os"
-	"time"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/contextsnapshot"
