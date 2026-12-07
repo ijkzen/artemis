@@ -460,6 +460,153 @@ func TestShellSidebarChildRendersOnce(t *testing.T) {
 	}
 }
 
+// The transcript pages the session's earlier history in the product shell:
+// a projection with more turns than one page opens on the newest page, the
+// load-earlier button pages the rest of what the projection carries, and
+// the button goes away once the history is spent.
+func TestShellTranscriptPagesEarlierHistory(t *testing.T) {
+	h := newDesktopHarnessWith(t, wireManyMessagesSync(45))
+	tt := h.tt
+
+	// The live window opens on the newest page: the newest turn shows, the
+	// oldest does not.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if tt.HasText("older reply 044") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the newest page never showed: %q", tt.Texts())
+		}
+	}
+	if tt.HasText("older reply 000") {
+		t.Fatalf("the transcript rendered history it was never asked to load")
+	}
+
+	// Load earlier: the five older turns prepend in front of the live
+	// window, the composed list holds the whole projection.
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if err := tt.Click("Load earlier"); err == nil {
+			break
+		}
+		tt.Frame()
+		if time.Now().After(deadline) {
+			t.Fatalf("the load-earlier button never became clickable")
+		}
+	}
+	tt.Frame()
+	if got := len(h.d.transcript.rows); got != 45 {
+		t.Fatalf("rows after load earlier = %d, want 45", got)
+	}
+	if h.d.transcript.rows[0].ID != "msg_wire_000" {
+		t.Fatalf("the page did not prepend: first row %q", h.d.transcript.rows[0].ID)
+	}
+
+	// History spent: the button is gone.
+	tt.Frame()
+	if err := tt.Click("Load earlier"); err == nil {
+		t.Errorf("the load-earlier button stayed after history ran out")
+	}
+
+	// Scrolled to the top, the loaded page renders its oldest turns.
+	h.d.transcript.list.ScrollTo(0, ui.Start)
+	tt.Frame()
+	if !tt.HasText("older reply 000") {
+		t.Errorf("the loaded page's oldest turn is not rendered: %q", tt.Texts())
+	}
+}
+
+// The shell's paging state re-anchors across rebuilds: the loaded pages
+// stay in front, a front trim continues paging from the oldest loaded row
+// the projection still holds, and a history rewrite restarts the paging.
+func TestTranscriptPagingReanchorsAcrossRebuilds(t *testing.T) {
+	d, err := NewDesktop(DesktopConfig{
+		RegistryPath:  t.TempDir() + "/registry.json",
+		SaveStatePath: t.TempDir() + "/savestate.json",
+	})
+	if err != nil {
+		t.Fatalf("NewDesktop: %v", err)
+	}
+	d.transcript = newTranscript()
+	rows := make([]TranscriptRow, 0, 100)
+	for i := 0; i < 100; i++ {
+		rows = append(rows, turnRow(fmt.Sprint("m", i), "reply "+fmt.Sprint(i)))
+	}
+
+	// A fresh open shows the newest page and offers the older ones.
+	live := d.rebuildTranscriptPaging(rows, true)
+	d.transcript.earlier = d.loadEarlierPage
+	d.transcript.SetRows(live)
+	d.transcript.setMore(d.paging.pagedAt > 0)
+	if len(live) != 40 || live[0].ID != "m60" || live[len(live)-1].ID != "m99" {
+		t.Fatalf("fresh live window = [%s..%s] (%d rows), want [m60..m99] (40)", live[0].ID, live[len(live)-1].ID, len(live))
+	}
+	// Paging goes through the transcript's own load-earlier path: the
+	// pages prepend in front of the live window until history is spent.
+	d.transcript.loadEarlier()
+	if len(d.transcript.rows) != 80 || d.transcript.rows[0].ID != "m20" {
+		t.Fatalf("rows after the first page = %d from %q, want 80 from m20", len(d.transcript.rows), d.transcript.rows[0].ID)
+	}
+	d.transcript.loadEarlier()
+	if len(d.transcript.rows) != 100 || d.transcript.rows[0].ID != "m0" || d.transcript.more {
+		t.Fatalf("rows after the second page = %d from %q (more=%v), want 100 from m0 with no more", len(d.transcript.rows), d.transcript.rows[0].ID, d.transcript.more)
+	}
+
+	// A rebuild with a new turn grows the live window; the composed list
+	// covers the whole projection without duplicates.
+	rows = append(rows, turnRow("m100", "newest"))
+	live = d.rebuildTranscriptPaging(rows, false)
+	d.transcript.SetRows(live)
+	d.transcript.setMore(d.paging.pagedAt > 0)
+	if len(live) != 41 || live[0].ID != "m60" || live[len(live)-1].ID != "m100" {
+		t.Fatalf("rebuilt live window = [%s..%s] (%d rows), want [m60..m100] (41)", live[0].ID, live[len(live)-1].ID, len(live))
+	}
+	if got := len(d.transcript.rows); got != 101 {
+		t.Fatalf("composed rows = %d, want 101", got)
+	}
+	seen := map[string]int{}
+	for _, row := range d.transcript.rows {
+		seen[row.ID]++
+		if seen[row.ID] > 1 {
+			t.Fatalf("row %q rendered twice", row.ID)
+		}
+	}
+
+	// A front trim removes the oldest loaded rows; the walk pins the
+	// paging cursor at the oldest loaded row the projection still holds.
+	trimmed := rows[10:]
+	before := d.transcript
+	live = d.rebuildTranscriptPaging(trimmed, false)
+	d.transcript.SetRows(live)
+	if len(live) != 41 || live[0].ID != "m60" {
+		t.Fatalf("trimmed live window = [%s..] (%d rows), want [m60..] (41)", live[0].ID, len(live))
+	}
+	if d.paging.pagedAt != 0 || d.paging.pagedFrom != "m10" {
+		t.Fatalf("paged cursor = %d from %q, want 0 from m10", d.paging.pagedAt, d.paging.pagedFrom)
+	}
+	if got := len(d.transcript.rows); got != 101 {
+		t.Fatalf("composed rows after the trim = %d, want 101 (the dropped rows stay visible)", got)
+	}
+
+	// A history rewrite takes the live anchor away: the paging restarts
+	// from the newest page on a fresh transcript.
+	rewritten := trimmed[60:]
+	live = d.rebuildTranscriptPaging(rewritten, false)
+	d.transcript.SetRows(live)
+	d.transcript.setMore(d.paging.pagedAt > 0)
+	if live[0].ID != "m70" || len(live) != 31 {
+		t.Fatalf("rewritten live window = [%s..] (%d rows), want the whole projection", live[0].ID, len(live))
+	}
+	if d.transcript == before {
+		t.Errorf("the stale pages were not dropped with the rewrite")
+	}
+	if d.paging.pagedAt != 0 || d.transcript.more {
+		t.Fatalf("the restart still offers pages: pagedAt=%d more=%v", d.paging.pagedAt, d.transcript.more)
+	}
+}
+
 // Light and dark themes render the same shell.
 func TestShellThemesRender(t *testing.T) {
 	h := newDesktopHarness(t)

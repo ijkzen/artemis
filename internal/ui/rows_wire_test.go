@@ -328,6 +328,30 @@ func wireSessionSync() string {
 	return raw
 }
 
+// wireManyMessagesSync is a sync read whose session carries n finished
+// turns, oldest first, each its own text: more history than one page.
+func wireManyMessagesSync(n int) string {
+	var b strings.Builder
+	b.WriteString(`{
+	  "session": {"id":"` + wireSession + `","workspaceID":"` + wireWorkspace + `","directory":"/repo",
+	    "title":"Wire test","status":"idle","depth":0,"created":5,"updated":9},
+	  "watermark": 100,
+	  "messages": [`)
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `{"id":"msg_wire_%03d","role":"assistant","text":"older reply %03d","status":"complete","created":%d}`, i, i, i)
+	}
+	b.WriteString(`],
+	  "inbox": [],
+	  "questions": [],
+	  "todos": [],
+	  "compactions": []
+	}`)
+	return b.String()
+}
+
 // The rows the transcript shows match the projection: prompts, finished
 // replies, and the streaming reply's accumulated text, oldest first.
 func TestTranscriptRowsFromProjection(t *testing.T) {

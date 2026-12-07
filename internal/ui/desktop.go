@@ -91,6 +91,11 @@ type Desktop struct {
 	shownSession  string
 	shownRevision uint64
 
+	// paging is the shell's side of the transcript's load-earlier paging,
+	// in rows of the open session's projection. The view builds and the
+	// pages load on the UI thread alone.
+	paging transcriptPaging
+
 	// agents and models are the composer sources' data: the built-in
 	// profiles and the server's merged catalog, fetched once the
 	// attachment is live. The config's injections win when present.

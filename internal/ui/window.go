@@ -59,14 +59,17 @@ func (d *Desktop) view(c *ui.Context) {
 // transcript. The core's revision advances with every projection mutation —
 // a fresh sync read, a durable event, a streaming delta, an optimistic
 // prompt echo — so the rows rebuild whenever any of those landed, and the
-// keyed list keeps its place. The pages the user loaded earlier stay.
+// keyed list keeps its place. A session change starts a fresh transcript;
+// a revision bump on the open session replaces the live window and keeps
+// the pages the user loaded earlier in front of it.
 func (d *Desktop) syncSessionView() {
 	d.mu.Lock()
 	sessionID := d.activeSessionID
 	d.mu.Unlock()
 	if sessionID == "" {
 		if d.shownSession != "" {
-			d.transcript.SetRows(nil)
+			d.transcript = newTranscript()
+			d.paging = transcriptPaging{}
 			d.shownSession = ""
 			d.shownRevision = 0
 		}
@@ -76,11 +79,136 @@ func (d *Desktop) syncSessionView() {
 	if sessionID == d.shownSession && revision == d.shownRevision {
 		return
 	}
-	if _, proj, ok := d.activeSession(); ok {
-		d.transcript.SetRows(transcriptRows(&proj))
+	fresh := sessionID != d.shownSession
+	_, proj, ok := d.activeSession()
+	if fresh {
+		// A session change carries nothing over — even before the new
+		// session's projection has synced.
+		d.transcript = newTranscript()
+		d.paging = transcriptPaging{}
+	}
+	if !ok {
+		// The projection has not synced yet: the empty state shows until
+		// the sync read lands.
+		d.transcript = newTranscript()
+		d.paging = transcriptPaging{}
 		d.shownSession = sessionID
 		d.shownRevision = revision
+		return
 	}
+	live := d.rebuildTranscriptPaging(transcriptRows(&proj), fresh)
+	d.transcript.earlier = d.loadEarlierPage
+	d.transcript.SetRows(live)
+	d.transcript.setMore(d.paging.pagedAt > 0)
+	d.shownSession = sessionID
+	d.shownRevision = revision
+}
+
+// transcriptPageRows is how many rows of the open session's projection the
+// transcript shows before the user pages: the live window opens on the
+// newest page, and load-earlier prepends the next older page. The
+// projection itself bounds what the client carries — the newest messages
+// within the core's documented limits — so paging walks the history the
+// client holds.
+const transcriptPageRows = 40
+
+// transcriptPaging is the shell's side of the transcript's load-earlier
+// paging: the full row list the open session's projection yields, the index
+// the live window starts at, and the index the loaded pages reached — each
+// anchored by its row's stable ID so a rebuild re-finds it. All of it lives
+// on the UI thread.
+type transcriptPaging struct {
+	rows      []TranscriptRow
+	liveAt    int
+	pagedAt   int
+	liveFrom  string
+	pagedFrom string
+}
+
+// rebuildTranscriptPaging lays the open session's projection out for the
+// transcript and returns the live rows: everything from the live anchor to
+// the newest turn, with the pages loaded earlier in front of it. A fresh
+// transcript opens the newest page; a rebuild re-anchors the paging on the
+// row IDs it kept, walks down to the oldest loaded row the projection still
+// holds when a front trim removed the anchor, and restarts from the newest
+// page when a history rewrite took the live anchor away.
+func (d *Desktop) rebuildTranscriptPaging(rows []TranscriptRow, fresh bool) []TranscriptRow {
+	p := &d.paging
+	p.rows = rows
+	open := func() []TranscriptRow {
+		p.liveAt = max(0, len(rows)-transcriptPageRows)
+		p.pagedAt = p.liveAt
+		p.liveFrom = rowIDAt(rows, p.liveAt)
+		p.pagedFrom = p.liveFrom
+		return rows[p.liveAt:]
+	}
+	if fresh || len(rows) == 0 {
+		return open()
+	}
+	p.liveAt = indexOfRowID(rows, p.liveFrom)
+	if p.liveAt < 0 {
+		// The row the live window anchored on is gone — a committed revert
+		// rewrote the history the user was paging. The stale pages go with
+		// it: a fresh transcript opens the newest page again.
+		d.transcript = newTranscript()
+		return open()
+	}
+	p.pagedAt = indexOfRowID(rows, p.pagedFrom)
+	if p.pagedAt < 0 {
+		// The oldest loaded row is gone — the client bound trimmed the
+		// front. Walk down to the oldest loaded row the projection still
+		// holds; the dropped rows stay visible in their loaded pages.
+		p.pagedAt = p.liveAt
+		for i := p.liveAt - 1; i >= 0; i-- {
+			if !loadedHasRow(d.transcript, rows[i].ID) {
+				break
+			}
+			p.pagedAt = i
+		}
+	}
+	p.liveFrom = rows[p.liveAt].ID
+	p.pagedFrom = rows[p.pagedAt].ID
+	return rows[p.liveAt:]
+}
+
+// loadEarlierPage is the transcript's earlier source: the next page of rows
+// the open session's projection holds above the loaded pages, and whether
+// still older rows remain after it. It runs on the UI thread.
+func (d *Desktop) loadEarlierPage() ([]TranscriptRow, bool) {
+	p := &d.paging
+	start := max(0, p.pagedAt-transcriptPageRows)
+	page := p.rows[start:p.pagedAt]
+	p.pagedAt = start
+	p.pagedFrom = rowIDAt(p.rows, start)
+	return page, p.pagedAt > 0
+}
+
+// loadedHasRow reports whether the transcript's loaded pages carry a row ID.
+func loadedHasRow(tr *transcript, id string) bool {
+	for _, row := range tr.loaded {
+		if row.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// indexOfRowID finds a row's index by its stable ID, -1 when absent.
+func indexOfRowID(rows []TranscriptRow, id string) int {
+	for i, row := range rows {
+		if row.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// rowIDAt is the row ID at an index, empty when the index is out of range.
+func rowIDAt(rows []TranscriptRow, i int) string {
+	if i >= 0 && i < len(rows) {
+		return rows[i].ID
+	}
+	return ""
 }
 
 // staleSession reports whether the open session's projection is stale: the
