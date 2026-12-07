@@ -1,0 +1,313 @@
+package ui
+
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/ui/icons"
+)
+
+// SlashCommand is one command the slash menu offers. The server expands a
+// prompt whose text starts with `/<command ID>`; the composer fills the
+// draft and lets the server do the expanding.
+type SlashCommand struct {
+	ID          string
+	Title       string
+	Description string
+}
+
+// AgentOption is one agent profile the agent picker offers.
+type AgentOption struct {
+	ID    string
+	Title string
+}
+
+// ModelOption is one catalog model the model picker offers.
+type ModelOption struct {
+	// Reference is the durable `provider/model#variant` selection.
+	Reference string
+	Title     string
+}
+
+// ComposerActions are the composer's effects, wired by the app.
+type ComposerActions struct {
+	// Send admits one prompt with its delivery kind and attachments.
+	Send func(text string, delivery clientcore.InboxDelivery, refs []clientcore.AttachmentRef)
+	// Stop interrupts the running execution.
+	Stop func()
+	// Attach opens the attachment picker and returns the chosen files,
+	// uploaded first: a chip is a real attachment reference before it
+	// shows.
+	Attach func() ([]AttachedFile, error)
+	// Commands lists the slash commands.
+	Commands func() []SlashCommand
+	// Agents lists the agent profiles.
+	Agents func() []AgentOption
+	// Models lists the catalog models.
+	Models func() []ModelOption
+	// ApplyModel applies one model selection to the session.
+	ApplyModel func(reference string)
+}
+
+// AttachedFile is one file the composer attaches: the name its chip shows
+// and the server-side reference it sends.
+type AttachedFile struct {
+	Name string
+	Ref  clientcore.AttachmentRef
+}
+
+// composer is the prompt composer: send, steer while running, queue, stop,
+// attachments, slash commands, and the agent and model pickers. The draft
+// and the attachments are memory-only: nothing about them is ever
+// persisted, and a session change drops them.
+type composer struct {
+	actions ComposerActions
+
+	draft       string
+	attachments []AttachedFile
+
+	// running marks a live execution: Enter steers, the primary button
+	// says so, and Stop shows.
+	running bool
+	// sending marks a send in flight; the buttons hold still until the
+	// overlay reconciles.
+	sending bool
+
+	// agent and model are the pickers' selections; model empty is the
+	// session's default.
+	agent string
+	model string
+
+	// input is the draft's bound focus handle: choosing a slash command
+	// hands the keyboard back to the input.
+	input ui.Handle
+}
+
+// newComposer returns a composer.
+func newComposer() *composer {
+	return &composer{agent: "build"}
+}
+
+// Reset drops the memory-only state: a session change never carries a
+// draft, attachments, or picker choices over.
+func (co *composer) Reset() {
+	co.draft = ""
+	co.attachments = nil
+	co.sending = false
+	co.agent = ""
+	co.model = ""
+}
+
+// draftEmpty reports whether a send has nothing to carry.
+func (co *composer) draftEmpty() bool {
+	return strings.TrimSpace(co.draft) == "" && len(co.attachments) == 0
+}
+
+// send admits the draft with the delivery kind and clears it. The
+// attachments travel with it and leave the chip row.
+func (co *composer) send(delivery clientcore.InboxDelivery) {
+	if co.draftEmpty() || co.actions.Send == nil {
+		return
+	}
+	text := strings.TrimSpace(co.draft)
+	refs := make([]clientcore.AttachmentRef, 0, len(co.attachments))
+	for _, item := range co.attachments {
+		refs = append(refs, item.Ref)
+	}
+	co.actions.Send(text, delivery, refs)
+	co.draft = ""
+	co.attachments = nil
+	co.sending = true
+}
+
+// slashChoices filters the command menu to the draft's `/<prefix>`.
+func (co *composer) slashChoices() []SlashCommand {
+	if co.actions.Commands == nil || !strings.HasPrefix(co.draft, "/") {
+		return nil
+	}
+	word := co.draft
+	if i := strings.IndexAny(word, " \n"); i >= 0 {
+		// A space ends the command word: the menu closes.
+		return nil
+	}
+	prefix := strings.TrimPrefix(word, "/")
+	var out []SlashCommand
+	for _, command := range co.actions.Commands() {
+		if prefix == "" ||
+			strings.HasPrefix(command.ID, prefix) ||
+			strings.Contains(strings.ToLower(command.Title), strings.ToLower(prefix)) {
+			out = append(out, command)
+		}
+	}
+	return out
+}
+
+// view builds the composer into c.
+func (co *composer) view(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Padding(8, 12).Gap(6).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		// The slash command menu rides above the input while the draft
+		// names one.
+		if choices := co.slashChoices(); len(choices) > 0 {
+			ui.Column(c.Key("slash-menu")).MaxHeight(180).Background(t.Surface).Radius(8).
+				BorderWidth(1).BorderColor(t.Border).Children(func() {
+				for _, command := range choices {
+					command := command
+					ui.Row(c.Key("slash-"+command.ID)).Padding(4, 10).Children(func() {
+						if ui.Button(c, command.Title).Justify(ui.Start).Grow(1).Clicked() {
+							co.draft = "/" + command.ID + " "
+							co.input.Focus()
+						}
+					})
+				}
+			})
+		}
+		// The attachment chips.
+		if len(co.attachments) > 0 {
+			ui.Row(c).Gap(6).Children(func() {
+				for i, item := range co.attachments {
+					i, item := i, item
+					ui.Row(c.Key("att-"+item.Name)).Gap(4).AlignItems(ui.Center).Padding(2, 6).
+						Background(t.Surface).Radius(6).Children(func() {
+						ui.Icon(c, icons.Paperclip).FontSize(12)
+						ui.Text(c, item.Name).FontSize(12)
+						if ui.Button(c, "").Label("Remove " + item.Name).Children(func() {
+							ui.Icon(c, icons.Close).FontSize(12)
+						}).Clicked() {
+							co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
+						}
+					})
+				}
+			})
+		}
+		// The pickers.
+		ui.Row(c.Key("composer-pickers")).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.MenuButton(c.Key("agent-picker"), "Agent: "+co.agentDisplay(), co.agentMenu)
+			ui.MenuButton(c.Key("model-picker"), "Model: "+co.modelDisplay(), co.modelMenu)
+			ui.Spacer(c)
+			if co.running {
+				if ui.Button(c.Key("stop"), "Stop").Label("Stop the execution").Clicked() && co.actions.Stop != nil {
+					co.actions.Stop()
+				}
+			}
+		})
+		// The input and the actions.
+		ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.End).Children(func() {
+			if ui.Button(c.Key("attach"), "").Label("Add attachment").Children(func() {
+				ui.Icon(c, icons.Paperclip)
+			}).Clicked() && co.actions.Attach != nil {
+				if files, err := co.actions.Attach(); err == nil {
+					co.attachments = append(co.attachments, files...)
+				}
+			}
+			ui.TextArea(c.Key("composer-input"), &co.draft).Lines(1, 6).Grow(1).
+				Label("Message the agent…").
+				Placeholder("Message the agent…").
+				Bind(&co.input).
+				OnTextKey(co.onTextKey)
+			primary := "Send"
+			if co.running {
+				primary = "Steer"
+			}
+			if ui.PrimaryButton(c.Key("primary-send"), primary).Disabled(co.draftEmpty() || co.sending).Clicked() {
+				co.send(co.enterDelivery())
+				co.input.Focus()
+			}
+			if co.running {
+				if ui.Button(c.Key("queue"), "Queue").Disabled(co.draftEmpty() || co.sending).Clicked() {
+					co.send(clientcore.DeliveryQueue)
+					co.input.Focus()
+				}
+			}
+		})
+	})
+}
+
+// onTextKey is the composer's key seam: Enter sends, Shift+Enter is a
+// newline, and Cmd/Ctrl+Enter queues. Enter during an input-method
+// composition is consumed by the input before this runs, so composition
+// never sends (the spike proved it; ui.TextKey carries it).
+func (co *composer) onTextKey(k ui.TextKey) bool {
+	switch {
+	case k.Key == ui.KeyEnter && k.Mods == 0:
+		co.send(co.enterDelivery())
+		k.SetText("")
+		return true
+	case k.Key == ui.KeyEnter && k.Mods&(ui.Cmd|ui.Ctrl) != 0:
+		co.send(clientcore.DeliveryQueue)
+		k.SetText("")
+		return true
+	}
+	return false
+}
+
+// enterDelivery is what plain Enter sends: steer while an execution runs,
+// queue otherwise.
+func (co *composer) enterDelivery() clientcore.InboxDelivery {
+	if co.running {
+		return clientcore.DeliverySteer
+	}
+	return clientcore.DeliveryQueue
+}
+
+// agentDisplay is the agent picker's label.
+func (co *composer) agentDisplay() string {
+	if co.agent == "" {
+		return "default"
+	}
+	if co.actions.Agents != nil {
+		for _, agent := range co.actions.Agents() {
+			if agent.ID == co.agent {
+				return agent.Title
+			}
+		}
+	}
+	return co.agent
+}
+
+// modelDisplay is the model picker's label.
+func (co *composer) modelDisplay() string {
+	if co.model == "" {
+		return "default"
+	}
+	if co.actions.Models != nil {
+		for _, model := range co.actions.Models() {
+			if model.Reference == co.model {
+				return model.Title
+			}
+		}
+	}
+	return co.model
+}
+
+// agentMenu builds the agent picker's menu.
+func (co *composer) agentMenu(m *ui.Menu) {
+	if co.actions.Agents == nil {
+		return
+	}
+	for _, agent := range co.actions.Agents() {
+		agent := agent
+		if m.Item(agent.Title).Radio(co.agent == agent.ID).Chosen() {
+			co.agent = agent.ID
+		}
+	}
+}
+
+// modelMenu builds the model picker's menu; a choice applies to the
+// session at once.
+func (co *composer) modelMenu(m *ui.Menu) {
+	if co.actions.Models == nil {
+		return
+	}
+	for _, model := range co.actions.Models() {
+		model := model
+		if m.Item(model.Title).Radio(co.model == model.Reference).Chosen() {
+			co.model = model.Reference
+			if co.actions.ApplyModel != nil {
+				co.actions.ApplyModel(model.Reference)
+			}
+		}
+	}
+}

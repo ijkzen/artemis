@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"reflect"
+	"strings"
 
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -63,18 +66,128 @@ func (c *Connection) ReplyQuestion(ctx context.Context, id, questionID protocol.
 	return &out, nil
 }
 
+// UpdateSession applies a session update — a rename or a durable model
+// selection — and returns the updated session. Failures carry the server's
+// Error envelope.
+func (c *Connection) UpdateSession(ctx context.Context, id protocol.ID, req *protocol.UpdateSessionRequest) (*protocol.Session, error) {
+	var out protocol.Session
+	path := "/api/v1/sessions/" + url.PathEscape(string(id))
+	if err := c.sendJSON(ctx, http.MethodPatch, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Models reads the merged model catalog: the snapshot, the effective
+// configuration, and local discovery, in stable reference order. Only
+// available and enabled entries come back unless the server is asked
+// otherwise, which the picker does not.
+func (c *Connection) Models(ctx context.Context) (*protocol.ModelList, error) {
+	var out protocol.ModelList
+	if err := c.sendJSON(ctx, http.MethodGet, "/api/v1/models", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreateSession opens one session in a workspace and returns it.
+func (c *Connection) CreateSession(ctx context.Context, req *protocol.CreateSessionRequest) (*protocol.Session, error) {
+	var out protocol.Session
+	if err := c.postJSON(ctx, "/api/v1/sessions", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// maxAttachmentBytes is the server's decoded-upload bound; the client
+// refuses a larger stream before the server does.
+const maxAttachmentBytes = 20 << 20
+
+// UploadAttachment uploads one attachment for a session and returns the
+// stored attachment's metadata. The multipart body carries exactly one
+// `file` part and the session ID, streamed without buffering. The caller
+// names the file; the server classifies the content by its bytes.
+func (c *Connection) UploadAttachment(ctx context.Context, session protocol.ID, filename, mimeType string, content io.Reader) (*protocol.Attachment, error) {
+	pr, pw := io.Pipe()
+	writer := multipart.NewWriter(pw)
+	go func() {
+		header := textproto.MIMEHeader{}
+		header.Set("Content-Disposition",
+			fmt.Sprintf(`form-data; name="file"; filename="%s"`, escapeQuotes(filename)))
+		if mimeType != "" {
+			header.Set("Content-Type", mimeType)
+		} else {
+			header.Set("Content-Type", "application/octet-stream")
+		}
+		part, err := writer.CreatePart(header)
+		if err == nil {
+			var copied int64
+			copied, err = io.Copy(part, io.LimitReader(content, maxAttachmentBytes+1))
+			if err == nil && copied > maxAttachmentBytes {
+				err = fmt.Errorf("clientkit: attachment exceeds %d bytes", maxAttachmentBytes)
+			}
+		}
+		if err == nil {
+			err = writer.WriteField("sessionID", string(session))
+		}
+		if err == nil {
+			err = writer.Close()
+		}
+		if err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		_ = pw.Close()
+	}()
+
+	reqCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.base+"/api/v1/attachments", pr)
+	if err != nil {
+		return nil, fmt.Errorf("clientkit: build attachment upload: %w", err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("clientkit: upload attachment: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, APIErrorFromResponse(resp)
+	}
+	var out protocol.Attachment
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxCommandBodyBytes)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("clientkit: decode attachment: %w", err)
+	}
+	return &out, nil
+}
+
+// escapeQuotes quotes a filename for a Content-Disposition header.
+func escapeQuotes(s string) string {
+	return strings.ReplaceAll(s, `"`, `\"`)
+}
+
 // postJSON issues an authenticated POST with a JSON body and decodes a JSON
 // response when into is not nil. The body must be a pointer to a request
 // struct: ogen wire types marshal through a pointer-receiver MarshalJSON, so
 // a value would emit every optional field as a rejected null. A non-success
 // status becomes the typed *APIError from the server's Error envelope.
 func (c *Connection) postJSON(ctx context.Context, path string, body any, into any) error {
+	return c.sendJSON(ctx, http.MethodPost, path, body, into)
+}
+
+// sendJSON issues an authenticated request with an optional JSON body and
+// decodes a JSON response when into is not nil. A non-success status becomes
+// the typed *APIError from the server's Error envelope.
+func (c *Connection) sendJSON(ctx context.Context, method, path string, body any, into any) error {
 	reqCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
 	defer cancel()
 	var reader io.Reader
 	if body != nil {
 		if reflect.ValueOf(body).Kind() != reflect.Pointer {
-			return fmt.Errorf("clientkit: POST %s body must be a pointer", path)
+			return fmt.Errorf("clientkit: %s %s body must be a pointer", method, path)
 		}
 		encoded, err := json.Marshal(body)
 		if err != nil {
@@ -82,7 +195,7 @@ func (c *Connection) postJSON(ctx context.Context, path string, body any, into a
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.base+path, reader)
+	req, err := http.NewRequestWithContext(reqCtx, method, c.base+path, reader)
 	if err != nil {
 		return fmt.Errorf("clientkit: build request %s: %w", path, err)
 	}
@@ -93,7 +206,7 @@ func (c *Connection) postJSON(ctx context.Context, path string, body any, into a
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("clientkit: POST %s: %w", path, err)
+		return fmt.Errorf("clientkit: %s %s: %w", method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

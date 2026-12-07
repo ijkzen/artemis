@@ -1,0 +1,353 @@
+package ui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientkit"
+)
+
+// The projection-to-rows conversion runs against the real client core: a
+// raw-JSON fake server (no protocol imports here) feeds one focused session,
+// and the rows come back through clientcore's own read API.
+//
+// Fixture IDs. The shapes the tests cannot name are the protocol's, spelled
+// out in the JSON bodies below.
+const (
+	wireWorkspace = "ws_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
+	wireSession   = "ses_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
+	wireUserMsg   = "msg_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
+	wireReplyMsg  = "msg_0192f3a1-7b1c-7d2e-8f3a-123456789abc"
+	wireStreamMsg = "msg_0192f3a2-7b1c-7d2e-8f3a-123456789abc"
+)
+
+// wireServer is the raw-JSON fake: a sync read, the pending permission and
+// question lists, the global feed, and one session log per focused session.
+type wireServer struct {
+	mu          sync.Mutex
+	sync        map[string]string
+	permissions map[string]string
+	summaries   string
+	logs        map[string]map[chan string]struct{}
+	feeds       map[chan string]struct{}
+	posts       map[string][]string
+}
+
+func newWireServer() *wireServer {
+	return &wireServer{
+		sync:        map[string]string{},
+		permissions: map[string]string{},
+		logs:        map[string]map[chan string]struct{}{},
+		feeds:       map[chan string]struct{}{},
+		posts:       map[string][]string{},
+	}
+}
+
+// setSync scripts one session's sync read.
+func (f *wireServer) setSync(id, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sync[id] = body
+}
+
+// setPermissions scripts one session's pending permission list.
+func (f *wireServer) setPermissions(id, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.permissions[id] = body
+}
+
+// postHits reports how many POSTs reached a path suffix.
+func (f *wireServer) postHits(suffix string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.posts[suffix])
+}
+
+// lastPost returns the newest POST body for a path suffix.
+func (f *wireServer) lastPost(suffix string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	posts := f.posts[suffix]
+	if len(posts) == 0 {
+		return ""
+	}
+	return posts[len(posts)-1]
+}
+
+func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		data, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.posts[pathSuffixOf(r.URL.Path)] = append(f.posts[pathSuffixOf(r.URL.Path)], string(data))
+		f.mu.Unlock()
+	}
+	switch {
+	case r.URL.Path == "/meta":
+		writeRawJSON(w, http.StatusOK, fmt.Sprintf(
+			`{"protocolVersion":%q,"minClientVersion":%q,"eventSchemaVersion":1,`+
+				`"capabilities":["worktrees"],"serverVersion":"wire","fingerprint":%q}`,
+			"1.0.0", "0.1.0",
+			"sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"))
+	case r.URL.Path == "/api/v1/workspaces":
+		writeRawJSON(w, http.StatusOK, `{"items":[{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","created":5}]}`)
+	case r.URL.Path == "/api/v1/sessions" && r.Method == http.MethodGet:
+		f.mu.Lock()
+		body := f.summaries
+		f.mu.Unlock()
+		if body == "" {
+			body = `{"items":[]}`
+		}
+		writeRawJSON(w, http.StatusOK, body)
+	case r.URL.Path == "/api/v1/sessions":
+		// CreateSession.
+		writeRawJSON(w, http.StatusCreated, `{"id":"`+wireSession+`","workspaceID":"`+wireWorkspace+`","directory":"/repo","title":"Created","status":"idle","created":5,"updated":5}`)
+	case r.URL.Path == "/api/v1/events":
+		f.stream(w, r, f.feeds)
+	case strings.HasSuffix(r.URL.Path, "/prompt"):
+		writeRawJSON(w, http.StatusOK, `{"message":{"id":"`+wireUserMsg+`","role":"user","text":"sent","status":"complete","created":5},`+
+			`"inbox":{"id":"`+wireUserMsg+`","messageID":"`+wireUserMsg+`","delivery":"queue","state":"pending","created":5}}`)
+	case strings.HasSuffix(r.URL.Path, "/interrupt"):
+		writeRawJSON(w, http.StatusAccepted, `{}`)
+	case strings.HasSuffix(r.URL.Path, "/sync"):
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/sync")
+		f.mu.Lock()
+		body, ok := f.sync[id]
+		f.mu.Unlock()
+		if !ok {
+			writeRawJSON(w, http.StatusNotFound, `{"error":{"type":"api","code":"session_not_found","message":"no","status":404}}`)
+			return
+		}
+		writeRawJSON(w, http.StatusOK, body)
+	case strings.HasSuffix(r.URL.Path, "/permissions"):
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/permissions")
+		f.mu.Lock()
+		body := f.permissions[id]
+		f.mu.Unlock()
+		if body == "" {
+			body = `{"requests":[]}`
+		}
+		writeRawJSON(w, http.StatusOK, body)
+	case strings.HasSuffix(r.URL.Path, "/log"):
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/log")
+		f.mu.Lock()
+		if f.logs[id] == nil {
+			f.logs[id] = map[chan string]struct{}{}
+		}
+		logs := f.logs[id]
+		f.mu.Unlock()
+		// The replay is empty and one log.synced names the watermark; then
+		// the log follows live.
+		frames := make(chan string, 16)
+		logs[frames] = struct{}{}
+		defer func() {
+			f.mu.Lock()
+			delete(logs, frames)
+			f.mu.Unlock()
+		}()
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeFrame(w, sseFrame(wireLogSynced(id, 100)))
+		for frame := range frames {
+			writeFrame(w, frame)
+		}
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// stream holds an SSE connection open until the request goes away.
+func (f *wireServer) stream(w http.ResponseWriter, r *http.Request, sinks map[chan string]struct{}) {
+	frames := make(chan string, 16)
+	f.mu.Lock()
+	sinks[frames] = struct{}{}
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		delete(sinks, frames)
+		f.mu.Unlock()
+	}()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.(http.Flusher).Flush()
+	for {
+		select {
+		case frame := <-frames:
+			writeFrame(w, frame)
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+func writeRawJSON(w http.ResponseWriter, status int, body string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprint(w, body)
+}
+
+func writeFrame(w http.ResponseWriter, frame string) {
+	_, _ = fmt.Fprint(w, frame)
+	w.(http.Flusher).Flush()
+}
+
+// pathSuffixOf is a POST path's matching key.
+func pathSuffixOf(path string) string {
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		return path[i:]
+	}
+	return path
+}
+
+// sseFrame encodes one envelope as a data line. The envelope is raw JSON so
+// the test never imports the protocol package.
+func sseFrame(envelope string) string {
+	return "data: " + envelope + "\n\n"
+}
+
+// wireLogSynced is the log.synced control event a replay ends with.
+func wireLogSynced(session string, watermark int64) string {
+	return fmt.Sprintf(`{"id":"evt_0192f3a0-7b1c-7d2e-8f3a-123456789abc","created":1,`+
+		`"type":"log.synced","data":{"watermark":%d},"sessionID":%q}`, watermark, session)
+}
+
+// newWireCore attaches one server to a fresh core over the wire server and
+// focuses the fixture session.
+func newWireCore(t *testing.T, fake *wireServer) (*clientcore.Core, *clientcore.ServerCore) {
+	t.Helper()
+	core := clientcore.NewCore(clientcore.CoreConfig{})
+	t.Cleanup(func() { _ = core.Close() })
+	server, err := core.Attach("wire", clientkit.ConnectionConfig{
+		Endpoint:    "http://artemis.invalid",
+		Pin:         [32]byte{0x02},
+		Tokens:      clientkit.StaticToken("test-token"),
+		Transport:   clientkit.NewHandlerTransport(fake),
+		BackoffBase: 20 * time.Millisecond,
+		BackoffMax:  100 * time.Millisecond,
+		// The fake server's minimum-client floor is test-local; the test
+		// builds carry no release version.
+		ClientVersion: "0.1.0",
+	})
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	if err := server.SetFocus(clientcore.IDs(wireSession)); err != nil {
+		t.Fatalf("SetFocus: %v", err)
+	}
+	if err := server.Connection().Connect(); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if server.State() == clientkit.StateLive {
+			return core, server
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the wire core never went live; state %s (err %v)", server.State(), server.Err())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// wireSessionSync is the fixture session's sync read: a user prompt, a
+// finished reply, a reply still streaming, and a pending inbox item.
+func wireSessionSync() string {
+	body := map[string]any{}
+	raw := `{
+	  "session": {"id":"` + wireSession + `","workspaceID":"` + wireWorkspace + `","directory":"/repo",
+	    "title":"Wire test","status":"busy","agentID":"build","model":"openai/gpt-test","depth":0,"created":5,"updated":9},
+	  "watermark": 100,
+	  "messages": [
+	    {"id":"` + wireUserMsg + `","role":"user","text":"fix the failing test","status":"complete","created":5},
+	    {"id":"` + wireReplyMsg + `","role":"assistant","text":"done: fixed","status":"complete","created":6},
+	    {"id":"` + wireStreamMsg + `","role":"assistant","text":"","status":"streaming","created":7}
+	  ],
+	  "inbox": [
+	    {"id":"` + wireSession + `","messageID":"` + wireUserMsg + `","delivery":"queue","state":"pending","created":5}
+	  ],
+	  "streaming": {"messageID":"` + wireStreamMsg + `","text":"streaming half a reply"},
+	  "questions": [],
+	  "todos": [],
+	  "compactions": []
+	}`
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// The rows the transcript shows match the projection: prompts, finished
+// replies, and the streaming reply's accumulated text, oldest first.
+func TestTranscriptRowsFromProjection(t *testing.T) {
+	fake := newWireServer()
+	fake.setSync(wireSession, wireSessionSync())
+	_, server := newWireCore(t, fake)
+
+	deadline := time.Now().Add(10 * time.Second)
+	var proj clientcore.SessionProjection
+	for {
+		p, ok := server.Session(wireSession)
+		if ok && len(p.Messages) == 3 {
+			proj = p
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the projection never carried three messages")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	rows := transcriptRows(&proj)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d (%v), want 3", len(rows), rows)
+	}
+	if rows[0].Kind != TranscriptUser || !rows[0].Mine || rows[0].Text != "fix the failing test" {
+		t.Errorf("user row = %+v", rows[0])
+	}
+	if rows[1].Text != "done: fixed" || rows[1].Streaming {
+		t.Errorf("finished reply = %+v", rows[1])
+	}
+	if rows[2].Text != "streaming half a reply" || !rows[2].Streaming {
+		t.Errorf("streaming reply = %+v", rows[2])
+	}
+	if rows[0].ID != wireUserMsg || rows[2].ID != wireStreamMsg {
+		t.Errorf("row keys drifted: %q %q", rows[0].ID, rows[2].ID)
+	}
+}
+
+// The session's title and the pending counts the chip shows come from the
+// projection.
+func TestSessionTitleAndPending(t *testing.T) {
+	fake := newWireServer()
+	fake.setSync(wireSession, wireSessionSync())
+	_, server := newWireCore(t, fake)
+
+	deadline := time.Now().Add(10 * time.Second)
+	var proj clientcore.SessionProjection
+	for {
+		p, ok := server.Session(wireSession)
+		if ok && len(p.Messages) == 3 {
+			proj = p
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the projection never carried three messages")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := SessionTitle(&proj); got != "Wire test" {
+		t.Errorf("title = %q, want Wire test", got)
+	}
+	approvals, questions := PendingCount(&proj)
+	if approvals != 0 || questions != 0 {
+		t.Errorf("pending = %d/%d, want 0/0", approvals, questions)
+	}
+}
+
+var _ = context.Background

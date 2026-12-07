@@ -25,17 +25,19 @@ const promptMessage = "msg_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
 // every request path and decoded body so tests can assert what crossed the
 // wire, and answers from a table of canned statuses and payloads.
 type cmdServer struct {
-	mu     sync.Mutex
-	status map[string]int
-	body   map[string]string
-	posts  map[string][]string
+	mu           sync.Mutex
+	status       map[string]int
+	body         map[string]string
+	posts        map[string][]string
+	contentTypes map[string][]string
 }
 
 func newCmdServer() *cmdServer {
 	return &cmdServer{
-		status: map[string]int{},
-		body:   map[string]string{},
-		posts:  map[string][]string{},
+		status:       map[string]int{},
+		body:         map[string]string{},
+		posts:        map[string][]string{},
+		contentTypes: map[string][]string{},
 	}
 }
 
@@ -65,6 +67,18 @@ func (f *cmdServer) lastPost(suffix string) string {
 	return posts[len(posts)-1]
 }
 
+// lastContentType returns the Content-Type header of the newest post to a
+// path suffix.
+func (f *cmdServer) lastContentType(suffix string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	types := f.contentTypes[suffix]
+	if len(types) == 0 {
+		return ""
+	}
+	return types[len(types)-1]
+}
+
 func (f *cmdServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/meta" {
 		writeJSON(w, http.StatusOK, fakeMeta{
@@ -74,16 +88,13 @@ func (f *cmdServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if r.Method != http.MethodPost {
-		http.NotFound(w, r)
-		return
-	}
 	data, _ := io.ReadAll(r.Body)
 	suffix := pathSuffix(r.URL.Path)
 	f.mu.Lock()
+	f.posts[suffix] = append(f.posts[suffix], string(data))
+	f.contentTypes[suffix] = append(f.contentTypes[suffix], r.Header.Get("Content-Type"))
 	status, ok := f.status[suffix]
 	body := f.body[suffix]
-	f.posts[suffix] = append(f.posts[suffix], string(data))
 	f.mu.Unlock()
 	if !ok {
 		http.NotFound(w, r)

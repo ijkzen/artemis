@@ -1,0 +1,149 @@
+package ui
+
+import (
+	"context"
+	"log"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+// Run runs the desktop app: the single-instance lock, the main window, the
+// tray, and the lifecycle. It returns when the app quits.
+func Run(managed ManagedConfig) error {
+	if !mygo.App.RequestSingleInstanceLock() {
+		// A second launch hands its command line to the first one; it
+		// attaches there, never spawning a duplicate server.
+		return nil
+	}
+	if err := mygo.App.RegisterURLScheme("artemis"); err != nil {
+		log.Printf("ui: register the artemis URL scheme: %v", err)
+	}
+	d, err := NewDesktop(DesktopConfig{
+		Managed: managed,
+	})
+	if err != nil {
+		return err
+	}
+	mygo.App.OnSecondInstance(func([]string, string) {
+		d.showWindow()
+	})
+	mygo.App.WhenReady(func() { d.startApp() })
+	return mygo.App.Run()
+}
+
+// startApp is the app's ready path: the data plane comes up first, then
+// the windows and the tray. The theme follows the system appearance, and
+// the app carries its own light and dark values on top of it.
+func (d *Desktop) startApp() {
+	ctx := context.Background()
+	if err := d.Start(ctx); err != nil {
+		log.Printf("ui: start the desktop: %v", err)
+		// The shell still opens: an unreachable server is a display state,
+		// not a dead window.
+	}
+	d.subscribe()
+	d.win = mygo.NewWindow(mygo.WindowOptions{
+		Title:     "Artemis",
+		Width:     1280,
+		Height:    820,
+		MinWidth:  960,
+		MinHeight: 620,
+		StateKey:  "artemis-main",
+		Content:   ui.View(d.view),
+	})
+	// Closing hides to tray; quitting is the tray and menu's job.
+	d.win.OnClose(func(e *mygo.CloseEvent) {
+		d.mu.Lock()
+		quitting := d.quitting
+		d.mu.Unlock()
+		if !quitting {
+			e.PreventDefault()
+			d.win.Hide()
+		}
+	})
+	d.applyMenu()
+	d.applyTray()
+	mygo.App.OnActivate(func(bool) { d.showWindow() })
+	d.win.Show()
+}
+
+// showWindow reveals the main window, the way activation, the tray, and a
+// second launch do.
+func (d *Desktop) showWindow() {
+	if d.win != nil {
+		d.win.Show()
+	}
+}
+
+// applyMenu installs the app menu with the shell's accelerators.
+func (d *Desktop) applyMenu() {
+	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+		{Role: mygo.RoleAppMenu},
+		{Label: "File", Submenu: []*mygo.MenuItem{
+			{Label: "Settings…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
+				d.openSettings()
+			}},
+			{Type: mygo.MenuItemSeparator},
+			{Label: "Quit Artemis", Accelerator: "CmdOrCtrl+Q", Click: func(*mygo.MenuItem, *mygo.Window) {
+				d.requestQuit()
+			}},
+		}},
+		{Label: "View", Submenu: []*mygo.MenuItem{
+			{Label: "Toggle Context Panel", Accelerator: "CmdOrCtrl+Shift+E", Click: func(*mygo.MenuItem, *mygo.Window) {
+				d.mu.Lock()
+				d.rightOpen = !d.rightOpen
+				d.mu.Unlock()
+				d.onMain(func() {})
+			}},
+			{Label: "Toggle Terminal", Accelerator: "CmdOrCtrl+`", Click: func(*mygo.MenuItem, *mygo.Window) {
+				d.mu.Lock()
+				d.terminalOpen = !d.terminalOpen
+				d.mu.Unlock()
+				d.onMain(func() {})
+			}},
+		}},
+		{Role: mygo.RoleEditMenu},
+		{Role: mygo.RoleWindowMenu},
+	}))
+}
+
+// applyTray installs the tray: status, pending asks, open, quit. Click-only
+// menus; notification bodies never carry content.
+func (d *Desktop) applyTray() {
+	menu := mygo.NewMenu([]*mygo.MenuItem{
+		{Label: "Open Artemis", Click: func(*mygo.MenuItem, *mygo.Window) { d.showWindow() }},
+		{Label: "Settings…", Click: func(*mygo.MenuItem, *mygo.Window) { d.openSettings() }},
+		{Type: mygo.MenuItemSeparator},
+		{Label: "Quit Artemis", Click: func(*mygo.MenuItem, *mygo.Window) { d.requestQuit() }},
+	})
+	tray, err := mygo.NewTray(mygo.TrayOptions{
+		ID:             "artemis",
+		Icon:           trayIcon(),
+		IconIsTemplate: true,
+		ToolTip:        "Artemis",
+		Menu:           menu,
+	})
+	if err != nil {
+		log.Printf("ui: tray: %v", err)
+		return
+	}
+	_ = tray
+}
+
+// requestQuit runs the quit path from the menu or tray.
+func (d *Desktop) requestQuit() {
+	d.Quit()
+	d.mu.Lock()
+	quitting := d.quitting
+	d.mu.Unlock()
+	if quitting {
+		mygo.App.Quit()
+	}
+}
+
+// trayIcon draws the 32×32 template mark the menu bar tints: a black round
+// square with a notch, so the mark reads as an A.
+func trayIcon() []byte {
+	return trayIconPNG()
+}

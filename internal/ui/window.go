@@ -1,0 +1,548 @@
+package ui
+
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/ui/icons"
+)
+
+// The one-window layout's documented widths: a server rail of 56–64 DIP, a
+// sidebar of 240–340, and a right context panel of 280–560. The shell picks
+// one value inside each band.
+const (
+	railWidth       = 60
+	sidebarWidth    = 280
+	rightPanelWidth = 340
+	terminalHeight  = 240
+)
+
+// view is the whole main window: the server rail, the sidebar, the session
+// content with the transcript, pending chip, composer, and terminal drawer,
+// and the right context panel. The app's own theme carries its accent on
+// the current appearance and follows the desktop's preferences.
+func (d *Desktop) view(c *ui.Context) {
+	c.SetTheme(ThemeFor(c.Theme().Dark).WithPreferences(c.Preferences()))
+	d.syncSessionView()
+	t := c.Theme()
+	ui.Row(c).Fill().Background(t.Background).Children(func() {
+		d.rail(c)
+		d.sidebar(c)
+		ui.Column(c).Grow(1).FillHeight().Children(func() {
+			d.header(c)
+			ui.Row(c).Grow(1).Children(func() {
+				ui.Column(c).Grow(1).FillHeight().Children(func() {
+					d.transcript.view(c)
+					d.pendingChip(c)
+					d.composerView(c)
+					if d.terminalOpen {
+						d.terminalDrawer(c)
+					}
+				})
+				if d.rightOpen {
+					d.rightPanel(c)
+				}
+			})
+		})
+	})
+}
+
+// syncSessionView mirrors the open session's projection into the
+// transcript: a session change replaces the rows, and the keyed list keeps
+// its place.
+func (d *Desktop) syncSessionView() {
+	d.mu.Lock()
+	sessionID := d.activeSessionID
+	d.mu.Unlock()
+	if sessionID == "" {
+		if d.shownSession != "" {
+			d.transcript.SetRows(nil)
+			d.shownSession = ""
+			d.shownWatermark = 0
+		}
+		return
+	}
+	if sessionID == d.shownSession {
+		return
+	}
+	if _, proj, ok := d.activeSession(); ok {
+		d.transcript.SetRows(transcriptRows(&proj))
+		d.shownSession = sessionID
+		d.shownWatermark = proj.Watermark
+	}
+}
+
+// rail is the server rail: one entry per attached server with a state dot,
+// and the settings gear at the bottom.
+func (d *Desktop) rail(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c.Key("rail")).Width(railWidth).FillHeight().Gap(10).Padding(10, 8).
+		AlignItems(ui.Center).
+		Label("Server rail").
+		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
+		Children(func() {
+			for _, serverID := range d.core.Servers() {
+				serverID := serverID
+				active := d.activeServerIs(serverID)
+				state, err := d.serverState(serverID)
+				if err != nil {
+					continue
+				}
+				ui.Column(c.Key("rail-" + serverID)).Gap(2).AlignItems(ui.Center).Children(func() {
+					button := ui.Button(c, "").Label("Server " + d.serverDisplayName(serverID)).
+						Children(func() { ui.Icon(c, icons.Server) })
+					if active {
+						button.Background(t.Accent)
+					}
+					if button.Clicked() {
+						d.selectServer(serverID)
+					}
+					ui.Box(c).Width(8).Height(8).Radius(4).
+						Background(stateDotColor(t, state))
+				})
+			}
+			ui.Spacer(c)
+			if ui.Button(c, "").Label("Settings").Children(func() {
+				ui.Icon(c, icons.Settings)
+			}).Clicked() {
+				d.openSettings()
+			}
+		})
+}
+
+// serverDisplayName is a rail entry's label: a name the shell recorded, or
+// the registry's, or a short identity.
+func (d *Desktop) serverDisplayName(serverID string) string {
+	d.mu.Lock()
+	name := d.serverNames[serverID]
+	d.mu.Unlock()
+	if name != "" {
+		return name
+	}
+	if entry, ok := d.registry.Get(serverID); ok && entry.Name != "" {
+		return entry.Name
+	}
+	return shortID(serverID)
+}
+
+// setServerName records an attached server's display name.
+func (d *Desktop) setServerName(serverID, name string) {
+	d.mu.Lock()
+	if d.serverNames == nil {
+		d.serverNames = map[string]string{}
+	}
+	d.serverNames[serverID] = name
+	d.mu.Unlock()
+}
+
+// serverState copies one attached server's connection state name.
+func (d *Desktop) serverState(serverID string) (clientkit.State, error) {
+	server, err := d.core.Server(serverID)
+	if err != nil {
+		return "", err
+	}
+	return server.State(), nil
+}
+
+// activeServerIs reports whether the rail entry is the active server.
+func (d *Desktop) activeServerIs(serverID string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.activeServerID == serverID
+}
+
+// stateDotColor maps a connection state to the rail dot's color.
+func stateDotColor(t *ui.Theme, state clientkit.State) ui.Color {
+	switch state {
+	case clientkit.StateLive:
+		return t.Success
+	case clientkit.StateConnecting, clientkit.StateAuthenticating, clientkit.StateSyncing, clientkit.StateDegraded:
+		return t.Warning
+	case clientkit.StateUnreachable, clientkit.StateServerOffline, clientkit.StateUnauthorized,
+		clientkit.StateIncompatible, clientkit.StateTLSMismatch:
+		return t.Danger
+	}
+	return t.TextMuted
+}
+
+// sidebar is the workspace groups with their sessions, filtered by the
+// search field, with status badges and nested children.
+func (d *Desktop) sidebar(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c.Key("sidebar")).Width(sidebarWidth).FillHeight().Padding(12, 12).Gap(8).
+		Label("Sessions sidebar").
+		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
+		Children(func() {
+			server, _, ok := d.activeServer()
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "Artemis").Bold()
+				ui.Spacer(c)
+			})
+			ui.TextInput(c.Key("session-filter"), &d.filter).Placeholder("Filter sessions").
+				Label("Filter sessions")
+			ui.Column(c).Grow(1).Gap(10).Children(func() {
+				if !ok {
+					ui.Text(c, "No server attached").TextColor(t.TextMuted)
+					return
+				}
+				// Workspace groups in the server's order; each group lists
+				// its sessions, children nested under their parent.
+				workspaces := server.Workspaces()
+				rows := make([]groupSession, 0, len(server.Summaries()))
+				for _, summary := range server.Summaries() {
+					parent := ""
+					if v, ok := summary.ParentID.Get(); ok {
+						parent = string(v)
+					}
+					depth := 0
+					if v, ok := summary.Depth.Get(); ok {
+						depth = int(v)
+					}
+					rows = append(rows, groupSession{
+						ID:        string(summary.ID),
+						Title:     summary.Title,
+						Status:    string(summary.Status),
+						Workspace: string(summary.WorkspaceID),
+						Parent:    parent,
+						Depth:     depth,
+						Updated:   summary.Updated,
+					})
+				}
+				for _, workspace := range workspaces {
+					workspace := workspace
+					members := d.groupSessions(rows, string(workspace.ID))
+					if !d.groupVisible(workspace.Name, members) {
+						continue
+					}
+					ui.Column(c.Key("ws-" + string(workspace.ID))).Gap(4).Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, strings.ToUpper(workspace.Name)).
+								TextColor(t.TextMuted).FontSize(11)
+							ui.Spacer(c)
+							if ui.Button(c, "").Label("New session in " + workspace.Name).
+								Children(func() { ui.Icon(c, icons.Plus).FontSize(12) }).Clicked() {
+								d.createSession(string(workspace.ID))
+							}
+						})
+						d.sessionList(c, members, 0)
+					})
+				}
+			})
+		})
+}
+
+// groupSessions collects one workspace's sessions, parents first, children
+// nested after them, newest first inside each group.
+func (d *Desktop) groupSessions(summaries []groupSession, workspace string) []groupSession {
+	// groupSession mirrors the summary list's fields the shell needs; the
+	// values come from the server's list as the core delivered them.
+	var parents []groupSession
+	var children []groupSession
+	for _, session := range summaries {
+		if session.Workspace != workspace {
+			continue
+		}
+		if session.Parent != "" {
+			children = append(children, session)
+		} else {
+			parents = append(parents, session)
+		}
+	}
+	// Newest first among the parents.
+	for i := 1; i < len(parents); i++ {
+		for j := i; j > 0 && newerSession(parents[j], parents[j-1]); j-- {
+			parents[j], parents[j-1] = parents[j-1], parents[j]
+		}
+	}
+	out := make([]groupSession, 0, len(parents)+len(children))
+	for _, parent := range parents {
+		out = append(out, parent)
+		for _, child := range children {
+			if child.Parent == string(parent.ID) {
+				out = append(out, child)
+			}
+		}
+	}
+	return out
+}
+
+// groupSession is one sidebar row's summary, in the shell's own shape.
+type groupSession struct {
+	ID        string
+	Title     string
+	Status    string
+	Workspace string
+	Parent    string
+	Depth     int
+	Updated   int64
+}
+
+// newerSession reports whether a sorts after b: the newer update wins, an
+// active session over an idle one.
+func newerSession(a, b groupSession) bool {
+	if a.Updated != b.Updated {
+		return a.Updated > b.Updated
+	}
+	return a.ID > b.ID
+}
+
+// groupVisible reports whether the group's name or any member matches the
+// filter.
+func (d *Desktop) groupVisible(name string, members []groupSession) bool {
+	needle := strings.ToLower(d.filter)
+	if needle == "" {
+		return true
+	}
+	if strings.Contains(strings.ToLower(name), needle) {
+		return true
+	}
+	for _, session := range members {
+		if strings.Contains(strings.ToLower(session.Title), needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionList builds one group's session rows; depth indents the children.
+func (d *Desktop) sessionList(c *ui.Context, members []groupSession, depth int) {
+	t := c.Theme()
+	d.mu.Lock()
+	selected := d.activeSessionID
+	d.mu.Unlock()
+	for _, session := range members {
+		session := session
+		label := session.Title
+		if label == "" {
+			label = "Untitled session"
+		}
+		for n := 0; n < depth; n++ {
+			label = "  ↳ " + label
+		}
+		ui.Column(c.Key("ses-" + session.ID)).Gap(0).Children(func() {
+			button := ui.Button(c, label).Justify(ui.Start).Height(28).Grow(1)
+			if session.ID == selected {
+				button.Background(t.SurfacePressed)
+			}
+			if button.Clicked() {
+				d.selectSession(session.ID)
+			}
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Width(6).Height(6).Radius(3).
+					Background(sessionDotColor(t, session.Status))
+				ui.Text(c, session.Status).TextColor(t.TextMuted).FontSize(11)
+			})
+		})
+		d.sessionList(c, childrenOf(members, session.ID, depth), depth+1)
+	}
+}
+
+// childrenOf collects the rows nested directly under a parent.
+func childrenOf(members []groupSession, parent string, depth int) []groupSession {
+	// The parent rows already sit in order; children follow their parent,
+	// so collect the ones whose parent matches and whose depth is deeper.
+	var out []groupSession
+	for _, session := range members {
+		if session.Parent == parent && session.Depth > depth {
+			out = append(out, session)
+		}
+	}
+	return out
+}
+
+// sessionDotColor maps a session's status to a badge dot.
+func sessionDotColor(t *ui.Theme, status string) ui.Color {
+	switch status {
+	case "busy":
+		return t.Warning
+	case "idle":
+		return t.Success
+	}
+	return t.TextMuted
+}
+
+// header is the content header: the open session's title and the panel and
+// terminal toggles.
+func (d *Desktop) header(c *ui.Context) {
+	t := c.Theme()
+	title := "No session open"
+	if _, proj, ok := d.activeSession(); ok {
+		title = SessionTitle(&proj)
+	}
+	ui.Row(c.Key("header")).Height(46).Padding(0, 14).Gap(10).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
+		Children(func() {
+			ui.Text(c, title).Bold()
+			ui.Spacer(c)
+			if ui.Button(c, "").Label("Toggle context panel").Children(func() {
+				ui.Icon(c, icons.PanelRight)
+			}).Clicked() {
+				d.rightOpen = !d.rightOpen
+			}
+			if ui.Button(c, "").Label("Toggle terminal").Children(func() {
+				ui.Icon(c, icons.Terminal)
+			}).Clicked() {
+				d.terminalOpen = !d.terminalOpen
+			}
+		})
+}
+
+// pendingChip shows the pending asks while anything is pending: approvals
+// and questions, the same counts the sidebar badge and the tray mirror.
+func (d *Desktop) pendingChip(c *ui.Context) {
+	_, proj, ok := d.activeSession()
+	if !ok {
+		return
+	}
+	approvals, questions := PendingCount(&proj)
+	if approvals == 0 && questions == 0 {
+		return
+	}
+	t := c.Theme()
+	var text string
+	switch {
+	case approvals > 0 && questions > 0:
+		text = count(approvals, "approval") + " · " + count(questions, "question")
+	case approvals > 0:
+		text = count(approvals, "approval") + " pending"
+	default:
+		text = count(questions, "question") + " pending"
+	}
+	ui.Row(c.Key("pending-chip")).Gap(6).AlignItems(ui.Center).Justify(ui.Center).
+		Padding(4, 0).Children(func() {
+		pill := ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 10).
+			Background(t.Warning).Radius(10).
+			Role(ui.RoleStatus).Label(text)
+		pill.Children(func() {
+			ui.Icon(c, icons.Bell).FontSize(14)
+			ui.Text(c, text).FontSize(12)
+		})
+	})
+}
+
+// count renders "N things" with a plain plural, the chip's only text
+// formatting need.
+func count(n int, thing string) string {
+	s := itoa(n) + " " + thing
+	if n != 1 {
+		s += "s"
+	}
+	return s
+}
+
+// itoa is the small positive-integer formatter the chip uses.
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var digits []byte
+	for n > 0 {
+		digits = append([]byte{byte('0' + n%10)}, digits...)
+		n /= 10
+	}
+	return string(digits)
+}
+
+// composerView shows the composer with the open session's live state.
+func (d *Desktop) composerView(c *ui.Context) {
+	if _, proj, ok := d.activeSession(); ok {
+		d.composer.running = proj.Execution != nil &&
+			string(proj.Execution.Status) == "running"
+	} else {
+		// Nothing open: the composer still renders, sends to nothing.
+		d.composer.running = false
+	}
+	d.composer.view(c)
+}
+
+// terminalDrawer is the terminal area at the bottom of the content column.
+// The PTY attach and the terminal renderer arrive with the sheets and
+// drawer ticket; the drawer itself is part of the one-window layout.
+func (d *Desktop) terminalDrawer(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c.Key("terminal-drawer")).Height(terminalHeight).Gap(6).Padding(8, 12).
+		Label("Terminal drawer").
+		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
+		Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icons.Terminal)
+				ui.Text(c, "Terminal").Bold()
+				ui.Spacer(c)
+				if ui.Button(c, "").Label("Close terminal").Children(func() {
+					ui.Icon(c, icons.Close)
+				}).Clicked() {
+					d.terminalOpen = false
+				}
+			})
+			ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).
+				Children(func() {
+					ui.Text(c, "No terminal attached").
+						TextColor(t.TextMuted)
+				})
+		})
+}
+
+// rightPanel is the read-only context panel: Files, Changes, and the todo
+// projection.
+func (d *Desktop) rightPanel(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c.Key("right-panel")).Width(rightPanelWidth).FillHeight().Padding(10, 12).Gap(8).
+		Label("Context panel").
+		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).
+		Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Tabs(c, &d.rightTab, "Files", "Changes", "Todos")
+				ui.Spacer(c)
+				if ui.Button(c, "").Label("Close panel").Children(func() {
+					ui.Icon(c, icons.Close)
+				}).Clicked() {
+					d.rightOpen = false
+				}
+			})
+			switch d.rightTab {
+			case 0:
+				ui.Text(c, "No files loaded").TextColor(t.TextMuted)
+			case 1:
+				ui.Text(c, "No changes").TextColor(t.TextMuted)
+			case 2:
+				d.todoList(c)
+			}
+		})
+}
+
+// todoList renders the open session's todo projection.
+func (d *Desktop) todoList(c *ui.Context) {
+	t := c.Theme()
+	_, proj, ok := d.activeSession()
+	if !ok || len(proj.Todos) == 0 {
+		ui.Text(c, "No todos").TextColor(t.TextMuted)
+		return
+	}
+	for _, todo := range proj.Todos {
+		todo := todo
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, todo.Content).Grow(1)
+		})
+	}
+}
+
+// selectServer makes a rail entry the active server.
+func (d *Desktop) selectServer(serverID string) {
+	d.mu.Lock()
+	d.activeServerID = serverID
+	d.mu.Unlock()
+	d.composer.Reset()
+	d.transcript = newTranscript()
+	d.saveNavigation()
+}
+
+// openSettings shows the singleton Settings window.
+func (d *Desktop) openSettings() {
+	if d.settings != nil {
+		d.settings.Show()
+		return
+	}
+	d.settings = newSettingsWindow(d)
+}

@@ -1,0 +1,81 @@
+package clientcore
+
+import (
+	"fmt"
+
+	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// The UI layers reach protocol through clientcore, not directly (ADR-0007),
+// and the desktop and mobile shells are forbidden to import the protocol
+// package. The few protocol kinds their calls must name are re-exported here
+// unchanged, together with the two conversions their wiring needs.
+
+// Link kinds name the typed connection path a registry entry stores. The
+// values are the protocol's own.
+const (
+	LinkManaged = protocol.ServerLinkKindManaged
+	LinkDirect  = protocol.ServerLinkKindDirect
+	LinkRelay   = protocol.ServerLinkKindRelay
+)
+
+// InboxDelivery is the protocol's inbox delivery kind, re-exported so the
+// UI layers name it through clientcore.
+type InboxDelivery = protocol.InboxDelivery
+
+// AttachmentRef is the protocol's attachment reference, re-exported so the
+// UI layers name it through clientcore.
+type AttachmentRef = protocol.AttachmentRef
+
+// Delivery kinds name how a prompt enters the inbox: steer is consumed at
+// the next step boundary of a running execution, queue waits until it ends.
+// Zero PromptInput delivery is queue.
+const (
+	DeliverySteer = protocol.InboxDeliverySteer
+	DeliveryQueue = protocol.InboxDeliveryQueue
+)
+
+// IDs builds a session-ID slice for the core's focus APIs, so a UI can call
+// them from values it read off clientcore types without naming the protocol
+// package.
+func IDs(values ...protocol.ID) []protocol.ID { return values }
+
+// ParseID converts a raw string into a session ID for the core's session
+// APIs, the way the UI layers name it through clientcore.
+func ParseID(raw string) protocol.ID { return protocol.ID(raw) }
+
+// UpdateSessionModel builds the connection's request that applies a
+// session's durable model selection, so the UI layers name neither the
+// request nor the protocol package.
+func UpdateSessionModel(model string) *protocol.UpdateSessionRequest {
+	return &protocol.UpdateSessionRequest{Model: protocol.NewOptString(model)}
+}
+
+// CreateSessionIn builds the connection's request that opens a session in
+// a workspace, with an optional first title.
+func CreateSessionIn(workspace protocol.ID, title string) *protocol.CreateSessionRequest {
+	req := &protocol.CreateSessionRequest{WorkspaceID: workspace}
+	if title != "" {
+		req.Title = protocol.NewOptString(title)
+	}
+	return req
+}
+
+// ParsePin parses a canonical `sha256:` certificate fingerprint into the
+// 32-byte digest a connection pins. The registry stores fingerprints as
+// strings; the connection's TLS configuration needs the digest.
+func ParsePin(fingerprint string) ([32]byte, error) {
+	pin, err := protocol.ParseFingerprint(fingerprint)
+	if err != nil {
+		return pin, fmt.Errorf("clientcore: parse certificate fingerprint: %w", err)
+	}
+	return pin, nil
+}
+
+// StaticTokenSource adapts a fixed bearer token to the connection's token
+// source, the way the managed child presents the state directory's local
+// token.
+func StaticTokenSource(token string) clientkit.TokenSource {
+	return clientkit.StaticToken(token)
+}

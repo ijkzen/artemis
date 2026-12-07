@@ -1,0 +1,287 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
+)
+
+// composerHarness wires the composer to recording callbacks the tests
+// assert against.
+type composerHarness struct {
+	c        *composer
+	sent     []sentPrompt
+	stopped  int
+	picked   []string
+	commands []SlashCommand
+	agents   []AgentOption
+	models   []ModelOption
+	modelSet []string
+}
+
+type sentPrompt struct {
+	text        string
+	delivery    clientcore.InboxDelivery
+	attachments int
+}
+
+func newComposerHarness() *composerHarness {
+	h := &composerHarness{
+		c: newComposer(),
+		commands: []SlashCommand{
+			{ID: "review", Title: "Review the diff"},
+			{ID: "test", Title: "Run the tests"},
+		},
+		agents: []AgentOption{
+			{ID: "build", Title: "Build"},
+			{ID: "plan", Title: "Plan"},
+		},
+		models: []ModelOption{
+			{Reference: "openai/gpt-test", Title: "GPT Test"},
+			{Reference: "anthropic/claude-test", Title: "Claude Test"},
+		},
+	}
+	h.c.actions = ComposerActions{
+		Send: func(text string, delivery clientcore.InboxDelivery, refs []clientcore.AttachmentRef) {
+			h.sent = append(h.sent, sentPrompt{text: text, delivery: delivery, attachments: len(refs)})
+		},
+		Stop: func() { h.stopped++ },
+		Attach: func() ([]AttachedFile, error) {
+			h.picked = append(h.picked, "notes.md")
+			return []AttachedFile{{
+				Name: "notes.md",
+				Ref:  clientcore.AttachmentRef{AttachmentID: "att_0192f3a0-7b1c-7d2e-8f3a-123456789abc"},
+			}}, nil
+		},
+		Commands:   func() []SlashCommand { return h.commands },
+		Agents:     func() []AgentOption { return h.agents },
+		Models:     func() []ModelOption { return h.models },
+		ApplyModel: func(reference string) { h.modelSet = append(h.modelSet, reference) },
+	}
+	return h
+}
+
+func (h *composerHarness) tester(t *testing.T) *ui.Tester {
+	t.Helper()
+	return ui.NewTester(func(c *ui.Context) { h.c.view(c) }, 760, 220)
+}
+
+// Enter on an idle session queues the prompt; Send and Enter agree.
+func TestComposerSendsOnIdle(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("fix the failing test")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+
+	if len(h.sent) != 1 || h.sent[0].text != "fix the failing test" {
+		t.Fatalf("sent = %+v, want one prompt", h.sent)
+	}
+	// An idle session's prompt is a queue item.
+	if h.sent[0].delivery != clientcore.DeliveryQueue {
+		t.Errorf("delivery = %q, want queue while idle", h.sent[0].delivery)
+	}
+	// The draft leaves with the send.
+	if h.c.draft != "" {
+		t.Errorf("draft survived the send: %q", h.c.draft)
+	}
+}
+
+// While an execution runs, Enter steers and the split button's Queue waits
+// for the next execution; Stop interrupts.
+func TestComposerSteerQueueStop(t *testing.T) {
+	h := newComposerHarness()
+	h.c.running = true
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+
+	tt.Type("also update the README")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(h.sent) != 1 || h.sent[0].delivery != clientcore.DeliverySteer {
+		t.Fatalf("sent = %+v, want one steer item", h.sent)
+	}
+
+	tt.Type("and a second pass later")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	tt.Frame()
+	if len(h.sent) != 2 || h.sent[1].delivery != clientcore.DeliveryQueue {
+		t.Fatalf("sent = %+v, want a queued second item", h.sent)
+	}
+
+	if err := tt.Click("Stop"); err != nil {
+		t.Fatalf("stop is not clickable: %v", err)
+	}
+	tt.Frame()
+	if h.stopped != 1 {
+		t.Fatalf("stop clicks = %d, want 1", h.stopped)
+	}
+}
+
+// An empty draft sends nothing, and the buttons say so to assistive
+// technology too.
+func TestComposerEmptyDraft(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	tt.Frame()
+	if send, ok := tt.AccessByRole(ui.RoleButton, "Send"); !ok || !send.Disabled {
+		t.Errorf("an empty draft's Send is not disabled: %+v (found %v)", send, ok)
+	}
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("   ")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(h.sent) != 0 {
+		t.Fatalf("a blank draft sent %+v", h.sent)
+	}
+}
+
+// The attach action lists the picked files as chips, and a send carries
+// them.
+func TestComposerAttachments(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	tt.Frame()
+
+	if err := tt.Click("Add attachment"); err != nil {
+		t.Fatalf("attach is not clickable: %v", err)
+	}
+	tt.Frame()
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "notes.md") {
+		t.Errorf("the picked file is not listed: %q", tt.Texts())
+	}
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("here is the log")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(h.sent) != 1 || h.sent[0].attachments != 1 {
+		t.Fatalf("sent = %+v, want one attachment", h.sent)
+	}
+	// The attachment leaves with the send.
+	if len(h.c.attachments) != 0 {
+		t.Errorf("attachments survived the send: %v", h.c.attachments)
+	}
+}
+
+// Typing a slash at the start of the draft opens the command menu; choosing
+// one fills the draft with the command the server expands.
+func TestComposerSlashCommands(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/")
+	tt.Frame()
+	if !tt.HasText("Review the diff") {
+		t.Fatalf("the slash menu is missing: %q", tt.Texts())
+	}
+	// Filter to one command.
+	tt.Type("rev")
+	tt.Frame()
+	if tt.HasText("Run the tests") {
+		t.Errorf("the filter left the other command in the menu")
+	}
+	if err := tt.Click("Review the diff"); err != nil {
+		t.Fatalf("the command is not clickable: %v", err)
+	}
+	tt.Frame()
+	if h.c.draft != "/review " {
+		t.Fatalf("draft = %q, want the command filled in", h.c.draft)
+	}
+	// The send goes out as the command text the server expands.
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(h.sent) != 1 || h.sent[0].text != "/review" {
+		t.Fatalf("sent = %+v, want the command prompt", h.sent)
+	}
+}
+
+// The model picker lists the catalog and applies the choice to the session.
+func TestComposerModelPicker(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	tt.Frame()
+
+	if err := tt.Click("Model: default"); err != nil {
+		t.Fatalf("the model picker is not clickable: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Claude Test"); err != nil {
+		t.Fatalf("choose the model: %v", err)
+	}
+	tt.Frame()
+	if len(h.modelSet) != 1 || h.modelSet[0] != "anthropic/claude-test" {
+		t.Fatalf("model applied = %v, want anthropic/claude-test", h.modelSet)
+	}
+}
+
+// The agent picker lists the profiles and records the choice.
+func TestComposerAgentPicker(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	tt.Frame()
+
+	if err := tt.Click("Agent: Build"); err != nil {
+		t.Fatalf("the agent picker is not clickable: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Plan"); err != nil {
+		t.Fatalf("choose the agent: %v", err)
+	}
+	tt.Frame()
+	if h.c.agent != "plan" {
+		t.Fatalf("agent = %q, want plan", h.c.agent)
+	}
+}
+
+// A draft is memory-only: switching sessions drops it, and nothing writes
+// it anywhere durable.
+func TestComposerDraftIsMemoryOnly(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("a draft nobody may keep")
+
+	// The session changes; the composer resets.
+	h.c.Reset()
+	tt.Frame()
+	if h.c.draft != "" || len(h.c.attachments) != 0 {
+		t.Fatalf("reset left %q and %v", h.c.draft, h.c.attachments)
+	}
+}
+
+// Enter during an input-method composition never sends; the Enter after
+// the composition does. MyGo consumes composition Enter before OnTextKey.
+func TestComposerIMESafety(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Compose("にほん", 3)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(h.sent) != 0 {
+		t.Fatalf("Enter during composition sent %+v", h.sent)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("hello")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(h.sent) != 1 || h.sent[0].text != "hello" {
+		t.Fatalf("sent = %+v, want the composed-then-typed text", h.sent)
+	}
+}

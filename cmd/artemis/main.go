@@ -1,12 +1,74 @@
-// Command artemis is the desktop or mobile client, selected by GOOS.
+// Command artemis is the Artemis desktop client. The mobile client is
+// selected by GOOS; the desktop shell runs the managed server, the one
+// main window, and the tray.
 package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 
+	"github.com/egoist/mygo"
+
+	"github.com/ijkzen/artemis/internal/ui"
 	"github.com/ijkzen/artemis/internal/version"
 )
 
 func main() {
-	fmt.Println("artemis", version.Version)
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		fmt.Println(version.Version)
+		return
+	}
+	managed := ui.ManagedConfig{
+		StateDir: defaultManagedState(),
+		Binary:   bundledServerPath(),
+	}
+	if err := ui.Run(managed); err != nil {
+		fmt.Fprintln(os.Stderr, "artemis:", err)
+		os.Exit(1)
+	}
+}
+
+// bundledServerPath resolves the bundled artemisd: the resources directory
+// of the packaged app first, then the executable's directory, then the
+// development build in bin/. An empty result asks the shell to run without
+// a managed child rather than to guess.
+func bundledServerPath() string {
+	name := "artemisd"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if resources, err := mygo.App.Path(mygo.PathResources); err == nil && resources != "" {
+		if candidate := filepath.Join(resources, name); fileExists(candidate) {
+			return candidate
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		if candidate := filepath.Join(filepath.Dir(exe), name); fileExists(candidate) {
+			return candidate
+		}
+	}
+	for _, candidate := range []string{filepath.Join("bin", name), name} {
+		if fileExists(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// defaultManagedState is the managed child's state directory under the
+// desktop's own data area.
+func defaultManagedState() string {
+	_, _, serverState, err := ui.DefaultDesktopPaths()
+	if err != nil || serverState == "" {
+		return ""
+	}
+	return serverState
+}
+
+// fileExists reports whether a regular file is there.
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }

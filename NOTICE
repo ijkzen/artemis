@@ -10,3 +10,20 @@ This product bundles a snapshot of the models.dev model catalog.
 models.dev is Copyright (c) its contributors and is used under the MIT
 License. The bundled snapshot is metadata only; it carries no credentials and
 is never treated as an entitlement.
+
+The desktop client is built on the MyGo toolkit.
+
+  Source: https://github.com/egoist/mygo
+  License: MIT
+
+MyGo is Copyright (c) 2026 the MyGo contributors and is used under the MIT
+License.
+
+The desktop client's icons are vendored Lucide icons.
+
+  Source: https://lucide.dev
+  Upstream: https://github.com/lucide-icons/lucide
+  License: ISC
+
+Lucide is Copyright (c) its contributors and is used under the ISC License;
+the vendored files carry the notice at their top.
