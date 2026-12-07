@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -231,7 +232,7 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 	if h.runtime != nil {
 		h.runtime.Wake(ctx, sessionID, session.WorkspaceID)
 	}
-	return &protocol.Prompt{Message: *toMessage(message), Inbox: *toInboxItem(item)}, nil
+	return &protocol.Prompt{Message: *toMessage(message, nil), Inbox: *toInboxItem(item)}, nil
 }
 
 // CompactSession implements POST /api/v1/sessions/{id}/compact. Generation is
@@ -302,6 +303,13 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 	if err != nil {
 		return nil, notFound(err, "session_not_found", "session not found")
 	}
+	// The log is the only place a tool call's input and result live; the
+	// read replays it so the message carries its calls with their states.
+	exchanges, err := h.store.ToolExchanges(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	calls := toolCallsByMessage(exchanges)
 
 	sync := &protocol.SessionSync{
 		Session:     *toSession(current.Session),
@@ -313,7 +321,7 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 		Questions:   []protocol.Question{},
 	}
 	for i := range current.Messages {
-		sync.Messages[i] = *toMessage(&current.Messages[i])
+		sync.Messages[i] = *toMessage(&current.Messages[i], calls[current.Messages[i].ID])
 	}
 	for i := range current.Inbox {
 		sync.Inbox[i] = *toInboxItem(&current.Inbox[i])
@@ -369,7 +377,7 @@ func toSession(s *state.Session) *protocol.Session {
 	return out
 }
 
-func toMessage(m *state.Message) *protocol.Message {
+func toMessage(m *state.Message, calls []protocol.ToolCall) *protocol.Message {
 	message := &protocol.Message{
 		ID:          protocol.ID(m.ID),
 		Role:        m.Role,
@@ -377,6 +385,23 @@ func toMessage(m *state.Message) *protocol.Message {
 		Status:      m.Status,
 		Attachments: toMessageAttachments(m.Attachments),
 		Created:     m.CreatedMs,
+	}
+	if len(m.Reasoning) > 0 {
+		// Display data only: the provider-owned replay artifacts stay
+		// durable server-side and never reach the wire.
+		reasoning := make([]protocol.MessageReasoning, 0, len(m.Reasoning))
+		for _, part := range m.Reasoning {
+			if part.Text == "" {
+				continue
+			}
+			reasoning = append(reasoning, protocol.MessageReasoning{Text: part.Text})
+		}
+		if len(reasoning) > 0 {
+			message.Reasoning = reasoning
+		}
+	}
+	if len(calls) > 0 {
+		message.ToolCalls = calls
 	}
 	if m.Step != 0 {
 		message.Step = protocol.NewOptInt64(m.Step)
@@ -409,6 +434,55 @@ func toMessage(m *state.Message) *protocol.Message {
 		message.Usage = protocol.NewOptUsage(usage)
 	}
 	return message
+}
+
+// toolCallsByMessage groups the session's tool calls by the assistant
+// message that emitted them, in call order, as the wire's read model. A
+// call without a terminal fact reads as running.
+func toolCallsByMessage(exchanges []state.ToolExchange) map[string][]protocol.ToolCall {
+	if len(exchanges) == 0 {
+		return nil
+	}
+	out := make(map[string][]protocol.ToolCall, len(exchanges))
+	for _, exchange := range exchanges {
+		call := protocol.ToolCall{
+			ToolCallID: exchange.ToolCallID,
+			Tool:       exchange.Tool,
+			Status:     wireToolCallStatus(exchange.Status),
+		}
+		if exchange.Title != "" {
+			call.Title = protocol.NewOptString(exchange.Title)
+		}
+		if len(exchange.Input) > 0 {
+			var input protocol.ToolCallInput
+			if err := json.Unmarshal(exchange.Input, &input); err == nil && input != nil {
+				call.Input = protocol.NewOptToolCallInput(input)
+			}
+		}
+		call.Content = protocol.ToolContentFrom(exchange.Content)
+		if exchange.Error != nil {
+			call.Error = protocol.NewOptToolCallError(protocol.ToolCallError{
+				Type: exchange.Error.Type, Message: exchange.Error.Message,
+			})
+		}
+		if exchange.DurationMs > 0 {
+			call.DurationMs = protocol.NewOptInt64(exchange.DurationMs)
+		}
+		out[exchange.MessageID] = append(out[exchange.MessageID], call)
+	}
+	return out
+}
+
+// wireToolCallStatus maps the log's terminal fact to the wire's status; an
+// open call reads as running.
+func wireToolCallStatus(status string) protocol.ToolCallStatus {
+	switch status {
+	case "completed":
+		return protocol.ToolCallStatusSuccess
+	case "error":
+		return protocol.ToolCallStatusFailed
+	}
+	return protocol.ToolCallStatusRunning
 }
 
 func toInboxItem(item *state.InboxItem) *protocol.InboxItem {

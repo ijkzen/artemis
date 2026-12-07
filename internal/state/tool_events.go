@@ -26,19 +26,23 @@ func init() {
 // ToolExchange is one tool call reconstructed from the durable log.
 type ToolExchange struct {
 	// MessageID is the assistant message that emitted the call.
-	MessageID  string
-	ToolCallID string
-	// ProviderCallID is the provider's own call ID, when it supplied one.
+	MessageID      string
+	ToolCallID     string
 	ProviderCallID string
 	Tool           string
-	Input          json.RawMessage
+	// Title is the call's short display title, when the protocol supplied
+	// one.
+	Title string
+	Input json.RawMessage
 	// Meta is provider-owned replay data for the call, when the protocol
 	// supplied any.
 	Meta *protocol.ProviderMetaData
 	// Status is empty while the call has no terminal fact.
-	Status  string
-	Content []protocol.ToolContentPart
-	Error   *protocol.ToolErrorData
+	Status string
+	// DurationMs is the terminal fact's wall-clock duration.
+	DurationMs int64
+	Content    []protocol.ToolContentPart
+	Error      *protocol.ToolErrorData
 }
 
 // ToolExchanges returns the session's tool calls in call order, with their
@@ -75,6 +79,7 @@ func (s *Store) ToolExchanges(ctx context.Context, sessionID string) ([]ToolExch
 				ToolCallID:     typed.ToolCallID,
 				ProviderCallID: typed.ProviderCallID,
 				Tool:           typed.Tool,
+				Title:          typed.Title,
 				Input:          typed.Input,
 				Meta:           typed.ProviderMeta,
 			})
@@ -85,6 +90,7 @@ func (s *Store) ToolExchanges(ctx context.Context, sessionID string) ([]ToolExch
 			}
 			exchanges[i].Status = "completed"
 			exchanges[i].Content = typed.Content
+			exchanges[i].DurationMs = typed.DurationMs
 			exchanges[i].Error = nil
 		case *protocol.ToolFailedData:
 			i, ok := index[typed.ToolCallID]
@@ -93,6 +99,7 @@ func (s *Store) ToolExchanges(ctx context.Context, sessionID string) ([]ToolExch
 			}
 			exchanges[i].Status = "error"
 			exchanges[i].Content = typed.Content
+			exchanges[i].DurationMs = typed.DurationMs
 			failure := typed.Error
 			exchanges[i].Error = &failure
 		}

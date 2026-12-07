@@ -2661,7 +2661,24 @@ components:
           $ref: "#/components/schemas/MessageRole"
         text:
           type: string
-          description: The message text. Tool calls and reasoning arrive in later protocol versions.
+          description: The message text.
+        reasoning:
+          type: array
+          description: |
+            The assistant message's reasoning parts, in part order. Display
+            data only: the provider-owned replay artifacts stay durable
+            server-side and are never sent to clients. Absent when the
+            message carries no reasoning.
+          items:
+            $ref: "#/components/schemas/MessageReasoning"
+        toolCalls:
+          type: array
+          description: |
+            The assistant message's tool calls, in call order, each with its
+            terminal result when one is recorded. A call without one is
+            running. Absent when the message calls no tool.
+          items:
+            $ref: "#/components/schemas/ToolCall"
         status:
           $ref: "#/components/schemas/MessageStatus"
         step:
@@ -2679,6 +2696,84 @@ components:
           type: integer
           format: int64
           description: Unix milliseconds.
+    MessageReasoning:
+      type: object
+      required:
+        - text
+      properties:
+        text:
+          type: string
+          description: The reasoning text, markdown. Empty parts are not sent.
+    ToolCallStatus:
+      type: string
+      description: The terminal state of one tool call; a call without one is running.
+      enum:
+        - running
+        - success
+        - failed
+    ToolCall:
+      type: object
+      additionalProperties: true
+      required:
+        - toolCallID
+        - tool
+        - status
+      properties:
+        toolCallID:
+          type: string
+          description: The `call_` ID that identifies the call across events and results.
+        tool:
+          type: string
+          description: The tool's ID, such as `shell` or an MCP tool name.
+        title:
+          type: string
+          description: A short display title naming the call's key argument. Optional.
+        input:
+          type: object
+          additionalProperties: true
+          description: The final parsed model input, verbatim JSON.
+        status:
+          $ref: "#/components/schemas/ToolCallStatus"
+        content:
+          type: array
+          description: The result's content parts, present once the call reached a terminal state.
+          items:
+            $ref: "#/components/schemas/ToolContent"
+        error:
+          type: object
+          description: The typed failure, present when the status is failed.
+          required:
+            - type
+            - message
+          properties:
+            type:
+              type: string
+            message:
+              type: string
+        durationMs:
+          type: integer
+          format: int64
+          description: The call's wall-clock duration, when a terminal state recorded one.
+    ToolContent:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          description: "`text` or `attachment`."
+        text:
+          type: string
+          description: The part's text; text parts only.
+        attachmentID:
+          type: string
+          description: The result attachment's ID; attachment parts only. Bytes are fetched from `/attachments/{id}`.
+        mime:
+          type: string
+          description: The attachment's MIME type; attachment parts only.
+        name:
+          type: string
+          description: The attachment's display name; attachment parts only.
     AttachmentKind:
       type: string
       description: |

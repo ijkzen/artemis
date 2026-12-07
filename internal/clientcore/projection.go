@@ -97,9 +97,22 @@ func copyProjection(in *SessionProjection) SessionProjection {
 }
 
 // messageBytes approximates a message's retained size: its text, its
-// attachments' declared sizes, and a constant for the metadata around them.
+// reasoning and tool-call parts, its attachments' declared sizes, and a
+// constant for the metadata around them.
 func messageBytes(message protocol.Message) int64 {
 	size := int64(len(message.Text)) + 128
+	for _, part := range message.Reasoning {
+		size += int64(len(part.Text)) + 16
+	}
+	for _, call := range message.ToolCalls {
+		size += int64(len(call.ToolCallID)+len(call.Tool)) + 48
+		for _, raw := range call.Input.Value {
+			size += int64(len(raw))
+		}
+		for _, part := range call.Content {
+			size += int64(len(part.Text.Or("")) + 24)
+		}
+	}
 	for _, attachment := range message.Attachments {
 		size += attachment.Size
 	}

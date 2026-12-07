@@ -1,6 +1,8 @@
 package clientcore
 
 import (
+	"encoding/json"
+
 	"github.com/go-faster/jx"
 
 	"github.com/ijkzen/artemis/protocol"
@@ -15,10 +17,10 @@ import (
 // The caller holds the store lock. It reports whether the session was
 // deleted, which ends its projection and summary row.
 //
-// Step and tool-call events are deliberately no-ops: protocol v1's wire
-// Message cannot represent tool calls, and the approval sheet routes by
-// request IDs, not by call state. A tool call's user-visible effect arrives
-// as the permission or question ask and the completed message.
+// Step events are deliberately no-ops: the approval sheet routes by request
+// IDs, not by call state, and the wire Message carries the calls themselves.
+// A tool call's user-visible effect arrives through its content part on the
+// message and, while it runs, the permission or question ask.
 func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.EventEnvelope, version int64) (deleted bool) {
 	data, err := protocol.DecodeEventData(envelope.Type, version, envelope.Data)
 	if err != nil {
@@ -93,6 +95,12 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		if payload.Usage != nil {
 			message.Usage = protocol.NewOptUsage(wireUsage(payload.Usage))
 		}
+		// The completed message carries the reasoning the provider recorded;
+		// a call the log applied before the completion stays with it.
+		message.Reasoning = wireReasoning(payload.Reasoning)
+		if existing := findMessage(sp.Messages, message.ID); existing != nil {
+			message.ToolCalls = existing.ToolCalls
+		}
 		// upsertMessage preserves the created time and step the started
 		// event recorded.
 		sp.upsertMessage(message)
@@ -100,6 +108,25 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 			sp.Streaming = nil
 		}
 		trimMessagesLocked(sp, s.core.limits)
+	case *protocol.ToolCalledData:
+		sp.applyToolCalled(payload)
+	case *protocol.ToolSuccessData:
+		sp.settleToolCall(payload.ToolCallID, func(call *protocol.ToolCall) {
+			call.Status = protocol.ToolCallStatusSuccess
+			call.Content = protocol.ToolContentFrom(payload.Content)
+			call.DurationMs = protocol.NewOptInt64(payload.DurationMs)
+		})
+	case *protocol.ToolFailedData:
+		sp.settleToolCall(payload.ToolCallID, func(call *protocol.ToolCall) {
+			call.Status = protocol.ToolCallStatusFailed
+			call.Error = protocol.NewOptToolCallError(protocol.ToolCallError{
+				Type: payload.Error.Type, Message: payload.Error.Message,
+			})
+			if len(payload.Content) > 0 {
+				call.Content = protocol.ToolContentFrom(payload.Content)
+			}
+			call.DurationMs = protocol.NewOptInt64(payload.DurationMs)
+		})
 	case *protocol.InboxEnqueuedData:
 		item := protocol.InboxItem{
 			ID:        protocol.ID(payload.ItemID),
@@ -218,9 +245,8 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		if payload.Watermark > sp.Watermark {
 			sp.Watermark = payload.Watermark
 		}
-	case *protocol.StepStartedData, *protocol.StepEndedData,
-		*protocol.ToolCalledData, *protocol.ToolSuccessData, *protocol.ToolFailedData:
-		// No-op: the v1 wire Message cannot represent tool calls.
+	case *protocol.StepStartedData, *protocol.StepEndedData:
+		// No-op: the approval sheet routes by request IDs, not by call state.
 	default:
 		// A known type this reducer does not handle yet: skip.
 	}
@@ -270,6 +296,48 @@ func (sp *SessionProjection) upsertMessage(message protocol.Message) {
 		return
 	}
 	sp.Messages = append(sp.Messages, message)
+}
+
+// applyToolCalled appends the call to the assistant message that emitted it,
+// as its running content part. A message the projection no longer carries —
+// the bounds trimmed it — drops the call with it: the client carries a
+// bounded window of the conversation, not the log.
+func (sp *SessionProjection) applyToolCalled(payload *protocol.ToolCalledData) {
+	call := protocol.ToolCall{
+		ToolCallID: payload.ToolCallID,
+		Tool:       payload.Tool,
+		Status:     protocol.ToolCallStatusRunning,
+	}
+	if payload.Title != "" {
+		call.Title = protocol.NewOptString(payload.Title)
+	}
+	if len(payload.Input) > 0 {
+		var input protocol.ToolCallInput
+		if err := json.Unmarshal(payload.Input, &input); err == nil && input != nil {
+			call.Input = protocol.NewOptToolCallInput(input)
+		}
+	}
+	if existing := findMessage(sp.Messages, protocol.ID(payload.MessageID)); existing != nil {
+		calls := append(append([]protocol.ToolCall(nil), existing.ToolCalls...), call)
+		existing.ToolCalls = calls
+	}
+}
+
+// settleToolCall applies one terminal fact to the call the projection
+// carries, replacing the call's slice so a projection copy never aliases
+// the backing array. A call the projection holds nothing of is skipped: the
+// bounds dropped its message, or the ledger delivered the result first.
+func (sp *SessionProjection) settleToolCall(callID string, apply func(*protocol.ToolCall)) {
+	for i := range sp.Messages {
+		for j := range sp.Messages[i].ToolCalls {
+			if sp.Messages[i].ToolCalls[j].ToolCallID == callID {
+				calls := append([]protocol.ToolCall(nil), sp.Messages[i].ToolCalls...)
+				apply(&calls[j])
+				sp.Messages[i].ToolCalls = calls
+				return
+			}
+		}
+	}
 }
 
 // upsertInbox replaces the item with the same ID or appends it.
@@ -495,6 +563,26 @@ func wireUsage(from *protocol.UsageData) protocol.Usage {
 		usage.Variant = protocol.NewOptString(from.Variant)
 	}
 	return usage
+}
+
+// wireReasoning converts the completed message's reasoning artifacts to the
+// wire's display parts. The provider-owned replay artifacts stay durable
+// server-side; the client shows the text alone.
+func wireReasoning(from []protocol.MessageReasoningData) []protocol.MessageReasoning {
+	if len(from) == 0 {
+		return nil
+	}
+	out := make([]protocol.MessageReasoning, 0, len(from))
+	for _, part := range from {
+		if part.Text == "" {
+			continue
+		}
+		out = append(out, protocol.MessageReasoning{Text: part.Text})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // wireAttachments converts the event's attachment metadata to the wire shape.

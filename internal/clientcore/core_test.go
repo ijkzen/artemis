@@ -1,6 +1,7 @@
 package clientcore_test
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -169,6 +170,73 @@ func TestCoreAppliesLedgerEvents(t *testing.T) {
 	}
 	if projection.Watermark != 7 {
 		t.Errorf("watermark = %d, want the last applied durable sequence", projection.Watermark)
+	}
+}
+
+// TestCoreReducesToolCallsAndReasoning proves a tool call and its terminal
+// fact reduce into the assistant message they belong to, in call order, and
+// that the completed message's reasoning lands on it without losing the
+// calls the log already applied.
+func TestCoreReducesToolCallsAndReasoning(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	// The ledger follows the sync read's watermark, so sequences start at 1.
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventMessageStarted,
+		protocol.MessageStartedData{MessageID: testMessage, Step: 1}, protocol.ID(testSession), 1, protocol.EventVersion1))
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventToolCalled,
+		protocol.ToolCalledData{ToolCallID: "call_a", Tool: "read", Title: "Read a.go",
+			Input: json.RawMessage(`{"path":"a.go"}`), MessageID: testMessage},
+		protocol.ID(testSession), 2, protocol.EventVersion1))
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventToolSuccess,
+		protocol.ToolSuccessData{ToolCallID: "call_a", Tool: "read",
+			Content:    []protocol.ToolContentPart{{Type: "text", Text: "content"}},
+			DurationMs: 9,
+		}, protocol.ID(testSession), 3, protocol.EventVersion1))
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventMessageCompleted,
+		protocol.MessageCompletedData{MessageID: testMessage, Text: "done",
+			Reasoning: []protocol.MessageReasoningData{{Text: "why"}},
+		}, protocol.ID(testSession), 4, protocol.EventVersion1))
+
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		if !ok || len(projection.Messages) != 1 {
+			return false
+		}
+		message := projection.Messages[0]
+		return message.Text == "done" &&
+			len(message.Reasoning) == 1 && message.Reasoning[0].Text == "why" &&
+			len(message.ToolCalls) == 1 && message.ToolCalls[0].Status == protocol.ToolCallStatusSuccess
+	}, "the reduced tool call and reasoning")
+
+	projection, _ := server.Session(protocol.ID(testSession))
+	message := projection.Messages[0]
+	if len(message.ToolCalls) != 1 {
+		t.Fatalf("toolCalls = %+v, want the one call", message.ToolCalls)
+	}
+	call := message.ToolCalls[0]
+	if call.ToolCallID != "call_a" || call.Tool != "read" {
+		t.Errorf("call identity = %+v, want call_a/read", call)
+	}
+	if !call.Title.Set || call.Title.Value != "Read a.go" {
+		t.Errorf("call title = %+v, want Read a.go", call.Title)
+	}
+	if !call.Input.Set {
+		t.Errorf("call input is not set: %+v", call)
+	}
+	if len(call.Content) != 1 || !call.Content[0].Text.Set || call.Content[0].Text.Value != "content" {
+		t.Errorf("call content = %+v, want the text part", call.Content)
+	}
+	if !call.DurationMs.Set || call.DurationMs.Value != 9 {
+		t.Errorf("call duration = %+v, want 9", call.DurationMs)
+	}
+	if len(message.Reasoning) != 1 || message.Reasoning[0].Text != "why" {
+		t.Errorf("reasoning = %+v, want the reasoning text", message.Reasoning)
 	}
 }
 

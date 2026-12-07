@@ -607,6 +607,38 @@ func TestTranscriptPagingReanchorsAcrossRebuilds(t *testing.T) {
 	}
 }
 
+// The transcript renders an assistant message's reasoning and tool cards
+// in the product shell: the cards wear their one-line summary, and opening
+// one shows the input and the result.
+func TestShellRendersReasoningAndToolCards(t *testing.T) {
+	h := newDesktopHarnessWith(t, wireCardSync())
+	tt := h.tt
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if tt.HasText("read — Read tracked.txt — succeeded") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the tool card never showed: %q", tt.Texts())
+		}
+	}
+	if tt.HasText(`"path": "tracked.txt"`) {
+		t.Errorf("a closed card shows its input: %q", tt.Texts())
+	}
+	if err := tt.Click("read — Read tracked.txt — succeeded · 12ms"); err != nil {
+		t.Fatalf("the card is not clickable: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(`"path": "tracked.txt"`) || !tt.HasText("original") {
+		t.Errorf("the opened card does not show its input and result: %q", tt.Texts())
+	}
+	if !tt.HasText("shell — shell — failed") {
+		t.Errorf("the failed card is missing: %q", tt.Texts())
+	}
+}
+
 // Light and dark themes render the same shell.
 func TestShellThemesRender(t *testing.T) {
 	h := newDesktopHarness(t)

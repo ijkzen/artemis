@@ -200,3 +200,66 @@ func TestTranscriptStreamingRowChrome(t *testing.T) {
 		t.Errorf("the streamed reply is missing: %q", tt.Texts())
 	}
 }
+
+// The reasoning block and the tool cards render collapsed; opening one
+// shows its content, and its open state survives the next rebuild.
+func TestTranscriptReasoningAndToolCardsRender(t *testing.T) {
+	tr := newTranscript()
+	tr.SetRows([]TranscriptRow{
+		{ID: "m0:rsn:0", Kind: TranscriptReasoning, Text: "the failure is in the fixture", Label: "Reasoning"},
+		{ID: "m0:tool:call_a", Kind: TranscriptToolCard, Card: &ToolCard{
+			Tool: "read", Title: "Read tracked.txt", Status: "success",
+			Input: "{\n  \"path\": \"tracked.txt\"\n}", Output: "original", DurationMS: 12,
+		}},
+		{ID: "m0:tool:call_b", Kind: TranscriptToolCard, Card: &ToolCard{
+			Tool: "shell", Status: "failed", Error: "exited with code 1",
+		}},
+		{ID: "m0", Kind: TranscriptAssistant, Text: "done: inspected", Label: "Artemis"},
+	})
+	tr.setMore(false)
+	// Reduce Motion keeps the disclosure's open animation out of the
+	// frame's determinism.
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c) }, 760, 560,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+
+	if !tt.HasText("read — Read tracked.txt — succeeded") {
+		t.Errorf("the card's headline is missing: %q", tt.Texts())
+	}
+	if !tt.HasText("shell — shell — failed") {
+		t.Errorf("the failed card's headline is missing: %q", tt.Texts())
+	}
+	if tt.HasText("tracked.txt\noriginal") {
+		t.Errorf("a closed card shows its content")
+	}
+
+	// Opening the succeeded card shows the input and the result.
+	if err := tt.Click("read — Read tracked.txt — succeeded · 12ms"); err != nil {
+		t.Fatalf("the card is not clickable: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("original") {
+		t.Errorf("the opened card does not show its result: %q", tt.Texts())
+	}
+	if !tt.HasText(`"path": "tracked.txt"`) {
+		t.Errorf("the opened card does not show its input: %q", tt.Texts())
+	}
+
+	// The failed card's headline carries the failure where the label ends.
+	if err := tt.Click("shell — shell — failed"); err != nil {
+		t.Fatalf("the failed card is not clickable: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("exited with code 1") {
+		t.Errorf("the opened failed card does not show its error: %q", tt.Texts())
+	}
+
+	// The reasoning block opens to its recorded markdown.
+	if err := tt.Click("Reasoning"); err != nil {
+		t.Fatalf("the reasoning block is not clickable: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("the failure is in the fixture") {
+		t.Errorf("the opened reasoning block does not show its text: %q", tt.Texts())
+	}
+}

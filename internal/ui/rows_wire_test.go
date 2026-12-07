@@ -352,6 +352,34 @@ func wireManyMessagesSync(n int) string {
 	return b.String()
 }
 
+// wireCardSync is a sync read whose finished reply carries recorded
+// reasoning and two tool calls — one succeeded, one failed — so the rows
+// conversion meets the wire's content parts.
+func wireCardSync() string {
+	return `{
+	  "session": {"id":"` + wireSession + `","workspaceID":"` + wireWorkspace + `","directory":"/repo",
+	    "title":"Wire test","status":"idle","depth":0,"created":5,"updated":9},
+	  "watermark": 100,
+	  "messages": [
+	    {"id":"` + wireUserMsg + `","role":"user","text":"inspect the failing test","status":"complete","created":5},
+	    {"id":"` + wireReplyMsg + `","role":"assistant","text":"done: inspected","status":"complete","created":6,
+	     "reasoning":[{"text":"the failure is in the fixture"}],
+	     "toolCalls":[
+	       {"toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc","tool":"read","title":"Read tracked.txt",
+	        "input":{"path":"tracked.txt"},"status":"success",
+	        "content":[{"type":"text","text":"original"}],"durationMs":12},
+	       {"toolCallID":"call_0192f3a1-7b1c-7d2e-8f3a-123456789abc","tool":"shell",
+	        "input":{"command":"false"},"status":"failed",
+	        "error":{"type":"exit","message":"exited with code 1"},"durationMs":5}
+	     ]}
+	  ],
+	  "inbox": [],
+	  "questions": [],
+	  "todos": [],
+	  "compactions": []
+	}`
+}
+
 // The rows the transcript shows match the projection: prompts, finished
 // replies, and the streaming reply's accumulated text, oldest first.
 func TestTranscriptRowsFromProjection(t *testing.T) {
@@ -388,6 +416,68 @@ func TestTranscriptRowsFromProjection(t *testing.T) {
 	}
 	if rows[0].ID != wireUserMsg || rows[2].ID != wireStreamMsg {
 		t.Errorf("row keys drifted: %q %q", rows[0].ID, rows[2].ID)
+	}
+}
+
+// The finished reply's reasoning and tool calls become their own rows: the
+// reasoning block first, the calls in call order, the text last, all keyed
+// by stable IDs.
+func TestTranscriptRowsCarryReasoningAndToolCards(t *testing.T) {
+	fake := newWireServer()
+	fake.setSync(wireSession, wireCardSync())
+	_, server := newWireCore(t, fake)
+
+	deadline := time.Now().Add(10 * time.Second)
+	var proj clientcore.SessionProjection
+	for {
+		p, ok := server.Session(wireSession)
+		if ok && len(p.Messages) == 2 {
+			proj = p
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the projection never carried two messages")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	rows := transcriptRows(&proj)
+	if len(rows) != 5 {
+		t.Fatalf("rows = %d (%v), want 5", len(rows), rows)
+	}
+	if rows[0].Kind != TranscriptUser || rows[0].Text != "inspect the failing test" {
+		t.Fatalf("first row = %+v, want the prompt", rows[0])
+	}
+	if rows[1].Kind != TranscriptReasoning || rows[1].Text != "the failure is in the fixture" {
+		t.Errorf("reasoning row = %+v, want the recorded reasoning", rows[1])
+	}
+	if rows[1].ID != string(wireReplyMsg)+":rsn:0" {
+		t.Errorf("reasoning key = %q, want a stable message key", rows[1].ID)
+	}
+	if rows[2].Kind != TranscriptToolCard || rows[2].Card == nil {
+		t.Fatalf("second row = %+v, want a tool card", rows[2])
+	}
+	if rows[2].Card.Tool != "read" || rows[2].Card.Title != "Read tracked.txt" {
+		t.Errorf("card identity = %+v, want read/Read tracked.txt", rows[2].Card)
+	}
+	if rows[2].Card.Status != "success" || rows[2].Card.Output != "original" {
+		t.Errorf("card outcome = %+v, want the succeeded call's result", rows[2].Card)
+	}
+	if !strings.Contains(rows[2].Card.Input, `"path": "tracked.txt"`) {
+		t.Errorf("card input = %q, want the pretty input JSON", rows[2].Card.Input)
+	}
+	if rows[2].Card.DurationMS != 12 {
+		t.Errorf("card duration = %d, want 12", rows[2].Card.DurationMS)
+	}
+	if rows[3].Kind != TranscriptToolCard || rows[3].Card.Status != "failed" ||
+		rows[3].Card.Error != "exited with code 1" {
+		t.Errorf("failed card = %+v, want the typed failure", rows[3].Card)
+	}
+	if rows[3].ID == rows[2].ID {
+		t.Errorf("two calls share the key %q", rows[2].ID)
+	}
+	if rows[4].Kind != TranscriptAssistant || rows[4].Text != "done: inspected" {
+		t.Errorf("text row = %+v, want the reply text", rows[4])
 	}
 }
 

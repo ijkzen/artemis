@@ -5042,9 +5042,16 @@ func (s *MCPToolAdditional) init() MCPToolAdditional {
 type Message struct {
 	ID   ID          `json:"id"`
 	Role MessageRole `json:"role"`
-	// The message text. Tool calls and reasoning arrive in later protocol versions.
-	Text   string        `json:"text"`
-	Status MessageStatus `json:"status"`
+	// The message text.
+	Text string `json:"text"`
+	// The assistant message's reasoning parts, in part order. Display data only: the provider-owned replay
+	// artifacts stay durable server-side and are never sent to clients. Absent when the message carries no
+	// reasoning.
+	Reasoning []MessageReasoning `json:"reasoning"`
+	// The assistant message's tool calls, in call order, each with its terminal result when one is
+	// recorded. A call without one is running. Absent when the message calls no tool.
+	ToolCalls []ToolCall    `json:"toolCalls"`
+	Status    MessageStatus `json:"status"`
 	// The assistant step that produced the message. Absent for user messages.
 	Step  OptInt64 `json:"step"`
 	Usage OptUsage `json:"usage"`
@@ -5068,6 +5075,16 @@ func (s *Message) GetRole() MessageRole {
 // GetText returns the value of Text.
 func (s *Message) GetText() string {
 	return s.Text
+}
+
+// GetReasoning returns the value of Reasoning.
+func (s *Message) GetReasoning() []MessageReasoning {
+	return s.Reasoning
+}
+
+// GetToolCalls returns the value of ToolCalls.
+func (s *Message) GetToolCalls() []ToolCall {
+	return s.ToolCalls
 }
 
 // GetStatus returns the value of Status.
@@ -5115,6 +5132,16 @@ func (s *Message) SetText(val string) {
 	s.Text = val
 }
 
+// SetReasoning sets the value of Reasoning.
+func (s *Message) SetReasoning(val []MessageReasoning) {
+	s.Reasoning = val
+}
+
+// SetToolCalls sets the value of ToolCalls.
+func (s *Message) SetToolCalls(val []ToolCall) {
+	s.ToolCalls = val
+}
+
 // SetStatus sets the value of Status.
 func (s *Message) SetStatus(val MessageStatus) {
 	s.Status = val
@@ -5154,6 +5181,22 @@ func (s *MessageAdditional) init() MessageAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/MessageReasoning
+type MessageReasoning struct {
+	// The reasoning text, markdown. Empty parts are not sent.
+	Text string `json:"text"`
+}
+
+// GetText returns the value of Text.
+func (s *MessageReasoning) GetText() string {
+	return s.Text
+}
+
+// SetText sets the value of Text.
+func (s *MessageReasoning) SetText(val string) {
+	s.Text = val
 }
 
 // Ref: #/components/schemas/MessageRole
@@ -7039,6 +7082,98 @@ func (o OptString) Get() (v string, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptString) Or(d string) string {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptToolCallError returns new OptToolCallError with value set to v.
+func NewOptToolCallError(v ToolCallError) OptToolCallError {
+	return OptToolCallError{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptToolCallError is optional ToolCallError.
+type OptToolCallError struct {
+	Value ToolCallError
+	Set   bool
+}
+
+// IsSet returns true if OptToolCallError was set.
+func (o OptToolCallError) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptToolCallError) Reset() {
+	var v ToolCallError
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptToolCallError) SetTo(v ToolCallError) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptToolCallError) Get() (v ToolCallError, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptToolCallError) Or(d ToolCallError) ToolCallError {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptToolCallInput returns new OptToolCallInput with value set to v.
+func NewOptToolCallInput(v ToolCallInput) OptToolCallInput {
+	return OptToolCallInput{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptToolCallInput is optional ToolCallInput.
+type OptToolCallInput struct {
+	Value ToolCallInput
+	Set   bool
+}
+
+// IsSet returns true if OptToolCallInput was set.
+func (o OptToolCallInput) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptToolCallInput) Reset() {
+	var v ToolCallInput
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptToolCallInput) SetTo(v ToolCallInput) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptToolCallInput) Get() (v ToolCallInput, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptToolCallInput) Or(d ToolCallInput) ToolCallInput {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -10569,6 +10704,279 @@ func (s *TodoStatus) UnmarshalText(data []byte) error {
 	default:
 		return errors.Errorf("invalid value: %q", data)
 	}
+}
+
+// Ref: #/components/schemas/ToolCall
+type ToolCall struct {
+	// The `call_` ID that identifies the call across events and results.
+	ToolCallID string `json:"toolCallID"`
+	// The tool's ID, such as `shell` or an MCP tool name.
+	Tool string `json:"tool"`
+	// A short display title naming the call's key argument. Optional.
+	Title OptString `json:"title"`
+	// The final parsed model input, verbatim JSON.
+	Input  OptToolCallInput `json:"input"`
+	Status ToolCallStatus   `json:"status"`
+	// The result's content parts, present once the call reached a terminal state.
+	Content []ToolContent `json:"content"`
+	// The typed failure, present when the status is failed.
+	Error OptToolCallError `json:"error"`
+	// The call's wall-clock duration, when a terminal state recorded one.
+	DurationMs      OptInt64 `json:"durationMs"`
+	AdditionalProps ToolCallAdditional
+}
+
+// GetToolCallID returns the value of ToolCallID.
+func (s *ToolCall) GetToolCallID() string {
+	return s.ToolCallID
+}
+
+// GetTool returns the value of Tool.
+func (s *ToolCall) GetTool() string {
+	return s.Tool
+}
+
+// GetTitle returns the value of Title.
+func (s *ToolCall) GetTitle() OptString {
+	return s.Title
+}
+
+// GetInput returns the value of Input.
+func (s *ToolCall) GetInput() OptToolCallInput {
+	return s.Input
+}
+
+// GetStatus returns the value of Status.
+func (s *ToolCall) GetStatus() ToolCallStatus {
+	return s.Status
+}
+
+// GetContent returns the value of Content.
+func (s *ToolCall) GetContent() []ToolContent {
+	return s.Content
+}
+
+// GetError returns the value of Error.
+func (s *ToolCall) GetError() OptToolCallError {
+	return s.Error
+}
+
+// GetDurationMs returns the value of DurationMs.
+func (s *ToolCall) GetDurationMs() OptInt64 {
+	return s.DurationMs
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ToolCall) GetAdditionalProps() ToolCallAdditional {
+	return s.AdditionalProps
+}
+
+// SetToolCallID sets the value of ToolCallID.
+func (s *ToolCall) SetToolCallID(val string) {
+	s.ToolCallID = val
+}
+
+// SetTool sets the value of Tool.
+func (s *ToolCall) SetTool(val string) {
+	s.Tool = val
+}
+
+// SetTitle sets the value of Title.
+func (s *ToolCall) SetTitle(val OptString) {
+	s.Title = val
+}
+
+// SetInput sets the value of Input.
+func (s *ToolCall) SetInput(val OptToolCallInput) {
+	s.Input = val
+}
+
+// SetStatus sets the value of Status.
+func (s *ToolCall) SetStatus(val ToolCallStatus) {
+	s.Status = val
+}
+
+// SetContent sets the value of Content.
+func (s *ToolCall) SetContent(val []ToolContent) {
+	s.Content = val
+}
+
+// SetError sets the value of Error.
+func (s *ToolCall) SetError(val OptToolCallError) {
+	s.Error = val
+}
+
+// SetDurationMs sets the value of DurationMs.
+func (s *ToolCall) SetDurationMs(val OptInt64) {
+	s.DurationMs = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ToolCall) SetAdditionalProps(val ToolCallAdditional) {
+	s.AdditionalProps = val
+}
+
+type ToolCallAdditional map[string]jx.Raw
+
+func (s *ToolCallAdditional) init() ToolCallAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The typed failure, present when the status is failed.
+type ToolCallError struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+// GetType returns the value of Type.
+func (s *ToolCallError) GetType() string {
+	return s.Type
+}
+
+// GetMessage returns the value of Message.
+func (s *ToolCallError) GetMessage() string {
+	return s.Message
+}
+
+// SetType sets the value of Type.
+func (s *ToolCallError) SetType(val string) {
+	s.Type = val
+}
+
+// SetMessage sets the value of Message.
+func (s *ToolCallError) SetMessage(val string) {
+	s.Message = val
+}
+
+// The final parsed model input, verbatim JSON.
+type ToolCallInput map[string]jx.Raw
+
+func (s *ToolCallInput) init() ToolCallInput {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The terminal state of one tool call; a call without one is running.
+// Ref: #/components/schemas/ToolCallStatus
+type ToolCallStatus string
+
+const (
+	ToolCallStatusRunning ToolCallStatus = "running"
+	ToolCallStatusSuccess ToolCallStatus = "success"
+	ToolCallStatusFailed  ToolCallStatus = "failed"
+)
+
+// AllValues returns all ToolCallStatus values.
+func (ToolCallStatus) AllValues() []ToolCallStatus {
+	return []ToolCallStatus{
+		ToolCallStatusRunning,
+		ToolCallStatusSuccess,
+		ToolCallStatusFailed,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ToolCallStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case ToolCallStatusRunning:
+		return []byte(s), nil
+	case ToolCallStatusSuccess:
+		return []byte(s), nil
+	case ToolCallStatusFailed:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ToolCallStatus) UnmarshalText(data []byte) error {
+	switch ToolCallStatus(data) {
+	case ToolCallStatusRunning:
+		*s = ToolCallStatusRunning
+		return nil
+	case ToolCallStatusSuccess:
+		*s = ToolCallStatusSuccess
+		return nil
+	case ToolCallStatusFailed:
+		*s = ToolCallStatusFailed
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ToolContent
+type ToolContent struct {
+	// `text` or `attachment`.
+	Type string `json:"type"`
+	// The part's text; text parts only.
+	Text OptString `json:"text"`
+	// The result attachment's ID; attachment parts only. Bytes are fetched from `/attachments/{id}`.
+	AttachmentID OptString `json:"attachmentID"`
+	// The attachment's MIME type; attachment parts only.
+	Mime OptString `json:"mime"`
+	// The attachment's display name; attachment parts only.
+	Name OptString `json:"name"`
+}
+
+// GetType returns the value of Type.
+func (s *ToolContent) GetType() string {
+	return s.Type
+}
+
+// GetText returns the value of Text.
+func (s *ToolContent) GetText() OptString {
+	return s.Text
+}
+
+// GetAttachmentID returns the value of AttachmentID.
+func (s *ToolContent) GetAttachmentID() OptString {
+	return s.AttachmentID
+}
+
+// GetMime returns the value of Mime.
+func (s *ToolContent) GetMime() OptString {
+	return s.Mime
+}
+
+// GetName returns the value of Name.
+func (s *ToolContent) GetName() OptString {
+	return s.Name
+}
+
+// SetType sets the value of Type.
+func (s *ToolContent) SetType(val string) {
+	s.Type = val
+}
+
+// SetText sets the value of Text.
+func (s *ToolContent) SetText(val OptString) {
+	s.Text = val
+}
+
+// SetAttachmentID sets the value of AttachmentID.
+func (s *ToolContent) SetAttachmentID(val OptString) {
+	s.AttachmentID = val
+}
+
+// SetMime sets the value of Mime.
+func (s *ToolContent) SetMime(val OptString) {
+	s.Mime = val
+}
+
+// SetName sets the value of Name.
+func (s *ToolContent) SetName(val OptString) {
+	s.Name = val
 }
 
 // Ref: #/components/schemas/UpdateSavedRuleRequest

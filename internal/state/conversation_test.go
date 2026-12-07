@@ -315,6 +315,57 @@ func TestToolExchangeProviderMetadataIsDurable(t *testing.T) {
 	}
 }
 
+// The call's display data — the card title, the parsed input, the terminal
+// state, the result content, and the duration — survives in the log the
+// sync read replays it from.
+func TestToolExchangeCarriesDisplayData(t *testing.T) {
+	t.Parallel()
+
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "")
+	messageID := protocol.NewID(protocol.PrefixMessage)
+	callID := protocol.NewID(protocol.PrefixToolCall)
+	if _, err := store.AppendBatch(context.Background(), session.ID,
+		eventInput(t, protocol.EventMessageStarted, &protocol.MessageStartedData{MessageID: messageID, Step: 1}),
+		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
+			ToolCallID: callID, Tool: "read", Title: "Read tracked.txt",
+			Input: json.RawMessage(`{"path":"tracked.txt"}`), MessageID: messageID,
+		}),
+		eventInput(t, protocol.EventToolSuccess, &protocol.ToolSuccessData{
+			ToolCallID: callID, Tool: "read",
+			Content: []protocol.ToolContentPart{
+				{Type: "text", Text: "original"},
+				{Type: "attachment", AttachmentID: "att_0192f3a0-7b1c-7d2e-8f3a-123456789abc", MIME: "text/plain", Name: "out"},
+			},
+			DurationMs: 12,
+		}),
+	); err != nil {
+		t.Fatalf("append tool events: %v", err)
+	}
+	exchanges, err := store.ToolExchanges(context.Background(), session.ID)
+	if err != nil || len(exchanges) != 1 {
+		t.Fatalf("ToolExchanges = %+v, %v", exchanges, err)
+	}
+	exchange := exchanges[0]
+	if exchange.Title != "Read tracked.txt" {
+		t.Errorf("title = %q, want Read tracked.txt", exchange.Title)
+	}
+	if string(exchange.Input) != `{"path":"tracked.txt"}` {
+		t.Errorf("input = %s, want the parsed model input", exchange.Input)
+	}
+	if exchange.Status != "completed" || exchange.Error != nil {
+		t.Errorf("status = %q error = %+v, want the success terminal state", exchange.Status, exchange.Error)
+	}
+	if len(exchange.Content) != 2 || exchange.Content[0].Text != "original" ||
+		exchange.Content[1].AttachmentID != "att_0192f3a0-7b1c-7d2e-8f3a-123456789abc" {
+		t.Errorf("content = %+v, want the text and attachment parts", exchange.Content)
+	}
+	if exchange.DurationMs != 12 {
+		t.Errorf("durationMs = %d, want 12", exchange.DurationMs)
+	}
+}
+
 func TestRecoveryQueriesSeeOpenFacts(t *testing.T) {
 	t.Parallel()
 

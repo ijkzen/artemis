@@ -28,6 +28,17 @@ type InboxDelivery = protocol.InboxDelivery
 // UI layers name it through clientcore.
 type AttachmentRef = protocol.AttachmentRef
 
+// The assistant message's content parts, re-exported so the UI layers that
+// render them name them through clientcore.
+type (
+	// ToolCall is one tool call with its terminal state and result.
+	ToolCall = protocol.ToolCall
+	// ToolContent is one part of a tool call's result.
+	ToolContent = protocol.ToolContent
+	// MessageReasoning is one recorded reasoning artifact's display text.
+	MessageReasoning = protocol.MessageReasoning
+)
+
 // Delivery kinds name how a prompt enters the inbox: steer is consumed at
 // the next step boundary of a running execution, queue waits until it ends.
 // Zero PromptInput delivery is queue.

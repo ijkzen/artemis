@@ -34,6 +34,10 @@ type transcript struct {
 	// more reports that earlier pages may exist.
 	more bool
 
+	// open keeps the collapsed rows' state across rebuilds: a reasoning
+	// block or tool card the user opened stays open while its key exists.
+	open map[string]*bool
+
 	md markdown.Options
 }
 
@@ -59,7 +63,22 @@ func (tr *transcript) Reset() {
 	tr.loaded = nil
 	tr.live = nil
 	tr.more = false
+	tr.open = nil
 	tr.recompose()
+}
+
+// openState returns a row's open flag, creating it on first use. The flag
+// lives in the transcript, so a rebuild keeps the state.
+func (tr *transcript) openState(key string) *bool {
+	if tr.open == nil {
+		tr.open = map[string]*bool{}
+	}
+	if flag, ok := tr.open[key]; ok {
+		return flag
+	}
+	closed := false
+	tr.open[key] = &closed
+	return &closed
 }
 
 // recompose lays the loaded pages in front of the live window.
@@ -185,6 +204,34 @@ func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
 			} else {
 				markdown.View(c, r.Text, &tr.md)
 			}
+		})
+	case TranscriptReasoning:
+		ui.Column(c).MaxWidth(760).Children(func() {
+			ui.Collapsible(c, "Reasoning", tr.openState("rsn:"+r.ID), func() {
+				if r.Text != "" {
+					markdown.View(c, r.Text, &tr.md)
+				}
+			})
+		})
+	case TranscriptToolCard:
+		card := r.Card
+		if card == nil {
+			return
+		}
+		ui.Column(c).MaxWidth(760).Children(func() {
+			ui.Collapsible(c, card.Headline(), tr.openState("card:"+r.ID), func() {
+				ui.Column(c).Gap(6).Children(func() {
+					if card.Error != "" {
+						ui.Text(c, card.Error).TextColor(t.Danger)
+					}
+					if card.Input != "" {
+						ui.Text(c, card.Input).Font("monospace").FontSize(12).Selectable()
+					}
+					if card.Output != "" {
+						ui.Text(c, card.Output).Selectable()
+					}
+				})
+			})
 		})
 	default:
 		ui.Row(c).Justify(ui.Center).Children(func() {
