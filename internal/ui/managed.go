@@ -38,6 +38,11 @@ const (
 	// shutdown before it kills it. The server bounds its shutdown to ten
 	// seconds, so the wait matches.
 	stopGrace = 10 * time.Second
+	// probeTimeout bounds one health-probe request, whatever scheme the
+	// endpoint uses: a server that accepts the connection but never
+	// answers cannot hold a probe — and with it the supervision — open
+	// past it.
+	probeTimeout = 2 * time.Second
 )
 
 // ManagedState is the managed child's supervision state.
@@ -266,7 +271,12 @@ func (m *ManagedServer) tryAttach(ctx context.Context) error {
 				return errors.New("ui: attaching stopped")
 			}
 		}
-		last = m.probe(ctx, d.Endpoint, d.Fingerprint)
+		// One attach probe is bounded like one built-in request: a probe
+		// that never answers cannot stretch the attach path past three
+		// bounded attempts.
+		probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+		last = m.probe(probeCtx, d.Endpoint, d.Fingerprint)
+		cancel()
 		if last == nil {
 			m.mu.Lock()
 			m.state = ManagedAttached
@@ -363,13 +373,18 @@ const (
 )
 
 // awaitReady waits for the fresh child's discovery file and health, then
-// reports running.
+// reports running. Every probe runs under one context the spawn wait
+// bounds: a probe that hangs — an endpoint that accepts and never answers —
+// cannot keep the supervision in Starting past the documented bound, and
+// the deadline check below still ends the round on the restart schedule.
 func (m *ManagedServer) awaitReady(cmd *exec.Cmd, exited <-chan childExit) spawnResult {
 	deadline := m.now().Add(m.spawnWait)
+	ctx, cancel := context.WithTimeout(context.Background(), m.spawnWait)
+	defer cancel()
 	pid := cmd.Process.Pid
 	for {
 		if d, err := readManagedDiscovery(m.cfg.StateDir); err == nil && d.PID == pid {
-			if err := m.probe(context.Background(), d.Endpoint, d.Fingerprint); err == nil {
+			if err := m.probe(ctx, d.Endpoint, d.Fingerprint); err == nil {
 				m.mu.Lock()
 				m.upSince = m.now()
 				m.endpoint = d.Endpoint
@@ -394,7 +409,7 @@ func (m *ManagedServer) awaitReady(cmd *exec.Cmd, exited <-chan childExit) spawn
 				m.markStopped()
 				return spawnEnded
 			}
-			if m.tryAttach(context.Background()) == nil {
+			if m.tryAttach(ctx) == nil {
 				return spawnEnded
 			}
 			if m.recordCrash(fmt.Errorf("ui: the managed server exited before reporting: %v", exit.err)) {
@@ -682,11 +697,17 @@ func probeManagedHealth(ctx context.Context, endpoint, fingerprint string) error
 		}
 		client = clientkit.PinnedHTTPClient(pin)
 	case "http":
-		client = &http.Client{Timeout: 2 * time.Second}
+		client = &http.Client{}
 	default:
 		return fmt.Errorf("ui: endpoint scheme %q is neither https nor http", parsed.Scheme)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/health", nil)
+	// One probe is bounded for both schemes: the pinned client carries no
+	// Timeout of its own, so the request's context carries the bound. The
+	// caller's deadline, when it sets one, still wins — the two take the
+	// earlier deadline.
+	reqCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint+"/health", nil)
 	if err != nil {
 		return err
 	}

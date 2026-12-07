@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -441,5 +443,74 @@ func TestManagedProbeGate(t *testing.T) {
 	awaitState(t, m, ManagedRunning)
 	if calls < 3 {
 		t.Errorf("probe calls = %d, want at least 3 (two failing, one passing)", calls)
+	}
+}
+
+// The built-in health probe is bounded on every scheme: an endpoint that
+// accepts the connection and never answers returns an error when the probe
+// timeout passes, not a hung request that holds the supervision in Starting
+// forever.
+func TestProbeManagedHealthIsBounded(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	// A server whose handler never answers: the request stalls past any
+	// handshake, the way a wedged child would.
+	server := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-make(chan struct{})
+	})}
+	go func() { _ = server.Serve(ln) }()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- probeManagedHealth(context.Background(), "http://"+ln.Addr().String(), "")
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Errorf("a stalled endpoint answered healthy")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the probe hung past its bound")
+	}
+}
+
+// A probe that hangs cannot hold the supervision in Starting: the spawn
+// wait bounds the probes, the round ends on its deadline, and the child
+// goes onto the restart schedule until supervision gives up.
+func TestManagedSpawnWaitBoundsAHungProbe(t *testing.T) {
+	dir := t.TempDir()
+	// The probe honors its context and blocks until the bound cancels it,
+	// so the round can only end through the spawn wait.
+	var probeCtxErr error
+	cfg := spawnConfig(dir)
+	cfg.SpawnWait = 300 * time.Millisecond
+	cfg.Probe = func(ctx context.Context, endpoint, fingerprint string) error {
+		<-ctx.Done()
+		probeCtxErr = ctx.Err()
+		return ctx.Err()
+	}
+	// The deadline is wall-clock, so this one runs on the real clock; the
+	// restart delays still release at once so the cap is reached fast.
+	clock := newManagedClock()
+	cfg.After = clock.After
+	m := NewManagedServer(cfg)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = m.Stop(ctx)
+	})
+
+	if err := m.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	awaitState(t, m, ManagedFailed)
+	if probeCtxErr == nil {
+		t.Errorf("the hung probe never saw its context cancelled")
+	}
+	if err := m.Err(); err == nil {
+		t.Errorf("a failed supervisor must carry the reason")
 	}
 }
