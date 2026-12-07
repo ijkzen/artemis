@@ -54,6 +54,12 @@ func (r *stateRecorder) recorded() []stateChange {
 	return append([]stateChange(nil), r.changes...)
 }
 
+// testWaitTimeout bounds a poll for something the connection loop should do.
+// The shared helpers used 10s while inline polls used 5s; under a full-suite
+// -race run every package competes for CPU, and 5s was not enough, so a
+// correct implementation failed its deadline. One budget for all polls.
+const testWaitTimeout = 10 * time.Second
+
 // awaitState fails the test unless the machine reported want within a moment.
 // Transient states count: the poll may miss them as the last one.
 func awaitState(t *testing.T, r *stateRecorder, want clientkit.State) stateChange {
@@ -988,7 +994,7 @@ func TestConnectionFeedDropIsDegradedAndTheLedgerKeepsFlowing(t *testing.T) {
 
 	// The ledger is the source of truth: a durable event still flows.
 	fake.publishLog(durable(1, 1))
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for {
 		hooks.mu.Lock()
 		got := len(hooks.session[protocol.ID(watchSession)])
@@ -1023,7 +1029,7 @@ func TestConnectionGapForcesResync(t *testing.T) {
 	fake.commit("second", 2)
 	fake.publishLog(durable(3, 1))
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for {
 		hooks.mu.Lock()
 		syncs := len(hooks.syncs)
@@ -1043,7 +1049,7 @@ func TestConnectionGapForcesResync(t *testing.T) {
 
 	// The stream continues from the resync without replaying the gap.
 	fake.publishLog(durable(3, 1))
-	deadline = time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(testWaitTimeout)
 	for {
 		hooks.mu.Lock()
 		envelopes := hooks.session[protocol.ID(watchSession)]
@@ -1101,7 +1107,7 @@ func TestConnectionUnknownVersionMarksSessionStale(t *testing.T) {
 	mustConnect(t, conn, hooks, watchSession)
 
 	fake.publishLog(durable(1, 9))
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for {
 		hooks.mu.Lock()
 		reason, marked := hooks.stale[protocol.ID(watchSession)]
@@ -1142,7 +1148,7 @@ func TestConnectionSuspendClosesStreamsAndResumeReconnects(t *testing.T) {
 		t.Errorf("State() = %s, want suspended", state)
 	}
 	// Every stream is closed.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for {
 		feeds, logs := fake.streamCount()
 		if feeds == 0 && logs == 0 {
