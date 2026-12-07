@@ -780,10 +780,7 @@ func TestShellCommandsFetchOncePerWorkspace(t *testing.T) {
 	forgetFetchedCommands(h.d)
 	h.d.selectSession(wireSession)
 	deadline = time.Now().Add(5 * time.Second)
-	for {
-		if h.fake.getHits(commandsPath) > before {
-			break
-		}
+	for h.fake.getHits(commandsPath) <= before {
 		tt.Frame()
 		if time.Now().After(deadline) {
 			t.Fatalf("the failed workspace was never retried")
@@ -1154,10 +1151,7 @@ func TestShellStartSurvivesAChildThatCrashesFirst(t *testing.T) {
 	// When the managed child comes up, the watcher attaches it — and the
 	// user's place stays where it was.
 	deadline := time.Now().Add(20 * time.Second)
-	for {
-		if d.managed.State() == ManagedRunning {
-			break
-		}
+	for d.managed.State() != ManagedRunning {
 		if time.Now().After(deadline) {
 			t.Fatalf("the managed child never came up; state %s (err %v)", d.managed.State(), d.managed.Err())
 		}
@@ -1248,10 +1242,7 @@ func TestShellStartReattachesAfterAChildCrash(t *testing.T) {
 	// The child crashes and comes back: a new endpoint under the same
 	// fingerprint, re-attached by the watcher.
 	deadline = time.Now().Add(20 * time.Second)
-	for {
-		if d.managed.State() == ManagedRunning && d.managed.PID() != firstPID {
-			break
-		}
+	for d.managed.State() != ManagedRunning || d.managed.PID() == firstPID {
 		if time.Now().After(deadline) {
 			t.Fatalf("the child never came back after the crash; state %s (err %v)", d.managed.State(), d.managed.Err())
 		}
