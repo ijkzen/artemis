@@ -79,9 +79,14 @@ func dialWebSocket(t *testing.T, serverURL, path string, header http.Header, sub
 
 // controlHeaders builds the bearer and relay headers for a server leg.
 func controlHeaders(token string) http.Header {
+	return controlHeadersFor(testRelayID, token)
+}
+
+// controlHeadersFor is controlHeaders for one named server.
+func controlHeadersFor(relayID, token string) http.Header {
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+token)
-	header.Set(relayproto.HeaderRelayID, testRelayID)
+	header.Set(relayproto.HeaderRelayID, relayID)
 	header.Set(relayproto.HeaderVersion, "1")
 	return header
 }
@@ -117,11 +122,16 @@ func readText(t *testing.T, conn *wsConn, deadline time.Duration) string {
 // helloMessage builds a hello with the given grants; a nil list is encoded
 // as an empty array so tests can string-replace it.
 func helloMessage(grants []relayproto.Grant) string {
+	return helloMessageFor(testRelayID, grants)
+}
+
+// helloMessageFor is helloMessage for one named server.
+func helloMessageFor(relayID string, grants []relayproto.Grant) string {
 	if grants == nil {
 		grants = []relayproto.Grant{}
 	}
 	hello, err := relayproto.Encode(&relayproto.Hello{
-		RelayID: testRelayID, ServerID: "srv_018f6b2c-7a1b-7c2d-8d3e-9f0a1b2c3d4e",
+		RelayID: relayID, ServerID: "srv_018f6b2c-7a1b-7c2d-8d3e-9f0a1b2c3d4e",
 		Name: "home-mac", Version: "1.0.0", RelayVersion: relayproto.RelayVersion, Grants: grants,
 	})
 	if err != nil {
@@ -422,7 +432,9 @@ func TestControlOriginRefused(t *testing.T) {
 		ws.close()
 		t.Fatal("an Origin header must be refused")
 	}
-	assertConnectRefused(t, resp, err, 403, "")
+	// The refusal carries its own code: the refused request has no ticket,
+	// so the grant-revoked semantics must not be implied.
+	assertConnectRefused(t, resp, err, 403, relayproto.CodeOriginRefused)
 }
 
 func TestControlSubprotocolRequired(t *testing.T) {
@@ -496,46 +508,6 @@ func TestControlBadGrantCloses(t *testing.T) {
 	if code != 1008 || !strings.Contains(reason, "grant") {
 		t.Fatalf("bad grant closed %d %q, want a 1008 grant policy close", code, reason)
 	}
-}
-
-func TestControlEnrollment(t *testing.T) {
-	service, server := newTestService(t, func(cfg *Config) {
-		cfg.Servers = nil
-		cfg.Enrollment = "enroll-me"
-	})
-	_ = service
-	header := http.Header{}
-	header.Set("Authorization", "Bearer "+testToken)
-	header.Set(relayproto.HeaderRelayID, testRelayID)
-	header.Set(relayproto.HeaderVersion, "1")
-	header.Set(relayproto.HeaderEnrollment, "enroll-me")
-	conn, resp, err := dialWebSocket(t, server.URL, relayproto.PathServer, header, true)
-	if err != nil {
-		t.Fatalf("dial control with enrollment: %v (resp %v)", err, resp)
-	}
-	defer conn.close()
-	sendText(t, conn, helloMessage(nil))
-	expectHelloOK(t, readText(t, conn, 2*time.Second))
-
-	// The second connect needs only the pinned token.
-	second, resp, err := dialWebSocket(t, server.URL, relayproto.PathServer, controlHeaders(testToken), true)
-	if err != nil {
-		t.Fatalf("dial control after enrollment: %v (resp %v)", err, resp)
-	}
-	defer second.close()
-
-	// A wrong enrollment token on an unknown relay ID stays refused.
-	third, resp, err := dialWebSocket(t, server.URL, relayproto.PathServer, func() http.Header {
-		header := controlHeaders(testToken2)
-		header.Set(relayproto.HeaderRelayID, "rly_ZYXWVUTSRQPONMLKJIHGFEDCBA")
-		header.Set(relayproto.HeaderEnrollment, "wrong")
-		return header
-	}(), true)
-	if err == nil {
-		third.close()
-		t.Fatal("a wrong enrollment token must be refused")
-	}
-	assertConnectRefused(t, resp, err, 401, relayproto.CodeTicketInvalid)
 }
 
 func TestHealthAndReady(t *testing.T) {

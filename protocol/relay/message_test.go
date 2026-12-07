@@ -124,3 +124,80 @@ func TestEncodeRoundTrip(t *testing.T) {
 		t.Fatalf("Encode did not set the type: %v", wire["type"])
 	}
 }
+
+// FuzzDecodeControlMessage is the ST-48 fuzz target for the control-JSON
+// parser (RLY-6): any input must decode without a panic, and a successful
+// decode must name exactly one message variant or an unknown type, which a
+// re-encode must reproduce.
+func FuzzDecodeControlMessage(f *testing.F) {
+	for _, seed := range []string{
+		helloFixture,
+		`{"type":"hello_ok","heartbeatMs":20000,"smux":{"version":2,"maxFrameSize":16384}}`,
+		`{"type":"grant.add","grants":[{"grantID":"grt_0123456789","ticketHash":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8","purpose":"pair","expiresAt":1733550000000,"maxStreams":8}]}`,
+		`{"type":"grant.revoke","grantID":"grt_0123456789","closeStreams":true}`,
+		`{"type":"grant.ack","grantID":"grt_0123456789"}`,
+		`{"type":"goaway","retryAfterMs":5000}`,
+		`{"type":"grant.madeup","x":1}`,
+		`{"type":""}`, `{"noType":1}`, `{`, `[]`, ``, "hello", "\xff\xfe",
+		`{"type":"hello","grants":"not-an-array"}`,
+		`{"type":"hello","grants":[{},{},null,{}]}`,
+		`{"type":"hello","relayID":123,"grants":[{"maxStreams":-1,"ticketHash":"!!!"}]}`,
+		`{"type":"hello_ok","smux":{"version":"2","maxFrameSize":null}}`,
+	} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		message, err := Decode(data)
+		if err != nil {
+			if (Message{}) != message {
+				t.Fatalf("Decode(%q) failed but set fields: %v (%v)", data, message, err)
+			}
+			return
+		}
+		variants := 0
+		var payload any
+		if message.Hello != nil {
+			variants++
+			payload = message.Hello
+		}
+		if message.HelloOK != nil {
+			variants++
+			payload = message.HelloOK
+		}
+		if message.GrantAdd != nil {
+			variants++
+			payload = message.GrantAdd
+		}
+		if message.GrantRevoke != nil {
+			variants++
+			payload = message.GrantRevoke
+		}
+		if message.GrantAck != nil {
+			variants++
+			payload = message.GrantAck
+		}
+		if message.GoAway != nil {
+			variants++
+			payload = message.GoAway
+		}
+		if variants > 1 || variants == 1 && message.Unknown != "" || variants == 0 && message.Unknown == "" {
+			t.Fatalf("Decode(%q) named %d variants with unknown %q", data, variants, message.Unknown)
+		}
+		if variants == 0 {
+			return
+		}
+		// A decoded message re-encodes to the same variant: the type stamp
+		// and the decode must agree.
+		raw, err := Encode(payload)
+		if err != nil {
+			t.Fatalf("Encode of a decoded message: %v", err)
+		}
+		again, err := Decode(raw)
+		if err != nil {
+			t.Fatalf("Decode of a re-encoded message: %v", err)
+		}
+		if again.Unknown != "" {
+			t.Fatalf("a re-encoded typed message decoded as unknown %q", again.Unknown)
+		}
+	})
+}

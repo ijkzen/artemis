@@ -20,6 +20,12 @@ const (
 	CodeTicketUsed = "relay_ticket_used"
 	// CodeGrantRevoked reports a device ticket whose grant was revoked.
 	CodeGrantRevoked = "relay_grant_revoked"
+	// CodeOriginRefused reports a request carrying a browser Origin header.
+	// The relay serves native clients only, and no retry turns a browser
+	// into one: like a revoked grant, the refusal is terminal. It has its
+	// own code because the refused request carries no ticket at all, so the
+	// grant semantics must not be implied.
+	CodeOriginRefused = "relay_origin_refused"
 	// CodeUnknownServer reports a relay ID that is not enrolled on this
 	// relay or whose server is not registered.
 	CodeUnknownServer = "relay_unknown_server"
@@ -90,7 +96,7 @@ func StatusForCode(code string) int {
 	switch code {
 	case CodeTicketInvalid, CodeTicketExpired, CodeTicketUsed:
 		return 401
-	case CodeGrantRevoked:
+	case CodeGrantRevoked, CodeOriginRefused:
 		return 403
 	case CodeUnknownServer:
 		return 404

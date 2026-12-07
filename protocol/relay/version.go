@@ -15,10 +15,6 @@ const (
 	HeaderVersion = "X-Artemis-Relay-Version"
 	// HeaderRelayID names the server the request routes to.
 	HeaderRelayID = "X-Artemis-Relay-ID"
-	// HeaderEnrollment carries the enrollment token on the first
-	// registration of a relay ID when the relay enables enrollment. It is
-	// only read for an unknown relay ID and never logged.
-	HeaderEnrollment = "X-Artemis-Relay-Enrollment"
 
 	// PathServer is the server control WebSocket path.
 	PathServer = "/v1/server"

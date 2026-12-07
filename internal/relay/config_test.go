@@ -72,9 +72,6 @@ func TestLoadFullConfig(t *testing.T) {
 	if cfg.Log.Level != "debug" || cfg.Log.Format != "text" {
 		t.Fatalf("log: %+v", cfg.Log)
 	}
-	if cfg.Enrollment != "" {
-		t.Fatalf("enrollment should be disabled: %q", cfg.Enrollment)
-	}
 }
 
 func TestLoadMinimalConfigDefaults(t *testing.T) {
@@ -96,22 +93,11 @@ func TestLoadMinimalConfigDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadEnrollment(t *testing.T) {
-	cfg, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8443","public_url":"wss://relay.example.com","servers":[],"enrollment":{"token":"enroll-me"}}`))
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.Enrollment != "enroll-me" {
-		t.Fatalf("enrollment: %+v", cfg)
-	}
-	if _, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8443","public_url":"wss://relay.example.com"}`)); err == nil {
-		t.Fatal("a config with no servers and no enrollment must be rejected")
-	}
-}
-
 func TestLoadRejects(t *testing.T) {
 	cases := map[string]string{
 		"unknown key":     `{"listen":"127.0.0.1:8443","public_url":"wss://r.example","servers":[],"typo":1}`,
+		"enrollment key":  `{"listen":"127.0.0.1:8443","public_url":"wss://r.example","servers":[],"enrollment":{"token":"x"}}`,
+		"no server entry": `{"listen":"127.0.0.1:8443","public_url":"wss://r.example","servers":[]}`,
 		"bad scheme":      `{"listen":"127.0.0.1:8443","public_url":"https://r.example","servers":[]}`,
 		"no public url":   `{"listen":"127.0.0.1:8443","servers":[]}`,
 		"no listen":       `{"public_url":"wss://r.example","servers":[]}`,

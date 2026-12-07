@@ -128,6 +128,16 @@ func (r *reasons) record(result directionResult, endedByPeer bool) {
 	}
 }
 
+// markTimeout records a write that outlived the no-progress window. The
+// deadline is the relay's own observation of the stall, and it dominates the
+// transport's wording: a write deadline can race the transport's own
+// teardown and surface as a closed pipe instead of a timeout.
+func (r *reasons) markTimeout() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.timeout = true
+}
+
 func (r *reasons) name() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -152,12 +162,20 @@ func pipeDirection(dst io.Writer, src io.Reader, s *Service, direction string, n
 	for {
 		n, readErr := src.Read(buf)
 		if n > 0 {
+			var noProgressAt time.Time
 			if deadline, ok := dst.(writeDeadliner); ok {
-				_ = deadline.SetWriteDeadline(time.Now().Add(noProgress))
+				noProgressAt = time.Now().Add(noProgress)
+				_ = deadline.SetWriteDeadline(noProgressAt)
 			}
 			written, err := dst.Write(buf[:n])
 			s.metrics.observeBytes(direction, written)
 			if err != nil {
+				// A write that outlived the window is a no-progress close
+				// even when the transport worded the stall as a closed
+				// pipe: the deadline is the relay's own clock.
+				if !noProgressAt.IsZero() && !time.Now().Before(noProgressAt) {
+					r.markTimeout()
+				}
 				r.record(directionResult{err: err}, false)
 				return directionResult{err: err}
 			}

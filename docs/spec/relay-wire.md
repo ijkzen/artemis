@@ -77,15 +77,18 @@ Failures use the documented error envelope `{type, code, message, status?}`:
 | Status | Codes |
 | ------ | ----- |
 | 401 (terminal) | `relay_ticket_invalid`, `relay_ticket_expired`, `relay_ticket_used` |
-| 403 (terminal) | `relay_grant_revoked` |
+| 403 (terminal) | `relay_grant_revoked`, `relay_origin_refused` |
 | 404 (retryable) | `relay_unknown_server` |
 | 429 (retryable, `Retry-After`) | `relay_rate_limited` |
 | 503 (retryable, `Retry-After`) | `relay_server_offline`, `relay_tunnel_down`, `relay_not_ready`, `relay_capacity` |
 | 426 | `relay_version_unsupported` |
 
 A `used` pair ticket means the pairing was already claimed; a revoked device
-grant means the device was deleted. Both are terminal for the client; 404,
-429, 503, and network errors retry with backoff and honor `Retry-After`.
+grant means the device was deleted. Both are terminal for the client. A
+carried `Origin` header means a browser, and the relay serves native clients
+only: `relay_origin_refused` is terminal too, and the refused request carries
+no ticket, so grant semantics must not be implied. 404, 429, 503, and network
+errors retry with backoff and honor `Retry-After`.
 
 ## Limits
 
@@ -100,11 +103,10 @@ no-progress close.
 - `artemis-relay --config artemis-relay.jsonc [--check]`. `--check` validates
   the config: unknown keys are refused, and every limit must stay positive.
   Config keys: `listen`, `public_url`, `tls {cert_file, key_file}`,
-  `servers [{relay_id, name, token_hash}]`, `enrollment {token}` (disabled by
-  default; an unknown relay ID registers on first use only with the
-  enrollment token in `X-Artemis-Relay-Enrollment`, and its first token is
-  pinned in memory), `trusted_proxies`, `limits`, `metrics {listen}`
-  (default loopback, empty disables), `log {level, format}`.
+  `servers [{relay_id, name, token_hash}]`, `trusted_proxies`, `limits`,
+  `metrics {listen}` (default loopback, empty disables), `log {level,
+  format}`. Only servers with an enrolled `token_hash` in the config may
+  register; there is no enrollment path on the wire.
 - `/healthz` (liveness) and `/readyz` (config loaded, serving) are
   unauthenticated and detail-free. The Prometheus exposition is served on the
   metrics listener: gauges for connected servers, tunnels, active streams,

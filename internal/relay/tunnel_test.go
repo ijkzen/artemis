@@ -28,20 +28,25 @@ type serverLeg struct {
 // dialServerLeg performs the control handshake and opens the data tunnel
 // with exactly the smux settings hello_ok dictated.
 func dialServerLeg(t *testing.T, serverURL string, token string, grants []relayproto.Grant) *serverLeg {
+	return dialServerLegFor(t, serverURL, testRelayID, token, grants)
+}
+
+// dialServerLegFor is dialServerLeg for one named server.
+func dialServerLegFor(t *testing.T, serverURL, relayID, token string, grants []relayproto.Grant) *serverLeg {
 	t.Helper()
-	ws, resp, err := dialWebSocket(t, serverURL, relayproto.PathServer, controlHeaders(token), true)
+	ws, resp, err := dialWebSocket(t, serverURL, relayproto.PathServer, controlHeadersFor(relayID, token), true)
 	if err != nil {
 		t.Fatalf("dial control: %v (resp %v)", err, resp)
 	}
 	t.Cleanup(ws.close)
-	sendText(t, ws, helloMessage(grants))
+	sendText(t, ws, helloMessageFor(relayID, grants))
 	body := readText(t, ws, 2*time.Second)
 	message, err := relayproto.Decode([]byte(body))
 	if err != nil || message.HelloOK == nil {
 		t.Fatalf("hello_ok: %v %s", err, body)
 	}
 
-	tunnelWS, resp, err := dialWebSocket(t, serverURL, relayproto.PathTunnel, controlHeaders(token), true)
+	tunnelWS, resp, err := dialWebSocket(t, serverURL, relayproto.PathTunnel, controlHeadersFor(relayID, token), true)
 	if err != nil {
 		t.Fatalf("dial tunnel: %v (resp %v)", err, resp)
 	}
@@ -253,7 +258,9 @@ func TestConnectOriginAndVersionRefused(t *testing.T) {
 		wsConn.close()
 		t.Fatal("a browser origin must be refused on connect")
 	}
-	assertConnectRefused(t, resp, err, 403, "")
+	// The refusal carries its own code: the refused request has no ticket,
+	// so the grant-revoked semantics must not be implied.
+	assertConnectRefused(t, resp, err, 403, relayproto.CodeOriginRefused)
 
 	header = connectHeaders(deviceTicket, testRelayID)
 	header.Set(relayproto.HeaderVersion, "9")
@@ -418,7 +425,7 @@ func TestConnectConfiguredGrantCap(t *testing.T) {
 }
 
 func TestGrantCountCarriesAcrossHello(t *testing.T) {
-	_, server := newTestService(t, nil)
+	service, server := newTestService(t, nil)
 	grant := grantWith(deviceTicket, relayproto.PurposeDevice, 0, 1)
 	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{grant})
 
@@ -442,11 +449,15 @@ func TestGrantCountCarriesAcrossHello(t *testing.T) {
 	}
 	assertConnectRefused(t, resp, err, 503, relayproto.CodeCapacity)
 
-	// The first leg ends and releases its slot against the new object.
+	// The first leg ends and releases its slot against the new object. The
+	// release happens in the copy loop's defer, asynchronously from this
+	// test's close; the third dial must wait for that sync point or it can
+	// race ahead of the release and be refused with 503 relay_capacity.
 	first.close()
 	if err := stream.Close(); err != nil {
 		t.Fatalf("close the leg's stream: %v", err)
 	}
+	waitStreamsIdle(t, service, 0)
 	third, resp, err := dialWebSocket(t, server.URL, relayproto.PathConnect, connectHeaders(deviceTicket, testRelayID), true)
 	if err != nil {
 		t.Fatalf("a fresh connect must succeed after release: %v (resp %v: %s)", err, resp, errorText(resp, err))

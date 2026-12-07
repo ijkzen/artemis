@@ -60,7 +60,6 @@ type serverState struct {
 	serverID  string
 	version   string
 	tokenHash [32]byte
-	enrolled  bool // enrolled through the config, not through the enrollment token
 
 	control   *controlConn
 	helloDone bool

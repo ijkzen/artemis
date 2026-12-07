@@ -114,6 +114,42 @@ func errorText(resp *http.Response, err error) string {
 	return string(body)
 }
 
+// waitStreamsIdle polls the live stream counter — the value the
+// relay_active_streams metric reports — until it reaches want. A leg's
+// reservation is released asynchronously by the copy loop's defer, so a test
+// that closes a leg and then dials again must wait for this sync point.
+func waitStreamsIdle(t *testing.T, service *Service, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, _, streams, _ := service.liveGauges()
+		if streams == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the relay's stream count never reached %d: %d still active", want, streams)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// waitPending polls the live pending counter — the value the
+// relay_pending_connects metric reports — until it reaches want.
+func waitPending(t *testing.T, service *Service, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, _, _, pending := service.liveGauges()
+		if pending == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the relay's pending count never reached %d", want)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 // assertConnectRefused checks a refused dial's status and Error envelope code.
 func assertConnectRefused(t *testing.T, resp *http.Response, err error, status int, code string) {
 	t.Helper()

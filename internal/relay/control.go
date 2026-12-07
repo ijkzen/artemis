@@ -288,7 +288,7 @@ func (s *Service) refusePlainGet(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if origin := r.Header.Get("Origin"); origin != "" {
 		// Native clients never send an Origin; a browser may not upgrade.
-		s.writeError(w, r, http.StatusForbidden, relayproto.CodeGrantRevoked, "browser origins are not accepted")
+		s.writeError(w, r, http.StatusForbidden, relayproto.CodeOriginRefused, "browser origins are not accepted")
 		s.metrics.observeConnect("origin_refused", 0)
 		return true
 	}
@@ -323,9 +323,9 @@ func acceptRelayWebSocket(w http.ResponseWriter, r *http.Request) (*websocket.Co
 }
 
 // authenticateServer validates a server leg's credentials: the relay ID
-// header, the bearer token hash, and — for an unknown relay ID — the
-// enrollment token. It returns the registered state, creating it when
-// needed.
+// header and the bearer token's hash, compared in constant time against the
+// enrolled hash and against the hash of the server's own first registration.
+// Only servers enrolled in the config authenticate here.
 func (s *Service) authenticateServer(w http.ResponseWriter, r *http.Request) (*serverState, bool) {
 	relayID := r.Header.Get(relayproto.HeaderRelayID)
 	token, ok := bearerToken(r)
@@ -338,9 +338,9 @@ func (s *Service) authenticateServer(w http.ResponseWriter, r *http.Request) (*s
 
 	s.mu.Lock()
 	if state := s.registered[relayID]; state != nil {
-		// A registered server re-authenticates against the hash it presented
-		// first: an enrollment token never widens an enrolled server.
-		if tokenHash != state.tokenHash {
+		// The registered server re-authenticates against the hash it
+		// presented first, in constant time (RLY-1).
+		if !constantTimeEqualsHash(tokenHash, state.tokenHash) {
 			s.mu.Unlock()
 			s.writeError(w, r, http.StatusUnauthorized, relayproto.CodeTicketInvalid,
 				"the server token does not match")
@@ -351,23 +351,12 @@ func (s *Service) authenticateServer(w http.ResponseWriter, r *http.Request) (*s
 	}
 	enrolled, isEnrolled := s.enrolled[relayID]
 	if !isEnrolled {
-		// Trust on first use: an unknown relay ID registers only with a valid
-		// enrollment token, and the first token it presents is pinned.
-		if s.cfg.Enrollment == "" || !constantTimeEquals(r.Header.Get(relayproto.HeaderEnrollment), s.cfg.Enrollment) {
-			s.mu.Unlock()
-			s.writeError(w, r, http.StatusUnauthorized, relayproto.CodeTicketInvalid,
-				"the server credentials are missing")
-			return nil, false
-		}
-		state := &serverState{
-			relayID: relayID, tokenHash: tokenHash, enrolled: false,
-			grants: make(map[string]*grant),
-		}
-		s.registered[relayID] = state
+		// An unknown relay ID is refused with the missing-credentials code,
+		// never with an enumeration-helping distinction.
 		s.mu.Unlock()
-		s.logger.Info("relay: server enrolled on first use",
-			"relay_id", relayID, "remote_ip", logIP(clientIP(r, s.ipNets), s.debug()))
-		return state, true
+		s.writeError(w, r, http.StatusUnauthorized, relayproto.CodeTicketInvalid,
+			"the server credentials are missing")
+		return nil, false
 	}
 	// Config-enrolled: compare the presented hash in constant time.
 	if !constantTimeEqualsHash(tokenHash, enrolled.tokenHash) {
@@ -382,7 +371,7 @@ func (s *Service) authenticateServer(w http.ResponseWriter, r *http.Request) (*s
 	if !ok {
 		state = &serverState{
 			relayID: relayID, name: enrolled.name, tokenHash: enrolled.tokenHash,
-			enrolled: true, grants: make(map[string]*grant),
+			grants: make(map[string]*grant),
 		}
 		s.registered[relayID] = state
 	}
@@ -495,18 +484,6 @@ func bearerToken(r *http.Request) (string, bool) {
 
 func startsWith(raw, prefix string) bool {
 	return len(raw) >= len(prefix) && raw[:len(prefix)] == prefix
-}
-
-// constantTimeEquals compares two strings in constant time.
-func constantTimeEquals(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	var diff byte
-	for i := 0; i < len(a); i++ {
-		diff |= a[i] ^ b[i]
-	}
-	return diff == 0
 }
 
 // constantTimeEqualsHash compares two token hashes in constant time.

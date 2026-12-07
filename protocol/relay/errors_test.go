@@ -11,6 +11,7 @@ func TestErrorStatusForCode(t *testing.T) {
 		CodeTicketExpired:      401,
 		CodeTicketUsed:         401,
 		CodeGrantRevoked:       403,
+		CodeOriginRefused:      403,
 		CodeUnknownServer:      404,
 		CodeServerOffline:      503,
 		CodeTunnelDown:         503,

@@ -101,9 +101,6 @@ type Config struct {
 	TLS       *TLSConfig
 
 	Servers []ServerEntry
-	// Enrollment is the trust-on-first-use token for registering an unknown
-	// relay ID. Empty means enrollment is disabled, which is the default.
-	Enrollment string
 	// TrustedProxies are the CIDRs whose X-Forwarded-For is trusted for the
 	// client IP. The default is loopback only.
 	TrustedProxies []string
@@ -139,17 +136,14 @@ func Parse(data []byte) (*Config, error) {
 		return nil, fmt.Errorf("invalid document: %w", err)
 	}
 	var raw struct {
-		Listen     string           `json:"listen"`
-		PublicURL  string           `json:"public_url"`
-		TLS        *TLSConfig       `json:"tls"`
-		Servers    []serverEntryRaw `json:"servers"`
-		Enrollment *struct {
-			Token string `json:"token"`
-		} `json:"enrollment"`
-		TrustedProxies []string       `json:"trusted_proxies"`
-		Limits         map[string]any `json:"limits"`
-		Metrics        *MetricsConfig `json:"metrics"`
-		Log            *LogConfig     `json:"log"`
+		Listen         string           `json:"listen"`
+		PublicURL      string           `json:"public_url"`
+		TLS            *TLSConfig       `json:"tls"`
+		Servers        []serverEntryRaw `json:"servers"`
+		TrustedProxies []string         `json:"trusted_proxies"`
+		Limits         map[string]any   `json:"limits"`
+		Metrics        *MetricsConfig   `json:"metrics"`
+		Log            *LogConfig       `json:"log"`
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(cleanedJSON)))
 	decoder.DisallowUnknownFields()
@@ -164,9 +158,6 @@ func Parse(data []byte) (*Config, error) {
 		TrustedProxies: raw.TrustedProxies,
 		Metrics:        MetricsConfig{Listen: "127.0.0.1:9090"},
 		Log:            LogConfig{Level: "info", Format: "json"},
-	}
-	if raw.Enrollment != nil {
-		cfg.Enrollment = raw.Enrollment.Token
 	}
 	if raw.Metrics != nil {
 		cfg.Metrics = *raw.Metrics
@@ -197,8 +188,8 @@ func validateStructure(cfg *Config, raw []serverEntryRaw) error {
 	if scheme := strings.SplitN(cfg.PublicURL, "://", 2)[0]; scheme != "ws" && scheme != "wss" {
 		return fmt.Errorf("public_url must be a ws:// or wss:// URL")
 	}
-	if len(raw) == 0 && cfg.Enrollment == "" {
-		return fmt.Errorf("at least one server entry or an enrollment token is required")
+	if len(raw) == 0 {
+		return fmt.Errorf("at least one server entry is required")
 	}
 	seen := make(map[string]bool, len(raw))
 	cfg.Servers = make([]ServerEntry, 0, len(raw))
