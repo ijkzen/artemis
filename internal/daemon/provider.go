@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 
+	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -30,7 +31,7 @@ func (h *Handler) ListProviders(ctx context.Context, params protocol.ListProvide
 			ID:        view.ID,
 			Name:      view.Name,
 			Protocol:  view.Protocol,
-			BaseURL:   view.BaseURL,
+			BaseURL:   provider.RedactedBaseURL(view.BaseURL),
 			Available: view.Available,
 			Auth: protocol.ProviderAuth{
 				Type:       view.Auth.Type,

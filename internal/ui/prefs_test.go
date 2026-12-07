@@ -2,8 +2,11 @@ package ui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
 )
 
 // The desktop's own presentation preferences: the appearance radio
@@ -33,13 +36,61 @@ func TestAppearanceRadioRethemesAndPersists(t *testing.T) {
 	if appearance != appearanceLight {
 		t.Fatalf("the radio chose %q, want light", appearance)
 	}
-	prefs := loadPrefs(d.prefsPath)
-	if prefs.Appearance != appearanceLight {
-		t.Errorf("the saved preference is %q, want light", prefs.Appearance)
+	// The preference file's write runs off the calling thread; wait for it.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		prefs := loadPrefs(d.prefsPath)
+		if prefs.Appearance == appearanceLight {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the saved preference is %q, want light", prefs.Appearance)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 
 	// Restore the system choice for the cleanup's other frames.
 	d.setAppearance(appearanceSystem)
+}
+
+// Removing a server runs off the click's thread: the entry, its token, and
+// the attach all go, and the shell moves off the removed server.
+func TestRemoveServerDropsTheEntryAndTheToken(t *testing.T) {
+	h := newDesktopHarness(t)
+	d := h.d
+	// A registry entry with its token, assembled directly: the removal's
+	// blocking work is what the test exercises, not the attach.
+	pin := "sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021"
+	serverID := pin
+	if err := d.registry.Put(clientcore.ServerEntry{
+		ID: serverID, Name: "Box", Endpoint: "http://artemis.invalid",
+		Pin: serverID, Link: clientcore.LinkDirect,
+	}); err != nil {
+		t.Fatalf("registry.Put: %v", err)
+	}
+	if err := h.secrets.Put(serverID, "dev_token_1"); err != nil {
+		t.Fatalf("secrets.Put: %v", err)
+	}
+	d.selectServer(serverID)
+
+	// The removal's blocking work — the attach's stop, the registry file,
+	// the secret store — runs off the calling thread.
+	d.RemoveServer(serverID)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		d.mu.Lock()
+		entries := len(d.registry.Servers())
+		active := d.activeServerID
+		d.mu.Unlock()
+		_, hasToken := h.secrets.Get(serverID)
+		if entries == 0 && active != serverID && !hasToken {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the removal never finished: entries %d, active %q, token %v", entries, active, hasToken)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // The notifications switch records whether a session that needs the user
@@ -53,14 +104,24 @@ func TestNotificationsSwitchPersists(t *testing.T) {
 	if !enabled {
 		t.Fatalf("the fresh desktop starts with notifications off")
 	}
+	// The file's write runs off the calling thread; wait for each choice to
+	// land.
+	waitFor := func(want bool, what string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			prefs := loadPrefs(d.prefsPath)
+			if prefs.Notifications == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the saved preference never says %v (%s)", want, what)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 	d.setNotifications(false)
-	prefs := loadPrefs(d.prefsPath)
-	if prefs.Notifications {
-		t.Errorf("the saved preference says on, want off")
-	}
+	waitFor(false, "after the switch went off")
 	d.setNotifications(true)
-	prefs = loadPrefs(d.prefsPath)
-	if !prefs.Notifications {
-		t.Errorf("the saved preference says off, want on")
-	}
+	waitFor(true, "after the switch went back on")
 }

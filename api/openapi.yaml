@@ -3852,6 +3852,19 @@ components:
           description: |
             The hash a project server must be enabled for. Present only while
             the server waits for an enable.
+        command:
+          type: array
+          description: |
+            A stdio server's exact argv, element by element, as the user must
+            see it before enabling a project-declared server. Never carries a
+            credential value.
+          items:
+            type: string
+        url:
+          type: string
+          description: |
+            An HTTP server's exact endpoint, as the user must see it before
+            enabling a project-declared server.
         diagnostics:
           type: string
           description: |

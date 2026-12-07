@@ -8734,6 +8734,22 @@ func (s *MCPServer) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Command != nil {
+			e.FieldStart("command")
+			e.ArrStart()
+			for _, elem := range s.Command {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.URL.Set {
+			e.FieldStart("url")
+			s.URL.Encode(e)
+		}
+	}
+	{
 		if s.Diagnostics.Set {
 			e.FieldStart("diagnostics")
 			s.Diagnostics.Encode(e)
@@ -8756,7 +8772,7 @@ func (s *MCPServer) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfMCPServer = [11]string{
+var jsonFieldsNameOfMCPServer = [13]string{
 	0:  "name",
 	1:  "source",
 	2:  "state",
@@ -8766,8 +8782,10 @@ var jsonFieldsNameOfMCPServer = [11]string{
 	6:  "omittedTools",
 	7:  "resourcesKnown",
 	8:  "targetHash",
-	9:  "diagnostics",
-	10: "tools",
+	9:  "command",
+	10: "url",
+	11: "diagnostics",
+	12: "tools",
 }
 
 // Decode decodes MCPServer from json.
@@ -8874,6 +8892,35 @@ func (s *MCPServer) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"targetHash\"")
 			}
+		case "command":
+			if err := func() error {
+				s.Command = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Command = append(s.Command, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"command\"")
+			}
+		case "url":
+			if err := func() error {
+				s.URL.Reset()
+				if err := s.URL.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"url\"")
+			}
 		case "diagnostics":
 			if err := func() error {
 				s.Diagnostics.Reset()
@@ -8885,7 +8932,7 @@ func (s *MCPServer) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"diagnostics\"")
 			}
 		case "tools":
-			requiredBitSet[1] |= 1 << 2
+			requiredBitSet[1] |= 1 << 4
 			if err := func() error {
 				s.Tools = make([]MCPTool, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -8924,7 +8971,7 @@ func (s *MCPServer) Decode(d *jx.Decoder) error {
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
 		0b00100111,
-		0b00000100,
+		0b00010000,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

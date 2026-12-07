@@ -141,6 +141,40 @@ func TestProviderDocumentReadsCatalogDefaults(t *testing.T) {
 	}
 }
 
+// A hand-written document may carry credentials in its base URL; the
+// document the editor reads never echoes them (SEC-12).
+func TestProviderDocumentRedactsTheBaseURL(t *testing.T) {
+	h := newProviderDocHarness(t, `{"providers": {
+		"openai": {"protocol": "openai-chat",
+			"baseURL": "https://user:pass@api.example.test/v1?key=sk-canary#f"}}}`)
+	status, body := configRequest(t, http.MethodGet, h.ts.URL+"/api/v1/providers/openai", "")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	for _, leaked := range []string{"user:pass", "sk-canary", "#f"} {
+		if strings.Contains(string(body), leaked) {
+			t.Fatalf("the response leaks %q: %s", leaked, body)
+		}
+	}
+	if !strings.Contains(string(body), "https://api.example.test/v1") {
+		t.Errorf("the redacted endpoint is missing: %s", body)
+	}
+}
+
+// The list endpoint answers under the same rule (SEC-12).
+func TestProviderListRedactsTheBaseURL(t *testing.T) {
+	h := newProviderDocHarness(t, `{"providers": {
+		"openai": {"protocol": "openai-chat",
+			"baseURL": "https://user:pass@api.example.test/v1?key=sk-canary"}}}`)
+	status, body := configRequest(t, http.MethodGet, h.ts.URL+"/api/v1/providers", "")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	if strings.Contains(string(body), "user:pass") || strings.Contains(string(body), "sk-canary") {
+		t.Fatalf("the list leaks the credentials: %s", body)
+	}
+}
+
 func TestProviderDocumentRefusesAnUnknownProvider(t *testing.T) {
 	h := newProviderDocHarness(t, "{}")
 	status, body := configRequest(t, http.MethodGet, h.ts.URL+"/api/v1/providers/no-such-provider", "")
@@ -247,6 +281,21 @@ func TestProviderDocumentDeleteRemovesTheEntry(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "local") || !strings.Contains(string(data), "// The model providers.") {
 		t.Errorf("the sibling entry or comment was lost:\n%s", data)
+	}
+}
+
+// A document that parses but cannot be spliced is a malformed global
+// configuration, answered as config_invalid, not as an unclassified error.
+func TestProviderDocumentWriteAnswersConfigInvalid(t *testing.T) {
+	h := newProviderDocHarness(t, `{"providers": []}`)
+	body := `{"baseRevision": "` + h.manager.Global().Revision + `", "provider": {"protocol": "openai-chat",
+		"baseURL": "https://api.example.test/v1", "auth": {"type": "store"}, "disabled": false}}`
+	status, out := configRequest(t, http.MethodPut, h.ts.URL+"/api/v1/providers/openai", body)
+	if status != http.StatusConflict {
+		t.Fatalf("status = %d, body = %s", status, out)
+	}
+	if !strings.Contains(string(out), "config_invalid") {
+		t.Errorf("error code missing: %s", out)
 	}
 }
 

@@ -2,11 +2,12 @@ package config
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/ijkzen/artemis/internal/provider"
 )
 
 // The provider editor's manager seam. A provider declaration lives in the
@@ -169,7 +170,9 @@ func (m *Manager) writeProvider(id string, fields *ProviderFields, baseRevision 
 		}
 		cleaned, err := RemoveJSONCMember(data, []string{"providers", id})
 		if err != nil {
-			return nil, err
+			// A document that parsed but cannot be spliced is a malformed
+			// global configuration, not a bad request.
+			return nil, fmt.Errorf("%w: %v", ErrInvalidGlobal, err)
 		}
 		data = cleaned
 	} else {
@@ -194,7 +197,7 @@ func (m *Manager) writeProvider(id string, fields *ProviderFields, baseRevision 
 		if _, ok := providerEntryIn(data, id); !ok {
 			created, err := EditJSONCMember(data, []string{"providers", id}, editorEntry(*fields, auth))
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("%w: %v", ErrInvalidGlobal, err)
 			}
 			data = created
 		} else {
@@ -224,7 +227,7 @@ func (m *Manager) writeProvider(id string, fields *ProviderFields, baseRevision 
 				}
 				edited, err := EditJSONCMember(data, []string{"providers", id, field.name}, field.value)
 				if err != nil {
-					return nil, err
+					return nil, fmt.Errorf("%w: %v", ErrInvalidGlobal, err)
 				}
 				data = edited
 			}
@@ -331,9 +334,11 @@ func validateProviderFields(fields ProviderFields) error {
 	if fields.BaseURL == "" {
 		return &InvalidPatchError{Message: "a provider needs a base URL"}
 	}
-	parsed, err := url.Parse(fields.BaseURL)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
-		return &InvalidPatchError{Message: "the base URL must be an absolute http or https URL"}
+	// The shape the runtime enforces: userinfo and fragments are refused,
+	// and a public endpoint always speaks HTTPS. A base URL the editor
+	// accepts must never resolve to a permanently unavailable provider.
+	if !provider.ValidBaseURL(fields.BaseURL) {
+		return &InvalidPatchError{Message: "the base URL must be an absolute http or https URL without userinfo or a fragment, and https on a public host"}
 	}
 	return nil
 }

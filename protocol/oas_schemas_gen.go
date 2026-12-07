@@ -4564,6 +4564,11 @@ type MCPServer struct {
 	ResourcesKnown OptBool `json:"resourcesKnown"`
 	// The hash a project server must be enabled for. Present only while the server waits for an enable.
 	TargetHash OptString `json:"targetHash"`
+	// A stdio server's exact argv, element by element, as the user must see it before enabling a
+	// project-declared server. Never carries a credential value.
+	Command []string `json:"command"`
+	// An HTTP server's exact endpoint, as the user must see it before enabling a project-declared server.
+	URL OptString `json:"url"`
 	// The captured stderr tail of a stdio server, bounded and sanitized. Diagnostic only; it never reaches
 	// the model.
 	Diagnostics     OptString `json:"diagnostics"`
@@ -4614,6 +4619,16 @@ func (s *MCPServer) GetResourcesKnown() OptBool {
 // GetTargetHash returns the value of TargetHash.
 func (s *MCPServer) GetTargetHash() OptString {
 	return s.TargetHash
+}
+
+// GetCommand returns the value of Command.
+func (s *MCPServer) GetCommand() []string {
+	return s.Command
+}
+
+// GetURL returns the value of URL.
+func (s *MCPServer) GetURL() OptString {
+	return s.URL
 }
 
 // GetDiagnostics returns the value of Diagnostics.
@@ -4674,6 +4689,16 @@ func (s *MCPServer) SetResourcesKnown(val OptBool) {
 // SetTargetHash sets the value of TargetHash.
 func (s *MCPServer) SetTargetHash(val OptString) {
 	s.TargetHash = val
+}
+
+// SetCommand sets the value of Command.
+func (s *MCPServer) SetCommand(val []string) {
+	s.Command = val
+}
+
+// SetURL sets the value of URL.
+func (s *MCPServer) SetURL(val OptString) {
+	s.URL = val
 }
 
 // SetDiagnostics sets the value of Diagnostics.

@@ -42,6 +42,8 @@ type mcpRow struct {
 	state      string
 	targetHash string
 	tools      int64
+	command    []string
+	url        string
 }
 
 // settingsWorkspaceString is the workspace the data pages read, as the
@@ -322,6 +324,24 @@ func (d *Desktop) mcpSettings(c *ui.Context) {
 				}
 			}
 		})
+		// The exact command or URL the server runs, element by element: the
+		// enable's decision is about exactly this, never a summary.
+		if len(entry.command) > 0 {
+			ui.Row(c.Key("mcp-command-" + entry.name)).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, msg(c, "settings.mcp.argv", nil)).TextColor(t.TextMuted).FontSize(12)
+				for i, part := range entry.command {
+					i, part := i, part
+					ui.Text(c, part).FontSize(12)
+					_ = i
+				}
+			})
+		}
+		if entry.url != "" {
+			ui.Row(c.Key("mcp-url-" + entry.name)).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, msg(c, "settings.mcp.url2", nil)).TextColor(t.TextMuted).FontSize(12)
+				ui.Text(c, entry.url).FontSize(12)
+			})
+		}
 		if entry.targetHash != "" && entry.source == "project" {
 			ui.Text(c, msg(c, "settings.mcp.needsApproval", nil)+" — "+entry.targetHash).
 				TextColor(t.Warning).FontSize(12)
@@ -393,6 +413,8 @@ func (d *Desktop) refreshMCPSettings(server *clientcore.ServerCore, workspace st
 					state:      string(entry.State),
 					targetHash: entry.TargetHash.Or(""),
 					tools:      entry.ToolCount,
+					command:    entry.Command,
+					url:        entry.URL.Or(""),
 				})
 			}
 			d.mcpList = rows

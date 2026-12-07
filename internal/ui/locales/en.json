@@ -125,6 +125,8 @@
   "settings.mcp.add": "Add a global server",
   "settings.mcp.name": "Name",
   "settings.mcp.type": "Type",
+  "settings.mcp.argv": "Command",
+  "settings.mcp.url2": "URL",
   "settings.mcp.command": "Command (one per line)",
   "settings.mcp.url": "URL",
   "settings.mcp.addServer": "Add server",

@@ -304,19 +304,24 @@ func (d *Desktop) themeFor(c *ui.Context) *ui.Theme {
 }
 
 // setAppearance records the appearance choice and re-themes the windows.
+// The preference file's write runs off the calling thread: a view callback
+// never waits on the file system.
 func (d *Desktop) setAppearance(value string) {
 	d.mu.Lock()
 	d.prefs.Appearance = value
+	prefs := d.prefs
 	d.mu.Unlock()
-	savePrefs(d.prefsPath, d.prefs)
+	go savePrefs(d.prefsPath, prefs)
 }
 
 // setNotifications records whether attention intents post notifications.
+// The preference file's write runs off the calling thread.
 func (d *Desktop) setNotifications(on bool) {
 	d.mu.Lock()
 	d.prefs.Notifications = on
+	prefs := d.prefs
 	d.mu.Unlock()
-	savePrefs(d.prefsPath, d.prefs)
+	go savePrefs(d.prefsPath, prefs)
 }
 
 // Start brings the shell's data plane up: the managed child (when
@@ -693,11 +698,23 @@ func (d *Desktop) AddServer(spec AddServerSpec) (string, error) {
 
 // RemoveServer removes one registry entry: the attach drops, the entry and
 // its device token go with it, and the shell moves off the server when it
-// was the one showing.
+// was the one showing. The blocking work — the connection stop, the
+// registry file write, the platform secret store — runs off the main
+// thread; a UI callback never waits on it.
 func (d *Desktop) RemoveServer(serverID string) {
-	d.core.Detach(serverID)
-	_ = d.registry.Remove(serverID)
-	_ = d.secrets().Delete(serverID)
+	go func() {
+		d.core.Detach(serverID)
+		removeErr := d.registry.Remove(serverID)
+		secretErr := d.secrets().Delete(serverID)
+		if removeErr != nil || secretErr != nil {
+			log.Printf("ui: remove the server %s: %v / %v", shortID(serverID), removeErr, secretErr)
+		}
+		d.onMain(func() { d.finishRemoveServer(serverID) })
+	}()
+}
+
+// finishRemoveServer is the removal's UI half. It runs on the main thread.
+func (d *Desktop) finishRemoveServer(serverID string) {
 	d.mu.Lock()
 	if d.activeServerID == serverID {
 		d.activeServerID = ""

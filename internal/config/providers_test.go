@@ -161,6 +161,45 @@ func TestPutProviderValidatesFields(t *testing.T) {
 	}
 }
 
+// The base URL's shape is the one the runtime enforces, so a provider the
+// editor writes can never be permanently unavailable for its shape: userinfo
+// and fragments are refused, and a public endpoint always speaks HTTPS.
+func TestPutProviderAppliesTheRuntimeBaseURLShape(t *testing.T) {
+	f := newFixture(t)
+	manager := newManager(t, f, config.Options{})
+	revision := manager.Global().Revision
+
+	for _, base := range []string{
+		"https://user:pass@api.example.test/v1",
+		"https://api.example.test/v1#fragment",
+		"http://api.example.test/v1",
+		"http://api.example.test/v1?key=secret",
+	} {
+		fields := providerFields
+		fields.BaseURL = base
+		if _, err := manager.PutProvider("openai", fields, revision); err == nil {
+			t.Errorf("the base URL %q was accepted", base)
+		}
+		if _, ok := manager.GetProvider("openai"); ok {
+			t.Errorf("the refused base URL %q wrote the provider", base)
+		}
+	}
+	for _, base := range []string{
+		"https://api.example.test/v1",
+		"http://localhost:11434",
+		"http://127.0.0.1:11434/v1",
+		"http://10.0.0.9:8080/v1",
+	} {
+		fields := providerFields
+		fields.BaseURL = base
+		// Every accepted write moves the revision; read it again.
+		current := manager.Global().Revision
+		if _, err := manager.PutProvider("openai", fields, current); err != nil {
+			t.Errorf("the base URL %q was refused: %v", base, err)
+		}
+	}
+}
+
 func TestPutProviderRefusesAProjectProvider(t *testing.T) {
 	f := newFixture(t)
 	writeFile(t, filepath.Join(f.root, ".artemis", "artemis.jsonc"),

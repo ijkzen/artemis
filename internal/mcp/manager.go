@@ -94,7 +94,12 @@ type ServerStatus struct {
 	State           State
 	Error           string
 	ProtocolVersion string
-	Tools           []ToolStatus
+	// Command is a stdio server's exact argv, element by element: what the
+	// user must see before enabling a project-declared server.
+	Command []string
+	// URL is an HTTP server's exact endpoint.
+	URL   string
+	Tools []ToolStatus
 	// OmittedTools counts tools dropped beyond MaxToolsPerServer.
 	OmittedTools int
 	// ResourcesKnown reports whether the last listing returned entries.
@@ -908,10 +913,12 @@ func (m *Manager) statusOf(live *liveServer) *ServerStatus {
 	m.mu.RUnlock()
 
 	status := &ServerStatus{
-		Name:   cfg.Config.Name,
-		Source: cfg.Source,
-		State:  serverState,
-		Error:  errText,
+		Name:    cfg.Config.Name,
+		Source:  cfg.Source,
+		State:   serverState,
+		Error:   errText,
+		Command: append([]string(nil), cfg.Config.Command...),
+		URL:     cfg.Config.URL,
 	}
 	if serverState == StateNeedsApproval && cfg.Source == SourceProject {
 		// The caller must echo this hash to enable the server. It is computed

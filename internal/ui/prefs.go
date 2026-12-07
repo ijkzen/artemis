@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 // The desktop's own presentation preferences: the appearance the window
@@ -60,9 +61,15 @@ func loadPrefs(path string) desktopPrefs {
 	return prefs
 }
 
+// prefsWriteMu serializes the preference file's writes: two rapid changes
+// must not interleave their bytes.
+var prefsWriteMu sync.Mutex
+
 // savePrefs writes the preference file. A failure is logged and dropped:
 // the preferences are presentation only.
 func savePrefs(path string, prefs desktopPrefs) {
+	prefsWriteMu.Lock()
+	defer prefsWriteMu.Unlock()
 	data, err := json.MarshalIndent(prefs, "", "  ")
 	if err != nil {
 		return

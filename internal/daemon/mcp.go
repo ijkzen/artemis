@@ -363,6 +363,12 @@ func toProtocolMCPServer(status mcp.ServerStatus) protocol.MCPServer {
 		State:  protocol.MCPServerState(status.State),
 		Tools:  make([]protocol.MCPTool, 0, len(status.Tools)),
 	}
+	if len(status.Command) > 0 {
+		out.Command = status.Command
+	}
+	if status.URL != "" {
+		out.URL = protocol.NewOptString(status.URL)
+	}
 	if status.Error != "" {
 		out.Error = protocol.NewOptString(status.Error)
 	}

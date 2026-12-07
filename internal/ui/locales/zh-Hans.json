@@ -125,6 +125,8 @@
   "settings.mcp.add": "添加全局服务器",
   "settings.mcp.name": "名称",
   "settings.mcp.type": "类型",
+  "settings.mcp.argv": "命令",
+  "settings.mcp.url2": "URL",
   "settings.mcp.command": "命令（每行一个）",
   "settings.mcp.url": "URL",
   "settings.mcp.addServer": "添加服务器",

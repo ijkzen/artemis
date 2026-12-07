@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -228,6 +229,46 @@ func TestRemoveJSONCMembersLastMemberLeavesTheObject(t *testing.T) {
 	providers, _ := asMap(tree["providers"])
 	if len(providers) != 0 {
 		t.Errorf("providers = %v, want empty", providers)
+	}
+}
+
+// A document may open with a UTF-8 BOM; the loader accepts one, so the
+// editor edits one, keeping the mark in place.
+func TestEditJSONCMemberAcceptsABOM(t *testing.T) {
+	data := append([]byte{0xef, 0xbb, 0xbf}, []byte(`{
+  // Annotated.
+  "providers": {"openai": {"protocol": "openai-chat"}}
+}`)...)
+	out, err := EditJSONCMember(data, []string{"providers", "openai", "disabled"}, true)
+	if err != nil {
+		t.Fatalf("EditJSONCMember: %v", err)
+	}
+	if !bytes.HasPrefix(out, []byte{0xef, 0xbb, 0xbf}) {
+		t.Errorf("the byte-order mark was lost:\n%s", out)
+	}
+	if !strings.Contains(string(out), "// Annotated.") {
+		t.Errorf("the comment was lost:\n%s", out)
+	}
+	if tree, err := parseDocument(out); err != nil {
+		t.Fatalf("parse: %v\n%s", err, out)
+	} else {
+		providers, _ := asMap(tree["providers"])
+		entry, _ := asMap(providers["openai"])
+		if entry["disabled"] != true {
+			t.Errorf("disabled = %v, want true", entry["disabled"])
+		}
+	}
+	removed, err := RemoveJSONCMember(data, []string{"providers", "openai"})
+	if err != nil {
+		t.Fatalf("RemoveJSONCMember: %v", err)
+	}
+	if !bytes.HasPrefix(removed, []byte{0xef, 0xbb, 0xbf}) {
+		t.Errorf("the byte-order mark was lost:\n%s", removed)
+	}
+	if tree, err := parseDocument(removed); err != nil {
+		t.Fatalf("parse: %v\n%s", err, removed)
+	} else if _, ok := tree["providers"]; !ok {
+		t.Errorf("the providers object vanished:\n%s", removed)
 	}
 }
 

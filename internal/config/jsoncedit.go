@@ -189,11 +189,20 @@ func lexParse(data []byte) ([]tokenJSONC, *jsoncNode, error) {
 	return tokens, root, nil
 }
 
+// utf8BOM is the byte-order mark a JSONC document may open with; the
+// loader accepts one, so the editor does too, keeping the bytes in place.
+var utf8BOM = []byte{0xef, 0xbb, 0xbf}
+
 // lexJSONC scans the document into tokens. Comments and whitespace are
-// tokens, so the parser can skip them without losing their spans.
+// tokens, so the parser can skip them without losing their spans. A leading
+// UTF-8 BOM is not a token: it stays where it is, untouched by any edit.
 func lexJSONC(data []byte) ([]tokenJSONC, error) {
 	var tokens []tokenJSONC
-	for i := 0; i < len(data); {
+	i := 0
+	if bytes.HasPrefix(data, utf8BOM) {
+		i = len(utf8BOM)
+	}
+	for i < len(data) {
 		c := data[i]
 		switch {
 		case c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f':

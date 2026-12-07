@@ -9,8 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
-	"net"
-	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -438,26 +436,10 @@ func canonicalProtocol(raw string) provider.Protocol {
 	}
 }
 
-// validBaseURL is the endpoint shape an adapter can accept: absolute
-// http/https, a host, no userinfo, no fragment, and https for a remote host.
+// validBaseURL is the endpoint shape an adapter can accept; the shape lives
+// in package provider, where the configuration editor checks it too.
 func validBaseURL(raw string) bool {
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
-		return false
-	}
-	if parsed.Scheme != "https" && parsed.Scheme != "http" {
-		return false
-	}
-	if parsed.Scheme == "http" {
-		host := parsed.Hostname()
-		if !strings.EqualFold(host, "localhost") {
-			ip := net.ParseIP(host)
-			if ip == nil || (!ip.IsLoopback() && !ip.IsPrivate()) {
-				return false
-			}
-		}
-	}
-	return true
+	return provider.ValidBaseURL(raw)
 }
 
 func tlsConfig(raw map[string]any) wire.TLSConfig {

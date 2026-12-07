@@ -292,7 +292,9 @@ func TestShellSettingsMCPManagesServers(t *testing.T) {
 	fake := h.fake
 	fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/mcp", 200, `{"servers":[
 		{"name":"context7","source":"project","state":"needs_approval","toolCount":0,"tools":[],
-		 "targetHash":"hash-1"},
+		 "targetHash":"hash-1","command":["npx","-y","context7-mcp"]},
+		{"name":"docs-http","source":"project","state":"needs_approval","toolCount":0,"tools":[],
+		 "targetHash":"hash-2","url":"https://mcp.example.test/sse"},
 		{"name":"filesystem","source":"global","state":"connected","toolCount":2,"tools":[]}]}`)
 	fake.setRoute("POST", "/api/v1/workspaces/"+wireWorkspace+"/mcp/context7/connect", 200, `{"servers":[]}`)
 	fake.setRoute("DELETE", "/api/v1/workspaces/"+wireWorkspace+"/mcp/filesystem", 204, "")
@@ -305,6 +307,15 @@ func TestShellSettingsMCPManagesServers(t *testing.T) {
 	awaitSettings(t, tt, func() bool {
 		return textsContain(tt.Texts(), "context7") && textsContain(tt.Texts(), "filesystem")
 	}, "the MCP servers")
+
+	// The exact command and URL the user is approving show, element by
+	// element, before any enable.
+	if !textsContain(tt.Texts(), "npx") || !textsContain(tt.Texts(), "context7-mcp") {
+		t.Errorf("the stdio argv is missing: %q", tt.Texts())
+	}
+	if !textsContain(tt.Texts(), "https://mcp.example.test/sse") {
+		t.Errorf("the HTTP endpoint is missing: %q", tt.Texts())
+	}
 
 	// The project server enables with its target hash; the global one
 	// deletes.

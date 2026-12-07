@@ -7,6 +7,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -95,7 +96,7 @@ func providerDocumentOf(id, revision string, source protocol.ProviderDocumentSou
 		Provider: protocol.ProviderDetail{
 			Name:     protocol.NewOptString(provider.Name),
 			Protocol: canonicalProtocolName(provider.Protocol),
-			BaseURL:  provider.BaseURL,
+			BaseURL:  redactedBaseURL(provider.BaseURL),
 			Auth: protocol.ProviderDetailAuth{
 				Type: authTypeName(provider.Auth.Type),
 				Env:  append([]string(nil), provider.Auth.Env...),
@@ -107,6 +108,12 @@ func providerDocumentOf(id, revision string, source protocol.ProviderDocumentSou
 		doc.Catalog = protocol.NewOptBool(true)
 	}
 	return doc
+}
+
+// redactedBaseURL is a baseURL as the document carries it: without
+// userinfo, query values, or a fragment (SEC-12).
+func redactedBaseURL(raw string) string {
+	return provider.RedactedBaseURL(raw)
 }
 
 // canonicalProtocolName is the canonical wire protocol name for display, or
