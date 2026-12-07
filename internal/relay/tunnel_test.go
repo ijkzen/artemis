@@ -384,3 +384,72 @@ func TestMetrics(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectConfiguredGrantCap(t *testing.T) {
+	// The configured per-grant limit binds even when the server declares a
+	// bigger one: a forged or oversized maxStreams cannot widen authority.
+	_, server := newTestService(t, func(cfg *Config) {
+		cfg.Limits.MaxStreamsPerGrant = 2
+	})
+	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{
+		grantWith(deviceTicket, relayproto.PurposeDevice, 0, 16),
+	})
+
+	var clients []*wsConn
+	for i := range 2 {
+		ws, resp, err := dialWebSocket(t, server.URL, relayproto.PathConnect, connectHeaders(deviceTicket, testRelayID), true)
+		if err != nil {
+			t.Fatalf("connect %d: %v (resp %v)", i+1, err, resp)
+		}
+		if _, err := leg.acceptStream(2 * time.Second); err != nil {
+			t.Fatalf("connect %d stream: %v", i+1, err)
+		}
+		clients = append(clients, ws)
+	}
+	third, resp, err := dialWebSocket(t, server.URL, relayproto.PathConnect, connectHeaders(deviceTicket, testRelayID), true)
+	if err == nil {
+		third.close()
+		t.Fatal("the third stream must hit the configured per-grant cap")
+	}
+	assertConnectRefused(t, resp, err, 503, relayproto.CodeCapacity)
+	for _, ws := range clients {
+		ws.close()
+	}
+}
+
+func TestGrantCountCarriesAcrossHello(t *testing.T) {
+	_, server := newTestService(t, nil)
+	grant := grantWith(deviceTicket, relayproto.PurposeDevice, 0, 1)
+	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{grant})
+
+	first, resp, err := dialWebSocket(t, server.URL, relayproto.PathConnect, connectHeaders(deviceTicket, testRelayID), true)
+	if err != nil {
+		t.Fatalf("first connect: %v (resp %v)", err, resp)
+	}
+	stream, err := leg.acceptStream(2 * time.Second)
+	if err != nil {
+		t.Fatalf("first stream: %v", err)
+	}
+
+	// A reconnection replays the same grant ID in a fresh hello; the open
+	// stream still counts against the new object.
+	sendText(t, leg.controlWS, helloMessage([]relayproto.Grant{grant}))
+	expectHelloOK(t, readText(t, leg.controlWS, 2*time.Second))
+	second, resp, err := dialWebSocket(t, server.URL, relayproto.PathConnect, connectHeaders(deviceTicket, testRelayID), true)
+	if err == nil {
+		second.close()
+		t.Fatal("the second stream must be refused while the first is open")
+	}
+	assertConnectRefused(t, resp, err, 503, relayproto.CodeCapacity)
+
+	// The first leg ends and releases its slot against the new object.
+	first.close()
+	if err := stream.Close(); err != nil {
+		t.Fatalf("close the leg's stream: %v", err)
+	}
+	third, resp, err := dialWebSocket(t, server.URL, relayproto.PathConnect, connectHeaders(deviceTicket, testRelayID), true)
+	if err != nil {
+		t.Fatalf("a fresh connect must succeed after release: %v (resp %v: %s)", err, resp, errorText(resp, err))
+	}
+	third.close()
+}

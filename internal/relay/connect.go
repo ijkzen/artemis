@@ -173,9 +173,15 @@ func (s *Service) reserve(r *http.Request) (*reservation, refusal) {
 			message: "the server's data tunnel is down", result: "tunnel_down",
 		}
 	}
+	// The grant's own limit binds tighter of the two: what the server
+	// declared and what the operator configured for every grant.
+	grantLimit := g.maxStreams
+	if grantLimit > s.limits.MaxStreamsPerGrant {
+		grantLimit = s.limits.MaxStreamsPerGrant
+	}
 	if s.global.streams >= s.limits.MaxStreams ||
 		state.streams >= s.limits.MaxStreamsPerServer ||
-		g.streams >= g.maxStreams {
+		g.streams >= grantLimit {
 		return nil, refusal{
 			status: http.StatusServiceUnavailable, code: relayproto.CodeCapacity,
 			message: "the relay is at its stream capacity", result: "capacity",

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,7 +86,7 @@ func (l *streamListener) Addr() net.Addr            { return l.addr }
 // hold no plaintext and no ticket values.
 func TestEndToEndPairTunnelTLSHTTP(t *testing.T) {
 	identity := newInnerIdentity(t)
-	logs := &strings.Builder{}
+	logs := &syncLogBuffer{}
 	service, err := New(Options{
 		Config: &Config{
 			Listen:    "127.0.0.1:0",
@@ -263,4 +264,23 @@ func ticketPrefix(ticket string) string {
 		return ticket[:6]
 	}
 	return ticket
+}
+
+// syncLogBuffer is a log sink the relay's goroutines and the test can use
+// concurrently.
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

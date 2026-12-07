@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -155,6 +156,82 @@ func expectHelloOK(t *testing.T, body string) {
 	want := relayproto.DefaultSmuxSettings()
 	if message.HelloOK.Smux != want {
 		t.Fatalf("smux settings %+v, want %+v", message.HelloOK.Smux, want)
+	}
+}
+
+// grantSet builds n distinct device grants, the shape of a full
+// authoritative sync.
+func grantSet(n int) []relayproto.Grant {
+	grants := make([]relayproto.Grant, 0, n)
+	for i := range n {
+		ticket := fmt.Sprintf("grant-set-ticket-%04d", i)
+		grants = append(grants, grantWith(ticket, relayproto.PurposeDevice, 0, 16))
+	}
+	return grants
+}
+
+func TestControlFullGrantSetHelloAccepted(t *testing.T) {
+	_, server := newTestService(t, nil)
+	conn, _, err := dialWebSocket(t, server.URL, relayproto.PathServer, controlHeaders(testToken), true)
+	if err != nil {
+		t.Fatalf("dial control: %v", err)
+	}
+	defer conn.close()
+	// The documented max_grants_per_server grants make a hello well over
+	// coder's 32 KiB frame default but under the 64 KiB control limit: it
+	// must be read, not refused with 1009.
+	grants := grantSet(256)
+	sendText(t, conn, helloMessage(grants))
+	expectHelloOK(t, readText(t, conn, 2*time.Second))
+
+	// A grant from the set is live after the sync.
+	last := grants[255]
+	ticket := fmt.Sprintf("grant-set-ticket-%04d", 255)
+	ws, resp, err := dialWebSocket(t, server.URL, relayproto.PathConnect, connectHeaders(ticket, testRelayID), true)
+	if err == nil {
+		ws.close()
+		return // the tunnel check would follow; the grant was honored
+	}
+	assertConnectRefused(t, resp, err, 503, relayproto.CodeTunnelDown)
+	_ = last
+}
+
+func TestControlMessageBoundary(t *testing.T) {
+	_, server := newTestService(t, nil)
+	conn, _, err := dialWebSocket(t, server.URL, relayproto.PathServer, controlHeaders(testToken), true)
+	if err != nil {
+		t.Fatalf("dial control: %v", err)
+	}
+	defer conn.close()
+	sendText(t, conn, helloMessage(nil))
+	expectHelloOK(t, readText(t, conn, 2*time.Second))
+
+	// Exactly the documented limit is a legal control message.
+	const limit = 64 << 10
+	prefix := `{"type":"grant.madeup","pad":"`
+	exact := prefix + strings.Repeat("a", limit-len(prefix)-2) + `"}`
+	if len(exact) != limit {
+		t.Fatalf("built a %d-byte message, want exactly %d", len(exact), limit)
+	}
+	sendText(t, conn, exact)
+	add, _ := relayproto.Encode(&relayproto.GrantAdd{Grants: []relayproto.Grant{grantWith(pairTicket, relayproto.PurposePair, 0, 8)}})
+	sendText(t, conn, string(add))
+	ack := readText(t, conn, 2*time.Second)
+	if message, err := relayproto.Decode([]byte(ack)); err != nil || message.GrantAck == nil {
+		t.Fatalf("the connection must survive a 64 KiB message: %v %s", err, ack)
+	}
+
+	// One byte over the documented limit is closed with 1009.
+	oversized := strings.Repeat("a", limit+1)
+	if err := conn.writeText(context.Background(), oversized); err != nil {
+		t.Fatalf("write oversized: %v", err)
+	}
+	code, _, err := conn.awaitClose(2 * time.Second)
+	if err != nil {
+		t.Fatalf("await close: %v", err)
+	}
+	if code != 1009 {
+		t.Fatalf("an over-limit control message closed with %d, want 1009", code)
 	}
 }
 

@@ -84,14 +84,12 @@ func TruncateIP(ip string) string {
 	if parsed == nil {
 		return "unknown"
 	}
-	if v4 := parsed.To4(); v4 != nil {
-		return fmt.Sprintf("%d.%d.%d.0/24", v4[0], v4[1], v4[2])
+	if parsed.To4() != nil {
+		mask := net.CIDRMask(24, 32)
+		return (&net.IPNet{IP: parsed.To4().Mask(mask), Mask: mask}).String()
 	}
-	// The first three hextets are the 48-bit prefix.
-	return fmt.Sprintf("%x:%x:%x00::/48",
-		int(parsed[0])<<8|int(parsed[1]),
-		int(parsed[2])<<8|int(parsed[3]),
-		int(parsed[4])<<8|int(parsed[5]))
+	mask := net.CIDRMask(48, 128)
+	return (&net.IPNet{IP: parsed.To16().Mask(mask), Mask: mask}).String()
 }
 
 // logIP renders a client IP for a log record: truncated unless the level is

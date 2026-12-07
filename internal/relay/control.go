@@ -39,6 +39,10 @@ func (s *Service) serveControl(w http.ResponseWriter, r *http.Request) {
 		s.logger.Debug("relay: control accept failed", "error", err)
 		return
 	}
+	// Control messages are capped at the configured limit (64 KiB by
+	// default): coder's own default is 32 KiB, which would refuse a full
+	// authoritative hello before it could be read.
+	conn.SetReadLimit(int64(s.limits.MaxControlBytes))
 	created := &controlConn{service: s, relayID: state.relayID, conn: conn}
 	created.replaceOn(state)
 
@@ -387,7 +391,9 @@ func (s *Service) authenticateServer(w http.ResponseWriter, r *http.Request) (*s
 }
 
 // replaceGrants swaps the server's grant set for the authoritative list and
-// refreshes the global hash index.
+// refreshes the global hash index. A grant ID that survives the swap carries
+// its open-stream count over to the new object, so the per-grant limit keeps
+// holding while the replacement lands mid-flight.
 func (s *Service) replaceGrants(relayID string, grants []*grant) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -398,15 +404,23 @@ func (s *Service) replaceGrants(relayID string, grants []*grant) bool {
 	if len(grants) > s.limits.MaxGrantsPerServer {
 		return false
 	}
-	state.grants = make(map[string]*grant, len(grants))
+	next := make(map[string]*grant, len(grants))
 	for _, g := range grants {
-		state.grants[g.id] = g
+		next[g.id] = g
 	}
+	for id, old := range state.grants {
+		if g, kept := next[id]; kept {
+			g.streams = old.streams
+		}
+	}
+	state.grants = next
 	s.reindexGrantsLocked(state)
 	return true
 }
 
-// addGrant registers one grant; the limit is checked before the swap.
+// addGrant registers one grant; the limit is checked before the swap. A
+// replacement carries the old object's open-stream count, for the same
+// reason as replaceGrants.
 func (s *Service) addGrant(relayID string, g *grant) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -415,8 +429,9 @@ func (s *Service) addGrant(relayID string, g *grant) bool {
 		return false
 	}
 	// Replacing an existing grant does not consume a new slot.
-	_, replacing := state.grants[g.id]
-	if !replacing && len(state.grants) >= s.limits.MaxGrantsPerServer {
+	if old, replacing := state.grants[g.id]; replacing {
+		g.streams = old.streams
+	} else if len(state.grants) >= s.limits.MaxGrantsPerServer {
 		return false
 	}
 	state.grants[g.id] = g
