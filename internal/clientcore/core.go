@@ -69,6 +69,7 @@ type Core struct {
 	// mu and then a ServerCore's mu.
 	mu         sync.Mutex
 	servers    map[string]*ServerCore
+	order      []string // attach order, mirroring servers
 	foreground bool
 	attention  attentionLog
 	cache      cacheStore
@@ -130,10 +131,14 @@ func (c *Core) Attach(serverID string, cfg clientkit.ConnectionConfig) (*ServerC
 	if err != nil {
 		c.mu.Lock()
 		delete(c.servers, serverID)
+		c.removeOrderLocked(serverID)
 		c.mu.Unlock()
 		return nil, fmt.Errorf("clientcore: attach %s: %w", serverID, err)
 	}
 	server.start(conn)
+	c.mu.Lock()
+	c.order = append(c.order, serverID)
+	c.mu.Unlock()
 	c.changed()
 	return server, nil
 }
@@ -145,6 +150,7 @@ func (c *Core) Detach(serverID string) {
 	server, ok := c.servers[serverID]
 	if ok {
 		delete(c.servers, serverID)
+		c.removeOrderLocked(serverID)
 	}
 	c.mu.Unlock()
 	if !ok {
@@ -162,11 +168,19 @@ func (c *Core) Detach(serverID string) {
 func (c *Core) Servers() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := make([]string, 0, len(c.servers))
-	for _, server := range c.servers {
-		out = append(out, server.id)
+	return append([]string(nil), c.order...)
+}
+
+// removeOrderLocked drops one server from the attach-order list. It runs
+// with mu held.
+func (c *Core) removeOrderLocked(serverID string) {
+	kept := c.order[:0]
+	for _, id := range c.order {
+		if id != serverID {
+			kept = append(kept, id)
+		}
 	}
-	return out
+	c.order = kept
 }
 
 // Server returns one attached handle.
@@ -237,6 +251,7 @@ func (c *Core) Close() error {
 		servers = append(servers, server)
 		delete(c.servers, id)
 	}
+	c.order = nil
 	c.mu.Unlock()
 	for _, server := range servers {
 		server.stop()

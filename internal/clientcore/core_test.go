@@ -1,9 +1,12 @@
 package clientcore_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -318,4 +321,56 @@ func TestCoreFocusChangeDropsUnfocusedProjections(t *testing.T) {
 		_, ok := server.Session(protocol.ID(testSession))
 		return !ok
 	}, "the projection to drop")
+}
+
+// TestCoreServersListInAttachOrder proves Servers() lists the attached
+// servers in attach order: a detached server leaves the list, a re-attached
+// one joins at the end, and a refused attach never takes a slot.
+func TestCoreServersListInAttachOrder(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	core := clientcore.NewCore(clientcore.CoreConfig{})
+	t.Cleanup(func() { _ = core.Close() })
+
+	attach := func(id string) {
+		t.Helper()
+		if _, err := core.Attach(id, clientkit.ConnectionConfig{
+			Endpoint:  "http://artemis.invalid",
+			Pin:       testPin,
+			Tokens:    clientkit.StaticToken("test-token"),
+			Transport: clientkit.NewHandlerTransport(fake),
+		}); err != nil {
+			t.Fatalf("attach %s: %v", id, err)
+		}
+	}
+	attach("srvA")
+	attach("srvB")
+	attach("srvC")
+	if got, want := core.Servers(), []string{"srvA", "srvB", "srvC"}; !slices.Equal(got, want) {
+		t.Fatalf("Servers() = %v, want the attach order %v", got, want)
+	}
+
+	core.Detach("srvB")
+	if got, want := core.Servers(), []string{"srvA", "srvC"}; !slices.Equal(got, want) {
+		t.Fatalf("Servers() after detach = %v, want %v", got, want)
+	}
+
+	attach("srvD")
+	if got, want := core.Servers(), []string{"srvA", "srvC", "srvD"}; !slices.Equal(got, want) {
+		t.Fatalf("Servers() after re-attach = %v, want %v", got, want)
+	}
+
+	// A duplicate attach fails and leaves the order untouched.
+	if _, err := core.Attach("srvA", clientkit.ConnectionConfig{
+		Endpoint:  "http://artemis.invalid",
+		Pin:       testPin,
+		Tokens:    clientkit.StaticToken("test-token"),
+		Transport: clientkit.NewHandlerTransport(fake),
+	}); err != clientcore.ErrServerAttached {
+		t.Fatalf("duplicate attach error = %v, want ErrServerAttached", err)
+	}
+	if got, want := core.Servers(), []string{"srvA", "srvC", "srvD"}; !slices.Equal(got, want) {
+		t.Fatalf("Servers() after a refused attach = %v, want %v", got, want)
+	}
 }
