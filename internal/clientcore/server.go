@@ -61,7 +61,9 @@ func newServerCore(core *Core, id string) *ServerCore {
 // start stores the built connection and starts the owner goroutine. The
 // hooks were wired into the connection's config before it was built.
 func (s *ServerCore) start(conn *clientkit.Connection) {
+	s.mu.Lock()
 	s.conn = conn
+	s.mu.Unlock()
 	go s.run()
 }
 
@@ -101,8 +103,11 @@ func (s *ServerCore) enqueue(fn func()) bool {
 
 // stop closes the connection and ends the owner goroutine.
 func (s *ServerCore) stop() {
-	if s.conn != nil {
-		_ = s.conn.Close()
+	s.mu.Lock()
+	conn := s.conn
+	s.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
 	}
 	close(s.done)
 	<-s.stopped
@@ -113,22 +118,32 @@ func (s *ServerCore) ID() string { return s.id }
 
 // Connection is the underlying connection, for the app's lifecycle calls:
 // Connect, Suspend, Resume, Foreground, NetworkOnline, and Close.
-func (s *ServerCore) Connection() *clientkit.Connection { return s.conn }
+func (s *ServerCore) Connection() *clientkit.Connection {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn
+}
 
 // State is the connection's current state.
 func (s *ServerCore) State() clientkit.State {
-	if s.conn == nil {
+	s.mu.Lock()
+	conn := s.conn
+	s.mu.Unlock()
+	if conn == nil {
 		return clientkit.StateDisconnected
 	}
-	return s.conn.State()
+	return conn.State()
 }
 
 // Err is the error behind the current failure state, if any.
 func (s *ServerCore) Err() error {
-	if s.conn == nil {
+	s.mu.Lock()
+	conn := s.conn
+	s.mu.Unlock()
+	if conn == nil {
 		return nil
 	}
-	return s.conn.Err()
+	return conn.Err()
 }
 
 // SetFocus names the sessions to keep fully synchronized. It enforces the
@@ -147,9 +162,10 @@ func (s *ServerCore) SetFocus(ids []protocol.ID) error {
 			delete(s.sessions, id)
 		}
 	}
+	conn := s.conn
 	s.mu.Unlock()
-	if s.conn != nil {
-		s.conn.SetFocus(focus)
+	if conn != nil {
+		conn.SetFocus(focus)
 	}
 	s.core.changed()
 	return nil

@@ -47,7 +47,6 @@ type addServerForm struct {
 	endpoint string
 	pin      string
 	token    string
-	err      string
 }
 
 // complete reports whether the form has everything AddServer asks for.
@@ -61,9 +60,15 @@ func (f *addServerForm) complete() bool {
 // submitAddServer adds the form's server: the registry entry, the token in
 // the secret store, the attach, and the rail's activation. A failure shows
 // in the form; the fields stay.
+//
+// The worker never touches the form: its fields are bound to the text inputs
+// by pointer and owned by the UI thread. It records the outcome under mu and
+// asks for a repaint; serversSettings applies it on the next build.
 func (d *Desktop) submitAddServer() {
 	d.mu.Lock()
 	form := d.addServer
+	d.addServerDone = false
+	d.addServerErr = ""
 	d.mu.Unlock()
 	spec := AddServerSpec{
 		Name:     strings.TrimSpace(form.name),
@@ -73,20 +78,21 @@ func (d *Desktop) submitAddServer() {
 	}
 	go func() {
 		serverID, err := d.AddServer(spec)
+		d.mu.Lock()
 		if err != nil {
-			d.onMain(func() {
-				d.mu.Lock()
-				d.addServer.err = err.Error()
-				d.mu.Unlock()
-			})
+			d.addServerErr = err.Error()
+		} else {
+			d.addServerDone = true
+		}
+		d.mu.Unlock()
+		if err != nil {
+			// The attach that failed leaves the core silent, so ask for the
+			// repaint that renders the notice; the success path's attach
+			// bumped the revision already.
+			d.onMain(func() {})
 			return
 		}
-		d.onMain(func() {
-			d.mu.Lock()
-			d.addServer = addServerForm{}
-			d.mu.Unlock()
-			d.selectServer(serverID)
-		})
+		d.onMain(func() { d.selectServer(serverID) })
 	}()
 }
 
@@ -143,6 +149,16 @@ func (d *Desktop) generalSettings(c *ui.Context) {
 // direct link is how the shell attaches to an existing server meanwhile.
 func (d *Desktop) serversSettings(c *ui.Context) {
 	t := c.Theme()
+	// Apply a completed add before the fields are bound: a success clears the
+	// form, a failure shows beside it. The worker recorded the outcome under
+	// mu, so the form itself is only ever written here.
+	d.mu.Lock()
+	if d.addServerDone {
+		d.addServer = addServerForm{}
+		d.addServerDone = false
+	}
+	err := d.addServerErr
+	d.mu.Unlock()
 	ui.Text(c, "Servers").Bold().Role(ui.RoleHeading).Level(2)
 	for _, entry := range d.registry.Servers() {
 		state := "not attached"
@@ -168,8 +184,8 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 	if ui.PrimaryButton(c.Key("add-server"), "Add server").Disabled(!d.addServer.complete()).Clicked() {
 		d.submitAddServer()
 	}
-	if d.addServer.err != "" {
-		ui.Text(c, d.addServer.err).TextColor(t.Danger)
+	if err != "" {
+		ui.Text(c, err).TextColor(t.Danger)
 	}
 }
 

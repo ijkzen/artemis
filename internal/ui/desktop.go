@@ -115,9 +115,13 @@ type Desktop struct {
 
 	// settingsNav is the Settings window's selected category, and addServer
 	// its add form: memory-only, the token never reaching disk except
-	// through the secret store.
-	settingsNav int
-	addServer   addServerForm
+	// through the secret store. The form's fields are owned by the UI thread
+	// — the text inputs write through their pointers — so the add worker
+	// only leaves a note here for the view to apply on its next build.
+	settingsNav   int
+	addServer     addServerForm
+	addServerDone bool
+	addServerErr  string
 
 	started bool
 	startMu sync.Mutex
