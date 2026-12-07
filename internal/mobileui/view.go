@@ -1,0 +1,389 @@
+package mobileui
+
+import (
+	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/ui/icons"
+)
+
+// The one-window layout's documented widths: the tablet's server rail of 60
+// DIP, a sidebar of 280, and a right context panel of 340. The tablet shell
+// switches on width at 900 DIP.
+const (
+	tabletMinWidth   = 900
+	railWidth        = 60
+	sidebarWidth     = 280
+	rightPanelWidth  = 340
+	tabBarHeight     = 56
+	pageHeaderHeight = 48
+)
+
+// view is the whole app: on a phone, the Sessions router or Settings under
+// bottom tabs; on a tablet at 900 DIP or wider, the server rail, the
+// sessions sidebar, the content, and a collapsible right panel. The app's
+// own theme carries its accent on the current appearance.
+func (m *Mobile) view(c *ui.Context) {
+	m.viewMu.Lock()
+	defer m.viewMu.Unlock()
+	c.SetTheme(themeFor(c.Theme().Dark))
+	m.syncSessionView()
+	width, _ := c.Size()
+	if int(width) >= tabletMinWidth {
+		m.tabletView(c)
+		return
+	}
+	m.phoneView(c)
+}
+
+// phoneView is the phone shell: the page under the bottom tabs. The tabs'
+// padding keeps them clear of the home indicator's safe area.
+func (m *Mobile) phoneView(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Fill().Background(t.Background).Children(func() {
+		ui.Column(c).Grow(1).FillWidth().Children(func() {
+			m.tabPage(c)
+		})
+		m.tabBar(c)
+	})
+}
+
+// tabletView is the tablet shell: the server rail, the sessions sidebar, the
+// content, and a collapsible right panel.
+func (m *Mobile) tabletView(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Fill().Background(t.Background).Children(func() {
+		m.rail(c)
+		m.sidebar(c)
+		ui.Column(c).Grow(1).FillHeight().Children(func() {
+			m.tabPage(c)
+		})
+		m.mu.Lock()
+		detailsOpen := m.detailsOpen
+		m.mu.Unlock()
+		if detailsOpen {
+			m.rightPanel(c)
+		}
+	})
+}
+
+// tabPage renders the active tab's page: the Sessions router or Settings.
+func (m *Mobile) tabPage(c *ui.Context) {
+	m.mu.Lock()
+	tab := m.tab
+	m.mu.Unlock()
+	switch tab {
+	case 1:
+		m.settingsView(c)
+	default:
+		m.sessionsRouter(c)
+	}
+}
+
+// sessionsRouter renders the Sessions stack's top page: the workspace list,
+// the session list, the session page, or the jobs page.
+func (m *Mobile) sessionsRouter(c *ui.Context) {
+	switch m.topRoute().kind {
+	case routeSessions:
+		m.sessionsView(c)
+	case routeSessionPage:
+		m.sessionPageView(c)
+	case routeJobs:
+		m.jobsView(c)
+	default:
+		m.workspacesView(c)
+	}
+}
+
+// tabBar is the phone's bottom tabs: Sessions and Settings, with the pending
+// badge mirroring every server's waiting count on the Sessions tab.
+func (m *Mobile) tabBar(c *ui.Context) {
+	m.mu.Lock()
+	tab := m.tab
+	m.mu.Unlock()
+	t := c.Theme()
+	_, safeBottom, _, _ := c.SafeArea()
+	total := 0
+	for _, serverID := range m.core.Servers() {
+		server, err := m.core.Server(serverID)
+		if err != nil {
+			continue
+		}
+		total += pendingTotal(pendingBySession(server, m.core))
+	}
+	ui.Row(c.Key("tab-bar")).Height(tabBarHeight).FillWidth().
+		Padding(0, 0, safeBottom, 0).
+		Label("Tab bar").Role(ui.RoleTabList).
+		Background(t.Surface).
+		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
+		Children(func() {
+			m.tabItem(c, "Sessions tab", "Sessions", 0, tab, total)
+			m.tabItem(c, "Settings tab", "Settings", 1, tab, 0)
+		})
+}
+
+// tabItem is one bottom tab with its badge.
+func (m *Mobile) tabItem(c *ui.Context, label, title string, index, active, badge int) {
+	t := c.Theme()
+	button := ui.Button(c, "").Label(label).Grow(1).FillHeight()
+	button.Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Center().Children(func() {
+			if index == active {
+				ui.Text(c, title).Bold().TextColor(t.Text)
+			} else {
+				ui.Text(c, title).TextColor(t.TextMuted)
+			}
+			if badge > 0 {
+				ui.Box(c).Width(8).Height(8).Radius(4).Background(t.Danger)
+			}
+		})
+	})
+	if button.Clicked() {
+		m.setTab(index)
+	}
+}
+
+// textColorFor picks a tab label's color.
+func textColorFor(t *ui.Theme, active bool) ui.Color {
+	if active {
+		return t.Text
+	}
+	return t.TextMuted
+}
+
+// rail is the tablet's server rail: one entry per attached server with a
+// state dot, and the settings gear at the bottom.
+func (m *Mobile) rail(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c.Key("rail")).Width(railWidth).FillHeight().Gap(10).Padding(10, 8).
+		AlignItems(ui.Center).
+		Label("Server rail").
+		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
+		Children(func() {
+			for _, serverID := range m.core.Servers() {
+				serverID := serverID
+				state, ok := m.serverState(serverID)
+				if !ok {
+					continue
+				}
+				ui.Column(c.Key("rail-" + serverID)).Gap(2).AlignItems(ui.Center).Children(func() {
+					button := ui.Button(c, "").Label("Server " + m.serverDisplayName(serverID)).
+						Children(func() { ui.Icon(c, icons.Server) })
+					if m.activeServerIs(serverID) {
+						button.Background(t.Accent)
+					}
+					if button.Clicked() {
+						m.selectServer(serverID)
+					}
+					ui.Box(c).Width(8).Height(8).Radius(4).
+						Background(stateDotColor(t, state))
+				})
+			}
+			ui.Spacer(c)
+			if ui.Button(c, "").Label("Settings").Children(func() {
+				ui.Icon(c, icons.Settings)
+			}).Clicked() {
+				m.setTab(1)
+			}
+		})
+}
+
+// sidebar is the tablet's sessions sidebar: the workspace groups with their
+// sessions, filtered by the search field, with status badges and nested
+// children.
+func (m *Mobile) sidebar(c *ui.Context) {
+	t := c.Theme()
+	server, _, ok := m.activeServer()
+	ui.Column(c.Key("sidebar")).Width(sidebarWidth).FillHeight().Padding(12, 12).Gap(8).
+		Label("Sessions sidebar").
+		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
+		Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "Artemis").Bold()
+				ui.Spacer(c)
+			})
+			ui.TextInput(c.Key("tablet-filter"), &m.filter).Placeholder("Filter sessions").
+				Label("Filter sessions")
+			ui.Scroll(c).Grow(1).Children(func() {
+				ui.Column(c).Gap(10).Children(func() {
+					if !ok {
+						ui.Text(c, "No server attached").TextColor(t.TextMuted)
+						return
+					}
+					m.workspaceGroups(c, server)
+				})
+			})
+		})
+}
+
+// workspaceGroups lays the active server's workspace groups and their
+// session trees out, filtered by the shell's filter.
+func (m *Mobile) workspaceGroups(c *ui.Context, server *clientcore.ServerCore) {
+	t := c.Theme()
+	counts := pendingBySession(server, m.core)
+	members := make([]groupSession, 0, len(server.Summaries()))
+	for _, summary := range server.Summaries() {
+		parent := ""
+		if v, ok := summary.ParentID.Get(); ok {
+			parent = string(v)
+		}
+		depth := 0
+		if v, ok := summary.Depth.Get(); ok {
+			depth = int(v)
+		}
+		row := groupSession{
+			ID:      string(summary.ID),
+			Title:   summary.Title,
+			Status:  string(summary.Status),
+			Updated: summary.Updated,
+		}
+		row.parent = parent
+		row.depth = depth
+		row.workspace = string(summary.WorkspaceID)
+		members = append(members, row)
+	}
+	for _, workspace := range server.Workspaces() {
+		workspace := workspace
+		var group []groupSession
+		for _, session := range members {
+			if session.workspace == string(workspace.ID) {
+				group = append(group, session)
+			}
+		}
+		var visible []groupSession
+		for _, session := range group {
+			if filterVisible(m.filter, session.Title) {
+				visible = append(visible, session)
+			}
+		}
+		if len(visible) == 0 {
+			continue
+		}
+		ui.Column(c.Key("ws-" + string(workspace.ID))).Gap(4).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, workspace.Name).Bold()
+				ui.Spacer(c)
+				if pending := pendingTotal(counts); pending > 0 {
+					ui.Box(c).Width(8).Height(8).Radius(4).Background(t.Danger)
+				}
+			})
+			m.sessionTreeFlat(c, server, visible, rootSessions(visible), 0)
+		})
+	}
+}
+
+// sessionTreeFlat builds the sidebar's session rows: the roots first, each
+// root's children nested after it, each child's own children after it.
+func (m *Mobile) sessionTreeFlat(c *ui.Context, server *clientcore.ServerCore, members, sessions []groupSession, depth int) {
+	for _, session := range sessions {
+		m.sidebarRow(c, server, session, depth)
+		m.sessionTreeFlat(c, server, members, childrenOf(members, session.ID), depth+1)
+	}
+}
+
+// sidebarRow is one sidebar session row: the title, a tap to open, and its
+// pending badge.
+func (m *Mobile) sidebarRow(c *ui.Context, server *clientcore.ServerCore, session groupSession, depth int) {
+	t := c.Theme()
+	counts := pendingBySession(server, m.core)
+	pending := sessionPending(counts, clientcore.ParseID(session.ID))
+	label := session.Title
+	if label == "" {
+		label = "Untitled session"
+	}
+	for n := 0; n < depth; n++ {
+		label = "  ↳ " + label
+	}
+	ui.Column(c.Key("ses-" + session.ID)).Gap(0).Children(func() {
+		button := ui.Button(c, label).Justify(ui.Start).Height(28).Grow(1).
+			Label("Session " + session.Title)
+		if session.ID == m.activeSessionID {
+			button.Background(t.SurfacePressed)
+		}
+		if button.Clicked() {
+			m.selectSession(session.workspace, session.ID)
+		}
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Width(6).Height(6).Radius(3).
+				Background(sessionDotColor(t, session.Status))
+			ui.Text(c, session.Status).TextColor(t.TextMuted).FontSize(11)
+			if pending > 0 {
+				ui.Text(c, itoa(pending)+" pending").TextColor(t.Warning).FontSize(11)
+			}
+		})
+	})
+}
+
+// rightPanel is the tablet's collapsible right panel: the session details
+// the phone opens as a sheet.
+func (m *Mobile) rightPanel(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c.Key("right-panel")).Width(rightPanelWidth).FillHeight().Padding(10, 12).Gap(8).
+		Label("Context panel").
+		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).
+		Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "Details").Bold()
+				ui.Spacer(c)
+				if ui.Button(c, "").Label("Close panel").Children(func() {
+					ui.Icon(c, icons.Close)
+				}).Clicked() {
+					m.mu.Lock()
+					m.detailsOpen = false
+					m.mu.Unlock()
+				}
+			})
+			m.detailsContent(c)
+		})
+}
+
+// syncSessionView mirrors the open session's projection into the
+// transcript. The core's revision advances with every projection mutation —
+// a fresh sync read, a durable event, a streaming delta, an optimistic
+// prompt echo — so the rows rebuild whenever any of those landed.
+func (m *Mobile) syncSessionView() {
+	m.mu.Lock()
+	sessionID := m.activeSessionID
+	m.mu.Unlock()
+	if sessionID == "" {
+		if m.shownSession != "" {
+			m.transcript = mobileTranscript{}
+			m.shownSession = ""
+			m.shownRevision = 0
+		}
+		return
+	}
+	revision := m.core.Revision()
+	if sessionID == m.shownSession && revision == m.shownRevision {
+		return
+	}
+	_, proj, ok := m.activeSession()
+	if !ok {
+		// A session change carries nothing over before the new session's
+		// projection has synced.
+		m.transcript = mobileTranscript{}
+		m.shownSession = sessionID
+		m.shownRevision = revision
+		return
+	}
+	m.transcript = mobileTranscript{rows: transcriptRows(&proj)}
+	m.shownSession = sessionID
+	m.shownRevision = revision
+}
+
+// mobileTranscript is the open session's rendered rows, mirrored from the
+// projection on each revision bump.
+type mobileTranscript struct {
+	rows []TranscriptRow
+}
+
+// activeSessionIs reports whether the named session is the open one.
+func (m *Mobile) activeSessionIs(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.activeSessionID == id
+}
+
+// stateDotColorShared aliases the shared state dot color for tests.
+var _ = clientkit.StateLive

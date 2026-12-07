@@ -23,6 +23,9 @@ var (
 	ErrFocusBound = errors.New("clientcore: the focused-session bound is reached")
 	// ErrUnknownServer reports an operation on a server that is not attached.
 	ErrUnknownServer = errors.New("clientcore: the server is not attached")
+	// ErrPTYDisabled reports PTY replay storage on the mobile profile, which
+	// keeps no PTY rings.
+	ErrPTYDisabled = errors.New("clientcore: PTY replay is disabled")
 	// ErrPromptInFlight reports a prompt send whose idempotent inbox ID is
 	// already being posted. A retry must reuse the same ID, not a second one.
 	ErrPromptInFlight = errors.New("clientcore: a prompt with that inbox ID is already in flight")

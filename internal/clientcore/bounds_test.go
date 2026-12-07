@@ -12,7 +12,7 @@ import (
 )
 
 // TestFocusBoundRefusesPastTheDocumentedCap proves the focused-session bound
-// is enforced: the desktop cap is four, the mobile cap two, and a focus past
+// is enforced: the desktop cap is four, the mobile cap one, and a focus past
 // it fails without partially applying.
 func TestFocusBoundRefusesPastTheDocumentedCap(t *testing.T) {
 	t.Parallel()
@@ -56,11 +56,11 @@ func TestFocusBoundRefusesPastTheDocumentedCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mobile attach: %v", err)
 	}
-	if err := server2.SetFocus(five[:3]); err == nil {
-		t.Fatal("mobile SetFocus(3) was accepted")
+	if err := server2.SetFocus(four[:2]); err == nil {
+		t.Fatal("mobile SetFocus(2) was accepted")
 	}
-	if err := server2.SetFocus(four[:2]); err != nil {
-		t.Fatalf("mobile SetFocus(2): %v", err)
+	if err := server2.SetFocus(four[:1]); err != nil {
+		t.Fatalf("mobile SetFocus(1): %v", err)
 	}
 	_ = core
 }
@@ -302,6 +302,32 @@ func TestMemoryPressureDropsUnfocusedState(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	t.Error("an unfocused projection survived the pressure pass")
+}
+
+// TestMobileProfileDisablesPTYAndBoundsFocusedHistory checks the mobile-only
+// bounds that differ from desktop beyond the global event buffer.
+func TestMobileProfileDisablesPTYAndBoundsFocusedHistory(t *testing.T) {
+	t.Parallel()
+
+	limits := clientcore.MobileLimits()
+	if limits.FocusPerServer != 1 || limits.MessagesPerSession != 100 || limits.MessageBytesPerSession != 1<<20 {
+		t.Fatalf("mobile focused-history limits = %+v, want 1 session and 100 messages / 1 MiB", limits)
+	}
+	fake := newFakeServer()
+	core := clientcore.NewCore(clientcore.CoreConfig{Limits: limits})
+	t.Cleanup(func() { _ = core.Close() })
+	if _, err := core.Attach(testServer, clientkit.ConnectionConfig{
+		Endpoint:  "http://artemis.invalid",
+		Pin:       testPin,
+		Tokens:    clientkit.StaticToken("test-token"),
+		Transport: clientkit.NewHandlerTransport(fake),
+	}); err != nil {
+		t.Fatalf("mobile attach: %v", err)
+	}
+	ring, err := core.PTY(testServer, "pty_0192f3a0-7b1c-7d2e-8f3a-0000000000b1")
+	if ring != nil || err == nil {
+		t.Fatalf("mobile PTY returned ring %p and error %v, want no ring", ring, err)
+	}
 }
 
 // TestMobileLimitsFlowIntoTheConnection proves the mobile profile's smaller

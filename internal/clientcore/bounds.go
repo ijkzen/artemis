@@ -24,7 +24,10 @@ type Limits struct {
 	Intents int
 	// LiveServers bounds how many servers may be attached at once: eight.
 	LiveServers int
-	// PTYRings bounds how many PTY replay rings the client keeps: four.
+	// DisablePTY turns off PTY replay storage on mobile.
+	DisablePTY bool
+	// PTYRings bounds how many PTY replay rings the client keeps: four on
+	// desktop and none on mobile.
 	PTYRings int
 	// PTYRingBytes is each ring's size: 1 MiB.
 	PTYRingBytes int64
@@ -53,16 +56,15 @@ func DesktopLimits() Limits {
 // MobileLimits is the mobile profile.
 func MobileLimits() Limits {
 	return Limits{
-		FocusPerServer:         2,
-		MessagesPerSession:     200,
-		MessageBytesPerSession: 2 << 20,
+		FocusPerServer:         1,
+		MessagesPerSession:     100,
+		MessageBytesPerSession: 1 << 20,
 		SummariesPerServer:     500,
 		BufferEvents:           2048,
 		BufferBytes:            2 << 20,
 		Intents:                100,
 		LiveServers:            8,
-		PTYRings:               4,
-		PTYRingBytes:           1 << 20,
+		DisablePTY:             true,
 		CacheBytes:             32 << 20,
 	}
 }
@@ -95,11 +97,16 @@ func (l Limits) fill() Limits {
 	if l.LiveServers <= 0 {
 		l.LiveServers = defaults.LiveServers
 	}
-	if l.PTYRings <= 0 {
-		l.PTYRings = defaults.PTYRings
-	}
-	if l.PTYRingBytes <= 0 {
-		l.PTYRingBytes = defaults.PTYRingBytes
+	if l.DisablePTY {
+		l.PTYRings = 0
+		l.PTYRingBytes = 0
+	} else {
+		if l.PTYRings <= 0 {
+			l.PTYRings = defaults.PTYRings
+		}
+		if l.PTYRingBytes <= 0 {
+			l.PTYRingBytes = defaults.PTYRingBytes
+		}
 	}
 	if l.CacheBytes <= 0 {
 		l.CacheBytes = defaults.CacheBytes

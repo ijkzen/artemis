@@ -67,6 +67,16 @@ type (
 	Revert = protocol.Revert
 	// PTYList is one page of a workspace's PTYs.
 	PTYList = protocol.PTYList
+	// JobSummary is one background job in a session's list.
+	JobSummary = protocol.JobSummary
+	// JobDetail is one background job with its bounded output.
+	JobDetail = protocol.JobDetail
+	// Worktree is one Artemis-created Git worktree.
+	Worktree = protocol.Worktree
+	// Workspace is one registered workspace root.
+	Workspace = protocol.Workspace
+	// MoveSessionRequest is the session-move request the connection posts.
+	MoveSessionRequest = protocol.MoveSessionRequest
 )
 
 // Delivery kinds name how a prompt enters the inbox: steer is consumed at
@@ -103,6 +113,24 @@ func UpdateSessionModel(model string) *protocol.UpdateSessionRequest {
 // profile.
 func UpdateSessionAgent(agent string) *protocol.UpdateSessionRequest {
 	return &protocol.UpdateSessionRequest{Agent: protocol.NewOptString(agent)}
+}
+
+// UpdateSessionTitle builds the connection's request that renames one
+// session. An empty title clears the session's name.
+func UpdateSessionTitle(title string) *protocol.UpdateSessionRequest {
+	return &protocol.UpdateSessionRequest{Title: protocol.NewOptString(title)}
+}
+
+// MoveSessionIn builds the connection's request that moves one session into
+// a worktree; MoveSessionToRoot moves it back to its workspace root. The
+// wire request the root move sends carries no worktree.
+func MoveSessionIn(worktree string) *protocol.MoveSessionRequest {
+	return &protocol.MoveSessionRequest{WorktreeID: protocol.NewOptID(protocol.ID(worktree))}
+}
+
+// MoveSessionToRoot is the session-move request that names no worktree.
+func MoveSessionToRoot() *protocol.MoveSessionRequest {
+	return &protocol.MoveSessionRequest{}
 }
 
 // CreateSessionIn builds the connection's request that opens a session in

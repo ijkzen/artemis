@@ -293,10 +293,14 @@ func (p *ptyStore) dropServer(server string) {
 
 // PTY returns the replay ring for one attached PTY, opening it when absent.
 // The documented ring bounds apply: four rings per app, 1 MiB each; opening
-// past the count drops the least recently used ring.
+// past the count drops the least recently used ring. Mobile returns
+// ErrPTYDisabled because its profile keeps no PTY rings.
 func (c *Core) PTY(serverID string, id protocol.ID) (*PTYBuffer, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.limits.DisablePTY {
+		return nil, ErrPTYDisabled
+	}
 	if _, ok := c.servers[serverID]; !ok {
 		return nil, ErrUnknownServer
 	}

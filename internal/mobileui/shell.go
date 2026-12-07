@@ -1,0 +1,413 @@
+package mobileui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/egoist/mygo"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/version"
+)
+
+// DefaultMobilePaths returns the mobile app's own files: the registry and the
+// navigation save state, under the platform's per-user application data
+// directory. A mobile app attaches to paired servers only; it owns no server.
+func DefaultMobilePaths() (registry, saveState string, err error) {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", "", fmt.Errorf("mobileui: locate the app data directory: %w", err)
+	}
+	home := filepath.Join(base, "artemis", "mobile")
+	return filepath.Join(home, "registry.json"),
+		filepath.Join(home, "savestate.json"),
+		nil
+}
+
+// MobileConfig configures the mobile shell.
+type MobileConfig struct {
+	// RegistryPath and SaveStatePath name the app's two durable files.
+	// Defaults come from DefaultMobilePaths.
+	RegistryPath  string
+	SaveStatePath string
+	// Secrets stores the servers' device tokens outside the registry. Nil
+	// uses the platform's credential store; tests inject a memory store.
+	Secrets clientcore.TokenStore
+	// PickFiles replaces the attachment picker and its uploads (tests
+	// inject): its files land as chips at once. Nil hides the attach button:
+	// the platform picker wires in when the app ships it.
+	PickFiles func() ([]AttachedFile, error)
+	// ExportArchive delivers an exported session archive the way the platform
+	// shares it. Nil writes it to a temporary file and hands it to the
+	// system's share sheet; tests inject their own.
+	ExportArchive func(sessionID, filename string, data []byte)
+	// Commands, Agents, and Models feed the composer's pickers.
+	Commands func() []SlashCommand
+	Agents   func() []AgentOption
+	Models   func() []ModelOption
+}
+
+// Mobile is the mobile client shell: one memory-only client core over paired
+// servers, the bottom-tab phone layout and the three-pane tablet layout, the
+// Sessions router, and the composer. It is remote-only: no bundled server, no
+// managed child, no interactive terminal. It never resumes work, never
+// persists a draft, and treats the server as the only source of truth.
+type Mobile struct {
+	cfg       MobileConfig
+	core      *clientcore.Core
+	registry  *clientcore.Registry
+	saveState *clientcore.SaveStateFile
+	composer  *mobileComposer
+
+	win *mygo.Window
+
+	// viewMu serializes view builds with main-thread callbacks when tests run
+	// without a window.
+	viewMu sync.Mutex
+
+	// nav is the shell's navigation and view state. The view builds on the
+	// UI thread and the lifecycle calls come from hooks and goroutines, so
+	// mu guards it.
+	mu              sync.Mutex
+	tab             int // 0 sessions, 1 settings
+	stack           []route
+	filter          string
+	activeServerID  string
+	activeSessionID string
+	serverNames     map[string]string
+
+	// shownSession and shownRevision mirror what the transcript last
+	// rendered: a session change or a core revision bump replaces the rows.
+	shownSession  string
+	shownRevision uint64
+
+	// The view-thread state: the fields below are only touched from the view
+	// build and the clicks inside it, which run on the UI thread alone.
+	switcherOpen bool
+	jobsOpen     string
+	transcript   mobileTranscript
+
+	// The composer's sources and their fetch marks, mirroring the desktop's
+	// once-per-server discipline.
+	agents        []AgentOption
+	models        []ModelOption
+	modelsTried   map[string]bool
+	commands      map[string][]SlashCommand
+	commandsTried map[string]bool
+
+	// The details sheet's state, the action menu's open target, and the
+	// two-tap delete confirm, all under mu.
+	detailsOpen bool
+	menuFor     string
+	menuConfirm string
+	// renameID and renameDraft are the inline rename's target and draft. The
+	// draft is touched by the rename's own input, which runs on the UI
+	// thread alone.
+	renameID    string
+	renameDraft string
+
+	// The worktrees and jobs the action menu and the jobs page fetched, per
+	// session or workspace, with their in-flight marks.
+	worktrees      map[string]worktreeList
+	worktreesTried map[string]bool
+	jobs           map[string]jobList
+	jobsTried      map[string]bool
+
+	started bool
+	startMu sync.Mutex
+}
+
+// NewMobile builds the shell without starting anything.
+func NewMobile(cfg MobileConfig) (*Mobile, error) {
+	if cfg.RegistryPath == "" || cfg.SaveStatePath == "" {
+		registry, saveState, err := DefaultMobilePaths()
+		if err != nil {
+			return nil, err
+		}
+		if cfg.RegistryPath == "" {
+			cfg.RegistryPath = registry
+		}
+		if cfg.SaveStatePath == "" {
+			cfg.SaveStatePath = saveState
+		}
+	}
+	registry, err := clientcore.OpenRegistry(cfg.RegistryPath)
+	if err != nil {
+		return nil, err
+	}
+	saveState, err := clientcore.OpenSaveState(cfg.SaveStatePath)
+	if err != nil {
+		return nil, err
+	}
+	m := &Mobile{
+		cfg:       cfg,
+		registry:  registry,
+		saveState: saveState,
+		composer:  newMobileComposer(),
+	}
+	m.core = clientcore.NewCore(clientcore.CoreConfig{Limits: clientcore.MobileLimits()})
+	m.composer.actions = m.composerActions()
+	if cfg.PickFiles == nil {
+		m.composer.actions.Attach = nil
+	}
+	return m, nil
+}
+
+// Core exposes the shell's client core.
+func (m *Mobile) Core() *clientcore.Core { return m.core }
+
+// Run runs the mobile app: the one full-screen window and the lifecycle. It
+// returns when the app quits.
+func Run(cfg MobileConfig) error {
+	m, err := NewMobile(cfg)
+	if err != nil {
+		return err
+	}
+	mygo.App.WhenReady(func() { m.startApp() })
+	return mygo.App.Run()
+}
+
+// startApp is the app's ready path: the data plane first, then the one
+// window and the lifecycle hooks. The theme follows the system appearance,
+// and the app carries its own light and dark values on top of it.
+func (m *Mobile) startApp() {
+	ctx := context.Background()
+	if err := m.Start(ctx); err != nil {
+		log.Printf("mobileui: start the app: %v", err)
+		// The shell still opens: an unreachable server is a display state,
+		// not a dead window.
+	}
+	m.subscribe()
+	m.wireComposerSources()
+	m.win = mygo.NewWindow(mygo.WindowOptions{
+		Title:   "Artemis",
+		Content: uiView(m.view),
+	})
+	// The app going to the background suspends; coming back resumes. The
+	// system's memory warning evicts the documented caches.
+	mygo.App.OnDidResignActive(func() { m.Suspend() })
+	mygo.App.OnDidBecomeActive(func() { m.Resume() })
+	mygo.App.OnMemoryWarning(func() { m.MemoryPressure() })
+	mygo.Network.OnChanged(func(status mygo.NetworkStatus) {
+		if status.Online {
+			m.NetworkOnline()
+		}
+	})
+	m.win.Show()
+}
+
+// Start brings the shell's data plane up: every server the registry carries
+// attaches over its paired link, and the app reopens where the user was.
+func (m *Mobile) Start(ctx context.Context) error {
+	m.startMu.Lock()
+	if m.started {
+		m.startMu.Unlock()
+		return nil
+	}
+	m.started = true
+	m.startMu.Unlock()
+	m.core.SetForeground(true)
+	m.attachRegistry()
+	m.restoreNavigation()
+	return nil
+}
+
+// platformSecrets keeps device tokens in the platform's credential store
+// (GLOSSARY: Device token — the client stores the value in the platform
+// secret store; the registry never carries it). Where there is no store,
+// reads and writes fail and the server must be paired again.
+type platformSecrets struct{}
+
+func (platformSecrets) Get(serverID string) (string, bool) {
+	token, err := mygo.Secrets.Get(deviceSecretKey(serverID))
+	if err != nil {
+		return "", false
+	}
+	return string(token), true
+}
+
+func (platformSecrets) Put(serverID, token string) error {
+	return mygo.Secrets.Set(deviceSecretKey(serverID), []byte(token))
+}
+
+func (platformSecrets) Delete(serverID string) error {
+	return mygo.Secrets.Delete(deviceSecretKey(serverID))
+}
+
+// deviceSecretKey names one server's token in the store.
+func deviceSecretKey(serverID string) string {
+	return "artemis-server-" + serverID
+}
+
+// secrets returns the device-token store: the injected one, or the
+// platform's credential store.
+func (m *Mobile) secrets() clientcore.TokenStore {
+	if m.cfg.Secrets != nil {
+		return m.cfg.Secrets
+	}
+	return platformSecrets{}
+}
+
+// attachRegistry attaches every server the registry carries, each over its
+// pinned link with its device token. A server that fails to attach stays in
+// the registry; its connection's own state machine reports the reason in the
+// switcher.
+func (m *Mobile) attachRegistry() {
+	for _, entry := range m.registry.Servers() {
+		if _, err := m.core.Server(entry.ID); err == nil {
+			continue // already attached this launch
+		}
+		if _, err := m.attachEntry(entry); err != nil {
+			log.Printf("mobileui: attach %s: %v", entry.Name, err)
+			continue
+		}
+		m.setServerName(entry.ID, entry.Name)
+	}
+}
+
+// attachEntry wires one registry entry into the core: pinned TLS, the
+// entry's device token from the secret store, and the link kind it was
+// paired with. A relay-linked server rides the relay transport with the
+// relay ticket from its own secret slot.
+func (m *Mobile) attachEntry(entry clientcore.ServerEntry) (*clientcore.ServerCore, error) {
+	pin, err := clientcore.ParsePin(entry.Pin)
+	if err != nil {
+		return nil, err
+	}
+	limits := clientcore.MobileLimits()
+	cfg := clientkit.ConnectionConfig{
+		Endpoint:            entry.Endpoint,
+		Pin:                 pin,
+		Tokens:              clientcore.TokenSourceFor(m.secrets(), entry.ID),
+		Link:                entry.Link,
+		UserAgent:           "artemis-mobile/" + version.Version,
+		FastPathBuffer:      limits.BufferEvents,
+		FastPathBufferBytes: limits.BufferBytes,
+	}
+	if entry.Link == clientcore.LinkRelay {
+		if entry.RelayID == "" {
+			return nil, errors.New("mobileui: the relay-linked server carries no relay id")
+		}
+		transport, err := clientkit.NewRelayTransport(clientkit.RelayTransportConfig{
+			URL:     entry.Endpoint,
+			RelayID: entry.RelayID,
+			Tickets: clientcore.RelayTicketSourceFor(m.secrets(), entry.ID),
+			Pin:     pin,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("mobileui: build the relay transport: %w", err)
+		}
+		base, err := clientcore.RelayConnectionBase(entry.Endpoint)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Transport = transport
+		// The transport ignores the host; the base keeps every request path
+		// well-formed.
+		cfg.Endpoint = base
+	}
+	server, err := m.core.Attach(entry.ID, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := server.Connection().Connect(); err != nil {
+		m.core.Detach(entry.ID)
+		return nil, err
+	}
+	return server, nil
+}
+
+// RemoveServer removes one registry entry: the attach drops, the entry and
+// its device token go with it, and the shell moves off the server when it
+// was the one showing. The blocking work — the connection stop, the registry
+// file write, the platform secret store — runs off the main thread.
+func (m *Mobile) RemoveServer(serverID string) {
+	go func() {
+		m.core.Detach(serverID)
+		removeErr := m.registry.Remove(serverID)
+		secretErr := m.secrets().Delete(serverID)
+		if removeErr != nil || secretErr != nil {
+			log.Printf("mobileui: remove the server %s: %v / %v", shortID(serverID), removeErr, secretErr)
+		}
+		m.onMain(func() { m.finishRemoveServer(serverID) })
+	}()
+}
+
+// finishRemoveServer is the removal's UI half. It runs on the main thread,
+// and nothing in it waits on the file system.
+func (m *Mobile) finishRemoveServer(serverID string) {
+	m.mu.Lock()
+	if m.activeServerID == serverID {
+		m.activeServerID = ""
+		m.activeSessionID = ""
+	}
+	m.mu.Unlock()
+	m.composer.Reset()
+	m.popToWorkspaces()
+	m.clearMenu()
+	m.detailsOpen = false
+	go m.saveNavigation()
+}
+
+// setServerName records an attached server's display name.
+func (m *Mobile) setServerName(serverID, name string) {
+	m.mu.Lock()
+	if m.serverNames == nil {
+		m.serverNames = map[string]string{}
+	}
+	m.serverNames[serverID] = name
+	m.mu.Unlock()
+}
+
+// serverDisplayName is a switcher entry's label: a name the shell recorded,
+// or the registry's, or a short identity.
+func (m *Mobile) serverDisplayName(serverID string) string {
+	m.mu.Lock()
+	name := m.serverNames[serverID]
+	m.mu.Unlock()
+	if name != "" {
+		return name
+	}
+	if entry, ok := m.registry.Get(serverID); ok && entry.Name != "" {
+		return entry.Name
+	}
+	return shortID(serverID)
+}
+
+// shortID is a short identity for an unnamed server.
+func shortID(id string) string {
+	if len(id) > 12 {
+		return id[:12] + "…"
+	}
+	return id
+}
+
+// onMain runs fn on the UI thread when the window is up, and inline when
+// there is none (tests drive the view without an app loop).
+func (m *Mobile) onMain(fn func()) {
+	if m.win != nil {
+		m.win.Update(fn)
+		return
+	}
+	m.viewMu.Lock()
+	defer m.viewMu.Unlock()
+	fn()
+}
+
+// subscribe repaints the window on core changes. The signals are coalesced,
+// so a burst repaints once.
+func (m *Mobile) subscribe() {
+	coreSignals, cancel := m.core.Subscribe()
+	go func() {
+		defer cancel()
+		for range coreSignals {
+			m.onMain(func() {})
+		}
+	}()
+}
