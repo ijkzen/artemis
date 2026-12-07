@@ -50,8 +50,10 @@ func (d *Desktop) view(c *ui.Context) {
 }
 
 // syncSessionView mirrors the open session's projection into the
-// transcript: a session change replaces the rows, and the keyed list keeps
-// its place.
+// transcript. The core's revision advances with every projection mutation —
+// a fresh sync read, a durable event, a streaming delta, an optimistic
+// prompt echo — so the rows rebuild whenever any of those landed, and the
+// keyed list keeps its place. The pages the user loaded earlier stay.
 func (d *Desktop) syncSessionView() {
 	d.mu.Lock()
 	sessionID := d.activeSessionID
@@ -60,17 +62,18 @@ func (d *Desktop) syncSessionView() {
 		if d.shownSession != "" {
 			d.transcript.SetRows(nil)
 			d.shownSession = ""
-			d.shownWatermark = 0
+			d.shownRevision = 0
 		}
 		return
 	}
-	if sessionID == d.shownSession {
+	revision := d.core.Revision()
+	if sessionID == d.shownSession && revision == d.shownRevision {
 		return
 	}
 	if _, proj, ok := d.activeSession(); ok {
 		d.transcript.SetRows(transcriptRows(&proj))
 		d.shownSession = sessionID
-		d.shownWatermark = proj.Watermark
+		d.shownRevision = revision
 	}
 }
 
@@ -212,7 +215,7 @@ func (d *Desktop) sidebar(c *ui.Context) {
 				}
 				for _, workspace := range workspaces {
 					workspace := workspace
-					members := d.groupSessions(rows, string(workspace.ID))
+					members := workspaceSessions(rows, string(workspace.ID))
 					if !d.groupVisible(workspace.Name, members) {
 						continue
 					}
@@ -226,46 +229,41 @@ func (d *Desktop) sidebar(c *ui.Context) {
 								d.createSession(string(workspace.ID))
 							}
 						})
-						d.sessionList(c, members, 0)
+						d.sessionTree(c, members, rootSessions(members), 0)
 					})
 				}
 			})
 		})
 }
 
-// groupSessions collects one workspace's sessions, parents first, children
-// nested after them, newest first inside each group.
-func (d *Desktop) groupSessions(summaries []groupSession, workspace string) []groupSession {
-	// groupSession mirrors the summary list's fields the shell needs; the
-	// values come from the server's list as the core delivered them.
-	var parents []groupSession
-	var children []groupSession
-	for _, session := range summaries {
-		if session.Workspace != workspace {
-			continue
-		}
-		if session.Parent != "" {
-			children = append(children, session)
-		} else {
-			parents = append(parents, session)
-		}
-	}
-	// Newest first among the parents.
-	for i := 1; i < len(parents); i++ {
-		for j := i; j > 0 && newerSession(parents[j], parents[j-1]); j-- {
-			parents[j], parents[j-1] = parents[j-1], parents[j]
-		}
-	}
-	out := make([]groupSession, 0, len(parents)+len(children))
-	for _, parent := range parents {
-		out = append(out, parent)
-		for _, child := range children {
-			if child.Parent == string(parent.ID) {
-				out = append(out, child)
-			}
+// workspaceSessions collects one workspace's sessions, in the order the
+// server's list delivered them.
+func workspaceSessions(rows []groupSession, workspace string) []groupSession {
+	var out []groupSession
+	for _, session := range rows {
+		if session.Workspace == workspace {
+			out = append(out, session)
 		}
 	}
 	return out
+}
+
+// rootSessions sorts a workspace's parent sessions, newest first. The
+// children hang off them in the tree; they are not members.
+func rootSessions(members []groupSession) []groupSession {
+	var roots []groupSession
+	for _, session := range members {
+		if session.Parent == "" {
+			roots = append(roots, session)
+		}
+	}
+	// Newest first.
+	for i := 1; i < len(roots); i++ {
+		for j := i; j > 0 && newerSession(roots[j], roots[j-1]); j-- {
+			roots[j], roots[j-1] = roots[j-1], roots[j]
+		}
+	}
+	return roots
 }
 
 // groupSession is one sidebar row's summary, in the shell's own shape.
@@ -306,46 +304,50 @@ func (d *Desktop) groupVisible(name string, members []groupSession) bool {
 	return false
 }
 
-// sessionList builds one group's session rows; depth indents the children.
-func (d *Desktop) sessionList(c *ui.Context, members []groupSession, depth int) {
+// sessionTree builds one group's session rows: the roots first, each
+// root's children nested after it, each child's own children after it. A
+// session renders exactly once: the tree walks the parent links.
+func (d *Desktop) sessionTree(c *ui.Context, members, sessions []groupSession, depth int) {
+	for _, session := range sessions {
+		d.sessionRow(c, session, depth)
+		d.sessionTree(c, members, childrenOf(members, session.ID), depth+1)
+	}
+}
+
+// sessionRow builds one session row; depth indents the children.
+func (d *Desktop) sessionRow(c *ui.Context, session groupSession, depth int) {
 	t := c.Theme()
 	d.mu.Lock()
 	selected := d.activeSessionID
 	d.mu.Unlock()
-	for _, session := range members {
-		session := session
-		label := session.Title
-		if label == "" {
-			label = "Untitled session"
-		}
-		for n := 0; n < depth; n++ {
-			label = "  ↳ " + label
-		}
-		ui.Column(c.Key("ses-" + session.ID)).Gap(0).Children(func() {
-			button := ui.Button(c, label).Justify(ui.Start).Height(28).Grow(1)
-			if session.ID == selected {
-				button.Background(t.SurfacePressed)
-			}
-			if button.Clicked() {
-				d.selectSession(session.ID)
-			}
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Width(6).Height(6).Radius(3).
-					Background(sessionDotColor(t, session.Status))
-				ui.Text(c, session.Status).TextColor(t.TextMuted).FontSize(11)
-			})
-		})
-		d.sessionList(c, childrenOf(members, session.ID, depth), depth+1)
+	label := session.Title
+	if label == "" {
+		label = "Untitled session"
 	}
+	for n := 0; n < depth; n++ {
+		label = "  ↳ " + label
+	}
+	ui.Column(c.Key("ses-" + session.ID)).Gap(0).Children(func() {
+		button := ui.Button(c, label).Justify(ui.Start).Height(28).Grow(1)
+		if session.ID == selected {
+			button.Background(t.SurfacePressed)
+		}
+		if button.Clicked() {
+			d.selectSession(session.ID)
+		}
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Width(6).Height(6).Radius(3).
+				Background(sessionDotColor(t, session.Status))
+			ui.Text(c, session.Status).TextColor(t.TextMuted).FontSize(11)
+		})
+	})
 }
 
-// childrenOf collects the rows nested directly under a parent.
-func childrenOf(members []groupSession, parent string, depth int) []groupSession {
-	// The parent rows already sit in order; children follow their parent,
-	// so collect the ones whose parent matches and whose depth is deeper.
+// childrenOf collects the sessions nested directly under a parent.
+func childrenOf(members []groupSession, parent string) []groupSession {
 	var out []groupSession
 	for _, session := range members {
-		if session.Parent == parent && session.Depth > depth {
+		if session.Parent == parent {
 			out = append(out, session)
 		}
 	}

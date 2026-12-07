@@ -361,6 +361,37 @@ func TestManagedStabilityResetsWindow(t *testing.T) {
 	}
 }
 
+// A transient probe failure does not write off a live instance: the attach
+// path retries the probe, attaches on the first success, and leaves the
+// live instance's discovery file exactly where it is.
+func TestManagedAttachProbeRetries(t *testing.T) {
+	dir := t.TempDir()
+	if _, fingerprint := startLivingChild(t, dir); fingerprint == "" {
+		t.Fatalf("the living child reported no fingerprint")
+	}
+
+	calls := 0
+	cfg := spawnConfig(dir)
+	cfg.Probe = func(ctx context.Context, endpoint, fingerprint string) error {
+		calls++
+		if calls <= 2 {
+			return fmt.Errorf("probe %d fails", calls)
+		}
+		return nil
+	}
+	m, _ := newManaged(t, cfg)
+	if err := m.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	awaitState(t, m, ManagedAttached)
+	if calls < 3 {
+		t.Errorf("probe calls = %d, want at least 3 (two failing, one passing)", calls)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "server.json")); err != nil {
+		t.Errorf("the live instance's discovery file was destroyed: %v", err)
+	}
+}
+
 // A child that cannot report its discovery file never leaves the supervisor
 // guessing: after the restart cap, the state is failed with a reason.
 func TestManagedStartFailure(t *testing.T) {

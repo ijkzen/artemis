@@ -49,6 +49,11 @@ type ComposerActions struct {
 	Models func() []ModelOption
 	// ApplyModel applies one model selection to the session.
 	ApplyModel func(reference string)
+	// Agent is the open session's running agent profile, shown as the
+	// picker's checked item. Nil shows the session-less state.
+	Agent func() string
+	// CanSend reports whether a send has somewhere to go. Nil means yes.
+	CanSend func() bool
 }
 
 // AttachedFile is one file the composer attaches: the name its chip shows
@@ -75,9 +80,9 @@ type composer struct {
 	// overlay reconciles.
 	sending bool
 
-	// agent and model are the pickers' selections; model empty is the
-	// session's default.
-	agent string
+	// model is the model picker's selection; empty is the session's
+	// default. The agent is not a picker-owned field: the picker shows the
+	// session's running profile, which the actions carry.
 	model string
 
 	// input is the draft's bound focus handle: choosing a slash command
@@ -85,9 +90,20 @@ type composer struct {
 	input ui.Handle
 }
 
+// builtinAgents is the shell's list of the server's built-in profiles
+// (GLOSSARY: build, plan, general, explore).
+func builtinAgents() []AgentOption {
+	return []AgentOption{
+		{ID: "build", Title: "Build"},
+		{ID: "plan", Title: "Plan"},
+		{ID: "general", Title: "General"},
+		{ID: "explore", Title: "Explore"},
+	}
+}
+
 // newComposer returns a composer.
 func newComposer() *composer {
-	return &composer{agent: "build"}
+	return &composer{}
 }
 
 // Reset drops the memory-only state: a session change never carries a
@@ -96,8 +112,12 @@ func (co *composer) Reset() {
 	co.draft = ""
 	co.attachments = nil
 	co.sending = false
-	co.agent = ""
 	co.model = ""
+}
+
+// canSend reports whether a send has somewhere to go.
+func (co *composer) canSend() bool {
+	return co.actions.CanSend == nil || co.actions.CanSend()
 }
 
 // draftEmpty reports whether a send has nothing to carry.
@@ -107,9 +127,11 @@ func (co *composer) draftEmpty() bool {
 
 // send admits the draft with the delivery kind and clears it. The
 // attachments travel with it and leave the chip row.
-func (co *composer) send(delivery clientcore.InboxDelivery) {
-	if co.draftEmpty() || co.actions.Send == nil {
-		return
+func (co *composer) send(delivery clientcore.InboxDelivery) bool {
+	if co.draftEmpty() || !co.canSend() || co.actions.Send == nil {
+		// Nothing goes out: with no target the draft stays for the
+		// session that opens next, and nothing is dropped silently.
+		return false
 	}
 	text := strings.TrimSpace(co.draft)
 	refs := make([]clientcore.AttachmentRef, 0, len(co.attachments))
@@ -120,6 +142,7 @@ func (co *composer) send(delivery clientcore.InboxDelivery) {
 	co.draft = ""
 	co.attachments = nil
 	co.sending = true
+	return true
 }
 
 // slashChoices filters the command menu to the draft's `/<prefix>`.
@@ -211,12 +234,12 @@ func (co *composer) view(c *ui.Context) {
 			if co.running {
 				primary = "Steer"
 			}
-			if ui.PrimaryButton(c.Key("primary-send"), primary).Disabled(co.draftEmpty() || co.sending).Clicked() {
+			if ui.PrimaryButton(c.Key("primary-send"), primary).Disabled(co.draftEmpty() || co.sending || !co.canSend()).Clicked() {
 				co.send(co.enterDelivery())
 				co.input.Focus()
 			}
 			if co.running {
-				if ui.Button(c.Key("queue"), "Queue").Disabled(co.draftEmpty() || co.sending).Clicked() {
+				if ui.Button(c.Key("queue"), "Queue").Disabled(co.draftEmpty() || co.sending || !co.canSend()).Clicked() {
 					co.send(clientcore.DeliveryQueue)
 					co.input.Focus()
 				}
@@ -232,12 +255,14 @@ func (co *composer) view(c *ui.Context) {
 func (co *composer) onTextKey(k ui.TextKey) bool {
 	switch {
 	case k.Key == ui.KeyEnter && k.Mods == 0:
-		co.send(co.enterDelivery())
-		k.SetText("")
+		if co.send(co.enterDelivery()) {
+			k.SetText("")
+		}
 		return true
 	case k.Key == ui.KeyEnter && k.Mods&(ui.Cmd|ui.Ctrl) != 0:
-		co.send(clientcore.DeliveryQueue)
-		k.SetText("")
+		if co.send(clientcore.DeliveryQueue) {
+			k.SetText("")
+		}
 		return true
 	}
 	return false
@@ -252,19 +277,29 @@ func (co *composer) enterDelivery() clientcore.InboxDelivery {
 	return clientcore.DeliveryQueue
 }
 
-// agentDisplay is the agent picker's label.
+// agentDisplay is the agent picker's label: the open session's running
+// profile, or the session-less state.
 func (co *composer) agentDisplay() string {
-	if co.agent == "" {
+	live := co.liveAgent()
+	if live == "" {
 		return "default"
 	}
 	if co.actions.Agents != nil {
 		for _, agent := range co.actions.Agents() {
-			if agent.ID == co.agent {
+			if agent.ID == live {
 				return agent.Title
 			}
 		}
 	}
-	return co.agent
+	return live
+}
+
+// liveAgent reads the session's running profile through the actions.
+func (co *composer) liveAgent() string {
+	if co.actions.Agent == nil {
+		return ""
+	}
+	return co.actions.Agent()
 }
 
 // modelDisplay is the model picker's label.
@@ -282,16 +317,20 @@ func (co *composer) modelDisplay() string {
 	return co.model
 }
 
-// agentMenu builds the agent picker's menu.
+// agentMenu builds the agent picker's menu: every built-in profile listed,
+// the session's running one checked. Choosing another profile changes
+// nothing the server knows about: the protocol carries no agent switch
+// (a session update is title and model; a prompt carries no agent), so the
+// picker shows the session's live profile and a switch waits for a
+// protocol surface to apply it to.
 func (co *composer) agentMenu(m *ui.Menu) {
 	if co.actions.Agents == nil {
 		return
 	}
+	live := co.liveAgent()
 	for _, agent := range co.actions.Agents() {
 		agent := agent
-		if m.Item(agent.Title).Radio(co.agent == agent.ID).Chosen() {
-			co.agent = agent.ID
-		}
+		m.Item(agent.Title).Radio(agent.ID == live)
 	}
 }
 

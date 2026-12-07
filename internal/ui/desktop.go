@@ -86,10 +86,16 @@ type Desktop struct {
 	activeSessionID string
 	serverNames     map[string]string
 
-	// shownSession and shownWatermark mirror what the transcript last
-	// rendered, so a projection's fresh read replaces the rows once.
-	shownSession   string
-	shownWatermark int64
+	// shownSession and shownRevision mirror what the transcript last
+	// rendered: a session change or a core revision bump replaces the rows.
+	shownSession  string
+	shownRevision uint64
+
+	// agents and models are the composer sources' data: the built-in
+	// profiles and the server's merged catalog, fetched once the
+	// attachment is live. The config's injections win when present.
+	agents []AgentOption
+	models []ModelOption
 
 	started bool
 	startMu sync.Mutex
@@ -254,11 +260,95 @@ func (d *Desktop) composerActions() ComposerActions {
 		Send:       d.sendPrompt,
 		Stop:       d.interrupt,
 		Attach:     d.attachFiles,
-		Commands:   d.cfg.Commands,
-		Agents:     d.cfg.Agents,
-		Models:     d.cfg.Models,
+		Commands:   d.commandsSource,
+		Agents:     d.agentsSource,
+		Models:     d.modelsSource,
 		ApplyModel: d.applyModel,
+		Agent:      d.liveAgent,
+		CanSend:    d.canSend,
 	}
+}
+
+// commandsSource is the slash menu's entries. The server expands
+// `/<command ID>` prompts but exposes no endpoint that lists the
+// workspace's commands, so the desktop's own source is empty and the menu
+// stays closed until a definitions endpoint lands; the config's
+// injection, when present, wins.
+func (d *Desktop) commandsSource() []SlashCommand {
+	if d.cfg.Commands != nil {
+		return d.cfg.Commands()
+	}
+	return nil
+}
+
+// agentsSource is the agent picker's profiles: the injected source, or the
+// shell's list of the server's built-in profiles.
+func (d *Desktop) agentsSource() []AgentOption {
+	if d.cfg.Agents != nil {
+		return d.cfg.Agents()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.agents
+}
+
+// modelsSource is the model picker's catalog: the injected source, or the
+// list the shell fetched from the server.
+func (d *Desktop) modelsSource() []ModelOption {
+	if d.cfg.Models != nil {
+		return d.cfg.Models()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.models
+}
+
+// liveAgent is the open session's running agent profile.
+func (d *Desktop) liveAgent() string {
+	_, proj, ok := d.activeSession()
+	if !ok {
+		return ""
+	}
+	if agent, ok := proj.Session.AgentID.Get(); ok {
+		return agent
+	}
+	return ""
+}
+
+// canSend reports whether a send has somewhere to go.
+func (d *Desktop) canSend() bool {
+	_, _, ok := d.activeSession()
+	return ok
+}
+
+// wireComposerSources feeds the composer's pickers with the shell's own
+// data: the built-in agent profiles at once, and the server's merged
+// catalog over GET /api/v1/models. It runs once the attachment is live.
+func (d *Desktop) wireComposerSources() {
+	d.mu.Lock()
+	d.agents = builtinAgents()
+	d.mu.Unlock()
+	server, _, ok := d.activeServer()
+	if !ok {
+		return
+	}
+	go func() {
+		list, err := server.Connection().Models(context.Background())
+		if err != nil {
+			// An unreachable catalog leaves the picker on the injected
+			// source or empty; the next build still shows the truth.
+			return
+		}
+		options := make([]ModelOption, 0, len(list.Models))
+		for _, model := range list.Models {
+			options = append(options, ModelOption{Reference: model.ID, Title: model.Name})
+		}
+		d.onMain(func() {
+			d.mu.Lock()
+			d.models = options
+			d.mu.Unlock()
+		})
+	}()
 }
 
 // sendPrompt admits one prompt through the optimistic overlay and releases
@@ -470,19 +560,19 @@ func (d *Desktop) confirmQuit() bool {
 	return result.Button == 0
 }
 
-// hasActiveExecutionLocked reports whether any focused session runs. It
-// runs with mu held.
+// hasActiveExecutionLocked reports whether any session runs, focused or
+// not: a session's summary stays busy while an execution is open, and the
+// summary list covers every session the server carries. It runs with mu
+// held.
 func (d *Desktop) hasActiveExecutionLocked() bool {
 	for _, serverID := range d.core.Servers() {
 		server, err := d.core.Server(serverID)
 		if err != nil {
 			continue
 		}
-		for _, id := range server.Focus() {
-			if proj, ok := server.Session(id); ok {
-				if proj.Execution != nil && string(proj.Execution.Status) == "running" {
-					return true
-				}
+		for _, summary := range server.Summaries() {
+			if string(summary.Status) == "busy" {
+				return true
 			}
 		}
 	}
@@ -500,16 +590,20 @@ func (d *Desktop) onMain(fn func()) {
 }
 
 // subscribe repaints the window on core and managed-child changes. The
-// signals are coalesced, so a burst repaints once.
+// signals are coalesced, so a burst repaints once. A shell without a
+// managed child — an attach-only desktop — subscribes to the core alone.
 func (d *Desktop) subscribe() {
 	coreSignals, cancelCore := d.core.Subscribe()
-	managedSignals, cancelManaged := d.managed.Subscribe()
 	go func() {
 		defer cancelCore()
 		for range coreSignals {
 			d.onMain(func() {})
 		}
 	}()
+	if d.managed == nil {
+		return
+	}
+	managedSignals, cancelManaged := d.managed.Subscribe()
 	go func() {
 		defer cancelManaged()
 		for range managedSignals {

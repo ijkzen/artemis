@@ -39,6 +39,7 @@ type wireServer struct {
 	logs        map[string]map[chan string]struct{}
 	feeds       map[chan string]struct{}
 	posts       map[string][]string
+	models      string
 }
 
 func newWireServer() *wireServer {
@@ -56,6 +57,33 @@ func (f *wireServer) setSync(id, body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sync[id] = body
+}
+
+// setSummaries scripts the session list the sidebar reads.
+func (f *wireServer) setSummaries(body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.summaries = body
+}
+
+// publish sends one raw envelope to every attached global feed.
+func (f *wireServer) publish(envelope string) {
+	f.mu.Lock()
+	feeds := make([]chan string, 0, len(f.feeds))
+	for feed := range f.feeds {
+		feeds = append(feeds, feed)
+	}
+	f.mu.Unlock()
+	for _, feed := range feeds {
+		feed <- sseFrame(envelope)
+	}
+}
+
+// setModels scripts the model catalog the picker reads.
+func (f *wireServer) setModels(body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.models = body
 }
 
 // setPermissions scripts one session's pending permission list.
@@ -112,6 +140,17 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRawJSON(w, http.StatusCreated, `{"id":"`+wireSession+`","workspaceID":"`+wireWorkspace+`","directory":"/repo","title":"Created","status":"idle","created":5,"updated":5}`)
 	case r.URL.Path == "/api/v1/events":
 		f.stream(w, r, f.feeds)
+	case r.URL.Path == "/api/v1/models":
+		f.mu.Lock()
+		body := f.models
+		f.mu.Unlock()
+		if body == "" {
+			body = `{"models":[]}`
+		}
+		writeRawJSON(w, http.StatusOK, body)
+	case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/sessions/"):
+		// UpdateSession.
+		writeRawJSON(w, http.StatusOK, `{"id":"`+wireSession+`","workspaceID":"`+wireWorkspace+`","directory":"/repo","title":"Picked","status":"idle","created":5,"updated":9}`)
 	case strings.HasSuffix(r.URL.Path, "/prompt"):
 		writeRawJSON(w, http.StatusOK, `{"message":{"id":"`+wireUserMsg+`","role":"user","text":"sent","status":"complete","created":5},`+
 			`"inbox":{"id":"`+wireUserMsg+`","messageID":"`+wireUserMsg+`","delivery":"queue","state":"pending","created":5}}`)
@@ -209,6 +248,13 @@ func pathSuffixOf(path string) string {
 // the test never imports the protocol package.
 func sseFrame(envelope string) string {
 	return "data: " + envelope + "\n\n"
+}
+
+// wireEnvelope builds one event envelope for the feed, transient (no
+// durable meta) so the core reduces it as it comes.
+func wireEnvelope(eventType, session, data string) string {
+	return fmt.Sprintf(`{"id":"evt_0192f3a0-7b1c-7d2e-8f3a-123456789abc","created":11,`+
+		`"type":%q,"data":%s,"sessionID":%q}`, eventType, data, session)
 }
 
 // wireLogSynced is the log.synced control event a replay ends with.

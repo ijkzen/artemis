@@ -56,15 +56,18 @@ func newDesktopHarness(t *testing.T) *desktopHarness {
 }
 
 func newDesktopHarnessWith(t *testing.T, syncBody string) *desktopHarness {
-	return newDesktopHarnessFull(t, syncBody, "")
+	return newDesktopHarnessFull(t, syncBody, "", "")
 }
 
-func newDesktopHarnessFull(t *testing.T, syncBody, permissions string) *desktopHarness {
+func newDesktopHarnessFull(t *testing.T, syncBody, permissions, summaries string) *desktopHarness {
 	t.Helper()
 	fake := newWireServer()
 	fake.setSync(wireSession, syncBody)
 	if permissions != "" {
 		fake.setPermissions(wireSession, permissions)
+	}
+	if summaries != "" {
+		fake.setSummaries(summaries)
 	}
 	h := &desktopHarness{fake: fake}
 
@@ -204,7 +207,7 @@ func TestShellPendingChip(t *testing.T) {
 	h := newDesktopHarnessFull(t, wireSessionSync(), fmt.Sprintf(
 		`{"requests":[{"id":"per_0192f3a0-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession+`",`+
 			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
-			`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":5}]}`))
+			`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":5}]}`), "")
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		h.tt.Frame()
@@ -228,7 +231,11 @@ func TestShellPendingChip(t *testing.T) {
 // everything attached, accepting detaches the core. The spawned-child stop
 // itself is the supervisor's own test.
 func TestShellQuitWarnsAboutExecutions(t *testing.T) {
-	h := newDesktopHarnessWith(t, wireBusySessionSync())
+	// The quit warning reads the summary list, so a busy session warns
+	// whether or not it is focused.
+	h := newDesktopHarnessFull(t, wireBusySessionSync(), "", fmt.Sprintf(
+		`{"items":[{"id":"%s","workspaceID":"%s","directory":"/repo","title":"Busy work",`+
+			`"status":"busy","depth":0,"created":5,"updated":9}]}`, wireSession, wireWorkspace))
 
 	// Decline: nothing detaches.
 	h.d.Quit()
@@ -245,6 +252,166 @@ func TestShellQuitWarnsAboutExecutions(t *testing.T) {
 	h.d.Quit()
 	if servers := h.d.Core().Servers(); len(servers) != 0 {
 		t.Fatalf("an accepted quit kept the servers attached: %v", servers)
+	}
+}
+
+// The transcript follows the projection while the session stays open: a
+// durable-looking event on the feed and a streaming delta land as rows
+// without any session change, and the user's own prompt echoes into the
+// transcript through the optimistic overlay.
+func TestShellTranscriptFollowsTheProjection(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	tt.Frame()
+	if tt.HasText("second reply landed") {
+		t.Fatalf("the transcript pre-shows an event that never arrived")
+	}
+
+	// A new assistant message arrives over the global feed.
+	h.fake.publish(wireEnvelope("message.created", wireSession,
+		`{"messageID":"msg_0192f3a3-7b1c-7d2e-8f3a-123456789abc","role":"assistant","text":"second reply landed"}`))
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if tt.HasText("second reply landed") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the feed event never reached the transcript: %q", tt.Texts())
+		}
+	}
+
+	// A streaming reply starts and grows without a watermark change. The
+	// reveal paces itself against the view's clock, so the test advances
+	// it to let the streamed text show.
+	h.fake.publish(wireEnvelope("message.started", wireSession,
+		`{"messageID":"msg_0192f3a4-7b1c-7d2e-8f3a-123456789abc","step":2}`))
+	h.fake.publish(wireEnvelope("message.delta", wireSession,
+		`{"messageID":"msg_0192f3a4-7b1c-7d2e-8f3a-123456789abc","text":"streaming now"}`))
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText("streaming now") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the streaming delta never reached the transcript: %q", tt.Texts())
+		}
+	}
+}
+
+// The user's own prompt echoes into the transcript at once, through the
+// optimistic overlay, before the server's reply.
+func TestShellSendEchoesIntoTranscript(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	tt.Frame()
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("echo this prompt")
+	tt.Key(0, ui.KeyEnter)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if tt.HasText("echo this prompt") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the prompt never echoed into the transcript: %q", tt.Texts())
+		}
+	}
+}
+
+// The shell's own composer sources are wired: the built-in agent profiles
+// and the server's merged catalog, with the model choice applying to the
+// session.
+func TestShellComposerSourcesWired(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setModels(`{"models":[{"id":"openai/gpt-test","providerID":"p_0192f3a0-7b1c-7d2e-8f3a-123456789abc","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]}]}`)
+	h.d.wireComposerSources()
+
+	deadline := time.Now().Add(5 * time.Second)
+	tt := h.tt
+	for {
+		tt.Frame()
+		if err := tt.Click("Model: default"); err == nil {
+			break
+		}
+		// The catalog fetch is asynchronous; keep framing until the picker
+		// answers or the deadline passes.
+		if time.Now().After(deadline) {
+			t.Fatalf("the model picker never became clickable")
+		}
+	}
+	if err := tt.ChooseMenuItem("GPT Test"); err != nil {
+		t.Fatalf("choose the model: %v", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if body := h.fake.lastPost("/" + wireSession); strings.Contains(body, "openai/gpt-test") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the model choice never reached the session: %s", h.fake.lastPost("/"+wireSession))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// The agent picker lists the built-in profiles, the session's running
+	// one checked.
+	if err := tt.Click("Agent: Build"); err != nil {
+		t.Fatalf("the agent picker is not clickable: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Explore"); err != nil {
+		t.Fatalf("the built-in profiles are not listed: %v", err)
+	}
+	tt.Frame()
+	if got := h.d.agentsSource(); len(got) != 4 {
+		t.Fatalf("agents = %d profiles, want the four built-ins", len(got))
+	}
+}
+
+// A shell without a managed child subscribes to the core alone: the
+// attach-only desktop never panics on a nil supervisor.
+func TestShellSubscribeWithoutManagedChild(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.d.subscribe() // must not panic with d.managed == nil
+	h.tt.Frame()
+}
+
+// The sidebar renders a child session exactly once, nested under its
+// parent.
+func TestShellSidebarChildRendersOnce(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setSummaries(fmt.Sprintf(
+		`{"items":[`+
+			`{"id":"%s","workspaceID":"%s","directory":"/repo","title":"Root session","status":"idle","depth":0,"created":5,"updated":9},`+
+			`{"id":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789abc","workspaceID":"%s","parentID":"%s","directory":"/repo","title":"Child session","status":"idle","depth":1,"created":6,"updated":8}]}`,
+		wireSession, wireWorkspace, wireWorkspace, wireSession))
+	server, _ := h.d.Core().Server("wire")
+	server.Connection().Suspend()
+	server.Connection().Resume()
+	awaitLive(t, server)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.tt.Frame()
+		texts := h.tt.Texts()
+		occurrences := 0
+		for _, text := range texts {
+			if strings.Contains(text, "Child session") {
+				occurrences++
+			}
+		}
+		if occurrences == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the child session rendered %d times, want once: %q", occurrences, texts)
+		}
 	}
 }
 

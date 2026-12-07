@@ -43,6 +43,7 @@ func (d *Desktop) startApp() {
 		// not a dead window.
 	}
 	d.subscribe()
+	d.wireComposerSources()
 	d.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:     "Artemis",
 		Width:     1280,

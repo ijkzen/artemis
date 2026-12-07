@@ -22,10 +22,11 @@ func turnRow(id, text string) TranscriptRow {
 // and appends keep the list following the end.
 func TestTranscriptSticksToBottom(t *testing.T) {
 	tr := newTranscript()
+	rows := make([]TranscriptRow, 0, 41)
 	for i := 0; i < 40; i++ {
-		tr.rows = append(tr.rows, turnRow(fmt.Sprint("m", i), "reply "+fmt.Sprint(i)))
+		rows = append(rows, turnRow(fmt.Sprint("m", i), "reply "+fmt.Sprint(i)))
 	}
-	tr.setMore(false)
+	tr.SetRows(rows)
 	tt := newTranscriptTest(t, tr)
 	tt.Frame()
 
@@ -33,8 +34,9 @@ func TestTranscriptSticksToBottom(t *testing.T) {
 		t.Errorf("the transcript did not start at the end")
 	}
 
-	// Appends while following keep the end in view.
-	tr.rows = append(tr.rows, turnRow("m40", "newest reply"))
+	// Appends while following keep the end in view: a fresh window with
+	// one more turn.
+	tr.SetRows(append(rows, turnRow("m40", "newest reply")))
 	tt.Frame()
 	if !tr.list.AtEnd() {
 		t.Errorf("an appended turn lost the end")
@@ -45,16 +47,18 @@ func TestTranscriptSticksToBottom(t *testing.T) {
 // frames shows whole after the next frame, and the list stays at the end.
 func TestTranscriptCoalescesAppendsPerFrame(t *testing.T) {
 	tr := newTranscript()
-	tr.rows = []TranscriptRow{{ID: "m0", Kind: TranscriptAssistant, Streaming: true}}
-	tr.setMore(false)
+	tr.SetRows([]TranscriptRow{{ID: "m0", Kind: TranscriptAssistant, Streaming: true}})
 	tt := newTranscriptTest(t, tr)
 	tt.Frame()
 
-	// Three deltas arrive before the next frame; the frame shows all of
+	// Three deltas arrive before the next frame; each lands in the
+	// projection's copy, and the frame the shell rebuilds shows all of
 	// them, once.
-	tr.rows[0].Text += "alpha "
-	tr.rows[0].Text += "beta "
-	tr.rows[0].Text += "gamma"
+	text := ""
+	for _, word := range []string{"alpha ", "beta ", "gamma"} {
+		text += word
+		tr.SetRows([]TranscriptRow{{ID: "m0", Kind: TranscriptAssistant, Text: text, Streaming: true}})
+	}
 	tt.Frame()
 
 	if got := tr.rows[0].Text; got != "alpha beta gamma" {
@@ -69,10 +73,11 @@ func TestTranscriptCoalescesAppendsPerFrame(t *testing.T) {
 // end and following resumes.
 func TestTranscriptJumpToLatest(t *testing.T) {
 	tr := newTranscript()
+	rows := make([]TranscriptRow, 0, 40)
 	for i := 0; i < 40; i++ {
-		tr.rows = append(tr.rows, turnRow(fmt.Sprint("m", i), "reply "+fmt.Sprint(i)))
+		rows = append(rows, turnRow(fmt.Sprint("m", i), "reply "+fmt.Sprint(i)))
 	}
-	tr.setMore(false)
+	tr.SetRows(rows)
 	tt := newTranscriptTest(t, tr)
 	tt.Frame()
 
@@ -92,9 +97,11 @@ func TestTranscriptJumpToLatest(t *testing.T) {
 // the turn that was in view in view.
 func TestTranscriptLoadEarlierAnchors(t *testing.T) {
 	tr := newTranscript()
+	rows := make([]TranscriptRow, 0, 40)
 	for i := 0; i < 40; i++ {
-		tr.rows = append(tr.rows, turnRow(fmt.Sprint("m", i), "reply "+fmt.Sprint(i)))
+		rows = append(rows, turnRow(fmt.Sprint("m", i), "reply "+fmt.Sprint(i)))
 	}
+	tr.SetRows(rows)
 	page := 0
 	tr.earlier = func() ([]TranscriptRow, bool) {
 		page++
@@ -152,14 +159,37 @@ func TestTranscriptEmptyState(t *testing.T) {
 	}
 }
 
+// A fresh projection window keeps the pages the user loaded earlier: the
+// live window replaces itself, the loaded history stays.
+func TestTranscriptFreshWindowKeepsLoadedPages(t *testing.T) {
+	tr := newTranscript()
+	tr.SetRows([]TranscriptRow{turnRow("m0", "live reply")})
+	tr.earlier = func() ([]TranscriptRow, bool) {
+		return []TranscriptRow{turnRow("old0", "older reply")}, false
+	}
+	tr.setMore(true)
+	tr.loadEarlier()
+	if got := len(tr.rows); got != 2 {
+		t.Fatalf("rows after load earlier = %d, want 2", got)
+	}
+	// The projection rebuilds: the loaded page stays in front.
+	tr.SetRows([]TranscriptRow{turnRow("m0", "live reply"), turnRow("m1", "newer reply")})
+	if got := len(tr.rows); got != 3 {
+		t.Fatalf("rows after a fresh window = %d, want 3", got)
+	}
+	if tr.rows[0].ID != "old0" || tr.rows[2].ID != "m1" {
+		t.Errorf("rows = %v %v %v", tr.rows[0].ID, tr.rows[1].ID, tr.rows[2].ID)
+	}
+}
+
 // A streaming row renders its live markdown and a finished row renders the
 // finished view of the same text.
 func TestTranscriptStreamingRowChrome(t *testing.T) {
 	tr := newTranscript()
-	tr.rows = []TranscriptRow{
+	tr.SetRows([]TranscriptRow{
 		{ID: "u0", Kind: TranscriptUser, Text: "hello", Mine: true, Label: "You"},
 		{ID: "m0", Kind: TranscriptAssistant, Text: "**hi**", Streaming: true, Label: "Artemis"},
-	}
+	})
 	tr.setMore(false)
 	tt := newTranscriptTest(t, tr)
 	tt.Frame()

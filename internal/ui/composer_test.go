@@ -20,6 +20,10 @@ type composerHarness struct {
 	agents   []AgentOption
 	models   []ModelOption
 	modelSet []string
+	// liveAgent is the session's running profile the picker reads.
+	liveAgent string
+	// canSend gates whether a send has somewhere to go.
+	canSend bool
 }
 
 type sentPrompt struct {
@@ -31,6 +35,8 @@ type sentPrompt struct {
 func newComposerHarness() *composerHarness {
 	h := &composerHarness{
 		c: newComposer(),
+		// A target exists by default; the no-target test turns it off.
+		canSend: true,
 		commands: []SlashCommand{
 			{ID: "review", Title: "Review the diff"},
 			{ID: "test", Title: "Run the tests"},
@@ -60,6 +66,8 @@ func newComposerHarness() *composerHarness {
 		Agents:     func() []AgentOption { return h.agents },
 		Models:     func() []ModelOption { return h.models },
 		ApplyModel: func(reference string) { h.modelSet = append(h.modelSet, reference) },
+		Agent:      func() string { return h.liveAgent },
+		CanSend:    func() bool { return h.canSend },
 	}
 	return h
 }
@@ -227,21 +235,48 @@ func TestComposerModelPicker(t *testing.T) {
 	}
 }
 
-// The agent picker lists the profiles and records the choice.
+// The agent picker lists the profiles and checks the session's running
+// one; the protocol carries no agent switch, so the session's profile is
+// the truth the picker shows.
 func TestComposerAgentPicker(t *testing.T) {
 	h := newComposerHarness()
+	h.liveAgent = "plan"
 	tt := h.tester(t)
 	tt.Frame()
 
-	if err := tt.Click("Agent: Build"); err != nil {
+	if err := tt.Click("Agent: Plan"); err != nil {
 		t.Fatalf("the agent picker is not clickable: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Plan"); err != nil {
-		t.Fatalf("choose the agent: %v", err)
+	if err := tt.ChooseMenuItem("Build"); err != nil {
+		t.Fatalf("the profiles are not listed: %v", err)
 	}
 	tt.Frame()
-	if h.c.agent != "plan" {
-		t.Fatalf("agent = %q, want plan", h.c.agent)
+	// The session's profile stays the truth; a choice has no outlet.
+	if got := h.c.agentDisplay(); got != "Plan" {
+		t.Fatalf("agent display = %q, want the session's Plan", got)
+	}
+}
+
+// A send with nowhere to go leaves the draft alone: nothing is dropped
+// silently and the buttons do not stick disabled.
+func TestComposerNoTargetKeepsDraft(t *testing.T) {
+	h := newComposerHarness()
+	h.canSend = false
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("a prompt for the next session")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(h.sent) != 0 {
+		t.Fatalf("a target-less send posted %+v", h.sent)
+	}
+	if got := h.c.draft; got != "a prompt for the next session" {
+		t.Fatalf("draft = %q, want it kept for the next session", got)
+	}
+	if send, ok := tt.AccessByRole(ui.RoleButton, "Send"); !ok || !send.Disabled {
+		t.Errorf("Send is not disabled without a target: %+v (found %v)", send, ok)
 	}
 }
 

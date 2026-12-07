@@ -232,35 +232,55 @@ func (m *ManagedServer) Start(ctx context.Context) error {
 	if err := m.tryAttach(ctx); err == nil {
 		return nil
 	}
-	// No healthy instance: clear a stale discovery file — a crashed child
-	// leaves one behind — and spawn.
-	_ = os.Remove(filepath.Join(m.cfg.StateDir, managedDiscoveryFile))
-
+	// No healthy instance: spawn. A stale discovery file — a crashed child
+	// leaves one behind — stays on disk: it is never trusted (the fresh
+	// child's own PID makes its file the one that counts), and deleting it
+	// could destroy a live instance's pointer.
 	m.done.Add(1)
 	go m.supervise()
 	return nil
 }
 
-// tryAttach attaches to a healthy instance the discovery file names. It
-// reports nil only when a live, healthy instance answers the probe.
+// attachProbeAttempts is how many times the attach path probes a
+// discovered instance before it counts as absent. A transient failure —
+// a slow endpoint, a TLS hiccup — must not write off a live server.
+const attachProbeAttempts = 3
+
+// attachProbeGap is the wait between the attach probes.
+const attachProbeGap = 200 * time.Millisecond
+
+// tryAttach attaches to a healthy instance the discovery file names. The
+// probe retries before the instance counts as absent; it reports nil only
+// when a live, healthy instance answers.
 func (m *ManagedServer) tryAttach(ctx context.Context) error {
 	d, err := readManagedDiscovery(m.cfg.StateDir)
 	if err != nil {
 		return err
 	}
-	if err := m.probe(ctx, d.Endpoint, d.Fingerprint); err != nil {
-		return fmt.Errorf("ui: the discovered instance is not healthy: %w", err)
+	var last error
+	for attempt := 0; attempt < attachProbeAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-m.after(attachProbeGap):
+			case <-m.stopSignal:
+				return errors.New("ui: attaching stopped")
+			}
+		}
+		last = m.probe(ctx, d.Endpoint, d.Fingerprint)
+		if last == nil {
+			m.mu.Lock()
+			m.state = ManagedAttached
+			m.stateErr = nil
+			m.endpoint = d.Endpoint
+			m.fingerprint = d.Fingerprint
+			m.pid = d.PID
+			m.spawned = false
+			m.notifyLocked()
+			m.mu.Unlock()
+			return nil
+		}
 	}
-	m.mu.Lock()
-	m.state = ManagedAttached
-	m.stateErr = nil
-	m.endpoint = d.Endpoint
-	m.fingerprint = d.Fingerprint
-	m.pid = d.PID
-	m.spawned = false
-	m.notifyLocked()
-	m.mu.Unlock()
-	return nil
+	return fmt.Errorf("ui: the discovered instance is not healthy: %w", last)
 }
 
 // launch spawns one child process and returns it with the channel its exit

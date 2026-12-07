@@ -22,7 +22,11 @@ const maxTranscriptRows = 500
 // the frame shows it once; markdown.Stream renders the arriving reply.
 type transcript struct {
 	list ui.ListState
-	rows []TranscriptRow
+	// rows is the composed view: the pages loaded earlier, then the
+	// projection's live window.
+	rows   []TranscriptRow
+	loaded []TranscriptRow
+	live   []TranscriptRow
 
 	// earlier supplies the next page of older rows and whether more may
 	// remain. Nil disables paging.
@@ -43,8 +47,28 @@ func newTranscript() *transcript {
 // setMore records whether earlier pages may exist.
 func (tr *transcript) setMore(more bool) { tr.more = more }
 
-// SetRows replaces the rows, keeping the list's keyed place.
-func (tr *transcript) SetRows(rows []TranscriptRow) { tr.rows = rows }
+// SetRows replaces the projection's live window, keeping the pages the
+// user loaded earlier and the list's keyed place.
+func (tr *transcript) SetRows(live []TranscriptRow) {
+	tr.live = live
+	tr.recompose()
+}
+
+// Reset clears the transcript: a session change carries nothing over.
+func (tr *transcript) Reset() {
+	tr.loaded = nil
+	tr.live = nil
+	tr.more = false
+	tr.recompose()
+}
+
+// recompose lays the loaded pages in front of the live window.
+func (tr *transcript) recompose() {
+	rows := make([]TranscriptRow, 0, len(tr.loaded)+len(tr.live))
+	rows = append(rows, tr.loaded...)
+	rows = append(rows, tr.live...)
+	tr.rows = rows
+}
 
 // AtEnd reports whether the transcript shows the newest turn.
 func (tr *transcript) AtEnd() bool { return tr.list.AtEnd() }
@@ -72,8 +96,9 @@ func (tr *transcript) loadEarlier() {
 	if len(older) > room {
 		older = older[len(older)-room:]
 	}
-	tr.rows = append(older, tr.rows...)
+	tr.loaded = append(older, tr.loaded...)
 	tr.more = more
+	tr.recompose()
 }
 
 // rowsInView copies the IDs of the rows the list currently shows.
