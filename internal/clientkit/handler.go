@@ -48,6 +48,13 @@ func NewHandlerTransport(handler http.Handler) *HandlerTransport {
 	}
 }
 
+// DialContext exposes the transport's in-process dial path for the routes
+// that upgrade past HTTP, as the PTY attach's WebSocket. The network and
+// address are ignored: the pipes carry the connection.
+func (t *HandlerTransport) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	return t.listener.dial(ctx)
+}
+
 // RoundTrip implements http.RoundTripper over the in-memory connection.
 func (t *HandlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req == nil {

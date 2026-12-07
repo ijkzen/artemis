@@ -303,12 +303,14 @@ func (s *ServerCore) runReplyPermission(ctx context.Context, session, request pr
 			settle.SavedRules = append(settle.SavedRules, reply.SavedRules...)
 		}
 		if state != nil {
+			s.markSelfResolvedLocked(session, string(request))
 			removePermission(&state.projection, request)
 		}
 	case isAPI(err, http.StatusConflict, "already_replied"):
 		settle.Outcome = ReplyAlreadyAnswered
 		settle.Winner = winnerFromDetails(err)
 		if state != nil {
+			s.markSelfResolvedLocked(session, string(request))
 			removePermission(&state.projection, request)
 		}
 	case isAPI(err, http.StatusConflict, "always_not_available"):
@@ -320,11 +322,13 @@ func (s *ServerCore) runReplyPermission(ctx context.Context, session, request pr
 	case isAPI(err, http.StatusNotFound, ""):
 		settle.Outcome = ReplyGone
 		if state != nil {
+			s.markSelfResolvedLocked(session, string(request))
 			removePermission(&state.projection, request)
 		}
 	case isAPI(err, http.StatusForbidden, "policy_denied"):
 		settle.Outcome = ReplyPolicyDenied
 		if state != nil {
+			s.markSelfResolvedLocked(session, string(request))
 			removePermission(&state.projection, request)
 		}
 	default:
@@ -398,17 +402,20 @@ func (s *ServerCore) runReplyQuestion(ctx context.Context, session, question pro
 	case err == nil:
 		settle.Outcome = ReplyApplied
 		if state != nil {
+			s.markSelfResolvedLocked(session, string(question))
 			removeQuestion(&state.projection, question)
 		}
 	case isAPI(err, http.StatusConflict, "already_replied"):
 		settle.Outcome = ReplyAlreadyAnswered
 		settle.Winner = winnerFromDetails(err)
 		if state != nil {
+			s.markSelfResolvedLocked(session, string(question))
 			removeQuestion(&state.projection, question)
 		}
 	case isAPI(err, http.StatusNotFound, ""):
 		settle.Outcome = ReplyGone
 		if state != nil {
+			s.markSelfResolvedLocked(session, string(question))
 			removeQuestion(&state.projection, question)
 		}
 	default:
@@ -463,6 +470,16 @@ func optString(value string) protocol.OptString {
 		return protocol.OptString{}
 	}
 	return protocol.NewOptString(value)
+}
+
+// markSelfResolvedLocked records that one of this client's own replies
+// settled the ask, so the reply event the server broadcasts for it never
+// reads as handled elsewhere. The caller holds the store lock.
+func (s *ServerCore) markSelfResolvedLocked(session protocol.ID, ask string) {
+	if s.selfResolved == nil {
+		s.selfResolved = map[string]struct{}{}
+	}
+	s.selfResolved[string(session)+":"+ask] = struct{}{}
 }
 
 // isAPI reports whether err is the server's API error with a status and, on

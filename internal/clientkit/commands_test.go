@@ -30,6 +30,7 @@ type cmdServer struct {
 	body         map[string]string
 	posts        map[string][]string
 	contentTypes map[string][]string
+	queries      map[string][]string
 }
 
 func newCmdServer() *cmdServer {
@@ -38,6 +39,7 @@ func newCmdServer() *cmdServer {
 		body:         map[string]string{},
 		posts:        map[string][]string{},
 		contentTypes: map[string][]string{},
+		queries:      map[string][]string{},
 	}
 }
 
@@ -93,6 +95,7 @@ func (f *cmdServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.posts[suffix] = append(f.posts[suffix], string(data))
 	f.contentTypes[suffix] = append(f.contentTypes[suffix], r.Header.Get("Content-Type"))
+	f.queries[suffix] = append(f.queries[suffix], r.URL.RawQuery)
 	status, ok := f.status[suffix]
 	body := f.body[suffix]
 	f.mu.Unlock()

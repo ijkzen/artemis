@@ -945,6 +945,19 @@ func encodeGetWorkspaceResponse(response *Workspace, w http.ResponseWriter, span
 	return nil
 }
 
+func encodeGetWorkspaceFileContentResponse(response *WorkspaceFileContent, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodeImportSessionsResponse(response *ImportResult, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(201)
@@ -1108,6 +1121,19 @@ func encodeListSessionsResponse(response *SessionList, w http.ResponseWriter, sp
 }
 
 func encodeListWorkspaceCommandsResponse(response *CommandList, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeListWorkspaceFilesResponse(response *WorkspaceFileList, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
 

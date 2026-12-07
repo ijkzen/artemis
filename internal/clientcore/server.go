@@ -33,6 +33,12 @@ type ServerCore struct {
 	replyLocks   map[string]struct{}
 	interrupting map[protocol.ID]struct{}
 	promptFlight map[protocol.ID]struct{}
+	// selfResolved names the asks one of this client's own replies
+	// resolved, by "session:ask" key. The reply event the server
+	// broadcasts for that reply reaches this client too; the projection's
+	// resolution record is for asks handled elsewhere, so the event for an
+	// ask this client settled records nothing.
+	selfResolved map[string]struct{}
 }
 
 // sessionState pairs a projection with the apply cursor the durable event
@@ -55,6 +61,7 @@ func newServerCore(core *Core, id string) *ServerCore {
 		replyLocks:   map[string]struct{}{},
 		interrupting: map[protocol.ID]struct{}{},
 		promptFlight: map[protocol.ID]struct{}{},
+		selfResolved: map[string]struct{}{},
 	}
 }
 

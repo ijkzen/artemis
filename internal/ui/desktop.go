@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -59,6 +60,11 @@ type DesktopConfig struct {
 	// ConfirmQuit asks the user before an exit that would interrupt work.
 	// Nil uses the app's dialog.
 	ConfirmQuit func() bool
+	// TerminalFactory builds one terminal renderer for an attached PTY
+	// socket. Nil uses MyGo's terminal renderer, falling back to the
+	// minimal VT grid when the native terminal library is unavailable;
+	// tests inject their own factory.
+	TerminalFactory func(conn io.ReadWriteCloser) (TerminalWidget, error)
 }
 
 // Desktop is the desktop client shell: one memory-only client core, the
@@ -95,6 +101,30 @@ type Desktop struct {
 	// rendered: a session change or a core revision bump replaces the rows.
 	shownSession  string
 	shownRevision uint64
+
+	// The sheet's state, all under mu: the shown ask's ID (empty when no
+	// ask waits), its memory-only input draft, the transient
+	// handled-elsewhere notice, and the asks this shell itself replied to —
+	// the marks that keep an own reply from reading as handled elsewhere.
+	// The draft is also touched by the sheet's own inputs, which run on the
+	// UI thread alone.
+	sheetAsk    string
+	sheetDraft  *sheetDraft
+	sheetNotice string
+	sheetSent   map[string]bool
+
+	// The right panel's Files tab state, and the revert banner's in-flight
+	// mark: one tree per workspace, dropped on a session or server change.
+	// The tree's own nodes are UI-thread state; mu guards the pointer swap.
+	filesPanel *panelFiles
+	revertBusy bool
+
+	// The terminal drawer's attached sessions, one list fetch per
+	// workspace, and a create in flight. The sessions' widgets are
+	// UI-thread state; mu guards the slice and the marks.
+	terminals        []*terminalSession
+	terminalsTried   map[string]bool
+	terminalCreating bool
 
 	// paging is the shell's side of the transcript's load-earlier paging,
 	// in rows of the open session's projection. The view builds and the
@@ -938,6 +968,8 @@ func (d *Desktop) selectSession(sessionID string) {
 	_ = server.SetFocus(clientcore.IDs(clientcore.ParseID(sessionID)))
 	d.composer.Reset()
 	d.transcript = newTranscript()
+	d.clearSheet()
+	d.clearPanel()
 	d.saveNavigation()
 }
 

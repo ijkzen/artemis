@@ -45,6 +45,34 @@ type SessionProjection struct {
 	// AlwaysUnavailable names the permission requests whose Always option
 	// is disabled: a required ask, or one the server refused Always for.
 	AlwaysUnavailable map[protocol.ID]struct{}
+	// Resolved names the asks a resolution event ended while this client
+	// only watched them — a reply from another client, or a cancellation —
+	// so the sheet that was showing the ask can say who handled it. A reply
+	// this client itself posted never records here: its own result carries
+	// the winner. Memory-only like the asks it follows.
+	Resolved map[protocol.ID]ResolvedAsk
+}
+
+// ResolvedAsk is what a resolution event said about one pending ask this
+// client was only watching. A reply carries its decision or the winning
+// answer; a cancellation carries its reason.
+type ResolvedAsk struct {
+	// Decision is a permission reply's `once`, `always`, or `reject`, empty
+	// for a question.
+	Decision string
+	// Answered is a question reply's winning answer, empty when the reply
+	// was a skip or a permission reply.
+	Answered string
+	// Dismissed marks an explicitly skipped question.
+	Dismissed bool
+	// Cancelled marks an ask the server ended without a reply.
+	Cancelled bool
+	// Reason is a cancellation's reason.
+	Reason string
+	// Actor names the principal that replied.
+	Actor string
+	// ClientID names the answering client, when the reply carried one.
+	ClientID string
 }
 
 // copyProjection deep-copies a projection so a reader never aliases the
@@ -91,6 +119,12 @@ func copyProjection(in *SessionProjection) SessionProjection {
 		out.AlwaysUnavailable = make(map[protocol.ID]struct{}, len(in.AlwaysUnavailable))
 		for id := range in.AlwaysUnavailable {
 			out.AlwaysUnavailable[id] = struct{}{}
+		}
+	}
+	if in.Resolved != nil {
+		out.Resolved = make(map[protocol.ID]ResolvedAsk, len(in.Resolved))
+		for id, resolved := range in.Resolved {
+			out.Resolved[id] = resolved
 		}
 	}
 	return out

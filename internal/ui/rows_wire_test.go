@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -35,11 +39,22 @@ type wireServer struct {
 	mu           sync.Mutex
 	sync         map[string]string
 	permissions  map[string]string
+	questions    map[string]string
+	replies      map[string]string
+	files        map[string]string
+	contents     map[string]string
+	ptys         map[string]string
+	ptyReplay    string
+	ptyCloses    bool
+	live         chan string
+	ptyAttaches  int
+	ptyInput     []string
 	summaries    string
 	logs         map[string]map[chan string]struct{}
 	feeds        map[chan string]struct{}
 	posts        map[string][]string
 	gets         map[string]int
+	deletes      map[string]int
 	models       string
 	commands     map[string]string
 	failCommands bool
@@ -50,12 +65,72 @@ func newWireServer() *wireServer {
 	return &wireServer{
 		sync:        map[string]string{},
 		permissions: map[string]string{},
+		questions:   map[string]string{},
+		replies:     map[string]string{},
+		files:       map[string]string{},
+		contents:    map[string]string{},
+		ptys:        map[string]string{},
+		live:        make(chan string, 8),
 		logs:        map[string]map[chan string]struct{}{},
 		feeds:       map[chan string]struct{}{},
 		posts:       map[string][]string{},
 		gets:        map[string]int{},
+		deletes:     map[string]int{},
 		commands:    map[string]string{},
 	}
+}
+
+// setFiles scripts one directory listing by the path parameter, "" the root.
+func (f *wireServer) setFiles(pathParam, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.files[pathParam] = body
+}
+
+// setFileContent scripts one page of a file's content by its path and the
+// cursor that follows, "" the first page.
+func (f *wireServer) setFileContent(pathParam, cursor, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.contents[pathParam+"\x00"+cursor] = body
+}
+
+// setPTYs scripts one workspace's PTY list.
+func (f *wireServer) setPTYs(body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ptys[wireWorkspace] = body
+}
+
+// setPTYReplay scripts the replay the attach socket sends, and whether it
+// closes with 1000 right after.
+func (f *wireServer) setPTYReplay(replay string, closes bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ptyReplay = replay
+	f.ptyCloses = closes
+}
+
+// pushLive sends one live output frame through the attached socket.
+func (f *wireServer) pushLive(frame string) {
+	f.mu.Lock()
+	live := f.live
+	f.mu.Unlock()
+	live <- frame
+}
+
+// ptyAttachCount reports how many attach tickets were redeemed.
+func (f *wireServer) ptyAttachCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ptyAttaches
+}
+
+// ptyInputs returns the input frames the attached socket received.
+func (f *wireServer) ptyInputs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ptyInput...)
 }
 
 // setSync scripts one session's sync read.
@@ -97,6 +172,13 @@ func (f *wireServer) setCommands(workspace, body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.commands[workspace] = body
+}
+
+// deleteHits reports how many DELETEs reached a path suffix.
+func (f *wireServer) deleteHits(suffix string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.deletes[suffix]
 }
 
 // getHits reports how many GETs reached a path.
@@ -224,6 +306,80 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			body = `{"requests":[]}`
 		}
 		writeRawJSON(w, http.StatusOK, body)
+	case strings.HasSuffix(r.URL.Path, "/questions"):
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/questions")
+		f.mu.Lock()
+		body := f.questions[id]
+		f.mu.Unlock()
+		if body == "" {
+			body = `{"questions":[]}`
+		}
+		writeRawJSON(w, http.StatusOK, body)
+	case strings.HasSuffix(r.URL.Path, "/reply"):
+		// A permission or question reply: scripted by full path, else an
+		// applied reply naming the ask the path carried.
+		f.mu.Lock()
+		body, ok := f.replies[r.URL.Path]
+		f.mu.Unlock()
+		if !ok {
+			body = replyBody(r.URL.Path)
+		}
+		writeRawJSON(w, http.StatusOK, body)
+	case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/revert"):
+		f.mu.Lock()
+		f.deletes[pathSuffixOf(r.URL.Path)]++
+		f.mu.Unlock()
+		writeRawJSON(w, http.StatusNoContent, "")
+	case strings.HasSuffix(r.URL.Path, "/revert/commit"):
+		writeRawJSON(w, http.StatusNoContent, "")
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/ptys"):
+		// CreatePTY: the stored PTY.
+		writeRawJSON(w, http.StatusCreated, fmt.Sprintf(
+			`{"id":"pty_0192f3a0-7b1c-7d2e-8f3a-123456789abc","workspaceID":%q,`+
+				`"title":"zsh","shell":"/bin/zsh","workdir":"/repo","status":"running",`+
+				`"cols":80,"rows":24,"created":5}`, wireWorkspace))
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/ptys"):
+		f.mu.Lock()
+		body := f.ptys[wireWorkspace]
+		f.mu.Unlock()
+		if body == "" {
+			body = `{"items":[]}`
+		}
+		writeRawJSON(w, http.StatusOK, body)
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/attach"):
+		// AttachPTY: a single-use ticket.
+		f.mu.Lock()
+		f.ptyAttaches++
+		token := fmt.Sprintf("t%d", f.ptyAttaches)
+		f.mu.Unlock()
+		writeRawJSON(w, http.StatusOK, fmt.Sprintf(
+			`{"token":%q,"expiresAt":60000,"wsPath":"/api/v1/ptys/attach?token=%s"}`, token, token))
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/resize"):
+		writeRawJSON(w, http.StatusNoContent, "")
+	case r.URL.Path == "/api/v1/ptys/attach":
+		f.servePTYAttach(w, r)
+	case strings.HasSuffix(r.URL.Path, "/files/content"):
+		query := r.URL.Query()
+		f.mu.Lock()
+		body, ok := f.contents[query.Get("path")+"\x00"+query.Get("cursor")]
+		f.mu.Unlock()
+		if !ok {
+			writeRawJSON(w, http.StatusOK, `{"path":"`+query.Get("path")+`","size":0,"text":""}`)
+			return
+		}
+		writeRawJSON(w, http.StatusOK, body)
+	case strings.HasSuffix(r.URL.Path, "/files"):
+
+		query := r.URL.Query()
+		f.mu.Lock()
+		body, ok := f.files[query.Get("path")]
+		f.mu.Unlock()
+
+		if !ok {
+			writeRawJSON(w, http.StatusOK, `{"items":[]}`)
+			return
+		}
+		writeRawJSON(w, http.StatusOK, body)
 	case strings.HasSuffix(r.URL.Path, "/log"):
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/log")
 		f.mu.Lock()
@@ -291,6 +447,21 @@ func pathSuffixOf(path string) string {
 		return path[i:]
 	}
 	return path
+}
+
+// replyBody builds the applied reply for one reply path: a permission
+// reply for a permission ask, a question reply for a question ask. The
+// generated reply types decode strictly, so the shape is complete.
+func replyBody(path string) string {
+	parts := strings.Split(path, "/")
+	if len(parts) >= 7 {
+		session, kind, ask := parts[4], parts[5], parts[6]
+		if kind == "questions" {
+			return fmt.Sprintf(`{"questionID":%q,"sessionID":%q,"answers":[],"dismissed":false,"actor":"local","at":11}`, ask, session)
+		}
+		return fmt.Sprintf(`{"requestID":%q,"sessionID":%q,"decision":"once","actor":"local","at":11}`, ask, session)
+	}
+	return `{"actor":"local","at":11}`
 }
 
 // sseFrame encodes one envelope as a data line. The envelope is raw JSON so
@@ -702,3 +873,163 @@ func TestSessionTitleAndPending(t *testing.T) {
 }
 
 var _ = context.Background
+
+// servePTYAttach upgrades the attach route, replays the scripted ring plus
+// one cursor frame, streams pushed live frames, and records the client's
+// input frames until a side closes.
+func (f *wireServer) servePTYAttach(w http.ResponseWriter, r *http.Request) {
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "hijack unavailable", http.StatusInternalServerError)
+		return
+	}
+	conn, rw, err := hijacker.Hijack()
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	key := r.Header.Get("Sec-WebSocket-Key")
+	digest := sha1.Sum([]byte(key + wsGUIDSuffix))
+	_, _ = fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\n"+
+		"Upgrade: websocket\r\nConnection: Upgrade\r\n"+
+		"Sec-WebSocket-Accept: %s\r\n\r\n", base64.StdEncoding.EncodeToString(digest[:]))
+	_ = rw.Flush()
+
+	out := bufio.NewWriter(conn)
+	f.mu.Lock()
+	replay := f.ptyReplay
+	// Only the first attach closes right away, so a reattach keeps its
+	// socket open and the drawer shows the restored state.
+	closes := f.ptyCloses && f.ptyAttaches <= 1
+	f.mu.Unlock()
+	if replay != "" {
+		_ = wsWriteFrame(out, 0x1, []byte(replay))
+	}
+	_ = wsWriteFrame(out, 0x1, []byte{0})
+	if closes {
+		var payload [2]byte
+		binary.BigEndian.PutUint16(payload[:], 1000)
+		_ = wsWriteFrame(out, 0x8, payload[:])
+		return
+	}
+	// The relay: client frames in, pushed live frames out, either order.
+	reader := bufio.NewReader(conn)
+	live := make(chan string)
+	f.mu.Lock()
+	fakeLive := f.live
+	f.mu.Unlock()
+	pumpDone := make(chan struct{})
+	go func() {
+		defer close(pumpDone)
+		for frame := range fakeLive {
+			live <- frame
+		}
+	}()
+	go func() {
+		<-pumpDone
+		// Unblock the socket read when the test's live channel closes.
+		_ = conn.Close()
+	}()
+	clientFrames := make(chan clientFrame, 4)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		for {
+			opcode, payload, err := wsReadFrame(reader)
+			if err != nil {
+				return
+			}
+			clientFrames <- clientFrame{opcode: opcode, payload: payload}
+		}
+	}()
+	for {
+		select {
+		case frame := <-live:
+			if err := wsWriteFrame(out, 0x1, []byte(frame)); err != nil {
+				return
+			}
+		case frame := <-clientFrames:
+			switch frame.opcode {
+			case 0x8:
+				return
+			case 0x9:
+				_ = wsWriteFrame(out, 0xA, frame.payload)
+			case 0x1, 0x2:
+				f.mu.Lock()
+				f.ptyInput = append(f.ptyInput, string(frame.payload))
+				f.mu.Unlock()
+			}
+		}
+	}
+}
+
+// clientFrame is one frame the attached client sent.
+type clientFrame struct {
+	opcode  byte
+	payload []byte
+}
+
+// wsGUIDSuffix is the RFC 6455 accept-key suffix.
+const wsGUIDSuffix = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+// wsWriteFrame writes one unmasked server frame.
+func wsWriteFrame(w *bufio.Writer, opcode byte, payload []byte) error {
+	var header [10]byte
+	header[0] = 0x80 | opcode
+	n := 2
+	switch length := len(payload); {
+	case length < 126:
+		header[1] = byte(length)
+	case length <= 65535:
+		header[1] = 126
+		binary.BigEndian.PutUint16(header[2:], uint16(length))
+		n = 4
+	default:
+		header[1] = 127
+		binary.BigEndian.PutUint64(header[2:], uint64(length))
+		n = 10
+	}
+	if _, err := w.Write(header[:n]); err != nil {
+		return err
+	}
+	if _, err := w.Write(payload); err != nil {
+		return err
+	}
+	return w.Flush()
+}
+
+// wsReadFrame reads one masked client frame.
+func wsReadFrame(r *bufio.Reader) (byte, []byte, error) {
+	var header [2]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return 0, nil, err
+	}
+	opcode := header[0] & 0x0f
+	length := int64(header[1] & 0x7f)
+	switch length {
+	case 126:
+		var extended [2]byte
+		if _, err := io.ReadFull(r, extended[:]); err != nil {
+			return 0, nil, err
+		}
+		length = int64(binary.BigEndian.Uint16(extended[:]))
+	case 127:
+		var extended [8]byte
+		if _, err := io.ReadFull(r, extended[:]); err != nil {
+			return 0, nil, err
+		}
+		length = int64(binary.BigEndian.Uint64(extended[:]))
+	}
+	var mask [4]byte
+	if _, err := io.ReadFull(r, mask[:]); err != nil {
+		return 0, nil, err
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return 0, nil, err
+	}
+	for i := range payload {
+		payload[i] ^= mask[i%4]
+	}
+	return opcode, payload, nil
+}

@@ -11408,6 +11408,240 @@ func (s *WorkspaceAdditional) init() WorkspaceAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/WorkspaceFileContent
+type WorkspaceFileContent struct {
+	// The canonical path inside the workspace root that was read.
+	Path string `json:"path"`
+	// The file's size in bytes.
+	Size int64 `json:"size"`
+	// The page's UTF-8 text; invalid bytes become U+FFFD.
+	Text string `json:"text"`
+	// The byte offset the next page continues at. Absent at the end of the file.
+	NextCursor      OptString `json:"nextCursor"`
+	AdditionalProps WorkspaceFileContentAdditional
+}
+
+// GetPath returns the value of Path.
+func (s *WorkspaceFileContent) GetPath() string {
+	return s.Path
+}
+
+// GetSize returns the value of Size.
+func (s *WorkspaceFileContent) GetSize() int64 {
+	return s.Size
+}
+
+// GetText returns the value of Text.
+func (s *WorkspaceFileContent) GetText() string {
+	return s.Text
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *WorkspaceFileContent) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *WorkspaceFileContent) GetAdditionalProps() WorkspaceFileContentAdditional {
+	return s.AdditionalProps
+}
+
+// SetPath sets the value of Path.
+func (s *WorkspaceFileContent) SetPath(val string) {
+	s.Path = val
+}
+
+// SetSize sets the value of Size.
+func (s *WorkspaceFileContent) SetSize(val int64) {
+	s.Size = val
+}
+
+// SetText sets the value of Text.
+func (s *WorkspaceFileContent) SetText(val string) {
+	s.Text = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *WorkspaceFileContent) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *WorkspaceFileContent) SetAdditionalProps(val WorkspaceFileContentAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorkspaceFileContentAdditional map[string]jx.Raw
+
+func (s *WorkspaceFileContentAdditional) init() WorkspaceFileContentAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/WorkspaceFileEntry
+type WorkspaceFileEntry struct {
+	// The entry's name inside its directory.
+	Name string `json:"name"`
+	// The entry's type — `directory`, `file`, or `link`. A link is listed but never followed.
+	Kind WorkspaceFileEntryKind `json:"kind"`
+	// The entry's own size in bytes; a directory's size is filesystem metadata.
+	Size            int64 `json:"size"`
+	AdditionalProps WorkspaceFileEntryAdditional
+}
+
+// GetName returns the value of Name.
+func (s *WorkspaceFileEntry) GetName() string {
+	return s.Name
+}
+
+// GetKind returns the value of Kind.
+func (s *WorkspaceFileEntry) GetKind() WorkspaceFileEntryKind {
+	return s.Kind
+}
+
+// GetSize returns the value of Size.
+func (s *WorkspaceFileEntry) GetSize() int64 {
+	return s.Size
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *WorkspaceFileEntry) GetAdditionalProps() WorkspaceFileEntryAdditional {
+	return s.AdditionalProps
+}
+
+// SetName sets the value of Name.
+func (s *WorkspaceFileEntry) SetName(val string) {
+	s.Name = val
+}
+
+// SetKind sets the value of Kind.
+func (s *WorkspaceFileEntry) SetKind(val WorkspaceFileEntryKind) {
+	s.Kind = val
+}
+
+// SetSize sets the value of Size.
+func (s *WorkspaceFileEntry) SetSize(val int64) {
+	s.Size = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *WorkspaceFileEntry) SetAdditionalProps(val WorkspaceFileEntryAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorkspaceFileEntryAdditional map[string]jx.Raw
+
+func (s *WorkspaceFileEntryAdditional) init() WorkspaceFileEntryAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The entry's type — `directory`, `file`, or `link`. A link is listed but never followed.
+type WorkspaceFileEntryKind string
+
+const (
+	WorkspaceFileEntryKindDirectory WorkspaceFileEntryKind = "directory"
+	WorkspaceFileEntryKindFile      WorkspaceFileEntryKind = "file"
+	WorkspaceFileEntryKindLink      WorkspaceFileEntryKind = "link"
+)
+
+// AllValues returns all WorkspaceFileEntryKind values.
+func (WorkspaceFileEntryKind) AllValues() []WorkspaceFileEntryKind {
+	return []WorkspaceFileEntryKind{
+		WorkspaceFileEntryKindDirectory,
+		WorkspaceFileEntryKindFile,
+		WorkspaceFileEntryKindLink,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s WorkspaceFileEntryKind) MarshalText() ([]byte, error) {
+	switch s {
+	case WorkspaceFileEntryKindDirectory:
+		return []byte(s), nil
+	case WorkspaceFileEntryKindFile:
+		return []byte(s), nil
+	case WorkspaceFileEntryKindLink:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *WorkspaceFileEntryKind) UnmarshalText(data []byte) error {
+	switch WorkspaceFileEntryKind(data) {
+	case WorkspaceFileEntryKindDirectory:
+		*s = WorkspaceFileEntryKindDirectory
+		return nil
+	case WorkspaceFileEntryKindFile:
+		*s = WorkspaceFileEntryKindFile
+		return nil
+	case WorkspaceFileEntryKindLink:
+		*s = WorkspaceFileEntryKindLink
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/WorkspaceFileList
+type WorkspaceFileList struct {
+	Items []WorkspaceFileEntry `json:"items"`
+	// Opaque cursor for the next page. Absent when this is the last page.
+	NextCursor      OptString `json:"nextCursor"`
+	AdditionalProps WorkspaceFileListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *WorkspaceFileList) GetItems() []WorkspaceFileEntry {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *WorkspaceFileList) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *WorkspaceFileList) GetAdditionalProps() WorkspaceFileListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *WorkspaceFileList) SetItems(val []WorkspaceFileEntry) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *WorkspaceFileList) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *WorkspaceFileList) SetAdditionalProps(val WorkspaceFileListAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorkspaceFileListAdditional map[string]jx.Raw
+
+func (s *WorkspaceFileListAdditional) init() WorkspaceFileListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/WorkspaceList
 type WorkspaceList struct {
 	Items []Workspace `json:"items"`

@@ -26,6 +26,9 @@ const (
 func (d *Desktop) view(c *ui.Context) {
 	c.SetTheme(ThemeFor(c.Theme().Dark).WithPreferences(c.Preferences()))
 	d.syncSessionView()
+	d.syncSheet()
+	d.syncPanel()
+	d.syncDrawer()
 	t := c.Theme()
 	ui.Row(c).Fill().Background(t.Background).Children(func() {
 		d.rail(c)
@@ -41,6 +44,7 @@ func (d *Desktop) view(c *ui.Context) {
 					} else {
 						d.transcript.view(c)
 					}
+					d.sheetNoticeView(c)
 					d.pendingChip(c)
 					d.composerView(c)
 					if d.terminalOpen {
@@ -53,6 +57,7 @@ func (d *Desktop) view(c *ui.Context) {
 			})
 		})
 	})
+	d.sheetOverlay(c)
 }
 
 // syncSessionView mirrors the open session's projection into the
@@ -553,6 +558,36 @@ func (d *Desktop) header(c *ui.Context) {
 		})
 }
 
+// sheetNoticeView is the transient notice a watched resolution or a lost
+// race leaves: the sheet that was showing the ask says who handled it, and
+// the user dismisses the notice.
+func (d *Desktop) sheetNoticeView(c *ui.Context) {
+	d.mu.Lock()
+	notice := d.sheetNotice
+	d.mu.Unlock()
+	if notice == "" {
+		return
+	}
+	t := c.Theme()
+	ui.Row(c.Key("sheet-notice")).Gap(6).AlignItems(ui.Center).Justify(ui.Center).
+		Padding(4, 0).Children(func() {
+		pill := ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 10).
+			Background(t.Surface).Radius(10).
+			Role(ui.RoleStatus).Label(notice)
+		pill.Children(func() {
+			ui.Icon(c, icons.Bell).FontSize(14)
+			ui.Text(c, notice).FontSize(12)
+			if ui.Button(c, "").Label("Dismiss the notice").Children(func() {
+				ui.Icon(c, icons.Close).FontSize(12)
+			}).Clicked() {
+				d.mu.Lock()
+				d.sheetNotice = ""
+				d.mu.Unlock()
+			}
+		})
+	})
+}
+
 // pendingChip shows the pending asks while anything is pending: approvals
 // and questions, the same counts the sidebar badge and the tray mirror.
 func (d *Desktop) pendingChip(c *ui.Context) {
@@ -621,33 +656,6 @@ func (d *Desktop) composerView(c *ui.Context) {
 	d.composer.view(c)
 }
 
-// terminalDrawer is the terminal area at the bottom of the content column.
-// The PTY attach and the terminal renderer arrive with the sheets and
-// drawer ticket; the drawer itself is part of the one-window layout.
-func (d *Desktop) terminalDrawer(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c.Key("terminal-drawer")).Height(terminalHeight).Gap(6).Padding(8, 12).
-		Label("Terminal drawer").
-		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
-		Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icons.Terminal)
-				ui.Text(c, "Terminal").Bold()
-				ui.Spacer(c)
-				if ui.Button(c, "").Label("Close terminal").Children(func() {
-					ui.Icon(c, icons.Close)
-				}).Clicked() {
-					d.terminalOpen = false
-				}
-			})
-			ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).
-				Children(func() {
-					ui.Text(c, "No terminal attached").
-						TextColor(t.TextMuted)
-				})
-		})
-}
-
 // rightPanel is the read-only context panel: Files, Changes, and the todo
 // projection.
 func (d *Desktop) rightPanel(c *ui.Context) {
@@ -667,9 +675,9 @@ func (d *Desktop) rightPanel(c *ui.Context) {
 			})
 			switch d.rightTab {
 			case 0:
-				ui.Text(c, "No files loaded").TextColor(t.TextMuted)
+				d.filesView(c)
 			case 1:
-				ui.Text(c, "No changes").TextColor(t.TextMuted)
+				d.changesView(c)
 			case 2:
 				d.todoList(c)
 			}
@@ -687,9 +695,25 @@ func (d *Desktop) todoList(c *ui.Context) {
 	for _, todo := range proj.Todos {
 		todo := todo
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Width(8).Height(8).Radius(4).
+				Background(todoStatusColor(t, string(todo.Status)))
 			ui.Text(c, todo.Content).Grow(1)
+			ui.Text(c, string(todo.Status)).TextColor(t.TextMuted).FontSize(11)
 		})
 	}
+}
+
+// todoStatusColor maps a todo's status to its dot.
+func todoStatusColor(t *ui.Theme, status string) ui.Color {
+	switch status {
+	case "in-progress":
+		return t.Accent
+	case "completed":
+		return t.Success
+	case "cancelled":
+		return t.TextMuted
+	}
+	return t.Warning
 }
 
 // selectServer makes a rail entry the active server.
@@ -699,6 +723,9 @@ func (d *Desktop) selectServer(serverID string) {
 	d.mu.Unlock()
 	d.composer.Reset()
 	d.transcript = newTranscript()
+	d.clearSheet()
+	d.clearPanel()
+	d.clearTerminals()
 	d.saveNavigation()
 }
 

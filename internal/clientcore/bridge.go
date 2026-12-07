@@ -24,6 +24,18 @@ const (
 // UI layers name it through clientcore.
 type InboxDelivery = protocol.InboxDelivery
 
+// Decision is the protocol's permission decision, re-exported so the UI
+// layers name it through clientcore.
+type Decision = protocol.PermissionDecision
+
+// Decision kinds name how a pending approval is answered. Zero is not a
+// decision: ReplyPermission refuses it.
+const (
+	DecisionOnce   = protocol.PermissionDecisionOnce
+	DecisionAlways = protocol.PermissionDecisionAlways
+	DecisionReject = protocol.PermissionDecisionReject
+)
+
 // AttachmentRef is the protocol's attachment reference, re-exported so the
 // UI layers name it through clientcore.
 type AttachmentRef = protocol.AttachmentRef
@@ -37,6 +49,24 @@ type (
 	ToolContent = protocol.ToolContent
 	// MessageReasoning is one recorded reasoning artifact's display text.
 	MessageReasoning = protocol.MessageReasoning
+	// PermissionRequest is one pending approval.
+	PermissionRequest = protocol.PermissionRequest
+	// PermissionResource is one resource an approval asks about.
+	PermissionResource = protocol.PermissionResource
+	// Question is one pending question set.
+	Question = protocol.Question
+	// QuestionPrompt is one prompt of a question set.
+	QuestionPrompt = protocol.QuestionPrompt
+	// TodoItem is one item of the session todo list.
+	TodoItem = protocol.TodoItem
+	// WorkspaceFileList is one page of a directory listing.
+	WorkspaceFileList = protocol.WorkspaceFileList
+	// WorkspaceFileContent is one page of a file's text.
+	WorkspaceFileContent = protocol.WorkspaceFileContent
+	// Revert is the staged revert with its file plan and diff.
+	Revert = protocol.Revert
+	// PTYList is one page of a workspace's PTYs.
+	PTYList = protocol.PTYList
 )
 
 // Delivery kinds name how a prompt enters the inbox: steer is consumed at

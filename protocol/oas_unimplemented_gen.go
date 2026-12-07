@@ -510,6 +510,18 @@ func (UnimplementedHandler) GetWorkspace(ctx context.Context, params GetWorkspac
 	return r, ht.ErrNotImplemented
 }
 
+// GetWorkspaceFileContent implements getWorkspaceFileContent operation.
+//
+// Reads one file inside the workspace root as UTF-8 text, byte-paged for the read-only file viewer:
+// invalid bytes become U+FFFD, and `nextCursor` names the byte offset the next page continues at. The
+// default page is 64 KiB, the maximum 1 MiB. Errors: `404 workspace_not_found`, `404 file_not_found`,
+// `400 invalid_path` when the path leaves the root or names a directory.
+//
+// GET /api/v1/workspaces/{id}/files/content
+func (UnimplementedHandler) GetWorkspaceFileContent(ctx context.Context, params GetWorkspaceFileContentParams) (r *WorkspaceFileContent, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ImportSessions implements importSessions operation.
 //
 // Imports a zip archive produced by session export into an explicit workspace. The server validates
@@ -667,6 +679,19 @@ func (UnimplementedHandler) ListSessions(ctx context.Context, params ListSession
 //
 // GET /api/v1/workspaces/{id}/commands
 func (UnimplementedHandler) ListWorkspaceCommands(ctx context.Context, params ListWorkspaceCommandsParams) (r *CommandList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// ListWorkspaceFiles implements listWorkspaceFiles operation.
+//
+// Lists one directory inside the workspace root for the read-only workspace file tree: directories
+// first, then files, each name-sorted, with symlinks listed but never followed. `path` names the
+// directory inside the root, `/`-separated; the root itself is `.` or absent. Errors:
+// `404 workspace_not_found`, `400 invalid_path` when the path leaves the root or is not a directory
+// inside it.
+//
+// GET /api/v1/workspaces/{id}/files
+func (UnimplementedHandler) ListWorkspaceFiles(ctx context.Context, params ListWorkspaceFilesParams) (r *WorkspaceFileList, _ error) {
 	return r, ht.ErrNotImplemented
 }
 

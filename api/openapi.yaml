@@ -247,6 +247,80 @@ paths:
           description: The workspace is deleted.
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/files:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: listWorkspaceFiles
+      summary: List one directory of a workspace
+      description: |
+        Lists one directory inside the workspace root for the read-only
+        workspace file tree: directories first, then files, each name-sorted,
+        with symlinks listed but never followed. `path` names the directory
+        inside the root, `/`-separated; the root itself is `.` or absent.
+        Errors: `404 workspace_not_found`, `400 invalid_path` when the path
+        leaves the root or is not a directory inside it.
+      parameters:
+        - name: path
+          in: query
+          description: The directory to list, inside the workspace root. Default `.`.
+          schema:
+            type: string
+            maxLength: 4096
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: One page of entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceFileList"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/files/content:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: getWorkspaceFileContent
+      summary: Read file text from a workspace, paged
+      description: |
+        Reads one file inside the workspace root as UTF-8 text, byte-paged
+        for the read-only file viewer: invalid bytes become U+FFFD, and
+        `nextCursor` names the byte offset the next page continues at. The
+        default page is 64 KiB, the maximum 1 MiB. Errors: `404
+        workspace_not_found`, `404 file_not_found`, `400 invalid_path` when
+        the path leaves the root or names a directory.
+      parameters:
+        - name: path
+          in: query
+          required: true
+          description: The file to read, inside the workspace root, `/`-separated.
+          schema:
+            type: string
+            maxLength: 4096
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Page size in bytes.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1048576
+            default: 65536
+      responses:
+        "200":
+          description: One page of the file's text.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceFileContent"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/worktrees:
     get:
       operationId: listWorktrees
@@ -2437,6 +2511,64 @@ components:
         nextCursor:
           type: string
           description: Opaque cursor for the next page. Absent when this is the last page.
+    WorkspaceFileEntry:
+      type: object
+      additionalProperties: true
+      required:
+        - name
+        - kind
+        - size
+      properties:
+        name:
+          type: string
+          description: The entry's name inside its directory.
+        kind:
+          type: string
+          description: >
+            The entry's type — `directory`, `file`, or `link`. A link is
+            listed but never followed.
+          enum:
+            - directory
+            - file
+            - link
+        size:
+          type: integer
+          description: The entry's own size in bytes; a directory's size is filesystem metadata.
+          format: int64
+    WorkspaceFileList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkspaceFileEntry"
+        nextCursor:
+          type: string
+          description: Opaque cursor for the next page. Absent when this is the last page.
+    WorkspaceFileContent:
+      type: object
+      additionalProperties: true
+      required:
+        - path
+        - size
+        - text
+      properties:
+        path:
+          type: string
+          description: The canonical path inside the workspace root that was read.
+        size:
+          type: integer
+          description: The file's size in bytes.
+          format: int64
+        text:
+          type: string
+          description: The page's UTF-8 text; invalid bytes become U+FFFD.
+        nextCursor:
+          type: string
+          description: The byte offset the next page continues at. Absent at the end of the file.
     Session:
       type: object
       additionalProperties: true

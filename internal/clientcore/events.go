@@ -2,6 +2,7 @@ package clientcore
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/go-faster/jx"
 
@@ -192,9 +193,13 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		sp.upsertQuestion(wireQuestion(payload.Question))
 		s.reconcileApprovalIntentLocked(session)
 	case *protocol.QuestionRepliedData:
+		if !s.selfSettledLocked(session, payload.QuestionID) {
+			sp.recordQuestionResolution(payload)
+		}
 		removeQuestion(sp, protocol.ID(payload.QuestionID))
 		s.reconcileApprovalIntentLocked(session)
 	case *protocol.QuestionCancelledData:
+		sp.recordCancellation(protocol.ID(payload.QuestionID), payload.Reason)
 		removeQuestion(sp, protocol.ID(payload.QuestionID))
 		s.reconcileApprovalIntentLocked(session)
 	case *protocol.PermissionAskedData:
@@ -205,9 +210,13 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		}
 		s.reconcileApprovalIntentLocked(session)
 	case *protocol.PermissionRepliedData:
+		if !s.selfSettledLocked(session, payload.RequestID) {
+			sp.recordPermissionResolution(payload)
+		}
 		removePermission(sp, protocol.ID(payload.RequestID))
 		s.reconcileApprovalIntentLocked(session)
 	case *protocol.PermissionCancelledData:
+		sp.recordCancellation(protocol.ID(payload.RequestID), payload.Reason)
 		removePermission(sp, protocol.ID(payload.RequestID))
 		s.reconcileApprovalIntentLocked(session)
 	case *protocol.TodoUpdatedData:
@@ -493,6 +502,70 @@ func removeQuestion(sp *SessionProjection, id protocol.ID) {
 		}
 	}
 	sp.Questions = kept
+}
+
+// recordQuestionResolution remembers a question a reply event resolved,
+// unless this client's own reply is in flight for it: the reply's own result
+// carries the winner then, and a watched resolution says "handled elsewhere".
+func (sp *SessionProjection) recordQuestionResolution(payload *protocol.QuestionRepliedData) {
+	id := protocol.ID(payload.QuestionID)
+	if _, ours := sp.ReplyingRequests[id]; ours {
+		return
+	}
+	resolved := ResolvedAsk{Actor: payload.Actor, ClientID: payload.ClientID}
+	if payload.Dismissed {
+		resolved.Dismissed = true
+	} else if len(payload.Answers) > 0 {
+		resolved.Answered = strings.Join(nonEmpty(payload.Answers[0]), ", ")
+	}
+	sp.recordResolution(id, resolved)
+}
+
+// recordPermissionResolution remembers a permission request a reply event
+// resolved, with the same own-reply guard as a question's.
+func (sp *SessionProjection) recordPermissionResolution(payload *protocol.PermissionRepliedData) {
+	id := protocol.ID(payload.RequestID)
+	if _, ours := sp.ReplyingRequests[id]; ours {
+		return
+	}
+	sp.recordResolution(id, ResolvedAsk{
+		Decision: payload.Decision, Actor: payload.Actor, ClientID: payload.ClientID,
+	})
+}
+
+// recordCancellation remembers an ask the server ended without a reply.
+func (sp *SessionProjection) recordCancellation(id protocol.ID, reason string) {
+	if _, ours := sp.ReplyingRequests[id]; ours {
+		return
+	}
+	sp.recordResolution(id, ResolvedAsk{Cancelled: true, Reason: reason})
+}
+
+// recordResolution records one resolution fact.
+func (sp *SessionProjection) recordResolution(id protocol.ID, resolved ResolvedAsk) {
+	if sp.Resolved == nil {
+		sp.Resolved = map[protocol.ID]ResolvedAsk{}
+	}
+	sp.Resolved[id] = resolved
+}
+
+// nonEmpty keeps a reply's own values, dropping the empty strings the wire
+// pads an unanswered prompt's array with.
+func nonEmpty(values []string) []string {
+	out := values[:0]
+	for _, value := range values {
+		if value != "" {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+// selfSettledLocked reports whether one of this client's own replies
+// settled the ask. The caller holds the store lock.
+func (s *ServerCore) selfSettledLocked(session protocol.ID, ask string) bool {
+	_, ok := s.selfResolved[string(session)+":"+ask]
+	return ok
 }
 
 // removePermission drops one pending permission request by ID.

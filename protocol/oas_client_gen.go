@@ -568,6 +568,15 @@ type Invoker interface {
 	//
 	// GET /api/v1/workspaces/{id}
 	GetWorkspace(ctx context.Context, params GetWorkspaceParams) (*Workspace, error)
+	// GetWorkspaceFileContent invokes getWorkspaceFileContent operation.
+	//
+	// Reads one file inside the workspace root as UTF-8 text, byte-paged for the read-only file viewer:
+	// invalid bytes become U+FFFD, and `nextCursor` names the byte offset the next page continues at. The
+	// default page is 64 KiB, the maximum 1 MiB. Errors: `404 workspace_not_found`, `404 file_not_found`,
+	// `400 invalid_path` when the path leaves the root or names a directory.
+	//
+	// GET /api/v1/workspaces/{id}/files/content
+	GetWorkspaceFileContent(ctx context.Context, params GetWorkspaceFileContentParams) (*WorkspaceFileContent, error)
 	// ImportSessions invokes importSessions operation.
 	//
 	// Imports a zip archive produced by session export into an explicit workspace. The server validates
@@ -686,6 +695,16 @@ type Invoker interface {
 	//
 	// GET /api/v1/workspaces/{id}/commands
 	ListWorkspaceCommands(ctx context.Context, params ListWorkspaceCommandsParams) (*CommandList, error)
+	// ListWorkspaceFiles invokes listWorkspaceFiles operation.
+	//
+	// Lists one directory inside the workspace root for the read-only workspace file tree: directories
+	// first, then files, each name-sorted, with symlinks listed but never followed. `path` names the
+	// directory inside the root, `/`-separated; the root itself is `.` or absent. Errors:
+	// `404 workspace_not_found`, `400 invalid_path` when the path leaves the root or is not a directory
+	// inside it.
+	//
+	// GET /api/v1/workspaces/{id}/files
+	ListWorkspaceFiles(ctx context.Context, params ListWorkspaceFilesParams) (*WorkspaceFileList, error)
 	// ListWorkspaces invokes listWorkspaces operation.
 	//
 	// Returns workspaces in registration order. Errors: `400 invalid_params` for a malformed cursor.
@@ -5220,6 +5239,163 @@ func (c *Client) sendGetWorkspace(ctx context.Context, params GetWorkspaceParams
 	return result, nil
 }
 
+// GetWorkspaceFileContent invokes getWorkspaceFileContent operation.
+//
+// Reads one file inside the workspace root as UTF-8 text, byte-paged for the read-only file viewer:
+// invalid bytes become U+FFFD, and `nextCursor` names the byte offset the next page continues at. The
+// default page is 64 KiB, the maximum 1 MiB. Errors: `404 workspace_not_found`, `404 file_not_found`,
+// `400 invalid_path` when the path leaves the root or names a directory.
+//
+// GET /api/v1/workspaces/{id}/files/content
+func (c *Client) GetWorkspaceFileContent(ctx context.Context, params GetWorkspaceFileContentParams) (*WorkspaceFileContent, error) {
+	res, err := c.sendGetWorkspaceFileContent(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetWorkspaceFileContent(ctx context.Context, params GetWorkspaceFileContentParams) (res *WorkspaceFileContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getWorkspaceFileContent"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/files/content"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetWorkspaceFileContentOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/files/content"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "path" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "path",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			return e.EncodeValue(conv.StringToString(params.Path))
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "limit" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "limit",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Limit.Get(); ok {
+				return e.EncodeValue(conv.IntToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetWorkspaceFileContentResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ImportSessions invokes importSessions operation.
 //
 // Imports a zip archive produced by session export into an explicit workspace. The server validates
@@ -6733,6 +6909,167 @@ func (c *Client) sendListWorkspaceCommands(ctx context.Context, params ListWorks
 
 	stage = "DecodeResponse"
 	result, err := decodeListWorkspaceCommandsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListWorkspaceFiles invokes listWorkspaceFiles operation.
+//
+// Lists one directory inside the workspace root for the read-only workspace file tree: directories
+// first, then files, each name-sorted, with symlinks listed but never followed. `path` names the
+// directory inside the root, `/`-separated; the root itself is `.` or absent. Errors:
+// `404 workspace_not_found`, `400 invalid_path` when the path leaves the root or is not a directory
+// inside it.
+//
+// GET /api/v1/workspaces/{id}/files
+func (c *Client) ListWorkspaceFiles(ctx context.Context, params ListWorkspaceFilesParams) (*WorkspaceFileList, error) {
+	res, err := c.sendListWorkspaceFiles(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListWorkspaceFiles(ctx context.Context, params ListWorkspaceFilesParams) (res *WorkspaceFileList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listWorkspaceFiles"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/files"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListWorkspaceFilesOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/files"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "path" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "path",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Path.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "limit" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "limit",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Limit.Get(); ok {
+				return e.EncodeValue(conv.IntToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListWorkspaceFilesResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
