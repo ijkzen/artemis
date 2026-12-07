@@ -63,6 +63,14 @@ func UpdateSessionModel(model string) *protocol.UpdateSessionRequest {
 	return &protocol.UpdateSessionRequest{Model: protocol.NewOptString(model)}
 }
 
+// UpdateSessionAgent builds the connection's request that applies a
+// session's durable agent profile, the way UpdateSessionModel does for the
+// model. An empty selection resets the session to the server's default
+// profile.
+func UpdateSessionAgent(agent string) *protocol.UpdateSessionRequest {
+	return &protocol.UpdateSessionRequest{Agent: protocol.NewOptString(agent)}
+}
+
 // CreateSessionIn builds the connection's request that opens a session in
 // a workspace, with an optional first title.
 func CreateSessionIn(workspace protocol.ID, title string) *protocol.CreateSessionRequest {

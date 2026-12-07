@@ -49,6 +49,8 @@ type ComposerActions struct {
 	Models func() []ModelOption
 	// ApplyModel applies one model selection to the session.
 	ApplyModel func(reference string)
+	// ApplyAgent applies one agent profile to the session.
+	ApplyAgent func(agentID string)
 	// Agent is the open session's running agent profile, shown as the
 	// picker's checked item. Nil shows the session-less state.
 	Agent func() string
@@ -82,7 +84,8 @@ type composer struct {
 
 	// model is the model picker's selection; empty is the session's
 	// default. The agent is not a picker-owned field: the picker shows the
-	// session's running profile, which the actions carry.
+	// session's running profile, which the actions carry, and a choice
+	// applies to the session through them.
 	model string
 
 	// input is the draft's bound focus handle: choosing a slash command
@@ -318,11 +321,9 @@ func (co *composer) modelDisplay() string {
 }
 
 // agentMenu builds the agent picker's menu: every built-in profile listed,
-// the session's running one checked. Choosing another profile changes
-// nothing the server knows about: the protocol carries no agent switch
-// (a session update is title and model; a prompt carries no agent), so the
-// picker shows the session's live profile and a switch waits for a
-// protocol surface to apply it to.
+// the session's running one checked, and a choice applies to the session at
+// once — the picker shows the session's live profile, which the applied
+// event updates.
 func (co *composer) agentMenu(m *ui.Menu) {
 	if co.actions.Agents == nil {
 		return
@@ -330,7 +331,11 @@ func (co *composer) agentMenu(m *ui.Menu) {
 	live := co.liveAgent()
 	for _, agent := range co.actions.Agents() {
 		agent := agent
-		m.Item(agent.Title).Radio(agent.ID == live)
+		if m.Item(agent.Title).Radio(agent.ID == live).Chosen() {
+			if co.actions.ApplyAgent != nil {
+				co.actions.ApplyAgent(agent.ID)
+			}
+		}
 	}
 }
 

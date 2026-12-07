@@ -405,15 +405,24 @@ func TestShellComposerSourcesWired(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// The agent picker lists the built-in profiles, the session's running
-	// one checked.
+	// The agent picker lists the built-in profiles and applies the choice
+	// to the session.
 	if err := tt.Click("Agent: Build"); err != nil {
 		t.Fatalf("the agent picker is not clickable: %v", err)
 	}
 	if err := tt.ChooseMenuItem("Explore"); err != nil {
 		t.Fatalf("the built-in profiles are not listed: %v", err)
 	}
-	tt.Frame()
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if body := h.fake.lastPost("/" + wireSession); strings.Contains(body, `"agent":"explore"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent choice never reached the session: %s", h.fake.lastPost("/"+wireSession))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if got := h.d.agentsSource(); len(got) != 4 {
 		t.Fatalf("agents = %d profiles, want the four built-ins", len(got))
 	}

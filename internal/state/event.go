@@ -43,6 +43,7 @@ var projections = map[eventKey]projection{
 	{protocol.EventSessionCreated, protocol.EventVersion1}:      {origin: true, apply: projectSessionCreated},
 	{protocol.EventSessionRenamed, protocol.EventVersion1}:      {apply: projectSessionRenamed},
 	{protocol.EventSessionModelChanged, protocol.EventVersion1}: {apply: projectSessionModelChanged},
+	{protocol.EventSessionAgentChanged, protocol.EventVersion1}: {apply: projectSessionAgentChanged},
 	{protocol.EventSessionDeleted, protocol.EventVersion1}:      {apply: projectSessionDeleted},
 }
 
@@ -185,6 +186,22 @@ func projectSessionModelChanged(ctx context.Context, tx *sql.Tx, e *Event) error
 	result, err := tx.ExecContext(ctx,
 		`UPDATE sessions SET model = ?, model_override = ?, updated_ms = ? WHERE id = ?`,
 		changed.Model, boolInt(changed.Override), e.CreatedMs, e.SessionID,
+	)
+	if err != nil {
+		return err
+	}
+	return requireRow(result, e.SessionID)
+}
+
+func projectSessionAgentChanged(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	changed := data.(*protocol.SessionAgentChangedData)
+	result, err := tx.ExecContext(ctx,
+		`UPDATE sessions SET agent_id = ?, updated_ms = ? WHERE id = ?`,
+		changed.Agent, e.CreatedMs, e.SessionID,
 	)
 	if err != nil {
 		return err

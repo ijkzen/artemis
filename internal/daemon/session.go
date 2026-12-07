@@ -53,17 +53,31 @@ func (h *Handler) GetSession(ctx context.Context, params protocol.GetSessionPara
 }
 
 // UpdateSession implements PATCH /api/v1/sessions/{id}. A body with neither a
-// title nor a model is invalid. A model selection is validated against the
-// merged catalog before the durable event is appended.
+// title, a model, nor an agent is invalid. A model selection is validated
+// against the merged catalog and an agent against the workspace's definitions
+// before the durable event is appended.
 func (h *Handler) UpdateSession(ctx context.Context, req *protocol.UpdateSessionRequest, params protocol.UpdateSessionParams) (*protocol.Session, error) {
 	sessionID := string(params.ID)
 	session, err := h.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, notFound(err, "session_not_found", "session not found")
 	}
-	if !req.Title.Set && !req.Model.Set {
+	if !req.Title.Set && !req.Model.Set && !req.Agent.Set {
 		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
-			"invalid_body", "title or model is required")
+			"invalid_body", "title, model, or agent is required")
+	}
+	if req.Agent.Set {
+		agent := req.Agent.Value
+		if agent != "" && h.contexts != nil {
+			set, err := h.contexts.Definitions(ctx, session.WorkspaceID)
+			if err != nil {
+				return nil, notFound(err, "workspace_not_found", "workspace not found")
+			}
+			if _, known := set.Agents[agent]; !known {
+				return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+					"agent_unavailable", "agent is unavailable")
+			}
+		}
 	}
 	if req.Model.Set {
 		model := req.Model.Value
@@ -99,6 +113,11 @@ func (h *Handler) UpdateSession(ctx context.Context, req *protocol.UpdateSession
 	}
 	if req.Model.Set {
 		if session, err = h.store.SetSessionModel(ctx, sessionID, req.Model.Value); err != nil {
+			return nil, notFound(err, "session_not_found", "session not found")
+		}
+	}
+	if req.Agent.Set {
+		if session, err = h.store.SetSessionAgent(ctx, sessionID, req.Agent.Value); err != nil {
 			return nil, notFound(err, "session_not_found", "session not found")
 		}
 	}

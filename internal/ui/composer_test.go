@@ -20,6 +20,7 @@ type composerHarness struct {
 	agents   []AgentOption
 	models   []ModelOption
 	modelSet []string
+	agentSet []string
 	// liveAgent is the session's running profile the picker reads.
 	liveAgent string
 	// canSend gates whether a send has somewhere to go.
@@ -66,6 +67,7 @@ func newComposerHarness() *composerHarness {
 		Agents:     func() []AgentOption { return h.agents },
 		Models:     func() []ModelOption { return h.models },
 		ApplyModel: func(reference string) { h.modelSet = append(h.modelSet, reference) },
+		ApplyAgent: func(agent string) { h.agentSet = append(h.agentSet, agent) },
 		Agent:      func() string { return h.liveAgent },
 		CanSend:    func() bool { return h.canSend },
 	}
@@ -235,9 +237,9 @@ func TestComposerModelPicker(t *testing.T) {
 	}
 }
 
-// The agent picker lists the profiles and checks the session's running
-// one; the protocol carries no agent switch, so the session's profile is
-// the truth the picker shows.
+// The agent picker lists the profiles and applies the choice to the session;
+// the display follows the session's live profile, which the applied event
+// updates.
 func TestComposerAgentPicker(t *testing.T) {
 	h := newComposerHarness()
 	h.liveAgent = "plan"
@@ -248,12 +250,18 @@ func TestComposerAgentPicker(t *testing.T) {
 		t.Fatalf("the agent picker is not clickable: %v", err)
 	}
 	if err := tt.ChooseMenuItem("Build"); err != nil {
-		t.Fatalf("the profiles are not listed: %v", err)
+		t.Fatalf("choose the profile: %v", err)
 	}
 	tt.Frame()
-	// The session's profile stays the truth; a choice has no outlet.
-	if got := h.c.agentDisplay(); got != "Plan" {
-		t.Fatalf("agent display = %q, want the session's Plan", got)
+	if len(h.agentSet) != 1 || h.agentSet[0] != "build" {
+		t.Fatalf("agent applied = %v, want build", h.agentSet)
+	}
+	// The display reads the session's live profile: once the server's
+	// applied event lands, the picker shows it.
+	h.liveAgent = "build"
+	tt.Frame()
+	if got := h.c.agentDisplay(); got != "Build" {
+		t.Fatalf("agent display = %q, want the applied Build", got)
 	}
 }
 

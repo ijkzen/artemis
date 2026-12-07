@@ -162,6 +162,20 @@ func (s *Store) setSessionModel(ctx context.Context, sessionID, model string, ov
 	return s.GetSession(ctx, sessionID)
 }
 
+// SetSessionAgent appends session.agent.changed and returns the updated
+// session. An empty selection stores verbatim; the turn pins the server's
+// configured default profile when the session names none.
+func (s *Store) SetSessionAgent(ctx context.Context, sessionID, agent string) (*Session, error) {
+	data, err := json.Marshal(protocol.SessionAgentChangedData{Agent: agent})
+	if err != nil {
+		return nil, fmt.Errorf("state: encode session.agent.changed: %w", err)
+	}
+	if _, err := s.Append(ctx, sessionID, protocol.EventSessionAgentChanged, protocol.EventVersion1, data); err != nil {
+		return nil, err
+	}
+	return s.GetSession(ctx, sessionID)
+}
+
 // DeleteSession appends session.deleted and removes the session with its
 // event log and projections, all in one transaction.
 func (s *Store) DeleteSession(ctx context.Context, sessionID string) error {

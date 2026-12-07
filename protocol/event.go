@@ -27,6 +27,10 @@ const (
 	// EventSessionModelChanged records the session's durable model selection,
 	// written as provider/model#variant.
 	EventSessionModelChanged = "session.model.changed"
+	// EventSessionAgentChanged records the session's durable agent profile.
+	// A running execution keeps the profile it pinned at the turn's start;
+	// the next turn runs under the new one.
+	EventSessionAgentChanged = "session.agent.changed"
 
 	// EventMessageCreated records a user message admitted with a prompt.
 	EventMessageCreated = "message.created"
@@ -207,6 +211,12 @@ type SessionModelChangedData struct {
 	// Override marks a subagent-level selection that outranks the agent
 	// profile, unlike a normal session selection.
 	Override bool `json:"override,omitempty"`
+}
+
+// SessionAgentChangedData is the payload of session.agent.changed. Agent is
+// the profile ID; empty resets the session to the server's default profile.
+type SessionAgentChangedData struct {
+	Agent string `json:"agent"`
 }
 
 // MessageAttachmentData is one attachment referenced by a user message. It
@@ -678,6 +688,7 @@ func (*SessionCreatedData) eventData()         {}
 func (*SessionForkedData) eventData()          {}
 func (*SessionMovedData) eventData()           {}
 func (*SessionModelChangedData) eventData()    {}
+func (*SessionAgentChangedData) eventData()    {}
 func (*SessionRenamedData) eventData()         {}
 func (*SessionDeletedData) eventData()         {}
 func (*MessageCreatedData) eventData()         {}
@@ -732,6 +743,7 @@ var latestVersions = map[string]int64{
 	EventSessionForked:          EventVersion1,
 	EventSessionMoved:           EventVersion1,
 	EventSessionModelChanged:    EventVersion1,
+	EventSessionAgentChanged:    EventVersion1,
 	EventSessionRenamed:         EventVersion1,
 	EventSessionDeleted:         EventVersion1,
 	EventMessageCreated:         EventVersion1,
@@ -797,6 +809,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &SessionMovedData{}
 	case EventSessionModelChanged:
 		target = &SessionModelChangedData{}
+	case EventSessionAgentChanged:
+		target = &SessionAgentChangedData{}
 	case EventSessionRenamed:
 		target = &SessionRenamedData{}
 	case EventSessionDeleted:

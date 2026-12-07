@@ -10995,7 +10995,8 @@ func (s *UpdateSavedRuleRequest) SetResource(val string) {
 }
 
 // At least one property must be present. `title` appends `session.renamed`; `model` validates the
-// exact `provider/model#variant` selection and appends `session.model.changed`.
+// exact `provider/model#variant` selection and appends `session.model.changed`; `agent` validates the
+// profile against the workspace's definitions and appends `session.agent.changed`.
 // Ref: #/components/schemas/UpdateSessionRequest
 type UpdateSessionRequest struct {
 	// The new title. An empty string clears it.
@@ -11003,6 +11004,11 @@ type UpdateSessionRequest struct {
 	// The exact durable model selection, written as `provider/model#variant`. A model or variant the
 	// merged catalog does not offer fails with `400 model_unavailable` or `400 model_variant_unavailable`.
 	Model OptString `json:"model"`
+	// The session's durable agent profile ID. An agent the workspace's definitions do not offer fails with
+	// `400 agent_unavailable`. An empty string resets the session to the server's default profile. A
+	// running execution keeps the profile it pinned at the turn's start; the next turn runs under the new
+	// one.
+	Agent OptString `json:"agent"`
 }
 
 // GetTitle returns the value of Title.
@@ -11015,6 +11021,11 @@ func (s *UpdateSessionRequest) GetModel() OptString {
 	return s.Model
 }
 
+// GetAgent returns the value of Agent.
+func (s *UpdateSessionRequest) GetAgent() OptString {
+	return s.Agent
+}
+
 // SetTitle sets the value of Title.
 func (s *UpdateSessionRequest) SetTitle(val OptString) {
 	s.Title = val
@@ -11023,6 +11034,11 @@ func (s *UpdateSessionRequest) SetTitle(val OptString) {
 // SetModel sets the value of Model.
 func (s *UpdateSessionRequest) SetModel(val OptString) {
 	s.Model = val
+}
+
+// SetAgent sets the value of Agent.
+func (s *UpdateSessionRequest) SetAgent(val OptString) {
+	s.Agent = val
 }
 
 // Ref: #/components/schemas/Usage

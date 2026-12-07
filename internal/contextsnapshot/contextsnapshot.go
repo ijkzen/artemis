@@ -180,15 +180,8 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 	if err != nil {
 		return nil, err
 	}
-	resolved := m.resolveConfig(workspace.Root)
+	resolved, set := m.loadDefinitions(ctx, workspace.Root)
 	settings := resolved.Settings
-	set := definition.Load(ctx, definition.Options{
-		Home:        m.opts.Home,
-		Root:        workspace.Root,
-		Settings:    settings,
-		Definitions: settings.Definitions,
-		Fetch:       m.opts.Fetch,
-	})
 	// A command may name the profile and model its turn runs under; the
 	// override applies to this turn only, never to the session.
 	command, hasCommand := set.Commands[req.CommandID]
@@ -258,6 +251,35 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 		Commands:      set.Commands,
 		Diagnostics:   diagnostics,
 	}, nil
+}
+
+// loadDefinitions resolves a workspace's configuration and loads its
+// definition catalog: the agents, commands, and skills the session's turn
+// pins and the API lists read.
+func (m *Manager) loadDefinitions(ctx context.Context, root string) (*config.Resolved, *definition.Set) {
+	resolved := m.resolveConfig(root)
+	settings := resolved.Settings
+	set := definition.Load(ctx, definition.Options{
+		Home:        m.opts.Home,
+		Root:        root,
+		Settings:    settings,
+		Definitions: settings.Definitions,
+		Fetch:       m.opts.Fetch,
+	})
+	return resolved, set
+}
+
+// Definitions loads a workspace's definition catalog: the agents, commands,
+// and skills the server's session work runs against, without the turn
+// machinery a full Resolve pins. A workspace the store does not know is an
+// error.
+func (m *Manager) Definitions(ctx context.Context, workspaceID string) (*definition.Set, error) {
+	workspace, err := m.opts.Store.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	_, set := m.loadDefinitions(ctx, workspace.Root)
+	return set, nil
 }
 
 // commandModel returns a command's model override, or an empty string.

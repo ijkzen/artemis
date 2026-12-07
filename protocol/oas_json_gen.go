@@ -22815,11 +22815,18 @@ func (s *UpdateSessionRequest) encodeFields(e *jx.Encoder) {
 			s.Model.Encode(e)
 		}
 	}
+	{
+		if s.Agent.Set {
+			e.FieldStart("agent")
+			s.Agent.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfUpdateSessionRequest = [2]string{
+var jsonFieldsNameOfUpdateSessionRequest = [3]string{
 	0: "title",
 	1: "model",
+	2: "agent",
 }
 
 // Decode decodes UpdateSessionRequest from json.
@@ -22849,6 +22856,16 @@ func (s *UpdateSessionRequest) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"model\"")
+			}
+		case "agent":
+			if err := func() error {
+				s.Agent.Reset()
+				if err := s.Agent.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"agent\"")
 			}
 		default:
 			return d.Skip()

@@ -173,6 +173,44 @@ func TestCoreAppliesLedgerEvents(t *testing.T) {
 	}
 }
 
+// TestCoreReducesSessionAgentChanged proves an agent switch lands in the
+// session projection the way a model change does, so the picker shows the
+// session's live profile.
+func TestCoreReducesSessionAgentChanged(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventSessionAgentChanged,
+		protocol.SessionAgentChangedData{Agent: "plan"}, protocol.ID(testSession), 1, protocol.EventVersion1))
+
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		if !ok {
+			return false
+		}
+		agent, set := projection.Session.AgentID.Get()
+		return set && agent == "plan"
+	}, "the reduced agent change")
+
+	// An empty selection clears the session's profile: the picker's
+	// session-less display is the truth then.
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventSessionAgentChanged,
+		protocol.SessionAgentChangedData{Agent: ""}, protocol.ID(testSession), 2, protocol.EventVersion1))
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		if !ok {
+			return false
+		}
+		agent, _ := projection.Session.AgentID.Get()
+		return agent == ""
+	}, "the cleared agent")
+}
+
 // TestCoreReducesToolCallsAndReasoning proves a tool call and its terminal
 // fact reduce into the assistant message they belong to, in call order, and
 // that the completed message's reasoning lands on it without losing the

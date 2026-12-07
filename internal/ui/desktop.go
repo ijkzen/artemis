@@ -269,6 +269,7 @@ func (d *Desktop) composerActions() ComposerActions {
 		Agents:     d.agentsSource,
 		Models:     d.modelsSource,
 		ApplyModel: d.applyModel,
+		ApplyAgent: d.applyAgent,
 		Agent:      d.liveAgent,
 		CanSend:    d.canSend,
 	}
@@ -436,6 +437,20 @@ func (d *Desktop) applyModel(reference string) {
 		if err != nil {
 			d.onMain(func() { d.composer.model = "" })
 		}
+	}()
+}
+
+// applyAgent applies one agent profile to the open session. The session's
+// agent event the server appends is the truth the picker shows; a running
+// execution keeps the profile it pinned at the turn's start.
+func (d *Desktop) applyAgent(agent string) {
+	server, session, ok := d.activeSession()
+	if !ok {
+		return
+	}
+	go func() {
+		_, _ = server.Connection().UpdateSession(context.Background(),
+			session.Session.ID, clientcore.UpdateSessionAgent(agent))
 	}()
 }
 

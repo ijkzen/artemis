@@ -46,6 +46,11 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		}
 		sp.Session.Model = protocol.NewOptString(payload.Model)
 		sp.Session.Updated = envelope.Created
+	case *protocol.SessionAgentChangedData:
+		// An empty selection clears the profile; the turn pins the server's
+		// configured default when the session names none.
+		sp.Session.AgentID = protocol.NewOptString(payload.Agent)
+		sp.Session.Updated = envelope.Created
 	case *protocol.SessionDeletedData:
 		s.summaries.remove(session)
 		delete(s.sessions, session)
