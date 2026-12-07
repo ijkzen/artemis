@@ -228,17 +228,50 @@ func TestAttentionMarkSeenAndBound(t *testing.T) {
 		fake.publish(durableEvent(protocol.EventExecutionSucceeded,
 			protocol.ExecutionSucceededData{}, session, int64(i+1), protocol.EventVersion1))
 	}
-	awaitCore(t, func() bool { return len(core.Attention()) == 3 }, "the bound to hold at three")
+	// Wait until the last of the five has been consumed: the newest is
+	// present and the oldest has been pushed out by the bound. Waiting for
+	// the ring to hold three would not do — the first three of five fill it
+	// while two are still in flight — and waiting for the oldest to be absent
+	// alone would pass on an empty ring.
+	awaitCore(t, func() bool {
+		seenOldest, seenNewest := false, false
+		for _, intent := range core.Attention() {
+			if intent.Session == sessions[0] {
+				seenOldest = true
+			}
+			if intent.Session == sessions[4] {
+				seenNewest = true
+			}
+		}
+		return seenNewest && !seenOldest
+	}, "all five executions to be consumed")
 
 	// The oldest two dropped: the two newest survive.
-	if got := len(core.Attention()); got != 3 {
-		t.Fatalf("intents = %d, want the bound of three", got)
+	intents := core.Attention()
+	if len(intents) != 3 {
+		t.Fatalf("intents = %d, want the bound of three", len(intents))
+	}
+	if intents[0].Session != sessions[2] || intents[2].Session != sessions[4] {
+		t.Fatalf("intents = %v, want the newest three sessions", sessionIDs(intents))
 	}
 	core.MarkAttentionSeen(testServer, sessions[3])
 	awaitCore(t, func() bool { return len(core.Attention()) == 2 }, "the seen session's intents to clear")
 	if !hasKind(core.Attention(), clientcore.AttentionExecutionFinished) {
 		t.Fatal("the other sessions' intents were cleared too")
 	}
+	// The sessions that survived are the two the bound kept, less the seen one.
+	if got := sessionIDs(core.Attention()); len(got) != 2 || got[0] != sessions[2] || got[1] != sessions[4] {
+		t.Fatalf("intents = %v, want only the two unseen sessions", got)
+	}
+}
+
+// sessionIDs names the sessions of a set of intents, in order.
+func sessionIDs(intents []clientcore.AttentionIntent) []protocol.ID {
+	out := make([]protocol.ID, 0, len(intents))
+	for _, intent := range intents {
+		out = append(out, intent.Session)
+	}
+	return out
 }
 
 // TestAttentionCarriesNoContent proves an intent carries only its kind and
