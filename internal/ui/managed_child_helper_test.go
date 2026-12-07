@@ -156,6 +156,11 @@ func helperAPI(fingerprint string) http.Handler {
 	mux.HandleFunc("/api/v1/workspaces", func(w http.ResponseWriter, _ *http.Request) {
 		writeHelperJSON(w, `{"items":[]}`)
 	})
+	// The composer's model picker reads the child's merged catalog; the
+	// late-attach test asserts the shell fetches it when the child comes up.
+	mux.HandleFunc("/api/v1/models", func(w http.ResponseWriter, _ *http.Request) {
+		writeHelperJSON(w, `{"models":[{"id":"helper/helper-model","providerID":"p_0192f3a0-7b1c-7d2e-8f3a-123456789abc","modelID":"helper-model","name":"Helper Model","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]}]}`)
+	})
 	mux.HandleFunc("/api/v1/sessions", func(w http.ResponseWriter, _ *http.Request) {
 		writeHelperJSON(w, `{"items":[]}`)
 	})

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -460,6 +461,210 @@ func TestShellComposerSourcesWired(t *testing.T) {
 	}
 	if got := h.d.agentsSource(); len(got) != 4 {
 		t.Fatalf("agents = %d profiles, want the four built-ins", len(got))
+	}
+}
+
+// The composer's attach hands the picked files over as chips. The shell's
+// own picker — the injected one here — lands them through the deliver
+// callback the composer gave it.
+func TestShellAttachLandsThePickedFiles(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.d.cfg.PickFiles = func() ([]AttachedFile, error) {
+		return []AttachedFile{{
+			Name: "notes.md",
+			Ref:  clientcore.AttachmentRef{AttachmentID: "att_0192f3a0-7b1c-7d2e-8f3a-123456789abc"},
+		}}, nil
+	}
+	tt := h.tt
+	tt.Frame()
+	if err := tt.Click("Add attachment"); err != nil {
+		t.Fatalf("attach is not clickable: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("notes.md") {
+		t.Fatalf("the picked file never became a chip: %q", tt.Texts())
+	}
+}
+
+// The chosen files upload to the session the user was composing for, and
+// the attachment references land through the deliver callback. A delivery
+// for a session that is no longer open is dropped: its references belong
+// to the session they were uploaded to.
+func TestShellAttachUploadsTheChosenFiles(t *testing.T) {
+	h := newDesktopHarness(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(path, []byte("hello"), 0o600); err != nil {
+		t.Fatalf("write the picked file: %v", err)
+	}
+	server, session, ok := h.d.activeSession()
+	if !ok {
+		t.Fatalf("no session to attach to")
+	}
+
+	landed := make(chan []AttachedFile, 1)
+	h.d.uploadChosen(server, session, []string{path}, func(files []AttachedFile) {
+		landed <- files
+	})
+	select {
+	case files := <-landed:
+		if len(files) != 1 || files[0].Name != "notes.md" {
+			t.Fatalf("delivered = %+v, want the uploaded notes.md", files)
+		}
+		if files[0].Ref.AttachmentID == "" {
+			t.Fatalf("the delivered chip carries no attachment reference")
+		}
+		if got := h.fake.postHits("/attachments"); got != 1 {
+			t.Fatalf("attachments endpoint POSTs = %d, want 1", got)
+		}
+		body := h.fake.lastPost("/attachments")
+		if !strings.Contains(body, "hello") || !strings.Contains(body, wireSession) {
+			t.Errorf("the upload lost the file or the session: %s", body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the upload never delivered its files")
+	}
+
+	// The session switches while the uploads run: the late delivery is
+	// dropped, and the composer never shows the old session's references.
+	h.d.selectSession("ses_0192f3a1-7b1c-7d2e-8f3a-123456789abc")
+	h.d.uploadChosen(server, session, []string{path}, func([]AttachedFile) {
+		t.Errorf("a delivery for a closed session landed")
+	})
+}
+
+// The model catalog is fetched once per server: a second wire-up does not
+// hit the models endpoint again, and a failed fetch takes its try back, so
+// the next wire-up — a fresh attach, in the app — retries the server.
+func TestShellModelsFetchOncePerServer(t *testing.T) {
+	h := newDesktopHarness(t)
+	modelsPath := "/api/v1/models"
+	h.fake.setModels(`{"models":[{"id":"openai/gpt-test","providerID":"p_0192f3a0-7b1c-7d2e-8f3a-123456789abc","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]}]}`)
+
+	// The wire-up fetches the catalog once.
+	h.d.wireComposerSources()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if src := h.d.modelsSource(); len(src) == 1 && src[0].Reference == "openai/gpt-test" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the catalog never arrived: %v", h.d.modelsSource())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := h.fake.getHits(modelsPath); got != 1 {
+		t.Fatalf("models endpoint hits = %d, want 1", got)
+	}
+
+	// A second wire-up reuses the fetched catalog: no second fetch.
+	h.d.wireComposerSources()
+	time.Sleep(50 * time.Millisecond)
+	if got := h.fake.getHits(modelsPath); got != 1 {
+		t.Errorf("a second wire-up fetched the catalog again: %d hits", got)
+	}
+
+	// A failed fetch takes its try back: the next wire-up retries.
+	h.fake.mu.Lock()
+	h.fake.failModels = true
+	h.fake.mu.Unlock()
+	forgetFetchedModels(h.d)
+	h.d.wireComposerSources()
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		h.d.mu.Lock()
+		tried := len(h.d.modelsTried)
+		h.d.mu.Unlock()
+		if tried == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a failed fetch left its try on the server: %v", h.d.modelsTried)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := h.fake.getHits(modelsPath); got != 2 {
+		t.Errorf("models endpoint hits after the failed try = %d, want 2", got)
+	}
+
+	// The retry lands when the endpoint answers again.
+	h.fake.mu.Lock()
+	h.fake.failModels = false
+	h.fake.mu.Unlock()
+	h.d.wireComposerSources()
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if src := h.d.modelsSource(); len(src) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the retried fetch never landed: %v", h.d.modelsSource())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := h.fake.getHits(modelsPath); got != 3 {
+		t.Errorf("models endpoint hits = %d, want 3 (the failed try and the landed retry)", got)
+	}
+}
+
+// forgetFetchedModels drops the shell's fetched catalog and its try, the
+// way a fresh launch starts.
+func forgetFetchedModels(d *Desktop) {
+	d.mu.Lock()
+	d.models = nil
+	d.modelsTried = nil
+	d.mu.Unlock()
+}
+
+// The composer's model picker is fed by a child that comes up after the
+// startup fetch: a first spawn that crashes once ends the Start wait with
+// nothing attached and nothing fetched, and the watcher's late attach
+// fetches the child's catalog then — the picker is not empty for the rest
+// of the session.
+func TestShellLateAttachFetchesTheModelCatalog(t *testing.T) {
+	dir := t.TempDir()
+	// The child exits at once on the first run and is healthy from the
+	// restart on: Start's wait gives up at the first recorded crash, and
+	// the restart schedule brings the child up a second later.
+	d, err := NewDesktop(DesktopConfig{
+		RegistryPath:  t.TempDir() + "/registry.json",
+		SaveStatePath: t.TempDir() + "/savestate.json",
+		Managed:       spawnConfig(dir, "ARTEMIS_UI_TEST_FAIL_ONCE=1"),
+		TokenForManaged: func() (string, error) {
+			return "test-local-token", nil
+		},
+		Secrets: newMemorySecrets(),
+	})
+	if err != nil {
+		t.Fatalf("NewDesktop: %v", err)
+	}
+	t.Cleanup(d.Quit)
+
+	if err := d.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	// The app's ready path runs once Start returns: with nothing attached,
+	// the catalog fetch has no server to ask and the picker stays empty.
+	d.wireComposerSources()
+	if src := d.modelsSource(); len(src) != 0 {
+		t.Fatalf("the startup wire-up fetched a catalog with nothing attached: %v", src)
+	}
+
+	// The child comes up on the restart schedule and the watcher attaches
+	// it: the catalog is fetched then.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		src := d.modelsSource()
+		if len(src) == 1 && src[0].Reference == "helper/helper-model" {
+			if src[0].Title != "Helper Model" {
+				t.Fatalf("catalog entry = %+v, want the helper's model", src[0])
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the late attach never fetched the catalog: %v", src)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

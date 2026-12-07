@@ -15,7 +15,7 @@ type composerHarness struct {
 	c        *composer
 	sent     []sentPrompt
 	stopped  int
-	picked   []string
+	attached []func([]AttachedFile)
 	commands []SlashCommand
 	agents   []AgentOption
 	models   []ModelOption
@@ -56,12 +56,10 @@ func newComposerHarness() *composerHarness {
 			h.sent = append(h.sent, sentPrompt{text: text, delivery: delivery, attachments: len(refs)})
 		},
 		Stop: func() { h.stopped++ },
-		Attach: func() ([]AttachedFile, error) {
-			h.picked = append(h.picked, "notes.md")
-			return []AttachedFile{{
-				Name: "notes.md",
-				Ref:  clientcore.AttachmentRef{AttachmentID: "att_0192f3a0-7b1c-7d2e-8f3a-123456789abc"},
-			}}, nil
+		// The action keeps the deliver callback: nothing shows until the
+		// test calls it, the way the shell's uploads land later.
+		Attach: func(deliver func([]AttachedFile)) {
+			h.attached = append(h.attached, deliver)
 		},
 		Commands:   func() []SlashCommand { return h.commands },
 		Agents:     func() []AgentOption { return h.agents },
@@ -156,8 +154,9 @@ func TestComposerEmptyDraft(t *testing.T) {
 	}
 }
 
-// The attach action lists the picked files as chips, and a send carries
-// them.
+// The attach action reports the picked files later, through its deliver
+// callback — the picker's dialog and uploads never run in the view build —
+// and a delivered batch lands as chips a send carries.
 func TestComposerAttachments(t *testing.T) {
 	h := newComposerHarness()
 	tt := h.tester(t)
@@ -167,8 +166,21 @@ func TestComposerAttachments(t *testing.T) {
 		t.Fatalf("attach is not clickable: %v", err)
 	}
 	tt.Frame()
+	if len(h.attached) != 1 {
+		t.Fatalf("attach clicks = %d, want the deliver handed to the action", len(h.attached))
+	}
+	// Nothing shows until the pick is delivered.
+	if strings.Contains(strings.Join(tt.Texts(), "\n"), "notes.md") {
+		t.Errorf("a chip showed before the pick was delivered: %q", tt.Texts())
+	}
+	// The pick lands later, on the UI thread: the chips appear then.
+	h.attached[0]([]AttachedFile{{
+		Name: "notes.md",
+		Ref:  clientcore.AttachmentRef{AttachmentID: "att_0192f3a0-7b1c-7d2e-8f3a-123456789abc"},
+	}})
+	tt.Frame()
 	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "notes.md") {
-		t.Errorf("the picked file is not listed: %q", tt.Texts())
+		t.Errorf("the delivered file is not listed: %q", tt.Texts())
 	}
 	if err := tt.Click("Message the agent…"); err != nil {
 		t.Fatalf("focus the composer: %v", err)

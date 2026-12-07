@@ -37,10 +37,11 @@ type ComposerActions struct {
 	Send func(text string, delivery clientcore.InboxDelivery, refs []clientcore.AttachmentRef)
 	// Stop interrupts the running execution.
 	Stop func()
-	// Attach opens the attachment picker and returns the chosen files,
-	// uploaded first: a chip is a real attachment reference before it
-	// shows.
-	Attach func() ([]AttachedFile, error)
+	// Attach opens the attachment picker and uploads the chosen files; the
+	// files arrive later, on the UI thread, through deliver. The picker
+	// blocks until it is dismissed and each upload is a network round trip,
+	// so neither runs in the view build.
+	Attach func(deliver func(files []AttachedFile))
 	// Commands lists the slash commands.
 	Commands func() []SlashCommand
 	// Agents lists the agent profiles.
@@ -126,6 +127,13 @@ func (co *composer) canSend() bool {
 // draftEmpty reports whether a send has nothing to carry.
 func (co *composer) draftEmpty() bool {
 	return strings.TrimSpace(co.draft) == "" && len(co.attachments) == 0
+}
+
+// acceptAttachments lands the picked files as chips. It runs on the UI
+// thread, whenever the picker's uploads finish — a chip is a real
+// attachment reference by the time it shows.
+func (co *composer) acceptAttachments(files []AttachedFile) {
+	co.attachments = append(co.attachments, files...)
 }
 
 // send admits the draft with the delivery kind and clears it. The
@@ -228,9 +236,9 @@ func (co *composer) view(c *ui.Context) {
 			if ui.Button(c.Key("attach"), "").Label("Add attachment").Children(func() {
 				ui.Icon(c, icons.Paperclip)
 			}).Clicked() && co.actions.Attach != nil {
-				if files, err := co.actions.Attach(); err == nil {
-					co.attachments = append(co.attachments, files...)
-				}
+				// The chips land later, when the picker's work is delivered:
+				// the dialog and the uploads never run in the view build.
+				co.actions.Attach(co.acceptAttachments)
 			}
 			ui.TextArea(c.Key("composer-input"), &co.draft).Lines(1, 6).Grow(1).
 				Label("Message the agent…").

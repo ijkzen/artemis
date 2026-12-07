@@ -46,7 +46,8 @@ type DesktopConfig struct {
 	// TokenForManaged reads the managed child's local token. The default
 	// reads <state>/local-token, the file the server secures.
 	TokenForManaged func() (string, error)
-	// PickFiles replaces the attachment file picker (tests inject).
+	// PickFiles replaces the attachment picker and its uploads (tests
+	// inject): its files land as chips at once.
 	PickFiles func() ([]AttachedFile, error)
 	// Commands, Agents, and Models feed the composer's pickers.
 	Commands func() []SlashCommand
@@ -115,6 +116,13 @@ type Desktop struct {
 	// injection wins when present.
 	commands      map[string][]SlashCommand
 	commandsTried map[string]bool
+
+	// modelsTried marks the servers a model-catalog fetch was attempted
+	// for, under the same discipline as commandsTried: the mark goes on
+	// before the fetch leaves, so a re-entry during the fetch does not
+	// start a second one, and a failed fetch takes the mark back off, so
+	// the next attach retries the server.
+	modelsTried map[string]bool
 
 	// settingsNav is the Settings window's selected category, and addServer
 	// its add form: memory-only, the token never reaching disk except
@@ -389,6 +397,12 @@ func (d *Desktop) attachManagedLocked() (*clientcore.ServerCore, error) {
 		state.Server = fingerprint
 		_ = d.saveState.Set(state)
 	}
+	// A fresh attach is the model catalog's retry seam: a child that came
+	// up after the startup fetch found no active server — or whose first
+	// fetch failed — gets its models fetched here, once per server. This
+	// point is reached only on a fresh attach; an attached child returns
+	// earlier.
+	d.refreshModels()
 	return server, nil
 }
 
@@ -706,15 +720,46 @@ func (d *Desktop) wireComposerSources() {
 	d.mu.Lock()
 	d.agents = builtinAgents()
 	d.mu.Unlock()
-	server, _, ok := d.activeServer()
+	d.refreshModels()
+}
+
+// refreshModels fetches the active server's merged catalog for the model
+// picker, once per server: the tried mark goes on before the fetch leaves,
+// so a re-entry while the fetch is in flight does not start a second one.
+// A failed fetch takes the mark back off, so the next attach retries the
+// server — the catalog of a server that attached after the startup fetch
+// gave up, or whose first fetch failed, still reaches the picker without a
+// restart. An absent active server stays unmarked: nothing was attempted.
+func (d *Desktop) refreshModels() {
+	if d.cfg.Models != nil {
+		return
+	}
+	server, serverID, ok := d.activeServer()
 	if !ok {
+		return
+	}
+	d.mu.Lock()
+	tried := d.modelsTried[serverID]
+	if !tried {
+		if d.modelsTried == nil {
+			d.modelsTried = map[string]bool{}
+		}
+		d.modelsTried[serverID] = true
+	}
+	d.mu.Unlock()
+	if tried {
 		return
 	}
 	go func() {
 		list, err := server.Connection().Models(context.Background())
 		if err != nil {
-			// An unreachable catalog leaves the picker on the injected
-			// source or empty; the next build still shows the truth.
+			// An unreachable catalog takes its try back: the next attach
+			// retries the server.
+			d.onMain(func() {
+				d.mu.Lock()
+				delete(d.modelsTried, serverID)
+				d.mu.Unlock()
+			})
 			return
 		}
 		options := make([]ModelOption, 0, len(list.Models))
@@ -759,41 +804,71 @@ func (d *Desktop) interrupt() {
 }
 
 // attachFiles opens the picker and uploads every chosen file, so a chip is
-// a real attachment reference before it shows.
-func (d *Desktop) attachFiles() ([]AttachedFile, error) {
+// a real attachment reference before it shows. The picker blocks until it
+// is dismissed and each upload is a network round trip — one request
+// timeout apiece — so the work runs off the UI thread and the files are
+// handed back through deliver on it: the window keeps answering while the
+// picker is open and the uploads run. A failed pick or upload is dropped
+// the way the composer dropped the error before.
+func (d *Desktop) attachFiles(deliver func([]AttachedFile)) {
 	if d.cfg.PickFiles != nil {
-		return d.cfg.PickFiles()
+		// The injected picker answers at once (tests drive it inline), so
+		// its files land on the calling thread, like the view's own.
+		files, err := d.cfg.PickFiles()
+		if err != nil {
+			return
+		}
+		deliver(files)
+		return
 	}
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Title:    "Attach files",
-		Multiple: true,
-	})
-	if err != nil {
-		return nil, err
-	}
+	// The session the user was composing for at the click: the uploads bind
+	// to it, whatever the user does while the picker is open.
 	server, session, ok := d.activeSession()
 	if !ok {
-		return nil, errors.New("ui: no session is open to attach to")
+		return
 	}
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Title:    "Attach files",
+			Multiple: true,
+		})
+		if err != nil {
+			return // the user cancelled the picker, or it failed
+		}
+		d.uploadChosen(server, session, paths, deliver)
+	}()
+}
+
+// uploadChosen uploads every chosen path to the session the user was
+// composing for, then hands the attachment references back on the UI
+// thread. It runs off the UI thread.
+func (d *Desktop) uploadChosen(server *clientcore.ServerCore, session clientcore.SessionProjection, paths []string, deliver func([]AttachedFile)) {
 	conn := server.Connection()
 	files := make([]AttachedFile, 0, len(paths))
 	for _, path := range paths {
 		file, err := os.Open(path)
 		if err != nil {
-			return nil, err
+			return
 		}
 		attachment, err := conn.UploadAttachment(context.Background(), session.Session.ID,
 			filepath.Base(path), "", file)
 		_ = file.Close()
 		if err != nil {
-			return nil, err
+			return
 		}
 		files = append(files, AttachedFile{
 			Name: attachment.Filename,
 			Ref:  clientcore.AttachmentRef{AttachmentID: attachment.ID},
 		})
 	}
-	return files, nil
+	d.onMain(func() {
+		// The session the user was composing for is still the open one: a
+		// session switch reset the composer, and these references belong to
+		// the session they were uploaded to.
+		if _, live, ok := d.activeSession(); ok && live.Session.ID == session.Session.ID {
+			deliver(files)
+		}
+	})
 }
 
 // applyModel applies one model selection to the open session. A refusal

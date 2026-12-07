@@ -43,6 +43,7 @@ type wireServer struct {
 	models       string
 	commands     map[string]string
 	failCommands bool
+	failModels   bool
 }
 
 func newWireServer() *wireServer {
@@ -136,6 +137,7 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.gets[r.URL.Path]++
 	}
 	failCommands := f.failCommands
+	failModels := f.failModels
 	f.mu.Unlock()
 	if r.Method != http.MethodGet {
 		data, _ := io.ReadAll(r.Body)
@@ -169,10 +171,19 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		body := f.models
 		f.mu.Unlock()
+		if failModels {
+			writeRawJSON(w, http.StatusInternalServerError, `{"error":{"type":"api","code":"internal","message":"no","status":500}}`)
+			return
+		}
 		if body == "" {
 			body = `{"models":[]}`
 		}
 		writeRawJSON(w, http.StatusOK, body)
+	case r.URL.Path == "/api/v1/attachments":
+		// UploadAttachment: the stored attachment's metadata. The multipart
+		// body itself is the connection's own test.
+		writeRawJSON(w, http.StatusCreated,
+			`{"id":"att_0192f3a0-7b1c-7d2e-8f3a-123456789abc","filename":"notes.md","mime":"text/markdown","size":5,"sha256":"aa","kind":"text"}`)
 	case r.URL.Path == "/api/v1/workspaces/"+wireWorkspace+"/commands":
 		f.mu.Lock()
 		body := f.commands[wireWorkspace]
