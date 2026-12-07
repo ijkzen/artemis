@@ -58,6 +58,7 @@ const (
 	ListProvidersOperation            OperationName = "ListProviders"
 	ListSavedRulesOperation           OperationName = "ListSavedRules"
 	ListSessionsOperation             OperationName = "ListSessions"
+	ListWorkspaceCommandsOperation    OperationName = "ListWorkspaceCommands"
 	ListWorkspacesOperation           OperationName = "ListWorkspaces"
 	ListWorktreesOperation            OperationName = "ListWorktrees"
 	MoveSessionOperation              OperationName = "MoveSession"

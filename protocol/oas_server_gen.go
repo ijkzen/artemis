@@ -498,6 +498,14 @@ type Handler interface {
 	//
 	// GET /api/v1/sessions
 	ListSessions(ctx context.Context, params ListSessionsParams) (*SessionList, error)
+	// ListWorkspaceCommands implements listWorkspaceCommands operation.
+	//
+	// Returns the workspace's command definitions — the same catalog a prompt's `/<command ID>` expands
+	// through — by ID, oldest discovered first. A definition that failed to load is dropped with a
+	// diagnostic, never listed. Errors: `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/commands
+	ListWorkspaceCommands(ctx context.Context, params ListWorkspaceCommandsParams) (*CommandList, error)
 	// ListWorkspaces implements listWorkspaces operation.
 	//
 	// Returns workspaces in registration order. Errors: `400 invalid_params` for a malformed cursor.

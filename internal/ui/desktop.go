@@ -102,6 +102,13 @@ type Desktop struct {
 	agents []AgentOption
 	models []ModelOption
 
+	// commands are the slash menu's entries per workspace, fetched over the
+	// commands endpoint once a focused session names its workspace, and
+	// commandsTried marks the workspaces a fetch was attempted for so a
+	// view rebuild does not loop. The config's injection wins when present.
+	commands      map[string][]SlashCommand
+	commandsTried map[string]bool
+
 	started bool
 	startMu sync.Mutex
 }
@@ -275,16 +282,68 @@ func (d *Desktop) composerActions() ComposerActions {
 	}
 }
 
-// commandsSource is the slash menu's entries. The server expands
-// `/<command ID>` prompts but exposes no endpoint that lists the
-// workspace's commands, so the desktop's own source is empty and the menu
-// stays closed until a definitions endpoint lands; the config's
-// injection, when present, wins.
+// commandsSource is the slash menu's entries: the injected source, or the
+// focused session's workspace commands fetched over the server's commands
+// endpoint — the same catalog a prompt's `/<command ID>` expands through.
 func (d *Desktop) commandsSource() []SlashCommand {
 	if d.cfg.Commands != nil {
 		return d.cfg.Commands()
 	}
-	return nil
+	_, proj, ok := d.activeSession()
+	if !ok {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.commands[string(proj.Session.WorkspaceID)]
+}
+
+// refreshCommands fetches one workspace's commands for the slash menu, once
+// per workspace. An unreachable listing closes the menu until a later
+// session switch retries the workspace; the menu itself stays closed for a
+// workspace whose fetch has not landed.
+func (d *Desktop) refreshCommands(workspace clientcore.ID) {
+	if d.cfg.Commands != nil || workspace == "" {
+		return
+	}
+	d.mu.Lock()
+	tried := d.commandsTried[string(workspace)]
+	serverID := d.activeServerID
+	d.mu.Unlock()
+	if tried {
+		return
+	}
+	server, err := d.core.Server(serverID)
+	if err != nil {
+		return
+	}
+	go func() {
+		list, err := server.Connection().ListCommands(context.Background(), workspace)
+		if err != nil {
+			d.onMain(func() {
+				d.mu.Lock()
+				delete(d.commandsTried, string(workspace))
+				d.mu.Unlock()
+			})
+			return
+		}
+		options := make([]SlashCommand, 0, len(list.Items))
+		for _, item := range list.Items {
+			options = append(options, SlashCommand{
+				ID:          item.ID,
+				Title:       item.ID,
+				Description: item.Description.Or(""),
+			})
+		}
+		d.onMain(func() {
+			d.mu.Lock()
+			if d.commands == nil {
+				d.commands = map[string][]SlashCommand{}
+			}
+			d.commands[string(workspace)] = options
+			d.mu.Unlock()
+		})
+	}()
 }
 
 // agentsSource is the agent picker's profiles: the injected source, or the

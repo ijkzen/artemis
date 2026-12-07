@@ -100,6 +100,10 @@ func (d *Desktop) syncSessionView() {
 	d.transcript.earlier = d.loadEarlierPage
 	d.transcript.SetRows(live)
 	d.transcript.setMore(d.paging.pagedAt > 0)
+	if fresh {
+		// The slash menu's entries ride the focused session's workspace.
+		d.refreshCommands(proj.Session.WorkspaceID)
+	}
 	d.shownSession = sessionID
 	d.shownRevision = revision
 }

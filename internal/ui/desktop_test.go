@@ -648,6 +648,49 @@ func TestShellRendersReasoningAndToolCards(t *testing.T) {
 	}
 }
 
+// The slash menu lists the focused session's workspace commands over the
+// server's commands endpoint, and a choice fills the draft the server
+// expands.
+func TestShellSlashMenuListsServerCommands(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setCommands(wireWorkspace,
+		`{"items":[{"id":"review","description":"Review the working tree"}]}`)
+	// The commands ride the fresh-session branch that fetches them; the
+	// harness already focused the fixture session, so forget it first.
+	h.d.mu.Lock()
+	h.d.shownSession = ""
+	h.d.mu.Unlock()
+	h.d.selectSession(wireSession)
+	tt := h.tt
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if src := h.d.commandsSource(); len(src) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the workspace commands never arrived")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/")
+	tt.Frame()
+	if !tt.HasText("Review the working tree") {
+		t.Fatalf("the slash menu never showed the workspace command: %q", tt.Texts())
+	}
+	if err := tt.Click("review"); err != nil {
+		t.Fatalf("the command is not clickable: %v", err)
+	}
+	tt.Frame()
+	if h.d.composer.draft != "/review " {
+		t.Fatalf("draft = %q, want the command filled in", h.d.composer.draft)
+	}
+}
+
 // Light and dark themes render the same shell.
 func TestShellThemesRender(t *testing.T) {
 	h := newDesktopHarness(t)

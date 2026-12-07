@@ -40,6 +40,7 @@ type wireServer struct {
 	feeds       map[chan string]struct{}
 	posts       map[string][]string
 	models      string
+	commands    map[string]string
 }
 
 func newWireServer() *wireServer {
@@ -49,6 +50,7 @@ func newWireServer() *wireServer {
 		logs:        map[string]map[chan string]struct{}{},
 		feeds:       map[chan string]struct{}{},
 		posts:       map[string][]string{},
+		commands:    map[string]string{},
 	}
 }
 
@@ -84,6 +86,13 @@ func (f *wireServer) setModels(body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.models = body
+}
+
+// setCommands scripts one workspace's command list the slash menu reads.
+func (f *wireServer) setCommands(workspace, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commands[workspace] = body
 }
 
 // setPermissions scripts one session's pending permission list.
@@ -146,6 +155,14 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		if body == "" {
 			body = `{"models":[]}`
+		}
+		writeRawJSON(w, http.StatusOK, body)
+	case r.URL.Path == "/api/v1/workspaces/"+wireWorkspace+"/commands":
+		f.mu.Lock()
+		body := f.commands[wireWorkspace]
+		f.mu.Unlock()
+		if body == "" {
+			body = `{"items":[]}`
 		}
 		writeRawJSON(w, http.StatusOK, body)
 	case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/sessions/"):

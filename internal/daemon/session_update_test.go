@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"context"
 	"os"
+	"time"
 	"path/filepath"
 	"testing"
 
@@ -33,8 +34,10 @@ func newAgentEnv(t *testing.T) *agentEnv {
 	// The definitions resolver reads the workspace's .artemis sources like
 	// the server's own turn contexts do.
 	configManager := config.New(config.Options{
-		Home:       filepath.Join(t.TempDir(), "home"),
-		ConfigHome: filepath.Join(t.TempDir(), "config"),
+		Home:         filepath.Join(t.TempDir(), "home"),
+		ConfigHome:   filepath.Join(t.TempDir(), "config"),
+		ScanInterval: 20 * time.Millisecond,
+		Debounce:     40 * time.Millisecond,
 	})
 	t.Cleanup(configManager.Close)
 	workspace, err := store.RegisterWorkspace(ctx, t.TempDir())

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,37 @@ import (
 // commandShellTimeout bounds one command-template shell block. A block is a
 // prompt-expansion helper, not a job.
 const commandShellTimeout = 2 * time.Minute
+
+// ListWorkspaceCommands implements GET /api/v1/workspaces/{id}/commands. It
+// reads the same catalog a prompt's slash command expands through, so a
+// client's menu offers what the server admits. A handler without the
+// definitions resolver reports the empty catalog: expansion stays off with
+// it, so nothing would match.
+func (h *Handler) ListWorkspaceCommands(ctx context.Context, params protocol.ListWorkspaceCommandsParams) (*protocol.CommandList, error) {
+	list := &protocol.CommandList{Items: []protocol.CommandSummary{}}
+	if h.contexts == nil {
+		return list, nil
+	}
+	set, err := h.contexts.Definitions(ctx, string(params.ID))
+	if err != nil {
+		return nil, notFound(err, "workspace_not_found", "workspace not found")
+	}
+	ids := make([]string, 0, len(set.Commands))
+	for id := range set.Commands {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	list.Items = make([]protocol.CommandSummary, 0, len(ids))
+	for _, id := range ids {
+		command := set.Commands[id]
+		item := protocol.CommandSummary{ID: id}
+		if command.Description != "" {
+			item.Description = protocol.NewOptString(command.Description)
+		}
+		list.Items = append(list.Items, item)
+	}
+	return list, nil
+}
 
 // commandOutputLimit bounds the bytes captured from one shell block. The
 // command package truncates the injected text to command.MaxShellOutput; the

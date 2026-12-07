@@ -350,6 +350,93 @@ func (s *ClaimPairingRequestAdditional) init() ClaimPairingRequestAdditional {
 // ClearRevertNoContent is response for ClearRevert operation.
 type ClearRevertNoContent struct{}
 
+// Ref: #/components/schemas/CommandList
+type CommandList struct {
+	Items           []CommandSummary `json:"items"`
+	AdditionalProps CommandListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *CommandList) GetItems() []CommandSummary {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CommandList) GetAdditionalProps() CommandListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *CommandList) SetItems(val []CommandSummary) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CommandList) SetAdditionalProps(val CommandListAdditional) {
+	s.AdditionalProps = val
+}
+
+type CommandListAdditional map[string]jx.Raw
+
+func (s *CommandListAdditional) init() CommandListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/CommandSummary
+type CommandSummary struct {
+	// The command's ID, the `/<ID>` token a prompt names.
+	ID string `json:"id"`
+	// The command's frontmatter description. Optional.
+	Description     OptString `json:"description"`
+	AdditionalProps CommandSummaryAdditional
+}
+
+// GetID returns the value of ID.
+func (s *CommandSummary) GetID() string {
+	return s.ID
+}
+
+// GetDescription returns the value of Description.
+func (s *CommandSummary) GetDescription() OptString {
+	return s.Description
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CommandSummary) GetAdditionalProps() CommandSummaryAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *CommandSummary) SetID(val string) {
+	s.ID = val
+}
+
+// SetDescription sets the value of Description.
+func (s *CommandSummary) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CommandSummary) SetAdditionalProps(val CommandSummaryAdditional) {
+	s.AdditionalProps = val
+}
+
+type CommandSummaryAdditional map[string]jx.Raw
+
+func (s *CommandSummaryAdditional) init() CommandSummaryAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // CommitRevertNoContent is response for CommitRevert operation.
 type CommitRevertNoContent struct{}
 

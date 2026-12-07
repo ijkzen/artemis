@@ -175,16 +175,20 @@ func (co *composer) view(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Padding(8, 12).Gap(6).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		// The slash command menu rides above the input while the draft
-		// names one.
+		// names one. The ID is the token the server expands; the
+		// description says what the command does.
 		if choices := co.slashChoices(); len(choices) > 0 {
 			ui.Column(c.Key("slash-menu")).MaxHeight(180).Background(t.Surface).Radius(8).
 				BorderWidth(1).BorderColor(t.Border).Children(func() {
 				for _, command := range choices {
 					command := command
-					ui.Row(c.Key("slash-"+command.ID)).Padding(4, 10).Children(func() {
-						if ui.Button(c, command.Title).Justify(ui.Start).Grow(1).Clicked() {
+					ui.Row(c.Key("slash-"+command.ID)).Padding(4, 10).Gap(8).Children(func() {
+						if ui.Button(c, command.Title).Justify(ui.Start).Clicked() {
 							co.draft = "/" + command.ID + " "
 							co.input.Focus()
+						}
+						if command.Description != "" {
+							ui.Text(c, command.Description).TextColor(t.TextMuted).FontSize(11)
 						}
 					})
 				}

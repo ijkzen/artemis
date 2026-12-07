@@ -1197,6 +1197,26 @@ paths:
           description: The cancellation was accepted.
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/commands:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: listWorkspaceCommands
+      summary: List a workspace's commands
+      description: |
+        Returns the workspace's command definitions — the same catalog a
+        prompt's `/<command ID>` expands through — by ID, oldest discovered
+        first. A definition that failed to load is dropped with a
+        diagnostic, never listed. Errors: `404 workspace_not_found`.
+      responses:
+        "200":
+          description: The workspace's commands.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandList"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/workspaces/{id}/ptys:
     parameters:
       - $ref: "#/components/parameters/WorkspaceID"
@@ -2325,6 +2345,28 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Worktree"
+    CommandList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CommandSummary"
+    CommandSummary:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+      properties:
+        id:
+          type: string
+          description: The command's ID, the `/<ID>` token a prompt names.
+        description:
+          type: string
+          description: The command's frontmatter description. Optional.
     CreateWorktreeRequest:
       type: object
       required:

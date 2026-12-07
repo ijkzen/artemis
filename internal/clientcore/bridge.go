@@ -56,6 +56,10 @@ func IDs(values ...protocol.ID) []protocol.ID { return values }
 // APIs, the way the UI layers name it through clientcore.
 func ParseID(raw string) protocol.ID { return protocol.ID(raw) }
 
+// ID is the protocol's resource ID, re-exported so the UI layers name it
+// through clientcore.
+type ID = protocol.ID
+
 // UpdateSessionModel builds the connection's request that applies a
 // session's durable model selection, so the UI layers name neither the
 // request nor the protocol package.

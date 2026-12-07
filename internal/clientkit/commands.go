@@ -90,6 +90,18 @@ func (c *Connection) Models(ctx context.Context) (*protocol.ModelList, error) {
 	return &out, nil
 }
 
+// ListCommands reads a workspace's command definitions — the same catalog a
+// prompt's slash command expands through — by ID. The slash menu's entries
+// come from here.
+func (c *Connection) ListCommands(ctx context.Context, workspace protocol.ID) (*protocol.CommandList, error) {
+	var out protocol.CommandList
+	path := "/api/v1/workspaces/" + url.PathEscape(string(workspace)) + "/commands"
+	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // CreateSession opens one session in a workspace and returns it.
 func (c *Connection) CreateSession(ctx context.Context, req *protocol.CreateSessionRequest) (*protocol.Session, error) {
 	var out protocol.Session
