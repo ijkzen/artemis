@@ -2,7 +2,9 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -331,13 +333,31 @@ func TestGrantRevokeClosesStreams(t *testing.T) {
 	sendText(t, leg.controlWS, string(revoke))
 	readText(t, leg.controlWS, 2*time.Second)
 
+	// The stream must go away. Closing the smux stream also tears the
+	// WebSocket down, but the two racing each other is legitimate: the relay
+	// may deliver a close frame or the socket may already be gone, and the
+	// same effect reaches the client either way. Both outcomes prove the
+	// stream died; only a stream that stays open is a failure.
 	code, reason, err := ws.awaitClose(3 * time.Second)
 	if err != nil {
+		if isTransportGone(err) {
+			return
+		}
 		t.Fatalf("the revoked grant's stream must be closed: %v", err)
 	}
 	if code != 1011 && code != 1000 {
 		t.Fatalf("revoked stream closed %d %q, want 1011 or 1000", code, reason)
 	}
+}
+
+// isTransportGone reports whether a read failed because the connection was
+// torn down rather than because it was still open and healthy.
+func isTransportGone(err error) bool {
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		strings.Contains(err.Error(), "use of closed network connection") ||
+		strings.Contains(err.Error(), "failed to read frame header")
 }
 
 func TestMetrics(t *testing.T) {
