@@ -189,8 +189,12 @@ func TestManagedSpawnAndStop(t *testing.T) {
 	if m.PID() == 0 {
 		t.Errorf("PID is zero; the supervisor did not record the child's process")
 	}
-	if m.Fingerprint() != helperFingerprint {
-		t.Errorf("Fingerprint = %q, want the child's %q", m.Fingerprint(), helperFingerprint)
+	// The fingerprint is the discovery file's own: the certificate the
+	// child generated under its state directory.
+	if reported, err := readManagedDiscovery(dir); err != nil {
+		t.Fatalf("discovery file: %v", err)
+	} else if m.Fingerprint() != reported.Fingerprint {
+		t.Errorf("Fingerprint = %q, want the child's %q", m.Fingerprint(), reported.Fingerprint)
 	}
 
 	// The discovery file the child wrote is 0600.
@@ -427,8 +431,12 @@ func TestManagedProbeGate(t *testing.T) {
 		if endpoint == "" {
 			t.Errorf("probed an empty endpoint")
 		}
-		if fingerprint != helperFingerprint {
-			t.Errorf("probed %q with fingerprint %q, want %q", endpoint, fingerprint, helperFingerprint)
+		// The probed fingerprint is the discovery file's own — the
+		// certificate the child generated under its state directory.
+		if reported, err := readManagedDiscovery(dir); err != nil {
+			t.Errorf("read the discovery file at probe %d: %v", calls, err)
+		} else if fingerprint != reported.Fingerprint {
+			t.Errorf("probed %q with fingerprint %q, want %q", endpoint, fingerprint, reported.Fingerprint)
 		}
 		// The first two probes fail, the rest succeed.
 		if calls <= 2 {

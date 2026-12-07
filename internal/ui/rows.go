@@ -107,8 +107,41 @@ func toolDuration(ms int64) string {
 // first. An assistant message lays out in part order: its recorded
 // reasoning, its tool calls, its text.
 func transcriptRows(proj *clientcore.SessionProjection) []TranscriptRow {
-	rows := make([]TranscriptRow, 0, len(proj.Messages)+len(proj.Compactions)+2)
+	// Each compaction marker sits where the summary replaced the
+	// conversation — after the summarized-through message's rows, before
+	// the first kept one. A message the client no longer holds (past the
+	// projection's bound) cannot carry the marker's after-anchor, so the
+	// marker goes before the first kept message it still holds, or in front
+	// of everything when the whole boundary is out of the window.
+	after := map[string][]TranscriptRow{}
+	before := map[string][]TranscriptRow{}
+	var front []TranscriptRow
+	held := make(map[string]bool, len(proj.Messages))
 	for _, message := range proj.Messages {
+		held[string(message.ID)] = true
+	}
+	for _, compaction := range proj.Compactions {
+		row := TranscriptRow{
+			ID:    "cmp:" + string(compaction.ID),
+			Kind:  TranscriptSystem,
+			Text:  "Conversation compacted; later turns start from the summary.",
+			Label: "Compaction",
+		}
+		switch {
+		case held[string(compaction.SummarizedThroughMessageID)]:
+			after[string(compaction.SummarizedThroughMessageID)] =
+				append(after[string(compaction.SummarizedThroughMessageID)], row)
+		case held[string(compaction.FirstKeptMessageID)]:
+			before[string(compaction.FirstKeptMessageID)] =
+				append(before[string(compaction.FirstKeptMessageID)], row)
+		default:
+			front = append(front, row)
+		}
+	}
+	rows := make([]TranscriptRow, 0, len(proj.Messages)+len(proj.Compactions)+2)
+	rows = append(rows, front...)
+	for _, message := range proj.Messages {
+		rows = append(rows, before[string(message.ID)]...)
 		switch string(message.Role) {
 		case "user":
 			rows = append(rows, TranscriptRow{
@@ -145,16 +178,7 @@ func transcriptRows(proj *clientcore.SessionProjection) []TranscriptRow {
 				})
 			}
 		}
-	}
-	// Compaction markers sit where the summary replaced the conversation:
-	// after the messages the summary precedes, oldest first.
-	for _, compaction := range proj.Compactions {
-		rows = append(rows, TranscriptRow{
-			ID:    "cmp:" + string(compaction.ID),
-			Kind:  TranscriptSystem,
-			Text:  "Conversation compacted; later turns start from the summary.",
-			Label: "Compaction",
-		})
+		rows = append(rows, after[string(message.ID)]...)
 	}
 	if proj.Revert != nil {
 		rows = append(rows, TranscriptRow{

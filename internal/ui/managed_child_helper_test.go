@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -12,21 +13,25 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/ijkzen/artemis/internal/tlsutil"
 )
 
-// helperFingerprint is the fixed certificate fingerprint the helper child
-// reports, in the protocol's canonical form.
-const helperFingerprint = "sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
-
 // runManagedChildHelper is the helper child's behavior, in place of an
-// artemisd binary: it listens on an ephemeral loopback port, serves /health,
-// writes the discovery file atomically with 0600, removes it on SIGTERM, and
-// honors the crash knobs the tests set. The state directory comes from
-// --state-dir, the supervisor's own argument, or the environment.
+// artemisd binary: it serves the API surface a client's attach needs —
+// /health, /meta, the workspace and session lists, and an open global feed —
+// over pinned TLS 1.3 on an ephemeral loopback port, writes the discovery
+// file atomically with 0600, removes it on SIGTERM, and honors the crash
+// knobs the tests set. The identity is the server's own: tlsutil's
+// load-or-create certificate under the state directory, so a restart in the
+// same directory keeps its fingerprint the way artemisd does. The state
+// directory comes from --state-dir, the supervisor's own argument, or the
+// environment.
 //
 //	ARTEMIS_UI_TEST_STATE       state directory (default: --state-dir)
 //	ARTEMIS_UI_TEST_CRASH_MS    crash this many milliseconds after discovery
 //	ARTEMIS_UI_TEST_CRASH_ONCE  crash once only, when a sentinel is absent
+//	ARTEMIS_UI_TEST_FAIL_ONCE   exit at once on the first run, healthy after
 //	ARTEMIS_UI_TEST_NO_LISTEN   serve no /health (health probes fail)
 //	ARTEMIS_UI_TEST_NO_DISCOVERY never write the discovery file
 func runManagedChildHelper() {
@@ -41,6 +46,17 @@ func runManagedChildHelper() {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		fmt.Fprintln(os.Stderr, "helper child:", err)
 		os.Exit(2)
+	}
+
+	// failOnce exits at once on the first run of the directory — before any
+	// listener or discovery file — and behaves from the next run on, the
+	// way a first launch that cannot start and a restart that can would.
+	if os.Getenv("ARTEMIS_UI_TEST_FAIL_ONCE") == "1" {
+		sentinel := filepath.Join(dir, "helper-failed-once")
+		if _, err := os.Stat(sentinel); err != nil {
+			_ = os.WriteFile(sentinel, []byte("1"), 0o600)
+			os.Exit(101)
+		}
 	}
 
 	// scheduleCrash starts the crash timer the tests asked for, honoring
@@ -61,6 +77,12 @@ func runManagedChildHelper() {
 		}
 	}
 
+	identity, err := tlsutil.LoadOrCreate(dir, nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "helper child:", err)
+		os.Exit(2)
+	}
+
 	var ln net.Listener
 	if os.Getenv("ARTEMIS_UI_TEST_NO_LISTEN") != "1" {
 		var err error
@@ -69,13 +91,8 @@ func runManagedChildHelper() {
 			fmt.Fprintln(os.Stderr, "helper child:", err)
 			os.Exit(2)
 		}
-		mux := http.NewServeMux()
-		mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprint(w, `{"status":"ok"}`)
-		})
-		server := &http.Server{Handler: mux}
-		go func() { _ = server.Serve(ln) }()
+		server := &http.Server{Handler: helperAPI(identity.Fingerprint()), ReadHeaderTimeout: 10 * time.Second}
+		go func() { _ = server.Serve(tls.NewListener(ln, identity.ServerConfig())) }()
 	}
 
 	if os.Getenv("ARTEMIS_UI_TEST_NO_DISCOVERY") == "1" {
@@ -90,14 +107,14 @@ func runManagedChildHelper() {
 
 	endpoint := ""
 	if ln != nil {
-		endpoint = "http://" + ln.Addr().String()
+		endpoint = "https://" + ln.Addr().String()
 	}
 	body, _ := json.Marshal(managedDiscovery{
 		PID:             os.Getpid(),
 		Endpoint:        endpoint,
-		ProtocolVersion: "1.0.0",
+		ProtocolVersion: "1.0",
 		ServerVersion:   "helper",
-		Fingerprint:     helperFingerprint,
+		Fingerprint:     identity.Fingerprint(),
 		StartedAt:       time.Now().UnixMilli(),
 	})
 	path := filepath.Join(dir, "server.json")
@@ -118,6 +135,58 @@ func runManagedChildHelper() {
 	waitForSignal()
 	_ = os.Remove(path)
 	os.Exit(0)
+}
+
+// helperAPI is the minimal API surface a client attach walks: the health
+// probe's /health, the handshake's /meta, the connect-time workspace and
+// session lists, and a global feed that stays open the way the server's
+// does. Everything else answers 404, as it would on a server with nothing
+// in it.
+func helperAPI(fingerprint string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"status":"ok"}`)
+	})
+	mux.HandleFunc("/meta", func(w http.ResponseWriter, _ *http.Request) {
+		writeHelperJSON(w, fmt.Sprintf(
+			`{"protocolVersion":"1.0","minClientVersion":"0.0.0","eventSchemaVersion":1,`+
+				`"capabilities":[],"serverVersion":"helper","fingerprint":%q}`, fingerprint))
+	})
+	mux.HandleFunc("/api/v1/workspaces", func(w http.ResponseWriter, _ *http.Request) {
+		writeHelperJSON(w, `{"items":[]}`)
+	})
+	mux.HandleFunc("/api/v1/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		writeHelperJSON(w, `{"items":[]}`)
+	})
+	mux.HandleFunc("/api/v1/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	// A focused session syncs the fixture the wire tests carry, and its
+	// log stream stays open the way the server's does, so a re-focused
+	// session rebuilds its projection.
+	mux.HandleFunc("/api/v1/sessions/", func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/sync"):
+			writeHelperJSON(w, wireSessionSync())
+		case strings.HasSuffix(r.URL.Path, "/log"):
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/log")
+			w.Header().Set("Content-Type", "text/event-stream")
+			writeFrame(w, sseFrame(wireLogSynced(id, 100)))
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	return mux
+}
+
+// writeHelperJSON answers one JSON body.
+func writeHelperJSON(w http.ResponseWriter, body string) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = fmt.Fprint(w, body)
 }
 
 // waitForSignal blocks until SIGTERM or SIGINT, the way artemisd waits to

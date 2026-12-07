@@ -108,8 +108,11 @@ type Desktop struct {
 
 	// commands are the slash menu's entries per workspace, fetched over the
 	// commands endpoint once a focused session names its workspace, and
-	// commandsTried marks the workspaces a fetch was attempted for so a
-	// view rebuild does not loop. The config's injection wins when present.
+	// commandsTried marks the workspaces a fetch was attempted for: the mark
+	// goes on before the fetch leaves, so a view rebuild during the fetch
+	// does not start a second one, and a failed fetch takes the mark back
+	// off so a later session switch retries the workspace. The config's
+	// injection wins when present.
 	commands      map[string][]SlashCommand
 	commandsTried map[string]bool
 
@@ -122,6 +125,14 @@ type Desktop struct {
 	addServer     addServerForm
 	addServerDone bool
 	addServerErr  string
+
+	// attachMu serializes the managed child's attach attempts: the bounded
+	// wait under Start and the state watcher can both reach for a freshly
+	// healthy child. managedAttached records, per fingerprint, the endpoint
+	// the core's attachment was built on, so a spawned child that comes
+	// back on a fresh ephemeral port is re-attached.
+	attachMu        sync.Mutex
+	managedAttached map[string]string
 
 	started bool
 	startMu sync.Mutex
@@ -172,7 +183,10 @@ func (d *Desktop) Managed() *ManagedServer { return d.managed }
 // configured) and, once it or an existing instance is healthy, the core
 // attachment over loopback with the local token and the discovered pin.
 // The servers the user added — remote or manually started local ones —
-// attach from the registry, and the app reopens where the user was.
+// attach from the registry, and the app reopens where the user was. A
+// managed child that never comes up is a display state, not a dead start:
+// the registry and the navigation still come up, and the watcher attaches
+// the child whenever the supervision reports it healthy.
 func (d *Desktop) Start(ctx context.Context) error {
 	d.startMu.Lock()
 	if d.started {
@@ -187,13 +201,120 @@ func (d *Desktop) Start(ctx context.Context) error {
 		if err := d.managed.Start(ctx); err != nil {
 			return err
 		}
-		if err := d.attachManaged(); err != nil {
-			return err
+		// The spawn path returns before the child is up; wait — bounded —
+		// for its first healthy report and attach then.
+		if err := d.attachManagedWhenReady(ctx); err != nil {
+			log.Printf("ui: attach the managed server: %v", err)
 		}
+		go d.watchManaged()
 	}
 	d.attachRegistry()
 	d.restoreNavigation()
 	return nil
+}
+
+// managedStartWait bounds the shell's wait for the spawned child's first
+// healthy report. The supervisor's own spawn wait bounds one child; a child
+// that records its first crash leaves Starting at once, ending the wait
+// early. The margin covers the wait's probe and bookkeeping.
+const managedStartWait = defaultSpawnWait + 5*time.Second
+
+// attachManagedWhenReady attaches the managed child, waiting out a spawn
+// that has not reported yet: ManagedServer.Start returns as soon as the
+// supervision is on its way — with a healthy instance it found, or with a
+// spawn still coming up — so the shell waits for the first healthy report
+// before wiring the child into the core. The wait ends when the child
+// reports, when the supervision leaves Starting (a first crash, a give-up,
+// a stop), or when the bound passes. Whatever the outcome, Start's
+// remaining work — the registry and the user's place — still runs, and the
+// watcher attaches a child that turns healthy later.
+func (d *Desktop) attachManagedWhenReady(ctx context.Context) error {
+	if d.managedHealthy() {
+		_, err := d.attachManaged()
+		return err
+	}
+	signals, cancel := d.managed.Subscribe()
+	defer cancel()
+	deadline := time.Now().Add(managedStartWait)
+	for {
+		if d.managedHealthy() {
+			_, err := d.attachManaged()
+			return err
+		}
+		if state := d.managed.State(); state != ManagedStarting {
+			return fmt.Errorf("ui: the managed server is %s: %v", state, d.managed.Err())
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return errors.New("ui: the managed server did not report an endpoint in time")
+		}
+		select {
+		case <-signals:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(remaining):
+		}
+	}
+}
+
+// managedHealthy reports whether the supervised child has an identity the
+// shell can attach to: the endpoint and fingerprint the discovery file
+// named, copied by the supervisor while the child is up.
+func (d *Desktop) managedHealthy() bool {
+	return d.managed.Endpoint() != "" && d.managed.Fingerprint() != ""
+}
+
+// watchManaged keeps the core's managed attachment in step with the
+// supervision, the way subscribe() keeps the view in step with it: a child
+// that turns healthy after the Start wait gave up is attached here, and a
+// spawned child that crashed and came back on a fresh ephemeral port is
+// re-attached — the pinned fingerprint is the server's identity, the
+// endpoint is not (GLOSSARY: managed server). It runs until the app quits,
+// like the core's own repaint loop.
+func (d *Desktop) watchManaged() {
+	signals, cancel := d.managed.Subscribe()
+	defer cancel()
+	for range signals {
+		d.syncManagedAttachment()
+	}
+}
+
+// syncManagedAttachment is one watcher pass over the supervision state.
+func (d *Desktop) syncManagedAttachment() {
+	d.attachMu.Lock()
+	defer d.attachMu.Unlock()
+	endpoint := d.managed.Endpoint()
+	fingerprint := d.managed.Fingerprint()
+	if endpoint == "" || fingerprint == "" {
+		return // starting, restarting, failed, stopped: nothing to attach to
+	}
+	if _, err := d.core.Server(fingerprint); err != nil {
+		// Never attached: the Start wait gave up on a child that was still
+		// crashing, and this one is up now.
+		if _, err := d.attachManagedLocked(); err != nil {
+			log.Printf("ui: attach the managed server: %v", err)
+		}
+		return
+	}
+	if d.managedAttached[fingerprint] == endpoint {
+		return
+	}
+	// A spawned child came back on a fresh ephemeral port: re-attach on the
+	// new endpoint, and put the user back where they were — the open
+	// session's projection dropped with the old attachment.
+	d.core.Detach(fingerprint)
+	delete(d.managedAttached, fingerprint)
+	fresh, err := d.attachManagedLocked()
+	if err != nil {
+		log.Printf("ui: re-attach the managed server: %v", err)
+		return
+	}
+	d.mu.Lock()
+	session := d.activeSessionID
+	d.mu.Unlock()
+	if session != "" {
+		_ = fresh.SetFocus(clientcore.IDs(clientcore.ParseID(session)))
+	}
 }
 
 // attachManaged wires the healthy managed child, or the instance this
@@ -201,19 +322,38 @@ func (d *Desktop) Start(ctx context.Context) error {
 // fingerprint, the state directory's local token, and the managed link.
 // The server's stable identity is its certificate fingerprint, so the
 // registry entry keeps its key when the endpoint changes.
-func (d *Desktop) attachManaged() error {
+func (d *Desktop) attachManaged() (*clientcore.ServerCore, error) {
+	d.attachMu.Lock()
+	defer d.attachMu.Unlock()
+	return d.attachManagedLocked()
+}
+
+// attachManagedLocked is attachManaged with the attach attempts
+// serialized: it runs with attachMu held. It is a no-op on a child already
+// attached on the same endpoint, whether by the Start wait or the watcher.
+func (d *Desktop) attachManagedLocked() (*clientcore.ServerCore, error) {
 	endpoint := d.managed.Endpoint()
 	fingerprint := d.managed.Fingerprint()
 	if endpoint == "" || fingerprint == "" {
-		return errors.New("ui: the managed server did not report its endpoint")
+		return nil, errors.New("ui: the managed server did not report its endpoint")
+	}
+	d.mu.Lock()
+	quitting := d.quitting
+	d.mu.Unlock()
+	if quitting {
+		return nil, errors.New("ui: the desktop is quitting")
+	}
+	if _, err := d.core.Server(fingerprint); err == nil {
+		// Attached already, on the endpoint the attachment was built for.
+		return nil, nil
 	}
 	pin, err := clientcore.ParsePin(fingerprint)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	token, err := d.managedToken()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	server, err := d.core.Attach(fingerprint, clientkit.ConnectionConfig{
 		Endpoint:  endpoint,
@@ -223,23 +363,33 @@ func (d *Desktop) attachManaged() error {
 		UserAgent: "artemis-desktop/" + version.Version,
 	})
 	if err != nil {
-		return fmt.Errorf("ui: attach the managed server: %w", err)
+		return nil, fmt.Errorf("ui: attach the managed server: %w", err)
 	}
 	if err := server.Connection().Connect(); err != nil {
-		return err
+		return nil, err
 	}
+	if d.managedAttached == nil {
+		d.managedAttached = map[string]string{}
+	}
+	d.managedAttached[fingerprint] = endpoint
 	d.mu.Lock()
-	d.activeServerID = fingerprint
 	if d.serverNames == nil {
 		d.serverNames = map[string]string{}
 	}
 	d.serverNames[fingerprint] = "Local server"
+	// The managed server is where the user was, until anything else is:
+	// the saved navigation restores over it when it names another server.
+	nothingActive := d.activeServerID == ""
+	if nothingActive {
+		d.activeServerID = fingerprint
+	}
 	d.mu.Unlock()
-	// The managed server is where the user was; navigation only.
-	state := d.saveState.State()
-	state.Server = fingerprint
-	_ = d.saveState.Set(state)
-	return nil
+	if nothingActive {
+		state := d.saveState.State()
+		state.Server = fingerprint
+		_ = d.saveState.Set(state)
+	}
+	return server, nil
 }
 
 // managedToken reads the managed child's local token. The token is never
@@ -451,9 +601,11 @@ func (d *Desktop) commandsSource() []SlashCommand {
 }
 
 // refreshCommands fetches one workspace's commands for the slash menu, once
-// per workspace. An unreachable listing closes the menu until a later
-// session switch retries the workspace; the menu itself stays closed for a
-// workspace whose fetch has not landed.
+// per workspace: the tried mark goes on before the fetch leaves, so a view
+// rebuild while the fetch is in flight does not start a second one. An
+// unreachable listing takes the mark back off, so a later session switch
+// retries the workspace; the menu itself stays closed for a workspace whose
+// fetch has not landed.
 func (d *Desktop) refreshCommands(workspace clientcore.ID) {
 	if d.cfg.Commands != nil || workspace == "" {
 		return
@@ -461,12 +613,21 @@ func (d *Desktop) refreshCommands(workspace clientcore.ID) {
 	d.mu.Lock()
 	tried := d.commandsTried[string(workspace)]
 	serverID := d.activeServerID
+	if !tried {
+		if d.commandsTried == nil {
+			d.commandsTried = map[string]bool{}
+		}
+		d.commandsTried[string(workspace)] = true
+	}
 	d.mu.Unlock()
 	if tried {
 		return
 	}
 	server, err := d.core.Server(serverID)
 	if err != nil {
+		d.mu.Lock()
+		delete(d.commandsTried, string(workspace))
+		d.mu.Unlock()
 		return
 	}
 	go func() {

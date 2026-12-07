@@ -32,15 +32,17 @@ const (
 // wireServer is the raw-JSON fake: a sync read, the pending permission and
 // question lists, the global feed, and one session log per focused session.
 type wireServer struct {
-	mu          sync.Mutex
-	sync        map[string]string
-	permissions map[string]string
-	summaries   string
-	logs        map[string]map[chan string]struct{}
-	feeds       map[chan string]struct{}
-	posts       map[string][]string
-	models      string
-	commands    map[string]string
+	mu           sync.Mutex
+	sync         map[string]string
+	permissions  map[string]string
+	summaries    string
+	logs         map[string]map[chan string]struct{}
+	feeds        map[chan string]struct{}
+	posts        map[string][]string
+	gets         map[string]int
+	models       string
+	commands     map[string]string
+	failCommands bool
 }
 
 func newWireServer() *wireServer {
@@ -50,6 +52,7 @@ func newWireServer() *wireServer {
 		logs:        map[string]map[chan string]struct{}{},
 		feeds:       map[chan string]struct{}{},
 		posts:       map[string][]string{},
+		gets:        map[string]int{},
 		commands:    map[string]string{},
 	}
 }
@@ -95,6 +98,13 @@ func (f *wireServer) setCommands(workspace, body string) {
 	f.commands[workspace] = body
 }
 
+// getHits reports how many GETs reached a path.
+func (f *wireServer) getHits(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.gets[path]
+}
+
 // setPermissions scripts one session's pending permission list.
 func (f *wireServer) setPermissions(id, body string) {
 	f.mu.Lock()
@@ -121,6 +131,12 @@ func (f *wireServer) lastPost(suffix string) string {
 }
 
 func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	if r.Method == http.MethodGet {
+		f.gets[r.URL.Path]++
+	}
+	failCommands := f.failCommands
+	f.mu.Unlock()
 	if r.Method != http.MethodGet {
 		data, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -160,7 +176,12 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/v1/workspaces/"+wireWorkspace+"/commands":
 		f.mu.Lock()
 		body := f.commands[wireWorkspace]
+		fail := failCommands
 		f.mu.Unlock()
+		if fail {
+			writeRawJSON(w, http.StatusInternalServerError, `{"error":{"type":"api","code":"internal","message":"no","status":500}}`)
+			return
+		}
 		if body == "" {
 			body = `{"items":[]}`
 		}
@@ -496,6 +517,148 @@ func TestTranscriptRowsCarryReasoningAndToolCards(t *testing.T) {
 	if rows[4].Kind != TranscriptAssistant || rows[4].Text != "done: inspected" {
 		t.Errorf("text row = %+v, want the reply text", rows[4])
 	}
+}
+
+// wireCompactedSync is a sync read whose session carries three finished
+// turns with two compaction records between them, so the rows conversion
+// has to place each marker at its own boundary: the first marker after the
+// summarized-through second message, the second after the fourth.
+func wireCompactedSync() string {
+	return `{
+	  "session": {"id":"` + wireSession + `","workspaceID":"` + wireWorkspace + `","directory":"/repo",
+	    "title":"Wire test","status":"idle","depth":0,"created":5,"updated":9},
+	  "watermark": 100,
+	  "messages": [
+	    {"id":"msg_wire_000","role":"user","text":"first prompt","status":"complete","created":1},
+	    {"id":"msg_wire_001","role":"assistant","text":"first reply","status":"complete","created":2},
+	    {"id":"msg_wire_002","role":"user","text":"second prompt","status":"complete","created":3},
+	    {"id":"msg_wire_003","role":"assistant","text":"second reply","status":"complete","created":4},
+	    {"id":"msg_wire_004","role":"user","text":"third prompt","status":"complete","created":5},
+	    {"id":"msg_wire_005","role":"assistant","text":"third reply","status":"complete","created":6}
+	  ],
+	  "inbox": [],
+	  "questions": [],
+	  "todos": [],
+	  "compactions": [
+	    {"id":"cmp_wire_a","agent":"compaction","trigger":"overflow","summary":"One",
+	     "firstKeptMessageID":"msg_wire_002","summarizedThroughMessageID":"msg_wire_001",
+	     "beforeTokens":100,"afterTokens":10,"created":3},
+	    {"id":"cmp_wire_b","agent":"compaction","trigger":"overflow","summary":"Two",
+	     "firstKeptMessageID":"msg_wire_004","summarizedThroughMessageID":"msg_wire_003",
+	     "beforeTokens":100,"afterTokens":10,"created":5}
+	  ]
+	}`
+}
+
+// wireCompactedTrimmedSync is the same compacted session as the client's
+// bound holds it: the summarized messages dropped from the projection, so
+// one marker's anchors are both gone and the other's first kept message is
+// the oldest message the client still carries.
+func wireCompactedTrimmedSync() string {
+	return `{
+	  "session": {"id":"` + wireSession + `","workspaceID":"` + wireWorkspace + `","directory":"/repo",
+	    "title":"Wire test","status":"idle","depth":0,"created":5,"updated":9},
+	  "watermark": 100,
+	  "messages": [
+	    {"id":"msg_wire_002","role":"user","text":"second prompt","status":"complete","created":3},
+	    {"id":"msg_wire_003","role":"assistant","text":"second reply","status":"complete","created":4},
+	    {"id":"msg_wire_004","role":"user","text":"third prompt","status":"complete","created":5},
+	    {"id":"msg_wire_005","role":"assistant","text":"third reply","status":"complete","created":6}
+	  ],
+	  "inbox": [],
+	  "questions": [],
+	  "todos": [],
+	  "compactions": [
+	    {"id":"cmp_wire_a","agent":"compaction","trigger":"overflow","summary":"One",
+	     "firstKeptMessageID":"msg_wire_001","summarizedThroughMessageID":"msg_wire_000",
+	     "beforeTokens":100,"afterTokens":10,"created":2},
+	    {"id":"cmp_wire_b","agent":"compaction","trigger":"overflow","summary":"Two",
+	     "firstKeptMessageID":"msg_wire_002","summarizedThroughMessageID":"msg_wire_001",
+	     "beforeTokens":100,"afterTokens":10,"created":3}
+	  ]
+	}`
+}
+
+// The compaction markers sit where the summary replaced the conversation:
+// after the summarized-through message's rows, before the first kept one —
+// not in one block at the bottom of the transcript.
+func TestTranscriptRowsPlaceCompactionMarkers(t *testing.T) {
+	fake := newWireServer()
+	fake.setSync(wireSession, wireCompactedSync())
+	_, server := newWireCore(t, fake)
+
+	deadline := time.Now().Add(10 * time.Second)
+	var proj clientcore.SessionProjection
+	for {
+		p, ok := server.Session(wireSession)
+		if ok && len(p.Messages) == 6 && len(p.Compactions) == 2 {
+			proj = p
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the projection never carried the compacted session")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	rows := transcriptRows(&proj)
+	want := []string{
+		"msg_wire_000", "msg_wire_001", "cmp:cmp_wire_a",
+		"msg_wire_002", "msg_wire_003", "cmp:cmp_wire_b",
+		"msg_wire_004", "msg_wire_005",
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("rows = %d (%v), want %d", len(rows), rowIDs(rows), len(want))
+	}
+	for i, id := range want {
+		if rows[i].ID != id {
+			t.Fatalf("row %d = %q, want %q (all: %v)", i, rows[i].ID, id, rowIDs(rows))
+		}
+	}
+	if rows[2].Kind != TranscriptSystem || rows[2].Label != "Compaction" {
+		t.Errorf("marker row = %+v, want the compaction marker", rows[2])
+	}
+
+	// Past the client's message bound, the summarized messages are gone: a
+	// marker whose anchors are both out of the window opens the transcript,
+	// and the other sits before the first kept message it still holds.
+	fake.setSync(wireSession, wireCompactedTrimmedSync())
+	server.Connection().Suspend()
+	server.Connection().Resume()
+	awaitLive(t, server)
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		if p, ok := server.Session(wireSession); ok && len(p.Messages) == 4 {
+			proj = p
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the trimmed projection never landed")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	rows = transcriptRows(&proj)
+	want = []string{
+		"cmp:cmp_wire_a", "cmp:cmp_wire_b",
+		"msg_wire_002", "msg_wire_003", "msg_wire_004", "msg_wire_005",
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("trimmed rows = %d (%v), want %d", len(rows), rowIDs(rows), len(want))
+	}
+	for i, id := range want {
+		if rows[i].ID != id {
+			t.Fatalf("trimmed row %d = %q, want %q (all: %v)", i, rows[i].ID, id, rowIDs(rows))
+		}
+	}
+}
+
+// rowIDs is a row list's IDs, for failure messages.
+func rowIDs(rows []TranscriptRow) []string {
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	return ids
 }
 
 // The session's title and the pending counts the chip shows come from the

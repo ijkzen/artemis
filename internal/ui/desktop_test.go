@@ -690,11 +690,11 @@ func TestShellSlashMenuListsServerCommands(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setCommands(wireWorkspace,
 		`{"items":[{"id":"review","description":"Review the working tree"}]}`)
-	// The commands ride the fresh-session branch that fetches them; the
-	// harness already focused the fixture session, so forget it first.
-	h.d.mu.Lock()
-	h.d.shownSession = ""
-	h.d.mu.Unlock()
+	// The commands ride the fresh-session branch that fetches them, once
+	// per workspace; the tester's settling frames fetched the workspace
+	// already, so forget the fetch and its try before re-focusing.
+	forgetShownSession(h.d)
+	forgetFetchedCommands(h.d)
 	h.d.selectSession(wireSession)
 	tt := h.tt
 
@@ -724,6 +724,123 @@ func TestShellSlashMenuListsServerCommands(t *testing.T) {
 	if h.d.composer.draft != "/review " {
 		t.Fatalf("draft = %q, want the command filled in", h.d.composer.draft)
 	}
+}
+
+// The workspace commands are fetched once per workspace: a second fresh
+// view of the same session does not hit the commands endpoint again, and a
+// failed fetch takes its try back, so a later session switch retries the
+// workspace.
+func TestShellCommandsFetchOncePerWorkspace(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	h.fake.setCommands(wireWorkspace,
+		`{"items":[{"id":"review","description":"Review the working tree"}]}`)
+	commandsPath := "/api/v1/workspaces/" + wireWorkspace + "/commands"
+
+	// The tester's settling frames fetched the workspace already (the fake
+	// served nothing then); seed a fresh view and count the fetch it takes.
+	before := h.fake.getHits(commandsPath)
+	forgetShownSession(h.d)
+	forgetFetchedCommands(h.d)
+	h.d.selectSession(wireSession)
+	tt.Frame()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if src := h.d.commandsSource(); len(src) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the workspace commands never arrived")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := h.fake.getHits(commandsPath); got != before+1 {
+		t.Fatalf("commands endpoint hits = %d, want one more than %d", got, before)
+	}
+
+	// A second fresh view of the same session reuses the fetched entries:
+	// no second fetch.
+	forgetShownSession(h.d)
+	h.d.selectSession(wireSession)
+	tt.Frame()
+	if got := h.fake.getHits(commandsPath); got != before+1 {
+		t.Errorf("a second fresh view fetched the commands again: %d hits", got)
+	}
+	if src := h.d.commandsSource(); len(src) != 1 {
+		t.Errorf("commands source = %v, want the fetched entry", src)
+	}
+
+	// A failed fetch takes the try back: the next fresh view retries the
+	// workspace.
+	h.fake.mu.Lock()
+	h.fake.failCommands = true
+	h.fake.mu.Unlock()
+	before = h.fake.getHits(commandsPath)
+	forgetShownSession(h.d)
+	forgetFetchedCommands(h.d)
+	h.d.selectSession(wireSession)
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if h.fake.getHits(commandsPath) > before {
+			break
+		}
+		tt.Frame()
+		if time.Now().After(deadline) {
+			t.Fatalf("the failed workspace was never retried")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		h.d.mu.Lock()
+		tried := len(h.d.commandsTried)
+		h.d.mu.Unlock()
+		if tried == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a failed fetch left its try on the workspace: %v", h.d.commandsTried)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// The retry lands when the endpoint answers again.
+	h.fake.mu.Lock()
+	h.fake.failCommands = false
+	h.fake.mu.Unlock()
+	forgetShownSession(h.d)
+	h.d.selectSession(wireSession)
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if src := h.d.commandsSource(); len(src) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the retried fetch never landed: %q", tt.Texts())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := h.fake.getHits(commandsPath); got != before+2 {
+		t.Errorf("commands endpoint hits = %d, want two more than %d (the failed try and the landed retry)", got, before)
+	}
+}
+
+// forgetShownSession drops the transcript's shown session, so the next
+// frame takes the fresh-session branch again.
+func forgetShownSession(d *Desktop) {
+	d.mu.Lock()
+	d.shownSession = ""
+	d.mu.Unlock()
+}
+
+// forgetFetchedCommands drops the shell's fetched command entries and their
+// tries, the way a fresh launch starts.
+func forgetFetchedCommands(d *Desktop) {
+	d.mu.Lock()
+	d.commands = nil
+	d.commandsTried = nil
+	d.mu.Unlock()
 }
 
 // readRegistryMaybe reads the registry file's entries, nil when the file
@@ -915,5 +1032,262 @@ func TestShellDraftMemoryOnly(t *testing.T) {
 	stateBytes := readSaveState(t, h.d.cfg.SaveStatePath)
 	if strings.Contains(stateBytes, "a draft nobody may keep") {
 		t.Errorf("the draft leaked into the save state: %s", stateBytes)
+	}
+}
+
+// The cold start with a bundled server: the shell spawns the child, waits
+// out the spawn it started, and attaches the core to the child over its
+// pinned loopback endpoint once it reports — the connection goes live, and
+// the managed child is where the user is.
+func TestShellStartAttachesTheSpawnedChild(t *testing.T) {
+	dir := t.TempDir()
+	d, err := NewDesktop(DesktopConfig{
+		RegistryPath:  t.TempDir() + "/registry.json",
+		SaveStatePath: t.TempDir() + "/savestate.json",
+		Managed:       spawnConfig(dir),
+		TokenForManaged: func() (string, error) {
+			return "test-local-token", nil
+		},
+		Secrets: newMemorySecrets(),
+	})
+	if err != nil {
+		t.Fatalf("NewDesktop: %v", err)
+	}
+	t.Cleanup(d.Quit)
+
+	if err := d.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if d.managed.State() != ManagedRunning {
+		t.Fatalf("managed state = %s, want running after Start", d.managed.State())
+	}
+	fingerprint := d.managed.Fingerprint()
+	server, err := d.Core().Server(fingerprint)
+	if err != nil {
+		t.Fatalf("the core never attached the spawned child: %v", err)
+	}
+	awaitLive(t, server)
+
+	if name := d.serverDisplayName(fingerprint); name != "Local server" {
+		t.Errorf("rail name = %q, want Local server", name)
+	}
+	d.mu.Lock()
+	active := d.activeServerID
+	d.mu.Unlock()
+	if active != fingerprint {
+		t.Errorf("active server = %q, want the managed child %q", active, fingerprint)
+	}
+	if state := d.saveState.State(); state.Server != fingerprint {
+		t.Errorf("saved server = %q, want the managed child %q", state.Server, fingerprint)
+	}
+}
+
+// The cold start with a child that cannot come up at first: Start does not
+// fail or stop there — a server the user added attaches from the registry,
+// the app reopens where the user was, and when the supervision brings the
+// managed child up anyway, the watcher attaches it without moving the
+// user's place.
+func TestShellStartSurvivesAChildThatCrashesFirst(t *testing.T) {
+	// A second, live child the user added: its attachment proves Start
+	// carried on past the managed child's first crash.
+	otherDir := t.TempDir()
+	otherEndpoint, otherFingerprint := startLivingChild(t, otherDir)
+
+	registryPath := t.TempDir() + "/registry.json"
+	saveStatePath := t.TempDir() + "/savestate.json"
+	registry, err := clientcore.OpenRegistry(registryPath)
+	if err != nil {
+		t.Fatalf("OpenRegistry: %v", err)
+	}
+	if err := registry.Put(clientcore.ServerEntry{
+		ID: otherFingerprint, Name: "Second box",
+		Endpoint: otherEndpoint, Pin: otherFingerprint, Link: clientcore.LinkDirect,
+	}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	saveState, err := clientcore.OpenSaveState(saveStatePath)
+	if err != nil {
+		t.Fatalf("OpenSaveState: %v", err)
+	}
+	if err := saveState.Set(clientcore.SaveState{Server: otherFingerprint}); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	secrets := newMemorySecrets()
+	if err := secrets.Put(otherFingerprint, "dev_token_2"); err != nil {
+		t.Fatalf("seed the device token: %v", err)
+	}
+
+	dir := t.TempDir()
+	// The child exits at once on the first run and is healthy from the
+	// restart on: Start's wait gives up at the first recorded crash, and
+	// the restart schedule brings the child up a second later.
+	d, err := NewDesktop(DesktopConfig{
+		RegistryPath:  registryPath,
+		SaveStatePath: saveStatePath,
+		Managed:       spawnConfig(dir, "ARTEMIS_UI_TEST_FAIL_ONCE=1"),
+		TokenForManaged: func() (string, error) {
+			return "test-local-token", nil
+		},
+		Secrets: secrets,
+	})
+	if err != nil {
+		t.Fatalf("NewDesktop: %v", err)
+	}
+	t.Cleanup(d.Quit)
+
+	if err := d.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	// The registry's server attached and the navigation restored, despite
+	// the managed child failing under Start.
+	if name := d.serverDisplayName(otherFingerprint); name != "Second box" {
+		t.Errorf("rail name = %q, want Second box", name)
+	}
+	d.mu.Lock()
+	active := d.activeServerID
+	d.mu.Unlock()
+	if active != otherFingerprint {
+		t.Fatalf("active server = %q, want the user's own %q", active, otherFingerprint)
+	}
+
+	// When the managed child comes up, the watcher attaches it — and the
+	// user's place stays where it was.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if d.managed.State() == ManagedRunning {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the managed child never came up; state %s (err %v)", d.managed.State(), d.managed.Err())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	managedFingerprint := d.managed.Fingerprint()
+	var managedServer *clientcore.ServerCore
+	deadline = time.Now().Add(20 * time.Second)
+	for {
+		managedServer, err = d.Core().Server(managedFingerprint)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the watcher never attached the recovered child: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	awaitLive(t, managedServer)
+	d.attachMu.Lock()
+	attached := d.managedAttached[managedFingerprint]
+	d.attachMu.Unlock()
+	if attached != d.managed.Endpoint() {
+		t.Errorf("attached endpoint = %q, want the child's %q", attached, d.managed.Endpoint())
+	}
+	d.mu.Lock()
+	active = d.activeServerID
+	d.mu.Unlock()
+	if active != otherFingerprint {
+		t.Errorf("the managed child's attach moved the active server to %q, want %q", active, otherFingerprint)
+	}
+	if state := d.saveState.State(); state.Server != otherFingerprint {
+		t.Errorf("saved server = %q, want the user's own %q", state.Server, otherFingerprint)
+	}
+}
+
+// A spawned child that crashes after the shell attached it and comes back
+// on a fresh ephemeral port: the watcher re-attaches on the new endpoint
+// under the same fingerprint, and the open session the user was reading is
+// focused again on the fresh attachment.
+func TestShellStartReattachesAfterAChildCrash(t *testing.T) {
+	dir := t.TempDir()
+	// The child crashes once, two seconds after it reported, and the
+	// restart brings it back healthy on a new port.
+	d, err := NewDesktop(DesktopConfig{
+		RegistryPath:  t.TempDir() + "/registry.json",
+		SaveStatePath: t.TempDir() + "/savestate.json",
+		Managed:       spawnConfig(dir, "ARTEMIS_UI_TEST_CRASH_MS=2000", "ARTEMIS_UI_TEST_CRASH_ONCE=1"),
+		TokenForManaged: func() (string, error) {
+			return "test-local-token", nil
+		},
+		Secrets: newMemorySecrets(),
+	})
+	if err != nil {
+		t.Fatalf("NewDesktop: %v", err)
+	}
+	t.Cleanup(d.Quit)
+
+	if err := d.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	fingerprint := d.managed.Fingerprint()
+	firstServer, err := d.Core().Server(fingerprint)
+	if err != nil {
+		t.Fatalf("the core never attached the spawned child: %v", err)
+	}
+	awaitLive(t, firstServer)
+	firstEndpoint := d.managed.Endpoint()
+	firstPID := d.managed.PID()
+	if firstPID == 0 {
+		t.Fatalf("no PID after the first run")
+	}
+
+	// The user opens a session through the shell; its projection syncs
+	// from the helper.
+	d.selectSession(wireSession)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, ok := firstServer.Session(clientcore.ParseID(wireSession)); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the focused session never synced")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// The child crashes and comes back: a new endpoint under the same
+	// fingerprint, re-attached by the watcher.
+	deadline = time.Now().Add(20 * time.Second)
+	for {
+		if d.managed.State() == ManagedRunning && d.managed.PID() != firstPID {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the child never came back after the crash; state %s (err %v)", d.managed.State(), d.managed.Err())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	secondEndpoint := d.managed.Endpoint()
+	if secondEndpoint == "" || secondEndpoint == firstEndpoint {
+		t.Fatalf("the restarted child kept the endpoint %q", secondEndpoint)
+	}
+
+	deadline = time.Now().Add(20 * time.Second)
+	for {
+		d.attachMu.Lock()
+		attached := d.managedAttached[fingerprint]
+		d.attachMu.Unlock()
+		if attached == secondEndpoint {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the watcher never re-attached on %q; attached %q", secondEndpoint, attached)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	secondServer, err := d.Core().Server(fingerprint)
+	if err != nil {
+		t.Fatalf("the re-attached child is missing from the core: %v", err)
+	}
+	awaitLive(t, secondServer)
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		if _, ok := secondServer.Session(clientcore.ParseID(wireSession)); ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the open session was not focused again on the fresh attachment")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
