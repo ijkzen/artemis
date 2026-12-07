@@ -70,7 +70,9 @@ func (s *Service) serveTunnel(w http.ResponseWriter, r *http.Request) {
 	state.tunnel = created
 	s.mu.Unlock()
 	if old != nil {
-		old.close(1012, "server_replaced")
+		// The close handshake waits for the peer's echo; it must not delay
+		// the new tunnel's service.
+		go old.close(1012, "server_replaced")
 		s.logger.Info("relay: duplicate tunnel replaced", "relay_id", state.relayID)
 	}
 	s.logger.Info("relay: data tunnel up", "relay_id", state.relayID)
@@ -153,12 +155,16 @@ func (t *tunnelConn) closeGrantStreams(grantID string) int {
 	return len(targets)
 }
 
-// close shuts the smux session down; every stream dies with it.
+// close tells the peer why the tunnel went away (RLY-4 sends 1012
+// server_replaced on duplicate registration) and then shuts the smux session
+// down; every stream dies with it. The first close wins.
 func (t *tunnelConn) close(code int, reason string) {
 	t.closeOnce.Do(func() {
-		// Close the socket abruptly first: a polite close handshake would
-		// wait up to five seconds for a peer that may be gone or wedged.
-		_ = t.conn.CloseNow()
+		// The close handshake is bounded by the library — a five-second
+		// frame write, then a five-second echo wait — and a live peer's
+		// reader echoes at once. However it ends, the socket is torn and
+		// the session close reclaims the streams.
+		_ = t.conn.Close(websocket.StatusCode(code), reason)
 		_ = t.sess.Close()
 	})
 }

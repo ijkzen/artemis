@@ -313,6 +313,47 @@ func TestTunnelDuplicateReplacesOld(t *testing.T) {
 	}
 }
 
+// TestTunnelDuplicateSendsCloseCode observes the wire: a duplicate tunnel
+// must close the old one with 1012 server_replaced (RLY-4). The first tunnel
+// is dialed without the harness's smux session — smux.Client on the relay
+// side needs no peer handshake — so the raw close frame stays readable.
+func TestTunnelDuplicateSendsCloseCode(t *testing.T) {
+	service, server := newTestService(t, nil)
+	first, _, err := dialWebSocket(t, server.URL, relayproto.PathTunnel, controlHeaders(testToken), true)
+	if err != nil {
+		t.Fatalf("dial tunnel: %v", err)
+	}
+	defer first.close()
+
+	// The replacement only closes what it sees: wait for the first tunnel
+	// to be registered before dialing the second.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, tunnels, _, _ := service.liveGauges()
+		if tunnels == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the first tunnel never registered")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	second, _, err := dialWebSocket(t, server.URL, relayproto.PathTunnel, controlHeaders(testToken), true)
+	if err != nil {
+		t.Fatalf("dial tunnel again: %v", err)
+	}
+	defer second.close()
+
+	code, reason, err := first.awaitClose(3 * time.Second)
+	if err != nil {
+		t.Fatalf("await close on the replaced tunnel: %v", err)
+	}
+	if code != 1012 || reason != "server_replaced" {
+		t.Fatalf("replaced tunnel closed %d %q, want 1012 server_replaced", code, reason)
+	}
+}
+
 func TestGrantRevokeClosesStreams(t *testing.T) {
 	_, server := newTestService(t, nil)
 	grant := grantWith(deviceTicket, relayproto.PurposeDevice, 0, 16)
