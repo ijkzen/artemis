@@ -1,11 +1,14 @@
 package config
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 
 	"github.com/ijkzen/artemis/internal/secret"
+	relayproto "github.com/ijkzen/artemis/protocol/relay"
 )
 
 // decodeSettings turns the merged canonical tree into typed settings. Invalid
@@ -75,7 +78,7 @@ func decodeSettings(tree map[string]any, definitions []Definition, ctx *diagnost
 	}
 
 	settings.Server = genericMap(tree["server"], "server", ctx)
-	settings.Relay = genericMap(tree["relay"], "relay", ctx)
+	settings.Relay = decodeRelay(tree["relay"], ctx)
 	settings.Catalog = genericMap(tree["catalog"], "catalog", ctx)
 	settings.Secrets = genericMap(tree["secrets"], "secrets", ctx)
 	settings.Worktree = genericMap(tree["worktree"], "worktree", ctx)
@@ -372,6 +375,122 @@ func genericMap(value any, path string, ctx *diagnosticContext) map[string]any {
 		return nil
 	}
 	return object
+}
+
+// relayStanzaKeys are the stanza's logical fields with their documented
+// snake_case key and the config file's camelCase alias.
+var relayStanzaKeys = []struct {
+	snake string
+	camel string
+}{
+	{"url", "url"},
+	{"relay_id", "relayId"},
+	{"token", "token"},
+	{"name", "name"},
+	{"pair_link", "pairLink"},
+}
+
+// decodeRelay reads the server's one relay stanza. Both the documented
+// snake_case keys and the config file's camelCase spelling are accepted.
+// A stanza that is incomplete or malformed contributes nothing and reports an
+// error diagnostic: half a relay configuration must never start a leg that
+// registers under a relay ID the operator did not intend.
+func decodeRelay(value any, ctx *diagnosticContext) RelaySettings {
+	if value == nil {
+		return RelaySettings{}
+	}
+	object, ok := asMap(value)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, "relay", "relay must be an object")
+		return RelaySettings{}
+	}
+	if len(object) == 0 {
+		// The built-in layer and a project rule that stripped the section both
+		// leave an empty object; that is an absent stanza, not a broken one.
+		return RelaySettings{}
+	}
+	fields := make(map[string]string, len(relayStanzaKeys))
+	present := map[string]bool{}
+	for _, key := range relayStanzaKeys {
+		raw, ok := object[key.snake]
+		if !ok {
+			raw, ok = object[key.camel]
+		}
+		if !ok {
+			continue
+		}
+		present[key.snake] = true
+		text, isString := asString(raw)
+		if !isString {
+			ctx.add(SeverityError, CodeInvalidType, joinPath("relay", key.snake),
+				"value must be a string")
+			return RelaySettings{}
+		}
+		fields[key.snake] = text
+	}
+	for key := range object {
+		known := false
+		for _, stanzaKey := range relayStanzaKeys {
+			if key == stanzaKey.snake || key == stanzaKey.camel {
+				known = true
+				break
+			}
+		}
+		if !known {
+			ctx.add(SeverityWarning, CodeUnknownKey, joinPath("relay", key),
+				"unknown relay stanza key dropped")
+		}
+	}
+
+	relay := RelaySettings{
+		URL:         fields["url"],
+		RelayID:     fields["relay_id"],
+		Token:       fields["token"],
+		Name:        fields["name"],
+		PairLink:    fields["pair_link"],
+		PairLinkSet: present["pair_link"],
+	}
+	if err := validateRelay(relay); err != nil {
+		ctx.add(SeverityError, CodeInvalidType, "relay", err.Error())
+		return RelaySettings{}
+	}
+	if !relay.PairLinkSet {
+		relay.PairLink = PairLinkAuto
+	}
+	return relay
+}
+
+// validateRelay refuses a stanza the relay leg could not use: the URL must be
+// a ws:// or wss:// base with a host, the relay ID must be an rly_ ID, the
+// token must be 32 base64url bytes, the pair-link selection must name a
+// documented value, and the three credential fields arrive together.
+func validateRelay(relay RelaySettings) error {
+	configured := relay.URL != "" || relay.RelayID != "" || relay.Token != ""
+	if relay.URL != "" {
+		parsed, err := url.Parse(relay.URL)
+		if err != nil || parsed.Hostname() == "" ||
+			(parsed.Scheme != "ws" && parsed.Scheme != "wss") {
+			return errors.New("relay: url must be a ws:// or wss:// URL with a host")
+		}
+	}
+	if relay.RelayID != "" && !relayproto.ValidRelayID(relay.RelayID) {
+		return errors.New("relay: relay_id must be rly_ plus 22 base64url characters")
+	}
+	if relay.Token != "" {
+		raw, err := base64.RawURLEncoding.DecodeString(relay.Token)
+		if err != nil || len(raw) != 32 {
+			return errors.New("relay: token must be 32 base64url bytes")
+		}
+	}
+	if configured && (relay.URL == "" || relay.RelayID == "" || relay.Token == "") {
+		return errors.New("relay: url, relay_id, and token arrive together")
+	}
+	switch relay.PairLink {
+	case "", PairLinkAuto, PairLinkRelay, PairLinkDirect:
+	default:
+		return errors.New("relay: pair_link must be auto, relay, or direct")
+	}
+	return nil
 }
 
 func cloneMapOrNil(value any) map[string]any {

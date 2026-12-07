@@ -26,19 +26,22 @@ var (
 const pairingCodeSweepWindow = 60 * 60 * 1000 // 1 hour in ms
 
 // Device is one paired client identity. TokenHash is the SHA-256 hex of the
-// device's bearer token; the value never reaches the database. A revoked
-// device keeps its row for the device list, but its hash is discarded and its
-// token can never authenticate again.
+// device's bearer token; the value never reaches the database. RelayTicketHash
+// is the SHA-256 hex of the device's long-lived relay ticket, empty for a
+// device paired over a direct link. A revoked device keeps its row for the
+// device list, but both hashes are discarded so neither credential can ever
+// authenticate again.
 type Device struct {
-	ID        string
-	Name      string
-	TokenHash string
-	CreatedMs int64
-	RevokedMs int64 // 0 when active
+	ID              string
+	Name            string
+	TokenHash       string
+	RelayTicketHash string
+	CreatedMs       int64
+	RevokedMs       int64 // 0 when active
 }
 
 const deviceSelect = `
-	SELECT id, name, token_hash, created_ms, COALESCE(revoked_ms, 0)
+	SELECT id, name, token_hash, relay_ticket_hash, created_ms, COALESCE(revoked_ms, 0)
 	FROM devices`
 
 // CreateDevice enrolls one device with the hash of its token. The caller
@@ -119,7 +122,7 @@ func (s *Store) RevokeDevice(ctx context.Context, id string) (bool, error) {
 		}
 		found = true
 		if _, err := w.tx.ExecContext(ctx, `
-			UPDATE devices SET revoked_ms = ?, token_hash = ''
+			UPDATE devices SET revoked_ms = ?, token_hash = '', relay_ticket_hash = ''
 			WHERE id = ? AND revoked_ms IS NULL`,
 			nowMs(), id); err != nil {
 			return fmt.Errorf("state: revoke device: %w", err)
@@ -189,8 +192,10 @@ func (s *Store) CountOutstandingCodes(ctx context.Context, mintedBy string, now 
 // ClaimPairing atomically consumes one pairing code and enrolls the device it
 // authorizes. The check and the writes are one transaction, so a second
 // concurrent claim of the same code either loses before the write or sees
-// used_ms and fails; the device is enrolled exactly once or not at all.
-func (s *Store) ClaimPairing(ctx context.Context, codeHash, name, tokenHash string, now int64) (*Device, error) {
+// used_ms and fails; the device is enrolled exactly once or not at all. An
+// empty relayTicketHash is the direct-pairing shape: the device carries no
+// relay ticket.
+func (s *Store) ClaimPairing(ctx context.Context, codeHash, name, tokenHash, relayTicketHash string, now int64) (*Device, error) {
 	var device *Device
 	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
 		var expiresMs, usedMs sql.NullInt64
@@ -214,15 +219,16 @@ func (s *Store) ClaimPairing(ctx context.Context, codeHash, name, tokenHash stri
 			return fmt.Errorf("state: consume pairing code: %w", err)
 		}
 		device = &Device{
-			ID:        protocol.NewID(protocol.PrefixDevice),
-			Name:      name,
-			TokenHash: tokenHash,
-			CreatedMs: now,
+			ID:              protocol.NewID(protocol.PrefixDevice),
+			Name:            name,
+			TokenHash:       tokenHash,
+			RelayTicketHash: relayTicketHash,
+			CreatedMs:       now,
 		}
 		if _, err := w.tx.ExecContext(ctx, `
-			INSERT INTO devices (id, name, token_hash, created_ms)
-			VALUES (?, ?, ?, ?)`,
-			device.ID, device.Name, device.TokenHash, device.CreatedMs); err != nil {
+			INSERT INTO devices (id, name, token_hash, relay_ticket_hash, created_ms)
+			VALUES (?, ?, ?, ?, ?)`,
+			device.ID, device.Name, device.TokenHash, device.RelayTicketHash, device.CreatedMs); err != nil {
 			return fmt.Errorf("state: enroll device: %w", err)
 		}
 		return nil
@@ -235,14 +241,17 @@ func (s *Store) ClaimPairing(ctx context.Context, codeHash, name, tokenHash stri
 
 func scanDevice(row scanner) (*Device, error) {
 	var device Device
-	err := row.Scan(&device.ID, &device.Name, &device.TokenHash, &device.CreatedMs, &device.RevokedMs)
+	err := row.Scan(&device.ID, &device.Name, &device.TokenHash, &device.RelayTicketHash,
+		&device.CreatedMs, &device.RevokedMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: device", ErrNotFound)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("state: read device: %w", err)
 	}
-	// A revoked device has no hash; keep the column contract visible here.
+	// A revoked device has no hashes; keep the column contract visible here.
+	// A direct-paired active device legitimately carries an empty relay
+	// ticket hash, so only the token hash is required.
 	if strings.TrimSpace(device.TokenHash) == "" && device.RevokedMs == 0 {
 		return nil, fmt.Errorf("state: device %s has an empty token hash", device.ID)
 	}

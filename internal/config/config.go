@@ -184,6 +184,31 @@ type ToolOutputSettings struct {
 	RetentionHours int64 `json:"retentionHours,omitempty"`
 }
 
+// PairLink values select the typed server link a pairing offers. `auto`
+// (the default) pairs over the relay when the stanza is complete and direct
+// otherwise; `relay` requires it; `direct` opts out and pairs over the
+// server's own endpoint even with a relay configured.
+const (
+	PairLinkAuto   = "auto"
+	PairLinkRelay  = "relay"
+	PairLinkDirect = "direct"
+)
+
+// RelaySettings is the server's one relay stanza: the relay URL, the relay ID
+// the server registers with, the relay token it authenticates with, the
+// display name it carries, and the pairing-link selection. The whole section
+// is global-only, and the token is a credential the config API redacts.
+type RelaySettings struct {
+	URL     string `json:"url,omitempty"`
+	RelayID string `json:"relayId,omitempty"`
+	Token   string `json:"token,omitempty"`
+	Name    string `json:"name,omitempty"`
+	// PairLink is auto, relay, or direct. Zero means auto.
+	PairLink string `json:"pairLink,omitempty"`
+	// PairLinkSet reports that the document named pair_link explicitly.
+	PairLinkSet bool `json:"-"`
+}
+
 // AuthType names how a provider authenticates.
 type AuthType string
 
@@ -293,7 +318,7 @@ type Settings struct {
 	Retention     RetentionSettings        `json:"retention,omitempty"`
 	ToolOutput    ToolOutputSettings       `json:"toolOutput,omitempty"`
 	Server        map[string]any           `json:"server,omitempty"`
-	Relay         map[string]any           `json:"relay,omitempty"`
+	Relay         RelaySettings            `json:"relay,omitempty"`
 	Catalog       map[string]any           `json:"catalog,omitempty"`
 	Secrets       map[string]any           `json:"secrets,omitempty"`
 	Credentials   map[string]secret.Secret `json:"credentials,omitempty"`

@@ -14289,6 +14289,12 @@ func (s *PairingClaim) encodeFields(e *jx.Encoder) {
 		e.FieldStart("link")
 		s.Link.Encode(e)
 	}
+	{
+		if s.RelayTicket.Set {
+			e.FieldStart("relayTicket")
+			s.RelayTicket.Encode(e)
+		}
+	}
 	for k, elem := range s.AdditionalProps {
 		e.FieldStart(k)
 
@@ -14298,11 +14304,12 @@ func (s *PairingClaim) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPairingClaim = [4]string{
+var jsonFieldsNameOfPairingClaim = [5]string{
 	0: "device",
 	1: "token",
 	2: "server",
 	3: "link",
+	4: "relayTicket",
 }
 
 // Decode decodes PairingClaim from json.
@@ -14356,6 +14363,16 @@ func (s *PairingClaim) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"link\"")
+			}
+		case "relayTicket":
+			if err := func() error {
+				s.RelayTicket.Reset()
+				if err := s.RelayTicket.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"relayTicket\"")
 			}
 		default:
 			var elem jx.Raw

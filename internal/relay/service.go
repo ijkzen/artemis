@@ -148,6 +148,14 @@ func (s *Service) liveGauges() (servers, tunnels, streams, pending int) {
 	return servers, tunnels, streams, pending
 }
 
+// Gauge reports the live counters: registered servers with a completed
+// hello, live data tunnels, open streams, and pending connects. It is the
+// detail-free observation point behind the exposition; embedders and
+// integration tests read it instead of scraping metrics.
+func (s *Service) Gauge() (servers, tunnels, streams, pending int) {
+	return s.liveGauges()
+}
+
 // Handler returns the relay's HTTP handler: the three /v1 WebSocket paths
 // plus the unauthenticated health and ready endpoints.
 func (s *Service) Handler() http.Handler {

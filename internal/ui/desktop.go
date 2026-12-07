@@ -620,7 +620,9 @@ func (d *Desktop) attachRegistry() {
 
 // attachEntry wires one registry entry into the core: pinned TLS, the
 // entry's device token from the secret store, and the link kind it was
-// paired with.
+// paired with. A relay-linked server rides the relay transport with the
+// relay ticket from its own secret slot; the link kind is what pairing
+// fixed, and there is no way to change it short of re-pairing.
 func (d *Desktop) attachEntry(entry clientcore.ServerEntry) (*clientcore.ServerCore, error) {
 	pin, err := clientcore.ParsePin(entry.Pin)
 	if err != nil {
@@ -632,6 +634,28 @@ func (d *Desktop) attachEntry(entry clientcore.ServerEntry) (*clientcore.ServerC
 		Tokens:    clientcore.TokenSourceFor(d.secrets(), entry.ID),
 		Link:      entry.Link,
 		UserAgent: "artemis-desktop/" + version.Version,
+	}
+	if entry.Link == clientcore.LinkRelay {
+		if entry.RelayID == "" {
+			return nil, errors.New("ui: the relay-linked server carries no relay id")
+		}
+		transport, err := clientkit.NewRelayTransport(clientkit.RelayTransportConfig{
+			URL:     entry.Endpoint,
+			RelayID: entry.RelayID,
+			Tickets: clientcore.RelayTicketSourceFor(d.secrets(), entry.ID),
+			Pin:     pin,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("ui: build the relay transport: %w", err)
+		}
+		base, err := clientcore.RelayConnectionBase(entry.Endpoint)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Transport = transport
+		// The transport ignores the host; the base keeps every request path
+		// well-formed.
+		cfg.Endpoint = base
 	}
 	server, err := d.core.Attach(entry.ID, cfg)
 	if err != nil {

@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ijkzen/artemis/internal/state"
+	relayproto "github.com/ijkzen/artemis/protocol/relay"
 )
 
 // Secret entropy. Codes and device tokens are both 32 random bytes rendered
@@ -90,15 +91,39 @@ type Options struct {
 	Limits Limits
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
+	// Grants receives the relay grant lifecycle of a pairing that runs over
+	// the relay. Nil pairs direct: no pair grant is minted, and claims
+	// return no device ticket. The server's relay leg implements it.
+	Grants GrantSink
 }
+
+// GrantSink is the relay grant lifecycle a relay pairing drives. The pair
+// grant is published when a code is minted; a successful claim revokes it
+// (streams kept: the claim rode one) and publishes the long-lived device
+// grant; deleting the device revokes that grant with its streams.
+type GrantSink interface {
+	Publish(grant relayproto.Grant) bool
+	Revoke(grantID string, closeStreams bool) bool
+}
+
+// PairGrantStreams and DeviceGrantStreams are the stream budgets of the two
+// grant purposes a relay pairing mints. A pair grant authorizes the claim
+// itself: it expires with the code and holds the claim's few streams. A
+// device grant is long-lived and never expires; the relay caps streams per
+// grant anyway.
+const (
+	PairGrantStreams   = 8
+	DeviceGrantStreams = 16
+)
 
 // Service issues pairing codes, claims them into devices, verifies device
 // tokens, and revokes devices.
 type Service struct {
-	store  *state.Store
-	logger *slog.Logger
-	limits Limits
-	now    func() time.Time
+	store       *state.Store
+	logger      *slog.Logger
+	limits      Limits
+	now         func() time.Time
+	relayGrants GrantSink
 }
 
 // New builds the service.
@@ -123,7 +148,7 @@ func New(opts Options) *Service {
 	if limits.NameLimit <= 0 {
 		limits.NameLimit = DefaultNameLimit
 	}
-	return &Service{store: opts.Store, logger: opts.Logger, limits: limits, now: now}
+	return &Service{store: opts.Store, logger: opts.Logger, limits: limits, now: now, relayGrants: opts.Grants}
 }
 
 // Issued is one minted pairing code. The clear code exists here and in the
@@ -158,24 +183,43 @@ func (s *Service) Issue(ctx context.Context, minter string) (*Issued, error) {
 		return nil, err
 	}
 	expiresAt := now + s.limits.CodeTTL.Milliseconds()
-	if err := s.store.InsertPairingCode(ctx, hashHex(raw), minter, now, expiresAt); err != nil {
+	codeHash := hashHex(raw)
+	if err := s.store.InsertPairingCode(ctx, codeHash, minter, now, expiresAt); err != nil {
 		return nil, err
+	}
+	// Over the relay, the pairing code is itself the pair ticket: the
+	// claiming device presents it at the relay to open the connection it
+	// redeems the code on. The grant is the code's hash, its expiry, and the
+	// claim's stream budget.
+	if s.relayGrants != nil {
+		s.relayGrants.Publish(relayproto.Grant{
+			ID:          grantIDForTicket(code),
+			Hash:        relayproto.TicketHash(code),
+			Purpose:     relayproto.PurposePair,
+			ExpiresAtMS: expiresAt,
+			MaxStreams:  PairGrantStreams,
+		})
 	}
 	s.log(ctx, "pairing.code_issued", "device", minterName(minter))
 	return &Issued{Code: code, ExpiresAt: expiresAt}, nil
 }
 
-// Claimed is one enrolled device with the token that authenticates it. The
-// clear token exists here and in the response of the caller; the server keeps
-// only its hash.
+// Claimed is one enrolled device with the credentials that authenticate it.
+// The clear token and ticket exist here and in the response of the caller;
+// the server keeps only their hashes. RelayTicket is the long-lived relay
+// ticket, empty for a device paired over a direct link.
 type Claimed struct {
-	Device *state.Device
-	Token  string
+	Device      *state.Device
+	Token       string
+	RelayTicket string
+	RelayGrant  relayproto.Grant
 }
 
 // Claim redeems one code and enrolls the device it authorizes. The claim is
 // atomic: a code enrolls at most one device, and an expired code enrolls
-// none. The token is returned exactly once.
+// none. The token is returned exactly once. Over the relay, the claim also
+// mints the device's long-lived relay ticket, stores only its hash, spends
+// the pair grant (streams kept), and registers the device grant.
 func (s *Service) Claim(ctx context.Context, code, name string) (*Claimed, error) {
 	raw, err := decodeSecret(code)
 	if err != nil {
@@ -190,7 +234,22 @@ func (s *Service) Claim(ctx context.Context, code, name string) (*Claimed, error
 	if err != nil {
 		return nil, err
 	}
-	device, err := s.store.ClaimPairing(ctx, hashHex(raw), deviceName, hashHex(tokenRaw), s.nowMs())
+	relayTicket, relayHash, relayGrant := "", "", relayproto.Grant{}
+	if s.relayGrants != nil {
+		relayTicket, _, err = newSecret()
+		if err != nil {
+			return nil, err
+		}
+		relayHash = hashStringHex(relayTicket)
+		relayGrant = relayproto.Grant{
+			ID:          grantIDForTicket(relayTicket),
+			Hash:        relayproto.TicketHash(relayTicket),
+			Purpose:     relayproto.PurposeDevice,
+			ExpiresAtMS: 0,
+			MaxStreams:  DeviceGrantStreams,
+		}
+	}
+	device, err := s.store.ClaimPairing(ctx, hashHex(raw), deviceName, hashHex(tokenRaw), relayHash, s.nowMs())
 	switch {
 	case err == nil:
 	case errors.Is(err, state.ErrPairingCodeUnknown):
@@ -202,8 +261,14 @@ func (s *Service) Claim(ctx context.Context, code, name string) (*Claimed, error
 	default:
 		return nil, err
 	}
+	if s.relayGrants != nil {
+		// The pair grant is spent: the claim rode one of its streams, so the
+		// revocation keeps the streams open until the connection ends.
+		s.relayGrants.Revoke(grantIDForTicket(code), false)
+		s.relayGrants.Publish(relayGrant)
+	}
 	s.log(ctx, "pairing.claimed", "device", device.ID, "name", device.Name)
-	return &Claimed{Device: device, Token: token}, nil
+	return &Claimed{Device: device, Token: token, RelayTicket: relayTicket, RelayGrant: relayGrant}, nil
 }
 
 // VerifyToken reports the ID of the active device the presented token
@@ -243,15 +308,31 @@ func (s *Service) Devices(ctx context.Context) ([]state.Device, error) {
 	return s.store.ListDevices(ctx)
 }
 
-// Revoke revokes one device and discards its token hash. It reports whether
-// the device existed; revoking an already-revoked device is a no-op that
-// still reports it.
+// Revoke revokes one device and discards its token and relay ticket hashes.
+// It reports whether the device existed; revoking an already-revoked device
+// is a no-op that still reports it. A device that carried a relay ticket has
+// its grant revoked with its streams closed.
 func (s *Service) Revoke(ctx context.Context, id string) (bool, error) {
+	relayGrantID := ""
+	if s.relayGrants != nil {
+		devices, err := s.store.ListDevices(ctx)
+		if err != nil {
+			return false, err
+		}
+		for i := range devices {
+			if devices[i].ID == id && devices[i].RelayTicketHash != "" {
+				relayGrantID = GrantIDForHexHash(devices[i].RelayTicketHash)
+			}
+		}
+	}
 	found, err := s.store.RevokeDevice(ctx, id)
 	if err != nil {
 		return false, err
 	}
 	if found {
+		if relayGrantID != "" {
+			s.relayGrants.Revoke(relayGrantID, true)
+		}
 		s.log(ctx, "device.revoked", "device", id)
 	}
 	return found, nil
@@ -297,6 +378,34 @@ func decodeSecret(value string) ([]byte, error) {
 func hashHex(decoded []byte) string {
 	sum := sha256.Sum256(decoded)
 	return hex.EncodeToString(sum[:])
+}
+
+// hashStringHex is the lowercase hex SHA-256 of a secret's string form.
+// Relay tickets are compared by the hash of the presented string, so the
+// stored hash is the string's digest, not the decoded bytes'.
+func hashStringHex(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+// GrantIDForHexHash derives the grant ID stored next to one ticket's hex
+// hash: grt_ plus the first 22 base64url characters of the digest. An empty
+// string means the hash was not a SHA-256 digest. The server mints grant IDs
+// this way so a grant can be revoked from the stored hash alone.
+func GrantIDForHexHash(hexHash string) string {
+	raw, err := hex.DecodeString(hexHash)
+	if err != nil || len(raw) != 32 {
+		return ""
+	}
+	var hash relayproto.Hash
+	copy(hash[:], raw)
+	return relayproto.PrefixGrant + relayproto.EncodeHash(hash)[:22]
+}
+
+// grantIDForTicket is grantIDForHexHash of a ticket's string hash, the ID a
+// freshly minted ticket gets before it is stored.
+func grantIDForTicket(ticket string) string {
+	return relayproto.PrefixGrant + relayproto.EncodeHash(relayproto.TicketHash(ticket))[:22]
 }
 
 // nowMs is the clock in Unix milliseconds.

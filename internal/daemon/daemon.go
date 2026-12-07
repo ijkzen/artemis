@@ -34,6 +34,7 @@ import (
 	"github.com/ijkzen/artemis/internal/retention"
 	"github.com/ijkzen/artemis/internal/safeurl"
 	"github.com/ijkzen/artemis/internal/searchbin"
+	"github.com/ijkzen/artemis/internal/serverrelay"
 	"github.com/ijkzen/artemis/internal/snapshot"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tlsutil"
@@ -150,6 +151,7 @@ type Server struct {
 	endpoint string
 	dir      string
 	logger   *slog.Logger
+	relayLeg *serverrelay.Leg
 
 	discoveryPath string
 	rootCtx       context.Context
@@ -685,13 +687,6 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		capabilities = append(capabilities, protocol.CapabilityMCP)
 	}
 
-	// Pairing owns device enrollment. The middleware authenticates device
-	// tokens through it and the handler serves the pairing routes.
-	pairingService := pairing.New(pairing.Options{
-		Store:  store,
-		Logger: logger,
-	})
-
 	rootCtx, cancel := context.WithCancel(context.Background())
 	if catalogService != nil {
 		catalogService.Start(rootCtx)
@@ -711,11 +706,58 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		endpoint = endpointFor(raw.Addr())
 	}
 
+	// The relay stanza configures the server's leg to its relay: one control
+	// connection plus one data tunnel, reconnecting on the documented
+	// schedule and re-syncing grants on every hello. The stanza is read once
+	// at startup; changing it is a restart, not a hot reload. A leg that
+	// cannot start never stops the server: it serves direct meanwhile.
+	var relayLeg *serverrelay.Leg
+	stanza := configManager.Global().Settings.Relay
+	stanzaComplete := stanza.URL != "" && stanza.RelayID != "" && stanza.Token != ""
+	var relayLink *protocol.ServerLink
+	if stanzaComplete {
+		if opts.Listen == "" {
+			logger.Warn("daemon: relay stanza configured but the server has no listener; the relay leg cannot serve")
+		} else if relayLeg, err = startRelayLeg(rootCtx, relayLegOptions{
+			Stanza: stanza, Listen: rawListener.Addr().String(),
+			Fingerprint: identity.Fingerprint(), Store: store, Logger: logger,
+		}); err != nil {
+			logger.Warn("daemon: relay leg unavailable", "error", err)
+		} else {
+			logger.Info("daemon: relay leg started",
+				"relay_id", stanza.RelayID, "url", stanza.URL)
+		}
+		// Pairing over the relay is the configured default; the `direct`
+		// selection opts out and offers the server's own endpoint.
+		if relayLeg != nil && stanza.PairLink != config.PairLinkDirect {
+			relayLink = &protocol.ServerLink{
+				Kind:     protocol.ServerLinkKindRelay,
+				Endpoint: parseURL(stanza.URL),
+			}
+			relayLink.RelayId = protocol.NewOptString(stanza.RelayID)
+		}
+		capabilities = append(capabilities, protocol.CapabilityRelay)
+	}
+
+	// Pairing owns device enrollment. The middleware authenticates device
+	// tokens through it and the handler serves the pairing routes. With a
+	// relay leg running, pairing mints and maintains the relay grants.
+	var grantSink pairing.GrantSink
+	if relayLeg != nil {
+		grantSink = relayLeg
+	}
+	pairingService := pairing.New(pairing.Options{
+		Store:  store,
+		Logger: logger,
+		Grants: grantSink,
+	})
+
 	handlerInstance := NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
 		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
 		WithQuestions(questions), WithWorktrees(worktrees), WithCredentials(credentials), WithConfig(configManager),
 		WithProviders(providers), WithModels(catalogService), WithCommands(CommandOptions{Contexts: turnContexts}),
-		WithMCP(mcpManager), WithPairing(pairingService), WithEndpoint(endpoint), WithPublisher(publish))
+		WithMCP(mcpManager), WithPairing(pairingService), WithEndpoint(endpoint), WithPublisher(publish),
+		WithRelayLink(relayLink))
 	generated, err := protocol.NewServer(handlerInstance)
 	if err != nil {
 		cancel()
@@ -758,6 +800,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		handler:  handler,
 		dir:      dir,
 		logger:   logger,
+		relayLeg: relayLeg,
 		rootCtx:  rootCtx,
 		cancel:   cancel,
 	}
@@ -860,6 +903,11 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 
 		var errs []error
+		// The relay leg goes first: it stops pulling grants and dials while
+		// the store is still open, and its connections close at once.
+		if s.relayLeg != nil {
+			errs = append(errs, s.relayLeg.Close())
+		}
 		// Stop admission and interrupt open executions first, while the state
 		// store is still open, so each one can flush its terminal events.
 		if s.runtime != nil {

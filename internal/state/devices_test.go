@@ -79,17 +79,21 @@ func TestPairingCodeLifecycle(t *testing.T) {
 	}
 
 	// The claim is atomic: the code is consumed and the device enrolled in one
-	// transaction.
-	device, err := store.ClaimPairing(ctx, hashOf("code"), "Phone", hashOf("phone-token"), now)
+	// transaction. A relay pairing carries the long-lived device ticket's
+	// hash with it; a direct pairing leaves the hash empty.
+	device, err := store.ClaimPairing(ctx, hashOf("code"), "Phone", hashOf("phone-token"), hashOf("phone-ticket"), now)
 	if err != nil {
 		t.Fatalf("ClaimPairing: %v", err)
 	}
 	if !strings.HasPrefix(device.ID, "dev_") || device.Name != "Phone" {
 		t.Errorf("device = %+v", device)
 	}
+	if device.RelayTicketHash != hashOf("phone-ticket") {
+		t.Errorf("RelayTicketHash = %q, want the stored ticket hash", device.RelayTicketHash)
+	}
 
 	// Reuse is rejected: the second claim of the same code never enrolls.
-	if _, err := store.ClaimPairing(ctx, hashOf("code"), "Again", hashOf("again"), now); !errors.Is(err, state.ErrPairingCodeUsed) {
+	if _, err := store.ClaimPairing(ctx, hashOf("code"), "Again", hashOf("again"), hashOf("again-ticket"), now); !errors.Is(err, state.ErrPairingCodeUsed) {
 		t.Errorf("second claim error = %v, want ErrPairingCodeUsed", err)
 	}
 	if devices, err := store.ListDevices(ctx); err != nil || len(devices) != 1 {
@@ -100,13 +104,68 @@ func TestPairingCodeLifecycle(t *testing.T) {
 	if err := store.InsertPairingCode(ctx, hashOf("late"), "", now, now-1); err != nil {
 		t.Fatalf("InsertPairingCode expired: %v", err)
 	}
-	if _, err := store.ClaimPairing(ctx, hashOf("late"), "Late", hashOf("late-token"), now); !errors.Is(err, state.ErrPairingCodeExpired) {
+	if _, err := store.ClaimPairing(ctx, hashOf("late"), "Late", hashOf("late-token"), hashOf("late-ticket"), now); !errors.Is(err, state.ErrPairingCodeExpired) {
 		t.Errorf("expired claim error = %v, want ErrPairingCodeExpired", err)
 	}
 
 	// An unknown hash is never a claim.
-	if _, err := store.ClaimPairing(ctx, hashOf("never"), "Never", hashOf("never-token"), now); !errors.Is(err, state.ErrPairingCodeUnknown) {
+	if _, err := store.ClaimPairing(ctx, hashOf("never"), "Never", hashOf("never-token"), hashOf("never-ticket"), now); !errors.Is(err, state.ErrPairingCodeUnknown) {
 		t.Errorf("unknown claim error = %v, want ErrPairingCodeUnknown", err)
+	}
+}
+
+// TestDeviceWithoutRelayTicket covers the direct-pairing shape: the device
+// row carries an empty relay ticket hash, and the grant source filters it.
+func TestDeviceWithoutRelayTicket(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openDevicesTestStore(t)
+	now := time.Now().UnixMilli()
+
+	if err := store.InsertPairingCode(ctx, hashOf("code"), "", now, now+5*60*1000); err != nil {
+		t.Fatalf("InsertPairingCode: %v", err)
+	}
+	device, err := store.ClaimPairing(ctx, hashOf("code"), "Desktop", hashOf("desktop-token"), "", now)
+	if err != nil {
+		t.Fatalf("ClaimPairing: %v", err)
+	}
+	if device.RelayTicketHash != "" {
+		t.Errorf("RelayTicketHash = %q, want empty for a direct pairing", device.RelayTicketHash)
+	}
+}
+
+// TestRelayTicketHashRevokesWithTheDevice: revocation discards the relay
+// ticket hash with the token hash, so the grant can never be re-registered
+// from the database.
+func TestRelayTicketHashRevokesWithTheDevice(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openDevicesTestStore(t)
+	now := time.Now().UnixMilli()
+
+	if err := store.InsertPairingCode(ctx, hashOf("code"), "", now, now+5*60*1000); err != nil {
+		t.Fatalf("InsertPairingCode: %v", err)
+	}
+	device, err := store.ClaimPairing(ctx, hashOf("code"), "Phone", hashOf("phone-token"), hashOf("phone-ticket"), now)
+	if err != nil {
+		t.Fatalf("ClaimPairing: %v", err)
+	}
+	if found, err := store.RevokeDevice(ctx, device.ID); err != nil || !found {
+		t.Fatalf("RevokeDevice = %v, %v", found, err)
+	}
+	devices, err := store.ListDevices(ctx)
+	if err != nil {
+		t.Fatalf("ListDevices: %v", err)
+	}
+	for _, d := range devices {
+		if d.ID != device.ID {
+			continue
+		}
+		if d.RelayTicketHash != "" {
+			t.Errorf("RelayTicketHash = %q after revocation, want the hash discarded", d.RelayTicketHash)
+		}
 	}
 }
 
@@ -126,7 +185,7 @@ func TestPairingCodeOutstandingLimit(t *testing.T) {
 	}
 	// A consumed code no longer counts as outstanding.
 	used := hashOf(string(rune('a')))
-	if _, err := store.ClaimPairing(ctx, used, "Phone", hashOf("phone-token"), now); err != nil {
+	if _, err := store.ClaimPairing(ctx, used, "Phone", hashOf("phone-token"), "", now); err != nil {
 		t.Fatalf("ClaimPairing: %v", err)
 	}
 
@@ -171,7 +230,7 @@ func TestInsertPairingCodeSweepsStale(t *testing.T) {
 	if err := store.InsertPairingCode(ctx, hashOf("old-used"), "dev_minter", now-long, now-long+1); err != nil {
 		t.Fatalf("InsertPairingCode: %v", err)
 	}
-	if _, err := store.ClaimPairing(ctx, hashOf("old-used"), "Phone", hashOf("t"), now-long); err != nil {
+	if _, err := store.ClaimPairing(ctx, hashOf("old-used"), "Phone", hashOf("t"), "", now-long); err != nil {
 		t.Fatalf("ClaimPairing old-used: %v", err)
 	}
 	if err := store.InsertPairingCode(ctx, hashOf("fresh"), "dev_minter", now, now+5*60*1000); err != nil {
@@ -179,11 +238,11 @@ func TestInsertPairingCodeSweepsStale(t *testing.T) {
 	}
 
 	for _, hash := range []string{hashOf("old-expired"), hashOf("old-used")} {
-		if _, err := store.ClaimPairing(ctx, hash, "Late", hashOf("t"), now); !errors.Is(err, state.ErrPairingCodeUnknown) {
+		if _, err := store.ClaimPairing(ctx, hash, "Late", hashOf("t"), "", now); !errors.Is(err, state.ErrPairingCodeUnknown) {
 			t.Errorf("stale row %s claim error = %v, want ErrPairingCodeUnknown", hash, err)
 		}
 	}
-	if _, err := store.ClaimPairing(ctx, hashOf("fresh"), "Late", hashOf("t"), now); err != nil {
+	if _, err := store.ClaimPairing(ctx, hashOf("fresh"), "Late", hashOf("t"), "", now); err != nil {
 		t.Errorf("fresh row claim error = %v, want success", err)
 	}
 }
@@ -246,7 +305,7 @@ func TestSecretsStoredHashedOnly(t *testing.T) {
 	if err := store.InsertPairingCode(ctx, hashOf("code"), "", now, now+5*60*1000); err != nil {
 		t.Fatalf("InsertPairingCode: %v", err)
 	}
-	if _, err := store.ClaimPairing(ctx, hashOf("code"), "Phone", hashOf(token), now); err != nil {
+	if _, err := store.ClaimPairing(ctx, hashOf("code"), "Phone", hashOf(token), "", now); err != nil {
 		t.Fatalf("ClaimPairing: %v", err)
 	}
 	for _, probe := range []struct{ table, column, value string }{

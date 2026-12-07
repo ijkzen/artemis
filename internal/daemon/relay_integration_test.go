@@ -1,0 +1,324 @@
+package daemon_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/ijkzen/artemis/internal/daemon"
+	"github.com/ijkzen/artemis/internal/relay"
+	"github.com/ijkzen/artemis/protocol"
+	relayproto "github.com/ijkzen/artemis/protocol/relay"
+)
+
+// integrationRelayID / integrationToken enroll the integration daemon at the
+// test relay.
+const (
+	integrationRelayID = "rly_ABCDEFGHIJKLMNOPQRSTUV"
+	integrationToken   = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+)
+
+// relayHarness is a live relay service over one listener.
+type relayHarness struct {
+	service *relay.Service
+	http    *httptest.Server
+}
+
+func newRelayHarness(t *testing.T) *relayHarness {
+	t.Helper()
+	service, err := relay.New(relay.Options{Config: &relay.Config{
+		Listen:    "127.0.0.1:0",
+		PublicURL: "wss://relay.example.com",
+		Servers: []relay.ServerEntry{{
+			RelayID:   integrationRelayID,
+			Name:      "home-mac",
+			TokenHash: integrationTokenHash(),
+		}},
+		Limits:  relay.DefaultLimits(),
+		Metrics: relay.MetricsConfig{Listen: "127.0.0.1:9090"},
+		Log:     relay.LogConfig{Level: "info", Format: "text"},
+	}})
+	if err != nil {
+		t.Fatalf("relay.New: %v", err)
+	}
+	h := &relayHarness{service: service}
+	h.http = httptest.NewServer(service.Handler())
+	t.Cleanup(h.http.Close)
+	service.SetReady(true)
+	return h
+}
+
+func integrationTokenHash() [32]byte {
+	return sha256.Sum256([]byte(integrationToken))
+}
+
+// TestDaemonRelayPairingEndToEnd is the full acceptance path: a daemon with
+// a relay stanza registers at the relay, a device mints a code, claims it
+// over the relay presenting the code as its ticket, receives the device
+// token plus a relay ticket, and then reaches the API through end-to-end
+// TLS. Deleting the device revokes the ticket's grant.
+func TestDaemonRelayPairingEndToEnd(t *testing.T) {
+	rh := newRelayHarness(t)
+
+	configHome := t.TempDir()
+	// The relay harness serves plain HTTP, so the stanza carries its ws://
+	// form — the same vocabulary artemis-relay.jsonc's public_url allows.
+	stanzaURL := strings.Replace(rh.http.URL, "http://", "ws://", 1)
+	stanza := `{
+		"relay": {
+			"url": "` + stanzaURL + `",
+			"relay_id": "` + integrationRelayID + `",
+			"token": "` + integrationToken + `",
+			"name": "home-mac"
+		}
+	}`
+	if err := os.WriteFile(configHome+"/artemis.json", []byte(stanza), 0o600); err != nil {
+		t.Fatalf("write stanza: %v", err)
+	}
+
+	srv := startTestServer(t, daemon.Options{
+		StateDir:   t.TempDir(),
+		ConfigHome: configHome,
+		Listen:     "127.0.0.1:0",
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	// The leg registers control plus tunnel at the relay.
+	waitRelayTunnels(t, rh, 1)
+
+	// The mint happens locally: the link names the relay.
+	local := testClient(t)
+	resp, body := doJSON(t, local, http.MethodPost, srv.Endpoint()+"/api/v1/pair", srv.LocalToken())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("mint status = %d (%s)", resp.StatusCode, body)
+	}
+	var grant struct {
+		Code string `json:"code"`
+		Link struct {
+			Kind    string `json:"kind"`
+			RelayID string `json:"relayId"`
+		} `json:"link"`
+		PairLink string `json:"pairLink"`
+	}
+	if err := json.Unmarshal(body, &grant); err != nil {
+		t.Fatalf("decode grant: %v (%s)", err, body)
+	}
+	if grant.Link.Kind != "relay" || grant.Link.RelayID != integrationRelayID {
+		t.Fatalf("mint link = %+v, want the relay link", grant.Link)
+	}
+	if grant.PairLink != "" {
+		t.Errorf("pairLink = %q, want absent for a relay pairing", grant.PairLink)
+	}
+
+	// The claiming device presents the code as its relay ticket: one inner
+	// pinned-TLS connection through the relay carries the claim.
+	pin, err := protocol.ParseFingerprint(srv.Fingerprint())
+	if err != nil {
+		t.Fatalf("pin: %v", err)
+	}
+	claim := claimThroughRelay(t, rh, pin, grant.Code)
+	if claim.Token == "" || claim.RelayTicket == "" {
+		t.Fatalf("claim = %+v, want a device token and a relay ticket", claim)
+	}
+	if claim.Link.Kind != "relay" || claim.Link.RelayID != integrationRelayID {
+		t.Errorf("claim link = %+v, want the relay link", claim.Link)
+	}
+
+	// The device ticket carries authenticated API traffic through the relay.
+	client := relayDeviceClient(t, rh, pin, claim.RelayTicket)
+	resp, body = doJSON(t, client, http.MethodGet, srv.Endpoint()+"/api/v1/workspaces", claim.Token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("device call over relay = %d (%s)", resp.StatusCode, body)
+	}
+	if !strings.Contains(string(body), `"items"`) {
+		t.Errorf("workspaces body = %s", body)
+	}
+
+	// Deleting the device revokes its grant: a new relay connect with the
+	// ticket is refused 403 relay_grant_revoked, and the device token is
+	// dead at the API.
+	delResp, delBody := doJSON(t, local, http.MethodDelete,
+		srv.Endpoint()+"/api/v1/devices/"+claim.DeviceID, srv.LocalToken())
+	if delResp.StatusCode != http.StatusNoContent && delResp.StatusCode != http.StatusOK {
+		t.Fatalf("device delete = %d (%s)", delResp.StatusCode, delBody)
+	}
+	status, code := refusedConnect(t, rh, claim.RelayTicket)
+	if status != http.StatusForbidden || code != relayproto.CodeGrantRevoked {
+		t.Fatalf("revoked ticket connect = %d %s, want 403 relay_grant_revoked", status, code)
+	}
+	resp, body = doJSON(t, local, http.MethodGet, srv.Endpoint()+"/api/v1/workspaces", claim.Token)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked device API call = %d (%s), want 401", resp.StatusCode, body)
+	}
+}
+
+// claimResult is what one relay pairing returned.
+type claimResult struct {
+	Token       string
+	RelayTicket string
+	DeviceID    string
+	Link        struct {
+		Kind    string `json:"kind"`
+		RelayID string `json:"relayId"`
+	}
+}
+
+// claimThroughRelay opens one relay connect with the pairing code as its
+// ticket, layers pinned TLS over it, and redeems the code.
+func claimThroughRelay(t *testing.T, rh *relayHarness, pin [32]byte, code string) claimResult {
+	t.Helper()
+	ws := dialRelayConnect(t, rh, code, "the pairing code's relay connect")
+	t.Cleanup(func() { _ = ws.Close(websocket.StatusNormalClosure, "") })
+	client := pinnedThroughWS(t, ws, pin)
+
+	payload, _ := json.Marshal(map[string]any{"code": code, "name": "Phone"})
+	req, err := http.NewRequest(http.MethodPost, "https://inner.test/api/v1/pair/claim", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("build claim: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	claimResp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("claim through relay: %v", err)
+	}
+	defer func() { _ = claimResp.Body.Close() }()
+	raw, err := io.ReadAll(claimResp.Body)
+	if err != nil {
+		t.Fatalf("read claim: %v", err)
+	}
+	if claimResp.StatusCode != http.StatusCreated {
+		t.Fatalf("claim status = %d (%s)", claimResp.StatusCode, raw)
+	}
+	var decoded struct {
+		Token       string `json:"token"`
+		RelayTicket string `json:"relayTicket"`
+		Link        struct {
+			Kind    string `json:"kind"`
+			RelayID string `json:"relayId"`
+		} `json:"link"`
+		Device struct {
+			ID string `json:"id"`
+		} `json:"device"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("decode claim: %v (%s)", err, raw)
+	}
+	return claimResult{
+		Token: decoded.Token, RelayTicket: decoded.RelayTicket,
+		DeviceID: decoded.Device.ID, Link: decoded.Link,
+	}
+}
+
+// relayDeviceClient returns a client whose calls ride the relay with the
+// device ticket and pin their TLS to the daemon's certificate.
+func relayDeviceClient(t *testing.T, rh *relayHarness, pin [32]byte, ticket string) *http.Client {
+	t.Helper()
+	ws := dialRelayConnect(t, rh, ticket, "the device ticket's relay connect")
+	t.Cleanup(func() { _ = ws.Close(websocket.StatusNormalClosure, "") })
+	return pinnedThroughWS(t, ws, pin)
+}
+
+// dialRelayConnect opens one /v1/connect WebSocket with the ticket and fails
+// the test on a refusal.
+func dialRelayConnect(t *testing.T, rh *relayHarness, ticket, what string) *websocket.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	ws, resp, err := websocket.Dial(ctx, rh.http.URL+relayproto.PathConnect,
+		&websocket.DialOptions{HTTPHeader: newRelayHeader(ticket), Subprotocols: []string{relayproto.Subprotocol}})
+	if err != nil {
+		body := ""
+		if resp != nil && resp.Body != nil {
+			raw, _ := io.ReadAll(resp.Body)
+			body = string(raw)
+		}
+		t.Fatalf("%s: %v (body %s)", what, err, body)
+	}
+	return ws
+}
+
+// pinnedThroughWS wraps one relay WebSocket in pinned TLS 1.3: the inner
+// connection verifies the daemon's certificate against the pin and no other
+// name.
+func pinnedThroughWS(t *testing.T, ws *websocket.Conn, pin [32]byte) *http.Client {
+	t.Helper()
+	nc := websocket.NetConn(context.Background(), ws, websocket.MessageBinary)
+	tlsConn := tls.Client(nc, &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		NextProtos:         []string{"http/1.1"},
+		InsecureSkipVerify: true,
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 {
+				return errors.New("the relay stream carried no certificate")
+			}
+			if got := sha256.Sum256(state.PeerCertificates[0].Raw); got != pin {
+				return errors.New("certificate pin mismatch")
+			}
+			return nil
+		},
+	})
+	return &http.Client{
+		Transport: &http.Transport{
+			DialTLSContext:    func(context.Context, string, string) (net.Conn, error) { return tlsConn, nil },
+			ForceAttemptHTTP2: false,
+		},
+	}
+}
+
+// waitRelayTunnels polls until the relay reports the given tunnel count.
+func waitRelayTunnels(t *testing.T, rh *relayHarness, want int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, tunnels, _, _ := rh.service.Gauge()
+		if tunnels == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("relay tunnels = %d, want %d", tunnels, want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// refusedConnect reports a refused relay connect's status and code.
+func refusedConnect(t *testing.T, rh *relayHarness, ticket string) (int, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ws, resp, err := websocket.Dial(ctx, rh.http.URL+relayproto.PathConnect,
+		&websocket.DialOptions{HTTPHeader: newRelayHeader(ticket), Subprotocols: []string{relayproto.Subprotocol}})
+	if err == nil {
+		_ = ws.Close(websocket.StatusNormalClosure, "")
+		return 0, ""
+	}
+	if resp == nil {
+		return 0, ""
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if decoded, decodeErr := relayproto.DecodeError(body); decodeErr == nil {
+		return resp.StatusCode, decoded.Code
+	}
+	return resp.StatusCode, ""
+}
+
+func newRelayHeader(ticket string) http.Header {
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+ticket)
+	header.Set(relayproto.HeaderRelayID, integrationRelayID)
+	header.Set(relayproto.HeaderVersion, "1")
+	return header
+}

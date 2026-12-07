@@ -66,6 +66,11 @@ type PairOptions struct {
 	Name string
 	// UserAgent is sent with the claim request when non-empty.
 	UserAgent string
+	// Transport, when set, carries the claim request: a relay pairing rides
+	// the SDK's relay transport with the pairing code as its ticket, and the
+	// endpoint is the relay's https base. Nil claims over pinned TLS to the
+	// endpoint directly.
+	Transport http.RoundTripper
 }
 
 // DeviceInfo is the enrolled device identity.
@@ -88,28 +93,40 @@ type ServerInfo struct {
 type LinkInfo struct {
 	Kind     protocol.ServerLinkKind
 	Endpoint string
+	// RelayID names the server at the relay when the kind is relay.
+	RelayID string
 }
 
 // PairResult is the credential bundle of one pairing. Token is returned once
-// and is the caller's to store in the platform secret store; the SDK keeps no
-// token, registry, or session state.
+// and is the caller's to store in the platform secret store; RelayTicket is
+// the long-lived transport credential for a relay link, stored beside it.
+// The SDK keeps no token, registry, or session state.
 type PairResult struct {
-	Device DeviceInfo
-	Token  string
-	Server ServerInfo
-	Link   LinkInfo
+	Device      DeviceInfo
+	Token       string
+	Server      ServerInfo
+	Link        LinkInfo
+	RelayTicket string
 }
 
-// Pair redeems one single-use pairing code over pinned TLS and returns the
-// device credentials. A reused code is an *APIError with the server's code
+// Pair redeems one single-use pairing code and returns the device
+// credentials. A reused code is an *APIError with the server's code
 // (pairing_code_used); an expired one (pairing_code_expired). The claim
 // response's fingerprint must match the pin before any credential is
 // returned, so a man in the middle cannot hand out a token for a server the
-// caller never pinned.
+// caller never pinned. With PairOptions.Transport set the claim rides that
+// transport — a relay pairing presents the code as its relay ticket — and
+// the returned bundle carries the long-lived relay ticket beside the token.
 func Pair(ctx context.Context, endpoint string, pin [32]byte, code string, opts PairOptions) (*PairResult, error) {
-	client, err := pinnedPairClient(pin)
-	if err != nil {
-		return nil, err
+	var client *http.Client
+	if opts.Transport != nil {
+		client = &http.Client{Transport: opts.Transport}
+	} else {
+		var err error
+		client, err = pinnedPairClient(pin)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	body := protocol.ClaimPairingRequest{Code: code}
@@ -173,7 +190,9 @@ func Pair(ctx context.Context, endpoint string, pin [32]byte, code string, opts 
 		Link: LinkInfo{
 			Kind:     claim.Link.Kind,
 			Endpoint: claim.Link.Endpoint.String(),
+			RelayID:  claim.Link.RelayId.Or(""),
 		},
+		RelayTicket: claim.RelayTicket.Or(""),
 	}, nil
 }
 

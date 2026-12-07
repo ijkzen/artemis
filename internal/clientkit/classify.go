@@ -30,6 +30,23 @@ func classifyFailure(err error, link protocol.ServerLinkKind, classify func(erro
 	if errors.As(err, &pin) {
 		return StateTLSMismatch, true, 0
 	}
+	var relayErr *RelayError
+	if errors.As(err, &relayErr) {
+		switch relayErr.Status {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			// A spent or revoked relay credential never recovers by retrying:
+			// pair again or re-enroll. This is the relay_denied park.
+			return StateRelayDenied, true, 0
+		case http.StatusUpgradeRequired:
+			// The relay speaks a different major protocol version.
+			return StateIncompatible, true, 0
+		default:
+			// Unknown server (404), rate limit (429), capacity and offline
+			// (503): the relay's own trouble or a mistake to correct at the
+			// relay, retried on the schedule with the asked delay.
+			return StateRelayUnreachable, false, relayErr.RetryAfter
+		}
+	}
 	var incompatible *IncompatibleError
 	if errors.As(err, &incompatible) {
 		return StateIncompatible, true, 0

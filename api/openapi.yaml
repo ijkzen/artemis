@@ -4463,7 +4463,9 @@ components:
           description: |
             The `artemis://pair` deep-link and QR payload built from the code,
             endpoint, fingerprint, and protocol major. Clients validate it
-            before any network call. Absent when the server has no endpoint.
+            before any network call. Absent when the server has no endpoint
+            or pairs over the relay: the five-field payload cannot carry the
+            relay address.
     ClaimPairingRequest:
       type: object
       additionalProperties: true
@@ -4501,6 +4503,15 @@ components:
           $ref: "#/components/schemas/ServerIdentity"
         link:
           $ref: "#/components/schemas/ServerLink"
+        relayTicket:
+          type: string
+          description: |
+            The long-lived relay ticket this device presents to the relay to
+            open streams to this server. Present when the server pairs over
+            the relay. The server stores only its hash, next to the device
+            token hash; the client keeps the value in the platform secret
+            store. It authorizes transport only: API access still requires
+            the device token inside the end-to-end TLS.
     ServerIdentity:
       type: object
       additionalProperties: true

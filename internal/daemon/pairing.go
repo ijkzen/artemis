@@ -114,12 +114,18 @@ func (h *Handler) ClaimPairing(ctx context.Context, req *protocol.ClaimPairingRe
 	}
 
 	h.security("pairing.claimed", "device", claimed.Device.ID, "name", claimed.Device.Name)
-	return &protocol.PairingClaim{
+	claim := &protocol.PairingClaim{
 		Device: toDevice(claimed.Device),
 		Token:  claimed.Token,
 		Server: h.serverIdentity(),
 		Link:   h.serverLink(),
-	}, nil
+	}
+	// The long-lived device ticket rides only a relay pairing; a direct
+	// pairing leaves the field unset.
+	if claimed.RelayTicket != "" {
+		claim.RelayTicket = protocol.NewOptString(claimed.RelayTicket)
+	}
+	return claim, nil
 }
 
 // ListDevices implements GET /api/v1/devices.
@@ -182,9 +188,14 @@ func (h *Handler) serverIdentity() protocol.ServerIdentity {
 }
 
 // serverLink is the typed connection path the client stores, fixed at
-// pairing. This build pairs direct; the relay link lands with the relay
-// integration.
+// pairing. A server with a relay stanza offers the relay link — with the
+// relay's public URL as the endpoint and the relay ID naming the server at
+// it — unless pairing was configured direct; without a stanza it pairs
+// direct over its own endpoint.
 func (h *Handler) serverLink() protocol.ServerLink {
+	if h.relayLink != nil {
+		return *h.relayLink
+	}
 	return protocol.ServerLink{
 		Kind:     protocol.ServerLinkKindDirect,
 		Endpoint: parseURL(h.endpoint),
@@ -193,9 +204,11 @@ func (h *Handler) serverLink() protocol.ServerLink {
 
 // pairLink renders the artemis://pair QR and deep-link payload from the
 // minted code. An empty endpoint yields no payload: a server without a
-// listener has no network pairing.
+// listener has no network pairing. A relay pairing yields none either: the
+// payload's five fields cannot carry the relay address, so a relay pairing
+// shares the code and the typed link out of band.
 func (h *Handler) pairLink(code string) (string, error) {
-	if h.endpoint == "" {
+	if h.endpoint == "" || h.relayLink != nil {
 		return "", nil
 	}
 	major, ok := protocol.MajorVersion(h.meta.ProtocolVersion)

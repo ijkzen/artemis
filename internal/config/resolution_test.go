@@ -273,7 +273,8 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 	if len(settings.Credentials) != 1 {
 		t.Errorf("credentials = %d entries, want only the global entry", len(settings.Credentials))
 	}
-	if len(settings.Server) != 0 || len(settings.Relay) != 0 || len(settings.Catalog) != 0 || len(settings.Secrets) != 0 {
+	if len(settings.Server) != 0 || len(settings.Catalog) != 0 || len(settings.Secrets) != 0 ||
+		(settings.Relay != config.RelaySettings{}) {
 		t.Errorf("global-only sections leaked from project: server=%v relay=%v catalog=%v secrets=%v",
 			settings.Server, settings.Relay, settings.Catalog, settings.Secrets)
 	}

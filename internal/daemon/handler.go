@@ -85,6 +85,9 @@ type Handler struct {
 	// endpoint is the HTTPS base URL this server answers on, when it has a
 	// listener. Pairing payloads carry it.
 	endpoint string
+	// relayLink is the typed server link a pairing offers when the server
+	// pairs over its relay. Nil pairs direct.
+	relayLink *protocol.ServerLink
 	// publish emits transient events. It is the same publisher the gate and
 	// question broker use.
 	publish func(eventType, sessionID, workspaceID string, data protocol.EventData)
@@ -166,6 +169,12 @@ func WithPairing(service *pairing.Service) HandlerOption {
 // WithEndpoint records the HTTPS base URL pairing payloads carry.
 func WithEndpoint(endpoint string) HandlerOption {
 	return func(h *Handler) { h.endpoint = endpoint }
+}
+
+// WithRelayLink sets the typed server link a pairing offers when the server
+// pairs over its relay. Nil pairs direct over the server's own endpoint.
+func WithRelayLink(link *protocol.ServerLink) HandlerOption {
+	return func(h *Handler) { h.relayLink = link }
 }
 
 // NewHandler returns the API handler serving meta from GET /meta, sessions

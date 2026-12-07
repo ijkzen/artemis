@@ -7712,9 +7712,14 @@ type PairingClaim struct {
 	// The device bearer token: 32 random bytes in base64url without padding. It is returned exactly once
 	// and the server stores only its SHA-256 hash; the client stores the value in the platform secret
 	// store.
-	Token           string         `json:"token"`
-	Server          ServerIdentity `json:"server"`
-	Link            ServerLink     `json:"link"`
+	Token  string         `json:"token"`
+	Server ServerIdentity `json:"server"`
+	Link   ServerLink     `json:"link"`
+	// The long-lived relay ticket this device presents to the relay to open streams to this server.
+	// Present when the server pairs over the relay. The server stores only its hash, next to the device
+	// token hash; the client keeps the value in the platform secret store. It authorizes transport only:
+	// API access still requires the device token inside the end-to-end TLS.
+	RelayTicket     OptString `json:"relayTicket"`
 	AdditionalProps PairingClaimAdditional
 }
 
@@ -7736,6 +7741,11 @@ func (s *PairingClaim) GetServer() ServerIdentity {
 // GetLink returns the value of Link.
 func (s *PairingClaim) GetLink() ServerLink {
 	return s.Link
+}
+
+// GetRelayTicket returns the value of RelayTicket.
+func (s *PairingClaim) GetRelayTicket() OptString {
+	return s.RelayTicket
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -7761,6 +7771,11 @@ func (s *PairingClaim) SetServer(val ServerIdentity) {
 // SetLink sets the value of Link.
 func (s *PairingClaim) SetLink(val ServerLink) {
 	s.Link = val
+}
+
+// SetRelayTicket sets the value of RelayTicket.
+func (s *PairingClaim) SetRelayTicket(val OptString) {
+	s.RelayTicket = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -7789,7 +7804,8 @@ type PairingGrant struct {
 	Server    ServerIdentity `json:"server"`
 	Link      ServerLink     `json:"link"`
 	// The `artemis://pair` deep-link and QR payload built from the code, endpoint, fingerprint, and
-	// protocol major. Clients validate it before any network call. Absent when the server has no endpoint.
+	// protocol major. Clients validate it before any network call. Absent when the server has no endpoint
+	// or pairs over the relay: the five-field payload cannot carry the relay address.
 	PairLink        OptString `json:"pairLink"`
 	AdditionalProps PairingGrantAdditional
 }
