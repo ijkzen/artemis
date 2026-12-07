@@ -301,6 +301,51 @@ func TestShellTranscriptFollowsTheProjection(t *testing.T) {
 	}
 }
 
+// A session the core marked stale — a durable event this build cannot
+// interpret — is not rendered as a trusted transcript: the shell says so in
+// place of the rows, and a fresh sync read of the session restores them.
+func TestShellStaleProjectionIsNotRendered(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	tt.Frame()
+	if !tt.HasText("fix the failing test") {
+		t.Fatalf("the transcript is missing the prompt")
+	}
+
+	// A durable event at a (type, version) this build cannot interpret:
+	// the watch ends there and the projection goes stale.
+	h.fake.publish(fmt.Sprintf(
+		`{"id":"evt_0192f3a5-7b1c-7d2e-8f3a-123456789abc","created":12,"type":"message.created","data":{},`+
+			`"sessionID":%q,"durable":{"aggregateID":%q,"seq":101,"version":99}}`, wireSession, wireSession))
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if tt.HasText("out of sync") && !tt.HasText("fix the failing test") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the stale projection is still rendered as a transcript: %q", tt.Texts())
+		}
+	}
+
+	// A fresh sync read replaces the projection wholesale and the
+	// transcript returns.
+	server, _ := h.d.Core().Server("wire")
+	server.Connection().Suspend()
+	server.Connection().Resume()
+	awaitLive(t, server)
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if tt.HasText("fix the failing test") && !tt.HasText("out of sync") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the transcript did not return after a fresh sync: %q", tt.Texts())
+		}
+	}
+}
+
 // The user's own prompt echoes into the transcript at once, through the
 // optimistic overlay, before the server's reply.
 func TestShellSendEchoesIntoTranscript(t *testing.T) {

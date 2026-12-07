@@ -33,9 +33,15 @@ func (d *Desktop) view(c *ui.Context) {
 		ui.Column(c).Grow(1).FillHeight().Children(func() {
 			d.header(c)
 			ui.Row(c).Grow(1).Children(func() {
-				ui.Column(c).Grow(1).FillHeight().Children(func() {
-					d.transcript.view(c)
-					d.pendingChip(c)
+		ui.Column(c).Grow(1).FillHeight().Children(func() {
+			if d.staleSession() {
+				// A projection the core marked stale is not rendered as a
+				// trusted transcript; the shell says so instead.
+				d.staleNotice(c)
+			} else {
+				d.transcript.view(c)
+			}
+			d.pendingChip(c)
 					d.composerView(c)
 					if d.terminalOpen {
 						d.terminalDrawer(c)
@@ -75,6 +81,30 @@ func (d *Desktop) syncSessionView() {
 		d.shownSession = sessionID
 		d.shownRevision = revision
 	}
+}
+
+// staleSession reports whether the open session's projection is stale: the
+// core stopped interpreting its durable events, so the projection's content
+// is no longer trustworthy and the shell must say so instead of rendering it.
+func (d *Desktop) staleSession() bool {
+	_, proj, ok := d.activeSession()
+	return ok && proj.Stale
+}
+
+// staleNotice is what the shell shows in place of a stale projection's
+// transcript, and why: the projection's content is withheld until a fresh
+// sync read replaces it.
+func (d *Desktop) staleNotice(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c.Key("stale-notice")).Grow(1).FillWidth().Justify(ui.Center).AlignItems(ui.Center).
+		Padding(16, 12).Role(ui.RoleAlert).Label("Session history out of sync").
+		Children(func() {
+			ui.Column(c).MaxWidth(560).Gap(8).Children(func() {
+				ui.Text(c, "This session's history is out of sync").TextColor(t.Danger).Bold()
+				ui.Text(c, "A durable event arrived that this build cannot interpret, so the conversation is withheld: what it shows could no longer be trusted to be complete. A fresh sync of the session restores it.").
+					TextColor(t.TextMuted)
+			})
+		})
 }
 
 // rail is the server rail: one entry per attached server with a state dot,
