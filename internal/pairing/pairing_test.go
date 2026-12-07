@@ -246,8 +246,20 @@ func TestVerifyTokenAndRevocation(t *testing.T) {
 	}
 	token := claimed.Token
 
-	// A token that differs by one byte never matches.
-	other := "9" + token[1:]
+	// A token that differs by one byte never matches. The byte is derived
+	// from the token rather than fixed: replacing the first character with a
+	// constant leaves the token unchanged whenever that constant already
+	// leads it, which for a base64url secret happens about one time in 64.
+	// The replacement still has to be a legal base64url character, or the
+	// mismatch would come from the length check instead of the comparison.
+	flip := byte('A')
+	if token[0] == 'A' {
+		flip = 'B'
+	}
+	other := string(flip) + token[1:]
+	if other == token {
+		t.Fatalf("the one-byte-different token equals the original: %q", token)
+	}
 	if id, err := service.VerifyToken(ctx, other); err != nil || id != "" {
 		t.Errorf("VerifyToken with a one-byte-different token = %q, %v; want no match", id, err)
 	}
