@@ -983,15 +983,26 @@ func TestShellSettingsServersAddsAServer(t *testing.T) {
 	if err := tt.Click("Add server"); err != nil {
 		t.Fatalf("the completed form's Add is not clickable: %v", err)
 	}
+	// Wait for the worker to record its outcome, not merely for the registry
+	// file to appear: trimming the wait at the first visible entry let the
+	// test return while the add was still writing the save state, and the
+	// temp directory's cleanup then raced that write ("directory not empty").
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if entries := readRegistryMaybe(t, h.d.cfg.RegistryPath); len(entries) == 1 {
+		h.d.mu.Lock()
+		done := h.d.addServerDone || h.d.addServerErr != ""
+		h.d.mu.Unlock()
+		if done {
 			break
 		}
+		tt.Frame()
 		if time.Now().After(deadline) {
 			t.Fatalf("the form never added the server")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	if entries := readRegistryMaybe(t, h.d.cfg.RegistryPath); len(entries) != 1 {
+		t.Fatalf("registry = %+v, want the one added server", entries)
 	}
 	if token, ok := h.secrets.Get("sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021"); !ok || token != "dev_token_1" {
 		t.Errorf("secret store = %q/%v, want the device token", token, ok)
