@@ -1,0 +1,460 @@
+package clientcore
+
+import (
+	"context"
+	"sort"
+
+	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// inboxSourceSubagent names an inbox item a background child session's
+// result produced, the fact a subagent-returned intent reports.
+const inboxSourceSubagent = "subagent"
+
+// summaryList is one server's bounded session summary list, newest first.
+type summaryList struct {
+	items []protocol.Session
+}
+
+// replace adopts a fetched list, bounded to the documented summary count.
+func (l *summaryList) replace(list []protocol.Session, cap int) {
+	l.items = append(l.items[:0], list...)
+	l.sortAndTrim(cap)
+}
+
+// upsert inserts or replaces one row by session ID and re-bounds the list.
+func (l *summaryList) upsert(session protocol.Session, cap int) {
+	for i, item := range l.items {
+		if item.ID == session.ID {
+			l.items[i] = session
+			l.sortAndTrim(cap)
+			return
+		}
+	}
+	l.items = append(l.items, session)
+	l.sortAndTrim(cap)
+}
+
+// remove drops one row.
+func (l *summaryList) remove(id protocol.ID) {
+	kept := l.items[:0]
+	for _, item := range l.items {
+		if item.ID != id {
+			kept = append(kept, item)
+		}
+	}
+	l.items = kept
+}
+
+// refresh folds a projection's session row into the list, so the summary of
+// a focused session keeps up with its events.
+func (l *summaryList) refresh(session protocol.Session, cap int) {
+	for i, item := range l.items {
+		if item.ID == session.ID {
+			l.items[i] = session
+			l.sortAndTrim(cap)
+			return
+		}
+	}
+}
+
+// sortAndTrim orders newest first and drops the rows past the bound.
+func (l *summaryList) sortAndTrim(cap int) {
+	sort.SliceStable(l.items, func(i, j int) bool {
+		if l.items[i].Updated != l.items[j].Updated {
+			return l.items[i].Updated > l.items[j].Updated
+		}
+		return l.items[i].ID < l.items[j].ID
+	})
+	if cap > 0 && len(l.items) > cap {
+		l.items = l.items[:cap]
+	}
+}
+
+// copy returns the rows in order.
+func (l *summaryList) copy() []protocol.Session {
+	return append([]protocol.Session(nil), l.items...)
+}
+
+// hookState records a connection state change and fires the connection's
+// attention intents. A live connection that loses its fast path (degraded)
+// or stops working (a failure state) is lost; a lost one that works again is
+// restored. An app-driven suspend or close is neither, and the documented
+// connect sequence — connecting, authenticating, syncing — is not a
+// restoration.
+func (s *ServerCore) hookState(from, to clientkit.State, err error) {
+	s.enqueue(func() { s.applyStateChange(from, to) })
+}
+
+func (s *ServerCore) applyStateChange(from, to clientkit.State) {
+	lost := (from == clientkit.StateLive && to == clientkit.StateDegraded) ||
+		((from == clientkit.StateLive || from == clientkit.StateDegraded) && isLostState(to))
+	restored := to == clientkit.StateLive &&
+		(from == clientkit.StateDegraded || isLostState(from))
+	if lost || restored {
+		kind := AttentionConnectionLost
+		if restored {
+			kind = AttentionConnectionRestored
+		}
+		s.core.fireAttention(s, "", kind, "")
+	}
+	s.core.changed()
+}
+
+// isLostState reports whether the state means a working connection stopped
+// working. The retry states and the parked terminal states all count; the
+// app-driven suspend and close do not.
+func isLostState(st clientkit.State) bool {
+	switch st {
+	case clientkit.StateUnreachable, clientkit.StateServerOffline,
+		clientkit.StateRelayUnreachable, clientkit.StateRelayDenied,
+		clientkit.StateUnauthorized, clientkit.StateIncompatible,
+		clientkit.StateTLSMismatch:
+		return true
+	}
+	return false
+}
+
+// hookWorkspaces adopts the workspace list read during the sync.
+func (s *ServerCore) hookWorkspaces(ctx context.Context, list *protocol.WorkspaceList) {
+	if list == nil {
+		return
+	}
+	s.enqueue(func() {
+		s.mu.Lock()
+		s.workspaces = append([]protocol.Workspace(nil), list.Items...)
+		s.mu.Unlock()
+		s.core.changed()
+	})
+}
+
+// hookSummaries adopts the fetched session summary list.
+func (s *ServerCore) hookSummaries(ctx context.Context, list *protocol.SessionList) {
+	if list == nil {
+		return
+	}
+	s.enqueue(func() {
+		s.mu.Lock()
+		s.summaries.replace(list.Items, s.core.limits.SummariesPerServer)
+		s.mu.Unlock()
+		s.core.changed()
+	})
+}
+
+// hookSync adopts a focused session's sync read: the snapshot replaces the
+// projection wholesale and sets the apply cursor the durable dedupe reads.
+func (s *ServerCore) hookSync(ctx context.Context, sync *protocol.SessionSync) {
+	if sync == nil {
+		return
+	}
+	s.enqueue(func() {
+		s.mu.Lock()
+		id := sync.Session.ID
+		state := s.sessionStateLocked(id)
+		state.projection = projectionFromSync(sync, s.core.limits)
+		state.appliedSeq = sync.Watermark
+		delete(s.interrupting, id) // the snapshot is authoritative
+		s.reconcileApprovalIntentLocked(id)
+		s.mu.Unlock()
+		s.core.changed()
+	})
+}
+
+// hookPermissions adopts a focused session's pending permission requests,
+// fetched with its sync read because pending requests are memory-only.
+func (s *ServerCore) hookPermissions(ctx context.Context, id protocol.ID, list *protocol.PermissionRequestList) {
+	if list == nil {
+		return
+	}
+	s.enqueue(func() {
+		s.mu.Lock()
+		state := s.sessionStateLocked(id)
+		state.projection.Permissions = append([]protocol.PermissionRequest(nil), list.Requests...)
+		for _, request := range state.projection.Permissions {
+			if request.Required {
+				state.projection.markAlwaysUnavailable(request.ID)
+			}
+		}
+		state.projection.AlwaysUnavailable = retainRequestIDs(state.projection.AlwaysUnavailable, state.projection.Permissions)
+		s.reconcileApprovalIntentLocked(id)
+		s.mu.Unlock()
+		s.core.changed()
+	})
+}
+
+// hookEvent routes one global-feed event: a focused session's event reduces
+// into its projection, an unfocused session's event only touches its summary
+// row and the attention intents.
+func (s *ServerCore) hookEvent(ctx context.Context, envelope protocol.EventEnvelope) {
+	s.enqueue(func() { s.applyDeliveredEvent(envelope) })
+}
+
+// hookSessionEvent routes one focused session's ledger event the same way.
+func (s *ServerCore) hookSessionEvent(ctx context.Context, id protocol.ID, envelope protocol.EventEnvelope) {
+	s.enqueue(func() { s.applyDeliveredEvent(envelope) })
+}
+
+// hookStale marks a session the connection stopped following as stale.
+func (s *ServerCore) hookStale(ctx context.Context, id protocol.ID, reason error) {
+	s.enqueue(func() { s.markStale(id) })
+}
+
+// applyDeliveredEvent reduces one envelope, whatever stream delivered it.
+// Durable events apply once per sequence; transient events apply as they
+// come. A session the connection stopped following because its versions are
+// unknown is stale, not crashed.
+func (s *ServerCore) applyDeliveredEvent(envelope protocol.EventEnvelope) {
+	session, hasSession := envelope.SessionID.Get()
+	if !hasSession || session == "" {
+		return // an event with no session has no client-side effect here
+	}
+	s.mu.Lock()
+	if !s.isFocused(session) {
+		// Unfocused sessions keep summaries only; transient asks and
+		// terminal executions always feed attention.
+		s.applySummaryLevelEventLocked(session, envelope)
+		s.mu.Unlock()
+		s.core.changed()
+		return
+	}
+	state := s.sessionStateLocked(session)
+	deleted := false
+	if meta, durable := envelope.Durable.Get(); durable {
+		if protocol.UnknownEventVersion(envelope.Type, meta.Version) {
+			state.projection.Stale = true
+			s.mu.Unlock()
+			s.core.changed()
+			return
+		}
+		if meta.Seq <= state.appliedSeq {
+			s.mu.Unlock()
+			return // already applied through the other stream
+		}
+		deleted = s.applyEventLocked(state, envelope, meta.Version)
+		state.appliedSeq = meta.Seq
+		if state.appliedSeq > state.projection.Watermark {
+			state.projection.Watermark = state.appliedSeq
+		}
+	} else {
+		deleted = s.applyEventLocked(state, envelope, protocol.EventVersion1)
+	}
+	if !deleted {
+		// The focused session's summary row keeps up with its events.
+		s.summaries.refresh(state.projection.Session, s.core.limits.SummariesPerServer)
+	}
+	s.mu.Unlock()
+	s.core.changed()
+}
+
+// applySummaryLevelEventLocked updates an unfocused session's summary row
+// and fires the intents transient asks and terminal executions always feed.
+func (s *ServerCore) applySummaryLevelEventLocked(session protocol.ID, envelope protocol.EventEnvelope) {
+	_, durable := envelope.Durable.Get()
+	switch envelope.Type {
+	case protocol.EventSessionCreated, protocol.EventSessionForked:
+		s.upsertSummaryFromEventLocked(session, envelope)
+	case protocol.EventSessionRenamed:
+		var renamed protocol.SessionRenamedData
+		if decodeInto(envelope, &renamed) {
+			for i, item := range s.summaries.items {
+				if item.ID == session {
+					s.summaries.items[i].Title = renamed.Title
+					s.summaries.items[i].Updated = envelope.Created
+				}
+			}
+		}
+	case protocol.EventSessionDeleted:
+		s.summaries.remove(session)
+		delete(s.sessions, session)
+	case protocol.EventExecutionStarted:
+		setSummaryStatus(session, s, protocol.SessionStatusBusy, envelope)
+	case protocol.EventExecutionSucceeded, protocol.EventExecutionFailed, protocol.EventExecutionInterrupted:
+		setSummaryStatus(session, s, protocol.SessionStatusIdle, envelope)
+	}
+	if durable {
+		switch envelope.Type {
+		case protocol.EventPermissionAsked:
+			var asked protocol.PermissionAskedData
+			if decodeInto(envelope, &asked) {
+				s.core.fireAttention(s, session, AttentionApproval, protocol.ID(asked.Request.ID))
+			}
+		case protocol.EventQuestionAsked:
+			var asked protocol.QuestionAskedData
+			if decodeInto(envelope, &asked) {
+				s.core.fireAttention(s, session, AttentionApproval, protocol.ID(asked.Question.ID))
+			}
+		case protocol.EventExecutionSucceeded:
+			s.core.fireAttention(s, session, AttentionExecutionFinished, "")
+		case protocol.EventExecutionFailed:
+			s.core.fireAttention(s, session, AttentionExecutionFailed, "")
+		case protocol.EventExecutionInterrupted:
+			s.core.fireAttention(s, session, AttentionExecutionInterrupted, "")
+		case protocol.EventInboxEnqueued:
+			var enqueued protocol.InboxEnqueuedData
+			if decodeInto(envelope, &enqueued) && enqueued.SourceType == inboxSourceSubagent {
+				s.core.fireAttention(s, session, AttentionSubagentReturned, "")
+			}
+		}
+	}
+}
+
+// upsertSummaryFromEventLocked adds an unfocused session's summary row from
+// its created or forked event.
+func (s *ServerCore) upsertSummaryFromEventLocked(session protocol.ID, envelope protocol.EventEnvelope) {
+	summary := protocol.Session{
+		ID:      session,
+		Status:  protocol.SessionStatusIdle,
+		Created: envelope.Created,
+		Updated: envelope.Created,
+	}
+	switch envelope.Type {
+	case protocol.EventSessionCreated:
+		var created protocol.SessionCreatedData
+		if !decodeInto(envelope, &created) {
+			return
+		}
+		summary.WorkspaceID = protocol.ID(created.WorkspaceID)
+		summary.Directory = created.Directory
+		summary.Title = created.Title
+		if created.ParentID != "" {
+			summary.ParentID = protocol.NewOptID(protocol.ID(created.ParentID))
+		}
+		if created.Depth != 0 {
+			summary.Depth = protocol.NewOptInt64(created.Depth)
+		}
+		if created.AgentID != "" {
+			summary.AgentID = protocol.NewOptString(created.AgentID)
+		}
+	case protocol.EventSessionForked:
+		var forked protocol.SessionForkedData
+		if !decodeInto(envelope, &forked) {
+			return
+		}
+		summary.WorkspaceID = protocol.ID(forked.WorkspaceID)
+		summary.Directory = forked.Directory
+		summary.Title = forked.Title
+		if forked.AgentID != "" {
+			summary.AgentID = protocol.NewOptString(forked.AgentID)
+		}
+	default:
+		return
+	}
+	s.summaries.upsert(summary, s.core.limits.SummariesPerServer)
+}
+
+// decodeInto decodes a version-1 payload into its typed shape, reporting
+// whether it did.
+func decodeInto(envelope protocol.EventEnvelope, into protocol.EventData) bool {
+	data, err := protocol.DecodeEventData(envelope.Type, protocol.EventVersion1, envelope.Data)
+	if err != nil {
+		return false
+	}
+	// Both point at the same concrete struct; the two-step assignment keeps
+	// the types honest without a reflect round trip.
+	switch from := data.(type) {
+	case *protocol.SessionCreatedData:
+		if target, ok := into.(*protocol.SessionCreatedData); ok {
+			*target = *from
+			return true
+		}
+	case *protocol.SessionForkedData:
+		if target, ok := into.(*protocol.SessionForkedData); ok {
+			*target = *from
+			return true
+		}
+	case *protocol.SessionRenamedData:
+		if target, ok := into.(*protocol.SessionRenamedData); ok {
+			*target = *from
+			return true
+		}
+	case *protocol.PermissionAskedData:
+		if target, ok := into.(*protocol.PermissionAskedData); ok {
+			*target = *from
+			return true
+		}
+	case *protocol.QuestionAskedData:
+		if target, ok := into.(*protocol.QuestionAskedData); ok {
+			*target = *from
+			return true
+		}
+	case *protocol.InboxEnqueuedData:
+		if target, ok := into.(*protocol.InboxEnqueuedData); ok {
+			*target = *from
+			return true
+		}
+	}
+	return false
+}
+
+func setSummaryStatus(session protocol.ID, s *ServerCore, status protocol.SessionStatus, envelope protocol.EventEnvelope) {
+	for i, item := range s.summaries.items {
+		if item.ID == session {
+			s.summaries.items[i].Status = status
+			s.summaries.items[i].Updated = envelope.Created
+		}
+	}
+}
+
+// sessionStateLocked returns the session's state, creating an empty one when
+// absent. The caller holds the store lock.
+func (s *ServerCore) sessionStateLocked(id protocol.ID) *sessionState {
+	state, ok := s.sessions[id]
+	if !ok {
+		state = &sessionState{}
+		s.sessions[id] = state
+	}
+	return state
+}
+
+// projectionFromSync builds a projection from one sync read, bounding the
+// messages.
+func projectionFromSync(sync *protocol.SessionSync, limits Limits) SessionProjection {
+	out := SessionProjection{
+		Session:           sync.Session,
+		Watermark:         sync.Watermark,
+		Messages:          trimMessages(append([]protocol.Message(nil), sync.Messages...), limits),
+		Inbox:             append([]protocol.InboxItem(nil), sync.Inbox...),
+		Questions:         append([]protocol.Question(nil), sync.Questions...),
+		Todos:             append([]protocol.TodoItem(nil), sync.Todos...),
+		Compactions:       append([]protocol.Compaction(nil), sync.Compactions...),
+		AlwaysUnavailable: map[protocol.ID]struct{}{},
+	}
+	if execution, ok := sync.Execution.Get(); ok {
+		value := execution
+		out.Execution = &value
+	}
+	if streaming, ok := sync.Streaming.Get(); ok {
+		value := streaming
+		out.Streaming = &value
+	}
+	if revert, ok := sync.Revert.Get(); ok {
+		value := revert
+		out.Revert = &value
+	}
+	for _, request := range out.Permissions {
+		if request.Required {
+			out.markAlwaysUnavailable(request.ID)
+		}
+	}
+	return out
+}
+
+// retainRequestIDs keeps only the Always-disabled entries whose request is
+// still pending.
+func retainRequestIDs(keys map[protocol.ID]struct{}, requests []protocol.PermissionRequest) map[protocol.ID]struct{} {
+	if len(keys) == 0 {
+		return keys
+	}
+	live := make(map[protocol.ID]struct{}, len(requests))
+	for _, request := range requests {
+		live[request.ID] = struct{}{}
+	}
+	out := make(map[protocol.ID]struct{}, len(keys))
+	for id := range keys {
+		if _, ok := live[id]; ok {
+			out[id] = struct{}{}
+		}
+	}
+	return out
+}

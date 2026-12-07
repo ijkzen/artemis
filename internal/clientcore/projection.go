@@ -1,0 +1,122 @@
+package clientcore
+
+import "github.com/ijkzen/artemis/protocol"
+
+// SessionProjection is the client-side, memory-only projection of one
+// focused session, rebuilt from sync reads and reduced from events. It is
+// never a source of truth: a fresh sync read replaces it wholesale. The
+// server is the only source of truth.
+//
+// Pending permission and question asks are part of the projection. They
+// leave pending only through a decision reply the caller passed explicitly
+// or through the server's own resolution (a replied or cancelled event, a
+// 404, or a policy denial): there is no dismiss path and no auto-approve
+// path.
+type SessionProjection struct {
+	Session   protocol.Session
+	Watermark int64
+	// Messages are the newest messages, bounded by the message limits.
+	Messages []protocol.Message
+	Inbox    []protocol.InboxItem
+	// Execution is the newest execution, nil while none has run.
+	Execution *protocol.ExecutionState
+	// Streaming is the assistant message whose text is still arriving.
+	Streaming *protocol.ActiveMessage
+	// Questions and Permissions are the pending asks, in creation order.
+	Questions   []protocol.Question
+	Permissions []protocol.PermissionRequest
+	Todos       []protocol.TodoItem
+	Compactions []protocol.Compaction
+	// Revert is the staged revert, nil when none is staged.
+	Revert *protocol.Revert
+	// Skill is the newest activated skill ID.
+	Skill string
+	// Stale reports that a durable event this build cannot interpret
+	// arrived. The projection's content is no longer trustworthy; the UI
+	// must say so instead of rendering it.
+	Stale bool
+	// PendingMessages and PendingInbox name the optimistic overlay entries
+	// a prompt send inserted and a response has not reconciled yet.
+	PendingMessages map[protocol.ID]struct{}
+	PendingInbox    map[protocol.ID]struct{}
+	// ReplyingRequests names the asks whose reply is in flight, so the UI
+	// disables the sheet's actions while the double-submit lock holds.
+	ReplyingRequests map[protocol.ID]struct{}
+	// AlwaysUnavailable names the permission requests whose Always option
+	// is disabled: a required ask, or one the server refused Always for.
+	AlwaysUnavailable map[protocol.ID]struct{}
+}
+
+// copyProjection deep-copies a projection so a reader never aliases the
+// owner's slices.
+func copyProjection(in *SessionProjection) SessionProjection {
+	out := *in
+	out.Messages = append([]protocol.Message(nil), in.Messages...)
+	out.Inbox = append([]protocol.InboxItem(nil), in.Inbox...)
+	out.Questions = append([]protocol.Question(nil), in.Questions...)
+	out.Permissions = append([]protocol.PermissionRequest(nil), in.Permissions...)
+	out.Todos = append([]protocol.TodoItem(nil), in.Todos...)
+	out.Compactions = append([]protocol.Compaction(nil), in.Compactions...)
+	if in.Execution != nil {
+		execution := *in.Execution
+		out.Execution = &execution
+	}
+	if in.Streaming != nil {
+		streaming := *in.Streaming
+		out.Streaming = &streaming
+	}
+	if in.Revert != nil {
+		revert := *in.Revert
+		out.Revert = &revert
+	}
+	if in.PendingMessages != nil {
+		out.PendingMessages = make(map[protocol.ID]struct{}, len(in.PendingMessages))
+		for id := range in.PendingMessages {
+			out.PendingMessages[id] = struct{}{}
+		}
+	}
+	if in.PendingInbox != nil {
+		out.PendingInbox = make(map[protocol.ID]struct{}, len(in.PendingInbox))
+		for id := range in.PendingInbox {
+			out.PendingInbox[id] = struct{}{}
+		}
+	}
+	if in.ReplyingRequests != nil {
+		out.ReplyingRequests = make(map[protocol.ID]struct{}, len(in.ReplyingRequests))
+		for id := range in.ReplyingRequests {
+			out.ReplyingRequests[id] = struct{}{}
+		}
+	}
+	if in.AlwaysUnavailable != nil {
+		out.AlwaysUnavailable = make(map[protocol.ID]struct{}, len(in.AlwaysUnavailable))
+		for id := range in.AlwaysUnavailable {
+			out.AlwaysUnavailable[id] = struct{}{}
+		}
+	}
+	return out
+}
+
+// messageBytes approximates a message's retained size: its text, its
+// attachments' declared sizes, and a constant for the metadata around them.
+func messageBytes(message protocol.Message) int64 {
+	size := int64(len(message.Text)) + 128
+	for _, attachment := range message.Attachments {
+		size += attachment.Size
+	}
+	return size
+}
+
+// trimMessages drops the oldest messages while the projection exceeds the
+// documented count and byte bounds.
+func trimMessages(messages []protocol.Message, limits Limits) []protocol.Message {
+	total := int64(0)
+	for _, message := range messages {
+		total += messageBytes(message)
+	}
+	for len(messages) > 0 &&
+		(len(messages) > limits.MessagesPerSession || total > limits.MessageBytesPerSession) {
+		total -= messageBytes(messages[0])
+		messages = messages[1:]
+	}
+	return messages
+}

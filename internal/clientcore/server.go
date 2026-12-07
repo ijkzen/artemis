@@ -1,0 +1,217 @@
+package clientcore
+
+import (
+	"sync"
+
+	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// ServerCore is one attached server inside the core: its connection, its
+// projections, its summary list, and its overlay state. All store mutations
+// — every delivery from the connection and every command result — run on one
+// owner goroutine, so the store never sees two writers; readers take the
+// store lock.
+type ServerCore struct {
+	core *Core
+	id   string
+	conn *clientkit.Connection
+
+	// owner serializes deliveries and command executions. done ends it;
+	// stopped confirms its exit.
+	owner   chan func()
+	done    chan struct{}
+	stopped chan struct{}
+
+	// mu guards the store. Mutations happen only on the owner goroutine;
+	// reads come from any goroutine.
+	mu           sync.Mutex
+	focus        []protocol.ID
+	sessions     map[protocol.ID]*sessionState
+	summaries    summaryList
+	workspaces   []protocol.Workspace
+	replyLocks   map[string]struct{}
+	interrupting map[protocol.ID]struct{}
+	promptFlight map[protocol.ID]struct{}
+}
+
+// sessionState pairs a projection with the apply cursor the durable event
+// dedupe needs.
+type sessionState struct {
+	projection SessionProjection
+	appliedSeq int64
+}
+
+// newServerCore builds an unattached server handle.
+func newServerCore(core *Core, id string) *ServerCore {
+	return &ServerCore{
+		core:    core,
+		id:      id,
+		owner:   make(chan func()),
+		done:    make(chan struct{}),
+		stopped: make(chan struct{}),
+
+		sessions:     map[protocol.ID]*sessionState{},
+		replyLocks:   map[string]struct{}{},
+		interrupting: map[protocol.ID]struct{}{},
+		promptFlight: map[protocol.ID]struct{}{},
+	}
+}
+
+// start stores the built connection and starts the owner goroutine. The
+// hooks were wired into the connection's config before it was built.
+func (s *ServerCore) start(conn *clientkit.Connection) {
+	s.conn = conn
+	go s.run()
+}
+
+// run is the owner goroutine. It executes deliveries and command closures in
+// arrival order and exits when the server detaches, draining anything still
+// queued.
+func (s *ServerCore) run() {
+	defer close(s.stopped)
+	for {
+		select {
+		case fn := <-s.owner:
+			fn()
+		case <-s.done:
+			for {
+				select {
+				case fn := <-s.owner:
+					fn()
+				default:
+					return
+				}
+			}
+		}
+	}
+}
+
+// enqueue runs fn on the owner goroutine and reports whether it was
+// accepted. A server being detached drops the closure instead of blocking
+// its caller forever; the caller reports the drop through its own result.
+func (s *ServerCore) enqueue(fn func()) bool {
+	select {
+	case s.owner <- fn:
+		return true
+	case <-s.done:
+		return false
+	}
+}
+
+// stop closes the connection and ends the owner goroutine.
+func (s *ServerCore) stop() {
+	if s.conn != nil {
+		_ = s.conn.Close()
+	}
+	close(s.done)
+	<-s.stopped
+}
+
+// ID is the server key the core was attached with.
+func (s *ServerCore) ID() string { return s.id }
+
+// Connection is the underlying connection, for the app's lifecycle calls:
+// Connect, Suspend, Resume, Foreground, NetworkOnline, and Close.
+func (s *ServerCore) Connection() *clientkit.Connection { return s.conn }
+
+// State is the connection's current state.
+func (s *ServerCore) State() clientkit.State {
+	if s.conn == nil {
+		return clientkit.StateDisconnected
+	}
+	return s.conn.State()
+}
+
+// Err is the error behind the current failure state, if any.
+func (s *ServerCore) Err() error {
+	if s.conn == nil {
+		return nil
+	}
+	return s.conn.Err()
+}
+
+// SetFocus names the sessions to keep fully synchronized. It enforces the
+// documented focused-session bound and drops the projections of sessions
+// that leave the focus, keeping their summaries.
+func (s *ServerCore) SetFocus(ids []protocol.ID) error {
+	if len(ids) > s.core.limits.FocusPerServer {
+		return ErrFocusBound
+	}
+	focus := append([]protocol.ID(nil), ids...)
+	s.mu.Lock()
+	s.focus = focus
+	// Unfocused projections drop at once; their summaries stay.
+	for id := range s.sessions {
+		if !containsID(focus, id) {
+			delete(s.sessions, id)
+		}
+	}
+	s.mu.Unlock()
+	if s.conn != nil {
+		s.conn.SetFocus(focus)
+	}
+	s.core.changed()
+	return nil
+}
+
+// Focus copies the focused session IDs.
+func (s *ServerCore) Focus() []protocol.ID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]protocol.ID(nil), s.focus...)
+}
+
+// isFocused reports whether the session is in the focus set. Callers hold
+// the store lock.
+func (s *ServerCore) isFocused(id protocol.ID) bool {
+	return containsID(s.focus, id)
+}
+
+// Workspaces copies the workspace list from the last sync.
+func (s *ServerCore) Workspaces() []protocol.Workspace {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]protocol.Workspace(nil), s.workspaces...)
+}
+
+// Summaries copies the bounded session summary list, newest first.
+func (s *ServerCore) Summaries() []protocol.Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.summaries.copy()
+}
+
+// Session copies one session's projection.
+func (s *ServerCore) Session(id protocol.ID) (SessionProjection, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, ok := s.sessions[id]
+	if !ok {
+		return SessionProjection{}, false
+	}
+	return copyProjection(&state.projection), true
+}
+
+// markStale marks a session whose durable events this build cannot
+// interpret.
+func (s *ServerCore) markStale(id protocol.ID) {
+	s.mu.Lock()
+	state, ok := s.sessions[id]
+	if !ok || state.projection.Stale {
+		s.mu.Unlock()
+		return
+	}
+	state.projection.Stale = true
+	s.mu.Unlock()
+	s.core.changed()
+}
+
+func containsID(ids []protocol.ID, id protocol.ID) bool {
+	for _, candidate := range ids {
+		if candidate == id {
+			return true
+		}
+	}
+	return false
+}

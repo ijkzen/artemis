@@ -1,0 +1,622 @@
+package clientcore
+
+import (
+	"github.com/go-faster/jx"
+
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// applyEventLocked reduces one envelope into a session projection with the
+// (type, version) handlers. The caller has already checked a durable
+// envelope's version and sequence, so every apply here is idempotent by
+// entity ID rather than by sequence: whichever stream delivers first wins,
+// and the other is a no-op.
+//
+// The caller holds the store lock. It reports whether the session was
+// deleted, which ends its projection and summary row.
+//
+// Step and tool-call events are deliberately no-ops: protocol v1's wire
+// Message cannot represent tool calls, and the approval sheet routes by
+// request IDs, not by call state. A tool call's user-visible effect arrives
+// as the permission or question ask and the completed message.
+func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.EventEnvelope, version int64) (deleted bool) {
+	data, err := protocol.DecodeEventData(envelope.Type, version, envelope.Data)
+	if err != nil {
+		// A known type whose payload does not decode here: durable events
+		// were version-checked above, so this is a transient shape this
+		// build cannot interpret. Transient facts are never replayed, so
+		// skip rather than guess.
+		return false
+	}
+	sp := &state.projection
+	session := sp.Session.ID
+	switch payload := data.(type) {
+	case *protocol.SessionRenamedData:
+		sp.Session.Title = payload.Title
+		sp.Session.Updated = envelope.Created
+	case *protocol.SessionMovedData:
+		sp.Session.Directory = payload.Directory
+		sp.Session.Updated = envelope.Created
+	case *protocol.SessionModelChangedData:
+		if payload.Override {
+			// A subagent-level selection never restates the root's model.
+			return false
+		}
+		sp.Session.Model = protocol.NewOptString(payload.Model)
+		sp.Session.Updated = envelope.Created
+	case *protocol.SessionDeletedData:
+		s.summaries.remove(session)
+		delete(s.sessions, session)
+		return true
+	case *protocol.MessageCreatedData:
+		message := protocol.Message{
+			ID:          protocol.ID(payload.MessageID),
+			Role:        payload.Role,
+			Text:        payload.Text,
+			Status:      protocol.MessageStatusComplete,
+			Attachments: wireAttachments(payload.Attachments),
+			Created:     envelope.Created,
+		}
+		sp.upsertMessage(message)
+		// The optimistic prompt overlay reconciles exactly once: whichever
+		// of the reply and the event lands first replaces it, and the
+		// other is a no-op.
+		delete(sp.PendingMessages, protocol.ID(payload.MessageID))
+		delete(sp.PendingInbox, protocol.ID(payload.MessageID))
+		trimMessagesLocked(sp, s.core.limits)
+	case *protocol.MessageStartedData:
+		sp.upsertMessage(protocol.Message{
+			ID:      protocol.ID(payload.MessageID),
+			Role:    protocol.MessageRoleAssistant,
+			Status:  protocol.MessageStatusStreaming,
+			Step:    protocol.NewOptInt64(payload.Step),
+			Created: envelope.Created,
+		})
+		sp.Streaming = &protocol.ActiveMessage{MessageID: protocol.ID(payload.MessageID)}
+	case *protocol.MessageDeltaData:
+		// A delta whose started event went unseen opens the streaming view,
+		// so a client that joined mid-stream still shows the text.
+		if sp.Streaming == nil {
+			sp.Streaming = &protocol.ActiveMessage{MessageID: protocol.ID(payload.MessageID)}
+		}
+		if sp.Streaming.MessageID == protocol.ID(payload.MessageID) {
+			sp.Streaming.Text += payload.Text
+		}
+	case *protocol.MessageCompletedData:
+		message := protocol.Message{
+			ID:      protocol.ID(payload.MessageID),
+			Role:    protocol.MessageRoleAssistant,
+			Text:    payload.Text,
+			Status:  protocol.MessageStatusComplete,
+			Created: envelope.Created,
+		}
+		if payload.Usage != nil {
+			message.Usage = protocol.NewOptUsage(wireUsage(payload.Usage))
+		}
+		// upsertMessage preserves the created time and step the started
+		// event recorded.
+		sp.upsertMessage(message)
+		if sp.Streaming != nil && sp.Streaming.MessageID == message.ID {
+			sp.Streaming = nil
+		}
+		trimMessagesLocked(sp, s.core.limits)
+	case *protocol.InboxEnqueuedData:
+		item := protocol.InboxItem{
+			ID:        protocol.ID(payload.ItemID),
+			MessageID: protocol.ID(payload.MessageID),
+			Delivery:  payload.Delivery,
+			State:     protocol.InboxStatePending,
+			Created:   envelope.Created,
+		}
+		if payload.SourceType != "" {
+			source := protocol.InboxSource{Type: payload.SourceType}
+			switch payload.SourceType {
+			case "job":
+				source.JobID = protocol.NewOptID(protocol.ID(payload.SourceID))
+			case "subagent":
+				source.SubagentID = protocol.NewOptID(protocol.ID(payload.SourceID))
+			default:
+				source.CommandID = protocol.NewOptString(payload.SourceID)
+			}
+			item.Source = protocol.NewOptInboxSource(source)
+		}
+		sp.upsertInbox(item)
+		delete(sp.PendingInbox, protocol.ID(payload.ItemID))
+		if payload.SourceType == inboxSourceSubagent {
+			s.core.fireAttention(s, session, AttentionSubagentReturned, "")
+		}
+	case *protocol.InboxDeliveredData:
+		if item := findInbox(sp.Inbox, protocol.ID(payload.ItemID)); item != nil {
+			item.State = protocol.InboxStateDelivering
+		}
+	case *protocol.InboxConsumedData:
+		removeInbox(sp, protocol.ID(payload.ItemID))
+	case *protocol.InboxResetData:
+		if item := findInbox(sp.Inbox, protocol.ID(payload.ItemID)); item != nil {
+			item.State = protocol.InboxStatePending
+		}
+	case *protocol.ExecutionStartedData:
+		// The started event's ID names the execution.
+		sp.Execution = &protocol.ExecutionState{
+			ID:      protocol.ID(envelope.ID),
+			Status:  protocol.ExecutionStatusRunning,
+			Started: envelope.Created,
+		}
+		sp.Session.Status = protocol.SessionStatusBusy
+		sp.Session.Updated = envelope.Created
+		sp.Streaming = nil
+		delete(s.interrupting, session)
+	case *protocol.ExecutionSucceededData:
+		s.closeExecutionLocked(sp, protocol.ExecutionStatusSucceeded, protocol.OptInterruptReason{}, "", "", envelope)
+		s.core.fireAttention(s, session, AttentionExecutionFinished, "")
+	case *protocol.ExecutionFailedData:
+		s.closeExecutionLocked(sp, protocol.ExecutionStatusFailed, protocol.OptInterruptReason{}, payload.Code, payload.Message, envelope)
+		s.core.fireAttention(s, session, AttentionExecutionFailed, "")
+	case *protocol.ExecutionInterruptedData:
+		reason := protocol.NewOptInterruptReason(payload.Reason)
+		s.closeExecutionLocked(sp, protocol.ExecutionStatusInterrupted, reason, "", "", envelope)
+		s.core.fireAttention(s, session, AttentionExecutionInterrupted, "")
+	case *protocol.QuestionAskedData:
+		sp.upsertQuestion(wireQuestion(payload.Question))
+		s.reconcileApprovalIntentLocked(session)
+	case *protocol.QuestionRepliedData:
+		removeQuestion(sp, protocol.ID(payload.QuestionID))
+		s.reconcileApprovalIntentLocked(session)
+	case *protocol.QuestionCancelledData:
+		removeQuestion(sp, protocol.ID(payload.QuestionID))
+		s.reconcileApprovalIntentLocked(session)
+	case *protocol.PermissionAskedData:
+		request := wirePermissionRequest(payload.Request)
+		sp.upsertPermission(request)
+		if request.Required {
+			sp.markAlwaysUnavailable(request.ID)
+		}
+		s.reconcileApprovalIntentLocked(session)
+	case *protocol.PermissionRepliedData:
+		removePermission(sp, protocol.ID(payload.RequestID))
+		s.reconcileApprovalIntentLocked(session)
+	case *protocol.PermissionCancelledData:
+		removePermission(sp, protocol.ID(payload.RequestID))
+		s.reconcileApprovalIntentLocked(session)
+	case *protocol.TodoUpdatedData:
+		todos := make([]protocol.TodoItem, len(payload.Todos))
+		for i, item := range payload.Todos {
+			todos[i] = protocol.TodoItem{
+				ID:      protocol.ID(item.ID),
+				Content: item.Content,
+				Status:  protocol.TodoStatus(item.Status),
+			}
+		}
+		sp.Todos = todos
+	case *protocol.SessionSkillActivatedData:
+		sp.Skill = payload.SkillID
+	case *protocol.SessionCompactedData:
+		record := protocol.Compaction{
+			ID:                         protocol.ID(payload.CompactionID),
+			Agent:                      payload.Agent,
+			Trigger:                    payload.Trigger,
+			Summary:                    payload.Summary,
+			FirstKeptMessageID:         protocol.ID(payload.FirstKeptMessageID),
+			SummarizedThroughMessageID: protocol.ID(payload.SummarizedThroughMessageID),
+			BeforeTokens:               payload.BeforeTokens,
+			AfterTokens:                payload.AfterTokens,
+			Created:                    envelope.Created,
+		}
+		for i, existing := range sp.Compactions {
+			if existing.ID == record.ID {
+				sp.Compactions[i] = record
+				return false
+			}
+		}
+		sp.Compactions = append(sp.Compactions, record)
+	case *protocol.SessionRevertCommittedData:
+		truncateAtBoundary(sp, payload)
+		sp.Revert = nil
+	case *protocol.SessionRevertClearedData:
+		sp.Revert = nil
+	case *protocol.LogSyncedData:
+		if payload.Watermark > sp.Watermark {
+			sp.Watermark = payload.Watermark
+		}
+	case *protocol.StepStartedData, *protocol.StepEndedData,
+		*protocol.ToolCalledData, *protocol.ToolSuccessData, *protocol.ToolFailedData:
+		// No-op: the v1 wire Message cannot represent tool calls.
+	default:
+		// A known type this reducer does not handle yet: skip.
+	}
+	return false
+}
+
+// closeExecutionLocked settles the running execution with its terminal fact
+// and idles the session. A terminal fact applies once: an execution already
+// terminal with the same ID is left alone.
+func (s *ServerCore) closeExecutionLocked(sp *SessionProjection, status protocol.ExecutionStatus,
+	reason protocol.OptInterruptReason, code, message string, envelope protocol.EventEnvelope) {
+	if sp.Execution != nil && sp.Execution.Status != protocol.ExecutionStatusRunning {
+		return // exactly one terminal fact per execution
+	}
+	if sp.Execution == nil {
+		sp.Execution = &protocol.ExecutionState{
+			ID:      protocol.ID(envelope.ID),
+			Status:  status,
+			Reason:  reason,
+			Started: envelope.Created,
+		}
+	} else {
+		sp.Execution.Status = status
+		sp.Execution.Reason = reason
+		sp.Execution.Ended = protocol.NewOptInt64(envelope.Created)
+	}
+	if code != "" {
+		sp.Execution.Code = protocol.NewOptString(code)
+	}
+	if message != "" {
+		sp.Execution.Message = protocol.NewOptString(message)
+	}
+	sp.Session.Status = protocol.SessionStatusIdle
+	sp.Session.Updated = envelope.Created
+	sp.Streaming = nil
+	delete(s.interrupting, sp.Session.ID)
+}
+
+// upsertMessage replaces the message with the same ID or appends it,
+// preserving the created time and step an earlier fact recorded.
+func (sp *SessionProjection) upsertMessage(message protocol.Message) {
+	if existing := findMessage(sp.Messages, message.ID); existing != nil {
+		created, step := existing.Created, existing.Step
+		*existing = message
+		existing.Created = created
+		existing.Step = step
+		return
+	}
+	sp.Messages = append(sp.Messages, message)
+}
+
+// upsertInbox replaces the item with the same ID or appends it.
+func (sp *SessionProjection) upsertInbox(item protocol.InboxItem) {
+	for i, existing := range sp.Inbox {
+		if existing.ID == item.ID {
+			sp.Inbox[i] = item
+			return
+		}
+	}
+	sp.Inbox = append(sp.Inbox, item)
+}
+
+// upsertQuestion replaces the ask with the same ID or appends it.
+func (sp *SessionProjection) upsertQuestion(question protocol.Question) {
+	for i, existing := range sp.Questions {
+		if existing.ID == question.ID {
+			sp.Questions[i] = question
+			return
+		}
+	}
+	sp.Questions = append(sp.Questions, question)
+}
+
+// upsertPermission replaces the ask with the same ID or appends it.
+func (sp *SessionProjection) upsertPermission(request protocol.PermissionRequest) {
+	for i, existing := range sp.Permissions {
+		if existing.ID == request.ID {
+			sp.Permissions[i] = request
+			return
+		}
+	}
+	sp.Permissions = append(sp.Permissions, request)
+}
+
+// markAlwaysUnavailable disables the Always option for one request.
+func (sp *SessionProjection) markAlwaysUnavailable(id protocol.ID) {
+	if sp.AlwaysUnavailable == nil {
+		sp.AlwaysUnavailable = map[protocol.ID]struct{}{}
+	}
+	sp.AlwaysUnavailable[id] = struct{}{}
+}
+
+// markPendingMessage names one optimistic message a send inserted.
+func (sp *SessionProjection) markPendingMessage(id protocol.ID) {
+	if sp.PendingMessages == nil {
+		sp.PendingMessages = map[protocol.ID]struct{}{}
+	}
+	sp.PendingMessages[id] = struct{}{}
+}
+
+// markPendingInbox names one optimistic inbox item a send inserted.
+func (sp *SessionProjection) markPendingInbox(id protocol.ID) {
+	if sp.PendingInbox == nil {
+		sp.PendingInbox = map[protocol.ID]struct{}{}
+	}
+	sp.PendingInbox[id] = struct{}{}
+}
+
+// markReplying names one ask whose reply is in flight.
+func (sp *SessionProjection) markReplying(id protocol.ID) {
+	if sp.ReplyingRequests == nil {
+		sp.ReplyingRequests = map[protocol.ID]struct{}{}
+	}
+	sp.ReplyingRequests[id] = struct{}{}
+}
+
+// clearReplying drops one ask's replying mark.
+func (sp *SessionProjection) clearReplying(id protocol.ID) {
+	if sp.ReplyingRequests != nil {
+		delete(sp.ReplyingRequests, id)
+	}
+}
+
+// findPermission locates a pending permission request by ID.
+func findPermission(sp *SessionProjection, id protocol.ID) *protocol.PermissionRequest {
+	for i := range sp.Permissions {
+		if sp.Permissions[i].ID == id {
+			return &sp.Permissions[i]
+		}
+	}
+	return nil
+}
+
+// findQuestion locates a pending question by ID.
+func findQuestion(sp *SessionProjection, id protocol.ID) *protocol.Question {
+	for i := range sp.Questions {
+		if sp.Questions[i].ID == id {
+			return &sp.Questions[i]
+		}
+	}
+	return nil
+}
+
+// removeMessage drops one message by ID.
+func removeMessage(sp *SessionProjection, id protocol.ID) {
+	kept := sp.Messages[:0]
+	for _, message := range sp.Messages {
+		if message.ID != id {
+			kept = append(kept, message)
+		}
+	}
+	sp.Messages = kept
+}
+
+// trimMessagesLocked bounds a projection's messages while it mutates.
+func trimMessagesLocked(sp *SessionProjection, limits Limits) {
+	sp.Messages = trimMessages(sp.Messages, limits)
+}
+
+// findMessage locates a message by ID.
+func findMessage(messages []protocol.Message, id protocol.ID) *protocol.Message {
+	for i := range messages {
+		if messages[i].ID == id {
+			return &messages[i]
+		}
+	}
+	return nil
+}
+
+// findInbox locates an inbox item by ID.
+func findInbox(items []protocol.InboxItem, id protocol.ID) *protocol.InboxItem {
+	for i := range items {
+		if items[i].ID == id {
+			return &items[i]
+		}
+	}
+	return nil
+}
+
+// removeInbox drops one inbox item by ID.
+func removeInbox(sp *SessionProjection, id protocol.ID) {
+	kept := sp.Inbox[:0]
+	for _, item := range sp.Inbox {
+		if item.ID != id {
+			kept = append(kept, item)
+		}
+	}
+	sp.Inbox = kept
+}
+
+// removeQuestion drops one pending question by ID.
+func removeQuestion(sp *SessionProjection, id protocol.ID) {
+	kept := sp.Questions[:0]
+	for _, question := range sp.Questions {
+		if question.ID != id {
+			kept = append(kept, question)
+		}
+	}
+	sp.Questions = kept
+}
+
+// removePermission drops one pending permission request by ID.
+func removePermission(sp *SessionProjection, id protocol.ID) {
+	kept := sp.Permissions[:0]
+	for _, request := range sp.Permissions {
+		if request.ID != id {
+			kept = append(kept, request)
+		}
+	}
+	sp.Permissions = kept
+	if sp.AlwaysUnavailable != nil {
+		delete(sp.AlwaysUnavailable, id)
+	}
+}
+
+// reconcileApprovalIntentLocked keeps the session's approval intent in step
+// with its pending asks: one fires while any ask is pending, and the last
+// resolution clears it. The caller holds the store lock.
+func (s *ServerCore) reconcileApprovalIntentLocked(session protocol.ID) {
+	state, ok := s.sessions[session]
+	if !ok {
+		s.core.clearAttentionKind(s.id, session, AttentionApproval)
+		return
+	}
+	sp := &state.projection
+	if len(sp.Permissions) > 0 || len(sp.Questions) > 0 {
+		s.core.fireAttention(s, session, AttentionApproval, firstRequestID(sp))
+		return
+	}
+	s.core.clearAttentionKind(s.id, session, AttentionApproval)
+}
+
+// firstRequestID names one pending ask, so a click can route to it.
+func firstRequestID(sp *SessionProjection) protocol.ID {
+	if len(sp.Permissions) > 0 {
+		return sp.Permissions[0].ID
+	}
+	if len(sp.Questions) > 0 {
+		return sp.Questions[0].ID
+	}
+	return ""
+}
+
+// wireUsage converts the event's usage record to the wire shape.
+func wireUsage(from *protocol.UsageData) protocol.Usage {
+	usage := protocol.Usage{
+		InputTokens:      from.InputTokens,
+		OutputTokens:     from.OutputTokens,
+		ReasoningTokens:  from.ReasoningTokens,
+		CacheReadTokens:  from.CacheReadTokens,
+		CacheWriteTokens: from.CacheWriteTokens,
+	}
+	if from.TotalTokens != 0 {
+		usage.TotalTokens = protocol.NewOptInt64(from.TotalTokens)
+	}
+	if from.NonCachedInputTokens != 0 {
+		usage.NonCachedInputTokens = protocol.NewOptInt64(from.NonCachedInputTokens)
+	}
+	if from.CostUSD != nil && *from.CostUSD != "" {
+		usage.CostUSD = protocol.NewOptString(*from.CostUSD)
+	}
+	if from.Source != "" {
+		usage.Source = protocol.NewOptUsageSource(protocol.UsageSource(from.Source))
+	}
+	if from.ProviderID != "" {
+		usage.ProviderID = protocol.NewOptString(from.ProviderID)
+	}
+	if from.ModelID != "" {
+		usage.ModelID = protocol.NewOptString(from.ModelID)
+	}
+	if from.Variant != "" {
+		usage.Variant = protocol.NewOptString(from.Variant)
+	}
+	return usage
+}
+
+// wireAttachments converts the event's attachment metadata to the wire shape.
+func wireAttachments(from []protocol.MessageAttachmentData) []protocol.Attachment {
+	if len(from) == 0 {
+		return nil
+	}
+	out := make([]protocol.Attachment, len(from))
+	for i, data := range from {
+		out[i] = protocol.Attachment{
+			ID:       protocol.ID(data.AttachmentID),
+			Filename: data.Filename,
+			Mime:     data.MIME,
+			Size:     data.Size,
+			SHA256:   data.SHA256,
+			Kind:     protocol.AttachmentKind(data.Kind),
+		}
+		if data.Width != 0 {
+			out[i].Width = protocol.NewOptInt32(int32(data.Width))
+		}
+		if data.Height != 0 {
+			out[i].Height = protocol.NewOptInt32(int32(data.Height))
+		}
+	}
+	return out
+}
+
+// wirePermissionRequest converts the event's pending request to the wire
+// shape the UI consumes.
+func wirePermissionRequest(from protocol.PermissionRequestData) protocol.PermissionRequest {
+	out := protocol.PermissionRequest{
+		ID:          protocol.ID(from.ID),
+		SessionID:   protocol.ID(from.SessionID),
+		WorkspaceID: protocol.ID(from.WorkspaceID),
+		ToolCallID:  protocol.ID(from.ToolCallID),
+		Tool:        from.Tool,
+		Action:      from.Action,
+		Resources:   make([]protocol.PermissionResource, len(from.Resources)),
+		Required:    from.Required,
+		Reason:      protocol.PermissionReason(from.Reason),
+		CreatedAt:   from.CreatedAt,
+	}
+	if from.Message != "" {
+		out.Message = protocol.NewOptString(from.Message)
+	}
+	if len(from.Metadata) > 0 {
+		out.Metadata = jx.Raw(from.Metadata)
+	}
+	for i, resource := range from.Resources {
+		out.Resources[i] = protocol.PermissionResource{
+			Action:   resource.Action,
+			Resource: resource.Resource,
+			Effect:   protocol.PermissionEffect(resource.Effect),
+			Patterns: resource.Patterns,
+		}
+	}
+	return out
+}
+
+// wireQuestion converts the event's pending question to the wire shape.
+func wireQuestion(from protocol.QuestionData) protocol.Question {
+	out := protocol.Question{
+		ID:          protocol.ID(from.ID),
+		SessionID:   protocol.ID(from.SessionID),
+		WorkspaceID: protocol.ID(from.WorkspaceID),
+		CallID:      protocol.ID(from.CallID),
+		MessageID:   protocol.ID(from.MessageID),
+		Questions:   make([]protocol.QuestionPrompt, len(from.Questions)),
+		CreatedAt:   from.CreatedAt,
+	}
+	for i, prompt := range from.Questions {
+		out.Questions[i] = protocol.QuestionPrompt{
+			Header:   prompt.Header,
+			Question: prompt.Question,
+			Options:  make([]protocol.QuestionOption, len(prompt.Options)),
+			Multiple: prompt.Multiple,
+		}
+		for j, option := range prompt.Options {
+			out.Questions[i].Options[j] = protocol.QuestionOption{Label: option.Label}
+			if option.Description != "" {
+				out.Questions[i].Options[j].Description = protocol.NewOptString(option.Description)
+			}
+		}
+	}
+	return out
+}
+
+// truncateAtBoundary drops the messages and inbox items a committed revert
+// removed, mirroring the server's own projection. The todo list and the
+// active skill keep their current state until the next event or sync read
+// corrects them: the client projection does not retain the event history a
+// server rebuild would replay.
+func truncateAtBoundary(sp *SessionProjection, payload *protocol.SessionRevertCommittedData) {
+	if payload.LastMessageID == "" {
+		sp.Messages = nil
+	} else {
+		boundary := -1
+		for i, message := range sp.Messages {
+			if message.ID == protocol.ID(payload.LastMessageID) {
+				boundary = i
+				break
+			}
+		}
+		if boundary < 0 {
+			// The boundary predates everything the projection kept: every
+			// message it holds is after it.
+			sp.Messages = nil
+		} else {
+			sp.Messages = append(sp.Messages[:0], sp.Messages[:boundary+1]...)
+		}
+	}
+	// Inbox items follow their message: an item whose message the revert
+	// removed goes with it.
+	live := make(map[protocol.ID]struct{}, len(sp.Messages))
+	for _, message := range sp.Messages {
+		live[message.ID] = struct{}{}
+	}
+	keptInbox := sp.Inbox[:0]
+	for _, item := range sp.Inbox {
+		if _, ok := live[item.MessageID]; ok {
+			keptInbox = append(keptInbox, item)
+		}
+	}
+	sp.Inbox = keptInbox
+}

@@ -57,10 +57,15 @@ func (s State) Terminal() bool {
 const DefaultLiveReset = time.Minute
 
 // DefaultFastPathBuffer bounds the global feed's buffer during the initial
-// sync: the documented global buffer size. Overflow drops the oldest events;
-// the per-session ledger still covers every durable event, and transient
-// events past the bound are lost by design.
+// sync: the documented global buffer size in events. Overflow drops the
+// oldest events; the per-session ledger still covers every durable event, and
+// transient events past the bound are lost by design.
 const DefaultFastPathBuffer = 4096
+
+// DefaultFastPathBufferBytes is the documented global buffer size in bytes.
+// It bounds the buffered events' encoded size together with the count, so a
+// stream of large events cannot grow the buffer past the documented 4 MiB.
+const DefaultFastPathBufferBytes int64 = 4 << 20
 
 // maxCommands bounds queued app commands so a slow attempt never blocks the
 // app's calls for long.
@@ -140,6 +145,12 @@ type ConnectionConfig struct {
 	// documented 500 milliseconds and 30 seconds.
 	BackoffBase time.Duration
 	BackoffMax  time.Duration
+	// FastPathBuffer and FastPathBufferBytes bound the global feed's buffer
+	// during the initial sync, in events and in encoded bytes. Zero uses the
+	// documented desktop bounds: 4096 events and 4 MiB. The mobile client
+	// passes its own, smaller bounds.
+	FastPathBuffer      int
+	FastPathBufferBytes int64
 	// LiveReset is how long a connection stays up before its next failure
 	// resets the schedule. Zero uses a minute.
 	LiveReset time.Duration
@@ -181,6 +192,8 @@ type Connection struct {
 	backoffMax     time.Duration
 	liveReset      time.Duration
 	schedule       *Backoff
+	fastPathCount  int
+	fastPathBytes  int64
 
 	mu            sync.Mutex
 	state         State
@@ -197,7 +210,7 @@ type Connection struct {
 	feedBackoff   *Backoff
 	feedUp        bool
 	feedBuffering bool
-	feedBuf       []protocol.EventEnvelope
+	feedBuf       *EventBuffer
 	livedSince    time.Time
 	hasLived      bool
 
@@ -322,7 +335,14 @@ func NewConnection(cfg ConnectionConfig) (*Connection, error) {
 	if cfg.Link == "" {
 		cfg.Link = protocol.ServerLinkKindDirect
 	}
-
+	fastPathCount := cfg.FastPathBuffer
+	if fastPathCount <= 0 {
+		fastPathCount = DefaultFastPathBuffer
+	}
+	fastPathBytes := cfg.FastPathBufferBytes
+	if fastPathBytes <= 0 {
+		fastPathBytes = DefaultFastPathBufferBytes
+	}
 	client := &http.Client{
 		Transport: &tokenTransport{
 			base:      base,
@@ -345,6 +365,8 @@ func NewConnection(cfg ConnectionConfig) (*Connection, error) {
 		backoffMax:     backoffMax,
 		liveReset:      liveReset,
 		schedule:       NewBackoff(backoffBase, backoffMax),
+		fastPathCount:  fastPathCount,
+		fastPathBytes:  fastPathBytes,
 		state:          StateDisconnected,
 		watchers:       map[protocol.ID]*sessionWatch{},
 		cmds:           make(chan connCmd, maxCommands),
@@ -1117,7 +1139,7 @@ func (c *Connection) startFeed(gen uint64, epochCtx context.Context) {
 	c.feedBackoff = backoff
 	c.feedUp = false
 	c.feedBuffering = true
-	c.feedBuf = nil
+	c.feedBuf = NewEventBuffer(c.fastPathCount, c.fastPathBytes)
 	c.mu.Unlock()
 	go c.runFeed(gen, epochCtx, backoff)
 }
@@ -1194,18 +1216,16 @@ func (c *Connection) runFeed(gen uint64, epochCtx context.Context, backoff *Back
 // deliverFeedEvent buffers the event while the initial sync runs, or delivers
 // it live. The decision and the buffer append happen under one lock, so an
 // event is either in the buffer the owner flushes or delivered live — never
-// lost between the two. An event from an ended lifetime does neither.
+// lost between the two. An event from an ended lifetime does neither. The
+// buffer holds at most the configured number of events and encoded bytes:
+// past either bound the oldest events drop, since the per-session ledger
+// still covers every durable event.
 func (c *Connection) deliverFeedEvent(gen uint64, epochCtx context.Context, envelope protocol.EventEnvelope, hook func(context.Context, protocol.EventEnvelope)) {
 	c.mu.Lock()
 	stale := gen != c.gen
 	buffering := !stale && c.feedBuffering
 	if buffering {
-		if len(c.feedBuf) >= DefaultFastPathBuffer {
-			copy(c.feedBuf, c.feedBuf[1:])
-			c.feedBuf[len(c.feedBuf)-1] = envelope
-		} else {
-			c.feedBuf = append(c.feedBuf, envelope)
-		}
+		c.feedBuf.Add(envelope)
 	}
 	c.mu.Unlock()
 	if !stale && !buffering && hook != nil {
@@ -1223,10 +1243,10 @@ func (c *Connection) flushFeed() {
 	ctx := c.epochCtx
 	c.mu.Unlock()
 	hook := c.cfg.Hooks.OnEvent
-	if hook != nil && ctx != nil {
-		for _, envelope := range buffered {
+	if hook != nil && ctx != nil && buffered != nil {
+		buffered.Each(func(envelope protocol.EventEnvelope) {
 			hook(ctx, envelope)
-		}
+		})
 	}
 }
 

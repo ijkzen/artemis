@@ -1,0 +1,321 @@
+package clientcore_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// emptySync is a sync read with no content at watermark 0.
+func emptySync(session protocol.ID) *protocol.SessionSync {
+	return &protocol.SessionSync{
+		Session: protocol.Session{
+			ID:          session,
+			WorkspaceID: protocol.ID(testWorkspace),
+			Directory:   "/repo",
+			Status:      protocol.SessionStatusIdle,
+			Created:     1,
+			Updated:     1,
+		},
+		Messages:    []protocol.Message{},
+		Watermark:   0,
+		Inbox:       []protocol.InboxItem{},
+		Questions:   []protocol.Question{},
+		Todos:       []protocol.TodoItem{},
+		Compactions: []protocol.Compaction{},
+	}
+}
+
+// TestCoreSyncReadBuildsTheProjection proves the sync read of a focused
+// session becomes the session projection: session identity, watermark,
+// messages, inbox, execution, and todos, visible through the core's read API
+// with a revision bump and a subscriber notification.
+func TestCoreSyncReadBuildsTheProjection(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), &protocol.SessionSync{
+		Session: protocol.Session{
+			ID:          protocol.ID(testSession),
+			WorkspaceID: protocol.ID(testWorkspace),
+			Directory:   "/repo",
+			Title:       "the session",
+			Status:      protocol.SessionStatusBusy,
+			Created:     1,
+			Updated:     5,
+		},
+		Watermark: 7,
+		Messages: []protocol.Message{{
+			ID:      protocol.ID(testMessage),
+			Role:    protocol.MessageRoleUser,
+			Text:    "hello",
+			Status:  protocol.MessageStatusComplete,
+			Created: 2,
+		}},
+		Inbox: []protocol.InboxItem{{
+			ID:        protocol.ID(testMessage),
+			MessageID: protocol.ID(testMessage),
+			Delivery:  protocol.InboxDeliveryQueue,
+			State:     protocol.InboxStatePending,
+			Created:   2,
+		}},
+		Execution: protocol.NewOptExecutionState(protocol.ExecutionState{
+			ID:      protocol.ID(testEvent),
+			Status:  protocol.ExecutionStatusRunning,
+			Started: 3,
+		}),
+		Streaming: protocol.NewOptActiveMessage(protocol.ActiveMessage{
+			MessageID: protocol.ID(testMessage),
+			Text:      "streaming text",
+		}),
+		Questions:   []protocol.Question{},
+		Todos:       []protocol.TodoItem{{ID: "todo_0192f3a0-7b1c-7d2e-8f3a-123456789ab", Content: "do it", Status: "pending"}},
+		Compactions: []protocol.Compaction{},
+	})
+
+	core, server := newCore(t, fake, nil)
+	revision := core.Revision()
+	notify, stop := core.Subscribe()
+	defer stop()
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	projection, ok := server.Session(protocol.ID(testSession))
+	if !ok {
+		t.Fatal("the focused session has no projection after its sync read")
+	}
+	if projection.Session.Title != "the session" || projection.Watermark != 7 {
+		t.Errorf("projection session = %+v watermark = %d, want the synced session at watermark 7", projection.Session, projection.Watermark)
+	}
+	if len(projection.Messages) != 1 || projection.Messages[0].Text != "hello" {
+		t.Errorf("messages = %+v, want the synced user message", projection.Messages)
+	}
+	if len(projection.Inbox) != 1 || projection.Inbox[0].Delivery != protocol.InboxDeliveryQueue {
+		t.Errorf("inbox = %+v, want the synced item", projection.Inbox)
+	}
+	if projection.Execution == nil || projection.Execution.Status != protocol.ExecutionStatusRunning {
+		t.Errorf("execution = %+v, want the running execution", projection.Execution)
+	}
+	if projection.Streaming == nil || projection.Streaming.Text != "streaming text" {
+		t.Errorf("streaming = %+v, want the active message", projection.Streaming)
+	}
+	if len(projection.Todos) != 1 {
+		t.Errorf("todos = %+v, want the synced list", projection.Todos)
+	}
+	if core.Revision() <= revision {
+		t.Errorf("revision = %d, want a bump past %d after the sync read", core.Revision(), revision)
+	}
+	select {
+	case <-notify:
+	case <-time.After(time.Second):
+		t.Error("no subscriber notification after the sync read")
+	}
+}
+
+// TestCoreAppliesLedgerEvents proves a focused session's ledger reduces by
+// (type, version) handlers: renames, messages, todos, executions, skills,
+// and compactions land in the projection in event order.
+func TestCoreAppliesLedgerEvents(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	// The ledger follows the sync read's watermark, so sequences start at 1.
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventSessionRenamed,
+		protocol.SessionRenamedData{Title: "renamed"}, protocol.ID(testSession), 1, protocol.EventVersion1))
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventMessageCreated,
+		protocol.MessageCreatedData{MessageID: testMessage, Role: protocol.MessageRoleUser, Text: "a prompt"},
+		protocol.ID(testSession), 2, protocol.EventVersion1))
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventExecutionStarted,
+		protocol.ExecutionStartedData{Model: "p/m"}, protocol.ID(testSession), 3, protocol.EventVersion1))
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventTodoUpdated,
+		protocol.TodoUpdatedData{Todos: []protocol.TodoItemData{{ID: "t1", Content: "first", Status: "pending"}}},
+		protocol.ID(testSession), 4, protocol.EventVersion1))
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventSessionSkillActivated,
+		protocol.SessionSkillActivatedData{SkillID: "commit"}, protocol.ID(testSession), 5, protocol.EventVersion1))
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventSessionCompacted,
+		protocol.SessionCompactedData{
+			CompactionID: "cmp_0192f3a0-7b1c-7d2e-8f3a-123456789abc", Agent: "compaction",
+			Trigger: protocol.CompactionTriggerManual, Summary: "the summary",
+			FirstKeptMessageID: testMessage, SummarizedThroughMessageID: testMessage,
+			BeforeTokens: 100, AfterTokens: 50,
+		}, protocol.ID(testSession), 6, protocol.EventVersion1))
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventExecutionSucceeded,
+		protocol.ExecutionSucceededData{}, protocol.ID(testSession), 7, protocol.EventVersion1))
+
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok &&
+			projection.Session.Title == "renamed" &&
+			len(projection.Messages) == 1 && projection.Messages[0].Text == "a prompt" &&
+			len(projection.Todos) == 1 && projection.Todos[0].Content == "first" &&
+			projection.Skill == "commit" &&
+			len(projection.Compactions) == 1
+	}, "the reduced projection")
+
+	projection, _ := server.Session(protocol.ID(testSession))
+	if projection.Execution == nil || projection.Execution.Status != protocol.ExecutionStatusSucceeded {
+		t.Errorf("execution = %+v, want the succeeded execution", projection.Execution)
+	}
+	if projection.Session.Status != protocol.SessionStatusIdle {
+		t.Errorf("session status = %s, want idle after the execution closed", projection.Session.Status)
+	}
+	if projection.Watermark != 7 {
+		t.Errorf("watermark = %d, want the last applied durable sequence", projection.Watermark)
+	}
+}
+
+// TestCoreDeduplicatesDurableEventsAcrossFeedAndLedger proves a durable event
+// delivered through both the global feed and the session ledger applies once:
+// the message is not doubled and the sequence does not regress.
+func TestCoreDeduplicatesDurableEventsAcrossFeedAndLedger(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	envelope := durableEvent(protocol.EventMessageCreated,
+		protocol.MessageCreatedData{MessageID: testMessage, Role: protocol.MessageRoleUser, Text: "once"},
+		protocol.ID(testSession), 1, protocol.EventVersion1)
+	fake.publishBoth(protocol.ID(testSession), envelope)
+
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && len(projection.Messages) == 1
+	}, "the message to arrive")
+
+	// A redelivery of the same durable sequence is a no-op.
+	fake.publishBoth(protocol.ID(testSession), envelope)
+	awaitCore(t, func() bool {
+		projection, _ := server.Session(protocol.ID(testSession))
+		return len(projection.Messages) == 1
+	}, "the message to stay single")
+
+	projection, _ := server.Session(protocol.ID(testSession))
+	if projection.Messages[0].Text != "once" || projection.Watermark != 1 {
+		t.Errorf("projection = %+v, want one message and watermark 1", projection.Messages)
+	}
+}
+
+// TestCoreUnknownVersionMarksTheSessionStale proves a known event type at an
+// unknown version makes the session stale instead of crashing or guessing.
+func TestCoreUnknownVersionMarksTheSessionStale(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventSessionRenamed,
+		map[string]any{"title": "uninterpretable"}, protocol.ID(testSession), 1, 99))
+
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Stale
+	}, "the session to become stale")
+
+	projection, _ := server.Session(protocol.ID(testSession))
+	if projection.Session.Title != "" {
+		t.Errorf("title = %q, want the uninterpretable event to not be applied", projection.Session.Title)
+	}
+}
+
+// TestCoreSkipsUnknownEventTypes proves an event type this build does not
+// know is skipped without crashing or stale-marking: unknown types are
+// forward-compatible additions, unlike unknown versions.
+func TestCoreSkipsUnknownEventTypes(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	fake.publishLog(protocol.ID(testSession), durableEvent("future.event",
+		map[string]any{"anything": true}, protocol.ID(testSession), 1, protocol.EventVersion1))
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventSessionRenamed,
+		protocol.SessionRenamedData{Title: "after"}, protocol.ID(testSession), 2, protocol.EventVersion1))
+
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Session.Title == "after" && !projection.Stale
+	}, "the known event to apply after the unknown one")
+}
+
+// TestCoreUnfocusedSessionsKeepSummariesOnly proves a session that is not
+// focused has no projection: its feed events do not build one, while the
+// summary list stays available and summary-level facts (a rename) still land.
+func TestCoreUnfocusedSessionsKeepSummariesOnly(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSummaries([]protocol.Session{{
+		ID:          protocol.ID(testSession2),
+		WorkspaceID: protocol.ID(testWorkspace),
+		Directory:   "/repo",
+		Title:       "unfocused",
+		Status:      protocol.SessionStatusIdle,
+		Created:     1,
+		Updated:     2,
+	}})
+	fake.setSync(protocol.ID(testSession2), emptySync(protocol.ID(testSession2)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession)) // a different session is focused
+
+	// Feed events for the unfocused session: a durable message, then a rename.
+	fake.publish(durableEvent(protocol.EventMessageCreated,
+		protocol.MessageCreatedData{MessageID: testMessage, Role: protocol.MessageRoleUser, Text: "background"},
+		protocol.ID(testSession2), 1, protocol.EventVersion1))
+	fake.publish(durableEvent(protocol.EventSessionRenamed,
+		protocol.SessionRenamedData{Title: "renamed unfocused"},
+		protocol.ID(testSession2), 2, protocol.EventVersion1))
+
+	awaitCore(t, func() bool {
+		for _, summary := range server.Summaries() {
+			if summary.ID == protocol.ID(testSession2) && summary.Title == "renamed unfocused" {
+				return true
+			}
+		}
+		return false
+	}, "the summary rename")
+
+	if _, ok := server.Session(protocol.ID(testSession2)); ok {
+		t.Error("an unfocused session built a projection from its feed events")
+	}
+}
+
+// TestCoreFocusChangeDropsUnfocusedProjections proves focusing away from a
+// session drops its projection: memory goes with the focus, and the summary
+// stays.
+func TestCoreFocusChangeDropsUnfocusedProjections(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+	awaitCore(t, func() bool {
+		_, ok := server.Session(protocol.ID(testSession))
+		return ok
+	}, "the projection to build")
+
+	if err := server.SetFocus(nil); err != nil {
+		t.Fatalf("SetFocus(nil): %v", err)
+	}
+	awaitCore(t, func() bool {
+		_, ok := server.Session(protocol.ID(testSession))
+		return !ok
+	}, "the projection to drop")
+}
