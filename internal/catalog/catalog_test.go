@@ -79,6 +79,7 @@ func TestNewServesTheEmbeddedCatalogOffline(t *testing.T) {
 	service, err := catalog.New(catalog.Options{
 		Dir:            t.TempDir(),
 		DisableRefresh: true,
+		Getenv:         func(string) string { return "" },
 		HTTPClient:     &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("network disabled") })},
 	})
 	if err != nil {

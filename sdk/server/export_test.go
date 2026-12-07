@@ -34,7 +34,7 @@ func waitIdle(t *testing.T, ctx context.Context, client *sdk.Client, id protocol
 }
 
 func TestSDKExportAndImportRoundTrip(t *testing.T) {
-	t.Parallel()
+	clearCatalogEnvironment(t)
 
 	ctx := context.Background()
 	source, err := server.Start(ctx, server.Options{StateDir: t.TempDir(), Logger: quietLogger()})

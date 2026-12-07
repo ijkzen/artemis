@@ -331,7 +331,7 @@ func TestARejectedCommandShellBlockRejectsThePrompt(t *testing.T) {
 }
 
 func TestSlashCommandPinsItsAgentAndModelForOneTurn(t *testing.T) {
-	t.Parallel()
+	clearCatalogEnvironment(t)
 
 	ctx := context.Background()
 	models := fake.New(

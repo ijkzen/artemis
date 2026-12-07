@@ -910,7 +910,7 @@ func TestReconnectMidStreamRestoresTheMessageWithoutDuplicatingTokens(t *testing
 // configured it fails a prompt with a typed execution outcome instead of
 // inventing a response.
 func TestEmbeddedFacadeFailsPromptsWithoutAProvider(t *testing.T) {
-	t.Parallel()
+	clearCatalogEnvironment(t)
 
 	ctx := context.Background()
 	srv, err := server.Start(ctx, server.Options{StateDir: t.TempDir(), Logger: quietLogger()})

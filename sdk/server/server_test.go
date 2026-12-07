@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/protocol"
 	"github.com/ijkzen/artemis/sdk"
 	"github.com/ijkzen/artemis/sdk/server"
@@ -17,6 +18,21 @@ import (
 
 func quietLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// clearCatalogEnvironment keeps credentials from the developer's shell out of
+// tests that specify the available providers. Tests using it cannot be parallel.
+func clearCatalogEnvironment(t *testing.T) {
+	t.Helper()
+	snapshot, err := catalog.Embedded()
+	if err != nil {
+		t.Fatalf("read the embedded catalog: %v", err)
+	}
+	for _, provider := range snapshot.Providers {
+		for _, name := range provider.Env {
+			t.Setenv(name, "")
+		}
+	}
 }
 
 func TestEmbeddedServerReturnsAuthenticatedClient(t *testing.T) {
