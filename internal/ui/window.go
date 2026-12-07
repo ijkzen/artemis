@@ -33,15 +33,15 @@ func (d *Desktop) view(c *ui.Context) {
 		ui.Column(c).Grow(1).FillHeight().Children(func() {
 			d.header(c)
 			ui.Row(c).Grow(1).Children(func() {
-		ui.Column(c).Grow(1).FillHeight().Children(func() {
-			if d.staleSession() {
-				// A projection the core marked stale is not rendered as a
-				// trusted transcript; the shell says so instead.
-				d.staleNotice(c)
-			} else {
-				d.transcript.view(c)
-			}
-			d.pendingChip(c)
+				ui.Column(c).Grow(1).FillHeight().Children(func() {
+					if d.staleSession() {
+						// A projection the core marked stale is not rendered as a
+						// trusted transcript; the shell says so instead.
+						d.staleNotice(c)
+					} else {
+						d.transcript.view(c)
+					}
+					d.pendingChip(c)
 					d.composerView(c)
 					if d.terminalOpen {
 						d.terminalDrawer(c)
