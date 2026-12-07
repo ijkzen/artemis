@@ -120,11 +120,12 @@ func (d *Desktop) fetchDir(workspace, path, cursor string) {
 		panel.dirs[path] = node
 	}
 	if cursor == "" {
-		if node.tried {
+		if node.tried && node.err == "" {
 			d.mu.Unlock()
 			return
 		}
 		node.tried = true
+		node.err = "" // a retry's loading state replaces the failure
 	} else {
 		if node.loading || node.next == "" {
 			d.mu.Unlock()
@@ -166,7 +167,13 @@ func (d *Desktop) fetchDir(workspace, path, cursor string) {
 			default:
 				node.err = ""
 				node.loading = false
-				node.entries = append(node.entries, toPanelEntries(list)...)
+				if cursor == "" {
+					// A first page replaces whatever the failed attempt
+					// left; a later page appends.
+					node.entries = toPanelEntries(list)
+				} else {
+					node.entries = append(node.entries, toPanelEntries(list)...)
+				}
 				if list.NextCursor.Set {
 					node.next = list.NextCursor.Value
 				} else {
@@ -333,13 +340,15 @@ func (d *Desktop) dirRows(c *ui.Context, tree map[string]dirSnapshot, path strin
 		return
 	}
 	if node.err != "" {
+		// The failure rides above what loaded before it: the rows stay,
+		// and the More row below carries the retry.
 		ui.Text(c, node.err).TextColor(t.Danger).FontSize(12)
-		return
 	}
-	if depth > 0 && (node.next != "" || node.loading) {
+	if depth > 0 && (node.next != "" || node.loading || node.err != "") {
 		// A nested directory wider than one page offers its next page
 		// after its rows; the root's rides the tab's footer, where a
-		// scroll cannot move it.
+		// scroll cannot move it. A failed listing keeps the row too: it
+		// is the retry.
 		defer d.dirMoreRow(c, nil, path, path, node)
 	}
 	for _, entry := range node.entries {
@@ -423,16 +432,21 @@ func (d *Desktop) dirMoreRow(c *ui.Context, panel *panelFiles, key, label string
 		ui.Text(c, "Loading…").TextColor(t.TextMuted).FontSize(11)
 		return
 	}
-	if node.next == "" {
+	cursor, action := node.next, "More in"
+	if cursor == "" && node.err != "" {
+		// A failed listing offers its retry: the first page again.
+		cursor, action = "", "Retry in"
+	}
+	if cursor == "" {
 		return
 	}
-	if ui.Button(c.Key("more-"+key), "More in "+label).
+	if ui.Button(c.Key("more-"+key), action+" "+label).
 		Justify(ui.Start).Clicked() {
 		d.mu.Lock()
 		panel := d.filesPanel
 		d.mu.Unlock()
 		if panel != nil {
-			d.fetchDir(panel.workspace, key, node.next)
+			d.fetchDir(panel.workspace, key, cursor)
 		}
 	}
 }

@@ -42,6 +42,7 @@ type wireServer struct {
 	questions    map[string]string
 	replies      map[string]string
 	files        map[string]string
+	filesFail    map[string]bool
 	contents     map[string]string
 	ptys         map[string]string
 	ptyReplay    string
@@ -68,6 +69,7 @@ func newWireServer() *wireServer {
 		questions:   map[string]string{},
 		replies:     map[string]string{},
 		files:       map[string]string{},
+		filesFail:   map[string]bool{},
 		contents:    map[string]string{},
 		ptys:        map[string]string{},
 		live:        make(chan string, 8),
@@ -93,6 +95,13 @@ func (f *wireServer) setFilesPage(pathParam, cursor, body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.files[pathParam+"\x00"+cursor] = body
+}
+
+// setFilesFail makes one listing page answer 500, for the recovery tests.
+func (f *wireServer) setFilesFail(pathParam, cursor string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.filesFail[pathParam+"\x00"+cursor] = true
 }
 
 // setFileContent scripts one page of a file's content by its path and the
@@ -379,6 +388,11 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/files"):
 		query := r.URL.Query()
 		f.mu.Lock()
+		if f.filesFail[query.Get("path")+"\x00"+query.Get("cursor")] {
+			f.mu.Unlock()
+			writeRawJSON(w, http.StatusInternalServerError, `{"error":{"type":"api","code":"internal","message":"no","status":500}}`)
+			return
+		}
 		body, ok := f.files[query.Get("path")+"\x00"+query.Get("cursor")]
 		if !ok {
 			body, ok = f.files[query.Get("path")]

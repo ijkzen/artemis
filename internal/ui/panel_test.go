@@ -210,3 +210,67 @@ func TestShellFilesTabPagesADirectory(t *testing.T) {
 		t.Errorf("the follow-up page refetched the listing: %d then %d", firstHits, got)
 	}
 }
+
+// A nested directory whose page fetch failed keeps its loaded rows and its
+// load-more affordance, and the retry recovers: neither the error nor the
+// first-page guard strands the directory.
+func TestShellFilesTabRecoversFromAFailedPage(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setFiles("", `{"items":[{"name":"cmd","kind":"directory","size":0}]}`)
+	h.fake.setFilesPage("cmd", "", `{"items":[{"name":"a.go","kind":"file","size":1}],"nextCursor":"NQ"}`)
+	h.fake.setFilesPage("cmd", "NQ", `{"items":[{"name":"b.go","kind":"file","size":2}]}`)
+	h.fake.setFilesFail("cmd", "NQ")
+	forgetFetchedFiles(h.d)
+	tt := h.tt
+
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("cmd") },
+		"the root listing to show")
+	if err := tt.Click("Open directory cmd"); err != nil {
+		t.Fatalf("open cmd: %v", err)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("a.go") },
+		"the first page to show")
+	if err := tt.Click("More in cmd"); err != nil {
+		t.Fatalf("load the next page: %v", err)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return tt.HasText("Listing failed") && tt.HasText("a.go") && tt.HasText("More in cmd")
+	}, "the failed page to keep its rows and its affordance")
+	if tt.HasText("b.go") {
+		t.Errorf("the failed page's entries landed: %q", tt.Texts())
+	}
+
+	// The retry, with the fake recovered, appends the page. The second
+	// page carries another cursor, whose third page the fake refuses: the
+	// failure keeps the affordance, and closing and reopening the
+	// directory retries the listing past the first-page guard, which
+	// yields while a failure stands.
+	h.fake.setFilesPage("cmd", "NQ", `{"items":[{"name":"b.go","kind":"file","size":2}],"nextCursor":"Nj"}`)
+	h.fake.mu.Lock()
+	delete(h.fake.filesFail, "cmd\x00NQ")
+	h.fake.mu.Unlock()
+	h.fake.setFilesFail("cmd", "Nj")
+	if err := tt.Click("More in cmd"); err != nil {
+		t.Fatalf("retry the page: %v", err)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return tt.HasText("b.go") && !tt.HasText("Listing failed") && tt.HasText("More in cmd")
+	}, "the retry to recover and offer the next page")
+	if err := tt.Click("More in cmd"); err != nil {
+		t.Fatalf("load the third page: %v", err)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return tt.HasText("b.go") && tt.HasText("Listing failed") && tt.HasText("More in cmd")
+	}, "the third page's failure to keep the affordance")
+	if err := tt.Click("Open directory cmd"); err != nil {
+		t.Fatalf("close cmd: %v", err)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return !tt.HasText("a.go") },
+		"the directory to close")
+	if err := tt.Click("Open directory cmd"); err != nil {
+		t.Fatalf("reopen cmd: %v", err)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return tt.HasText("a.go") && !tt.HasText("Listing failed")
+	}, "the reopened directory to retry its listing")
+}
