@@ -262,11 +262,21 @@ func (f *fakeConnServer) commit(title string, watermark int64) {
 }
 
 // publishLog sends one frame to every attached session log.
+//
+// The sends happen with the lock released: a log's reader takes f.mu again
+// after it consumes a frame (to read the spy), so holding the lock across a
+// send that a full buffer has blocked is a deadlock. Collecting the channels
+// first keeps the snapshot consistent while letting the readers run.
 func (f *fakeConnServer) publishLog(envelope protocol.EventEnvelope) {
+	frame := sseFrame(envelope)
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	logs := make([]chan string, 0, len(f.logs))
 	for log := range f.logs {
-		log <- sseFrame(envelope)
+		logs = append(logs, log)
+	}
+	f.mu.Unlock()
+	for _, log := range logs {
+		log <- frame
 	}
 }
 
