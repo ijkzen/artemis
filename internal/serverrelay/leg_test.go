@@ -2,12 +2,18 @@ package serverrelay_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	relayproto "github.com/ijkzen/artemis/protocol/relay"
 )
+
+// relayMaxGrants is the documented per-server grant cap the leg registers
+// against.
+const relayMaxGrants = 256
 
 // deviceTicket / pairTicket are the ticket values behind the grants the tests
 // mint.
@@ -47,30 +53,21 @@ func TestLegPublishesAndRevokesGrantsLive(t *testing.T) {
 
 	pair := pairGrant(pairTicket, time.Now().Add(time.Minute).UnixMilli())
 	h.leg.Publish(pair)
-	if accepted, status, code := h.tryConnect(pairTicket); !accepted {
-		t.Fatalf("published pair grant refused: %d %s", status, code)
-	}
+	h.acceptConnectUntil(t, pairTicket)
 
 	if ok := h.leg.Revoke(pair.ID, true); !ok {
 		t.Fatal("Revoke of a published pair grant reported not found")
 	}
-	status, code := h.dialConnectRefused(t, pairTicket)
-	if status != http.StatusUnauthorized || code != relayproto.CodeTicketUsed {
-		t.Fatalf("revoked pair grant connect = %d %s, want 401 relay_ticket_used", status, code)
-	}
+	h.dialConnectRefusedUntil(t, pairTicket, http.StatusUnauthorized, relayproto.CodeTicketUsed)
 
 	device := deviceGrant("device-ticket-fedcba9876543210")
 	h.leg.Publish(device)
-	if accepted, status, code := h.tryConnect("device-ticket-fedcba9876543210"); !accepted {
-		t.Fatalf("published device grant refused: %d %s", status, code)
-	}
+	h.acceptConnectUntil(t, "device-ticket-fedcba9876543210")
 	if ok := h.leg.Revoke(device.ID, true); !ok {
 		t.Fatal("Revoke of a published device grant reported not found")
 	}
-	status, code = h.dialConnectRefused(t, "device-ticket-fedcba9876543210")
-	if status != http.StatusForbidden || code != relayproto.CodeGrantRevoked {
-		t.Fatalf("revoked device grant connect = %d %s, want 403 relay_grant_revoked", status, code)
-	}
+	h.dialConnectRefusedUntil(t, "device-ticket-fedcba9876543210",
+		http.StatusForbidden, relayproto.CodeGrantRevoked)
 }
 
 // TestLegReconnectsAndResyncsGrantsAfterRelayRestart is the acceptance
@@ -139,5 +136,60 @@ func TestLegReplacesStaleRegistration(t *testing.T) {
 	body := postInner(t, h.innerClient(t, deviceTicket), "/inner", "newest-leg")
 	if body != `{"seen":"newest-leg"}` {
 		t.Fatalf("the newest leg does not serve traffic: %q", body)
+	}
+}
+
+// TestLegRefusesToRegisterAnOverCapGrantList: a grant list past the relay's
+// documented per-server cap never registers half of itself. The connect
+// attempt fails loudly and keeps retrying, instead of silently dropping the
+// grants whose credentials would then be refused with no signal.
+func TestLegRefusesToRegisterAnOverCapGrantList(t *testing.T) {
+	h := newHarness(t, nil)
+	logs := &syncLogBuffer{}
+	h.logSink = logs
+	for i := 0; i < relayMaxGrants+10; i++ {
+		h.addSourceGrant(deviceGrant(fmt.Sprintf("over-cap-device-ticket-%03d", i)))
+	}
+	h.startLeg()
+
+	// The leg keeps retrying but never registers a half-list.
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, tunnels, _, _ := h.relay.Gauge(); tunnels != 0 {
+			t.Fatalf("the leg registered with %d tunnels despite an over-cap grant list", tunnels)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(logs.String(), "per-server cap") {
+		t.Fatalf("the over-cap refusal was not logged:\n%s", logs.String())
+	}
+}
+
+// TestLegPrunesExpiredPairGrantsAtHello: a pair grant past its expiry leaves
+// the hello set at the leg's next reconnect, so a dead code does not hold a
+// grant slot forever; a connect with its ticket answers unknown-ticket, not
+// expired.
+func TestLegPrunesExpiredPairGrantsAtHello(t *testing.T) {
+	h := newHarness(t, nil)
+	h.addSourceGrant(deviceGrant(deviceTicket))
+	h.startLeg()
+	h.waitServing(deviceTicket)
+
+	// The expired pair grant registers live while connected; the same leg's
+	// re-hello after a relay restart decides whether it rides along.
+	expired := pairGrant(pairTicket, time.Now().Add(-2*time.Minute).UnixMilli())
+	if ok := h.leg.Publish(expired); !ok {
+		t.Fatal("Publish of the expired pair grant reported refusal")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	h.relay.Shutdown(ctx)
+	h.relay.SetReady(true)
+	h.waitServing(deviceTicket)
+
+	status, code := h.dialConnectRefused(t, pairTicket)
+	if status != 401 || code != relayproto.CodeTicketInvalid {
+		t.Fatalf("expired pair grant connect = %d %s, want 401 relay_ticket_invalid (pruned)",
+			status, code)
 	}
 }

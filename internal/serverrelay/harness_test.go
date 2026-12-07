@@ -47,9 +47,30 @@ type harness struct {
 	innerURL string // https://inner.test, the host clients request inside TLS
 	pin      string
 	local    net.Addr
+	// logSink, when set, receives the legs' lifecycle logs.
+	logSink *syncLogBuffer
 
 	grantsMu  sync.Mutex
 	grantsNow []relayproto.Grant
+}
+
+// syncLogBuffer is a log sink the leg's goroutines and the test can use
+// concurrently.
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // innerIdentity is the inner server's test certificate and its pin.
@@ -112,8 +133,12 @@ func pairGrant(ticket string, expiresAt int64) relayproto.Grant {
 
 // newHarness boots a relay service, a local pinned-TLS HTTP server, and a leg
 // that connects to the relay and pipes its tunnel streams into it.
-// harnessLogger sends leg logs to stderr when the probe knob is set.
-func harnessLogger() *slog.Logger {
+// harnessLogger sends leg logs to stderr when the probe knob is set, and to
+// the harness's sink when one is attached.
+func harnessLogger(sink *syncLogBuffer) *slog.Logger {
+	if sink != nil {
+		return slog.New(slog.NewTextHandler(sink, nil))
+	}
 	if os.Getenv("SERVERRELAY_DEBUG") != "" {
 		return slog.New(slog.NewTextHandler(os.Stderr, nil))
 	}
@@ -207,7 +232,7 @@ func (h *harness) startLeg() {
 			defer h.grantsMu.Unlock()
 			return append([]relayproto.Grant(nil), h.grantsNow...), nil
 		},
-		Logger:         harnessLogger(),
+		Logger:         harnessLogger(h.logSink),
 		BackoffBase:    50 * time.Millisecond,
 		HandshakeBound: 2 * time.Second,
 	})
@@ -284,29 +309,81 @@ func (h *harness) connectThrough(t *testing.T, ticket string) (net.Conn, func())
 	}
 }
 
-// dialConnectRefused reports a refused connect's status and relay code.
-func (h *harness) dialConnectRefused(t *testing.T, ticket string) (int, string) {
-	t.Helper()
+// refusalOf reports one connect attempt's outcome: the refusal's status and
+// relay code, or upgraded when the dial succeeded.
+func (h *harness) refusalOf(ticket string) (int, string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+ticket)
 	header.Set(relayproto.HeaderRelayID, testRelayID)
 	header.Set(relayproto.HeaderVersion, "1")
-	_, resp, err := websocket.Dial(ctx, h.http.URL+relayproto.PathConnect,
+	ws, resp, err := websocket.Dial(ctx, h.http.URL+relayproto.PathConnect,
 		&websocket.DialOptions{HTTPHeader: header, Subprotocols: []string{relayproto.Subprotocol}})
 	if err == nil {
-		t.Fatal("expected a refusal, got an upgrade")
+		_ = ws.Close(websocket.StatusNormalClosure, "")
+		return 0, "", true
 	}
 	if resp == nil {
-		t.Fatalf("refusal carries no response: %v", err)
+		return 0, "", false
 	}
 	body, _ := io.ReadAll(resp.Body)
 	code := ""
 	if decoded, decodeErr := relayproto.DecodeError(body); decodeErr == nil {
 		code = decoded.Code
 	}
-	return resp.StatusCode, code
+	return resp.StatusCode, code, false
+}
+
+// dialConnectRefused reports a refused connect's status and relay code.
+func (h *harness) dialConnectRefused(t *testing.T, ticket string) (int, string) {
+	t.Helper()
+	status, code, upgraded := h.refusalOf(ticket)
+	if upgraded {
+		t.Fatal("expected a refusal, got an upgrade")
+	}
+	if status == 0 && code == "" {
+		t.Fatal("refusal carries no response")
+	}
+	return status, code
+}
+
+// acceptConnectUntil retries until a connect with the ticket is accepted,
+// or fails the test. A live grant.add races the next connect the same way a
+// revoke does: the leg's write returns before the relay's read loop
+// processes the message.
+func (h *harness) acceptConnectUntil(t *testing.T, ticket string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if accepted, _, _ := h.tryConnect(ticket); accepted {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the connect with ticket %s was never accepted", ticketPrefix(ticket))
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// dialConnectRefusedUntil retries until the refusal answers with the wanted
+// status and code, or fails the test. A revoke's effect races the next
+// connect at the relay: the leg's write returns before the relay's read loop
+// processes the message, so a single attempt can observe the upgrade.
+func (h *harness) dialConnectRefusedUntil(t *testing.T, ticket string, status int, code string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		gotStatus, gotCode, upgraded := h.refusalOf(ticket)
+		if !upgraded && gotStatus == status && gotCode == code {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("connect never refused %d %s: last outcome %d %q (upgraded %v)",
+				status, code, gotStatus, gotCode, upgraded)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 }
 
 // postInner performs one inner TLS request and returns the response body.

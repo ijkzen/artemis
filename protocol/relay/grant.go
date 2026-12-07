@@ -16,6 +16,13 @@ const (
 	PrefixGrant = "grt_"
 )
 
+// MaxGrantsPerServer is the documented default cap on the grants one server
+// may hold at the relay. The relay's configuration may change it; a server
+// that cannot read that configuration registers against this documented
+// default and refuses — loudly, never by truncation — to present a longer
+// list.
+const MaxGrantsPerServer = 256
+
 // ValidRelayID reports whether id is a relay ID: the rly_ prefix followed by
 // 22 base64url characters, the encoding of 128 random bits.
 func ValidRelayID(id string) bool {

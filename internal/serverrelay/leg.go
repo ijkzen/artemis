@@ -18,8 +18,9 @@ import (
 )
 
 // maxGrants is the documented grant cap per server. A hello carrying more is
-// closed by the relay, so the leg keeps its list inside the bound.
-const maxGrants = 256
+// closed by the relay, so the leg refuses — loudly, never by truncation — to
+// present a longer list.
+const maxGrants = relayproto.MaxGrantsPerServer
 
 // DefaultHandshakeBound bounds one dial or the hello handshake: ten seconds,
 // the relay's own stream-open timeout.
@@ -296,11 +297,25 @@ func sleepSchedule(ctx context.Context, sched *schedule) bool {
 	}
 }
 
+// expiredGrantSkew is the skew past a grant's expiry the relay still
+// honors; the leg prunes a published pair grant at the same point, so its
+// hello never carries a grant the relay would refuse as expired.
+const expiredGrantSkew = time.Minute
+
 // helloList merges the authoritative source with the grants this process
-// published, source first, capped at the documented bound.
-func (l *Leg) helloList(source []relayproto.Grant) []relayproto.Grant {
+// published, source first. Pair grants past their expiry — dead codes whose
+// grants would otherwise hold a slot forever — leave the published set here.
+// A merged list past the documented cap is refused with an error, never
+// truncated: a silently dropped grant is a device credential the relay
+// refuses with nothing on the operator's side pointing at the cause.
+func (l *Leg) helloList(now time.Time, source []relayproto.Grant) ([]relayproto.Grant, error) {
 	l.grantMu.Lock()
 	defer l.grantMu.Unlock()
+	for id, grant := range l.published {
+		if grant.ExpiresAtMS != 0 && now.UnixMilli() > grant.ExpiresAtMS+expiredGrantSkew.Milliseconds() {
+			delete(l.published, id)
+		}
+	}
 	merged := make([]relayproto.Grant, 0, len(source)+len(l.published))
 	seen := make(map[string]struct{}, len(source)+len(l.published))
 	for _, grant := range source {
@@ -318,11 +333,13 @@ func (l *Leg) helloList(source []relayproto.Grant) []relayproto.Grant {
 		merged = append(merged, grant)
 	}
 	if len(merged) > maxGrants {
-		l.logger.Warn("serverrelay: hello carries more grants than the cap allows",
-			"count", len(merged), "cap", maxGrants)
-		merged = merged[:maxGrants]
+		l.logger.Error("serverrelay: the grant list exceeds the relay's per-server cap; refusing to register",
+			"count", len(merged), "cap", maxGrants,
+			"source", len(source), "published", len(l.published))
+		return nil, fmt.Errorf("serverrelay: %d grants exceed the relay's per-server cap of %d (%d from the store, %d published); shrink the device count or the outstanding pairing codes",
+			len(merged), maxGrants, len(source), len(l.published))
 	}
-	return merged
+	return merged, nil
 }
 
 // connectOnce performs one full registration: control, authoritative hello,
@@ -343,7 +360,11 @@ func (l *Leg) connectOnce(ctx context.Context) error {
 	l.control = control
 	l.mu.Unlock()
 
-	grants := l.helloList(source)
+	grants, err := l.helloList(time.Now(), source)
+	if err != nil {
+		l.closeLeg()
+		return err
+	}
 	if err := l.hello(ctx, control, grants); err != nil {
 		l.closeLeg()
 		return err

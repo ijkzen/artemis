@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -65,7 +66,23 @@ var (
 	ErrDeviceLimit = errors.New("pairing: device limit reached")
 	// ErrNameTooLong reports a device name beyond the rune limit.
 	ErrNameTooLong = errors.New("pairing: device name is too long")
+	// ErrRelayUnavailable reports a relay pairing whose grant cannot be
+	// registered at the relay: the relay is at its grant cap. The mint or
+	// claim fails cleanly — a refused mint leaves no code behind, and a
+	// refused claim leaves the code redeemable — so the caller retries once
+	// the relay has room.
+	ErrRelayUnavailable = errors.New("pairing: the relay cannot accept another grant")
 )
+
+// RelayMaxGrants is the relay's documented per-server grant cap, the budget
+// the relay pairing keeps itself inside: device grants and live pair grants
+// together must never reach it, because a grant the relay refuses is a
+// credential that cannot work.
+const RelayMaxGrants = relayproto.MaxGrantsPerServer
+
+// pairGrantSkew is the skew past a pair grant's expiry the relay still
+// honors; the service retires the accounting at the same point.
+const pairGrantSkew = time.Minute
 
 // Limits bound enrollment. The zero value uses the documented defaults.
 type Limits struct {
@@ -124,6 +141,11 @@ type Service struct {
 	limits      Limits
 	now         func() time.Time
 	relayGrants GrantSink
+
+	// pairMu guards the live pair-grant accounting: the grants this service
+	// published and has not yet revoked, by grant ID, with their expiries.
+	pairMu         sync.Mutex
+	livePairGrants map[string]int64
 }
 
 // New builds the service.
@@ -148,7 +170,14 @@ func New(opts Options) *Service {
 	if limits.NameLimit <= 0 {
 		limits.NameLimit = DefaultNameLimit
 	}
-	return &Service{store: opts.Store, logger: opts.Logger, limits: limits, now: now, relayGrants: opts.Grants}
+	return &Service{
+		store:          opts.Store,
+		logger:         opts.Logger,
+		limits:         limits,
+		now:            now,
+		relayGrants:    opts.Grants,
+		livePairGrants: make(map[string]int64),
+	}
 }
 
 // Issued is one minted pairing code. The clear code exists here and in the
@@ -184,24 +213,92 @@ func (s *Service) Issue(ctx context.Context, minter string) (*Issued, error) {
 	}
 	expiresAt := now + s.limits.CodeTTL.Milliseconds()
 	codeHash := hashHex(raw)
-	if err := s.store.InsertPairingCode(ctx, codeHash, minter, now, expiresAt); err != nil {
-		return nil, err
-	}
 	// Over the relay, the pairing code is itself the pair ticket: the
 	// claiming device presents it at the relay to open the connection it
 	// redeems the code on. The grant is the code's hash, its expiry, and the
-	// claim's stream budget.
+	// claim's stream budget. The grant registers before the code exists, so
+	// a relay at its grant cap fails the mint cleanly: no grant, no code,
+	// and the caller retries with the documented code-limit signal.
 	if s.relayGrants != nil {
-		s.relayGrants.Publish(relayproto.Grant{
+		if err := s.reservePairGrant(ctx, now); err != nil {
+			return nil, err
+		}
+		grant := relayproto.Grant{
 			ID:          grantIDForTicket(code),
 			Hash:        relayproto.TicketHash(code),
 			Purpose:     relayproto.PurposePair,
 			ExpiresAtMS: expiresAt,
 			MaxStreams:  PairGrantStreams,
-		})
+		}
+		if !s.relayGrants.Publish(grant) {
+			s.releasePairGrant(grant.ID)
+			return nil, ErrRelayUnavailable
+		}
+		s.retainPairGrant(grant.ID, expiresAt)
+		if err := s.store.InsertPairingCode(ctx, codeHash, minter, now, expiresAt); err != nil {
+			s.relinquishPairGrant(grant.ID)
+			return nil, err
+		}
+	} else if err := s.store.InsertPairingCode(ctx, codeHash, minter, now, expiresAt); err != nil {
+		return nil, err
 	}
 	s.log(ctx, "pairing.code_issued", "device", minterName(minter))
 	return &Issued{Code: code, ExpiresAt: expiresAt}, nil
+}
+
+// reservePairGrant reports whether the relay pairing may mint one more pair
+// grant: the live pair grants this service holds, pruned of expired ones,
+// must leave room beside the device grants the relay also holds. The budget
+// reserves the configured device cap, not the current device count, so
+// devices enrolled later cannot crowd the list past the cap. An exhausted
+// budget fails the mint with the documented code limit, never with a
+// credential that cannot work.
+func (s *Service) reservePairGrant(ctx context.Context, now int64) error {
+	budget := RelayMaxGrants - s.limits.MaxDevices
+	if budget < 0 {
+		budget = 0
+	}
+	s.pairMu.Lock()
+	defer s.pairMu.Unlock()
+	s.pruneExpiredPairGrantsLocked(now)
+	if len(s.livePairGrants) >= budget {
+		return fmt.Errorf("%w: the relay holds %d pair grants of the %d budgeted beside %d device grants",
+			ErrCodeLimit, len(s.livePairGrants), budget, s.limits.MaxDevices)
+	}
+	return nil
+}
+
+// pruneExpiredPairGrantsLocked retires the accounting of pair grants past
+// their expiry plus the relay's skew. Callers hold pairMu.
+func (s *Service) pruneExpiredPairGrantsLocked(now int64) {
+	for id, expiresAt := range s.livePairGrants {
+		if now > expiresAt+pairGrantSkew.Milliseconds() {
+			delete(s.livePairGrants, id)
+		}
+	}
+}
+
+// retainPairGrant counts a published pair grant as live until its claim or
+// expiry.
+func (s *Service) retainPairGrant(grantID string, expiresAt int64) {
+	s.pairMu.Lock()
+	s.livePairGrants[grantID] = expiresAt
+	s.pairMu.Unlock()
+}
+
+// releasePairGrant drops the accounting of a pair grant that was never
+// published.
+func (s *Service) releasePairGrant(grantID string) {
+	s.pairMu.Lock()
+	delete(s.livePairGrants, grantID)
+	s.pairMu.Unlock()
+}
+
+// relinquishPairGrant unpublishes a pair grant whose code never existed:
+// the grant is revoked at the relay and the accounting drops it.
+func (s *Service) relinquishPairGrant(grantID string) {
+	s.releasePairGrant(grantID)
+	s.relayGrants.Revoke(grantID, false)
 }
 
 // Claimed is one enrolled device with the credentials that authenticate it.
@@ -248,27 +345,46 @@ func (s *Service) Claim(ctx context.Context, code, name string) (*Claimed, error
 			ExpiresAtMS: 0,
 			MaxStreams:  DeviceGrantStreams,
 		}
+		// The device grant registers before the code is consumed: a relay at
+		// its grant cap fails the claim cleanly, with the code left
+		// redeemable, instead of enrolling a device whose ticket can never
+		// reach the relay.
+		if !s.relayGrants.Publish(relayGrant) {
+			return nil, ErrRelayUnavailable
+		}
 	}
 	device, err := s.store.ClaimPairing(ctx, hashHex(raw), deviceName, hashHex(tokenRaw), relayHash, s.nowMs())
 	switch {
 	case err == nil:
 	case errors.Is(err, state.ErrPairingCodeUnknown):
-		return nil, ErrCodeUnknown
+		return nil, abandonClaim(s, relayGrant.ID, ErrCodeUnknown)
 	case errors.Is(err, state.ErrPairingCodeUsed):
-		return nil, ErrCodeUsed
+		return nil, abandonClaim(s, relayGrant.ID, ErrCodeUsed)
 	case errors.Is(err, state.ErrPairingCodeExpired):
-		return nil, ErrCodeExpired
+		return nil, abandonClaim(s, relayGrant.ID, ErrCodeExpired)
 	default:
-		return nil, err
+		return nil, abandonClaim(s, relayGrant.ID, err)
 	}
 	if s.relayGrants != nil {
 		// The pair grant is spent: the claim rode one of its streams, so the
 		// revocation keeps the streams open until the connection ends.
-		s.relayGrants.Revoke(grantIDForTicket(code), false)
-		s.relayGrants.Publish(relayGrant)
+		pairID := grantIDForTicket(code)
+		s.relayGrants.Revoke(pairID, false)
+		s.releasePairGrant(pairID)
 	}
 	s.log(ctx, "pairing.claimed", "device", device.ID, "name", device.Name)
 	return &Claimed{Device: device, Token: token, RelayTicket: relayTicket, RelayGrant: relayGrant}, nil
+}
+
+// abandonClaim unpublishes a claim's already-published device grant: the
+// store commit failed, so no device row carries the ticket hash and the
+// grant would be an orphan the next hello keeps alive. A nil grant ID means
+// the claim never published one.
+func abandonClaim(s *Service, relayGrantID string, err error) error {
+	if s.relayGrants != nil && relayGrantID != "" {
+		s.relayGrants.Revoke(relayGrantID, false)
+	}
+	return err
 }
 
 // VerifyToken reports the ID of the active device the presented token

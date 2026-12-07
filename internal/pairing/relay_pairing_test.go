@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"sync"
 	"testing"
@@ -211,4 +212,148 @@ func TestDirectPairingPublishesNothing(t *testing.T) {
 // relayHashOf is the wire hash of a ticket.
 func relayHashOf(ticket string) relayproto.Hash {
 	return relayproto.TicketHash(ticket)
+}
+
+// fullSink refuses every publish after the first refuseAfter, recording what
+// it was asked to publish and revoke.
+type fullSink struct {
+	mu          sync.Mutex
+	refuseAfter int
+	published   []relayproto.Grant
+	revoked     []string
+}
+
+func (s *fullSink) Publish(grant relayproto.Grant) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.published) >= s.refuseAfter {
+		return false
+	}
+	s.published = append(s.published, grant)
+	return true
+}
+
+func (s *fullSink) Revoke(grantID string, closeStreams bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.revoked = append(s.revoked, grantID)
+	return true
+}
+
+// TestRelayPairingBudgetRefusesPairGrantsPastTheRelayCap keeps the relay's
+// per-server grant cap unreachable by construction: once the live pair
+// grants would crowd out the device grants the relay must also hold, minting
+// fails with the documented code limit instead of quietly registering a
+// credential that cannot work.
+func TestRelayPairingBudgetRefusesPairGrantsPastTheRelayCap(t *testing.T) {
+	t.Parallel()
+
+	clk := &clock{t: time.Now().Truncate(time.Millisecond)}
+	sink := &grantSink{}
+	store := openPairingStore(t)
+	service := pairing.New(pairing.Options{
+		Store:  store,
+		Logger: slog.New(slog.NewTextHandler(&discard{}, nil)),
+		Now:    clk.Now,
+		Grants: sink,
+		Limits: pairing.Limits{MaxOutstanding: 1000, MaxDevices: 4},
+	})
+	ctx := context.Background()
+
+	budget := pairing.RelayMaxGrants - 4
+	var last *pairing.Issued
+	for i := 0; i < budget; i++ {
+		issued, err := service.Issue(ctx, "minter")
+		if err != nil {
+			t.Fatalf("Issue %d: %v", i, err)
+		}
+		last = issued
+	}
+	if last == nil || last.Code == "" {
+		t.Fatal("no code minted inside the budget")
+	}
+	if _, err := service.Issue(ctx, "minter"); !errors.Is(err, pairing.ErrCodeLimit) {
+		t.Fatalf("mint past the relay grant cap = %v, want ErrCodeLimit", err)
+	}
+	// The refused mint left no code behind.
+	outstanding, err := store.CountOutstandingCodes(ctx, "minter", clk.Now().UnixMilli())
+	if err != nil {
+		t.Fatalf("CountOutstandingCodes: %v", err)
+	}
+	if outstanding != budget {
+		t.Errorf("outstanding codes = %d, want the %d accepted ones", outstanding, budget)
+	}
+}
+
+// TestRelayPairingClaimFailsCleanlyWhenTheRelayIsFull: a claim whose device
+// grant cannot be published fails before the code is consumed, so the code
+// survives and the client may retry once the relay has room.
+func TestRelayPairingClaimFailsCleanlyWhenTheRelayIsFull(t *testing.T) {
+	t.Parallel()
+
+	clk := &clock{t: time.Now().Truncate(time.Millisecond)}
+	sink := &fullSink{refuseAfter: 1} // the pair grant publishes, the device grant cannot
+	service := pairing.New(pairing.Options{
+		Store:  openPairingStore(t),
+		Logger: slog.New(slog.NewTextHandler(&discard{}, nil)),
+		Now:    clk.Now,
+		Grants: sink,
+	})
+	ctx := context.Background()
+
+	issued, err := service.Issue(ctx, "")
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	if _, err := service.Claim(ctx, issued.Code, "Phone"); !errors.Is(err, pairing.ErrRelayUnavailable) {
+		t.Fatalf("claim with a full relay = %v, want ErrRelayUnavailable", err)
+	}
+	// The code was not consumed: a claim that gets through later still works.
+	sink.refuseAfter = 1000
+	claimed, err := service.Claim(ctx, issued.Code, "Phone")
+	if err != nil {
+		t.Fatalf("claim after room opened: %v", err)
+	}
+	if claimed.RelayTicket == "" {
+		t.Error("the retried claim returned no relay ticket")
+	}
+}
+
+// TestRelayPairingRevokesTheDeviceGrantWhenTheClaimFails: a device grant
+// published ahead of the store commit is revoked when the commit fails, so a
+// failed claim leaves no orphan grant behind.
+func TestRelayPairingRevokesTheDeviceGrantWhenTheClaimFails(t *testing.T) {
+	t.Parallel()
+
+	clk := &clock{t: time.Now().Truncate(time.Millisecond)}
+	sink := &grantSink{}
+	service := pairing.New(pairing.Options{
+		Store:  openPairingStore(t),
+		Logger: slog.New(slog.NewTextHandler(&discard{}, nil)),
+		Now:    clk.Now,
+		Grants: sink,
+	})
+	ctx := context.Background()
+
+	issued, err := service.Issue(ctx, "")
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	// Past the code's expiry the store claim fails after the device grant
+	// was published.
+	clk.Set(clk.t.Add(5*time.Minute + time.Millisecond))
+	if _, err := service.Claim(ctx, issued.Code, "Phone"); !errors.Is(err, pairing.ErrCodeExpired) {
+		t.Fatalf("expired claim = %v, want ErrCodeExpired", err)
+	}
+	if len(sink.revoked) != 1 {
+		t.Fatalf("revocations = %v, want the orphan device grant revoked", sink.revoked)
+	}
+	for _, grant := range sink.published {
+		if grant.ID != sink.revoked[0].grantID {
+			continue
+		}
+		if grant.Purpose != relayproto.PurposeDevice {
+			t.Errorf("revoked grant = %+v, want the device grant", grant)
+		}
+	}
 }

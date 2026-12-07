@@ -50,6 +50,9 @@ func (h *Handler) CreatePairing(ctx context.Context) (*protocol.PairingGrant, er
 	case errors.Is(err, pairing.ErrCodeLimit):
 		return nil, apierr.New(http.StatusTooManyRequests, apierr.TypeTooManyRequests,
 			"pairing_code_limit", "too many outstanding pairing codes")
+	case errors.Is(err, pairing.ErrRelayUnavailable):
+		return nil, apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
+			"pairing_relay_unavailable", "the relay cannot accept another pairing right now")
 	default:
 		return nil, err
 	}
@@ -109,6 +112,9 @@ func (h *Handler) ClaimPairing(ctx context.Context, req *protocol.ClaimPairingRe
 	case errors.Is(err, pairing.ErrNameTooLong):
 		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
 			"pairing_name_too_long", "the device name is too long")
+	case errors.Is(err, pairing.ErrRelayUnavailable):
+		return nil, apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
+			"pairing_relay_unavailable", "the relay cannot accept another pairing right now")
 	default:
 		return nil, err
 	}
