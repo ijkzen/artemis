@@ -18,10 +18,35 @@ import (
 // fileViewerPageBytes is the content page the viewer asks for first.
 const fileViewerPageBytes = 64 << 10
 
-// dirNode is one directory's fetched listing.
+// dirSnapshot is one directory's copied listing for the view: the view
+// reads the copy, so the fetch goroutine's writes and the view's reads
+// never share a field.
+type dirSnapshot struct {
+	entries []panelEntry
+	next    string
+	loading bool
+	err     string
+	// open marks this frame's expanded directories, copied under the lock.
+	open map[string]bool
+}
+
+// viewerSnapshot is one open file's copied page state for the view.
+type viewerSnapshot struct {
+	path    string
+	size    int64
+	text    string
+	next    string
+	err     string
+	loading bool
+}
+
+// dirNode is one directory's fetched listing, paged: next names the
+// cursor the next page continues at, empty at the end.
 type dirNode struct {
 	entries []panelEntry
+	next    string
 	tried   bool
+	loading bool
 	err     string
 }
 
@@ -74,14 +99,15 @@ func (d *Desktop) syncPanel() {
 	fetch := ok && d.rightOpen && d.rightTab == 0 && workspace != ""
 	d.mu.Unlock()
 	if fetch {
-		d.fetchDir(workspace, "")
+		d.fetchDir(workspace, "", "")
 	}
 }
 
-// fetchDir lists one directory, once per attempt: the tried mark goes on
-// before the fetch leaves, so a re-entry during the fetch does not start a
-// second one, and a failed fetch takes the mark back off.
-func (d *Desktop) fetchDir(workspace, path string) {
+// fetchDir lists one directory: the first page once per attempt — the
+// tried mark goes on before the fetch leaves, so a re-entry during the
+// fetch does not start a second one, and a failed fetch takes the mark
+// back off — and a later page while its mark holds.
+func (d *Desktop) fetchDir(workspace, path, cursor string) {
 	d.mu.Lock()
 	panel := d.filesPanel
 	if panel == nil || panel.workspace != workspace {
@@ -93,24 +119,36 @@ func (d *Desktop) fetchDir(workspace, path string) {
 		node = &dirNode{}
 		panel.dirs[path] = node
 	}
-	if node.tried {
-		d.mu.Unlock()
-		return
+	if cursor == "" {
+		if node.tried {
+			d.mu.Unlock()
+			return
+		}
+		node.tried = true
+	} else {
+		if node.loading || node.next == "" {
+			d.mu.Unlock()
+			return
+		}
+		node.loading = true
 	}
-	node.tried = true
 	d.mu.Unlock()
 	server, _, ok := d.activeServer()
 	if !ok || server == nil {
 		d.mu.Lock()
 		if node := d.filesPanel.dirs[path]; node != nil {
-			node.tried = false
+			if cursor == "" {
+				node.tried = false
+			} else {
+				node.loading = false
+			}
 		}
 		d.mu.Unlock()
 		return
 	}
 	go func() {
 		list, err := server.Connection().ListWorkspaceFiles(context.Background(),
-			clientcore.ParseID(workspace), path, "", 0)
+			clientcore.ParseID(workspace), path, cursor, 0)
 		d.onMain(func() {
 			d.mu.Lock()
 			panel := d.filesPanel
@@ -119,11 +157,21 @@ func (d *Desktop) fetchDir(workspace, path string) {
 			case panel == nil || panel.workspace != workspace || node == nil:
 				// The panel moved on: drop the result.
 			case err != nil:
-				node.tried = false
+				if cursor == "" {
+					node.tried = false
+				} else {
+					node.loading = false
+				}
 				node.err = "Listing failed"
 			default:
 				node.err = ""
-				node.entries = toPanelEntries(list)
+				node.loading = false
+				node.entries = append(node.entries, toPanelEntries(list)...)
+				if list.NextCursor.Set {
+					node.next = list.NextCursor.Value
+				} else {
+					node.next = ""
+				}
 			}
 			d.mu.Unlock()
 		})
@@ -210,40 +258,89 @@ func (d *Desktop) fetchFilePage(workspace, path, cursor string) {
 	}()
 }
 
+// snapshotTreeLocked copies the panel's tree for the view. The caller
+// holds the store lock.
+func (d *Desktop) snapshotTreeLocked(panel *panelFiles) map[string]dirSnapshot {
+	open := make(map[string]bool, len(panel.open))
+	for path, isOpen := range panel.open {
+		open[path] = isOpen
+	}
+	out := make(map[string]dirSnapshot, len(panel.dirs))
+	for path, node := range panel.dirs {
+		out[path] = dirSnapshot{
+			entries: append([]panelEntry(nil), node.entries...),
+			next:    node.next,
+			loading: node.loading,
+			err:     node.err,
+			open:    open,
+		}
+	}
+	return out
+}
+
+// snapshotViewerLocked copies the open file's page state for the view.
+// The caller holds the store lock; nil when no file is open.
+func (d *Desktop) snapshotViewerLocked(panel *panelFiles) *viewerSnapshot {
+	if panel.viewer == nil {
+		return nil
+	}
+	v := panel.viewer
+	return &viewerSnapshot{
+		path: v.path, size: v.size, text: v.text,
+		next: v.next, err: v.err, loading: v.loading,
+	}
+}
+
 // filesView builds the Files tab: the lazy tree above, the open viewer
-// below it.
+// below it. The tree and the viewer render from snapshots taken under the
+// lock, so the fetch goroutines' writes and the view's reads never share
+// a field.
 func (d *Desktop) filesView(c *ui.Context) {
 	t := c.Theme()
 	d.mu.Lock()
 	panel := d.filesPanel
-	d.mu.Unlock()
 	if panel == nil || panel.workspace == "" {
+		d.mu.Unlock()
 		ui.Text(c, "No workspace attached").TextColor(t.TextMuted)
 		return
 	}
+	tree := d.snapshotTreeLocked(panel)
+	viewer := d.snapshotViewerLocked(panel)
+	d.mu.Unlock()
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, icons.File).FontSize(14)
 		ui.Text(c, "Workspace files").FontSize(12)
 	})
 	ui.Scroll(c.Key("files-tree")).Grow(1).Shrink(1).Children(func() {
 		ui.Column(c).Gap(2).Children(func() {
-			d.dirRows(c, panel, "", 0)
+			d.dirRows(c, tree, "", 0)
 		})
 	})
-	d.viewerView(c)
+	// The root's paging rides the tab's footer, where a scroll cannot move
+	// it; a nested directory's rides after its own rows.
+	if node, ok := tree[""]; ok {
+		d.dirMoreRow(c, panel, "", "root", node)
+	}
+	d.viewerView(c, viewer)
 }
 
 // dirRows builds one directory's rows: its own entries, each open child
 // directory nested after it.
-func (d *Desktop) dirRows(c *ui.Context, panel *panelFiles, path string, depth int) {
+func (d *Desktop) dirRows(c *ui.Context, tree map[string]dirSnapshot, path string, depth int) {
 	t := c.Theme()
-	node := panel.dirs[path]
-	if node == nil {
+	node, ok := tree[path]
+	if !ok {
 		return
 	}
 	if node.err != "" {
 		ui.Text(c, node.err).TextColor(t.Danger).FontSize(12)
 		return
+	}
+	if depth > 0 && (node.next != "" || node.loading) {
+		// A nested directory wider than one page offers its next page
+		// after its rows; the root's rides the tab's footer, where a
+		// scroll cannot move it.
+		defer d.dirMoreRow(c, nil, path, path, node)
 	}
 	for _, entry := range node.entries {
 		entry := entry
@@ -252,34 +349,29 @@ func (d *Desktop) dirRows(c *ui.Context, panel *panelFiles, path string, depth i
 			childPath = path + "/" + entry.name
 		}
 		switch entry.kind {
-		case "directory", "link":
-			indent := indentLabel(depth)
-			if entry.kind == "link" {
-				indent += " ↝"
-			}
-			label := indent + entry.name
-			if panel.open[childPath] {
+		case "directory":
+			label := indentLabel(depth) + entry.name
+			if node.open[childPath] {
 				label = strings.Replace(label, "▸", "▾", 1)
 			}
 			if ui.Button(c.Key("dir-"+childPath), label).Justify(ui.Start).Height(24).
 				Grow(1).Label("Open directory " + childPath).Clicked() {
-				d.mu.Lock()
-				opening := !panel.open[childPath]
-				panel.open[childPath] = opening
-				d.mu.Unlock()
-				if opening {
-					d.fetchDir(panel.workspace, childPath)
-				}
+				d.toggleDir(childPath)
 			}
-			if panel.open[childPath] {
-				d.dirRows(c, panel, childPath, depth+1)
+			if node.open[childPath] {
+				d.dirRows(c, tree, childPath, depth+1)
 			}
+		case "link":
+			// A symlink lists but never opens: the server refuses to walk
+			// through one.
+			ui.Text(c, indentLabel(depth)+entry.name+" ↝").TextColor(t.TextMuted).
+				FontSize(13)
 		default:
 			label := indentLabel(depth) + entry.name
 			viewerPath := ""
 			d.mu.Lock()
-			if panel.viewer != nil {
-				viewerPath = panel.viewer.path
+			if d.filesPanel != nil && d.filesPanel.viewer != nil {
+				viewerPath = d.filesPanel.viewer.path
 			}
 			d.mu.Unlock()
 			button := ui.Button(c.Key("file-"+childPath), label).Justify(ui.Start).
@@ -288,8 +380,59 @@ func (d *Desktop) dirRows(c *ui.Context, panel *panelFiles, path string, depth i
 				button.Background(t.SurfacePressed)
 			}
 			if button.Clicked() {
-				d.openFile(panel.workspace, childPath)
+				d.openFile(d.filesWorkspace(), childPath)
 			}
+		}
+	}
+}
+
+// toggleDir opens or closes one directory, fetching its first page when it
+// opens. It runs inside the view build; the mutations stay under the lock.
+func (d *Desktop) toggleDir(path string) {
+	d.mu.Lock()
+	panel := d.filesPanel
+	if panel == nil {
+		d.mu.Unlock()
+		return
+	}
+	opening := !panel.open[path]
+	panel.open[path] = opening
+	workspace := panel.workspace
+	d.mu.Unlock()
+	if opening {
+		d.fetchDir(workspace, path, "")
+	}
+}
+
+// filesWorkspace names the panel's workspace under the lock.
+func (d *Desktop) filesWorkspace() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.filesPanel == nil {
+		return ""
+	}
+	return d.filesPanel.workspace
+}
+
+// dirMoreRow is one directory's load-more row: the button when a page
+// follows, the in-flight note while one fetches. panel is nil for a
+// snapshot-only call; the cursor comes from the snapshot either way.
+func (d *Desktop) dirMoreRow(c *ui.Context, panel *panelFiles, key, label string, node dirSnapshot) {
+	t := c.Theme()
+	if node.loading {
+		ui.Text(c, "Loading…").TextColor(t.TextMuted).FontSize(11)
+		return
+	}
+	if node.next == "" {
+		return
+	}
+	if ui.Button(c.Key("more-"+key), "More in "+label).
+		Justify(ui.Start).Clicked() {
+		d.mu.Lock()
+		panel := d.filesPanel
+		d.mu.Unlock()
+		if panel != nil {
+			d.fetchDir(panel.workspace, key, node.next)
 		}
 	}
 }
@@ -303,16 +446,10 @@ func indentLabel(depth int) string {
 	return prefix + "▸ "
 }
 
-// viewerView builds the open file's paged viewer, or the viewer-less state.
-func (d *Desktop) viewerView(c *ui.Context) {
+// viewerView builds the open file's paged viewer from its snapshot, or the
+// viewer-less state.
+func (d *Desktop) viewerView(c *ui.Context, viewer *viewerSnapshot) {
 	t := c.Theme()
-	d.mu.Lock()
-	panel := d.filesPanel
-	var viewer *fileViewer
-	if panel != nil {
-		viewer = panel.viewer
-	}
-	d.mu.Unlock()
 	if viewer == nil {
 		ui.Text(c, "No file open").TextColor(t.TextMuted).FontSize(12)
 		return
@@ -329,7 +466,9 @@ func (d *Desktop) viewerView(c *ui.Context) {
 				ui.Icon(c, icons.Close).FontSize(12)
 			}).Clicked() {
 				d.mu.Lock()
-				panel.viewer = nil
+				if panel := d.filesPanel; panel != nil {
+					panel.viewer = nil
+				}
 				d.mu.Unlock()
 			}
 		})
@@ -347,12 +486,12 @@ func (d *Desktop) viewerView(c *ui.Context) {
 			if ui.PrimaryButton(c.Key("load-more"), "Load more").Disabled(viewer.loading).Clicked() {
 				d.mu.Lock()
 				panel := d.filesPanel
-				path, next := "", ""
+				workspace, path, next := "", "", ""
 				if panel != nil && panel.viewer != nil {
-					path, next = panel.viewer.path, panel.viewer.next
+					workspace, path, next = panel.workspace, panel.viewer.path, panel.viewer.next
 				}
 				d.mu.Unlock()
-				d.fetchFilePage(panel.workspace, path, next)
+				d.fetchFilePage(workspace, path, next)
 			}
 		} else if viewer.loading {
 			ui.Text(c, "Reading…").TextColor(t.TextMuted).FontSize(11)

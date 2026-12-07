@@ -103,3 +103,65 @@ func (g *vtGrid) Text() string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// A sequence split across Write chunks keeps its state: the parser holds
+// the state and the pending bytes across the boundary, so colors, cursor
+// addressing, and skipped OSC payloads survive a 16 KiB pump block.
+func TestVTGridSequencesSpanChunks(t *testing.T) {
+	sequence := []byte("\x1b[31mred\x1b[0m plain")
+	for split := 1; split < len(sequence); split++ {
+		g := newVTGrid(20, 2)
+		g.Write(sequence[:split])
+		g.Write(sequence[split:])
+		runs := runsOf(g.cells[0])
+		if len(runs) != 2 || runs[0].text != "red" || runs[0].fg != 1 || runs[1].text != " plain" {
+			t.Fatalf("split %d: runs = %+v, want red(1) then plain", split, runs)
+		}
+	}
+
+	// Cursor addressing split across chunks lands the text at the row the
+	// sequence named.
+	addressing := []byte("\x1b[4;1Hreset")
+	for split := 1; split < len(addressing); split++ {
+		g := newVTGrid(20, 4)
+		g.Write([]byte("zero\r\none\r\n\r\ntwo"))
+		g.Write(addressing[:split])
+		g.Write(addressing[split:])
+		if got := g.Text(); got != "zero\none\n\nreset" {
+			t.Fatalf("split %d: after CUP = %q", split, got)
+		}
+	}
+
+	// An OSC payload split across chunks is skipped whole.
+	payload := []byte("\x1b]0;title\x07visible")
+	for split := 1; split < len(payload); split++ {
+		g := newVTGrid(20, 2)
+		g.Write(payload[:split])
+		g.Write(payload[split:])
+		if got := g.Text(); got != "visible" {
+			t.Fatalf("split %d: after OSC = %q", split, got)
+		}
+	}
+
+	// The ESC-backslash OSC terminator splits too.
+	terminated := []byte("\x1b]0;title\x1b\\visible")
+	for split := 1; split < len(terminated); split++ {
+		g := newVTGrid(20, 2)
+		g.Write(terminated[:split])
+		g.Write(terminated[split:])
+		if got := g.Text(); got != "visible" {
+			t.Fatalf("split %d: after ST = %q", split, got)
+		}
+	}
+}
+
+// An unterminated control sequence cannot hold the grid's carry forever.
+func TestVTGridBoundsAnUnterminatedSequence(t *testing.T) {
+	g := newVTGrid(20, 2)
+	g.Write([]byte("\x1b]0;"))
+	g.Write(make([]byte, 8192)) // an OSC that never terminates
+	g.Write([]byte("after"))
+	if got := g.Text(); got != "after" {
+		t.Fatalf("after the unterminated OSC = %q", got)
+	}
+}

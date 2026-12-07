@@ -87,6 +87,14 @@ func (f *wireServer) setFiles(pathParam, body string) {
 	f.files[pathParam] = body
 }
 
+// setFilesPage scripts one page of a directory listing by its path and the
+// cursor that follows, "" the first page.
+func (f *wireServer) setFilesPage(pathParam, cursor, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.files[pathParam+"\x00"+cursor] = body
+}
+
 // setFileContent scripts one page of a file's content by its path and the
 // cursor that follows, "" the first page.
 func (f *wireServer) setFileContent(pathParam, cursor, body string) {
@@ -369,10 +377,12 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeRawJSON(w, http.StatusOK, body)
 	case strings.HasSuffix(r.URL.Path, "/files"):
-
 		query := r.URL.Query()
 		f.mu.Lock()
-		body, ok := f.files[query.Get("path")]
+		body, ok := f.files[query.Get("path")+"\x00"+query.Get("cursor")]
+		if !ok {
+			body, ok = f.files[query.Get("path")]
+		}
 		f.mu.Unlock()
 
 		if !ok {

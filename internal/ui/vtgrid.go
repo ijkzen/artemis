@@ -15,8 +15,13 @@ import (
 // renders the buffer with ui primitives. It is a renderer, not an
 // emulator: what it cannot parse it drops.
 
-// vtScrollbackLines caps the grid's scrollback.
-const vtScrollbackLines = 1000
+// vtScrollbackLines caps the grid's scrollback, and vtMaxSequence the
+// bytes an unfinished control sequence may hold before the grid gives up
+// on it: a stream that never terminates one cannot hold the carry forever.
+const (
+	vtScrollbackLines = 1000
+	vtMaxSequence     = 4096
+)
 
 // vtCell is one grid cell: its rune and basic style.
 type vtCell struct {
@@ -41,7 +46,12 @@ type vtGrid struct {
 	savedY     int
 	fg, bg     int
 	bold       bool
-	// carry holds a partial trailing rune's bytes across chunks.
+	// state and carry carry the parser across Write chunks: a sequence the
+	// socket split over a pump block keeps its state and its pending bytes
+	// here, so its parameters are never drawn as text.
+	state vtState
+	// carry holds a partial trailing rune or the pending bytes of an
+	// unfinished escape sequence.
 	carry []byte
 }
 
@@ -101,21 +111,26 @@ func (g *vtGrid) blankRow() vtCells {
 	return row
 }
 
-// Write feeds one chunk of the PTY stream's bytes. The carry keeps a
-// partial trailing rune whole across chunks.
+// Write feeds one chunk of the PTY stream's bytes. The parser's state and
+// its pending bytes survive the chunk: an escape sequence the pump split
+// over two reads finishes across the boundary, its bytes never drawn as
+// text.
 func (g *vtGrid) Write(p []byte) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	state := vtGround
-	carry := append(g.carry[:0], p...)
-	for len(carry) > 0 {
-		used := g.step(&state, carry)
+	g.carry = append(g.carry, p...)
+	for len(g.carry) > 0 {
+		used := g.step(&g.state, g.carry)
 		if used == 0 {
-			break // wait for more bytes
+			break // the pending bytes want more of the stream
 		}
-		carry = carry[used:]
+		g.carry = g.carry[used:]
 	}
-	g.carry = append(g.carry[:0], carry...)
+	if len(g.carry) > vtMaxSequence {
+		// An unterminated sequence cannot hold the grid forever.
+		g.state = vtGround
+		g.carry = g.carry[:0]
+	}
 }
 
 // step consumes what the carry's head holds under one parser state,
@@ -189,75 +204,71 @@ func runeLenFor(b byte) int {
 	return 0
 }
 
-// stepControl consumes an escape, a CSI sequence, an OSC string, or a
-// charset byte from the carry, applying what it parses.
+// stepControl consumes an escape dispatch, a charset byte, an OSC
+// payload, or a CSI sequence from the carry's head, returning the bytes
+// it used. Zero means the sequence is unfinished and wants more of the
+// stream: the state and the carry wait for the next chunk.
 func (g *vtGrid) stepControl(state *vtState, carry []byte) int {
-	used := 0
-	for used < len(carry) {
-		b := carry[used]
-		used++
-		switch *state {
-		case vtEscape:
-			switch b {
-			case '[':
-				*state = vtCSI
-				return used
-			case ']':
-				*state = vtOSC
-				return used
-			case '(', ')':
-				*state = vtCharset
-				return used
-			case '7':
-				g.savedX, g.savedY = g.x, g.y
-				*state = vtGround
-				return used
-			case '8':
-				g.x, g.y = min(g.savedX, g.cols-1), min(g.savedY, g.rows-1)
-				*state = vtGround
-				return used
-			case 'D', 'E':
-				g.lineFeed(b == 'E')
-				*state = vtGround
-				return used
-			case 'M':
-				g.reverseLineFeed()
-				*state = vtGround
-				return used
-			case 'c':
-				g.reset()
-				*state = vtGround
-				return used
-			default:
-				*state = vtGround
-				return used
-			}
-		case vtCharset:
-			// One designator byte ends the sequence.
-			*state = vtGround
-			return used
-		case vtOSC:
-			if b == '\a' || (b == '\\' && used >= 2 && carry[used-2] == 0x1b) {
-				*state = vtGround
-				return used
-			}
-			// OSC payloads are skipped whole.
-		case vtCSI:
-			if b >= 0x40 && b <= 0x7e {
-				// The parameters are the bytes before the final byte in
-				// this carry; a sequence that spanned chunks left its
-				// earlier bytes behind with the state.
-				g.csi(byte(b), carry[:used-1])
-				*state = vtGround
-				return used
-			}
-			// Parameters and intermediates stay in the state.
-		default:
-			*state = vtGround
-			return used
+	switch *state {
+	case vtEscape:
+		b := carry[0]
+		*state = vtGround
+		switch b {
+		case '[':
+			*state = vtCSI
+		case ']':
+			*state = vtOSC
+		case '(', ')':
+			*state = vtCharset
+		case '7':
+			g.savedX, g.savedY = g.x, g.y
+		case '8':
+			g.x = min(g.savedX, g.cols-1)
+			g.y = min(g.savedY, g.rows-1)
+		case 'D', 'E':
+			g.lineFeed(b == 'E')
+		case 'M':
+			g.reverseLineFeed()
+		case 'c':
+			g.reset()
 		}
+		return 1
+	case vtCharset:
+		// One designator byte ends the sequence.
+		*state = vtGround
+		return 1
+	case vtOSC:
+		for i := 0; i < len(carry); i++ {
+			switch carry[i] {
+			case '\a':
+				*state = vtGround
+				return i + 1
+			case 0x1b:
+				if len(carry)-i < 2 {
+					return i // the ST needs its second byte
+				}
+				if carry[i+1] == '\\' {
+					*state = vtGround
+					return i + 2
+				}
+				// Another escape inside the payload: skip it.
+				i++
+			}
+		}
+		return 0 // the terminator has not arrived
+	case vtCSI:
+		for i := 0; i < len(carry); i++ {
+			if b := carry[i]; b >= 0x40 && b <= 0x7e {
+				g.csi(b, carry[:i])
+				*state = vtGround
+				return i + 1
+			}
+		}
+		return 0 // the final byte has not arrived
+	default:
+		*state = vtGround
+		return 1
 	}
-	return used
 }
 
 // csi applies one CSI sequence. The carry holds the whole sequence with

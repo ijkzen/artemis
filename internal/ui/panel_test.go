@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -161,4 +163,50 @@ func forgetFetchedFiles(d *Desktop) {
 	d.mu.Lock()
 	d.filesPanel = nil
 	d.mu.Unlock()
+}
+
+// The file tree consumes the listing's nextCursor: a directory wider than
+// one page shows its first page with a load-more affordance, and the
+// follow-up page appends the rest without refetching the first.
+func TestShellFilesTabPagesADirectory(t *testing.T) {
+	h := newDesktopHarness(t)
+	var page1, page2 strings.Builder
+	page1.WriteString(`{"items":[`)
+	for i := 0; i < 50; i++ {
+		if i > 0 {
+			page1.WriteString(",")
+		}
+		fmt.Fprintf(&page1, `{"name":"file-%03d.go","kind":"file","size":%d}`, i, i)
+	}
+	page1.WriteString(`],"nextCursor":"NQ"}`)
+	page2.WriteString(`{"items":[`)
+	for i := 50; i < 60; i++ {
+		if i > 50 {
+			page2.WriteString(",")
+		}
+		fmt.Fprintf(&page2, `{"name":"file-%03d.go","kind":"file","size":%d}`, i, i)
+	}
+	page2.WriteString(`]}`)
+	h.fake.setFilesPage("", "", page1.String())
+	h.fake.setFilesPage("", "NQ", page2.String())
+	forgetFetchedFiles(h.d)
+	tt := h.tt
+
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("file-000.go") },
+		"the listing's first page to show")
+	if !tt.HasText("More in root") {
+		t.Errorf("the wider-than-one-page directory lost its load-more affordance: %q", tt.Texts())
+	}
+	firstHits := h.fake.getHits("/api/v1/workspaces/" + wireWorkspace + "/files")
+	if err := tt.Click("More in root"); err != nil {
+		t.Fatalf("load the next page: %v", err)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("file-059.go") },
+		"the listing's last page to show")
+	if tt.HasText("More in root") {
+		t.Errorf("the exhausted directory still offers a page: %q", tt.Texts())
+	}
+	if got := h.fake.getHits("/api/v1/workspaces/" + wireWorkspace + "/files"); got != firstHits+1 {
+		t.Errorf("the follow-up page refetched the listing: %d then %d", firstHits, got)
+	}
 }
