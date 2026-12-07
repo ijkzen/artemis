@@ -54,3 +54,7 @@ modernc.org/mathutil v1.7.1 BSD-3-Clause
 modernc.org/memory v1.12.1 BSD-3-Clause
 modernc.org/sqlite v1.64.0 BSD-3-Clause
 mvdan.cc/sh/v3 v3.15.0 BSD-3-Clause
+github.com/coder/websocket v1.8.15 ISC
+github.com/pion/transport/v5 v5.1.5 MIT
+github.com/puzpuzpuz/xsync/v4 v4.5.0 Apache-2.0
+github.com/xtaci/smux v1.5.62 MIT
