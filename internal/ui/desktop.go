@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -51,6 +52,9 @@ type DesktopConfig struct {
 	Commands func() []SlashCommand
 	Agents   func() []AgentOption
 	Models   func() []ModelOption
+	// Secrets stores the servers' device tokens outside the registry. Nil
+	// uses the platform's credential store; tests inject a memory store.
+	Secrets clientcore.TokenStore
 	// ConfirmQuit asks the user before an exit that would interrupt work.
 	// Nil uses the app's dialog.
 	ConfirmQuit func() bool
@@ -109,6 +113,12 @@ type Desktop struct {
 	commands      map[string][]SlashCommand
 	commandsTried map[string]bool
 
+	// settingsNav is the Settings window's selected category, and addServer
+	// its add form: memory-only, the token never reaching disk except
+	// through the secret store.
+	settingsNav int
+	addServer   addServerForm
+
 	started bool
 	startMu sync.Mutex
 }
@@ -157,6 +167,8 @@ func (d *Desktop) Managed() *ManagedServer { return d.managed }
 // Start brings the shell's data plane up: the managed child (when
 // configured) and, once it or an existing instance is healthy, the core
 // attachment over loopback with the local token and the discovered pin.
+// The servers the user added — remote or manually started local ones —
+// attach from the registry, and the app reopens where the user was.
 func (d *Desktop) Start(ctx context.Context) error {
 	d.startMu.Lock()
 	if d.started {
@@ -166,16 +178,16 @@ func (d *Desktop) Start(ctx context.Context) error {
 	d.started = true
 	d.startMu.Unlock()
 
-	if d.cfg.Managed.Binary == "" {
-		return nil
+	if d.cfg.Managed.Binary != "" {
+		d.managed = NewManagedServer(d.cfg.Managed)
+		if err := d.managed.Start(ctx); err != nil {
+			return err
+		}
+		if err := d.attachManaged(); err != nil {
+			return err
+		}
 	}
-	d.managed = NewManagedServer(d.cfg.Managed)
-	if err := d.managed.Start(ctx); err != nil {
-		return err
-	}
-	if err := d.attachManaged(); err != nil {
-		return err
-	}
+	d.attachRegistry()
 	d.restoreNavigation()
 	return nil
 }
@@ -241,6 +253,142 @@ func (d *Desktop) managedToken() (string, error) {
 		return "", errors.New("ui: the managed server's local token file is empty")
 	}
 	return token, nil
+}
+
+// platformSecrets keeps device tokens in the platform's credential store
+// (GLOSSARY: Device token — the client stores the value in the platform
+// secret store; the registry never carries it). Where there is no store,
+// reads and writes fail and the server must be paired again.
+type platformSecrets struct{}
+
+func (platformSecrets) Get(serverID string) (string, bool) {
+	token, err := mygo.Secrets.Get(deviceSecretKey(serverID))
+	if err != nil {
+		return "", false
+	}
+	return string(token), true
+}
+
+func (platformSecrets) Put(serverID, token string) error {
+	return mygo.Secrets.Set(deviceSecretKey(serverID), []byte(token))
+}
+
+func (platformSecrets) Delete(serverID string) error {
+	return mygo.Secrets.Delete(deviceSecretKey(serverID))
+}
+
+// deviceSecretKey names one server's token in the store.
+func deviceSecretKey(serverID string) string {
+	return "artemis-server-" + serverID
+}
+
+// secrets returns the device-token store: the injected one, or the
+// platform's credential store.
+func (d *Desktop) secrets() clientcore.TokenStore {
+	if d.cfg.Secrets != nil {
+		return d.cfg.Secrets
+	}
+	return platformSecrets{}
+}
+
+// attachRegistry attaches every server the registry carries — a remote
+// server or a manually started local one the user added, each over its
+// pinned direct link with its device token. A server that fails to attach
+// stays in the registry; its connection's own state machine reports the
+// reason in the rail.
+func (d *Desktop) attachRegistry() {
+	for _, entry := range d.registry.Servers() {
+		if _, err := d.core.Server(entry.ID); err == nil {
+			continue // already attached this launch
+		}
+		if _, err := d.attachEntry(entry); err != nil {
+			log.Printf("ui: attach %s: %v", entry.Name, err)
+			continue
+		}
+		d.setServerName(entry.ID, entry.Name)
+	}
+}
+
+// attachEntry wires one registry entry into the core: pinned TLS, the
+// entry's device token from the secret store, and the link kind it was
+// paired with.
+func (d *Desktop) attachEntry(entry clientcore.ServerEntry) (*clientcore.ServerCore, error) {
+	pin, err := clientcore.ParsePin(entry.Pin)
+	if err != nil {
+		return nil, err
+	}
+	cfg := clientkit.ConnectionConfig{
+		Endpoint:  entry.Endpoint,
+		Pin:       pin,
+		Tokens:    clientcore.TokenSourceFor(d.secrets(), entry.ID),
+		Link:      entry.Link,
+		UserAgent: "artemis-desktop/" + version.Version,
+	}
+	server, err := d.core.Attach(entry.ID, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := server.Connection().Connect(); err != nil {
+		d.core.Detach(entry.ID)
+		return nil, err
+	}
+	return server, nil
+}
+
+// AddServerSpec is one server the user adds: a named direct link to an
+// endpoint, pinned to its certificate fingerprint, authorized by a device
+// token. The pairing flow that issues the token is the settings ticket's
+// scope; the pasted form is how the shell attaches to an existing server
+// meanwhile.
+type AddServerSpec struct {
+	// Name is the user-visible label.
+	Name string
+	// Endpoint is the server's HTTPS base URL.
+	Endpoint string
+	// Pin is the canonical `sha256:…` certificate fingerprint. The
+	// connection refuses a direct link without one.
+	Pin string
+	// Token is the device token the server issued the client.
+	Token string
+}
+
+// AddServer adds a server to the registry and attaches to it. The entry's
+// stable ID is the pin: the server's identity, kept when the endpoint
+// changes. Adding an attached server again replaces its entry and
+// reattaches it.
+func (d *Desktop) AddServer(spec AddServerSpec) (string, error) {
+	if spec.Token == "" {
+		return "", errors.New("ui: a device token is required")
+	}
+	if _, err := clientcore.ParsePin(spec.Pin); err != nil {
+		return "", fmt.Errorf("ui: %w", err)
+	}
+	// ParsePin is strict about the canonical form, so the pin is the
+	// canonical fingerprint the registry keys on.
+	fingerprint := spec.Pin
+	if err := d.registry.Put(clientcore.ServerEntry{
+		ID:       fingerprint,
+		Name:     spec.Name,
+		Endpoint: spec.Endpoint,
+		Pin:      fingerprint,
+		Link:     clientcore.LinkDirect,
+	}); err != nil {
+		return "", err
+	}
+	if err := d.secrets().Put(fingerprint, spec.Token); err != nil {
+		return "", fmt.Errorf("ui: store the device token: %w", err)
+	}
+	if _, err := d.core.Server(fingerprint); err == nil {
+		d.core.Detach(fingerprint)
+	}
+	if _, err := d.attachEntry(clientcore.ServerEntry{
+		ID: fingerprint, Name: spec.Name, Endpoint: spec.Endpoint,
+		Pin: fingerprint, Link: clientcore.LinkDirect,
+	}); err != nil {
+		return "", err
+	}
+	d.setServerName(fingerprint, spec.Name)
+	return fingerprint, nil
 }
 
 // restoreNavigation reopens where the user was: the saved server and

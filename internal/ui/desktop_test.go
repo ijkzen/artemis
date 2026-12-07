@@ -2,9 +2,11 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +23,38 @@ type desktopHarness struct {
 	tt   *ui.Tester
 
 	setConfirm func(bool)
+	secrets    *memorySecrets
+}
+
+// memorySecrets is the tests' in-memory device-token store.
+type memorySecrets struct {
+	mu     sync.Mutex
+	tokens map[string]string
+}
+
+func newMemorySecrets() *memorySecrets {
+	return &memorySecrets{tokens: map[string]string{}}
+}
+
+func (s *memorySecrets) Get(serverID string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	token, ok := s.tokens[serverID]
+	return token, ok
+}
+
+func (s *memorySecrets) Put(serverID, token string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tokens[serverID] = token
+	return nil
+}
+
+func (s *memorySecrets) Delete(serverID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.tokens, serverID)
+	return nil
 }
 
 // wireConnection is the shell's connection configuration for the wire fake.
@@ -69,13 +103,14 @@ func newDesktopHarnessFull(t *testing.T, syncBody, permissions, summaries string
 	if summaries != "" {
 		fake.setSummaries(summaries)
 	}
-	h := &desktopHarness{fake: fake}
+	h := &desktopHarness{fake: fake, secrets: newMemorySecrets()}
 
 	var confirm bool
 	h.setConfirm = func(on bool) { confirm = on }
 	d, err := NewDesktop(DesktopConfig{
 		RegistryPath:  t.TempDir() + "/registry.json",
 		SaveStatePath: t.TempDir() + "/savestate.json",
+		Secrets:       h.secrets,
 		ConfirmQuit:   func() bool { return confirm },
 	})
 	if err != nil {
@@ -688,6 +723,164 @@ func TestShellSlashMenuListsServerCommands(t *testing.T) {
 	tt.Frame()
 	if h.d.composer.draft != "/review " {
 		t.Fatalf("draft = %q, want the command filled in", h.d.composer.draft)
+	}
+}
+
+// readRegistryMaybe reads the registry file's entries, nil when the file
+// does not exist yet.
+func readRegistryMaybe(t *testing.T, path string) []clientcore.ServerEntry {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		t.Fatalf("read registry: %v", err)
+	}
+	var file struct {
+		Version int                      `json:"version"`
+		Servers []clientcore.ServerEntry `json:"servers"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse registry: %v", err)
+	}
+	return file.Servers
+}
+
+// The desktop can attach to a server the user names: the registry entry is
+// durable, the token lives in the secret store alone, and the core
+// attaches over the pinned direct link.
+func TestShellAddRemoteServer(t *testing.T) {
+	h := newDesktopHarness(t)
+	pin := "sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021"
+	serverID, err := h.d.AddServer(AddServerSpec{
+		Name:     "Remote box",
+		Endpoint: "https://remote.example.com",
+		Pin:      pin,
+		Token:    "dev_token_1",
+	})
+	if err != nil {
+		t.Fatalf("AddServer: %v", err)
+	}
+	if serverID != pin {
+		t.Fatalf("server ID = %q, want the pin", serverID)
+	}
+
+	entries := readRegistryMaybe(t, h.d.cfg.RegistryPath)
+	if len(entries) != 1 || entries[0].ID != pin || entries[0].Name != "Remote box" ||
+		entries[0].Endpoint != "https://remote.example.com" || entries[0].Link != clientcore.LinkDirect {
+		t.Fatalf("registry = %+v, want the direct entry", entries)
+	}
+	if token, ok := h.secrets.Get(pin); !ok || token != "dev_token_1" {
+		t.Fatalf("secret store = %q/%v, want the device token", token, ok)
+	}
+	if _, err := h.d.Core().Server(serverID); err != nil {
+		t.Fatalf("the core never attached the added server: %v", err)
+	}
+
+	// The added server reaches the rail by its name.
+	h.tt.Frame()
+	if !h.tt.HasText("Server Remote box") {
+		t.Errorf("the rail never showed the added server: %q", h.tt.Texts())
+	}
+}
+
+// A fresh launch attaches the registry's servers, so a user-added server
+// comes back with the app.
+func TestShellStartAttachesTheRegistry(t *testing.T) {
+	registryPath := t.TempDir() + "/registry.json"
+	saveStatePath := t.TempDir() + "/savestate.json"
+	pin := "sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021"
+	d, err := NewDesktop(DesktopConfig{
+		RegistryPath:  registryPath,
+		SaveStatePath: saveStatePath,
+		Secrets:       newMemorySecrets(),
+	})
+	if err != nil {
+		t.Fatalf("NewDesktop: %v", err)
+	}
+	if _, err := d.AddServer(AddServerSpec{
+		Name: "Remote box", Endpoint: "https://remote.example.com", Pin: pin, Token: "dev_token_1",
+	}); err != nil {
+		t.Fatalf("AddServer: %v", err)
+	}
+	t.Cleanup(func() {
+		d.mu.Lock()
+		d.quitting = true
+		d.mu.Unlock()
+		_ = d.Core().Close()
+	})
+
+	fresh, err := NewDesktop(DesktopConfig{
+		RegistryPath:  registryPath,
+		SaveStatePath: saveStatePath,
+		Secrets:       newMemorySecrets(),
+	})
+	if err != nil {
+		t.Fatalf("NewDesktop(fresh): %v", err)
+	}
+	if err := fresh.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		fresh.mu.Lock()
+		fresh.quitting = true
+		fresh.mu.Unlock()
+		_ = fresh.Core().Close()
+	})
+	if _, err := fresh.Core().Server(pin); err != nil {
+		t.Fatalf("the fresh launch never attached the registry's server: %v", err)
+	}
+	if name := fresh.serverDisplayName(pin); name != "Remote box" {
+		t.Errorf("rail name = %q, want Remote box", name)
+	}
+}
+
+// The Settings window's Servers page lists the registry and adds a server
+// through the form: the entry is durable and the token reaches the secret
+// store alone.
+func TestShellSettingsServersAddsAServer(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := ui.NewTester(func(c *ui.Context) { h.d.settingsView(c) }, 720, 480)
+	tt.Frame()
+
+	if err := tt.Click("Servers"); err != nil {
+		t.Fatalf("the Servers category is not clickable: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Add a server") {
+		t.Fatalf("the Servers page never showed its add form: %q", tt.Texts())
+	}
+	if add, ok := tt.AccessByRole(ui.RoleButton, "Add server"); !ok || !add.Disabled {
+		t.Errorf("an incomplete form's Add is not disabled: %+v (found %v)", add, ok)
+	}
+	for _, field := range []struct{ label, value string }{
+		{"Name", "Remote box"},
+		{"Endpoint", "https://remote.example.com"},
+		{"Certificate fingerprint", "sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021"},
+		{"Device token", "dev_token_1"},
+	} {
+		if err := tt.Click(field.label); err != nil {
+			t.Fatalf("focus %s: %v", field.label, err)
+		}
+		tt.Type(field.value)
+	}
+	tt.Frame()
+	if err := tt.Click("Add server"); err != nil {
+		t.Fatalf("the completed form's Add is not clickable: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if entries := readRegistryMaybe(t, h.d.cfg.RegistryPath); len(entries) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the form never added the server")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if token, ok := h.secrets.Get("sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021"); !ok || token != "dev_token_1" {
+		t.Errorf("secret store = %q/%v, want the device token", token, ok)
 	}
 }
 
