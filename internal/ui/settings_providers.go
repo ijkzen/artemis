@@ -240,6 +240,16 @@ func (d *Desktop) providerEditor(c *ui.Context, server *clientcore.ServerCore, i
 		}
 		return
 	}
+	// A stored credential clears the field, and the view applies it before
+	// the input binds: the worker never touches the form.
+	d.mu.Lock()
+	if d.providerCredReset {
+		d.providerCredReset = false
+		if doc.form != nil {
+			doc.form.credential = ""
+		}
+	}
+	d.mu.Unlock()
 	if doc.source == "project" {
 		settingsNote(c, "settings.providers.errManaged", nil)
 	}
@@ -391,16 +401,14 @@ func (d *Desktop) deleteProvider(server *clientcore.ServerCore, id, baseRevision
 }
 
 // storeProviderCredential writes the credential value through the
-// write-only endpoint. It runs off the UI thread.
+// write-only endpoint. It runs off the UI thread; the form's cleared field
+// is applied by the view, which owns it.
 func (d *Desktop) storeProviderCredential(server *clientcore.ServerCore, id, value string) {
 	go func() {
 		err := server.Connection().StoreProviderCredential(context.Background(), id, value)
 		d.onMain(func() {
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			if d.providerDoc != nil && d.providerDoc.form != nil {
-				d.providerDoc.form.credential = ""
-			}
 			if err != nil {
 				d.providersErr = err.Error()
 				d.providersNote = ""
@@ -408,6 +416,7 @@ func (d *Desktop) storeProviderCredential(server *clientcore.ServerCore, id, val
 			}
 			d.providersErr = ""
 			d.providersNote = msgNow("settings.providers.stored", nil)
+			d.providerCredReset = true
 		})
 	}()
 }

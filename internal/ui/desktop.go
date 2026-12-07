@@ -207,6 +207,10 @@ type Desktop struct {
 	openProvider   string
 	providerDoc    *providerDocState
 
+	// providerCredReset is the mark a stored credential leaves for the
+	// view, which clears the credential field before it binds.
+	providerCredReset bool
+
 	// data pages: the config resolution, the saved rules, and the MCP
 	// servers, each fetched once per server or workspace.
 	configDoc         *configViewState
@@ -713,7 +717,9 @@ func (d *Desktop) RemoveServer(serverID string) {
 	}()
 }
 
-// finishRemoveServer is the removal's UI half. It runs on the main thread.
+// finishRemoveServer is the removal's UI half. It runs on the main thread,
+// and nothing in it waits on the file system: the navigation's save-state
+// write goes to a worker like every other write in this path.
 func (d *Desktop) finishRemoveServer(serverID string) {
 	d.mu.Lock()
 	if d.activeServerID == serverID {
@@ -726,7 +732,7 @@ func (d *Desktop) finishRemoveServer(serverID string) {
 	d.clearSheet()
 	d.clearPanel()
 	d.clearTerminals()
-	d.saveNavigation()
+	go d.saveNavigation()
 }
 
 // managedSnapshot copies the managed child's identity for the settings

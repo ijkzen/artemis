@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -88,6 +89,19 @@ func TestRemoveServerDropsTheEntryAndTheToken(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the removal never finished: entries %d, active %q, token %v", entries, active, hasToken)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The removal's save-state write runs off the main thread too: the file
+	// stops naming the removed server once it lands.
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		state := readSaveState(t, d.cfg.SaveStatePath)
+		if !strings.Contains(state, serverID) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the save state still names the removed server: %s", state)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
