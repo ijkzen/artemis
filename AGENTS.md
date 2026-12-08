@@ -15,3 +15,7 @@ Default five roles: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-
 ### Domain docs
 
 Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### UI/UX
+
+Any client UI change must follow `docs/design/ui-ux-spec.md`: read it before editing `internal/ui` or `internal/mobileui`, and run its review checklist (with screenshots) before submitting.
