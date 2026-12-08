@@ -633,6 +633,11 @@ func TestJobsPageOpensOutput(t *testing.T) {
 			`"workdir":"/repo","shell":"/bin/zsh","status":"running","started":5,"outputBytes":3,`+
 			`"truncated":false,"timedOut":false,"output":"job output ready"}`)
 	h.tt.Frame()
+	// The jobs page is a secondary destination: the session menu carries it.
+	if err := h.tt.Click("Session actions"); err != nil {
+		t.Fatalf("open the session menu: %v", err)
+	}
+	h.tt.Frame()
 	if err := h.tt.Click("Open the jobs page"); err != nil {
 		t.Fatalf("open jobs: %v", err)
 	}

@@ -150,31 +150,51 @@ func containsRow(ids []string, id string) (int, bool) {
 func (tr *transcript) view(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Grow(1).Fill().Children(func() {
-		if tr.more && tr.earlier != nil {
-			ui.Row(c).Justify(ui.Center).Padding(4, 8).Children(func() {
-				if ui.Button(c, "Load earlier").Clicked() {
-					tr.loadEarlier()
-				}
-			})
-		}
-		tr.list.Key = func(i int) any { return tr.rows[i].ID }
-		ui.List(c, &tr.list, len(tr.rows), func(i int) {
-			tr.row(c, tr.rows[i])
-		}).Grow(1).Gap(16).Padding(12, 24).Children(func() {
-			if len(tr.rows) == 0 {
-				ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Text(c, "No messages yet").Bold()
-					ui.Text(c, "Describe the task below. Artemis will show its work here.").TextColor(t.TextMuted).FontSize(12)
+			if tr.more && tr.earlier != nil {
+				ui.Row(c).Justify(ui.Center).Padding(4, 8).Children(func() {
+					if ui.Button(c, msg(c, "transcript.loadEarlier", nil)).Clicked() {
+						tr.loadEarlier()
+					}
 				})
 			}
+		tr.list.Key = func(i int) any { return tr.rows[i].ID }
+		ui.List(c, &tr.list, len(tr.rows), func(i int) {
+			// The reading column is bounded and centered: the window's extra
+			// width belongs to the side panels, never to the prose.
+			ui.Column(c).MaxWidth(820).AlignSelf(ui.Center).FillWidth().Children(func() {
+				tr.row(c, tr.rows[i])
+			})
+		}).Grow(1).Gap(20).Padding(16, 24).Children(func() {
+				if len(tr.rows) == 0 {
+					ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Text(c, msg(c, "transcript.empty.title", nil)).Bold()
+						ui.Text(c, msg(c, "transcript.empty.hint", nil)).TextColor(t.TextMuted).FontSize(12)
+					})
+				}
 		})
 		if !tr.list.AtEnd() {
-			ui.Row(c).Justify(ui.Center).Padding(2, 0).Children(func() {
-				if ui.Button(c, "Jump to latest").Clicked() {
-					tr.list.ScrollToEnd()
-				}
-			})
+				ui.Row(c).Justify(ui.Center).Padding(2, 0).Children(func() {
+					if ui.Button(c, msg(c, "transcript.jumpLatest", nil)).Clicked() {
+						tr.list.ScrollToEnd()
+					}
+				})
 		}
+	})
+}
+
+// toolBlock is one section of an opened tool card: a caption with a copy
+// action and a bounded, scrollable body. The bound keeps a 2000-line result
+// from owning the window; the scroll keeps all of it reachable.
+func (tr *transcript) toolBlock(c *ui.Context, title, copyLabel, body string, height float32, t *ui.Theme) {
+	ui.Row(c).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, title).TextColor(t.TextMuted).FontSize(11)
+		ui.Spacer(c)
+		if ui.Button(c, msg(c, "transcript.copy", nil)).Label(copyLabel).Clicked() {
+			c.WriteClipboard(body)
+		}
+	})
+	ui.Scroll(c).MaxHeight(height).Padding(8, 10).Background(t.Background).Radius(6).Children(func() {
+		ui.Text(c, body).Font("monospace").FontSize(12).Selectable()
 	})
 }
 
@@ -186,10 +206,10 @@ func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
 		ui.Row(c).Children(func() {
 			ui.Spacer(c)
 			ui.Column(c).MaxWidth(640).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Justify(ui.End).Children(func() {
-					ui.Text(c, r.Label).TextColor(t.TextMuted).FontSize(11)
-				})
-				ui.Text(c, r.Text).Selectable().Padding(8, 12).Radius(12).
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Justify(ui.End).Children(func() {
+						ui.Text(c, msg(c, "transcript.you", nil)).TextColor(t.TextMuted).FontSize(11)
+					})
+				ui.Text(c, r.Text).Selectable().Padding(8, 12).Radius(8).
 					Background(t.Surface).MaxWidth(640)
 			})
 		})
@@ -198,9 +218,9 @@ func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icons.Bot)
 				ui.Text(c, r.Label).TextColor(t.TextMuted).FontSize(11)
-				if r.Streaming {
-					ui.Text(c, "Working…").TextColor(t.Accent).FontSize(11)
-				}
+					if r.Streaming {
+						ui.Text(c, msg(c, "transcript.working", nil)).TextColor(t.Accent).FontSize(11)
+					}
 			})
 			if r.Streaming {
 				markdown.Stream(c, r.Text, &tr.md)
@@ -210,7 +230,7 @@ func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
 		})
 	case TranscriptReasoning:
 		ui.Column(c).MaxWidth(800).Children(func() {
-			ui.Collapsible(c, "Reasoning", tr.openState("rsn:"+r.ID), func() {
+			ui.Collapsible(c, msg(c, "transcript.reasoning", nil), tr.openState("rsn:"+r.ID), func() {
 				if r.Text != "" {
 					markdown.View(c, r.Text, &tr.md)
 				}
@@ -222,23 +242,32 @@ func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
 			return
 		}
 		ui.Column(c).MaxWidth(800).Children(func() {
-			ui.Collapsible(c, card.Headline(), tr.openState("card:"+r.ID), func() {
-				ui.Column(c).Gap(6).Children(func() {
+			ui.Collapsible(c, card.Headline(c), tr.openState("card:"+r.ID), func() {
+				ui.Column(c).Gap(8).Padding(0, 4).Children(func() {
 					if card.Error != "" {
-						ui.Text(c, card.Error).TextColor(t.Danger)
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, icons.Close).FontSize(12).TextColor(t.Danger)
+							ui.Text(c, card.Error).TextColor(t.Danger)
+						})
 					}
 					if card.Input != "" {
-						ui.Text(c, card.Input).Font("monospace").FontSize(12).Selectable()
+						tr.toolBlock(c, msg(c, "transcript.input", nil),
+							msg(c, "transcript.copyInput", nil), card.Input, 240, t)
 					}
 					if card.Output != "" {
-						ui.Text(c, card.Output).Selectable()
+						tr.toolBlock(c, msg(c, "transcript.output", nil),
+							msg(c, "transcript.copyOutput", nil), card.Output, 320, t)
 					}
 				})
 			})
 		})
 	default:
+		text := r.Text
+		if r.Key != "" {
+			text = msg(c, r.Key, nil)
+		}
 		ui.Row(c).Justify(ui.Center).Children(func() {
-			ui.Text(c, r.Text).TextColor(t.TextMuted).FontSize(12)
+			ui.Text(c, text).TextColor(t.TextMuted).FontSize(12)
 		})
 	}
 }

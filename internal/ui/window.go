@@ -240,11 +240,11 @@ func (d *Desktop) staleSession() bool {
 func (d *Desktop) staleNotice(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c.Key("stale-notice")).Grow(1).FillWidth().Justify(ui.Center).AlignItems(ui.Center).
-		Padding(16, 12).Role(ui.RoleAlert).Label("Session history out of sync").
+		Padding(16, 12).Role(ui.RoleAlert).Label(msg(c, "shell.stale.title", nil)).
 		Children(func() {
 			ui.Column(c).MaxWidth(560).Gap(8).Children(func() {
-				ui.Text(c, "This session's history is out of sync").TextColor(t.Danger).Bold()
-				ui.Text(c, "A durable event arrived that this build cannot interpret, so the conversation is withheld: what it shows could no longer be trusted to be complete. A fresh sync of the session restores it.").
+				ui.Text(c, msg(c, "shell.stale.title", nil)).TextColor(t.Danger).Bold()
+				ui.Text(c, msg(c, "shell.stale.body", nil)).
 					TextColor(t.TextMuted)
 			})
 		})
@@ -256,7 +256,7 @@ func (d *Desktop) rail(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c.Key("rail")).Width(railWidth).FillHeight().Gap(10).Padding(10, 8).
 		AlignItems(ui.Center).
-		Label("Server rail").
+		Label(msg(c, "shell.rail.label", nil)).
 		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
 		Children(func() {
 			for _, serverID := range d.core.Servers() {
@@ -267,7 +267,8 @@ func (d *Desktop) rail(c *ui.Context) {
 					continue
 				}
 				ui.Column(c.Key("rail-" + serverID)).Gap(2).AlignItems(ui.Center).Children(func() {
-					button := ui.Button(c, "").Label("Server " + d.serverDisplayName(serverID)).
+					button := ui.Button(c, "").Label(msg(c, "shell.rail.server",
+						map[string]any{"name": d.serverDisplayName(serverID)})).
 						Children(func() { ui.Icon(c, icons.Server) })
 					if active {
 						button.Background(t.Accent)
@@ -280,7 +281,7 @@ func (d *Desktop) rail(c *ui.Context) {
 				})
 			}
 			ui.Spacer(c)
-			if ui.Button(c, "").Label("Settings").Children(func() {
+			if ui.Button(c, "").Label(msg(c, "shell.rail.settings", nil)).Children(func() {
 				ui.Icon(c, icons.Settings)
 			}).Clicked() {
 				d.openSettings()
@@ -348,7 +349,7 @@ func stateDotColor(t *ui.Theme, state clientkit.State) ui.Color {
 func (d *Desktop) sidebar(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c.Key("sidebar")).Width(sidebarWidth).FillHeight().Padding(12, 12).Gap(8).
-		Label("Sessions sidebar").
+		Label(msg(c, "shell.sidebar.label", nil)).
 		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
 		Children(func() {
 			server, _, ok := d.activeServer()
@@ -356,14 +357,14 @@ func (d *Desktop) sidebar(c *ui.Context) {
 				ui.Text(c, "Artemis").Bold()
 				ui.Spacer(c)
 			})
-			if ui.Button(c.Key("add-workspace"), "Add project").Justify(ui.Start).Clicked() {
+			if ui.Button(c.Key("add-workspace"), msg(c, "shell.addProject", nil)).Justify(ui.Start).Clicked() {
 				d.quickAddWorkspace()
 			}
-			ui.TextInput(c.Key("session-filter"), &d.filter).Placeholder("Search sessions").
-				Label("Filter sessions")
+			ui.TextInput(c.Key("session-filter"), &d.filter).Placeholder(msg(c, "shell.searchSessions", nil)).
+				Label(msg(c, "shell.filterSessions", nil))
 			ui.Column(c).Grow(1).Gap(10).Children(func() {
 				if !ok {
-					ui.Text(c, "No server attached").TextColor(t.TextMuted)
+					ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
 					return
 				}
 				// Workspace groups in the server's order; each group lists
@@ -371,8 +372,8 @@ func (d *Desktop) sidebar(c *ui.Context) {
 				workspaces := server.Workspaces()
 				if len(workspaces) == 0 {
 					ui.Column(c).Gap(4).Padding(10, 0).Children(func() {
-						ui.Text(c, "No projects yet").Bold()
-						ui.Text(c, "Add a project folder to start your first session.").TextColor(t.TextMuted).FontSize(12)
+						ui.Text(c, msg(c, "shell.noProjects", nil)).Bold()
+						ui.Text(c, msg(c, "shell.noProjects.hint", nil)).TextColor(t.TextMuted).FontSize(12)
 					})
 				}
 				rows := make([]groupSession, 0, len(server.Summaries()))
@@ -405,7 +406,8 @@ func (d *Desktop) sidebar(c *ui.Context) {
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, workspace.Name).Bold().FontSize(12)
 							ui.Spacer(c)
-							if ui.Button(c, "New").Label("New session in " + workspace.Name).Clicked() {
+							if ui.Button(c, msg(c, "shell.newSession", nil)).Label(msg(c, "shell.newSessionIn",
+								map[string]any{"workspace": workspace.Name})).Clicked() {
 								d.createSession(string(workspace.ID))
 							}
 						})
@@ -502,7 +504,7 @@ func (d *Desktop) sessionRow(c *ui.Context, session groupSession, depth int) {
 	d.mu.Unlock()
 	label := session.Title
 	if label == "" {
-		label = "Untitled session"
+		label = msg(c, "shell.untitled", nil)
 	}
 	for n := 0; n < depth; n++ {
 		label = "  ↳ " + label
@@ -515,11 +517,14 @@ func (d *Desktop) sessionRow(c *ui.Context, session groupSession, depth int) {
 		if button.Clicked() {
 			d.selectSession(session.ID)
 		}
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Width(6).Height(6).Radius(3).
-				Background(sessionDotColor(t, session.Status))
-			ui.Text(c, session.Status).TextColor(t.TextMuted).FontSize(11)
-		})
+			statusText := sessionStatusText(c, session.Status)
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Role(ui.RoleStatus).Label(statusText).Children(func() {
+				ui.Box(c).Width(6).Height(6).Radius(3).
+					Background(sessionDotColor(t, session.Status))
+				if session.Status != "idle" {
+					ui.Text(c, statusText).TextColor(t.TextMuted).FontSize(11)
+				}
+			})
 	})
 }
 
@@ -545,6 +550,28 @@ func sessionDotColor(t *ui.Theme, status string) ui.Color {
 	return t.TextMuted
 }
 
+// sessionTitle is a session's display title, or the untitled placeholder in
+// the user's language.
+func sessionTitle(c *ui.Context, title string) string {
+	if trimmed := strings.TrimSpace(title); trimmed != "" {
+		return trimmed
+	}
+	return msg(c, "shell.untitled", nil)
+}
+
+// sessionStatusText is a session's status in the user's words. The row
+// shows it only when it is not idle: a dot carries the resting state, and a
+// line that says "idle" on every row is noise.
+func sessionStatusText(c *ui.Context, status string) string {
+	switch status {
+	case "busy":
+		return msg(c, "shell.status.running", nil)
+	case "idle":
+		return msg(c, "shell.status.idle", nil)
+	}
+	return status
+}
+
 func (d *Desktop) sessionEmptyState(c *ui.Context) {
 	t := c.Theme()
 	d.mu.Lock()
@@ -553,15 +580,15 @@ func (d *Desktop) sessionEmptyState(c *ui.Context) {
 	ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Padding(24, 24).Children(func() {
 		ui.Column(c).MaxWidth(560).Gap(12).AlignItems(ui.Center).Children(func() {
 			if opening {
-				ui.Text(c, "Opening session…").Bold().FontSize(20)
-				ui.Text(c, "Artemis is synchronizing the session.").TextColor(t.TextMuted)
+				ui.Text(c, msg(c, "shell.opening", nil)).Bold().FontSize(20)
+				ui.Text(c, msg(c, "shell.opening.hint", nil)).TextColor(t.TextMuted)
 				return
 			}
 			server, _, ok := d.activeServer()
 			if !ok {
-				ui.Text(c, "Connect Artemis to a server").Bold().FontSize(20)
-				ui.Text(c, "Add a server before creating an agent session.").TextColor(t.TextMuted)
-				if ui.PrimaryButton(c, "Add server").Clicked() {
+				ui.Text(c, msg(c, "shell.connect", nil)).Bold().FontSize(20)
+				ui.Text(c, msg(c, "shell.connect.hint", nil)).TextColor(t.TextMuted)
+				if ui.PrimaryButton(c, msg(c, "shell.addServer", nil)).Clicked() {
 					d.mu.Lock()
 					d.settingsNav = 2
 					d.mu.Unlock()
@@ -571,20 +598,21 @@ func (d *Desktop) sessionEmptyState(c *ui.Context) {
 			}
 			workspaces := server.Workspaces()
 			if len(workspaces) == 0 {
-				ui.Text(c, "Choose where Artemis works").Bold().FontSize(20)
-				ui.Text(c, "Register a project folder to create sessions, review changes, and run terminals.").
+				ui.Text(c, msg(c, "shell.chooseWhere", nil)).Bold().FontSize(20)
+				ui.Text(c, msg(c, "shell.chooseWhere.hint", nil)).
 					TextColor(t.TextMuted).Justify(ui.Center)
-				if ui.PrimaryButton(c, "Add project").Clicked() {
+				if ui.PrimaryButton(c, msg(c, "shell.addProject", nil)).Clicked() {
 					d.quickAddWorkspace()
 				}
 				return
 			}
-			ui.Text(c, "Start a new agent session").Bold().FontSize(20)
-			ui.Text(c, "Choose a workspace. Each session keeps its own conversation and work.").
+			ui.Text(c, msg(c, "shell.startSession", nil)).Bold().FontSize(20)
+			ui.Text(c, msg(c, "shell.startSession.hint", nil)).
 				TextColor(t.TextMuted)
 			for _, workspace := range workspaces {
 				workspace := workspace
-				if ui.Button(c.Key("empty-new-session-"+string(workspace.ID)), "New session in "+workspace.Name).
+				if ui.Button(c.Key("empty-new-session-"+string(workspace.ID)), msg(c, "shell.newSessionIn",
+					map[string]any{"workspace": workspace.Name})).
 					Justify(ui.Start).Clicked() {
 					d.createSession(string(workspace.ID))
 				}
@@ -598,23 +626,23 @@ func (d *Desktop) sessionEmptyState(c *ui.Context) {
 func (d *Desktop) header(c *ui.Context) {
 	t := c.Theme()
 	server, proj, open := d.activeSession()
-	title := "Agent workspace"
+	title := msg(c, "shell.header.fallback", nil)
 	workspace := ""
 	status := ""
 	if open {
-		title = SessionTitle(&proj)
+		title = sessionTitle(c, proj.Session.Title)
 		for _, item := range server.Workspaces() {
 			if item.ID == proj.Session.WorkspaceID {
 				workspace = item.Name
 				break
 			}
 		}
-		status = "Idle"
+		status = msg(c, "shell.status.idle", nil)
 		if proj.Execution != nil && string(proj.Execution.Status) == "running" {
-			status = "Running"
+			status = msg(c, "shell.status.running", nil)
 		}
 	}
-	ui.Row(c.Key("header")).Height(58).Padding(0, 18).Gap(10).AlignItems(ui.Center).
+	ui.Row(c.Key("header")).Height(56).Padding(0, 18).Gap(10).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
 		Children(func() {
 			ui.Column(c).Gap(1).Children(func() {
@@ -625,21 +653,23 @@ func (d *Desktop) header(c *ui.Context) {
 			})
 			if status != "" {
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(3, 8).Background(t.Surface).Radius(9).
-					Role(ui.RoleStatus).Label("Session " + status).Children(func() {
+					Role(ui.RoleStatus).Label(msg(c, "shell.sessionStatus",
+						map[string]any{"status": status})).Children(func() {
 					ui.Box(c).Width(6).Height(6).Radius(3).Background(sessionDotColor(t, string(proj.Session.Status)))
 					ui.Text(c, status).FontSize(11).TextColor(t.TextMuted)
 				})
 			}
 			ui.Spacer(c)
 			if open {
-				if ui.Button(c.Key("review-changes"), "Review changes").Clicked() {
+				if ui.Button(c.Key("review-changes"), msg(c, "shell.reviewChanges", nil)).Clicked() {
 					d.rightOpen = true
 					d.rightTab = 1
 				}
-				if ui.Button(c.Key("terminal-toggle"), "Terminal").Label("Toggle terminal").Clicked() {
+				if ui.Button(c.Key("terminal-toggle"), msg(c, "shell.terminal", nil)).
+					Label(msg(c, "shell.toggleTerminal", nil)).Clicked() {
 					d.terminalOpen = !d.terminalOpen
 				}
-				if ui.Button(c, "").Label("Toggle context panel").Children(func() {
+				if ui.Button(c, "").Label(msg(c, "shell.togglePanel", nil)).Children(func() {
 					ui.Icon(c, icons.PanelRight)
 				}).Clicked() {
 					d.rightOpen = !d.rightOpen
@@ -667,7 +697,7 @@ func (d *Desktop) sheetNoticeView(c *ui.Context) {
 		pill.Children(func() {
 			ui.Icon(c, icons.Bell).FontSize(14)
 			ui.Text(c, notice).FontSize(12)
-			if ui.Button(c, "").Label("Dismiss the notice").Children(func() {
+				if ui.Button(c, "").Label(msg(c, "shell.dismissNotice", nil)).Children(func() {
 				ui.Icon(c, icons.Close).FontSize(12)
 			}).Clicked() {
 				d.mu.Lock()
@@ -693,35 +723,26 @@ func (d *Desktop) pendingChip(c *ui.Context) {
 	var text string
 	switch {
 	case approvals > 0 && questions > 0:
-		text = count(approvals, "approval") + " · " + count(questions, "question")
+		text = msg(c, "shell.pending.approvals", map[string]any{"count": approvals}) +
+			" · " + msg(c, "shell.pending.questions", map[string]any{"count": questions})
 	case approvals > 0:
-		text = count(approvals, "approval") + " pending"
+		text = msg(c, "shell.pending.approvalSuffix", map[string]any{"count": approvals})
 	default:
-		text = count(questions, "question") + " pending"
+		text = msg(c, "shell.pending.questionSuffix", map[string]any{"count": questions})
 	}
 	ui.Row(c.Key("pending-chip")).Gap(6).AlignItems(ui.Center).Justify(ui.Center).
 		Padding(4, 0).Children(func() {
 		pill := ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 10).
-			Background(t.Warning).Radius(10).
+			Background(t.SurfacePressed).Radius(10).
 			Role(ui.RoleStatus).Label(text)
 		pill.Children(func() {
-			ui.Icon(c, icons.Bell).FontSize(14)
+			ui.Icon(c, icons.Bell).FontSize(14).TextColor(t.Warning)
 			ui.Text(c, text).FontSize(12)
 		})
 	})
 }
 
-// count renders "N things" with a plain plural, the chip's only text
-// formatting need.
-func count(n int, thing string) string {
-	s := itoa(n) + " " + thing
-	if n != 1 {
-		s += "s"
-	}
-	return s
-}
-
-// itoa is the small positive-integer formatter the chip uses.
+// itoa is the small positive-integer formatter the shell uses.
 func itoa(n int) string {
 	if n == 0 {
 		return "0"
@@ -751,13 +772,14 @@ func (d *Desktop) composerView(c *ui.Context) {
 func (d *Desktop) rightPanel(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c.Key("right-panel")).Width(rightPanelWidth).FillHeight().Padding(10, 12).Gap(8).
-		Label("Context panel").
+		Label(msg(c, "shell.contextPanel", nil)).
 		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).
 		Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Tabs(c, &d.rightTab, "Files", "Changes", "Todos")
+				ui.Tabs(c, &d.rightTab, msg(c, "shell.tab.files", nil),
+					msg(c, "shell.tab.changes", nil), msg(c, "shell.tab.todos", nil))
 				ui.Spacer(c)
-				if ui.Button(c, "").Label("Close panel").Children(func() {
+				if ui.Button(c, "").Label(msg(c, "shell.closePanel", nil)).Children(func() {
 					ui.Icon(c, icons.Close)
 				}).Clicked() {
 					d.rightOpen = false
@@ -779,7 +801,7 @@ func (d *Desktop) todoList(c *ui.Context) {
 	t := c.Theme()
 	_, proj, ok := d.activeSession()
 	if !ok || len(proj.Todos) == 0 {
-		ui.Text(c, "No todos").TextColor(t.TextMuted)
+		ui.Text(c, msg(c, "shell.noTodos", nil)).TextColor(t.TextMuted)
 		return
 	}
 	for _, todo := range proj.Todos {
@@ -788,9 +810,24 @@ func (d *Desktop) todoList(c *ui.Context) {
 			ui.Box(c).Width(8).Height(8).Radius(4).
 				Background(todoStatusColor(t, string(todo.Status)))
 			ui.Text(c, todo.Content).Grow(1)
-			ui.Text(c, string(todo.Status)).TextColor(t.TextMuted).FontSize(11)
+			ui.Text(c, todoStatusText(c, string(todo.Status))).TextColor(t.TextMuted).FontSize(11)
 		})
 	}
+}
+
+// todoStatusText is a todo's status in the user's words.
+func todoStatusText(c *ui.Context, status string) string {
+	switch status {
+	case "in-progress":
+		return msg(c, "shell.todo.inProgress", nil)
+	case "completed":
+		return msg(c, "shell.todo.completed", nil)
+	case "cancelled":
+		return msg(c, "shell.todo.cancelled", nil)
+	case "pending":
+		return msg(c, "shell.todo.pending", nil)
+	}
+	return status
 }
 
 // todoStatusColor maps a todo's status to its dot.

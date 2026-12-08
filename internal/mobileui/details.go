@@ -25,11 +25,11 @@ func (m *Mobile) detailsSheet(c *ui.Context) {
 		back.Children(func() {
 			ui.Column(c.Key("details-card")).FillWidth().MaxHeight(520).
 				Padding(14, 16).Gap(10).Background(t.Background).Radius(10).
-				Role(ui.RoleAlertDialog).Label("Session details").Children(func() {
+				Role(ui.RoleAlertDialog).Label(msg(c, "mobile.session.details", nil)).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Details").Bold()
+					ui.Text(c, msg(c, "mobile.details.title", nil)).Bold()
 					ui.Spacer(c)
-					if ui.Button(c, "").Label("Close the details").Children(func() {
+					if ui.Button(c, "").Label(msg(c, "mobile.details.close", nil)).Children(func() {
 						ui.Icon(c, icons.Close)
 					}).Clicked() {
 						m.mu.Lock()
@@ -49,47 +49,50 @@ func (m *Mobile) detailsContent(c *ui.Context) {
 	t := c.Theme()
 	_, proj, ok := m.activeSession()
 	if !ok {
-		ui.Text(c, "No session open").TextColor(t.TextMuted)
+		ui.Text(c, msg(c, "mobile.session.none", nil)).TextColor(t.TextMuted)
 		return
 	}
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).Gap(10).Children(func() {
 			ui.Column(c).Gap(4).Children(func() {
-				detailLine(c, "Title", sessionTitle(&proj))
-				detailLine(c, "Status", string(proj.Session.Status))
+				detailLine(c, msg(c, "mobile.detail.title", nil), sessionTitle(c, &proj))
+				detailLine(c, msg(c, "mobile.detail.status", nil), mobileSessionStatus(c, string(proj.Session.Status)))
 				if agent := proj.Session.AgentID.Or(""); agent != "" {
-					detailLine(c, "Agent", agent)
+					detailLine(c, msg(c, "mobile.detail.agent", nil), agent)
 				}
 				if model := proj.Session.Model.Or(""); model != "" {
-					detailLine(c, "Model", model)
+					detailLine(c, msg(c, "mobile.detail.model", nil), model)
 				}
-				detailLine(c, "Workspace", string(proj.Session.WorkspaceID))
-				detailLine(c, "Directory", proj.Session.Directory)
-				detailLine(c, "Session ID", string(proj.Session.ID))
-				detailLine(c, "Updated", relativeTime(proj.Session.Updated))
+				detailLine(c, msg(c, "mobile.detail.workspace", nil), string(proj.Session.WorkspaceID))
+				detailLine(c, msg(c, "mobile.detail.directory", nil), proj.Session.Directory)
+				detailLine(c, msg(c, "mobile.detail.sessionID", nil), string(proj.Session.ID))
+				detailLine(c, msg(c, "mobile.detail.updated", nil), relativeTime(c, proj.Session.Updated))
 			})
 			if len(proj.Todos) > 0 {
 				ui.Column(c).Gap(4).Children(func() {
-					ui.Text(c, "Todos").Bold()
+					ui.Text(c, msg(c, "shell.tab.todos", nil)).Bold()
 					for _, todo := range proj.Todos {
 						todo := todo
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 							ui.Box(c).Width(8).Height(8).Radius(4).
 								Background(todoStatusColor(t, string(todo.Status)))
 							ui.Text(c, todo.Content).Grow(1)
-							ui.Text(c, string(todo.Status)).TextColor(t.TextMuted).FontSize(11)
+							ui.Text(c, todoStatusText(c, string(todo.Status))).TextColor(t.TextMuted).FontSize(11)
 						})
 					}
 				})
 			}
 			if revert := proj.Revert; revert != nil {
 				ui.Column(c).Gap(4).Children(func() {
-					ui.Text(c, "A revert is staged: "+itoa(len(revert.Files))+" files").Bold()
+					ui.Text(c, msg(c, "panel.revertStaged",
+						map[string]any{"count": len(revert.Files)})).Bold()
 					ui.Row(c).Gap(8).Children(func() {
-						if ui.Button(c, "Commit revert").Label("Commit the staged revert").Clicked() {
+						if ui.Button(c, msg(c, "panel.commitRevert", nil)).
+							Label(msg(c, "panel.commitRevert", nil)).Clicked() {
 							m.commitRevert(string(proj.Session.ID), string(revert.SnapshotID))
 						}
-						if ui.Button(c, "Cancel revert").Label("Cancel the staged revert").Clicked() {
+						if ui.Button(c, msg(c, "panel.cancelRevert", nil)).
+							Label(msg(c, "panel.cancelRevert", nil)).Clicked() {
 							m.clearRevert(string(proj.Session.ID))
 						}
 					})

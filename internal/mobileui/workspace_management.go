@@ -36,11 +36,11 @@ func (m *Mobile) workspaceManagementSheet(c *ui.Context) {
 		back.Children(func() {
 			ui.Column(c.Key("workspace-card")).MaxWidth(420).MaxHeight(560).
 				Padding(12, 14).Gap(8).Background(t.Background).Radius(10).
-				Role(ui.RoleAlertDialog).Label("Project management").Children(func() {
+				Role(ui.RoleAlertDialog).Label(msg(c, "mobile.ws.title", nil)).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Project management").Bold()
+					ui.Text(c, msg(c, "mobile.ws.title", nil)).Bold()
 					ui.Spacer(c)
-					if ui.Button(c, "").Label("Close workspace management").Children(func() {
+					if ui.Button(c, "").Label(msg(c, "mobile.ws.close", nil)).Children(func() {
 						ui.Icon(c, icons.Close)
 					}).Clicked() {
 						m.workspaceMode = ""
@@ -52,16 +52,16 @@ func (m *Mobile) workspaceManagementSheet(c *ui.Context) {
 				}
 				switch m.workspaceMode {
 				case "register", "relocate":
-					label := "Add project"
+					label := msg(c, "shell.addProject", nil)
 					if m.workspaceMode == "relocate" {
-						label = "Relocate workspace root"
+						label = msg(c, "mobile.ws.relocateTitle", nil)
 					}
 					ui.Text(c, label).Bold()
-					ui.TextInput(c.Key("mobile-workspace-root"), &m.workspaceRootDraft).Label("Project folder")
-					if ui.Button(c, "Browse server directories").Clicked() {
+					ui.TextInput(c.Key("mobile-workspace-root"), &m.workspaceRootDraft).Label(msg(c, "mobile.ws.folder", nil))
+					if ui.Button(c, msg(c, "mobile.ws.browse", nil)).Clicked() {
 						m.browseMobileWorkspaceDirectories("")
 					}
-					if ui.PrimaryButton(c.Key("mobile-workspace-submit"), label).Label("Submit project").
+					if ui.PrimaryButton(c.Key("mobile-workspace-submit"), label).Label(msg(c, "project.submit", nil)).
 						Disabled(m.workspaceBusy || strings.TrimSpace(m.workspaceRootDraft) == "").Clicked() {
 						if m.workspaceMode == "register" {
 							m.registerMobileWorkspace()
@@ -70,19 +70,19 @@ func (m *Mobile) workspaceManagementSheet(c *ui.Context) {
 						}
 					}
 				case "rename":
-					ui.Text(c, "Rename workspace").Bold()
-					ui.TextInput(c.Key("mobile-workspace-name"), &m.workspaceNameDraft).Label("Display name (optional)")
-					if ui.PrimaryButton(c.Key("mobile-workspace-submit"), "Save name").Disabled(m.workspaceBusy).Clicked() {
+					ui.Text(c, msg(c, "mobile.ws.rename", nil)).Bold()
+					ui.TextInput(c.Key("mobile-workspace-name"), &m.workspaceNameDraft).Label(msg(c, "mobile.ws.name", nil))
+					if ui.PrimaryButton(c.Key("mobile-workspace-submit"), msg(c, "mobile.ws.saveName", nil)).Disabled(m.workspaceBusy).Clicked() {
 						m.updateMobileWorkspace(false)
 					}
 				case "delete":
-					ui.Text(c, "Delete project?").Bold()
-					ui.Text(c, "All sessions and their history will be deleted. Active work stops. The root, worktrees, and user files stay on disk.")
+					ui.Text(c, msg(c, "mobile.ws.deleteTitle", nil)).Bold()
+					ui.Text(c, msg(c, "mobile.ws.deleteBody", nil))
 					ui.Row(c).Gap(8).Children(func() {
-						if ui.Button(c, "Cancel").Clicked() {
+						if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
 							m.workspaceMode = "overview"
 						}
-						if ui.Button(c, "Confirm delete").Disabled(m.workspaceBusy).Clicked() {
+						if ui.Button(c, msg(c, "mobile.ws.confirmDelete", nil)).Disabled(m.workspaceBusy).Clicked() {
 							m.deleteMobileWorkspace()
 						}
 					})
@@ -115,21 +115,23 @@ func (m *Mobile) mobileWorkspaceOverviewView(c *ui.Context) {
 		m.refreshMobileWorkspaceOverview()
 	}
 	if overview := m.workspaceOverview; overview != nil {
-		ui.Text(c, fmt.Sprintf("Sessions %d · Active %d · Jobs %d · PTYs %d · Worktrees %d",
-			overview.Sessions, overview.ActiveExecutions, overview.Jobs, overview.Ptys, overview.Worktrees)).FontSize(12)
+		ui.Text(c, msg(c, "mobile.ws.overview", map[string]any{
+			"sessions": overview.Sessions, "active": overview.ActiveExecutions,
+			"jobs": overview.Jobs, "ptys": overview.Ptys, "worktrees": overview.Worktrees,
+		})).FontSize(12)
 	}
 	ui.Row(c).Gap(8).Children(func() {
-		if ui.Button(c, "Open sessions").Clicked() {
+		if ui.Button(c, msg(c, "mobile.ws.openSessions", nil)).Clicked() {
 			m.workspaceMode = ""
 			m.pushRoute(route{kind: routeSessions, workspace: workspace.ID})
 		}
-		if ui.Button(c, "Rename").Clicked() {
+		if ui.Button(c, msg(c, "common.rename", nil)).Clicked() {
 			m.openWorkspaceEditor("rename", workspace)
 		}
-		if ui.Button(c, "Relocate root").Clicked() {
+		if ui.Button(c, msg(c, "mobile.ws.relocate", nil)).Clicked() {
 			m.openWorkspaceEditor("relocate", workspace)
 		}
-		if ui.Button(c, "Delete").Clicked() {
+		if ui.Button(c, msg(c, "common.delete", nil)).Clicked() {
 			m.openWorkspaceEditor("delete", workspace)
 		}
 	})
@@ -141,14 +143,14 @@ func (m *Mobile) mobileWorkspaceBrowser(c *ui.Context, listing *clientcore.Serve
 		ui.Text(c, listing.Path).Bold()
 		ui.Row(c).Gap(6).Children(func() {
 			if parent, ok := listing.Parent.Get(); ok {
-				if ui.Button(c, "Parent").Clicked() {
+				if ui.Button(c, msg(c, "mobile.ws.parent", nil)).Clicked() {
 					m.browseMobileWorkspaceDirectories(parent)
 				}
 			}
-			if ui.Button(c, "Home").Clicked() {
+			if ui.Button(c, msg(c, "mobile.ws.home", nil)).Clicked() {
 				m.browseMobileWorkspaceDirectories(listing.Home)
 			}
-			if ui.Button(c, "Use current").Clicked() {
+			if ui.Button(c, msg(c, "mobile.ws.useCurrent", nil)).Clicked() {
 				m.workspaceRootDraft = listing.Path
 				m.workspaceBrowse = nil
 			}
@@ -159,7 +161,7 @@ func (m *Mobile) mobileWorkspaceBrowser(c *ui.Context, listing *clientcore.Serve
 				if ui.Button(c, entry.Name).Clicked() {
 					m.browseMobileWorkspaceDirectories(entry.Path)
 				}
-				if ui.Button(c, "Select").Clicked() {
+				if ui.Button(c, msg(c, "mobile.ws.select", nil)).Clicked() {
 					m.workspaceRootDraft = entry.Path
 					m.workspaceBrowse = nil
 				}

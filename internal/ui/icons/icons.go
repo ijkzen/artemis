@@ -36,6 +36,8 @@ var (
 	Bell = mustIcon("bell.svg")
 	// ArrowDown is the jump-to-latest pill.
 	ArrowDown = mustIcon("arrow-down.svg")
+	// ArrowLeft is the back action.
+	ArrowLeft = mustIcon("arrow-left.svg")
 	// Close is a dismiss action.
 	Close = mustIcon("x.svg")
 	// Server is a registry server.
@@ -87,6 +89,8 @@ func Get(name string) (*ui.SVG, bool) {
 		return Bell, true
 	case "arrow-down":
 		return ArrowDown, true
+	case "arrow-left":
+		return ArrowLeft, true
 	case "x":
 		return Close, true
 	case "server":

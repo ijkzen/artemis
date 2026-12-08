@@ -37,12 +37,14 @@ func (m *Mobile) view(c *ui.Context) {
 	m.phoneView(c)
 }
 
-// phoneView is the phone shell: the page under the bottom tabs. The tabs'
-// padding keeps them clear of the home indicator's safe area.
+// phoneView is the phone shell: the page under the bottom tabs. The content
+// clears the status bar, and the tabs' padding keeps them clear of the home
+// indicator's safe area.
 func (m *Mobile) phoneView(c *ui.Context) {
 	t := c.Theme()
+	top, _, _, _ := c.SafeArea()
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
-		ui.Column(c).Grow(1).FillWidth().Children(func() {
+		ui.Column(c).Grow(1).FillWidth().Padding(top, 0, 0, 0).Children(func() {
 			m.tabPage(c)
 		})
 		m.tabBar(c)
@@ -103,7 +105,7 @@ func (m *Mobile) tabBar(c *ui.Context) {
 	tab := m.tab
 	m.mu.Unlock()
 	t := c.Theme()
-	_, safeBottom, _, _ := c.SafeArea()
+	_, _, safeBottom, _ := c.SafeArea()
 	total := 0
 	for _, serverID := range m.core.Servers() {
 		server, err := m.core.Server(serverID)
@@ -114,12 +116,12 @@ func (m *Mobile) tabBar(c *ui.Context) {
 	}
 	ui.Row(c.Key("tab-bar")).Height(tabBarHeight).FillWidth().
 		Padding(0, 0, safeBottom, 0).
-		Label("Tab bar").Role(ui.RoleTabList).
+		Label(msg(c, "mobile.tabBar", nil)).Role(ui.RoleTabList).
 		Background(t.Surface).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
 		Children(func() {
-			m.tabItem(c, "Sessions tab", "Sessions", 0, tab, total)
-			m.tabItem(c, "Settings tab", "Settings", 1, tab, 0)
+			m.tabItem(c, msg(c, "mobile.tab.sessionsLabel", nil), msg(c, "mobile.tab.sessions", nil), 0, tab, total)
+			m.tabItem(c, msg(c, "mobile.tab.settingsLabel", nil), msg(c, "mobile.tab.settings", nil), 1, tab, 0)
 		})
 }
 
@@ -158,7 +160,7 @@ func (m *Mobile) rail(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c.Key("rail")).Width(railWidth).FillHeight().Gap(10).Padding(10, 8).
 		AlignItems(ui.Center).
-		Label("Server rail").
+		Label(msg(c, "mobile.rail", nil)).
 		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
 		Children(func() {
 			for _, serverID := range m.core.Servers() {
@@ -181,7 +183,7 @@ func (m *Mobile) rail(c *ui.Context) {
 				})
 			}
 			ui.Spacer(c)
-			if ui.Button(c, "").Label("Settings").Children(func() {
+			if ui.Button(c, "").Label(msg(c, "shell.rail.settings", nil)).Children(func() {
 				ui.Icon(c, icons.Settings)
 			}).Clicked() {
 				m.setTab(1)
@@ -196,19 +198,19 @@ func (m *Mobile) sidebar(c *ui.Context) {
 	t := c.Theme()
 	server, _, ok := m.activeServer()
 	ui.Column(c.Key("sidebar")).Width(sidebarWidth).FillHeight().Padding(12, 12).Gap(8).
-		Label("Sessions sidebar").
+		Label(msg(c, "mobile.sidebar", nil)).
 		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
 		Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "Artemis").Bold()
 				ui.Spacer(c)
 			})
-			ui.TextInput(c.Key("tablet-filter"), &m.filter).Placeholder("Filter sessions").
-				Label("Filter sessions")
+			ui.TextInput(c.Key("tablet-filter"), &m.filter).Placeholder(msg(c, "shell.searchSessions", nil)).
+				Label(msg(c, "shell.filterSessions", nil))
 			ui.Scroll(c).Grow(1).Children(func() {
 				ui.Column(c).Gap(10).Children(func() {
 					if !ok {
-						ui.Text(c, "No server attached").TextColor(t.TextMuted)
+						ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
 						return
 					}
 					m.workspaceGroups(c, server)
@@ -320,13 +322,13 @@ func (m *Mobile) sidebarRow(c *ui.Context, server *clientcore.ServerCore, sessio
 func (m *Mobile) rightPanel(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c.Key("right-panel")).Width(rightPanelWidth).FillHeight().Padding(10, 12).Gap(8).
-		Label("Context panel").
+		Label(msg(c, "shell.contextPanel", nil)).
 		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).
 		Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "Details").Bold()
+				ui.Text(c, msg(c, "mobile.detailsTab", nil)).Bold()
 				ui.Spacer(c)
-				if ui.Button(c, "").Label("Close panel").Children(func() {
+				if ui.Button(c, "").Label(msg(c, "mobile.closePanel", nil)).Children(func() {
 					ui.Icon(c, icons.Close)
 				}).Clicked() {
 					m.mu.Lock()
@@ -349,6 +351,7 @@ func (m *Mobile) syncSessionView() {
 	if sessionID == "" {
 		if m.shownSession != "" {
 			m.transcript = mobileTranscript{}
+			m.open = nil
 			m.shownSession = ""
 			m.shownRevision = 0
 		}
@@ -357,6 +360,12 @@ func (m *Mobile) syncSessionView() {
 	revision := m.core.Revision()
 	if sessionID == m.shownSession && revision == m.shownRevision {
 		return
+	}
+	fresh := sessionID != m.shownSession
+	if fresh {
+		// A session change carries nothing over, including which rows the
+		// user had opened.
+		m.open = nil
 	}
 	_, proj, ok := m.activeSession()
 	if !ok {

@@ -45,34 +45,29 @@ func (m *Mobile) sessionPageView(c *ui.Context) {
 // the jobs entry, the details toggle, and the action menu button.
 func (m *Mobile) sessionHeader(c *ui.Context) {
 	t := c.Theme()
-	title := "No session open"
+	title := msg(c, "mobile.session.none", nil)
 	model := ""
 	status := ""
 	if _, proj, ok := m.activeSession(); ok {
-		title = sessionTitle(&proj)
+		title = sessionTitle(c, &proj)
 		model = proj.Session.Model.Or("")
-		status = string(proj.Session.Status)
+		status = mobileSessionStatus(c, string(proj.Session.Status))
 	}
 	ui.Column(c.Key("session-header")).Padding(0, 12).Gap(2).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).FillWidth().Children(func() {
-		ui.Row(c).Height(pageHeaderHeight - 22).Gap(8).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c, "").Label("Back").Children(func() {
-				ui.Icon(c, icons.Close)
+		ui.Row(c).Height(44).Gap(8).AlignItems(ui.Center).Children(func() {
+			if ui.Button(c, "").Label(msg(c, "common.back", nil)).Children(func() {
+				ui.Icon(c, icons.ArrowLeft)
 			}).Clicked() {
 				m.popRoute()
 			}
-			ui.Text(c, title).Bold().Grow(1)
-			if ui.Button(c, "").Label("Open the jobs page").Children(func() {
-				ui.Icon(c, icons.ListChecks)
-			}).Clicked() {
-				m.openJobs()
-			}
-			if ui.Button(c, "").Label("Session details").Children(func() {
+			ui.Text(c, title).Bold().Grow(1).SingleLine()
+			if ui.Button(c, "").Label(msg(c, "mobile.session.details", nil)).Children(func() {
 				ui.Icon(c, icons.PanelRight)
 			}).Clicked() {
 				m.toggleDetails()
 			}
-			if ui.Button(c, "").Label("Session actions").Children(func() {
+			if ui.Button(c, "").Label(msg(c, "mobile.session.actions", nil)).Children(func() {
 				ui.Text(c, "⋯")
 			}).Clicked() {
 				m.toggleSessionMenu()
@@ -89,13 +84,13 @@ func (m *Mobile) sessionHeader(c *ui.Context) {
 	})
 }
 
-// sessionTitle is the display title of one projection: its title, or the
-// untitled placeholder.
-func sessionTitle(proj *clientcore.SessionProjection) string {
+// sessionTitle is a session's display title, or the untitled placeholder in
+// the user's language.
+func sessionTitle(c *ui.Context, proj *clientcore.SessionProjection) string {
 	if title := strings.TrimSpace(proj.Session.Title); title != "" {
 		return title
 	}
-	return "Untitled session"
+	return msg(c, "shell.untitled", nil)
 }
 
 // toggleDetails opens or closes the details sheet on a phone and toggles the
@@ -136,34 +131,34 @@ func (m *Mobile) sessionActionMenu(c *ui.Context) {
 	sessionID := string(proj.Session.ID)
 	ui.Column(c.Key("session-menu")).Gap(4).Padding(6, 8).Background(t.Surface).
 		Radius(8).FillWidth().Children(func() {
-		if ui.Button(c, "Fork session").Label("Fork session").Justify(ui.Start).Clicked() {
+		if ui.Button(c, msg(c, "mobile.session.fork", nil)).Label(msg(c, "mobile.session.fork", nil)).Justify(ui.Start).Clicked() {
 			m.forkSession(sessionID)
 		}
-		if ui.Button(c, "Export").Label("Export session").Justify(ui.Start).Clicked() {
+		if ui.Button(c, msg(c, "mobile.session.export", nil)).Label(msg(c, "mobile.session.export", nil)).Justify(ui.Start).Clicked() {
 			m.exportSession(sessionID)
 		}
-		if ui.Button(c, "Move to worktree").Label("Move to worktree").Justify(ui.Start).Clicked() {
+		if ui.Button(c, msg(c, "mobile.session.moveWorktree", nil)).Label(msg(c, "mobile.session.moveWorktree", nil)).Justify(ui.Start).Clicked() {
 			m.fetchWorktrees(string(proj.Session.WorkspaceID))
 		}
-		if ui.Button(c, "Open the jobs page").Label("Open the jobs page").Justify(ui.Start).Clicked() {
+		if ui.Button(c, msg(c, "mobile.session.openJobs", nil)).Label(msg(c, "mobile.session.openJobs", nil)).Justify(ui.Start).Clicked() {
 			m.openJobs()
 		}
 		if staged := proj.Revert != nil; staged {
-			if ui.Button(c, "Commit revert").Label("Commit the staged revert").Justify(ui.Start).Clicked() {
+			if ui.Button(c, msg(c, "panel.commitRevert", nil)).Label(msg(c, "panel.commitRevert", nil)).Justify(ui.Start).Clicked() {
 				m.commitRevert(sessionID, string(proj.Revert.SnapshotID))
 			}
-			if ui.Button(c, "Cancel revert").Label("Cancel the staged revert").Justify(ui.Start).Clicked() {
+			if ui.Button(c, msg(c, "panel.cancelRevert", nil)).Label(msg(c, "panel.cancelRevert", nil)).Justify(ui.Start).Clicked() {
 				m.clearRevert(sessionID)
 			}
 		} else {
-			if ui.Button(c, "Revert").Label("Revert").Justify(ui.Start).Disabled(true).Clicked() {
+			if ui.Button(c, msg(c, "mobile.session.revert", nil)).Label(msg(c, "mobile.session.revert", nil)).Justify(ui.Start).Disabled(true).Clicked() {
 			}
 		}
-		confirmLabel := "Delete"
+		confirmLabel := msg(c, "mobile.session.delete", nil)
 		if confirm {
-			confirmLabel = "Tap again to delete"
+			confirmLabel = msg(c, "mobile.sessions.deleteAgain", nil)
 		}
-		if ui.Button(c, confirmLabel).Label("Delete session").Justify(ui.Start).Clicked() {
+		if ui.Button(c, confirmLabel).Label(msg(c, "mobile.session.deleteHint", nil)).Justify(ui.Start).Clicked() {
 			if confirm {
 				m.deleteSession(sessionID)
 				return
@@ -172,7 +167,7 @@ func (m *Mobile) sessionActionMenu(c *ui.Context) {
 			m.menuConfirm = "session"
 			m.mu.Unlock()
 		}
-		if ui.Button(c, "Copy IDs").Label("Copy session IDs").Justify(ui.Start).Clicked() {
+		if ui.Button(c, msg(c, "mobile.session.copyIDs", nil)).Label(msg(c, "mobile.session.copyIDsHint", nil)).Justify(ui.Start).Clicked() {
 			m.copyIDs(c, server, &proj)
 		}
 	})
@@ -183,9 +178,9 @@ func (m *Mobile) sessionActionMenu(c *ui.Context) {
 func (m *Mobile) staleNotice(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c.Key("stale-notice")).MaxWidth(520).Gap(8).Padding(16, 12).
-		Role(ui.RoleAlert).Label("Session history out of sync").Children(func() {
-		ui.Text(c, "This session's history is out of sync").TextColor(t.Danger).Bold()
-		ui.Text(c, "A durable event arrived that this build cannot interpret, so the conversation is withheld: what it shows could no longer be trusted to be complete. A fresh sync of the session restores it.").
+		Role(ui.RoleAlert).Label(msg(c, "shell.stale.title", nil)).Children(func() {
+		ui.Text(c, msg(c, "shell.stale.title", nil)).TextColor(t.Danger).Bold()
+		ui.Text(c, msg(c, "shell.stale.body", nil)).
 			TextColor(t.TextMuted)
 	})
 }
@@ -313,17 +308,18 @@ func (m *Mobile) worktreeSheet(c *ui.Context) {
 		back.Children(func() {
 			ui.Column(c.Key("worktree-card")).MaxWidth(360).MaxHeight(460).
 				Padding(12, 14).Gap(8).Background(t.Background).Radius(10).
-				Role(ui.RoleAlertDialog).Label("Move to worktree").Children(func() {
+				Role(ui.RoleAlertDialog).Label(msg(c, "mobile.session.worktreeTitle", nil)).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Move to worktree").Bold()
+					ui.Text(c, msg(c, "mobile.session.worktreeTitle", nil)).Bold()
 					ui.Spacer(c)
-					if ui.Button(c, "").Label("Close the worktree list").Children(func() {
+					if ui.Button(c, "").Label(msg(c, "mobile.session.closeWorktrees", nil)).Children(func() {
 						ui.Icon(c, icons.Close)
 					}).Clicked() {
 						m.clearMenu()
 					}
 				})
-				if ui.Button(c, "Back to workspace root").Label("Move back to the workspace root").
+				if ui.Button(c, msg(c, "mobile.session.worktreeRoot", nil)).
+					Label(msg(c, "mobile.session.worktreeRootHint", nil)).
 					Justify(ui.Start).Clicked() {
 					m.moveSession("", "")
 				}
@@ -331,13 +327,14 @@ func (m *Mobile) worktreeSheet(c *ui.Context) {
 				state := m.worktrees[workspace]
 				m.mu.Unlock()
 				if len(state.items) == 0 {
-					ui.Text(c, "No worktrees in this workspace").TextColor(t.TextMuted)
+					ui.Text(c, msg(c, "mobile.session.noWorktrees", nil)).TextColor(t.TextMuted)
 					return
 				}
 				for _, worktree := range state.items {
 					worktree := worktree
 					name := worktree.Name
-					if ui.Button(c, name).Label("Move to worktree " + name).Justify(ui.Start).Clicked() {
+					if ui.Button(c, name).Label(msg(c, "mobile.session.moveTo",
+						map[string]any{"name": name})).Justify(ui.Start).Clicked() {
 						m.moveSession(workspace, string(worktree.ID))
 					}
 				}

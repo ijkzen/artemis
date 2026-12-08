@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 )
@@ -217,10 +218,15 @@ func toolOutput(parts []clientcore.ToolContent) string {
 func (m *Mobile) transcriptView(c *ui.Context) {
 	rows := m.transcript.rows
 	if len(rows) == 0 {
-		ui.Text(c.Key("transcript-empty"), "No messages yet").TextColor(c.Theme().TextMuted)
+		t := c.Theme()
+		ui.Column(c.Key("transcript-empty")).Padding(24, 8).Gap(4).Children(func() {
+			ui.Text(c, msg(c, "transcript.empty.title", nil)).Bold()
+			ui.Text(c, msg(c, "transcript.empty.hint", nil)).
+				TextColor(t.TextMuted).FontSize(13)
+		})
 		return
 	}
-	ui.Column(c.Key("transcript")).Gap(10).FillWidth().Children(func() {
+	ui.Column(c.Key("transcript")).Gap(12).FillWidth().Children(func() {
 		for _, row := range rows {
 			row := row
 			m.transcriptRow(c, row)
@@ -231,44 +237,123 @@ func (m *Mobile) transcriptView(c *ui.Context) {
 // transcriptRow builds one row's chrome.
 func (m *Mobile) transcriptRow(c *ui.Context, row TranscriptRow) {
 	t := c.Theme()
-	ui.Column(c.Key("row-" + row.ID)).Gap(2).FillWidth().Children(func() {
-		if row.Label != "" {
-			ui.Text(c, row.Label).TextColor(t.TextMuted).FontSize(11)
-		}
-		switch row.Kind {
-		case TranscriptUser:
-			ui.Box(c).FillWidth().Children(func() {
-				ui.Row(c).Justify(ui.End).Children(func() {
-					ui.Column(c).MaxWidth(420).Padding(8, 12).Background(t.Accent).Radius(12).
-						Role(ui.RoleListItem).Label("Your prompt").Children(func() {
-						ui.Text(c, row.Text).TextColor(t.AccentText)
-					})
+	switch row.Kind {
+	case TranscriptUser:
+		ui.Row(c).Justify(ui.End).Children(func() {
+			ui.Column(c).MaxWidth(560).Gap(2).Children(func() {
+				ui.Text(c, msg(c, "transcript.you", nil)).TextColor(t.TextMuted).FontSize(11)
+				ui.Text(c, row.Text).Selectable().Padding(8, 12).
+					Background(t.Surface).Radius(8)
+			})
+		})
+	case TranscriptAssistant:
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			if row.Streaming {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, row.Label).TextColor(t.TextMuted).FontSize(11)
+					ui.Text(c, msg(c, "transcript.working", nil)).TextColor(t.Accent).FontSize(11)
 				})
-			})
-		case TranscriptAssistant:
-			ui.Column(c).MaxWidth(520).Padding(8, 12).Background(t.Surface).Radius(12).
-				Role(ui.RoleListItem).Label("Artemis").Children(func() {
-				ui.Text(c, row.Text)
-				if row.Streaming {
-					ui.Text(c, "…").TextColor(t.TextMuted)
-				}
-			})
-		case TranscriptReasoning:
-			ui.Column(c).Padding(4, 10).Radius(8).Children(func() {
-				ui.Text(c, row.Text).TextColor(t.TextMuted).FontSize(13)
-			})
-		case TranscriptToolCard:
-			if row.Card != nil {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 10).Background(t.Surface).
-					Radius(8).Role(ui.RoleListItem).Label("Tool call").Children(func() {
-					ui.Text(c, row.Card.headline()).FontSize(13)
-					if row.Card.Error != "" {
-						ui.Text(c, row.Card.Error).TextColor(t.Danger).FontSize(12)
-					}
-				})
+				markdown.Stream(c, row.Text, &m.md)
+				return
 			}
-		default:
+			markdown.View(c, row.Text, &m.md)
+		})
+	case TranscriptReasoning:
+		ui.Collapsible(c, msg(c, "transcript.reasoning", nil), m.openFlag("rsn:"+row.ID), func() {
+			if row.Text != "" {
+				markdown.View(c, row.Text, &m.md)
+			}
+		})
+	case TranscriptToolCard:
+		if row.Card != nil {
+			m.toolCard(c, row)
+		}
+	default:
+		ui.Row(c).Justify(ui.Center).Children(func() {
 			ui.Text(c, row.Text).TextColor(t.TextMuted).FontSize(12)
+		})
+	}
+}
+
+// mobileToolPreviewLines is how much tool input or output a closed preview
+// shows before the user asks for the rest. A phone transcript scrolls as one
+// surface, so expanded tool bodies grow in place instead of nesting a scroll.
+const mobileToolPreviewLines = 20
+
+// toolCard is one tool call on mobile: the headline, then the failure, the
+// input and the result, each bounded until asked to expand.
+func (m *Mobile) toolCard(c *ui.Context, row TranscriptRow) {
+	card := row.Card
+	t := c.Theme()
+	ui.Collapsible(c, card.headline(), m.openFlag("card:"+row.ID), func() {
+		ui.Column(c).Gap(8).Padding(0, 4).Children(func() {
+			if card.Error != "" {
+				ui.Text(c, card.Error).TextColor(t.Danger).FontSize(13)
+			}
+			if card.Input != "" {
+				m.toolBody(c, msg(c, "transcript.input", nil),
+					msg(c, "transcript.copyInput", nil), card.Input, "in:"+row.ID)
+			}
+			if card.Output != "" {
+				m.toolBody(c, msg(c, "transcript.output", nil),
+					msg(c, "transcript.copyOutput", nil), card.Output, "out:"+row.ID)
+			}
+		})
+	})
+}
+
+// toolBody is one tool-card section: a caption with copy, a bounded preview,
+// and the show-all control. The full text stays one tap away, never one
+// 2000-line wall away.
+func (m *Mobile) toolBody(c *ui.Context, title, copyLabel, body, key string) {
+	t := c.Theme()
+	ui.Row(c).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, title).TextColor(t.TextMuted).FontSize(11)
+		ui.Spacer(c)
+		if ui.Button(c, msg(c, "transcript.copy", nil)).Label(copyLabel).Clicked() {
+			c.WriteClipboard(body)
 		}
 	})
+	shown, truncated := truncateLines(body, mobileToolPreviewLines)
+	flag := m.openFlag(key)
+	if *flag {
+		shown, truncated = body, false
+	}
+	ui.Column(c).Padding(8, 10).Background(t.Surface).Radius(6).Children(func() {
+		ui.Text(c, shown).Font("monospace").FontSize(12).Selectable()
+	})
+	if truncated {
+		if ui.Button(c, msg(c, "mobile.showAll", nil)).
+			Label(msg(c, "mobile.showAllHint", map[string]any{"title": title})).Clicked() {
+			*flag = true
+		}
+	} else if *flag && strings.Count(body, "\n") >= mobileToolPreviewLines {
+		if ui.Button(c, msg(c, "mobile.showLess", nil)).
+			Label(msg(c, "mobile.showLessHint", map[string]any{"title": title})).Clicked() {
+			*flag = false
+		}
+	}
+}
+
+// truncateLines keeps the first n lines of s and reports whether it cut any.
+func truncateLines(s string, n int) (string, bool) {
+	lines := strings.Split(s, "\n")
+	if len(lines) <= n {
+		return s, false
+	}
+	return strings.Join(lines[:n], "\n"), true
+}
+
+// openFlag returns a collapsible row's open flag, creating it on first use.
+// It lives on the shell, so a streaming rebuild keeps what the user opened.
+func (m *Mobile) openFlag(key string) *bool {
+	if m.open == nil {
+		m.open = map[string]*bool{}
+	}
+	if flag, ok := m.open[key]; ok {
+		return flag
+	}
+	closed := false
+	m.open[key] = &closed
+	return &closed
 }

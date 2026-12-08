@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui/markdown"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
@@ -92,6 +93,10 @@ type Mobile struct {
 	switcherOpen bool
 	jobsOpen     string
 	transcript   mobileTranscript
+	// md renders the open transcript's markdown.
+	md markdown.Options
+	// open keeps the collapsible rows' state across streaming rebuilds.
+	open map[string]*bool
 
 	workspaceMode        string
 	workspaceTarget      clientcore.ID

@@ -80,12 +80,12 @@ func (m *Mobile) jobsView(c *ui.Context) {
 			AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
 			Children(func() {
-				if ui.Button(c, "").Label("Back").Children(func() {
-					ui.Icon(c, icons.Close)
+				if ui.Button(c, "").Label(msg(c, "common.back", nil)).Children(func() {
+					ui.Icon(c, icons.ArrowLeft)
 				}).Clicked() {
 					m.popRoute()
 				}
-				ui.Text(c, "Jobs").Bold()
+				ui.Text(c, msg(c, "mobile.jobs.title", nil)).Bold()
 			})
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
 			ui.Column(c).Padding(12, 16).Gap(8).FillWidth().Children(func() {
@@ -93,7 +93,7 @@ func (m *Mobile) jobsView(c *ui.Context) {
 				case state.err != "":
 					ui.Text(c, state.err).TextColor(t.Danger)
 				case len(state.items) == 0:
-					ui.Text(c, "No background jobs").TextColor(t.TextMuted)
+					ui.Text(c, msg(c, "mobile.jobs.none", nil)).TextColor(t.TextMuted)
 				default:
 					for _, job := range state.items {
 						job := job
@@ -112,21 +112,22 @@ func (m *Mobile) jobRow(c *ui.Context, session clientcore.ID, job clientcore.Job
 	open := m.jobsOpen == string(job.ID)
 	ui.Column(c.Key("job-"+string(job.ID))).FillWidth().Padding(10, 12).Gap(4).
 		Background(t.Surface).Radius(8).
-		Role(ui.RoleListItem).Label("Job " + job.Command).Children(func() {
+		Role(ui.RoleListItem).Label(msg(c, "mobile.jobs.row", map[string]any{"command": job.Command})).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Gap(2).Grow(1).Children(func() {
 				ui.Text(c, job.Command)
-				ui.Text(c, jobStatusLine(job)).TextColor(t.TextMuted).FontSize(12)
+				ui.Text(c, jobStatusLine(c, job)).TextColor(t.TextMuted).FontSize(12)
 			})
-			expand := "Open"
+			expand := msg(c, "mobile.jobs.open", nil)
 			if open {
-				expand = "Close"
+				expand = msg(c, "mobile.jobs.close", nil)
 			}
-			if ui.Button(c, expand).Label("Job output").Clicked() {
+			if ui.Button(c, expand).Label(msg(c, "mobile.jobs.output", nil)).Clicked() {
 				m.toggleJobOutput(job)
 			}
 			if string(job.Status) == "running" {
-				if ui.Button(c, "Cancel").Label("Cancel the job").Clicked() {
+				if ui.Button(c, msg(c, "common.cancel", nil)).
+					Label(msg(c, "mobile.jobs.cancelHint", nil)).Clicked() {
 					m.cancelJob(session, job.ID)
 				}
 			}
@@ -139,15 +140,30 @@ func (m *Mobile) jobRow(c *ui.Context, session clientcore.ID, job clientcore.Job
 
 // jobStatusLine is a job's state line: the status, its duration or exit, and
 // the timeout marks.
-func jobStatusLine(job clientcore.JobSummary) string {
-	line := string(job.Status)
+func jobStatusLine(c *ui.Context, job clientcore.JobSummary) string {
+	line := jobStatusText(c, string(job.Status))
 	if ended, ok := job.Ended.Get(); ok {
-		line += " · " + relativeTime(ended)
+		line += " · " + relativeTime(c, ended)
 	}
 	if job.TimedOut {
-		line += " · timed out"
+		line += " · " + msg(c, "mobile.jobs.timedOut", nil)
 	}
 	return line
+}
+
+// jobStatusText is a job's status in the user's words.
+func jobStatusText(c *ui.Context, status string) string {
+	switch status {
+	case "running":
+		return msg(c, "mobile.jobs.running", nil)
+	case "completed":
+		return msg(c, "mobile.jobs.completed", nil)
+	case "failed":
+		return msg(c, "mobile.jobs.failed", nil)
+	case "cancelled":
+		return msg(c, "mobile.jobs.cancelled", nil)
+	}
+	return status
 }
 
 // toggleJobOutput opens or closes one job's output, fetching the detail the
@@ -194,15 +210,15 @@ func (m *Mobile) jobOutput(c *ui.Context, session clientcore.ID, job clientcore.
 	m.mu.Unlock()
 	ui.Column(c.Key("job-output-" + string(job.ID))).FillWidth().Gap(4).Children(func() {
 		if !ok {
-			ui.Text(c, "Loading output…").TextColor(t.TextMuted).FontSize(12)
+			ui.Text(c, msg(c, "mobile.jobs.loading", nil)).TextColor(t.TextMuted).FontSize(12)
 			return
 		}
 		if detail.Output == "" {
-			ui.Text(c, "No output yet").TextColor(t.TextMuted).FontSize(12)
+			ui.Text(c, msg(c, "mobile.jobs.noOutput", nil)).TextColor(t.TextMuted).FontSize(12)
 			return
 		}
 		if detail.Truncated {
-			ui.Text(c, "The output is the last 1 MiB; the full file stays on the server.").
+			ui.Text(c, msg(c, "mobile.jobs.bounded", nil)).
 				TextColor(t.TextMuted).FontSize(12)
 		}
 		ui.Box(c).FillWidth().Padding(8, 10).Background(t.Background).Radius(6).Children(func() {

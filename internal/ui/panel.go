@@ -163,7 +163,7 @@ func (d *Desktop) fetchDir(workspace, path, cursor string) {
 				} else {
 					node.loading = false
 				}
-				node.err = "Listing failed"
+				node.err = "panel.listingFailed"
 			default:
 				node.err = ""
 				node.loading = false
@@ -230,7 +230,7 @@ func (d *Desktop) fetchFilePage(workspace, path, cursor string) {
 			d.mu.Lock()
 			if viewer := d.filesPanel.viewer; viewer != nil && viewer.path == path {
 				viewer.loading = false
-				viewer.err = "No server attached"
+				viewer.err = "panel.noServer"
 			}
 			d.mu.Unlock()
 		})
@@ -248,7 +248,7 @@ func (d *Desktop) fetchFilePage(workspace, path, cursor string) {
 				// The viewer moved on: drop the page.
 			case err != nil:
 				viewer.loading = false
-				viewer.err = "Reading failed"
+				viewer.err = "panel.readingFailed"
 			default:
 				viewer.loading = false
 				viewer.err = ""
@@ -308,7 +308,7 @@ func (d *Desktop) filesView(c *ui.Context) {
 	panel := d.filesPanel
 	if panel == nil || panel.workspace == "" {
 		d.mu.Unlock()
-		ui.Text(c, "No workspace attached").TextColor(t.TextMuted)
+		ui.Text(c, msg(c, "panel.noWorkspace", nil)).TextColor(t.TextMuted)
 		return
 	}
 	tree := d.snapshotTreeLocked(panel)
@@ -316,7 +316,7 @@ func (d *Desktop) filesView(c *ui.Context) {
 	d.mu.Unlock()
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, icons.File).FontSize(14)
-		ui.Text(c, "Workspace files").FontSize(12)
+		ui.Text(c, msg(c, "panel.workspaceFiles", nil)).FontSize(12)
 	})
 	ui.Scroll(c.Key("files-tree")).Grow(1).Shrink(1).Children(func() {
 		ui.Column(c).Gap(2).Children(func() {
@@ -342,7 +342,7 @@ func (d *Desktop) dirRows(c *ui.Context, tree map[string]dirSnapshot, path strin
 	if node.err != "" {
 		// The failure rides above what loaded before it: the rows stay,
 		// and the More row below carries the retry.
-		ui.Text(c, node.err).TextColor(t.Danger).FontSize(12)
+		ui.Text(c, msg(c, node.err, nil)).TextColor(t.Danger).FontSize(12)
 	}
 	if depth > 0 && (node.next != "" || node.loading || node.err != "") {
 		// A nested directory wider than one page offers its next page
@@ -363,8 +363,8 @@ func (d *Desktop) dirRows(c *ui.Context, tree map[string]dirSnapshot, path strin
 			if node.open[childPath] {
 				label = strings.Replace(label, "▸", "▾", 1)
 			}
-			if ui.Button(c.Key("dir-"+childPath), label).Justify(ui.Start).Height(24).
-				Grow(1).Label("Open directory " + childPath).Clicked() {
+				if ui.Button(c.Key("dir-"+childPath), label).Justify(ui.Start).Height(24).
+					Grow(1).Label(msg(c, "panel.openDir", map[string]any{"path": childPath})).Clicked() {
 				d.toggleDir(childPath)
 			}
 			if node.open[childPath] {
@@ -383,8 +383,8 @@ func (d *Desktop) dirRows(c *ui.Context, tree map[string]dirSnapshot, path strin
 				viewerPath = d.filesPanel.viewer.path
 			}
 			d.mu.Unlock()
-			button := ui.Button(c.Key("file-"+childPath), label).Justify(ui.Start).
-				Height(24).Grow(1).Label("Open file " + childPath)
+				button := ui.Button(c.Key("file-"+childPath), label).Justify(ui.Start).
+					Height(24).Grow(1).Label(msg(c, "panel.openFile", map[string]any{"path": childPath}))
 			if viewerPath == childPath {
 				button.Background(t.SurfacePressed)
 			}
@@ -429,18 +429,19 @@ func (d *Desktop) filesWorkspace() string {
 func (d *Desktop) dirMoreRow(c *ui.Context, panel *panelFiles, key, label string, node dirSnapshot) {
 	t := c.Theme()
 	if node.loading {
-		ui.Text(c, "Loading…").TextColor(t.TextMuted).FontSize(11)
+		ui.Text(c, msg(c, "panel.loading", nil)).TextColor(t.TextMuted).FontSize(11)
 		return
 	}
-	cursor, action := node.next, "More in"
-	if cursor == "" && node.err != "" {
-		// A failed listing offers its retry: the first page again.
-		cursor, action = "", "Retry in"
-	}
-	if cursor == "" {
+	cursor := node.next
+	retry := cursor == "" && node.err != ""
+	if cursor == "" && !retry {
 		return
 	}
-	if ui.Button(c.Key("more-"+key), action+" "+label).
+	text := msg(c, "panel.moreIn", map[string]any{"path": label})
+	if retry {
+		text = msg(c, "panel.retryIn", map[string]any{"path": label})
+	}
+	if ui.Button(c.Key("more-"+key), text).
 		Justify(ui.Start).Clicked() {
 		d.mu.Lock()
 		panel := d.filesPanel
@@ -465,7 +466,7 @@ func indentLabel(depth int) string {
 func (d *Desktop) viewerView(c *ui.Context, viewer *viewerSnapshot) {
 	t := c.Theme()
 	if viewer == nil {
-		ui.Text(c, "No file open").TextColor(t.TextMuted).FontSize(12)
+		ui.Text(c, msg(c, "panel.noFile", nil)).TextColor(t.TextMuted).FontSize(12)
 		return
 	}
 	ui.Column(c.Key("file-viewer")).Gap(4).Padding(6, 0).BorderWidth(1, 0, 0, 0).
@@ -474,9 +475,9 @@ func (d *Desktop) viewerView(c *ui.Context, viewer *viewerSnapshot) {
 			ui.Icon(c, icons.File).FontSize(12)
 			ui.Text(c, viewer.path).FontSize(12)
 			if viewer.size > 0 {
-				ui.Text(c, itoa(int(viewer.size))+" bytes").TextColor(t.TextMuted).FontSize(11)
+				ui.Text(c, msg(c, "panel.bytes", map[string]any{"count": int(viewer.size)})).TextColor(t.TextMuted).FontSize(11)
 			}
-			if ui.Button(c, "").Label("Close file").Children(func() {
+			if ui.Button(c, "").Label(msg(c, "panel.closeFile", nil)).Children(func() {
 				ui.Icon(c, icons.Close).FontSize(12)
 			}).Clicked() {
 				d.mu.Lock()
@@ -487,17 +488,17 @@ func (d *Desktop) viewerView(c *ui.Context, viewer *viewerSnapshot) {
 			}
 		})
 		if viewer.err != "" {
-			ui.Text(c, viewer.err).TextColor(t.Danger).FontSize(12)
+			ui.Text(c, msg(c, viewer.err, nil)).TextColor(t.Danger).FontSize(12)
 		}
 		ui.Scroll(c.Key("viewer-text")).Grow(1).Children(func() {
 			if viewer.text == "" {
-				ui.Text(c, "Reading…").TextColor(t.TextMuted).FontSize(12)
+				ui.Text(c, msg(c, "panel.reading", nil)).TextColor(t.TextMuted).FontSize(12)
 			} else {
 				ui.Text(c, viewer.text).FontSize(12)
 			}
 		})
 		if viewer.next != "" {
-			if ui.PrimaryButton(c.Key("load-more"), "Load more").Disabled(viewer.loading).Clicked() {
+			if ui.PrimaryButton(c.Key("load-more"), msg(c, "panel.loadMore", nil)).Disabled(viewer.loading).Clicked() {
 				d.mu.Lock()
 				panel := d.filesPanel
 				workspace, path, next := "", "", ""
@@ -508,7 +509,7 @@ func (d *Desktop) viewerView(c *ui.Context, viewer *viewerSnapshot) {
 				d.fetchFilePage(workspace, path, next)
 			}
 		} else if viewer.loading {
-			ui.Text(c, "Reading…").TextColor(t.TextMuted).FontSize(11)
+			ui.Text(c, msg(c, "panel.reading", nil)).TextColor(t.TextMuted).FontSize(11)
 		}
 	})
 }
@@ -519,21 +520,21 @@ func (d *Desktop) changesView(c *ui.Context) {
 	t := c.Theme()
 	_, proj, ok := d.activeSession()
 	if !ok || proj.Revert == nil {
-		ui.Text(c, "No staged changes").TextColor(t.TextMuted)
+		ui.Text(c, msg(c, "panel.noStaged", nil)).TextColor(t.TextMuted)
 		return
 	}
 	revert := proj.Revert
-	banner := "A revert is staged: " + itoa(len(revert.Files)) + " file" + plural(len(revert.Files))
+	banner := msg(c, "panel.revertStaged", map[string]any{"count": len(revert.Files)})
 	ui.Column(c.Key("changes")).Grow(1).Gap(8).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(6, 8).Background(t.Warning).
 			Radius(8).Role(ui.RoleStatus).Label(banner).Children(func() {
 			ui.Icon(c, icons.GitBranch).FontSize(14)
 			ui.Text(c, banner).FontSize(12)
 			ui.Spacer(c)
-			if ui.Button(c.Key("revert-commit"), "Commit revert").Clicked() {
+			if ui.Button(c.Key("revert-commit"), msg(c, "panel.commitRevert", nil)).Clicked() {
 				d.commitRevert(proj.Session.ID, revert.SnapshotID)
 			}
-			if ui.Button(c.Key("revert-cancel"), "Cancel revert").Clicked() {
+			if ui.Button(c.Key("revert-cancel"), msg(c, "panel.cancelRevert", nil)).Clicked() {
 				d.clearRevert(proj.Session.ID)
 			}
 		})
@@ -650,7 +651,7 @@ func (d *Desktop) groupedDiff(c *ui.Context, diff string) {
 	t := c.Theme()
 	groups := splitDiffGroups(diff)
 	if len(groups) == 0 {
-		ui.Text(c, "The staged revert carries no diff").TextColor(t.TextMuted).FontSize(12)
+		ui.Text(c, msg(c, "panel.noDiff", nil)).TextColor(t.TextMuted).FontSize(12)
 		return
 	}
 	ui.Scroll(c.Key("changes-diff")).Grow(1).Shrink(1).Children(func() {

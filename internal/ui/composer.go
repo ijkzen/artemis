@@ -209,7 +209,8 @@ func (co *composer) view(c *ui.Context) {
 							Background(t.Background).Radius(6).Children(func() {
 							ui.Icon(c, icons.Paperclip).FontSize(12)
 							ui.Text(c, item.Name).FontSize(12)
-							if ui.Button(c, "").Label("Remove " + item.Name).Children(func() {
+							if ui.Button(c, "").Label(msg(c, "composer.remove", map[string]any{"name": item.Name})).
+								Tooltip(msg(c, "composer.remove", map[string]any{"name": item.Name})).Children(func() {
 								ui.Icon(c, icons.Close).FontSize(12)
 							}).Clicked() {
 								co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
@@ -219,40 +220,50 @@ func (co *composer) view(c *ui.Context) {
 				})
 			}
 			ui.TextArea(c.Key("composer-input"), &co.draft).Lines(2, 6).Grow(1).
-				Label("Message the agent…").
-				Placeholder("Describe the task you want Artemis to complete…").
+				Label(msg(c, "composer.inputLabel", nil)).
+				Placeholder(msg(c, "composer.placeholder", nil)).
 				Bind(&co.input).
 				OnTextKey(co.onTextKey)
 			ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c.Key("attach"), "").Label("Add attachment").Children(func() {
+				if ui.Button(c.Key("attach"), "").Label(msg(c, "composer.attachLabel", nil)).
+					Tooltip(msg(c, "composer.attach", nil)).Children(func() {
 					ui.Icon(c, icons.Paperclip)
 				}).Clicked() && co.actions.Attach != nil {
 					co.actions.Attach(co.acceptAttachments)
 				}
-				ui.MenuButton(c.Key("agent-picker"), "Agent: "+co.agentDisplay(), co.agentMenu)
-				ui.MenuButton(c.Key("model-picker"), "Model: "+co.modelDisplay(), co.modelMenu)
+				ui.MenuButton(c.Key("agent-picker"),
+					msg(c, "composer.agent", map[string]any{"agent": co.agentDisplay()}), co.agentMenu)
+				ui.MenuButton(c.Key("model-picker"),
+					msg(c, "composer.model", map[string]any{"model": co.modelDisplay()}), co.modelMenu)
 				ui.Spacer(c)
-				ui.Text(c, "Enter to send · Shift+Enter for newline").TextColor(t.TextMuted).FontSize(11)
 				if co.running {
-					if ui.Button(c.Key("stop"), "Stop").Label("Stop the execution").Clicked() && co.actions.Stop != nil {
+					// Stop is the one control that always matters mid-run; the
+					// delivery choice appears only once there is something to
+					// deliver, so the row never shows three equal buttons.
+					if ui.Button(c.Key("stop"), "").Label(msg(c, "composer.stop", nil)).
+						Tooltip(msg(c, "composer.stopHint", nil)).
+						Children(func() { ui.Icon(c, icons.Square).FontSize(12) }).Clicked() && co.actions.Stop != nil {
 						co.actions.Stop()
 					}
+					if !co.draftEmpty() {
+						if ui.Button(c.Key("queue"), msg(c, "composer.queue", nil)).
+							Disabled(co.sending || !co.canSend()).Clicked() {
+							co.send(clientcore.DeliveryQueue)
+							co.input.Focus()
+						}
+					}
+				} else if co.draftEmpty() {
+					ui.Text(c, msg(c, "composer.hint", nil)).TextColor(t.TextMuted).FontSize(11)
 				}
-				primary := "Send"
+				primary := msg(c, "composer.send", nil)
 				if co.sending {
-					primary = "Sending…"
+					primary = msg(c, "composer.sending", nil)
 				} else if co.running {
-					primary = "Steer"
+					primary = msg(c, "composer.steer", nil)
 				}
 				if ui.PrimaryButton(c.Key("primary-send"), primary).Disabled(co.draftEmpty() || co.sending || !co.canSend()).Clicked() {
 					co.send(co.enterDelivery())
 					co.input.Focus()
-				}
-				if co.running {
-					if ui.Button(c.Key("queue"), "Queue").Disabled(co.draftEmpty() || co.sending || !co.canSend()).Clicked() {
-						co.send(clientcore.DeliveryQueue)
-						co.input.Focus()
-					}
 				}
 			})
 		})

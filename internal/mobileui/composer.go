@@ -197,19 +197,20 @@ func (m *Mobile) composerBadge(c *ui.Context) {
 	var text string
 	switch {
 	case approvals > 0 && questions > 0:
-		text = count(approvals, "approval") + " · " + count(questions, "question")
+		text = msg(c, "shell.pending.approvals", map[string]any{"count": approvals}) +
+			" · " + msg(c, "shell.pending.questions", map[string]any{"count": questions})
 	case approvals > 0:
-		text = count(approvals, "approval") + " pending"
+		text = msg(c, "shell.pending.approvalSuffix", map[string]any{"count": approvals})
 	default:
-		text = count(questions, "question") + " pending"
+		text = msg(c, "shell.pending.questionSuffix", map[string]any{"count": questions})
 	}
 	ui.Row(c.Key("composer-badge")).Gap(6).AlignItems(ui.Center).Justify(ui.Center).
 		Padding(4, 0).Children(func() {
 		pill := ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 10).
-			Background(t.Warning).Radius(10).
+			Background(t.SurfacePressed).Radius(10).
 			Role(ui.RoleStatus).Label(text)
 		pill.Children(func() {
-			ui.Icon(c, icons.Bell).FontSize(14)
+			ui.Icon(c, icons.Bell).FontSize(14).TextColor(t.Warning)
 			ui.Text(c, text).FontSize(12)
 		})
 	})
@@ -256,43 +257,51 @@ func (co *mobileComposer) view(c *ui.Context) {
 				}
 			})
 		}
-		// The pickers and stop.
+		// The pickers, the delivery choice, and stop.
 		ui.Row(c.Key("composer-pickers")).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.MenuButton(c.Key("agent-picker"), "Agent: "+co.agentDisplay(), co.agentMenu)
-			ui.MenuButton(c.Key("model-picker"), "Model: "+co.modelDisplay(), co.modelMenu)
+			ui.MenuButton(c.Key("agent-picker"),
+				msg(c, "composer.agent", map[string]any{"agent": co.agentDisplay()}), co.agentMenu)
+			ui.MenuButton(c.Key("model-picker"),
+				msg(c, "composer.model", map[string]any{"model": co.modelDisplay()}), co.modelMenu)
 			ui.Spacer(c)
 			if co.running {
-				if ui.Button(c.Key("stop"), "Stop").Label("Stop the execution").Clicked() && co.actions.Stop != nil {
+				if !co.draftEmpty() {
+					if ui.Button(c.Key("queue"), msg(c, "composer.queue", nil)).
+						Disabled(co.sending || !co.canSend()).Clicked() {
+						co.send(clientcore.DeliveryQueue)
+						co.input.Focus()
+					}
+				}
+				// Stop stays reachable through the whole run; the send button
+				// below is the one primary action.
+				if ui.Button(c.Key("stop"), "").Label(msg(c, "composer.stop", nil)).
+					Tooltip(msg(c, "composer.stopHint", nil)).
+					Children(func() { ui.Icon(c, icons.Square).FontSize(12) }).Clicked() && co.actions.Stop != nil {
 					co.actions.Stop()
 				}
 			}
 		})
-		// The input and the actions.
+		// The input and the primary action.
 		ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.End).Children(func() {
 			if co.actions.Attach != nil {
-				if ui.Button(c.Key("attach"), "").Label("Add attachment").Children(func() {
+				if ui.Button(c.Key("attach"), "").Label(msg(c, "composer.attachLabel", nil)).
+					Tooltip(msg(c, "composer.attach", nil)).Children(func() {
 					ui.Icon(c, icons.Paperclip)
 				}).Clicked() {
 					co.actions.Attach(co.acceptAttachments)
 				}
 			}
 			ui.TextArea(c.Key("composer-input"), &co.draft).Lines(1, 5).Grow(1).
-				Label("Message the agent…").
-				Placeholder("Message the agent…").
+				Label(msg(c, "composer.inputLabel", nil)).
+				Placeholder(msg(c, "composer.inputLabel", nil)).
 				Bind(&co.input)
-			primary := "Send"
+			primary := msg(c, "composer.send", nil)
 			if co.running {
-				primary = "Steer"
+				primary = msg(c, "composer.steer", nil)
 			}
 			if ui.PrimaryButton(c.Key("primary-send"), primary).Disabled(co.draftEmpty() || co.sending || !co.canSend()).Clicked() {
 				co.send(co.enterDelivery())
 				co.input.Focus()
-			}
-			if co.running {
-				if ui.Button(c.Key("queue"), "Queue").Disabled(co.draftEmpty() || co.sending || !co.canSend()).Clicked() {
-					co.send(clientcore.DeliveryQueue)
-					co.input.Focus()
-				}
 			}
 		})
 	})
@@ -378,16 +387,6 @@ func (co *mobileComposer) modelMenu(menu *ui.Menu) {
 			}
 		}
 	}
-}
-
-// count renders "N things" with a plain plural, the badge's only text
-// formatting need.
-func count(n int, thing string) string {
-	s := itoa(n) + " " + thing
-	if n != 1 {
-		s += "s"
-	}
-	return s
 }
 
 // itoa is the small non-negative-integer formatter the badges use.

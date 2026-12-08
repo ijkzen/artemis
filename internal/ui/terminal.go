@@ -148,7 +148,7 @@ func (w *gridWidget) View(c *ui.Context) {
 	})
 	ui.Row(c.Key("grid-input-row")).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.TextInput(c.Key("grid-input"), &w.input).Grow(1).
-			Label("Send to terminal").Placeholder("Type a line for the terminal…").
+			Label(msg(c, "terminal.inputLabel", nil)).Placeholder(msg(c, "terminal.inputHint", nil)).
 			OnTextKey(w.onTextKey)
 	})
 }
@@ -434,19 +434,19 @@ func (d *Desktop) terminalDrawer(c *ui.Context) {
 		workspace = string(proj.Session.WorkspaceID)
 	}
 	ui.Column(c.Key("terminal-drawer")).Height(terminalHeight).Gap(6).Padding(8, 12).
-		Label("Terminal drawer").
+		Label(msg(c, "terminal.drawerLabel", nil)).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
 		Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icons.Terminal)
-				ui.Text(c, "Terminal").Bold()
+				ui.Text(c, msg(c, "terminal.title", nil)).Bold()
 				ui.Spacer(c)
 				if workspace != "" {
-					if ui.Button(c.Key("new-terminal"), "New terminal").Clicked() {
+					if ui.Button(c.Key("new-terminal"), msg(c, "terminal.new", nil)).Clicked() {
 						d.createTerminal(workspace)
 					}
 				}
-				if ui.Button(c, "").Label("Close terminal").Children(func() {
+				if ui.Button(c, "").Label(msg(c, "terminal.close", nil)).Children(func() {
 					ui.Icon(c, icons.Close)
 				}).Clicked() {
 					d.terminalOpen = false
@@ -488,10 +488,10 @@ func (d *Desktop) drawerBody(c *ui.Context, workspace string) {
 	if len(attached) == 0 && len(listed) == 0 {
 		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(6).
 			Children(func() {
-				ui.Text(c, "No terminal attached").Bold()
-				ui.Text(c, "Run a shell in this workspace without leaving the session.").TextColor(t.TextMuted).FontSize(12)
+				ui.Text(c, msg(c, "terminal.empty", nil)).Bold()
+				ui.Text(c, msg(c, "terminal.empty.hint", nil)).TextColor(t.TextMuted).FontSize(12)
 				if workspace != "" {
-					if ui.Button(c.Key("empty-new-terminal"), "Create terminal").Clicked() {
+					if ui.Button(c.Key("empty-new-terminal"), msg(c, "terminal.create", nil)).Clicked() {
 						d.createTerminal(workspace)
 					}
 				}
@@ -503,9 +503,10 @@ func (d *Desktop) drawerBody(c *ui.Context, workspace string) {
 		ui.Column(c.Key("terminal-" + session.id)).Grow(1).Gap(2).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, session.title).FontSize(12)
-				ui.Text(c, terminalStatusNote(session.status, session.note)).TextColor(t.TextMuted).FontSize(11)
+				ui.Text(c, terminalStatusNote(c, session.status, session.note)).TextColor(t.TextMuted).FontSize(11)
 				ui.Spacer(c)
-				if ui.Button(c, "").Label("Detach " + session.title).Children(func() {
+				if ui.Button(c, "").Label(msg(c, "terminal.detach",
+					map[string]any{"label": session.title})).Children(func() {
 					ui.Icon(c, icons.Close).FontSize(12)
 				}).Clicked() {
 					d.detachTerminal(session.id, session.workspace)
@@ -525,7 +526,8 @@ func (d *Desktop) drawerBody(c *ui.Context, workspace string) {
 					if label == "" {
 						label = session.id
 					}
-					if ui.Button(c.Key("attach-"+session.id), "Attach "+label).
+					if ui.Button(c.Key("attach-"+session.id), msg(c, "terminal.attach",
+						map[string]any{"label": label})).
 						Justify(ui.Start).Clicked() {
 						d.attachTerminal(session.workspace, session.id, session.title)
 					}
@@ -536,10 +538,10 @@ func (d *Desktop) drawerBody(c *ui.Context, workspace string) {
 }
 
 // terminalStatusNote is one attached session's status line.
-func terminalStatusNote(status, note string) string {
+func terminalStatusNote(c *ui.Context, status, note string) string {
 	switch status {
 	case "reconnecting":
-		return "reconnecting"
+		return msg(c, "terminal.reconnecting", nil)
 	case "failed", "exited":
 		return note
 	}

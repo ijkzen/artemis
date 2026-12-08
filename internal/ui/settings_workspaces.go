@@ -177,7 +177,7 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 			label = msg(c, "settings.workspaces.relocate", nil)
 		}
 		ui.Row(c).Children(func() {
-			if ui.PrimaryButton(c.Key("workspace-submit-root"), label).Label("Submit project").Disabled(busy || strings.TrimSpace(d.workspaceRoot) == "").Clicked() {
+			if ui.PrimaryButton(c.Key("workspace-submit-root"), label).Label(msg(c, "project.submit", nil)).Disabled(busy || strings.TrimSpace(d.workspaceRoot) == "").Clicked() {
 				if mode == "relocate" {
 					d.relocateWorkspace()
 				} else {

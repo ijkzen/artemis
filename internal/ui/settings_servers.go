@@ -146,7 +146,7 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 				}
 				ui.Text(c, name).Grow(1)
 				if device.revoked != 0 {
-					ui.Text(c, "revoked").TextColor(t.TextMuted).FontSize(12)
+					ui.Text(c, msg(c, "settings.devices.revokedShort", nil)).TextColor(t.TextMuted).FontSize(12)
 				} else if ui.Button(c, msg(c, "settings.devices.revoke", nil)).Clicked() {
 					d.revokeDevice(server, string(device.id))
 				}
@@ -165,13 +165,13 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 	}
 	form := &d.addServer
 	ui.TextInput(c.Key("add-name"), &form.name).Label(msg(c, "settings.servers.fieldName", nil)).
-		Placeholder("Build box")
+		Placeholder(msg(c, "settings.servers.nameExample", nil))
 	ui.TextInput(c.Key("add-endpoint"), &form.endpoint).Label(msg(c, "settings.servers.fieldEndpoint", nil)).
-		Placeholder("https://artemis.example.com")
+		Placeholder(msg(c, "settings.servers.endpointExample", nil))
 	ui.TextInput(c.Key("add-pin"), &form.pin).Label(msg(c, "settings.servers.fieldPin", nil)).
-		Placeholder("sha256:…")
+		Placeholder(msg(c, "settings.servers.pinExample", nil))
 	ui.TextInput(c.Key("add-token"), &form.token).Label(msg(c, "settings.servers.fieldToken", nil)).
-		Placeholder("dev_…")
+		Placeholder(msg(c, "settings.servers.tokenExample", nil))
 	if ui.PrimaryButton(c, msg(c, "settings.servers.addServer", nil)).Disabled(!d.addServer.complete()).Clicked() {
 		d.submitAddServer()
 	}

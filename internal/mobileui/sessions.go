@@ -26,25 +26,26 @@ func (m *Mobile) sessionsView(c *ui.Context) {
 			AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
 			Children(func() {
-				if ui.Button(c, "").Label("Back").Children(func() {
-					ui.Icon(c, icons.Close)
+				if ui.Button(c, "").Label(msg(c, "common.back", nil)).Children(func() {
+					ui.Icon(c, icons.ArrowLeft)
 				}).Clicked() {
 					m.popRoute()
 				}
-				ui.Text(c, m.workspaceName(server, top.workspace)).Bold()
+				ui.Text(c, m.workspaceName(c, server, top.workspace)).Bold()
 				ui.Spacer(c)
-				if ui.Button(c, "New session").Label("New session").Clicked() {
+				if ui.Button(c, msg(c, "mobile.sessions.new", nil)).
+					Label(msg(c, "mobile.sessions.new", nil)).Clicked() {
 					m.createSession(string(top.workspace))
 				}
 			})
 		ui.Row(c).Padding(8, 12).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.TextInput(c.Key("session-filter"), &m.filter).Grow(1).
-				Placeholder("Filter sessions").Label("Filter sessions")
+				Placeholder(msg(c, "shell.searchSessions", nil)).Label(msg(c, "shell.filterSessions", nil))
 		})
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
 			ui.Column(c).Padding(8, 12).Gap(4).FillWidth().Children(func() {
 				if !ok {
-					ui.Text(c, "No server attached").TextColor(t.TextMuted)
+					ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
 					return
 				}
 				members := workspaceSessionRows(server, string(top.workspace))
@@ -55,7 +56,7 @@ func (m *Mobile) sessionsView(c *ui.Context) {
 					}
 				}
 				if len(visible) == 0 {
-					ui.Text(c, "No sessions").TextColor(t.TextMuted)
+					ui.Text(c, msg(c, "mobile.sessions.none", nil)).TextColor(t.TextMuted)
 					return
 				}
 				m.sessionTree(c, server, visible, rootSessions(visible), 0)
@@ -66,7 +67,7 @@ func (m *Mobile) sessionsView(c *ui.Context) {
 
 // workspaceName is a workspace's display name, the ID when the list has not
 // synced yet.
-func (m *Mobile) workspaceName(server *clientcore.ServerCore, workspace clientcore.ID) string {
+func (m *Mobile) workspaceName(c *ui.Context, server *clientcore.ServerCore, workspace clientcore.ID) string {
 	if server != nil {
 		for _, item := range server.Workspaces() {
 			if item.ID == workspace {
@@ -74,7 +75,7 @@ func (m *Mobile) workspaceName(server *clientcore.ServerCore, workspace clientco
 			}
 		}
 	}
-	return "Workspace"
+	return msg(c, "mobile.sessions.workspace", nil)
 }
 
 // groupSession is one session list row's summary, in the shell's own shape.
@@ -170,17 +171,17 @@ func (m *Mobile) sessionRow(c *ui.Context, server *clientcore.ServerCore, sessio
 	pending := sessionPending(counts, clientcore.ParseID(session.ID))
 	label := session.Title
 	if label == "" {
-		label = "Untitled session"
+		label = msg(c, "shell.untitled", nil)
 	}
 	if m.renameID == session.ID {
 		// The inline rename: a text field with apply and cancel, no modal.
 		ui.Row(c.Key("rename-" + session.ID)).Gap(6).AlignItems(ui.Center).FillWidth().Children(func() {
 			ui.TextInput(c.Key("rename-input"), &m.renameDraft).Grow(1).
-				Placeholder("Session title").Label("Rename session")
-			if ui.Button(c, "Save").Label("Apply the rename").Clicked() {
+				Placeholder(msg(c, "mobile.sessions.title", nil)).Label(msg(c, "mobile.sessions.rename", nil))
+			if ui.Button(c, msg(c, "common.save", nil)).Label(msg(c, "mobile.sessions.applyRename", nil)).Clicked() {
 				m.applyRename(session.ID)
 			}
-			if ui.Button(c, "Cancel").Label("Cancel the rename").Clicked() {
+			if ui.Button(c, msg(c, "common.cancel", nil)).Label(msg(c, "mobile.sessions.cancelRename", nil)).Clicked() {
 				m.cancelRename()
 			}
 		})
@@ -188,7 +189,8 @@ func (m *Mobile) sessionRow(c *ui.Context, server *clientcore.ServerCore, sessio
 	}
 	ui.Column(c.Key("ses-" + session.ID)).Gap(2).FillWidth().Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			open := ui.Button(c, "").Label("Session " + label).Grow(1)
+			open := ui.Button(c, "").Label(msg(c, "mobile.sessions.open",
+				map[string]any{"title": label})).Grow(1)
 			open.Children(func() {
 				indent := ""
 				for n := 0; n < depth; n++ {
@@ -202,12 +204,14 @@ func (m *Mobile) sessionRow(c *ui.Context, server *clientcore.ServerCore, sessio
 				})
 			})
 			if pending > 0 {
-				ui.Row(c).Padding(2, 8).Background(t.Warning).Radius(10).
-					Role(ui.RoleStatus).Label(itoa(pending) + " pending").Children(func() {
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 8).Background(t.SurfacePressed).Radius(10).
+					Role(ui.RoleStatus).Label(msg(c, "mobile.pending", map[string]any{"count": pending})).Children(func() {
+					ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Warning)
 					ui.Text(c, itoa(pending)).FontSize(12)
 				})
 			}
-			if ui.Button(c, "").Label("Session actions for " + label).Children(func() {
+			if ui.Button(c, "").Label(msg(c, "mobile.sessions.actions",
+				map[string]any{"title": label})).Children(func() {
 				ui.Text(c, "⋯")
 			}).Clicked() {
 				m.toggleMenu(session.ID)
@@ -217,23 +221,24 @@ func (m *Mobile) sessionRow(c *ui.Context, server *clientcore.ServerCore, sessio
 			}
 		})
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 8).Children(func() {
-			ui.Text(c, relativeTime(session.Updated)).TextColor(t.TextMuted).FontSize(11)
+			ui.Text(c, relativeTime(c, session.Updated)).TextColor(t.TextMuted).FontSize(11)
 			ui.Box(c).Width(6).Height(6).Radius(3).Background(sessionDotColor(t, session.Status))
-			ui.Text(c, session.Status).TextColor(t.TextMuted).FontSize(11)
+			ui.Text(c, mobileSessionStatus(c, session.Status)).TextColor(t.TextMuted).FontSize(11)
 		})
 		// The row menu: rename and delete. The delete asks with a second tap
 		// on the same row — no modal.
 		if m.menuFor == session.ID {
 			ui.Column(c.Key("ses-menu-"+session.ID)).Gap(4).Padding(4, 8).
 				Background(t.Surface).Radius(8).FillWidth().Children(func() {
-				if ui.Button(c, "Rename").Label("Rename session").Justify(ui.Start).Clicked() {
+				if ui.Button(c, msg(c, "common.rename", nil)).Label(msg(c, "mobile.sessions.rename", nil)).
+					Justify(ui.Start).Clicked() {
 					m.beginRename(session.ID, label)
 				}
-				confirm := "Delete"
+				confirm := msg(c, "common.delete", nil)
 				if m.menuConfirm == session.ID {
-					confirm = "Tap again to delete"
+					confirm = msg(c, "mobile.sessions.deleteAgain", nil)
 				}
-				if ui.Button(c, confirm).Label("Delete session").Justify(ui.Start).Clicked() {
+				if ui.Button(c, confirm).Label(msg(c, "mobile.sessions.delete", nil)).Justify(ui.Start).Clicked() {
 					if m.menuConfirm == session.ID {
 						m.deleteSession(session.ID)
 						return
@@ -243,6 +248,17 @@ func (m *Mobile) sessionRow(c *ui.Context, server *clientcore.ServerCore, sessio
 			})
 		}
 	})
+}
+
+// mobileSessionStatus is a session's status in the user's words.
+func mobileSessionStatus(c *ui.Context, status string) string {
+	switch status {
+	case "busy":
+		return msg(c, "mobile.sessions.status.busy", nil)
+	case "idle":
+		return msg(c, "mobile.sessions.status.idle", nil)
+	}
+	return status
 }
 
 // sessionDotColor maps a session's status to a badge dot.

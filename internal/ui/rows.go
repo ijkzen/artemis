@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/ijkzen/artemis/internal/clientcore"
 )
 
@@ -43,6 +45,9 @@ type TranscriptRow struct {
 	Mine bool
 	// Label is the small caption above the row.
 	Label string
+	// Key names a system marker's message in the catalog; Text is the
+	// fallback when it is empty.
+	Key string
 	// Card is the tool call's data when Kind is TranscriptToolCard.
 	Card *ToolCard
 }
@@ -72,7 +77,7 @@ type ToolCard struct {
 
 // Headline is the card's one-line summary: the tool, its title or input
 // preview, its state, and its duration.
-func (c *ToolCard) Headline() string {
+func (c *ToolCard) Headline(ctx *ui.Context) string {
 	name := c.Title
 	if name == "" {
 		name = c.Tool
@@ -80,11 +85,11 @@ func (c *ToolCard) Headline() string {
 	line := c.Tool + " — " + name
 	switch c.Status {
 	case "success":
-		line += " — succeeded"
+		line += " — " + msg(ctx, "transcript.tool.success", nil)
 	case "failed":
-		line += " — failed"
+		line += " — " + msg(ctx, "transcript.tool.failed", nil)
 	default:
-		line += " — running"
+		line += " — " + msg(ctx, "transcript.tool.running", nil)
 	}
 	if c.DurationMS > 0 {
 		line += " · " + toolDuration(c.DurationMS)
@@ -125,6 +130,7 @@ func transcriptRows(proj *clientcore.SessionProjection) []TranscriptRow {
 			ID:    "cmp:" + string(compaction.ID),
 			Kind:  TranscriptSystem,
 			Text:  "Conversation compacted; later turns start from the summary.",
+			Key:   "transcript.compacted",
 			Label: "Compaction",
 		}
 		switch {
@@ -185,6 +191,7 @@ func transcriptRows(proj *clientcore.SessionProjection) []TranscriptRow {
 			ID:    "rev:" + string(proj.Revert.SnapshotID),
 			Kind:  TranscriptSystem,
 			Text:  "A revert is staged; commit or cancel it from the banner.",
+			Key:   "transcript.revert",
 			Label: "Revert",
 		})
 	}
@@ -238,7 +245,8 @@ func PendingCount(proj *clientcore.SessionProjection) (approvals, questions int)
 }
 
 // SessionTitle is the display title of one projection: its title, or the
-// untitled placeholder.
+// untitled placeholder. It is the context-less form for tests and non-UI
+// callers; the shells render their own localized placeholder.
 func SessionTitle(proj *clientcore.SessionProjection) string {
 	if title := strings.TrimSpace(proj.Session.Title); title != "" {
 		return title

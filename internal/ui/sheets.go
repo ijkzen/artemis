@@ -144,19 +144,21 @@ func newSheetDraft(proj clientcore.SessionProjection, ask string) *sheetDraft {
 func resolvedNotice(resolved clientcore.ResolvedAsk) string {
 	switch {
 	case resolved.Cancelled:
-		notice := "The ask was withdrawn"
+		notice := msgNow("sheet.withdrawn", nil)
 		if resolved.Reason != "" {
 			notice += " (" + resolved.Reason + ")"
 		}
 		return notice
 	case resolved.Dismissed:
-		return "Skipped on another device" + sheetActor(resolved.Actor)
+		return msgNow("sheet.skipped", nil) + sheetActor(resolved.Actor)
 	case resolved.Decision != "":
-		return "Handled on another device — " + resolved.Decision + sheetActor(resolved.Actor)
+		return msgNow("sheet.handledDecision", map[string]any{"decision": resolved.Decision}) +
+			sheetActor(resolved.Actor)
 	case resolved.Answered != "":
-		return "Handled on another device — answered " + resolved.Answered + sheetActor(resolved.Actor)
+		return msgNow("sheet.handledAnswer", map[string]any{"answer": resolved.Answered}) +
+			sheetActor(resolved.Actor)
 	}
-	return "Handled on another device"
+	return msgNow("sheet.handled", nil)
 }
 
 // sheetActor is a resolution's actor clause.
@@ -164,7 +166,7 @@ func sheetActor(actor string) string {
 	if actor == "" {
 		return ""
 	}
-	return " by " + actor
+	return msgNow("sheet.by", map[string]any{"actor": actor})
 }
 
 // sheetOverlay renders the sheet card over the window while an ask shows.
@@ -227,20 +229,21 @@ func (d *Desktop) approvalSheet(c *ui.Context, t *ui.Theme, server *clientcore.S
 	alwaysHint := alwaysHint(proj, request)
 	d.mu.Unlock()
 
-	d.sheetFrame(c, t, "Approval", sheetQueue(proj, request.ID), func() {
+	d.sheetFrame(c, t, msg(c, "sheet.approval", nil), sheetQueue(c, proj, request.ID), func() {
 		ui.Scroll(c.Key("approval-body")).MaxHeight(sheetBodyHeight).Children(func() {
 			ui.Column(c).Gap(10).Children(func() {
 				// Tool and agent context.
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, request.Tool).Bold()
-					ui.Text(c, sheetReason(request)).TextColor(t.TextMuted).FontSize(12)
-				})
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Agent: "+sheetAgent(proj)).FontSize(12)
-					if model := proj.Session.Model.Or(""); model != "" {
-						ui.Text(c, "Model: "+model).TextColor(t.TextMuted).FontSize(12)
-					}
-				})
+						ui.Text(c, request.Tool).Bold()
+						ui.Text(c, sheetReason(c, request)).TextColor(t.TextMuted).FontSize(12)
+					})
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, msg(c, "sheet.agent", map[string]any{"agent": sheetAgent(proj)})).FontSize(12)
+						if model := proj.Session.Model.Or(""); model != "" {
+							ui.Text(c, msg(c, "sheet.model", map[string]any{"model": model})).
+								TextColor(t.TextMuted).FontSize(12)
+						}
+					})
 				if message := request.Message.Or(""); message != "" {
 					ui.Text(c, message).TextColor(t.Warning).FontSize(12)
 				}
@@ -250,17 +253,17 @@ func (d *Desktop) approvalSheet(c *ui.Context, t *ui.Theme, server *clientcore.S
 					ui.Column(c.Key("resource-row")).Gap(2).Padding(6, 8).
 						Background(t.Surface).Radius(6).Children(func() {
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, resourceLabel(resource)).Bold().FontSize(13)
+							ui.Text(c, resourceLabel(c, resource)).Bold().FontSize(13)
 							ui.Text(c, resource.Resource).FontSize(13)
 						})
 						if len(resource.Patterns) > 0 {
-							ui.Text(c, "Always saves: "+strings.Join(resource.Patterns, ", ")).
-								TextColor(t.TextMuted).FontSize(12)
+							ui.Text(c, msg(c, "sheet.alwaysSaves",
+								map[string]any{"patterns": strings.Join(resource.Patterns, ", ")})).TextColor(t.TextMuted).FontSize(12)
 						} else {
-							ui.Text(c, "No deterministic pattern").TextColor(t.TextMuted).FontSize(12)
+							ui.Text(c, msg(c, "sheet.noPattern", nil)).TextColor(t.TextMuted).FontSize(12)
 						}
 						if resource.Action == "external_directory" {
-							ui.Text(c, "External target: "+resource.Resource).
+							ui.Text(c, msg(c, "sheet.externalTarget", map[string]any{"path": resource.Resource})).
 								TextColor(t.TextMuted).FontSize(12)
 						}
 					})
@@ -270,22 +273,23 @@ func (d *Desktop) approvalSheet(c *ui.Context, t *ui.Theme, server *clientcore.S
 		})
 	}, func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("reject-note"), note).Grow(1).Label("Why not?").
-				Placeholder("Optional note for a reject…")
+			ui.TextInput(c.Key("reject-note"), note).Grow(1).Label(msg(c, "sheet.whyNot", nil)).
+				Placeholder(msg(c, "sheet.noteReject", nil))
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			always := ui.Button(c.Key("always"), "Always allow")
+			always := ui.Button(c.Key("always"), msg(c, "sheet.alwaysAllow", nil))
 			if alwaysHint != "" {
 				always.Disabled(true)
-				ui.Text(c, "Always unavailable — "+alwaysHint).TextColor(t.TextMuted).FontSize(11)
+				ui.Text(c, msg(c, "sheet.alwaysUnavailable",
+					map[string]any{"reason": msg(c, alwaysHint, nil)})).TextColor(t.TextMuted).FontSize(11)
 			} else if always.Clicked() {
 				d.replyApproval(server, proj, request, clientcore.DecisionAlways, "")
 			}
 			ui.Spacer(c)
-			if ui.Button(c.Key("reject"), "Reject").Disabled(replying).Clicked() {
+			if ui.Button(c.Key("reject"), msg(c, "sheet.reject", nil)).Disabled(replying).Clicked() {
 				d.replyApproval(server, proj, request, clientcore.DecisionReject, strings.TrimSpace(*note))
 			}
-			if ui.PrimaryButton(c.Key("allow-once"), "Allow once").Disabled(replying).Clicked() {
+			if ui.PrimaryButton(c.Key("allow-once"), msg(c, "sheet.allowOnce", nil)).Disabled(replying).Clicked() {
 				d.replyApproval(server, proj, request, clientcore.DecisionOnce, "")
 			}
 		})
@@ -301,20 +305,20 @@ func (d *Desktop) sheetMetadata(c *ui.Context, t *ui.Theme, request clientcore.P
 	}
 	ui.Column(c.Key("sheet-meta").Key("meta")).Gap(2).Children(func() {
 		if meta.Program != "" {
-			ui.Text(c, "Program: "+meta.Program).FontSize(13)
+			ui.Text(c, msg(c, "sheet.program", map[string]any{"program": meta.Program})).FontSize(13)
 		}
 		if meta.Workdir != "" {
-			ui.Text(c, "Workdir: "+meta.Workdir).TextColor(t.TextMuted).FontSize(12)
+			ui.Text(c, msg(c, "sheet.workdir", map[string]any{"path": meta.Workdir})).TextColor(t.TextMuted).FontSize(12)
 		}
 		if meta.Shell != "" {
-			ui.Text(c, "Shell: "+meta.Shell).TextColor(t.TextMuted).FontSize(12)
+			ui.Text(c, msg(c, "sheet.shell", map[string]any{"shell": meta.Shell})).TextColor(t.TextMuted).FontSize(12)
 		}
 		if meta.Path != "" {
 			kind := meta.Kind
 			if kind == "" {
 				kind = "file"
 			}
-			ui.Text(c, "Target: "+meta.Path+" ("+kind+")").FontSize(13)
+			ui.Text(c, msg(c, "sheet.target", map[string]any{"path": meta.Path, "kind": kind})).FontSize(13)
 		}
 		for fi, file := range meta.Files {
 			fi, file := fi, file
@@ -355,7 +359,7 @@ func (d *Desktop) questionSheet(c *ui.Context, t *ui.Theme, server *clientcore.S
 	// note rides the draft: the skip's optional message.
 	note := &draft.note
 
-	d.sheetFrame(c, t, "Question", sheetQueue(proj, question.ID), func() {
+	d.sheetFrame(c, t, msg(c, "sheet.question", nil), sheetQueue(c, proj, question.ID), func() {
 		ui.Scroll(c.Key("question-body")).MaxHeight(sheetBodyHeight).Children(func() {
 			ui.Column(c).Gap(10).Children(func() {
 				for i, prompt := range question.Questions {
@@ -387,7 +391,8 @@ func (d *Desktop) questionSheet(c *ui.Context, t *ui.Theme, server *clientcore.S
 						}
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 							ui.TextInput(c.Key("free-"+itoa(i)), &draft.free[i]).Grow(1).
-								Label("Your own answer").Placeholder("Type your own answer…")
+								Label(msg(c, "sheet.ownAnswer", nil)).
+								Placeholder(msg(c, "sheet.ownAnswerHint", nil))
 						})
 					})
 				}
@@ -395,15 +400,15 @@ func (d *Desktop) questionSheet(c *ui.Context, t *ui.Theme, server *clientcore.S
 		})
 	}, func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("skip-note"), note).Grow(1).Label("Why not?").
-				Placeholder("Optional note for a skip…")
+			ui.TextInput(c.Key("skip-note"), note).Grow(1).Label(msg(c, "sheet.whyNot", nil)).
+				Placeholder(msg(c, "sheet.noteSkip", nil))
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c.Key("skip"), "Skip").Disabled(replying).Clicked() {
+			if ui.Button(c.Key("skip"), msg(c, "sheet.skip", nil)).Disabled(replying).Clicked() {
 				d.answerQuestion(server, proj, question, nil, true, strings.TrimSpace(*note))
 			}
 			ui.Spacer(c)
-			if ui.PrimaryButton(c.Key("answer"), "Answer").Disabled(replying).Clicked() {
+			if ui.PrimaryButton(c.Key("answer"), msg(c, "sheet.answer", nil)).Disabled(replying).Clicked() {
 				d.answerQuestion(server, proj, question, draftAnswers(*proj, question, draft), false, "")
 			}
 		})
@@ -477,13 +482,13 @@ func (d *Desktop) sheetReplySettled(settle clientcore.ReplyResult) {
 	if settle.Outcome != clientcore.ReplyAlreadyAnswered {
 		return
 	}
-	notice := "Handled on another device"
+	notice := msgNow("sheet.handled", nil)
 	if winner := settle.Winner; winner != nil {
 		switch {
 		case winner.Decision != "":
-			notice += " — " + winner.Decision
+			notice = msgNow("sheet.handledDecision", map[string]any{"decision": winner.Decision})
 		case winner.Message != "":
-			notice += " — " + winner.Message
+			notice = msgNow("sheet.handledDecision", map[string]any{"decision": winner.Message})
 		}
 		if winner.Actor != "" {
 			notice += sheetActor(winner.Actor)
@@ -526,7 +531,7 @@ func findSheetQuestion(proj *clientcore.SessionProjection, id string) (clientcor
 }
 
 // sheetQueue is the queue line: the shown ask's place, and what else waits.
-func sheetQueue(proj *clientcore.SessionProjection, shown clientcore.ID) string {
+func sheetQueue(c *ui.Context, proj *clientcore.SessionProjection, shown clientcore.ID) string {
 	entries := pendingAsks(proj)
 	approvals, questions := 0, 0
 	for _, entry := range entries {
@@ -543,27 +548,21 @@ func sheetQueue(proj *clientcore.SessionProjection, shown clientcore.ID) string 
 			break
 		}
 	}
-	parts := []string{itoa(place) + " of " + itoa(len(entries))}
+	parts := []string{msg(c, "sheet.queue", map[string]any{"place": place, "total": len(entries)})}
 	if approvals > 0 && questions > 0 {
-		parts = append(parts, itoa(approvals)+" approval"+plural(approvals)+
-			" · "+itoa(questions)+" question"+plural(questions))
+		parts = append(parts, msg(c, "sheet.queue.counts", map[string]any{
+			"approvals": msg(c, "shell.pending.approvals", map[string]any{"count": approvals}),
+			"questions": msg(c, "shell.pending.questions", map[string]any{"count": questions}),
+		}))
 	}
 	return strings.Join(parts, " · ")
 }
 
-// plural adds the plain plural.
-func plural(n int) string {
-	if n == 1 {
-		return ""
-	}
-	return "s"
-}
-
 // sheetReason is an approval's why.
-func sheetReason(request clientcore.PermissionRequest) string {
+func sheetReason(c *ui.Context, request clientcore.PermissionRequest) string {
 	reason := string(request.Reason)
 	if reason == "" {
-		return "asked"
+		return msg(c, "sheet.asked", nil)
 	}
 	return reason
 }
@@ -589,27 +588,27 @@ func sheetReplying(proj *clientcore.SessionProjection, request clientcore.Permis
 
 // alwaysHint is why Always is disabled, empty when it is not: a required
 // ask, one the server already refused Always for, or one whose resources
-// carry no deterministic pattern.
+// carry no deterministic pattern. The result names a catalog key.
 func alwaysHint(proj *clientcore.SessionProjection, request clientcore.PermissionRequest) string {
 	if request.Required {
-		return "required"
+		return "sheet.required"
 	}
 	if _, refused := proj.AlwaysUnavailable[request.ID]; refused {
-		return "the server refused it"
+		return "sheet.serverRefused"
 	}
 	for _, resource := range request.Resources {
 		if len(resource.Patterns) == 0 {
-			return "no deterministic pattern"
+			return "sheet.noPattern"
 		}
 	}
 	return ""
 }
 
 // resourceLabel is one resource's action display.
-func resourceLabel(resource clientcore.PermissionResource) string {
+func resourceLabel(c *ui.Context, resource clientcore.PermissionResource) string {
 	switch resource.Action {
 	case "external_directory":
-		return "External directory"
+		return msg(c, "sheet.externalDirectory", nil)
 	case "read", "edit", "write", "shell", "subagent", "skill", "question", "todo":
 		return strings.ToUpper(resource.Action[:1]) + resource.Action[1:]
 	}

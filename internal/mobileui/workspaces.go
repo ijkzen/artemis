@@ -24,13 +24,13 @@ func (m *Mobile) workspacesView(c *ui.Context) {
 			ui.Column(c).Padding(12, 16).Gap(10).FillWidth().Children(func() {
 				server, _, ok := m.activeServer()
 				if !ok {
-					ui.Text(c, "No server attached").TextColor(t.TextMuted)
+					ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
 					return
 				}
 				counts := pendingBySession(server, m.core)
 				workspaces := server.Workspaces()
 				if len(workspaces) == 0 {
-					ui.Text(c, "No workspaces registered").TextColor(t.TextMuted)
+					ui.Text(c, msg(c, "mobile.workspaces.none", nil)).TextColor(t.TextMuted)
 					return
 				}
 				for _, workspace := range workspaces {
@@ -52,14 +52,16 @@ func (m *Mobile) workspacesHeader(c *ui.Context) {
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
 		Children(func() {
 			ui.Text(c, "Artemis").Bold()
-			if ui.Button(c, "Add project").Label("Add project").Clicked() {
+			if ui.Button(c, msg(c, "shell.addProject", nil)).Label(msg(c, "shell.addProject", nil)).Clicked() {
 				m.openWorkspaceEditor("register", clientcore.Workspace{})
 			}
 			if m.switcherOpen {
-				if ui.Button(c, "Switch server").Label("Close the server switcher").Clicked() {
+				if ui.Button(c, msg(c, "mobile.workspaces.switchServer", nil)).
+					Label(msg(c, "mobile.workspaces.closeSwitcher", nil)).Clicked() {
 					m.switcherOpen = false
 				}
-			} else if ui.Button(c, "Switch server").Label("Open the server switcher").Clicked() {
+			} else if ui.Button(c, msg(c, "mobile.workspaces.switchServer", nil)).
+				Label(msg(c, "mobile.workspaces.openSwitcher", nil)).Clicked() {
 				m.switcherOpen = true
 			}
 		})
@@ -78,12 +80,12 @@ func (m *Mobile) switcherSheet(c *ui.Context) {
 		back.Children(func() {
 			ui.Column(c.Key("switcher-card")).MaxWidth(360).MaxHeight(480).
 				Padding(12, 14).Gap(8).Background(t.Background).Radius(10).
-				Role(ui.RoleAlertDialog).Label("Server switcher").
+				Role(ui.RoleAlertDialog).Label(msg(c, "mobile.workspaces.switcher", nil)).
 				Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "Servers").Bold()
+						ui.Text(c, msg(c, "mobile.workspaces.servers", nil)).Bold()
 						ui.Spacer(c)
-						if ui.Button(c, "").Label("Close the switcher").Children(func() {
+						if ui.Button(c, "").Label(msg(c, "mobile.workspaces.close", nil)).Children(func() {
 							ui.Icon(c, icons.Close)
 						}).Clicked() {
 							m.switcherOpen = false
@@ -113,8 +115,9 @@ func (m *Mobile) switcherRow(c *ui.Context, serverID string) {
 	state := server.State()
 	pending := pendingTotal(pendingBySession(server, m.core))
 	active := m.activeServerIs(serverID)
-	button := ui.Button(c, "").Label("Server "+m.serverDisplayName(serverID)+", "+link+", "+string(state)).
-		FillWidth().Padding(8, 10)
+	button := ui.Button(c, "").Label(msg(c, "mobile.serverRow", map[string]any{
+		"name": m.serverDisplayName(serverID), "link": link, "state": string(state),
+	})).FillWidth().Padding(8, 10)
 	if active {
 		button.Background(t.SurfacePressed)
 	}
@@ -127,8 +130,9 @@ func (m *Mobile) switcherRow(c *ui.Context, serverID string) {
 			ui.Spacer(c)
 			ui.Box(c).Width(8).Height(8).Radius(4).Background(stateDotColor(t, state))
 			if pending > 0 {
-				ui.Row(c).Padding(2, 8).Background(t.Warning).Radius(10).
-					Role(ui.RoleStatus).Label(itoa(pending) + " pending").Children(func() {
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 8).Background(t.SurfacePressed).Radius(10).
+					Role(ui.RoleStatus).Label(msg(c, "mobile.pending", map[string]any{"count": pending})).Children(func() {
+					ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Warning)
 					ui.Text(c, itoa(pending)).FontSize(12)
 				})
 			}
@@ -145,7 +149,7 @@ func (m *Mobile) switcherRow(c *ui.Context, serverID string) {
 func (m *Mobile) workspaceCard(c *ui.Context, server *clientcore.ServerCore, counts map[string]int, workspace clientcore.Workspace) {
 	t := c.Theme()
 	running, pending, activity := workspaceStats(server, counts, workspace)
-	access := "Workspace " + workspace.Name
+	access := msg(c, "mobile.workspaces.access", map[string]any{"name": workspace.Name})
 	ui.Column(c.Key("workspace-card-" + string(workspace.ID))).FillWidth().Background(t.Surface).Children(func() {
 		button := ui.Button(c, "").Label(access).FillWidth().Padding(12, 14)
 		button.Children(func() {
@@ -154,23 +158,27 @@ func (m *Mobile) workspaceCard(c *ui.Context, server *clientcore.ServerCore, cou
 					ui.Text(c, workspace.Name).Bold()
 					ui.Spacer(c)
 					if running > 0 {
-						ui.Text(c, itoa(int(running))+" running").TextColor(t.Warning).FontSize(12)
+						ui.Text(c, msg(c, "mobile.workspaces.running",
+							map[string]any{"count": int(running)})).TextColor(t.Warning).FontSize(12)
 					}
 					if pending > 0 {
-						ui.Row(c).Padding(2, 8).Background(t.Warning).Radius(10).
-							Role(ui.RoleStatus).Label(itoa(int(pending)) + " pending").Children(func() {
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 8).Background(t.SurfacePressed).Radius(10).
+							Role(ui.RoleStatus).Label(msg(c, "mobile.pending", map[string]any{"count": int(pending)})).Children(func() {
+							ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Warning)
 							ui.Text(c, itoa(int(pending))).FontSize(12)
 						})
 					}
 				})
 				ui.Text(c, workspace.Root).TextColor(t.TextMuted).FontSize(12)
-				ui.Text(c, "Last activity "+relativeTime(activity)).TextColor(t.TextMuted).FontSize(12)
+				ui.Text(c, msg(c, "mobile.workspaces.lastActivity",
+					map[string]any{"time": relativeTime(c, activity)})).TextColor(t.TextMuted).FontSize(12)
 			})
 		})
 		if button.Clicked() {
 			m.pushRoute(route{kind: routeSessions, workspace: workspace.ID})
 		}
-		if ui.Button(c, "Manage").Label("Manage workspace " + workspace.Name).Clicked() {
+		if ui.Button(c, msg(c, "common.manage", nil)).Label(msg(c, "mobile.workspaces.manage",
+			map[string]any{"name": workspace.Name})).Clicked() {
 			m.openWorkspaceEditor("overview", workspace)
 		}
 	})
@@ -197,19 +205,23 @@ func workspaceStats(server *clientcore.ServerCore, counts map[string]int, worksp
 }
 
 // relativeTime renders a Unix-millisecond timestamp as "just now", "5m",
-// "3h", or a date.
-func relativeTime(at int64) string {
+// "3h", or a date. The date keeps the locale's own order; the short forms
+// come from the catalog.
+func relativeTime(c *ui.Context, at int64) string {
 	if at <= 0 {
 		return "—"
 	}
 	delta := time.Since(time.UnixMilli(at))
 	switch {
 	case delta < time.Minute:
-		return "just now"
+		return msg(c, "mobile.time.justNow", nil)
 	case delta < time.Hour:
-		return itoa(int(delta.Minutes())) + "m ago"
+		return msg(c, "mobile.time.minutesAgo", map[string]any{"count": int(delta.Minutes())})
 	case delta < 24*time.Hour:
-		return itoa(int(delta.Hours())) + "h ago"
+		return msg(c, "mobile.time.hoursAgo", map[string]any{"count": int(delta.Hours())})
+	}
+	if strings.HasPrefix(c.Locale(), "zh") {
+		return time.UnixMilli(at).Format("1月2日")
 	}
 	return time.UnixMilli(at).Format("Jan 2")
 }
@@ -243,4 +255,19 @@ func filterVisible(needle, title string) bool {
 		return true
 	}
 	return strings.Contains(strings.ToLower(title), strings.ToLower(needle))
+}
+
+// todoStatusText is a todo's status in the user's words.
+func todoStatusText(c *ui.Context, status string) string {
+	switch status {
+	case "in-progress":
+		return msg(c, "shell.todo.inProgress", nil)
+	case "completed":
+		return msg(c, "shell.todo.completed", nil)
+	case "cancelled":
+		return msg(c, "shell.todo.cancelled", nil)
+	case "pending":
+		return msg(c, "shell.todo.pending", nil)
+	}
+	return status
 }

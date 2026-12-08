@@ -116,7 +116,7 @@ func TestShellTodosTabRendersTheProjection(t *testing.T) {
 	}
 	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("reproduce the failure") },
 		"the todos to show")
-	for _, want := range []string{"patch the parser", "add a regression test", "completed", "in-progress", "pending"} {
+	for _, want := range []string{"patch the parser", "add a regression test", "Completed", "In progress", "Pending"} {
 		if !tt.HasText(want) {
 			t.Errorf("the todos are missing %q: %q", want, tt.Texts())
 		}
