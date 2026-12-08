@@ -17,7 +17,7 @@ GO_FILES := $(shell find . -name '*.go' \
 	-not -path './bin/*' \
 	-not -path './dist/*')
 
-.PHONY: all gen gen-check fmt fmt-check vet lint test snapshot-check check build licenses vulncheck clean
+.PHONY: all gen gen-check fmt fmt-check vet lint test test-i18n snapshot-check check build app run licenses vulncheck clean
 
 all: check
 
@@ -65,7 +65,15 @@ vet:
 lint: vet
 	$(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run $(PACKAGES)
 
-test:
+# test-i18n is the UI text guard (docs/design/ui-ux-spec.md §10.4): every
+# user-visible literal in the desktop and mobile shells must go through the
+# shared catalog, every msg key must exist, and the locales must stay in
+# sync. It runs inside test as well; it is its own target so a UI change can
+# run just it.
+test-i18n:
+	$(GO) test -count=1 ./internal/clienttext
+
+test: test-i18n
 	$(GO) test -race -shuffle=on -count=1 $(PACKAGES)
 
 # The embedded models.dev snapshot is a supply-chain trust anchor (SUP-5): its
@@ -90,8 +98,39 @@ build: snapshot-check
 		CGO_ENABLED=0 $(GO) build -trimpath -o "$(BIN)/$$binary" ./cmd/$$binary || exit 1; \
 	done
 
-licenses:
-	./scripts/check-licenses.sh
+# app assembles the macOS bundle from the built binaries: the client in
+# Contents/MacOS, the managed server in Contents/Resources, and the Info.plist
+# that names them. Run it with the platform's layout, APP_DIR.
+APP_DIR ?= dist/$(shell $(GO) env GOOS)-$(shell $(GO) env GOARCH)
+
+app: snapshot-check
+	@mkdir -p "$(APP_DIR)"
+	@for binary in $(BINARIES); do \
+		echo "building $(APP_DIR)/$$binary"; \
+		CGO_ENABLED=0 $(GO) build -trimpath -o "$(APP_DIR)/$$binary" ./cmd/$$binary || exit 1; \
+	done
+	@echo "assembling $(APP_DIR)/Artemis.app"
+	@rm -rf "$(APP_DIR)/Artemis.app"
+	@mkdir -p "$(APP_DIR)/Artemis.app/Contents/MacOS" "$(APP_DIR)/Artemis.app/Contents/Resources"
+	@cp "$(APP_DIR)/artemis" "$(APP_DIR)/Artemis.app/Contents/MacOS/artemis"
+	@cp "$(APP_DIR)/artemisd" "$(APP_DIR)/Artemis.app/Contents/Resources/artemisd"
+	@cp scripts/darwin/Info.plist "$(APP_DIR)/Artemis.app/Contents/Info.plist"
+
+# run opens the assembled app, so it launches as a bundled macOS application
+# (dock icon, URL scheme, managed child beside it) rather than as a bare
+# binary under a shell. Rebuilds the bundle first, and quits a running copy:
+# `open` would otherwise focus the old instance and show stale code.
+APP_PROCESS := [A]rtemis.app/Contents/MacOS/artemis
+
+run: app
+	-@osascript -e 'tell application "Artemis" to quit' >/dev/null 2>&1
+	@pkill -f "$(APP_PROCESS)" 2>/dev/null || true
+	@for i in 1 2 3 4 5 6 7 8 9 10; do \
+		pgrep -f "$(APP_PROCESS)" >/dev/null || break; \
+		sleep 0.5; \
+	done
+	@pkill -9 -f "$(APP_PROCESS)" 2>/dev/null || true
+	@open "$(APP_DIR)/Artemis.app"
 
 vulncheck:
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(PACKAGES)
