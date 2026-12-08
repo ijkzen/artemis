@@ -294,11 +294,14 @@ func (m *Manager) Start(req StartRequest) (*Snapshot, error) {
 	}
 	m.mu.Unlock()
 
-	go j.pump(readEnd)
-	go j.wait(readEnd)
+	// The running update goes out before the wait goroutine can report a
+	// completion: a fast command must not deliver "completed" and then be
+	// overwritten by a stale "running".
 	snapshot := j.snapshot()
 	m.log.Info("jobs: started", "job", id, "session", req.SessionID)
 	m.onUpdate(snapshot)
+	go j.pump(readEnd)
+	go j.wait(readEnd)
 	return &snapshot, nil
 }
 
