@@ -160,9 +160,12 @@ func (tr *transcript) view(c *ui.Context) {
 		tr.list.Key = func(i int) any { return tr.rows[i].ID }
 		ui.List(c, &tr.list, len(tr.rows), func(i int) {
 			tr.row(c, tr.rows[i])
-		}).Grow(1).Gap(12).Padding(8, 12).Children(func() {
+		}).Grow(1).Gap(16).Padding(12, 24).Children(func() {
 			if len(tr.rows) == 0 {
-				ui.Text(c, "No messages yet").TextColor(t.TextMuted).Padding(16, 12)
+				ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, "No messages yet").Bold()
+					ui.Text(c, "Describe the task below. Artemis will show its work here.").TextColor(t.TextMuted).FontSize(12)
+				})
 			}
 		})
 		if !tr.list.AtEnd() {
@@ -182,21 +185,21 @@ func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
 	case TranscriptUser:
 		ui.Row(c).Children(func() {
 			ui.Spacer(c)
-			ui.Column(c).MaxWidth(560).Children(func() {
+			ui.Column(c).MaxWidth(640).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Justify(ui.End).Children(func() {
 					ui.Text(c, r.Label).TextColor(t.TextMuted).FontSize(11)
 				})
 				ui.Text(c, r.Text).Selectable().Padding(8, 12).Radius(12).
-					Background(t.Surface).MaxWidth(560)
+					Background(t.Surface).MaxWidth(640)
 			})
 		})
 	case TranscriptAssistant:
-		ui.Column(c).MaxWidth(760).Children(func() {
+		ui.Column(c).MaxWidth(800).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icons.Bot)
 				ui.Text(c, r.Label).TextColor(t.TextMuted).FontSize(11)
 				if r.Streaming {
-					ui.Text(c, "streaming").TextColor(t.TextMuted).FontSize(11)
+					ui.Text(c, "Working…").TextColor(t.Accent).FontSize(11)
 				}
 			})
 			if r.Streaming {
@@ -206,7 +209,7 @@ func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
 			}
 		})
 	case TranscriptReasoning:
-		ui.Column(c).MaxWidth(760).Children(func() {
+		ui.Column(c).MaxWidth(800).Children(func() {
 			ui.Collapsible(c, "Reasoning", tr.openState("rsn:"+r.ID), func() {
 				if r.Text != "" {
 					markdown.View(c, r.Text, &tr.md)
@@ -218,7 +221,7 @@ func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
 		if card == nil {
 			return
 		}
-		ui.Column(c).MaxWidth(760).Children(func() {
+		ui.Column(c).MaxWidth(800).Children(func() {
 			ui.Collapsible(c, card.Headline(), tr.openState("card:"+r.ID), func() {
 				ui.Column(c).Gap(6).Children(func() {
 					if card.Error != "" {

@@ -24,6 +24,8 @@ const (
 // and the right context panel. The app's own theme carries its accent on
 // the current appearance and follows the desktop's preferences.
 func (d *Desktop) view(c *ui.Context) {
+	d.viewMu.Lock()
+	defer d.viewMu.Unlock()
 	c.SetTheme(d.themeFor(c))
 	d.syncSessionView()
 	d.syncSheet()
@@ -37,22 +39,26 @@ func (d *Desktop) view(c *ui.Context) {
 			d.header(c)
 			ui.Row(c).Grow(1).Children(func() {
 				ui.Column(c).Grow(1).FillHeight().Children(func() {
-					if d.staleSession() {
-						// A projection the core marked stale is not rendered as a
-						// trusted transcript; the shell says so instead.
-						d.staleNotice(c)
+					if _, _, ok := d.activeSession(); !ok {
+						d.sessionEmptyState(c)
 					} else {
-						d.transcript.view(c)
-					}
-					d.sheetNoticeView(c)
-					d.pendingChip(c)
-					d.composerView(c)
-					if d.terminalOpen {
-						d.terminalDrawer(c)
+						if d.staleSession() {
+							d.staleNotice(c)
+						} else {
+							d.transcript.view(c)
+						}
+						d.sheetNoticeView(c)
+						d.pendingChip(c)
+						d.composerView(c)
+						if d.terminalOpen {
+							d.terminalDrawer(c)
+						}
 					}
 				})
 				if d.rightOpen {
-					d.rightPanel(c)
+					if _, _, ok := d.activeSession(); ok {
+						d.rightPanel(c)
+					}
 				}
 			})
 		})
@@ -350,7 +356,10 @@ func (d *Desktop) sidebar(c *ui.Context) {
 				ui.Text(c, "Artemis").Bold()
 				ui.Spacer(c)
 			})
-			ui.TextInput(c.Key("session-filter"), &d.filter).Placeholder("Filter sessions").
+			if ui.Button(c.Key("add-workspace"), "Add project").Justify(ui.Start).Clicked() {
+				d.quickAddWorkspace()
+			}
+			ui.TextInput(c.Key("session-filter"), &d.filter).Placeholder("Search sessions").
 				Label("Filter sessions")
 			ui.Column(c).Grow(1).Gap(10).Children(func() {
 				if !ok {
@@ -360,6 +369,12 @@ func (d *Desktop) sidebar(c *ui.Context) {
 				// Workspace groups in the server's order; each group lists
 				// its sessions, children nested under their parent.
 				workspaces := server.Workspaces()
+				if len(workspaces) == 0 {
+					ui.Column(c).Gap(4).Padding(10, 0).Children(func() {
+						ui.Text(c, "No projects yet").Bold()
+						ui.Text(c, "Add a project folder to start your first session.").TextColor(t.TextMuted).FontSize(12)
+					})
+				}
 				rows := make([]groupSession, 0, len(server.Summaries()))
 				for _, summary := range server.Summaries() {
 					parent := ""
@@ -388,11 +403,9 @@ func (d *Desktop) sidebar(c *ui.Context) {
 					}
 					ui.Column(c.Key("ws-" + string(workspace.ID))).Gap(4).Children(func() {
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, strings.ToUpper(workspace.Name)).
-								TextColor(t.TextMuted).FontSize(11)
+							ui.Text(c, workspace.Name).Bold().FontSize(12)
 							ui.Spacer(c)
-							if ui.Button(c, "").Label("New session in " + workspace.Name).
-								Children(func() { ui.Icon(c, icons.Plus).FontSize(12) }).Clicked() {
+							if ui.Button(c, "New").Label("New session in " + workspace.Name).Clicked() {
 								d.createSession(string(workspace.ID))
 							}
 						})
@@ -532,28 +545,105 @@ func sessionDotColor(t *ui.Theme, status string) ui.Color {
 	return t.TextMuted
 }
 
-// header is the content header: the open session's title and the panel and
-// terminal toggles.
+func (d *Desktop) sessionEmptyState(c *ui.Context) {
+	t := c.Theme()
+	d.mu.Lock()
+	opening := d.activeSessionID != ""
+	d.mu.Unlock()
+	ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Padding(24, 24).Children(func() {
+		ui.Column(c).MaxWidth(560).Gap(12).AlignItems(ui.Center).Children(func() {
+			if opening {
+				ui.Text(c, "Opening session…").Bold().FontSize(20)
+				ui.Text(c, "Artemis is synchronizing the session.").TextColor(t.TextMuted)
+				return
+			}
+			server, _, ok := d.activeServer()
+			if !ok {
+				ui.Text(c, "Connect Artemis to a server").Bold().FontSize(20)
+				ui.Text(c, "Add a server before creating an agent session.").TextColor(t.TextMuted)
+				if ui.PrimaryButton(c, "Add server").Clicked() {
+					d.mu.Lock()
+					d.settingsNav = 2
+					d.mu.Unlock()
+					d.openSettings()
+				}
+				return
+			}
+			workspaces := server.Workspaces()
+			if len(workspaces) == 0 {
+				ui.Text(c, "Choose where Artemis works").Bold().FontSize(20)
+				ui.Text(c, "Register a project folder to create sessions, review changes, and run terminals.").
+					TextColor(t.TextMuted).Justify(ui.Center)
+				if ui.PrimaryButton(c, "Add project").Clicked() {
+					d.quickAddWorkspace()
+				}
+				return
+			}
+			ui.Text(c, "Start a new agent session").Bold().FontSize(20)
+			ui.Text(c, "Choose a workspace. Each session keeps its own conversation and work.").
+				TextColor(t.TextMuted)
+			for _, workspace := range workspaces {
+				workspace := workspace
+				if ui.Button(c.Key("empty-new-session-"+string(workspace.ID)), "New session in "+workspace.Name).
+					Justify(ui.Start).Clicked() {
+					d.createSession(string(workspace.ID))
+				}
+			}
+		})
+	})
+}
+
+// header is the content header: workspace and session context, live state,
+// review, terminal, and context-panel actions.
 func (d *Desktop) header(c *ui.Context) {
 	t := c.Theme()
-	title := "No session open"
-	if _, proj, ok := d.activeSession(); ok {
+	server, proj, open := d.activeSession()
+	title := "Agent workspace"
+	workspace := ""
+	status := ""
+	if open {
 		title = SessionTitle(&proj)
+		for _, item := range server.Workspaces() {
+			if item.ID == proj.Session.WorkspaceID {
+				workspace = item.Name
+				break
+			}
+		}
+		status = "Idle"
+		if proj.Execution != nil && string(proj.Execution.Status) == "running" {
+			status = "Running"
+		}
 	}
-	ui.Row(c.Key("header")).Height(46).Padding(0, 14).Gap(10).AlignItems(ui.Center).
+	ui.Row(c.Key("header")).Height(58).Padding(0, 18).Gap(10).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
 		Children(func() {
-			ui.Text(c, title).Bold()
-			ui.Spacer(c)
-			if ui.Button(c, "").Label("Toggle context panel").Children(func() {
-				ui.Icon(c, icons.PanelRight)
-			}).Clicked() {
-				d.rightOpen = !d.rightOpen
+			ui.Column(c).Gap(1).Children(func() {
+				ui.Text(c, title).Bold()
+				if workspace != "" {
+					ui.Text(c, workspace).TextColor(t.TextMuted).FontSize(11)
+				}
+			})
+			if status != "" {
+				ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(3, 8).Background(t.Surface).Radius(9).
+					Role(ui.RoleStatus).Label("Session " + status).Children(func() {
+					ui.Box(c).Width(6).Height(6).Radius(3).Background(sessionDotColor(t, string(proj.Session.Status)))
+					ui.Text(c, status).FontSize(11).TextColor(t.TextMuted)
+				})
 			}
-			if ui.Button(c, "").Label("Toggle terminal").Children(func() {
-				ui.Icon(c, icons.Terminal)
-			}).Clicked() {
-				d.terminalOpen = !d.terminalOpen
+			ui.Spacer(c)
+			if open {
+				if ui.Button(c.Key("review-changes"), "Review changes").Clicked() {
+					d.rightOpen = true
+					d.rightTab = 1
+				}
+				if ui.Button(c.Key("terminal-toggle"), "Terminal").Label("Toggle terminal").Clicked() {
+					d.terminalOpen = !d.terminalOpen
+				}
+				if ui.Button(c, "").Label("Toggle context panel").Children(func() {
+					ui.Icon(c, icons.PanelRight)
+				}).Clicked() {
+					d.rightOpen = !d.rightOpen
+				}
 			}
 		})
 }

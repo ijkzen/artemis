@@ -10368,6 +10368,146 @@ func (s *SavedRuleListAdditional) init() SavedRuleListAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/ServerDirectoryEntry
+type ServerDirectoryEntry struct {
+	Name            string `json:"name"`
+	Path            string `json:"path"`
+	Symlink         bool   `json:"symlink"`
+	AdditionalProps ServerDirectoryEntryAdditional
+}
+
+// GetName returns the value of Name.
+func (s *ServerDirectoryEntry) GetName() string {
+	return s.Name
+}
+
+// GetPath returns the value of Path.
+func (s *ServerDirectoryEntry) GetPath() string {
+	return s.Path
+}
+
+// GetSymlink returns the value of Symlink.
+func (s *ServerDirectoryEntry) GetSymlink() bool {
+	return s.Symlink
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ServerDirectoryEntry) GetAdditionalProps() ServerDirectoryEntryAdditional {
+	return s.AdditionalProps
+}
+
+// SetName sets the value of Name.
+func (s *ServerDirectoryEntry) SetName(val string) {
+	s.Name = val
+}
+
+// SetPath sets the value of Path.
+func (s *ServerDirectoryEntry) SetPath(val string) {
+	s.Path = val
+}
+
+// SetSymlink sets the value of Symlink.
+func (s *ServerDirectoryEntry) SetSymlink(val bool) {
+	s.Symlink = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ServerDirectoryEntry) SetAdditionalProps(val ServerDirectoryEntryAdditional) {
+	s.AdditionalProps = val
+}
+
+type ServerDirectoryEntryAdditional map[string]jx.Raw
+
+func (s *ServerDirectoryEntryAdditional) init() ServerDirectoryEntryAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ServerDirectoryList
+type ServerDirectoryList struct {
+	Path            string                 `json:"path"`
+	Parent          OptString              `json:"parent"`
+	Home            string                 `json:"home"`
+	Items           []ServerDirectoryEntry `json:"items"`
+	Truncated       bool                   `json:"truncated"`
+	AdditionalProps ServerDirectoryListAdditional
+}
+
+// GetPath returns the value of Path.
+func (s *ServerDirectoryList) GetPath() string {
+	return s.Path
+}
+
+// GetParent returns the value of Parent.
+func (s *ServerDirectoryList) GetParent() OptString {
+	return s.Parent
+}
+
+// GetHome returns the value of Home.
+func (s *ServerDirectoryList) GetHome() string {
+	return s.Home
+}
+
+// GetItems returns the value of Items.
+func (s *ServerDirectoryList) GetItems() []ServerDirectoryEntry {
+	return s.Items
+}
+
+// GetTruncated returns the value of Truncated.
+func (s *ServerDirectoryList) GetTruncated() bool {
+	return s.Truncated
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ServerDirectoryList) GetAdditionalProps() ServerDirectoryListAdditional {
+	return s.AdditionalProps
+}
+
+// SetPath sets the value of Path.
+func (s *ServerDirectoryList) SetPath(val string) {
+	s.Path = val
+}
+
+// SetParent sets the value of Parent.
+func (s *ServerDirectoryList) SetParent(val OptString) {
+	s.Parent = val
+}
+
+// SetHome sets the value of Home.
+func (s *ServerDirectoryList) SetHome(val string) {
+	s.Home = val
+}
+
+// SetItems sets the value of Items.
+func (s *ServerDirectoryList) SetItems(val []ServerDirectoryEntry) {
+	s.Items = val
+}
+
+// SetTruncated sets the value of Truncated.
+func (s *ServerDirectoryList) SetTruncated(val bool) {
+	s.Truncated = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ServerDirectoryList) SetAdditionalProps(val ServerDirectoryListAdditional) {
+	s.AdditionalProps = val
+}
+
+type ServerDirectoryListAdditional map[string]jx.Raw
+
+func (s *ServerDirectoryListAdditional) init() ServerDirectoryListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/ServerIdentity
 type ServerIdentity struct {
 	// The HTTPS base URL of this server.
@@ -11399,6 +11539,45 @@ func (s *UpdateSessionRequest) SetAgent(val OptString) {
 	s.Agent = val
 }
 
+// Ref: #/components/schemas/UpdateWorkspaceRequest
+type UpdateWorkspaceRequest struct {
+	BaseRevision int64 `json:"baseRevision"`
+	// Optional display-name alias. Empty restores the root's base name.
+	Name OptString `json:"name"`
+	// Existing directory to use as the relocated canonical root.
+	Root OptString `json:"root"`
+}
+
+// GetBaseRevision returns the value of BaseRevision.
+func (s *UpdateWorkspaceRequest) GetBaseRevision() int64 {
+	return s.BaseRevision
+}
+
+// GetName returns the value of Name.
+func (s *UpdateWorkspaceRequest) GetName() OptString {
+	return s.Name
+}
+
+// GetRoot returns the value of Root.
+func (s *UpdateWorkspaceRequest) GetRoot() OptString {
+	return s.Root
+}
+
+// SetBaseRevision sets the value of BaseRevision.
+func (s *UpdateWorkspaceRequest) SetBaseRevision(val int64) {
+	s.BaseRevision = val
+}
+
+// SetName sets the value of Name.
+func (s *UpdateWorkspaceRequest) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetRoot sets the value of Root.
+func (s *UpdateWorkspaceRequest) SetRoot(val OptString) {
+	s.Root = val
+}
+
 // Ref: #/components/schemas/Usage
 type Usage struct {
 	InputTokens      int64 `json:"inputTokens"`
@@ -11609,10 +11788,12 @@ func (s *UsageSource) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/Workspace
 type Workspace struct {
 	ID ID `json:"id"`
-	// Canonical absolute path of the root directory. This is the workspace's identity.
+	// Canonical absolute path of the current root directory.
 	Root string `json:"root"`
-	// Display name; the base name of the root.
+	// Effective display name; an optional alias or the base name of the root.
 	Name string `json:"name"`
+	// Monotone revision used for optimistic workspace updates.
+	Revision int64 `json:"revision"`
 	// Unix milliseconds.
 	Created         int64 `json:"created"`
 	AdditionalProps WorkspaceAdditional
@@ -11631,6 +11812,11 @@ func (s *Workspace) GetRoot() string {
 // GetName returns the value of Name.
 func (s *Workspace) GetName() string {
 	return s.Name
+}
+
+// GetRevision returns the value of Revision.
+func (s *Workspace) GetRevision() int64 {
+	return s.Revision
 }
 
 // GetCreated returns the value of Created.
@@ -11656,6 +11842,11 @@ func (s *Workspace) SetRoot(val string) {
 // SetName sets the value of Name.
 func (s *Workspace) SetName(val string) {
 	s.Name = val
+}
+
+// SetRevision sets the value of Revision.
+func (s *Workspace) SetRevision(val int64) {
+	s.Revision = val
 }
 
 // SetCreated sets the value of Created.
@@ -11954,6 +12145,98 @@ func (s *WorkspaceList) SetAdditionalProps(val WorkspaceListAdditional) {
 type WorkspaceListAdditional map[string]jx.Raw
 
 func (s *WorkspaceListAdditional) init() WorkspaceListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/WorkspaceOverview
+type WorkspaceOverview struct {
+	Workspace        Workspace `json:"workspace"`
+	Sessions         int64     `json:"sessions"`
+	ActiveExecutions int64     `json:"activeExecutions"`
+	Jobs             int64     `json:"jobs"`
+	Ptys             int64     `json:"ptys"`
+	Worktrees        int64     `json:"worktrees"`
+	AdditionalProps  WorkspaceOverviewAdditional
+}
+
+// GetWorkspace returns the value of Workspace.
+func (s *WorkspaceOverview) GetWorkspace() Workspace {
+	return s.Workspace
+}
+
+// GetSessions returns the value of Sessions.
+func (s *WorkspaceOverview) GetSessions() int64 {
+	return s.Sessions
+}
+
+// GetActiveExecutions returns the value of ActiveExecutions.
+func (s *WorkspaceOverview) GetActiveExecutions() int64 {
+	return s.ActiveExecutions
+}
+
+// GetJobs returns the value of Jobs.
+func (s *WorkspaceOverview) GetJobs() int64 {
+	return s.Jobs
+}
+
+// GetPtys returns the value of Ptys.
+func (s *WorkspaceOverview) GetPtys() int64 {
+	return s.Ptys
+}
+
+// GetWorktrees returns the value of Worktrees.
+func (s *WorkspaceOverview) GetWorktrees() int64 {
+	return s.Worktrees
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *WorkspaceOverview) GetAdditionalProps() WorkspaceOverviewAdditional {
+	return s.AdditionalProps
+}
+
+// SetWorkspace sets the value of Workspace.
+func (s *WorkspaceOverview) SetWorkspace(val Workspace) {
+	s.Workspace = val
+}
+
+// SetSessions sets the value of Sessions.
+func (s *WorkspaceOverview) SetSessions(val int64) {
+	s.Sessions = val
+}
+
+// SetActiveExecutions sets the value of ActiveExecutions.
+func (s *WorkspaceOverview) SetActiveExecutions(val int64) {
+	s.ActiveExecutions = val
+}
+
+// SetJobs sets the value of Jobs.
+func (s *WorkspaceOverview) SetJobs(val int64) {
+	s.Jobs = val
+}
+
+// SetPtys sets the value of Ptys.
+func (s *WorkspaceOverview) SetPtys(val int64) {
+	s.Ptys = val
+}
+
+// SetWorktrees sets the value of Worktrees.
+func (s *WorkspaceOverview) SetWorktrees(val int64) {
+	s.Worktrees = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *WorkspaceOverview) SetAdditionalProps(val WorkspaceOverviewAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorkspaceOverviewAdditional map[string]jx.Raw
+
+func (s *WorkspaceOverviewAdditional) init() WorkspaceOverviewAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}

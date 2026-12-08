@@ -3,10 +3,12 @@ package state
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -18,17 +20,27 @@ var (
 	ErrWorkspaceExists = errors.New("state: a workspace is already registered for this root")
 	// ErrRootInvalid reports a root that is not an existing directory.
 	ErrRootInvalid = errors.New("state: workspace root must be an existing directory")
+	// ErrWorkspaceConflict reports an update against a stale workspace revision.
+	ErrWorkspaceConflict = errors.New("state: workspace revision conflict")
 	// ErrNotFound reports that no row has the requested ID.
 	ErrNotFound = errors.New("state: not found")
 )
 
-// Workspace is one registered root directory. Root is the canonical absolute
-// path and the workspace's identity: one workspace per canonical root.
+// Workspace is one registered root directory with a stable ID.
 type Workspace struct {
-	ID        string
-	Root      string
-	Name      string
-	CreatedMs int64
+	ID         string
+	Root       string
+	Name       string
+	CustomName bool
+	Revision   int64
+	CreatedMs  int64
+}
+
+// WorkspaceUpdate is one optimistic display-name or root update.
+type WorkspaceUpdate struct {
+	BaseRevision int64
+	Name         *string
+	Root         *string
 }
 
 // RegisterWorkspace registers root as a workspace and returns it. root must
@@ -44,6 +56,7 @@ func (s *Store) RegisterWorkspace(ctx context.Context, root string) (*Workspace,
 		ID:        protocol.NewID(protocol.PrefixWorkspace),
 		Root:      canonical,
 		Name:      filepath.Base(canonical),
+		Revision:  1,
 		CreatedMs: nowMs(),
 	}
 	err = s.write(ctx, func(ctx context.Context, w *writeTx) error {
@@ -78,11 +91,38 @@ func (s *Store) GetWorkspace(ctx context.Context, id string) (*Workspace, error)
 	return s.readWorkspace(ctx, s.Read, id)
 }
 
+// WorkspaceStats counts durable sessions and worktrees for an overview.
+type WorkspaceStats struct {
+	Sessions         int64
+	ActiveExecutions int64
+	Worktrees        int64
+}
+
+// WorkspaceStats returns the durable managed-work counts for one workspace.
+func (s *Store) WorkspaceStats(ctx context.Context, id string) (WorkspaceStats, error) {
+	var stats WorkspaceStats
+	err := s.Read.QueryRowContext(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(CASE WHEN status = 'busy' THEN 1 ELSE 0 END), 0),
+		       (SELECT COUNT(*) FROM worktrees WHERE workspace_id = ?)
+		FROM sessions WHERE workspace_id = ?`, id, id).
+		Scan(&stats.Sessions, &stats.ActiveExecutions, &stats.Worktrees)
+	if err != nil {
+		return WorkspaceStats{}, fmt.Errorf("state: workspace stats: %w", err)
+	}
+	return stats, nil
+}
+
 func (s *Store) readWorkspace(ctx context.Context, q queryRower, id string) (*Workspace, error) {
 	var w Workspace
 	err := q.QueryRowContext(ctx,
-		`SELECT id, root, name, created_ms FROM workspaces WHERE id = ?`, id,
-	).Scan(&w.ID, &w.Root, &w.Name, &w.CreatedMs)
+		`SELECT id, root, name, name_custom, revision, created_ms FROM workspaces WHERE id = ?`, id,
+	).Scan(&w.ID, &w.Root, &w.Name, &w.CustomName, &w.Revision, &w.CreatedMs)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		err = q.QueryRowContext(ctx,
+			`SELECT id, root, name, created_ms FROM workspaces WHERE id = ?`, id,
+		).Scan(&w.ID, &w.Root, &w.Name, &w.CreatedMs)
+		w.Revision = 1
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: workspace %s", ErrNotFound, id)
 	}
@@ -90,6 +130,107 @@ func (s *Store) readWorkspace(ctx context.Context, q queryRower, id string) (*Wo
 		return nil, fmt.Errorf("state: read workspace: %w", err)
 	}
 	return &w, nil
+}
+
+// UpdateWorkspace applies an optimistic name or root update. Root relocation
+// appends session.moved events for directories beneath the old root.
+func (s *Store) UpdateWorkspace(ctx context.Context, id string, update WorkspaceUpdate) (previous, current *Workspace, err error) {
+	err = s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		before, err := s.readWorkspace(ctx, w.tx, id)
+		if err != nil {
+			return err
+		}
+		if before.Revision != update.BaseRevision {
+			return fmt.Errorf("%w: workspace %s", ErrWorkspaceConflict, id)
+		}
+		next := *before
+		if update.Name != nil {
+			name := strings.TrimSpace(*update.Name)
+			next.CustomName = name != ""
+			if name == "" {
+				name = filepath.Base(next.Root)
+			}
+			next.Name = name
+		}
+		if update.Root != nil {
+			canonical, err := canonicalRoot(*update.Root)
+			if err != nil {
+				return err
+			}
+			next.Root = canonical
+			if !next.CustomName {
+				next.Name = filepath.Base(canonical)
+			}
+		}
+		if next.Root == before.Root && next.Name == before.Name && next.CustomName == before.CustomName {
+			previous, current = before, &next
+			return nil
+		}
+		if next.Root != before.Root {
+			var exists int
+			err := w.tx.QueryRowContext(ctx,
+				`SELECT 1 FROM workspaces WHERE root = ? AND id <> ?`, next.Root, id,
+			).Scan(&exists)
+			switch {
+			case err == nil:
+				return fmt.Errorf("%w: %s", ErrWorkspaceExists, next.Root)
+			case !errors.Is(err, sql.ErrNoRows):
+				return fmt.Errorf("state: look up workspace root: %w", err)
+			}
+		}
+		next.Revision++
+		_, err = w.tx.ExecContext(ctx,
+			`UPDATE workspaces SET root = ?, name = ?, name_custom = ?, revision = ? WHERE id = ?`,
+			next.Root, next.Name, next.CustomName, next.Revision, id,
+		)
+		if err != nil {
+			return fmt.Errorf("state: update workspace: %w", err)
+		}
+		if next.Root != before.Root {
+			rows, err := w.tx.QueryContext(ctx, `SELECT id, directory FROM sessions WHERE workspace_id = ?`, id)
+			if err != nil {
+				return fmt.Errorf("state: list workspace session directories: %w", err)
+			}
+			type movedSession struct{ id, directory string }
+			var moved []movedSession
+			for rows.Next() {
+				var sessionID, directory string
+				if err := rows.Scan(&sessionID, &directory); err != nil {
+					_ = rows.Close()
+					return fmt.Errorf("state: read workspace session directory: %w", err)
+				}
+				if relocated, ok := relocateSessionDirectory(directory, before.Root, next.Root); ok {
+					moved = append(moved, movedSession{id: sessionID, directory: relocated})
+				}
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("state: list workspace session directories: %w", err)
+			}
+			_ = rows.Close()
+			for _, session := range moved {
+				data, err := json.Marshal(protocol.SessionMovedData{Directory: session.directory})
+				if err != nil {
+					return fmt.Errorf("state: encode session.moved: %w", err)
+				}
+				if _, err := w.append(ctx, session.id, protocol.EventSessionMoved, protocol.EventVersion1, data,
+					projections[eventKey{protocol.EventSessionMoved, protocol.EventVersion1}]); err != nil {
+					return err
+				}
+			}
+		}
+		previous, current = before, &next
+		return nil
+	})
+	return previous, current, err
+}
+
+func relocateSessionDirectory(directory, oldRoot, newRoot string) (string, bool) {
+	rel, err := filepath.Rel(oldRoot, directory)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return directory, false
+	}
+	return filepath.Join(newRoot, rel), true
 }
 
 // DeleteWorkspace removes a workspace with everything Artemis manages for it:

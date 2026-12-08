@@ -324,7 +324,7 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"1.0.0", "0.1.0",
 			"sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"))
 	case r.URL.Path == "/api/v1/workspaces":
-		writeRawJSON(w, http.StatusOK, `{"items":[{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","created":5}]}`)
+		writeRawJSON(w, http.StatusOK, `{"items":[{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","revision":1,"created":5}]}`)
 	case r.URL.Path == "/api/v1/sessions" && r.Method == http.MethodGet:
 		f.mu.Lock()
 		body := f.summaries

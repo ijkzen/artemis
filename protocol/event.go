@@ -130,6 +130,12 @@ const (
 	// is transient: jobs are memory-only.
 	EventJobUpdated = "session.job.updated"
 
+	// EventWorkspaceCreated, EventWorkspaceUpdated, and EventWorkspaceDeleted
+	// publish administrative workspace changes on the volatile global feed.
+	EventWorkspaceCreated = "workspace.created"
+	EventWorkspaceUpdated = "workspace.updated"
+	EventWorkspaceDeleted = "workspace.deleted"
+
 	// EventConfigUpdated reports that a configuration revision changed. It is
 	// transient: clients re-read GET /config rather than projecting it from
 	// the event.
@@ -635,6 +641,21 @@ type ConfigDiagnosticData struct {
 	Message  string `json:"message"`
 }
 
+// WorkspaceCreatedData carries one newly registered workspace.
+type WorkspaceCreatedData struct {
+	Workspace Workspace `json:"workspace"`
+}
+
+// WorkspaceUpdatedData carries the complete updated workspace.
+type WorkspaceUpdatedData struct {
+	Workspace Workspace `json:"workspace"`
+}
+
+// WorkspaceDeletedData names the workspace removed from the registry.
+type WorkspaceDeletedData struct {
+	WorkspaceID string `json:"workspaceID"`
+}
+
 // ConfigUpdatedData is the payload of the transient config.updated event. The
 // revision is what the next turn pins; WorkspaceID is empty for a global
 // change.
@@ -726,6 +747,9 @@ func (*MCPStatusData) eventData()              {}
 func (*MCPToolsChangedData) eventData()        {}
 func (*MCPResourcesChangedData) eventData()    {}
 func (*ConfigUpdatedData) eventData()          {}
+func (*WorkspaceCreatedData) eventData()       {}
+func (*WorkspaceUpdatedData) eventData()       {}
+func (*WorkspaceDeletedData) eventData()       {}
 
 var (
 	// ErrUnknownEventType reports an event type this decoder does not know.
@@ -781,6 +805,9 @@ var latestVersions = map[string]int64{
 	EventMCPStatus:              EventVersion1,
 	EventMCPToolsChanged:        EventVersion1,
 	EventMCPResourcesChanged:    EventVersion1,
+	EventWorkspaceCreated:       EventVersion1,
+	EventWorkspaceUpdated:       EventVersion1,
+	EventWorkspaceDeleted:       EventVersion1,
 }
 
 // UnknownEventVersion reports whether eventType is known but version is not.
@@ -885,6 +912,12 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &MCPToolsChangedData{}
 	case EventMCPResourcesChanged:
 		target = &MCPResourcesChangedData{}
+	case EventWorkspaceCreated:
+		target = &WorkspaceCreatedData{}
+	case EventWorkspaceUpdated:
+		target = &WorkspaceUpdatedData{}
+	case EventWorkspaceDeleted:
+		target = &WorkspaceDeletedData{}
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnknownEventType, eventType)
 	}

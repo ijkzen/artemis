@@ -40,6 +40,7 @@ func (m *Mobile) workspacesView(c *ui.Context) {
 			})
 		})
 		m.switcherSheet(c)
+		m.workspaceManagementSheet(c)
 	})
 }
 
@@ -51,6 +52,9 @@ func (m *Mobile) workspacesHeader(c *ui.Context) {
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
 		Children(func() {
 			ui.Text(c, "Artemis").Bold()
+			if ui.Button(c, "Add project").Label("Add project").Clicked() {
+				m.openWorkspaceEditor("register", clientcore.Workspace{})
+			}
 			if m.switcherOpen {
 				if ui.Button(c, "Switch server").Label("Close the server switcher").Clicked() {
 					m.switcherOpen = false
@@ -142,30 +146,34 @@ func (m *Mobile) workspaceCard(c *ui.Context, server *clientcore.ServerCore, cou
 	t := c.Theme()
 	running, pending, activity := workspaceStats(server, counts, workspace)
 	access := "Workspace " + workspace.Name
-	button := ui.Button(c, "").Label(access).FillWidth().Padding(12, 14)
-	button.Background(t.Surface)
-	button.Children(func() {
-		ui.Column(c).Gap(6).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, workspace.Name).Bold()
-				ui.Spacer(c)
-				if running > 0 {
-					ui.Text(c, itoa(int(running))+" running").TextColor(t.Warning).FontSize(12)
-				}
-				if pending > 0 {
-					ui.Row(c).Padding(2, 8).Background(t.Warning).Radius(10).
-						Role(ui.RoleStatus).Label(itoa(int(pending)) + " pending").Children(func() {
-						ui.Text(c, itoa(int(pending))).FontSize(12)
-					})
-				}
+	ui.Column(c.Key("workspace-card-" + string(workspace.ID))).FillWidth().Background(t.Surface).Children(func() {
+		button := ui.Button(c, "").Label(access).FillWidth().Padding(12, 14)
+		button.Children(func() {
+			ui.Column(c).Gap(6).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, workspace.Name).Bold()
+					ui.Spacer(c)
+					if running > 0 {
+						ui.Text(c, itoa(int(running))+" running").TextColor(t.Warning).FontSize(12)
+					}
+					if pending > 0 {
+						ui.Row(c).Padding(2, 8).Background(t.Warning).Radius(10).
+							Role(ui.RoleStatus).Label(itoa(int(pending)) + " pending").Children(func() {
+							ui.Text(c, itoa(int(pending))).FontSize(12)
+						})
+					}
+				})
+				ui.Text(c, workspace.Root).TextColor(t.TextMuted).FontSize(12)
+				ui.Text(c, "Last activity "+relativeTime(activity)).TextColor(t.TextMuted).FontSize(12)
 			})
-			ui.Text(c, workspace.Root).TextColor(t.TextMuted).FontSize(12)
-			ui.Text(c, "Last activity "+relativeTime(activity)).TextColor(t.TextMuted).FontSize(12)
 		})
+		if button.Clicked() {
+			m.pushRoute(route{kind: routeSessions, workspace: workspace.ID})
+		}
+		if ui.Button(c, "Manage").Label("Manage workspace " + workspace.Name).Clicked() {
+			m.openWorkspaceEditor("overview", workspace)
+		}
 	})
-	if button.Clicked() {
-		m.pushRoute(route{kind: routeSessions, workspace: workspace.ID})
-	}
 }
 
 // workspaceStats is one workspace card's numbers: its running sessions, its

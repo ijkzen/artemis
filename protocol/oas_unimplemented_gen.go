@@ -548,6 +548,15 @@ func (UnimplementedHandler) GetWorkspaceFileContent(ctx context.Context, params 
 	return r, ht.ErrNotImplemented
 }
 
+// GetWorkspaceOverview implements getWorkspaceOverview operation.
+//
+// Get a workspace and its managed-work counts.
+//
+// GET /api/v1/workspaces/{id}/overview
+func (UnimplementedHandler) GetWorkspaceOverview(ctx context.Context, params GetWorkspaceOverviewParams) (r *WorkspaceOverview, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ImportSessions implements importSessions operation.
 //
 // Imports a zip archive produced by session export into an explicit workspace. The server validates
@@ -685,6 +694,16 @@ func (UnimplementedHandler) ListProviders(ctx context.Context, params ListProvid
 //
 // GET /api/v1/permissions/saved
 func (UnimplementedHandler) ListSavedRules(ctx context.Context, params ListSavedRulesParams) (r *SavedRuleList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// ListServerDirectories implements listServerDirectories operation.
+//
+// Lists directories readable by the server process. An absent path starts at the server user's home
+// directory. Ordinary files are never returned.
+//
+// GET /api/v1/server/directories
+func (UnimplementedHandler) ListServerDirectories(ctx context.Context, params ListServerDirectoriesParams) (r *ServerDirectoryList, _ error) {
 	return r, ht.ErrNotImplemented
 }
 
@@ -916,6 +935,17 @@ func (UnimplementedHandler) UpdateSavedRule(ctx context.Context, req *UpdateSave
 //
 // PATCH /api/v1/sessions/{id}
 func (UnimplementedHandler) UpdateSession(ctx context.Context, req *UpdateSessionRequest, params UpdateSessionParams) (r *Session, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// UpdateWorkspace implements updateWorkspace operation.
+//
+// Updates the optional display name or relocates the root while preserving the workspace ID.
+// baseRevision must be the revision the editor read. Relocation rebases session directories beneath
+// the old root and is refused while managed work is active.
+//
+// PATCH /api/v1/workspaces/{id}
+func (UnimplementedHandler) UpdateWorkspace(ctx context.Context, req *UpdateWorkspaceRequest, params UpdateWorkspaceParams) (r *Workspace, _ error) {
 	return r, ht.ErrNotImplemented
 }
 

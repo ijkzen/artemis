@@ -2,7 +2,9 @@ package clientcore
 
 import (
 	"context"
+	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/protocol"
@@ -205,6 +207,14 @@ func (s *ServerCore) hookStale(ctx context.Context, id protocol.ID, reason error
 // come. A session the connection stopped following because its versions are
 // unknown is stale, not crashed.
 func (s *ServerCore) applyDeliveredEvent(envelope protocol.EventEnvelope) {
+	switch envelope.Type {
+	case protocol.EventWorkspaceCreated, protocol.EventWorkspaceUpdated, protocol.EventWorkspaceDeleted:
+		s.mu.Lock()
+		s.applyWorkspaceEventLocked(envelope)
+		s.mu.Unlock()
+		s.core.changed()
+		return
+	}
 	session, hasSession := envelope.SessionID.Get()
 	if !hasSession || session == "" {
 		return // an event with no session has no client-side effect here
@@ -245,6 +255,85 @@ func (s *ServerCore) applyDeliveredEvent(envelope protocol.EventEnvelope) {
 	}
 	s.mu.Unlock()
 	s.core.changed()
+}
+
+func (s *ServerCore) applyWorkspaceEventLocked(envelope protocol.EventEnvelope) {
+	data, err := protocol.DecodeEventData(envelope.Type, protocol.EventVersion1, envelope.Data)
+	if err != nil {
+		return
+	}
+	switch payload := data.(type) {
+	case *protocol.WorkspaceCreatedData:
+		for _, workspace := range s.workspaces {
+			if workspace.ID == payload.Workspace.ID {
+				return
+			}
+		}
+		s.workspaces = append(s.workspaces, payload.Workspace)
+	case *protocol.WorkspaceUpdatedData:
+		updated := payload.Workspace
+		oldRoot := ""
+		found := false
+		for i, workspace := range s.workspaces {
+			if workspace.ID == updated.ID {
+				if workspace.Revision > updated.Revision {
+					return
+				}
+				oldRoot = workspace.Root
+				s.workspaces[i] = updated
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.workspaces = append(s.workspaces, updated)
+		}
+		if oldRoot != "" && oldRoot != updated.Root {
+			for i := range s.summaries.items {
+				if s.summaries.items[i].WorkspaceID == updated.ID {
+					s.summaries.items[i].Directory = relocatedClientDirectory(s.summaries.items[i].Directory, oldRoot, updated.Root)
+				}
+			}
+			for _, state := range s.sessions {
+				if state.projection.Session.WorkspaceID == updated.ID {
+					state.projection.Session.Directory = relocatedClientDirectory(state.projection.Session.Directory, oldRoot, updated.Root)
+				}
+			}
+		}
+	case *protocol.WorkspaceDeletedData:
+		workspaceID := protocol.ID(payload.WorkspaceID)
+		kept := s.workspaces[:0]
+		for _, workspace := range s.workspaces {
+			if workspace.ID != workspaceID {
+				kept = append(kept, workspace)
+			}
+		}
+		s.workspaces = kept
+		s.summaries.items = sessionsWithoutWorkspace(s.summaries.items, workspaceID)
+		for id, state := range s.sessions {
+			if state.projection.Session.WorkspaceID == workspaceID {
+				delete(s.sessions, id)
+			}
+		}
+	}
+}
+
+func sessionsWithoutWorkspace(sessions []protocol.Session, workspaceID protocol.ID) []protocol.Session {
+	kept := sessions[:0]
+	for _, session := range sessions {
+		if session.WorkspaceID != workspaceID {
+			kept = append(kept, session)
+		}
+	}
+	return kept
+}
+
+func relocatedClientDirectory(directory, oldRoot, newRoot string) string {
+	rel, err := filepath.Rel(oldRoot, directory)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return directory
+	}
+	return filepath.Join(newRoot, rel)
 }
 
 // applySummaryLevelEventLocked updates an unfocused session's summary row

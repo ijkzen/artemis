@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The Settings window's pages: all eleven categories render, and the
+// The Settings window's pages: all twelve categories render, and the
 // documented actions — devices and revocation, the pairing link, the
 // provider editor's write and credential, the saved rule's deletion, the
 // config allowlist — reach their endpoints.
@@ -31,7 +31,7 @@ func awaitSettings(t *testing.T, tt *ui.Tester, until func() bool, what string) 
 	}
 }
 
-// The eleven categories all render, and the read-only ones say so.
+// The twelve categories all render, and the read-only ones say so.
 func TestShellSettingsRendersEveryCategory(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := settingsTester(t, h)
@@ -68,6 +68,8 @@ func msgAt(category string) string {
 		return "Notifications"
 	case "servers":
 		return "Servers"
+	case "workspaces":
+		return "Projects"
 	case "providers":
 		return "Providers & Models"
 	case "agents":
@@ -96,6 +98,62 @@ func textsContain(texts []string, needle string) bool {
 		}
 	}
 	return false
+}
+
+func TestShellSettingsCommandsPageDoesNotDeadlock(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setRoute("GET", "/api/v1/config", 200, `{"revision":"cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"scope":"global","sources":[],"diagnostics":[],"values":{},"updated":5}`)
+	tt := settingsTester(t, h)
+	tt.Frame()
+
+	if err := tt.Click("Commands"); err != nil {
+		t.Fatalf("the Commands category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "No commands in this workspace")
+	}, "the commands page")
+}
+
+func TestWorkspaceRegistrationUsesTheServerDirectoryBrowser(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setRoute("GET", "/api/v1/server/directories", 200,
+		`{"path":"/home/server","home":"/home/server","items":[{"name":"repo","path":"/home/server/repo","symlink":false}],"truncated":false}`)
+	tt := settingsTester(t, h)
+	tt.Frame()
+	if err := tt.Click("Projects"); err != nil {
+		t.Fatalf("open Workspaces: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Browse folders"); err != nil {
+		t.Fatalf("open the server directory browser: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "repo") }, "the server directory list")
+}
+
+func TestShellSettingsRegistersAWorkspace(t *testing.T) {
+	h := newDesktopHarness(t)
+	created := `{"id":"ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc","root":"/new-repo","name":"new-repo","revision":1,"created":6}`
+	h.fake.setRoute("POST", "/api/v1/workspaces", 201, created)
+	h.fake.setRoute("GET", "/api/v1/workspaces/ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc/overview", 200,
+		`{"workspace":`+created+`,"sessions":0,"activeExecutions":0,"jobs":0,"ptys":0,"worktrees":0}`)
+	tt := settingsTester(t, h)
+	tt.Frame()
+	if err := tt.Click("Projects"); err != nil {
+		t.Fatalf("open Workspaces: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Project folder"); err != nil {
+		t.Fatalf("focus the workspace root: %v", err)
+	}
+	tt.Type("/new-repo")
+	if err := tt.Click("Submit project"); err != nil {
+		t.Fatalf("register the workspace: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return strings.Contains(h.fake.lastPost("/workspaces"), `"root":"/new-repo"`) &&
+			textsContain(tt.Texts(), "Project added")
+	}, "the workspace registration")
 }
 
 // The Servers page shows the registry, pairs through the minted link, lists

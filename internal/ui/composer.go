@@ -149,10 +149,10 @@ func (co *composer) send(delivery clientcore.InboxDelivery) bool {
 	for _, item := range co.attachments {
 		refs = append(refs, item.Ref)
 	}
-	co.actions.Send(text, delivery, refs)
 	co.draft = ""
 	co.attachments = nil
 	co.sending = true
+	co.actions.Send(text, delivery, refs)
 	return true
 }
 
@@ -181,84 +181,80 @@ func (co *composer) slashChoices() []SlashCommand {
 // view builds the composer into c.
 func (co *composer) view(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).Padding(8, 12).Gap(6).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		// The slash command menu rides above the input while the draft
-		// names one. The ID is the token the server expands; the
-		// description says what the command does.
-		if choices := co.slashChoices(); len(choices) > 0 {
-			ui.Column(c.Key("slash-menu")).MaxHeight(180).Background(t.Surface).Radius(8).
-				BorderWidth(1).BorderColor(t.Border).Children(func() {
-				for _, command := range choices {
-					command := command
-					ui.Row(c.Key("slash-"+command.ID)).Padding(4, 10).Gap(8).Children(func() {
-						if ui.Button(c, command.Title).Justify(ui.Start).Clicked() {
-							co.draft = "/" + command.ID + " "
-							co.input.Focus()
-						}
-						if command.Description != "" {
-							ui.Text(c, command.Description).TextColor(t.TextMuted).FontSize(11)
-						}
-					})
-				}
-			})
-		}
-		// The attachment chips.
-		if len(co.attachments) > 0 {
-			ui.Row(c).Gap(6).Children(func() {
-				for i, item := range co.attachments {
-					i, item := i, item
-					ui.Row(c.Key("att-"+item.Name)).Gap(4).AlignItems(ui.Center).Padding(2, 6).
-						Background(t.Surface).Radius(6).Children(func() {
-						ui.Icon(c, icons.Paperclip).FontSize(12)
-						ui.Text(c, item.Name).FontSize(12)
-						if ui.Button(c, "").Label("Remove " + item.Name).Children(func() {
-							ui.Icon(c, icons.Close).FontSize(12)
-						}).Clicked() {
-							co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
-						}
-					})
-				}
-			})
-		}
-		// The pickers.
-		ui.Row(c.Key("composer-pickers")).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.MenuButton(c.Key("agent-picker"), "Agent: "+co.agentDisplay(), co.agentMenu)
-			ui.MenuButton(c.Key("model-picker"), "Model: "+co.modelDisplay(), co.modelMenu)
-			ui.Spacer(c)
-			if co.running {
-				if ui.Button(c.Key("stop"), "Stop").Label("Stop the execution").Clicked() && co.actions.Stop != nil {
-					co.actions.Stop()
-				}
+	ui.Column(c).Padding(12, 16).Children(func() {
+		ui.Column(c.Key("composer-card")).Padding(12, 12).Gap(10).Background(t.Surface).Radius(12).
+			BorderWidth(1).BorderColor(t.Border).Children(func() {
+			if choices := co.slashChoices(); len(choices) > 0 {
+				ui.Column(c.Key("slash-menu")).MaxHeight(180).Background(t.Background).Radius(8).
+					BorderWidth(1).BorderColor(t.Border).Children(func() {
+					for _, command := range choices {
+						command := command
+						ui.Row(c.Key("slash-"+command.ID)).Padding(6, 10).Gap(8).Children(func() {
+							if ui.Button(c, command.Title).Justify(ui.Start).Clicked() {
+								co.draft = "/" + command.ID + " "
+								co.input.Focus()
+							}
+							if command.Description != "" {
+								ui.Text(c, command.Description).TextColor(t.TextMuted).FontSize(11)
+							}
+						})
+					}
+				})
 			}
-		})
-		// The input and the actions.
-		ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.End).Children(func() {
-			if ui.Button(c.Key("attach"), "").Label("Add attachment").Children(func() {
-				ui.Icon(c, icons.Paperclip)
-			}).Clicked() && co.actions.Attach != nil {
-				// The chips land later, when the picker's work is delivered:
-				// the dialog and the uploads never run in the view build.
-				co.actions.Attach(co.acceptAttachments)
+			if len(co.attachments) > 0 {
+				ui.Row(c).Gap(6).Children(func() {
+					for i, item := range co.attachments {
+						i, item := i, item
+						ui.Row(c.Key("att-"+item.Name)).Gap(4).AlignItems(ui.Center).Padding(3, 7).
+							Background(t.Background).Radius(6).Children(func() {
+							ui.Icon(c, icons.Paperclip).FontSize(12)
+							ui.Text(c, item.Name).FontSize(12)
+							if ui.Button(c, "").Label("Remove " + item.Name).Children(func() {
+								ui.Icon(c, icons.Close).FontSize(12)
+							}).Clicked() {
+								co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
+							}
+						})
+					}
+				})
 			}
-			ui.TextArea(c.Key("composer-input"), &co.draft).Lines(1, 6).Grow(1).
+			ui.TextArea(c.Key("composer-input"), &co.draft).Lines(2, 6).Grow(1).
 				Label("Message the agent…").
-				Placeholder("Message the agent…").
+				Placeholder("Describe the task you want Artemis to complete…").
 				Bind(&co.input).
 				OnTextKey(co.onTextKey)
-			primary := "Send"
-			if co.running {
-				primary = "Steer"
-			}
-			if ui.PrimaryButton(c.Key("primary-send"), primary).Disabled(co.draftEmpty() || co.sending || !co.canSend()).Clicked() {
-				co.send(co.enterDelivery())
-				co.input.Focus()
-			}
-			if co.running {
-				if ui.Button(c.Key("queue"), "Queue").Disabled(co.draftEmpty() || co.sending || !co.canSend()).Clicked() {
-					co.send(clientcore.DeliveryQueue)
+			ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
+				if ui.Button(c.Key("attach"), "").Label("Add attachment").Children(func() {
+					ui.Icon(c, icons.Paperclip)
+				}).Clicked() && co.actions.Attach != nil {
+					co.actions.Attach(co.acceptAttachments)
+				}
+				ui.MenuButton(c.Key("agent-picker"), "Agent: "+co.agentDisplay(), co.agentMenu)
+				ui.MenuButton(c.Key("model-picker"), "Model: "+co.modelDisplay(), co.modelMenu)
+				ui.Spacer(c)
+				ui.Text(c, "Enter to send · Shift+Enter for newline").TextColor(t.TextMuted).FontSize(11)
+				if co.running {
+					if ui.Button(c.Key("stop"), "Stop").Label("Stop the execution").Clicked() && co.actions.Stop != nil {
+						co.actions.Stop()
+					}
+				}
+				primary := "Send"
+				if co.sending {
+					primary = "Sending…"
+				} else if co.running {
+					primary = "Steer"
+				}
+				if ui.PrimaryButton(c.Key("primary-send"), primary).Disabled(co.draftEmpty() || co.sending || !co.canSend()).Clicked() {
+					co.send(co.enterDelivery())
 					co.input.Focus()
 				}
-			}
+				if co.running {
+					if ui.Button(c.Key("queue"), "Queue").Disabled(co.draftEmpty() || co.sending || !co.canSend()).Clicked() {
+						co.send(clientcore.DeliveryQueue)
+						co.input.Focus()
+					}
+				}
+			})
 		})
 	})
 }

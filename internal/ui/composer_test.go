@@ -101,6 +101,21 @@ func TestComposerSendsOnIdle(t *testing.T) {
 	}
 }
 
+func TestComposerImmediateCompletionDoesNotLatchSending(t *testing.T) {
+	h := newComposerHarness()
+	h.c.draft = "ship the fix"
+	h.c.actions.Send = func(string, clientcore.InboxDelivery, []clientcore.AttachmentRef) {
+		h.c.sending = false
+	}
+
+	if !h.c.send(clientcore.DeliveryQueue) {
+		t.Fatal("the prompt was not sent")
+	}
+	if h.c.sending {
+		t.Fatal("an immediate completion left the composer sending forever")
+	}
+}
+
 // While an execution runs, Enter steers and the split button's Queue waits
 // for the next execution; Stop interrupts.
 func TestComposerSteerQueueStop(t *testing.T) {

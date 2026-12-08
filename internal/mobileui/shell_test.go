@@ -39,6 +39,45 @@ func TestPhoneShellWorkspaces(t *testing.T) {
 	}
 }
 
+func TestMobileRegistersAWorkspace(t *testing.T) {
+	h := newMobileHarness(t)
+	h.openWorkspacesPage()
+	created := `{"id":"ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc","root":"/new-repo","name":"new-repo","revision":1,"created":6}`
+	h.fake.setRoute("POST", "/api/v1/workspaces", 201, created)
+	h.fake.setRoute("GET", "/api/v1/workspaces/ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc/overview", 200,
+		`{"workspace":`+created+`,"sessions":0,"activeExecutions":0,"jobs":0,"ptys":0,"worktrees":0}`)
+	if err := h.tt.Click("Add project"); err != nil {
+		t.Fatalf("open workspace registration: %v", err)
+	}
+	h.tt.Frame()
+	if err := h.tt.Click("Project folder"); err != nil {
+		t.Fatalf("focus the server path: %v", err)
+	}
+	h.tt.Type("/new-repo")
+	h.tt.Frame()
+	if err := h.tt.Click("Submit project"); err != nil {
+		t.Fatalf("register workspace: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.m.viewMu.Lock()
+		target := h.m.workspaceTarget
+		errText := h.m.workspaceErr
+		h.m.viewMu.Unlock()
+		if target == "ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("registration did not finish: %q; body %q", errText, h.fake.lastPost("/workspaces"))
+		}
+		h.tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !strings.Contains(h.fake.lastPost("/workspaces"), `"root":"/new-repo"`) {
+		t.Errorf("registration body = %q", h.fake.lastPost("/workspaces"))
+	}
+}
+
 // Session filtering is case-insensitive on the real session-list page.
 func TestSessionFilterIgnoresCase(t *testing.T) {
 	h := newMobileHarness(t)

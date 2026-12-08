@@ -31,6 +31,38 @@ func emptySync(session protocol.ID) *protocol.SessionSync {
 	}
 }
 
+func TestWorkspaceEventsUpdateAndDeleteClientState(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	workspace := protocol.Workspace{ID: protocol.ID(testWorkspace), Root: "/repo", Name: "repo", Revision: 1, Created: 1}
+	fake.workspaces = []protocol.Workspace{workspace}
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	updated := workspace
+	updated.Root = "/new-repo"
+	updated.Name = "new-repo"
+	updated.Revision = 2
+	envelope := controlEvent(protocol.EventWorkspaceUpdated, protocol.WorkspaceUpdatedData{Workspace: updated}, "")
+	envelope.WorkspaceID = protocol.NewOptID(workspace.ID)
+	fake.publish(envelope)
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		workspaces := server.Workspaces()
+		return ok && projection.Session.Directory == "/new-repo" && len(workspaces) == 1 && workspaces[0].Revision == 2
+	}, "the workspace update to arrive")
+
+	envelope = controlEvent(protocol.EventWorkspaceDeleted, protocol.WorkspaceDeletedData{WorkspaceID: testWorkspace}, "")
+	envelope.WorkspaceID = protocol.NewOptID(workspace.ID)
+	fake.publish(envelope)
+	awaitCore(t, func() bool {
+		_, ok := server.Session(protocol.ID(testSession))
+		return len(server.Workspaces()) == 0 && !ok
+	}, "the workspace deletion to arrive")
+}
+
 // TestCoreSyncReadBuildsTheProjection proves the sync read of a focused
 // session becomes the session projection: session identity, watermark,
 // messages, inbox, execution, and todos, visible through the core's read API

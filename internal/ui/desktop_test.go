@@ -208,6 +208,23 @@ func TestShellLayout(t *testing.T) {
 	}
 }
 
+func TestShellWithoutASessionGuidesToANewSession(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.d.mu.Lock()
+	h.d.activeSessionID = ""
+	h.d.mu.Unlock()
+	h.tt.Frame()
+
+	for _, want := range []string{"Start a new agent session", "New session in repo"} {
+		if !h.tt.HasText(want) {
+			t.Errorf("the empty state is missing %q: %q", want, h.tt.Texts())
+		}
+	}
+	if h.tt.HasText("Message the agent…") {
+		t.Error("a session-less shell renders a composer that cannot send")
+	}
+}
+
 // A send posts the prompt with the delivery kind the session's state asks
 // for.
 func TestShellSendFlow(t *testing.T) {

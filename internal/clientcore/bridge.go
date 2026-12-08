@@ -75,6 +75,12 @@ type (
 	Worktree = protocol.Worktree
 	// Workspace is one registered workspace root.
 	Workspace = protocol.Workspace
+	// UpdateWorkspaceRequest is one optimistic workspace update.
+	UpdateWorkspaceRequest = protocol.UpdateWorkspaceRequest
+	// WorkspaceOverview is a workspace and its managed-work counts.
+	WorkspaceOverview = protocol.WorkspaceOverview
+	// ServerDirectoryList is one server directory-browser page.
+	ServerDirectoryList = protocol.ServerDirectoryList
 	// MoveSessionRequest is the session-move request the connection posts.
 	MoveSessionRequest = protocol.MoveSessionRequest
 )
@@ -99,6 +105,16 @@ func ParseID(raw string) protocol.ID { return protocol.ID(raw) }
 // ID is the protocol's resource ID, re-exported so the UI layers name it
 // through clientcore.
 type ID = protocol.ID
+
+// UpdateWorkspaceName builds an optimistic display-name update.
+func UpdateWorkspaceName(baseRevision int64, name string) protocol.UpdateWorkspaceRequest {
+	return protocol.UpdateWorkspaceRequest{BaseRevision: baseRevision, Name: protocol.NewOptString(name)}
+}
+
+// UpdateWorkspaceRoot builds an optimistic root relocation.
+func UpdateWorkspaceRoot(baseRevision int64, root string) protocol.UpdateWorkspaceRequest {
+	return protocol.UpdateWorkspaceRequest{BaseRevision: baseRevision, Root: protocol.NewOptString(root)}
+}
 
 // UpdateSessionModel builds the connection's request that applies a
 // session's durable model selection, so the UI layers name neither the

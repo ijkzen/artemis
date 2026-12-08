@@ -93,6 +93,17 @@ type Mobile struct {
 	jobsOpen     string
 	transcript   mobileTranscript
 
+	workspaceMode        string
+	workspaceTarget      clientcore.ID
+	workspaceRootDraft   string
+	workspaceNameDraft   string
+	workspaceBusy        bool
+	workspaceErr         string
+	workspaceOverview    *clientcore.WorkspaceOverview
+	workspaceBrowse      *clientcore.ServerDirectoryList
+	workspaceBrowseBusy  bool
+	workspaceBrowseError string
+
 	// The composer's sources and their fetch marks, mirroring the desktop's
 	// once-per-server discipline.
 	agents        []AgentOption

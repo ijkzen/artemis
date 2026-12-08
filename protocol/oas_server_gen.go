@@ -417,6 +417,12 @@ type Handler interface {
 	//
 	// GET /api/v1/workspaces/{id}/files/content
 	GetWorkspaceFileContent(ctx context.Context, params GetWorkspaceFileContentParams) (*WorkspaceFileContent, error)
+	// GetWorkspaceOverview implements getWorkspaceOverview operation.
+	//
+	// Get a workspace and its managed-work counts.
+	//
+	// GET /api/v1/workspaces/{id}/overview
+	GetWorkspaceOverview(ctx context.Context, params GetWorkspaceOverviewParams) (*WorkspaceOverview, error)
 	// ImportSessions implements importSessions operation.
 	//
 	// Imports a zip archive produced by session export into an explicit workspace. The server validates
@@ -521,6 +527,13 @@ type Handler interface {
 	//
 	// GET /api/v1/permissions/saved
 	ListSavedRules(ctx context.Context, params ListSavedRulesParams) (*SavedRuleList, error)
+	// ListServerDirectories implements listServerDirectories operation.
+	//
+	// Lists directories readable by the server process. An absent path starts at the server user's home
+	// directory. Ordinary files are never returned.
+	//
+	// GET /api/v1/server/directories
+	ListServerDirectories(ctx context.Context, params ListServerDirectoriesParams) (*ServerDirectoryList, error)
 	// ListSessions implements listSessions operation.
 	//
 	// Returns sessions, most recently active first. Errors: `400 invalid_params` for a malformed cursor.
@@ -695,6 +708,14 @@ type Handler interface {
 	//
 	// PATCH /api/v1/sessions/{id}
 	UpdateSession(ctx context.Context, req *UpdateSessionRequest, params UpdateSessionParams) (*Session, error)
+	// UpdateWorkspace implements updateWorkspace operation.
+	//
+	// Updates the optional display name or relocates the root while preserving the workspace ID.
+	// baseRevision must be the revision the editor read. Relocation rebases session directories beneath
+	// the old root and is refused while managed work is active.
+	//
+	// PATCH /api/v1/workspaces/{id}
+	UpdateWorkspace(ctx context.Context, req *UpdateWorkspaceRequest, params UpdateWorkspaceParams) (*Workspace, error)
 	// NewError creates *ErrorStatusCode from error returned by handler.
 	//
 	// Used for common default response.

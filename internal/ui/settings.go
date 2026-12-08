@@ -14,15 +14,15 @@ import (
 	"github.com/ijkzen/artemis/internal/version"
 )
 
-// The Settings window. Eleven categories, each with its documented actions:
-// General, Notifications, Servers, Providers & Models, Agents, Commands,
+// The Settings window. Twelve categories, each with its documented actions:
+// General, Notifications, Servers, Workspaces, Providers & Models, Agents, Commands,
 // Skills, Permissions, Config, MCP, and About & Updates. Agents, Commands,
 // and Skills are read-only; the data pages fetch once per server or
 // workspace and repaint when the workers land.
 
 // settingsCategories is the settings window's category list, in the
 // documented order. The nav says each one in the language the app shows.
-var settingsCategories = []string{"general", "notifications", "servers", "providers", "agents",
+var settingsCategories = []string{"general", "notifications", "servers", "workspaces", "providers", "agents",
 	"commands", "skills", "permissions", "config", "mcp", "about"}
 
 // settingsCategoryKey is a category's message key.
@@ -89,12 +89,18 @@ func (d *Desktop) submitAddServer() {
 
 // newSettingsWindow builds the singleton Settings window.
 func newSettingsWindow(d *Desktop) *mygo.Window {
-	return mygo.NewWindow(mygo.WindowOptions{
+	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:   "Artemis Settings",
 		Width:   760,
 		Height:  560,
 		Content: ui.View(d.settingsView),
 	})
+	win.OnClosed(func() {
+		if d.settings == win {
+			d.settings = nil
+		}
+	})
+	return win
 }
 
 // openSettings shows the Settings window.
@@ -104,11 +110,14 @@ func (d *Desktop) openSettings() {
 		return
 	}
 	d.settings = newSettingsWindow(d)
+	d.settings.Show()
 }
 
 // settingsView builds the Settings window's content, with the app's theme,
 // its appearance preference, and the desktop's accessibility preferences.
 func (d *Desktop) settingsView(c *ui.Context) {
+	d.viewMu.Lock()
+	defer d.viewMu.Unlock()
 	c.SetTheme(d.themeFor(c))
 	t := c.Theme()
 	ui.Row(c).Fill().Background(t.Background).Children(func() {
@@ -133,9 +142,9 @@ func (d *Desktop) settingsView(c *ui.Context) {
 				}
 			}
 		})
-		ui.Column(c).Grow(1).Padding(16, 20).Gap(10).Children(func() {
+		ui.Column(c).Grow(1).Padding(16, 20).Gap(10).Justify(ui.Start).Children(func() {
 			ui.Scroll(c).Grow(1).Children(func() {
-				ui.Column(c).Gap(10).Children(func() {
+				ui.Column(c).Gap(10).Justify(ui.Start).Children(func() {
 					switch d.settingsNav {
 					case 0:
 						d.generalSettings(c)
@@ -144,20 +153,22 @@ func (d *Desktop) settingsView(c *ui.Context) {
 					case 2:
 						d.serversSettings(c)
 					case 3:
-						d.providersSettings(c)
+						d.workspacesSettings(c)
 					case 4:
-						d.readonlySettings(c, readonlyAgents)
+						d.providersSettings(c)
 					case 5:
-						d.readonlySettings(c, readonlyCommands)
+						d.readonlySettings(c, readonlyAgents)
 					case 6:
-						d.readonlySettings(c, readonlySkills)
+						d.readonlySettings(c, readonlyCommands)
 					case 7:
-						d.permissionsSettings(c)
+						d.readonlySettings(c, readonlySkills)
 					case 8:
-						d.configSettings(c)
+						d.permissionsSettings(c)
 					case 9:
-						d.mcpSettings(c)
+						d.configSettings(c)
 					case 10:
+						d.mcpSettings(c)
+					case 11:
 						d.aboutSettings(c)
 					}
 				})
@@ -174,6 +185,12 @@ func (d *Desktop) refetchSettingsPage(nav int) {
 	case "servers":
 		d.mu.Lock()
 		d.devicesTried = nil
+		d.mu.Unlock()
+	case "workspaces":
+		d.mu.Lock()
+		d.workspaceOverview = nil
+		d.workspaceErr = ""
+		d.workspaceNote = ""
 		d.mu.Unlock()
 	case "providers":
 		d.mu.Lock()

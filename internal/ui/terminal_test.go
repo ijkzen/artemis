@@ -53,8 +53,10 @@ func TestShellTerminalDrawerAttachesAPTY(t *testing.T) {
 	if err := tt.Click("Close terminal"); err != nil {
 		t.Fatalf("close the drawer: %v", err)
 	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return !tt.HasText("Terminal") },
-		"the drawer to close")
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		_, ok := tt.Access("Terminal drawer")
+		return !ok
+	}, "the drawer to close")
 	if err := tt.Click("Toggle terminal"); err != nil {
 		t.Fatalf("reopen the drawer: %v", err)
 	}
@@ -149,6 +151,23 @@ func wirePTYS() string {
 	return `{"items":[{"id":"pty_0192f3a0-7b1c-7d2e-8f3a-123456789abc","workspaceID":"` +
 		wireWorkspace + `","title":"zsh","shell":"/bin/zsh","workdir":"/repo",` +
 		`"status":"running","cols":80,"rows":24,"created":5}]}`
+}
+
+func TestShellTerminalDrawerCreatesAPTY(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.d.cfg.TerminalFactory = gridFactory
+	h.fake.setPTYs(`{"items":[]}`)
+	tt := h.tt
+
+	if err := tt.Click("Toggle terminal"); err != nil {
+		t.Fatalf("open the drawer: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("New terminal"); err != nil {
+		t.Fatalf("create a terminal: %v", err)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("Attach zsh") },
+		"the created PTY to show")
 }
 
 // The drawer's input reaches the PTY as the user types.

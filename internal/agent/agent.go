@@ -520,6 +520,19 @@ func (r *Runtime) InterruptWorkspace(workspaceID string) int {
 	return count
 }
 
+// ActiveWorkspaceCount reports the running executions in one workspace.
+func (r *Runtime) ActiveWorkspaceCount(workspaceID string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	count := 0
+	for _, execution := range r.active {
+		if execution.workspaceID == workspaceID {
+			count++
+		}
+	}
+	return count
+}
+
 // Active reports whether the session has an open execution.
 func (r *Runtime) Active(sessionID string) bool {
 	r.mu.Lock()

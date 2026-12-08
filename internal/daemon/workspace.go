@@ -30,7 +30,9 @@ func (h *Handler) CreateWorkspace(ctx context.Context, req *protocol.CreateWorks
 				}
 			}()
 		}
-		return toWorkspace(workspace), nil
+		wire := toWorkspace(workspace)
+		h.publishWorkspace(protocol.EventWorkspaceCreated, "", workspace.ID, &protocol.WorkspaceCreatedData{Workspace: *wire})
+		return wire, nil
 	case errors.Is(err, state.ErrWorkspaceExists):
 		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
 			"workspace_exists", "a workspace is already registered for this root")
@@ -70,6 +72,99 @@ func (h *Handler) GetWorkspace(ctx context.Context, params protocol.GetWorkspace
 	return toWorkspace(workspace), nil
 }
 
+// UpdateWorkspace implements PATCH /api/v1/workspaces/{id}.
+func (h *Handler) UpdateWorkspace(ctx context.Context, req *protocol.UpdateWorkspaceRequest, params protocol.UpdateWorkspaceParams) (*protocol.Workspace, error) {
+	workspaceID := string(params.ID)
+	update := state.WorkspaceUpdate{BaseRevision: req.BaseRevision}
+	if value, ok := req.Name.Get(); ok {
+		update.Name = &value
+	}
+	if value, ok := req.Root.Get(); ok {
+		update.Root = &value
+		if h.workspaceActiveCount(ctx, workspaceID) > 0 {
+			return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+				"workspace_active", "stop active executions, jobs, and terminals before relocating the workspace")
+		}
+	}
+	previous, workspace, err := h.store.UpdateWorkspace(ctx, workspaceID, update)
+	switch {
+	case errors.Is(err, state.ErrNotFound):
+		return nil, notFound(err, "workspace_not_found", "workspace not found")
+	case errors.Is(err, state.ErrWorkspaceConflict):
+		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"workspace_conflict", "the workspace changed since it was read")
+	case errors.Is(err, state.ErrWorkspaceExists):
+		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"workspace_exists", "a workspace is already registered for this root")
+	case errors.Is(err, state.ErrRootInvalid):
+		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"invalid_root", "root must be an existing directory")
+	case err != nil:
+		return nil, err
+	}
+	if previous.Root != workspace.Root {
+		h.unwatchWorkspace(previous.Root)
+		h.watchWorkspace(workspace.Root)
+		if h.mcp != nil {
+			go func() {
+				refreshCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				if err := h.refreshMCP(refreshCtx, workspace); err != nil {
+					h.logger.Warn("daemon: refresh MCP after workspace relocation", "workspace", workspace.ID, "error", err)
+				}
+			}()
+		}
+	}
+	wire := toWorkspace(workspace)
+	h.publishWorkspace(protocol.EventWorkspaceUpdated, "", workspace.ID, &protocol.WorkspaceUpdatedData{Workspace: *wire})
+	return wire, nil
+}
+
+// GetWorkspaceOverview implements GET /api/v1/workspaces/{id}/overview.
+func (h *Handler) GetWorkspaceOverview(ctx context.Context, params protocol.GetWorkspaceOverviewParams) (*protocol.WorkspaceOverview, error) {
+	workspaceID := string(params.ID)
+	workspace, err := h.store.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return nil, notFound(err, "workspace_not_found", "workspace not found")
+	}
+	stats, err := h.store.WorkspaceStats(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	active := stats.ActiveExecutions
+	if h.runtime != nil {
+		active = int64(h.runtime.ActiveWorkspaceCount(workspaceID))
+	}
+	jobsCount := int64(0)
+	if h.jobs != nil {
+		jobsCount = int64(h.jobs.WorkspaceCount(workspaceID))
+	}
+	ptyCount := int64(0)
+	if h.ptys != nil {
+		for _, item := range h.ptys.List(workspaceID, "") {
+			if item.Status == "running" {
+				ptyCount++
+			}
+		}
+	}
+	return &protocol.WorkspaceOverview{
+		Workspace:        *toWorkspace(workspace),
+		Sessions:         stats.Sessions,
+		ActiveExecutions: active,
+		Jobs:             jobsCount,
+		Ptys:             ptyCount,
+		Worktrees:        stats.Worktrees,
+	}, nil
+}
+
+func (h *Handler) workspaceActiveCount(ctx context.Context, workspaceID string) int64 {
+	overview, err := h.GetWorkspaceOverview(ctx, protocol.GetWorkspaceOverviewParams{ID: protocol.ID(workspaceID)})
+	if err != nil {
+		return 1
+	}
+	return overview.ActiveExecutions + overview.Jobs + overview.Ptys
+}
+
 // DeleteWorkspace implements DELETE /api/v1/workspaces/{id}. Active
 // executions in the workspace are interrupted first, as the server-runtime
 // decision requires.
@@ -99,14 +194,22 @@ func (h *Handler) DeleteWorkspace(ctx context.Context, params protocol.DeleteWor
 	if err := h.store.DeleteWorkspace(ctx, workspaceID); err != nil {
 		return notFound(err, "workspace_not_found", "workspace not found")
 	}
+	h.publishWorkspace(protocol.EventWorkspaceDeleted, "", workspaceID, &protocol.WorkspaceDeletedData{WorkspaceID: workspaceID})
 	return nil
+}
+
+func (h *Handler) publishWorkspace(eventType, sessionID, workspaceID string, data protocol.EventData) {
+	if h.publish != nil {
+		h.publish(eventType, sessionID, workspaceID, data)
+	}
 }
 
 func toWorkspace(w *state.Workspace) *protocol.Workspace {
 	return &protocol.Workspace{
-		ID:      protocol.ID(w.ID),
-		Root:    w.Root,
-		Name:    w.Name,
-		Created: w.CreatedMs,
+		ID:       protocol.ID(w.ID),
+		Root:     w.Root,
+		Name:     w.Name,
+		Revision: w.Revision,
+		Created:  w.CreatedMs,
 	}
 }

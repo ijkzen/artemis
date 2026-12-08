@@ -96,6 +96,44 @@ func TestWorkspaceRegistrationRejectsADuplicateCanonicalRoot(t *testing.T) {
 	}
 }
 
+func TestWorkspaceUpdateOverviewAndServerDirectoryBrowse(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	_, client := embedded(t)
+	workspace, err := client.CreateWorkspace(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := "Project"
+	workspace, err = client.UpdateWorkspace(ctx, workspace.ID, sdk.UpdateWorkspaceRequest{BaseRevision: 1, Name: &alias})
+	if err != nil || workspace.Name != alias || workspace.Revision != 2 {
+		t.Fatalf("UpdateWorkspace = %+v, %v", workspace, err)
+	}
+	newRoot := t.TempDir()
+	if err := os.Mkdir(filepath.Join(newRoot, "child"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newRoot, "file.txt"), []byte("not listed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err = client.UpdateWorkspace(ctx, workspace.ID, sdk.UpdateWorkspaceRequest{BaseRevision: 2, Root: &newRoot})
+	if err != nil || workspace.Revision != 3 || workspace.Name != alias {
+		t.Fatalf("relocate = %+v, %v", workspace, err)
+	}
+	overview, err := client.WorkspaceOverview(ctx, workspace.ID)
+	if err != nil || overview.Workspace.ID != workspace.ID || overview.Sessions != 0 {
+		t.Errorf("overview = %+v, %v", overview, err)
+	}
+	listing, err := client.ServerDirectories(ctx, workspace.Root)
+	if err != nil || len(listing.Items) != 1 || listing.Items[0].Name != "child" {
+		t.Errorf("ServerDirectories = %+v, %v", listing, err)
+	}
+	stale := "stale"
+	_, err = client.UpdateWorkspace(ctx, workspace.ID, sdk.UpdateWorkspaceRequest{BaseRevision: 1, Name: &stale})
+	wantAPIError(t, err, http.StatusConflict, "workspace_conflict")
+}
+
 func TestWorkspaceRegistrationRejectsAMissingDirectory(t *testing.T) {
 	t.Parallel()
 

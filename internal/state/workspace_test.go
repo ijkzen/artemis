@@ -79,6 +79,57 @@ func TestRegisterWorkspaceResolvesTheCanonicalRoot(t *testing.T) {
 	}
 }
 
+func TestUpdateWorkspaceRenamesRelocatesAndChecksRevision(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	inside := createSession(t, store, workspace.ID, "inside")
+	outside := createSession(t, store, workspace.ID, "outside")
+	worktree := insertWorktree(t, store, workspace.ID, "feature")
+	if _, err := store.MoveSession(ctx, outside.ID, worktree.ID); err != nil {
+		t.Fatalf("MoveSession: %v", err)
+	}
+
+	alias := "My project"
+	_, renamed, err := store.UpdateWorkspace(ctx, workspace.ID, state.WorkspaceUpdate{BaseRevision: 1, Name: &alias})
+	if err != nil {
+		t.Fatalf("rename workspace: %v", err)
+	}
+	if renamed.ID != workspace.ID || renamed.Name != alias || renamed.Revision != 2 || !renamed.CustomName {
+		t.Fatalf("renamed = %+v, want stable ID, alias, and revision 2", renamed)
+	}
+	stale := "stale"
+	if _, _, err := store.UpdateWorkspace(ctx, workspace.ID, state.WorkspaceUpdate{BaseRevision: 1, Name: &stale}); !errors.Is(err, state.ErrWorkspaceConflict) {
+		t.Fatalf("stale update = %v, want ErrWorkspaceConflict", err)
+	}
+
+	newRoot := t.TempDir()
+	previous, moved, err := store.UpdateWorkspace(ctx, workspace.ID, state.WorkspaceUpdate{BaseRevision: 2, Root: &newRoot})
+	if err != nil {
+		t.Fatalf("relocate workspace: %v", err)
+	}
+	canonical, _ := filepath.EvalSymlinks(newRoot)
+	if previous.Root != workspace.Root || moved.Root != canonical || moved.Name != alias || moved.Revision != 3 {
+		t.Errorf("relocated = %+v, previous = %+v", moved, previous)
+	}
+	insideAfter, err := store.GetSession(ctx, inside.ID)
+	if err != nil || insideAfter.Directory != canonical {
+		t.Errorf("inside directory = %q, %v; want %q", insideAfter.Directory, err, canonical)
+	}
+	outsideAfter, err := store.GetSession(ctx, outside.ID)
+	if err != nil || outsideAfter.Directory != worktree.Path {
+		t.Errorf("outside directory = %q, %v; want unchanged %q", outsideAfter.Directory, err, worktree.Path)
+	}
+
+	reset := ""
+	_, resetWorkspace, err := store.UpdateWorkspace(ctx, workspace.ID, state.WorkspaceUpdate{BaseRevision: 3, Name: &reset})
+	if err != nil || resetWorkspace.Name != filepath.Base(canonical) || resetWorkspace.CustomName {
+		t.Errorf("reset name = %+v, %v", resetWorkspace, err)
+	}
+}
+
 func TestRegisterWorkspaceRejectsAnAliasOfARoot(t *testing.T) {
 	t.Parallel()
 

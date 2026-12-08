@@ -367,20 +367,21 @@ func seedShadow(ctx context.Context, shadow *sql.DB, src *sql.Tx, sessions []Ses
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rows, err := src.QueryContext(ctx, `SELECT id, root, name, created_ms FROM workspaces`)
+	rows, err := src.QueryContext(ctx, `SELECT id, root, name, name_custom, revision, created_ms FROM workspaces`)
 	if err != nil {
 		return fmt.Errorf("state: read workspaces for shadow: %w", err)
 	}
 	for rows.Next() {
 		var id, root, name string
-		var createdMs int64
-		if err := rows.Scan(&id, &root, &name, &createdMs); err != nil {
+		var customName bool
+		var revision, createdMs int64
+		if err := rows.Scan(&id, &root, &name, &customName, &revision, &createdMs); err != nil {
 			_ = rows.Close()
 			return fmt.Errorf("state: read workspace for shadow: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO workspaces (id, root, name, created_ms) VALUES (?, ?, ?, ?)`,
-			id, root, name, createdMs); err != nil {
+			INSERT INTO workspaces (id, root, name, name_custom, revision, created_ms) VALUES (?, ?, ?, ?, ?, ?)`,
+			id, root, name, customName, revision, createdMs); err != nil {
 			_ = rows.Close()
 			return fmt.Errorf("state: seed shadow workspace: %w", err)
 		}

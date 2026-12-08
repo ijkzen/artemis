@@ -350,7 +350,7 @@ func (f *fakeConnServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/v1/workspaces":
 		writeJSON(w, http.StatusOK, map[string]any{"items": []any{map[string]any{
-			"id": watchWorkspace, "root": "/repo", "name": "repo", "created": 1,
+			"id": watchWorkspace, "root": "/repo", "name": "repo", "revision": 1, "created": 1,
 		}}})
 	case r.URL.Path == "/api/v1/sessions":
 		writeJSON(w, http.StatusOK, map[string]any{"items": []any{map[string]any{

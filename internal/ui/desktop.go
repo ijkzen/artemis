@@ -51,6 +51,8 @@ type DesktopConfig struct {
 	// PickFiles replaces the attachment picker and its uploads (tests
 	// inject): its files land as chips at once.
 	PickFiles func() ([]AttachedFile, error)
+	// ConfirmWorkspaceDelete replaces the destructive workspace confirmation.
+	ConfirmWorkspaceDelete func() bool
 	// Commands, Agents, and Models feed the composer's pickers.
 	Commands func() []SlashCommand
 	Agents   func() []AgentOption
@@ -88,14 +90,17 @@ type Desktop struct {
 	saveState *clientcore.SaveStateFile
 	managed   *ManagedServer
 
-	win      *mygo.Window
-	settings *mygo.Window
-	pairWin  *mygo.Window
-	tray     *mygo.Tray
+	win          *mygo.Window
+	settings     *mygo.Window
+	addWorkspace *mygo.Window
+	pairWin      *mygo.Window
+	tray         *mygo.Tray
 
 	transcript *transcript
 	composer   *composer
 
+	// viewMu serializes view builds with inline callbacks in windowless tests.
+	viewMu sync.Mutex
 	// nav is the shell's navigation. The view builds on the UI thread and
 	// the lifecycle calls come from hooks and goroutines, so mu guards it.
 	mu              sync.Mutex
@@ -234,6 +239,22 @@ type Desktop struct {
 	mcpList         []mcpRow
 	mcpTried        map[string]bool
 	mcpErr          string
+
+	workspaceMode         string
+	workspaceSelected     string
+	workspaceRoot         string
+	workspaceName         string
+	workspaceBusy         bool
+	workspaceErr          string
+	workspaceNote         string
+	workspaceOverview     *clientcore.WorkspaceOverview
+	workspaceBrowse       *clientcore.ServerDirectoryList
+	workspaceBrowsePath   string
+	workspaceSelectedPath string
+	workspaceFilter       string
+	workspaceShowHidden   bool
+	workspaceBrowseBusy   bool
+	workspaceBrowseError  string
 
 	// attachMu serializes the managed child's attach attempts: the bounded
 	// wait under Start and the state watcher can both reach for a freshly
@@ -1264,6 +1285,8 @@ func (d *Desktop) onMain(fn func()) {
 		d.win.Update(fn)
 		return
 	}
+	d.viewMu.Lock()
+	defer d.viewMu.Unlock()
 	fn()
 }
 

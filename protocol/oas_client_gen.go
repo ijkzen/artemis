@@ -597,6 +597,12 @@ type Invoker interface {
 	//
 	// GET /api/v1/workspaces/{id}/files/content
 	GetWorkspaceFileContent(ctx context.Context, params GetWorkspaceFileContentParams) (*WorkspaceFileContent, error)
+	// GetWorkspaceOverview invokes getWorkspaceOverview operation.
+	//
+	// Get a workspace and its managed-work counts.
+	//
+	// GET /api/v1/workspaces/{id}/overview
+	GetWorkspaceOverview(ctx context.Context, params GetWorkspaceOverviewParams) (*WorkspaceOverview, error)
 	// ImportSessions invokes importSessions operation.
 	//
 	// Imports a zip archive produced by session export into an explicit workspace. The server validates
@@ -701,6 +707,13 @@ type Invoker interface {
 	//
 	// GET /api/v1/permissions/saved
 	ListSavedRules(ctx context.Context, params ListSavedRulesParams) (*SavedRuleList, error)
+	// ListServerDirectories invokes listServerDirectories operation.
+	//
+	// Lists directories readable by the server process. An absent path starts at the server user's home
+	// directory. Ordinary files are never returned.
+	//
+	// GET /api/v1/server/directories
+	ListServerDirectories(ctx context.Context, params ListServerDirectoriesParams) (*ServerDirectoryList, error)
 	// ListSessions invokes listSessions operation.
 	//
 	// Returns sessions, most recently active first. Errors: `400 invalid_params` for a malformed cursor.
@@ -875,6 +888,14 @@ type Invoker interface {
 	//
 	// PATCH /api/v1/sessions/{id}
 	UpdateSession(ctx context.Context, request *UpdateSessionRequest, params UpdateSessionParams) (*Session, error)
+	// UpdateWorkspace invokes updateWorkspace operation.
+	//
+	// Updates the optional display name or relocates the root while preserving the workspace ID.
+	// baseRevision must be the revision the editor read. Relocation rebases session directories beneath
+	// the old root and is refused while managed work is active.
+	//
+	// PATCH /api/v1/workspaces/{id}
+	UpdateWorkspace(ctx context.Context, request *UpdateWorkspaceRequest, params UpdateWorkspaceParams) (*Workspace, error)
 }
 
 // Client implements OAS client.
@@ -5652,6 +5673,108 @@ func (c *Client) sendGetWorkspaceFileContent(ctx context.Context, params GetWork
 	return result, nil
 }
 
+// GetWorkspaceOverview invokes getWorkspaceOverview operation.
+//
+// Get a workspace and its managed-work counts.
+//
+// GET /api/v1/workspaces/{id}/overview
+func (c *Client) GetWorkspaceOverview(ctx context.Context, params GetWorkspaceOverviewParams) (*WorkspaceOverview, error) {
+	res, err := c.sendGetWorkspaceOverview(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetWorkspaceOverview(ctx context.Context, params GetWorkspaceOverviewParams) (res *WorkspaceOverview, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getWorkspaceOverview"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/overview"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetWorkspaceOverviewOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/overview"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetWorkspaceOverviewResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ImportSessions invokes importSessions operation.
 //
 // Imports a zip archive produced by session export into an explicit workspace. The server validates
@@ -6923,6 +7046,108 @@ func (c *Client) sendListSavedRules(ctx context.Context, params ListSavedRulesPa
 
 	stage = "DecodeResponse"
 	result, err := decodeListSavedRulesResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListServerDirectories invokes listServerDirectories operation.
+//
+// Lists directories readable by the server process. An absent path starts at the server user's home
+// directory. Ordinary files are never returned.
+//
+// GET /api/v1/server/directories
+func (c *Client) ListServerDirectories(ctx context.Context, params ListServerDirectoriesParams) (*ServerDirectoryList, error) {
+	res, err := c.sendListServerDirectories(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListServerDirectories(ctx context.Context, params ListServerDirectoriesParams) (res *ServerDirectoryList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listServerDirectories"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/server/directories"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListServerDirectoriesOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/server/directories"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "path" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "path",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Path.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListServerDirectoriesResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -9117,6 +9342,112 @@ func (c *Client) sendUpdateSession(ctx context.Context, request *UpdateSessionRe
 
 	stage = "DecodeResponse"
 	result, err := decodeUpdateSessionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// UpdateWorkspace invokes updateWorkspace operation.
+//
+// Updates the optional display name or relocates the root while preserving the workspace ID.
+// baseRevision must be the revision the editor read. Relocation rebases session directories beneath
+// the old root and is refused while managed work is active.
+//
+// PATCH /api/v1/workspaces/{id}
+func (c *Client) UpdateWorkspace(ctx context.Context, request *UpdateWorkspaceRequest, params UpdateWorkspaceParams) (*Workspace, error) {
+	res, err := c.sendUpdateWorkspace(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendUpdateWorkspace(ctx context.Context, request *UpdateWorkspaceRequest, params UpdateWorkspaceParams) (res *Workspace, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("updateWorkspace"),
+		semconv.HTTPRequestMethodKey.String("PATCH"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, UpdateWorkspaceOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdateWorkspaceRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeUpdateWorkspaceResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

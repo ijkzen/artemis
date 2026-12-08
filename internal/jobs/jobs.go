@@ -314,6 +314,25 @@ func (m *Manager) List(sessionID string) []Snapshot {
 	return out
 }
 
+// WorkspaceCount reports the running jobs in one workspace.
+func (m *Manager) WorkspaceCount(workspaceID string) int {
+	m.mu.Lock()
+	jobs := make([]*job, 0)
+	for _, item := range m.byID {
+		if item.workspace == workspaceID {
+			jobs = append(jobs, item)
+		}
+	}
+	m.mu.Unlock()
+	count := 0
+	for _, item := range jobs {
+		if item.snapshot().Status == StatusRunning {
+			count++
+		}
+	}
+	return count
+}
+
 // Get returns one job with its ring output.
 func (m *Manager) Get(sessionID, id string) (*Detail, error) {
 	j := m.lookup(sessionID, id)

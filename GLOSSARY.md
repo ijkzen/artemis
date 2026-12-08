@@ -3,7 +3,9 @@
 The canonical vocabulary for Artemis. Definitions describe concepts, not implementation.
 
 - **Agent**: A configured behavior profile — model, instructions, tools, permissions, and step budget — that drives a session. Built-in profiles are `build`, `plan`, `general`, and `explore`; hidden `compaction`, `title`, and `summary` agents support the runtime.
-- **Workspace**: An explicitly registered root directory that owns its configuration, sessions, worktrees, PTYs, and permission rules. A workspace is identified by its canonical root path; one root has at most one workspace.
+- **Workspace**: An explicitly registered root directory that owns its configuration, sessions, worktrees, PTYs, and permission rules. A workspace has a stable identity independent of its canonical root path; one root has at most one workspace. Deleting a workspace stops its managed work and removes its sessions and their history but never removes the registered root directory, worktree directories, or user files.
+- **Workspace display name**: An optional, non-unique label for a workspace; when absent, the base name of its current root is used.
+- **Workspace root relocation**: Rebinding a workspace to another existing canonical root without moving user files, preserving its identity and managed history. Session directories under the old root move by relative path while directories outside it stay unchanged; active executions, jobs, and PTYs block relocation.
 - **Hostile repository**: A workspace whose files or Git configuration may be attacker-authored. Its instructions and configuration are untrusted, and internal Git operations must not execute its configured programs.
 - **Session**: A durable unit of conversation and work bound to one workspace and one directory. A session owns messages, an inbox, permission requests, and child sessions. At most one execution is active at a time.
 - **Child session (subagent)**: A session whose `parentID` names another session. It has its own execution and delivers its result back to the parent session.

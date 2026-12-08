@@ -401,8 +401,8 @@ func (d *Desktop) createTerminal(workspace string) {
 		return
 	}
 	d.terminalCreating = true
-	server, _, ok := d.activeServer()
 	d.mu.Unlock()
+	server, _, ok := d.activeServer()
 	if !ok || server == nil {
 		d.mu.Lock()
 		d.terminalCreating = false
@@ -442,8 +442,7 @@ func (d *Desktop) terminalDrawer(c *ui.Context) {
 				ui.Text(c, "Terminal").Bold()
 				ui.Spacer(c)
 				if workspace != "" {
-					if ui.Button(c.Key("new-terminal"), "").Label("New terminal").
-						Children(func() { ui.Icon(c, icons.Plus) }).Clicked() {
+					if ui.Button(c.Key("new-terminal"), "New terminal").Clicked() {
 						d.createTerminal(workspace)
 					}
 				}
@@ -487,9 +486,15 @@ func (d *Desktop) drawerBody(c *ui.Context, workspace string) {
 	}
 	d.mu.Unlock()
 	if len(attached) == 0 && len(listed) == 0 {
-		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).
+		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(6).
 			Children(func() {
-				ui.Text(c, "No terminal attached").TextColor(t.TextMuted)
+				ui.Text(c, "No terminal attached").Bold()
+				ui.Text(c, "Run a shell in this workspace without leaving the session.").TextColor(t.TextMuted).FontSize(12)
+				if workspace != "" {
+					if ui.Button(c.Key("empty-new-terminal"), "Create terminal").Clicked() {
+						d.createTerminal(workspace)
+					}
+				}
 			})
 		return
 	}

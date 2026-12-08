@@ -63,7 +63,7 @@ func publicError(err error) error {
 }
 
 // CreateWorkspace registers an existing directory as a workspace and returns
-// it. The canonical absolute path becomes the workspace's identity. A root
+// it. The workspace keeps a stable ID across later root relocations. A root
 // that is already registered fails with a 409 APIError.
 func (c *Client) CreateWorkspace(ctx context.Context, root string) (*protocol.Workspace, error) {
 	api, err := c.generated()
@@ -111,8 +111,58 @@ func (c *Client) GetWorkspace(ctx context.Context, id protocol.ID) (*protocol.Wo
 	return workspace, publicError(err)
 }
 
+// UpdateWorkspaceRequest describes an optimistic name or root update. Nil
+// fields stay unchanged; an empty Name restores the root's base name.
+type UpdateWorkspaceRequest struct {
+	BaseRevision int64
+	Name         *string
+	Root         *string
+}
+
+// UpdateWorkspace renames or relocates a workspace while preserving its ID.
+func (c *Client) UpdateWorkspace(ctx context.Context, id protocol.ID, req UpdateWorkspaceRequest) (*protocol.Workspace, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	wire := protocol.UpdateWorkspaceRequest{BaseRevision: req.BaseRevision}
+	if req.Name != nil {
+		wire.Name = protocol.NewOptString(*req.Name)
+	}
+	if req.Root != nil {
+		wire.Root = protocol.NewOptString(*req.Root)
+	}
+	workspace, err := api.UpdateWorkspace(ctx, &wire, protocol.UpdateWorkspaceParams{ID: id})
+	return workspace, publicError(err)
+}
+
+// WorkspaceOverview reads a workspace and its managed-work counts.
+func (c *Client) WorkspaceOverview(ctx context.Context, id protocol.ID) (*protocol.WorkspaceOverview, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	overview, err := api.GetWorkspaceOverview(ctx, protocol.GetWorkspaceOverviewParams{ID: id})
+	return overview, publicError(err)
+}
+
+// ServerDirectories lists server directories. An empty path starts at the
+// server user's home directory; ordinary files are never returned.
+func (c *Client) ServerDirectories(ctx context.Context, path string) (*protocol.ServerDirectoryList, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	params := protocol.ListServerDirectoriesParams{}
+	if path != "" {
+		params.Path = protocol.NewOptString(path)
+	}
+	listing, err := api.ListServerDirectories(ctx, params)
+	return listing, publicError(err)
+}
+
 // DeleteWorkspace deletes a workspace with everything Artemis manages for it.
-// The registered root directory and the user's files in it are never removed.
+// The registered root, worktree directories, and user files are never removed.
 func (c *Client) DeleteWorkspace(ctx context.Context, id protocol.ID) error {
 	api, err := c.generated()
 	if err != nil {

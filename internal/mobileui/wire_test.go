@@ -215,7 +215,7 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			wireFingerprint))
 	case r.URL.Path == "/api/v1/workspaces":
 		writeRawJSON(w, http.StatusOK,
-			`{"items":[{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","created":5}]}`)
+			`{"items":[{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","revision":1,"created":5}]}`)
 	case r.URL.Path == "/api/v1/sessions" && r.Method == http.MethodGet:
 		f.mu.Lock()
 		body := f.summaries

@@ -140,9 +140,10 @@ func (d *Desktop) readonlySettings(c *ui.Context, kind int) {
 
 	// The commands of the workspace the shell is showing.
 	if kind == readonlyCommands {
+		workspace, hasWorkspace := d.settingsWorkspace(server)
 		d.mu.Lock()
 		var commands []SlashCommand
-		if workspace, ok := d.settingsWorkspace(server); ok {
+		if hasWorkspace {
 			commands = d.commands[string(workspace)]
 		}
 		d.mu.Unlock()

@@ -24,10 +24,10 @@ const (
 	// broken by ID, which is that order inside one millisecond because
 	// protocol.NewID is monotonic.
 	workspacesFirst = `
-		SELECT id, root, name, created_ms FROM workspaces
+		SELECT id, root, name, name_custom, revision, created_ms FROM workspaces
 		ORDER BY created_ms, id LIMIT ?`
 	workspacesAfter = `
-		SELECT id, root, name, created_ms FROM workspaces
+		SELECT id, root, name, name_custom, revision, created_ms FROM workspaces
 		WHERE (created_ms, id) > (?, ?)
 		ORDER BY created_ms, id LIMIT ?`
 
@@ -66,7 +66,7 @@ func (s *Store) ListWorkspaces(ctx context.Context, cursor string, limit int) ([
 	var workspaces []Workspace
 	for rows.Next() {
 		var w Workspace
-		if err := rows.Scan(&w.ID, &w.Root, &w.Name, &w.CreatedMs); err != nil {
+		if err := rows.Scan(&w.ID, &w.Root, &w.Name, &w.CustomName, &w.Revision, &w.CreatedMs); err != nil {
 			return nil, "", fmt.Errorf("state: read workspace: %w", err)
 		}
 		workspaces = append(workspaces, w)

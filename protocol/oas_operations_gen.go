@@ -48,6 +48,7 @@ const (
 	GetSessionSyncOperation           OperationName = "GetSessionSync"
 	GetWorkspaceOperation             OperationName = "GetWorkspace"
 	GetWorkspaceFileContentOperation  OperationName = "GetWorkspaceFileContent"
+	GetWorkspaceOverviewOperation     OperationName = "GetWorkspaceOverview"
 	ImportSessionsOperation           OperationName = "ImportSessions"
 	InterruptSessionOperation         OperationName = "InterruptSession"
 	ListDevicesOperation              OperationName = "ListDevices"
@@ -60,6 +61,7 @@ const (
 	ListPendingQuestionsOperation     OperationName = "ListPendingQuestions"
 	ListProvidersOperation            OperationName = "ListProviders"
 	ListSavedRulesOperation           OperationName = "ListSavedRules"
+	ListServerDirectoriesOperation    OperationName = "ListServerDirectories"
 	ListSessionsOperation             OperationName = "ListSessions"
 	ListWorkspaceCommandsOperation    OperationName = "ListWorkspaceCommands"
 	ListWorkspaceFilesOperation       OperationName = "ListWorkspaceFiles"
@@ -79,4 +81,5 @@ const (
 	StageRevertOperation              OperationName = "StageRevert"
 	UpdateSavedRuleOperation          OperationName = "UpdateSavedRule"
 	UpdateSessionOperation            OperationName = "UpdateSession"
+	UpdateWorkspaceOperation          OperationName = "UpdateWorkspace"
 )
