@@ -1,7 +1,9 @@
 package clientui
 
 import (
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -90,5 +92,79 @@ func TestProjectRowToggle(t *testing.T) {
 	}
 	if toggles != 1 {
 		t.Fatalf("toggle count = %d, want 1", toggles)
+	}
+}
+
+// TestRunningRingTurns protects the running state's activity: the arc
+// moves while the desktop allows motion and holds still when it asks for
+// less.
+func TestRunningRingTurns(t *testing.T) {
+	t.Parallel()
+	turned := func(reduced bool) bool {
+		tt := ui.NewTesterWith(func(c *ui.Context) {
+			runningRing(c, 16, "Running")
+		}, 32, 32, ui.TesterOptions{
+			Preferences: ui.Preferences{ReduceMotion: reduced},
+			Now:         time.Unix(1_700_000_000, 0),
+		})
+		tt.Frame()
+		first := slices.Clone(tt.Image().Pix)
+		tt.Advance(600 * time.Millisecond)
+		tt.Frame()
+		return !slices.Equal(first, tt.Image().Pix)
+	}
+	if !turned(false) {
+		t.Error("the ring drew the same pixels 600 ms later, want it turning")
+	}
+	if turned(true) {
+		t.Error("the ring turned with ReduceMotion, want it at rest")
+	}
+}
+
+// TestSessionRowRunningRing protects the desktop row's option: the busy
+// row holds still under ReduceMotion, where the shared wheel spinner keeps
+// turning.
+func TestSessionRowRunningRing(t *testing.T) {
+	t.Parallel()
+	still := func(ring bool) bool {
+		tt := ui.NewTesterWith(func(c *ui.Context) {
+			SessionRow(c, SessionRowOptions{
+				Key: "one", Title: "Run", Status: "busy", RunningRing: ring,
+			})
+		}, 320, 64, ui.TesterOptions{
+			Preferences: ui.Preferences{ReduceMotion: true},
+			Now:         time.Unix(1_700_000_000, 0),
+		})
+		tt.Frame()
+		first := slices.Clone(tt.Image().Pix)
+		tt.Advance(600 * time.Millisecond)
+		tt.Frame()
+		return slices.Equal(first, tt.Image().Pix)
+	}
+	if !still(true) {
+		t.Error("the running ring turned with ReduceMotion, want it at rest")
+	}
+	if still(false) {
+		t.Error("the default row held still with ReduceMotion, want the wheel spinner the ring replaces")
+	}
+}
+
+// TestRunningRingIsAccessible protects the ring's name and unknown length
+// for assistive technology.
+func TestRunningRingIsAccessible(t *testing.T) {
+	t.Parallel()
+	tt := ui.NewTester(func(c *ui.Context) {
+		runningRing(c, 16, "Running")
+	}, 32, 32)
+	tt.Frame()
+	ring, ok := tt.AccessByRole(ui.RoleProgress, "Running")
+	if !ok {
+		t.Fatalf("the ring is not a progress indicator named Running: %+v", tt.AccessAll())
+	}
+	if ring.Min != 0 || ring.Max != 1 || ring.Now != -1 {
+		t.Fatalf("ring range = %v..%v at %v, want unknown length 0..1", ring.Min, ring.Max, ring.Now)
+	}
+	if int(ring.Bounds.W) != 16 || int(ring.Bounds.H) != 16 {
+		t.Fatalf("ring bounds = %+v, want 16x16", ring.Bounds)
 	}
 }

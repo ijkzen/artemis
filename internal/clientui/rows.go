@@ -84,9 +84,12 @@ type SessionRowOptions struct {
 	Pending           int
 	Density           Density
 	AlwaysShowActions bool
-	Actions           func()
-	OnOpen            func()
-	OnRename          func()
+	// RunningRing shows the running state as an arc ring instead of the
+	// wheel spinner, as the desktop's denser rows ask for.
+	RunningRing bool
+	Actions     func()
+	OnOpen      func()
+	OnRename    func()
 }
 
 // SessionRow renders one adaptive session row. Compact rows are 32 DIPs high;
@@ -124,8 +127,12 @@ func SessionRow(c *ui.Context, o SessionRowOptions) ui.Element {
 			ui.Box(c).Width(iconSize).Height(iconSize).Center().Children(func() {
 				switch o.Status {
 				case "busy":
-					ui.Spinner(c).FontSize(iconSize - 2).TextColor(t.TextMuted).
-						Label(SessionStatusText(c, o.Status))
+					if o.RunningRing {
+						runningRing(c, iconSize, SessionStatusText(c, o.Status))
+					} else {
+						ui.Spinner(c).FontSize(iconSize - 2).TextColor(t.TextMuted).
+							Label(SessionStatusText(c, o.Status))
+					}
 				case "failed", "error", "waiting", "needs_approval":
 					ui.Box(c).Width(6).Height(6).Radius(3).Background(SessionStatusColor(t, o.Status)).
 						Role(ui.RoleStatus).Label(SessionStatusText(c, o.Status))

@@ -1185,7 +1185,7 @@ func (d *Desktop) sessionRow(c *ui.Context, session groupSession, depth int) {
 		row := clientui.SessionRow(c, clientui.SessionRowOptions{
 			Key: session.ID, Title: label, Status: session.Status,
 			RelativeTime: sidebarRelativeTime(c, session.Updated), Depth: depth,
-			Selected: selected, Active: *menuOpen,
+			Selected: selected, Active: *menuOpen, RunningRing: true,
 			OnOpen: func() { d.selectSession(session.ID) },
 			OnRename: func() {
 				d.sessionRename = session.ID

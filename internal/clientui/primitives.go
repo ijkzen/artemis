@@ -1,6 +1,11 @@
 package clientui
 
-import "github.com/egoist/mygo/ui"
+import (
+	"math"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // Density selects the control metrics for a form factor.
 type Density uint8
@@ -18,6 +23,39 @@ func textScale(c *ui.Context) float32 {
 		return 1
 	}
 	return scale
+}
+
+// runningRing draws the running state as a short arc turning on a quiet
+// track, the desktop session row's indicator. It shows the arc at rest
+// instead of turning it while the desktop asks for less motion, and it
+// names itself for assistive technology.
+func runningRing(c *ui.Context, size float32, label string) ui.Element {
+	t := c.Theme()
+	stroke := max(1.5, size/10)
+	reduced := c.Preferences().ReduceMotion
+	ring := ui.Box(c).Size(size, size).Shrink(0).Role(ui.RoleProgress).
+		Range(0, 1, -1).Label(label)
+	ring.Draw(func(p *ui.Painter, r ui.Rect) {
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		radius := (min(r.W, r.H) - stroke) / 2
+		var track ui.Path
+		track.Circle(cx, cy, radius)
+		p.StrokePath(&track, stroke, t.TextMuted.Alpha(0.22))
+		// A turn every 1.2 s, clockwise: the arc reads as activity, not as
+		// a value the session has none of.
+		const turn = 1200 * time.Millisecond
+		phase := float32(0)
+		if !reduced {
+			phase = float32(p.Now().UnixMilli()%turn.Milliseconds()) / float32(turn.Milliseconds())
+			p.AnimationFrameRate(30)
+		}
+		circumference := 2 * math.Pi * radius
+		sweep := circumference / 4
+		var arc ui.Path
+		arc.Circle(cx, cy, radius).Dash(-phase*circumference, sweep, circumference-sweep)
+		p.StrokePath(&arc, stroke, t.TextMuted)
+	})
+	return ring
 }
 
 // QuietRowOptions adjusts a quiet row for its form factor.
