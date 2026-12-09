@@ -78,11 +78,12 @@ func wiredRuntime(t *testing.T, opts agent.Options) (*sdk.Client, *wireTransport
 	return client, transport
 }
 
-// workspaceAndSession registers a fresh workspace and session.
+// workspaceAndSession registers a fresh workspace and a named session, keeping
+// unrelated runtime tests independent of the background title request.
 func workspaceAndSession(t *testing.T, client *sdk.Client) (*protocol.Workspace, *protocol.Session) {
 	t.Helper()
 	workspace := createWorkspace(t, client)
-	return workspace, createSession(t, client, workspace.ID, "")
+	return workspace, createSession(t, client, workspace.ID, "Test session")
 }
 
 // collectUntil reads the stream until an envelope of wantType arrives, and

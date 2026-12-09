@@ -103,7 +103,7 @@ func TestProjectProviderReasoningReplayAndCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Provider replay"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}

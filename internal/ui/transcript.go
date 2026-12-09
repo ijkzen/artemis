@@ -150,13 +150,13 @@ func containsRow(ids []string, id string) (int, bool) {
 func (tr *transcript) view(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Grow(1).Fill().Children(func() {
-			if tr.more && tr.earlier != nil {
-				ui.Row(c).Justify(ui.Center).Padding(4, 8).Children(func() {
-					if ui.Button(c, msg(c, "transcript.loadEarlier", nil)).Clicked() {
-						tr.loadEarlier()
-					}
-				})
-			}
+		if tr.more && tr.earlier != nil {
+			ui.Row(c).Justify(ui.Center).Padding(4, 8).Children(func() {
+				if ui.Button(c, msg(c, "transcript.loadEarlier", nil)).Clicked() {
+					tr.loadEarlier()
+				}
+			})
+		}
 		tr.list.Key = func(i int) any { return tr.rows[i].ID }
 		ui.List(c, &tr.list, len(tr.rows), func(i int) {
 			// The reading column is bounded and centered: the window's extra
@@ -165,19 +165,19 @@ func (tr *transcript) view(c *ui.Context) {
 				tr.row(c, tr.rows[i])
 			})
 		}).Grow(1).Gap(20).Padding(16, 24).Children(func() {
-				if len(tr.rows) == 0 {
-					ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(6).Children(func() {
-						ui.Text(c, msg(c, "transcript.empty.title", nil)).Bold()
-						ui.Text(c, msg(c, "transcript.empty.hint", nil)).TextColor(t.TextMuted).FontSize(12)
-					})
-				}
+			if len(tr.rows) == 0 {
+				ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, msg(c, "transcript.empty.title", nil)).Bold()
+					ui.Text(c, msg(c, "transcript.empty.hint", nil)).TextColor(t.TextMuted).FontSize(12)
+				})
+			}
 		})
 		if !tr.list.AtEnd() {
-				ui.Row(c).Justify(ui.Center).Padding(2, 0).Children(func() {
-					if ui.Button(c, msg(c, "transcript.jumpLatest", nil)).Clicked() {
-						tr.list.ScrollToEnd()
-					}
-				})
+			ui.Row(c).Justify(ui.Center).Padding(2, 0).Children(func() {
+				if ui.Button(c, msg(c, "transcript.jumpLatest", nil)).Clicked() {
+					tr.list.ScrollToEnd()
+				}
+			})
 		}
 	})
 }
@@ -206,9 +206,9 @@ func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
 		ui.Row(c).Children(func() {
 			ui.Spacer(c)
 			ui.Column(c).MaxWidth(640).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Justify(ui.End).Children(func() {
-						ui.Text(c, msg(c, "transcript.you", nil)).TextColor(t.TextMuted).FontSize(11)
-					})
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Justify(ui.End).Children(func() {
+					ui.Text(c, msg(c, "transcript.you", nil)).TextColor(t.TextMuted).FontSize(11)
+				})
 				ui.Text(c, r.Text).Selectable().Padding(8, 12).Radius(8).
 					Background(t.Surface).MaxWidth(640)
 			})
@@ -218,9 +218,9 @@ func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icons.Bot)
 				ui.Text(c, r.Label).TextColor(t.TextMuted).FontSize(11)
-					if r.Streaming {
-						ui.Text(c, msg(c, "transcript.working", nil)).TextColor(t.Accent).FontSize(11)
-					}
+				if r.Streaming {
+					ui.Text(c, msg(c, "transcript.working", nil)).TextColor(t.Accent).FontSize(11)
+				}
 			})
 			if r.Streaming {
 				markdown.Stream(c, r.Text, &tr.md)

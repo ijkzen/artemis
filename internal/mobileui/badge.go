@@ -1,9 +1,6 @@
 package mobileui
 
-import (
-	"github.com/ijkzen/artemis/internal/clientcore"
-	"github.com/ijkzen/artemis/protocol"
-)
+import "github.com/ijkzen/artemis/internal/clientcore"
 
 // The pending badge one source of truth serves in every place the shell
 // shows it: above the composer on the session page, on the session list
@@ -50,15 +47,7 @@ func pendingTotal(counts map[string]int) int {
 	return total
 }
 
-// pendingBadgeText is a badge's text: the count alone; zero renders nothing.
-func pendingBadgeText(n int) string {
-	if n <= 0 {
-		return ""
-	}
-	return itoa(n)
-}
-
 // sessionPending is one session's pending count under the derived counts.
-func sessionPending(counts map[string]int, session protocol.ID) int {
-	return counts[string(session)]
+func sessionPending(counts map[string]int, session string) int {
+	return counts[session]
 }

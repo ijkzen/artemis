@@ -116,6 +116,9 @@ type Options struct {
 	// result for every step so prompt caching stays stable. Nil sends no
 	// prefix, which is the pre-definition build's behavior.
 	SystemPrompt func(ctx context.Context, turn TurnRequest) (*TurnContext, error)
+	// TitleContext resolves the title agent for an untitled root session after
+	// its first successful execution. Nil disables automatic session naming.
+	TitleContext func(ctx context.Context, sessionID, workspaceID string) (*TurnContext, error)
 }
 
 // TurnRequest names the inbox item a turn is about to deliver. It lets the
@@ -247,6 +250,9 @@ type Runtime struct {
 	// compacting reserves a session whose summary is being generated, so a
 	// revert cannot stage a boundary the summary is about to invalidate.
 	compacting map[string]bool
+	// titling prevents duplicate background title requests while a session
+	// remains untitled.
+	titling map[string]bool
 	// reverting reserves a session while its files or projections are being
 	// reverted, so no execution starts against a half-restored worktree.
 	reverting map[string]bool
@@ -284,6 +290,9 @@ type activeExecution struct {
 	// itemID is the inbox item whose turn is in progress. The panic path uses
 	// it to return the item to the inbox.
 	itemID string
+	// succeeded reports a normally closed execution so its actor can schedule
+	// background naming only after releasing the active session.
+	succeeded bool
 	// system, model, and skills are pinned at the turn boundary. Every step
 	// of the turn reuses them, so an edit applies to the next turn only.
 	system        string
@@ -317,6 +326,7 @@ func New(store *state.Store, opts Options) *Runtime {
 		deleting:   map[string]bool{},
 		waiters:    map[string][]chan struct{}{},
 		compacting: map[string]bool{},
+		titling:    map[string]bool{},
 		reverting:  map[string]bool{},
 		streaming:  map[string]streamState{},
 		stopped:    make(chan struct{}),
@@ -828,6 +838,9 @@ func (r *Runtime) startActor(sessionID, workspaceID string, accounted bool) bool
 		// after the execution's events are flushed above.
 		for _, wait := range waiters {
 			close(wait)
+		}
+		if execution.succeeded {
+			r.scheduleTitle(sessionID, workspaceID)
 		}
 		select {
 		case r.cmds <- doneCmd{sessionID: sessionID, workspaceID: workspaceID, accounted: accounted, pause: pause}:

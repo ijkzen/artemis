@@ -234,16 +234,16 @@ func (d *Desktop) approvalSheet(c *ui.Context, t *ui.Theme, server *clientcore.S
 			ui.Column(c).Gap(10).Children(func() {
 				// Tool and agent context.
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, request.Tool).Bold()
-						ui.Text(c, sheetReason(c, request)).TextColor(t.TextMuted).FontSize(12)
-					})
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, msg(c, "sheet.agent", map[string]any{"agent": sheetAgent(proj)})).FontSize(12)
-						if model := proj.Session.Model.Or(""); model != "" {
-							ui.Text(c, msg(c, "sheet.model", map[string]any{"model": model})).
-								TextColor(t.TextMuted).FontSize(12)
-						}
-					})
+					ui.Text(c, request.Tool).Bold()
+					ui.Text(c, sheetReason(c, request)).TextColor(t.TextMuted).FontSize(12)
+				})
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, msg(c, "sheet.agent", map[string]any{"agent": sheetAgent(proj)})).FontSize(12)
+					if model := proj.Session.Model.Or(""); model != "" {
+						ui.Text(c, msg(c, "sheet.model", map[string]any{"model": model})).
+							TextColor(t.TextMuted).FontSize(12)
+					}
+				})
 				if message := request.Message.Or(""); message != "" {
 					ui.Text(c, message).TextColor(t.Warning).FontSize(12)
 				}

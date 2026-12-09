@@ -150,9 +150,6 @@ func (m *Mobile) sessionActionMenu(c *ui.Context) {
 			if ui.Button(c, msg(c, "panel.cancelRevert", nil)).Label(msg(c, "panel.cancelRevert", nil)).Justify(ui.Start).Clicked() {
 				m.clearRevert(sessionID)
 			}
-		} else {
-			if ui.Button(c, msg(c, "mobile.session.revert", nil)).Label(msg(c, "mobile.session.revert", nil)).Justify(ui.Start).Disabled(true).Clicked() {
-			}
 		}
 		confirmLabel := msg(c, "mobile.session.delete", nil)
 		if confirm {

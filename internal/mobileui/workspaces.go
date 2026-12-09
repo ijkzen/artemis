@@ -196,7 +196,7 @@ func workspaceStats(server *clientcore.ServerCore, counts map[string]int, worksp
 		if summary.Status == "busy" {
 			running++
 		}
-		pending += int64(sessionPending(counts, summary.ID))
+		pending += int64(sessionPending(counts, string(summary.ID)))
 		if summary.Updated > activity {
 			activity = summary.Updated
 		}

@@ -65,7 +65,6 @@ func (s *memorySecrets) Delete(serverID string) error {
 type routeAnswer struct {
 	status int
 	body   string
-	header map[string]string
 }
 
 // wireServer is the raw-JSON fake: /meta, the workspace and session lists,
@@ -84,7 +83,6 @@ type wireServer struct {
 	gets        map[string]int
 	feeds       map[chan string]struct{}
 	logs        map[string]map[chan string]struct{}
-	promptHits  int
 }
 
 func newWireServer() *wireServer {
@@ -107,13 +105,6 @@ func (f *wireServer) setRoute(method, path string, status int, body string) {
 	f.routes[method+" "+path] = routeAnswer{status: status, body: body}
 }
 
-// setRouteHeader scripts one response with a response header.
-func (f *wireServer) setRouteHeader(method, path string, status int, header map[string]string, body string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.routes[method+" "+path] = routeAnswer{status: status, body: body, header: header}
-}
-
 // setSummaries scripts the session list.
 func (f *wireServer) setSummaries(body string) {
 	f.mu.Lock()
@@ -133,13 +124,6 @@ func (f *wireServer) setPermissions(id, body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.permissions[id] = body
-}
-
-// setModels scripts the model catalog.
-func (f *wireServer) setModels(body string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.models = body
 }
 
 // publish sends one raw envelope to every attached global feed.
@@ -200,9 +184,6 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	route, ok := f.routes[r.Method+" "+r.URL.Path]
 	f.mu.Unlock()
 	if ok {
-		for key, value := range route.header {
-			w.Header().Set(key, value)
-		}
 		w.WriteHeader(route.status)
 		_, _ = io.WriteString(w, route.body)
 		return

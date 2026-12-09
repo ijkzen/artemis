@@ -160,14 +160,16 @@ func (t *toolSkills) Activate(ctx context.Context, sessionID, id string) (*tool.
 	}, nil
 }
 
-// ResolveRequest names the session turn a snapshot is pinned for. CommandID
+// ResolveRequest names the session work a snapshot is pinned for. CommandID
 // is the command whose expansion produced the turn's prompt; its agent and
 // model override the session's selection for this turn only. An ordinary
-// prompt leaves it empty.
+// prompt leaves it empty. AgentID selects an auxiliary profile such as title
+// instead of the session or command profile.
 type ResolveRequest struct {
 	SessionID   string
 	WorkspaceID string
 	CommandID   string
+	AgentID     string
 }
 
 // Resolve builds the snapshot for one session turn.
@@ -186,13 +188,18 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 	// override applies to this turn only, never to the session.
 	command, hasCommand := set.Commands[req.CommandID]
 	agentID := session.AgentID
-	if hasCommand && command.Agent != "" {
+	if req.AgentID != "" {
+		agentID = req.AgentID
+	} else if hasCommand && command.Agent != "" {
 		agentID = command.Agent
 	}
 	agent, agentDiagnostics := selectAgent(set, agentID, settings.DefaultAgent)
 	model := modelFor(agent, settings)
 	override := commandModel(command, hasCommand)
-	if override == "" && session.ModelOverride {
+	if req.AgentID != "" {
+		override = ""
+	}
+	if override == "" && session.ModelOverride && req.AgentID == "" {
 		// A subagent spawn carries an override that outranks the inherited
 		// agent profile.
 		override = session.Model

@@ -626,6 +626,23 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			DenyTools:     snapshot.DenyTools,
 		}, nil
 	}
+	agentOpts.TitleContext = func(ctx context.Context, sessionID, workspaceID string) (*agent.TurnContext, error) {
+		snapshot, err := turnContexts.Resolve(ctx, contextsnapshot.ResolveRequest{
+			SessionID: sessionID, WorkspaceID: workspaceID, AgentID: "title",
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &agent.TurnContext{
+			System:        snapshot.Prefix.Text,
+			Model:         snapshot.Model,
+			ContextWindow: snapshot.ContextWindow,
+			OutputLimit:   snapshot.OutputLimit,
+			AgentID:       snapshot.Agent.ID,
+			Tools:         snapshot.Agent.Tools,
+			DenyTools:     snapshot.DenyTools,
+		}, nil
+	}
 	agentOpts.CancelPending = []agent.PendingCanceller{gate, questions}
 	// Snapshots live beside the database. A failure to initialize the manager
 	// disables snapshots with a diagnostic; it never prevents the server from

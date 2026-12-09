@@ -146,14 +146,6 @@ func (m *Mobile) tabItem(c *ui.Context, label, title string, index, active, badg
 	}
 }
 
-// textColorFor picks a tab label's color.
-func textColorFor(t *ui.Theme, active bool) ui.Color {
-	if active {
-		return t.Text
-	}
-	return t.TextMuted
-}
-
 // rail is the tablet's server rail: one entry per attached server with a
 // state dot, and the settings gear at the bottom.
 func (m *Mobile) rail(c *ui.Context) {
@@ -289,7 +281,7 @@ func (m *Mobile) sessionTreeFlat(c *ui.Context, server *clientcore.ServerCore, m
 func (m *Mobile) sidebarRow(c *ui.Context, server *clientcore.ServerCore, session groupSession, depth int) {
 	t := c.Theme()
 	counts := pendingBySession(server, m.core)
-	pending := sessionPending(counts, clientcore.ParseID(session.ID))
+	pending := sessionPending(counts, session.ID)
 	label := session.Title
 	if label == "" {
 		label = "Untitled session"

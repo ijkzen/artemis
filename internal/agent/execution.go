@@ -241,6 +241,8 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 	if _, err := r.appendEvents(ctx, sessionID,
 		eventInput(protocol.EventExecutionSucceeded, &protocol.ExecutionSucceededData{})); err != nil {
 		r.log.Error("agent: close execution", "session", sessionID, "error", err)
+	} else {
+		execution.succeeded = true
 	}
 	terminal = true
 	return false

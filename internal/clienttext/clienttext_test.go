@@ -20,13 +20,13 @@ var clientDirs = []string{"../ui", "../mobileui"}
 // textCalls are the UI constructors whose argument at the index is text the
 // user reads.
 var textCalls = map[string]int{
-	"Text":           1,
-	"Button":         1,
-	"PrimaryButton":  1,
-	"MenuButton":     1,
-	"Collapsible":    1,
-	"TextInput":      0,
-	"TextArea":       0,
+	"Text":          1,
+	"Button":        1,
+	"PrimaryButton": 1,
+	"MenuButton":    1,
+	"Collapsible":   1,
+	"TextInput":     0,
+	"TextArea":      0,
 }
 
 // variadicTextCalls are constructors whose text arguments start at the index

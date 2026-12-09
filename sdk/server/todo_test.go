@@ -62,7 +62,7 @@ func TestTodoUpdateIsProjectedAndRemindedWithoutBeingPersisted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Todo test"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestTodoInvalidToolInputIsFedBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Todo test"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
