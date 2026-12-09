@@ -260,6 +260,9 @@ func (d *Desktop) staleNotice(c *ui.Context) {
 }
 
 // sidebarFooter keeps the current server and settings at the sidebar's foot.
+// The server switcher is a menu button whose popover matches its width, so
+// the connection dot sits before the server name and the status text stays
+// as one muted line under it.
 func (d *Desktop) sidebarFooter(c *ui.Context) {
 	t := c.Theme()
 	server, serverID, ok := d.activeServer()
@@ -272,21 +275,31 @@ func (d *Desktop) sidebarFooter(c *ui.Context) {
 				name = d.serverDisplayName(serverID)
 				state = server.State()
 			}
-			switcher := clientui.QuietRow(c, "server-switcher", false, func() {
-				ui.Icon(c, icons.Server).FontSize(16).TextColor(t.TextMuted)
-				ui.Column(c).Gap(2).Grow(1).Children(func() {
-					ui.Text(c, name).Grow(1).SingleLine()
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Role(ui.RoleStatus).
-						Label(serverConnectionText(c, state)).Children(func() {
-						ui.Box(c).Width(6).Height(6).Radius(3).Background(stateDotColor(t, state))
-						ui.Text(c, serverConnectionText(c, state)).FontSize(12).TextColor(t.TextMuted)
+			connection := serverConnectionText(c, state)
+			menu := ui.MenuBase(c.Key("server-switcher"), &d.serverMenuOpen)
+			switcher := menu.Trigger
+			switcher.Grow(1).Justify(ui.Start).AlignItems(ui.Center).Radius(8).Padding(4, 8).
+				Label(msg(c, "shell.rail.server", map[string]any{"name": name})).
+				Tooltip(msg(c, "sidebar.switchServer", nil))
+			switch {
+			case d.serverMenuOpen || switcher.Pressed():
+				switcher.Background(t.SurfacePressed)
+			case switcher.Hovered():
+				switcher.Background(t.SurfaceHover)
+			}
+			switcher.Children(func() {
+				// The dot is the whole button's state: the row centers it
+				// against the name and the status line together.
+				ui.Row(c).Gap(8).Grow(1).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Width(6).Height(6).Radius(3).Background(stateDotColor(t, state))
+					ui.Column(c).Gap(2).Grow(1).Children(func() {
+						ui.Text(c, name).Grow(1).SingleLine()
+						ui.Text(c, connection).FontSize(12).TextColor(t.TextMuted).SingleLine().
+							Role(ui.RoleStatus).Label(connection)
 					})
 				})
-			}).Label(msg(c, "shell.rail.server", map[string]any{"name": name})).Grow(1).
-				Tooltip(msg(c, "sidebar.switchServer", nil))
-			options := clientui.SidebarMenuButtonOptions(t, &d.serverMenuOpen)
-			options.At, options.Self = ui.AnchorTopStart, ui.AnchorBottomStart
-			switcher.PopoverMenuButton(func(m *ui.Menu) { d.serverMenu(c, m) }, options)
+			})
+			d.serverMenu(c, menu, switcher.Bounds().W)
 			settings := clientui.QuietIcon(c, "sidebar-settings", msg(c, "shell.rail.settings", nil),
 				msg(c, "shell.rail.settings", nil), icons.Settings)
 			if settings.Clicked() {
@@ -295,22 +308,90 @@ func (d *Desktop) sidebarFooter(c *ui.Context) {
 		})
 }
 
-func (d *Desktop) serverMenu(c *ui.Context, m *ui.Menu) {
-	for _, serverID := range d.core.Servers() {
-		serverID := serverID
-		if m.Item(d.serverDisplayName(serverID)).Radio(d.activeServerIs(serverID)).Chosen() {
-			d.selectServer(serverID)
+// serverMenu fills the server switcher's popover: the attached servers with
+// their connection state, then the add action. The panel takes the switcher's
+// width, and the group divider spans the whole panel.
+func (d *Desktop) serverMenu(c *ui.Context, m ui.MenuParts, width float32) {
+	t := c.Theme()
+	m.Popup(func(panel ui.Element) {
+		clientui.SidebarMenuPanel(t, panel)
+		panel.Margin(4, 0, 0, 0).Padding(4, 0).Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18))
+		if width > 0 {
+			panel.Width(width)
 		}
+		item := func(row ui.Element) ui.Element {
+			// The row stretches inside the panel, less its side margins: an
+			// explicit FillWidth would overflow past them and clip the
+			// highlight on the panel's right edge.
+			return row.Gap(8).AlignItems(ui.Center).Padding(4, 8).Radius(6).
+				Margin(0, 4).FontSize(t.FontSize)
+		}
+		servers := d.core.Servers()
+		for _, serverID := range servers {
+			serverID := serverID
+			state := clientkit.StateDisconnected
+			if server, err := d.core.Server(serverID); err == nil {
+				state = server.State()
+			}
+			name := d.serverDisplayName(serverID)
+			row := item(m.RadioItem(d.activeServerIs(serverID))).Label(name).
+				Tooltip(serverConnectionText(c, state))
+			text := t.Text
+			switch {
+			case row.Highlighted():
+				row.Background(t.Accent)
+				text = t.AccentText
+			case d.activeServerIs(serverID):
+				row.Background(t.SurfacePressed)
+			}
+			row.Children(func() {
+				serverStateDot(c, state)
+				ui.Text(c, name).Grow(1).SingleLine().TextColor(text)
+			})
+			if row.Clicked() {
+				d.selectServer(serverID)
+			}
+		}
+		if len(servers) > 0 {
+			ui.Box(c).Height(1).FillWidth().Margin(4, 0).Background(t.Border)
+		}
+		add := item(m.Item()).Label(msg(c, "shell.addServer", nil))
+		text := t.Text
+		if add.Highlighted() {
+			add.Background(t.Accent)
+			text = t.AccentText
+		}
+		add.Children(func() {
+			ui.Text(c, msg(c, "shell.addServer", nil)).SingleLine().TextColor(text)
+		})
+		if add.Clicked() {
+			d.mu.Lock()
+			d.settingsNav = 2
+			d.mu.Unlock()
+			d.openSettings()
+		}
+	})
+}
+
+// serverStateDotStyle is a server list row's state dot look: green and
+// filled while the server is connected, yellow and hollow while it is not,
+// so the state reads by shape as well as by color.
+func serverStateDotStyle(t *ui.Theme, state clientkit.State) (color ui.Color, filled bool) {
+	if state == clientkit.StateLive {
+		return t.Success, true
 	}
-	if len(d.core.Servers()) > 0 {
-		m.Separator()
+	return t.Warning, false
+}
+
+// serverStateDot draws one server list row's state dot.
+func serverStateDot(c *ui.Context, state clientkit.State) {
+	color, filled := serverStateDotStyle(c.Theme(), state)
+	dot := ui.Box(c).Width(6).Height(6).Radius(3)
+	if filled {
+		dot.Background(color)
+		return
 	}
-	if m.Item(msg(c, "shell.addServer", nil)).Chosen() {
-		d.mu.Lock()
-		d.settingsNav = 2
-		d.mu.Unlock()
-		d.openSettings()
-	}
+	dot.BorderWidth(1).BorderColor(color)
 }
 
 // serverDisplayName is a server switcher label: a name the shell recorded,

@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
 
 func rightClickSidebarRow(t *testing.T, tt *ui.Tester, label string) {
@@ -373,5 +376,111 @@ func TestShellSidebarSessionDoubleClickAndKeyboardMenu(t *testing.T) {
 	h.tt.Frame()
 	if h.tt.Menu() != nil {
 		t.Errorf("Escape did not close the session menu")
+	}
+}
+
+// TestSidebarFooterServerMenuMatchesTheSwitcher proves the footer's server
+// switcher: its popover takes the switcher's width, opens above the footer,
+// names every server with its connection state, and switches on a choice.
+func TestSidebarFooterServerMenuMatchesTheSwitcher(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	tt.Frame()
+
+	trigger, ok := tt.AccessByRole(ui.RoleMenuButton, "Server Build box")
+	if !ok {
+		t.Fatalf("the server switcher is not a menu button: %q", tt.Texts())
+	}
+	if !tt.HasText("Connected") {
+		t.Fatalf("the footer never showed the connection state: %q", tt.Texts())
+	}
+	if err := tt.Click("Server Build box"); err != nil {
+		t.Fatalf("open the server switcher: %v", err)
+	}
+	tt.Frame()
+	if !h.d.serverMenuOpen {
+		t.Fatalf("the switcher click left the popover closed: %q", tt.Texts())
+	}
+	panel, ok := tt.AccessByRole(ui.RoleMenu, "")
+	if !ok {
+		t.Fatalf("the switcher popover is not a menu: %q", tt.Texts())
+	}
+	if delta := panel.Bounds.W - trigger.Bounds.W; delta < -0.5 || delta > 0.5 {
+		t.Errorf("the popover is %.1f wide, the switcher %.1f", panel.Bounds.W, trigger.Bounds.W)
+	}
+	if panel.Bounds.Y >= trigger.Bounds.Y {
+		t.Errorf("the popover at y %.1f did not open above the switcher at y %.1f",
+			panel.Bounds.Y, trigger.Bounds.Y)
+	}
+	live, ok := tt.AccessByRole(ui.RoleMenuItemRadio, "Build box")
+	if !ok {
+		t.Fatalf("the popover does not list the live server: %q", tt.Texts())
+	}
+	if !live.Checked {
+		t.Error("the live server is not the popover's chosen server")
+	}
+	if inset := panel.Bounds.W - live.Bounds.W; inset < 8 {
+		t.Errorf("the menu row is only %.1f narrower than the panel, want its side margins", inset)
+	}
+	if live.Description != "Connected" {
+		t.Errorf("the live server's state reads %q, want Connected", live.Description)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleMenuItem, "Add server"); !ok {
+		t.Fatalf("the popover is missing Add server: %q", tt.Texts())
+	}
+
+	// A second server that never connects is listed with its own state, and
+	// choosing it makes it the active server.
+	if _, err := h.d.Core().Attach("down", wireConnection(h.fake)); err != nil {
+		t.Fatalf("attach an offline server: %v", err)
+	}
+	h.d.setServerName("down", "Offline box")
+	tt.Frame()
+	offline, ok := tt.AccessByRole(ui.RoleMenuItemRadio, "Offline box")
+	if !ok {
+		t.Fatalf("the popover does not list the offline server: %q", tt.Texts())
+	}
+	if offline.Checked {
+		t.Error("the offline server reads as the chosen one")
+	}
+	if offline.Description != "Disconnected" {
+		t.Errorf("the offline server's state reads %q, want Disconnected", offline.Description)
+	}
+	if err := tt.Click("Offline box"); err != nil {
+		t.Fatalf("choose the offline server: %v", err)
+	}
+	tt.Frame()
+	if active := h.d.activeServerID; active != "down" {
+		t.Errorf("the chosen server is %q, want down", active)
+	}
+}
+
+// TestServerStateDotFollowsTheConnection proves the server list's dots carry
+// the connection state: success green and filled while live, warning yellow
+// and hollow while not, never a fixed neutral.
+func TestServerStateDotFollowsTheConnection(t *testing.T) {
+	t.Parallel()
+	theme := clientui.SidebarTheme(clientui.LightTheme())
+	if color, filled := serverStateDotStyle(theme, clientkit.StateLive); color != theme.Success || !filled {
+		t.Errorf("a live server's dot = %v filled %v, want the success color and filled",
+			color, filled)
+	}
+	notLive := []clientkit.State{
+		clientkit.StateDisconnected,
+		clientkit.StateConnecting,
+		clientkit.StateAuthenticating,
+		clientkit.StateSyncing,
+		clientkit.StateDegraded,
+		clientkit.StateUnreachable,
+		clientkit.StateServerOffline,
+		clientkit.StateUnauthorized,
+		clientkit.StateIncompatible,
+		clientkit.StateTLSMismatch,
+	}
+	for _, state := range notLive {
+		if color, filled := serverStateDotStyle(theme, state); color != theme.Warning || filled {
+			t.Errorf("a server in %s: dot = %v filled %v, want the warning color and hollow",
+				state, color, filled)
+		}
 	}
 }

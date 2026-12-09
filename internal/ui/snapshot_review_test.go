@@ -99,6 +99,35 @@ func TestSnapshotReview(t *testing.T) {
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.Frame()
 
+	// The server switcher's popover: it takes the footer button's width and
+	// its group divider spans the panel.
+	if err := h.tt.Click("Server Build box"); err != nil {
+		t.Fatalf("open the server switcher: %v", err)
+	}
+	h.tt.Frame()
+	write("server-menu-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	write("server-menu-dark.png", h.tt)
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.SetDark(false)
+	h.tt.Frame()
+
+	// A server that never connects: its hollow yellow dot shows the state
+	// beside the live one.
+	if _, err := h.d.Core().Attach("down", wireConnection(h.fake)); err != nil {
+		t.Fatalf("attach an offline server for the review image: %v", err)
+	}
+	h.d.setServerName("down", "Offline box")
+	h.tt.Frame()
+	if err := h.tt.Click("Server Build box"); err != nil {
+		t.Fatalf("open the server switcher with an offline server: %v", err)
+	}
+	h.tt.Frame()
+	write("server-menu-offline-light.png", h.tt)
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+
 	// The sidebar's delete confirmations are dialogs over the shell, not
 	// inline rows: review both in both themes.
 	rightClickSidebarRow(t, h.tt, "Project repo")

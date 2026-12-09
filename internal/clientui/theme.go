@@ -101,11 +101,17 @@ func sidebarMenuColor(dark bool) ui.Color {
 	return ui.Hex("#ffffff")
 }
 
+// SidebarMenuPanel gives a sidebar popover the shared menu surface: the
+// menu color, one hairline border, and the menu radius.
+func SidebarMenuPanel(t *ui.Theme, panel ui.Element) {
+	panel.Background(sidebarMenuColor(t.Dark)).BorderWidth(1).BorderColor(t.Border).Radius(t.Radius)
+}
+
 // SidebarContextMenuOptions styles a desktop sidebar context menu.
 func SidebarContextMenuOptions(t *ui.Theme) ui.PopoverMenuOptions {
 	return ui.PopoverMenuOptions{
 		Panel: func(panel ui.Element) {
-			panel.Background(sidebarMenuColor(t.Dark)).BorderWidth(1).BorderColor(t.Border).Radius(8)
+			SidebarMenuPanel(t, panel)
 		},
 		Item: func(item ui.Element) {
 			item.Padding(4, 8).Radius(6).FontSize(t.FontSize)
