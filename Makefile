@@ -137,5 +137,11 @@ run: app
 vulncheck:
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(PACKAGES)
 
+# Every module version linked into the shipped binaries, SDK, and protocol
+# packages must be recorded in the reviewed allowlist; a new dependency or a
+# version bump fails here until its license is added.
+licenses:
+	@sh scripts/check-licenses.sh
+
 clean:
 	rm -rf $(BIN) dist
