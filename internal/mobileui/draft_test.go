@@ -146,9 +146,16 @@ func TestMobileDraftSurvivesAFailedCreate(t *testing.T) {
 	if err := h.tt.Click("Send"); err != nil {
 		t.Fatalf("send the first prompt: %v", err)
 	}
-	awaitDraft(t, h, func() bool { return h.m.composer.error != "" }, "the create failure")
-	if h.m.composer.draft != "keep this draft" {
-		t.Errorf("the failed send lost the draft: %q", h.m.composer.draft)
+	awaitDraft(t, h, func() bool {
+		h.m.viewMu.Lock()
+		defer h.m.viewMu.Unlock()
+		return h.m.composer.error != ""
+	}, "the create failure")
+	h.m.viewMu.Lock()
+	draft := h.m.composer.draft
+	h.m.viewMu.Unlock()
+	if draft != "keep this draft" {
+		t.Errorf("the failed send lost the draft: %q", draft)
 	}
 	if _, active := h.m.draftActive(); !active {
 		t.Errorf("the draft page closed on failure")

@@ -99,7 +99,9 @@ func newRevertEnvAt(t *testing.T, root string, model *fake.Provider) *revertEnv 
 	return &revertEnv{store: store, runtime: runtime, handler: handler, session: session}
 }
 
-// runTurn admits one prompt and waits for a new terminal execution.
+// runTurn admits one prompt and waits for a new terminal execution, and for
+// the runtime to release the session: the execution row can turn terminal a
+// moment before the reverts' busy gate opens.
 func (e *revertEnv) runTurn(t *testing.T, text string) {
 	t.Helper()
 	ctx := context.Background()
@@ -115,7 +117,8 @@ func (e *revertEnv) runTurn(t *testing.T, text string) {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		latest, err := e.store.LatestExecution(ctx, e.session.ID)
-		if err == nil && latest.ID != previous && latest.Status != protocol.ExecutionStatusRunning {
+		if err == nil && latest.ID != previous && latest.Status != protocol.ExecutionStatusRunning &&
+			!e.runtime.Active(e.session.ID) {
 			if latest.Status != protocol.ExecutionStatusSucceeded {
 				t.Fatalf("execution = %+v, want succeeded", latest)
 			}

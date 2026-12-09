@@ -340,7 +340,10 @@ func TestControlHelloIsAuthoritative(t *testing.T) {
 
 	second := grantWith(pairTicket, relayproto.PurposePair, 0, 8)
 	sendText(t, conn, helloMessage([]relayproto.Grant{second}))
-	// The replacement is immediate: no grant.ack for a hello's grant list.
+	// A hello's grant list gets no grant.ack, but its hello_ok says the relay
+	// applied the list: read it before asking the relay for a tunnel, or the
+	// dial can reach the relay before the replacement does.
+	expectHelloOK(t, readText(t, conn, 2*time.Second))
 	secondTicket, resp, err := dialWebSocket(t, server.URL, relayproto.PathConnect, connectHeaders(pairTicket, testRelayID), true)
 	if err == nil {
 		secondTicket.close()
