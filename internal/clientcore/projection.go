@@ -75,6 +75,18 @@ type ResolvedAsk struct {
 	ClientID string
 }
 
+// FirstUserText is the text of the earliest user message the projection
+// holds, empty when it holds none. A session row falls back to its excerpt
+// while the generated title has not arrived.
+func (p *SessionProjection) FirstUserText() string {
+	for _, message := range p.Messages {
+		if message.Role == protocol.MessageRoleUser && message.Text != "" {
+			return message.Text
+		}
+	}
+	return ""
+}
+
 // copyProjection deep-copies a projection so a reader never aliases the
 // owner's slices.
 func copyProjection(in *SessionProjection) SessionProjection {

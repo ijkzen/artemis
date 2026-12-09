@@ -158,6 +158,11 @@ func (s *ServerCore) hookSync(ctx context.Context, sync *protocol.SessionSync) {
 		state.appliedSeq = sync.Watermark
 		delete(s.interrupting, id) // the snapshot is authoritative
 		s.reconcileApprovalIntentLocked(id)
+		// A session created and focused in one shell may have its
+		// session.created event applied after the focus lands; the focused
+		// path has no summary-level case for it, so the sync read is what
+		// puts the row in the list.
+		s.summaries.upsert(state.projection.Session, s.core.limits.SummariesPerServer)
 		s.mu.Unlock()
 		s.core.changed()
 	})

@@ -100,6 +100,12 @@ type Mobile struct {
 	// open keeps the collapsible rows' state across streaming rebuilds.
 	open map[string]*bool
 
+	// The new-session drafts, view-thread only: one per workspace, keyed by
+	// workspace ID. titleHints are the provisional row titles — the first
+	// message's excerpt — until the server's generated title arrives.
+	drafts     map[string]*mobileDraft
+	titleHints map[string]string
+
 	workspaceMode        string
 	workspaceTarget      clientcore.ID
 	workspaceRootDraft   string
@@ -362,11 +368,16 @@ func (m *Mobile) RemoveServer(serverID string) {
 // and nothing in it waits on the file system.
 func (m *Mobile) finishRemoveServer(serverID string) {
 	m.mu.Lock()
-	if m.activeServerID == serverID {
+	removingActive := m.activeServerID == serverID
+	if removingActive {
 		m.activeServerID = ""
 		m.activeSessionID = ""
 	}
 	m.mu.Unlock()
+	if removingActive {
+		m.drafts = nil
+		m.titleHints = nil
+	}
 	m.composer.Reset()
 	m.popToWorkspaces()
 	m.clearMenu()

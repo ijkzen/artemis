@@ -33,14 +33,17 @@ type ModelOption struct {
 
 // ComposerActions are the composer's effects, wired by the app.
 type ComposerActions struct {
-	// Send admits one prompt with its delivery kind and attachments.
-	Send func(text string, delivery clientcore.InboxDelivery, refs []clientcore.AttachmentRef)
+	// Send admits one prompt with its delivery kind and attachments. A draft
+	// attachment still carries its local Path; the shell uploads it once the
+	// first prompt has created the session.
+	Send func(text string, delivery clientcore.InboxDelivery, files []AttachedFile)
 	// Stop interrupts the running execution.
 	Stop func()
-	// Attach opens the attachment picker and uploads the chosen files; the
-	// files arrive later, on the UI thread, through deliver. The picker
-	// blocks until it is dismissed and each upload is a network round trip,
-	// so neither runs in the view build.
+	// Attach opens the attachment picker; the files arrive later, on the UI
+	// thread, through deliver. A real session's uploads land as chips; a
+	// draft keeps its files' local paths until its first prompt creates the
+	// session. The picker blocks until it is dismissed, so it never runs in
+	// the view build.
 	Attach func(deliver func(files []AttachedFile))
 	// Commands lists the slash commands.
 	Commands func() []SlashCommand
@@ -59,11 +62,13 @@ type ComposerActions struct {
 	CanSend func() bool
 }
 
-// AttachedFile is one file the composer attaches: the name its chip shows
-// and the server-side reference it sends.
+// AttachedFile is one file the composer attaches: the name its chip shows,
+// the server-side reference a real session send carries, and the local path
+// a draft holds until its first prompt creates the session.
 type AttachedFile struct {
 	Name string
 	Ref  clientcore.AttachmentRef
+	Path string
 }
 
 // composer is the prompt composer: send, steer while running, queue, stop,
@@ -92,6 +97,10 @@ type composer struct {
 	// input is the draft's bound focus handle: choosing a slash command
 	// hands the keyboard back to the input.
 	input ui.Handle
+	// focusPending asks the next view build to focus the input, so opening
+	// or restoring a draft readies the keyboard without stealing focus on
+	// every rebuild.
+	focusPending bool
 }
 
 // builtinAgents is the shell's list of the server's built-in profiles
@@ -117,6 +126,12 @@ func (co *composer) Reset() {
 	co.attachments = nil
 	co.sending = false
 	co.model = ""
+	co.focusPending = false
+}
+
+// focus asks the next view build to focus the input.
+func (co *composer) focus() {
+	co.focusPending = true
 }
 
 // canSend reports whether a send has somewhere to go.
@@ -145,14 +160,11 @@ func (co *composer) send(delivery clientcore.InboxDelivery) bool {
 		return false
 	}
 	text := strings.TrimSpace(co.draft)
-	refs := make([]clientcore.AttachmentRef, 0, len(co.attachments))
-	for _, item := range co.attachments {
-		refs = append(refs, item.Ref)
-	}
+	files := append([]AttachedFile(nil), co.attachments...)
 	co.draft = ""
 	co.attachments = nil
 	co.sending = true
-	co.actions.Send(text, delivery, refs)
+	co.actions.Send(text, delivery, files)
 	return true
 }
 
@@ -267,6 +279,10 @@ func (co *composer) view(c *ui.Context) {
 				}
 			})
 		})
+		if co.focusPending {
+			co.input.Focus()
+			co.focusPending = false
+		}
 	})
 }
 

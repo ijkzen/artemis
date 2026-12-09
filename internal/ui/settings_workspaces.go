@@ -435,6 +435,7 @@ func (d *Desktop) deleteWorkspace(workspace clientcore.Workspace) {
 				d.activeSessionID = ""
 			}
 			d.mu.Unlock()
+			d.discardDraft(string(workspace.ID))
 			d.composer.Reset()
 			d.clearSheet()
 			d.clearPanel()

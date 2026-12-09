@@ -12,3 +12,8 @@ import (
 func msg(c *ui.Context, key string, args map[string]any) string {
 	return clienttext.Msg(c, key, args)
 }
+
+// msgNow says one message in the app's language, off the UI thread.
+func msgNow(key string, args map[string]any) string {
+	return clienttext.MsgNow(key, args)
+}

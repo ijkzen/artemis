@@ -56,7 +56,7 @@ func (m *Mobile) detailsContent(c *ui.Context) {
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).Gap(10).Children(func() {
 			ui.Column(c).Gap(4).Children(func() {
-				detailLine(c, msg(c, "mobile.detail.title", nil), sessionTitle(c, &proj))
+				detailLine(c, msg(c, "mobile.detail.title", nil), m.sessionTitle(c, &proj))
 				detailLine(c, msg(c, "mobile.detail.status", nil), clientui.SessionStatusText(c, string(proj.Session.Status)))
 				if agent := proj.Session.AgentID.Or(""); agent != "" {
 					detailLine(c, msg(c, "mobile.detail.agent", nil), agent)

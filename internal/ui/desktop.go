@@ -151,16 +151,19 @@ type Desktop struct {
 	paging transcriptPaging
 
 	// The sidebar's row state, UI-thread only: collapsed projects, stable
-	// per-row menu state, inline editors, pending deletes and action feedback.
+	// per-row menu state, inline editors, delete confirmation dialogs and
+	// action feedback.
 	wsCollapsed        map[string]bool
 	wsMenuOpen         map[string]*bool
 	wsRename           string
 	wsRenameDraft      string
-	wsDelete           string
+	wsDelete           clientcore.Workspace
+	wsDeleteOpen       bool
 	sessionMenuOpen    map[string]*bool
 	sessionRename      string
 	sessionRenameDraft string
-	sessionDelete      string
+	sessionDelete      groupSession
+	sessionDeleteOpen  bool
 	wsLimit            map[string]int
 	projectsCollapsed  bool
 	sessionCreating    bool
@@ -168,6 +171,15 @@ type Desktop struct {
 	sidebarError       string
 	sidebarNotice      string
 	sidebarNoticeSeq   uint64
+
+	// The new-session drafts, UI-thread only: one per workspace, keyed by
+	// workspace ID. draftWorkspace names the open draft (empty when none);
+	// a draft's first prompt creates the server session. titleHints are the
+	// provisional row titles — the first message's excerpt — until the
+	// server's generated title arrives.
+	draftWorkspace string
+	drafts         map[string]*draftConversation
+	titleHints     map[string]string
 
 	// agents and models are the composer sources' data: the built-in
 	// profiles and the server's merged catalog, fetched once the
@@ -810,11 +822,17 @@ func (d *Desktop) RemoveServer(serverID string) {
 // write goes to a worker like every other write in this path.
 func (d *Desktop) finishRemoveServer(serverID string) {
 	d.mu.Lock()
-	if d.activeServerID == serverID {
+	removingActive := d.activeServerID == serverID
+	if removingActive {
 		d.activeServerID = ""
 		d.activeSessionID = ""
 	}
 	d.mu.Unlock()
+	if removingActive {
+		d.draftWorkspace = ""
+		d.drafts = nil
+		d.titleHints = nil
+	}
 	d.composer.Reset()
 	d.transcript = newTranscript()
 	d.clearSheet()
@@ -877,6 +895,11 @@ func (d *Desktop) composerActions() ComposerActions {
 func (d *Desktop) commandsSource() []SlashCommand {
 	if d.cfg.Commands != nil {
 		return d.cfg.Commands()
+	}
+	if d.draftWorkspace != "" {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.commands[d.draftWorkspace]
 	}
 	_, proj, ok := d.activeSession()
 	if !ok {
@@ -968,8 +991,15 @@ func (d *Desktop) modelsSource() []ModelOption {
 	return d.models
 }
 
-// liveAgent is the open session's running agent profile.
+// liveAgent is the open session's running agent profile, or the draft's
+// picker choice before its session exists.
 func (d *Desktop) liveAgent() string {
+	if d.draftWorkspace != "" {
+		if draft := d.currentDraft(); draft != nil {
+			return draft.agent
+		}
+		return ""
+	}
 	_, proj, ok := d.activeSession()
 	if !ok {
 		return ""
@@ -982,8 +1012,10 @@ func (d *Desktop) liveAgent() string {
 
 // canSend reports whether a send has somewhere to go.
 func (d *Desktop) canSend() bool {
-	_, _, ok := d.activeSession()
-	return ok
+	if _, _, ok := d.activeSession(); ok {
+		return true
+	}
+	return d.draftWorkspace != ""
 }
 
 // wireComposerSources feeds the composer's pickers with the shell's own
@@ -1048,21 +1080,31 @@ func (d *Desktop) refreshModels() {
 }
 
 // sendPrompt admits one prompt through the optimistic overlay and releases
-// the composer when the send settles.
-func (d *Desktop) sendPrompt(text string, delivery clientcore.InboxDelivery, refs []clientcore.AttachmentRef) {
+// the composer when the send settles. A draft has no session yet: its first
+// prompt creates the session and then sends.
+func (d *Desktop) sendPrompt(text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
 	server, session, ok := d.activeSession()
-	if !ok {
+	if ok {
+		refs := make([]clientcore.AttachmentRef, 0, len(files))
+		for _, file := range files {
+			refs = append(refs, file.Ref)
+		}
+		result := server.SendPrompt(context.Background(), session.Session.ID, clientcore.PromptInput{
+			Text:        text,
+			Delivery:    delivery,
+			Attachments: refs,
+		})
+		go func() {
+			<-result
+			d.onMain(func() { d.composer.sending = false })
+		}()
 		return
 	}
-	result := server.SendPrompt(context.Background(), session.Session.ID, clientcore.PromptInput{
-		Text:        text,
-		Delivery:    delivery,
-		Attachments: refs,
-	})
-	go func() {
-		<-result
-		d.onMain(func() { d.composer.sending = false })
-	}()
+	server, serverID, ok := d.activeServer()
+	if !ok || d.draftWorkspace == "" {
+		return
+	}
+	d.sendDraft(server, serverID, d.draftWorkspace, text, delivery, files)
 }
 
 // interrupt stops the active session's execution.
@@ -1092,6 +1134,25 @@ func (d *Desktop) attachFiles(deliver func([]AttachedFile)) {
 			return
 		}
 		deliver(files)
+		return
+	}
+	if d.draftWorkspace != "" {
+		// A draft has no session to upload to: the files ride as local paths
+		// until the first prompt creates the session.
+		go func() {
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:    "Attach files",
+				Multiple: true,
+			})
+			if err != nil {
+				return // the user cancelled the picker, or it failed
+			}
+			files := make([]AttachedFile, 0, len(paths))
+			for _, path := range paths {
+				files = append(files, AttachedFile{Name: filepath.Base(path), Path: path})
+			}
+			d.onMain(func() { deliver(files) })
+		}()
 		return
 	}
 	// The session the user was composing for at the click: the uploads bind
@@ -1145,8 +1206,15 @@ func (d *Desktop) uploadChosen(server *clientcore.ServerCore, session clientcore
 }
 
 // applyModel applies one model selection to the open session. A refusal
-// clears the picker: the session's model never lies.
+// clears the picker: the session's model never lies. In a draft the pick is
+// held for the session the first prompt creates.
 func (d *Desktop) applyModel(reference string) {
+	if d.draftWorkspace != "" {
+		if draft := d.currentDraft(); draft != nil {
+			draft.model = reference
+		}
+		return
+	}
 	server, session, ok := d.activeSession()
 	if !ok || reference == "" {
 		return
@@ -1162,8 +1230,15 @@ func (d *Desktop) applyModel(reference string) {
 
 // applyAgent applies one agent profile to the open session. The session's
 // agent event the server appends is the truth the picker shows; a running
-// execution keeps the profile it pinned at the turn's start.
+// execution keeps the profile it pinned at the turn's start. In a draft the
+// pick is held for the session the first prompt creates.
 func (d *Desktop) applyAgent(agent string) {
+	if d.draftWorkspace != "" {
+		if draft := d.currentDraft(); draft != nil {
+			draft.agent = agent
+		}
+		return
+	}
 	server, session, ok := d.activeSession()
 	if !ok {
 		return
@@ -1174,48 +1249,20 @@ func (d *Desktop) applyAgent(agent string) {
 	}()
 }
 
-// createSession opens a session in a workspace and focuses it.
-func (d *Desktop) createSession(workspace string) {
-	server, serverID, ok := d.activeServer()
-	if !ok || workspace == "" || d.sessionCreating {
-		return
-	}
-	d.sessionCreating = true
-	d.sidebarError = ""
-	d.sidebarNotice = ""
-	go func() {
-		session, err := server.Connection().CreateSession(context.Background(),
-			clientcore.CreateSessionIn(clientcore.ParseID(workspace), ""))
-		d.onMain(func() {
-			d.sessionCreating = false
-			if err != nil {
-				d.sidebarError = msgNow("sidebar.createSessionFailed", map[string]any{"error": err.Error()})
-				return
-			}
-			d.mu.Lock()
-			d.activeServerID = serverID
-			d.activeSessionID = string(session.ID)
-			d.mu.Unlock()
-			d.filter = ""
-			d.filterOpen = false
-			d.projectsCollapsed = false
-			if d.wsCollapsed == nil {
-				d.wsCollapsed = map[string]bool{}
-			}
-			d.wsCollapsed[workspace] = false
-			_ = server.SetFocus(clientcore.IDs(session.ID))
-			d.saveNavigation()
-		})
-	}()
-}
-
+// createDefaultSession opens the draft the New session action targets: the
+// open draft, the current session's workspace, or the server's first
+// workspace. The session itself is created by the draft's first prompt.
 func (d *Desktop) createDefaultSession() {
 	server, _, ok := d.activeServer()
 	if !ok {
 		return
 	}
+	if d.draftWorkspace != "" {
+		d.startDraft(d.draftWorkspace)
+		return
+	}
 	if _, proj, open := d.activeSession(); open {
-		d.createSession(string(proj.Session.WorkspaceID))
+		d.startDraft(string(proj.Session.WorkspaceID))
 		return
 	}
 	workspaces := server.Workspaces()
@@ -1223,7 +1270,7 @@ func (d *Desktop) createDefaultSession() {
 		d.quickAddWorkspace()
 		return
 	}
-	d.createSession(string(workspaces[0].ID))
+	d.startDraft(string(workspaces[0].ID))
 }
 
 // selectSession focuses one session: the connection syncs it and the
@@ -1234,6 +1281,7 @@ func (d *Desktop) selectSession(sessionID string) {
 	if !ok {
 		return
 	}
+	d.leaveDraft()
 	d.mu.Lock()
 	d.activeSessionID = sessionID
 	d.mu.Unlock()

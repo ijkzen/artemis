@@ -26,6 +26,9 @@ type route struct {
 	kind      routeKind
 	workspace clientcore.ID
 	session   clientcore.ID
+	// draft marks a session page that has no server session yet: the
+	// workspace's new-session draft, created by its first prompt.
+	draft bool
 }
 
 // pushRoute opens a page on top of the Sessions stack.
@@ -33,7 +36,11 @@ func (m *Mobile) pushRoute(r route) {
 	m.mu.Lock()
 	m.stack = append(m.stack, r)
 	if r.kind == routeSessionPage {
-		m.activeSessionID = string(r.session)
+		if r.draft {
+			m.activeSessionID = ""
+		} else {
+			m.activeSessionID = string(r.session)
+		}
 	}
 	m.mu.Unlock()
 	m.clearMenu()
@@ -43,31 +50,47 @@ func (m *Mobile) pushRoute(r route) {
 	m.saveNavigation()
 }
 
-// popRoute closes the top page. The workspace list stays at the bottom.
+// popRoute closes the top page. The workspace list stays at the bottom. A
+// draft page leaves its composer state behind for the next New session.
 func (m *Mobile) popRoute() {
 	m.mu.Lock()
 	if len(m.stack) <= 1 {
 		m.mu.Unlock()
 		return
 	}
+	closing := m.stack[len(m.stack)-1]
 	m.stack = m.stack[:len(m.stack)-1]
 	top := m.stack[len(m.stack)-1]
 	if top.kind == routeSessionPage {
-		m.activeSessionID = string(top.session)
+		if top.draft {
+			m.activeSessionID = ""
+		} else {
+			m.activeSessionID = string(top.session)
+		}
 	} else {
 		m.activeSessionID = ""
 	}
 	m.mu.Unlock()
+	if closing.kind == routeSessionPage && closing.draft {
+		m.stashDraft(string(closing.workspace))
+	}
 	m.clearMenu()
 	m.mu.Lock()
 	m.detailsOpen = false
 	m.mu.Unlock()
 	m.composer.Reset()
+	if top.kind == routeSessionPage && top.draft {
+		m.restoreDraft(string(top.workspace))
+	}
 	m.saveNavigation()
 }
 
 // popToWorkspaces closes every page above the workspace list.
 func (m *Mobile) popToWorkspaces() {
+	top := m.topRoute()
+	if top.kind == routeSessionPage && top.draft {
+		m.stashDraft(string(top.workspace))
+	}
 	m.mu.Lock()
 	if len(m.stack) > 0 {
 		m.stack = m.stack[:1]
@@ -89,13 +112,15 @@ func (m *Mobile) topRoute() route {
 }
 
 // selectServer makes one server the shell's active server and reopens its
-// workspace list.
+// workspace list. Drafts are server-scoped: a switch drops them.
 func (m *Mobile) selectServer(serverID string) {
 	m.mu.Lock()
 	m.activeServerID = serverID
 	m.activeSessionID = ""
 	m.stack = []route{{kind: routeWorkspaces}}
 	m.mu.Unlock()
+	m.drafts = nil
+	m.titleHints = nil
 	m.composer.Reset()
 	m.clearMenu()
 	m.mu.Lock()
@@ -105,8 +130,13 @@ func (m *Mobile) selectServer(serverID string) {
 }
 
 // selectSession opens one session's page: the connection syncs it and the
-// page shows its projection.
+// page shows its projection. A draft page below is stashed and replaced so
+// the stack keeps its shape.
 func (m *Mobile) selectSession(workspace, sessionID string) {
+	if top, active := m.draftActive(); active {
+		m.stashDraft(string(top.workspace))
+		m.popRoute()
+	}
 	m.pushRoute(route{kind: routeSessionPage, workspace: clientcore.ParseID(workspace),
 		session: clientcore.ParseID(sessionID)})
 	server, _, ok := m.activeServer()

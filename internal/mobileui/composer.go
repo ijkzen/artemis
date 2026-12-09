@@ -33,14 +33,17 @@ type ModelOption struct {
 
 // ComposerActions are the composer's effects, wired by the app.
 type ComposerActions struct {
-	// Send admits one prompt with its delivery kind and attachments.
-	Send func(text string, delivery clientcore.InboxDelivery, refs []clientcore.AttachmentRef)
+	// Send admits one prompt with its delivery kind and attachments. A draft
+	// attachment still carries its local Path; the shell uploads it once the
+	// first prompt has created the session.
+	Send func(text string, delivery clientcore.InboxDelivery, files []AttachedFile)
 	// Stop interrupts the running execution.
 	Stop func()
-	// Attach opens the attachment picker and uploads the chosen files; the
-	// files arrive later, on the UI thread, through deliver. Nil hides the
-	// attach button: the mobile platform picker wires in when the app
-	// ships it.
+	// Attach opens the attachment picker; the files arrive later, on the UI
+	// thread, through deliver. A real session's uploads land as chips; a
+	// draft keeps its files' local paths until its first prompt creates the
+	// session. Nil hides the attach button: the mobile platform picker wires
+	// in when the app ships it.
 	Attach func(deliver func(files []AttachedFile))
 	// Commands lists the slash commands.
 	Commands func() []SlashCommand
@@ -58,11 +61,13 @@ type ComposerActions struct {
 	CanSend func() bool
 }
 
-// AttachedFile is one file the composer attaches: the name its chip shows
-// and the server-side reference it sends.
+// AttachedFile is one file the composer attaches: the name its chip shows,
+// the server-side reference a real session send carries, and the local path
+// a draft holds until its first prompt creates the session.
 type AttachedFile struct {
 	Name string
 	Ref  clientcore.AttachmentRef
+	Path string
 }
 
 // mobileComposer is the prompt composer: send, steer while running, queue,
@@ -85,8 +90,16 @@ type mobileComposer struct {
 	// default.
 	model string
 
+	// error is the last send failure, shown above the input until the next
+	// send clears it.
+	error string
+
 	// input is the draft's bound focus handle.
 	input ui.Handle
+	// focusPending asks the next view build to focus the input, so opening
+	// or restoring a draft readies the keyboard without stealing focus on
+	// every rebuild.
+	focusPending bool
 }
 
 // builtinAgents is the shell's list of the server's built-in profiles
@@ -112,6 +125,13 @@ func (co *mobileComposer) Reset() {
 	co.attachments = nil
 	co.sending = false
 	co.model = ""
+	co.error = ""
+	co.focusPending = false
+}
+
+// focus asks the next view build to focus the input.
+func (co *mobileComposer) focus() {
+	co.focusPending = true
 }
 
 // canSend reports whether a send has somewhere to go.
@@ -137,14 +157,12 @@ func (co *mobileComposer) send(delivery clientcore.InboxDelivery) bool {
 		return false
 	}
 	text := strings.TrimSpace(co.draft)
-	refs := make([]clientcore.AttachmentRef, 0, len(co.attachments))
-	for _, item := range co.attachments {
-		refs = append(refs, item.Ref)
-	}
-	co.actions.Send(text, delivery, refs)
+	files := append([]AttachedFile(nil), co.attachments...)
+	co.actions.Send(text, delivery, files)
 	co.draft = ""
 	co.attachments = nil
 	co.sending = true
+	co.error = ""
 	return true
 }
 
@@ -220,6 +238,9 @@ func (m *Mobile) composerBadge(c *ui.Context) {
 func (co *mobileComposer) view(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Padding(8, 12).Gap(6).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		if co.error != "" {
+			ui.Text(c, co.error).TextColor(t.Danger).FontSize(12)
+		}
 		// The slash command menu rides above the input while the draft
 		// names one.
 		if choices := co.slashChoices(); len(choices) > 0 {
@@ -304,6 +325,10 @@ func (co *mobileComposer) view(c *ui.Context) {
 				co.input.Focus()
 			}
 		})
+		if co.focusPending {
+			co.input.Focus()
+			co.focusPending = false
+		}
 	})
 }
 

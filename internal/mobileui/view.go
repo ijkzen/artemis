@@ -232,7 +232,7 @@ func (m *Mobile) workspaceGroups(c *ui.Context, server *clientcore.ServerCore) {
 		}
 		row := groupSession{
 			ID:      string(summary.ID),
-			Title:   summary.Title,
+			Title:   m.sessionRowTitle(server, string(summary.ID), summary.Title),
 			Status:  string(summary.Status),
 			Updated: summary.Updated,
 		}

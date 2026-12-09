@@ -270,6 +270,12 @@ func (m *Mobile) deleteMobileWorkspace() {
 			m.mu.Lock()
 			m.activeSessionID = ""
 			m.mu.Unlock()
+			delete(m.drafts, string(workspaceID))
+			for _, summary := range server.Summaries() {
+				if summary.WorkspaceID == workspaceID {
+					delete(m.titleHints, string(summary.ID))
+				}
+			}
 			m.composer.Reset()
 			m.popToWorkspaces()
 			m.saveNavigation()

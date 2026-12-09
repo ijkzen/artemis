@@ -35,8 +35,8 @@ func (m *Mobile) sessionsView(c *ui.Context) {
 				ui.Text(c, m.workspaceName(c, server, top.workspace)).Bold()
 				ui.Spacer(c)
 				if ui.Button(c, msg(c, "mobile.sessions.new", nil)).
-					Label(msg(c, "mobile.sessions.new", nil)).Clicked() {
-					m.createSession(string(top.workspace))
+					Label(msg(c, "mobile.sessions.new", nil)).Disabled(m.composer.sending).Clicked() {
+					m.openDraft(string(top.workspace))
 				}
 			})
 		ui.Row(c).Padding(8, 12).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -49,7 +49,7 @@ func (m *Mobile) sessionsView(c *ui.Context) {
 					ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
 					return
 				}
-				members := workspaceSessionRows(server, string(top.workspace))
+				members := m.workspaceSessionRows(server, string(top.workspace))
 				var visible []groupSession
 				for _, session := range members {
 					if filterVisible(m.filter, session.Title) {
@@ -91,8 +91,9 @@ type groupSession struct {
 }
 
 // workspaceSessionRows collects one workspace's sessions in the order the
-// server's list delivered them.
-func workspaceSessionRows(server *clientcore.ServerCore, workspace string) []groupSession {
+// server's list delivered them, with the first message's excerpt standing in
+// until the generated title arrives.
+func (m *Mobile) workspaceSessionRows(server *clientcore.ServerCore, workspace string) []groupSession {
 	var out []groupSession
 	for _, summary := range server.Summaries() {
 		if string(summary.WorkspaceID) != workspace {
@@ -104,7 +105,7 @@ func workspaceSessionRows(server *clientcore.ServerCore, workspace string) []gro
 		}
 		row := groupSession{
 			ID:        string(summary.ID),
-			Title:     summary.Title,
+			Title:     m.sessionRowTitle(server, string(summary.ID), summary.Title),
 			Status:    string(summary.Status),
 			Updated:   summary.Updated,
 			workspace: string(summary.WorkspaceID),
@@ -298,6 +299,7 @@ func (m *Mobile) deleteSession(id string) {
 			return
 		}
 		m.onMain(func() {
+			delete(m.titleHints, id)
 			if m.activeSessionIs(id) {
 				m.popRoute()
 			}

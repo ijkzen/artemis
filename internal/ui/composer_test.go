@@ -52,8 +52,8 @@ func newComposerHarness() *composerHarness {
 		},
 	}
 	h.c.actions = ComposerActions{
-		Send: func(text string, delivery clientcore.InboxDelivery, refs []clientcore.AttachmentRef) {
-			h.sent = append(h.sent, sentPrompt{text: text, delivery: delivery, attachments: len(refs)})
+		Send: func(text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
+			h.sent = append(h.sent, sentPrompt{text: text, delivery: delivery, attachments: len(files)})
 		},
 		Stop: func() { h.stopped++ },
 		// The action keeps the deliver callback: nothing shows until the
@@ -104,7 +104,7 @@ func TestComposerSendsOnIdle(t *testing.T) {
 func TestComposerImmediateCompletionDoesNotLatchSending(t *testing.T) {
 	h := newComposerHarness()
 	h.c.draft = "ship the fix"
-	h.c.actions.Send = func(string, clientcore.InboxDelivery, []clientcore.AttachmentRef) {
+	h.c.actions.Send = func(string, clientcore.InboxDelivery, []AttachedFile) {
 		h.c.sending = false
 	}
 

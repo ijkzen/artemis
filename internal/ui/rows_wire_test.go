@@ -36,26 +36,28 @@ const (
 // wireServer is the raw-JSON fake: a sync read, the pending permission and
 // question lists, the global feed, and one session log per focused session.
 type wireServer struct {
-	mu           sync.Mutex
-	sync         map[string]string
-	permissions  map[string]string
-	questions    map[string]string
-	replies      map[string]string
-	files        map[string]string
-	filesFail    map[string]bool
-	contents     map[string]string
-	ptys         map[string]string
-	ptyReplay    string
-	ptyCloses    bool
-	live         chan string
-	ptyAttaches  int
-	ptyInput     []string
-	summaries    string
-	logs         map[string]map[chan string]struct{}
-	feeds        map[chan string]struct{}
-	posts        map[string][]string
-	gets         map[string]int
-	deletes      map[string]int
+	mu          sync.Mutex
+	sync        map[string]string
+	permissions map[string]string
+	questions   map[string]string
+	replies     map[string]string
+	files       map[string]string
+	filesFail   map[string]bool
+	contents    map[string]string
+	ptys        map[string]string
+	ptyReplay   string
+	ptyCloses   bool
+	live        chan string
+	ptyAttaches int
+	ptyInput    []string
+	summaries   string
+	logs        map[string]map[chan string]struct{}
+	feeds       map[chan string]struct{}
+	posts       map[string][]string
+	gets        map[string]int
+	deletes     map[string]int
+	// requests records every request's "METHOD /path" in arrival order.
+	requests     []string
 	models       string
 	commands     map[string]string
 	failCommands bool
@@ -271,8 +273,28 @@ func (f *wireServer) lastPost(suffix string) string {
 	return posts[len(posts)-1]
 }
 
+// postBodies copies every POST body for a path suffix, oldest first.
+func (f *wireServer) postBodies(suffix string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.posts[suffix]...)
+}
+
+// requestOrder is one request's arrival index, -1 when it never happened.
+func (f *wireServer) requestOrder(methodPath string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, request := range f.requests {
+		if request == methodPath {
+			return i
+		}
+	}
+	return -1
+}
+
 func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
+	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
 	if r.Method == http.MethodGet {
 		f.gets[r.URL.Path]++
 	}

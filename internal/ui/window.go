@@ -18,6 +18,9 @@ const (
 	sidebarWidth    = 264
 	rightPanelWidth = 340
 	terminalHeight  = 240
+	// confirmDialogWidth is the width of the sidebar's delete confirmation:
+	// wide enough to name the object, narrow enough to stay a dialog.
+	confirmDialogWidth = 420
 )
 
 // view is the whole main window: the sidebar, the session content with the
@@ -40,7 +43,11 @@ func (d *Desktop) view(c *ui.Context) {
 			ui.Row(c).Grow(1).Children(func() {
 				ui.Column(c).Grow(1).FillHeight().Children(func() {
 					if _, _, ok := d.activeSession(); !ok {
-						d.sessionEmptyState(c)
+						if d.draftWorkspace != "" {
+							d.draftBody(c)
+						} else {
+							d.sessionEmptyState(c)
+						}
 					} else {
 						if d.staleSession() {
 							d.staleNotice(c)
@@ -65,6 +72,7 @@ func (d *Desktop) view(c *ui.Context) {
 	})
 	d.sheetOverlay(c)
 	d.workspaceDialogView(c)
+	d.deleteDialogsView(c)
 }
 
 // syncSessionView mirrors the open session's projection into the
@@ -371,7 +379,7 @@ func (d *Desktop) sidebar(c *ui.Context) {
 							return
 						}
 						workspaces := server.Workspaces()
-						rows := sidebarSessions(server.Summaries())
+						rows := d.sidebarSessions(server.Summaries())
 						d.projectsSection(c, server, workspaces, rows)
 					})
 				})
@@ -412,39 +420,60 @@ func (d *Desktop) sidebarListHeader(c *ui.Context) {
 	// is what centers it between the divider and the Projects section.
 	ui.Column(c).Padding(8, 8, 0, 8).Gap(4).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		ui.Row(c).Height(28).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, msg(c, "sidebar.sessionList", nil)).TextColor(t.TextMuted).Grow(1).
-				SingleLine().Padding(0, 8)
-			if clientui.QuietIcon(c, "session-search", msg(c, "shell.searchSessions", nil),
-				msg(c, "shell.searchSessions", nil), icons.Search).Clicked() {
-				d.filterOpen = !d.filterOpen
-				if !d.filterOpen {
-					d.filter = ""
+		// The search action and its filter are one focus group: pressing
+		// the action to dismiss the filter must not read as the focus
+		// leaving it, or the action's click would reopen what the focus
+		// loss just closed.
+		group := ui.Column(c.Key("session-search-group")).Gap(4)
+		group.Children(func() {
+			ui.Row(c).Height(28).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, msg(c, "sidebar.sessionList", nil)).TextColor(t.TextMuted).Grow(1).
+					SingleLine().Padding(0, 8)
+				if clientui.QuietIcon(c, "session-search", msg(c, "shell.searchSessions", nil),
+					msg(c, "shell.searchSessions", nil), icons.Search).Clicked() {
+					d.filterOpen = !d.filterOpen
+					if !d.filterOpen {
+						d.filter = ""
+					}
+				}
+			})
+			if d.filterOpen {
+				ui.TextInput(c.Key("session-filter"), &d.filter).
+					Placeholder(msg(c, "shell.searchSessions", nil)).
+					Label(msg(c, "shell.filterSessions", nil)).AutoFocus().
+					OnTextKey(func(k ui.TextKey) bool {
+						if k.Key == ui.KeyEscape {
+							d.filter = ""
+							d.filterOpen = false
+							return true
+						}
+						return false
+					})
+				if group.FocusLeft() && strings.TrimSpace(d.filter) == "" {
+					d.filterOpen = false
 				}
 			}
 		})
-		if d.filterOpen {
-			input := ui.TextInput(c.Key("session-filter"), &d.filter).
-				Placeholder(msg(c, "shell.searchSessions", nil)).
-				Label(msg(c, "shell.filterSessions", nil)).AutoFocus().
-				OnTextKey(func(k ui.TextKey) bool {
-					if k.Key == ui.KeyEscape {
-						d.filter = ""
-						d.filterOpen = false
-						return true
-					}
-					return false
-				})
-			if input.FocusLeft() && strings.TrimSpace(d.filter) == "" {
-				d.filterOpen = false
-			}
-		}
 	})
 }
 
-func sidebarSessions(summaries []clientcore.Session) []groupSession {
+// sidebarSessions maps the server's session list to sidebar rows. A session
+// whose generated title has not arrived shows the first message's excerpt;
+// an active session with no server title falls back to its projection.
+func (d *Desktop) sidebarSessions(summaries []clientcore.Session) []groupSession {
 	rows := make([]groupSession, 0, len(summaries))
+	_, active, hasActive := d.activeSession()
 	for _, summary := range summaries {
+		id := string(summary.ID)
+		title := summary.Title
+		if title != "" {
+			delete(d.titleHints, id)
+		} else {
+			title = d.titleHints[id]
+			if title == "" && hasActive && string(active.Session.ID) == id {
+				title = clientui.SessionExcerpt(active.FirstUserText())
+			}
+		}
 		parent := ""
 		if value, ok := summary.ParentID.Get(); ok {
 			parent = string(value)
@@ -454,8 +483,8 @@ func sidebarSessions(summaries []clientcore.Session) []groupSession {
 			depth = int(value)
 		}
 		rows = append(rows, groupSession{
-			ID:        string(summary.ID),
-			Title:     summary.Title,
+			ID:        id,
+			Title:     title,
 			Status:    string(summary.Status),
 			Workspace: string(summary.WorkspaceID),
 			Directory: summary.Directory,
@@ -693,7 +722,7 @@ func (d *Desktop) projectGroup(c *ui.Context, server *clientcore.ServerCore, wor
 		} else {
 			row := clientui.ProjectRow(c, clientui.ProjectRowOptions{
 				Key: id, Name: workspace.Name, Root: workspace.Root,
-				Active:   *menuOpen || d.wsDelete == id,
+				Active:   *menuOpen,
 				OnToggle: func() { d.toggleProject(id) },
 				Actions: func() {
 					more := clientui.QuietIcon(c, "ws-more-"+id, msg(c, "sidebar.projectMenu", nil),
@@ -704,16 +733,13 @@ func (d *Desktop) projectGroup(c *ui.Context, server *clientcore.ServerCore, wor
 					newLabel := msg(c, "shell.newSessionIn", map[string]any{"workspace": workspace.Name})
 					if clientui.QuietIcon(c, "ws-new-"+id, newLabel, newLabel, icons.MessageCirclePlus).
 						Disabled(d.sessionCreating).Clicked() {
-						d.createSession(id)
+						d.startDraft(id)
 					}
 				},
 			})
 			row.PopoverMenu(func(m *ui.Menu) {
 				d.projectContextMenu(c, m, server, workspace)
 			}, clientui.SidebarContextMenuOptions(t))
-		}
-		if d.wsDelete == id {
-			d.projectDeleteConfirm(c, server, workspace)
 		}
 		if collapsed {
 			return
@@ -763,7 +789,7 @@ func (d *Desktop) projectContextMenu(c *ui.Context, m *ui.Menu, server *clientco
 	id := string(workspace.ID)
 	if m.Item(msg(c, "shell.newSessionIn", map[string]any{"workspace": workspace.Name})).
 		Disabled(d.sessionCreating).Chosen() {
-		d.createSession(id)
+		d.startDraft(id)
 	}
 	if m.Item(msg(c, "sidebar.viewFiles", nil)).Chosen() {
 		d.showWorkspaceFiles(id)
@@ -777,7 +803,7 @@ func (d *Desktop) projectManagementMenu(c *ui.Context, m *ui.Menu, server *clien
 	if m.Item(msg(c, "sidebar.renameProject", nil)).ID("rename-" + id).Chosen() {
 		d.wsRename = id
 		d.wsRenameDraft = workspace.Name
-		d.wsDelete = ""
+		d.clearProjectDelete()
 	}
 	if m.Item(msg(c, "sidebar.changeFolder", nil)).ID("folder-" + id).Chosen() {
 		d.mu.Lock()
@@ -798,28 +824,57 @@ func (d *Desktop) projectManagementMenu(c *ui.Context, m *ui.Menu, server *clien
 	m.Separator()
 	if m.Item(msg(c, "sidebar.deleteProject", nil)).ID("delete-" + id).Danger().Chosen() {
 		d.wsRename = ""
-		d.wsDelete = id
+		d.requestProjectDelete(workspace)
 	}
 }
 
-// projectDeleteConfirm is the project delete's inline confirmation: it names
-// the project and what goes with it, and the destructive action is not the
-// primary one.
-func (d *Desktop) projectDeleteConfirm(c *ui.Context, server *clientcore.ServerCore, workspace clientcore.Workspace) {
+// requestProjectDelete opens the project delete's confirmation dialog.
+func (d *Desktop) requestProjectDelete(workspace clientcore.Workspace) {
+	d.wsDelete = workspace
+	d.wsDeleteOpen = true
+}
+
+// clearProjectDelete dismisses the project delete's dialog.
+func (d *Desktop) clearProjectDelete() {
+	d.wsDelete = clientcore.Workspace{}
+	d.wsDeleteOpen = false
+}
+
+// deleteDialogsView shows the sidebar's delete confirmations as modal
+// dialogs over the window. The rows themselves stay plain; a menu action
+// opens the dialog instead of growing the sidebar under the row.
+func (d *Desktop) deleteDialogsView(c *ui.Context) {
+	if d.wsDeleteOpen {
+		d.projectDeleteDialog(c)
+	}
+	if d.sessionDeleteOpen {
+		d.sessionDeleteDialog(c)
+	}
+}
+
+// projectDeleteDialog is the project delete's confirmation: a dialog that
+// names the project and what goes with it. Cancel takes the focus, so the
+// destructive action is never the default.
+func (d *Desktop) projectDeleteDialog(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).Gap(8).Padding(8).Background(t.Surface).Radius(8).Children(func() {
-		ui.Text(c, msg(c, "sidebar.deleteProjectTitle",
-			map[string]any{"name": workspace.Name})).FontSize(12).Bold()
-		ui.Text(c, msg(c, "sidebar.deleteProjectBody", nil)).FontSize(12).TextColor(t.TextMuted)
-		ui.Row(c).Gap(8).Children(func() {
+	workspace := d.wsDelete
+	title := msg(c, "sidebar.deleteProjectTitle", map[string]any{"name": workspace.Name})
+	dialog := ui.Modal(c, &d.wsDeleteOpen, func() {
+		ui.Text(c, title).Bold().FontSize(15)
+		ui.Text(c, msg(c, "sidebar.deleteProjectBody", nil)).FontSize(13).TextColor(t.TextMuted)
+		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 			if ui.Button(c, msg(c, "common.cancel", nil)).AutoFocus().Clicked() {
-				d.wsDelete = ""
+				d.clearProjectDelete()
 			}
 			if ui.Button(c, msg(c, "common.delete", nil)).TextColor(t.Danger).Clicked() {
-				d.deleteProject(server, workspace)
+				d.deleteProject(workspace)
 			}
 		})
 	})
+	dialog.Width(confirmDialogWidth).Label(title)
+	if dialog.Dismissed() {
+		d.clearProjectDelete()
+	}
 }
 
 // projectRenameRow is the project rename's inline editor.
@@ -860,9 +915,19 @@ func (d *Desktop) saveProjectRename(server *clientcore.ServerCore, workspace cli
 }
 
 // deleteProject deletes the project's managed state, off the UI thread.
-func (d *Desktop) deleteProject(server *clientcore.ServerCore, workspace clientcore.Workspace) {
-	d.wsDelete = ""
+func (d *Desktop) deleteProject(workspace clientcore.Workspace) {
+	d.clearProjectDelete()
+	server, _, ok := d.activeServer()
+	if !ok {
+		return
+	}
 	d.sidebarError = ""
+	d.discardDraft(string(workspace.ID))
+	for _, session := range server.Summaries() {
+		if session.WorkspaceID == workspace.ID {
+			delete(d.titleHints, string(session.ID))
+		}
+	}
 	d.mu.Lock()
 	activeID := d.activeSessionID
 	d.mu.Unlock()
@@ -926,12 +991,12 @@ func (d *Desktop) sessionRow(c *ui.Context, session groupSession, depth int) {
 		row := clientui.SessionRow(c, clientui.SessionRowOptions{
 			Key: session.ID, Title: label, Status: session.Status,
 			RelativeTime: sidebarRelativeTime(c, session.Updated), Depth: depth,
-			Selected: selected, Active: *menuOpen || d.sessionDelete == session.ID,
+			Selected: selected, Active: *menuOpen,
 			OnOpen: func() { d.selectSession(session.ID) },
 			OnRename: func() {
 				d.sessionRename = session.ID
 				d.sessionRenameDraft = session.Title
-				d.sessionDelete = ""
+				d.clearSessionDelete()
 			},
 			Actions: func() {
 				more := clientui.QuietIcon(c, "ses-more-"+session.ID, msg(c, "sidebar.sessionMenu", nil),
@@ -944,9 +1009,6 @@ func (d *Desktop) sessionRow(c *ui.Context, session groupSession, depth int) {
 		row.PopoverMenu(func(m *ui.Menu) {
 			d.sessionActionMenu(c, m, session)
 		}, clientui.SidebarContextMenuOptions(t))
-		if d.sessionDelete == session.ID {
-			d.sessionDeleteConfirm(c, session, label, depth)
-		}
 	})
 }
 
@@ -954,7 +1016,7 @@ func (d *Desktop) sessionActionMenu(c *ui.Context, m *ui.Menu, session groupSess
 	if m.Item(msg(c, "sidebar.renameSession", nil)).ID("rename-" + session.ID).Chosen() {
 		d.sessionRename = session.ID
 		d.sessionRenameDraft = session.Title
-		d.sessionDelete = ""
+		d.clearSessionDelete()
 	}
 	if m.Item(msg(c, "sidebar.viewFiles", nil)).ID("files-" + session.ID).Chosen() {
 		d.mu.Lock()
@@ -985,27 +1047,53 @@ func (d *Desktop) sessionActionMenu(c *ui.Context, m *ui.Menu, session groupSess
 	}
 	if deleteItem.Chosen() {
 		d.sessionRename = ""
-		d.sessionDelete = session.ID
+		d.requestSessionDelete(session)
 	}
 }
 
-// sessionDeleteConfirm is the session delete's inline confirmation.
-func (d *Desktop) sessionDeleteConfirm(c *ui.Context, session groupSession, label string, depth int) {
+// requestSessionDelete opens the session delete's confirmation dialog.
+func (d *Desktop) requestSessionDelete(session groupSession) {
+	d.sessionDelete = session
+	d.sessionDeleteOpen = true
+}
+
+// clearSessionDelete dismisses the session delete's dialog.
+func (d *Desktop) clearSessionDelete() {
+	d.sessionDelete = groupSession{}
+	d.sessionDeleteOpen = false
+}
+
+// sessionDeleteDialog is the session delete's confirmation: a dialog naming
+// the session and what is lost, with the focus on Cancel. A session that
+// started running while the dialog was open cannot be deleted.
+func (d *Desktop) sessionDeleteDialog(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).Gap(8).Padding(8, 8, 8, 8+float32(depth)*16).
-		Background(t.Surface).Radius(8).Children(func() {
-		ui.Text(c, msg(c, "sidebar.deleteSessionTitle",
-			map[string]any{"title": label})).FontSize(12).Bold()
-		ui.Text(c, msg(c, "sidebar.deleteSessionBody", nil)).FontSize(12).TextColor(t.TextMuted)
-		ui.Row(c).Gap(8).Children(func() {
+	session := d.sessionDelete
+	label := session.Title
+	if label == "" {
+		label = msg(c, "shell.untitled", nil)
+	}
+	title := msg(c, "sidebar.deleteSessionTitle", map[string]any{"title": label})
+	dialog := ui.Modal(c, &d.sessionDeleteOpen, func() {
+		ui.Text(c, title).Bold().FontSize(15)
+		ui.Text(c, msg(c, "sidebar.deleteSessionBody", nil)).FontSize(13).TextColor(t.TextMuted)
+		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 			if ui.Button(c, msg(c, "common.cancel", nil)).AutoFocus().Clicked() {
-				d.sessionDelete = ""
+				d.clearSessionDelete()
 			}
-			if ui.Button(c, msg(c, "common.delete", nil)).TextColor(t.Danger).Clicked() {
+			confirm := ui.Button(c, msg(c, "common.delete", nil)).TextColor(t.Danger)
+			if session.Status == "busy" {
+				confirm = confirm.Disabled(true).Tooltip(msg(c, "sidebar.deleteBusy", nil))
+			}
+			if confirm.Clicked() {
 				d.deleteSession(session)
 			}
 		})
 	})
+	dialog.Width(confirmDialogWidth).Label(title)
+	if dialog.Dismissed() {
+		d.clearSessionDelete()
+	}
 }
 
 // sessionRenameRow is the session rename's inline editor.
@@ -1052,7 +1140,7 @@ func (d *Desktop) saveSessionRename(session groupSession) {
 // deleteSession deletes one session, off the UI thread. Deleting the open one
 // closes it.
 func (d *Desktop) deleteSession(session groupSession) {
-	d.sessionDelete = ""
+	d.clearSessionDelete()
 	if session.Status == "busy" {
 		return
 	}
@@ -1075,6 +1163,7 @@ func (d *Desktop) deleteSession(session groupSession) {
 				d.activeSessionID = ""
 			}
 			d.mu.Unlock()
+			delete(d.titleHints, id)
 			if cleared {
 				d.composer.Reset()
 				d.clearSheet()
@@ -1093,15 +1182,6 @@ func childrenOf(members []groupSession, parent string) []groupSession {
 		}
 	}
 	return out
-}
-
-// sessionTitle is a session's display title, or the untitled placeholder in
-// the user's language.
-func sessionTitle(c *ui.Context, title string) string {
-	if trimmed := strings.TrimSpace(title); trimmed != "" {
-		return trimmed
-	}
-	return msg(c, "shell.untitled", nil)
 }
 
 func (d *Desktop) sessionEmptyState(c *ui.Context) {
@@ -1146,7 +1226,7 @@ func (d *Desktop) sessionEmptyState(c *ui.Context) {
 				if ui.Button(c.Key("empty-new-session-"+string(workspace.ID)), msg(c, "shell.newSessionIn",
 					map[string]any{"workspace": workspace.Name})).
 					Justify(ui.Start).Clicked() {
-					d.createSession(string(workspace.ID))
+					d.startDraft(string(workspace.ID))
 				}
 			}
 		})
@@ -1156,13 +1236,17 @@ func (d *Desktop) sessionEmptyState(c *ui.Context) {
 // header is the content header: workspace and session context, live state,
 // review, terminal, and context-panel actions.
 func (d *Desktop) header(c *ui.Context) {
+	if d.draftWorkspace != "" {
+		d.draftHeader(c)
+		return
+	}
 	t := c.Theme()
 	server, proj, open := d.activeSession()
 	title := msg(c, "shell.header.fallback", nil)
 	workspace := ""
 	status := ""
 	if open {
-		title = sessionTitle(c, proj.Session.Title)
+		title = d.sessionTitle(c, &proj)
 		for _, item := range server.Workspaces() {
 			if item.ID == proj.Session.WorkspaceID {
 				workspace = item.Name
@@ -1377,16 +1461,19 @@ func todoStatusColor(t *ui.Theme, status string) ui.Color {
 
 // selectServer makes a footer menu choice the active server.
 func (d *Desktop) selectServer(serverID string) {
+	d.leaveDraft()
 	d.mu.Lock()
 	d.activeServerID = serverID
 	d.activeSessionID = ""
 	d.mu.Unlock()
+	d.drafts = nil
+	d.titleHints = nil
 	d.filter = ""
 	d.filterOpen = false
 	d.wsRename = ""
-	d.wsDelete = ""
+	d.clearProjectDelete()
 	d.sessionRename = ""
-	d.sessionDelete = ""
+	d.clearSessionDelete()
 	d.sidebarError = ""
 	d.sidebarNotice = ""
 	d.composer.Reset()

@@ -99,6 +99,34 @@ func TestSnapshotReview(t *testing.T) {
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.Frame()
 
+	// The sidebar's delete confirmations are dialogs over the shell, not
+	// inline rows: review both in both themes.
+	rightClickSidebarRow(t, h.tt, "Project repo")
+	if err := h.tt.ChooseMenuItem("Delete project"); err != nil {
+		t.Fatalf("open the project delete dialog: %v", err)
+	}
+	h.tt.Frame()
+	write("project-delete-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	write("project-delete-dark.png", h.tt)
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.SetDark(false)
+	h.tt.Frame()
+
+	rightClickSidebarRow(t, h.tt, "Session Review the pairing flow")
+	if err := h.tt.ChooseMenuItem("Delete session"); err != nil {
+		t.Fatalf("open the session delete dialog: %v", err)
+	}
+	h.tt.Frame()
+	write("session-delete-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	write("session-delete-dark.png", h.tt)
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.SetDark(false)
+	h.tt.Frame()
+
 	for _, width := range []int{320, 768, 1280} {
 		for _, dark := range []bool{false, true} {
 			tt := ui.NewTester(func(c *ui.Context) {
@@ -118,6 +146,18 @@ func TestSnapshotReview(t *testing.T) {
 	tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
 	tt.Frame()
 	write("sidebar-320-text-200.png", tt)
+
+	// The draft state: New session opens a local conversation, and the list
+	// stays unchanged until its first prompt creates the session.
+	h.d.startDraft(wireWorkspace)
+	h.tt.SetSize(1200, 800)
+	h.tt.SetDark(false)
+	h.tt.Frame()
+	write("shell-draft-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	write("shell-draft-dark.png", h.tt)
+
 	// The add-project dialog and the Settings browser that shares it. The
 	// dialog is the component under review, so it gets both themes, the
 	// desktop's minimum window width, and a hovered folder row.

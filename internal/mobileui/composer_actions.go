@@ -29,6 +29,11 @@ func (m *Mobile) commandsSource() []SlashCommand {
 	if m.cfg.Commands != nil {
 		return m.cfg.Commands()
 	}
+	if top, active := m.draftActive(); active {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.commands[string(top.workspace)]
+	}
 	_, proj, ok := m.activeSession()
 	if !ok {
 		return nil
@@ -111,8 +116,15 @@ func (m *Mobile) modelsSource() []ModelOption {
 	return m.models
 }
 
-// liveAgent is the open session's running agent profile.
+// liveAgent is the open session's running agent profile, or the draft's
+// picker choice before its session exists.
 func (m *Mobile) liveAgent() string {
+	if top, active := m.draftActive(); active {
+		if draft := m.drafts[string(top.workspace)]; draft != nil {
+			return draft.agent
+		}
+		return ""
+	}
 	_, proj, ok := m.activeSession()
 	if !ok {
 		return ""
@@ -125,8 +137,11 @@ func (m *Mobile) liveAgent() string {
 
 // canSend reports whether a send has somewhere to go.
 func (m *Mobile) canSend() bool {
-	_, _, ok := m.activeSession()
-	return ok
+	if _, _, ok := m.activeSession(); ok {
+		return true
+	}
+	_, active := m.draftActive()
+	return active
 }
 
 // wireComposerSources feeds the composer's pickers with the shell's own
@@ -187,21 +202,32 @@ func (m *Mobile) refreshModels() {
 }
 
 // sendPrompt admits one prompt through the optimistic overlay and releases
-// the composer when the send settles.
-func (m *Mobile) sendPrompt(text string, delivery clientcore.InboxDelivery, refs []clientcore.AttachmentRef) {
+// the composer when the send settles. A draft has no session yet: its first
+// prompt creates the session and then sends.
+func (m *Mobile) sendPrompt(text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
 	server, session, ok := m.activeSession()
-	if !ok {
+	if ok {
+		refs := make([]clientcore.AttachmentRef, 0, len(files))
+		for _, file := range files {
+			refs = append(refs, file.Ref)
+		}
+		result := server.SendPrompt(context.Background(), session.Session.ID, clientcore.PromptInput{
+			Text:        text,
+			Delivery:    delivery,
+			Attachments: refs,
+		})
+		go func() {
+			<-result
+			m.onMain(func() { m.composer.sending = false })
+		}()
 		return
 	}
-	result := server.SendPrompt(context.Background(), session.Session.ID, clientcore.PromptInput{
-		Text:        text,
-		Delivery:    delivery,
-		Attachments: refs,
-	})
-	go func() {
-		<-result
-		m.onMain(func() { m.composer.sending = false })
-	}()
+	top, active := m.draftActive()
+	server, _, ok = m.activeServer()
+	if !ok || !active {
+		return
+	}
+	m.sendDraft(server, string(top.workspace), text, delivery, files)
 }
 
 // interrupt stops the active session's execution.
@@ -215,8 +241,9 @@ func (m *Mobile) interrupt() {
 	}()
 }
 
-// attachFiles delivers the injected picker's already-uploaded references as
-// chips. A nil picker never reaches this action: the composer hides it.
+// attachFiles delivers the injected picker's files as chips. In a draft the
+// files carry local paths the send chain uploads after creating the session.
+// A nil picker never reaches this action: the composer hides it.
 func (m *Mobile) attachFiles(deliver func([]AttachedFile)) {
 	if m.cfg.PickFiles == nil {
 		return
@@ -228,9 +255,24 @@ func (m *Mobile) attachFiles(deliver func([]AttachedFile)) {
 	deliver(files)
 }
 
+// activeServerIs reports whether the named server is the active one.
+
 // applyModel applies one model selection to the open session. A refusal
-// clears the picker: the session's model never lies.
+// clears the picker: the session's model never lies. In a draft the pick is
+// held for the session the first prompt creates.
 func (m *Mobile) applyModel(reference string) {
+	if top, active := m.draftActive(); active {
+		if m.drafts == nil {
+			m.drafts = map[string]*mobileDraft{}
+		}
+		draft := m.drafts[string(top.workspace)]
+		if draft == nil {
+			draft = &mobileDraft{}
+			m.drafts[string(top.workspace)] = draft
+		}
+		draft.model = reference
+		return
+	}
 	server, session, ok := m.activeSession()
 	if !ok || reference == "" {
 		return
@@ -243,8 +285,21 @@ func (m *Mobile) applyModel(reference string) {
 	}()
 }
 
-// applyAgent applies one agent profile to the open session.
+// applyAgent applies one agent profile to the open session. In a draft the
+// pick is held for the session the first prompt creates.
 func (m *Mobile) applyAgent(agent string) {
+	if top, active := m.draftActive(); active {
+		if m.drafts == nil {
+			m.drafts = map[string]*mobileDraft{}
+		}
+		draft := m.drafts[string(top.workspace)]
+		if draft == nil {
+			draft = &mobileDraft{}
+			m.drafts[string(top.workspace)] = draft
+		}
+		draft.agent = agent
+		return
+	}
 	server, session, ok := m.activeSession()
 	if !ok {
 		return
@@ -252,27 +307,6 @@ func (m *Mobile) applyAgent(agent string) {
 	go func() {
 		_, _ = server.Connection().UpdateSession(context.Background(),
 			session.Session.ID, clientcore.UpdateSessionAgent(agent))
-	}()
-}
-
-// createSession opens a session in a workspace and opens its page: the
-// list's new-session action, with no modal between the tap and the page.
-func (m *Mobile) createSession(workspace string) {
-	server, _, ok := m.activeServer()
-	if !ok {
-		return
-	}
-	go func() {
-		session, err := server.Connection().CreateSession(context.Background(),
-			clientcore.CreateSessionIn(clientcore.ParseID(workspace), ""))
-		if err != nil {
-			logf("create the session: %v", err)
-			return
-		}
-		id := string(session.ID)
-		m.onMain(func() {
-			m.selectSession(workspace, id)
-		})
 	}()
 }
 

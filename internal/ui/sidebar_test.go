@@ -93,7 +93,28 @@ func TestShellSidebarProjectMenuRenamesAndCopies(t *testing.T) {
 		t.Fatalf("request the project delete: %v", err)
 	}
 	h.tt.Frame()
-	if !h.tt.HasText(`Delete “repo”?`) {
+	title := `Delete “repo”?`
+	if _, ok := h.tt.AccessByRole(ui.RoleDialog, title); !ok {
+		t.Fatalf("the project delete is not a dialog: %q", h.tt.Texts())
+	}
+	if !h.tt.Focused("Cancel") {
+		t.Errorf("the dialog did not put the safe action first: %q", h.tt.Texts())
+	}
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+	if h.d.wsDeleteOpen || h.tt.HasText(title) {
+		t.Fatalf("Escape left the project delete dialog open: %q", h.tt.Texts())
+	}
+	if hits := h.fake.deleteHits("/" + wireWorkspace); hits != 0 {
+		t.Fatalf("dismissing the dialog deleted the project: %d", hits)
+	}
+
+	rightClickSidebarRow(t, h.tt, "Project repo")
+	if err := h.tt.ChooseMenuItem("Delete project"); err != nil {
+		t.Fatalf("request the project delete again: %v", err)
+	}
+	h.tt.Frame()
+	if !h.tt.HasText(title) {
 		t.Fatalf("the confirmation did not name the project: %q", h.tt.Texts())
 	}
 	if err := h.tt.Click("Delete"); err != nil {
@@ -102,6 +123,9 @@ func TestShellSidebarProjectMenuRenamesAndCopies(t *testing.T) {
 	awaitPanel(t, h, func(_ *ui.Tester) bool {
 		return h.fake.deleteHits("/"+wireWorkspace) == 1
 	}, "the project delete to reach the server")
+	if h.d.wsDeleteOpen {
+		t.Errorf("the project delete dialog stayed open after the delete")
+	}
 }
 
 func TestShellSidebarSessionMenuCopiesRenamesAndDeletes(t *testing.T) {
@@ -139,7 +163,28 @@ func TestShellSidebarSessionMenuCopiesRenamesAndDeletes(t *testing.T) {
 		t.Fatalf("request the session delete: %v", err)
 	}
 	h.tt.Frame()
-	if !h.tt.HasText(`Delete “Side quest”?`) {
+	title := `Delete “Side quest”?`
+	if _, ok := h.tt.AccessByRole(ui.RoleDialog, title); !ok {
+		t.Fatalf("the session delete is not a dialog: %q", h.tt.Texts())
+	}
+	if !h.tt.Focused("Cancel") {
+		t.Errorf("the dialog did not put the safe action first: %q", h.tt.Texts())
+	}
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+	if h.d.sessionDeleteOpen || h.tt.HasText(title) {
+		t.Fatalf("Escape left the session delete dialog open: %q", h.tt.Texts())
+	}
+	if hits := h.fake.deleteHits("/" + sessionID); hits != 0 {
+		t.Fatalf("dismissing the dialog deleted the session: %d", hits)
+	}
+
+	rightClickSidebarRow(t, h.tt, "Session Side quest")
+	if err := h.tt.ChooseMenuItem("Delete session"); err != nil {
+		t.Fatalf("request the session delete again: %v", err)
+	}
+	h.tt.Frame()
+	if !h.tt.HasText(title) {
 		t.Fatalf("the confirmation did not name the session: %q", h.tt.Texts())
 	}
 	if err := h.tt.Click("Delete"); err != nil {
@@ -148,6 +193,9 @@ func TestShellSidebarSessionMenuCopiesRenamesAndDeletes(t *testing.T) {
 	awaitPanel(t, h, func(_ *ui.Tester) bool {
 		return h.fake.deleteHits("/"+sessionID) == 1
 	}, "the session delete to reach the server")
+	if h.d.sessionDeleteOpen {
+		t.Errorf("the session delete dialog stayed open after the delete")
+	}
 }
 
 func TestShellSidebarFilterKeepsMatchingChildAncestry(t *testing.T) {
@@ -200,21 +248,97 @@ func TestShellSidebarOpensProjectFilesWithoutASession(t *testing.T) {
 	}
 }
 
-func TestShellSidebarNewSessionUsesTheCurrentProject(t *testing.T) {
+// TestShellNewSessionOpensADraftAndCreatesOnFirstMessage protects the draft
+// contract: New session creates nothing on the server and adds no row; the
+// first prompt creates the session, sends it, and titles the row with the
+// message excerpt until the generated title arrives.
+func TestShellNewSessionOpensADraftAndCreatesOnFirstMessage(t *testing.T) {
 	h := newDesktopHarness(t)
+	const draftSession = "ses_0192f3a1-7b1c-7d2e-8f3a-1234567890aa"
+	h.fake.setRoute(http.MethodPost, "/api/v1/sessions", http.StatusCreated, fmt.Sprintf(
+		`{"id":%q,"workspaceID":%q,"directory":"/repo","title":"","status":"idle","created":10,"updated":10}`,
+		draftSession, wireWorkspace))
+	h.fake.setSync(draftSession, fmt.Sprintf(`{
+	  "session": {"id":%q,"workspaceID":%q,"directory":"/repo","title":"","status":"idle","depth":0,"created":10,"updated":10},
+	  "watermark": 3,
+	  "messages": [{"id":"msg_0192f3a1-7b1c-7d2e-8f3a-1234567890ab","role":"user","text":"fix the failing test","status":"complete","created":10}],
+	  "inbox": [], "questions": [], "todos": [], "compactions": []
+	}`, draftSession, wireWorkspace))
 	h.tt.Frame()
+
 	before := h.fake.postHits("/sessions")
 	if err := h.tt.Click("New session"); err != nil {
-		t.Fatalf("start a session: %v", err)
+		t.Fatalf("open a draft: %v", err)
 	}
+	h.tt.Frame()
+	if got := h.fake.postHits("/sessions"); got != before {
+		t.Fatalf("New session created a server session before the first message: %d", got)
+	}
+	if h.d.draftWorkspace != wireWorkspace {
+		t.Errorf("draft workspace = %q, want %q", h.d.draftWorkspace, wireWorkspace)
+	}
+	if !h.tt.HasText("The session joins the list after you send the first message.") {
+		t.Fatalf("the draft view is missing its hint: %q", h.tt.Texts())
+	}
+
+	if err := h.tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the draft composer: %v", err)
+	}
+	h.tt.Type("fix the failing test")
+	h.tt.Key(0, ui.KeyEnter)
 	awaitPanel(t, h, func(_ *ui.Tester) bool {
 		return h.fake.postHits("/sessions") == before+1
-	}, "the new session request")
+	}, "the first prompt to create the session")
 	if body := h.fake.lastPost("/sessions"); !strings.Contains(body, `"workspaceID":"`+wireWorkspace+`"`) {
-		t.Errorf("the new session used the wrong project: %s", body)
+		t.Errorf("the created session used the wrong project: %s", body)
 	}
-	if h.d.sessionCreating {
-		t.Errorf("the new-session action stayed busy after the response")
+	if body := h.fake.lastPost("/prompt"); !strings.Contains(body, `"fix the failing test"`) {
+		t.Errorf("the first prompt did not reach the server: %s", body)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		_, ok := tt.Access("Session fix the failing test")
+		return ok
+	}, "the sidebar row's provisional title")
+	h.d.mu.Lock()
+	active := h.d.activeSessionID
+	h.d.mu.Unlock()
+	if active != draftSession {
+		t.Errorf("active session = %q, want the created session", active)
+	}
+	if h.d.draftWorkspace != "" {
+		t.Errorf("the draft stayed open after the first send: %q", h.d.draftWorkspace)
+	}
+}
+
+// TestShellDraftSurvivesAFailedCreate protects the failure path: a session
+// the create call never made leaves the draft's text and view intact.
+func TestShellDraftSurvivesAFailedCreate(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setRoute(http.MethodPost, "/api/v1/sessions", http.StatusInternalServerError,
+		`{"error":{"type":"api","code":"internal","message":"no","status":500}}`)
+	h.tt.Frame()
+	if err := h.tt.Click("New session"); err != nil {
+		t.Fatalf("open a draft: %v", err)
+	}
+	if err := h.tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the draft composer: %v", err)
+	}
+	h.tt.Type("keep this draft")
+	h.tt.Key(0, ui.KeyEnter)
+	awaitPanel(t, h, func(_ *ui.Tester) bool {
+		return !h.d.sessionCreating && h.d.sidebarError != ""
+	}, "the create failure")
+	if h.d.composer.draft != "keep this draft" {
+		t.Errorf("the failed send lost the draft: %q", h.d.composer.draft)
+	}
+	if h.d.draftWorkspace != wireWorkspace {
+		t.Errorf("the draft view closed on failure: %q", h.d.draftWorkspace)
+	}
+	h.d.mu.Lock()
+	active := h.d.activeSessionID
+	h.d.mu.Unlock()
+	if active != "" {
+		t.Errorf("a failed create left a session active: %q", active)
 	}
 }
 

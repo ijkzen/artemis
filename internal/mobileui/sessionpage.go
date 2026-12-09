@@ -3,7 +3,6 @@ package mobileui
 import (
 	"context"
 	"os"
-	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -18,8 +17,13 @@ import (
 // fork, export, move to worktree, revert, delete, copy IDs — plus the jobs
 // page it opens.
 
-// sessionPageView builds the open session's page.
+// sessionPageView builds the open session's page, or the workspace's draft
+// page when the top route has no session yet.
 func (m *Mobile) sessionPageView(c *ui.Context) {
+	if top, active := m.draftActive(); active && string(top.workspace) != "" {
+		m.draftPageView(c, top)
+		return
+	}
 	t := c.Theme()
 	ui.Column(c.Key("session-page")).Fill().Background(t.Background).Children(func() {
 		m.sessionHeader(c)
@@ -42,6 +46,38 @@ func (m *Mobile) sessionPageView(c *ui.Context) {
 	})
 }
 
+// draftPageView builds the new-session draft page: the workspace name, the
+// explanation that the session appears after the first message, and the
+// composer. It creates nothing on the server.
+func (m *Mobile) draftPageView(c *ui.Context, top route) {
+	t := c.Theme()
+	ui.Column(c.Key("draft-page")).Fill().Background(t.Background).Children(func() {
+		ui.Column(c.Key("session-header")).Padding(0, 12).Gap(2).
+			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).FillWidth().Children(func() {
+			ui.Row(c).Height(44).Gap(8).AlignItems(ui.Center).Children(func() {
+				if ui.Button(c, "").Label(msg(c, "common.back", nil)).Children(func() {
+					ui.Icon(c, icons.ArrowLeft)
+				}).Clicked() {
+					m.popRoute()
+				}
+				ui.Text(c, msg(c, "shell.newSession", nil)).Bold().Grow(1).SingleLine()
+			})
+			ui.Row(c).Height(18).Children(func() {
+				server, _, ok := m.activeServer()
+				name := ""
+				if ok {
+					name = m.workspaceName(c, server, top.workspace)
+				}
+				ui.Text(c, name).TextColor(t.TextMuted).FontSize(12)
+			})
+		})
+		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Padding(24, 16).Children(func() {
+			ui.Text(c, msg(c, "shell.draft.hint", nil)).TextColor(t.TextMuted).Justify(ui.Center)
+		})
+		m.composerView(c)
+	})
+}
+
 // sessionHeader is the page's header: back, title, status and model line,
 // the jobs entry, the details toggle, and the action menu button.
 func (m *Mobile) sessionHeader(c *ui.Context) {
@@ -50,7 +86,7 @@ func (m *Mobile) sessionHeader(c *ui.Context) {
 	model := ""
 	status := ""
 	if _, proj, ok := m.activeSession(); ok {
-		title = sessionTitle(c, &proj)
+		title = m.sessionTitle(c, &proj)
 		model = proj.Session.Model.Or("")
 		status = clientui.SessionStatusText(c, string(proj.Session.Status))
 	}
@@ -83,15 +119,6 @@ func (m *Mobile) sessionHeader(c *ui.Context) {
 		m.sessionActionMenu(c)
 		m.worktreeSheet(c)
 	})
-}
-
-// sessionTitle is a session's display title, or the untitled placeholder in
-// the user's language.
-func sessionTitle(c *ui.Context, proj *clientcore.SessionProjection) string {
-	if title := strings.TrimSpace(proj.Session.Title); title != "" {
-		return title
-	}
-	return msg(c, "shell.untitled", nil)
 }
 
 // toggleDetails opens or closes the details sheet on a phone and toggles the

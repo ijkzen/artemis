@@ -436,6 +436,28 @@ func TestCoreUnfocusedSessionsKeepSummariesOnly(t *testing.T) {
 	}
 }
 
+// TestCoreFocusedSyncAddsItsSummary protects a session a shell creates and
+// focuses before its session.created event is applied: the focused event path
+// has no summary case, so the sync read must insert the row.
+func TestCoreFocusedSyncAddsItsSummary(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	awaitCore(t, func() bool {
+		for _, summary := range server.Summaries() {
+			if summary.ID == protocol.ID(testSession) {
+				return true
+			}
+		}
+		return false
+	}, "the focused session's summary row")
+}
+
 // TestCoreFocusChangeDropsUnfocusedProjections proves focusing away from a
 // session drops its projection: memory goes with the focus, and the summary
 // stays.
