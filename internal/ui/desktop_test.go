@@ -215,6 +215,160 @@ func TestShellLayout(t *testing.T) {
 	}
 }
 
+// macTrafficLights is the room MyGo reports for the macOS window controls
+// under desktopWindowChrome: three 14 DIP buttons starting at x=16 and
+// centered on the header band.
+func macTrafficLights() ui.TitleBar {
+	return ui.TitleBar{Height: headerHeight, Left: 70, Bottom: 35}
+}
+
+// With the macOS title bar hidden, the shell owns the window's top edge: the
+// sidebar runs to it, the traffic lights keep a band above the first row,
+// and the content header takes the system title bar's place. In full screen
+// TitleBar reports nothing, and the band goes.
+func TestShellOwnsTheHiddenTitleBar(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.tt.SetTitleBar(macTrafficLights())
+
+	sidebar, ok := h.tt.Access("Sessions sidebar")
+	if !ok || sidebar.Bounds.Y != 0 {
+		t.Errorf("the sidebar does not run to the window's top edge: %+v (found %v)", sidebar.Bounds, ok)
+	}
+	row, ok := h.tt.Find("New session")
+	if !ok {
+		t.Fatalf("the new-session row is missing: %q", h.tt.Texts())
+	}
+	if row.Y < macTrafficLights().Bottom {
+		t.Errorf("the first sidebar row starts at %v, inside the traffic lights' %v band", row.Y, macTrafficLights().Bottom)
+	}
+	review, ok := h.tt.Find("Review changes")
+	if !ok {
+		t.Fatalf("the header's review action is missing: %q", h.tt.Texts())
+	}
+	if review.Y+review.H > headerHeight {
+		t.Errorf("the header's action ends at %v, below the %v header band", review.Y+review.H, headerHeight)
+	}
+
+	// Full screen hides the lights, and the view closes their band.
+	h.tt.SetTitleBar(ui.TitleBar{})
+	full, ok := h.tt.Find("New session")
+	if !ok {
+		t.Fatalf("the new-session row is missing in full screen")
+	}
+	if full.Y >= row.Y {
+		t.Errorf("the traffic lights' band stayed without them: %v, was %v", full.Y, row.Y)
+	}
+}
+
+// The sidebar action sits beside the macOS traffic lights and keeps that
+// spot when the sidebar closes, so the same press reopens it. Closing eases
+// the sidebar's width to nothing instead of snapping.
+func TestSidebarToggleCollapsesAndExpands(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.tt.SetTitleBar(macTrafficLights())
+
+	toggle, ok := h.tt.Access("Collapse sidebar")
+	if !ok {
+		t.Fatalf("the sidebar action is missing: %q", h.tt.Texts())
+	}
+	wantX := macTrafficLights().Left + 8
+	wantY := float32(headerHeight-sidebarToggleSize) / 2
+	if toggle.Bounds.X != wantX || toggle.Bounds.Y != wantY {
+		t.Errorf("the sidebar action is at %+v, want beside the traffic lights at %v,%v", toggle.Bounds, wantX, wantY)
+	}
+
+	if err := h.tt.Click("Collapse sidebar"); err != nil {
+		t.Fatalf("collapse the sidebar: %v", err)
+	}
+	// Halfway through, the sidebar is narrower than it was and not gone:
+	// the width eases instead of snapping.
+	h.tt.Advance(sidebarAnimation / 2)
+	mid, ok := h.tt.Access("Sessions sidebar")
+	if !ok {
+		t.Fatalf("the sidebar vanished before the animation finished")
+	}
+	if mid.Bounds.W <= 0 || mid.Bounds.W >= sidebarWidth {
+		t.Errorf("the sidebar width %v is not between 0 and %d halfway through", mid.Bounds.W, sidebarWidth)
+	}
+
+	h.tt.Advance(sidebarAnimation)
+	h.tt.Frame()
+	if _, ok := h.tt.Access("Sessions sidebar"); ok {
+		t.Errorf("the sidebar is still there after collapsing")
+	}
+	open, ok := h.tt.Access("Expand sidebar")
+	if !ok {
+		t.Fatalf("the expansion action is missing: %q", h.tt.Texts())
+	}
+	if open.Bounds.X != toggle.Bounds.X || open.Bounds.Y != toggle.Bounds.Y {
+		t.Errorf("the sidebar action moved from %+v to %+v", toggle.Bounds, open.Bounds)
+	}
+	title, ok := h.tt.Find("Wire test")
+	if !ok {
+		t.Fatalf("the session title is missing: %q", h.tt.Texts())
+	}
+	if title.X < open.Bounds.X+open.Bounds.W+8 {
+		t.Errorf("the session title starts at %v, under the sidebar action ending at %v", title.X, open.Bounds.X+open.Bounds.W)
+	}
+
+	if err := h.tt.Click("Expand sidebar"); err != nil {
+		t.Fatalf("expand the sidebar: %v", err)
+	}
+	h.tt.Advance(sidebarAnimation)
+	h.tt.Frame()
+	sidebar, ok := h.tt.Access("Sessions sidebar")
+	if !ok || int(sidebar.Bounds.W) != sidebarWidth {
+		t.Fatalf("the sidebar did not come back: %+v (found %v)", sidebar.Bounds, ok)
+	}
+}
+
+// Reduced motion closes and opens the sidebar at once, as DESIGN MOT-03
+// asks.
+func TestSidebarToggleHonorsReducedMotion(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.tt.SetTitleBar(macTrafficLights())
+	h.tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+
+	if err := h.tt.Click("Collapse sidebar"); err != nil {
+		t.Fatalf("collapse the sidebar: %v", err)
+	}
+	h.tt.Frame()
+	if _, ok := h.tt.Access("Sessions sidebar"); ok {
+		t.Errorf("reduced motion should close the sidebar at once")
+	}
+	if err := h.tt.Click("Expand sidebar"); err != nil {
+		t.Fatalf("expand the sidebar: %v", err)
+	}
+	h.tt.Frame()
+	sidebar, ok := h.tt.Access("Sessions sidebar")
+	if !ok || int(sidebar.Bounds.W) != sidebarWidth {
+		t.Errorf("reduced motion should open the sidebar at once: %+v (found %v)", sidebar.Bounds, ok)
+	}
+}
+
+// A window with its system title bar has no top-left band: the sidebar
+// action leads the header's row instead, and stays reachable when the
+// sidebar closes.
+func TestSidebarToggleLeadsTheHeaderWithoutTheHiddenTitleBar(t *testing.T) {
+	h := newDesktopHarness(t)
+	toggle, ok := h.tt.Access("Collapse sidebar")
+	if !ok {
+		t.Fatalf("the sidebar action is missing: %q", h.tt.Texts())
+	}
+	if toggle.Bounds.X < sidebarWidth {
+		t.Errorf("the sidebar action is at %v, inside the sidebar instead of the header", toggle.Bounds)
+	}
+	if err := h.tt.Click("Collapse sidebar"); err != nil {
+		t.Fatalf("collapse the sidebar: %v", err)
+	}
+	h.tt.Advance(sidebarAnimation)
+	h.tt.Frame()
+	open, ok := h.tt.Access("Expand sidebar")
+	if !ok || open.Bounds.X != 18 {
+		t.Errorf("the expansion action is at %v (found %v), want the header's 18 inset", open.Bounds, ok)
+	}
+}
+
 func TestShellWithoutASessionGuidesToANewSession(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.d.mu.Lock()

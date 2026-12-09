@@ -30,6 +30,8 @@ var (
 	Settings = mustIcon("settings.svg")
 	// PanelRight toggles the right context panel.
 	PanelRight = mustIcon("panel-right.svg")
+	// PanelLeft toggles the sidebar.
+	PanelLeft = mustIcon("panel-left.svg")
 	// Terminal opens the terminal drawer.
 	Terminal = mustIcon("terminal.svg")
 	// Bell is pending asks: approvals and questions.

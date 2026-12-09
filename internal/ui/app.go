@@ -3,10 +3,31 @@ package ui
 import (
 	"context"
 	"log"
+	"runtime"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
+
+// trafficLightDiameter is the macOS window controls' own height, used to
+// place the close button's top-left corner (TrafficLightPosition) so the
+// group centers on the shell's header band and reads as part of it.
+const trafficLightDiameter = 14
+
+// desktopWindowChrome returns the desktop window's title bar options. macOS
+// hides the system title bar so the header and the sidebar run to the top
+// edge, with the traffic lights floating over the sidebar's top band;
+// Windows and Linux keep their system title bars, whose window buttons the
+// header's actions would otherwise sit under.
+func desktopWindowChrome() (mygo.TitleBarStyle, *mygo.Point) {
+	if runtime.GOOS != "darwin" {
+		return mygo.TitleBarDefault, nil
+	}
+	return mygo.TitleBarHidden, &mygo.Point{
+		X: 16,
+		Y: (headerHeight - trafficLightDiameter) / 2,
+	}
+}
 
 // Run runs the desktop app: the single-instance lock, the main window, the
 // tray, and the lifecycle. It returns when the app quits.
@@ -60,14 +81,17 @@ func (d *Desktop) startApp() {
 	d.subscribe()
 	d.wireComposerSources()
 	d.watchAttention()
+	titleBarStyle, trafficLights := desktopWindowChrome()
 	d.win = mygo.NewWindow(mygo.WindowOptions{
-		Title:     "Artemis",
-		Width:     1280,
-		Height:    820,
-		MinWidth:  960,
-		MinHeight: 620,
-		StateKey:  "artemis-main",
-		Content:   ui.View(d.view),
+		Title:                "Artemis",
+		Width:                1280,
+		Height:               820,
+		MinWidth:             960,
+		MinHeight:            620,
+		StateKey:             "artemis-main",
+		TitleBarStyle:        titleBarStyle,
+		TrafficLightPosition: trafficLights,
+		Content:              ui.View(d.view),
 	})
 	// Closing hides to tray; quitting is the tray and menu's job.
 	d.win.OnClose(func(e *mygo.CloseEvent) {
@@ -122,6 +146,10 @@ func (d *Desktop) applyMenu() {
 			}},
 		}},
 		{Label: "View", Submenu: []*mygo.MenuItem{
+			{Label: "Toggle Sidebar", Accelerator: "CmdOrCtrl+Shift+B", Click: func(*mygo.MenuItem, *mygo.Window) {
+				d.toggleSidebar()
+				d.onMain(func() {})
+			}},
 			{Label: "Toggle Context Panel", Accelerator: "CmdOrCtrl+Shift+E", Click: func(*mygo.MenuItem, *mygo.Window) {
 				d.mu.Lock()
 				d.rightOpen = !d.rightOpen

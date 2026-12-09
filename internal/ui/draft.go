@@ -139,7 +139,7 @@ func (d *Desktop) draftBody(c *ui.Context) {
 
 // draftHeader is the content header of a draft: the new session's title and
 // project, without session-only actions.
-func (d *Desktop) draftHeader(c *ui.Context) {
+func (d *Desktop) draftHeader(c *ui.Context, sidebarWidth float32) {
 	t := c.Theme()
 	workspace := d.draftWorkspace
 	server, _, ok := d.activeServer()
@@ -151,9 +151,15 @@ func (d *Desktop) draftHeader(c *ui.Context) {
 			}
 		}
 	}
-	ui.Row(c.Key("header")).Height(56).Padding(0, 18).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
+	ui.Row(c.Key("header")).Height(headerHeight).Padding(0, 18).
+		PaddingLeft(headerLeading(c, sidebarWidth)).Gap(10).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).DragWindow().
 		Children(func() {
+			// Without a macOS title bar there are no traffic lights to put
+			// the sidebar action beside: it leads the header instead.
+			if c.TitleBar().Height == 0 {
+				d.sidebarHeaderToggle(c)
+			}
 			ui.Column(c).Gap(1).Children(func() {
 				ui.Text(c, msg(c, "shell.newSession", nil)).Bold()
 				if workspace != "" {

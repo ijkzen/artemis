@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -18,6 +19,18 @@ const (
 	sidebarWidth    = 264
 	rightPanelWidth = 340
 	terminalHeight  = 240
+	// sidebarBorderWidth is the hairline between the sidebar and the
+	// content; the outer sidebar box includes it.
+	sidebarBorderWidth = 1
+	// headerHeight is the content header's band, which the macOS traffic
+	// lights center on when the system title bar is hidden.
+	headerHeight = 56
+	// sidebarToggleSize is the sidebar action's hit box, the shared quiet
+	// action's 28 DIPs, centered on the header band.
+	sidebarToggleSize = 28
+	// sidebarAnimation is the sidebar's collapse and expand motion: DESIGN's
+	// 150–200 ms band, ease-out.
+	sidebarAnimation = 180 * time.Millisecond
 	// confirmDialogWidth is the width of the sidebar's delete confirmation:
 	// wide enough to name the object, narrow enough to stay a dialog.
 	confirmDialogWidth = 420
@@ -36,10 +49,29 @@ func (d *Desktop) view(c *ui.Context) {
 	d.syncPanel()
 	d.syncDrawer()
 	t := c.Theme()
-	ui.Row(c).Fill().Background(t.Background).Children(func() {
-		d.sidebar(c)
+	d.mu.Lock()
+	sidebarOpen := d.sidebarOpen
+	d.mu.Unlock()
+	sidebarTarget := float32(0)
+	if sidebarOpen {
+		sidebarTarget = sidebarWidth
+	}
+	shell := ui.Row(c.Key("shell")).Fill().Background(t.Background)
+	sidebarNow := shell.Animate("sidebar-width", sidebarTarget, sidebarAnimation)
+	shell.Children(func() {
+		// A hidden title bar leaves the traffic lights over the window's
+		// top-left corner, where no flow child can hold the sidebar action
+		// without moving with the content: it floats there on its own. It
+		// is built first so Tab reaches it before the content, and painted
+		// over the flow by its z-index.
+		if c.TitleBar().Height > 0 {
+			d.sidebarToggle(c)
+		}
+		if sidebarNow > 0 {
+			d.sidebar(c, sidebarNow)
+		}
 		ui.Column(c).Grow(1).FillHeight().Children(func() {
-			d.header(c)
+			d.header(c, sidebarNow)
 			ui.Row(c).Grow(1).Children(func() {
 				ui.Column(c).Grow(1).FillHeight().Children(func() {
 					if _, _, ok := d.activeSession(); !ok {
@@ -440,32 +472,109 @@ func stateDotColor(t *ui.Theme, state clientkit.State) ui.Color {
 	return t.TextMuted
 }
 
+// headerLeading is the header's left padding: while the sidebar is too
+// narrow to hold the traffic lights and the sidebar action, the title keeps
+// their room. A window with its system title bar shows neither, and keeps
+// the design's 18.
+func headerLeading(c *ui.Context, sidebarWidth float32) float32 {
+	bar := c.TitleBar()
+	if bar.Height == 0 {
+		return 18
+	}
+	leadingEnd := bar.Left + 8 + sidebarToggleSize + 12
+	if gap := leadingEnd - sidebarWidth; gap > 18 {
+		return gap
+	}
+	return 18
+}
+
+// sidebarToggle floats the sidebar action beside the macOS traffic lights,
+// where the hidden title bar keeps the window's controls. It stays at the
+// same spot as the sidebar closes, so the action that closed it reopens it.
+func (d *Desktop) sidebarToggle(c *ui.Context) {
+	bar := c.TitleBar()
+	x := bar.Left + 8
+	if x < 12 {
+		x = 12 // full screen: no traffic lights to sit beside
+	}
+	label := d.sidebarToggleLabel(c)
+	toggle := clientui.QuietIcon(c, "sidebar-toggle", label, label, icons.PanelLeft)
+	toggle.Absolute().Top((headerHeight - sidebarToggleSize) / 2).Left(x).ZIndex(10)
+	if toggle.Clicked() {
+		d.toggleSidebar()
+	}
+}
+
+// sidebarHeaderToggle is the sidebar action in the header's leading edge on
+// platforms whose system title bar leaves no top-left band for one.
+func (d *Desktop) sidebarHeaderToggle(c *ui.Context) {
+	label := d.sidebarToggleLabel(c)
+	if clientui.QuietIcon(c, "sidebar-toggle", label, label, icons.PanelLeft).Clicked() {
+		d.toggleSidebar()
+	}
+}
+
+// sidebarToggleLabel names the action and its tooltip: it collapses the
+// open sidebar, and expands the closed one.
+func (d *Desktop) sidebarToggleLabel(c *ui.Context) string {
+	d.mu.Lock()
+	open := d.sidebarOpen
+	d.mu.Unlock()
+	if open {
+		return msg(c, "shell.collapseSidebar", nil)
+	}
+	return msg(c, "shell.expandSidebar", nil)
+}
+
+// toggleSidebar closes or opens the sidebar; the view animates the width.
+func (d *Desktop) toggleSidebar() {
+	d.mu.Lock()
+	d.sidebarOpen = !d.sidebarOpen
+	d.mu.Unlock()
+}
+
 // sidebar follows ZCode's default project view: one new-session action, an
 // on-demand filter, collapsible projects, and a compact server footer.
-func (d *Desktop) sidebar(c *ui.Context) {
+func (d *Desktop) sidebar(c *ui.Context, width float32) {
 	ui.Themed(c, clientui.SidebarTheme(c.Theme())).FillHeight().Children(func() {
 		t := c.Theme()
-		ui.Column(c.Key("sidebar")).Width(sidebarWidth).FillHeight().
+		bar := c.TitleBar()
+		ui.Column(c.Key("sidebar")).Width(width).FillHeight().Clip().
 			Label(msg(c, "shell.sidebar.label", nil)).Background(t.Background).
-			BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
+			BorderWidth(0, sidebarBorderWidth, 0, 0).BorderColor(t.Border).
 			Children(func() {
-				server, _, ok := d.activeServer()
-				d.sidebarPrimary(c, ok)
-				d.sidebarListHeader(c)
-				ui.Scroll(c.Key("session-list")).Grow(1).Children(func() {
-					ui.Column(c).Gap(12).Padding(0, 0, 12, 0).Children(func() {
-						if !ok {
-							ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted).
-								FontSize(12).Padding(0, 16)
-							return
-						}
-						workspaces := server.Workspaces()
-						rows := d.sidebarSessions(server.Summaries())
-						d.projectsSection(c, server, workspaces, rows)
+				// The content keeps its full width while the shell animates
+				// the sidebar's width: rows clip at the moving edge instead
+				// of reflowing into narrow columns. The border is part of
+				// the outer box, so the inside keeps its pre-animation
+				// width and the shared 8 lane stays 9 from the edge.
+				ui.Column(c).Width(sidebarWidth - sidebarBorderWidth).FillHeight().Children(func() {
+					server, _, ok := d.activeServer()
+					// A hidden title bar leaves the traffic lights over the
+					// sidebar's top edge. A band as tall as the content header
+					// keeps the first row and the sidebar action clear of
+					// them, and dragging it moves the window as the system's
+					// bar would; in full screen no band is needed.
+					if bar.Height > 0 {
+						ui.Row(c).Height(headerHeight).FillWidth().DragWindow()
+					}
+					d.sidebarPrimary(c, ok)
+					d.sidebarListHeader(c)
+					ui.Scroll(c.Key("session-list")).Grow(1).Children(func() {
+						ui.Column(c).Gap(12).Padding(0, 0, 12, 0).Children(func() {
+							if !ok {
+								ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted).
+									FontSize(12).Padding(0, 16)
+								return
+							}
+							workspaces := server.Workspaces()
+							rows := d.sidebarSessions(server.Summaries())
+							d.projectsSection(c, server, workspaces, rows)
+						})
 					})
+					d.sidebarFeedback(c)
+					d.sidebarFooter(c)
 				})
-				d.sidebarFeedback(c)
-				d.sidebarFooter(c)
 			})
 	})
 }
@@ -1320,9 +1429,9 @@ func (d *Desktop) sessionEmptyState(c *ui.Context) {
 
 // header is the content header: workspace and session context, live state,
 // review, terminal, and context-panel actions.
-func (d *Desktop) header(c *ui.Context) {
+func (d *Desktop) header(c *ui.Context, sidebarWidth float32) {
 	if d.draftWorkspace != "" {
-		d.draftHeader(c)
+		d.draftHeader(c, sidebarWidth)
 		return
 	}
 	t := c.Theme()
@@ -1343,9 +1452,15 @@ func (d *Desktop) header(c *ui.Context) {
 			status = msg(c, "shell.status.running", nil)
 		}
 	}
-	ui.Row(c.Key("header")).Height(56).Padding(0, 18).Gap(10).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
+	ui.Row(c.Key("header")).Height(headerHeight).Padding(0, 18).PaddingLeft(headerLeading(c, sidebarWidth)).
+		Gap(10).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).DragWindow().
 		Children(func() {
+			// Without a macOS title bar there are no traffic lights to put
+			// the sidebar action beside: it leads the header instead.
+			if c.TitleBar().Height == 0 {
+				d.sidebarHeaderToggle(c)
+			}
 			ui.Column(c).Gap(1).Children(func() {
 				ui.Text(c, title).Bold()
 				if workspace != "" {

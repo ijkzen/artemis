@@ -5,6 +5,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,12 @@ func TestSnapshotReview(t *testing.T) {
 		t.Fatalf("the fixture sessions never rendered: %q", h.tt.Texts())
 	}
 	h.tt.SetSize(1200, 800)
+	// macOS hides the system title bar: the traffic lights float over the
+	// sidebar's top band. The headless tester draws the band, not the
+	// system's lights.
+	if runtime.GOOS == "darwin" {
+		h.tt.SetTitleBar(macTrafficLights())
+	}
 	h.tt.Frame()
 
 	write := func(name string, tt *ui.Tester) {
@@ -88,6 +95,25 @@ func TestSnapshotReview(t *testing.T) {
 	h.tt.SetDark(true)
 	h.tt.Frame()
 	write("shell-dark.png", h.tt)
+
+	// The sidebar closed: the action keeps the window's top-left corner and
+	// the header takes the width back.
+	h.tt.SetDark(false)
+	h.tt.Frame()
+	if err := h.tt.Click("Collapse sidebar"); err != nil {
+		t.Fatalf("collapse the sidebar for the review images: %v", err)
+	}
+	h.tt.Advance(sidebarAnimation)
+	h.tt.Frame()
+	write("shell-sidebar-closed-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	write("shell-sidebar-closed-dark.png", h.tt)
+	if err := h.tt.Click("Expand sidebar"); err != nil {
+		t.Fatalf("expand the sidebar for the review images: %v", err)
+	}
+	h.tt.Advance(sidebarAnimation)
+	h.tt.Frame()
 
 	rightClickSidebarRow(t, h.tt, "Project repo")
 	write("project-menu-dark.png", h.tt)
@@ -160,7 +186,7 @@ func TestSnapshotReview(t *testing.T) {
 		for _, dark := range []bool{false, true} {
 			tt := ui.NewTester(func(c *ui.Context) {
 				c.SetTheme(h.d.themeFor(c))
-				h.d.sidebar(c)
+				h.d.sidebar(c, sidebarWidth)
 			}, width, 800)
 			tt.SetDark(dark)
 			tt.Frame()
@@ -170,7 +196,7 @@ func TestSnapshotReview(t *testing.T) {
 	}
 	tt := ui.NewTester(func(c *ui.Context) {
 		c.SetTheme(h.d.themeFor(c))
-		h.d.sidebar(c)
+		h.d.sidebar(c, sidebarWidth)
 	}, 320, 800)
 	tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
 	tt.Frame()

@@ -223,6 +223,8 @@
   "shell.rail.server": "Server {name}",
   "shell.rail.settings": "Settings",
   "shell.sidebar.label": "Sessions sidebar",
+  "shell.collapseSidebar": "Collapse sidebar",
+  "shell.expandSidebar": "Expand sidebar",
   "shell.addProject": "Add project",
   "shell.searchSessions": "Search sessions",
   "shell.filterSessions": "Filter sessions",

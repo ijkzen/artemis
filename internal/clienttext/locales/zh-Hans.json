@@ -223,6 +223,8 @@
   "shell.rail.server": "服务器 {name}",
   "shell.rail.settings": "设置",
   "shell.sidebar.label": "会话侧栏",
+  "shell.collapseSidebar": "收起侧栏",
+  "shell.expandSidebar": "展开侧栏",
   "shell.addProject": "添加项目",
   "shell.searchSessions": "搜索会话",
   "shell.filterSessions": "筛选会话",

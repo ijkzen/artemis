@@ -106,6 +106,7 @@ type Desktop struct {
 	mu              sync.Mutex
 	filter          string
 	filterOpen      bool
+	sidebarOpen     bool
 	rightOpen       bool
 	rightTab        int
 	terminalOpen    bool
@@ -339,6 +340,7 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 		cfg:                     cfg,
 		transcript:              newTranscript(),
 		composer:                newComposer(),
+		sidebarOpen:             true,
 		rightOpen:               true,
 		workspaceFolderSelected: -1,
 		settingsFolderSelected:  -1,
