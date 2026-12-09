@@ -38,6 +38,14 @@ var (
 	ArrowDown = mustIcon("arrow-down.svg")
 	// ArrowLeft is the back action.
 	ArrowLeft = mustIcon("arrow-left.svg")
+	// Folder is a collapsed project.
+	Folder = mustIcon("folder.svg")
+	// FolderOpen is an expanded project.
+	FolderOpen = mustIcon("folder-open.svg")
+	// ChevronRight is a collapsed section.
+	ChevronRight = mustIcon("chevron-right.svg")
+	// ChevronDown is an expanded section.
+	ChevronDown = mustIcon("chevron-down.svg")
 	// Close is a dismiss action.
 	Close = mustIcon("x.svg")
 	// Server is a registry server.
@@ -52,6 +60,10 @@ var (
 	GitBranch = mustIcon("git-branch.svg")
 	// File is the workspace file tree.
 	File = mustIcon("file.svg")
+	// MessageCirclePlus starts a session.
+	MessageCirclePlus = mustIcon("message-circle-plus.svg")
+	// Ellipsis opens a row's actions.
+	Ellipsis = mustIcon("ellipsis.svg")
 )
 
 // mustIcon parses one embedded Lucide file; a broken icon is a build bug.
@@ -91,6 +103,14 @@ func Get(name string) (*ui.SVG, bool) {
 		return ArrowDown, true
 	case "arrow-left":
 		return ArrowLeft, true
+	case "folder":
+		return Folder, true
+	case "folder-open":
+		return FolderOpen, true
+	case "chevron-right":
+		return ChevronRight, true
+	case "chevron-down":
+		return ChevronDown, true
 	case "x":
 		return Close, true
 	case "server":
@@ -105,6 +125,10 @@ func Get(name string) (*ui.SVG, bool) {
 		return GitBranch, true
 	case "file":
 		return File, true
+	case "message-circle-plus":
+		return MessageCirclePlus, true
+	case "ellipsis":
+		return Ellipsis, true
 	}
 	return nil, false
 }

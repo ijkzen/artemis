@@ -283,9 +283,15 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		f.posts[pathSuffixOf(r.URL.Path)] = append(f.posts[pathSuffixOf(r.URL.Path)], string(data))
+		if r.Method == http.MethodDelete {
+			f.deletes[pathSuffixOf(r.URL.Path)]++
+		}
 		f.mu.Unlock()
 	}
-	if answer, ok := f.routes[r.Method+" "+r.URL.Path]; ok {
+	f.mu.Lock()
+	answer, routed := f.routes[r.Method+" "+r.URL.Path]
+	f.mu.Unlock()
+	if routed {
 		writeRawJSON(w, answer.status, answer.body)
 		return
 	}
@@ -415,9 +421,6 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeRawJSON(w, http.StatusOK, body)
 	case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/revert"):
-		f.mu.Lock()
-		f.deletes[pathSuffixOf(r.URL.Path)]++
-		f.mu.Unlock()
 		writeRawJSON(w, http.StatusNoContent, "")
 	case strings.HasSuffix(r.URL.Path, "/revert/commit"):
 		writeRawJSON(w, http.StatusNoContent, "")

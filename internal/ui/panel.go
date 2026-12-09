@@ -77,9 +77,10 @@ type panelFiles struct {
 	viewer    *fileViewer
 }
 
-// syncPanel keeps the panel's state in step with the open session's
-// workspace: a workspace change drops the tree and the viewer, and the
-// visible Files tab's root fetch starts once per workspace.
+// syncPanel keeps the panel's state in step with its selected workspace:
+// normally the open session's, or the project chosen in the sidebar. A
+// workspace change drops the tree and the viewer, and the visible Files tab's
+// root fetch starts once per workspace.
 func (d *Desktop) syncPanel() {
 	_, proj, ok := d.activeSession()
 	workspace := ""
@@ -87,6 +88,9 @@ func (d *Desktop) syncPanel() {
 		workspace = string(proj.Session.WorkspaceID)
 	}
 	d.mu.Lock()
+	if d.panelWorkspace != "" {
+		workspace = d.panelWorkspace
+	}
 	if d.filesPanel != nil && d.filesPanel.workspace == workspace {
 		d.mu.Unlock()
 		return
@@ -96,7 +100,7 @@ func (d *Desktop) syncPanel() {
 		dirs:      map[string]*dirNode{},
 		open:      map[string]bool{},
 	}
-	fetch := ok && d.rightOpen && d.rightTab == 0 && workspace != ""
+	fetch := d.rightOpen && d.rightTab == 0 && workspace != ""
 	d.mu.Unlock()
 	if fetch {
 		d.fetchDir(workspace, "", "")
@@ -363,8 +367,8 @@ func (d *Desktop) dirRows(c *ui.Context, tree map[string]dirSnapshot, path strin
 			if node.open[childPath] {
 				label = strings.Replace(label, "▸", "▾", 1)
 			}
-				if ui.Button(c.Key("dir-"+childPath), label).Justify(ui.Start).Height(24).
-					Grow(1).Label(msg(c, "panel.openDir", map[string]any{"path": childPath})).Clicked() {
+			if ui.Button(c.Key("dir-"+childPath), label).Justify(ui.Start).Height(24).
+				Grow(1).Label(msg(c, "panel.openDir", map[string]any{"path": childPath})).Clicked() {
 				d.toggleDir(childPath)
 			}
 			if node.open[childPath] {
@@ -383,8 +387,8 @@ func (d *Desktop) dirRows(c *ui.Context, tree map[string]dirSnapshot, path strin
 				viewerPath = d.filesPanel.viewer.path
 			}
 			d.mu.Unlock()
-				button := ui.Button(c.Key("file-"+childPath), label).Justify(ui.Start).
-					Height(24).Grow(1).Label(msg(c, "panel.openFile", map[string]any{"path": childPath}))
+			button := ui.Button(c.Key("file-"+childPath), label).Justify(ui.Start).
+				Height(24).Grow(1).Label(msg(c, "panel.openFile", map[string]any{"path": childPath}))
 			if viewerPath == childPath {
 				button.Background(t.SurfacePressed)
 			}
@@ -687,5 +691,17 @@ func (d *Desktop) groupedDiff(c *ui.Context, diff string) {
 func (d *Desktop) clearPanel() {
 	d.mu.Lock()
 	d.filesPanel = nil
+	d.panelWorkspace = ""
+	d.mu.Unlock()
+}
+
+func (d *Desktop) showWorkspaceFiles(workspace string) {
+	if workspace == "" {
+		return
+	}
+	d.mu.Lock()
+	d.panelWorkspace = workspace
+	d.rightOpen = true
+	d.rightTab = 0
 	d.mu.Unlock()
 }

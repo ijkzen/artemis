@@ -105,6 +105,7 @@ type Desktop struct {
 	// the lifecycle calls come from hooks and goroutines, so mu guards it.
 	mu              sync.Mutex
 	filter          string
+	filterOpen      bool
 	rightOpen       bool
 	rightTab        int
 	terminalOpen    bool
@@ -131,9 +132,11 @@ type Desktop struct {
 
 	// The right panel's Files tab state, and the revert banner's in-flight
 	// mark: one tree per workspace, dropped on a session or server change.
+	// panelWorkspace lets the project sidebar open files without a session.
 	// The tree's own nodes are UI-thread state; mu guards the pointer swap.
-	filesPanel *panelFiles
-	revertBusy bool
+	filesPanel     *panelFiles
+	panelWorkspace string
+	revertBusy     bool
 
 	// The terminal drawer's attached sessions, one list fetch per
 	// workspace, and a create in flight. The sessions' widgets are
@@ -146,6 +149,25 @@ type Desktop struct {
 	// in rows of the open session's projection. The view builds and the
 	// pages load on the UI thread alone.
 	paging transcriptPaging
+
+	// The sidebar's row state, UI-thread only: collapsed projects, stable
+	// per-row menu state, inline editors, pending deletes and action feedback.
+	wsCollapsed        map[string]bool
+	wsMenuOpen         map[string]*bool
+	wsRename           string
+	wsRenameDraft      string
+	wsDelete           string
+	sessionMenuOpen    map[string]*bool
+	sessionRename      string
+	sessionRenameDraft string
+	sessionDelete      string
+	wsLimit            map[string]int
+	projectsCollapsed  bool
+	sessionCreating    bool
+	serverMenuOpen     bool
+	sidebarError       string
+	sidebarNotice      string
+	sidebarNoticeSeq   uint64
 
 	// agents and models are the composer sources' data: the built-in
 	// profiles and the server's merged catalog, fetched once the
@@ -1134,24 +1156,53 @@ func (d *Desktop) applyAgent(agent string) {
 // createSession opens a session in a workspace and focuses it.
 func (d *Desktop) createSession(workspace string) {
 	server, serverID, ok := d.activeServer()
-	if !ok {
+	if !ok || workspace == "" || d.sessionCreating {
 		return
 	}
+	d.sessionCreating = true
+	d.sidebarError = ""
+	d.sidebarNotice = ""
 	go func() {
 		session, err := server.Connection().CreateSession(context.Background(),
 			clientcore.CreateSessionIn(clientcore.ParseID(workspace), ""))
-		if err != nil {
-			return
-		}
 		d.onMain(func() {
+			d.sessionCreating = false
+			if err != nil {
+				d.sidebarError = msgNow("sidebar.createSessionFailed", map[string]any{"error": err.Error()})
+				return
+			}
 			d.mu.Lock()
 			d.activeServerID = serverID
 			d.activeSessionID = string(session.ID)
 			d.mu.Unlock()
+			d.filter = ""
+			d.filterOpen = false
+			d.projectsCollapsed = false
+			if d.wsCollapsed == nil {
+				d.wsCollapsed = map[string]bool{}
+			}
+			d.wsCollapsed[workspace] = false
 			_ = server.SetFocus(clientcore.IDs(session.ID))
 			d.saveNavigation()
 		})
 	}()
+}
+
+func (d *Desktop) createDefaultSession() {
+	server, _, ok := d.activeServer()
+	if !ok {
+		return
+	}
+	if _, proj, open := d.activeSession(); open {
+		d.createSession(string(proj.Session.WorkspaceID))
+		return
+	}
+	workspaces := server.Workspaces()
+	if len(workspaces) == 0 {
+		d.quickAddWorkspace()
+		return
+	}
+	d.createSession(string(workspaces[0].ID))
 }
 
 // selectSession focuses one session: the connection syncs it and the

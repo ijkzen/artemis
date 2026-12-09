@@ -65,7 +65,7 @@ vet:
 lint: vet
 	$(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run $(PACKAGES)
 
-# test-i18n is the UI text guard (docs/design/ui-ux-spec.md §10.4): every
+# test-i18n is the UI text guard (DESIGN.md §10.4): every
 # user-visible literal in the desktop and mobile shells must go through the
 # shared catalog, every msg key must exist, and the locales must stay in
 # sync. It runs inside test as well; it is its own target so a UI change can
@@ -121,15 +121,17 @@ app: snapshot-check
 # binary under a shell. Rebuilds the bundle first, and quits a running copy:
 # `open` would otherwise focus the old instance and show stale code.
 APP_PROCESS := [A]rtemis.app/Contents/MacOS/artemis
+SERVER_PROCESS := [A]rtemis.app/Contents/Resources/artemisd
 
 run: app
-	-@osascript -e 'tell application "Artemis" to quit' >/dev/null 2>&1
+	@osascript -e 'tell application "Artemis" to quit' >/dev/null 2>&1 || true
 	@pkill -f "$(APP_PROCESS)" 2>/dev/null || true
 	@for i in 1 2 3 4 5 6 7 8 9 10; do \
 		pgrep -f "$(APP_PROCESS)" >/dev/null || break; \
 		sleep 0.5; \
 	done
 	@pkill -9 -f "$(APP_PROCESS)" 2>/dev/null || true
+	@pkill -f "$(SERVER_PROCESS)" 2>/dev/null || true
 	@open "$(APP_DIR)/Artemis.app"
 
 vulncheck:

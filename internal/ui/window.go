@@ -1,28 +1,28 @@
 package ui
 
 import (
+	"context"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/ui/icons"
 )
 
-// The one-window layout's documented widths: a server rail of 56–64 DIP, a
-// sidebar of 240–340, and a right context panel of 280–560. The shell picks
-// one value inside each band.
+// The one-window layout's documented widths: a sidebar of 240–340 and a
+// right context panel of 280–560. The shell picks one value inside each band.
 const (
-	railWidth       = 60
-	sidebarWidth    = 280
+	sidebarWidth    = 264
 	rightPanelWidth = 340
 	terminalHeight  = 240
 )
 
-// view is the whole main window: the server rail, the sidebar, the session
-// content with the transcript, pending chip, composer, and terminal drawer,
-// and the right context panel. The app's own theme carries its accent on
-// the current appearance and follows the desktop's preferences.
+// view is the whole main window: the sidebar, the session content with the
+// transcript, pending chip, composer, and terminal drawer, and the right
+// context panel. The app's own theme carries its accent on the current
+// appearance and follows the desktop's preferences.
 func (d *Desktop) view(c *ui.Context) {
 	d.viewMu.Lock()
 	defer d.viewMu.Unlock()
@@ -33,7 +33,6 @@ func (d *Desktop) view(c *ui.Context) {
 	d.syncDrawer()
 	t := c.Theme()
 	ui.Row(c).Fill().Background(t.Background).Children(func() {
-		d.rail(c)
 		d.sidebar(c)
 		ui.Column(c).Grow(1).FillHeight().Children(func() {
 			d.header(c)
@@ -56,7 +55,7 @@ func (d *Desktop) view(c *ui.Context) {
 					}
 				})
 				if d.rightOpen {
-					if _, _, ok := d.activeSession(); ok {
+					if _, _, ok := d.activeSession(); ok || d.filesWorkspace() != "" {
 						d.rightPanel(c)
 					}
 				}
@@ -250,47 +249,97 @@ func (d *Desktop) staleNotice(c *ui.Context) {
 		})
 }
 
-// rail is the server rail: one entry per attached server with a state dot,
-// and the settings gear at the bottom.
-func (d *Desktop) rail(c *ui.Context) {
+// sidebarFooter keeps the current server and settings at the sidebar's foot.
+func (d *Desktop) sidebarFooter(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c.Key("rail")).Width(railWidth).FillHeight().Gap(10).Padding(10, 8).
-		AlignItems(ui.Center).
-		Label(msg(c, "shell.rail.label", nil)).
-		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
+	server, serverID, ok := d.activeServer()
+	ui.Row(c.Key("sidebar-footer")).Gap(4).Padding(8, 8).
+		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
 		Children(func() {
-			for _, serverID := range d.core.Servers() {
-				serverID := serverID
-				active := d.activeServerIs(serverID)
-				state, err := d.serverState(serverID)
-				if err != nil {
-					continue
-				}
-				ui.Column(c.Key("rail-" + serverID)).Gap(2).AlignItems(ui.Center).Children(func() {
-					button := ui.Button(c, "").Label(msg(c, "shell.rail.server",
-						map[string]any{"name": d.serverDisplayName(serverID)})).
-						Children(func() { ui.Icon(c, icons.Server) })
-					if active {
-						button.Background(t.Accent)
-					}
-					if button.Clicked() {
-						d.selectServer(serverID)
-					}
-					ui.Box(c).Width(8).Height(8).Radius(4).
-						Background(stateDotColor(t, state))
-				})
+			name := msg(c, "shell.noServer", nil)
+			state := clientkit.StateDisconnected
+			if ok {
+				name = d.serverDisplayName(serverID)
+				state = server.State()
 			}
-			ui.Spacer(c)
-			if ui.Button(c, "").Label(msg(c, "shell.rail.settings", nil)).Children(func() {
-				ui.Icon(c, icons.Settings)
-			}).Clicked() {
+			switcher := quietRow(c, "server-switcher", false, func() {
+				ui.Icon(c, icons.Server).FontSize(16).TextColor(t.TextMuted)
+				ui.Column(c).Gap(2).Grow(1).Children(func() {
+					ui.Text(c, name).Grow(1).SingleLine()
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Role(ui.RoleStatus).
+						Label(serverConnectionText(c, state)).Children(func() {
+						ui.Box(c).Width(6).Height(6).Radius(3).Background(stateDotColor(t, state))
+						ui.Text(c, serverConnectionText(c, state)).FontSize(12).TextColor(t.TextMuted)
+					})
+				})
+			}).Label(msg(c, "shell.rail.server", map[string]any{"name": name})).Grow(1).
+				Tooltip(msg(c, "sidebar.switchServer", nil))
+			options := sidebarMenuButtonOptions(t, &d.serverMenuOpen)
+			options.At, options.Self = ui.AnchorTopStart, ui.AnchorBottomStart
+			switcher.PopoverMenuButton(func(m *ui.Menu) { d.serverMenu(c, m) }, options)
+			settings := quietIcon(c, "sidebar-settings", msg(c, "shell.rail.settings", nil),
+				msg(c, "shell.rail.settings", nil), icons.Settings)
+			if settings.Clicked() {
 				d.openSettings()
 			}
 		})
 }
 
-// serverDisplayName is a rail entry's label: a name the shell recorded, or
-// the registry's, or a short identity.
+func (d *Desktop) serverMenu(c *ui.Context, m *ui.Menu) {
+	for _, serverID := range d.core.Servers() {
+		serverID := serverID
+		if m.Item(d.serverDisplayName(serverID)).Radio(d.activeServerIs(serverID)).Chosen() {
+			d.selectServer(serverID)
+		}
+	}
+	if len(d.core.Servers()) > 0 {
+		m.Separator()
+	}
+	if m.Item(msg(c, "shell.addServer", nil)).Chosen() {
+		d.mu.Lock()
+		d.settingsNav = 2
+		d.mu.Unlock()
+		d.openSettings()
+	}
+}
+
+// quietRow is a sidebar row with no resting face: the selected fill, a hover
+// tint, and the theme's focus ring. It keeps Button's keyboard and
+// assistive-technology behavior without the heavy default surface.
+func quietRow(c *ui.Context, key string, selected bool, build func()) ui.Element {
+	t := c.Theme()
+	row := ui.ButtonBase(c.Key(key)).Justify(ui.Start).AlignItems(ui.Center).Gap(8).
+		Padding(4, 8).Radius(8).FillWidth()
+	switch {
+	case selected:
+		row.Background(t.SurfacePressed)
+	case row.Pressed():
+		row.Background(t.SurfacePressed)
+	case row.Hovered():
+		row.Background(t.SurfaceHover)
+	}
+	row.Children(build)
+	return row
+}
+
+// quietIcon is a small icon-only action: a hover tint, an accessible label,
+// and a tooltip. The icon never carries the meaning alone.
+func quietIcon(c *ui.Context, key, label, tooltip string, icon *ui.SVG) ui.Element {
+	t := c.Theme()
+	button := ui.ButtonBase(c.Key(key)).Width(28).Height(28).Radius(6).Center().
+		Label(label).Tooltip(tooltip)
+	switch {
+	case button.Pressed():
+		button.Background(t.SurfacePressed)
+	case button.Hovered():
+		button.Background(t.SurfaceHover)
+	}
+	button.Children(func() { ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted) })
+	return button
+}
+
+// serverDisplayName is a server switcher label: a name the shell recorded,
+// or the registry's, or a short identity.
 func (d *Desktop) serverDisplayName(serverID string) string {
 	d.mu.Lock()
 	name := d.serverNames[serverID]
@@ -314,16 +363,7 @@ func (d *Desktop) setServerName(serverID, name string) {
 	d.mu.Unlock()
 }
 
-// serverState copies one attached server's connection state name.
-func (d *Desktop) serverState(serverID string) (clientkit.State, error) {
-	server, err := d.core.Server(serverID)
-	if err != nil {
-		return "", err
-	}
-	return server.State(), nil
-}
-
-// activeServerIs reports whether the rail entry is the active server.
+// activeServerIs reports whether the server menu entry is active.
 func (d *Desktop) activeServerIs(serverID string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -344,78 +384,217 @@ func stateDotColor(t *ui.Theme, state clientkit.State) ui.Color {
 	return t.TextMuted
 }
 
-// sidebar is the workspace groups with their sessions, filtered by the
-// search field, with status badges and nested children.
+// sidebar follows ZCode's default project view: one new-session action, an
+// on-demand filter, collapsible projects, and a compact server footer.
 func (d *Desktop) sidebar(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c.Key("sidebar")).Width(sidebarWidth).FillHeight().Padding(12, 12).Gap(8).
-		Label(msg(c, "shell.sidebar.label", nil)).
-		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
-		Children(func() {
-			server, _, ok := d.activeServer()
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "Artemis").Bold()
-				ui.Spacer(c)
+	ui.Themed(c, sidebarTheme(c.Theme())).FillHeight().Children(func() {
+		t := c.Theme()
+		ui.Column(c.Key("sidebar")).Width(sidebarWidth).FillHeight().
+			Label(msg(c, "shell.sidebar.label", nil)).Background(t.Background).
+			BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
+			Children(func() {
+				server, _, ok := d.activeServer()
+				d.sidebarPrimary(c, ok)
+				d.sidebarListHeader(c)
+				ui.Scroll(c.Key("session-list")).Grow(1).Children(func() {
+					ui.Column(c).Gap(12).Padding(0, 0, 12, 0).Children(func() {
+						if !ok {
+							ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted).
+								FontSize(12).Padding(0, 16)
+							return
+						}
+						workspaces := server.Workspaces()
+						rows := sidebarSessions(server.Summaries())
+						d.projectsSection(c, server, workspaces, rows)
+					})
+				})
+				d.sidebarFeedback(c)
+				d.sidebarFooter(c)
 			})
-			if ui.Button(c.Key("add-workspace"), msg(c, "shell.addProject", nil)).Justify(ui.Start).Clicked() {
+	})
+}
+
+func (d *Desktop) sidebarPrimary(c *ui.Context, connected bool) {
+	t := c.Theme()
+	ui.Column(c).Padding(12, 8).Children(func() {
+		label := msg(c, "shell.newSession", nil)
+		if d.sessionCreating {
+			label = msg(c, "sidebar.creatingSession", nil)
+		}
+		row := quietRow(c, "new-session", false, func() {
+			if d.sessionCreating {
+				ui.Spinner(c).Label(label).TextColor(t.TextMuted)
+			} else {
+				ui.Icon(c, icons.MessageCirclePlus).FontSize(16).TextColor(t.Text)
+			}
+			ui.Text(c, label).Grow(1).SingleLine()
+			if !d.sessionCreating {
+				ui.Text(c, sidebarNewSessionShortcut()).FontSize(12).TextColor(t.TextMuted)
+			}
+		}).Height(32).Disabled(!connected || d.sessionCreating).
+			Tooltip(msg(c, "sidebar.newSessionHint", nil))
+		if row.Clicked() {
+			d.createDefaultSession()
+		}
+	})
+}
+
+func (d *Desktop) sidebarListHeader(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Padding(0, 8, 8, 8).Gap(4).
+		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		ui.Row(c).Height(28).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, msg(c, "sidebar.sessionList", nil)).TextColor(t.TextMuted).Grow(1).
+				SingleLine().Padding(0, 8)
+			if quietIcon(c, "session-search", msg(c, "shell.searchSessions", nil),
+				msg(c, "shell.searchSessions", nil), icons.Search).Clicked() {
+				d.filterOpen = !d.filterOpen
+				if !d.filterOpen {
+					d.filter = ""
+				}
+			}
+		})
+		if d.filterOpen {
+			input := ui.TextInput(c.Key("session-filter"), &d.filter).
+				Placeholder(msg(c, "shell.searchSessions", nil)).
+				Label(msg(c, "shell.filterSessions", nil)).AutoFocus().
+				OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyEscape {
+						d.filter = ""
+						d.filterOpen = false
+						return true
+					}
+					return false
+				})
+			if input.FocusLeft() && strings.TrimSpace(d.filter) == "" {
+				d.filterOpen = false
+			}
+		}
+	})
+}
+
+func sidebarSessions(summaries []clientcore.Session) []groupSession {
+	rows := make([]groupSession, 0, len(summaries))
+	for _, summary := range summaries {
+		parent := ""
+		if value, ok := summary.ParentID.Get(); ok {
+			parent = string(value)
+		}
+		depth := 0
+		if value, ok := summary.Depth.Get(); ok {
+			depth = int(value)
+		}
+		rows = append(rows, groupSession{
+			ID:        string(summary.ID),
+			Title:     summary.Title,
+			Status:    string(summary.Status),
+			Workspace: string(summary.WorkspaceID),
+			Directory: summary.Directory,
+			Parent:    parent,
+			Depth:     depth,
+			Updated:   summary.Updated,
+		})
+	}
+	return rows
+}
+
+func (d *Desktop) projectsSection(c *ui.Context, server *clientcore.ServerCore, workspaces []clientcore.Workspace, rows []groupSession) {
+	t := c.Theme()
+	collapsed := d.projectsCollapsed && strings.TrimSpace(d.filter) == ""
+	section := ui.Row(c.Key("projects-section")).Height(28).Gap(4).AlignItems(ui.Center)
+	actionsVisible := section.Hovered() || section.FocusWithin()
+	section.Children(func() {
+		header := ui.ButtonBase(c.Key("projects-toggle")).Height(28).Grow(1).
+			Justify(ui.Start).AlignItems(ui.Center).Gap(4).Padding(0, 8)
+		header.Children(func() {
+			ui.Text(c, msg(c, "sidebar.projects", nil)).TextColor(t.TextMuted).SingleLine()
+			if actionsVisible {
+				icon := icons.ChevronDown
+				if collapsed {
+					icon = icons.ChevronRight
+				}
+				ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted)
+			}
+		})
+		if header.Clicked() {
+			d.projectsCollapsed = !d.projectsCollapsed
+		}
+		if actionsVisible && len(workspaces) > 0 {
+			label := msg(c, "sidebar.expandAll", nil)
+			icon := icons.ChevronRight
+			if d.anyProjectExpanded(workspaces) {
+				label = msg(c, "sidebar.collapseAll", nil)
+				icon = icons.ChevronDown
+			}
+			if quietIcon(c, "projects-toggle-all", label, label, icon).Clicked() {
+				d.toggleAllProjects(workspaces)
+			}
+		}
+		if actionsVisible || len(workspaces) == 0 {
+			label := msg(c, "shell.addProject", nil)
+			if quietIcon(c, "add-workspace", label, label, icons.Plus).Clicked() {
 				d.quickAddWorkspace()
 			}
-			ui.TextInput(c.Key("session-filter"), &d.filter).Placeholder(msg(c, "shell.searchSessions", nil)).
-				Label(msg(c, "shell.filterSessions", nil))
-			ui.Column(c).Grow(1).Gap(10).Children(func() {
-				if !ok {
-					ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
-					return
-				}
-				// Workspace groups in the server's order; each group lists
-				// its sessions, children nested under their parent.
-				workspaces := server.Workspaces()
-				if len(workspaces) == 0 {
-					ui.Column(c).Gap(4).Padding(10, 0).Children(func() {
-						ui.Text(c, msg(c, "shell.noProjects", nil)).Bold()
-						ui.Text(c, msg(c, "shell.noProjects.hint", nil)).TextColor(t.TextMuted).FontSize(12)
-					})
-				}
-				rows := make([]groupSession, 0, len(server.Summaries()))
-				for _, summary := range server.Summaries() {
-					parent := ""
-					if v, ok := summary.ParentID.Get(); ok {
-						parent = string(v)
-					}
-					depth := 0
-					if v, ok := summary.Depth.Get(); ok {
-						depth = int(v)
-					}
-					rows = append(rows, groupSession{
-						ID:        string(summary.ID),
-						Title:     summary.Title,
-						Status:    string(summary.Status),
-						Workspace: string(summary.WorkspaceID),
-						Parent:    parent,
-						Depth:     depth,
-						Updated:   summary.Updated,
-					})
-				}
-				for _, workspace := range workspaces {
-					workspace := workspace
-					members := workspaceSessions(rows, string(workspace.ID))
-					if !d.groupVisible(workspace.Name, members) {
-						continue
-					}
-					ui.Column(c.Key("ws-" + string(workspace.ID))).Gap(4).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, workspace.Name).Bold().FontSize(12)
-							ui.Spacer(c)
-							if ui.Button(c, msg(c, "shell.newSession", nil)).Label(msg(c, "shell.newSessionIn",
-								map[string]any{"workspace": workspace.Name})).Clicked() {
-								d.createSession(string(workspace.ID))
-							}
-						})
-						d.sessionTree(c, members, rootSessions(members), 0)
-					})
-				}
-			})
+		}
+	})
+	if collapsed {
+		return
+	}
+	if len(workspaces) == 0 {
+		ui.Column(c).Gap(4).Padding(4, 16).Children(func() {
+			ui.Text(c, msg(c, "shell.noProjects", nil)).FontSize(12)
+			ui.Text(c, msg(c, "shell.noProjects.hint", nil)).TextColor(t.TextMuted).FontSize(12)
 		})
+		return
+	}
+	shown := 0
+	for _, workspace := range workspaces {
+		workspace := workspace
+		members, visible := d.visibleWorkspaceSessions(workspace, workspaceSessions(rows, string(workspace.ID)))
+		if !visible {
+			continue
+		}
+		shown++
+		d.projectGroup(c, server, workspace, members)
+	}
+	if shown == 0 {
+		ui.Column(c).Gap(4).Padding(4, 16).Children(func() {
+			ui.Text(c, msg(c, "sidebar.noMatches", nil)).FontSize(12).TextColor(t.TextMuted)
+			if quietRow(c, "clear-session-filter", false, func() {
+				ui.Text(c, msg(c, "sidebar.clearSearch", nil)).FontSize(12)
+			}).Clicked() {
+				d.filter = ""
+			}
+		})
+	}
+}
+
+func (d *Desktop) sidebarFeedback(c *ui.Context) {
+	text, danger := d.sidebarNotice, false
+	if d.sidebarError != "" {
+		text, danger = d.sidebarError, true
+	}
+	if text == "" {
+		return
+	}
+	t := c.Theme()
+	color := t.TextMuted
+	role := ui.RoleStatus
+	if danger {
+		color = t.Danger
+		role = ui.RoleAlert
+	}
+	dismiss := msg(c, "shell.dismissNotice", nil)
+	if danger {
+		dismiss = msg(c, "sidebar.dismissError", nil)
+	}
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(4, 8).Role(role).Label(text).Children(func() {
+		ui.Text(c, text).TextColor(color).FontSize(12).Grow(1)
+		if quietIcon(c, "sidebar-feedback-dismiss", dismiss, dismiss, icons.Close).Clicked() {
+			d.sidebarError = ""
+			d.sidebarNotice = ""
+		}
+	})
 }
 
 // workspaceSessions collects one workspace's sessions, in the order the
@@ -454,6 +633,7 @@ type groupSession struct {
 	Title     string
 	Status    string
 	Workspace string
+	Directory string
 	Parent    string
 	Depth     int
 	Updated   int64
@@ -468,22 +648,58 @@ func newerSession(a, b groupSession) bool {
 	return a.ID > b.ID
 }
 
-// groupVisible reports whether the group's name or any member matches the
-// filter.
-func (d *Desktop) groupVisible(name string, members []groupSession) bool {
-	needle := strings.ToLower(d.filter)
-	if needle == "" {
-		return true
+func (d *Desktop) visibleWorkspaceSessions(workspace clientcore.Workspace, members []groupSession) ([]groupSession, bool) {
+	needle := strings.ToLower(strings.TrimSpace(d.filter))
+	if needle == "" || strings.Contains(strings.ToLower(workspace.Name), needle) {
+		return members, true
 	}
-	if strings.Contains(strings.ToLower(name), needle) {
-		return true
-	}
+	byID := make(map[string]groupSession, len(members))
 	for _, session := range members {
-		if strings.Contains(strings.ToLower(session.Title), needle) {
+		byID[session.ID] = session
+	}
+	included := map[string]bool{}
+	for _, session := range members {
+		if !strings.Contains(strings.ToLower(session.Title), needle) {
+			continue
+		}
+		for current := session; ; {
+			if included[current.ID] {
+				break
+			}
+			included[current.ID] = true
+			parent, ok := byID[current.Parent]
+			if current.Parent == "" || !ok {
+				break
+			}
+			current = parent
+		}
+	}
+	visible := make([]groupSession, 0, len(included))
+	for _, session := range members {
+		if included[session.ID] {
+			visible = append(visible, session)
+		}
+	}
+	return visible, len(visible) > 0
+}
+
+func (d *Desktop) anyProjectExpanded(workspaces []clientcore.Workspace) bool {
+	for _, workspace := range workspaces {
+		if !d.wsCollapsed[string(workspace.ID)] {
 			return true
 		}
 	}
 	return false
+}
+
+func (d *Desktop) toggleAllProjects(workspaces []clientcore.Workspace) {
+	collapsed := d.anyProjectExpanded(workspaces)
+	if d.wsCollapsed == nil {
+		d.wsCollapsed = map[string]bool{}
+	}
+	for _, workspace := range workspaces {
+		d.wsCollapsed[string(workspace.ID)] = collapsed
+	}
 }
 
 // sessionTree builds one group's session rows: the roots first, each
@@ -496,36 +712,453 @@ func (d *Desktop) sessionTree(c *ui.Context, members, sessions []groupSession, d
 	}
 }
 
-// sessionRow builds one session row; depth indents the children.
+// projectGroup renders the project row, its floating menus and its sessions.
+func (d *Desktop) projectGroup(c *ui.Context, server *clientcore.ServerCore, workspace clientcore.Workspace, members []groupSession) {
+	t := c.Theme()
+	id := string(workspace.ID)
+	collapsed := d.wsCollapsed[id] && strings.TrimSpace(d.filter) == ""
+	menuOpen := sidebarMenuState(&d.wsMenuOpen, id)
+	ui.Column(c.Key("ws-"+id)).Gap(2).Padding(0, 8).Children(func() {
+		if d.wsRename == id {
+			d.projectRenameRow(c, server, workspace)
+		} else {
+			row := ui.Row(c.Key("ws-shell-" + id)).Gap(4).AlignItems(ui.Center).Radius(8).
+				Label(msg(c, "sidebar.projectRow", map[string]any{"name": workspace.Name}))
+			actionsVisible := row.Hovered() || row.FocusWithin() || *menuOpen || d.wsDelete == id
+			if *menuOpen || d.wsDelete == id {
+				row.Background(t.SurfacePressed)
+			} else if row.Hovered() {
+				row.Background(t.SurfaceHover)
+			}
+			row.Children(func() {
+				header := ui.ButtonBase(c.Key("ws-row-"+id)).Justify(ui.Start).
+					AlignItems(ui.Center).Gap(8).Height(32).Radius(8).Padding(0, 8).Grow(1).
+					Tooltip(workspace.Root)
+				header.Children(func() {
+					ui.Icon(c, icons.Folder).FontSize(16).TextColor(t.TextMuted)
+					ui.Text(c, workspace.Name).TextColor(t.TextMuted).Grow(1).SingleLine()
+				})
+				if header.Clicked() {
+					d.toggleProject(id)
+				}
+				if actionsVisible {
+					more := quietIcon(c, "ws-more-"+id, msg(c, "sidebar.projectMenu", nil),
+						msg(c, "sidebar.projectMenu", nil), icons.Ellipsis)
+					more.PopoverMenuButton(func(m *ui.Menu) {
+						d.projectManagementMenu(c, m, server, workspace)
+					}, sidebarMenuButtonOptions(t, menuOpen))
+					newLabel := msg(c, "shell.newSessionIn", map[string]any{"workspace": workspace.Name})
+					if quietIcon(c, "ws-new-"+id, newLabel, newLabel, icons.MessageCirclePlus).
+						Disabled(d.sessionCreating).Clicked() {
+						d.createSession(id)
+					}
+				}
+			})
+			row.PopoverMenu(func(m *ui.Menu) {
+				d.projectContextMenu(c, m, server, workspace)
+			}, sidebarContextMenuOptions(t))
+		}
+		if d.wsDelete == id {
+			d.projectDeleteConfirm(c, server, workspace)
+		}
+		if collapsed {
+			return
+		}
+		roots := rootSessions(members)
+		if len(roots) == 0 {
+			ui.Text(c, msg(c, "sidebar.noSessions", nil)).FontSize(12).TextColor(t.TextMuted).
+				Padding(4, 12)
+			return
+		}
+		limit := d.wsLimit[id]
+		if limit == 0 {
+			limit = 5
+		}
+		if strings.TrimSpace(d.filter) != "" {
+			limit = len(roots)
+		}
+		shown := roots
+		if len(shown) > limit {
+			shown = shown[:limit]
+		}
+		d.sessionTree(c, members, shown, 0)
+		if len(roots) > limit {
+			if quietRow(c, "ws-more-sessions-"+id, false, func() {
+				ui.Text(c, msg(c, "sidebar.showMore", nil)).FontSize(12).TextColor(t.TextMuted)
+			}).Clicked() {
+				if d.wsLimit == nil {
+					d.wsLimit = map[string]int{}
+				}
+				d.wsLimit[id] = limit + 5
+			}
+		}
+	})
+}
+
+func sidebarMenuState(menus *map[string]*bool, id string) *bool {
+	if *menus == nil {
+		*menus = map[string]*bool{}
+	}
+	if (*menus)[id] == nil {
+		(*menus)[id] = new(bool)
+	}
+	return (*menus)[id]
+}
+
+func (d *Desktop) projectContextMenu(c *ui.Context, m *ui.Menu, server *clientcore.ServerCore, workspace clientcore.Workspace) {
+	id := string(workspace.ID)
+	if m.Item(msg(c, "shell.newSessionIn", map[string]any{"workspace": workspace.Name})).
+		Disabled(d.sessionCreating).Chosen() {
+		d.createSession(id)
+	}
+	if m.Item(msg(c, "sidebar.viewFiles", nil)).Chosen() {
+		d.showWorkspaceFiles(id)
+	}
+	m.Separator()
+	d.projectManagementMenu(c, m, server, workspace)
+}
+
+func (d *Desktop) projectManagementMenu(c *ui.Context, m *ui.Menu, server *clientcore.ServerCore, workspace clientcore.Workspace) {
+	id := string(workspace.ID)
+	if m.Item(msg(c, "sidebar.renameProject", nil)).ID("rename-" + id).Chosen() {
+		d.wsRename = id
+		d.wsRenameDraft = workspace.Name
+		d.wsDelete = ""
+	}
+	if m.Item(msg(c, "sidebar.changeFolder", nil)).ID("folder-" + id).Chosen() {
+		d.mu.Lock()
+		d.settingsNav = 3
+		d.mu.Unlock()
+		d.editWorkspaceRoot(workspace)
+		d.openSettings()
+	}
+	if m.Item(msg(c, "sidebar.copyProjectPath", nil)).ID("copy-" + id).Chosen() {
+		d.copySidebarText(c, workspace.Root)
+	}
+	if m.Item(msg(c, "sidebar.manageProjects", nil)).ID("manage-" + id).Chosen() {
+		d.mu.Lock()
+		d.settingsNav = 3
+		d.mu.Unlock()
+		d.openSettings()
+	}
+	m.Separator()
+	if m.Item(msg(c, "sidebar.deleteProject", nil)).ID("delete-" + id).Danger().Chosen() {
+		d.wsRename = ""
+		d.wsDelete = id
+	}
+}
+
+// projectDeleteConfirm is the project delete's inline confirmation: it names
+// the project and what goes with it, and the destructive action is not the
+// primary one.
+func (d *Desktop) projectDeleteConfirm(c *ui.Context, server *clientcore.ServerCore, workspace clientcore.Workspace) {
+	t := c.Theme()
+	ui.Column(c).Gap(8).Padding(8).Background(t.Surface).Radius(8).Children(func() {
+		ui.Text(c, msg(c, "sidebar.deleteProjectTitle",
+			map[string]any{"name": workspace.Name})).FontSize(12).Bold()
+		ui.Text(c, msg(c, "sidebar.deleteProjectBody", nil)).FontSize(12).TextColor(t.TextMuted)
+		ui.Row(c).Gap(8).Children(func() {
+			if ui.Button(c, msg(c, "common.cancel", nil)).AutoFocus().Clicked() {
+				d.wsDelete = ""
+			}
+			if ui.Button(c, msg(c, "common.delete", nil)).TextColor(t.Danger).Clicked() {
+				d.deleteProject(server, workspace)
+			}
+		})
+	})
+}
+
+// projectRenameRow is the project rename's inline editor.
+func (d *Desktop) projectRenameRow(c *ui.Context, server *clientcore.ServerCore, workspace clientcore.Workspace) {
+	input := ui.TextInput(c.Key("ws-rename-input"), &d.wsRenameDraft).Grow(1).Height(32).
+		Label(msg(c, "sidebar.projectName", nil)).AutoFocus().
+		OnTextKey(func(k ui.TextKey) bool {
+			switch k.Key {
+			case ui.KeyEnter:
+				d.saveProjectRename(server, workspace)
+				return true
+			case ui.KeyEscape:
+				d.wsRename = ""
+				return true
+			}
+			return false
+		})
+	if input.FocusLeft() {
+		d.saveProjectRename(server, workspace)
+	}
+}
+
+// saveProjectRename applies the draft through the connection, off the UI
+// thread; the workspace event closes the row.
+func (d *Desktop) saveProjectRename(server *clientcore.ServerCore, workspace clientcore.Workspace) {
+	name := strings.TrimSpace(d.wsRenameDraft)
+	d.wsRename = ""
+	if name == "" || name == workspace.Name {
+		return
+	}
+	d.sidebarError = ""
+	go func() {
+		if _, err := server.Connection().UpdateWorkspace(context.Background(), workspace.ID,
+			clientcore.UpdateWorkspaceName(workspace.Revision, name)); err != nil {
+			d.onMain(func() { d.sidebarError = err.Error() })
+		}
+	}()
+}
+
+// deleteProject deletes the project's managed state, off the UI thread.
+func (d *Desktop) deleteProject(server *clientcore.ServerCore, workspace clientcore.Workspace) {
+	d.wsDelete = ""
+	d.sidebarError = ""
+	d.mu.Lock()
+	activeID := d.activeSessionID
+	d.mu.Unlock()
+	clearActive := false
+	for _, session := range server.Summaries() {
+		if string(session.ID) == activeID && session.WorkspaceID == workspace.ID {
+			clearActive = true
+			break
+		}
+	}
+	go func() {
+		if err := server.Connection().DeleteWorkspace(context.Background(), workspace.ID); err != nil {
+			d.onMain(func() { d.sidebarError = err.Error() })
+			return
+		}
+		d.onMain(func() {
+			if clearActive {
+				d.mu.Lock()
+				if d.activeSessionID == activeID {
+					d.activeSessionID = ""
+				}
+				d.mu.Unlock()
+				d.composer.Reset()
+				d.clearSheet()
+				go d.saveNavigation()
+			}
+			d.mu.Lock()
+			if d.panelWorkspace == string(workspace.ID) {
+				d.panelWorkspace = ""
+				d.filesPanel = nil
+			}
+			d.mu.Unlock()
+		})
+	}()
+}
+
+// toggleProject opens or closes one project's session list.
+func (d *Desktop) toggleProject(id string) {
+	if d.wsCollapsed == nil {
+		d.wsCollapsed = map[string]bool{}
+	}
+	d.wsCollapsed[id] = !d.wsCollapsed[id]
+}
+
+// sessionRow builds one selectable row with hover actions and a context menu.
 func (d *Desktop) sessionRow(c *ui.Context, session groupSession, depth int) {
 	t := c.Theme()
 	d.mu.Lock()
-	selected := d.activeSessionID
+	selected := d.activeSessionID == session.ID
 	d.mu.Unlock()
 	label := session.Title
 	if label == "" {
 		label = msg(c, "shell.untitled", nil)
 	}
-	for n := 0; n < depth; n++ {
-		label = "  ↳ " + label
+	if d.sessionRename == session.ID {
+		d.sessionRenameRow(c, session, label)
+		return
 	}
-	ui.Column(c.Key("ses-" + session.ID)).Gap(0).Children(func() {
-		button := ui.Button(c, label).Justify(ui.Start).Height(28).Grow(1)
-		if session.ID == selected {
-			button.Background(t.SurfacePressed)
+	menuOpen := sidebarMenuState(&d.sessionMenuOpen, session.ID)
+	ui.Column(c.Key("ses-" + session.ID)).Gap(2).Children(func() {
+		row := ui.Row(c.Key("ses-shell-" + session.ID)).Gap(4).AlignItems(ui.Center).Radius(8).
+			Label(msg(c, "sidebar.sessionRow", map[string]any{"title": label}))
+		actionsVisible := row.Hovered() || row.FocusWithin() || *menuOpen || d.sessionDelete == session.ID
+		switch {
+		case selected || *menuOpen || d.sessionDelete == session.ID:
+			row.Background(t.SurfacePressed)
+		case row.Hovered():
+			row.Background(t.SurfaceHover)
 		}
-		if button.Clicked() {
+		row.Children(func() {
+			button := ui.ButtonBase(c.Key("ses-row-"+session.ID)).Justify(ui.Start).
+				AlignItems(ui.Center).Gap(8).Height(32).Radius(8).
+				Padding(0, 8, 0, 8+float32(depth)*16).Grow(1).Tooltip(label)
+			button.Children(func() {
+				ui.Box(c).Width(16).Height(16).Center().Children(func() {
+					switch session.Status {
+					case "busy":
+						ui.Spinner(c).FontSize(14).TextColor(t.TextMuted).
+							Label(msg(c, "shell.status.running", nil))
+					case "failed", "error", "waiting", "needs_approval":
+						ui.Box(c).Width(6).Height(6).Radius(3).Background(sessionDotColor(t, session.Status)).
+							Role(ui.RoleStatus).Label(sessionStatusText(c, session.Status))
+					}
+				})
+				ui.Text(c, label).Grow(1).SingleLine()
+			})
+			if button.DoubleClicked() {
+				d.sessionRename = session.ID
+				d.sessionRenameDraft = session.Title
+				d.sessionDelete = ""
+			} else if button.Clicked() {
+				d.selectSession(session.ID)
+			}
+			if actionsVisible {
+				more := quietIcon(c, "ses-more-"+session.ID, msg(c, "sidebar.sessionMenu", nil),
+					msg(c, "sidebar.sessionMenu", nil), icons.Ellipsis)
+				more.PopoverMenuButton(func(m *ui.Menu) {
+					d.sessionActionMenu(c, m, session)
+				}, sidebarMenuButtonOptions(t, menuOpen))
+			} else {
+				ui.Text(c, sidebarRelativeTime(c, session.Updated)).FontSize(12).
+					TextColor(t.TextMuted).SingleLine().Padding(0, 8, 0, 0)
+			}
+		})
+		if row.DoubleClicked() {
+			d.sessionRename = session.ID
+			d.sessionRenameDraft = session.Title
+			d.sessionDelete = ""
+		}
+		row.PopoverMenu(func(m *ui.Menu) {
+			d.sessionActionMenu(c, m, session)
+		}, sidebarContextMenuOptions(t))
+		if d.sessionDelete == session.ID {
+			d.sessionDeleteConfirm(c, session, label, depth)
+		}
+	})
+}
+
+func (d *Desktop) sessionActionMenu(c *ui.Context, m *ui.Menu, session groupSession) {
+	if m.Item(msg(c, "sidebar.renameSession", nil)).ID("rename-" + session.ID).Chosen() {
+		d.sessionRename = session.ID
+		d.sessionRenameDraft = session.Title
+		d.sessionDelete = ""
+	}
+	if m.Item(msg(c, "sidebar.viewFiles", nil)).ID("files-" + session.ID).Chosen() {
+		d.mu.Lock()
+		selected := d.activeSessionID == session.ID
+		d.mu.Unlock()
+		if !selected {
 			d.selectSession(session.ID)
 		}
-			statusText := sessionStatusText(c, session.Status)
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Role(ui.RoleStatus).Label(statusText).Children(func() {
-				ui.Box(c).Width(6).Height(6).Radius(3).
-					Background(sessionDotColor(t, session.Status))
-				if session.Status != "idle" {
-					ui.Text(c, statusText).TextColor(t.TextMuted).FontSize(11)
-				}
-			})
+		d.showWorkspaceFiles(session.Workspace)
+	}
+	m.Separator()
+	copyDirectory := m.Item(msg(c, "sidebar.copySessionDirectory", nil)).
+		ID("copy-directory-" + session.ID).Disabled(session.Directory == "")
+	if session.Directory == "" {
+		copyDirectory.Tooltip(msg(c, "sidebar.noSessionDirectory", nil))
+	}
+	if copyDirectory.Chosen() {
+		d.copySidebarText(c, session.Directory)
+	}
+	if m.Item(msg(c, "sidebar.copySessionID", nil)).ID("copy-id-" + session.ID).Chosen() {
+		d.copySidebarText(c, session.ID)
+	}
+	m.Separator()
+	deleteItem := m.Item(msg(c, "sidebar.deleteSession", nil)).ID("delete-" + session.ID).
+		Danger().Disabled(session.Status == "busy")
+	if session.Status == "busy" {
+		deleteItem.Tooltip(msg(c, "sidebar.deleteBusy", nil))
+	}
+	if deleteItem.Chosen() {
+		d.sessionRename = ""
+		d.sessionDelete = session.ID
+	}
+}
+
+// sessionDeleteConfirm is the session delete's inline confirmation.
+func (d *Desktop) sessionDeleteConfirm(c *ui.Context, session groupSession, label string, depth int) {
+	t := c.Theme()
+	ui.Column(c).Gap(8).Padding(8, 8, 8, 8+float32(depth)*16).
+		Background(t.Surface).Radius(8).Children(func() {
+		ui.Text(c, msg(c, "sidebar.deleteSessionTitle",
+			map[string]any{"title": label})).FontSize(12).Bold()
+		ui.Text(c, msg(c, "sidebar.deleteSessionBody", nil)).FontSize(12).TextColor(t.TextMuted)
+		ui.Row(c).Gap(8).Children(func() {
+			if ui.Button(c, msg(c, "common.cancel", nil)).AutoFocus().Clicked() {
+				d.sessionDelete = ""
+			}
+			if ui.Button(c, msg(c, "common.delete", nil)).TextColor(t.Danger).Clicked() {
+				d.deleteSession(session)
+			}
+		})
 	})
+}
+
+// sessionRenameRow is the session rename's inline editor.
+func (d *Desktop) sessionRenameRow(c *ui.Context, session groupSession, label string) {
+	input := ui.TextInput(c.Key("ses-rename-input"), &d.sessionRenameDraft).Grow(1).Height(32).
+		Label(msg(c, "sidebar.renameSession", nil)).Placeholder(label).AutoFocus().
+		OnTextKey(func(k ui.TextKey) bool {
+			switch k.Key {
+			case ui.KeyEnter:
+				d.saveSessionRename(session)
+				return true
+			case ui.KeyEscape:
+				d.sessionRename = ""
+				return true
+			}
+			return false
+		})
+	if input.FocusLeft() {
+		d.saveSessionRename(session)
+	}
+}
+
+// saveSessionRename applies the draft through the connection, off the UI
+// thread; the session event closes the row.
+func (d *Desktop) saveSessionRename(session groupSession) {
+	title := strings.TrimSpace(d.sessionRenameDraft)
+	d.sessionRename = ""
+	if title == "" || title == session.Title {
+		return
+	}
+	server, _, ok := d.activeServer()
+	if !ok {
+		return
+	}
+	d.sidebarError = ""
+	go func() {
+		if _, err := server.Connection().UpdateSession(context.Background(),
+			clientcore.ParseID(session.ID), clientcore.UpdateSessionTitle(title)); err != nil {
+			d.onMain(func() { d.sidebarError = err.Error() })
+		}
+	}()
+}
+
+// deleteSession deletes one session, off the UI thread. Deleting the open one
+// closes it.
+func (d *Desktop) deleteSession(session groupSession) {
+	d.sessionDelete = ""
+	if session.Status == "busy" {
+		return
+	}
+	server, _, ok := d.activeServer()
+	if !ok {
+		return
+	}
+	id := session.ID
+	d.sidebarError = ""
+	go func() {
+		if err := server.Connection().DeleteSession(context.Background(),
+			clientcore.ParseID(id)); err != nil {
+			d.onMain(func() { d.sidebarError = err.Error() })
+			return
+		}
+		d.onMain(func() {
+			d.mu.Lock()
+			cleared := d.activeSessionID == id
+			if cleared {
+				d.activeSessionID = ""
+			}
+			d.mu.Unlock()
+			if cleared {
+				d.composer.Reset()
+				d.clearSheet()
+				go d.saveNavigation()
+			}
+		})
+	}()
 }
 
 // childrenOf collects the sessions nested directly under a parent.
@@ -539,13 +1172,17 @@ func childrenOf(members []groupSession, parent string) []groupSession {
 	return out
 }
 
-// sessionDotColor maps a session's status to a badge dot.
+// sessionDotColor maps a session's status to a badge dot. The accent means
+// running, the warning color means the session needs the user, and a resting
+// session stays neutral: success is not what idle means.
 func sessionDotColor(t *ui.Theme, status string) ui.Color {
 	switch status {
 	case "busy":
+		return t.Accent
+	case "waiting", "needs_approval":
 		return t.Warning
-	case "idle":
-		return t.Success
+	case "failed", "error":
+		return t.Danger
 	}
 	return t.TextMuted
 }
@@ -559,9 +1196,8 @@ func sessionTitle(c *ui.Context, title string) string {
 	return msg(c, "shell.untitled", nil)
 }
 
-// sessionStatusText is a session's status in the user's words. The row
-// shows it only when it is not idle: a dot carries the resting state, and a
-// line that says "idle" on every row is noise.
+// sessionStatusText is a session's status in the user's words. Idle rows
+// have no visible status indicator; running and exceptional states do.
 func sessionStatusText(c *ui.Context, status string) string {
 	switch status {
 	case "busy":
@@ -654,7 +1290,7 @@ func (d *Desktop) header(c *ui.Context) {
 			if status != "" {
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(3, 8).Background(t.Surface).Radius(9).
 					Role(ui.RoleStatus).Label(msg(c, "shell.sessionStatus",
-						map[string]any{"status": status})).Children(func() {
+					map[string]any{"status": status})).Children(func() {
 					ui.Box(c).Width(6).Height(6).Radius(3).Background(sessionDotColor(t, string(proj.Session.Status)))
 					ui.Text(c, status).FontSize(11).TextColor(t.TextMuted)
 				})
@@ -697,7 +1333,7 @@ func (d *Desktop) sheetNoticeView(c *ui.Context) {
 		pill.Children(func() {
 			ui.Icon(c, icons.Bell).FontSize(14)
 			ui.Text(c, notice).FontSize(12)
-				if ui.Button(c, "").Label(msg(c, "shell.dismissNotice", nil)).Children(func() {
+			if ui.Button(c, "").Label(msg(c, "shell.dismissNotice", nil)).Children(func() {
 				ui.Icon(c, icons.Close).FontSize(12)
 			}).Clicked() {
 				d.mu.Lock()
@@ -843,11 +1479,20 @@ func todoStatusColor(t *ui.Theme, status string) ui.Color {
 	return t.Warning
 }
 
-// selectServer makes a rail entry the active server.
+// selectServer makes a footer menu choice the active server.
 func (d *Desktop) selectServer(serverID string) {
 	d.mu.Lock()
 	d.activeServerID = serverID
+	d.activeSessionID = ""
 	d.mu.Unlock()
+	d.filter = ""
+	d.filterOpen = false
+	d.wsRename = ""
+	d.wsDelete = ""
+	d.sessionRename = ""
+	d.sessionDelete = ""
+	d.sidebarError = ""
+	d.sidebarNotice = ""
 	d.composer.Reset()
 	d.transcript = newTranscript()
 	d.clearSheet()

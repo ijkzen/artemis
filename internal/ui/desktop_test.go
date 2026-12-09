@@ -170,24 +170,31 @@ func TestShellLayout(t *testing.T) {
 	tt := h.tt
 	tt.Frame()
 
-	for _, want := range []string{"Artemis", "Wire test", "Message the agent…", "Filter sessions"} {
+	for _, want := range []string{"Artemis", "Wire test", "Message the agent…", "New session", "Session list"} {
 		if !tt.HasText(want) {
 			t.Errorf("the shell is missing %q: %q", want, tt.Texts())
 		}
+	}
+	if err := tt.Click("Search sessions"); err != nil {
+		t.Fatalf("open the session filter: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Filter sessions") {
+		t.Errorf("the on-demand filter did not open: %q", tt.Texts())
 	}
 	// The transcript shows the projection's rows.
 	if !tt.HasText("fix the failing test") {
 		t.Errorf("the transcript is missing the prompt")
 	}
 
-	// The documented widths, from the regions' accessible groups.
-	rail, ok := tt.Access("Server rail")
-	if !ok || int(rail.Bounds.W) != railWidth {
-		t.Errorf("rail width = %v (found %v), want %d", rail.Bounds.W, ok, railWidth)
-	}
+	// The sidebar carries the server switcher and settings at its foot; the
+	// two used to live in a rail of their own.
 	sidebar, ok := tt.Access("Sessions sidebar")
 	if !ok || int(sidebar.Bounds.W) != sidebarWidth {
 		t.Errorf("sidebar width = %v (found %v), want %d", sidebar.Bounds.W, ok, sidebarWidth)
+	}
+	if !tt.HasText("Build box") {
+		t.Errorf("the sidebar footer is missing the server: %q", tt.Texts())
 	}
 	panel, ok := tt.Access("Context panel")
 	if !ok || int(panel.Bounds.W) != rightPanelWidth {
@@ -713,7 +720,7 @@ func TestShellSidebarChildRendersOnce(t *testing.T) {
 		texts := h.tt.Texts()
 		occurrences := 0
 		for _, text := range texts {
-			if strings.Contains(text, "Child session") {
+			if text == "Child session" {
 				occurrences++
 			}
 		}
@@ -723,6 +730,82 @@ func TestShellSidebarChildRendersOnce(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the child session rendered %d times, want once: %q", occurrences, texts)
 		}
+	}
+}
+
+// Collapsing a project hides its sessions and keeps the header; reopening
+// restores them.
+func TestShellSidebarProjectCollapses(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setSummaries(fmt.Sprintf(
+		`{"items":[{"id":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789abc","workspaceID":"%s",`+
+			`"directory":"/repo","title":"sidebar only session","status":"idle","depth":0,"created":5,"updated":9}]}`,
+		wireWorkspace))
+	server, _ := h.d.Core().Server("wire")
+	server.Connection().Suspend()
+	server.Connection().Resume()
+	awaitLive(t, server)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.tt.Frame()
+		if h.tt.HasText("sidebar only session") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the session never showed: %q", h.tt.Texts())
+		}
+	}
+	h.d.toggleProject(wireWorkspace)
+	h.tt.Frame()
+	if h.tt.HasText("sidebar only session") {
+		t.Fatalf("the collapsed project still showed its session: %q", h.tt.Texts())
+	}
+	if !h.tt.HasText("repo") {
+		t.Fatalf("the collapsed project lost its header: %q", h.tt.Texts())
+	}
+	h.d.toggleProject(wireWorkspace)
+	h.tt.Frame()
+	if !h.tt.HasText("sidebar only session") {
+		t.Fatalf("the reopened project lost its session: %q", h.tt.Texts())
+	}
+}
+
+// A project shows five sessions and offers the rest behind one more row.
+func TestShellSidebarSessionPagination(t *testing.T) {
+	h := newDesktopHarness(t)
+	items := make([]string, 0, 7)
+	for i := 0; i < 7; i++ {
+		items = append(items, fmt.Sprintf(
+			`{"id":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789%03d","workspaceID":"%s","directory":"/repo","title":"paged session %d","status":"idle","depth":0,"created":%d,"updated":%d}`,
+			i, wireWorkspace, i, i, i))
+	}
+	h.fake.setSummaries(`{"items":[` + strings.Join(items, ",") + `]}`)
+	server, _ := h.d.Core().Server("wire")
+	server.Connection().Suspend()
+	server.Connection().Resume()
+	awaitLive(t, server)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.tt.Frame()
+		if h.tt.HasText("Show more") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the pagination row never showed: %q", h.tt.Texts())
+		}
+	}
+	// Newest first: the five newest show, the oldest stay behind.
+	if h.tt.HasText("paged session 0") {
+		t.Fatalf("the project rendered past its page: %q", h.tt.Texts())
+	}
+	if err := h.tt.Click("Show more"); err != nil {
+		t.Fatalf("show more: %v", err)
+	}
+	h.tt.Frame()
+	if !h.tt.HasText("paged session 0") {
+		t.Fatalf("show more did not reveal the next page: %q", h.tt.Texts())
 	}
 }
 
@@ -1114,10 +1197,14 @@ func TestShellAddRemoteServer(t *testing.T) {
 		t.Fatalf("the core never attached the added server: %v", err)
 	}
 
-	// The added server reaches the rail by its name.
+	// The added server is available from the footer switcher.
 	h.tt.Frame()
-	if !h.tt.HasText("Server Remote box") {
-		t.Errorf("the rail never showed the added server: %q", h.tt.Texts())
+	if err := h.tt.Click("Server Build box"); err != nil {
+		t.Fatalf("open the server switcher: %v", err)
+	}
+	h.tt.Frame()
+	if !h.tt.HasText("Remote box") {
+		t.Errorf("the server switcher never showed the added server: %q", h.tt.Texts())
 	}
 }
 

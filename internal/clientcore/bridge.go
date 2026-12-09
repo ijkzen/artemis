@@ -73,6 +73,8 @@ type (
 	JobDetail = protocol.JobDetail
 	// Worktree is one Artemis-created Git worktree.
 	Worktree = protocol.Worktree
+	// Session is one session summary in the server's session list.
+	Session = protocol.Session
 	// Workspace is one registered workspace root.
 	Workspace = protocol.Workspace
 	// UpdateWorkspaceRequest is one optimistic workspace update.

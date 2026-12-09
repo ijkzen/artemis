@@ -18,4 +18,4 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/d
 
 ### UI/UX
 
-Any client UI change must follow `docs/design/ui-ux-spec.md`: read it before editing `internal/ui` or `internal/mobileui`, and run its review checklist (with screenshots) before submitting.
+Any client UI change must follow the repository's only design guidance source, `DESIGN.md`: read it before editing `internal/ui` or `internal/mobileui`, and run its review checklist (with screenshots) before submitting.

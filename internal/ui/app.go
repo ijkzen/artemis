@@ -106,6 +106,13 @@ func (d *Desktop) applyMenu() {
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
 		{Label: "File", Submenu: []*mygo.MenuItem{
+			{Label: msgNow("shell.newSession", nil), Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) {
+				d.createDefaultSession()
+			}},
+			{Label: msgNow("shell.addProject", nil), Accelerator: "CmdOrCtrl+O", Click: func(*mygo.MenuItem, *mygo.Window) {
+				d.quickAddWorkspace()
+			}},
+			{Type: mygo.MenuItemSeparator},
 			{Label: "Settings…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
 				d.openSettings()
 			}},
