@@ -407,7 +407,9 @@ func (d *Desktop) sidebarPrimary(c *ui.Context, connected bool) {
 
 func (d *Desktop) sidebarListHeader(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).Padding(0, 8, 8, 8).Gap(4).
+	// The divider is the block's top edge, so the padding above the title
+	// is what centers it between the divider and the Projects section.
+	ui.Column(c).Padding(8, 8, 0, 8).Gap(4).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c).Height(28).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, msg(c, "sidebar.sessionList", nil)).TextColor(t.TextMuted).Grow(1).
