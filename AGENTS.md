@@ -2,6 +2,70 @@
 
 Server–Client 模式的代码 Agent：常驻 Server（agent-runtime、工作区、会话）+ MyGo 桌面/移动客户端 + 中继。
 
+## Overview
+
+- One Go module (Go 1.27.x, `GOTOOLCHAIN=auto`), built with `CGO_ENABLED=0` for macOS, Linux, and Windows.
+- Binaries: `cmd/artemisd` (server), `cmd/artemis` (desktop client), `cmd/artemis-relay` (relay).
+- The server exposes an HTTP/SSE API over a durable event log; both client shells sit on shared client state.
+- `make check` is the main local gate: snapshot digest, generated-code drift, gofmt, lint, race/shuffle tests, build. CI additionally runs the license allowlist and vulnerability scan.
+
+## Code map
+
+| Path | Owns |
+| --- | --- |
+| `internal/daemon` | Server composition root and HTTP/SSE API; `cmd/artemisd` and `sdk/server` start this same path |
+| `internal/agent` | Session runtime: admission scheduling, agent loop, crash recovery; one execution per session, event-driven (no polling) |
+| `internal/state` | State directory: SQLite event log, blobs, single-instance lock (0700 dirs / 0600 files) |
+| `internal/clientkit` | Shared client transport, handshake, reconnect/backoff, SSE fan-out |
+| `internal/clientcore` | Server registry, token store, projections, revisions above `clientkit` |
+| `internal/clientui` | Artemis design system shared by both shells |
+| `internal/ui`, `internal/mobileui` | Desktop and mobile shells |
+| `internal/tool`, `internal/permission`, `internal/config` | Core tools plus subagents/todo, permission gate, layered config |
+| `protocol/` | ogen output from `api/openapi.yaml`, plus the hand-written event decoder, version constants, and `protocol/relay` |
+| `sdk/` | Public Go facade (`sdk` client, `sdk/server` embed) |
+
+## Commands
+
+```sh
+make check        # full gate (also builds)
+make test         # i18n guard + go test -race -shuffle=on
+make test-i18n    # UI text catalog guard only
+make lint         # vet + golangci-lint (includes depguard)
+make gen          # regenerate protocol/oas_*.go after editing api/openapi.yaml
+make build        # bin/artemisd, bin/artemis, bin/artemis-relay
+make app          # assemble the macOS bundle under dist/<goos>-<goarch>
+make run          # rebuild and open the bundle (quits a running copy first)
+make vulncheck
+make licenses    # linked-module license allowlist
+```
+
+Focused test: `go test -race -count=1 ./internal/daemon/ -run 'TestName'`.
+
+## Architecture rules
+
+Enforced by `depguard` in `make lint`:
+
+- Dependency direction is UI → clientcore → protocol. `internal/ui` and `internal/mobileui` must not import `protocol` directly.
+- `clientcore` must not import MyGo or either shell; `clientkit` is the lower layer and must not import `clientcore`, `daemon`, `ui`, `sdk`, or MyGo.
+- `protocol/` must not import `internal/...`; `internal/...` must not import `sdk`; `sdk` must not import UI, MyGo, or `daemon`.
+- Both shells use MyGo v0.11.1 standard `ui`/`ui/mobile` only — no third-party UI library (ADR-0007). Shared widgets belong in `internal/clientui`; shells own navigation, platform adapters, and app state.
+- `sdk` is the stability-promised facade; the ogen-generated `protocol.Client`/`Handler`, reachable through `Client.API()`, is a low-level escape hatch with no stability promise (ADR-0008).
+- Wire/schema changes start in `api/openapi.yaml` and `docs/spec/`; regenerate rather than hand-editing generated files.
+
+## Conventions
+
+- Use `GLOSSARY.md` vocabulary. Read `docs/adr/` and `docs/security/threat-model.md` before touching permissions, config, filesystem paths, providers, or updates.
+- Security posture: the permission gate is not a sandbox (ADR-0001). Project config may only tighten security and never turns `ask`/`deny` into `allow` (ADR-0002). Credentials must not reach model context or child environments.
+- Read-before-write (ADR-0006): `write`/`edit` require a successful prior `read` in the session, and fail with `file_changed` if the file changed underneath.
+- Config resolution is low-to-high with no ancestor walk or worktree config; JSONC is accepted; arrays replace, objects merge, definitions merge by ID.
+- Every user-visible client string goes through `msg()` from `internal/clienttext`, with matching keys in `locales/en.json` and `locales/zh-Hans.json`.
+- Tests prefer external `_test` packages, use `t.Parallel()`, and carry descriptive names plus a comment naming the invariant they protect; use an `_internal_test.go` file only when the test needs unexported state.
+- Server logging is `slog`; wrap errors with context (`fmt.Errorf("...: %w", err)`).
+- `make licenses` checks every linked module version against `scripts/license-allowlist.txt`; when adding or bumping a dependency, review its license and add the exact module version to that file.
+- Generated-code and snapshot gotchas:
+  - Never edit `protocol/oas_*.go` by hand; hand-written files in `protocol/` are fine. Run `make gen` after schema changes.
+  - After refreshing `internal/catalog/models.dev.json.gz`, recompute `models.dev.json.gz.sha256`; `make snapshot-check` and every build verify it.
+
 ## Agent skills
 
 ### Issue tracker
@@ -18,4 +82,4 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/d
 
 ### UI/UX
 
-Any client UI change must follow the repository's only design guidance source, `DESIGN.md`: read it before editing `internal/ui` or `internal/mobileui`, and run its review checklist (with screenshots) before submitting.
+Any client UI change must follow the repository's only design guidance source, `DESIGN.md`: read it before editing `internal/clientui`, `internal/ui`, or `internal/mobileui`, reuse the shared widgets in `internal/clientui` instead of duplicating them per shell, and run its review checklist (with screenshots at the required widths and themes) before submitting. Open P0 findings block completion.
