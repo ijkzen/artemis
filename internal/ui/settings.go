@@ -189,6 +189,7 @@ func (d *Desktop) refetchSettingsPage(nav int) {
 	case "workspaces":
 		d.mu.Lock()
 		d.workspaceOverview = nil
+		d.workspaceOverviewTried = false
 		d.workspaceErr = ""
 		d.workspaceNote = ""
 		d.mu.Unlock()

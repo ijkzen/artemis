@@ -147,7 +147,7 @@ func TestShellSettingsRegistersAWorkspace(t *testing.T) {
 		t.Fatalf("focus the workspace root: %v", err)
 	}
 	tt.Type("/new-repo")
-	if err := tt.Click("Submit project"); err != nil {
+	if err := tt.Click("Add project"); err != nil {
 		t.Fatalf("register the workspace: %v", err)
 	}
 	awaitSettings(t, tt, func() bool {

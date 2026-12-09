@@ -19,106 +19,29 @@ func (d *Desktop) quickAddWorkspace() {
 		return
 	}
 	d.mu.Lock()
-	d.workspaceMode = "register"
-	d.workspaceRoot = ""
 	d.workspaceErr = ""
 	d.workspaceNote = ""
 	d.workspaceBrowse = nil
 	d.workspaceBrowsePath = ""
+	d.workspaceBrowseTarget = ""
 	d.workspaceSelectedPath = ""
-	d.workspaceFilter = ""
 	d.workspaceShowHidden = false
 	d.workspaceBrowseError = ""
+	d.resetWorkspaceFolderListsLocked()
 	d.mu.Unlock()
-	if d.addWorkspace != nil {
-		d.addWorkspace.Show()
-	} else {
-		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:   "Choose a project folder",
-			Width:   720,
-			Height:  560,
-			Content: ui.View(d.addWorkspaceView),
-		})
-		win.OnClosed(func() {
-			if d.addWorkspace == win {
-				d.addWorkspace = nil
-			}
-		})
-		d.addWorkspace = win
-		win.Show()
+	d.workspaceDialog = true
+	if d.win != nil {
+		d.win.Show()
+		d.win.Focus()
 	}
 	d.browseWorkspaceDirectories("")
 }
 
-func (d *Desktop) addWorkspaceView(c *ui.Context) {
-	d.viewMu.Lock()
-	defer d.viewMu.Unlock()
-	t := c.Theme()
-	_, serverID, ok := d.activeServer()
+// startWorkspaceRegistration puts the Projects page back in its add form:
+// no selected project, no stale result, and no listing from an earlier
+// browse.
+func (d *Desktop) startWorkspaceRegistration() {
 	d.mu.Lock()
-	busy := d.workspaceBusy
-	errText := d.workspaceErr
-	browse := d.workspaceBrowse
-	browseBusy := d.workspaceBrowseBusy
-	browseErr := d.workspaceBrowseError
-	selectedPath := d.workspaceSelectedPath
-	d.mu.Unlock()
-	ui.Column(c).Fill().Background(t.Background).Children(func() {
-		ui.Column(c).Padding(18, 20).Gap(6).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			ui.Text(c, msg(c, "settings.workspaces.chooseTitle", nil)).Bold().FontSize(20)
-			if ok {
-				ui.Text(c, msg(c, "settings.workspaces.location", map[string]any{"server": d.serverDisplayName(serverID)})).
-					TextColor(t.TextMuted).FontSize(12)
-			}
-			ui.Text(c, msg(c, "settings.workspaces.registerHint", nil)).TextColor(t.TextMuted).FontSize(12)
-		})
-		ui.Row(c).Padding(10, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("add-workspace-path"), &d.workspaceBrowsePath).Grow(1).
-				Label(msg(c, "settings.workspaces.root", nil))
-			if ui.Button(c, msg(c, "settings.workspaces.go", nil)).Clicked() {
-				d.browseWorkspaceDirectories(strings.TrimSpace(d.workspaceBrowsePath))
-			}
-		})
-		if errText != "" {
-			settingsError(c, errText)
-		}
-		if browseErr != "" {
-			settingsError(c, browseErr)
-		}
-		if browseBusy {
-			ui.Row(c).Justify(ui.Center).Padding(12, 0).Children(func() {
-				ui.Text(c, "…").TextColor(t.TextMuted)
-			})
-		}
-		if browse != nil {
-			ui.Scroll(c).Grow(1).Children(func() { d.workspaceBrowserView(c, browse) })
-		}
-		ui.Row(c).Padding(12, 16).Gap(10).AlignItems(ui.Center).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-			if selectedPath == "" {
-				ui.Text(c, msg(c, "settings.workspaces.noSelection", nil)).TextColor(t.TextMuted).FontSize(12)
-			} else {
-				ui.Text(c, selectedPath).FontSize(12)
-			}
-			ui.Spacer(c)
-			if ui.Button(c, msg(c, "settings.workspaces.cancel", nil)).Clicked() {
-				if d.addWorkspace != nil {
-					d.addWorkspace.Close()
-				}
-			}
-			if ui.PrimaryButton(c.Key("add-workspace-submit"), msg(c, "settings.workspaces.add", nil)).
-				Disabled(!ok || busy || strings.TrimSpace(selectedPath) == "").Clicked() {
-				d.mu.Lock()
-				d.workspaceRoot = selectedPath
-				d.mu.Unlock()
-				d.registerWorkspace()
-			}
-		})
-	})
-}
-
-func (d *Desktop) openWorkspaceRegistration() {
-	d.mu.Lock()
-	d.settingsNav = 3
 	d.workspaceMode = "register"
 	d.workspaceSelected = ""
 	d.workspaceRoot = ""
@@ -126,9 +49,29 @@ func (d *Desktop) openWorkspaceRegistration() {
 	d.workspaceErr = ""
 	d.workspaceNote = ""
 	d.workspaceBrowse = nil
+	d.workspaceBrowsePath = ""
+	d.workspaceBrowseTarget = ""
+	d.workspaceSelectedPath = ""
+	d.workspaceShowHidden = false
+	d.workspaceBrowseError = ""
+	d.workspaceBrowseGen++
 	d.workspaceOverview = nil
+	d.workspaceOverviewTried = false
 	d.mu.Unlock()
-	d.openSettings()
+}
+
+// cancelWorkspaceEdit leaves rename or relocation without applying it.
+func (d *Desktop) cancelWorkspaceEdit() {
+	d.mu.Lock()
+	d.workspaceErr = ""
+	d.workspaceBrowse = nil
+	d.workspaceBrowseError = ""
+	d.workspaceBrowseGen++
+	d.workspaceMode = "overview"
+	if d.workspaceSelected == "" {
+		d.workspaceMode = "register"
+	}
+	d.mu.Unlock()
 }
 
 func (d *Desktop) workspacesSettings(c *ui.Context) {
@@ -149,6 +92,7 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 	browse := d.workspaceBrowse
 	browseBusy := d.workspaceBrowseBusy
 	browseErr := d.workspaceBrowseError
+	overviewTried := d.workspaceOverviewTried
 	d.mu.Unlock()
 	if mode == "" {
 		mode = "register"
@@ -159,51 +103,62 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 	if note != "" {
 		settingsSuccess(c, note)
 	}
-	ui.Text(c, msg(c, "settings.workspaces.registerHint", nil)).TextColor(t.TextMuted).FontSize(12)
-
-	ui.Row(c).Gap(8).Children(func() {
-		if ui.Button(c, msg(c, "settings.workspaces.add", nil)).Clicked() {
-			d.openWorkspaceRegistration()
-		}
-		if ui.Button(c, msg(c, "settings.workspaces.browse", nil)).Clicked() {
-			d.browseWorkspaceDirectories("")
-		}
-	})
-	ui.TextInput(c.Key("workspace-root"), &d.workspaceRoot).Label(msg(c, "settings.workspaces.root", nil)).
-		Placeholder(msg(c, "settings.workspaces.root", nil))
 	if mode == "register" || mode == "relocate" {
-		label := msg(c, "settings.workspaces.register", nil)
-		if mode == "relocate" {
-			label = msg(c, "settings.workspaces.relocate", nil)
-		}
-		ui.Row(c).Children(func() {
-			if ui.PrimaryButton(c.Key("workspace-submit-root"), label).Label(msg(c, "project.submit", nil)).Disabled(busy || strings.TrimSpace(d.workspaceRoot) == "").Clicked() {
-				if mode == "relocate" {
-					d.relocateWorkspace()
-				} else {
-					d.registerWorkspace()
-				}
-			}
-			ui.Spacer(c)
-		})
+		settingsNote(c, "settings.workspaces.registerHint", nil)
 	}
-	if mode == "rename" {
-		ui.TextInput(c.Key("workspace-name"), &d.workspaceName).Label(msg(c, "settings.workspaces.name", nil))
-		ui.Row(c).Children(func() {
-			if ui.PrimaryButton(c.Key("workspace-submit-name"), msg(c, "settings.workspaces.save", nil)).Disabled(busy).Clicked() {
+
+	switch mode {
+	case "rename":
+		if workspace, ok := d.selectedWorkspace(); ok {
+			settingsNote(c, "settings.workspaces.renameHint", map[string]any{"name": workspace.Name})
+		}
+		caption := ui.Text(c, msg(c, "settings.workspaces.name", nil)).FontSize(12).
+			TextColor(t.TextMuted)
+		ui.TextInput(c.Key("workspace-name"), &d.workspaceName).
+			Label(msg(c, "settings.workspaces.name", nil)).LabelledBy(caption)
+		ui.Row(c).Gap(8).Children(func() {
+			if ui.PrimaryButton(c.Key("workspace-submit-name"), msg(c, "settings.workspaces.save", nil)).
+				Disabled(busy).Clicked() {
 				d.renameWorkspace()
 			}
+			if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+				d.cancelWorkspaceEdit()
+			}
 			ui.Spacer(c)
 		})
+	case "relocate":
+		if workspace, ok := d.selectedWorkspace(); ok {
+			settingsNote(c, "settings.workspaces.relocateHint", map[string]any{"name": workspace.Name})
+		}
+		d.workspacePathField(c, busy, mode)
+	case "overview":
+		ui.Row(c).Children(func() {
+			if ui.Button(c, msg(c, "settings.workspaces.add", nil)).Clicked() {
+				d.startWorkspaceRegistration()
+			}
+			ui.Spacer(c)
+		})
+	default:
+		d.workspacePathField(c, busy, "register")
 	}
-	if browseBusy {
-		ui.Text(c, "…").TextColor(t.TextMuted)
+
+	if browse != nil || browseBusy || browseErr != "" {
+		d.workspaceBrowser(c, workspaceBrowserOptions{
+			key:        "settings-workspace-picker",
+			listHeight: workspaceSettingsList,
+			list:       &d.settingsFolderList,
+			selected:   &d.settingsFolderSelected,
+		})
 	}
-	if browseErr != "" {
-		settingsError(c, browseErr)
+
+	if selected != "" && overview == nil && !busy && !overviewTried {
+		d.refreshWorkspaceOverview()
 	}
-	if browse != nil {
-		d.workspaceBrowserView(c, browse)
+	if overview != nil && string(overview.Workspace.ID) == selected {
+		ui.Text(c, msg(c, "settings.workspaces.summary", map[string]any{
+			"sessions": overview.Sessions, "active": overview.ActiveExecutions,
+			"jobs": overview.Jobs, "ptys": overview.Ptys, "worktrees": overview.Worktrees,
+		})).FontSize(12).TextColor(t.TextMuted)
 	}
 
 	workspaces := server.Workspaces()
@@ -214,10 +169,13 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 	}
 	for _, workspace := range workspaces {
 		workspace := workspace
-		ui.Column(c.Key("workspace-"+string(workspace.ID))).Gap(4).Padding(8, 8).Background(t.Surface).Children(func() {
+		ui.Column(c.Key("workspace-"+string(workspace.ID))).Gap(4).Padding(8, 12).
+			Background(t.Surface).Radius(8).Children(func() {
 			ui.Text(c, workspace.Name).Bold()
-			ui.Text(c, workspace.Root).FontSize(12).TextColor(t.TextMuted)
-			ui.Row(c).Gap(6).Children(func() {
+			root := ui.Text(c, workspace.Root).Font("monospace").FontSize(12).
+				TextColor(t.TextMuted).SingleLine().TruncateMiddle()
+			root.Tooltip(workspace.Root)
+			ui.Row(c).Gap(8).Children(func() {
 				if ui.Button(c.Key("workspace-view"), msg(c, "settings.workspaces.details", nil)).Clicked() {
 					d.selectWorkspaceOverview(workspace)
 				}
@@ -233,94 +191,55 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 			})
 		})
 	}
-	if selected != "" && overview == nil && !busy {
-		d.refreshWorkspaceOverview()
-	}
-	if overview != nil && string(overview.Workspace.ID) == selected {
-		ui.Text(c, msg(c, "settings.workspaces.summary", map[string]any{
-			"sessions": overview.Sessions, "active": overview.ActiveExecutions,
-			"jobs": overview.Jobs, "ptys": overview.Ptys, "worktrees": overview.Worktrees,
-		})).FontSize(12).TextColor(t.TextMuted)
-	}
 }
 
-func (d *Desktop) workspaceBrowserView(c *ui.Context, listing *clientcore.ServerDirectoryList) {
-	t := c.Theme()
-	d.mu.Lock()
-	filter := strings.ToLower(strings.TrimSpace(d.workspaceFilter))
-	showHidden := d.workspaceShowHidden
-	selectedPath := d.workspaceSelectedPath
-	d.mu.Unlock()
-	ui.Column(c.Key("workspace-browser")).FillWidth().Children(func() {
-		ui.Column(c).Padding(8, 16).Gap(8).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if parent, ok := listing.Parent.Get(); ok {
-					if ui.Button(c, msg(c, "settings.workspaces.up", nil)).Clicked() {
-						d.browseWorkspaceDirectories(parent)
-					}
-				}
-				if ui.Button(c, msg(c, "settings.workspaces.home", nil)).Clicked() {
-					d.browseWorkspaceDirectories(listing.Home)
-				}
-				if ui.Button(c, msg(c, "settings.workspaces.usePath", nil)).Clicked() {
-					d.mu.Lock()
-					d.workspaceRoot = listing.Path
-					d.workspaceSelectedPath = listing.Path
-					d.mu.Unlock()
-				}
-				ui.Spacer(c)
-				hiddenLabel := msg(c, "settings.workspaces.showHidden", nil)
-				if showHidden {
-					hiddenLabel = msg(c, "settings.workspaces.hideHidden", nil)
-				}
-				if ui.Button(c, hiddenLabel).Clicked() {
-					d.workspaceShowHidden = !d.workspaceShowHidden
-				}
-			})
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, listing.Path).FontSize(12).TextColor(t.TextMuted)
-				ui.Spacer(c)
-				ui.TextInput(c.Key("workspace-filter"), &d.workspaceFilter).Width(180).
-					Placeholder(msg(c, "settings.workspaces.filter", nil)).Label(msg(c, "settings.workspaces.filter", nil))
-			})
-		})
-		visible := 0
-		for _, entry := range listing.Items {
-			if (!showHidden && strings.HasPrefix(entry.Name, ".")) ||
-				(filter != "" && !strings.Contains(strings.ToLower(entry.Name), filter)) {
-				continue
-			}
-			visible++
-			entry := entry
-			selected := selectedPath == entry.Path
-			ui.Row(c.Key("server-dir-"+entry.Path)).Gap(4).AlignItems(ui.Center).
-				BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-				button := ui.Button(c.Key("select-dir"), entry.Name).Justify(ui.Start).Grow(1).Padding(9, 12)
-				if selected {
-					button.Background(t.SurfacePressed)
-				}
-				if button.Clicked() {
-					d.mu.Lock()
-					d.workspaceRoot = entry.Path
-					d.workspaceSelectedPath = entry.Path
-					d.mu.Unlock()
-				}
-				if ui.Button(c.Key("open-dir"), "").Label("Open " + entry.Name).Children(func() {
-					ui.Text(c, "›").TextColor(t.TextMuted)
-				}).Clicked() {
-					d.browseWorkspaceDirectories(entry.Path)
-				}
-			})
+// workspacePathField is the add/relocate form: a typed path and the
+// server's folder browser, with the primary action that commits it.
+func (d *Desktop) workspacePathField(c *ui.Context, busy bool, mode string) {
+	caption := ui.Text(c, msg(c, "settings.workspaces.root", nil)).FontSize(12).
+		TextColor(c.Theme().TextMuted)
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		path := ui.TextInput(c.Key("workspace-root"), &d.workspaceRoot).
+			Label(msg(c, "settings.workspaces.root", nil)).Font("monospace").
+			Grow(1).LabelledBy(caption)
+		if path.Submitted() && strings.TrimSpace(d.workspaceRoot) != "" && !busy {
+			d.submitWorkspaceRoot(mode)
 		}
-		if visible == 0 {
-			ui.Row(c).Justify(ui.Center).Padding(20, 12).Children(func() {
-				ui.Text(c, msg(c, "settings.workspaces.noDirectories", nil)).TextColor(t.TextMuted).FontSize(12)
-			})
-		}
-		if listing.Truncated {
-			ui.Text(c, msg(c, "settings.workspaces.truncated", nil)).TextColor(t.TextMuted).FontSize(12)
+		if ui.Button(c, msg(c, "settings.workspaces.browse", nil)).Clicked() {
+			d.browseWorkspaceDirectories("")
 		}
 	})
+	ui.Row(c).Gap(8).Children(func() {
+		label := msg(c, "settings.workspaces.register", nil)
+		if mode == "relocate" {
+			label = msg(c, "settings.workspaces.relocate", nil)
+		}
+		if busy {
+			label = msg(c, "settings.workspaces.adding", nil)
+			if mode == "relocate" {
+				label = msg(c, "settings.workspaces.updating", nil)
+			}
+		}
+		if ui.PrimaryButton(c.Key("workspace-submit-root"), label).
+			Disabled(busy || strings.TrimSpace(d.workspaceRoot) == "").Clicked() {
+			d.submitWorkspaceRoot(mode)
+		}
+		if mode == "relocate" {
+			if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+				d.cancelWorkspaceEdit()
+			}
+		}
+		ui.Spacer(c)
+	})
+}
+
+// submitWorkspaceRoot runs the form's primary action for its mode.
+func (d *Desktop) submitWorkspaceRoot(mode string) {
+	if mode == "relocate" {
+		d.relocateWorkspace()
+		return
+	}
+	d.registerWorkspace()
 }
 
 func (d *Desktop) selectWorkspaceOverview(workspace clientcore.Workspace) {
@@ -330,7 +249,9 @@ func (d *Desktop) selectWorkspaceOverview(workspace clientcore.Workspace) {
 	d.workspaceRoot = workspace.Root
 	d.workspaceName = workspace.Name
 	d.workspaceOverview = nil
+	d.workspaceOverviewTried = false
 	d.workspaceBrowse = nil
+	d.workspaceBrowseGen++
 	d.workspaceErr = ""
 	d.mu.Unlock()
 }
@@ -368,7 +289,7 @@ func (d *Desktop) registerWorkspace() {
 			d.mu.Lock()
 			d.workspaceBusy = false
 			if err != nil {
-				d.workspaceErr = err.Error()
+				d.workspaceErr = msgNow("settings.workspaces.addFailed", map[string]any{"error": err.Error()})
 				d.mu.Unlock()
 				return
 			}
@@ -378,11 +299,9 @@ func (d *Desktop) registerWorkspace() {
 			d.workspaceMode = "overview"
 			d.workspaceRoot = workspace.Root
 			d.workspaceOverview = nil
-			d.workspaceBrowse = nil
+			d.workspaceOverviewTried = false
 			d.mu.Unlock()
-			if d.addWorkspace != nil {
-				d.addWorkspace.Close()
-			}
+			d.closeWorkspaceDialog()
 		})
 	}()
 }
@@ -448,7 +367,7 @@ func (d *Desktop) updateWorkspace(workspace clientcore.Workspace, req clientcore
 			d.mu.Lock()
 			d.workspaceBusy = false
 			if err != nil {
-				d.workspaceErr = err.Error()
+				d.workspaceErr = msgNow("settings.workspaces.updateFailed", map[string]any{"error": err.Error()})
 				d.mu.Unlock()
 				return
 			}
@@ -458,6 +377,9 @@ func (d *Desktop) updateWorkspace(workspace clientcore.Workspace, req clientcore
 			d.workspaceRoot = updated.Root
 			d.workspaceName = updated.Name
 			d.workspaceOverview = nil
+			d.workspaceOverviewTried = false
+			d.workspaceBrowse = nil
+			d.workspaceBrowseGen++
 			d.mu.Unlock()
 		})
 	}()
@@ -471,10 +393,10 @@ func (d *Desktop) deleteWorkspace(workspace clientcore.Workspace) {
 		result, err := mygo.Dialog.Message(mygo.MessageOptions{
 			Parent:  d.settings,
 			Type:    mygo.MessageWarning,
-			Title:   "Delete workspace",
-			Message: workspace.Name,
-			Detail:  "All sessions and their history will be deleted. Active work stops. The root, worktrees, and user files stay on disk.",
-			Buttons: []string{"Delete", "Cancel"},
+			Title:   msgNow("settings.workspaces.deleteTitle", map[string]any{"name": workspace.Name}),
+			Message: workspace.Root,
+			Detail:  msgNow("settings.workspaces.deleteBody", nil),
+			Buttons: []string{msgNow("common.delete", nil), msgNow("common.cancel", nil)},
 		})
 		confirmed = err == nil && result.Button == 0
 	}
@@ -497,7 +419,7 @@ func (d *Desktop) deleteWorkspace(workspace clientcore.Workspace) {
 			d.mu.Lock()
 			d.workspaceBusy = false
 			if err != nil {
-				d.workspaceErr = err.Error()
+				d.workspaceErr = msgNow("settings.workspaces.deleteFailed", map[string]any{"error": err.Error()})
 				d.mu.Unlock()
 				return
 			}
@@ -506,6 +428,9 @@ func (d *Desktop) deleteWorkspace(workspace clientcore.Workspace) {
 			d.workspaceSelected = ""
 			d.workspaceMode = "register"
 			d.workspaceOverview = nil
+			d.workspaceOverviewTried = false
+			d.workspaceBrowse = nil
+			d.workspaceBrowseGen++
 			if clearActive {
 				d.activeSessionID = ""
 			}
@@ -531,6 +456,7 @@ func (d *Desktop) refreshWorkspaceOverview() {
 		return
 	}
 	d.workspaceBusy = true
+	d.workspaceOverviewTried = true
 	d.mu.Unlock()
 	go func() {
 		overview, err := server.Connection().WorkspaceOverview(context.Background(), clientcore.ID(selected))
@@ -538,7 +464,7 @@ func (d *Desktop) refreshWorkspaceOverview() {
 			d.mu.Lock()
 			d.workspaceBusy = false
 			if err != nil {
-				d.workspaceErr = err.Error()
+				d.workspaceErr = msgNow("settings.workspaces.overviewFailed", map[string]any{"error": err.Error()})
 			} else {
 				d.workspaceErr = ""
 				d.workspaceOverview = overview
@@ -570,30 +496,65 @@ func (d *Desktop) browseWorkspaceDirectories(path string) {
 		return
 	}
 	d.mu.Lock()
+	d.workspaceBrowseGen++
+	gen := d.workspaceBrowseGen
 	d.workspaceBrowseBusy = true
 	d.workspaceBrowseError = ""
+	d.workspaceBrowseTarget = path
+	d.workspaceBrowsePath = path
 	d.mu.Unlock()
 	go func() {
 		listing, err := server.Connection().ServerDirectories(context.Background(), path)
 		d.onMain(func() {
 			d.mu.Lock()
+			if gen != d.workspaceBrowseGen {
+				// The dialog closed or another browse superseded this one.
+				d.mu.Unlock()
+				return
+			}
 			d.workspaceBrowseBusy = false
 			if err != nil {
-				d.workspaceBrowseError = err.Error()
-			} else {
-				d.workspaceBrowseError = ""
-				d.workspaceBrowse = listing
-				d.workspaceBrowsePath = listing.Path
-				d.workspaceSelectedPath = ""
-				d.workspaceFilter = ""
+				d.workspaceBrowseError = workspaceBrowseErrorText(err)
+				// The failed path was never opened: keep the current folder's
+				// path in the field so the field and the list still agree.
+				if d.workspaceBrowse != nil {
+					d.workspaceBrowsePath = d.workspaceBrowse.Path
+				}
+				d.mu.Unlock()
+				return
 			}
+			d.workspaceBrowseError = ""
+			d.workspaceBrowse = listing
+			d.workspaceBrowsePath = listing.Path
+			d.workspaceSelectedPath = listing.Path
+			d.workspaceRoot = listing.Path
+			d.resetWorkspaceFolderListsLocked()
 			d.mu.Unlock()
 		})
 	}()
+}
+
+// resetWorkspaceFolderListsLocked asks the next browser build to start
+// both folder lists afresh: a new folder begins at its top with no row
+// chosen (the folder itself is the selection). The list state is read by
+// layout outside mu, so the reset happens on the UI thread in the build,
+// not here. mu must be held.
+func (d *Desktop) resetWorkspaceFolderListsLocked() {
+	d.workspaceListsReset = true
 }
 
 func workspaceAPIError(err error) (*clientkit.APIError, bool) {
 	var apiErr *clientkit.APIError
 	ok := errors.As(err, &apiErr)
 	return apiErr, ok
+}
+
+// workspaceBrowseErrorText keeps the server's own reason without the
+// client's transport prefix; a non-API failure keeps its full text because
+// the transport details are the only clue to what went wrong.
+func workspaceBrowseErrorText(err error) string {
+	if apiErr, ok := workspaceAPIError(err); ok && apiErr.Message != "" {
+		return apiErr.Message
+	}
+	return err.Error()
 }

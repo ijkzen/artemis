@@ -83,6 +83,8 @@ type (
 	WorkspaceOverview = protocol.WorkspaceOverview
 	// ServerDirectoryList is one server directory-browser page.
 	ServerDirectoryList = protocol.ServerDirectoryList
+	// ServerDirectoryEntry is one folder in a directory-browser page.
+	ServerDirectoryEntry = protocol.ServerDirectoryEntry
 	// MoveSessionRequest is the session-move request the connection posts.
 	MoveSessionRequest = protocol.MoveSessionRequest
 )

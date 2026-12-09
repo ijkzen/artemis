@@ -118,4 +118,75 @@ func TestSnapshotReview(t *testing.T) {
 	tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
 	tt.Frame()
 	write("sidebar-320-text-200.png", tt)
+	// The add-project dialog and the Settings browser that shares it. The
+	// dialog is the component under review, so it gets both themes, the
+	// desktop's minimum window width, and a hovered folder row.
+	directories := `{"path":"/home/server","home":"/home/server","parent":"/home","items":[` +
+		`{"name":"artemis","path":"/home/server/artemis","symlink":false},` +
+		`{"name":"cmd","path":"/home/server/cmd","symlink":false},` +
+		`{"name":"docs","path":"/home/server/docs","symlink":false},` +
+		`{"name":"internal","path":"/home/server/internal","symlink":false},` +
+		`{"name":".git","path":"/home/server/.git","symlink":false}],"truncated":false}`
+	h.fake.setRoute("GET", "/api/v1/server/directories", 200, directories)
+	h.tt.SetSize(1280, 820)
+	h.tt.SetDark(false)
+	h.d.quickAddWorkspace()
+	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("artemis") },
+		"the picker's folder list")
+	write("picker-light.png", h.tt)
+	h.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+	h.tt.Frame()
+	write("picker-text-200.png", h.tt)
+	h.tt.SetPreferences(ui.Preferences{})
+	h.tt.Frame()
+	if rect, ok := h.tt.Find("artemis"); ok {
+		h.tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+		h.tt.Frame()
+		write("picker-hover-light.png", h.tt)
+	}
+	if err := h.tt.Click("artemis"); err != nil {
+		t.Fatalf("select a folder for the review image: %v", err)
+	}
+	h.tt.Frame()
+	write("picker-selected-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	write("picker-dark.png", h.tt)
+	h.tt.SetSize(960, 620)
+	h.tt.Frame()
+	write("picker-min-dark.png", h.tt)
+	h.tt.SetDark(false)
+	h.tt.SetSize(1280, 820)
+	h.tt.Frame()
+	h.fake.setRoute("GET", "/api/v1/server/directories", 500,
+		`{"error":{"type":"internal","code":"internal","message":"the folder is unreadable"}}`)
+	h.d.workspaceBrowsePath = "/nope"
+	if err := h.tt.Click("Folder path"); err != nil {
+		t.Fatalf("focus the picker's path: %v", err)
+	}
+	h.tt.Key(0, ui.KeyEnter)
+	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("Could not open") },
+		"the picker's load failure")
+	write("picker-error-light.png", h.tt)
+	if err := h.tt.Click("Cancel"); err != nil {
+		t.Fatalf("close the picker: %v", err)
+	}
+	h.tt.Frame()
+
+	h.fake.setRoute("GET", "/api/v1/server/directories", 200, directories)
+	settings := settingsTester(t, h)
+	settings.Frame()
+	if err := settings.Click("Projects"); err != nil {
+		t.Fatalf("open the Projects page: %v", err)
+	}
+	settings.Frame()
+	if err := settings.Click("Browse folders"); err != nil {
+		t.Fatalf("open the settings folder browser: %v", err)
+	}
+	awaitSettings(t, settings, func() bool { return settings.HasText("artemis") },
+		"the settings folder list")
+	write("settings-projects-light.png", settings)
+	settings.SetDark(true)
+	settings.Frame()
+	write("settings-projects-dark.png", settings)
 }

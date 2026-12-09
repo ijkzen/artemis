@@ -38,10 +38,18 @@ var (
 	ArrowDown = mustIcon("arrow-down.svg")
 	// ArrowLeft is the back action.
 	ArrowLeft = mustIcon("arrow-left.svg")
+	// ArrowUp is the parent-folder action.
+	ArrowUp = mustIcon("arrow-up.svg")
 	// Folder is a collapsed project.
 	Folder = mustIcon("folder.svg")
 	// FolderOpen is an expanded project.
 	FolderOpen = mustIcon("folder-open.svg")
+	// House is the home folder.
+	House = mustIcon("house.svg")
+	// Eye shows hidden entries.
+	Eye = mustIcon("eye.svg")
+	// EyeOff hides hidden entries.
+	EyeOff = mustIcon("eye-off.svg")
 	// ChevronRight is a collapsed section.
 	ChevronRight = mustIcon("chevron-right.svg")
 	// ChevronDown is an expanded section.
@@ -103,10 +111,18 @@ func Get(name string) (*ui.SVG, bool) {
 		return ArrowDown, true
 	case "arrow-left":
 		return ArrowLeft, true
+	case "arrow-up":
+		return ArrowUp, true
 	case "folder":
 		return Folder, true
 	case "folder-open":
 		return FolderOpen, true
+	case "house":
+		return House, true
+	case "eye":
+		return Eye, true
+	case "eye-off":
+		return EyeOff, true
 	case "chevron-right":
 		return ChevronRight, true
 	case "chevron-down":

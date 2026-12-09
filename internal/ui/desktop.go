@@ -91,11 +91,10 @@ type Desktop struct {
 	saveState *clientcore.SaveStateFile
 	managed   *ManagedServer
 
-	win          *mygo.Window
-	settings     *mygo.Window
-	addWorkspace *mygo.Window
-	pairWin      *mygo.Window
-	tray         *mygo.Tray
+	win      *mygo.Window
+	settings *mygo.Window
+	pairWin  *mygo.Window
+	tray     *mygo.Tray
 
 	transcript *transcript
 	composer   *composer
@@ -263,21 +262,39 @@ type Desktop struct {
 	mcpTried        map[string]bool
 	mcpErr          string
 
-	workspaceMode         string
-	workspaceSelected     string
-	workspaceRoot         string
-	workspaceName         string
-	workspaceBusy         bool
-	workspaceErr          string
-	workspaceNote         string
-	workspaceOverview     *clientcore.WorkspaceOverview
-	workspaceBrowse       *clientcore.ServerDirectoryList
-	workspaceBrowsePath   string
-	workspaceSelectedPath string
-	workspaceFilter       string
-	workspaceShowHidden   bool
-	workspaceBrowseBusy   bool
-	workspaceBrowseError  string
+	workspaceMode          string
+	workspaceSelected      string
+	workspaceRoot          string
+	workspaceName          string
+	workspaceBusy          bool
+	workspaceErr           string
+	workspaceNote          string
+	workspaceOverview      *clientcore.WorkspaceOverview
+	workspaceOverviewTried bool
+	workspaceBrowse        *clientcore.ServerDirectoryList
+	workspaceBrowsePath    string
+	workspaceBrowseTarget  string
+	workspaceBrowseGen     uint64
+	workspaceSelectedPath  string
+	workspaceShowHidden    bool
+	workspaceBrowseBusy    bool
+	workspaceBrowseError   string
+
+	// The folder lists virtualize directories past a few hundred entries.
+	// Each list's chosen row indexes the entries it currently shows, -1 when
+	// none of them is chosen (the current folder is the selection instead).
+	// The lists and their choices are UI state, like the modal's flag.
+	workspaceFolderList     ui.ListState
+	workspaceFolderSelected int
+	settingsFolderList      ui.ListState
+	settingsFolderSelected  int
+	// workspaceListsReset asks the next browser build to start both lists
+	// afresh. It is set under mu and consumed by the UI thread.
+	workspaceListsReset bool
+
+	// workspaceDialog owns the add-project modal. Only the UI thread reads
+	// or writes it: the modal binds it by pointer, so it stays outside mu.
+	workspaceDialog bool
 
 	// attachMu serializes the managed child's attach attempts: the bounded
 	// wait under Start and the state watcher can both reach for a freshly
@@ -307,10 +324,12 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 		}
 	}
 	d := &Desktop{
-		cfg:        cfg,
-		transcript: newTranscript(),
-		composer:   newComposer(),
-		rightOpen:  true,
+		cfg:                     cfg,
+		transcript:              newTranscript(),
+		composer:                newComposer(),
+		rightOpen:               true,
+		workspaceFolderSelected: -1,
+		settingsFolderSelected:  -1,
 	}
 	d.prefsPath = prefsPath(d.cfg.RegistryPath)
 	d.prefs = loadPrefs(d.prefsPath)

@@ -64,6 +64,7 @@ func (d *Desktop) view(c *ui.Context) {
 		})
 	})
 	d.sheetOverlay(c)
+	d.workspaceDialogView(c)
 }
 
 // syncSessionView mirrors the open session's projection into the
