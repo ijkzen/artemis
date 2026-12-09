@@ -455,6 +455,44 @@ func TestSidebarFooterServerMenuMatchesTheSwitcher(t *testing.T) {
 	}
 }
 
+// TestShellSidebarAddProjectActionKeepsTheEdgeInset protects the Projects
+// section's trailing inset: the row has no padding of its own, so the add
+// action must carry the sidebar's 8 inset over the border.
+func TestShellSidebarAddProjectActionKeepsTheEdgeInset(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	tt.Frame()
+	sidebar, ok := tt.Access("Sessions sidebar")
+	if !ok {
+		t.Fatalf("the sidebar is missing: %q", tt.Texts())
+	}
+	// The section shows its actions only while hovered.
+	header, ok := tt.Find("Projects")
+	if !ok {
+		t.Fatalf("the Projects header is missing: %q", tt.Texts())
+	}
+	tt.Move(header.X+header.W/2, header.Y+header.H/2)
+	tt.Frame()
+	add, ok := tt.Access("Add project")
+	if !ok {
+		t.Fatalf("hovering the section did not show the add action: %q", tt.Texts())
+	}
+	settings, ok := tt.Access("Settings")
+	if !ok {
+		t.Fatalf("the footer settings action is missing: %q", tt.Texts())
+	}
+	addRight, settingsRight := add.Bounds.X+add.Bounds.W, settings.Bounds.X+settings.Bounds.W
+	if addRight != settingsRight {
+		t.Errorf("the add-project action ends at x %.1f, the footer settings action at %.1f",
+			addRight, settingsRight)
+	}
+	// The sidebar's one-DIP right border is part of its box, so the shared
+	// lane sits 8 inside the box's edge, past the divider.
+	if inset := sidebar.Bounds.X + sidebar.Bounds.W - addRight; inset != 9 {
+		t.Errorf("the add-project action ends %.1f from the sidebar edge, want the 8 lane plus its border", inset)
+	}
+}
+
 // TestServerStateDotFollowsTheConnection proves the server list's dots carry
 // the connection state: success green and filled while live, warning yellow
 // and hollow while not, never a fixed neutral.

@@ -611,7 +611,11 @@ func (d *Desktop) projectsSection(c *ui.Context, server *clientcore.ServerCore, 
 		}
 		if actionsVisible || len(workspaces) == 0 {
 			label := msg(c, "shell.addProject", nil)
-			if clientui.QuietIcon(c, "add-workspace", label, label, icons.Plus).Clicked() {
+			// The section row has no horizontal padding, so the trailing icon
+			// carries the sidebar's 8 inset itself — the same lane as the
+			// search and settings actions.
+			if clientui.QuietIcon(c, "add-workspace", label, label, icons.Plus).
+				MarginRight(8).Clicked() {
 				d.quickAddWorkspace()
 			}
 		}
