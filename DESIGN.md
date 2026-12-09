@@ -16,7 +16,7 @@
 任何界面改动必须遵循以下顺序：
 
 1. 改动前阅读本文；不要从其他文件复制另一套设计规则。
-2. 先查 MyGo 已有原语：`ui.Button`、`ui.ButtonBase`、`ui.TextInput`、`ui.Tabs`、`PopoverMenu` / `PopoverMenuButton`、`ui.Sheet`，以及 `ui/mobile` 的 `TopBar`、`BottomBar`、`Sheet`、`ListRow` 等。
+2. 先查 `internal/clientui` 的共享原语：`QuietRow`、`QuietIcon`、`ProjectRow`、`SessionRow`、共享主题和 `Density`；两端通用的控件必须放入该包，不在桌面或移动 shell 复制实现。再查 MyGo 已有原语：`ui.Button`、`ui.ButtonBase`、`ui.TextInput`、`ui.Tabs`、`PopoverMenu` / `PopoverMenuButton`、`ui.Sheet`，以及 `ui/mobile` 的 `TopBar`、`BottomBar`、`Sheet`、`ListRow` 等。平台 Adapter 只处理导航、菜单呈现、快捷键、触控和安全区。
 3. 先确认产品能力和真实接口；不展示无法执行的动作。确需展示时，禁用并说明原因。
 4. 按第 10 节完成状态、键盘、主题和截图评审。
 5. 拿不准时，选择更少的颜色、更少的边框、更少的元素、更克制的字号差和更明确的操作。
@@ -38,7 +38,7 @@ Artemis 是桌面优先、同时服务移动端的代码 Agent。界面应当安
 
 ### 2.1 主题模式与实现
 
-用户可选主题为 `System`、`Light`、`Dark`。桌面主题由 `internal/ui/theme.go` 持有；侧栏的 Zai Light / Zai Dark 中性层级由 `internal/ui/sidebar_theme.go` 持有；移动端使用自己的 MyGo 主题适配。
+用户可选主题为 `System`、`Light`、`Dark`。桌面与移动端主题统一由 `internal/clientui/theme.go` 持有；侧栏的 Zai Light / Zai Dark 中性层级也由该包的 `SidebarTheme` 持有。两端共享控件通过 `DensityCompact` / `DensityComfortable` 适配桌面和触控密度，不各自维护主题副本。
 
 - 颜色数值以代码中的主题定义为准，不在其他文档维护副本。
 - 使用 `ui.Theme`、`ui.Themed` 和 `Theme.WithPreferences(c.Preferences())` 应用主题、文字缩放、高对比度和减少动态效果。
@@ -87,7 +87,9 @@ Artemis 是桌面优先、同时服务移动端的代码 Agent。界面应当安
 
 ### 3.1 字体家族与字号角色
 
-界面使用 MyGo 系统无衬线字体；代码、路径、命令、ID、diff 和终端使用等宽字体。最多两个字体家族。
+界面使用 MyGo 系统无衬线字体；macOS 在 `internal/clientui/theme.go` 显式使用 `SF Pro Text`，中文沿用系统回退。代码、路径、命令、ID、diff 和终端使用等宽字体。最多两个字体家族。
+
+macOS 通过 `clientui.UseZCodeTextRendering` 使用与 Chromium `-webkit-font-smoothing: antialiased` 等效的 Core Text 灰度抗锯齿，设置只存在进程级 `NSArgumentDomain`，不得修改全局或持久化的 `AppleFontSmoothing`。不得通过降低字重、关闭抗锯齿或强制 `SF Pro Text, PingFang SC` 来模拟纤细效果；后者会让英文也回退到 PingFang。
 
 Artemis 不使用 Tailwind 的 `text-ui-*`。字号通过 MyGo 的 `FontSize` 与主题角色表达，默认桌面正文为 13–14，移动端遵循平台可读性下限。
 
@@ -170,7 +172,7 @@ Artemis 不使用 Tailwind 的 `text-ui-*`。字号通过 MyGo 的 `FontSize` �
 
 ### 4.4 图标
 
-只使用 `internal/ui/icons` 中统一 vendored 的 Lucide 线性图标，保持统一线宽和视觉尺寸。
+只使用 `internal/clientui/icons` 中统一 vendored 的 Lucide 线性图标，保持统一线宽和视觉尺寸。
 
 - **ICO-01（MUST）** 纯图标按钮必须有 `Label` 和可见 tooltip。
 - **ICO-02（MUST NOT）** 禁止用 emoji 充当功能图标。

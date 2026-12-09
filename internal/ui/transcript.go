@@ -4,7 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
-	"github.com/ijkzen/artemis/internal/ui/icons"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
 // maxTranscriptRows bounds the transcript's loaded window. Past the bound

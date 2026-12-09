@@ -1,5 +1,5 @@
-// Package icons is the desktop client's vendored Lucide icon set, rendered
-// with ui.Icon (ADR-0007: icons are vendored, not a component library). Each
+// Package icons is the shared client's vendored Lucide icon set, rendered
+// with ui.Icon. Each
 // file is Lucide v0.525.0, ISC licensed; the license notice at the top of
 // every file travels with it.
 package icons

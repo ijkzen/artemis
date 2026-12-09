@@ -7,7 +7,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
-	"github.com/ijkzen/artemis/internal/ui/icons"
+	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
 // The session list page: one workspace's sessions, newest first, children
@@ -188,57 +189,40 @@ func (m *Mobile) sessionRow(c *ui.Context, server *clientcore.ServerCore, sessio
 		return
 	}
 	ui.Column(c.Key("ses-" + session.ID)).Gap(2).FillWidth().Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			open := ui.Button(c, "").Label(msg(c, "mobile.sessions.open",
-				map[string]any{"title": label})).Grow(1)
-			open.Children(func() {
-				indent := ""
-				for n := 0; n < depth; n++ {
-					indent += "    "
+		clientui.SessionRow(c, clientui.SessionRowOptions{
+			Key: session.ID, Title: label, Status: session.Status,
+			RelativeTime: relativeTime(c, session.Updated), Depth: depth, Pending: pending,
+			Density: clientui.DensityComfortable, AlwaysShowActions: true,
+			OnOpen: func() { m.selectSession(session.workspace, session.ID) },
+			Actions: func() {
+				label := msg(c, "mobile.sessions.actions", map[string]any{"title": label})
+				if clientui.QuietIcon(c, "ses-more-"+session.ID, label, label, icons.Ellipsis,
+					clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
+					m.toggleMenu(session.ID)
 				}
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, indent+label).Grow(1)
-					if session.Status == "busy" {
-						ui.Box(c).Width(8).Height(8).Radius(4).Background(t.Warning)
-					}
-				})
-			})
-			if pending > 0 {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 8).Background(t.SurfacePressed).Radius(10).
-					Role(ui.RoleStatus).Label(msg(c, "mobile.pending", map[string]any{"count": pending})).Children(func() {
-					ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Warning)
-					ui.Text(c, itoa(pending)).FontSize(12)
-				})
-			}
-			if ui.Button(c, "").Label(msg(c, "mobile.sessions.actions",
-				map[string]any{"title": label})).Children(func() {
-				ui.Text(c, "⋯")
-			}).Clicked() {
-				m.toggleMenu(session.ID)
-			}
-			if open.Clicked() {
-				m.selectSession(session.workspace, session.ID)
-			}
-		})
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 8).Children(func() {
-			ui.Text(c, relativeTime(c, session.Updated)).TextColor(t.TextMuted).FontSize(11)
-			ui.Box(c).Width(6).Height(6).Radius(3).Background(sessionDotColor(t, session.Status))
-			ui.Text(c, mobileSessionStatus(c, session.Status)).TextColor(t.TextMuted).FontSize(11)
+			},
 		})
 		// The row menu: rename and delete. The delete asks with a second tap
 		// on the same row — no modal.
 		if m.menuFor == session.ID {
 			ui.Column(c.Key("ses-menu-"+session.ID)).Gap(4).Padding(4, 8).
 				Background(t.Surface).Radius(8).FillWidth().Children(func() {
-				if ui.Button(c, msg(c, "common.rename", nil)).Label(msg(c, "mobile.sessions.rename", nil)).
-					Justify(ui.Start).Clicked() {
+				rename := clientui.QuietRow(c, "ses-rename-"+session.ID, false, func() {
+					ui.Text(c, msg(c, "common.rename", nil)).Grow(1)
+				}, clientui.QuietRowOptions{Density: clientui.DensityComfortable}).
+					Label(msg(c, "mobile.sessions.rename", nil))
+				if rename.Clicked() {
 					m.beginRename(session.ID, label)
 				}
 				confirm := msg(c, "common.delete", nil)
 				if m.menuConfirm == session.ID {
 					confirm = msg(c, "mobile.sessions.deleteAgain", nil)
 				}
-				if ui.Button(c, confirm).Label(msg(c, "mobile.sessions.delete", nil)).Justify(ui.Start).Clicked() {
+				remove := clientui.QuietRow(c, "ses-delete-"+session.ID, false, func() {
+					ui.Text(c, confirm).TextColor(t.Danger).Grow(1)
+				}, clientui.QuietRowOptions{Density: clientui.DensityComfortable}).
+					Label(msg(c, "mobile.sessions.delete", nil))
+				if remove.Clicked() {
 					if m.menuConfirm == session.ID {
 						m.deleteSession(session.ID)
 						return
@@ -248,28 +232,6 @@ func (m *Mobile) sessionRow(c *ui.Context, server *clientcore.ServerCore, sessio
 			})
 		}
 	})
-}
-
-// mobileSessionStatus is a session's status in the user's words.
-func mobileSessionStatus(c *ui.Context, status string) string {
-	switch status {
-	case "busy":
-		return msg(c, "mobile.sessions.status.busy", nil)
-	case "idle":
-		return msg(c, "mobile.sessions.status.idle", nil)
-	}
-	return status
-}
-
-// sessionDotColor maps a session's status to a badge dot.
-func sessionDotColor(t *ui.Theme, status string) ui.Color {
-	switch status {
-	case "busy":
-		return t.Warning
-	case "idle":
-		return t.Success
-	}
-	return t.TextMuted
 }
 
 // clearMenu closes any open menu, wherever it lives.

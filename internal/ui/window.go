@@ -8,7 +8,8 @@ import (
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
-	"github.com/ijkzen/artemis/internal/ui/icons"
+	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
 // The one-window layout's documented widths: a sidebar of 240–340 and a
@@ -262,7 +263,7 @@ func (d *Desktop) sidebarFooter(c *ui.Context) {
 				name = d.serverDisplayName(serverID)
 				state = server.State()
 			}
-			switcher := quietRow(c, "server-switcher", false, func() {
+			switcher := clientui.QuietRow(c, "server-switcher", false, func() {
 				ui.Icon(c, icons.Server).FontSize(16).TextColor(t.TextMuted)
 				ui.Column(c).Gap(2).Grow(1).Children(func() {
 					ui.Text(c, name).Grow(1).SingleLine()
@@ -274,10 +275,10 @@ func (d *Desktop) sidebarFooter(c *ui.Context) {
 				})
 			}).Label(msg(c, "shell.rail.server", map[string]any{"name": name})).Grow(1).
 				Tooltip(msg(c, "sidebar.switchServer", nil))
-			options := sidebarMenuButtonOptions(t, &d.serverMenuOpen)
+			options := clientui.SidebarMenuButtonOptions(t, &d.serverMenuOpen)
 			options.At, options.Self = ui.AnchorTopStart, ui.AnchorBottomStart
 			switcher.PopoverMenuButton(func(m *ui.Menu) { d.serverMenu(c, m) }, options)
-			settings := quietIcon(c, "sidebar-settings", msg(c, "shell.rail.settings", nil),
+			settings := clientui.QuietIcon(c, "sidebar-settings", msg(c, "shell.rail.settings", nil),
 				msg(c, "shell.rail.settings", nil), icons.Settings)
 			if settings.Clicked() {
 				d.openSettings()
@@ -301,41 +302,6 @@ func (d *Desktop) serverMenu(c *ui.Context, m *ui.Menu) {
 		d.mu.Unlock()
 		d.openSettings()
 	}
-}
-
-// quietRow is a sidebar row with no resting face: the selected fill, a hover
-// tint, and the theme's focus ring. It keeps Button's keyboard and
-// assistive-technology behavior without the heavy default surface.
-func quietRow(c *ui.Context, key string, selected bool, build func()) ui.Element {
-	t := c.Theme()
-	row := ui.ButtonBase(c.Key(key)).Justify(ui.Start).AlignItems(ui.Center).Gap(8).
-		Padding(4, 8).Radius(8).FillWidth()
-	switch {
-	case selected:
-		row.Background(t.SurfacePressed)
-	case row.Pressed():
-		row.Background(t.SurfacePressed)
-	case row.Hovered():
-		row.Background(t.SurfaceHover)
-	}
-	row.Children(build)
-	return row
-}
-
-// quietIcon is a small icon-only action: a hover tint, an accessible label,
-// and a tooltip. The icon never carries the meaning alone.
-func quietIcon(c *ui.Context, key, label, tooltip string, icon *ui.SVG) ui.Element {
-	t := c.Theme()
-	button := ui.ButtonBase(c.Key(key)).Width(28).Height(28).Radius(6).Center().
-		Label(label).Tooltip(tooltip)
-	switch {
-	case button.Pressed():
-		button.Background(t.SurfacePressed)
-	case button.Hovered():
-		button.Background(t.SurfaceHover)
-	}
-	button.Children(func() { ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted) })
-	return button
 }
 
 // serverDisplayName is a server switcher label: a name the shell recorded,
@@ -387,7 +353,7 @@ func stateDotColor(t *ui.Theme, state clientkit.State) ui.Color {
 // sidebar follows ZCode's default project view: one new-session action, an
 // on-demand filter, collapsible projects, and a compact server footer.
 func (d *Desktop) sidebar(c *ui.Context) {
-	ui.Themed(c, sidebarTheme(c.Theme())).FillHeight().Children(func() {
+	ui.Themed(c, clientui.SidebarTheme(c.Theme())).FillHeight().Children(func() {
 		t := c.Theme()
 		ui.Column(c.Key("sidebar")).Width(sidebarWidth).FillHeight().
 			Label(msg(c, "shell.sidebar.label", nil)).Background(t.Background).
@@ -421,7 +387,7 @@ func (d *Desktop) sidebarPrimary(c *ui.Context, connected bool) {
 		if d.sessionCreating {
 			label = msg(c, "sidebar.creatingSession", nil)
 		}
-		row := quietRow(c, "new-session", false, func() {
+		row := clientui.QuietRow(c, "new-session", false, func() {
 			if d.sessionCreating {
 				ui.Spinner(c).Label(label).TextColor(t.TextMuted)
 			} else {
@@ -446,7 +412,7 @@ func (d *Desktop) sidebarListHeader(c *ui.Context) {
 		ui.Row(c).Height(28).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, msg(c, "sidebar.sessionList", nil)).TextColor(t.TextMuted).Grow(1).
 				SingleLine().Padding(0, 8)
-			if quietIcon(c, "session-search", msg(c, "shell.searchSessions", nil),
+			if clientui.QuietIcon(c, "session-search", msg(c, "shell.searchSessions", nil),
 				msg(c, "shell.searchSessions", nil), icons.Search).Clicked() {
 				d.filterOpen = !d.filterOpen
 				if !d.filterOpen {
@@ -526,13 +492,13 @@ func (d *Desktop) projectsSection(c *ui.Context, server *clientcore.ServerCore, 
 				label = msg(c, "sidebar.collapseAll", nil)
 				icon = icons.ChevronDown
 			}
-			if quietIcon(c, "projects-toggle-all", label, label, icon).Clicked() {
+			if clientui.QuietIcon(c, "projects-toggle-all", label, label, icon).Clicked() {
 				d.toggleAllProjects(workspaces)
 			}
 		}
 		if actionsVisible || len(workspaces) == 0 {
 			label := msg(c, "shell.addProject", nil)
-			if quietIcon(c, "add-workspace", label, label, icons.Plus).Clicked() {
+			if clientui.QuietIcon(c, "add-workspace", label, label, icons.Plus).Clicked() {
 				d.quickAddWorkspace()
 			}
 		}
@@ -560,7 +526,7 @@ func (d *Desktop) projectsSection(c *ui.Context, server *clientcore.ServerCore, 
 	if shown == 0 {
 		ui.Column(c).Gap(4).Padding(4, 16).Children(func() {
 			ui.Text(c, msg(c, "sidebar.noMatches", nil)).FontSize(12).TextColor(t.TextMuted)
-			if quietRow(c, "clear-session-filter", false, func() {
+			if clientui.QuietRow(c, "clear-session-filter", false, func() {
 				ui.Text(c, msg(c, "sidebar.clearSearch", nil)).FontSize(12)
 			}).Clicked() {
 				d.filter = ""
@@ -590,7 +556,7 @@ func (d *Desktop) sidebarFeedback(c *ui.Context) {
 	}
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(4, 8).Role(role).Label(text).Children(func() {
 		ui.Text(c, text).TextColor(color).FontSize(12).Grow(1)
-		if quietIcon(c, "sidebar-feedback-dismiss", dismiss, dismiss, icons.Close).Clicked() {
+		if clientui.QuietIcon(c, "sidebar-feedback-dismiss", dismiss, dismiss, icons.Close).Clicked() {
 			d.sidebarError = ""
 			d.sidebarNotice = ""
 		}
@@ -722,41 +688,26 @@ func (d *Desktop) projectGroup(c *ui.Context, server *clientcore.ServerCore, wor
 		if d.wsRename == id {
 			d.projectRenameRow(c, server, workspace)
 		} else {
-			row := ui.Row(c.Key("ws-shell-" + id)).Gap(4).AlignItems(ui.Center).Radius(8).
-				Label(msg(c, "sidebar.projectRow", map[string]any{"name": workspace.Name}))
-			actionsVisible := row.Hovered() || row.FocusWithin() || *menuOpen || d.wsDelete == id
-			if *menuOpen || d.wsDelete == id {
-				row.Background(t.SurfacePressed)
-			} else if row.Hovered() {
-				row.Background(t.SurfaceHover)
-			}
-			row.Children(func() {
-				header := ui.ButtonBase(c.Key("ws-row-"+id)).Justify(ui.Start).
-					AlignItems(ui.Center).Gap(8).Height(32).Radius(8).Padding(0, 8).Grow(1).
-					Tooltip(workspace.Root)
-				header.Children(func() {
-					ui.Icon(c, icons.Folder).FontSize(16).TextColor(t.TextMuted)
-					ui.Text(c, workspace.Name).TextColor(t.TextMuted).Grow(1).SingleLine()
-				})
-				if header.Clicked() {
-					d.toggleProject(id)
-				}
-				if actionsVisible {
-					more := quietIcon(c, "ws-more-"+id, msg(c, "sidebar.projectMenu", nil),
+			row := clientui.ProjectRow(c, clientui.ProjectRowOptions{
+				Key: id, Name: workspace.Name, Root: workspace.Root,
+				Active:   *menuOpen || d.wsDelete == id,
+				OnToggle: func() { d.toggleProject(id) },
+				Actions: func() {
+					more := clientui.QuietIcon(c, "ws-more-"+id, msg(c, "sidebar.projectMenu", nil),
 						msg(c, "sidebar.projectMenu", nil), icons.Ellipsis)
 					more.PopoverMenuButton(func(m *ui.Menu) {
 						d.projectManagementMenu(c, m, server, workspace)
-					}, sidebarMenuButtonOptions(t, menuOpen))
+					}, clientui.SidebarMenuButtonOptions(t, menuOpen))
 					newLabel := msg(c, "shell.newSessionIn", map[string]any{"workspace": workspace.Name})
-					if quietIcon(c, "ws-new-"+id, newLabel, newLabel, icons.MessageCirclePlus).
+					if clientui.QuietIcon(c, "ws-new-"+id, newLabel, newLabel, icons.MessageCirclePlus).
 						Disabled(d.sessionCreating).Clicked() {
 						d.createSession(id)
 					}
-				}
+				},
 			})
 			row.PopoverMenu(func(m *ui.Menu) {
 				d.projectContextMenu(c, m, server, workspace)
-			}, sidebarContextMenuOptions(t))
+			}, clientui.SidebarContextMenuOptions(t))
 		}
 		if d.wsDelete == id {
 			d.projectDeleteConfirm(c, server, workspace)
@@ -783,7 +734,7 @@ func (d *Desktop) projectGroup(c *ui.Context, server *clientcore.ServerCore, wor
 		}
 		d.sessionTree(c, members, shown, 0)
 		if len(roots) > limit {
-			if quietRow(c, "ws-more-sessions-"+id, false, func() {
+			if clientui.QuietRow(c, "ws-more-sessions-"+id, false, func() {
 				ui.Text(c, msg(c, "sidebar.showMore", nil)).FontSize(12).TextColor(t.TextMuted)
 			}).Clicked() {
 				if d.wsLimit == nil {
@@ -969,58 +920,27 @@ func (d *Desktop) sessionRow(c *ui.Context, session groupSession, depth int) {
 	}
 	menuOpen := sidebarMenuState(&d.sessionMenuOpen, session.ID)
 	ui.Column(c.Key("ses-" + session.ID)).Gap(2).Children(func() {
-		row := ui.Row(c.Key("ses-shell-" + session.ID)).Gap(4).AlignItems(ui.Center).Radius(8).
-			Label(msg(c, "sidebar.sessionRow", map[string]any{"title": label}))
-		actionsVisible := row.Hovered() || row.FocusWithin() || *menuOpen || d.sessionDelete == session.ID
-		switch {
-		case selected || *menuOpen || d.sessionDelete == session.ID:
-			row.Background(t.SurfacePressed)
-		case row.Hovered():
-			row.Background(t.SurfaceHover)
-		}
-		row.Children(func() {
-			button := ui.ButtonBase(c.Key("ses-row-"+session.ID)).Justify(ui.Start).
-				AlignItems(ui.Center).Gap(8).Height(32).Radius(8).
-				Padding(0, 8, 0, 8+float32(depth)*16).Grow(1).Tooltip(label)
-			button.Children(func() {
-				ui.Box(c).Width(16).Height(16).Center().Children(func() {
-					switch session.Status {
-					case "busy":
-						ui.Spinner(c).FontSize(14).TextColor(t.TextMuted).
-							Label(msg(c, "shell.status.running", nil))
-					case "failed", "error", "waiting", "needs_approval":
-						ui.Box(c).Width(6).Height(6).Radius(3).Background(sessionDotColor(t, session.Status)).
-							Role(ui.RoleStatus).Label(sessionStatusText(c, session.Status))
-					}
-				})
-				ui.Text(c, label).Grow(1).SingleLine()
-			})
-			if button.DoubleClicked() {
+		row := clientui.SessionRow(c, clientui.SessionRowOptions{
+			Key: session.ID, Title: label, Status: session.Status,
+			RelativeTime: sidebarRelativeTime(c, session.Updated), Depth: depth,
+			Selected: selected, Active: *menuOpen || d.sessionDelete == session.ID,
+			OnOpen: func() { d.selectSession(session.ID) },
+			OnRename: func() {
 				d.sessionRename = session.ID
 				d.sessionRenameDraft = session.Title
 				d.sessionDelete = ""
-			} else if button.Clicked() {
-				d.selectSession(session.ID)
-			}
-			if actionsVisible {
-				more := quietIcon(c, "ses-more-"+session.ID, msg(c, "sidebar.sessionMenu", nil),
+			},
+			Actions: func() {
+				more := clientui.QuietIcon(c, "ses-more-"+session.ID, msg(c, "sidebar.sessionMenu", nil),
 					msg(c, "sidebar.sessionMenu", nil), icons.Ellipsis)
 				more.PopoverMenuButton(func(m *ui.Menu) {
 					d.sessionActionMenu(c, m, session)
-				}, sidebarMenuButtonOptions(t, menuOpen))
-			} else {
-				ui.Text(c, sidebarRelativeTime(c, session.Updated)).FontSize(12).
-					TextColor(t.TextMuted).SingleLine().Padding(0, 8, 0, 0)
-			}
+				}, clientui.SidebarMenuButtonOptions(t, menuOpen))
+			},
 		})
-		if row.DoubleClicked() {
-			d.sessionRename = session.ID
-			d.sessionRenameDraft = session.Title
-			d.sessionDelete = ""
-		}
 		row.PopoverMenu(func(m *ui.Menu) {
 			d.sessionActionMenu(c, m, session)
-		}, sidebarContextMenuOptions(t))
+		}, clientui.SidebarContextMenuOptions(t))
 		if d.sessionDelete == session.ID {
 			d.sessionDeleteConfirm(c, session, label, depth)
 		}
@@ -1172,21 +1092,6 @@ func childrenOf(members []groupSession, parent string) []groupSession {
 	return out
 }
 
-// sessionDotColor maps a session's status to a badge dot. The accent means
-// running, the warning color means the session needs the user, and a resting
-// session stays neutral: success is not what idle means.
-func sessionDotColor(t *ui.Theme, status string) ui.Color {
-	switch status {
-	case "busy":
-		return t.Accent
-	case "waiting", "needs_approval":
-		return t.Warning
-	case "failed", "error":
-		return t.Danger
-	}
-	return t.TextMuted
-}
-
 // sessionTitle is a session's display title, or the untitled placeholder in
 // the user's language.
 func sessionTitle(c *ui.Context, title string) string {
@@ -1194,18 +1099,6 @@ func sessionTitle(c *ui.Context, title string) string {
 		return trimmed
 	}
 	return msg(c, "shell.untitled", nil)
-}
-
-// sessionStatusText is a session's status in the user's words. Idle rows
-// have no visible status indicator; running and exceptional states do.
-func sessionStatusText(c *ui.Context, status string) string {
-	switch status {
-	case "busy":
-		return msg(c, "shell.status.running", nil)
-	case "idle":
-		return msg(c, "shell.status.idle", nil)
-	}
-	return status
 }
 
 func (d *Desktop) sessionEmptyState(c *ui.Context) {
@@ -1291,7 +1184,7 @@ func (d *Desktop) header(c *ui.Context) {
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(3, 8).Background(t.Surface).Radius(9).
 					Role(ui.RoleStatus).Label(msg(c, "shell.sessionStatus",
 					map[string]any{"status": status})).Children(func() {
-					ui.Box(c).Width(6).Height(6).Radius(3).Background(sessionDotColor(t, string(proj.Session.Status)))
+					ui.Box(c).Width(6).Height(6).Radius(3).Background(clientui.SessionStatusColor(t, string(proj.Session.Status)))
 					ui.Text(c, status).FontSize(11).TextColor(t.TextMuted)
 				})
 			}

@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
-	"github.com/ijkzen/artemis/internal/ui/icons"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
 // The right context panel is read-only: the workspace file tree with a paged

@@ -1,11 +1,14 @@
 package mobileui
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
-	"github.com/ijkzen/artemis/internal/ui/icons"
+	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
 // The one-window layout's documented widths: the tablet's server rail of 60
@@ -27,7 +30,7 @@ const (
 func (m *Mobile) view(c *ui.Context) {
 	m.viewMu.Lock()
 	defer m.viewMu.Unlock()
-	c.SetTheme(themeFor(c.Theme().Dark))
+	c.SetTheme(clientui.ThemeFor(c.Theme().Dark).WithPreferences(c.Preferences()))
 	m.syncSessionView()
 	width, _ := c.Size()
 	if int(width) >= tabletMinWidth {
@@ -187,34 +190,35 @@ func (m *Mobile) rail(c *ui.Context) {
 // sessions, filtered by the search field, with status badges and nested
 // children.
 func (m *Mobile) sidebar(c *ui.Context) {
-	t := c.Theme()
-	server, _, ok := m.activeServer()
-	ui.Column(c.Key("sidebar")).Width(sidebarWidth).FillHeight().Padding(12, 12).Gap(8).
-		Label(msg(c, "mobile.sidebar", nil)).
-		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
-		Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "Artemis").Bold()
-				ui.Spacer(c)
-			})
-			ui.TextInput(c.Key("tablet-filter"), &m.filter).Placeholder(msg(c, "shell.searchSessions", nil)).
-				Label(msg(c, "shell.filterSessions", nil))
-			ui.Scroll(c).Grow(1).Children(func() {
-				ui.Column(c).Gap(10).Children(func() {
-					if !ok {
-						ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
-						return
-					}
-					m.workspaceGroups(c, server)
+	ui.Themed(c, clientui.SidebarTheme(c.Theme())).FillHeight().Children(func() {
+		t := c.Theme()
+		server, _, ok := m.activeServer()
+		ui.Column(c.Key("sidebar")).Width(sidebarWidth).FillHeight().Padding(12, 12).Gap(8).
+			Label(msg(c, "mobile.sidebar", nil)).Background(t.Background).
+			BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
+			Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "Artemis").Bold()
+					ui.Spacer(c)
+				})
+				ui.TextInput(c.Key("tablet-filter"), &m.filter).Placeholder(msg(c, "shell.searchSessions", nil)).
+					Label(msg(c, "shell.filterSessions", nil))
+				ui.Scroll(c).Grow(1).Children(func() {
+					ui.Column(c).Gap(10).Children(func() {
+						if !ok {
+							ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
+							return
+						}
+						m.workspaceGroups(c, server)
+					})
 				})
 			})
-		})
+	})
 }
 
 // workspaceGroups lays the active server's workspace groups and their
 // session trees out, filtered by the shell's filter.
 func (m *Mobile) workspaceGroups(c *ui.Context, server *clientcore.ServerCore) {
-	t := c.Theme()
 	counts := pendingBySession(server, m.core)
 	members := make([]groupSession, 0, len(server.Summaries()))
 	for _, summary := range server.Summaries() {
@@ -255,14 +259,25 @@ func (m *Mobile) workspaceGroups(c *ui.Context, server *clientcore.ServerCore) {
 			continue
 		}
 		ui.Column(c.Key("ws-" + string(workspace.ID))).Gap(4).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, workspace.Name).Bold()
-				ui.Spacer(c)
-				if pending := pendingTotal(counts); pending > 0 {
-					ui.Box(c).Width(8).Height(8).Radius(4).Background(t.Danger)
-				}
+			id := string(workspace.ID)
+			pending := 0
+			for _, session := range group {
+				pending += sessionPending(counts, session.ID)
+			}
+			collapsed := m.wsCollapsed[id] && strings.TrimSpace(m.filter) == ""
+			clientui.ProjectRow(c, clientui.ProjectRowOptions{
+				Key: id, Name: workspace.Name, Root: workspace.Root, Pending: pending,
+				Density: clientui.DensityComfortable,
+				OnToggle: func() {
+					if m.wsCollapsed == nil {
+						m.wsCollapsed = map[string]bool{}
+					}
+					m.wsCollapsed[id] = !m.wsCollapsed[id]
+				},
 			})
-			m.sessionTreeFlat(c, server, visible, rootSessions(visible), 0)
+			if !collapsed {
+				m.sessionTreeFlat(c, server, visible, rootSessions(visible), 0)
+			}
 		})
 	}
 }
@@ -279,33 +294,13 @@ func (m *Mobile) sessionTreeFlat(c *ui.Context, server *clientcore.ServerCore, m
 // sidebarRow is one sidebar session row: the title, a tap to open, and its
 // pending badge.
 func (m *Mobile) sidebarRow(c *ui.Context, server *clientcore.ServerCore, session groupSession, depth int) {
-	t := c.Theme()
 	counts := pendingBySession(server, m.core)
-	pending := sessionPending(counts, session.ID)
-	label := session.Title
-	if label == "" {
-		label = "Untitled session"
-	}
-	for n := 0; n < depth; n++ {
-		label = "  ↳ " + label
-	}
-	ui.Column(c.Key("ses-" + session.ID)).Gap(0).Children(func() {
-		button := ui.Button(c, label).Justify(ui.Start).Height(28).Grow(1).
-			Label("Session " + session.Title)
-		if session.ID == m.activeSessionID {
-			button.Background(t.SurfacePressed)
-		}
-		if button.Clicked() {
-			m.selectSession(session.workspace, session.ID)
-		}
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Width(6).Height(6).Radius(3).
-				Background(sessionDotColor(t, session.Status))
-			ui.Text(c, session.Status).TextColor(t.TextMuted).FontSize(11)
-			if pending > 0 {
-				ui.Text(c, itoa(pending)+" pending").TextColor(t.Warning).FontSize(11)
-			}
-		})
+	clientui.SessionRow(c, clientui.SessionRowOptions{
+		Key: session.ID, Title: session.Title, Status: session.Status,
+		RelativeTime: relativeTime(c, session.Updated), Depth: depth,
+		Selected: session.ID == m.activeSessionID, Pending: sessionPending(counts, session.ID),
+		Density: clientui.DensityComfortable,
+		OnOpen:  func() { m.selectSession(session.workspace, session.ID) },
 	})
 }
 

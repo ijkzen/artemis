@@ -3,7 +3,8 @@ package mobileui
 import (
 	"github.com/egoist/mygo/ui"
 
-	"github.com/ijkzen/artemis/internal/ui/icons"
+	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
 // The session details: one content, two places. On a phone it opens as a
@@ -56,7 +57,7 @@ func (m *Mobile) detailsContent(c *ui.Context) {
 		ui.Column(c).Gap(10).Children(func() {
 			ui.Column(c).Gap(4).Children(func() {
 				detailLine(c, msg(c, "mobile.detail.title", nil), sessionTitle(c, &proj))
-				detailLine(c, msg(c, "mobile.detail.status", nil), mobileSessionStatus(c, string(proj.Session.Status)))
+				detailLine(c, msg(c, "mobile.detail.status", nil), clientui.SessionStatusText(c, string(proj.Session.Status)))
 				if agent := proj.Session.AgentID.Or(""); agent != "" {
 					detailLine(c, msg(c, "mobile.detail.agent", nil), agent)
 				}

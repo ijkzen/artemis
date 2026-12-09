@@ -1,5 +1,5 @@
 // Package ui is the desktop client shell.
 //
-// It is built from MyGo ui primitives and app-owned widgets and consumes
-// clientcore; it must not import protocol directly.
+// It combines shared clientui widgets with desktop navigation and interactions,
+// consumes clientcore, and must not import protocol directly.
 package ui

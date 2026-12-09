@@ -6,7 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
-	"github.com/ijkzen/artemis/internal/ui/icons"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
 // SlashCommand is one command the slash menu offers. The server expands a

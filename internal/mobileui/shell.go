@@ -14,6 +14,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/version"
 )
 
@@ -91,6 +92,7 @@ type Mobile struct {
 	// The view-thread state: the fields below are only touched from the view
 	// build and the clicks inside it, which run on the UI thread alone.
 	switcherOpen bool
+	wsCollapsed  map[string]bool
 	jobsOpen     string
 	transcript   mobileTranscript
 	// md renders the open transcript's markdown.
@@ -141,6 +143,7 @@ type Mobile struct {
 
 // NewMobile builds the shell without starting anything.
 func NewMobile(cfg MobileConfig) (*Mobile, error) {
+	clientui.UseZCodeTextRendering()
 	if cfg.RegistryPath == "" || cfg.SaveStatePath == "" {
 		registry, saveState, err := DefaultMobilePaths()
 		if err != nil {

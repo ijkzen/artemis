@@ -9,7 +9,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
-	"github.com/ijkzen/artemis/internal/ui/icons"
+	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
 // The session page: the title, the status and model line, the transcript,
@@ -51,7 +52,7 @@ func (m *Mobile) sessionHeader(c *ui.Context) {
 	if _, proj, ok := m.activeSession(); ok {
 		title = sessionTitle(c, &proj)
 		model = proj.Session.Model.Or("")
-		status = mobileSessionStatus(c, string(proj.Session.Status))
+		status = clientui.SessionStatusText(c, string(proj.Session.Status))
 	}
 	ui.Column(c.Key("session-header")).Padding(0, 12).Gap(2).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).FillWidth().Children(func() {

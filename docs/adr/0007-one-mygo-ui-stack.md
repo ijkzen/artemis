@@ -1,6 +1,6 @@
-# One MyGo UI stack: both clients on MyGo standard components
+# One MyGo UI stack: shared Artemis components on both clients
 
-**Status:** accepted (2026-12-04)
+**Status:** accepted (2026-12-04; amended 2026-12-10)
 
 The user decided that Artemis uses **no third-party UI component library**. A survey of the MyGo ecosystem found no library that supports both desktop and mobile: Awesome MyGo lists 28 UI libraries and none carries a mobile/Android/iOS tag; Onevra, Lobe MyGo, and frostui all describe themselves as desktop-only, and the one MyGo app shipping Android (`21stware/bowel`) uses Flutter there. The fallback the user specified is MyGo's own standard components: `ui` for desktop and `ui/mobile` for the mobile shells.
 
@@ -10,7 +10,9 @@ The repository returns to **one Go module** (the convention of #20): server, pro
 
 Consequences:
 
-- The desktop shell, chat turn chrome, composer, approval sheet, command palette, settings window, and provider editor are **app-owned widgets** in `internal/ui` (with reusable pieces in `internal/ui/components`), built from MyGo `ui` primitives. There is no `internal/ui/kit` wrapper layer and no upstream component churn.
-- Icons are vendored (Lucide SVG paths, ISC/MIT) under `internal/ui/icons` and rendered with `ui.SVG`; light/dark palettes are app-owned `ui.Theme` values; accessibility labels, focus order, and announcements are app-owned.
+- Artemis owns a shared component package in `internal/clientui`, built from MyGo `ui` primitives. It holds the common themes, density metrics, quiet controls, project/session rows, status semantics, and future cross-client page widgets. Its interfaces accept semantic state and actions rather than per-platform styling knobs. There is still no third-party component library or upstream component churn.
+- Icons are vendored (Lucide SVG paths, ISC/MIT) under `internal/clientui/icons` and rendered with `ui.SVG`; light/dark palettes are app-owned `ui.Theme` values; accessibility labels, focus order, and announcements are app-owned.
 - One toolchain in CI, one MyGo version to upgrade, and no Onevra/MyGo joint-upgrade task. The cost is that desktop chrome the library used to provide is now implementation work, and every platform's native behavior (tray, notifications, deep links, IME, terminal) is verified by the desktop spike and release checklist.
-- Mobile keeps `ui/mobile` shells and shares only client logic and protocol with desktop; no UI code is shared across the two form factors.
+- Desktop and mobile shells keep their own navigation, application state, and platform interactions. Desktop attaches popovers, right-click and keyboard behavior; mobile uses touch targets, inline menus or sheets, safe areas, and platform navigation. These platform adapters must not duplicate the shared rows' layout, palette, status mapping, or density rules.
+- The shared package is introduced incrementally, starting with the sidebars. Phone session rows and desktop/tablet project/session rows consume the same implementation; future ZCode-style page rewrites must extend `internal/clientui` rather than fork a visual implementation into a shell.
+- macOS text uses Core Text's unthickened rasterization to match Chromium's `-webkit-font-smoothing: antialiased`. `clientui.UseZCodeTextRendering` sets `AppleFontSmoothing` only in the process-local `NSArgumentDomain`, before either shell creates its windows; it must not write persistent user defaults. The shared theme keeps Latin text on `SF Pro Text` and leaves CJK fallback to the system. A combined `SF Pro Text, PingFang SC` stack was rejected because Core Text selects PingFang for Latin text too. The remaining static-SF versus Chromium variable-SF and CJK fallback differences are accepted until MyGo exposes equivalent per-script controls.

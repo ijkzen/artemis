@@ -17,6 +17,7 @@ import (
 	"github.com/ijkzen/artemis/internal/auth"
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/version"
 )
 
@@ -292,6 +293,7 @@ type Desktop struct {
 
 // NewDesktop builds the shell without starting anything.
 func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
+	clientui.UseZCodeTextRendering()
 	if cfg.RegistryPath == "" || cfg.SaveStatePath == "" {
 		registry, saveState, _, err := DefaultDesktopPaths()
 		if err != nil {
@@ -347,7 +349,7 @@ func (d *Desktop) themeFor(c *ui.Context) *ui.Theme {
 	case appearanceDark:
 		dark = true
 	}
-	return ThemeFor(dark).WithPreferences(c.Preferences())
+	return clientui.ThemeFor(dark).WithPreferences(c.Preferences())
 }
 
 // setAppearance records the appearance choice and re-themes the windows.

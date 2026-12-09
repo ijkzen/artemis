@@ -1,8 +1,54 @@
-package ui
+package clientui
 
-import "github.com/egoist/mygo/ui"
+import (
+	"runtime"
 
-func sidebarTheme(base *ui.Theme) *ui.Theme {
+	"github.com/egoist/mygo/ui"
+)
+
+var (
+	appLight *ui.Theme
+	appDark  *ui.Theme
+)
+
+func init() {
+	light := ui.LightTheme()
+	light.Accent = ui.RGB(0x6d, 0x28, 0xd9)
+	light.AccentHover = ui.RGB(0x7c, 0x3a, 0xed)
+	light.AccentPressed = ui.RGB(0x5b, 0x21, 0xb6)
+	light.AccentText = ui.RGB(0xff, 0xff, 0xff)
+	if runtime.GOOS == "darwin" {
+		light.Font = "SF Pro Text"
+	}
+	appLight = light
+
+	dark := ui.DarkTheme()
+	dark.Accent = ui.RGB(0x8b, 0x5c, 0xf6)
+	dark.AccentHover = ui.RGB(0x9d, 0x74, 0xf9)
+	dark.AccentPressed = ui.RGB(0x7c, 0x3a, 0xed)
+	dark.AccentText = ui.RGB(0xff, 0xff, 0xff)
+	if runtime.GOOS == "darwin" {
+		dark.Font = "SF Pro Text"
+	}
+	appDark = dark
+}
+
+// LightTheme returns the shared Artemis light theme.
+func LightTheme() *ui.Theme { return appLight }
+
+// DarkTheme returns the shared Artemis dark theme.
+func DarkTheme() *ui.Theme { return appDark }
+
+// ThemeFor returns the shared theme for an appearance.
+func ThemeFor(dark bool) *ui.Theme {
+	if dark {
+		return appDark
+	}
+	return appLight
+}
+
+// SidebarTheme applies the neutral ZCode sidebar palette to a copy of base.
+func SidebarTheme(base *ui.Theme) *ui.Theme {
 	t := *base
 	t.Radius = 8
 	t.Spacing = 4
@@ -55,7 +101,8 @@ func sidebarMenuColor(dark bool) ui.Color {
 	return ui.Hex("#ffffff")
 }
 
-func sidebarContextMenuOptions(t *ui.Theme) ui.PopoverMenuOptions {
+// SidebarContextMenuOptions styles a desktop sidebar context menu.
+func SidebarContextMenuOptions(t *ui.Theme) ui.PopoverMenuOptions {
 	return ui.PopoverMenuOptions{
 		Panel: func(panel ui.Element) {
 			panel.Background(sidebarMenuColor(t.Dark)).BorderWidth(1).BorderColor(t.Border).Radius(8)
@@ -66,8 +113,9 @@ func sidebarContextMenuOptions(t *ui.Theme) ui.PopoverMenuOptions {
 	}
 }
 
-func sidebarMenuButtonOptions(t *ui.Theme, open *bool) ui.PopoverMenuButtonOptions {
-	context := sidebarContextMenuOptions(t)
+// SidebarMenuButtonOptions anchors and styles a desktop sidebar row menu.
+func SidebarMenuButtonOptions(t *ui.Theme, open *bool) ui.PopoverMenuButtonOptions {
+	context := SidebarContextMenuOptions(t)
 	return ui.PopoverMenuButtonOptions{
 		At:    ui.AnchorBottomEnd,
 		Self:  ui.AnchorTopEnd,

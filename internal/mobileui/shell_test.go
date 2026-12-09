@@ -589,6 +589,71 @@ func TestComposerSteersOpenSession(t *testing.T) {
 	}
 }
 
+func TestSessionListSharedRowOpensActionsAndRenames(t *testing.T) {
+	h := newMobileHarness(t)
+	path := "/api/v1/sessions/" + wireSession
+	h.fake.setRoute("PATCH", path, 200, `{"id":"`+wireSession+`","workspaceID":"`+wireWorkspace+`","directory":"/repo","title":"Renamed from touch","status":"idle","created":5,"updated":9}`)
+	h.openWorkspacesPage()
+	if err := h.tt.Click("Workspace repo"); err != nil {
+		t.Fatalf("open sessions: %v", err)
+	}
+	h.tt.Frame()
+	row, ok := h.tt.Access("Session Wire test")
+	if !ok || int(row.Bounds.H) != 56 {
+		t.Fatalf("shared touch row = %+v (found %v), want height 56", row.Bounds, ok)
+	}
+	action, ok := h.tt.Access("Session actions for Wire test")
+	if !ok || int(action.Bounds.W) != 44 || int(action.Bounds.H) != 44 {
+		t.Fatalf("shared touch action = %+v (found %v), want 44x44", action.Bounds, ok)
+	}
+	if err := h.tt.Click("Session actions for Wire test"); err != nil {
+		t.Fatalf("open row actions: %v", err)
+	}
+	h.tt.Frame()
+	if err := h.tt.Click("Rename session"); err != nil {
+		t.Fatalf("start the row rename: %v", err)
+	}
+	h.tt.Frame()
+	if h.m.renameID != wireSession {
+		t.Fatalf("rename target = %q, want %q", h.m.renameID, wireSession)
+	}
+	h.m.renameDraft = "Renamed from touch"
+	if err := h.tt.Click("Apply the rename"); err != nil {
+		t.Fatalf("apply the row rename: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(h.fake.lastPost("/"+wireSession), `"title":"Renamed from touch"`) {
+		h.tt.Frame()
+		if time.Now().After(deadline) {
+			t.Fatalf("the rename never reached the server: %q", h.fake.lastPost("/"+wireSession))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestTabletSharedProjectRowCollapsesSessions(t *testing.T) {
+	h := newMobileHarness(t)
+	h.tt.SetSize(1100, 844)
+	h.tt.Frame()
+	if _, ok := h.tt.Access("Session Wire test"); !ok {
+		t.Fatalf("the shared tablet session row is missing: %q", h.tt.Texts())
+	}
+	if err := h.tt.Click("Project repo"); err != nil {
+		t.Fatalf("collapse the shared project row: %v", err)
+	}
+	h.tt.Frame()
+	if _, ok := h.tt.Access("Session Wire test"); ok {
+		t.Fatal("the session row remained after its project collapsed")
+	}
+	if err := h.tt.Click("Project repo"); err != nil {
+		t.Fatalf("expand the shared project row: %v", err)
+	}
+	h.tt.Frame()
+	if _, ok := h.tt.Access("Session Wire test"); !ok {
+		t.Fatal("the session row did not return when its project expanded")
+	}
+}
+
 // The composer loads the focused workspace's slash commands from the server.
 func TestComposerLoadsSlashCommands(t *testing.T) {
 	h := newMobileHarness(t)
