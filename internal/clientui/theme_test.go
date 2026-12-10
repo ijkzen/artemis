@@ -26,7 +26,12 @@ func TestBrandThemesMatchAcrossAppearances(t *testing.T) {
 	if ThemeFor(false) != LightTheme() || ThemeFor(true) != DarkTheme() {
 		t.Fatal("ThemeFor returned the wrong appearance")
 	}
-	if LightTheme().Accent != ui.RGB(0x6d, 0x28, 0xd9) || DarkTheme().Accent != ui.RGB(0x8b, 0x5c, 0xf6) {
-		t.Fatal("the shared Artemis accent drifted")
+	// The app follows ZCode's neutral palette: black brand on the near-white
+	// page, white brand on the near-black one.
+	if LightTheme().Accent != ui.Hex("#000000") || DarkTheme().Accent != ui.Hex("#ffffff") {
+		t.Fatal("the shared neutral accent drifted")
+	}
+	if LightTheme().Background != ui.Hex("#f8f8f8") || DarkTheme().Background != ui.Hex("#161616") {
+		t.Fatal("the shared page palette drifted")
 	}
 }

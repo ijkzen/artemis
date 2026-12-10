@@ -191,6 +191,10 @@ func (d *Desktop) syncDrawer() {
 	workspace := ""
 	if ok {
 		workspace = string(proj.Session.WorkspaceID)
+	} else if d.draftWorkspace != "" {
+		// The draft's terminal is the project's: PTYs are workspace-owned,
+		// so the drawer works before the first message creates a session.
+		workspace = d.draftWorkspace
 	}
 	d.mu.Lock()
 	tried := d.terminalsTried[workspace] && workspace != ""
@@ -432,6 +436,8 @@ func (d *Desktop) terminalDrawer(c *ui.Context) {
 	workspace := ""
 	if ok {
 		workspace = string(proj.Session.WorkspaceID)
+	} else if d.draftWorkspace != "" {
+		workspace = d.draftWorkspace
 	}
 	ui.Column(c.Key("terminal-drawer")).Height(terminalHeight).Gap(6).Padding(8, 12).
 		Label(msg(c, "terminal.drawerLabel", nil)).

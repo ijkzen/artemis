@@ -28,7 +28,12 @@ func TestZCodeTextRenderingProbe(t *testing.T) {
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		c.SetTheme(ThemeFor(false))
-		ui.Text(c, "Fix the relay reconnect loop 中文字体").FontSize(14).TextColor(ui.Hex("#171717"))
+		// Measure text ink over a known white page: the theme's page color
+		// is not what this probe compares, and a tinted page would count as
+		// ink in every pixel.
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			ui.Text(c, "Fix the relay reconnect loop 中文字体").FontSize(14).TextColor(ui.Hex("#171717"))
+		})
 	}, 800, 200)
 	tt.SetScale(2)
 	tt.Frame()

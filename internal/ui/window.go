@@ -64,14 +64,21 @@ func (d *Desktop) view(c *ui.Context) {
 		// without moving with the content: it floats there on its own. It
 		// is built first so Tab reaches it before the content, and painted
 		// over the flow by its z-index.
-		if c.TitleBar().Height > 0 {
+		if c.TitleBar().Height > 0 || d.draftWorkspace != "" {
+			// The draft page has no header band, so its sidebar action is
+			// always the floating one; the session pages keep it in the
+			// header when the platform has no title bar band for it.
 			d.sidebarToggle(c)
 		}
 		if sidebarNow > 0 {
 			d.sidebar(c, sidebarNow)
 		}
 		ui.Column(c).Grow(1).FillHeight().Children(func() {
-			d.header(c, sidebarNow)
+			if d.draftWorkspace == "" {
+				// The draft page floats its actions over the page instead,
+				// as the reference layout does: no title band, no hairline.
+				d.header(c, sidebarNow)
+			}
 			ui.Row(c).Grow(1).Children(func() {
 				ui.Column(c).Grow(1).FillHeight().Children(func() {
 					if _, _, ok := d.activeSession(); !ok {
@@ -1430,10 +1437,6 @@ func (d *Desktop) sessionEmptyState(c *ui.Context) {
 // header is the content header: workspace and session context, live state,
 // review, terminal, and context-panel actions.
 func (d *Desktop) header(c *ui.Context, sidebarWidth float32) {
-	if d.draftWorkspace != "" {
-		d.draftHeader(c, sidebarWidth)
-		return
-	}
 	t := c.Theme()
 	server, proj, open := d.activeSession()
 	title := msg(c, "shell.header.fallback", nil)

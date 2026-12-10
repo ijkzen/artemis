@@ -30,7 +30,11 @@ const (
 func (m *Mobile) view(c *ui.Context) {
 	m.viewMu.Lock()
 	defer m.viewMu.Unlock()
-	c.SetTheme(clientui.ThemeFor(c.Theme().Dark).WithPreferences(c.Preferences()))
+	prefs := c.Preferences()
+	// The neutral brand owns primary actions, links, and focus rings; the
+	// desktop's accent color must not recolor them.
+	prefs.Accent = ui.Color{}
+	c.SetTheme(clientui.ThemeFor(c.Theme().Dark).WithPreferences(prefs))
 	m.syncSessionView()
 	width, _ := c.Size()
 	if int(width) >= tabletMinWidth {

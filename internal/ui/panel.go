@@ -78,14 +78,18 @@ type panelFiles struct {
 }
 
 // syncPanel keeps the panel's state in step with its selected workspace:
-// normally the open session's, or the project chosen in the sidebar. A
-// workspace change drops the tree and the viewer, and the visible Files tab's
-// root fetch starts once per workspace.
+// normally the open session's or the open draft's, or the project chosen in
+// the sidebar. A workspace change drops the tree and the viewer, and the
+// visible Files tab's root fetch starts once per workspace.
 func (d *Desktop) syncPanel() {
 	_, proj, ok := d.activeSession()
 	workspace := ""
 	if ok {
 		workspace = string(proj.Session.WorkspaceID)
+	} else if d.draftWorkspace != "" {
+		// A draft has no session yet, but its project's files are readable:
+		// the header's panel action works before the first message.
+		workspace = d.draftWorkspace
 	}
 	d.mu.Lock()
 	if d.panelWorkspace != "" {

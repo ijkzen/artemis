@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
@@ -22,6 +23,9 @@ type SlashCommand struct {
 type AgentOption struct {
 	ID    string
 	Title string
+	// DescriptionKey is the picker row's second line: what the profile
+	// does, in the catalog's words. Empty shows no subtitle.
+	DescriptionKey string
 }
 
 // ModelOption is one catalog model the model picker offers.
@@ -29,6 +33,25 @@ type ModelOption struct {
 	// Reference is the durable `provider/model#variant` selection.
 	Reference string
 	Title     string
+}
+
+// menuCheckMark marks the chosen row of a composer picker menu. A trailing
+// check keeps the row's icon at the panel's edge; the engine's radio mark
+// would reserve a 16px gutter on every row.
+const menuCheckMark = "✓"
+
+// The composer menus use the reference layout's dropdown widths (w-72 and
+// w-64): a content-sized menu reads cramped beside the 672px composer.
+const (
+	composerProjectMenuWidth = 288
+	composerAgentMenuWidth   = 256
+	composerModelMenuWidth   = 288
+)
+
+// ProjectOption is one project the composer's project chip offers.
+type ProjectOption struct {
+	ID   string
+	Name string
 }
 
 // ComposerActions are the composer's effects, wired by the app.
@@ -60,6 +83,16 @@ type ComposerActions struct {
 	Agent func() string
 	// CanSend reports whether a send has somewhere to go. Nil means yes.
 	CanSend func() bool
+	// Project reports the open draft's project for the chip above the
+	// editor. Nil or ok=false hides the chip: a session's composer shows
+	// none.
+	Project func() (id, name string, ok bool)
+	// Projects lists the projects the chip switches between.
+	Projects func() []ProjectOption
+	// SelectProject opens another project's new-session draft.
+	SelectProject func(id string)
+	// AddProject opens the add-project flow.
+	AddProject func()
 }
 
 // AttachedFile is one file the composer attaches: the name its chip shows,
@@ -107,10 +140,10 @@ type composer struct {
 // (GLOSSARY: build, plan, general, explore).
 func builtinAgents() []AgentOption {
 	return []AgentOption{
-		{ID: "build", Title: "Build"},
-		{ID: "plan", Title: "Plan"},
-		{ID: "general", Title: "General"},
-		{ID: "explore", Title: "Explore"},
+		{ID: "build", Title: "Build", DescriptionKey: "composer.agent.build.description"},
+		{ID: "plan", Title: "Plan", DescriptionKey: "composer.agent.plan.description"},
+		{ID: "general", Title: "General", DescriptionKey: "composer.agent.general.description"},
+		{ID: "explore", Title: "Explore", DescriptionKey: "composer.agent.explore.description"},
 	}
 }
 
@@ -190,99 +223,226 @@ func (co *composer) slashChoices() []SlashCommand {
 	return out
 }
 
-// view builds the composer into c.
+// view builds the composer into c: the draft page's project chip, the slash
+// menu and attachment chips, the editor, and the action row. The draft page
+// supplies the centered column and its page padding; a session keeps the
+// shell's own padding.
 func (co *composer) view(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).Padding(12, 16).Children(func() {
-		ui.Column(c.Key("composer-card")).Padding(12, 12).Gap(10).Background(t.Surface).Radius(12).
-			BorderWidth(1).BorderColor(t.Border).Children(func() {
-			if choices := co.slashChoices(); len(choices) > 0 {
-				ui.Column(c.Key("slash-menu")).MaxHeight(180).Background(t.Background).Radius(8).
-					BorderWidth(1).BorderColor(t.Border).Children(func() {
-					for _, command := range choices {
-						command := command
-						ui.Row(c.Key("slash-"+command.ID)).Padding(6, 10).Gap(8).Children(func() {
-							if ui.Button(c, command.Title).Justify(ui.Start).Clicked() {
-								co.draft = "/" + command.ID + " "
-								co.input.Focus()
-							}
-							if command.Description != "" {
-								ui.Text(c, command.Description).TextColor(t.TextMuted).FontSize(11)
-							}
-						})
-					}
-				})
-			}
-			if len(co.attachments) > 0 {
-				ui.Row(c).Gap(6).Children(func() {
-					for i, item := range co.attachments {
-						i, item := i, item
-						ui.Row(c.Key("att-"+item.Name)).Gap(4).AlignItems(ui.Center).Padding(3, 7).
-							Background(t.Background).Radius(6).Children(func() {
-							ui.Icon(c, icons.Paperclip).FontSize(12)
-							ui.Text(c, item.Name).FontSize(12)
-							if ui.Button(c, "").Label(msg(c, "composer.remove", map[string]any{"name": item.Name})).
-								Tooltip(msg(c, "composer.remove", map[string]any{"name": item.Name})).Children(func() {
-								ui.Icon(c, icons.Close).FontSize(12)
-							}).Clicked() {
-								co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
-							}
-						})
-					}
-				})
-			}
-			ui.TextArea(c.Key("composer-input"), &co.draft).Lines(2, 6).Grow(1).
-				Label(msg(c, "composer.inputLabel", nil)).
-				Placeholder(msg(c, "composer.placeholder", nil)).
-				Bind(&co.input).
-				OnTextKey(co.onTextKey)
-			ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c.Key("attach"), "").Label(msg(c, "composer.attachLabel", nil)).
-					Tooltip(msg(c, "composer.attach", nil)).Children(func() {
-					ui.Icon(c, icons.Paperclip)
-				}).Clicked() && co.actions.Attach != nil {
-					co.actions.Attach(co.acceptAttachments)
+	projectID, projectName, draftPage := co.draftProject()
+	outer := ui.Column(c)
+	if !draftPage {
+		outer.Padding(12, 16)
+	}
+	outer.Children(func() {
+		// The card is the draft's surface; the input well inside it carries
+		// the editor and the action row behind one hairline, as the
+		// reference layout does. No border on the card: the surface already
+		// separates it from the page.
+		ui.Column(c.Key("composer-card")).Padding(8).Gap(8).Background(t.Surface).Radius(12).
+			Children(func() {
+				if draftPage && projectName != "" {
+					co.projectChip(c, projectID, projectName)
 				}
-				ui.MenuButton(c.Key("agent-picker"),
-					msg(c, "composer.agent", map[string]any{"agent": co.agentDisplay()}), co.agentMenu)
-				ui.MenuButton(c.Key("model-picker"),
-					msg(c, "composer.model", map[string]any{"model": co.modelDisplay()}), co.modelMenu)
-				ui.Spacer(c)
-				if co.running {
-					// Stop is the one control that always matters mid-run; the
-					// delivery choice appears only once there is something to
-					// deliver, so the row never shows three equal buttons.
-					if ui.Button(c.Key("stop"), "").Label(msg(c, "composer.stop", nil)).
-						Tooltip(msg(c, "composer.stopHint", nil)).
-						Children(func() { ui.Icon(c, icons.Square).FontSize(12) }).Clicked() && co.actions.Stop != nil {
-						co.actions.Stop()
-					}
-					if !co.draftEmpty() {
-						if ui.Button(c.Key("queue"), msg(c, "composer.queue", nil)).
-							Disabled(co.sending || !co.canSend()).Clicked() {
-							co.send(clientcore.DeliveryQueue)
-							co.input.Focus()
+				if choices := co.slashChoices(); len(choices) > 0 {
+					ui.Column(c.Key("slash-menu")).MaxHeight(180).Background(t.Background).Radius(8).
+						BorderWidth(1).BorderColor(t.Border).Children(func() {
+						for _, command := range choices {
+							command := command
+							ui.Row(c.Key("slash-"+command.ID)).Padding(6, 10).Gap(8).Children(func() {
+								if ui.Button(c, command.Title).Justify(ui.Start).Clicked() {
+									co.draft = "/" + command.ID + " "
+									co.input.Focus()
+								}
+								if command.Description != "" {
+									ui.Text(c, command.Description).TextColor(t.TextMuted).FontSize(11)
+								}
+							})
 						}
+					})
+				}
+				// The well sits one step above the card, as the reference
+				// layout's input surface does.
+				well := ui.Column(c.Key("composer-well")).Padding(12).Gap(8).Radius(12).
+					BorderWidth(1).BorderColor(t.Border).Background(t.SurfaceHover)
+				var editor ui.Element
+				well.Children(func() {
+					if len(co.attachments) > 0 {
+						ui.Row(c).Gap(8).Children(func() {
+							for i, item := range co.attachments {
+								i, item := i, item
+								ui.Row(c.Key("att-"+item.Name)).Gap(4).AlignItems(ui.Center).Padding(2, 8).
+									Background(t.Surface).Radius(6).Children(func() {
+									ui.Icon(c, icons.Paperclip).FontSize(12)
+									ui.Text(c, item.Name).FontSize(12)
+									if ui.Button(c, "").Label(msg(c, "composer.remove", map[string]any{"name": item.Name})).
+										Tooltip(msg(c, "composer.remove", map[string]any{"name": item.Name})).Children(func() {
+										ui.Icon(c, icons.Close).FontSize(12)
+									}).Clicked() {
+										co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
+									}
+								})
+							}
+						})
 					}
-				} else if co.draftEmpty() {
-					ui.Text(c, msg(c, "composer.hint", nil)).TextColor(t.TextMuted).FontSize(11)
-				}
-				primary := msg(c, "composer.send", nil)
-				if co.sending {
-					primary = msg(c, "composer.sending", nil)
-				} else if co.running {
-					primary = msg(c, "composer.steer", nil)
-				}
-				if ui.PrimaryButton(c.Key("primary-send"), primary).Disabled(co.draftEmpty() || co.sending || !co.canSend()).Clicked() {
-					co.send(co.enterDelivery())
-					co.input.Focus()
+					editor = ui.TextAreaBase(c.Key("composer-input"), &co.draft).Lines(2, 6).Grow(1).
+						MinHeight(52).
+						Label(msg(c, "composer.inputLabel", nil)).
+						Placeholder(msg(c, "composer.placeholder", nil)).
+						Bind(&co.input).
+						OnTextKey(co.onTextKey)
+					ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
+						co.actionRow(c)
+					})
+				})
+				// Focus lives on the editor, so the well carries the state:
+				// one hairline, subtle as the reference layout's focused
+				// border, instead of a second ring.
+				if editor.Focused() {
+					well.BorderColor(t.Accent.Alpha(0.4))
 				}
 			})
-		})
 		if co.focusPending {
 			co.input.Focus()
 			co.focusPending = false
 		}
+	})
+}
+
+// draftProject reads the open draft's project through the actions.
+func (co *composer) draftProject() (id, name string, ok bool) {
+	if co.actions.Project == nil {
+		return "", "", false
+	}
+	return co.actions.Project()
+}
+
+// projectChip is the draft page's project control: the chip names the
+// project, and its menu switches to another project's draft or opens the
+// add-project flow.
+func (co *composer) projectChip(c *ui.Context, projectID, name string) {
+	t := c.Theme()
+	ui.Row(c.Key("composer-project-row")).AlignItems(ui.Center).Children(func() {
+		ui.Themed(c, clientui.ComposerMenuTheme(t)).Background(ui.Transparent).Children(func() {
+			co.projectChipButton(c, t, projectID, name)
+		})
+	})
+}
+
+// projectChipButton builds the chip inside the menu's theme, so the menu
+// it opens highlights in the menu's hover, not the page's brand.
+func (co *composer) projectChipButton(c *ui.Context, t *ui.Theme, projectID, name string) {
+	chip := ui.ButtonBase(c.Key("composer-project")).Padding(4, 8).Radius(6).Gap(4).
+		AlignItems(ui.Center).MinHeight(28)
+	chip.Label(msg(c, "shell.project", map[string]any{"name": name}))
+	chip.Tooltip(msg(c, "shell.switchProject", nil))
+	switch {
+	case chip.Pressed():
+		chip.Background(t.SurfacePressed)
+	case chip.Hovered():
+		chip.Background(t.SurfaceHover)
+	}
+	chip.Children(func() {
+		ui.Icon(c, icons.Folder).FontSize(14).TextColor(t.TextMuted)
+		ui.Text(c, name).FontSize(12)
+		ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
+	})
+	chip.PopoverMenuButton(func(m *ui.Menu) {
+		if co.actions.Projects != nil {
+			for _, project := range co.actions.Projects() {
+				project := project
+				item := m.Item(project.Name).Icon(icons.MenuFolder())
+				if project.ID == projectID {
+					// A trailing check, not Radio: a radio mark reserves its
+					// 16px gutter in every row, checked or not.
+					item.Trailing(menuCheckMark)
+				}
+				if item.Chosen() && project.ID != projectID && co.actions.SelectProject != nil {
+					co.actions.SelectProject(project.ID)
+				}
+			}
+		}
+		m.Separator()
+		if m.Item(msg(c, "shell.addProject", nil)).Icon(icons.MenuPlus()).
+			Chosen() && co.actions.AddProject != nil {
+			co.actions.AddProject()
+		}
+	}, clientui.ComposerMenuOptions(t, false, composerProjectMenuWidth))
+}
+
+// actionRow is the composer's bottom line: attach and the agent picker on
+// the left; the queue and stop controls while running; the model picker and
+// the one primary action on the right.
+func (co *composer) actionRow(c *ui.Context) {
+	if clientui.QuietIcon(c, "attach", msg(c, "composer.attachLabel", nil),
+		msg(c, "composer.attach", nil), icons.Plus).Clicked() && co.actions.Attach != nil {
+		co.actions.Attach(co.acceptAttachments)
+	}
+	co.pickerChip(c, "agent-picker", icons.Bot, co.agentDisplay(),
+		msg(c, "composer.agent", map[string]any{"agent": co.agentDisplay()}),
+		false, composerAgentMenuWidth, co.agentMenu, clientui.ComposerAgentMenuOptions)
+	ui.Spacer(c)
+	if co.running && !co.draftEmpty() {
+		// The delivery choice appears only once there is something to
+		// deliver, so the row never shows two equal primaries.
+		if ui.Button(c.Key("queue"), msg(c, "composer.queue", nil)).
+			Disabled(co.sending || !co.canSend()).Clicked() {
+			co.send(clientcore.DeliveryQueue)
+			co.input.Focus()
+		}
+	}
+	if co.running {
+		if clientui.QuietIcon(c, "stop", msg(c, "composer.stop", nil),
+			msg(c, "composer.stopHint", nil), icons.Square).Clicked() && co.actions.Stop != nil {
+			co.actions.Stop()
+		}
+	}
+	co.pickerChip(c, "model-picker", icons.CPU, co.modelDisplay(),
+		msg(c, "composer.model", map[string]any{"model": co.modelDisplay()}),
+		true, composerModelMenuWidth, co.modelMenu, clientui.ComposerMenuOptions)
+	primary := msg(c, "composer.send", nil)
+	if co.sending {
+		primary = msg(c, "composer.sending", nil)
+	} else if co.running {
+		primary = msg(c, "composer.steer", nil)
+	}
+	send := ui.PrimaryButton(c.Key("primary-send"), "").Label(primary).Tooltip(primary).
+		Padding(6).Radius(12).MinHeight(28).MinWidth(28).
+		Disabled(co.draftEmpty() || co.sending || !co.canSend())
+	send.Children(func() {
+		if co.sending {
+			ui.Spinner(c)
+		} else {
+			ui.Icon(c, icons.ArrowUp)
+		}
+	})
+	if send.Clicked() {
+		co.send(co.enterDelivery())
+		co.input.Focus()
+	}
+}
+
+// pickerChip is one picker in the action row: the role's icon, the current
+// value, and the framework's chevron, while the accessible name keeps the
+// full role, so the chip reads "Build" but announces "Agent: Build".
+func (co *composer) pickerChip(c *ui.Context, key string, icon *ui.SVG, value, label string, end bool, width float32, build func(m *ui.Menu), options func(*ui.Theme, bool, float32) ui.PopoverMenuButtonOptions) {
+	t := c.Theme()
+	ui.Themed(c, clientui.ComposerMenuTheme(t)).Background(ui.Transparent).Children(func() {
+		chip := ui.ButtonBase(c.Key(key)).Padding(4, 8).Radius(6).Gap(4).
+			AlignItems(ui.Center).MinHeight(28)
+		chip.Label(label)
+		switch {
+		case chip.Pressed(), chip.Hovered():
+			// The chip sits on the well, already SurfaceHover: its own state
+			// must step above that to stay visible.
+			chip.Background(t.SurfacePressed)
+		}
+		chip.Children(func() {
+			ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted)
+			ui.Text(c, value).FontSize(12)
+			ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
+		})
+		chip.PopoverMenuButton(build, options(t, end, width))
 	})
 }
 
@@ -366,7 +526,14 @@ func (co *composer) agentMenu(m *ui.Menu) {
 	live := co.liveAgent()
 	for _, agent := range co.actions.Agents() {
 		agent := agent
-		if m.Item(agent.Title).Radio(agent.ID == live).Chosen() {
+		item := m.Item(agent.Title).Icon(icons.MenuBot())
+		if agent.DescriptionKey != "" {
+			item.Subtitle(msgNow(agent.DescriptionKey, nil))
+		}
+		if agent.ID == live {
+			item.Trailing(menuCheckMark)
+		}
+		if item.Chosen() {
 			if co.actions.ApplyAgent != nil {
 				co.actions.ApplyAgent(agent.ID)
 			}
@@ -382,7 +549,11 @@ func (co *composer) modelMenu(m *ui.Menu) {
 	}
 	for _, model := range co.actions.Models() {
 		model := model
-		if m.Item(model.Title).Radio(co.model == model.Reference).Chosen() {
+		item := m.Item(model.Title).Icon(icons.MenuCPU())
+		if model.Reference == co.model {
+			item.Trailing(menuCheckMark)
+		}
+		if item.Chosen() {
 			co.model = model.Reference
 			if co.actions.ApplyModel != nil {
 				co.actions.ApplyModel(model.Reference)

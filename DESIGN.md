@@ -42,7 +42,7 @@ Artemis 是桌面优先、同时服务移动端的代码 Agent。界面应当安
 
 - 颜色数值以代码中的主题定义为准，不在其他文档维护副本。
 - 使用 `ui.Theme`、`ui.Themed` 和 `Theme.WithPreferences(c.Preferences())` 应用主题、文字缩放、高对比度和减少动态效果。
-- Artemis 的彩色品牌强调是紫色系。中性侧栏的黑/白主操作色不是第二个彩色 accent。
+- 主题沿用 ZCode 的中性色阶：近黑/近白页面、5%/10% 中性层、10% 分隔线和黑/白主操作色；不引入彩色品牌 accent，状态色只用于真实语义（见 `clientui.applyZCodePalette`）。
 - 不得引入 Tailwind、CSS 变量、React 组件库或另一套主题系统来解决 MyGo 原生界面的问题。
 
 ### 2.2 语义色

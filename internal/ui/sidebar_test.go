@@ -280,8 +280,28 @@ func TestShellNewSessionOpensADraftAndCreatesOnFirstMessage(t *testing.T) {
 	if h.d.draftWorkspace != wireWorkspace {
 		t.Errorf("draft workspace = %q, want %q", h.d.draftWorkspace, wireWorkspace)
 	}
-	if !h.tt.HasText("The session joins the list after you send the first message.") {
-		t.Fatalf("the draft view is missing its hint: %q", h.tt.Texts())
+	if h.tt.HasText("The session joins the list after you send the first message.") {
+		t.Fatalf("the draft view still shows the replaced hint: %q", h.tt.Texts())
+	}
+	greetingShown := false
+	for _, key := range []string{
+		"shell.draft.greeting.morningEarly",
+		"shell.draft.greeting.morning",
+		"shell.draft.greeting.noon",
+		"shell.draft.greeting.afternoon",
+		"shell.draft.greeting.evening",
+		"shell.draft.greeting.lateNight",
+	} {
+		if h.tt.HasText(msgNow(key, nil)) {
+			greetingShown = true
+			break
+		}
+	}
+	if !greetingShown {
+		t.Fatalf("the draft view is missing its time greeting: %q", h.tt.Texts())
+	}
+	if _, ok := h.tt.Access("Project: repo"); !ok {
+		t.Errorf("the composer is missing its project chip: %q", h.tt.Texts())
 	}
 
 	if err := h.tt.Click("Message the agent…"); err != nil {

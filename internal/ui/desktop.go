@@ -382,7 +382,11 @@ func (d *Desktop) themeFor(c *ui.Context) *ui.Theme {
 	case appearanceDark:
 		dark = true
 	}
-	return clientui.ThemeFor(dark).WithPreferences(c.Preferences())
+	prefs := c.Preferences()
+	// The neutral brand owns primary actions, links, and focus rings; the
+	// desktop's accent color must not recolor them.
+	prefs.Accent = ui.Color{}
+	return clientui.ThemeFor(dark).WithPreferences(prefs)
 }
 
 // setAppearance records the appearance choice and re-themes the windows.
@@ -878,17 +882,52 @@ func (d *Desktop) restoreNavigation() {
 // composerActions wires the composer to the shell's calls.
 func (d *Desktop) composerActions() ComposerActions {
 	return ComposerActions{
-		Send:       d.sendPrompt,
-		Stop:       d.interrupt,
-		Attach:     d.attachFiles,
-		Commands:   d.commandsSource,
-		Agents:     d.agentsSource,
-		Models:     d.modelsSource,
-		ApplyModel: d.applyModel,
-		ApplyAgent: d.applyAgent,
-		Agent:      d.liveAgent,
-		CanSend:    d.canSend,
+		Send:          d.sendPrompt,
+		Stop:          d.interrupt,
+		Attach:        d.attachFiles,
+		Commands:      d.commandsSource,
+		Agents:        d.agentsSource,
+		Models:        d.modelsSource,
+		ApplyModel:    d.applyModel,
+		ApplyAgent:    d.applyAgent,
+		Agent:         d.liveAgent,
+		CanSend:       d.canSend,
+		Project:       d.composerProject,
+		Projects:      d.composerProjects,
+		SelectProject: d.startDraft,
+		AddProject:    d.quickAddWorkspace,
 	}
+}
+
+// composerProject reports the open draft's project for the composer chip.
+func (d *Desktop) composerProject() (id, name string, ok bool) {
+	if d.draftWorkspace == "" {
+		return "", "", false
+	}
+	name = d.draftWorkspace
+	if server, _, ok := d.activeServer(); ok {
+		for _, item := range server.Workspaces() {
+			if string(item.ID) == d.draftWorkspace {
+				name = item.Name
+				break
+			}
+		}
+	}
+	return d.draftWorkspace, name, true
+}
+
+// composerProjects lists the project chip's switch targets.
+func (d *Desktop) composerProjects() []ProjectOption {
+	server, _, ok := d.activeServer()
+	if !ok {
+		return nil
+	}
+	workspaces := server.Workspaces()
+	projects := make([]ProjectOption, 0, len(workspaces))
+	for _, item := range workspaces {
+		projects = append(projects, ProjectOption{ID: string(item.ID), Name: item.Name})
+	}
+	return projects
 }
 
 // commandsSource is the slash menu's entries: the injected source, or the

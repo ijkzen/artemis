@@ -5,13 +5,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
+
+// draftColumnWidth is the draft page's centered column, the reference
+// layout's 672px composer width; the greeting shares it.
+const draftColumnWidth = 672
 
 // draftConversation is one new-session draft: the composer state of a
 // conversation the shell holds locally until its first prompt creates the
@@ -122,51 +128,79 @@ func (d *Desktop) discardDraft(workspace string) {
 	d.composer.Reset()
 }
 
-// draftBody is the content area of one draft: the explanation that the
-// session joins the list only after its first message, and the composer. The
-// header is the shell's draft header.
-func (d *Desktop) draftBody(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Grow(1).FillHeight().Children(func() {
-		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Padding(24, 24).Children(func() {
-			ui.Column(c).MaxWidth(560).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, msg(c, "shell.draft.hint", nil)).TextColor(t.TextMuted).Justify(ui.Center)
-			})
-		})
-		d.composerView(c)
-	})
+// greetingKeyForTime picks the draft page's greeting for the hour, in the
+// reference page's six buckets: 5, 9, 12, 14, 18, and 23 are the boundaries.
+func greetingKeyForTime(now time.Time) string {
+	switch hour := now.Hour(); {
+	case hour >= 5 && hour < 9:
+		return "shell.draft.greeting.morningEarly"
+	case hour >= 9 && hour < 12:
+		return "shell.draft.greeting.morning"
+	case hour >= 12 && hour < 14:
+		return "shell.draft.greeting.noon"
+	case hour >= 14 && hour < 18:
+		return "shell.draft.greeting.afternoon"
+	case hour >= 18 && hour < 23:
+		return "shell.draft.greeting.evening"
+	default:
+		return "shell.draft.greeting.lateNight"
+	}
 }
 
-// draftHeader is the content header of a draft: the new session's title and
-// project, without session-only actions.
-func (d *Desktop) draftHeader(c *ui.Context, sidebarWidth float32) {
-	t := c.Theme()
-	workspace := d.draftWorkspace
-	server, _, ok := d.activeServer()
-	if ok {
-		for _, item := range server.Workspaces() {
-			if string(item.ID) == d.draftWorkspace {
-				workspace = item.Name
-				break
-			}
+// nextGreetingBoundary is the next hour the greeting changes, so the open
+// draft rebuilds then even when nothing else happens.
+func nextGreetingBoundary(now time.Time) time.Time {
+	for _, hour := range []int{5, 9, 12, 14, 18, 23} {
+		boundary := time.Date(now.Year(), now.Month(), now.Day(), hour, 0, 0, 0, now.Location())
+		if boundary.After(now) {
+			return boundary
 		}
 	}
-	ui.Row(c.Key("header")).Height(headerHeight).Padding(0, 18).
-		PaddingLeft(headerLeading(c, sidebarWidth)).Gap(10).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).DragWindow().
-		Children(func() {
-			// Without a macOS title bar there are no traffic lights to put
-			// the sidebar action beside: it leads the header instead.
-			if c.TitleBar().Height == 0 {
-				d.sidebarHeaderToggle(c)
+	return time.Date(now.Year(), now.Month(), now.Day()+1, 5, 0, 0, 0, now.Location())
+}
+
+// draftBody is the content area of one draft: the time greeting over the
+// composer, centered in the reading column, with the terminal drawer below
+// when open. The header is the shell's draft header.
+func (d *Desktop) draftBody(c *ui.Context) {
+	ui.Column(c).Key("draft-body").Grow(1).FillHeight().Children(func() {
+		ui.Column(c).Grow(1).FillHeight().Children(func() {
+			// The greeting sits about a third down the page, so the composer
+			// lands where the eye is, as the reference layout does. The
+			// remaining space below stays empty: no suggestions or lists.
+			// The empty top band also drags the window, standing in for the
+			// title bar the draft page does not have.
+			ui.Box(c).HeightPercent(34).DragWindow()
+			now := c.Now()
+			if wait := nextGreetingBoundary(now).Sub(now); wait > 0 {
+				c.After(wait)
 			}
-			ui.Column(c).Gap(1).Children(func() {
-				ui.Text(c, msg(c, "shell.newSession", nil)).Bold()
-				if workspace != "" {
-					ui.Text(c, workspace).TextColor(t.TextMuted).FontSize(11)
-				}
+			ui.Row(c).FillWidth().Justify(ui.Center).Padding(0, 24).Children(func() {
+				ui.Column(c).MaxWidth(draftColumnWidth).FillWidth().Gap(40).Children(func() {
+					ui.Text(c, msg(c, greetingKeyForTime(now), nil)).
+						FillWidth().TextAlign(ui.Center).FontSize(28).FontWeight(500).LineHeight(1.3)
+					d.composerView(c)
+				})
 			})
 		})
+		if d.terminalOpen {
+			d.terminalDrawer(c)
+		}
+		// The terminal and panel actions float over the page's top-right,
+		// icon-only as the reference layout has them. Both work off the
+		// draft's project, so neither waits for a session.
+		ui.Row(c.Key("draft-actions")).Absolute().Top(14).Right(16).Gap(4).ZIndex(10).
+			Children(func() {
+				if clientui.QuietIcon(c, "terminal-toggle", msg(c, "shell.toggleTerminal", nil),
+					msg(c, "shell.toggleTerminal", nil), icons.Terminal).Clicked() {
+					d.terminalOpen = !d.terminalOpen
+				}
+				if clientui.QuietIcon(c, "draft-panel-toggle", msg(c, "shell.togglePanel", nil),
+					msg(c, "shell.togglePanel", nil), icons.PanelRight).Clicked() {
+					d.rightOpen = !d.rightOpen
+				}
+			})
+	})
 }
 
 // sendDraft turns the open draft into a session and sends its first prompt:

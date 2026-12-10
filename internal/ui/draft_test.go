@@ -30,6 +30,46 @@ func scriptDraftCreate(t *testing.T, h *desktopHarness, firstMessage string) {
 	}`, draftTestSession, wireWorkspace, firstMessage))
 }
 
+// TestDraftGreetingBuckets protects the greeting's hour boundaries: the
+// draft page switches at 5, 9, 12, 14, 18, and 23, as the reference page.
+func TestDraftGreetingBuckets(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		hour int
+		key  string
+	}{
+		{0, "shell.draft.greeting.lateNight"},
+		{4, "shell.draft.greeting.lateNight"},
+		{5, "shell.draft.greeting.morningEarly"},
+		{8, "shell.draft.greeting.morningEarly"},
+		{9, "shell.draft.greeting.morning"},
+		{11, "shell.draft.greeting.morning"},
+		{12, "shell.draft.greeting.noon"},
+		{13, "shell.draft.greeting.noon"},
+		{14, "shell.draft.greeting.afternoon"},
+		{17, "shell.draft.greeting.afternoon"},
+		{18, "shell.draft.greeting.evening"},
+		{22, "shell.draft.greeting.evening"},
+		{23, "shell.draft.greeting.lateNight"},
+	}
+	for _, tc := range cases {
+		now := time.Date(2026, time.December, 10, tc.hour, 30, 0, 0, time.Local)
+		if got := greetingKeyForTime(now); got != tc.key {
+			t.Errorf("hour %d = %q, want %q", tc.hour, got, tc.key)
+		}
+	}
+	// The open draft wakes at the next boundary: 18:00 the same day, and
+	// 05:00 the next day after the last boundary.
+	evening := time.Date(2026, time.December, 10, 17, 30, 0, 0, time.Local)
+	if got, want := nextGreetingBoundary(evening), time.Date(2026, time.December, 10, 18, 0, 0, 0, time.Local); !got.Equal(want) {
+		t.Errorf("next boundary at 17:30 = %v, want %v", got, want)
+	}
+	late := time.Date(2026, time.December, 10, 23, 30, 0, 0, time.Local)
+	if got, want := nextGreetingBoundary(late), time.Date(2026, time.December, 11, 5, 0, 0, 0, time.Local); !got.Equal(want) {
+		t.Errorf("next boundary at 23:30 = %v, want %v", got, want)
+	}
+}
+
 // TestShellDraftRestoresAfterSwitchingSessions protects the in-memory draft:
 // switching to a session and tapping New session again restores the text.
 func TestShellDraftRestoresAfterSwitchingSessions(t *testing.T) {
