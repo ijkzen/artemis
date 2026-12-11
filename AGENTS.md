@@ -7,7 +7,7 @@ Server–Client 模式的代码 Agent：常驻 Server（agent-runtime、工作�
 - One Go module (Go 1.27.x, `GOTOOLCHAIN=auto`), built with `CGO_ENABLED=0` for macOS, Linux, and Windows.
 - Binaries: `cmd/artemisd` (server), `cmd/artemis` (desktop client), `cmd/artemis-relay` (relay).
 - The server exposes an HTTP/SSE API over a durable event log; both client shells sit on shared client state.
-- `make check` is the main local gate: snapshot digest, generated-code drift, gofmt, lint, race/shuffle tests, settings layout guard, build. CI additionally runs the license allowlist and vulnerability scan.
+- `make check` is the local gate: snapshot digest, generated-code drift, gofmt, lint, the copy/layout guards, build, and every test under `-race`. The test gate shards the wall-clock-bound shell suite and leaves the Go test cache on, so an unchanged package is skipped; `make test` (and CI) run the same tests fresh with `-shuffle=on -count=1`. CI additionally runs the license allowlist and vulnerability scan.
 
 ## Code map
 
@@ -27,8 +27,9 @@ Server–Client 模式的代码 Agent：常驻 Server（agent-runtime、工作�
 ## Commands
 
 ```sh
-make check        # full gate (also builds)
-make test         # i18n guard + go test -race -shuffle=on
+make check        # local gate (also builds); parallel, sharded, cache-aware
+make test         # fresh full suite: i18n guard + go test -race -shuffle=on -count=1
+make test-fast    # the gate check runs: same tests, sharded + test cache
 make test-i18n    # UI text catalog guard only
 make test-ui-layout # client UI spacing + provider page geometry guard
 make ui-review    # render desktop + mobile review PNGs to dist/ui-review/

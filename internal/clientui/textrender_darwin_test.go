@@ -67,7 +67,9 @@ func TestDarwinFontStackKeepsLatinSF(t *testing.T) {
 func renderProbeInk(t *testing.T, mode string) int {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestZCodeTextRenderingProbe$", "-test.count=1", "-test.v")
-	cmd.Env = append(os.Environ(), textRenderProbe+"="+mode)
+	// The probe child is test infrastructure; the race runtime's one-second
+	// exit sleep would only slow the run.
+	cmd.Env = append(os.Environ(), textRenderProbe+"="+mode, "GORACE=atexit_sleep_ms=0")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s probe: %v\n%s", mode, err, output)

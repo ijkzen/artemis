@@ -39,8 +39,17 @@ func stdioCommand() []string {
 	return []string{os.Args[0], "-test.run=TestMCPStdioHelperProcess", "-test.v=false"}
 }
 
+// helperRaceExitSleep turns off the race runtime's exit sleep in the helper
+// child: a race-instrumented process waits atexit_sleep_ms (one second) at
+// exit, which every fixture connection would pay. The child is test
+// infrastructure, not the code the race detector is on the run for.
+const helperRaceExitSleep = "atexit_sleep_ms=0"
+
 func stdioEnv() map[string]string {
-	return map[string]string{"ARTEMIS_MCP_HELPER": "1", "ARTEMIS_MCP_HELPER_MODE": "stdio"}
+	return map[string]string{
+		"ARTEMIS_MCP_HELPER": "1", "ARTEMIS_MCP_HELPER_MODE": "stdio",
+		"GORACE": helperRaceExitSleep,
+	}
 }
 
 func TestManagerConnectsGlobalServersAndPinsTools(t *testing.T) {
@@ -656,7 +665,7 @@ func TestConfigureRefreshKeepsADisconnectedServerAndItsPins(t *testing.T) {
 	// unchanged — must not resurrect the server. The connect cycle runs, as
 	// the daemon's refreshMCP does after every configuration write.
 	refreshed := declaration
-	refreshed.Env = map[string]string{"ARTEMIS_MCP_HELPER": "1", "ARTEMIS_MCP_HELPER_MODE": "stdio", "EXTRA": "1"}
+	refreshed.Env = map[string]string{"ARTEMIS_MCP_HELPER": "1", "ARTEMIS_MCP_HELPER_MODE": "stdio", "EXTRA": "1", "GORACE": helperRaceExitSleep}
 	if err := manager.Configure(ctx, workspace.ID, []artemismcp.ServerConfig{refreshed}, nil); err != nil {
 		t.Fatalf("refresh Configure: %v", err)
 	}

@@ -447,7 +447,7 @@ func TestStdioServerRunsFromATempCommandPath(t *testing.T) {
 	}
 	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
 		Name: "local", Type: artemismcp.TypeStdio, Command: []string{script},
-		Env: map[string]string{"ARTEMIS_MCP_HELPER": "1", "ARTEMIS_MCP_HELPER_MODE": "stdio"},
+		Env: map[string]string{"ARTEMIS_MCP_HELPER": "1", "ARTEMIS_MCP_HELPER_MODE": "stdio", "GORACE": helperRaceExitSleep},
 	}, artemismcp.ConnectOptions{Timeout: 20 * time.Second})
 	if err != nil {
 		t.Fatalf("Connect: %v", err)

@@ -17,7 +17,7 @@ GO_FILES := $(shell find . -name '*.go' \
 	-not -path './bin/*' \
 	-not -path './dist/*')
 
-.PHONY: all gen gen-check fmt fmt-check vet lint test test-i18n test-ui-layout ui-review snapshot-check check build app run licenses vulncheck clean
+.PHONY: all gen gen-check fmt fmt-check vet lint test test-fast test-i18n test-ui-layout ui-review snapshot-check check check-deps build app run licenses vulncheck clean
 
 all: check
 
@@ -76,6 +76,21 @@ test-i18n:
 test: test-i18n
 	$(GO) test -race -shuffle=on -count=1 $(PACKAGES)
 
+# test-fast runs the same packages and tests as test, with the same race
+# detector, but splits the suites that are wall-clock bound into shard
+# processes and leaves the Go test cache on (no -count, no -shuffle), so an
+# unchanged package returns from the cache. It is the gate check uses; CI
+# and `make test` keep the fresh, shuffled, whole-suite command.
+TEST_SHARDED ?= ./internal/ui:10
+# The shell suite's local gate runs under the race detector; pass
+# TEST_FLAGS= to drop it for a still-faster run (make test and CI keep
+# -race -shuffle=on).
+TEST_FLAGS ?= -race
+
+test-fast:
+	@GO=$(GO) TEST_FLAGS="$(TEST_FLAGS)" TEST_SHARDED="$(TEST_SHARDED)" \
+		PACKAGES="$(PACKAGES)" sh scripts/test-fast.sh
+
 # test-ui-layout is the layout guard (DESIGN.md §10.4): all client UI spacing
 # must stay on the 4/8 scale, and the provider page's measured edges must hold at
 # the default and wide windows and at 200% text. Every new settings page adds
@@ -103,7 +118,16 @@ snapshot-check:
 			shasum -a 256 -c models.dev.json.gz.sha256; \
 		fi; }
 
-check: snapshot-check gen-check fmt-check lint test test-ui-layout build
+# check runs its gates concurrently: the static checks and the build take a
+# few seconds and overlap the test gate. The tests are the ones `make test`
+# runs; test-fast shards them and lets the Go test cache skip an unchanged
+# package. `make test` stays the fresh, shuffled, whole-suite run.
+JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+
+check:
+	@$(MAKE) --no-print-directory -j$(JOBS) check-deps
+
+check-deps: test-fast snapshot-check gen-check fmt-check lint test-i18n test-ui-layout build
 
 build: snapshot-check
 	@mkdir -p $(BIN)

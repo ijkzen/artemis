@@ -29,9 +29,17 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// helperRaceExitSleep turns off the race runtime's exit sleep for a helper
+// child: a race-instrumented process waits atexit_sleep_ms (one second) at
+// exit, which every restart round would pay while the supervisor reaps the
+// helper. The child is test infrastructure, not the code the race detector
+// is on the run for, so the sleep only slows the suite.
+const helperRaceExitSleep = "GORACE=atexit_sleep_ms=0"
+
 // helperSpawn is the helper child's spawn configuration for a supervisor.
 func helperSpawn(env ...string) (binary string, args, envExtra []string) {
-	return os.Args[0], []string{"-test.run=TestManagedChildHelper$"}, append([]string{helperEnv + "=1"}, env...)
+	return os.Args[0], []string{"-test.run=TestManagedChildHelper$"},
+		append([]string{helperEnv + "=1", helperRaceExitSleep}, env...)
 }
 
 // spawnConfig builds a ManagedConfig that spawns the helper child. The
@@ -406,7 +414,7 @@ func TestManagedStartFailure(t *testing.T) {
 		Binary:    os.Args[0],
 		StateDir:  dir,
 		SpawnArgs: []string{"-test.run=TestManagedChildHelper$"},
-		Env:       []string{helperEnv + "=1", "ARTEMIS_UI_TEST_STATE=" + dir, "ARTEMIS_UI_TEST_NO_DISCOVERY=1", "ARTEMIS_UI_TEST_NO_LISTEN=1", "ARTEMIS_UI_TEST_EXIT_NOW=1"},
+		Env:       []string{helperEnv + "=1", helperRaceExitSleep, "ARTEMIS_UI_TEST_STATE=" + dir, "ARTEMIS_UI_TEST_NO_DISCOVERY=1", "ARTEMIS_UI_TEST_NO_LISTEN=1", "ARTEMIS_UI_TEST_EXIT_NOW=1"},
 		Stderr:    io.Discard,
 	})
 	if err := m.Start(context.Background()); err != nil {
