@@ -208,6 +208,7 @@ type Model struct {
 	ReleaseDate string
 	Protocol    provider.Protocol
 	Tools       bool
+	Reasoning   bool
 	Input       []string
 	Output      []string
 	Context     int64

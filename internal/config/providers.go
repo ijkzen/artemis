@@ -88,6 +88,37 @@ func (e *ProviderDefaultError) Error() string {
 	return "config: provider " + e.Provider + " carries the default model"
 }
 
+// ProviderExistsError reports a create whose ID already names a configured or
+// project provider. Catalog IDs are refused by the daemon, which owns the
+// catalog lookup.
+type ProviderExistsError struct {
+	Provider string
+}
+
+func (e *ProviderExistsError) Error() string {
+	return "config: provider " + e.Provider + " already exists"
+}
+
+// ProviderNotFoundError reports a model write naming a provider that has no
+// configuration entry and no catalog seed.
+type ProviderNotFoundError struct {
+	Provider string
+}
+
+func (e *ProviderNotFoundError) Error() string {
+	return "config: provider " + e.Provider + " is not configured"
+}
+
+// ModelDefaultError reports a model delete that a default, agent, or command
+// reference still selects.
+type ModelDefaultError struct {
+	Reference string
+}
+
+func (e *ModelDefaultError) Error() string {
+	return "config: model " + e.Reference + " is selected by the default, an agent, or a command"
+}
+
 // GetProvider returns the global configuration's provider declaration for
 // id, and whether one is configured there. Catalog defaults live with the
 // catalog, not here.
@@ -113,6 +144,32 @@ func (m *Manager) PutProvider(id string, fields ProviderFields, baseRevision str
 	return m.writeProvider(id, &fields, baseRevision)
 }
 
+// CreateProvider writes a new provider declaration. The ID must not already
+// be configured; the daemon refuses catalog IDs before calling this. The
+// write is the same structured splice the editor's PUT uses.
+func (m *Manager) CreateProvider(id string, fields ProviderFields, baseRevision string) (*Resolved, error) {
+	if !providerIDPattern.MatchString(id) {
+		return nil, &InvalidPatchError{Message: "a provider ID must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}
+	}
+	if err := validateProviderFields(fields); err != nil {
+		return nil, err
+	}
+	return m.editGlobal(baseRevision, func(resolved *Resolved, data []byte) ([]byte, error) {
+		if _, ok := resolved.Settings.Providers[id]; ok {
+			return nil, &ProviderExistsError{Provider: id}
+		}
+		for _, root := range m.WatchedRoots() {
+			if existing, ok := m.Resolve(root).Settings.Providers[id]; ok && existing.Project {
+				return nil, &ProviderManagedError{Source: "project"}
+			}
+		}
+		if _, ok := providerEntryIn(data, id); ok {
+			return nil, &ProviderExistsError{Provider: id}
+		}
+		return EditJSONCMember(data, []string{"providers", id}, editorEntry(fields, authEntry(fields.Auth)))
+	})
+}
+
 // DeleteProvider removes one provider declaration from the highest-precedence
 // global document and re-resolves. A provider with no configured entry
 // changes nothing — that is a catalog provider's reset — but the base
@@ -125,10 +182,91 @@ func (m *Manager) DeleteProvider(id, baseRevision string) (*Resolved, error) {
 	return m.writeProvider(id, nil, baseRevision)
 }
 
-// writeProvider is the one write path both editor operations run under: it
-// holds the patch lock, checks the base revision and the project boundary,
-// splices the document, and re-resolves. nil fields delete the entry.
+// writeProvider is the one write path both editor operations run under. nil
+// fields delete the entry.
 func (m *Manager) writeProvider(id string, fields *ProviderFields, baseRevision string) (*Resolved, error) {
+	return m.editGlobal(baseRevision, func(resolved *Resolved, data []byte) ([]byte, error) {
+		// A repository that declares the name keeps its own entry in that
+		// workspace; a global write under the same name would be shadowed
+		// there and confusing everywhere else. Refuse it rather than create
+		// two authorities for one name.
+		for _, root := range m.WatchedRoots() {
+			if existing, ok := m.Resolve(root).Settings.Providers[id]; ok && existing.Project {
+				return nil, &ProviderManagedError{Source: "project"}
+			}
+		}
+		if fields == nil {
+			if providerCarriesDefault(resolved, id) {
+				return nil, &ProviderDefaultError{Provider: id}
+			}
+			if _, ok := providerEntryIn(data, id); !ok {
+				// Nothing configured carries the name: the reset is a no-op
+				// that touches no file and no revision.
+				return nil, nil
+			}
+			cleaned, err := RemoveJSONCMember(data, []string{"providers", id})
+			if err != nil {
+				// A document that parsed but cannot be spliced is a malformed
+				// global configuration, not a bad request.
+				return nil, fmt.Errorf("%w: %v", ErrInvalidGlobal, err)
+			}
+			return cleaned, nil
+		}
+
+		// The editor's fields replace their keys; the entry's other keys
+		// stay, comments included. A literal credential value from a
+		// hand-written document is dropped: the editor writes the auth
+		// source it was shown.
+		auth := authEntry(fields.Auth)
+		// Create the entry when absent, so the field writes descend into
+		// it; write each field separately, so the entry's untouched keys
+		// keep their bytes.
+		if _, ok := providerEntryIn(data, id); !ok {
+			created, err := EditJSONCMember(data, []string{"providers", id}, editorEntry(*fields, auth))
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidGlobal, err)
+			}
+			return created, nil
+		}
+		for _, field := range []struct {
+			name  string
+			value any
+		}{
+			{"auth", auth},
+			{"disabled", fields.Disabled},
+		} {
+			edited, err := EditJSONCMember(data, []string{"providers", id, field.name}, field.value)
+			if err != nil {
+				return nil, err
+			}
+			data = edited
+		}
+		for _, field := range []struct {
+			name  string
+			value string
+		}{
+			{"name", fields.Name},
+			{"protocol", fields.Protocol},
+			{"baseURL", fields.BaseURL},
+		} {
+			if field.value == "" {
+				continue
+			}
+			edited, err := EditJSONCMember(data, []string{"providers", id, field.name}, field.value)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidGlobal, err)
+			}
+			data = edited
+		}
+		return data, nil
+	})
+}
+
+// editGlobal runs fn against the global JSONC document under the patch lock,
+// after checking the base revision, then writes and re-resolves. A document
+// that parsed but cannot be spliced is a malformed global configuration, not
+// a bad request.
+func (m *Manager) editGlobal(baseRevision string, fn func(*Resolved, []byte) ([]byte, error)) (*Resolved, error) {
 	m.patchMu.Lock()
 	defer m.patchMu.Unlock()
 
@@ -136,19 +274,6 @@ func (m *Manager) writeProvider(id string, fields *ProviderFields, baseRevision 
 	if baseRevision != resolved.Revision {
 		return nil, &ProviderRevisionError{Base: baseRevision, Current: resolved.Revision}
 	}
-	// A repository that declares the name keeps its own entry in that
-	// workspace; a global write under the same name would be shadowed there
-	// and confusing everywhere else. Refuse it rather than create two
-	// authorities for one name.
-	for _, root := range m.WatchedRoots() {
-		if existing, ok := m.Resolve(root).Settings.Providers[id]; ok && existing.Project {
-			return nil, &ProviderManagedError{Source: "project"}
-		}
-	}
-	if fields == nil && providerCarriesDefault(resolved, id) {
-		return nil, &ProviderDefaultError{Provider: id}
-	}
-
 	if err := os.MkdirAll(m.opts.ConfigHome, 0o700); err != nil {
 		return nil, fmt.Errorf("config: create config directory: %w", err)
 	}
@@ -162,78 +287,14 @@ func (m *Manager) writeProvider(id string, fields *ProviderFields, baseRevision 
 			return nil, ErrInvalidGlobal
 		}
 	}
-	if fields == nil {
-		if _, ok := providerEntryIn(data, id); !ok {
-			// Nothing configured carries the name: the reset is a no-op
-			// that touches no file and no revision.
-			return resolved, nil
-		}
-		cleaned, err := RemoveJSONCMember(data, []string{"providers", id})
-		if err != nil {
-			// A document that parsed but cannot be spliced is a malformed
-			// global configuration, not a bad request.
-			return nil, fmt.Errorf("%w: %v", ErrInvalidGlobal, err)
-		}
-		data = cleaned
-	} else {
-		// The editor's fields replace their keys; the entry's other keys
-		// stay, comments included. A literal credential value from a
-		// hand-written document is dropped: the editor writes the auth
-		// source it was shown.
-		auth := map[string]any{}
-		if fields.Auth.Type != "" {
-			auth["type"] = string(fields.Auth.Type)
-		}
-		if len(fields.Auth.Env) > 0 {
-			env := make([]any, len(fields.Auth.Env))
-			for i, name := range fields.Auth.Env {
-				env[i] = name
-			}
-			auth["env"] = env
-		}
-		// Create the entry when absent, so the field writes descend into
-		// it; write each field separately, so the entry's untouched keys
-		// keep their bytes.
-		if _, ok := providerEntryIn(data, id); !ok {
-			created, err := EditJSONCMember(data, []string{"providers", id}, editorEntry(*fields, auth))
-			if err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrInvalidGlobal, err)
-			}
-			data = created
-		} else {
-			for _, field := range []struct {
-				name  string
-				value any
-			}{
-				{"auth", auth},
-				{"disabled", fields.Disabled},
-			} {
-				edited, err := EditJSONCMember(data, []string{"providers", id, field.name}, field.value)
-				if err != nil {
-					return nil, err
-				}
-				data = edited
-			}
-			for _, field := range []struct {
-				name  string
-				value string
-			}{
-				{"name", fields.Name},
-				{"protocol", fields.Protocol},
-				{"baseURL", fields.BaseURL},
-			} {
-				if field.value == "" {
-					continue
-				}
-				edited, err := EditJSONCMember(data, []string{"providers", id, field.name}, field.value)
-				if err != nil {
-					return nil, fmt.Errorf("%w: %v", ErrInvalidGlobal, err)
-				}
-				data = edited
-			}
-		}
+	next, err := fn(resolved, data)
+	if err != nil {
+		return nil, err
 	}
-	if err := writeFileAtomic(target, data, 0o600); err != nil {
+	if next == nil {
+		return resolved, nil
+	}
+	if err := writeFileAtomic(target, next, 0o600); err != nil {
 		return nil, err
 	}
 	written := m.refresh("", ScopeGlobal, "", true)
@@ -247,6 +308,23 @@ func (m *Manager) writeProvider(id string, fields *ProviderFields, baseRevision 
 		m.resetFingerprint(root)
 	}
 	return written, nil
+}
+
+// authEntry renders a credential source for the document. The value never
+// appears here.
+func authEntry(auth Auth) map[string]any {
+	entry := map[string]any{}
+	if auth.Type != "" {
+		entry["type"] = string(auth.Type)
+	}
+	if len(auth.Env) > 0 {
+		env := make([]any, len(auth.Env))
+		for i, name := range auth.Env {
+			env[i] = name
+		}
+		entry["env"] = env
+	}
+	return entry
 }
 
 // editorEntry is the entry a create writes, with every editor field.

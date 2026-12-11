@@ -159,6 +159,18 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/prompt
 	CreatePrompt(ctx context.Context, req *PromptRequest, params CreatePromptParams) (*Prompt, error)
+	// CreateProviderDocument implements createProviderDocument operation.
+	//
+	// Creates a provider declaration in the highest-precedence global configuration document. The ID must
+	// not name an existing configured, catalog, or project provider: catalog providers are configured
+	// through their own document, and project providers are repository-owned. The write is structured like
+	// the provider editor's PUT and preserves the entry's hand-written advanced keys. A literal credential
+	// value is rejected; credentials travel only through the write-only credential endpoint. Errors:
+	// `400 invalid_body`, `400 provider_invalid`, `409 provider_exists`, `409 provider_conflict`,
+	// `409 provider_managed`.
+	//
+	// POST /api/v1/providers
+	CreateProviderDocument(ctx context.Context, req *ProviderCreate) (*ProviderDocument, error)
 	// CreateSession implements createSession operation.
 	//
 	// Creates a session in a workspace. Its first durable event is `session.created`. Errors:
@@ -228,6 +240,15 @@ type Handler interface {
 	//
 	// DELETE /api/v1/providers/{id}
 	DeleteProviderDocument(ctx context.Context, params DeleteProviderDocumentParams) error
+	// DeleteProviderModel implements deleteProviderModel operation.
+	//
+	// Removes the model's configuration overlay from the provider's entry. A catalog model whose overlay
+	// is removed returns to its catalog values; a configuration-only model disappears. The model the
+	// global default, an agent, or a command selects is refused. Errors: `409 provider_conflict`,
+	// `409 provider_managed`, `409 model_default`, `404 provider_not_found`.
+	//
+	// DELETE /api/v1/providers/{id}/models
+	DeleteProviderModel(ctx context.Context, params DeleteProviderModelParams) error
 	// DeleteSavedRule implements deleteSavedRule operation.
 	//
 	// Deleting a saved rule is how it is revoked. Errors: `404 saved_rule_not_found`.
@@ -511,6 +532,15 @@ type Handler interface {
 	//
 	// GET /api/v1/sessions/{id}/questions
 	ListPendingQuestions(ctx context.Context, params ListPendingQuestionsParams) (*QuestionList, error)
+	// ListProviderModels implements listProviderModels operation.
+	//
+	// Returns the merged models of one provider with the revision the model editor writes against. A
+	// model's `configured` flag says a global configuration overlay exists; `source` says where the merged
+	// entry came from. Availability and its reason are reported per model. Errors:
+	// `404 provider_not_found` when the ID names neither a configured nor a catalog provider.
+	//
+	// GET /api/v1/providers/{id}/models
+	ListProviderModels(ctx context.Context, params ListProviderModelsParams) (*ProviderModelList, error)
 	// ListProviders implements listProviders operation.
 	//
 	// Returns the effective providers for the server or one workspace in stable ID order. Credentials,
@@ -521,6 +551,16 @@ type Handler interface {
 	//
 	// GET /api/v1/providers
 	ListProviders(ctx context.Context, params ListProvidersParams) (*ProviderList, error)
+	// ListRemoteProviderModels implements listRemoteProviderModels operation.
+	//
+	// Fetches the provider's own model list through the server, using the configured base URL and resolved
+	// credential. Credentials never reach the client and the upstream response body is never echoed.
+	// Errors: `400 provider_not_ready` when the provider has no usable endpoint or credential,
+	// `502 provider_request_failed` when the upstream request fails, `404 provider_not_found` for an
+	// unknown ID.
+	//
+	// GET /api/v1/providers/{id}/models/remote
+	ListRemoteProviderModels(ctx context.Context, params ListRemoteProviderModelsParams) (*RemoteModelList, error)
 	// ListSavedRules implements listSavedRules operation.
 	//
 	// Returns the workspace's durable `always` rules in creation order. Errors: `404 workspace_not_found`.
@@ -614,6 +654,18 @@ type Handler interface {
 	//
 	// PUT /api/v1/providers/{id}
 	PutProviderDocument(ctx context.Context, req *ProviderWrite, params PutProviderDocumentParams) (*ProviderDocument, error)
+	// PutProviderModel implements putProviderModel operation.
+	//
+	// Writes one model overlay into the provider's entry in the highest- precedence global configuration
+	// document. The write owns the context and output limits, tool support, input modalities, reasoning
+	// support, and the reasoning-level variants; hand-written advanced keys (name, cost, headers, body,
+	// family, status, protocol, wire ID) are preserved. The editor's variant list replaces the catalog
+	// list, so a catalog model's levels can be removed or reordered. `baseRevision` must be the revision
+	// the editor read. A project-declared provider is refused. Errors: `400 invalid_body`,
+	// `400 model_invalid`, `409 provider_conflict`, `409 provider_managed`, `404 provider_not_found`.
+	//
+	// PUT /api/v1/providers/{id}/models
+	PutProviderModel(ctx context.Context, req *ProviderModelWrite, params PutProviderModelParams) (*ProviderModelList, error)
 	// ReadMCPResource implements readMCPResource operation.
 	//
 	// Reads one resource the server lists. Text up to 50 KiB is returned inline; larger or binary content
@@ -624,6 +676,15 @@ type Handler interface {
 	//
 	// POST /api/v1/workspaces/{id}/mcp/{server}/resources/read
 	ReadMCPResource(ctx context.Context, req *MCPReadResourceRequest, params ReadMCPResourceParams) (*MCPResourceContents, error)
+	// RecommendModel implements recommendModel operation.
+	//
+	// Resolves the metadata the model editor starts from: the same-provider catalog entry, an exact model
+	// ID under another provider, a normalized ID, a family match, or the conservative fallback. Matching
+	// reads only the bundled catalog and never touches credentials or availability. The target protocol
+	// filters the returned reasoning variants to the levels that protocol can express.
+	//
+	// GET /api/v1/models/recommendation
+	RecommendModel(ctx context.Context, params RecommendModelParams) (*ModelRecommendation, error)
 	// ReloadConfig implements reloadConfig operation.
 	//
 	// Re-resolves the selected configuration without waiting for the watcher; the returned revision is

@@ -230,6 +230,9 @@ func TestShellDeletingTheOpenSessionReturnsToItsDraft(t *testing.T) {
 	if !h.tt.HasText("Message the agent…") {
 		t.Errorf("the draft page has no composer: %q", h.tt.Texts())
 	}
+	// The delete flow records the new navigation in a goroutine; let its
+	// save-state write finish before the temp directory cleanup.
+	time.Sleep(50 * time.Millisecond)
 }
 
 func TestShellSidebarFilterKeepsMatchingChildAncestry(t *testing.T) {

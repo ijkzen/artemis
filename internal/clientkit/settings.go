@@ -29,6 +29,16 @@ func (c *Connection) Providers(ctx context.Context) (*protocol.ProviderList, err
 	return &out, nil
 }
 
+// ProvidersIncludingCatalog reads every catalog provider, including ones with
+// no credential, so the settings search can offer the catalog.
+func (c *Connection) ProvidersIncludingCatalog(ctx context.Context) (*protocol.ProviderList, error) {
+	var out protocol.ProviderList
+	if err := c.sendJSON(ctx, http.MethodGet, "/api/v1/providers?includeCatalog=true", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ProviderDocument reads one provider for the settings editor: its redacted
 // fields with the revision a write goes against. A catalog provider's
 // defaults serve when no configuration entry exists.
@@ -254,18 +264,149 @@ type ProviderWriteInput struct {
 func (c *Connection) PutProviderInput(ctx context.Context, providerID string, in ProviderWriteInput) (*protocol.ProviderDocument, error) {
 	req := &protocol.ProviderWrite{
 		BaseRevision: in.BaseRevision,
-		Provider: protocol.ProviderDetail{
-			Name:     protocol.NewOptString(in.Name),
-			Protocol: in.Protocol,
-			BaseURL:  in.BaseURL,
-			Auth: protocol.ProviderDetailAuth{
-				Type: in.AuthType,
-				Env:  in.AuthEnv,
-			},
-			Disabled: in.Disabled,
-		},
+		Provider:     providerDetail(in),
 	}
 	return c.PutProviderDocument(ctx, providerID, req)
+}
+
+// CreateProviderInput creates one custom provider: POST /api/v1/providers.
+func (c *Connection) CreateProviderInput(ctx context.Context, providerID string, in ProviderWriteInput) (*protocol.ProviderDocument, error) {
+	req := &protocol.ProviderCreate{
+		ID:           providerID,
+		BaseRevision: in.BaseRevision,
+		Provider:     providerDetail(in),
+	}
+	var out protocol.ProviderDocument
+	if err := c.sendJSON(ctx, http.MethodPost, "/api/v1/providers", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// providerDetail renders the client's provider fields for the wire.
+func providerDetail(in ProviderWriteInput) protocol.ProviderDetail {
+	return protocol.ProviderDetail{
+		Name:     protocol.NewOptString(in.Name),
+		Protocol: in.Protocol,
+		BaseURL:  in.BaseURL,
+		Auth: protocol.ProviderDetailAuth{
+			Type: in.AuthType,
+			Env:  in.AuthEnv,
+		},
+		Disabled: in.Disabled,
+	}
+}
+
+// ProviderModels reads one provider's merged models for the editor:
+// GET /api/v1/providers/{id}/models.
+func (c *Connection) ProviderModels(ctx context.Context, providerID string) (*protocol.ProviderModelList, error) {
+	var out protocol.ProviderModelList
+	path := "/api/v1/providers/" + url.PathEscape(providerID) + "/models"
+	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ProviderModelVariantInput is one reasoning level in the client's shape.
+type ProviderModelVariantInput struct {
+	ID                   string
+	ReasoningEffort      string
+	Thinking             string
+	ThinkingBudgetTokens int64
+}
+
+// ProviderModelInput are the model editor's fields in the client's shape.
+type ProviderModelInput struct {
+	BaseRevision string
+	ModelID      string
+	Context      int64
+	MaxOutput    int64
+	Tools        bool
+	Input        []string
+	Reasoning    bool
+	Variants     []ProviderModelVariantInput
+}
+
+// PutProviderModelInput writes one model overlay: PUT /api/v1/providers/{id}/models.
+func (c *Connection) PutProviderModelInput(ctx context.Context, providerID string, in ProviderModelInput) (*protocol.ProviderModelList, error) {
+	model := protocol.ProviderModelFields{
+		Context:   in.Context,
+		MaxOutput: in.MaxOutput,
+		Tools:     in.Tools,
+		Input:     append([]string(nil), in.Input...),
+		Reasoning: in.Reasoning,
+		Variants:  make([]protocol.ModelVariant, 0, len(in.Variants)),
+	}
+	for _, variant := range in.Variants {
+		item := protocol.ModelVariant{ID: variant.ID}
+		settings := protocol.ModelVariantSettings{}
+		any := false
+		if variant.ReasoningEffort != "" {
+			settings.ReasoningEffort = protocol.NewOptString(variant.ReasoningEffort)
+			any = true
+		}
+		if variant.Thinking != "" {
+			settings.Thinking = protocol.NewOptModelVariantSettingsThinking(
+				protocol.ModelVariantSettingsThinking(variant.Thinking))
+			any = true
+		}
+		if variant.ThinkingBudgetTokens > 0 {
+			settings.ThinkingBudgetTokens = protocol.NewOptInt64(variant.ThinkingBudgetTokens)
+			any = true
+		}
+		if any {
+			item.Settings = protocol.NewOptModelVariantSettings(settings)
+		}
+		model.Variants = append(model.Variants, item)
+	}
+	req := &protocol.ProviderModelWrite{
+		BaseRevision: in.BaseRevision,
+		ModelID:      in.ModelID,
+		Model:        model,
+	}
+	var out protocol.ProviderModelList
+	path := "/api/v1/providers/" + url.PathEscape(providerID) + "/models"
+	if err := c.sendJSON(ctx, http.MethodPut, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteProviderModelInput removes one model overlay — a catalog model's
+// reset: DELETE /api/v1/providers/{id}/models.
+func (c *Connection) DeleteProviderModelInput(ctx context.Context, providerID, modelID, baseRevision string) error {
+	query := url.Values{"modelID": {modelID}, "baseRevision": {baseRevision}}
+	path := "/api/v1/providers/" + url.PathEscape(providerID) + "/models?" + query.Encode()
+	return c.sendJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// RemoteProviderModels reads the model list the provider serves:
+// GET /api/v1/providers/{id}/models/remote.
+func (c *Connection) RemoteProviderModels(ctx context.Context, providerID string) (*protocol.RemoteModelList, error) {
+	var out protocol.RemoteModelList
+	path := "/api/v1/providers/" + url.PathEscape(providerID) + "/models/remote"
+	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RecommendModel matches a model ID against the catalog:
+// GET /api/v1/models/recommendation.
+func (c *Connection) RecommendModel(ctx context.Context, modelID, providerID, protocolName string) (*protocol.ModelRecommendation, error) {
+	query := url.Values{"modelID": {modelID}}
+	if providerID != "" {
+		query.Set("providerID", providerID)
+	}
+	if protocolName != "" {
+		query.Set("protocol", protocolName)
+	}
+	var out protocol.ModelRecommendation
+	if err := c.sendJSON(ctx, http.MethodGet, "/api/v1/models/recommendation?"+query.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // Devices reads the server's paired devices: GET /api/v1/devices.

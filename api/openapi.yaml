@@ -1612,6 +1612,13 @@ paths:
           description: The workspace whose effective providers are read. Absent reads the global config.
           schema:
             $ref: "#/components/schemas/ID"
+        - name: includeCatalog
+          in: query
+          required: false
+          description: Include every catalog provider, even one with no credential, so the settings search can offer it.
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: The redacted provider summaries.
@@ -1619,6 +1626,34 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProviderList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createProviderDocument
+      summary: Create one custom provider
+      description: |
+        Creates a provider declaration in the highest-precedence global
+        configuration document. The ID must not name an existing configured,
+        catalog, or project provider: catalog providers are configured through
+        their own document, and project providers are repository-owned. The
+        write is structured like the provider editor's PUT and preserves the
+        entry's hand-written advanced keys. A literal credential value is
+        rejected; credentials travel only through the write-only credential
+        endpoint. Errors: `400 invalid_body`, `400 provider_invalid`,
+        `409 provider_exists`, `409 provider_conflict`, `409 provider_managed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProviderCreate"
+      responses:
+        "201":
+          description: The created provider document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderDocument"
         default:
           $ref: "#/components/responses/Error"
   /api/v1/providers/{id}:
@@ -1701,6 +1736,109 @@ paths:
           description: The entry is removed, or the catalog provider's reset changed nothing.
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/providers/{id}/models:
+    parameters:
+      - $ref: "#/components/parameters/ProviderIDParam"
+    get:
+      operationId: listProviderModels
+      summary: List one provider's models for the editor
+      description: |
+        Returns the merged models of one provider with the revision the model
+        editor writes against. A model's `configured` flag says a global
+        configuration overlay exists; `source` says where the merged entry came
+        from. Availability and its reason are reported per model. Errors:
+        `404 provider_not_found` when the ID names neither a configured nor a
+        catalog provider.
+      responses:
+        "200":
+          description: The provider's models and validation findings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderModelList"
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      operationId: putProviderModel
+      summary: Write one provider model through the editor
+      description: |
+        Writes one model overlay into the provider's entry in the highest-
+        precedence global configuration document. The write owns the context
+        and output limits, tool support, input modalities, reasoning support,
+        and the reasoning-level variants; hand-written advanced keys (name,
+        cost, headers, body, family, status, protocol, wire ID) are preserved.
+        The editor's variant list replaces the catalog list, so a catalog
+        model's levels can be removed or reordered. `baseRevision` must be the
+        revision the editor read. A project-declared provider is refused.
+        Errors: `400 invalid_body`, `400 model_invalid`,
+        `409 provider_conflict`, `409 provider_managed`,
+        `404 provider_not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProviderModelWrite"
+      responses:
+        "200":
+          description: The provider's models with the new revision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderModelList"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteProviderModel
+      summary: Delete one provider model overlay or reset a catalog model
+      description: |
+        Removes the model's configuration overlay from the provider's entry.
+        A catalog model whose overlay is removed returns to its catalog
+        values; a configuration-only model disappears. The model the global
+        default, an agent, or a command selects is refused. Errors:
+        `409 provider_conflict`, `409 provider_managed`, `409 model_default`,
+        `404 provider_not_found`.
+      parameters:
+        - name: modelID
+          in: query
+          required: true
+          description: The model ID whose overlay is removed.
+          schema:
+            type: string
+        - name: baseRevision
+          in: query
+          required: true
+          description: The revision the editor read before the delete.
+          schema:
+            type: string
+            pattern: "^cfg_[0-9a-f]{32}$"
+      responses:
+        "204":
+          description: The overlay is removed, or the catalog model's reset changed nothing.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/providers/{id}/models/remote:
+    parameters:
+      - $ref: "#/components/parameters/ProviderIDParam"
+    get:
+      operationId: listRemoteProviderModels
+      summary: Read the model list a provider serves
+      description: |
+        Fetches the provider's own model list through the server, using the
+        configured base URL and resolved credential. Credentials never reach
+        the client and the upstream response body is never echoed. Errors:
+        `400 provider_not_ready` when the provider has no usable endpoint or
+        credential, `502 provider_request_failed` when the upstream request
+        fails, `404 provider_not_found` for an unknown ID.
+      responses:
+        "200":
+          description: The provider's model IDs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteModelList"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/models:
     get:
       operationId: listModels
@@ -1737,6 +1875,45 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ModelList"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/models/recommendation:
+    get:
+      operationId: recommendModel
+      summary: Match a model ID against the catalog
+      description: |
+        Resolves the metadata the model editor starts from: the same-provider
+        catalog entry, an exact model ID under another provider, a normalized
+        ID, a family match, or the conservative fallback. Matching reads only
+        the bundled catalog and never touches credentials or availability. The
+        target protocol filters the returned reasoning variants to the levels
+        that protocol can express.
+      parameters:
+        - name: modelID
+          in: query
+          required: true
+          description: The model ID being added.
+          schema:
+            type: string
+        - name: providerID
+          in: query
+          required: false
+          description: The provider the model is being added to; a same-provider catalog entry wins.
+          schema:
+            type: string
+        - name: protocol
+          in: query
+          required: false
+          description: The target wire protocol; reasoning variants are filtered to it.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The matched metadata, or the conservative defaults when nothing matches.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelRecommendation"
         default:
           $ref: "#/components/responses/Error"
   /api/v1/maintenance/projections:
@@ -2300,6 +2477,13 @@ components:
         reason:
           type: string
           description: Why the provider is unavailable; absent when available.
+        source:
+          type: string
+          enum:
+            - configured
+            - catalog
+            - project
+          description: Where the provider entry comes from. Catalog providers have no user configuration unless a credential makes them available.
         auth:
           $ref: "#/components/schemas/ProviderAuth"
     ProviderAuth:
@@ -2392,6 +2576,204 @@ components:
           description: The revision the editor read before the write.
         provider:
           $ref: "#/components/schemas/ProviderDetail"
+    ProviderCreate:
+      type: object
+      required:
+        - id
+        - baseRevision
+        - provider
+      properties:
+        id:
+          type: string
+          description: The new provider ID; it must not name an existing configured, catalog, or project provider.
+        baseRevision:
+          type: string
+          pattern: "^cfg_[0-9a-f]{32}$"
+          description: The revision the editor read before the create.
+        provider:
+          $ref: "#/components/schemas/ProviderDetail"
+    ProviderModelList:
+      type: object
+      required:
+        - providerID
+        - revision
+        - models
+      properties:
+        providerID:
+          type: string
+        revision:
+          type: string
+          pattern: "^cfg_[0-9a-f]{32}$"
+          description: The config revision the model editor writes against.
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProviderModel"
+        diagnostics:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelDiagnostic"
+    ProviderModel:
+      type: object
+      required:
+        - id
+        - context
+        - maxOutput
+        - tools
+        - input
+        - reasoning
+        - variants
+        - configured
+        - source
+        - available
+      properties:
+        id:
+          type: string
+          description: The model ID used in a `provider/model` reference.
+        name:
+          type: string
+        source:
+          type: string
+          enum:
+            - catalog
+            - config
+            - discovery
+        configured:
+          type: boolean
+          description: A global configuration overlay exists for this model.
+        available:
+          type: boolean
+        reason:
+          type: string
+          description: Why the model is unavailable; absent when available.
+        disabled:
+          type: boolean
+        context:
+          type: integer
+          format: int64
+        maxOutput:
+          type: integer
+          format: int64
+        tools:
+          type: boolean
+        input:
+          type: array
+          items:
+            type: string
+        reasoning:
+          type: boolean
+        variants:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelVariant"
+    ProviderModelFields:
+      type: object
+      required:
+        - context
+        - maxOutput
+        - tools
+        - input
+        - reasoning
+        - variants
+      properties:
+        context:
+          type: integer
+          format: int64
+        maxOutput:
+          type: integer
+          format: int64
+        tools:
+          type: boolean
+        input:
+          type: array
+          items:
+            type: string
+        reasoning:
+          type: boolean
+        variants:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelVariant"
+    ProviderModelWrite:
+      type: object
+      required:
+        - baseRevision
+        - modelID
+        - model
+      properties:
+        baseRevision:
+          type: string
+          pattern: "^cfg_[0-9a-f]{32}$"
+          description: The revision the editor read before the write.
+        modelID:
+          type: string
+          description: The model ID; it may contain `/` and is not a URL path segment.
+        model:
+          $ref: "#/components/schemas/ProviderModelFields"
+    RemoteModelList:
+      type: object
+      required:
+        - models
+      properties:
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/RemoteModel"
+    RemoteModel:
+      type: object
+      required:
+        - id
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+    ModelRecommendation:
+      type: object
+      required:
+        - matched
+        - context
+        - maxOutput
+        - tools
+        - input
+        - reasoning
+        - variants
+      properties:
+        matched:
+          type: boolean
+        match:
+          type: string
+          enum:
+            - provider
+            - catalog
+            - normalized
+            - family
+            - rule
+            - none
+        sourceProviderID:
+          type: string
+        sourceModelID:
+          type: string
+        name:
+          type: string
+        context:
+          type: integer
+          format: int64
+        maxOutput:
+          type: integer
+          format: int64
+        tools:
+          type: boolean
+        input:
+          type: array
+          items:
+            type: string
+        reasoning:
+          type: boolean
+        variants:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelVariant"
     ModelList:
       type: object
       required:
@@ -2464,6 +2846,9 @@ components:
       properties:
         tools:
           type: boolean
+        reasoning:
+          type: boolean
+          description: The model emits reasoning content. Reasoning levels are model variants.
         input:
           type: array
           items:

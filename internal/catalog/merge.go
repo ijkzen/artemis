@@ -210,6 +210,9 @@ func mergeConfigModel(entry Provider, providerID, modelID string, raw any) (*Mod
 	}
 	model.Source = SourceConfig
 	disabled := model.Disabled
+	variantsMode := "merge"
+	var variants []Variant
+	variantsSet := false
 	for key, value := range values {
 		switch key {
 		case "modelID", "wireID":
@@ -242,6 +245,10 @@ func mergeConfigModel(entry Provider, providerID, modelID string, raw any) (*Mod
 			if flag, ok := asBool(value); ok {
 				model.Tools = flag
 			}
+		case "reasoning":
+			if flag, ok := asBool(value); ok {
+				model.Reasoning = flag
+			}
 		case "input":
 			if list, ok := stringList(value); ok {
 				model.Input = list
@@ -267,9 +274,21 @@ func mergeConfigModel(entry Provider, providerID, modelID string, raw any) (*Mod
 				disabled = flag
 			}
 		case "variants":
-			variants, variantDiagnostics := configVariants(value, providerID, modelID)
+			parsed, variantDiagnostics := configVariants(value, providerID, modelID)
 			diagnostics = append(diagnostics, variantDiagnostics...)
-			model.Variants = mergeVariants(model.Variants, variants)
+			variants = parsed
+			variantsSet = true
+		case "variantsMode":
+			text, _ := asString(value)
+			switch text {
+			case "merge", "replace":
+				variantsMode = text
+			default:
+				diagnostics = append(diagnostics, Diagnostic{
+					Code: mergeDiagnosticCode, ProviderID: providerID, ModelID: modelID,
+					Message: "variantsMode must be merge or replace",
+				})
+			}
 		default:
 			diagnostics = append(diagnostics, Diagnostic{
 				Code: mergeDiagnosticCode, ProviderID: providerID, ModelID: modelID,
@@ -278,6 +297,13 @@ func mergeConfigModel(entry Provider, providerID, modelID string, raw any) (*Mod
 		}
 	}
 	model.Disabled = disabled
+	if variantsSet {
+		if variantsMode == "replace" {
+			model.Variants = variants
+		} else {
+			model.Variants = mergeVariants(model.Variants, variants)
+		}
+	}
 	return &model, diagnostics
 }
 
@@ -382,7 +408,9 @@ func badVariant(providerID, modelID, variantID, message string) Diagnostic {
 }
 
 // mergeVariants replaces config variants over catalog variants by ID and
-// appends new IDs in stable order.
+// appends new IDs after the catalog order. The order is semantic: the snapshot
+// lists effort levels low to high, and a config array is the editor's chosen
+// order. Only the map form's keys are sorted by the parser.
 func mergeVariants(catalogVariants, configVariants []Variant) []Variant {
 	out := append([]Variant(nil), catalogVariants...)
 	index := map[string]int{}
@@ -397,7 +425,6 @@ func mergeVariants(catalogVariants, configVariants []Variant) []Variant {
 		index[variant.ID] = len(out)
 		out = append(out, variant)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
@@ -449,6 +476,7 @@ func (s *Service) mergeDiscovery(providers map[string]Provider, discovered map[s
 				model.OutputLimit = found.OutputLimit
 			}
 			model.Tools = found.Tools
+			model.Reasoning = found.Thinking
 			model.Input = []string{"text"}
 			if found.Vision {
 				model.Input = []string{"text", "image"}

@@ -16,7 +16,26 @@ import (
 
 // settingsTester starts the Settings window's view in a tester.
 func settingsTester(t *testing.T, h *desktopHarness) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) { h.d.settingsView(c) }, 760, 560)
+	// The tester is taller than the 600-high window so the settings pages'
+	// lower controls are reachable without a scroll helper.
+	return ui.NewTester(func(c *ui.Context) { h.d.settingsView(c) }, 840, 1000)
+}
+
+// clickField focuses a text input by its accessible role, so a visible label
+// above the control does not capture the click.
+func clickField(t *testing.T, tt *ui.Tester, name string) {
+	t.Helper()
+	if info, ok := tt.AccessByRole(ui.RoleTextField, name); ok {
+		bounds := info.Bounds
+		if bounds.W <= 0 || bounds.H <= 0 {
+			t.Fatalf("the %s field has no visible area: %+v", name, bounds)
+		}
+		tt.ClickAt(bounds.X+bounds.W/2, bounds.Y+bounds.H/2)
+		return
+	}
+	if err := tt.Click(name); err != nil {
+		t.Fatalf("focus %s: %v", name, err)
+	}
 }
 
 // awaitSettings waits for a condition across frames, bounded.
@@ -166,8 +185,11 @@ func TestShellSettingsServersPairsAndRevokes(t *testing.T) {
 	fake.setRoute("POST", "/api/v1/pair", 200, `{"code":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
 		"expiresAt":10,"server":{"endpoint":"https://artemis.example.test","protocolVersion":"1.0.0",
 		"serverVersion":"1","fingerprint":"sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"},
+		"link":{"kind":"direct","endpoint":"https://artemis.example.test"},
 		"pairLink":"artemis://pair?version=1&endpoint=https%3A%2F%2Fartemis.example.test%3A443&code=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&fingerprint=sha256%3A0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20&protocol=1"}`)
-	tt := settingsTester(t, h)
+	// The Servers page is taller than the 600-high window; the tester needs
+	// the extra height to reach the device row without a scroll helper.
+	tt := ui.NewTester(func(c *ui.Context) { h.d.settingsView(c) }, 840, 1200)
 	tt.Frame()
 
 	if err := tt.Click("Servers"); err != nil {
@@ -184,13 +206,17 @@ func TestShellSettingsServersPairsAndRevokes(t *testing.T) {
 	awaitSettings(t, tt, func() bool {
 		return fake.postHits("/pair") > 0
 	}, "the pairing mint")
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Pairing link")
+	}, "the pairing link")
 
 	// The devices row carries its revoke, and revoking reaches the endpoint.
 	if err := tt.Click("Revoke"); err != nil {
 		t.Fatalf("Revoke is not clickable: %v", err)
 	}
+	tt.Frame()
 	awaitSettings(t, tt, func() bool {
-		return fake.postHits("/dev_0192f3a0-7b1c-7d2e-8f3a-123456789abc") > 0
+		return fake.deleteHits("/dev_0192f3a0-7b1c-7d2e-8f3a-123456789abc") > 0
 	}, "the revoke")
 }
 
@@ -218,21 +244,12 @@ func TestShellSettingsProvidersEditorWrites(t *testing.T) {
 		t.Fatalf("the Providers category is not clickable: %v", err)
 	}
 	awaitSettings(t, tt, func() bool {
-		return textsContain(tt.Texts(), "Edit")
-	}, "the provider list")
-
-	if err := tt.Click("Edit"); err != nil {
-		t.Fatalf("Edit is not clickable: %v", err)
-	}
-	awaitSettings(t, tt, func() bool {
 		return textsContain(tt.Texts(), "Base URL")
-	}, "the editor form")
+	}, "the selected provider's editor")
 
 	// The credential goes through the write-only endpoint, and its value is
 	// never in the provider document.
-	if err := tt.Click("Credential value"); err != nil {
-		t.Fatalf("focus the credential field: %v", err)
-	}
+	clickField(t, tt, "Credential value")
 	tt.Type("sk-credential-canary")
 	tt.Frame()
 	if err := tt.Click("Store credential"); err != nil {
@@ -244,7 +261,15 @@ func TestShellSettingsProvidersEditorWrites(t *testing.T) {
 			textsContain(tt.Texts(), "Credential stored")
 	}, "the credential store")
 
-	// Save writes the structured PUT carrying the base revision.
+	// Save writes the structured PUT carrying the base revision. The form is
+	// dirty only after a field changes.
+	if err := tt.Click("OpenAI Chat"); err != nil {
+		t.Fatalf("the protocol select is not clickable: %v", err)
+	}
+	if err := tt.ChooseMenuItem("OpenAI Responses"); err != nil {
+		t.Fatalf("choose the protocol: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Save"); err != nil {
 		t.Fatalf("Save is not clickable: %v", err)
 	}
@@ -252,6 +277,97 @@ func TestShellSettingsProvidersEditorWrites(t *testing.T) {
 		body := fake.lastPost("/openai")
 		return strings.Contains(body, `"baseRevision":"`+revision+`"`)
 	}, "the provider write")
+}
+
+// Adding a custom provider and then a model exercises the split page, the
+// smart match, and the model write.
+func TestShellSettingsAddsAProviderAndModel(t *testing.T) {
+	h := newDesktopHarness(t)
+	fake := h.fake
+	revision := "cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	createdRevision := "cfg_cccccccccccccccccccccccccccccccc"
+	fake.setRoute("GET", "/api/v1/config", 200, `{"revision":"`+revision+`","scope":"global","sources":[],"diagnostics":[],"values":{},"updated":1}`)
+	fake.setRoute("GET", "/api/v1/providers", 200, `{"providers":[
+		{"id":"gateway","name":"Gateway","protocol":"openai-chat","baseURL":"https://api.example.test/v1",
+		 "available":true,"source":"configured","auth":{"type":"store","configured":true,"source":"store"}},
+		{"id":"openai","name":"OpenAI","protocol":"openai-chat","baseURL":"https://api.example.test/v1",
+		 "available":false,"source":"catalog","auth":{"type":"store","configured":false}}]}`)
+	fake.setRoute("GET", "/api/v1/providers/gateway", 200, `{"id":"gateway","revision":"`+revision+`",
+		"source":"configured","provider":{"name":"Gateway","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/gateway/models", 200, `{"providerID":"gateway","revision":"`+revision+`","models":[
+		{"id":"claude-sonnet-4-5","name":"Claude Sonnet 4.5","source":"catalog","configured":false,
+		 "available":true,"context":200000,"maxOutput":64000,"tools":true,"input":["text","image"],
+		 "reasoning":true,"variants":[{"id":"low"},{"id":"high"}]}],"diagnostics":[]}`)
+	fake.setRoute("POST", "/api/v1/providers", 200, `{"id":"my-gateway","revision":"`+createdRevision+`",
+		"source":"configured","provider":{"name":"My gateway","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/my-gateway", 200, `{"id":"my-gateway","revision":"`+createdRevision+`",
+		"source":"configured","provider":{"name":"My gateway","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/my-gateway/models", 200,
+		`{"providerID":"my-gateway","revision":"`+createdRevision+`","models":[],"diagnostics":[]}`)
+	fake.setRoute("GET", "/api/v1/models/recommendation", 200, `{"matched":true,"match":"catalog",
+		"sourceProviderID":"anthropic","sourceModelID":"claude-sonnet-4-5","name":"Claude Sonnet 4.5",
+		"context":123456,"maxOutput":65432,"tools":true,"input":["text","image"],"reasoning":true,
+		"variants":[{"id":"low","settings":{"reasoningEffort":"low"}},
+		            {"id":"high","settings":{"reasoningEffort":"high"}}]}`)
+	fake.setRoute("PUT", "/api/v1/providers/my-gateway/models", 200,
+		`{"providerID":"my-gateway","revision":"`+createdRevision+`","models":[],"diagnostics":[]}`)
+	tt := ui.NewTester(func(c *ui.Context) { h.d.settingsView(c) }, 840, 1000)
+	tt.Frame()
+
+	if err := tt.Click("Providers & Models"); err != nil {
+		t.Fatalf("the Providers category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Gateway") && textsContain(tt.Texts(), "Add model")
+	}, "the provider detail")
+
+	if err := tt.Click("Add provider"); err != nil {
+		t.Fatalf("Add provider is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "New provider")
+	}, "the add-provider form")
+	for _, field := range []struct{ label, value string }{
+		{"Provider ID", "my-gateway"},
+		{"Name", "My gateway"},
+		{"Base URL", "https://api.example.test/v1"},
+	} {
+		clickField(t, tt, field.label)
+		tt.Type(field.value)
+	}
+	tt.Frame()
+	if err := tt.Click("Create provider"); err != nil {
+		t.Fatalf("Create provider is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return strings.Contains(fake.lastPost("/providers"), `"id":"my-gateway"`) &&
+			textsContain(tt.Texts(), "My gateway")
+	}, "the provider create")
+
+	if err := tt.Click("Add model"); err != nil {
+		t.Fatalf("Add model is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Model ID")
+	}, "the model dialog")
+	clickField(t, tt, "Model ID")
+	tt.Type("claude-sonnet-4-5")
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Matched anthropic/claude-sonnet-4-5")
+	}, "the smart match")
+	if err := tt.Click("Save model"); err != nil {
+		t.Fatalf("Save model is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		body := fake.lastPost("/models")
+		return strings.Contains(body, `"modelID":"claude-sonnet-4-5"`) &&
+			strings.Contains(body, `"context":123456`) &&
+			strings.Contains(body, `"maxOutput":65432`) &&
+			strings.Contains(body, `"reasoningEffort":"high"`)
+	}, "the model write")
 }
 
 // The Permissions page lists the workspace's saved rules and deletes one.

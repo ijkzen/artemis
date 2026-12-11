@@ -61,6 +61,35 @@ func (s *Service) ProviderEnv(providerID string) []string {
 	return append([]string(nil), entry.Env...)
 }
 
+// AllProviderDefaults returns every provider the catalog can describe,
+// including providers without a configured credential. The settings search
+// uses it to offer the catalog; resolution still decides availability from the
+// credential and endpoint.
+func (s *Service) AllProviderDefaults() []ProviderDefaults {
+	out := []ProviderDefaults{}
+	seen := map[string]bool{}
+	for _, entry := range s.store.current().Providers {
+		seen[entry.ID] = true
+		out = append(out, ProviderDefaults{
+			ID: entry.ID, Name: entry.Name, Protocol: string(entry.Protocol),
+			BaseURL: entry.BaseURL, Env: append([]string(nil), entry.Env...),
+		})
+	}
+	for _, entry := range s.discovery.Inventory() {
+		if len(entry.Models) == 0 || seen[entry.ProviderID] {
+			continue
+		}
+		seen[entry.ProviderID] = true
+		out = append(out, ProviderDefaults{
+			ID: entry.ProviderID, Name: entry.Name,
+			Protocol: string(provider.ProtocolOpenAIChat), BaseURL: openAIBaseURL(entry.BaseURL),
+			NoAuth: true,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
 // CatalogProviders returns the providers that are usable without a
 // configuration entry: a catalog provider whose environment credential is
 // set or whose credential is stored, or a locally discovered runtime with an

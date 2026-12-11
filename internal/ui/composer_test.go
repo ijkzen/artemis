@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -261,6 +262,52 @@ func TestComposerModelPicker(t *testing.T) {
 	tt.Frame()
 	if len(h.modelSet) != 1 || h.modelSet[0] != "anthropic/claude-test" {
 		t.Fatalf("model applied = %v, want anthropic/claude-test", h.modelSet)
+	}
+}
+
+// The desktop model picker expands reasoning levels into their own entries;
+// choosing one applies the provider/model#level reference.
+func TestDesktopModelPickerShowsReasoningLevels(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setRoute("GET", "/api/v1/models", 200, `{"models":[
+		{"id":"anthropic/claude-test","providerID":"anthropic","modelID":"claude-test","name":"Claude Test",
+		 "protocol":"anthropic-messages","available":true,
+		 "capabilities":{"tools":true,"input":["text"],"output":["text"]},
+		 "limits":{"context":200000,"input":200000,"output":64000},
+		 "variants":[{"id":"low","settings":{"reasoningEffort":"low"}},
+		             {"id":"high","settings":{"reasoningEffort":"high"}}]}],"diagnostics":[]}`)
+	h.fake.setRoute("PATCH", "/api/v1/sessions/"+wireSession, 200, `{"id":"`+wireSession+`",
+		"workspaceID":"`+wireWorkspace+`","directory":"/repo","title":"Session Wire test",
+		"status":"idle","created":5,"updated":6,"agent":"build","model":"anthropic/claude-test#high"}`)
+	h.d.mu.Lock()
+	h.d.models = nil
+	h.d.modelsTried = nil
+	h.d.mu.Unlock()
+	h.d.wireComposerSources()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		h.tt.Frame()
+		h.d.mu.Lock()
+		options := append([]ModelOption(nil), h.d.models...)
+		h.d.mu.Unlock()
+		if len(options) == 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the model picker never received the variants: %+v", options)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := h.tt.Click("Model: default"); err != nil {
+		t.Fatalf("the model picker is not clickable: %v", err)
+	}
+	if err := h.tt.ChooseMenuItem("Claude Test · high"); err != nil {
+		t.Fatalf("choose the reasoning level: %v", err)
+	}
+	h.tt.Frame()
+	if body := h.fake.lastPost("/" + wireSession); !strings.Contains(body, `"model":"anthropic/claude-test#high"`) {
+		t.Fatalf("session model update = %q, want the level reference", body)
 	}
 }
 

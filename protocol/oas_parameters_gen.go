@@ -1700,6 +1700,203 @@ func decodeDeleteProviderDocumentParams(args [1]string, argsEscaped bool, r *htt
 	return params, nil
 }
 
+// DeleteProviderModelParams is parameters of deleteProviderModel operation.
+type DeleteProviderModelParams struct {
+	// The model ID whose overlay is removed.
+	ModelID string
+	// The revision the editor read before the delete.
+	BaseRevision string
+	// The provider ID used in a `provider/model` reference.
+	ID string
+}
+
+func unpackDeleteProviderModelParams(packed middleware.Parameters) (params DeleteProviderModelParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "modelID",
+			In:   "query",
+		}
+		params.ModelID = packed[key].(string)
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "baseRevision",
+			In:   "query",
+		}
+		params.BaseRevision = packed[key].(string)
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "id",
+			In:   "path",
+		}
+		params.ID = packed[key].(string)
+	}
+	return params
+}
+
+func decodeDeleteProviderModelParams(args [1]string, argsEscaped bool, r *http.Request) (params DeleteProviderModelParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: modelID.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "modelID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				val, err := d.DecodeValue()
+				if err != nil {
+					return err
+				}
+
+				c, err := conv.ToString(val)
+				if err != nil {
+					return err
+				}
+
+				params.ModelID = c
+				return nil
+			}); err != nil {
+				return err
+			}
+		} else {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "modelID",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode query: baseRevision.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "baseRevision",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				val, err := d.DecodeValue()
+				if err != nil {
+					return err
+				}
+
+				c, err := conv.ToString(val)
+				if err != nil {
+					return err
+				}
+
+				params.BaseRevision = c
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     0,
+					MinLengthSet:  false,
+					MaxLength:     0,
+					MaxLengthSet:  false,
+					Email:         false,
+					Hostname:      false,
+					Regex:         regexMap["^cfg_[0-9a-f]{32}$"],
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(params.BaseRevision)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		} else {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "baseRevision",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode path: id.
+	if err := func() error {
+		param := args[0]
+		if argsEscaped {
+			unescaped, err := url.PathUnescape(args[0])
+			if err != nil {
+				return errors.Wrap(err, "unescape path")
+			}
+			param = unescaped
+		}
+		if len(param) > 0 {
+			d := uri.NewPathDecoder(uri.PathDecoderConfig{
+				Param:   "id",
+				Value:   param,
+				Style:   uri.PathStyleSimple,
+				Explode: false,
+			})
+
+			if err := func() error {
+				val, err := d.DecodeValue()
+				if err != nil {
+					return err
+				}
+
+				c, err := conv.ToString(val)
+				if err != nil {
+					return err
+				}
+
+				params.ID = c
+				return nil
+			}(); err != nil {
+				return err
+			}
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     0,
+					MinLengthSet:  false,
+					MaxLength:     0,
+					MaxLengthSet:  false,
+					Email:         false,
+					Hostname:      false,
+					Regex:         regexMap["^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"],
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(params.ID)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		} else {
+			return validate.ErrFieldRequired
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "id",
+			In:   "path",
+			Err:  err,
+		}
+	}
+	return params, nil
+}
+
 // DeleteSavedRuleParams is parameters of deleteSavedRule operation.
 type DeleteSavedRuleParams struct {
 	// The `rule_` rule ID.
@@ -4878,10 +5075,98 @@ func decodeListPendingQuestionsParams(args [1]string, argsEscaped bool, r *http.
 	return params, nil
 }
 
+// ListProviderModelsParams is parameters of listProviderModels operation.
+type ListProviderModelsParams struct {
+	// The provider ID used in a `provider/model` reference.
+	ID string
+}
+
+func unpackListProviderModelsParams(packed middleware.Parameters) (params ListProviderModelsParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "id",
+			In:   "path",
+		}
+		params.ID = packed[key].(string)
+	}
+	return params
+}
+
+func decodeListProviderModelsParams(args [1]string, argsEscaped bool, r *http.Request) (params ListProviderModelsParams, _ error) {
+	// Decode path: id.
+	if err := func() error {
+		param := args[0]
+		if argsEscaped {
+			unescaped, err := url.PathUnescape(args[0])
+			if err != nil {
+				return errors.Wrap(err, "unescape path")
+			}
+			param = unescaped
+		}
+		if len(param) > 0 {
+			d := uri.NewPathDecoder(uri.PathDecoderConfig{
+				Param:   "id",
+				Value:   param,
+				Style:   uri.PathStyleSimple,
+				Explode: false,
+			})
+
+			if err := func() error {
+				val, err := d.DecodeValue()
+				if err != nil {
+					return err
+				}
+
+				c, err := conv.ToString(val)
+				if err != nil {
+					return err
+				}
+
+				params.ID = c
+				return nil
+			}(); err != nil {
+				return err
+			}
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     0,
+					MinLengthSet:  false,
+					MaxLength:     0,
+					MaxLengthSet:  false,
+					Email:         false,
+					Hostname:      false,
+					Regex:         regexMap["^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"],
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(params.ID)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		} else {
+			return validate.ErrFieldRequired
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "id",
+			In:   "path",
+			Err:  err,
+		}
+	}
+	return params, nil
+}
+
 // ListProvidersParams is parameters of listProviders operation.
 type ListProvidersParams struct {
 	// The workspace whose effective providers are read. Absent reads the global config.
 	WorkspaceID OptID `json:",omitempty,omitzero"`
+	// Include every catalog provider, even one with no credential, so the settings search can offer it.
+	IncludeCatalog OptBool `json:",omitempty,omitzero"`
 }
 
 func unpackListProvidersParams(packed middleware.Parameters) (params ListProvidersParams) {
@@ -4892,6 +5177,15 @@ func unpackListProvidersParams(packed middleware.Parameters) (params ListProvide
 		}
 		if v, ok := packed[key]; ok {
 			params.WorkspaceID = v.(OptID)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "includeCatalog",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.IncludeCatalog = v.(OptBool)
 		}
 	}
 	return params
@@ -4959,6 +5253,138 @@ func decodeListProvidersParams(args [0]string, argsEscaped bool, r *http.Request
 		return params, &ogenerrors.DecodeParamError{
 			Name: "workspaceID",
 			In:   "query",
+			Err:  err,
+		}
+	}
+	// Set default value for query: includeCatalog.
+	{
+		val := bool(false)
+		params.IncludeCatalog.SetTo(val)
+	}
+	// Decode query: includeCatalog.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "includeCatalog",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotIncludeCatalogVal bool
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToBool(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotIncludeCatalogVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.IncludeCatalog.SetTo(paramsDotIncludeCatalogVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "includeCatalog",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	return params, nil
+}
+
+// ListRemoteProviderModelsParams is parameters of listRemoteProviderModels operation.
+type ListRemoteProviderModelsParams struct {
+	// The provider ID used in a `provider/model` reference.
+	ID string
+}
+
+func unpackListRemoteProviderModelsParams(packed middleware.Parameters) (params ListRemoteProviderModelsParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "id",
+			In:   "path",
+		}
+		params.ID = packed[key].(string)
+	}
+	return params
+}
+
+func decodeListRemoteProviderModelsParams(args [1]string, argsEscaped bool, r *http.Request) (params ListRemoteProviderModelsParams, _ error) {
+	// Decode path: id.
+	if err := func() error {
+		param := args[0]
+		if argsEscaped {
+			unescaped, err := url.PathUnescape(args[0])
+			if err != nil {
+				return errors.Wrap(err, "unescape path")
+			}
+			param = unescaped
+		}
+		if len(param) > 0 {
+			d := uri.NewPathDecoder(uri.PathDecoderConfig{
+				Param:   "id",
+				Value:   param,
+				Style:   uri.PathStyleSimple,
+				Explode: false,
+			})
+
+			if err := func() error {
+				val, err := d.DecodeValue()
+				if err != nil {
+					return err
+				}
+
+				c, err := conv.ToString(val)
+				if err != nil {
+					return err
+				}
+
+				params.ID = c
+				return nil
+			}(); err != nil {
+				return err
+			}
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     0,
+					MinLengthSet:  false,
+					MaxLength:     0,
+					MaxLengthSet:  false,
+					Email:         false,
+					Hostname:      false,
+					Regex:         regexMap["^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"],
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(params.ID)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		} else {
+			return validate.ErrFieldRequired
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "id",
+			In:   "path",
 			Err:  err,
 		}
 	}
@@ -6248,6 +6674,92 @@ func decodePutProviderDocumentParams(args [1]string, argsEscaped bool, r *http.R
 	return params, nil
 }
 
+// PutProviderModelParams is parameters of putProviderModel operation.
+type PutProviderModelParams struct {
+	// The provider ID used in a `provider/model` reference.
+	ID string
+}
+
+func unpackPutProviderModelParams(packed middleware.Parameters) (params PutProviderModelParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "id",
+			In:   "path",
+		}
+		params.ID = packed[key].(string)
+	}
+	return params
+}
+
+func decodePutProviderModelParams(args [1]string, argsEscaped bool, r *http.Request) (params PutProviderModelParams, _ error) {
+	// Decode path: id.
+	if err := func() error {
+		param := args[0]
+		if argsEscaped {
+			unescaped, err := url.PathUnescape(args[0])
+			if err != nil {
+				return errors.Wrap(err, "unescape path")
+			}
+			param = unescaped
+		}
+		if len(param) > 0 {
+			d := uri.NewPathDecoder(uri.PathDecoderConfig{
+				Param:   "id",
+				Value:   param,
+				Style:   uri.PathStyleSimple,
+				Explode: false,
+			})
+
+			if err := func() error {
+				val, err := d.DecodeValue()
+				if err != nil {
+					return err
+				}
+
+				c, err := conv.ToString(val)
+				if err != nil {
+					return err
+				}
+
+				params.ID = c
+				return nil
+			}(); err != nil {
+				return err
+			}
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     0,
+					MinLengthSet:  false,
+					MaxLength:     0,
+					MaxLengthSet:  false,
+					Email:         false,
+					Hostname:      false,
+					Regex:         regexMap["^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"],
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(params.ID)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		} else {
+			return validate.ErrFieldRequired
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "id",
+			In:   "path",
+			Err:  err,
+		}
+	}
+	return params, nil
+}
+
 // ReadMCPResourceParams is parameters of readMCPResource operation.
 type ReadMCPResourceParams struct {
 	// The workspace ID.
@@ -6397,6 +6909,168 @@ func decodeReadMCPResourceParams(args [2]string, argsEscaped bool, r *http.Reque
 		return params, &ogenerrors.DecodeParamError{
 			Name: "server",
 			In:   "path",
+			Err:  err,
+		}
+	}
+	return params, nil
+}
+
+// RecommendModelParams is parameters of recommendModel operation.
+type RecommendModelParams struct {
+	// The model ID being added.
+	ModelID string
+	// The provider the model is being added to; a same-provider catalog entry wins.
+	ProviderID OptString `json:",omitempty,omitzero"`
+	// The target wire protocol; reasoning variants are filtered to it.
+	Protocol OptString `json:",omitempty,omitzero"`
+}
+
+func unpackRecommendModelParams(packed middleware.Parameters) (params RecommendModelParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "modelID",
+			In:   "query",
+		}
+		params.ModelID = packed[key].(string)
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "providerID",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.ProviderID = v.(OptString)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "protocol",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Protocol = v.(OptString)
+		}
+	}
+	return params
+}
+
+func decodeRecommendModelParams(args [0]string, argsEscaped bool, r *http.Request) (params RecommendModelParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: modelID.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "modelID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				val, err := d.DecodeValue()
+				if err != nil {
+					return err
+				}
+
+				c, err := conv.ToString(val)
+				if err != nil {
+					return err
+				}
+
+				params.ModelID = c
+				return nil
+			}); err != nil {
+				return err
+			}
+		} else {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "modelID",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode query: providerID.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "providerID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotProviderIDVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotProviderIDVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.ProviderID.SetTo(paramsDotProviderIDVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "providerID",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode query: protocol.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "protocol",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotProtocolVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotProtocolVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Protocol.SetTo(paramsDotProtocolVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "protocol",
+			In:   "query",
 			Err:  err,
 		}
 	}

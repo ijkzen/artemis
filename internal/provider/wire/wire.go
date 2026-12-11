@@ -262,6 +262,31 @@ func (c *Client) PostWith(ctx context.Context, path string, payload any, headers
 	return resp, nil
 }
 
+// Get sends one JSON GET. It is used for discovery endpoints such as the
+// provider's model list; the redirect, TLS, proxy, and redaction rules are the
+// same as a request. A non-2xx answer is a typed, sanitized error.
+func (c *Client) Get(ctx context.Context, path string) (*http.Response, error) {
+	endpoint, err := c.Endpoint(path)
+	if err != nil {
+		return nil, &provider.Error{Code: provider.CodeInvalidRequest, Message: "invalid provider endpoint"}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, &provider.Error{Code: provider.CodeInvalidRequest, Message: "invalid provider request"}
+	}
+	c.applyHeaders(req, nil)
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, c.transportError(ctx, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer func() { _ = resp.Body.Close() }()
+		return nil, ReadHTTPError(resp, c.redactor)
+	}
+	return resp, nil
+}
+
 // applyHeaders sets the standard headers, the configured headers, the
 // per-request headers, then the auth header. Configuration and variants
 // cannot override Host, Content-Length, or Connection.

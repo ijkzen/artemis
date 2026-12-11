@@ -339,6 +339,18 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/prompt
 	CreatePrompt(ctx context.Context, request *PromptRequest, params CreatePromptParams) (*Prompt, error)
+	// CreateProviderDocument invokes createProviderDocument operation.
+	//
+	// Creates a provider declaration in the highest-precedence global configuration document. The ID must
+	// not name an existing configured, catalog, or project provider: catalog providers are configured
+	// through their own document, and project providers are repository-owned. The write is structured like
+	// the provider editor's PUT and preserves the entry's hand-written advanced keys. A literal credential
+	// value is rejected; credentials travel only through the write-only credential endpoint. Errors:
+	// `400 invalid_body`, `400 provider_invalid`, `409 provider_exists`, `409 provider_conflict`,
+	// `409 provider_managed`.
+	//
+	// POST /api/v1/providers
+	CreateProviderDocument(ctx context.Context, request *ProviderCreate) (*ProviderDocument, error)
 	// CreateSession invokes createSession operation.
 	//
 	// Creates a session in a workspace. Its first durable event is `session.created`. Errors:
@@ -408,6 +420,15 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/providers/{id}
 	DeleteProviderDocument(ctx context.Context, params DeleteProviderDocumentParams) error
+	// DeleteProviderModel invokes deleteProviderModel operation.
+	//
+	// Removes the model's configuration overlay from the provider's entry. A catalog model whose overlay
+	// is removed returns to its catalog values; a configuration-only model disappears. The model the
+	// global default, an agent, or a command selects is refused. Errors: `409 provider_conflict`,
+	// `409 provider_managed`, `409 model_default`, `404 provider_not_found`.
+	//
+	// DELETE /api/v1/providers/{id}/models
+	DeleteProviderModel(ctx context.Context, params DeleteProviderModelParams) error
 	// DeleteSavedRule invokes deleteSavedRule operation.
 	//
 	// Deleting a saved rule is how it is revoked. Errors: `404 saved_rule_not_found`.
@@ -691,6 +712,15 @@ type Invoker interface {
 	//
 	// GET /api/v1/sessions/{id}/questions
 	ListPendingQuestions(ctx context.Context, params ListPendingQuestionsParams) (*QuestionList, error)
+	// ListProviderModels invokes listProviderModels operation.
+	//
+	// Returns the merged models of one provider with the revision the model editor writes against. A
+	// model's `configured` flag says a global configuration overlay exists; `source` says where the merged
+	// entry came from. Availability and its reason are reported per model. Errors:
+	// `404 provider_not_found` when the ID names neither a configured nor a catalog provider.
+	//
+	// GET /api/v1/providers/{id}/models
+	ListProviderModels(ctx context.Context, params ListProviderModelsParams) (*ProviderModelList, error)
 	// ListProviders invokes listProviders operation.
 	//
 	// Returns the effective providers for the server or one workspace in stable ID order. Credentials,
@@ -701,6 +731,16 @@ type Invoker interface {
 	//
 	// GET /api/v1/providers
 	ListProviders(ctx context.Context, params ListProvidersParams) (*ProviderList, error)
+	// ListRemoteProviderModels invokes listRemoteProviderModels operation.
+	//
+	// Fetches the provider's own model list through the server, using the configured base URL and resolved
+	// credential. Credentials never reach the client and the upstream response body is never echoed.
+	// Errors: `400 provider_not_ready` when the provider has no usable endpoint or credential,
+	// `502 provider_request_failed` when the upstream request fails, `404 provider_not_found` for an
+	// unknown ID.
+	//
+	// GET /api/v1/providers/{id}/models/remote
+	ListRemoteProviderModels(ctx context.Context, params ListRemoteProviderModelsParams) (*RemoteModelList, error)
 	// ListSavedRules invokes listSavedRules operation.
 	//
 	// Returns the workspace's durable `always` rules in creation order. Errors: `404 workspace_not_found`.
@@ -794,6 +834,18 @@ type Invoker interface {
 	//
 	// PUT /api/v1/providers/{id}
 	PutProviderDocument(ctx context.Context, request *ProviderWrite, params PutProviderDocumentParams) (*ProviderDocument, error)
+	// PutProviderModel invokes putProviderModel operation.
+	//
+	// Writes one model overlay into the provider's entry in the highest- precedence global configuration
+	// document. The write owns the context and output limits, tool support, input modalities, reasoning
+	// support, and the reasoning-level variants; hand-written advanced keys (name, cost, headers, body,
+	// family, status, protocol, wire ID) are preserved. The editor's variant list replaces the catalog
+	// list, so a catalog model's levels can be removed or reordered. `baseRevision` must be the revision
+	// the editor read. A project-declared provider is refused. Errors: `400 invalid_body`,
+	// `400 model_invalid`, `409 provider_conflict`, `409 provider_managed`, `404 provider_not_found`.
+	//
+	// PUT /api/v1/providers/{id}/models
+	PutProviderModel(ctx context.Context, request *ProviderModelWrite, params PutProviderModelParams) (*ProviderModelList, error)
 	// ReadMCPResource invokes readMCPResource operation.
 	//
 	// Reads one resource the server lists. Text up to 50 KiB is returned inline; larger or binary content
@@ -804,6 +856,15 @@ type Invoker interface {
 	//
 	// POST /api/v1/workspaces/{id}/mcp/{server}/resources/read
 	ReadMCPResource(ctx context.Context, request *MCPReadResourceRequest, params ReadMCPResourceParams) (*MCPResourceContents, error)
+	// RecommendModel invokes recommendModel operation.
+	//
+	// Resolves the metadata the model editor starts from: the same-provider catalog entry, an exact model
+	// ID under another provider, a normalized ID, a family match, or the conservative fallback. Matching
+	// reads only the bundled catalog and never touches credentials or availability. The target protocol
+	// filters the returned reasoning variants to the levels that protocol can express.
+	//
+	// GET /api/v1/models/recommendation
+	RecommendModel(ctx context.Context, params RecommendModelParams) (*ModelRecommendation, error)
 	// ReloadConfig invokes reloadConfig operation.
 	//
 	// Re-resolves the selected configuration without waiting for the watcher; the returned revision is
@@ -2356,6 +2417,95 @@ func (c *Client) sendCreatePrompt(ctx context.Context, request *PromptRequest, p
 	return result, nil
 }
 
+// CreateProviderDocument invokes createProviderDocument operation.
+//
+// Creates a provider declaration in the highest-precedence global configuration document. The ID must
+// not name an existing configured, catalog, or project provider: catalog providers are configured
+// through their own document, and project providers are repository-owned. The write is structured like
+// the provider editor's PUT and preserves the entry's hand-written advanced keys. A literal credential
+// value is rejected; credentials travel only through the write-only credential endpoint. Errors:
+// `400 invalid_body`, `400 provider_invalid`, `409 provider_exists`, `409 provider_conflict`,
+// `409 provider_managed`.
+//
+// POST /api/v1/providers
+func (c *Client) CreateProviderDocument(ctx context.Context, request *ProviderCreate) (*ProviderDocument, error) {
+	res, err := c.sendCreateProviderDocument(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendCreateProviderDocument(ctx context.Context, request *ProviderCreate) (res *ProviderDocument, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("createProviderDocument"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/providers"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CreateProviderDocumentOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/providers"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateProviderDocumentRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCreateProviderDocumentResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // CreateSession invokes createSession operation.
 //
 // Creates a session in a workspace. Its first durable event is `session.created`. Errors:
@@ -3196,6 +3346,140 @@ func (c *Client) sendDeleteProviderDocument(ctx context.Context, params DeletePr
 
 	stage = "DecodeResponse"
 	result, err := decodeDeleteProviderDocumentResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// DeleteProviderModel invokes deleteProviderModel operation.
+//
+// Removes the model's configuration overlay from the provider's entry. A catalog model whose overlay
+// is removed returns to its catalog values; a configuration-only model disappears. The model the
+// global default, an agent, or a command selects is refused. Errors: `409 provider_conflict`,
+// `409 provider_managed`, `409 model_default`, `404 provider_not_found`.
+//
+// DELETE /api/v1/providers/{id}/models
+func (c *Client) DeleteProviderModel(ctx context.Context, params DeleteProviderModelParams) error {
+	_, err := c.sendDeleteProviderModel(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteProviderModel(ctx context.Context, params DeleteProviderModelParams) (res *DeleteProviderModelNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deleteProviderModel"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/providers/{id}/models"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeleteProviderModelOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/providers/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/models"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "modelID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "modelID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			return e.EncodeValue(conv.StringToString(params.ModelID))
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "baseRevision" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "baseRevision",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			return e.EncodeValue(conv.StringToString(params.BaseRevision))
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeleteProviderModelResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -6844,6 +7128,108 @@ func (c *Client) sendListPendingQuestions(ctx context.Context, params ListPendin
 	return result, nil
 }
 
+// ListProviderModels invokes listProviderModels operation.
+//
+// Returns the merged models of one provider with the revision the model editor writes against. A
+// model's `configured` flag says a global configuration overlay exists; `source` says where the merged
+// entry came from. Availability and its reason are reported per model. Errors:
+// `404 provider_not_found` when the ID names neither a configured nor a catalog provider.
+//
+// GET /api/v1/providers/{id}/models
+func (c *Client) ListProviderModels(ctx context.Context, params ListProviderModelsParams) (*ProviderModelList, error) {
+	res, err := c.sendListProviderModels(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListProviderModels(ctx context.Context, params ListProviderModelsParams) (res *ProviderModelList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listProviderModels"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/providers/{id}/models"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListProviderModelsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/providers/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/models"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListProviderModelsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListProviders invokes listProviders operation.
 //
 // Returns the effective providers for the server or one workspace in stable ID order. Credentials,
@@ -6921,6 +7307,23 @@ func (c *Client) sendListProviders(ctx context.Context, params ListProvidersPara
 			return res, errors.Wrap(err, "encode query")
 		}
 	}
+	{
+		// Encode "includeCatalog" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "includeCatalog",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IncludeCatalog.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
 	u.RawQuery = q.Values().Encode()
 
 	stage = "EncodeRequest"
@@ -6945,6 +7348,109 @@ func (c *Client) sendListProviders(ctx context.Context, params ListProvidersPara
 
 	stage = "DecodeResponse"
 	result, err := decodeListProvidersResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListRemoteProviderModels invokes listRemoteProviderModels operation.
+//
+// Fetches the provider's own model list through the server, using the configured base URL and resolved
+// credential. Credentials never reach the client and the upstream response body is never echoed.
+// Errors: `400 provider_not_ready` when the provider has no usable endpoint or credential,
+// `502 provider_request_failed` when the upstream request fails, `404 provider_not_found` for an
+// unknown ID.
+//
+// GET /api/v1/providers/{id}/models/remote
+func (c *Client) ListRemoteProviderModels(ctx context.Context, params ListRemoteProviderModelsParams) (*RemoteModelList, error) {
+	res, err := c.sendListRemoteProviderModels(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListRemoteProviderModels(ctx context.Context, params ListRemoteProviderModelsParams) (res *RemoteModelList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listRemoteProviderModels"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/providers/{id}/models/remote"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListRemoteProviderModelsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/providers/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/models/remote"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListRemoteProviderModelsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -8209,6 +8715,114 @@ func (c *Client) sendPutProviderDocument(ctx context.Context, request *ProviderW
 	return result, nil
 }
 
+// PutProviderModel invokes putProviderModel operation.
+//
+// Writes one model overlay into the provider's entry in the highest- precedence global configuration
+// document. The write owns the context and output limits, tool support, input modalities, reasoning
+// support, and the reasoning-level variants; hand-written advanced keys (name, cost, headers, body,
+// family, status, protocol, wire ID) are preserved. The editor's variant list replaces the catalog
+// list, so a catalog model's levels can be removed or reordered. `baseRevision` must be the revision
+// the editor read. A project-declared provider is refused. Errors: `400 invalid_body`,
+// `400 model_invalid`, `409 provider_conflict`, `409 provider_managed`, `404 provider_not_found`.
+//
+// PUT /api/v1/providers/{id}/models
+func (c *Client) PutProviderModel(ctx context.Context, request *ProviderModelWrite, params PutProviderModelParams) (*ProviderModelList, error) {
+	res, err := c.sendPutProviderModel(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendPutProviderModel(ctx context.Context, request *ProviderModelWrite, params PutProviderModelParams) (res *ProviderModelList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("putProviderModel"),
+		semconv.HTTPRequestMethodKey.String("PUT"),
+		semconv.URLTemplateKey.String("/api/v1/providers/{id}/models"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, PutProviderModelOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/providers/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/models"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PUT", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodePutProviderModelRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodePutProviderModelResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ReadMCPResource invokes readMCPResource operation.
 //
 // Reads one resource the server lists. Text up to 50 KiB is returned inline; larger or binary content
@@ -8330,6 +8944,141 @@ func (c *Client) sendReadMCPResource(ctx context.Context, request *MCPReadResour
 
 	stage = "DecodeResponse"
 	result, err := decodeReadMCPResourceResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// RecommendModel invokes recommendModel operation.
+//
+// Resolves the metadata the model editor starts from: the same-provider catalog entry, an exact model
+// ID under another provider, a normalized ID, a family match, or the conservative fallback. Matching
+// reads only the bundled catalog and never touches credentials or availability. The target protocol
+// filters the returned reasoning variants to the levels that protocol can express.
+//
+// GET /api/v1/models/recommendation
+func (c *Client) RecommendModel(ctx context.Context, params RecommendModelParams) (*ModelRecommendation, error) {
+	res, err := c.sendRecommendModel(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendRecommendModel(ctx context.Context, params RecommendModelParams) (res *ModelRecommendation, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("recommendModel"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/models/recommendation"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, RecommendModelOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/models/recommendation"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "modelID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "modelID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			return e.EncodeValue(conv.StringToString(params.ModelID))
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "providerID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "providerID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.ProviderID.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "protocol" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "protocol",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Protocol.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeRecommendModelResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

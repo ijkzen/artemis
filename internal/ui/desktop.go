@@ -247,14 +247,45 @@ type Desktop struct {
 	pairBusy      bool
 	pairErr       string
 
-	// providers: the redacted list, the open editor's document, and the
-	// notes the workers leave.
-	providers      []providerRow
-	providersTried map[string]bool
-	providersErr   string
-	providersNote  string
-	openProvider   string
-	providerDoc    *providerDocState
+	// providers: the redacted list, the split view's selection, the open
+	// editor's document, the provider's models, and the notes the workers
+	// leave. The page's forms are UI-thread owned; the fetched data is under
+	// mu.
+	providers              []providerRow
+	providersTried         map[string]bool
+	providersErr           string
+	providersNote          string
+	openProvider           string
+	providerDoc            *providerDocState
+	providerDocErr         string
+	providerDocLoading     bool
+	providerDocLoadingID   string
+	providerSearch         string
+	providerCreating       bool
+	providerReturn         string
+	providerCreate         providerCreateForm
+	providerCreateRevision string
+	providerCreateErr      string
+	providerCreateField    string
+	providerCreateBusy     bool
+	providerCreateFocus    bool
+	providerModels         []providerModelRow
+	providerModelsRevision string
+	providerModelsErr      string
+	providerModelsLoading  bool
+	providerModelsExpanded bool
+	providerSaving         bool
+	providerDiscard        *providerDiscard
+	providerDiscardOpen    bool
+	providerConfirm        *providerConfirm
+	providerConfirmOpen    bool
+
+	// modelOpen and modelDialog are the add/edit-model modal; modelConfirm
+	// is the pending delete or reset.
+	modelOpen        bool
+	modelDialog      modelDialogState
+	modelConfirm     *modelConfirm
+	modelConfirmOpen bool
 
 	// providerCredReset is the mark a stored credential leaves for the
 	// view, which clears the credential field before it binds.
@@ -1120,6 +1151,14 @@ func (d *Desktop) refreshModels() {
 		options := make([]ModelOption, 0, len(list.Models))
 		for _, model := range list.Models {
 			options = append(options, ModelOption{Reference: model.ID, Title: model.Name})
+			// Reasoning levels are model variants; the picker shows each as
+			// its own entry so the selection carries the #level suffix.
+			for _, variant := range model.Variants {
+				options = append(options, ModelOption{
+					Reference: model.ID + "#" + variant.ID,
+					Title:     model.Name + " · " + variant.ID,
+				})
+			}
 		}
 		d.onMain(func() {
 			d.mu.Lock()
@@ -1452,7 +1491,15 @@ func (d *Desktop) hasActiveExecutionLocked() bool {
 // there is none (tests drive the view without an app loop).
 func (d *Desktop) onMain(fn func()) {
 	if d.win != nil {
-		d.win.Update(fn)
+		d.win.Update(func() {
+			fn()
+			// The Settings window has its own frame loop. A worker that lands
+			// data while it is open must ask it for a frame, or the page keeps
+			// rendering the state it fetched from before the worker finished.
+			if d.settings != nil {
+				d.settings.Update(func() {})
+			}
+		})
 		return
 	}
 	d.viewMu.Lock()

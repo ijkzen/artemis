@@ -203,6 +203,21 @@ func (UnimplementedHandler) CreatePrompt(ctx context.Context, req *PromptRequest
 	return r, ht.ErrNotImplemented
 }
 
+// CreateProviderDocument implements createProviderDocument operation.
+//
+// Creates a provider declaration in the highest-precedence global configuration document. The ID must
+// not name an existing configured, catalog, or project provider: catalog providers are configured
+// through their own document, and project providers are repository-owned. The write is structured like
+// the provider editor's PUT and preserves the entry's hand-written advanced keys. A literal credential
+// value is rejected; credentials travel only through the write-only credential endpoint. Errors:
+// `400 invalid_body`, `400 provider_invalid`, `409 provider_exists`, `409 provider_conflict`,
+// `409 provider_managed`.
+//
+// POST /api/v1/providers
+func (UnimplementedHandler) CreateProviderDocument(ctx context.Context, req *ProviderCreate) (r *ProviderDocument, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // CreateSession implements createSession operation.
 //
 // Creates a session in a workspace. Its first durable event is `session.created`. Errors:
@@ -293,6 +308,18 @@ func (UnimplementedHandler) DeletePTY(ctx context.Context, params DeletePTYParam
 //
 // DELETE /api/v1/providers/{id}
 func (UnimplementedHandler) DeleteProviderDocument(ctx context.Context, params DeleteProviderDocumentParams) error {
+	return ht.ErrNotImplemented
+}
+
+// DeleteProviderModel implements deleteProviderModel operation.
+//
+// Removes the model's configuration overlay from the provider's entry. A catalog model whose overlay
+// is removed returns to its catalog values; a configuration-only model disappears. The model the
+// global default, an agent, or a command selects is refused. Errors: `409 provider_conflict`,
+// `409 provider_managed`, `409 model_default`, `404 provider_not_found`.
+//
+// DELETE /api/v1/providers/{id}/models
+func (UnimplementedHandler) DeleteProviderModel(ctx context.Context, params DeleteProviderModelParams) error {
 	return ht.ErrNotImplemented
 }
 
@@ -675,6 +702,18 @@ func (UnimplementedHandler) ListPendingQuestions(ctx context.Context, params Lis
 	return r, ht.ErrNotImplemented
 }
 
+// ListProviderModels implements listProviderModels operation.
+//
+// Returns the merged models of one provider with the revision the model editor writes against. A
+// model's `configured` flag says a global configuration overlay exists; `source` says where the merged
+// entry came from. Availability and its reason are reported per model. Errors:
+// `404 provider_not_found` when the ID names neither a configured nor a catalog provider.
+//
+// GET /api/v1/providers/{id}/models
+func (UnimplementedHandler) ListProviderModels(ctx context.Context, params ListProviderModelsParams) (r *ProviderModelList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ListProviders implements listProviders operation.
 //
 // Returns the effective providers for the server or one workspace in stable ID order. Credentials,
@@ -685,6 +724,19 @@ func (UnimplementedHandler) ListPendingQuestions(ctx context.Context, params Lis
 //
 // GET /api/v1/providers
 func (UnimplementedHandler) ListProviders(ctx context.Context, params ListProvidersParams) (r *ProviderList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// ListRemoteProviderModels implements listRemoteProviderModels operation.
+//
+// Fetches the provider's own model list through the server, using the configured base URL and resolved
+// credential. Credentials never reach the client and the upstream response body is never echoed.
+// Errors: `400 provider_not_ready` when the provider has no usable endpoint or credential,
+// `502 provider_request_failed` when the upstream request fails, `404 provider_not_found` for an
+// unknown ID.
+//
+// GET /api/v1/providers/{id}/models/remote
+func (UnimplementedHandler) ListRemoteProviderModels(ctx context.Context, params ListRemoteProviderModelsParams) (r *RemoteModelList, _ error) {
 	return r, ht.ErrNotImplemented
 }
 
@@ -814,6 +866,21 @@ func (UnimplementedHandler) PutProviderDocument(ctx context.Context, req *Provid
 	return r, ht.ErrNotImplemented
 }
 
+// PutProviderModel implements putProviderModel operation.
+//
+// Writes one model overlay into the provider's entry in the highest- precedence global configuration
+// document. The write owns the context and output limits, tool support, input modalities, reasoning
+// support, and the reasoning-level variants; hand-written advanced keys (name, cost, headers, body,
+// family, status, protocol, wire ID) are preserved. The editor's variant list replaces the catalog
+// list, so a catalog model's levels can be removed or reordered. `baseRevision` must be the revision
+// the editor read. A project-declared provider is refused. Errors: `400 invalid_body`,
+// `400 model_invalid`, `409 provider_conflict`, `409 provider_managed`, `404 provider_not_found`.
+//
+// PUT /api/v1/providers/{id}/models
+func (UnimplementedHandler) PutProviderModel(ctx context.Context, req *ProviderModelWrite, params PutProviderModelParams) (r *ProviderModelList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ReadMCPResource implements readMCPResource operation.
 //
 // Reads one resource the server lists. Text up to 50 KiB is returned inline; larger or binary content
@@ -824,6 +891,18 @@ func (UnimplementedHandler) PutProviderDocument(ctx context.Context, req *Provid
 //
 // POST /api/v1/workspaces/{id}/mcp/{server}/resources/read
 func (UnimplementedHandler) ReadMCPResource(ctx context.Context, req *MCPReadResourceRequest, params ReadMCPResourceParams) (r *MCPResourceContents, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// RecommendModel implements recommendModel operation.
+//
+// Resolves the metadata the model editor starts from: the same-provider catalog entry, an exact model
+// ID under another provider, a normalized ID, a family match, or the conservative fallback. Matching
+// reads only the bundled catalog and never touches credentials or availability. The target protocol
+// filters the returned reasoning variants to the levels that protocol can express.
+//
+// GET /api/v1/models/recommendation
+func (UnimplementedHandler) RecommendModel(ctx context.Context, params RecommendModelParams) (r *ModelRecommendation, _ error) {
 	return r, ht.ErrNotImplemented
 }
 

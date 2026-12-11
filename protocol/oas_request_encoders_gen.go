@@ -163,6 +163,20 @@ func encodeCreatePromptRequest(
 	return nil
 }
 
+func encodeCreateProviderDocumentRequest(
+	req *ProviderCreate,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeCreateSessionRequest(
 	req *CreateSessionRequest,
 	r *http.Request,
@@ -293,6 +307,20 @@ func encodePutCredentialRequest(
 
 func encodePutProviderDocumentRequest(
 	req *ProviderWrite,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodePutProviderModelRequest(
+	req *ProviderModelWrite,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"

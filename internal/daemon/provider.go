@@ -21,7 +21,11 @@ func (h *Handler) ListProviders(ctx context.Context, params protocol.ListProvide
 	if h.providers == nil {
 		return &protocol.ProviderList{Providers: []protocol.ProviderSummary{}}, nil
 	}
-	views, err := h.providers.List(ctx, workspaceID)
+	list := h.providers.List
+	if params.IncludeCatalog.Or(false) {
+		list = h.providers.ListWithCatalog
+	}
+	views, err := list(ctx, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -33,6 +37,7 @@ func (h *Handler) ListProviders(ctx context.Context, params protocol.ListProvide
 			Protocol:  view.Protocol,
 			BaseURL:   provider.RedactedBaseURL(view.BaseURL),
 			Available: view.Available,
+			Source:    protocol.NewOptProviderSummarySource(protocol.ProviderSummarySource(view.Source)),
 			Auth: protocol.ProviderAuth{
 				Type:       view.Auth.Type,
 				Configured: view.Auth.Configured,

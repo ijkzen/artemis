@@ -87,16 +87,30 @@ func catalogProvidersFunc(service *catalog.Service) func() []registry.CatalogPro
 		return nil
 	}
 	return func() []registry.CatalogProvider {
-		defaults := service.CatalogProviders()
-		out := make([]registry.CatalogProvider, 0, len(defaults))
-		for _, item := range defaults {
-			out = append(out, registry.CatalogProvider{
-				ID: item.ID, Name: item.Name, Protocol: item.Protocol,
-				BaseURL: item.BaseURL, Env: item.Env, NoAuth: item.NoAuth,
-			})
-		}
-		return out
+		return toRegistryCatalogProviders(service.CatalogProviders())
 	}
+}
+
+// allCatalogProvidersFunc lists every catalog provider, including ones with
+// no credential, for the settings search.
+func allCatalogProvidersFunc(service *catalog.Service) func() []registry.CatalogProvider {
+	if service == nil {
+		return nil
+	}
+	return func() []registry.CatalogProvider {
+		return toRegistryCatalogProviders(service.AllProviderDefaults())
+	}
+}
+
+func toRegistryCatalogProviders(defaults []catalog.ProviderDefaults) []registry.CatalogProvider {
+	out := make([]registry.CatalogProvider, 0, len(defaults))
+	for _, item := range defaults {
+		out = append(out, registry.CatalogProvider{
+			ID: item.ID, Name: item.Name, Protocol: item.Protocol,
+			BaseURL: item.BaseURL, Env: item.Env, NoAuth: item.NoAuth,
+		})
+	}
+	return out
 }
 
 // catalogModelFunc resolves a model's protocol override, wire ID, and variant
@@ -270,14 +284,15 @@ func toModelSummary(model catalog.Model) protocol.ModelSummary {
 		Protocol:   string(model.Protocol),
 		Available:  model.Available,
 		Capabilities: protocol.ModelCapabilities{
-			Tools:  model.Tools,
-			Input:  append([]string(nil), model.Input...),
-			Output: append([]string(nil), model.Output...),
+			Tools:     model.Tools,
+			Reasoning: protocol.NewOptBool(model.Reasoning),
+			Input:     append([]string(nil), model.Input...),
+			Output:    append([]string(nil), model.Output...),
 		},
 		Limits: protocol.ModelLimits{
 			Context: model.Context, Input: model.InputLimit, Output: model.OutputLimit,
 		},
-		Variants: make([]protocol.ModelVariant, 0, len(model.Variants)),
+		Variants: toModelVariants(model.Variants),
 	}
 	if summary.Capabilities.Input == nil {
 		summary.Capabilities.Input = []string{}
@@ -307,7 +322,13 @@ func toModelSummary(model catalog.Model) protocol.ModelSummary {
 		}
 		summary.Cost = protocol.NewOptModelCost(cost)
 	}
-	for _, variant := range model.Variants {
+	return summary
+}
+
+// toModelVariants renders catalog variants for the wire.
+func toModelVariants(variants []catalog.Variant) []protocol.ModelVariant {
+	out := make([]protocol.ModelVariant, 0, len(variants))
+	for _, variant := range variants {
 		item := protocol.ModelVariant{ID: variant.ID}
 		settings := protocol.ModelVariantSettings{}
 		any := false
@@ -339,7 +360,7 @@ func toModelSummary(model catalog.Model) protocol.ModelSummary {
 		if any {
 			item.Settings = protocol.NewOptModelVariantSettings(settings)
 		}
-		summary.Variants = append(summary.Variants, item)
+		out = append(out, item)
 	}
-	return summary
+	return out
 }

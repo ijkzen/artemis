@@ -45,7 +45,7 @@ func TestFailureSummaryLocalizesKnownCodes(t *testing.T) {
 			locale:  "zh-Hans",
 			code:    "provider_unavailable",
 			message: "no model provider is configured",
-			want:    "当前没有可用的模型提供商",
+			want:    "当前没有可用的模型供应商",
 		},
 		{
 			name:    "no provider, English",
@@ -150,7 +150,7 @@ func TestFailureCopyTextCarriesTheFacts(t *testing.T) {
 	})
 	for _, want := range []string{
 		"执行失败",
-		"当前没有可用的模型提供商",
+		"当前没有可用的模型供应商",
 		"provider_unavailable",
 		"no model provider is configured",
 		"evt_01a264af",

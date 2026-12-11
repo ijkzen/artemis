@@ -208,6 +208,9 @@ func providerEditorError(err error) error {
 	var revision *config.ProviderRevisionError
 	var managed *config.ProviderManagedError
 	var refused *config.ProviderDefaultError
+	var exists *config.ProviderExistsError
+	var missing *config.ProviderNotFoundError
+	var modelDefault *config.ModelDefaultError
 	var invalid *config.InvalidPatchError
 	switch {
 	case errors.As(err, &revision):
@@ -219,6 +222,15 @@ func providerEditorError(err error) error {
 	case errors.As(err, &refused):
 		return apierr.New(http.StatusConflict, apierr.TypeConflict,
 			"provider_default", "the provider carries the default model")
+	case errors.As(err, &exists):
+		return apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"provider_exists", "a provider with this ID already exists")
+	case errors.As(err, &missing):
+		return apierr.New(http.StatusNotFound, apierr.TypeNotFound,
+			"provider_not_found", "provider not found")
+	case errors.As(err, &modelDefault):
+		return apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"model_default", "the model is selected by the default, an agent, or a command")
 	case errors.As(err, &invalid):
 		return apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
 			"provider_invalid", invalid.Message)

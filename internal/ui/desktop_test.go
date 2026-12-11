@@ -1423,13 +1423,17 @@ func TestShellStartAttachesTheRegistry(t *testing.T) {
 // store alone.
 func TestShellSettingsServersAddsAServer(t *testing.T) {
 	h := newDesktopHarness(t)
-	tt := ui.NewTester(func(c *ui.Context) { h.d.settingsView(c) }, 720, 480)
+	// The Servers page is taller than the 600-high window; the tester needs
+	// the extra height to reach the add form without a scroll helper.
+	tt := ui.NewTester(func(c *ui.Context) { h.d.settingsView(c) }, 840, 1200)
 	tt.Frame()
 
 	if err := tt.Click("Servers"); err != nil {
 		t.Fatalf("the Servers category is not clickable: %v", err)
 	}
-	tt.Frame()
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Paired devices")
+	}, "the servers page's device section")
 	if !tt.HasText("Add a server") {
 		t.Fatalf("the Servers page never showed its add form: %q", tt.Texts())
 	}
@@ -1448,22 +1452,29 @@ func TestShellSettingsServersAddsAServer(t *testing.T) {
 		tt.Type(field.value)
 	}
 	tt.Frame()
+	if add, ok := tt.AccessByRole(ui.RoleButton, "Add server"); !ok || add.Disabled {
+		t.Fatalf("the completed form's Add is still disabled: %+v (found %v)", add, ok)
+	}
 	if err := tt.Click("Add server"); err != nil {
 		t.Fatalf("the completed form's Add is not clickable: %v", err)
 	}
-	// Wait for the worker to record its outcome, not merely for the registry
-	// file to appear: trimming the wait at the first visible entry let the
-	// test return while the add was still writing the save state, and the
-	// temp directory's cleanup then raced that write ("directory not empty").
-	deadline := time.Now().Add(5 * time.Second)
+	// Wait for the worker to record its outcome and for the view to consume
+	// it: the success flag clears the form on the next build, so a completed
+	// add is an empty form plus the registry entry. Waiting for the flag
+	// itself raced the view, which consumes it.
+	deadline := time.Now().Add(20 * time.Second)
 	for {
+		tt.Frame()
 		h.d.mu.Lock()
-		done := h.d.addServerDone || h.d.addServerErr != ""
+		err := h.d.addServerErr
+		cleared := h.d.addServer.name == "" && h.d.addServer.token == ""
 		h.d.mu.Unlock()
-		if done {
+		if err != "" {
+			t.Fatalf("the add failed: %s", err)
+		}
+		if cleared && len(readRegistryMaybe(t, h.d.cfg.RegistryPath)) == 1 {
 			break
 		}
-		tt.Frame()
 		if time.Now().After(deadline) {
 			t.Fatalf("the form never added the server")
 		}

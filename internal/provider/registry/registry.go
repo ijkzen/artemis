@@ -52,6 +52,9 @@ type Options struct {
 	// CatalogProviders lists the catalog providers usable without a
 	// configuration entry, for GET /providers.
 	CatalogProviders func() []CatalogProvider
+	// AllCatalogProviders lists every catalog provider, including ones with
+	// no credential yet, for the settings search.
+	AllCatalogProviders func() []CatalogProvider
 	// Model resolves the selected model's protocol override, wire model ID,
 	// and variant overlay. Nil leaves the reference unchanged.
 	Model func(ctx context.Context, workspaceID, providerID, modelID, variant string) (ModelConfig, error)
@@ -188,13 +191,15 @@ func (r *Registry) Stream(ctx context.Context, req provider.Request) (provider.S
 // never carries a credential value, header value, body overlay, TLS material,
 // or proxy.
 type ProviderView struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Protocol  string   `json:"protocol"`
-	BaseURL   string   `json:"baseURL"`
-	Available bool     `json:"available"`
-	Reason    string   `json:"reason,omitempty"`
-	Auth      AuthView `json:"auth"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Protocol  string `json:"protocol"`
+	BaseURL   string `json:"baseURL"`
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+	// Source is configured, catalog, or project.
+	Source string   `json:"source"`
+	Auth   AuthView `json:"auth"`
 }
 
 // AuthView reports the source of a provider credential without its value.
@@ -207,16 +212,36 @@ type AuthView struct {
 
 // List returns the effective providers in stable ID order.
 func (r *Registry) List(ctx context.Context, workspaceID string) ([]ProviderView, error) {
+	return r.list(ctx, workspaceID, false)
+}
+
+// ListWithCatalog also includes catalog providers that have no credential
+// yet. The settings search uses it to offer the catalog.
+func (r *Registry) ListWithCatalog(ctx context.Context, workspaceID string) ([]ProviderView, error) {
+	return r.list(ctx, workspaceID, true)
+}
+
+func (r *Registry) list(ctx context.Context, workspaceID string, includeCatalog bool) ([]ProviderView, error) {
 	resolved, err := r.resolve(ctx, workspaceID)
 	if err != nil {
 		return nil, err
 	}
 	effective := make(map[string]config.Provider, len(resolved.Settings.Providers))
+	sources := make(map[string]string, len(resolved.Settings.Providers))
 	for id, configured := range resolved.Settings.Providers {
 		effective[id] = configured
+		if configured.Project {
+			sources[id] = "project"
+		} else {
+			sources[id] = "configured"
+		}
 	}
-	if r.opts.CatalogProviders != nil {
-		for _, defaults := range r.opts.CatalogProviders() {
+	catalogProviders := r.opts.CatalogProviders
+	if includeCatalog && r.opts.AllCatalogProviders != nil {
+		catalogProviders = r.opts.AllCatalogProviders
+	}
+	if catalogProviders != nil {
+		for _, defaults := range catalogProviders() {
 			if _, exists := effective[defaults.ID]; exists {
 				continue
 			}
@@ -228,6 +253,7 @@ func (r *Registry) List(ctx context.Context, workspaceID string) ([]ProviderView
 				ID: defaults.ID, Name: defaults.Name, Protocol: defaults.Protocol,
 				BaseURL: defaults.BaseURL, Auth: auth,
 			}
+			sources[defaults.ID] = "catalog"
 		}
 	}
 	ids := make([]string, 0, len(effective))
@@ -246,6 +272,7 @@ func (r *Registry) List(ctx context.Context, workspaceID string) ([]ProviderView
 			Protocol:  string(protocol),
 			BaseURL:   configured.BaseURL,
 			Available: true,
+			Source:    sources[id],
 			Auth: AuthView{
 				Type:       string(configured.Auth.Type),
 				Configured: auth.configured,

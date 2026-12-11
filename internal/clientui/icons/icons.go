@@ -76,6 +76,32 @@ var (
 	Ellipsis = mustIcon("ellipsis.svg")
 	// Info marks an explanation or a state the user should read.
 	Info = mustIcon("info.svg")
+	// Wrench marks tool-call support.
+	Wrench = mustIcon("wrench.svg")
+	// Image marks image input support.
+	Image = mustIcon("image.svg")
+	// Brain marks reasoning support.
+	Brain = mustIcon("brain.svg")
+	// Type marks text output.
+	Type = mustIcon("type.svg")
+	// Video marks video input support.
+	Video = mustIcon("video.svg")
+	// AudioLines marks audio input support.
+	AudioLines = mustIcon("audio-lines.svg")
+	// FileText marks PDF input support.
+	FileText = mustIcon("file-text.svg")
+	// CheckCircle marks an available provider or model.
+	CheckCircle = mustIcon("check-circle.svg")
+	// CircleSlash marks an unavailable provider or model.
+	CircleSlash = mustIcon("circle-slash.svg")
+	// PauseCircle marks a disabled provider.
+	PauseCircle = mustIcon("pause-circle.svg")
+	// Pencil is the edit action.
+	Pencil = mustIcon("pencil.svg")
+	// Trash is the remove action.
+	Trash = mustIcon("trash-2.svg")
+	// Layers marks reasoning levels.
+	Layers = mustIcon("layers.svg")
 )
 
 // mustIcon parses one embedded Lucide file; a broken icon is a build bug.
@@ -151,6 +177,32 @@ func Get(name string) (*ui.SVG, bool) {
 		return Ellipsis, true
 	case "info":
 		return Info, true
+	case "wrench":
+		return Wrench, true
+	case "image":
+		return Image, true
+	case "brain":
+		return Brain, true
+	case "type":
+		return Type, true
+	case "video":
+		return Video, true
+	case "audio-lines":
+		return AudioLines, true
+	case "file-text":
+		return FileText, true
+	case "check-circle":
+		return CheckCircle, true
+	case "circle-slash":
+		return CircleSlash, true
+	case "pause-circle":
+		return PauseCircle, true
+	case "pencil":
+		return Pencil, true
+	case "trash":
+		return Trash, true
+	case "layers":
+		return Layers, true
 	}
 	return nil, false
 }

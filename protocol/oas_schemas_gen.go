@@ -1586,6 +1586,9 @@ type DeletePTYNoContent struct{}
 // DeleteProviderDocumentNoContent is response for DeleteProviderDocument operation.
 type DeleteProviderDocumentNoContent struct{}
 
+// DeleteProviderModelNoContent is response for DeleteProviderModel operation.
+type DeleteProviderModelNoContent struct{}
+
 // DeleteSavedRuleNoContent is response for DeleteSavedRule operation.
 type DeleteSavedRuleNoContent struct{}
 
@@ -5498,14 +5501,21 @@ func (s *MetaAdditional) init() MetaAdditional {
 
 // Ref: #/components/schemas/ModelCapabilities
 type ModelCapabilities struct {
-	Tools  bool     `json:"tools"`
-	Input  []string `json:"input"`
-	Output []string `json:"output"`
+	Tools bool `json:"tools"`
+	// The model emits reasoning content. Reasoning levels are model variants.
+	Reasoning OptBool  `json:"reasoning"`
+	Input     []string `json:"input"`
+	Output    []string `json:"output"`
 }
 
 // GetTools returns the value of Tools.
 func (s *ModelCapabilities) GetTools() bool {
 	return s.Tools
+}
+
+// GetReasoning returns the value of Reasoning.
+func (s *ModelCapabilities) GetReasoning() OptBool {
+	return s.Reasoning
 }
 
 // GetInput returns the value of Input.
@@ -5521,6 +5531,11 @@ func (s *ModelCapabilities) GetOutput() []string {
 // SetTools sets the value of Tools.
 func (s *ModelCapabilities) SetTools(val bool) {
 	s.Tools = val
+}
+
+// SetReasoning sets the value of Reasoning.
+func (s *ModelCapabilities) SetReasoning(val OptBool) {
+	s.Reasoning = val
 }
 
 // SetInput sets the value of Input.
@@ -5713,6 +5728,200 @@ func (s *ModelList) SetModels(val []ModelSummary) {
 // SetDiagnostics sets the value of Diagnostics.
 func (s *ModelList) SetDiagnostics(val []ModelDiagnostic) {
 	s.Diagnostics = val
+}
+
+// Ref: #/components/schemas/ModelRecommendation
+type ModelRecommendation struct {
+	Matched          bool                        `json:"matched"`
+	Match            OptModelRecommendationMatch `json:"match"`
+	SourceProviderID OptString                   `json:"sourceProviderID"`
+	SourceModelID    OptString                   `json:"sourceModelID"`
+	Name             OptString                   `json:"name"`
+	Context          int64                       `json:"context"`
+	MaxOutput        int64                       `json:"maxOutput"`
+	Tools            bool                        `json:"tools"`
+	Input            []string                    `json:"input"`
+	Reasoning        bool                        `json:"reasoning"`
+	Variants         []ModelVariant              `json:"variants"`
+}
+
+// GetMatched returns the value of Matched.
+func (s *ModelRecommendation) GetMatched() bool {
+	return s.Matched
+}
+
+// GetMatch returns the value of Match.
+func (s *ModelRecommendation) GetMatch() OptModelRecommendationMatch {
+	return s.Match
+}
+
+// GetSourceProviderID returns the value of SourceProviderID.
+func (s *ModelRecommendation) GetSourceProviderID() OptString {
+	return s.SourceProviderID
+}
+
+// GetSourceModelID returns the value of SourceModelID.
+func (s *ModelRecommendation) GetSourceModelID() OptString {
+	return s.SourceModelID
+}
+
+// GetName returns the value of Name.
+func (s *ModelRecommendation) GetName() OptString {
+	return s.Name
+}
+
+// GetContext returns the value of Context.
+func (s *ModelRecommendation) GetContext() int64 {
+	return s.Context
+}
+
+// GetMaxOutput returns the value of MaxOutput.
+func (s *ModelRecommendation) GetMaxOutput() int64 {
+	return s.MaxOutput
+}
+
+// GetTools returns the value of Tools.
+func (s *ModelRecommendation) GetTools() bool {
+	return s.Tools
+}
+
+// GetInput returns the value of Input.
+func (s *ModelRecommendation) GetInput() []string {
+	return s.Input
+}
+
+// GetReasoning returns the value of Reasoning.
+func (s *ModelRecommendation) GetReasoning() bool {
+	return s.Reasoning
+}
+
+// GetVariants returns the value of Variants.
+func (s *ModelRecommendation) GetVariants() []ModelVariant {
+	return s.Variants
+}
+
+// SetMatched sets the value of Matched.
+func (s *ModelRecommendation) SetMatched(val bool) {
+	s.Matched = val
+}
+
+// SetMatch sets the value of Match.
+func (s *ModelRecommendation) SetMatch(val OptModelRecommendationMatch) {
+	s.Match = val
+}
+
+// SetSourceProviderID sets the value of SourceProviderID.
+func (s *ModelRecommendation) SetSourceProviderID(val OptString) {
+	s.SourceProviderID = val
+}
+
+// SetSourceModelID sets the value of SourceModelID.
+func (s *ModelRecommendation) SetSourceModelID(val OptString) {
+	s.SourceModelID = val
+}
+
+// SetName sets the value of Name.
+func (s *ModelRecommendation) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetContext sets the value of Context.
+func (s *ModelRecommendation) SetContext(val int64) {
+	s.Context = val
+}
+
+// SetMaxOutput sets the value of MaxOutput.
+func (s *ModelRecommendation) SetMaxOutput(val int64) {
+	s.MaxOutput = val
+}
+
+// SetTools sets the value of Tools.
+func (s *ModelRecommendation) SetTools(val bool) {
+	s.Tools = val
+}
+
+// SetInput sets the value of Input.
+func (s *ModelRecommendation) SetInput(val []string) {
+	s.Input = val
+}
+
+// SetReasoning sets the value of Reasoning.
+func (s *ModelRecommendation) SetReasoning(val bool) {
+	s.Reasoning = val
+}
+
+// SetVariants sets the value of Variants.
+func (s *ModelRecommendation) SetVariants(val []ModelVariant) {
+	s.Variants = val
+}
+
+type ModelRecommendationMatch string
+
+const (
+	ModelRecommendationMatchProvider   ModelRecommendationMatch = "provider"
+	ModelRecommendationMatchCatalog    ModelRecommendationMatch = "catalog"
+	ModelRecommendationMatchNormalized ModelRecommendationMatch = "normalized"
+	ModelRecommendationMatchFamily     ModelRecommendationMatch = "family"
+	ModelRecommendationMatchRule       ModelRecommendationMatch = "rule"
+	ModelRecommendationMatchNone       ModelRecommendationMatch = "none"
+)
+
+// AllValues returns all ModelRecommendationMatch values.
+func (ModelRecommendationMatch) AllValues() []ModelRecommendationMatch {
+	return []ModelRecommendationMatch{
+		ModelRecommendationMatchProvider,
+		ModelRecommendationMatchCatalog,
+		ModelRecommendationMatchNormalized,
+		ModelRecommendationMatchFamily,
+		ModelRecommendationMatchRule,
+		ModelRecommendationMatchNone,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ModelRecommendationMatch) MarshalText() ([]byte, error) {
+	switch s {
+	case ModelRecommendationMatchProvider:
+		return []byte(s), nil
+	case ModelRecommendationMatchCatalog:
+		return []byte(s), nil
+	case ModelRecommendationMatchNormalized:
+		return []byte(s), nil
+	case ModelRecommendationMatchFamily:
+		return []byte(s), nil
+	case ModelRecommendationMatchRule:
+		return []byte(s), nil
+	case ModelRecommendationMatchNone:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ModelRecommendationMatch) UnmarshalText(data []byte) error {
+	switch ModelRecommendationMatch(data) {
+	case ModelRecommendationMatchProvider:
+		*s = ModelRecommendationMatchProvider
+		return nil
+	case ModelRecommendationMatchCatalog:
+		*s = ModelRecommendationMatchCatalog
+		return nil
+	case ModelRecommendationMatchNormalized:
+		*s = ModelRecommendationMatchNormalized
+		return nil
+	case ModelRecommendationMatchFamily:
+		*s = ModelRecommendationMatchFamily
+		return nil
+	case ModelRecommendationMatchRule:
+		*s = ModelRecommendationMatchRule
+		return nil
+	case ModelRecommendationMatchNone:
+		*s = ModelRecommendationMatchNone
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/ModelSummary
@@ -6973,6 +7182,52 @@ func (o OptModelCost) Or(d ModelCost) ModelCost {
 	return d
 }
 
+// NewOptModelRecommendationMatch returns new OptModelRecommendationMatch with value set to v.
+func NewOptModelRecommendationMatch(v ModelRecommendationMatch) OptModelRecommendationMatch {
+	return OptModelRecommendationMatch{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptModelRecommendationMatch is optional ModelRecommendationMatch.
+type OptModelRecommendationMatch struct {
+	Value ModelRecommendationMatch
+	Set   bool
+}
+
+// IsSet returns true if OptModelRecommendationMatch was set.
+func (o OptModelRecommendationMatch) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptModelRecommendationMatch) Reset() {
+	var v ModelRecommendationMatch
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptModelRecommendationMatch) SetTo(v ModelRecommendationMatch) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptModelRecommendationMatch) Get() (v ModelRecommendationMatch, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptModelRecommendationMatch) Or(d ModelRecommendationMatch) ModelRecommendationMatch {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptModelSummarySource returns new OptModelSummarySource with value set to v.
 func NewOptModelSummarySource(v ModelSummarySource) OptModelSummarySource {
 	return OptModelSummarySource{
@@ -7105,6 +7360,52 @@ func (o OptModelVariantSettingsThinking) Get() (v ModelVariantSettingsThinking, 
 
 // Or returns value if set, or given parameter if does not.
 func (o OptModelVariantSettingsThinking) Or(d ModelVariantSettingsThinking) ModelVariantSettingsThinking {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptProviderSummarySource returns new OptProviderSummarySource with value set to v.
+func NewOptProviderSummarySource(v ProviderSummarySource) OptProviderSummarySource {
+	return OptProviderSummarySource{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptProviderSummarySource is optional ProviderSummarySource.
+type OptProviderSummarySource struct {
+	Value ProviderSummarySource
+	Set   bool
+}
+
+// IsSet returns true if OptProviderSummarySource was set.
+func (o OptProviderSummarySource) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptProviderSummarySource) Reset() {
+	var v ProviderSummarySource
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptProviderSummarySource) SetTo(v ProviderSummarySource) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptProviderSummarySource) Get() (v ProviderSummarySource, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptProviderSummarySource) Or(d ProviderSummarySource) ProviderSummarySource {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -9153,6 +9454,45 @@ func (s *ProviderAuth) SetEnv(val []string) {
 	s.Env = val
 }
 
+// Ref: #/components/schemas/ProviderCreate
+type ProviderCreate struct {
+	// The new provider ID; it must not name an existing configured, catalog, or project provider.
+	ID string `json:"id"`
+	// The revision the editor read before the create.
+	BaseRevision string         `json:"baseRevision"`
+	Provider     ProviderDetail `json:"provider"`
+}
+
+// GetID returns the value of ID.
+func (s *ProviderCreate) GetID() string {
+	return s.ID
+}
+
+// GetBaseRevision returns the value of BaseRevision.
+func (s *ProviderCreate) GetBaseRevision() string {
+	return s.BaseRevision
+}
+
+// GetProvider returns the value of Provider.
+func (s *ProviderCreate) GetProvider() ProviderDetail {
+	return s.Provider
+}
+
+// SetID sets the value of ID.
+func (s *ProviderCreate) SetID(val string) {
+	s.ID = val
+}
+
+// SetBaseRevision sets the value of BaseRevision.
+func (s *ProviderCreate) SetBaseRevision(val string) {
+	s.BaseRevision = val
+}
+
+// SetProvider sets the value of Provider.
+func (s *ProviderCreate) SetProvider(val ProviderDetail) {
+	s.Provider = val
+}
+
 // Ref: #/components/schemas/ProviderDetail
 type ProviderDetail struct {
 	Name OptString `json:"name"`
@@ -9368,6 +9708,362 @@ func (s *ProviderList) SetProviders(val []ProviderSummary) {
 	s.Providers = val
 }
 
+// Ref: #/components/schemas/ProviderModel
+type ProviderModel struct {
+	// The model ID used in a `provider/model` reference.
+	ID     string              `json:"id"`
+	Name   OptString           `json:"name"`
+	Source ProviderModelSource `json:"source"`
+	// A global configuration overlay exists for this model.
+	Configured bool `json:"configured"`
+	Available  bool `json:"available"`
+	// Why the model is unavailable; absent when available.
+	Reason    OptString      `json:"reason"`
+	Disabled  OptBool        `json:"disabled"`
+	Context   int64          `json:"context"`
+	MaxOutput int64          `json:"maxOutput"`
+	Tools     bool           `json:"tools"`
+	Input     []string       `json:"input"`
+	Reasoning bool           `json:"reasoning"`
+	Variants  []ModelVariant `json:"variants"`
+}
+
+// GetID returns the value of ID.
+func (s *ProviderModel) GetID() string {
+	return s.ID
+}
+
+// GetName returns the value of Name.
+func (s *ProviderModel) GetName() OptString {
+	return s.Name
+}
+
+// GetSource returns the value of Source.
+func (s *ProviderModel) GetSource() ProviderModelSource {
+	return s.Source
+}
+
+// GetConfigured returns the value of Configured.
+func (s *ProviderModel) GetConfigured() bool {
+	return s.Configured
+}
+
+// GetAvailable returns the value of Available.
+func (s *ProviderModel) GetAvailable() bool {
+	return s.Available
+}
+
+// GetReason returns the value of Reason.
+func (s *ProviderModel) GetReason() OptString {
+	return s.Reason
+}
+
+// GetDisabled returns the value of Disabled.
+func (s *ProviderModel) GetDisabled() OptBool {
+	return s.Disabled
+}
+
+// GetContext returns the value of Context.
+func (s *ProviderModel) GetContext() int64 {
+	return s.Context
+}
+
+// GetMaxOutput returns the value of MaxOutput.
+func (s *ProviderModel) GetMaxOutput() int64 {
+	return s.MaxOutput
+}
+
+// GetTools returns the value of Tools.
+func (s *ProviderModel) GetTools() bool {
+	return s.Tools
+}
+
+// GetInput returns the value of Input.
+func (s *ProviderModel) GetInput() []string {
+	return s.Input
+}
+
+// GetReasoning returns the value of Reasoning.
+func (s *ProviderModel) GetReasoning() bool {
+	return s.Reasoning
+}
+
+// GetVariants returns the value of Variants.
+func (s *ProviderModel) GetVariants() []ModelVariant {
+	return s.Variants
+}
+
+// SetID sets the value of ID.
+func (s *ProviderModel) SetID(val string) {
+	s.ID = val
+}
+
+// SetName sets the value of Name.
+func (s *ProviderModel) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetSource sets the value of Source.
+func (s *ProviderModel) SetSource(val ProviderModelSource) {
+	s.Source = val
+}
+
+// SetConfigured sets the value of Configured.
+func (s *ProviderModel) SetConfigured(val bool) {
+	s.Configured = val
+}
+
+// SetAvailable sets the value of Available.
+func (s *ProviderModel) SetAvailable(val bool) {
+	s.Available = val
+}
+
+// SetReason sets the value of Reason.
+func (s *ProviderModel) SetReason(val OptString) {
+	s.Reason = val
+}
+
+// SetDisabled sets the value of Disabled.
+func (s *ProviderModel) SetDisabled(val OptBool) {
+	s.Disabled = val
+}
+
+// SetContext sets the value of Context.
+func (s *ProviderModel) SetContext(val int64) {
+	s.Context = val
+}
+
+// SetMaxOutput sets the value of MaxOutput.
+func (s *ProviderModel) SetMaxOutput(val int64) {
+	s.MaxOutput = val
+}
+
+// SetTools sets the value of Tools.
+func (s *ProviderModel) SetTools(val bool) {
+	s.Tools = val
+}
+
+// SetInput sets the value of Input.
+func (s *ProviderModel) SetInput(val []string) {
+	s.Input = val
+}
+
+// SetReasoning sets the value of Reasoning.
+func (s *ProviderModel) SetReasoning(val bool) {
+	s.Reasoning = val
+}
+
+// SetVariants sets the value of Variants.
+func (s *ProviderModel) SetVariants(val []ModelVariant) {
+	s.Variants = val
+}
+
+// Ref: #/components/schemas/ProviderModelFields
+type ProviderModelFields struct {
+	Context   int64          `json:"context"`
+	MaxOutput int64          `json:"maxOutput"`
+	Tools     bool           `json:"tools"`
+	Input     []string       `json:"input"`
+	Reasoning bool           `json:"reasoning"`
+	Variants  []ModelVariant `json:"variants"`
+}
+
+// GetContext returns the value of Context.
+func (s *ProviderModelFields) GetContext() int64 {
+	return s.Context
+}
+
+// GetMaxOutput returns the value of MaxOutput.
+func (s *ProviderModelFields) GetMaxOutput() int64 {
+	return s.MaxOutput
+}
+
+// GetTools returns the value of Tools.
+func (s *ProviderModelFields) GetTools() bool {
+	return s.Tools
+}
+
+// GetInput returns the value of Input.
+func (s *ProviderModelFields) GetInput() []string {
+	return s.Input
+}
+
+// GetReasoning returns the value of Reasoning.
+func (s *ProviderModelFields) GetReasoning() bool {
+	return s.Reasoning
+}
+
+// GetVariants returns the value of Variants.
+func (s *ProviderModelFields) GetVariants() []ModelVariant {
+	return s.Variants
+}
+
+// SetContext sets the value of Context.
+func (s *ProviderModelFields) SetContext(val int64) {
+	s.Context = val
+}
+
+// SetMaxOutput sets the value of MaxOutput.
+func (s *ProviderModelFields) SetMaxOutput(val int64) {
+	s.MaxOutput = val
+}
+
+// SetTools sets the value of Tools.
+func (s *ProviderModelFields) SetTools(val bool) {
+	s.Tools = val
+}
+
+// SetInput sets the value of Input.
+func (s *ProviderModelFields) SetInput(val []string) {
+	s.Input = val
+}
+
+// SetReasoning sets the value of Reasoning.
+func (s *ProviderModelFields) SetReasoning(val bool) {
+	s.Reasoning = val
+}
+
+// SetVariants sets the value of Variants.
+func (s *ProviderModelFields) SetVariants(val []ModelVariant) {
+	s.Variants = val
+}
+
+// Ref: #/components/schemas/ProviderModelList
+type ProviderModelList struct {
+	ProviderID string `json:"providerID"`
+	// The config revision the model editor writes against.
+	Revision    string            `json:"revision"`
+	Models      []ProviderModel   `json:"models"`
+	Diagnostics []ModelDiagnostic `json:"diagnostics"`
+}
+
+// GetProviderID returns the value of ProviderID.
+func (s *ProviderModelList) GetProviderID() string {
+	return s.ProviderID
+}
+
+// GetRevision returns the value of Revision.
+func (s *ProviderModelList) GetRevision() string {
+	return s.Revision
+}
+
+// GetModels returns the value of Models.
+func (s *ProviderModelList) GetModels() []ProviderModel {
+	return s.Models
+}
+
+// GetDiagnostics returns the value of Diagnostics.
+func (s *ProviderModelList) GetDiagnostics() []ModelDiagnostic {
+	return s.Diagnostics
+}
+
+// SetProviderID sets the value of ProviderID.
+func (s *ProviderModelList) SetProviderID(val string) {
+	s.ProviderID = val
+}
+
+// SetRevision sets the value of Revision.
+func (s *ProviderModelList) SetRevision(val string) {
+	s.Revision = val
+}
+
+// SetModels sets the value of Models.
+func (s *ProviderModelList) SetModels(val []ProviderModel) {
+	s.Models = val
+}
+
+// SetDiagnostics sets the value of Diagnostics.
+func (s *ProviderModelList) SetDiagnostics(val []ModelDiagnostic) {
+	s.Diagnostics = val
+}
+
+type ProviderModelSource string
+
+const (
+	ProviderModelSourceCatalog   ProviderModelSource = "catalog"
+	ProviderModelSourceConfig    ProviderModelSource = "config"
+	ProviderModelSourceDiscovery ProviderModelSource = "discovery"
+)
+
+// AllValues returns all ProviderModelSource values.
+func (ProviderModelSource) AllValues() []ProviderModelSource {
+	return []ProviderModelSource{
+		ProviderModelSourceCatalog,
+		ProviderModelSourceConfig,
+		ProviderModelSourceDiscovery,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProviderModelSource) MarshalText() ([]byte, error) {
+	switch s {
+	case ProviderModelSourceCatalog:
+		return []byte(s), nil
+	case ProviderModelSourceConfig:
+		return []byte(s), nil
+	case ProviderModelSourceDiscovery:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProviderModelSource) UnmarshalText(data []byte) error {
+	switch ProviderModelSource(data) {
+	case ProviderModelSourceCatalog:
+		*s = ProviderModelSourceCatalog
+		return nil
+	case ProviderModelSourceConfig:
+		*s = ProviderModelSourceConfig
+		return nil
+	case ProviderModelSourceDiscovery:
+		*s = ProviderModelSourceDiscovery
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ProviderModelWrite
+type ProviderModelWrite struct {
+	// The revision the editor read before the write.
+	BaseRevision string `json:"baseRevision"`
+	// The model ID; it may contain `/` and is not a URL path segment.
+	ModelID string              `json:"modelID"`
+	Model   ProviderModelFields `json:"model"`
+}
+
+// GetBaseRevision returns the value of BaseRevision.
+func (s *ProviderModelWrite) GetBaseRevision() string {
+	return s.BaseRevision
+}
+
+// GetModelID returns the value of ModelID.
+func (s *ProviderModelWrite) GetModelID() string {
+	return s.ModelID
+}
+
+// GetModel returns the value of Model.
+func (s *ProviderModelWrite) GetModel() ProviderModelFields {
+	return s.Model
+}
+
+// SetBaseRevision sets the value of BaseRevision.
+func (s *ProviderModelWrite) SetBaseRevision(val string) {
+	s.BaseRevision = val
+}
+
+// SetModelID sets the value of ModelID.
+func (s *ProviderModelWrite) SetModelID(val string) {
+	s.ModelID = val
+}
+
+// SetModel sets the value of Model.
+func (s *ProviderModelWrite) SetModel(val ProviderModelFields) {
+	s.Model = val
+}
+
 // Ref: #/components/schemas/ProviderSummary
 type ProviderSummary struct {
 	// The provider ID used in a `provider/model` reference.
@@ -9379,8 +10075,11 @@ type ProviderSummary struct {
 	// A supported, enabled provider with a base URL and a resolved credential or explicit no-auth.
 	Available bool `json:"available"`
 	// Why the provider is unavailable; absent when available.
-	Reason OptString    `json:"reason"`
-	Auth   ProviderAuth `json:"auth"`
+	Reason OptString `json:"reason"`
+	// Where the provider entry comes from. Catalog providers have no user configuration unless a
+	// credential makes them available.
+	Source OptProviderSummarySource `json:"source"`
+	Auth   ProviderAuth             `json:"auth"`
 }
 
 // GetID returns the value of ID.
@@ -9411,6 +10110,11 @@ func (s *ProviderSummary) GetAvailable() bool {
 // GetReason returns the value of Reason.
 func (s *ProviderSummary) GetReason() OptString {
 	return s.Reason
+}
+
+// GetSource returns the value of Source.
+func (s *ProviderSummary) GetSource() OptProviderSummarySource {
+	return s.Source
 }
 
 // GetAuth returns the value of Auth.
@@ -9448,9 +10152,64 @@ func (s *ProviderSummary) SetReason(val OptString) {
 	s.Reason = val
 }
 
+// SetSource sets the value of Source.
+func (s *ProviderSummary) SetSource(val OptProviderSummarySource) {
+	s.Source = val
+}
+
 // SetAuth sets the value of Auth.
 func (s *ProviderSummary) SetAuth(val ProviderAuth) {
 	s.Auth = val
+}
+
+// Where the provider entry comes from. Catalog providers have no user configuration unless a
+// credential makes them available.
+type ProviderSummarySource string
+
+const (
+	ProviderSummarySourceConfigured ProviderSummarySource = "configured"
+	ProviderSummarySourceCatalog    ProviderSummarySource = "catalog"
+	ProviderSummarySourceProject    ProviderSummarySource = "project"
+)
+
+// AllValues returns all ProviderSummarySource values.
+func (ProviderSummarySource) AllValues() []ProviderSummarySource {
+	return []ProviderSummarySource{
+		ProviderSummarySourceConfigured,
+		ProviderSummarySourceCatalog,
+		ProviderSummarySourceProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProviderSummarySource) MarshalText() ([]byte, error) {
+	switch s {
+	case ProviderSummarySourceConfigured:
+		return []byte(s), nil
+	case ProviderSummarySourceCatalog:
+		return []byte(s), nil
+	case ProviderSummarySourceProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProviderSummarySource) UnmarshalText(data []byte) error {
+	switch ProviderSummarySource(data) {
+	case ProviderSummarySourceConfigured:
+		*s = ProviderSummarySourceConfigured
+		return nil
+	case ProviderSummarySourceCatalog:
+		*s = ProviderSummarySourceCatalog
+		return nil
+	case ProviderSummarySourceProject:
+		*s = ProviderSummarySourceProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/ProviderWrite
@@ -9926,6 +10685,47 @@ func (s *QuestionReplyRequestAdditional) init() QuestionReplyRequestAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/RemoteModel
+type RemoteModel struct {
+	ID   string    `json:"id"`
+	Name OptString `json:"name"`
+}
+
+// GetID returns the value of ID.
+func (s *RemoteModel) GetID() string {
+	return s.ID
+}
+
+// GetName returns the value of Name.
+func (s *RemoteModel) GetName() OptString {
+	return s.Name
+}
+
+// SetID sets the value of ID.
+func (s *RemoteModel) SetID(val string) {
+	s.ID = val
+}
+
+// SetName sets the value of Name.
+func (s *RemoteModel) SetName(val OptString) {
+	s.Name = val
+}
+
+// Ref: #/components/schemas/RemoteModelList
+type RemoteModelList struct {
+	Models []RemoteModel `json:"models"`
+}
+
+// GetModels returns the value of Models.
+func (s *RemoteModelList) GetModels() []RemoteModel {
+	return s.Models
+}
+
+// SetModels sets the value of Models.
+func (s *RemoteModelList) SetModels(val []RemoteModel) {
+	s.Models = val
 }
 
 // ResizePTYNoContent is response for ResizePTY operation.

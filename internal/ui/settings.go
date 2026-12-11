@@ -11,6 +11,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/version"
 )
 
@@ -102,8 +103,8 @@ func (d *Desktop) submitAddServer() {
 func newSettingsWindow(d *Desktop) *mygo.Window {
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:   "Artemis Settings",
-		Width:   760,
-		Height:  560,
+		Width:   840,
+		Height:  600,
 		Content: ui.View(d.settingsView),
 	})
 	win.OnClosed(func() {
@@ -132,18 +133,17 @@ func (d *Desktop) settingsView(c *ui.Context) {
 	c.SetTheme(d.themeFor(c))
 	t := c.Theme()
 	ui.Row(c).Fill().Background(t.Background).Children(func() {
-		ui.Column(c.Key("settings-nav")).Width(200).FillHeight().Padding(12, 12).Gap(4).
+		ui.Column(c.Key("settings-nav")).Width(clientui.SettingsNavWidth).FillHeight().
+			Padding(clientui.SettingsPageInset).Gap(clientui.Space4).
 			Role(ui.RoleList).Label(msg(c, "settings.title", nil)).
 			BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
 			ui.Text(c, msg(c, "settings.title", nil)).Bold()
 			for i, category := range settingsCategories {
 				i, category := i, category
-				button := ui.Button(c, msg(c, settingsCategoryKey(category), nil)).Justify(ui.Start).
-					Role(ui.RoleTab)
-				if d.settingsNav == i {
-					button.Background(t.SurfacePressed)
-				}
-				if button.Clicked() {
+				row := clientui.QuietRow(c, "settings-nav-"+category, d.settingsNav == i, func() {
+					ui.Text(c, msg(c, settingsCategoryKey(category), nil)).Grow(1).SingleLine()
+				}).Height(32).Role(ui.RoleTab)
+				if row.Clicked() {
 					d.settingsNav = i
 					// A page re-entry refetches its data: the marks go off,
 					// so the next build starts the workers again. A failed
@@ -153,9 +153,15 @@ func (d *Desktop) settingsView(c *ui.Context) {
 				}
 			}
 		})
-		ui.Column(c).Grow(1).Padding(16, 20).Gap(10).Justify(ui.Start).Children(func() {
+		ui.Column(c).Grow(1).FillHeight().
+			Padding(clientui.SettingsPageInset).Gap(clientui.Space12).
+			Justify(ui.Start).Children(func() {
+			if d.settingsNav == settingsPage("providers") {
+				d.providersPage(c)
+				return
+			}
 			ui.Scroll(c).Grow(1).Children(func() {
-				ui.Column(c).Gap(10).Justify(ui.Start).Children(func() {
+				ui.Column(c).Gap(12).Justify(ui.Start).Children(func() {
 					switch d.settingsNav {
 					case 0:
 						d.generalSettings(c)
@@ -165,8 +171,6 @@ func (d *Desktop) settingsView(c *ui.Context) {
 						d.serversSettings(c)
 					case 3:
 						d.workspacesSettings(c)
-					case 4:
-						d.providersSettings(c)
 					case 5:
 						d.readonlySettings(c, readonlyAgents)
 					case 6:
@@ -185,6 +189,7 @@ func (d *Desktop) settingsView(c *ui.Context) {
 				})
 			})
 		})
+		d.providerDialogs(c)
 	})
 }
 
@@ -322,7 +327,7 @@ func (d *Desktop) notificationsSettings(c *ui.Context) {
 	if *on != enabled {
 		d.setNotifications(*on)
 	}
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, msg(c, "settings.notifications.enable", nil))
 	})
 	settingsNote(c, "settings.notifications.clickonly", nil)

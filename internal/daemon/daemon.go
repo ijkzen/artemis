@@ -375,13 +375,14 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			}
 			return configManager.Resolve(workspace.Root), nil
 		},
-		Credentials:      credentials,
-		Getenv:           os.Getenv,
-		Logger:           logger,
-		CatalogEnv:       catalogEnvFunc(catalogService),
-		CatalogProvider:  catalogProviderFunc(catalogService),
-		CatalogProviders: catalogProvidersFunc(catalogService),
-		Model:            catalogModelFunc(catalogService),
+		Credentials:         credentials,
+		Getenv:              os.Getenv,
+		Logger:              logger,
+		CatalogEnv:          catalogEnvFunc(catalogService),
+		CatalogProvider:     catalogProviderFunc(catalogService),
+		CatalogProviders:    catalogProvidersFunc(catalogService),
+		AllCatalogProviders: allCatalogProvidersFunc(catalogService),
+		Model:               catalogModelFunc(catalogService),
 	})
 
 	// Turn contexts resolve instructions, agent profiles, the permitted skill

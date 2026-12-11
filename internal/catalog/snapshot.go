@@ -251,6 +251,9 @@ func normalizeModel(providerID, modelID string, raw rawModel) Model {
 	if raw.ToolCall != nil {
 		model.Tools = *raw.ToolCall
 	}
+	if raw.Reasoning != nil {
+		model.Reasoning = *raw.Reasoning
+	}
 	if len(raw.Modalities.Input) > 0 {
 		model.Input = boundedStrings(raw.Modalities.Input, 16)
 	}
@@ -270,6 +273,9 @@ func normalizeModel(providerID, modelID string, raw rawModel) Model {
 		model.Cost = normalizeCost(raw.Cost)
 	}
 	model.Variants = catalogVariants(raw)
+	if len(model.Variants) > 0 {
+		model.Reasoning = true
+	}
 	return model
 }
 
