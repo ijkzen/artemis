@@ -2963,7 +2963,7 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 								switch method {
 								case "DELETE":
 									r.name = DeleteProviderDocumentOperation
-									r.summary = "Delete one provider or reset a catalog provider"
+									r.summary = "Delete one provider"
 									r.operationID = "deleteProviderDocument"
 									r.operationGroup = ""
 									r.pathPattern = "/api/v1/providers/{id}"

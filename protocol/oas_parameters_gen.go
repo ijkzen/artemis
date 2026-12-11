@@ -5165,8 +5165,6 @@ func decodeListProviderModelsParams(args [1]string, argsEscaped bool, r *http.Re
 type ListProvidersParams struct {
 	// The workspace whose effective providers are read. Absent reads the global config.
 	WorkspaceID OptID `json:",omitempty,omitzero"`
-	// Include every catalog provider, even one with no credential, so the settings search can offer it.
-	IncludeCatalog OptBool `json:",omitempty,omitzero"`
 }
 
 func unpackListProvidersParams(packed middleware.Parameters) (params ListProvidersParams) {
@@ -5177,15 +5175,6 @@ func unpackListProvidersParams(packed middleware.Parameters) (params ListProvide
 		}
 		if v, ok := packed[key]; ok {
 			params.WorkspaceID = v.(OptID)
-		}
-	}
-	{
-		key := middleware.ParameterKey{
-			Name: "includeCatalog",
-			In:   "query",
-		}
-		if v, ok := packed[key]; ok {
-			params.IncludeCatalog = v.(OptBool)
 		}
 	}
 	return params
@@ -5252,52 +5241,6 @@ func decodeListProvidersParams(args [0]string, argsEscaped bool, r *http.Request
 	}(); err != nil {
 		return params, &ogenerrors.DecodeParamError{
 			Name: "workspaceID",
-			In:   "query",
-			Err:  err,
-		}
-	}
-	// Set default value for query: includeCatalog.
-	{
-		val := bool(false)
-		params.IncludeCatalog.SetTo(val)
-	}
-	// Decode query: includeCatalog.
-	if err := func() error {
-		cfg := uri.QueryParameterDecodingConfig{
-			Name:    "includeCatalog",
-			Style:   uri.QueryStyleForm,
-			Explode: true,
-		}
-
-		if err := q.HasParam(cfg); err == nil {
-			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
-				var paramsDotIncludeCatalogVal bool
-				if err := func() error {
-					val, err := d.DecodeValue()
-					if err != nil {
-						return err
-					}
-
-					c, err := conv.ToBool(val)
-					if err != nil {
-						return err
-					}
-
-					paramsDotIncludeCatalogVal = c
-					return nil
-				}(); err != nil {
-					return err
-				}
-				params.IncludeCatalog.SetTo(paramsDotIncludeCatalogVal)
-				return nil
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	}(); err != nil {
-		return params, &ogenerrors.DecodeParamError{
-			Name: "includeCatalog",
 			In:   "query",
 			Err:  err,
 		}

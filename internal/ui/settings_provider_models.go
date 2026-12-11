@@ -213,11 +213,7 @@ func (d *Desktop) providerModelsSection(c *ui.Context, server *clientcore.Server
 			return
 		}
 		if len(models) == 0 {
-			key := "settings.providers.modelsEmpty"
-			if doc.catalog {
-				key = "settings.providers.modelsEmptyCatalog"
-			}
-			ui.Text(c, msg(c, key, nil)).FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, msg(c, "settings.providers.modelsEmpty", nil)).FontSize(12).TextColor(t.TextMuted)
 			return
 		}
 		limit := len(models)
@@ -343,14 +339,10 @@ func modelCapabilityIcons(c *ui.Context, model providerModelRow) {
 
 // modelSourceText localizes a model's source.
 func modelSourceText(c *ui.Context, source string) string {
-	switch source {
-	case "config":
+	if source == "config" {
 		return msg(c, "settings.providers.sourceConfig", nil)
-	case "discovery":
-		return msg(c, "settings.providers.sourceDiscovery", nil)
-	default:
-		return msg(c, "settings.providers.sourceCatalog", nil)
 	}
+	return msg(c, "settings.providers.sourceCatalog", nil)
 }
 
 // extraModalities returns the input modalities the form does not edit.
@@ -1000,7 +992,7 @@ func (d *Desktop) providerDiscardDialog(c *ui.Context, server *clientcore.Server
 	}
 }
 
-// providerConfirmDialog confirms a provider delete or catalog reset.
+// providerConfirmDialog confirms a provider delete.
 func (d *Desktop) providerConfirmDialog(c *ui.Context, server *clientcore.ServerCore) {
 	if !d.providerConfirmOpen || d.providerConfirm == nil {
 		return
@@ -1015,11 +1007,6 @@ func (d *Desktop) providerConfirmDialog(c *ui.Context, server *clientcore.Server
 	title := msg(c, "settings.providers.deleteTitle", map[string]any{"id": confirm.id})
 	body := msg(c, "settings.providers.deleteBody", map[string]any{"id": confirm.id})
 	action := msg(c, "settings.providers.delete", nil)
-	if confirm.reset {
-		title = msg(c, "settings.providers.resetTitle", map[string]any{"id": confirm.id})
-		body = msg(c, "settings.providers.resetBody", map[string]any{"id": confirm.id})
-		action = msg(c, "settings.providers.reset", nil)
-	}
 	modal := ui.Modal(c, &d.providerConfirmOpen, func() {
 		ui.Text(c, title).Bold().FontSize(15)
 		ui.Text(c, body).FontSize(13).TextColor(c.Theme().TextMuted)

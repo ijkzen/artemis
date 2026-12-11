@@ -21,11 +21,7 @@ func (h *Handler) ListProviders(ctx context.Context, params protocol.ListProvide
 	if h.providers == nil {
 		return &protocol.ProviderList{Providers: []protocol.ProviderSummary{}}, nil
 	}
-	list := h.providers.List
-	if params.IncludeCatalog.Or(false) {
-		list = h.providers.ListWithCatalog
-	}
-	views, err := list(ctx, workspaceID)
+	views, err := h.providers.List(ctx, workspaceID)
 	if err != nil {
 		return nil, err
 	}

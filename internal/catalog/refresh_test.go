@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/internal/config"
@@ -84,6 +83,7 @@ func TestRefreshUsesConditionalRequestsAndKeepsLastGood(t *testing.T) {
 		URL:            server.URL,
 		HTTPClient:     server.Client(),
 		DisableRefresh: true,
+		Config:         configuredProvider("openai", "openai-chat", "https://api.openai.com/v1"),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -119,7 +119,10 @@ func TestRefreshUsesConditionalRequestsAndKeepsLastGood(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "catalog", "models-dev.json")); err != nil {
 		t.Fatalf("cache file: %v", err)
 	}
-	restarted, err := catalog.New(catalog.Options{Dir: dir, DisableRefresh: true})
+	restarted, err := catalog.New(catalog.Options{
+		Dir: dir, DisableRefresh: true,
+		Config: configuredProvider("openai", "openai-chat", "https://api.openai.com/v1"),
+	})
 	if err != nil {
 		t.Fatalf("New restarted: %v", err)
 	}
@@ -141,65 +144,6 @@ func TestRefreshUsesConditionalRequestsAndKeepsLastGood(t *testing.T) {
 	}
 	if _, ok := findModel(list.Models, "openai/gpt-5.6"); !ok {
 		t.Error("a failed refresh emptied the last good catalog")
-	}
-}
-
-// TestLocalInventoryMakesTheProviderAvailable proves a discovered inventory
-// is a first-class availability source without a credential.
-func TestLocalInventoryMakesTheProviderAvailable(t *testing.T) {
-	t.Parallel()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/tags":
-			_, _ = w.Write([]byte(`{"models":[{"name":"llama3:latest"}]}`))
-		case "/api/show":
-			_, _ = w.Write([]byte(`{"capabilities":["completion","tools"],"model_info":{"llama.context_length":16384}}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	discovery := catalog.NewDiscovery(catalog.DiscoveryOptions{
-		HTTPClient: server.Client(),
-		Endpoints: map[string]string{
-			catalog.RuntimeOllama:   server.URL,
-			catalog.RuntimeLMStudio: "http://127.0.0.1:1",
-			catalog.RuntimeVLLM:     "http://127.0.0.1:1",
-		},
-		Timeout: 2 * time.Second,
-	})
-	if _, err := discovery.Probe(context.Background()); err == nil {
-		t.Fatal("Probe should report the two dead runtimes")
-	}
-	service, err := catalog.New(catalog.Options{
-		Dir:            t.TempDir(),
-		Discovery:      discovery,
-		DisableRefresh: true,
-		Config: func(context.Context, string) (*config.Resolved, error) {
-			return &config.Resolved{Settings: config.DefaultSettings()}, nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	list, err := service.Models(context.Background(), catalog.ListRequest{})
-	if err != nil {
-		t.Fatalf("Models: %v", err)
-	}
-	model, ok := findModel(list.Models, "ollama/llama3:latest")
-	if !ok {
-		t.Fatalf("models = %+v, want the discovered Ollama model", list.Models)
-	}
-	if !model.Available || !model.Tools {
-		t.Errorf("model = %+v, want available with tools", model)
-	}
-	if model.Context != 16_384 {
-		t.Errorf("context = %d, want the server-reported 16384", model.Context)
-	}
-	if !model.Cost.Known || model.Cost.Input != 0 {
-		t.Errorf("local cost = %+v, want a known zero price", model.Cost)
 	}
 }
 
@@ -300,6 +244,7 @@ func TestRefreshCannotRepinAProviderEndpointOrCredentialSource(t *testing.T) {
 		DisableRefresh: true,
 		Getenv:         func(string) string { return "" },
 		Logger:         slog.New(slog.NewTextHandler(&logs, nil)),
+		Config:         configuredProvider("openai", "openai-chat", "https://api.openai.com/v1"),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -347,6 +292,7 @@ func TestRefreshRejectsAProviderSetOutsideTheTrustAnchor(t *testing.T) {
 		URL:            server.URL,
 		HTTPClient:     server.Client(),
 		DisableRefresh: true,
+		Config:         configuredProvider("anthropic", "anthropic-messages", "https://api.anthropic.com"),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -387,6 +333,7 @@ func TestDiskCacheCannotIntroduceProviders(t *testing.T) {
 		Dir:            dir,
 		DisableRefresh: true,
 		Logger:         slog.New(slog.NewTextHandler(&logs, nil)),
+		Config:         configuredProvider("openai", "openai-chat", "https://api.openai.com/v1"),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

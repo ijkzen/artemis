@@ -289,9 +289,7 @@ func TestShellSettingsAddsAProviderAndModel(t *testing.T) {
 	fake.setRoute("GET", "/api/v1/config", 200, `{"revision":"`+revision+`","scope":"global","sources":[],"diagnostics":[],"values":{},"updated":1}`)
 	fake.setRoute("GET", "/api/v1/providers", 200, `{"providers":[
 		{"id":"gateway","name":"Gateway","protocol":"openai-chat","baseURL":"https://api.example.test/v1",
-		 "available":true,"source":"configured","auth":{"type":"store","configured":true,"source":"store"}},
-		{"id":"openai","name":"OpenAI","protocol":"openai-chat","baseURL":"https://api.example.test/v1",
-		 "available":false,"source":"catalog","auth":{"type":"store","configured":false}}]}`)
+		 "available":true,"source":"configured","auth":{"type":"store","configured":true,"source":"store"}}]}`)
 	fake.setRoute("GET", "/api/v1/providers/gateway", 200, `{"id":"gateway","revision":"`+revision+`",
 		"source":"configured","provider":{"name":"Gateway","protocol":"openai-chat",
 		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)

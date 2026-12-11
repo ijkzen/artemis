@@ -120,8 +120,8 @@ func (e *ModelDefaultError) Error() string {
 }
 
 // GetProvider returns the global configuration's provider declaration for
-// id, and whether one is configured there. Catalog defaults live with the
-// catalog, not here.
+// id, and whether one is configured there. The catalog supplies model
+// metadata only, never a provider declaration.
 func (m *Manager) GetProvider(id string) (Provider, bool) {
 	resolved := m.Global()
 	provider, ok := resolved.Settings.Providers[id]
@@ -145,8 +145,9 @@ func (m *Manager) PutProvider(id string, fields ProviderFields, baseRevision str
 }
 
 // CreateProvider writes a new provider declaration. The ID must not already
-// be configured; the daemon refuses catalog IDs before calling this. The
-// write is the same structured splice the editor's PUT uses.
+// be configured; any other valid ID is the user's to claim, including one the
+// model catalog describes. The write is the same structured splice the
+// editor's PUT uses.
 func (m *Manager) CreateProvider(id string, fields ProviderFields, baseRevision string) (*Resolved, error) {
 	if !providerIDPattern.MatchString(id) {
 		return nil, &InvalidPatchError{Message: "a provider ID must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}
@@ -172,9 +173,8 @@ func (m *Manager) CreateProvider(id string, fields ProviderFields, baseRevision 
 
 // DeleteProvider removes one provider declaration from the highest-precedence
 // global document and re-resolves. A provider with no configured entry
-// changes nothing — that is a catalog provider's reset — but the base
-// revision is still enforced. The provider the default model resolves
-// through is refused.
+// changes nothing, but the base revision is still enforced. The provider the
+// default model resolves through is refused.
 func (m *Manager) DeleteProvider(id, baseRevision string) (*Resolved, error) {
 	if !providerIDPattern.MatchString(id) {
 		return nil, &InvalidPatchError{Message: "a provider ID must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}

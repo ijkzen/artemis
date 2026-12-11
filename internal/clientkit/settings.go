@@ -29,19 +29,9 @@ func (c *Connection) Providers(ctx context.Context) (*protocol.ProviderList, err
 	return &out, nil
 }
 
-// ProvidersIncludingCatalog reads every catalog provider, including ones with
-// no credential, so the settings search can offer the catalog.
-func (c *Connection) ProvidersIncludingCatalog(ctx context.Context) (*protocol.ProviderList, error) {
-	var out protocol.ProviderList
-	if err := c.sendJSON(ctx, http.MethodGet, "/api/v1/providers?includeCatalog=true", nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// ProviderDocument reads one provider for the settings editor: its redacted
-// fields with the revision a write goes against. A catalog provider's
-// defaults serve when no configuration entry exists.
+// ProviderDocument reads one configured provider for the settings editor: its
+// redacted fields with the revision a write goes against. The catalog supplies
+// no document, so an unknown ID is a 404.
 func (c *Connection) ProviderDocument(ctx context.Context, providerID string) (*protocol.ProviderDocument, error) {
 	var out protocol.ProviderDocument
 	path := "/api/v1/providers/" + url.PathEscape(providerID)
@@ -64,8 +54,8 @@ func (c *Connection) PutProviderDocument(ctx context.Context, providerID string,
 	return &out, nil
 }
 
-// DeleteProviderDocument removes one provider's configuration entry — a
-// catalog provider's reset — with the revision the editor read.
+// DeleteProviderDocument removes one provider's configuration entry and its
+// stored credential, with the revision the editor read.
 func (c *Connection) DeleteProviderDocument(ctx context.Context, providerID, baseRevision string) error {
 	query := url.Values{"baseRevision": {baseRevision}}
 	path := "/api/v1/providers/" + url.PathEscape(providerID) + "?" + query.Encode()

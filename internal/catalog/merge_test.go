@@ -32,8 +32,8 @@ func serviceWithConfig(t *testing.T, settings config.Settings, statuses []catalo
 }
 
 // TestConfigMergesOverCatalogAndAvailability proves config wins field by
-// field, config-only entries work, and availability needs protocol,
-// enablement, and a credential, no-auth, or discovery.
+// field, config-only entries work, unconfigured catalog providers never
+// appear, and availability needs protocol, enablement, and a credential.
 func TestConfigMergesOverCatalogAndAvailability(t *testing.T) {
 	t.Parallel()
 
@@ -60,6 +60,14 @@ func TestConfigMergesOverCatalogAndAvailability(t *testing.T) {
 			BaseURL:  "http://127.0.0.1:9999/v1",
 			Models: map[string]any{
 				"custom": map[string]any{"name": "Custom"},
+			},
+		},
+		"missing": {
+			ID:       "missing",
+			Protocol: "openai-chat",
+			BaseURL:  "http://127.0.0.1:9998/v1",
+			Models: map[string]any{
+				"m": map[string]any{"name": "Needs a key"},
 			},
 		},
 	}
@@ -97,34 +105,33 @@ func TestConfigMergesOverCatalogAndAvailability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Models includeUnavailable: %v", err)
 	}
-	anthropic, ok := findModel(all.Models, "anthropic/claude-sonnet-5")
+	if _, ok := findModel(all.Models, "anthropic/claude-sonnet-5"); ok {
+		t.Error("an unconfigured catalog provider leaked into includeUnavailable")
+	}
+	missing, ok := findModel(all.Models, "missing/m")
 	if !ok {
-		t.Fatal("includeUnavailable must list an uncredentialed catalog model")
+		t.Fatal("includeUnavailable must list an uncredentialed configured model")
 	}
-	if anthropic.Available {
-		t.Error("anthropic should be unavailable without a credential")
+	if missing.Available {
+		t.Error("missing should be unavailable without a credential")
 	}
-	if anthropic.Reason != catalog.ReasonNotConfigured {
-		t.Errorf("reason = %q, want %q", anthropic.Reason, catalog.ReasonNotConfigured)
+	if missing.Reason != catalog.ReasonNotConfigured {
+		t.Errorf("reason = %q, want %q", missing.Reason, catalog.ReasonNotConfigured)
 	}
 }
 
-// TestConfigAvailabilityFromCatalogEnvironment proves a catalog provider env
-// credential makes an otherwise unconfigured provider available.
-func TestConfigAvailabilityFromCatalogEnvironment(t *testing.T) {
+// TestCatalogEnvironmentAloneAddsNoProvider proves an environment credential
+// does not create a provider: only a config entry makes the provider exist.
+func TestCatalogEnvironmentAloneAddsNoProvider(t *testing.T) {
 	t.Parallel()
 
 	service := serviceWithConfig(t, config.DefaultSettings(), nil, map[string]string{"ANTHROPIC_API_KEY": "sk-test"})
-	list, err := service.Models(context.Background(), catalog.ListRequest{})
+	list, err := service.Models(context.Background(), catalog.ListRequest{IncludeUnavailable: true})
 	if err != nil {
 		t.Fatalf("Models: %v", err)
 	}
-	model, ok := findModel(list.Models, "anthropic/claude-sonnet-5")
-	if !ok {
-		t.Fatal("ANTHROPIC_API_KEY should make the catalog provider available")
-	}
-	if !model.Available {
-		t.Errorf("model is unavailable: %s", model.Reason)
+	if len(list.Models) != 0 {
+		t.Fatalf("an env credential added a provider: %+v", list.Models)
 	}
 }
 
@@ -339,21 +346,27 @@ func TestFitOutputBudget(t *testing.T) {
 // Ensure the protocol constants compile against the map used by tests.
 var _ = provider.ProtocolOpenAIChat
 
-// TestStoredCredentialMakesACatalogProviderAvailable proves a credential
-// written to the store, without a config provider, is an availability source.
-func TestStoredCredentialMakesACatalogProviderAvailable(t *testing.T) {
+// TestCatalogAddsNoProviderOfItsOwn proves the catalog only describes models
+// for providers the user declared: a provider without a config entry is absent
+// from the inventory even when a credential is stored, and declaring it makes
+// the catalog's models appear with the registry's availability.
+func TestCatalogAddsNoProviderOfItsOwn(t *testing.T) {
 	t.Parallel()
 
+	providers := map[string]config.Provider{}
 	service, err := catalog.New(catalog.Options{
 		Dir:            t.TempDir(),
 		DisableRefresh: true,
 		Getenv:         func(string) string { return "" },
 		Config: func(context.Context, string) (*config.Resolved, error) {
-			return &config.Resolved{Settings: config.DefaultSettings()}, nil
+			return &config.Resolved{Settings: config.Settings{Providers: providers}}, nil
 		},
-		Credentialed: func() []string { return []string{"anthropic"} },
-		Credential: func(_ context.Context, providerID string) (bool, error) {
-			return providerID == "anthropic", nil
+		Providers: func(context.Context, string) ([]catalog.Status, error) {
+			out := make([]catalog.Status, 0, len(providers))
+			for id := range providers {
+				out = append(out, catalog.Status{ID: id, Available: true})
+			}
+			return out, nil
 		},
 	})
 	if err != nil {
@@ -363,27 +376,37 @@ func TestStoredCredentialMakesACatalogProviderAvailable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Models: %v", err)
 	}
+	if len(list.Models) != 0 {
+		t.Fatalf("the catalog added providers without configuration: %+v", list.Models)
+	}
+	if has, err := service.HasSources(context.Background(), ""); err != nil || has {
+		t.Errorf("HasSources = %v (%v), want false without a configured provider", has, err)
+	}
+	ref, _ := catalog.ParseReference("anthropic/claude-sonnet-5")
+	if _, _, err := service.Lookup(context.Background(), "", ref); err == nil {
+		t.Error("an unconfigured provider's model resolved")
+	}
+	if _, err := service.Resolve(context.Background(), catalog.ResolveRequest{
+		ConfigDefault: "anthropic/claude-sonnet-5",
+	}); err == nil {
+		t.Error("an unconfigured provider served the default model")
+	}
+
+	// The user declares the provider: its catalog models appear, available
+	// through the registry's status.
+	providers["anthropic"] = config.Provider{
+		ID: "anthropic", Protocol: "anthropic-messages", BaseURL: "https://api.anthropic.com",
+		Auth: config.Auth{Type: config.AuthStore},
+	}
+	list, err = service.Models(context.Background(), catalog.ListRequest{})
+	if err != nil {
+		t.Fatalf("Models after the provider was added: %v", err)
+	}
 	model, ok := findModel(list.Models, "anthropic/claude-sonnet-5")
 	if !ok {
-		t.Fatal("a stored credential did not make the catalog provider available")
+		t.Fatalf("the configured provider's catalog models did not appear: %+v", list.Models)
 	}
 	if !model.Available {
 		t.Errorf("model is unavailable: %s", model.Reason)
-	}
-	if has, err := service.HasSources(context.Background(), ""); err != nil || !has {
-		t.Errorf("HasSources = %v (%v), want true from the stored credential", has, err)
-	}
-	selection, err := service.Resolve(context.Background(), catalog.ResolveRequest{
-		ConfigDefault: "anthropic/claude-sonnet-5",
-	})
-	if err != nil {
-		t.Fatalf("Resolve with a stored credential: %v", err)
-	}
-	if selection.Reference.String() != "anthropic/claude-sonnet-5" {
-		t.Errorf("selection = %q", selection.Reference.String())
-	}
-	ref, _ := catalog.ParseReference("anthropic/claude-sonnet-5")
-	if _, _, err := service.Lookup(context.Background(), "", ref); err != nil {
-		t.Errorf("Lookup with a stored credential: %v", err)
 	}
 }

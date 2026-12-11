@@ -5,38 +5,11 @@ import (
 
 	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/internal/config"
-	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/provider/registry"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
 )
-
-// credentialedProviders lists provider IDs with a stored credential.
-func credentialedProviders(store *credential.Store) func() []string {
-	if store == nil {
-		return nil
-	}
-	return func() []string { return store.Known(credential.ScopeProviders) }
-}
-
-// hasStoredCredential checks one provider's stored credential on demand.
-func hasStoredCredential(store *credential.Store) func(ctx context.Context, providerID string) (bool, error) {
-	if store == nil {
-		return nil
-	}
-	return func(ctx context.Context, providerID string) (bool, error) {
-		key, err := credential.NewKey(string(credential.ScopeProviders), providerID)
-		if err != nil {
-			return false, nil
-		}
-		value, err := store.Get(ctx, key)
-		if err != nil {
-			return false, nil
-		}
-		return !value.IsZero(), nil
-	}
-}
 
 // catalogStatuses converts the registry's redacted provider views into the
 // catalog's availability input.
@@ -55,62 +28,13 @@ func catalogStatuses(views []registry.ProviderView) []catalog.Status {
 	return out
 }
 
-// catalogEnvFunc exposes a catalog provider's environment names to credential
+// catalogEnvFunc exposes a catalog entry's environment names to credential
 // resolution, or nil when no catalog is configured.
 func catalogEnvFunc(service *catalog.Service) func(string) []string {
 	if service == nil {
 		return nil
 	}
 	return service.ProviderEnv
-}
-
-// catalogProviderFunc exposes unconfigured catalog providers.
-func catalogProviderFunc(service *catalog.Service) func(string) (registry.CatalogProvider, bool) {
-	if service == nil {
-		return nil
-	}
-	return func(providerID string) (registry.CatalogProvider, bool) {
-		defaults, ok := service.ProviderDefaults(providerID)
-		if !ok {
-			return registry.CatalogProvider{}, false
-		}
-		return registry.CatalogProvider{
-			ID: defaults.ID, Name: defaults.Name, Protocol: defaults.Protocol,
-			BaseURL: defaults.BaseURL, Env: defaults.Env, NoAuth: defaults.NoAuth,
-		}, true
-	}
-}
-
-// catalogProvidersFunc lists the catalog providers usable without config.
-func catalogProvidersFunc(service *catalog.Service) func() []registry.CatalogProvider {
-	if service == nil {
-		return nil
-	}
-	return func() []registry.CatalogProvider {
-		return toRegistryCatalogProviders(service.CatalogProviders())
-	}
-}
-
-// allCatalogProvidersFunc lists every catalog provider, including ones with
-// no credential, for the settings search.
-func allCatalogProvidersFunc(service *catalog.Service) func() []registry.CatalogProvider {
-	if service == nil {
-		return nil
-	}
-	return func() []registry.CatalogProvider {
-		return toRegistryCatalogProviders(service.AllProviderDefaults())
-	}
-}
-
-func toRegistryCatalogProviders(defaults []catalog.ProviderDefaults) []registry.CatalogProvider {
-	out := make([]registry.CatalogProvider, 0, len(defaults))
-	for _, item := range defaults {
-		out = append(out, registry.CatalogProvider{
-			ID: item.ID, Name: item.Name, Protocol: item.Protocol,
-			BaseURL: item.BaseURL, Env: item.Env, NoAuth: item.NoAuth,
-		})
-	}
-	return out
 }
 
 // catalogModelFunc resolves a model's protocol override, wire ID, and variant

@@ -1,0 +1,11 @@
+# Providers come only from user configuration
+
+**Status:** accepted (2026-12-12). Owner decision: the built-in provider catalog is removed from every user-visible provider surface; only providers the user adds are real.
+
+The models.dev catalog no longer contributes provider entries. A provider exists only when the user declares it: in the global configuration document, in a project document, or through the settings editor. The settings provider list and its search, `GET /providers`, `GET /models`, the composer's model picker, and provider documents all carry configured providers only. The catalog keeps one job — model metadata (names, limits, capabilities, costs, variants, and the pinned endpoint and credential-source mapping from ADR-0009) merged into a configured provider by ID. A local runtime such as Ollama is usable only after the user adds it like any other provider; the local discovery probe and the automatically discovered runtime providers are removed.
+
+A stored credential never summons a provider by itself. Availability still comes from a resolved credential or explicit no-auth, but only for an entry the user configured. Credentials whose provider ID has no configuration entry can never be used, so the server deletes them: at startup as a reconciliation, and together with a provider when it is deleted through the editor. The settings editor's add form accepts any valid provider ID, including one the catalog describes, and the catalog's model metadata then applies to that entry.
+
+## Consequences
+
+A user who previously relied on a credential making a catalog provider appear must add the provider explicitly. The provider list and search no longer offer the catalog, so the settings page shows an empty state until the first provider is added. The list request no longer has the `includeCatalog` parameter, `ProviderDocument` no longer reports a `catalog` source or flag, and the wire model-source enum drops `discovery`. This supersedes the sentence in ADR-0009 listing local discovery as a path for new providers; the catalog-pin rules themselves are unchanged. The startup reconciliation reads every workspace's project configuration before deleting anything and skips the purge when that listing fails, so a live secret is never removed on incomplete information.

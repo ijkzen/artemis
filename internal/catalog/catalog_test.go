@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ijkzen/artemis/internal/catalog"
+	"github.com/ijkzen/artemis/internal/config"
 )
 
 func TestParseReference(t *testing.T) {
@@ -81,6 +82,7 @@ func TestNewServesTheEmbeddedCatalogOffline(t *testing.T) {
 		DisableRefresh: true,
 		Getenv:         func(string) string { return "" },
 		HTTPClient:     &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("network disabled") })},
+		Config:         configuredProvider("anthropic", "anthropic-messages", "https://api.anthropic.com"),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -132,7 +134,10 @@ func TestCorruptCacheFallsBackToTheEmbeddedSnapshot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cacheDir, "models-dev.json"), []byte("{not json"), 0o600); err != nil {
 		t.Fatalf("write corrupt cache: %v", err)
 	}
-	service, err := catalog.New(catalog.Options{Dir: dir, DisableRefresh: true})
+	service, err := catalog.New(catalog.Options{
+		Dir: dir, DisableRefresh: true,
+		Config: configuredProvider("anthropic", "anthropic-messages", "https://api.anthropic.com"),
+	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -145,6 +150,16 @@ func TestCorruptCacheFallsBackToTheEmbeddedSnapshot(t *testing.T) {
 	}
 	if _, ok := findModel(list.Models, "anthropic/claude-sonnet-5"); !ok {
 		t.Error("embedded snapshot was not used after a corrupt cache")
+	}
+}
+
+// configuredProvider declares one stored-credential provider, the way the
+// user adds one. The catalog describes its models; it never invents the entry.
+func configuredProvider(id, protocol, baseURL string) func(context.Context, string) (*config.Resolved, error) {
+	return func(context.Context, string) (*config.Resolved, error) {
+		return &config.Resolved{Settings: config.Settings{Providers: map[string]config.Provider{
+			id: {ID: id, Protocol: protocol, BaseURL: baseURL, Auth: config.Auth{Type: config.AuthStore}},
+		}}}, nil
 	}
 }
 

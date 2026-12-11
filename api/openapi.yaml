@@ -1612,13 +1612,6 @@ paths:
           description: The workspace whose effective providers are read. Absent reads the global config.
           schema:
             $ref: "#/components/schemas/ID"
-        - name: includeCatalog
-          in: query
-          required: false
-          description: Include every catalog provider, even one with no credential, so the settings search can offer it.
-          schema:
-            type: boolean
-            default: false
       responses:
         "200":
           description: The redacted provider summaries.
@@ -1664,12 +1657,12 @@ paths:
       summary: Read one provider for the editor
       description: |
         Returns the redacted provider the settings editor opens: the
-        configured global declaration, or the catalog defaults when no
-        configuration entry exists. The document carries the revision the
-        editor writes against and where the entry came from. Credential
-        values, header values, request overlays, TLS material, and proxies
-        are never returned. Errors: `404 provider_not_found` when the ID
-        names neither a configured nor a catalog provider.
+        configured declaration the user created. The catalog never supplies a
+        document, so an ID without a configuration entry is unknown. The
+        document carries the revision the editor writes against and where the
+        entry came from. Credential values, header values, request overlays,
+        TLS material, and proxies are never returned. Errors:
+        `404 provider_not_found` when the ID names no configured provider.
       responses:
         "200":
           description: The redacted provider document.
@@ -1692,7 +1685,7 @@ paths:
         credentials travel only through the write-only credential endpoint.
         `baseRevision` must be the revision the editor read; a stale one is
         refused. A provider a project document declares is refused, as is a
-        provider whose ID names neither a configured nor a catalog entry.
+        provider whose ID names no configured entry.
         Errors: `400 invalid_body`, `400 provider_invalid`,
         `400 provider_credential`, `409 provider_conflict`,
         `409 provider_managed`, `404 provider_not_found`.
@@ -1713,16 +1706,14 @@ paths:
           $ref: "#/components/responses/Error"
     delete:
       operationId: deleteProviderDocument
-      summary: Delete one provider or reset a catalog provider
+      summary: Delete one provider
       description: |
-        Removes the provider's configuration entry, with the revision the
-        editor read as `baseRevision`. A catalog provider — one whose entry
-        is the catalog defaults — has nothing to remove; the delete is its
-        reset and answers the unchanged revision. The provider the default
-        model reference resolves through is refused. Errors:
+        Removes the provider's configuration entry and its stored credential,
+        with the revision the editor read as `baseRevision`. The provider the
+        default model reference resolves through is refused. Errors:
         `409 provider_conflict`, `409 provider_managed`,
-        `409 provider_default`, `404 provider_not_found` when the ID names
-        neither a configured nor a catalog provider.
+        `409 provider_default`, `404 provider_not_found` when the ID names no
+        configured provider.
       parameters:
         - name: baseRevision
           in: query
@@ -1733,7 +1724,7 @@ paths:
             pattern: "^cfg_[0-9a-f]{32}$"
       responses:
         "204":
-          description: The entry is removed, or the catalog provider's reset changed nothing.
+          description: The entry and its stored credential are removed.
         default:
           $ref: "#/components/responses/Error"
   /api/v1/providers/{id}/models:
@@ -1747,8 +1738,7 @@ paths:
         editor writes against. A model's `configured` flag says a global
         configuration overlay exists; `source` says where the merged entry came
         from. Availability and its reason are reported per model. Errors:
-        `404 provider_not_found` when the ID names neither a configured nor a
-        catalog provider.
+        `404 provider_not_found` when the ID names no configured provider.
       responses:
         "200":
           description: The provider's models and validation findings.
@@ -2481,9 +2471,8 @@ components:
           type: string
           enum:
             - configured
-            - catalog
             - project
-          description: Where the provider entry comes from. Catalog providers have no user configuration unless a credential makes them available.
+          description: Where the provider entry comes from — the user's global configuration or a project document.
         auth:
           $ref: "#/components/schemas/ProviderAuth"
     ProviderAuth:
@@ -2525,12 +2514,8 @@ components:
           type: string
           enum:
             - configured
-            - catalog
             - project
           description: Where the entry comes from.
-        catalog:
-          type: boolean
-          description: The ID names a catalog provider, whose defaults back the entry when no configuration exists.
         provider:
           $ref: "#/components/schemas/ProviderDetail"
     ProviderDetail:
@@ -2637,7 +2622,6 @@ components:
           enum:
             - catalog
             - config
-            - discovery
         configured:
           type: boolean
           description: A global configuration overlay exists for this model.
@@ -2818,7 +2802,6 @@ components:
           enum:
             - catalog
             - config
-            - discovery
         protocol:
           type: string
           description: The effective wire protocol; empty when unsupported.

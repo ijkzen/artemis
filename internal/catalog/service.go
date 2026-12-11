@@ -11,11 +11,8 @@ import (
 	"github.com/ijkzen/artemis/internal/config"
 )
 
-// Default timers from the server-runtime decisions.
-const (
-	DefaultRefreshInterval   = 6 * time.Hour
-	DefaultDiscoveryInterval = 5 * time.Minute
-)
+// DefaultRefreshInterval is the catalog metadata refresh cadence.
+const DefaultRefreshInterval = 6 * time.Hour
 
 // Options configures a Service.
 type Options struct {
@@ -40,31 +37,18 @@ type Options struct {
 	// Providers reports the provider registry's redacted availability without
 	// a credential. Nil treats every provider as unconfigured.
 	Providers func(ctx context.Context, workspaceID string) ([]Status, error)
-	// Credentialed returns provider IDs with a stored credential. Nil skips
-	// that availability source.
-	Credentialed func() []string
-	// Credential checks one provider's stored credential on demand. Nil
-	// disables the per-provider probe used when resolving an explicit model.
-	Credential func(ctx context.Context, providerID string) (bool, error)
-	// Discovery is the local runtime prober. Nil builds one over the three
-	// loopback defaults.
-	Discovery *Discovery
 	// RefreshInterval is the catalog refresh cadence. Zero uses
 	// DefaultRefreshInterval.
 	RefreshInterval time.Duration
-	// DiscoveryInterval is the local discovery cadence. Zero uses
-	// DefaultDiscoveryInterval.
-	DiscoveryInterval time.Duration
-	// DisableRefresh stops the background timers. Explicit Refresh and Probe
-	// calls still run; tests use it to keep a run network-free.
+	// DisableRefresh stops the background timer. Explicit Refresh calls still
+	// run; tests use it to keep a run network-free.
 	DisableRefresh bool
 }
 
 // Service is the merged model catalog.
 type Service struct {
-	opts      Options
-	store     *catalogStore
-	discovery *Discovery
+	opts  Options
+	store *catalogStore
 
 	once   sync.Once
 	ctx    context.Context
@@ -87,38 +71,21 @@ func New(opts Options) (*Service, error) {
 	if opts.RefreshInterval <= 0 {
 		opts.RefreshInterval = DefaultRefreshInterval
 	}
-	if opts.DiscoveryInterval <= 0 {
-		opts.DiscoveryInterval = DefaultDiscoveryInterval
-	}
 	store, err := newCatalogStore(opts)
 	if err != nil {
 		return nil, err
 	}
-	discovery := opts.Discovery
-	if discovery == nil {
-		discovery = NewDiscovery(DiscoveryOptions{
-			Logger: opts.Logger,
-			Now:    opts.Now,
-			Getenv: opts.Getenv,
-		})
-	}
-	return &Service{opts: opts, store: store, discovery: discovery}, nil
+	return &Service{opts: opts, store: store}, nil
 }
 
-// Start launches the refresh and discovery timers. It probes local runtimes
-// immediately, so startup sees an inventory without waiting for the first
-// tick. Start is idempotent.
+// Start launches the refresh timer. Start is idempotent.
 func (s *Service) Start(ctx context.Context) {
 	s.once.Do(func() {
 		s.ctx, s.cancel = context.WithCancel(ctx)
-		s.wg.Add(2)
+		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
 			s.refreshLoop(s.ctx)
-		}()
-		go func() {
-			defer s.wg.Done()
-			s.discoveryLoop(s.ctx)
 		}()
 	})
 }
@@ -140,26 +107,6 @@ func (s *Service) Refresh(ctx context.Context) error {
 	return nil
 }
 
-// Reload re-probes local runtimes after a configuration reload, first
-// applying any configured loopback endpoints. A failure keeps the previous
-// inventory with its diagnostics.
-func (s *Service) Reload(ctx context.Context) (DiscoveryReport, error) {
-	if resolved, err := s.config(ctx, ""); err == nil {
-		s.discovery.SetEndpoints(endpointsFromConfig(resolved.Settings.Providers))
-	}
-	return s.discovery.Probe(ctx)
-}
-
-// Probe runs local discovery once.
-func (s *Service) Probe(ctx context.Context) (DiscoveryReport, error) {
-	return s.discovery.Probe(ctx)
-}
-
-// DiscoveryReport returns the last probe's outcome without probing again.
-func (s *Service) DiscoveryReport() DiscoveryReport {
-	return s.discovery.Report()
-}
-
 func (s *Service) refreshLoop(ctx context.Context) {
 	if s.opts.DisableRefresh {
 		return
@@ -175,29 +122,6 @@ func (s *Service) refreshLoop(ctx context.Context) {
 				s.opts.Logger.Warn("catalog: periodic refresh failed; keeping the last good snapshot", "error", err)
 			}
 			timer.Reset(jitter(s.opts.RefreshInterval))
-		}
-	}
-}
-
-func (s *Service) discoveryLoop(ctx context.Context) {
-	if s.opts.DisableRefresh {
-		return
-	}
-	// Startup probes once, before the first tick, without blocking Start.
-	if _, err := s.Reload(ctx); err != nil && ctx.Err() == nil {
-		s.opts.Logger.Warn("catalog: startup local discovery failed; keeping the last inventory", "error", err)
-	}
-	timer := time.NewTimer(jitter(s.opts.DiscoveryInterval))
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			if _, err := s.Reload(ctx); err != nil && ctx.Err() == nil {
-				s.opts.Logger.Warn("catalog: local discovery failed; keeping the last inventory", "error", err)
-			}
-			timer.Reset(jitter(s.opts.DiscoveryInterval))
 		}
 	}
 }

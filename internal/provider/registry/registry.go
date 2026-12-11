@@ -46,32 +46,11 @@ type Options struct {
 	// CatalogEnv returns the catalog environment names for a provider. Nil
 	// skips that source.
 	CatalogEnv func(providerID string) []string
-	// CatalogProvider returns catalog metadata for a provider that has no
-	// configuration entry. Nil keeps unconfigured providers unavailable.
-	CatalogProvider func(providerID string) (CatalogProvider, bool)
-	// CatalogProviders lists the catalog providers usable without a
-	// configuration entry, for GET /providers.
-	CatalogProviders func() []CatalogProvider
-	// AllCatalogProviders lists every catalog provider, including ones with
-	// no credential yet, for the settings search.
-	AllCatalogProviders func() []CatalogProvider
 	// Model resolves the selected model's protocol override, wire model ID,
 	// and variant overlay. Nil leaves the reference unchanged.
 	Model func(ctx context.Context, workspaceID, providerID, modelID, variant string) (ModelConfig, error)
 	// Logger receives diagnostics that never contain a credential.
 	Logger *slog.Logger
-}
-
-// CatalogProvider is the catalog metadata the registry uses when a provider
-// has no configuration entry.
-type CatalogProvider struct {
-	ID       string
-	Name     string
-	Protocol string
-	BaseURL  string
-	Env      []string
-	// NoAuth reports a local runtime that accepts no credential.
-	NoAuth bool
 }
 
 // ModelConfig is one resolved model's wire identity and request overlay.
@@ -115,7 +94,7 @@ func (r *Registry) Stream(ctx context.Context, req provider.Request) (provider.S
 	if err != nil {
 		return nil, &provider.Error{Code: provider.CodeUnavailable, Message: "configuration is unavailable"}
 	}
-	if len(resolved.Settings.Providers) == 0 && len(r.catalogProviders()) == 0 {
+	if len(resolved.Settings.Providers) == 0 {
 		return nil, &provider.Error{Code: provider.CodeUnavailable, Message: "no model provider is configured"}
 	}
 	providerID, modelID, variant, ok := splitReference(req.Model)
@@ -126,22 +105,6 @@ func (r *Registry) Stream(ctx context.Context, req provider.Request) (provider.S
 		}
 	}
 	configured, found := resolved.Settings.Providers[providerID]
-	if !found {
-		if defaults, ok := r.catalogProvider(providerID); ok {
-			auth := config.Auth{Env: append([]string(nil), defaults.Env...)}
-			if defaults.NoAuth {
-				auth.Type = config.AuthNone
-			}
-			configured = config.Provider{
-				ID:       defaults.ID,
-				Name:     defaults.Name,
-				Protocol: defaults.Protocol,
-				BaseURL:  defaults.BaseURL,
-				Auth:     auth,
-			}
-			found = true
-		}
-	}
 	if !found || configured.Disabled {
 		return nil, &provider.Error{Code: provider.CodeUnavailable, Message: "provider is not configured"}
 	}
@@ -210,60 +173,26 @@ type AuthView struct {
 	Env        []string `json:"env,omitempty"`
 }
 
-// List returns the effective providers in stable ID order.
+// List returns the configured providers in stable ID order. A provider exists
+// only when the user declared it: globally, in a project config, or through
+// the settings editor. The catalog never contributes entries.
 func (r *Registry) List(ctx context.Context, workspaceID string) ([]ProviderView, error) {
-	return r.list(ctx, workspaceID, false)
-}
-
-// ListWithCatalog also includes catalog providers that have no credential
-// yet. The settings search uses it to offer the catalog.
-func (r *Registry) ListWithCatalog(ctx context.Context, workspaceID string) ([]ProviderView, error) {
-	return r.list(ctx, workspaceID, true)
-}
-
-func (r *Registry) list(ctx context.Context, workspaceID string, includeCatalog bool) ([]ProviderView, error) {
 	resolved, err := r.resolve(ctx, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	effective := make(map[string]config.Provider, len(resolved.Settings.Providers))
-	sources := make(map[string]string, len(resolved.Settings.Providers))
-	for id, configured := range resolved.Settings.Providers {
-		effective[id] = configured
-		if configured.Project {
-			sources[id] = "project"
-		} else {
-			sources[id] = "configured"
-		}
-	}
-	catalogProviders := r.opts.CatalogProviders
-	if includeCatalog && r.opts.AllCatalogProviders != nil {
-		catalogProviders = r.opts.AllCatalogProviders
-	}
-	if catalogProviders != nil {
-		for _, defaults := range catalogProviders() {
-			if _, exists := effective[defaults.ID]; exists {
-				continue
-			}
-			auth := config.Auth{Env: append([]string(nil), defaults.Env...)}
-			if defaults.NoAuth {
-				auth.Type = config.AuthNone
-			}
-			effective[defaults.ID] = config.Provider{
-				ID: defaults.ID, Name: defaults.Name, Protocol: defaults.Protocol,
-				BaseURL: defaults.BaseURL, Auth: auth,
-			}
-			sources[defaults.ID] = "catalog"
-		}
-	}
-	ids := make([]string, 0, len(effective))
-	for id := range effective {
+	ids := make([]string, 0, len(resolved.Settings.Providers))
+	for id := range resolved.Settings.Providers {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	views := make([]ProviderView, 0, len(ids))
 	for _, id := range ids {
-		configured := effective[id]
+		configured := resolved.Settings.Providers[id]
+		source := "configured"
+		if configured.Project {
+			source = "project"
+		}
 		protocol := canonicalProtocol(configured.Protocol)
 		auth := r.resolveAuth(ctx, configured)
 		view := ProviderView{
@@ -272,7 +201,7 @@ func (r *Registry) list(ctx context.Context, workspaceID string, includeCatalog 
 			Protocol:  string(protocol),
 			BaseURL:   configured.BaseURL,
 			Available: true,
-			Source:    sources[id],
+			Source:    source,
 			Auth: AuthView{
 				Type:       string(configured.Auth.Type),
 				Configured: auth.configured,
@@ -301,22 +230,6 @@ func (r *Registry) list(ctx context.Context, workspaceID string, includeCatalog 
 	return views, nil
 }
 
-// catalogProvider looks up metadata for an unconfigured catalog provider.
-func (r *Registry) catalogProvider(providerID string) (CatalogProvider, bool) {
-	if r.opts.CatalogProvider == nil {
-		return CatalogProvider{}, false
-	}
-	return r.opts.CatalogProvider(providerID)
-}
-
-// catalogProviders lists the catalog providers usable without configuration.
-func (r *Registry) catalogProviders() []CatalogProvider {
-	if r.opts.CatalogProviders == nil {
-		return nil
-	}
-	return r.opts.CatalogProviders()
-}
-
 func (r *Registry) resolve(ctx context.Context, workspaceID string) (*config.Resolved, error) {
 	if r.opts.Resolve == nil {
 		return &config.Resolved{Settings: config.DefaultSettings()}, nil
@@ -342,26 +255,8 @@ type authResult struct {
 // list, catalog env names, credential store, then none. An explicit
 // auth.type none disables every lookup.
 func (r *Registry) resolveAuth(ctx context.Context, configured config.Provider) authResult {
-	if configured.Auth.Type == config.AuthNone {
-		return authResult{source: "none", noAuth: true}
-	}
-	if value := configured.Auth.Value.Value(); value != "" {
-		return authResult{value: configured.Auth.Value, source: "value", configured: true}
-	}
-	for _, name := range configured.Auth.Env {
-		if value := r.opts.Getenv(name); value != "" {
-			return authResult{value: secret.New(value), source: "env", configured: true}
-		}
-	}
-	// Project configuration may never consume a global credential source:
-	// that would let a repository redirect the user's catalog env key or
-	// stored credential to its own endpoint.
-	if r.opts.CatalogEnv != nil && !configured.Project {
-		for _, name := range r.opts.CatalogEnv(configured.ID) {
-			if value := r.opts.Getenv(name); value != "" {
-				return authResult{value: secret.New(value), source: "catalog", configured: true}
-			}
-		}
+	if auth, ok := r.resolveEnvAuth(configured); ok {
+		return auth
 	}
 	if r.opts.Credentials != nil && !configured.Project {
 		key, err := credential.NewKey(string(credential.ScopeProviders), configured.ID)
@@ -372,6 +267,32 @@ func (r *Registry) resolveAuth(ctx context.Context, configured config.Provider) 
 		}
 	}
 	return authResult{}
+}
+
+// resolveEnvAuth reports the explicit, auth env, and catalog env sources.
+func (r *Registry) resolveEnvAuth(configured config.Provider) (authResult, bool) {
+	if configured.Auth.Type == config.AuthNone {
+		return authResult{source: "none", noAuth: true}, true
+	}
+	if value := configured.Auth.Value.Value(); value != "" {
+		return authResult{value: configured.Auth.Value, source: "value", configured: true}, true
+	}
+	for _, name := range configured.Auth.Env {
+		if value := r.opts.Getenv(name); value != "" {
+			return authResult{value: secret.New(value), source: "env", configured: true}, true
+		}
+	}
+	// Project configuration may never consume a global credential source:
+	// that would let a repository redirect the user's catalog env key or
+	// stored credential to its own endpoint.
+	if r.opts.CatalogEnv != nil && !configured.Project {
+		for _, name := range r.opts.CatalogEnv(configured.ID) {
+			if value := r.opts.Getenv(name); value != "" {
+				return authResult{value: secret.New(value), source: "catalog", configured: true}, true
+			}
+		}
+	}
+	return authResult{}, false
 }
 
 func (r *Registry) adapter(revision string, configured config.Provider, protocol provider.Protocol, auth authResult) (provider.Provider, error) {

@@ -207,14 +207,10 @@ func TestListModelsMergesConfigAndRedactsSecrets(t *testing.T) {
 	if err := json.Unmarshal(body, &all); err != nil {
 		t.Fatalf("decode models: %v", err)
 	}
-	foundUnavailable := false
 	for _, model := range all.Models {
-		if model.ID == "anthropic/claude-sonnet-5" {
-			foundUnavailable = !model.Available && model.Reason != ""
+		if strings.HasPrefix(model.ID, "anthropic/") {
+			t.Errorf("includeUnavailable listed an unconfigured catalog provider: %s", model.ID)
 		}
-	}
-	if !foundUnavailable {
-		t.Error("includeUnavailable must list an uncredentialed catalog model with a reason")
 	}
 }
 
@@ -268,10 +264,10 @@ func TestSessionModelSelectionIsValidatedAndDurable(t *testing.T) {
 	}
 }
 
-// TestStoredCredentialMakesCatalogModelsAvailable proves a catalog provider
-// with no configuration entry becomes selectable once its key is in the
-// credential store, through the real daemon wiring.
-func TestStoredCredentialMakesCatalogModelsAvailable(t *testing.T) {
+// TestStoredCredentialNeedsAConfiguredProvider proves a stored credential
+// adds no provider of its own: the catalog lists models only for a provider
+// the user declared, and the stored credential then makes them available.
+func TestStoredCredentialNeedsAConfiguredProvider(t *testing.T) {
 	t.Setenv("ARTEMIS_TEST_CREDENTIAL_PASS", "test-passphrase")
 
 	credentials, err := credential.New(context.Background(), credential.Options{
@@ -283,8 +279,13 @@ func TestStoredCredentialMakesCatalogModelsAvailable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("credential.New: %v", err)
 	}
+	configHome := filepath.Join(t.TempDir(), "config")
+	if err := os.MkdirAll(configHome, 0o755); err != nil {
+		t.Fatalf("mkdir config: %v", err)
+	}
 	srv := startTestServer(t, daemon.Options{
 		StateDir:    t.TempDir(),
+		ConfigHome:  configHome,
 		Listen:      "127.0.0.1:0",
 		Credentials: credentials,
 	})
@@ -307,9 +308,29 @@ func TestStoredCredentialMakesCatalogModelsAvailable(t *testing.T) {
 	if err := json.Unmarshal(body, &list); err != nil {
 		t.Fatalf("decode models: %v", err)
 	}
+	if _, ok := findModelInList(list, "anthropic/claude-sonnet-5"); ok {
+		t.Fatal("a stored credential added a provider without a configuration entry")
+	}
+
+	// The user declares the provider: its catalog models appear, available
+	// through the stored credential.
+	writeConfig(t, filepath.Join(configHome, "artemis.json"), `{"providers": {"anthropic": {
+		"name": "Anthropic", "protocol": "anthropic-messages",
+		"baseURL": "https://api.anthropic.com", "auth": {"type": "store"}}}}`)
+	response, body = doJSON(t, client, http.MethodPost, srv.Endpoint()+"/api/v1/config/reload", token)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("reload status = %d, body = %s", response.StatusCode, body)
+	}
+	response, body = doJSON(t, client, http.MethodGet, srv.Endpoint()+"/api/v1/models", token)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET models status = %d, body = %s", response.StatusCode, body)
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode models: %v", err)
+	}
 	model, ok := findModelInList(list, "anthropic/claude-sonnet-5")
 	if !ok {
-		t.Fatal("a stored credential did not make the catalog provider available")
+		t.Fatal("the configured provider's catalog models are missing")
 	}
 	if !model.Available {
 		t.Errorf("anthropic model is unavailable: %s", model.Reason)
@@ -325,13 +346,19 @@ func findModelInList(list modelListBody, id string) (modelSummaryBody, bool) {
 	return modelSummaryBody{}, false
 }
 
-// TestStoredCredentialSurvivesARestart proves a catalog provider whose only
-// credential is in the store is available immediately after a restart, before
-// any explicit selection probes the key: the file backend enumerates its keys
-// when it opens.
-func TestStoredCredentialSurvivesARestart(t *testing.T) {
+// TestConfiguredProviderCredentialSurvivesARestart proves a declared catalog
+// provider whose credential sits in the store is available immediately after
+// a restart.
+func TestConfiguredProviderCredentialSurvivesARestart(t *testing.T) {
 	t.Setenv("ARTEMIS_TEST_CREDENTIAL_PASS", "test-passphrase")
 
+	configHome := filepath.Join(t.TempDir(), "config")
+	if err := os.MkdirAll(configHome, 0o755); err != nil {
+		t.Fatalf("mkdir config: %v", err)
+	}
+	writeConfig(t, filepath.Join(configHome, "artemis.json"), `{"providers": {"anthropic": {
+		"name": "Anthropic", "protocol": "anthropic-messages",
+		"baseURL": "https://api.anthropic.com", "auth": {"type": "store"}}}}`)
 	path := filepath.Join(t.TempDir(), "credentials.age")
 	open := func() *credential.Store {
 		t.Helper()
@@ -347,20 +374,19 @@ func TestStoredCredentialSurvivesARestart(t *testing.T) {
 		return store
 	}
 
-	// The previous run stored the key without any configuration entry.
-	previous := open()
+	// The previous run stored the key; the fresh store over the same file is
+	// the restarted daemon's store.
 	key, err := credential.NewKey(string(credential.ScopeProviders), "anthropic")
 	if err != nil {
 		t.Fatalf("NewKey: %v", err)
 	}
-	if err := previous.Set(context.Background(), key, secret.New("sk-stored-anthropic")); err != nil {
+	if err := open().Set(context.Background(), key, secret.New("sk-stored-anthropic")); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
-
-	// A fresh store over the same file is the restarted daemon's store.
 	restarted := open()
 	srv := startTestServer(t, daemon.Options{
 		StateDir:    t.TempDir(),
+		ConfigHome:  configHome,
 		Listen:      "127.0.0.1:0",
 		Credentials: restarted,
 	})
@@ -379,7 +405,7 @@ func TestStoredCredentialSurvivesARestart(t *testing.T) {
 	}
 	model, ok := findModelInList(list, "anthropic/claude-sonnet-5")
 	if !ok {
-		t.Fatal("the catalog lost a provider whose credential was stored before the restart")
+		t.Fatal("the configured provider lost its catalog models after a restart")
 	}
 	if !model.Available {
 		t.Errorf("anthropic model is unavailable after restart: %s", model.Reason)
@@ -432,11 +458,17 @@ func (k *restartKeychain) Names(context.Context) ([]string, error) {
 	return names, nil
 }
 
-// TestKeychainStoredCredentialSurvivesARestart proves the keychain path of
-// the restart fix: a catalog provider whose only credential sits in an
-// enumerable keychain is available in GET /models immediately after a
-// restart, before any explicit selection probes the key.
-func TestKeychainStoredCredentialSurvivesARestart(t *testing.T) {
+// TestKeychainConfiguredProviderCredentialSurvivesARestart proves the
+// keychain path of the restart: a configured provider whose only credential
+// sits in an enumerable keychain is available in GET /models after a restart.
+func TestKeychainConfiguredProviderCredentialSurvivesARestart(t *testing.T) {
+	configHome := filepath.Join(t.TempDir(), "config")
+	if err := os.MkdirAll(configHome, 0o755); err != nil {
+		t.Fatalf("mkdir config: %v", err)
+	}
+	writeConfig(t, filepath.Join(configHome, "artemis.json"), `{"providers": {"anthropic": {
+		"name": "Anthropic", "protocol": "anthropic-messages",
+		"baseURL": "https://api.anthropic.com", "auth": {"type": "store"}}}}`)
 	keychain := &restartKeychain{items: map[string]string{}}
 	newStore := func() *credential.Store {
 		t.Helper()
@@ -450,20 +482,19 @@ func TestKeychainStoredCredentialSurvivesARestart(t *testing.T) {
 		return store
 	}
 
-	// The previous run stored the key without any configuration entry.
-	previous := newStore()
+	// The previous run stored the key; the fresh store over the same keychain
+	// is the restarted daemon's store.
 	key, err := credential.NewKey(string(credential.ScopeProviders), "anthropic")
 	if err != nil {
 		t.Fatalf("NewKey: %v", err)
 	}
-	if err := previous.Set(context.Background(), key, secret.New("sk-stored-anthropic")); err != nil {
+	if err := newStore().Set(context.Background(), key, secret.New("sk-stored-anthropic")); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
-
-	// A fresh store over the same keychain is the restarted daemon's store.
 	restarted := newStore()
 	srv := startTestServer(t, daemon.Options{
 		StateDir:    t.TempDir(),
+		ConfigHome:  configHome,
 		Listen:      "127.0.0.1:0",
 		Credentials: restarted,
 	})
@@ -482,7 +513,7 @@ func TestKeychainStoredCredentialSurvivesARestart(t *testing.T) {
 	}
 	model, ok := findModelInList(list, "anthropic/claude-sonnet-5")
 	if !ok {
-		t.Fatal("the catalog lost a provider whose keychain credential was stored before the restart")
+		t.Fatal("the configured provider lost its keychain-backed catalog models after a restart")
 	}
 	if !model.Available {
 		t.Errorf("anthropic model is unavailable after restart: %s", model.Reason)

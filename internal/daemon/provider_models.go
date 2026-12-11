@@ -12,11 +12,10 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 )
 
-// The provider model editor's endpoints. The model list is the merged catalog
-// filtered to one provider; the write owns the context and output limits,
-// tool support, input modalities, reasoning support, and the reasoning-level
-// variants. A catalog provider's entry is seeded with its catalog defaults
-// when the first overlay is written.
+// The provider model editor's endpoints. The model list is the catalog
+// metadata merged into one configured provider; the write owns the context and
+// output limits, tool support, input modalities, reasoning support, and the
+// reasoning-level variants. The model editor never creates a provider.
 
 // CreateProviderDocument implements POST /api/v1/providers.
 func (h *Handler) CreateProviderDocument(ctx context.Context, req *protocol.ProviderCreate) (*protocol.ProviderDocument, error) {
@@ -28,10 +27,6 @@ func (h *Handler) CreateProviderDocument(ctx context.Context, req *protocol.Prov
 		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
 			"invalid_body", "invalid request body")
 	}
-	if _, known := h.catalogProvider(req.ID); known {
-		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
-			"provider_exists", "the ID names a catalog provider; configure it through its own document")
-	}
 	if req.Provider.Auth.Type == string(config.AuthValue) {
 		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
 			"provider_credential", "a literal credential value is not accepted through the provider editor")
@@ -42,7 +37,7 @@ func (h *Handler) CreateProviderDocument(ctx context.Context, req *protocol.Prov
 	}
 	written, _ := h.config.GetProvider(req.ID)
 	return providerDocumentOf(req.ID, resolved.Revision,
-		protocol.ProviderDocumentSourceConfigured, false, written), nil
+		protocol.ProviderDocumentSourceConfigured, written), nil
 }
 
 // ListProviderModels implements GET /api/v1/providers/{id}/models.
@@ -110,25 +105,11 @@ func (h *Handler) PutProviderModel(ctx context.Context, req *protocol.ProviderMo
 		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
 			"invalid_body", "invalid request body")
 	}
-	var seed *config.ProviderFields
 	if _, ok := h.config.GetProvider(params.ID); !ok {
-		defaults, known := h.catalogProvider(params.ID)
-		if !known {
-			return nil, apierr.New(http.StatusNotFound, apierr.TypeNotFound,
-				"provider_not_found", "provider not found")
-		}
-		fields := config.ProviderFields{
-			Name:     defaults.Name,
-			Protocol: defaults.Protocol,
-			BaseURL:  defaults.BaseURL,
-			Auth:     config.Auth{Env: append([]string(nil), defaults.Env...)},
-		}
-		if defaults.NoAuth {
-			fields.Auth.Type = config.AuthNone
-		}
-		seed = &fields
+		return nil, apierr.New(http.StatusNotFound, apierr.TypeNotFound,
+			"provider_not_found", "provider not found")
 	}
-	if _, err := h.config.PutProviderModel(params.ID, req.ModelID, modelFieldsOf(req.Model), req.BaseRevision, seed); err != nil {
+	if _, err := h.config.PutProviderModel(params.ID, req.ModelID, modelFieldsOf(req.Model), req.BaseRevision); err != nil {
 		return nil, providerEditorError(err)
 	}
 	return h.ListProviderModels(ctx, protocol.ListProviderModelsParams(params))

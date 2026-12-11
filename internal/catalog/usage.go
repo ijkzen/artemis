@@ -53,12 +53,7 @@ func (s *Service) NormalizeUsage(ctx context.Context, workspaceID string, ref Re
 		normalized.Variant = variant.ID
 	}
 	if usage == nil {
-		// A local runtime that reports no usage is known to be free; a remote
-		// model's missing usage leaves the cost unknown rather than zero.
-		if model.Source == SourceDiscovery {
-			zero := FormatCost(0)
-			normalized.CostUSD = &zero
-		}
+		// A missing usage report leaves the cost unknown rather than zero.
 		return normalized
 	}
 	normalized.Source = UsageSourceProvider

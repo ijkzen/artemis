@@ -300,17 +300,6 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 				WorkspaceID: workspaceID,
 				Diagnostics: diagnostics,
 			})
-			// A reload re-probes local runtimes so a new loopback endpoint
-			// applies without a restart.
-			if catalogService != nil {
-				go func() {
-					probeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-					defer cancel()
-					if _, err := catalogService.Reload(probeCtx); err != nil {
-						logger.Warn("daemon: local discovery after config reload", "error", err)
-					}
-				}()
-			}
 		},
 	})
 	defer func() {
@@ -323,9 +312,14 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	// pins.
 	watchExistingWorkspaces(ctx, store, configManager, logger)
 
+	// A provider exists only when the user declared it: a stored provider
+	// credential no configuration names can never be used, so it is removed
+	// before the server serves its first request.
+	purgeOrphanProviderCredentials(ctx, store, configManager, credentials, logger)
+
 	// The model catalog merges the embedded models.dev snapshot with config
-	// and local discovery. It is built before the registry, which asks it for
-	// catalog env names, unconfigured provider defaults, and model variants.
+	// for the providers the user declared. It is built before the registry,
+	// which asks it for catalog env names and model variants.
 	var providers *registry.Registry
 	if catalogService == nil {
 		catalogService, err = catalog.New(catalog.Options{
@@ -352,8 +346,6 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 				}
 				return catalogStatuses(views), nil
 			},
-			Credentialed: credentialedProviders(credentials),
-			Credential:   hasStoredCredential(credentials),
 		})
 		if err != nil {
 			logger.Warn("daemon: model catalog unavailable", "error", err)
@@ -375,14 +367,11 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			}
 			return configManager.Resolve(workspace.Root), nil
 		},
-		Credentials:         credentials,
-		Getenv:              os.Getenv,
-		Logger:              logger,
-		CatalogEnv:          catalogEnvFunc(catalogService),
-		CatalogProvider:     catalogProviderFunc(catalogService),
-		CatalogProviders:    catalogProvidersFunc(catalogService),
-		AllCatalogProviders: allCatalogProvidersFunc(catalogService),
-		Model:               catalogModelFunc(catalogService),
+		Credentials: credentials,
+		Getenv:      os.Getenv,
+		Logger:      logger,
+		CatalogEnv:  catalogEnvFunc(catalogService),
+		Model:       catalogModelFunc(catalogService),
 	})
 
 	// Turn contexts resolve instructions, agent profiles, the permitted skill

@@ -18,10 +18,10 @@ import (
 )
 
 // The Providers & Models page: a ZCode-style split view. The title bar carries
-// the add-provider icon; the left column lists the providers the user has
-// configured or that are already usable, with a search that also reaches the
-// catalog; the right column is the selected provider's detail. Models live in
-// the detail and are edited through a modal.
+// the add-provider icon; the left column lists the providers the user
+// configured, with a search over them; the right column is the selected
+// provider's detail. Models live in the detail and are edited through a modal.
+// The model catalog never contributes a provider entry.
 
 const (
 	providerDialogWidth = 560
@@ -61,7 +61,6 @@ type providerDocState struct {
 	id       string
 	revision string
 	source   string
-	catalog  bool
 	form     *providerForm
 	original providerForm
 }
@@ -90,10 +89,9 @@ type providerDiscard struct {
 	target string
 }
 
-// providerConfirm is a pending delete or reset.
+// providerConfirm is a pending delete.
 type providerConfirm struct {
-	id    string
-	reset bool
+	id string
 }
 
 // refreshProviders fetches the active server's redacted provider list once
@@ -107,7 +105,7 @@ func (d *Desktop) refreshProviders(server *clientcore.ServerCore) {
 	d.providersTried[serverID] = true
 	d.mu.Unlock()
 	go func() {
-		list, err := server.Connection().ProvidersIncludingCatalog(context.Background())
+		list, err := server.Connection().Providers(context.Background())
 		d.onMain(func() {
 			d.mu.Lock()
 			defer d.mu.Unlock()
@@ -213,8 +211,7 @@ func (d *Desktop) providerTitleRow(c *ui.Context, server *clientcore.ServerCore)
 	})
 }
 
-// providerSearchRow filters the list; an empty query shows configured and
-// usable providers, while a query also reaches unconfigured catalog entries.
+// providerSearchRow filters the configured provider list.
 func (d *Desktop) providerSearchRow(c *ui.Context) {
 	ui.Row(c).FillWidth().Gap(clientui.Space8).AlignItems(ui.Center).
 		Padding(0, clientui.Space8).Children(func() {
@@ -247,11 +244,7 @@ func (d *Desktop) providerList(c *ui.Context, server *clientcore.ServerCore) {
 	search := strings.ToLower(strings.TrimSpace(d.providerSearch))
 	visible := make([]providerRow, 0, len(rows))
 	for _, row := range rows {
-		if search != "" {
-			if !strings.Contains(strings.ToLower(row.id+" "+row.name), search) {
-				continue
-			}
-		} else if row.source == "catalog" && !row.available && row.id != open {
+		if search != "" && !strings.Contains(strings.ToLower(row.id+" "+row.name), search) {
 			continue
 		}
 		visible = append(visible, row)
@@ -395,7 +388,6 @@ func (d *Desktop) loadProviderDocument(server *clientcore.ServerCore, id string)
 				id:       doc.ID,
 				revision: doc.Revision,
 				source:   string(doc.Source),
-				catalog:  doc.Catalog.Or(false),
 				form:     form,
 				original: *form,
 			}
@@ -584,16 +576,10 @@ func (d *Desktop) providerDetail(c *ui.Context, server *clientcore.ServerCore) {
 				if readOnly {
 					settingsNote(c, "settings.providers.errManaged", nil)
 				}
-				// A catalog provider with no configuration is opened to set its
-				// credential, so connection comes first; a configured provider is
-				// opened to manage its models.
-				if doc.source == "catalog" {
-					d.providerConnectionForm(c, server, doc, readOnly)
-					d.providerModelsSection(c, server, doc)
-				} else {
-					d.providerModelsSection(c, server, doc)
-					d.providerConnectionForm(c, server, doc, readOnly)
-				}
+				// A configured provider is opened to manage its models, so the
+				// models come before the connection fields.
+				d.providerModelsSection(c, server, doc)
+				d.providerConnectionForm(c, server, doc, readOnly)
 				if !readOnly {
 					d.providerDangerSection(c, doc)
 				}
@@ -654,14 +640,10 @@ func providerProtocolLabel(protocol string) string {
 
 // providerSourceText localizes the document source.
 func providerSourceText(c *ui.Context, source string) string {
-	switch source {
-	case "catalog":
-		return msg(c, "settings.providers.sourceCatalog", nil)
-	case "project":
+	if source == "project" {
 		return msg(c, "settings.providers.sourceProject", nil)
-	default:
-		return msg(c, "settings.providers.sourceConfigured", nil)
 	}
+	return msg(c, "settings.providers.sourceConfigured", nil)
 }
 
 // providerConnectionForm renders the provider fields. The shared field
@@ -757,23 +739,10 @@ func (d *Desktop) providerFooter(c *ui.Context, server *clientcore.ServerCore, d
 	})
 }
 
-// providerDangerSection is the delete or reset area. A catalog provider with
-// no configuration entry has nothing to remove.
+// providerDangerSection is the delete area.
 func (d *Desktop) providerDangerSection(c *ui.Context, doc *providerDocState) {
-	if doc.source == "catalog" {
-		return
-	}
 	clientui.SettingsSection(c, msg(c, "settings.providers.danger", nil), func() {
 		ui.Row(c).Gap(clientui.Space8).Wrap().Children(func() {
-			if doc.catalog {
-				if ui.Button(c, msg(c, "settings.providers.reset", nil)).
-					Height(clientui.ControlHeight).Clicked() {
-					d.mu.Lock()
-					d.providerConfirm = &providerConfirm{id: doc.id, reset: true}
-					d.providerConfirmOpen = true
-					d.mu.Unlock()
-				}
-			}
 			if ui.Button(c, msg(c, "settings.providers.delete", nil)).
 				Height(clientui.ControlHeight).
 				TextColor(c.Theme().Danger).Clicked() {
@@ -787,22 +756,16 @@ func (d *Desktop) providerDangerSection(c *ui.Context, doc *providerDocState) {
 }
 
 // firstSelectableProvider is the first row the current list shows: the first
-// search match, or the first configured or usable provider when the search is
-// empty.
+// search match, or the first provider when the search is empty.
 func (d *Desktop) firstSelectableProvider() (string, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	search := strings.ToLower(strings.TrimSpace(d.providerSearch))
 	for _, row := range d.providers {
-		if search != "" {
-			if strings.Contains(strings.ToLower(row.id+" "+row.name), search) {
-				return row.id, true
-			}
+		if search != "" && !strings.Contains(strings.ToLower(row.id+" "+row.name), search) {
 			continue
 		}
-		if row.source != "catalog" || row.available {
-			return row.id, true
-		}
+		return row.id, true
 	}
 	return "", false
 }
@@ -938,14 +901,6 @@ func (d *Desktop) submitProviderDraft(server *clientcore.ServerCore) {
 		d.providerCreateField = field
 		d.mu.Unlock()
 		return
-	}
-	for _, row := range d.providers {
-		if row.id == form.id && row.source == "catalog" {
-			d.providerCreateErr = msgNow("settings.providers.errCatalogID", nil)
-			d.providerCreateField = "id"
-			d.mu.Unlock()
-			return
-		}
 	}
 	d.providerCreateBusy = true
 	d.providerCreateErr = ""
@@ -1088,8 +1043,7 @@ func (d *Desktop) saveProvider(server *clientcore.ServerCore, doc *providerDocSt
 	}()
 }
 
-// deleteProvider removes the entry or resets a catalog provider, after the
-// confirmation dialog.
+// deleteProvider removes the entry, after the confirmation dialog.
 func (d *Desktop) deleteProvider(server *clientcore.ServerCore, id, baseRevision string) {
 	go func() {
 		err := server.Connection().DeleteProviderDocument(context.Background(), id, baseRevision)

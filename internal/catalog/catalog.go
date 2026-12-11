@@ -1,16 +1,18 @@
-// Package catalog merges the bundled models.dev snapshot, configuration, and
-// local discovery into one model inventory.
+// Package catalog merges the bundled models.dev snapshot with configuration
+// into the model inventory of the providers the user declared.
 //
-// The catalog is metadata, not entitlement: an entry is visible only when its
-// provider is enabled, speaks a supported protocol, and has a credential, an
-// explicit no-auth configuration, or a discovered local inventory. The
-// embedded gzipped snapshot is the offline floor; a validated disk cache
-// replaces it, and a failed refresh keeps the last good snapshot.
+// Provider entries exist only when configured: the catalog contributes model
+// metadata to a configured provider, never a provider of its own, and local
+// runtimes appear only when the user adds one. The catalog is metadata, not
+// entitlement: a model is visible only when its provider is enabled, speaks a
+// supported protocol, and has a credential or an explicit no-auth
+// configuration. The embedded gzipped snapshot is the offline floor; a
+// validated disk cache replaces it, and a failed refresh keeps the last good
+// snapshot.
 package catalog
 
 import (
 	"encoding/json"
-	"errors"
 	"math"
 	"sort"
 	"strconv"
@@ -24,9 +26,8 @@ type Source string
 
 // Model sources.
 const (
-	SourceCatalog   Source = "catalog"
-	SourceConfig    Source = "config"
-	SourceDiscovery Source = "discovery"
+	SourceCatalog Source = "catalog"
+	SourceConfig  Source = "config"
 )
 
 // Availability reasons a provider or model reports. They are stable strings a
@@ -327,12 +328,6 @@ type Selection struct {
 	Model     Model
 	Variant   Variant
 }
-
-// Discovery status errors.
-var (
-	// ErrDiscoveryUnavailable reports a local runtime that did not answer.
-	ErrDiscoveryUnavailable = errors.New("catalog: local discovery failed")
-)
 
 // SortModels orders models newest first, then by reference. It is stable for
 // catalog entries that carry no release date.

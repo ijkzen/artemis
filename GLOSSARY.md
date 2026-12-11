@@ -38,14 +38,13 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Tool definition pin**: The recorded hash of an MCP tool's name, description, and input schema. A change invalidates saved approvals for that tool until the user approves it again. Pins are workspace-scoped and never exported or imported.
 - **MCP server enable**: The recorded decision that lets one project-declared MCP server run, carrying the hash of the command or URL the user was shown. Editing either changes the hash and returns the server to a pending state.
 - **MCP resource**: A named, URI-addressed item an MCP server exposes for reading; Artemis reads one only on an explicit request from the user or the model.
-- **Provider**: An external model service or local model server that Artemis reaches through a configured endpoint and one wire protocol. A provider owns credentials and supplies models.
+- **Provider**: An external model service or local model server that Artemis reaches through a configured endpoint and one wire protocol. A provider exists only when the user configures it (globally, in a project document, or through the settings editor); the model catalog never adds one. A provider owns credentials and supplies models.
 - **Wire protocol**: The request and response format a provider speaks: OpenAI-compatible chat, OpenAI Responses, or Anthropic Messages. A provider has one default protocol; a model may override it.
 - **Model**: A selectable model entry identified by its provider and model ID, carrying capabilities, limits, cost, status, and optional variants.
 - **Model reference**: The durable selection of a provider, a model, and an optional variant, written as `provider/model#variant`.
 - **Variant**: A named overlay of request options on a model, such as reasoning effort, thinking budget, or a provider-specific mode.
-- **Model catalog**: The merged inventory of models from the bundled catalog, project and global configuration, and local discovery. Catalog entries are metadata, not entitlements.
+- **Model catalog**: The merged inventory of models from the bundled models.dev snapshot and project and global configuration. The snapshot contributes model metadata to a configured provider by ID; it never contributes a provider entry. Catalog entries are metadata, not entitlements.
 - **Catalog pin**: The trusted provider endpoint and credential-source mapping first established from the embedded snapshot or user configuration. A runtime catalog refresh may update model metadata but cannot change a catalog pin without explicit user adoption.
-- **Local discovery**: Detection of models served by a local runtime such as Ollama, LM Studio, or vLLM at a configured endpoint.
 - **Provider credential**: The secret material a provider uses to authenticate. Credentials are stored outside the database and never appear in events, exports, or logs.
 - **Credential store**: The OS keychain or a passphrase-encrypted file that holds provider credentials outside the database.
 - **Provider metadata**: Opaque provider-owned data attached to reasoning or tool-call content so a later request can replay it. It is preserved but never interpreted by clients.

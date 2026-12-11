@@ -10,7 +10,7 @@ import (
 // carries only enabled, available models; includeUnavailable adds disabled and
 // uncredentialed entries with their reasons.
 func (s *Service) Models(ctx context.Context, req ListRequest) (List, error) {
-	providers, diagnostics, err := s.merged(ctx, req.WorkspaceID, "")
+	providers, diagnostics, err := s.merged(ctx, req.WorkspaceID)
 	if err != nil {
 		return List{}, err
 	}
@@ -38,7 +38,7 @@ func (s *Service) Models(ctx context.Context, req ListRequest) (List, error) {
 // Lookup returns one merged model and the resolved variant overlay. It fails
 // for a model that is absent or unavailable and for an unknown variant.
 func (s *Service) Lookup(ctx context.Context, workspaceID string, ref Reference) (Model, Variant, error) {
-	providers, _, err := s.merged(ctx, workspaceID, ref.ProviderID)
+	providers, _, err := s.merged(ctx, workspaceID)
 	if err != nil {
 		return Model{}, Variant{}, err
 	}
@@ -78,17 +78,7 @@ func (s *Service) Lookup(ctx context.Context, workspaceID string, ref Reference)
 // falls back silently.
 func (s *Service) Resolve(ctx context.Context, req ResolveRequest) (Selection, error) {
 	candidates := []string{req.Override, req.AgentModel, req.SessionModel, req.ConfigDefault}
-	probe := ""
-	for _, raw := range candidates {
-		if raw == "" {
-			continue
-		}
-		if ref, err := ParseReference(raw); err == nil {
-			probe = ref.ProviderID
-		}
-		break
-	}
-	providers, _, err := s.merged(ctx, req.WorkspaceID, probe)
+	providers, _, err := s.merged(ctx, req.WorkspaceID)
 	if err != nil {
 		return Selection{}, err
 	}

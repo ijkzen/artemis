@@ -13,12 +13,12 @@ import (
 // mergeDiagnosticCode is the code a malformed config model reports.
 const mergeDiagnosticCode = "model_config_invalid"
 
-// merged builds the inventory for one workspace: bundled catalog, then global
-// and project configuration field by field, then local discovery. Config-only
-// providers and models are allowed. Availability is decided last from the
-// protocol, the enabled state, and a credential, explicit no-auth, or a
-// discovered local inventory.
-func (s *Service) merged(ctx context.Context, workspaceID, probeProvider string) (map[string]Provider, []Diagnostic, error) {
+// merged builds the inventory for one workspace: the catalog's model metadata
+// for each configured provider, then global and project configuration field by
+// field. Only a configured provider is an entry — the catalog never adds a
+// provider of its own, and a local runtime appears only when the user declares
+// one. Availability is decided last from the registry's redacted status.
+func (s *Service) merged(ctx context.Context, workspaceID string) (map[string]Provider, []Diagnostic, error) {
 	resolved, err := s.config(ctx, workspaceID)
 	if err != nil {
 		return nil, nil, err
@@ -27,16 +27,16 @@ func (s *Service) merged(ctx context.Context, workspaceID, probeProvider string)
 	if err != nil {
 		return nil, nil, err
 	}
-	providers := cloneProviders(s.store.current().Providers)
-	diagnostics := mergeConfigProviders(providers, resolved.Settings)
-	discovered := map[string]bool{}
-	s.mergeDiscovery(providers, discovered)
-	stored := s.storedProviders()
-	if probeProvider != "" && !stored[probeProvider] && s.opts.Credential != nil {
-		if ok, err := s.opts.Credential(ctx, probeProvider); err == nil && ok {
-			stored[probeProvider] = true
+	// The catalog contributes model metadata to a configured provider, never
+	// a provider entry of its own.
+	catalogProviders := s.store.current().Providers
+	providers := make(map[string]Provider, len(resolved.Settings.Providers))
+	for id := range resolved.Settings.Providers {
+		if entry, ok := catalogProviders[id]; ok {
+			providers[id] = cloneProvider(entry)
 		}
 	}
+	diagnostics := mergeConfigProviders(providers, resolved.Settings)
 
 	ids := make([]string, 0, len(providers))
 	for id := range providers {
@@ -46,7 +46,7 @@ func (s *Service) merged(ctx context.Context, workspaceID, probeProvider string)
 	for _, id := range ids {
 		entry := providers[id]
 		status, hasStatus := statuses[id]
-		available, reason := s.providerAvailability(entry, status, hasStatus, discovered[id], stored[id])
+		available, reason := s.providerAvailability(entry, status, hasStatus)
 		if entry.Protocol == "" && hasStatus {
 			entry.Protocol = canonicalProtocol(status.Protocol)
 		}
@@ -79,22 +79,10 @@ func (s *Service) merged(ctx context.Context, workspaceID, probeProvider string)
 	return providers, diagnostics, nil
 }
 
-// storedProviders returns the provider IDs with a stored credential.
-func (s *Service) storedProviders() map[string]bool {
-	out := map[string]bool{}
-	if s.opts.Credentialed == nil {
-		return out
-	}
-	for _, id := range s.opts.Credentialed() {
-		out[id] = true
-	}
-	return out
-}
-
 // providerAvailability resolves one provider's availability. A registry
-// status wins because it knows the credential source; without one, a local
-// inventory or a catalog env credential makes the provider available.
-func (s *Service) providerAvailability(entry Provider, status Status, hasStatus, discovered, stored bool) (bool, string) {
+// status wins because it knows the credential source; without one, a catalog
+// env credential makes the provider available.
+func (s *Service) providerAvailability(entry Provider, status Status, hasStatus bool) (bool, string) {
 	if entry.Disabled || (hasStatus && status.Disabled) {
 		return false, ReasonDisabled
 	}
@@ -106,9 +94,6 @@ func (s *Service) providerAvailability(entry Provider, status Status, hasStatus,
 			return false, status.Reason
 		}
 		return false, ReasonNotConfigured
-	}
-	if discovered || stored {
-		return true, ""
 	}
 	for _, name := range entry.Env {
 		if s.opts.Getenv(name) != "" {
@@ -428,76 +413,6 @@ func mergeVariants(catalogVariants, configVariants []Variant) []Variant {
 	return out
 }
 
-// mergeDiscovery overlays the local inventory. Server-reported limits and
-// capabilities win over catalog guesses; failures keep the last inventory.
-func (s *Service) mergeDiscovery(providers map[string]Provider, discovered map[string]bool) {
-	inventory := s.discovery.Inventory()
-	for _, entry := range inventory {
-		if len(entry.Models) == 0 {
-			continue
-		}
-		base, ok := providers[entry.ProviderID]
-		if !ok {
-			base = Provider{
-				ID:       entry.ProviderID,
-				Name:     entry.Name,
-				Protocol: provider.ProtocolOpenAIChat,
-				BaseURL:  openAIBaseURL(entry.BaseURL),
-				Source:   SourceDiscovery,
-				Models:   map[string]Model{},
-			}
-		}
-		discovered[entry.ProviderID] = true
-		if entry.Name != "" {
-			base.Name = entry.Name
-		}
-		for _, found := range entry.Models {
-			model, exists := base.Models[found.ID]
-			if !exists {
-				model = Model{
-					Reference:   Reference{ProviderID: entry.ProviderID, ModelID: found.ID},
-					WireID:      found.ID,
-					Name:        found.ID,
-					Status:      "active",
-					Protocol:    provider.ProtocolOpenAIChat,
-					Context:     defaultContext,
-					OutputLimit: defaultOutputLimit,
-					Source:      SourceDiscovery,
-				}
-			}
-			model.Source = SourceDiscovery
-			if found.Name != "" {
-				model.Name = bounded(found.Name)
-			}
-			if found.Context > 0 {
-				model.Context = found.Context
-			}
-			if found.OutputLimit > 0 {
-				model.OutputLimit = found.OutputLimit
-			}
-			model.Tools = found.Tools
-			model.Reasoning = found.Thinking
-			model.Input = []string{"text"}
-			if found.Vision {
-				model.Input = []string{"text", "image"}
-			}
-			model.Output = []string{"text"}
-			model.Protocol = provider.ProtocolOpenAIChat
-			if !model.Cost.Known {
-				model.Cost = Cost{Known: true}
-			}
-			if found.Thinking {
-				model.Variants = mergeVariants(model.Variants, []Variant{{
-					ID:       "thinking",
-					Settings: Settings{ReasoningEffort: "medium"},
-				}})
-			}
-			base.Models[found.ID] = model
-		}
-		providers[entry.ProviderID] = base
-	}
-}
-
 // modelFor returns the named model. A model absent from the catalog but named
 // under a known provider resolves to conservative fallback metadata, which is
 // how a configured provider serves a model the catalog does not list.
@@ -529,30 +444,26 @@ func modelFor(entry Provider, modelID string) (Model, bool) {
 	return model, true
 }
 
-// cloneProviders deep-copies the provider map so merging never mutates the
-// active snapshot.
-func cloneProviders(src map[string]Provider) map[string]Provider {
-	out := make(map[string]Provider, len(src))
-	for id, entry := range src {
-		clone := entry
-		clone.Env = append([]string(nil), entry.Env...)
-		clone.Models = make(map[string]Model, len(entry.Models))
-		for modelID, model := range entry.Models {
-			modelCopy := model
-			modelCopy.Input = append([]string(nil), model.Input...)
-			modelCopy.Output = append([]string(nil), model.Output...)
-			modelCopy.Variants = append([]Variant(nil), model.Variants...)
-			for i := range modelCopy.Variants {
-				modelCopy.Variants[i].Settings.Headers = cloneStringMap(model.Variants[i].Settings.Headers)
-				modelCopy.Variants[i].Settings.Body = cloneMap(model.Variants[i].Settings.Body)
-			}
-			modelCopy.Headers = cloneStringMap(model.Headers)
-			modelCopy.Body = cloneMap(model.Body)
-			clone.Models[modelID] = modelCopy
+// cloneProvider deep-copies one provider so merging never mutates the active
+// snapshot.
+func cloneProvider(entry Provider) Provider {
+	clone := entry
+	clone.Env = append([]string(nil), entry.Env...)
+	clone.Models = make(map[string]Model, len(entry.Models))
+	for modelID, model := range entry.Models {
+		modelCopy := model
+		modelCopy.Input = append([]string(nil), model.Input...)
+		modelCopy.Output = append([]string(nil), model.Output...)
+		modelCopy.Variants = append([]Variant(nil), model.Variants...)
+		for i := range modelCopy.Variants {
+			modelCopy.Variants[i].Settings.Headers = cloneStringMap(model.Variants[i].Settings.Headers)
+			modelCopy.Variants[i].Settings.Body = cloneMap(model.Variants[i].Settings.Body)
 		}
-		out[id] = clone
+		modelCopy.Headers = cloneStringMap(model.Headers)
+		modelCopy.Body = cloneMap(model.Body)
+		clone.Models[modelID] = modelCopy
 	}
-	return out
+	return clone
 }
 
 func canonicalProtocol(raw string) provider.Protocol {

@@ -2645,8 +2645,6 @@ func (s ModelSummarySource) Validate() error {
 		return nil
 	case "config":
 		return nil
-	case "discovery":
-		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)
 	}
@@ -3779,8 +3777,6 @@ func (s ProviderDocumentSource) Validate() error {
 	switch s {
 	case "configured":
 		return nil
-	case "catalog":
-		return nil
 	case "project":
 		return nil
 	default:
@@ -4010,8 +4006,6 @@ func (s ProviderModelSource) Validate() error {
 		return nil
 	case "config":
 		return nil
-	case "discovery":
-		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)
 	}
@@ -4096,8 +4090,6 @@ func (s *ProviderSummary) Validate() error {
 func (s ProviderSummarySource) Validate() error {
 	switch s {
 	case "configured":
-		return nil
-	case "catalog":
 		return nil
 	case "project":
 		return nil

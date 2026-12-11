@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,8 +16,10 @@ import (
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/daemon"
 	"github.com/ijkzen/artemis/internal/provider/registry"
+	"github.com/ijkzen/artemis/internal/secret"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -24,9 +27,10 @@ import (
 // providerDocHarness is one daemon over a config home with an annotated
 // global document, wired the way the server wires the catalog.
 type providerDocHarness struct {
-	ts         *httptest.Server
-	manager    *config.Manager
-	configPath string
+	ts          *httptest.Server
+	manager     *config.Manager
+	configPath  string
+	credentials *credential.Store
 }
 
 func newProviderDocHarness(t *testing.T, document string) *providerDocHarness {
@@ -64,30 +68,32 @@ func newProviderDocHarness(t *testing.T, document string) *providerDocHarness {
 			return manager.Global(), nil
 		},
 		Getenv: func(string) string { return "" },
-		CatalogProvider: func(providerID string) (registry.CatalogProvider, bool) {
-			defaults, ok := models.ProviderDefaults(providerID)
-			if !ok {
-				return registry.CatalogProvider{}, false
-			}
-			return catalogProviderView(defaults), true
-		},
-		CatalogProviders: func() []registry.CatalogProvider {
-			return catalogProviderViews(models.CatalogProviders())
-		},
-		AllCatalogProviders: func() []registry.CatalogProvider {
-			return catalogProviderViews(models.AllProviderDefaults())
-		},
 	})
+	passphraseFile := filepath.Join(base, "passphrase")
+	if err := os.WriteFile(passphraseFile, []byte("provider doc test passphrase\n"), 0o600); err != nil {
+		t.Fatalf("write passphrase: %v", err)
+	}
+	credentials, err := credential.New(context.Background(), credential.Options{
+		Path:             filepath.Join(base, "credentials.age"),
+		Mode:             credential.ModeFile,
+		PassphraseEnv:    "ARTEMIS_TEST_PROVIDER_DOC_PASSPHRASE",
+		PassphraseFile:   passphraseFile,
+		ScryptWorkFactor: 10,
+	})
+	if err != nil {
+		t.Fatalf("credential.New: %v", err)
+	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	handler := daemon.NewHandler(store, protocol.Meta{}, logger, agent.New(store, agent.Options{}), nil, false,
-		daemon.WithConfig(manager), daemon.WithProviders(providers), daemon.WithModels(models))
+		daemon.WithConfig(manager), daemon.WithProviders(providers), daemon.WithModels(models),
+		daemon.WithCredentials(credentials))
 	generated, err := protocol.NewServer(handler)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
 	ts := httptest.NewServer(generated)
 	t.Cleanup(ts.Close)
-	return &providerDocHarness{ts: ts, manager: manager, configPath: configPath}
+	return &providerDocHarness{ts: ts, manager: manager, configPath: configPath, credentials: credentials}
 }
 
 // The provider editor's document endpoints: a redacted read with the
@@ -95,43 +101,21 @@ func newProviderDocHarness(t *testing.T, document string) *providerDocHarness {
 // comments, a write-only credential path, and the conflicts the editor
 // resolves.
 
-// The settings search asks for the whole catalog; the default listing still
-// carries only configured or usable providers.
-func TestListProvidersIncludesTheCatalogOnRequest(t *testing.T) {
+// The provider list carries configured providers only: the catalog never
+// adds an entry, even when the older includeCatalog parameter is sent.
+func TestListProvidersNeverIncludesTheCatalog(t *testing.T) {
 	h := newProviderDocHarness(t, "")
-	status, body := configRequest(t, http.MethodGet, h.ts.URL+"/api/v1/providers", "")
-	if status != http.StatusOK {
-		t.Fatalf("default list status = %d, body = %s", status, body)
-	}
-	if !strings.Contains(string(body), `"providers":[]`) {
-		t.Fatalf("default list = %s, want empty", body)
-	}
-
-	status, body = configRequest(t, http.MethodGet, h.ts.URL+"/api/v1/providers?includeCatalog=true", "")
-	if status != http.StatusOK {
-		t.Fatalf("catalog list status = %d, body = %s", status, body)
-	}
-	var list struct {
-		Providers []struct {
-			ID        string `json:"id"`
-			Source    string `json:"source"`
-			Available bool   `json:"available"`
-		} `json:"providers"`
-	}
-	if err := json.Unmarshal(body, &list); err != nil {
-		t.Fatalf("decode catalog list: %v", err)
-	}
-	var found bool
-	for _, provider := range list.Providers {
-		if provider.ID == "anthropic" {
-			found = true
-			if provider.Source != "catalog" || provider.Available {
-				t.Errorf("anthropic = %+v, want an unavailable catalog entry", provider)
-			}
+	for _, path := range []string{
+		"/api/v1/providers",
+		"/api/v1/providers?includeCatalog=true",
+	} {
+		status, body := configRequest(t, http.MethodGet, h.ts.URL+path, "")
+		if status != http.StatusOK {
+			t.Fatalf("%s status = %d, body = %s", path, status, body)
 		}
-	}
-	if !found {
-		t.Fatalf("the catalog list has no anthropic entry: %s", body)
+		if !strings.Contains(string(body), `"providers":[]`) {
+			t.Fatalf("%s = %s, want no providers", path, body)
+		}
 	}
 }
 
@@ -208,7 +192,8 @@ func TestProviderModelWriteAndList(t *testing.T) {
 	}
 }
 
-// Creating a provider refuses an existing ID and a catalog ID.
+// Creating a provider refuses a duplicate ID; a catalog ID is the user's to
+// claim, because the catalog adds no provider of its own.
 func TestCreateProviderDocumentRefusesCollisions(t *testing.T) {
 	h := newProviderDocHarness(t, "")
 	revision := h.manager.Global().Revision
@@ -239,8 +224,8 @@ func TestCreateProviderDocumentRefusesCollisions(t *testing.T) {
 	catalogCreate := `{"id":"openai","baseRevision":"` + doc.Revision + `","provider":{"name":"OpenAI",
 		"protocol":"openai-chat","baseURL":"https://api.openai.com/v1","auth":{"type":"store"},"disabled":false}}`
 	status, body = configRequest(t, http.MethodPost, h.ts.URL+"/api/v1/providers", catalogCreate)
-	if status != http.StatusConflict || !strings.Contains(string(body), "provider_exists") {
-		t.Fatalf("catalog create = %d %s, want provider_exists", status, body)
+	if status != http.StatusCreated {
+		t.Fatalf("catalog ID create = %d %s, want the user to claim the ID", status, body)
 	}
 }
 
@@ -326,21 +311,14 @@ func TestProviderDocumentReadsTheConfiguredProvider(t *testing.T) {
 	}
 }
 
-func TestProviderDocumentReadsCatalogDefaults(t *testing.T) {
+func TestProviderDocumentRefusesACatalogIDWithoutConfig(t *testing.T) {
 	h := newProviderDocHarness(t, "{}")
 	status, body := configRequest(t, http.MethodGet, h.ts.URL+"/api/v1/providers/openai", "")
-	if status != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", status, body)
+	if status != http.StatusNotFound {
+		t.Fatalf("status = %d, body = %s, want 404 for an unconfigured catalog ID", status, body)
 	}
-	var doc struct {
-		Source  string `json:"source"`
-		Catalog bool   `json:"catalog"`
-	}
-	if err := json.Unmarshal(body, &doc); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if doc.Source != "catalog" || !doc.Catalog {
-		t.Errorf("source = %q catalog = %v, want catalog/true", doc.Source, doc.Catalog)
+	if !strings.Contains(string(body), "provider_not_found") {
+		t.Errorf("error code missing: %s", body)
 	}
 }
 
@@ -487,6 +465,41 @@ func TestProviderDocumentDeleteRemovesTheEntry(t *testing.T) {
 	}
 }
 
+// Deleting an ID no configuration names is not a reset: it is unknown.
+func TestProviderDocumentDeleteRefusesAnUnknownProvider(t *testing.T) {
+	h := newProviderDocHarness(t, "{}")
+	status, body := configRequest(t, http.MethodDelete,
+		h.ts.URL+"/api/v1/providers/no-such-provider?baseRevision="+h.manager.Global().Revision, "")
+	if status != http.StatusNotFound {
+		t.Fatalf("status = %d, body = %s, want 404", status, body)
+	}
+	if !strings.Contains(string(body), "provider_not_found") {
+		t.Errorf("error code missing: %s", body)
+	}
+}
+
+// Deleting a provider deletes its stored credential: the provider is gone,
+// so the secret would be an orphan nothing can use.
+func TestProviderDocumentDeleteRemovesTheCredential(t *testing.T) {
+	h := newProviderDocHarness(t, `{"providers": {"gateway": {
+		"protocol": "openai-chat", "baseURL": "https://api.example.test/v1", "auth": {"type": "store"}}}}`)
+	key, err := credential.NewKey(string(credential.ScopeProviders), "gateway")
+	if err != nil {
+		t.Fatalf("credential.NewKey: %v", err)
+	}
+	if err := h.credentials.Set(context.Background(), key, secret.New("sk-gateway")); err != nil {
+		t.Fatalf("store the credential: %v", err)
+	}
+	status, out := configRequest(t, http.MethodDelete,
+		h.ts.URL+"/api/v1/providers/gateway?baseRevision="+h.manager.Global().Revision, "")
+	if status != http.StatusNoContent {
+		t.Fatalf("status = %d, body = %s", status, out)
+	}
+	if _, err := h.credentials.Get(context.Background(), key); !errors.Is(err, credential.ErrNotFound) {
+		t.Fatalf("the credential survived the provider delete: %v", err)
+	}
+}
+
 // A document that parses but cannot be spliced is a malformed global
 // configuration, answered as config_invalid, not as an unclassified error.
 func TestProviderDocumentWriteAnswersConfigInvalid(t *testing.T) {
@@ -500,28 +513,4 @@ func TestProviderDocumentWriteAnswersConfigInvalid(t *testing.T) {
 	if !strings.Contains(string(out), "config_invalid") {
 		t.Errorf("error code missing: %s", out)
 	}
-}
-
-func TestProviderDocumentDeleteResetsACatalogProvider(t *testing.T) {
-	h := newProviderDocHarness(t, "{}")
-	status, out := configRequest(t, http.MethodDelete,
-		h.ts.URL+"/api/v1/providers/openai?baseRevision="+h.manager.Global().Revision, "")
-	if status != http.StatusNoContent {
-		t.Fatalf("status = %d, body = %s", status, out)
-	}
-}
-
-func catalogProviderView(defaults catalog.ProviderDefaults) registry.CatalogProvider {
-	return registry.CatalogProvider{
-		ID: defaults.ID, Name: defaults.Name, Protocol: defaults.Protocol,
-		BaseURL: defaults.BaseURL, Env: defaults.Env, NoAuth: defaults.NoAuth,
-	}
-}
-
-func catalogProviderViews(defaults []catalog.ProviderDefaults) []registry.CatalogProvider {
-	out := make([]registry.CatalogProvider, 0, len(defaults))
-	for _, item := range defaults {
-		out = append(out, catalogProviderView(item))
-	}
-	return out
 }

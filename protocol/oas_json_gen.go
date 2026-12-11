@@ -12259,8 +12259,6 @@ func (s *ModelSummarySource) Decode(d *jx.Decoder) error {
 		*s = ModelSummarySourceCatalog
 	case ModelSummarySourceConfig:
 		*s = ModelSummarySourceConfig
-	case ModelSummarySourceDiscovery:
-		*s = ModelSummarySourceDiscovery
 	default:
 		*s = ModelSummarySource(v)
 	}
@@ -18657,23 +18655,16 @@ func (s *ProviderDocument) encodeFields(e *jx.Encoder) {
 		s.Source.Encode(e)
 	}
 	{
-		if s.Catalog.Set {
-			e.FieldStart("catalog")
-			s.Catalog.Encode(e)
-		}
-	}
-	{
 		e.FieldStart("provider")
 		s.Provider.Encode(e)
 	}
 }
 
-var jsonFieldsNameOfProviderDocument = [5]string{
+var jsonFieldsNameOfProviderDocument = [4]string{
 	0: "id",
 	1: "revision",
 	2: "source",
-	3: "catalog",
-	4: "provider",
+	3: "provider",
 }
 
 // Decode decodes ProviderDocument from json.
@@ -18719,18 +18710,8 @@ func (s *ProviderDocument) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"source\"")
 			}
-		case "catalog":
-			if err := func() error {
-				s.Catalog.Reset()
-				if err := s.Catalog.Decode(d); err != nil {
-					return err
-				}
-				return nil
-			}(); err != nil {
-				return errors.Wrap(err, "decode field \"catalog\"")
-			}
 		case "provider":
-			requiredBitSet[0] |= 1 << 4
+			requiredBitSet[0] |= 1 << 3
 			if err := func() error {
 				if err := s.Provider.Decode(d); err != nil {
 					return err
@@ -18749,7 +18730,7 @@ func (s *ProviderDocument) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00010111,
+		0b00001111,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -18813,8 +18794,6 @@ func (s *ProviderDocumentSource) Decode(d *jx.Decoder) error {
 	switch ProviderDocumentSource(v) {
 	case ProviderDocumentSourceConfigured:
 		*s = ProviderDocumentSourceConfigured
-	case ProviderDocumentSourceCatalog:
-		*s = ProviderDocumentSourceCatalog
 	case ProviderDocumentSourceProject:
 		*s = ProviderDocumentSourceProject
 	default:
@@ -19655,8 +19634,6 @@ func (s *ProviderModelSource) Decode(d *jx.Decoder) error {
 		*s = ProviderModelSourceCatalog
 	case ProviderModelSourceConfig:
 		*s = ProviderModelSourceConfig
-	case ProviderModelSourceDiscovery:
-		*s = ProviderModelSourceDiscovery
 	default:
 		*s = ProviderModelSource(v)
 	}
@@ -20036,8 +20013,6 @@ func (s *ProviderSummarySource) Decode(d *jx.Decoder) error {
 	switch ProviderSummarySource(v) {
 	case ProviderSummarySourceConfigured:
 		*s = ProviderSummarySourceConfigured
-	case ProviderSummarySourceCatalog:
-		*s = ProviderSummarySourceCatalog
 	case ProviderSummarySourceProject:
 		*s = ProviderSummarySourceProject
 	default:

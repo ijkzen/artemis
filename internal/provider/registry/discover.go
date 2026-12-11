@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/provider/wire"
 	"github.com/ijkzen/artemis/internal/provider/wire/anthropicmessages"
@@ -48,21 +47,7 @@ func (r *Registry) RemoteModels(ctx context.Context, providerID string) ([]Remot
 	}
 	configured, found := resolved.Settings.Providers[providerID]
 	if !found {
-		defaults, ok := r.catalogProvider(providerID)
-		if !ok {
-			return nil, ErrProviderNotReady
-		}
-		auth := config.Auth{Env: append([]string(nil), defaults.Env...)}
-		if defaults.NoAuth {
-			auth.Type = config.AuthNone
-		}
-		configured = config.Provider{
-			ID:       defaults.ID,
-			Name:     defaults.Name,
-			Protocol: defaults.Protocol,
-			BaseURL:  defaults.BaseURL,
-			Auth:     auth,
-		}
+		return nil, ErrProviderNotReady
 	}
 	if configured.Disabled {
 		return nil, ErrProviderNotReady

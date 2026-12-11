@@ -412,11 +412,10 @@ type Invoker interface {
 	DeletePTY(ctx context.Context, params DeletePTYParams) error
 	// DeleteProviderDocument invokes deleteProviderDocument operation.
 	//
-	// Removes the provider's configuration entry, with the revision the editor read as `baseRevision`. A
-	// catalog provider — one whose entry is the catalog defaults — has nothing to remove; the delete
-	// is its reset and answers the unchanged revision. The provider the default model reference resolves
-	// through is refused. Errors: `409 provider_conflict`, `409 provider_managed`, `409 provider_default`,
-	// `404 provider_not_found` when the ID names neither a configured nor a catalog provider.
+	// Removes the provider's configuration entry and its stored credential, with the revision the editor
+	// read as `baseRevision`. The provider the default model reference resolves through is refused.
+	// Errors: `409 provider_conflict`, `409 provider_managed`, `409 provider_default`,
+	// `404 provider_not_found` when the ID names no configured provider.
 	//
 	// DELETE /api/v1/providers/{id}
 	DeleteProviderDocument(ctx context.Context, params DeleteProviderDocumentParams) error
@@ -567,11 +566,11 @@ type Invoker interface {
 	GetPTY(ctx context.Context, params GetPTYParams) (*PTY, error)
 	// GetProviderDocument invokes getProviderDocument operation.
 	//
-	// Returns the redacted provider the settings editor opens: the configured global declaration, or the
-	// catalog defaults when no configuration entry exists. The document carries the revision the editor
-	// writes against and where the entry came from. Credential values, header values, request overlays,
-	// TLS material, and proxies are never returned. Errors: `404 provider_not_found` when the ID names
-	// neither a configured nor a catalog provider.
+	// Returns the redacted provider the settings editor opens: the configured declaration the user
+	// created. The catalog never supplies a document, so an ID without a configuration entry is unknown.
+	// The document carries the revision the editor writes against and where the entry came from.
+	// Credential values, header values, request overlays, TLS material, and proxies are never returned.
+	// Errors: `404 provider_not_found` when the ID names no configured provider.
 	//
 	// GET /api/v1/providers/{id}
 	GetProviderDocument(ctx context.Context, params GetProviderDocumentParams) (*ProviderDocument, error)
@@ -717,7 +716,7 @@ type Invoker interface {
 	// Returns the merged models of one provider with the revision the model editor writes against. A
 	// model's `configured` flag says a global configuration overlay exists; `source` says where the merged
 	// entry came from. Availability and its reason are reported per model. Errors:
-	// `404 provider_not_found` when the ID names neither a configured nor a catalog provider.
+	// `404 provider_not_found` when the ID names no configured provider.
 	//
 	// GET /api/v1/providers/{id}/models
 	ListProviderModels(ctx context.Context, params ListProviderModelsParams) (*ProviderModelList, error)
@@ -828,9 +827,9 @@ type Invoker interface {
 	// TLS material, and proxies in the same entry are left exactly as they were. A literal credential
 	// value is rejected — credentials travel only through the write-only credential endpoint.
 	// `baseRevision` must be the revision the editor read; a stale one is refused. A provider a project
-	// document declares is refused, as is a provider whose ID names neither a configured nor a catalog
-	// entry. Errors: `400 invalid_body`, `400 provider_invalid`, `400 provider_credential`,
-	// `409 provider_conflict`, `409 provider_managed`, `404 provider_not_found`.
+	// document declares is refused, as is a provider whose ID names no configured entry. Errors:
+	// `400 invalid_body`, `400 provider_invalid`, `400 provider_credential`, `409 provider_conflict`,
+	// `409 provider_managed`, `404 provider_not_found`.
 	//
 	// PUT /api/v1/providers/{id}
 	PutProviderDocument(ctx context.Context, request *ProviderWrite, params PutProviderDocumentParams) (*ProviderDocument, error)
@@ -3235,11 +3234,10 @@ func (c *Client) sendDeletePTY(ctx context.Context, params DeletePTYParams) (res
 
 // DeleteProviderDocument invokes deleteProviderDocument operation.
 //
-// Removes the provider's configuration entry, with the revision the editor read as `baseRevision`. A
-// catalog provider — one whose entry is the catalog defaults — has nothing to remove; the delete
-// is its reset and answers the unchanged revision. The provider the default model reference resolves
-// through is refused. Errors: `409 provider_conflict`, `409 provider_managed`, `409 provider_default`,
-// `404 provider_not_found` when the ID names neither a configured nor a catalog provider.
+// Removes the provider's configuration entry and its stored credential, with the revision the editor
+// read as `baseRevision`. The provider the default model reference resolves through is refused.
+// Errors: `409 provider_conflict`, `409 provider_managed`, `409 provider_default`,
+// `404 provider_not_found` when the ID names no configured provider.
 //
 // DELETE /api/v1/providers/{id}
 func (c *Client) DeleteProviderDocument(ctx context.Context, params DeleteProviderDocumentParams) error {
@@ -5187,11 +5185,11 @@ func (c *Client) sendGetPTY(ctx context.Context, params GetPTYParams) (res *PTY,
 
 // GetProviderDocument invokes getProviderDocument operation.
 //
-// Returns the redacted provider the settings editor opens: the configured global declaration, or the
-// catalog defaults when no configuration entry exists. The document carries the revision the editor
-// writes against and where the entry came from. Credential values, header values, request overlays,
-// TLS material, and proxies are never returned. Errors: `404 provider_not_found` when the ID names
-// neither a configured nor a catalog provider.
+// Returns the redacted provider the settings editor opens: the configured declaration the user
+// created. The catalog never supplies a document, so an ID without a configuration entry is unknown.
+// The document carries the revision the editor writes against and where the entry came from.
+// Credential values, header values, request overlays, TLS material, and proxies are never returned.
+// Errors: `404 provider_not_found` when the ID names no configured provider.
 //
 // GET /api/v1/providers/{id}
 func (c *Client) GetProviderDocument(ctx context.Context, params GetProviderDocumentParams) (*ProviderDocument, error) {
@@ -7133,7 +7131,7 @@ func (c *Client) sendListPendingQuestions(ctx context.Context, params ListPendin
 // Returns the merged models of one provider with the revision the model editor writes against. A
 // model's `configured` flag says a global configuration overlay exists; `source` says where the merged
 // entry came from. Availability and its reason are reported per model. Errors:
-// `404 provider_not_found` when the ID names neither a configured nor a catalog provider.
+// `404 provider_not_found` when the ID names no configured provider.
 //
 // GET /api/v1/providers/{id}/models
 func (c *Client) ListProviderModels(ctx context.Context, params ListProviderModelsParams) (*ProviderModelList, error) {
@@ -7301,23 +7299,6 @@ func (c *Client) sendListProviders(ctx context.Context, params ListProvidersPara
 					return e.EncodeValue(conv.StringToString(unwrapped))
 				}
 				return nil
-			}
-			return nil
-		}); err != nil {
-			return res, errors.Wrap(err, "encode query")
-		}
-	}
-	{
-		// Encode "includeCatalog" parameter.
-		cfg := uri.QueryParameterEncodingConfig{
-			Name:    "includeCatalog",
-			Style:   uri.QueryStyleForm,
-			Explode: true,
-		}
-
-		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
-			if val, ok := params.IncludeCatalog.Get(); ok {
-				return e.EncodeValue(conv.BoolToString(val))
 			}
 			return nil
 		}); err != nil {
@@ -8614,9 +8595,9 @@ func (c *Client) sendPutCredential(ctx context.Context, request *CredentialWrite
 // TLS material, and proxies in the same entry are left exactly as they were. A literal credential
 // value is rejected — credentials travel only through the write-only credential endpoint.
 // `baseRevision` must be the revision the editor read; a stale one is refused. A provider a project
-// document declares is refused, as is a provider whose ID names neither a configured nor a catalog
-// entry. Errors: `400 invalid_body`, `400 provider_invalid`, `400 provider_credential`,
-// `409 provider_conflict`, `409 provider_managed`, `404 provider_not_found`.
+// document declares is refused, as is a provider whose ID names no configured entry. Errors:
+// `400 invalid_body`, `400 provider_invalid`, `400 provider_credential`, `409 provider_conflict`,
+// `409 provider_managed`, `404 provider_not_found`.
 //
 // PUT /api/v1/providers/{id}
 func (c *Client) PutProviderDocument(ctx context.Context, request *ProviderWrite, params PutProviderDocumentParams) (*ProviderDocument, error) {

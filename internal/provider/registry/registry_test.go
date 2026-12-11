@@ -512,66 +512,42 @@ func TestModelResolverAppliesTheWireModelVariantAndOverlays(t *testing.T) {
 	}
 }
 
-// TestCatalogOnlyProviderStreamsWithNoAuth proves a discovered local runtime
-// needs neither a config entry nor a credential to serve a request.
-func TestCatalogOnlyProviderStreamsWithNoAuth(t *testing.T) {
+// TestUnconfiguredProviderIsNotReachable proves a provider that only exists
+// in the catalog is not a provider: without a config entry there is no list
+// row, no request, and no remote model discovery. Users add providers
+// themselves.
+func TestUnconfiguredProviderIsNotReachable(t *testing.T) {
 	t.Parallel()
 
-	var model string
+	var requests int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/chat/completions" {
-			t.Errorf("path = %q, want the OpenAI-compatible base path", r.URL.Path)
-		}
-		var body map[string]any
-		raw, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(raw, &body)
-		model = fmt.Sprint(body["model"])
-		if got := r.Header.Get("Authorization"); got != "" {
-			t.Errorf("authorization = %q, want none", got)
-		}
+		requests++
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(server.Close)
 
-	defaults := registry.CatalogProvider{
-		ID: "ollama", Name: "Ollama", Protocol: "openai-chat",
-		BaseURL: server.URL + "/v1", NoAuth: true,
-	}
 	r := registry.New(registry.Options{
 		Resolve: func(context.Context, string) (*config.Resolved, error) {
 			return resolved(nil), nil
 		},
 		Getenv: func(string) string { return "" },
-		CatalogProvider: func(id string) (registry.CatalogProvider, bool) {
-			if id != "ollama" {
-				return registry.CatalogProvider{}, false
-			}
-			return defaults, true
-		},
-		CatalogProviders: func() []registry.CatalogProvider { return []registry.CatalogProvider{defaults} },
 	})
-	stream, err := r.Stream(context.Background(), provider.Request{Model: "ollama/llama3"})
-	if err != nil {
-		t.Fatalf("Stream: %v", err)
-	}
-	for {
-		if _, err := stream.Next(context.Background()); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			t.Fatalf("Next: %v", err)
-		}
-	}
-	if model != "llama3" {
-		t.Errorf("model = %q, want llama3", model)
-	}
 	views, err := r.List(context.Background(), "")
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(views) != 1 || views[0].ID != "ollama" || !views[0].Available {
-		t.Errorf("views = %+v, want the available catalog-only provider", views)
+	if len(views) != 0 {
+		t.Errorf("views = %+v, want none without a config entry", views)
+	}
+	if _, err := r.Stream(context.Background(), provider.Request{Model: "ollama/llama3"}); err == nil {
+		t.Fatal("an unconfigured provider streamed a request")
+	}
+	if _, err := r.RemoteModels(context.Background(), "ollama"); !errors.Is(err, registry.ErrProviderNotReady) {
+		t.Errorf("RemoteModels error = %v, want ErrProviderNotReady", err)
+	}
+	if requests != 0 {
+		t.Errorf("requests = %d, want 0", requests)
 	}
 }
 

@@ -6088,9 +6088,8 @@ func (s *ModelSummary) SetVariants(val []ModelVariant) {
 type ModelSummarySource string
 
 const (
-	ModelSummarySourceCatalog   ModelSummarySource = "catalog"
-	ModelSummarySourceConfig    ModelSummarySource = "config"
-	ModelSummarySourceDiscovery ModelSummarySource = "discovery"
+	ModelSummarySourceCatalog ModelSummarySource = "catalog"
+	ModelSummarySourceConfig  ModelSummarySource = "config"
 )
 
 // AllValues returns all ModelSummarySource values.
@@ -6098,7 +6097,6 @@ func (ModelSummarySource) AllValues() []ModelSummarySource {
 	return []ModelSummarySource{
 		ModelSummarySourceCatalog,
 		ModelSummarySourceConfig,
-		ModelSummarySourceDiscovery,
 	}
 }
 
@@ -6108,8 +6106,6 @@ func (s ModelSummarySource) MarshalText() ([]byte, error) {
 	case ModelSummarySourceCatalog:
 		return []byte(s), nil
 	case ModelSummarySourceConfig:
-		return []byte(s), nil
-	case ModelSummarySourceDiscovery:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -6124,9 +6120,6 @@ func (s *ModelSummarySource) UnmarshalText(data []byte) error {
 		return nil
 	case ModelSummarySourceConfig:
 		*s = ModelSummarySourceConfig
-		return nil
-	case ModelSummarySourceDiscovery:
-		*s = ModelSummarySourceDiscovery
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -9588,10 +9581,8 @@ type ProviderDocument struct {
 	// The config revision the editor writes against.
 	Revision string `json:"revision"`
 	// Where the entry comes from.
-	Source ProviderDocumentSource `json:"source"`
-	// The ID names a catalog provider, whose defaults back the entry when no configuration exists.
-	Catalog  OptBool        `json:"catalog"`
-	Provider ProviderDetail `json:"provider"`
+	Source   ProviderDocumentSource `json:"source"`
+	Provider ProviderDetail         `json:"provider"`
 }
 
 // GetID returns the value of ID.
@@ -9607,11 +9598,6 @@ func (s *ProviderDocument) GetRevision() string {
 // GetSource returns the value of Source.
 func (s *ProviderDocument) GetSource() ProviderDocumentSource {
 	return s.Source
-}
-
-// GetCatalog returns the value of Catalog.
-func (s *ProviderDocument) GetCatalog() OptBool {
-	return s.Catalog
 }
 
 // GetProvider returns the value of Provider.
@@ -9634,11 +9620,6 @@ func (s *ProviderDocument) SetSource(val ProviderDocumentSource) {
 	s.Source = val
 }
 
-// SetCatalog sets the value of Catalog.
-func (s *ProviderDocument) SetCatalog(val OptBool) {
-	s.Catalog = val
-}
-
 // SetProvider sets the value of Provider.
 func (s *ProviderDocument) SetProvider(val ProviderDetail) {
 	s.Provider = val
@@ -9649,7 +9630,6 @@ type ProviderDocumentSource string
 
 const (
 	ProviderDocumentSourceConfigured ProviderDocumentSource = "configured"
-	ProviderDocumentSourceCatalog    ProviderDocumentSource = "catalog"
 	ProviderDocumentSourceProject    ProviderDocumentSource = "project"
 )
 
@@ -9657,7 +9637,6 @@ const (
 func (ProviderDocumentSource) AllValues() []ProviderDocumentSource {
 	return []ProviderDocumentSource{
 		ProviderDocumentSourceConfigured,
-		ProviderDocumentSourceCatalog,
 		ProviderDocumentSourceProject,
 	}
 }
@@ -9666,8 +9645,6 @@ func (ProviderDocumentSource) AllValues() []ProviderDocumentSource {
 func (s ProviderDocumentSource) MarshalText() ([]byte, error) {
 	switch s {
 	case ProviderDocumentSourceConfigured:
-		return []byte(s), nil
-	case ProviderDocumentSourceCatalog:
 		return []byte(s), nil
 	case ProviderDocumentSourceProject:
 		return []byte(s), nil
@@ -9681,9 +9658,6 @@ func (s *ProviderDocumentSource) UnmarshalText(data []byte) error {
 	switch ProviderDocumentSource(data) {
 	case ProviderDocumentSourceConfigured:
 		*s = ProviderDocumentSourceConfigured
-		return nil
-	case ProviderDocumentSourceCatalog:
-		*s = ProviderDocumentSourceCatalog
 		return nil
 	case ProviderDocumentSourceProject:
 		*s = ProviderDocumentSourceProject
@@ -9980,9 +9954,8 @@ func (s *ProviderModelList) SetDiagnostics(val []ModelDiagnostic) {
 type ProviderModelSource string
 
 const (
-	ProviderModelSourceCatalog   ProviderModelSource = "catalog"
-	ProviderModelSourceConfig    ProviderModelSource = "config"
-	ProviderModelSourceDiscovery ProviderModelSource = "discovery"
+	ProviderModelSourceCatalog ProviderModelSource = "catalog"
+	ProviderModelSourceConfig  ProviderModelSource = "config"
 )
 
 // AllValues returns all ProviderModelSource values.
@@ -9990,7 +9963,6 @@ func (ProviderModelSource) AllValues() []ProviderModelSource {
 	return []ProviderModelSource{
 		ProviderModelSourceCatalog,
 		ProviderModelSourceConfig,
-		ProviderModelSourceDiscovery,
 	}
 }
 
@@ -10000,8 +9972,6 @@ func (s ProviderModelSource) MarshalText() ([]byte, error) {
 	case ProviderModelSourceCatalog:
 		return []byte(s), nil
 	case ProviderModelSourceConfig:
-		return []byte(s), nil
-	case ProviderModelSourceDiscovery:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -10016,9 +9986,6 @@ func (s *ProviderModelSource) UnmarshalText(data []byte) error {
 		return nil
 	case ProviderModelSourceConfig:
 		*s = ProviderModelSourceConfig
-		return nil
-	case ProviderModelSourceDiscovery:
-		*s = ProviderModelSourceDiscovery
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -10076,8 +10043,7 @@ type ProviderSummary struct {
 	Available bool `json:"available"`
 	// Why the provider is unavailable; absent when available.
 	Reason OptString `json:"reason"`
-	// Where the provider entry comes from. Catalog providers have no user configuration unless a
-	// credential makes them available.
+	// Where the provider entry comes from — the user's global configuration or a project document.
 	Source OptProviderSummarySource `json:"source"`
 	Auth   ProviderAuth             `json:"auth"`
 }
@@ -10162,13 +10128,11 @@ func (s *ProviderSummary) SetAuth(val ProviderAuth) {
 	s.Auth = val
 }
 
-// Where the provider entry comes from. Catalog providers have no user configuration unless a
-// credential makes them available.
+// Where the provider entry comes from — the user's global configuration or a project document.
 type ProviderSummarySource string
 
 const (
 	ProviderSummarySourceConfigured ProviderSummarySource = "configured"
-	ProviderSummarySourceCatalog    ProviderSummarySource = "catalog"
 	ProviderSummarySourceProject    ProviderSummarySource = "project"
 )
 
@@ -10176,7 +10140,6 @@ const (
 func (ProviderSummarySource) AllValues() []ProviderSummarySource {
 	return []ProviderSummarySource{
 		ProviderSummarySourceConfigured,
-		ProviderSummarySourceCatalog,
 		ProviderSummarySourceProject,
 	}
 }
@@ -10185,8 +10148,6 @@ func (ProviderSummarySource) AllValues() []ProviderSummarySource {
 func (s ProviderSummarySource) MarshalText() ([]byte, error) {
 	switch s {
 	case ProviderSummarySourceConfigured:
-		return []byte(s), nil
-	case ProviderSummarySourceCatalog:
 		return []byte(s), nil
 	case ProviderSummarySourceProject:
 		return []byte(s), nil
@@ -10200,9 +10161,6 @@ func (s *ProviderSummarySource) UnmarshalText(data []byte) error {
 	switch ProviderSummarySource(data) {
 	case ProviderSummarySourceConfigured:
 		*s = ProviderSummarySourceConfigured
-		return nil
-	case ProviderSummarySourceCatalog:
-		*s = ProviderSummarySourceCatalog
 		return nil
 	case ProviderSummarySourceProject:
 		*s = ProviderSummarySourceProject

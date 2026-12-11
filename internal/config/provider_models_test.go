@@ -47,7 +47,7 @@ func TestPutProviderModelWritesTheOverlay(t *testing.T) {
 			{ID: "low", ReasoningEffort: "low"},
 			{ID: "high", ReasoningEffort: "high"},
 		},
-	}, revision, nil)
+	}, revision)
 	if err != nil {
 		t.Fatalf("PutProviderModel: %v", err)
 	}
@@ -84,38 +84,6 @@ func TestPutProviderModelWritesTheOverlay(t *testing.T) {
 	}
 	if model["reasoning"] != true || model["tools"] != true {
 		t.Errorf("model flags = %+v, want reasoning and tools true", model)
-	}
-}
-
-// A catalog provider's first overlay seeds the provider entry with the
-// catalog defaults.
-func TestPutProviderModelSeedsACatalogProvider(t *testing.T) {
-	f := newFixture(t)
-	manager := newManager(t, f, config.Options{})
-	seed := config.ProviderFields{
-		Name:     "OpenAI",
-		Protocol: "openai-chat",
-		BaseURL:  "https://api.openai.com/v1",
-		Auth:     config.Auth{Type: config.AuthEnv, Env: []string{"OPENAI_API_KEY"}},
-	}
-	_, err := manager.PutProviderModel("openai", "gpt-test", config.ModelFields{
-		Context:   128000,
-		MaxOutput: 16000,
-		Tools:     true,
-		Input:     []string{"text"},
-	}, manager.Global().Revision, &seed)
-	if err != nil {
-		t.Fatalf("PutProviderModel: %v", err)
-	}
-	provider, ok := manager.GetProvider("openai")
-	if !ok {
-		t.Fatal("the seeded provider never landed")
-	}
-	if provider.Protocol != "openai-chat" || provider.BaseURL != "https://api.openai.com/v1" {
-		t.Errorf("seeded provider = %+v, want the catalog defaults", provider)
-	}
-	if _, ok := provider.Models["gpt-test"]; !ok {
-		t.Error("the seeded provider has no model entry")
 	}
 }
 

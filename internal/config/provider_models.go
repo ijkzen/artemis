@@ -41,11 +41,10 @@ type ModelFields struct {
 	Variants  []ModelVariantFields
 }
 
-// PutProviderModel writes one model overlay and re-resolves. When the provider
-// has no configuration entry, seed supplies the catalog defaults the entry is
-// created with; the daemon passes them for a catalog provider and nil for a
-// custom one. A project-declared provider is refused.
-func (m *Manager) PutProviderModel(providerID, modelID string, fields ModelFields, baseRevision string, seed *ProviderFields) (*Resolved, error) {
+// PutProviderModel writes one model overlay and re-resolves. The provider must
+// be configured: the catalog adds no provider, so an unknown ID is refused. A
+// project-declared provider is refused too.
+func (m *Manager) PutProviderModel(providerID, modelID string, fields ModelFields, baseRevision string) (*Resolved, error) {
 	if !providerIDPattern.MatchString(providerID) {
 		return nil, &InvalidPatchError{Message: "a provider ID must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}
 	}
@@ -58,28 +57,17 @@ func (m *Manager) PutProviderModel(providerID, modelID string, fields ModelField
 		return nil, err
 	}
 	return m.editGlobal(baseRevision, func(resolved *Resolved, data []byte) ([]byte, error) {
-		if provider, ok := resolved.Settings.Providers[providerID]; ok {
-			if provider.Project {
-				return nil, &ProviderManagedError{Source: "project"}
-			}
-		} else {
+		provider, configured := resolved.Settings.Providers[providerID]
+		if configured && provider.Project {
+			return nil, &ProviderManagedError{Source: "project"}
+		}
+		if !configured {
 			for _, root := range m.WatchedRoots() {
 				if existing, ok := m.Resolve(root).Settings.Providers[providerID]; ok && existing.Project {
 					return nil, &ProviderManagedError{Source: "project"}
 				}
 			}
-			if seed == nil {
-				return nil, &ProviderNotFoundError{Provider: providerID}
-			}
-			if err := validateProviderFields(*seed); err != nil {
-				return nil, err
-			}
-			created, err := EditJSONCMember(data, []string{"providers", providerID},
-				editorEntry(*seed, authEntry(seed.Auth)))
-			if err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrInvalidGlobal, err)
-			}
-			data = created
+			return nil, &ProviderNotFoundError{Provider: providerID}
 		}
 
 		existing, ok := modelEntryIn(data, providerID, modelID)

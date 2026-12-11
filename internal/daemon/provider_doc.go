@@ -14,18 +14,18 @@ import (
 // The provider editor's document endpoints. The settings UI reads a redacted
 // provider with the revision to write against, writes the editor's fields
 // through a structured PUT whose base revision the server enforces, and
-// deletes — or resets, for a catalog provider — with a revision. Credential
-// values never travel here: they go through the write-only credential
-// endpoint.
+// deletes with a revision. A provider exists only when the user declared it,
+// so an unknown ID is a 404. Credential values never travel here: they go
+// through the write-only credential endpoint.
 
 // GetProviderDocument implements GET /api/v1/providers/{id}.
 func (h *Handler) GetProviderDocument(ctx context.Context, params protocol.GetProviderDocumentParams) (*protocol.ProviderDocument, error) {
 	return h.providerDocument(ctx, params.ID)
 }
 
-// providerDocument builds the redacted document one provider shows in the
-// editor: the configured declaration, else the catalog defaults, else
-// nothing.
+// providerDocument builds the redacted document of one configured provider.
+// The catalog contributes no document: an ID without a configuration entry is
+// unknown until the user adds it.
 func (h *Handler) providerDocument(ctx context.Context, id string) (*protocol.ProviderDocument, error) {
 	if h.config == nil {
 		return nil, apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
@@ -33,62 +33,21 @@ func (h *Handler) providerDocument(ctx context.Context, id string) (*protocol.Pr
 	}
 	revision := h.config.Revision("")
 	source := protocol.ProviderDocumentSourceConfigured
-	catalog := false
 	configured, ok := h.config.GetProvider(id)
 	if !ok {
-		defaults, known := h.catalogProvider(id)
-		if !known {
-			return nil, apierr.New(http.StatusNotFound, apierr.TypeNotFound,
-				"provider_not_found", "provider not found")
-		}
-		source = protocol.ProviderDocumentSourceCatalog
-		catalog = true
-		configured = config.Provider{
-			ID:       defaults.ID,
-			Name:     defaults.Name,
-			Protocol: defaults.Protocol,
-			BaseURL:  defaults.BaseURL,
-			Auth:     config.Auth{Env: append([]string(nil), defaults.Env...)},
-		}
-		if defaults.NoAuth {
-			configured.Auth.Type = config.AuthNone
-		}
-	} else if configured.Project {
+		return nil, apierr.New(http.StatusNotFound, apierr.TypeNotFound,
+			"provider_not_found", "provider not found")
+	}
+	if configured.Project {
 		source = protocol.ProviderDocumentSourceProject
 	}
-	return providerDocumentOf(id, revision, source, catalog, configured), nil
-}
-
-// catalogProvider looks one ID's catalog defaults up, or reports that the ID
-// names no catalog provider.
-func (h *Handler) catalogProvider(id string) (catalogDefaults, bool) {
-	if h.models == nil {
-		return catalogDefaults{}, false
-	}
-	defaults, ok := h.models.ProviderDefaults(id)
-	if !ok {
-		return catalogDefaults{}, false
-	}
-	return catalogDefaults{
-		ID: defaults.ID, Name: defaults.Name, Protocol: defaults.Protocol,
-		BaseURL: defaults.BaseURL, Env: defaults.Env, NoAuth: defaults.NoAuth,
-	}, true
-}
-
-// catalogDefaults is the handler's view of the catalog's provider defaults.
-type catalogDefaults struct {
-	ID       string
-	Name     string
-	Protocol string
-	BaseURL  string
-	Env      []string
-	NoAuth   bool
+	return providerDocumentOf(id, revision, source, configured), nil
 }
 
 // providerDocumentOf renders one provider for the wire. A literal credential
 // value never leaves the process: the auth view carries the source and the
 // environment names alone.
-func providerDocumentOf(id, revision string, source protocol.ProviderDocumentSource, catalog bool, provider config.Provider) *protocol.ProviderDocument {
+func providerDocumentOf(id, revision string, source protocol.ProviderDocumentSource, provider config.Provider) *protocol.ProviderDocument {
 	doc := &protocol.ProviderDocument{
 		ID:       id,
 		Revision: revision,
@@ -103,9 +62,6 @@ func providerDocumentOf(id, revision string, source protocol.ProviderDocumentSou
 			},
 			Disabled: provider.Disabled,
 		},
-	}
-	if catalog {
-		doc.Catalog = protocol.NewOptBool(true)
 	}
 	return doc
 }
@@ -172,7 +128,7 @@ func (h *Handler) PutProviderDocument(ctx context.Context, req *protocol.Provide
 	// revision. The credential is never in it.
 	written, _ := h.config.GetProvider(params.ID)
 	return providerDocumentOf(params.ID, resolved.Revision,
-		protocol.ProviderDocumentSourceConfigured, false, written), nil
+		protocol.ProviderDocumentSourceConfigured, written), nil
 }
 
 // DeleteProviderDocument implements DELETE /api/v1/providers/{id}.
@@ -181,10 +137,20 @@ func (h *Handler) DeleteProviderDocument(ctx context.Context, params protocol.De
 		return apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
 			"config_unavailable", "configuration manager unavailable")
 	}
+	_, existed := h.config.GetProvider(params.ID)
 	_, err := h.config.DeleteProvider(params.ID, params.BaseRevision)
 	if err != nil {
 		return providerEditorError(err)
 	}
+	if !existed {
+		// There is nothing to delete: an ID without a configuration entry is
+		// not a provider.
+		return apierr.New(http.StatusNotFound, apierr.TypeNotFound,
+			"provider_not_found", "provider not found")
+	}
+	// The provider is gone, so its secret would be unreachable: remove it
+	// with the entry.
+	h.deleteProviderCredential(ctx, params.ID)
 	return nil
 }
 
