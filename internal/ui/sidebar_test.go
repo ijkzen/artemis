@@ -201,6 +201,37 @@ func TestShellSidebarSessionMenuCopiesRenamesAndDeletes(t *testing.T) {
 	}
 }
 
+// TestShellDeletingTheOpenSessionReturnsToItsDraft protects the navigation
+// invariant: deleting the conversation the user is reading leaves the
+// workspace in its draft state, not on a session-less chooser page.
+func TestShellDeletingTheOpenSessionReturnsToItsDraft(t *testing.T) {
+	h := newDesktopHarnessWith(t, wireManyMessagesSync(1))
+	path := "/api/v1/sessions/" + wireSession
+	h.fake.setRoute(http.MethodDelete, path, http.StatusNoContent, "")
+	h.tt.Frame()
+
+	rightClickSidebarRow(t, h.tt, "Session Wire test")
+	if err := h.tt.ChooseMenuItem("Delete session"); err != nil {
+		t.Fatalf("request the session delete: %v", err)
+	}
+	h.tt.Frame()
+	if err := h.tt.Click("Delete"); err != nil {
+		t.Fatalf("confirm the session delete: %v", err)
+	}
+	awaitPanel(t, h, func(_ *ui.Tester) bool {
+		return h.fake.deleteHits("/"+wireSession) == 1
+	}, "the session delete to reach the server")
+	awaitPanel(t, h, func(_ *ui.Tester) bool {
+		return h.d.draftWorkspace == wireWorkspace
+	}, "the deleted session's draft to open")
+	if h.d.activeSessionID != "" {
+		t.Errorf("the deleted session stayed selected: %q", h.d.activeSessionID)
+	}
+	if !h.tt.HasText("Message the agent…") {
+		t.Errorf("the draft page has no composer: %q", h.tt.Texts())
+	}
+}
+
 func TestShellSidebarFilterKeepsMatchingChildAncestry(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setSummaries(`{"items":[` +

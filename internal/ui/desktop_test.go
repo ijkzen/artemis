@@ -369,20 +369,25 @@ func TestSidebarToggleLeadsTheHeaderWithoutTheHiddenTitleBar(t *testing.T) {
 	}
 }
 
-func TestShellWithoutASessionGuidesToANewSession(t *testing.T) {
+// TestShellWithoutASessionOpensADraft protects the reference layout's
+// landing: a workspace with no open session shows its draft page — greeting
+// and composer — instead of a chooser that asks for a workspace first.
+func TestShellWithoutASessionOpensADraft(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.d.mu.Lock()
 	h.d.activeSessionID = ""
 	h.d.mu.Unlock()
 	h.tt.Frame()
 
-	for _, want := range []string{"Start a new agent session", "New session in repo"} {
-		if !h.tt.HasText(want) {
-			t.Errorf("the empty state is missing %q: %q", want, h.tt.Texts())
-		}
+	if h.d.draftWorkspace != wireWorkspace {
+		t.Errorf("draft workspace = %q, want the newest session's %q",
+			h.d.draftWorkspace, wireWorkspace)
 	}
-	if h.tt.HasText("Message the agent…") {
-		t.Error("a session-less shell renders a composer that cannot send")
+	if !h.tt.HasText("Message the agent…") {
+		t.Errorf("the draft page has no composer: %q", h.tt.Texts())
+	}
+	if h.tt.HasText("Start a new agent session") {
+		t.Error("a session-less shell still renders the workspace chooser")
 	}
 }
 

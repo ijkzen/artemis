@@ -249,8 +249,6 @@
   "shell.addServer": "Add server",
   "shell.chooseWhere": "Choose where Artemis works",
   "shell.chooseWhere.hint": "Register a project folder to create sessions, review changes, and run terminals.",
-  "shell.startSession": "Start a new agent session",
-  "shell.startSession.hint": "Choose a workspace. Each session keeps its own conversation and work.",
   "shell.header.fallback": "Agent workspace",
   "shell.status.idle": "Idle",
   "shell.status.running": "Running",

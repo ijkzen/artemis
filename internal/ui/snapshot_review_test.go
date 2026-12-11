@@ -213,6 +213,24 @@ func TestSnapshotReview(t *testing.T) {
 	h.tt.Frame()
 	write("shell-draft-dark.png", h.tt)
 
+	// The session-less landing is the same draft page: clearing the open
+	// session lets ensureDraft open one. Review it at the desktop's minimum
+	// width and at a wide window, in both themes.
+	h.d.leaveDraft()
+	h.d.mu.Lock()
+	h.d.activeSessionID = ""
+	h.d.mu.Unlock()
+	for _, width := range []int{960, 1280} {
+		for _, dark := range []bool{false, true} {
+			h.tt.SetSize(width, 800)
+			h.tt.SetDark(dark)
+			h.tt.Frame()
+			name := fmt.Sprintf("landing-%d-%s.png", width, map[bool]string{false: "light", true: "dark"}[dark])
+			write(name, h.tt)
+		}
+	}
+	h.tt.SetDark(false)
+
 	// The add-project dialog and the Settings browser that shares it. The
 	// dialog is the component under review, so it gets both themes, the
 	// desktop's minimum window width, and a hovered folder row.

@@ -85,6 +85,48 @@ func (d *Desktop) startDraft(workspace string) {
 	d.saveNavigation()
 }
 
+// ensureDraft opens a draft when the active server has workspaces but no
+// session is open. The reference layout has no session-less chooser page: a
+// workspace without a session is a draft, so the main area is one
+// conversation surface from the first frame. A selected session (even one
+// still syncing) or an already open draft keeps the call a no-op, so the view
+// can run it on every rebuild.
+func (d *Desktop) ensureDraft() {
+	if d.draftWorkspace != "" || d.sessionCreating {
+		return
+	}
+	d.mu.Lock()
+	sessionID := d.activeSessionID
+	d.mu.Unlock()
+	if sessionID != "" {
+		return
+	}
+	server, _, ok := d.activeServer()
+	if !ok {
+		return
+	}
+	workspaces := server.Workspaces()
+	if len(workspaces) == 0 {
+		return
+	}
+	d.startDraft(preferredWorkspace(server, workspaces))
+}
+
+// preferredWorkspace picks the workspace a session-less landing drafts in: the
+// newest session's, so the app reopens where the user worked last, then the
+// server's first workspace when it has no sessions yet. The summaries come
+// newest first.
+func preferredWorkspace(server *clientcore.ServerCore, workspaces []clientcore.Workspace) string {
+	for _, summary := range server.Summaries() {
+		for _, workspace := range workspaces {
+			if workspace.ID == summary.WorkspaceID {
+				return string(summary.WorkspaceID)
+			}
+		}
+	}
+	return string(workspaces[0].ID)
+}
+
 // stashDraft records the open draft's composer state before navigation resets
 // the composer. A send in flight already owns the draft's values: the send
 // chain restores them on failure, so stashing the cleared composer would lose

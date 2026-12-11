@@ -96,7 +96,15 @@ func (d *Desktop) syncPanel() {
 		workspace = d.panelWorkspace
 	}
 	if d.filesPanel != nil && d.filesPanel.workspace == workspace {
+		// A tree built while the panel was hidden has no root listing yet:
+		// opening the panel under the same workspace starts that fetch. A
+		// failed root keeps its node, so this does not retry every rebuild.
+		root := d.filesPanel.dirs[""]
+		fetch := d.rightOpen && d.rightTab == 0 && workspace != "" && root == nil
 		d.mu.Unlock()
+		if fetch {
+			d.fetchDir(workspace, "", "")
+		}
 		return
 	}
 	d.filesPanel = &panelFiles{

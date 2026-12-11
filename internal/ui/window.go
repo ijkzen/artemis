@@ -44,6 +44,9 @@ func (d *Desktop) view(c *ui.Context) {
 	d.viewMu.Lock()
 	defer d.viewMu.Unlock()
 	c.SetTheme(d.themeFor(c))
+	// A session-less workspace is a draft: the landing opens one before the
+	// build so the first frame already shows the greeting and composer.
+	d.ensureDraft()
 	d.syncSessionView()
 	d.syncSheet()
 	d.syncPanel()
@@ -1368,6 +1371,12 @@ func (d *Desktop) deleteSession(session groupSession) {
 			if cleared {
 				d.composer.Reset()
 				d.clearSheet()
+				// A deleted session returns to its workspace's draft, as the
+				// reference layout does: deleting the last conversation must
+				// not strand the user on a chooser page.
+				if session.Workspace != "" {
+					d.startDraft(session.Workspace)
+				}
 				go d.saveNavigation()
 			}
 		})
@@ -1397,8 +1406,7 @@ func (d *Desktop) sessionEmptyState(c *ui.Context) {
 				ui.Text(c, msg(c, "shell.opening.hint", nil)).TextColor(t.TextMuted)
 				return
 			}
-			server, _, ok := d.activeServer()
-			if !ok {
+			if _, _, ok := d.activeServer(); !ok {
 				ui.Text(c, msg(c, "shell.connect", nil)).Bold().FontSize(20)
 				ui.Text(c, msg(c, "shell.connect.hint", nil)).TextColor(t.TextMuted)
 				if ui.PrimaryButton(c, msg(c, "shell.addServer", nil)).Clicked() {
@@ -1409,26 +1417,14 @@ func (d *Desktop) sessionEmptyState(c *ui.Context) {
 				}
 				return
 			}
-			workspaces := server.Workspaces()
-			if len(workspaces) == 0 {
-				ui.Text(c, msg(c, "shell.chooseWhere", nil)).Bold().FontSize(20)
-				ui.Text(c, msg(c, "shell.chooseWhere.hint", nil)).
-					TextColor(t.TextMuted).Justify(ui.Center)
-				if ui.PrimaryButton(c, msg(c, "shell.addProject", nil)).Clicked() {
-					d.quickAddWorkspace()
-				}
-				return
-			}
-			ui.Text(c, msg(c, "shell.startSession", nil)).Bold().FontSize(20)
-			ui.Text(c, msg(c, "shell.startSession.hint", nil)).
-				TextColor(t.TextMuted)
-			for _, workspace := range workspaces {
-				workspace := workspace
-				if ui.Button(c.Key("empty-new-session-"+string(workspace.ID)), msg(c, "shell.newSessionIn",
-					map[string]any{"workspace": workspace.Name})).
-					Justify(ui.Start).Clicked() {
-					d.startDraft(string(workspace.ID))
-				}
+			// A server with workspaces never reaches this branch: the view's
+			// ensureDraft opens a draft first. What is left is the empty
+			// server, where the only useful step is adding a project.
+			ui.Text(c, msg(c, "shell.chooseWhere", nil)).Bold().FontSize(20)
+			ui.Text(c, msg(c, "shell.chooseWhere.hint", nil)).
+				TextColor(t.TextMuted).Justify(ui.Center)
+			if ui.PrimaryButton(c, msg(c, "shell.addProject", nil)).Clicked() {
+				d.quickAddWorkspace()
 			}
 		})
 	})

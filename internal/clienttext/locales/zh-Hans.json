@@ -249,8 +249,6 @@
   "shell.addServer": "添加服务器",
   "shell.chooseWhere": "选择 Artemis 的工作位置",
   "shell.chooseWhere.hint": "添加项目文件夹，即可创建会话、审查变更并运行终端。",
-  "shell.startSession": "开始新的智能体会话",
-  "shell.startSession.hint": "选择工作区。每个会话都有自己的对话和改动。",
   "shell.header.fallback": "智能体工作区",
   "shell.status.idle": "空闲",
   "shell.status.running": "运行中",
