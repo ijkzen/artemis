@@ -30,6 +30,17 @@ func settingsCategoryKey(category string) string {
 	return "settings.cat." + category
 }
 
+// settingsPage returns a category's page index, the value settingsNav holds:
+// a shell action can land on a page without spelling its position.
+func settingsPage(category string) int {
+	for i, name := range settingsCategories {
+		if name == category {
+			return i
+		}
+	}
+	return 0
+}
+
 // addServerForm is the Servers page's add form. Memory-only: nothing about
 // it is ever persisted; the token reaches only the secret store, through
 // AddServer.

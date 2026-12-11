@@ -38,6 +38,7 @@ func (m *Mobile) sessionPageView(c *ui.Context) {
 				m.transcriptView(c)
 			})
 		})
+		m.failureBanner(c)
 		m.composerView(c)
 		width, _ := c.Size()
 		if int(width) < tabletMinWidth {

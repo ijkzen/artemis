@@ -74,6 +74,8 @@ var (
 	MessageCirclePlus = mustIcon("message-circle-plus.svg")
 	// Ellipsis opens a row's actions.
 	Ellipsis = mustIcon("ellipsis.svg")
+	// Info marks an explanation or a state the user should read.
+	Info = mustIcon("info.svg")
 )
 
 // mustIcon parses one embedded Lucide file; a broken icon is a build bug.
@@ -147,6 +149,8 @@ func Get(name string) (*ui.SVG, bool) {
 		return MessageCirclePlus, true
 	case "ellipsis":
 		return Ellipsis, true
+	case "info":
+		return Info, true
 	}
 	return nil, false
 }

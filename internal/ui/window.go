@@ -98,6 +98,7 @@ func (d *Desktop) view(c *ui.Context) {
 						}
 						d.sheetNoticeView(c)
 						d.pendingChip(c)
+						d.failureBanner(c)
 						d.composerView(c)
 						if d.terminalOpen {
 							d.terminalDrawer(c)

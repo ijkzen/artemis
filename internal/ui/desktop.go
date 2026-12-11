@@ -151,6 +151,15 @@ type Desktop struct {
 	// pages load on the UI thread alone.
 	paging transcriptPaging
 
+	// The failure banner above the composer: the dismissals this shell
+	// remembers, the failure currently rendered, the open details dialog,
+	// and the transient copy confirmation. UI-thread state.
+	failureDismissed []string
+	failureKey       string
+	failureDetails   bool
+	failureCopied    bool
+	failureCopySeq   uint64
+
 	// The sidebar's row state, UI-thread only: collapsed projects, stable
 	// per-row menu state, inline editors, delete confirmation dialogs and
 	// action feedback.

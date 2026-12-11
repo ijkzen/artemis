@@ -125,6 +125,15 @@ type Mobile struct {
 	commands      map[string][]SlashCommand
 	commandsTried map[string]bool
 
+	// The failure banner above the composer: the dismissals this shell
+	// remembers, the failure currently rendered, the open details overlay,
+	// and the transient copy confirmation. View-thread state.
+	failureDismissed []string
+	failureKey       string
+	failureDetails   bool
+	failureCopied    bool
+	failureCopySeq   uint64
+
 	// The details sheet's state, the action menu's open target, and the
 	// two-tap delete confirm, all under mu.
 	detailsOpen bool

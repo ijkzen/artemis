@@ -87,6 +87,37 @@ func (p *SessionProjection) FirstUserText() string {
 	return ""
 }
 
+// ExecutionFailure is one failed execution's durable facts: the reason a
+// shell explains above the composer instead of leaving an empty reply.
+type ExecutionFailure struct {
+	// ExecutionID identifies the execution; a dismissal is keyed by it.
+	ExecutionID string
+	// Code is the typed failure code, empty when the server sent none.
+	Code string
+	// Message is the server's redacted explanation, possibly empty.
+	Message string
+	// Started and Ended are Unix milliseconds; Ended is 0 when the server
+	// recorded no end.
+	Started int64
+	Ended   int64
+}
+
+// LastFailure returns the newest execution's failure. It reports false while
+// an execution runs, after a success or an interruption, and before any run:
+// only a failed terminal fact is a reason to explain.
+func (p *SessionProjection) LastFailure() (ExecutionFailure, bool) {
+	if p.Execution == nil || p.Execution.Status != protocol.ExecutionStatusFailed {
+		return ExecutionFailure{}, false
+	}
+	return ExecutionFailure{
+		ExecutionID: string(p.Execution.ID),
+		Code:        p.Execution.Code.Or(""),
+		Message:     p.Execution.Message.Or(""),
+		Started:     p.Execution.Started,
+		Ended:       p.Execution.Ended.Or(0),
+	}, true
+}
+
 // copyProjection deep-copies a projection so a reader never aliases the
 // owner's slices.
 func copyProjection(in *SessionProjection) SessionProjection {

@@ -14,8 +14,9 @@ import (
 	"unicode"
 )
 
-// clientDirs are the shells the text lint scans, relative to this package.
-var clientDirs = []string{"../ui", "../mobileui"}
+// clientDirs are the shells and shared widgets the text lint scans, relative
+// to this package.
+var clientDirs = []string{"../ui", "../mobileui", "../clientui"}
 
 // textCalls are the UI constructors whose argument at the index is text the
 // user reads.
