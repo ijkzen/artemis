@@ -16,7 +16,7 @@
 任何界面改动必须遵循以下顺序：
 
 1. 改动前阅读本文；不要从其他文件复制另一套设计规则。
-2. 先查 `internal/clientui` 的共享原语：`QuietRow`、`QuietIcon`、`ProjectRow`、`SessionRow`、共享主题和 `Density`；两端通用的控件必须放入该包，不在桌面或移动 shell 复制实现。再查 MyGo 已有原语：`ui.Button`、`ui.ButtonBase`、`ui.TextInput`、`ui.Tabs`、`PopoverMenu` / `PopoverMenuButton`、`ui.Sheet`，以及 `ui/mobile` 的 `TopBar`、`BottomBar`、`Sheet`、`ListRow` 等。平台 Adapter 只处理导航、菜单呈现、快捷键、触控和安全区。
+2. 先查 `internal/clientui` 的共享原语：`QuietRow`、`QuietIcon`、`ProjectRow`、`SessionRow`、共享主题和 `Density`；设置页还必须使用 `SettingsSplit`、`SettingsField`、`SettingsSection` 和 `layout.go` 的度量常量。两端通用的控件必须放入该包，不在桌面或移动 shell 复制实现。再查 MyGo 已有原语：`ui.Button`、`ui.ButtonBase`、`ui.TextInput`、`ui.Tabs`、`PopoverMenu` / `PopoverMenuButton`、`ui.Sheet`，以及 `ui/mobile` 的 `TopBar`、`BottomBar`、`Sheet`、`ListRow` 等。平台 Adapter 只处理导航、菜单呈现、快捷键、触控和安全区。
 3. 先确认产品能力和真实接口；不展示无法执行的动作。确需展示时，禁用并说明原因。
 4. 按第 10 节完成状态、键盘、主题和截图评审。
 5. 拿不准时，选择更少的颜色、更少的边框、更少的元素、更克制的字号差和更明确的操作。
@@ -462,5 +462,14 @@ P0 未清零不允许提交完成。
 - `TestClientTextIsLocalized` 扫描桌面和移动端的用户可见字符串，要求经过 `msg()` 或已登记的例外。
 - `TestMessageKeysExist` 确认所有 `msg()` / `msgNow()` 键存在。
 - `TestLocalesStayInSync` 确认中英文 key 一致且没有空翻译。
+
+`make test-ui-layout` 运行布局检查，并纳入 `make check`：
+
+- `TestUISpacingUsesTheScale` 用 AST 检查全部客户端 UI 源码（`internal/ui`、`internal/mobileui`、`internal/clientui`），`Padding` / `Gap` / `Margin` 及其方向变体的字面量必须是第 4.1 节阶梯中的值；优先使用 `internal/clientui/layout.go` 的命名常量。`internal/ui/testdata/layout_spacing_baseline.txt` 是只减不增的 ratchet，现已清零：任何新出现的阶梯外字面量都会让门禁失败，且不允许通过更新 baseline 放行。
+- `TestSettingsProviderLayoutFollowsMeasuredSpec` 通过 `Tester.AccessAll()` 的真实 Bounds 校验 provider 设置页：页面边距 24、provider 导航 224/内边 8/行距 8、详情四边 24、标签到控件 4、字段间 12、footer 按钮等高对齐，并覆盖 840/960 宽度。
+- `TestSettingsProviderLayoutHoldsAtTwoTimesText` 校验 200% 字号下主操作仍可见且不重叠。
+- 新增或改版设置页时必须先量参考（ZCode 源码或既有页面）并把度量写进 `internal/clientui/layout.go`，再补对应的几何断言；页面不得手写单边 `Padding` 绕过原语。
+
+`make ui-review` 把桌面 shell、Changes/Todos 面板、终端抽屉、审批 sheet、provider 设置页，以及移动端列表、草稿、会话页、详情 sheet、Jobs 和工作区编辑器渲染到 `dist/ui-review/`，覆盖浅色/深色、空态、表单、弹窗和 200% 字号。提交 UI 改动前，人或 agent 必须逐张查看这些 PNG；几何断言负责边距，截图负责状态与整体观感，两者都不能省略。
 
 经过变量或辅助函数中转的文案可能逃过 AST 检查，仍需人工评审兜底。UI 行为还必须通过对应的真实交互测试；只有截图、导入或编译成功不能证明交互正确。

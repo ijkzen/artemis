@@ -21,7 +21,7 @@ func (m *Mobile) workspacesView(c *ui.Context) {
 	ui.Column(c.Key("workspaces-page")).Fill().Background(t.Background).Children(func() {
 		m.workspacesHeader(c)
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-			ui.Column(c).Padding(12, 16).Gap(10).FillWidth().Children(func() {
+			ui.Column(c).Padding(12, 16).Gap(12).FillWidth().Children(func() {
 				server, _, ok := m.activeServer()
 				if !ok {
 					ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
@@ -47,7 +47,7 @@ func (m *Mobile) workspacesView(c *ui.Context) {
 // workspacesHeader is the page's header and server-switcher button.
 func (m *Mobile) workspacesHeader(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c.Key("workspaces-header")).Height(pageHeaderHeight).Padding(0, 16).Gap(10).
+	ui.Row(c.Key("workspaces-header")).Height(pageHeaderHeight).Padding(0, 16).Gap(8).
 		AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
 		Children(func() {
@@ -79,7 +79,7 @@ func (m *Mobile) switcherSheet(c *ui.Context) {
 			Center().Background(ui.RGBA(0, 0, 0, 0.4)).Modal()
 		back.Children(func() {
 			ui.Column(c.Key("switcher-card")).MaxWidth(360).MaxHeight(480).
-				Padding(12, 14).Gap(8).Background(t.Background).Radius(10).
+				Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
 				Role(ui.RoleAlertDialog).Label(msg(c, "mobile.workspaces.switcher", nil)).
 				Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Children(func() {
@@ -117,7 +117,7 @@ func (m *Mobile) switcherRow(c *ui.Context, serverID string) {
 	active := m.activeServerIs(serverID)
 	button := ui.Button(c, "").Label(msg(c, "mobile.serverRow", map[string]any{
 		"name": m.serverDisplayName(serverID), "link": link, "state": string(state),
-	})).FillWidth().Padding(8, 10)
+	})).FillWidth().Padding(8, 12)
 	if active {
 		button.Background(t.SurfacePressed)
 	}
@@ -151,9 +151,9 @@ func (m *Mobile) workspaceCard(c *ui.Context, server *clientcore.ServerCore, cou
 	running, pending, activity := workspaceStats(server, counts, workspace)
 	access := msg(c, "mobile.workspaces.access", map[string]any{"name": workspace.Name})
 	ui.Column(c.Key("workspace-card-" + string(workspace.ID))).FillWidth().Background(t.Surface).Children(func() {
-		button := ui.Button(c, "").Label(access).FillWidth().Padding(12, 14)
+		button := ui.Button(c, "").Label(access).FillWidth().Padding(12, 16)
 		button.Children(func() {
-			ui.Column(c).Gap(6).Children(func() {
+			ui.Column(c).Gap(8).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, workspace.Name).Bold()
 					ui.Spacer(c)

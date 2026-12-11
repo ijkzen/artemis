@@ -25,7 +25,7 @@ func (m *Mobile) detailsSheet(c *ui.Context) {
 			Center().Background(ui.RGBA(0, 0, 0, 0.4)).Modal()
 		back.Children(func() {
 			ui.Column(c.Key("details-card")).FillWidth().MaxHeight(520).
-				Padding(14, 16).Gap(10).Background(t.Background).Radius(10).
+				Padding(16).Gap(12).Background(t.Background).Radius(10).
 				Role(ui.RoleAlertDialog).Label(msg(c, "mobile.session.details", nil)).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, msg(c, "mobile.details.title", nil)).Bold()
@@ -54,7 +54,7 @@ func (m *Mobile) detailsContent(c *ui.Context) {
 		return
 	}
 	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Gap(10).Children(func() {
+		ui.Column(c).Gap(12).Children(func() {
 			ui.Column(c).Gap(4).Children(func() {
 				detailLine(c, msg(c, "mobile.detail.title", nil), m.sessionTitle(c, &proj))
 				detailLine(c, msg(c, "mobile.detail.status", nil), clientui.SessionStatusText(c, string(proj.Session.Status)))
@@ -74,7 +74,7 @@ func (m *Mobile) detailsContent(c *ui.Context) {
 					ui.Text(c, msg(c, "shell.tab.todos", nil)).Bold()
 					for _, todo := range proj.Todos {
 						todo := todo
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 							ui.Box(c).Width(8).Height(8).Radius(4).
 								Background(todoStatusColor(t, string(todo.Status)))
 							ui.Text(c, todo.Content).Grow(1)
@@ -106,9 +106,9 @@ func (m *Mobile) detailsContent(c *ui.Context) {
 // detailLine is one label-and-value line.
 func detailLine(c *ui.Context, label, value string) {
 	t := c.Theme()
-	ui.Row(c).Gap(8).Children(func() {
-		ui.Text(c, label).TextColor(t.TextMuted).FontSize(12)
-		ui.Text(c, value).FontSize(12)
+	ui.Row(c).Gap(clientui.Space8).Children(func() {
+		ui.Text(c, label).TextColor(t.TextMuted).FontSize(12).SingleLine().Shrink(0)
+		ui.Text(c, value).FontSize(12).Grow(1).SingleLine().TruncateMiddle().Tooltip(value)
 	})
 }
 

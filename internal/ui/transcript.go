@@ -166,7 +166,7 @@ func (tr *transcript) view(c *ui.Context) {
 			})
 		}).Grow(1).Gap(20).Padding(16, 24).Children(func() {
 			if len(tr.rows) == 0 {
-				ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(8).Children(func() {
 					ui.Text(c, msg(c, "transcript.empty.title", nil)).Bold()
 					ui.Text(c, msg(c, "transcript.empty.hint", nil)).TextColor(t.TextMuted).FontSize(12)
 				})
@@ -193,7 +193,7 @@ func (tr *transcript) toolBlock(c *ui.Context, title, copyLabel, body string, he
 			c.WriteClipboard(body)
 		}
 	})
-	ui.Scroll(c).MaxHeight(height).Padding(8, 10).Background(t.Background).Radius(6).Children(func() {
+	ui.Scroll(c).MaxHeight(height).Padding(8, 12).Background(t.Background).Radius(6).Children(func() {
 		ui.Text(c, body).Font("monospace").FontSize(12).Selectable()
 	})
 }
@@ -206,7 +206,7 @@ func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
 		ui.Row(c).Children(func() {
 			ui.Spacer(c)
 			ui.Column(c).MaxWidth(640).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Justify(ui.End).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
 					ui.Text(c, msg(c, "transcript.you", nil)).TextColor(t.TextMuted).FontSize(11)
 				})
 				ui.Text(c, r.Text).Selectable().Padding(8, 12).Radius(8).
@@ -215,7 +215,7 @@ func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
 		})
 	case TranscriptAssistant:
 		ui.Column(c).MaxWidth(800).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icons.Bot)
 				ui.Text(c, r.Label).TextColor(t.TextMuted).FontSize(11)
 				if r.Streaming {
@@ -245,7 +245,7 @@ func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
 			ui.Collapsible(c, card.Headline(c), tr.openState("card:"+r.ID), func() {
 				ui.Column(c).Gap(8).Padding(0, 4).Children(func() {
 					if card.Error != "" {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 							ui.Icon(c, icons.Close).FontSize(12).TextColor(t.Danger)
 							ui.Text(c, card.Error).TextColor(t.Danger)
 						})

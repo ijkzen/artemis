@@ -328,7 +328,7 @@ func (d *Desktop) mcpSettings(c *ui.Context) {
 		// The exact command or URL the server runs, element by element: the
 		// enable's decision is about exactly this, never a summary.
 		if len(entry.command) > 0 {
-			ui.Row(c.Key("mcp-command-" + entry.name)).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key("mcp-command-" + entry.name)).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, msg(c, "settings.mcp.argv", nil)).TextColor(t.TextMuted).FontSize(12)
 				for i, part := range entry.command {
 					i, part := i, part
@@ -338,7 +338,7 @@ func (d *Desktop) mcpSettings(c *ui.Context) {
 			})
 		}
 		if entry.url != "" {
-			ui.Row(c.Key("mcp-url-" + entry.name)).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key("mcp-url-" + entry.name)).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, msg(c, "settings.mcp.url2", nil)).TextColor(t.TextMuted).FontSize(12)
 				ui.Text(c, entry.url).FontSize(12)
 			})

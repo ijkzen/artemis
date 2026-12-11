@@ -7,7 +7,7 @@ Server–Client 模式的代码 Agent：常驻 Server（agent-runtime、工作�
 - One Go module (Go 1.27.x, `GOTOOLCHAIN=auto`), built with `CGO_ENABLED=0` for macOS, Linux, and Windows.
 - Binaries: `cmd/artemisd` (server), `cmd/artemis` (desktop client), `cmd/artemis-relay` (relay).
 - The server exposes an HTTP/SSE API over a durable event log; both client shells sit on shared client state.
-- `make check` is the main local gate: snapshot digest, generated-code drift, gofmt, lint, race/shuffle tests, build. CI additionally runs the license allowlist and vulnerability scan.
+- `make check` is the main local gate: snapshot digest, generated-code drift, gofmt, lint, race/shuffle tests, settings layout guard, build. CI additionally runs the license allowlist and vulnerability scan.
 
 ## Code map
 
@@ -30,6 +30,8 @@ Server–Client 模式的代码 Agent：常驻 Server（agent-runtime、工作�
 make check        # full gate (also builds)
 make test         # i18n guard + go test -race -shuffle=on
 make test-i18n    # UI text catalog guard only
+make test-ui-layout # client UI spacing + provider page geometry guard
+make ui-review    # render desktop + mobile review PNGs to dist/ui-review/
 make lint         # vet + golangci-lint (includes depguard)
 make gen          # regenerate protocol/oas_*.go after editing api/openapi.yaml
 make build        # bin/artemisd, bin/artemis, bin/artemis-relay
@@ -59,6 +61,7 @@ Enforced by `depguard` in `make lint`:
 - Read-before-write (ADR-0006): `write`/`edit` require a successful prior `read` in the session, and fail with `file_changed` if the file changed underneath.
 - Config resolution is low-to-high with no ancestor walk or worktree config; JSONC is accepted; arrays replace, objects merge, definitions merge by ID.
 - Every user-visible client string goes through `msg()` from `internal/clienttext`, with matching keys in `locales/en.json` and `locales/zh-Hans.json`.
+- All client UI (`internal/ui`, `internal/mobileui`, `internal/clientui`) keeps spacing literals (`Padding`, `Gap`, `Margin`, and their directional variants) on the 4/8 scale; the shrink-only ratchet in `internal/ui/testdata/layout_spacing_baseline.txt` is empty, so any new literal fails. Settings pages use `internal/clientui`'s `SettingsSplit` / `SettingsField` / `SettingsSection` and the measured constants in `layout.go`, and a new or redesigned settings page ships with a geometry test and reviewed `make ui-review` screenshots.
 - Tests prefer external `_test` packages, use `t.Parallel()`, and carry descriptive names plus a comment naming the invariant they protect; use an `_internal_test.go` file only when the test needs unexported state.
 - Server logging is `slog`; wrap errors with context (`fmt.Errorf("...: %w", err)`).
 - `make licenses` checks every linked module version against `scripts/license-allowlist.txt`; when adding or bumping a dependency, review its license and add the exact module version to that file.

@@ -253,7 +253,7 @@ func (co *composer) view(c *ui.Context) {
 					BorderWidth(1).BorderColor(t.Border).Children(func() {
 					for _, command := range choices {
 						command := command
-						ui.Row(c.Key("slash-"+command.ID)).Padding(6, 10).Gap(8).Children(func() {
+						ui.Row(c.Key("slash-"+command.ID)).Padding(4, 8).Gap(8).Children(func() {
 							if ui.Button(c, command.Title).Justify(ui.Start).Clicked() {
 								co.draft = "/" + command.ID + " "
 								co.input.Focus()
@@ -412,7 +412,7 @@ func (co *composer) actionRow(c *ui.Context) {
 		primary = msg(c, "composer.steer", nil)
 	}
 	send := ui.PrimaryButton(c.Key("primary-send"), "").Label(primary).Tooltip(primary).
-		Padding(6).Radius(12).MinHeight(28).MinWidth(28).
+		Padding(4).Radius(12).MinHeight(28).MinWidth(28).
 		Disabled(co.draftEmpty() || co.sending || !co.canSend())
 	send.Children(func() {
 		if co.sending {

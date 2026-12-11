@@ -45,7 +45,7 @@ func (m *Mobile) settingsServerRow(c *ui.Context, serverID string) {
 		return
 	}
 	state := server.State()
-	ui.Row(c.Key("settings-server-"+serverID)).Gap(8).AlignItems(ui.Center).Padding(8, 10).
+	ui.Row(c.Key("settings-server-"+serverID)).Gap(8).AlignItems(ui.Center).Padding(8, 12).
 		Background(t.Surface).Radius(8).
 		Role(ui.RoleListItem).Label(msg(c, "shell.rail.server",
 		map[string]any{"name": m.serverDisplayName(serverID)})).Children(func() {

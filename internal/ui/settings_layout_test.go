@@ -1,0 +1,183 @@
+package ui
+
+import (
+	"math"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientui"
+)
+
+// The provider settings page's geometry is measured against the ZCode
+// reference: settings margin 24, provider navigation 224 with an 8-DIP inset
+// and 8-DIP row gaps, detail inset 24 on every edge, label-to-control 4, and
+// fields 12 apart. These tests make a margin regression fail before the page
+// reaches a screenshot review.
+
+const providerLayoutWindowWidth = 840
+
+// providerLayoutHarness opens the Providers page on a configured provider.
+func providerLayoutHarness(t *testing.T) (*desktopHarness, *ui.Tester) {
+	t.Helper()
+	h := newDesktopHarness(t)
+	fake := h.fake
+	revision := "cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	fake.setRoute("GET", "/api/v1/providers", 200, `{"providers":[
+		{"id":"gateway","name":"Gateway","protocol":"openai-chat","baseURL":"https://api.example.test/v1",
+		 "available":true,"source":"configured","auth":{"type":"store","configured":true,"source":"store"}},
+		{"id":"openai","name":"OpenAI","protocol":"openai-chat","baseURL":"https://api.example.test/v1",
+		 "available":true,"source":"configured","auth":{"type":"store","configured":true,"source":"store"}}]}`)
+	fake.setRoute("GET", "/api/v1/providers/gateway", 200, `{"id":"gateway","revision":"`+revision+`",
+		"source":"configured","provider":{"name":"Gateway","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/gateway/models", 200, `{"providerID":"gateway","revision":"`+revision+`","models":[
+		{"id":"claude-sonnet-4-5","name":"Claude Sonnet 4.5","source":"catalog","configured":false,
+		 "available":true,"context":200000,"maxOutput":64000,"tools":true,"input":["text","image"],
+		 "reasoning":true,"variants":[{"id":"low"},{"id":"high"}]}],"diagnostics":[]}`)
+	fake.setRoute("GET", "/api/v1/config", 200,
+		`{"revision":"`+revision+`","scope":"global","sources":[],"diagnostics":[],"values":{},"updated":1}`)
+	fake.setRoute("GET", "/api/v1/models/recommendation", 200,
+		`{"matched":true,"match":"catalog","sourceProviderID":"anthropic","sourceModelID":"claude-sonnet-4-5",
+		 "name":"Claude Sonnet 4.5","context":200000,"maxOutput":64000,"tools":true,
+		 "input":["text","image"],"reasoning":true,
+		 "variants":[{"id":"low","settings":{"reasoningEffort":"low"}},
+		             {"id":"high","settings":{"reasoningEffort":"high"}}]}`)
+	fake.setRoute("GET", "/api/v1/providers/gateway/models/remote", 200,
+		`{"models":[{"id":"claude-sonnet-4-5","name":"Claude Sonnet 4.5"},{"id":"gpt-5"}]}`)
+	tt := settingsTester(t, h)
+	tt.Frame()
+	if err := tt.Click("Providers & Models"); err != nil {
+		t.Fatalf("open the Providers page: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Add model") && textsContain(tt.Texts(), "Base URL")
+	}, "the provider detail")
+	tt.Frame()
+	return h, tt
+}
+
+// layoutRect finds one accessible element and fails when it is absent.
+func layoutRect(t *testing.T, tt *ui.Tester, role ui.Role, name string) ui.Rect {
+	t.Helper()
+	info, ok := tt.AccessByRole(role, name)
+	if !ok {
+		t.Fatalf("the %q %v is missing from the last frame", name, role)
+	}
+	return info.Bounds
+}
+
+// requireNear fails when a measured edge misses the spec by more than half a
+// DIP.
+func requireNear(t *testing.T, what string, got, want float32) {
+	t.Helper()
+	if math.Abs(float64(got-want)) > 0.5 {
+		t.Errorf("%s: got %.1f, want %.1f (spec %.1f)", what, got, want, want)
+	}
+}
+
+// requireGap fails when the space between two stacked boxes misses the spec.
+func requireGap(t *testing.T, what string, above ui.Rect, below ui.Rect, want float32) {
+	t.Helper()
+	requireNear(t, what, below.Y-(above.Y+above.H), want)
+}
+
+// The split, the list, the detail inset, and the footer follow the measured
+// metrics at the window's default and a wider size.
+func TestSettingsProviderLayoutFollowsMeasuredSpec(t *testing.T) {
+	_, tt := providerLayoutHarness(t)
+	for _, width := range []int{providerLayoutWindowWidth, 960} {
+		tt.SetSize(width, 1000)
+		tt.Frame()
+		windowWidth := float32(width)
+		contentLeft := clientui.SettingsNavWidth + clientui.SettingsPageInset
+		rowX := contentLeft + clientui.ProviderNavInset
+		rowWidth := clientui.ProviderNavWidth - 2*clientui.ProviderNavInset - clientui.ScrollbarGutter
+		detailLeft := contentLeft + clientui.ProviderNavWidth + clientui.Hairline + clientui.ProviderDetailInset
+		detailRight := windowWidth - clientui.SettingsPageInset - clientui.ProviderDetailInset
+
+		// The page margin is 24 on both edges (SPC-03); the settings
+		// navigation starts at the same gutter.
+		title := layoutRect(t, tt, ui.RoleHeading, "Providers & Models")
+		requireNear(t, "page title left", title.X, contentLeft)
+		navTab := layoutRect(t, tt, ui.RoleTab, "General")
+		requireNear(t, "settings navigation left", navTab.X, clientui.SettingsPageInset)
+		requireNear(t, "settings navigation width", navTab.W,
+			clientui.SettingsNavWidth-2*clientui.SettingsPageInset-clientui.Hairline)
+		add := layoutRect(t, tt, ui.RoleButton, "Add provider")
+		requireNear(t, "add-provider right", add.X+add.W, windowWidth-clientui.SettingsPageInset)
+		requireNear(t, "add-provider size", add.W, clientui.IconControlSize)
+		requireNear(t, "add-provider height", add.H, clientui.IconControlSize)
+
+		// The provider navigation is 224 wide with an 8-DIP inset and 8-DIP
+		// row gaps, so row targets keep the documented 8-DIP separation.
+		gateway := layoutRect(t, tt, ui.RoleButton, "Gateway Available")
+		openai := layoutRect(t, tt, ui.RoleButton, "OpenAI Available")
+		requireNear(t, "provider row left", gateway.X, rowX)
+		requireNear(t, "provider row width", gateway.W, rowWidth)
+		requireNear(t, "provider row height", gateway.H, clientui.ControlHeight)
+		requireGap(t, "provider row gap", gateway, openai, clientui.ProviderNavRowGap)
+
+		// The search glyph and its field start inside the same 8-DIP row
+		// inset, and the list begins 8 DIPs below the search.
+		search := layoutRect(t, tt, ui.RoleTextField, "Search providers")
+		requireNear(t, "search field left", search.X,
+			rowX+clientui.ProviderNavInset+providerSearchIconSize+clientui.Space8)
+		requireNear(t, "search right", search.X+search.W, gateway.X+gateway.W)
+		requireGap(t, "search to first row", search, gateway, clientui.ProviderNavRowGap)
+
+		// The detail column owns a 24-DIP inset on every edge; its right
+		// edge and the footer stay inside the page margin.
+		name := layoutRect(t, tt, ui.RoleText, "Gateway")
+		requireNear(t, "detail title left", name.X, detailLeft)
+		connection := layoutRect(t, tt, ui.RoleHeading, "Connection")
+		requireNear(t, "detail section left", connection.X, detailLeft)
+		danger := layoutRect(t, tt, ui.RoleHeading, "Danger zone")
+		requireNear(t, "danger section left", danger.X, detailLeft)
+		save := layoutRect(t, tt, ui.RoleButton, "Save")
+		requireNear(t, "save right", save.X+save.W, detailRight)
+		revert := layoutRect(t, tt, ui.RoleButton, "Revert")
+		requireNear(t, "revert height", revert.H, clientui.ControlHeight)
+		requireNear(t, "save height", save.H, clientui.ControlHeight)
+		requireNear(t, "footer baseline", save.Y, revert.Y)
+		if save.X < revert.X+revert.W+clientui.Space8 {
+			t.Errorf("footer actions are not 8 DIPs apart: revert ends at %.1f, save starts at %.1f",
+				revert.X+revert.W, save.X)
+		}
+
+		// A label sits 4 DIPs above its control, and the next field starts
+		// 12 below the control.
+		label := layoutRect(t, tt, ui.RoleText, "Name")
+		input := layoutRect(t, tt, ui.RoleTextField, "Name")
+		requireGap(t, "label to control", label, input, clientui.Space4)
+		protocol := layoutRect(t, tt, ui.RoleText, "Protocol")
+		requireGap(t, "field to field", input, protocol, clientui.Space12)
+
+		// Every control in the detail stays inside the window.
+		for _, rect := range []ui.Rect{gateway, openai, search, name, connection, danger, save, revert, label, input, protocol} {
+			if rect.X < 0 || rect.Y < 0 || rect.X+rect.W > windowWidth || rect.Y+rect.H > 1000 {
+				t.Errorf("element at %+v leaves the %d×1000 window", rect, width)
+			}
+		}
+	}
+}
+
+// At 200% text the footer actions stay reachable and do not overlap.
+func TestSettingsProviderLayoutHoldsAtTwoTimesText(t *testing.T) {
+	_, tt := providerLayoutHarness(t)
+	tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+	tt.Frame()
+	save := layoutRect(t, tt, ui.RoleButton, "Save")
+	revert := layoutRect(t, tt, ui.RoleButton, "Revert")
+	for name, rect := range map[string]ui.Rect{"Save": save, "Revert": revert} {
+		if rect.W < clientui.IconControlSize || rect.H < clientui.ControlHeight {
+			t.Errorf("%s is not a visible target at 200%% text: %+v", name, rect)
+		}
+	}
+	if save.X+save.W > providerLayoutWindowWidth || save.Y+save.H > 1000 {
+		t.Errorf("Save leaves the window at 200%% text: %+v", save)
+	}
+	if save.X < revert.X+revert.W+clientui.Space8 {
+		t.Errorf("footer actions overlap at 200%% text: revert %+v, save %+v", revert, save)
+	}
+}

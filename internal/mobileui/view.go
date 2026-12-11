@@ -137,7 +137,7 @@ func (m *Mobile) tabItem(c *ui.Context, label, title string, index, active, badg
 	t := c.Theme()
 	button := ui.Button(c, "").Label(label).Grow(1).FillHeight()
 	button.Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Center().Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Center().Children(func() {
 			if index == active {
 				ui.Text(c, title).Bold().TextColor(t.Text)
 			} else {
@@ -157,7 +157,7 @@ func (m *Mobile) tabItem(c *ui.Context, label, title string, index, active, badg
 // state dot, and the settings gear at the bottom.
 func (m *Mobile) rail(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c.Key("rail")).Width(railWidth).FillHeight().Gap(10).Padding(10, 8).
+	ui.Column(c.Key("rail")).Width(railWidth).FillHeight().Gap(12).Padding(8, 8).
 		AlignItems(ui.Center).
 		Label(msg(c, "mobile.rail", nil)).
 		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
@@ -201,14 +201,14 @@ func (m *Mobile) sidebar(c *ui.Context) {
 			Label(msg(c, "mobile.sidebar", nil)).Background(t.Background).
 			BorderWidth(0, 1, 0, 0).BorderColor(t.Border).
 			Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, "Artemis").Bold()
 					ui.Spacer(c)
 				})
 				ui.TextInput(c.Key("tablet-filter"), &m.filter).Placeholder(msg(c, "shell.searchSessions", nil)).
 					Label(msg(c, "shell.filterSessions", nil))
 				ui.Scroll(c).Grow(1).Children(func() {
-					ui.Column(c).Gap(10).Children(func() {
+					ui.Column(c).Gap(12).Children(func() {
 						if !ok {
 							ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
 							return
@@ -312,7 +312,7 @@ func (m *Mobile) sidebarRow(c *ui.Context, server *clientcore.ServerCore, sessio
 // the phone opens as a sheet.
 func (m *Mobile) rightPanel(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c.Key("right-panel")).Width(rightPanelWidth).FillHeight().Padding(10, 12).Gap(8).
+	ui.Column(c.Key("right-panel")).Width(rightPanelWidth).FillHeight().Padding(8, 12).Gap(8).
 		Label(msg(c, "shell.contextPanel", nil)).
 		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).
 		Children(func() {

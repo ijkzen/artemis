@@ -110,7 +110,7 @@ func (m *Mobile) jobsView(c *ui.Context) {
 func (m *Mobile) jobRow(c *ui.Context, session clientcore.ID, job clientcore.JobSummary) {
 	t := c.Theme()
 	open := m.jobsOpen == string(job.ID)
-	ui.Column(c.Key("job-"+string(job.ID))).FillWidth().Padding(10, 12).Gap(4).
+	ui.Column(c.Key("job-"+string(job.ID))).FillWidth().Padding(12, 12).Gap(4).
 		Background(t.Surface).Radius(8).
 		Role(ui.RoleListItem).Label(msg(c, "mobile.jobs.row", map[string]any{"command": job.Command})).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -221,7 +221,7 @@ func (m *Mobile) jobOutput(c *ui.Context, session clientcore.ID, job clientcore.
 			ui.Text(c, msg(c, "mobile.jobs.bounded", nil)).
 				TextColor(t.TextMuted).FontSize(12)
 		}
-		ui.Box(c).FillWidth().Padding(8, 10).Background(t.Background).Radius(6).Children(func() {
+		ui.Box(c).FillWidth().Padding(8, 12).Background(t.Background).Radius(6).Children(func() {
 			ui.Text(c, detail.Output).FontSize(12)
 		})
 	})

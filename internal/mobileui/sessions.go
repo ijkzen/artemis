@@ -177,7 +177,7 @@ func (m *Mobile) sessionRow(c *ui.Context, server *clientcore.ServerCore, sessio
 	}
 	if m.renameID == session.ID {
 		// The inline rename: a text field with apply and cancel, no modal.
-		ui.Row(c.Key("rename-" + session.ID)).Gap(6).AlignItems(ui.Center).FillWidth().Children(func() {
+		ui.Row(c.Key("rename-" + session.ID)).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
 			ui.TextInput(c.Key("rename-input"), &m.renameDraft).Grow(1).
 				Placeholder(msg(c, "mobile.sessions.title", nil)).Label(msg(c, "mobile.sessions.rename", nil))
 			if ui.Button(c, msg(c, "common.save", nil)).Label(msg(c, "mobile.sessions.applyRename", nil)).Clicked() {

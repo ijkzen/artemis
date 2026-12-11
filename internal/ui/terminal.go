@@ -146,7 +146,7 @@ func (w *gridWidget) View(c *ui.Context) {
 			w.grid.render(c, t)
 		})
 	})
-	ui.Row(c.Key("grid-input-row")).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key("grid-input-row")).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.TextInput(c.Key("grid-input"), &w.input).Grow(1).
 			Label(msg(c, "terminal.inputLabel", nil)).Placeholder(msg(c, "terminal.inputHint", nil)).
 			OnTextKey(w.onTextKey)
@@ -439,7 +439,7 @@ func (d *Desktop) terminalDrawer(c *ui.Context) {
 	} else if d.draftWorkspace != "" {
 		workspace = d.draftWorkspace
 	}
-	ui.Column(c.Key("terminal-drawer")).Height(terminalHeight).Gap(6).Padding(8, 12).
+	ui.Column(c.Key("terminal-drawer")).Height(terminalHeight).Gap(8).Padding(8, 12).
 		Label(msg(c, "terminal.drawerLabel", nil)).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
 		Children(func() {
@@ -492,7 +492,7 @@ func (d *Desktop) drawerBody(c *ui.Context, workspace string) {
 	}
 	d.mu.Unlock()
 	if len(attached) == 0 && len(listed) == 0 {
-		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(6).
+		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(8).
 			Children(func() {
 				ui.Text(c, msg(c, "terminal.empty", nil)).Bold()
 				ui.Text(c, msg(c, "terminal.empty.hint", nil)).TextColor(t.TextMuted).FontSize(12)
@@ -507,7 +507,7 @@ func (d *Desktop) drawerBody(c *ui.Context, workspace string) {
 	for _, session := range attached {
 		session := session
 		ui.Column(c.Key("terminal-" + session.id)).Grow(1).Gap(2).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, session.title).FontSize(12)
 				ui.Text(c, terminalStatusNote(c, session.status, session.note)).TextColor(t.TextMuted).FontSize(11)
 				ui.Spacer(c)

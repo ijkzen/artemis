@@ -200,7 +200,7 @@ func (d *Desktop) sheetFrame(c *ui.Context, t *ui.Theme, title, queue string, bo
 			Center().Background(ui.RGBA(0, 0, 0, 0.4)).Modal()
 		back.Children(func() {
 			ui.Column(c.Key("sheet-card")).Width(sheetWidth).MaxHeight(640).
-				Padding(14, 16).Gap(10).Background(t.Background).Radius(10).
+				Padding(16).Gap(12).Background(t.Background).Radius(10).
 				Role(ui.RoleAlertDialog).Label(title).
 				Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.3)).
 				Children(func() {
@@ -231,7 +231,7 @@ func (d *Desktop) approvalSheet(c *ui.Context, t *ui.Theme, server *clientcore.S
 
 	d.sheetFrame(c, t, msg(c, "sheet.approval", nil), sheetQueue(c, proj, request.ID), func() {
 		ui.Scroll(c.Key("approval-body")).MaxHeight(sheetBodyHeight).Children(func() {
-			ui.Column(c).Gap(10).Children(func() {
+			ui.Column(c).Gap(12).Children(func() {
 				// Tool and agent context.
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, request.Tool).Bold()
@@ -250,7 +250,7 @@ func (d *Desktop) approvalSheet(c *ui.Context, t *ui.Theme, server *clientcore.S
 				// Every resource with its normalized value and patterns.
 				for _, resource := range request.Resources {
 					resource := resource
-					ui.Column(c.Key("resource-row")).Gap(2).Padding(6, 8).
+					ui.Column(c.Key("resource-row")).Gap(2).Padding(8, 8).
 						Background(t.Surface).Radius(6).Children(func() {
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, resourceLabel(c, resource)).Bold().FontSize(13)
@@ -272,7 +272,7 @@ func (d *Desktop) approvalSheet(c *ui.Context, t *ui.Theme, server *clientcore.S
 			})
 		})
 	}, func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.TextInput(c.Key("reject-note"), note).Grow(1).Label(msg(c, "sheet.whyNot", nil)).
 				Placeholder(msg(c, "sheet.noteReject", nil))
 		})
@@ -361,7 +361,7 @@ func (d *Desktop) questionSheet(c *ui.Context, t *ui.Theme, server *clientcore.S
 
 	d.sheetFrame(c, t, msg(c, "sheet.question", nil), sheetQueue(c, proj, question.ID), func() {
 		ui.Scroll(c.Key("question-body")).MaxHeight(sheetBodyHeight).Children(func() {
-			ui.Column(c).Gap(10).Children(func() {
+			ui.Column(c).Gap(12).Children(func() {
 				for i, prompt := range question.Questions {
 					i, prompt := i, prompt
 					ui.Column(c.Key("prompt-row")).Gap(4).Children(func() {
@@ -389,7 +389,7 @@ func (d *Desktop) questionSheet(c *ui.Context, t *ui.Theme, server *clientcore.S
 								ui.Text(c, description).TextColor(t.TextMuted).FontSize(11)
 							}
 						}
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 							ui.TextInput(c.Key("free-"+itoa(i)), &draft.free[i]).Grow(1).
 								Label(msg(c, "sheet.ownAnswer", nil)).
 								Placeholder(msg(c, "sheet.ownAnswerHint", nil))
@@ -399,7 +399,7 @@ func (d *Desktop) questionSheet(c *ui.Context, t *ui.Theme, server *clientcore.S
 			})
 		})
 	}, func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.TextInput(c.Key("skip-note"), note).Grow(1).Label(msg(c, "sheet.whyNot", nil)).
 				Placeholder(msg(c, "sheet.noteSkip", nil))
 		})

@@ -28,7 +28,7 @@ func (m *Mobile) sessionPageView(c *ui.Context) {
 	ui.Column(c.Key("session-page")).Fill().Background(t.Background).Children(func() {
 		m.sessionHeader(c)
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-			ui.Column(c).Padding(12, 16).Gap(10).FillWidth().Children(func() {
+			ui.Column(c).Padding(12, 16).Gap(12).FillWidth().Children(func() {
 				if _, proj, ok := m.activeSession(); ok && proj.Stale {
 					// A projection the core marked stale is not rendered as a
 					// trusted transcript; the shell says so instead.
@@ -55,7 +55,7 @@ func (m *Mobile) draftPageView(c *ui.Context, top route) {
 	ui.Column(c.Key("draft-page")).Fill().Background(t.Background).Children(func() {
 		ui.Column(c.Key("session-header")).Padding(0, 12).Gap(2).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).FillWidth().Children(func() {
-			ui.Row(c).Height(44).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Height(44).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				if ui.Button(c, "").Label(msg(c, "common.back", nil)).Children(func() {
 					ui.Icon(c, icons.ArrowLeft)
 				}).Clicked() {
@@ -93,7 +93,7 @@ func (m *Mobile) sessionHeader(c *ui.Context) {
 	}
 	ui.Column(c.Key("session-header")).Padding(0, 12).Gap(2).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).FillWidth().Children(func() {
-		ui.Row(c).Height(44).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Height(44).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			if ui.Button(c, "").Label(msg(c, "common.back", nil)).Children(func() {
 				ui.Icon(c, icons.ArrowLeft)
 			}).Clicked() {
@@ -111,7 +111,7 @@ func (m *Mobile) sessionHeader(c *ui.Context) {
 				m.toggleSessionMenu()
 			}
 		})
-		ui.Row(c).Height(18).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Height(18).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, status).TextColor(t.TextMuted).FontSize(12)
 			if model != "" {
 				ui.Text(c, model).TextColor(t.TextMuted).FontSize(12)
@@ -158,7 +158,7 @@ func (m *Mobile) sessionActionMenu(c *ui.Context) {
 		return
 	}
 	sessionID := string(proj.Session.ID)
-	ui.Column(c.Key("session-menu")).Gap(4).Padding(6, 8).Background(t.Surface).
+	ui.Column(c.Key("session-menu")).Gap(4).Padding(8, 8).Background(t.Surface).
 		Radius(8).FillWidth().Children(func() {
 		if ui.Button(c, msg(c, "mobile.session.fork", nil)).Label(msg(c, "mobile.session.fork", nil)).Justify(ui.Start).Clicked() {
 			m.forkSession(sessionID)
@@ -333,7 +333,7 @@ func (m *Mobile) worktreeSheet(c *ui.Context) {
 			Center().Background(ui.RGBA(0, 0, 0, 0.4)).Modal()
 		back.Children(func() {
 			ui.Column(c.Key("worktree-card")).MaxWidth(360).MaxHeight(460).
-				Padding(12, 14).Gap(8).Background(t.Background).Radius(10).
+				Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
 				Role(ui.RoleAlertDialog).Label(msg(c, "mobile.session.worktreeTitle", nil)).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, msg(c, "mobile.session.worktreeTitle", nil)).Bold()

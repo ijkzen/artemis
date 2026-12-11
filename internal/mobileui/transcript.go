@@ -249,7 +249,7 @@ func (m *Mobile) transcriptRow(c *ui.Context, row TranscriptRow) {
 	case TranscriptAssistant:
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			if row.Streaming {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, row.Label).TextColor(t.TextMuted).FontSize(11)
 					ui.Text(c, msg(c, "transcript.working", nil)).TextColor(t.Accent).FontSize(11)
 				})
@@ -319,7 +319,7 @@ func (m *Mobile) toolBody(c *ui.Context, title, copyLabel, body, key string) {
 	if *flag {
 		shown, truncated = body, false
 	}
-	ui.Column(c).Padding(8, 10).Background(t.Surface).Radius(6).Children(func() {
+	ui.Column(c).Padding(8, 12).Background(t.Surface).Radius(6).Children(func() {
 		ui.Text(c, shown).Font("monospace").FontSize(12).Selectable()
 	})
 	if truncated {

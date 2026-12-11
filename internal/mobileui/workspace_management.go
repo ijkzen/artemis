@@ -35,7 +35,7 @@ func (m *Mobile) workspaceManagementSheet(c *ui.Context) {
 			Center().Background(ui.RGBA(0, 0, 0, 0.4)).Modal()
 		back.Children(func() {
 			ui.Column(c.Key("workspace-card")).MaxWidth(420).MaxHeight(560).
-				Padding(12, 14).Gap(8).Background(t.Background).Radius(10).
+				Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
 				Role(ui.RoleAlertDialog).Label(msg(c, "mobile.ws.title", nil)).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, msg(c, "mobile.ws.title", nil)).Bold()
@@ -141,7 +141,7 @@ func (m *Mobile) mobileWorkspaceBrowser(c *ui.Context, listing *clientcore.Serve
 	t := c.Theme()
 	ui.Column(c.Key("mobile-workspace-browser")).Gap(4).Background(t.Surface).Children(func() {
 		ui.Text(c, listing.Path).Bold()
-		ui.Row(c).Gap(6).Children(func() {
+		ui.Row(c).Gap(8).Children(func() {
 			if parent, ok := listing.Parent.Get(); ok {
 				if ui.Button(c, msg(c, "mobile.ws.parent", nil)).Clicked() {
 					m.browseMobileWorkspaceDirectories(parent)
@@ -157,7 +157,7 @@ func (m *Mobile) mobileWorkspaceBrowser(c *ui.Context, listing *clientcore.Serve
 		})
 		for _, entry := range listing.Items {
 			entry := entry
-			ui.Row(c.Key("mobile-dir-" + entry.Path)).Gap(6).Children(func() {
+			ui.Row(c.Key("mobile-dir-" + entry.Path)).Gap(8).Children(func() {
 				if ui.Button(c, entry.Name).Clicked() {
 					m.browseMobileWorkspaceDirectories(entry.Path)
 				}

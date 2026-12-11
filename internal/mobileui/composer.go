@@ -222,9 +222,9 @@ func (m *Mobile) composerBadge(c *ui.Context) {
 	default:
 		text = msg(c, "shell.pending.questionSuffix", map[string]any{"count": questions})
 	}
-	ui.Row(c.Key("composer-badge")).Gap(6).AlignItems(ui.Center).Justify(ui.Center).
+	ui.Row(c.Key("composer-badge")).Gap(4).AlignItems(ui.Center).Justify(ui.Center).
 		Padding(4, 0).Children(func() {
-		pill := ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 10).
+		pill := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(4, 8).
 			Background(t.SurfacePressed).Radius(10).
 			Role(ui.RoleStatus).Label(text)
 		pill.Children(func() {
@@ -237,7 +237,7 @@ func (m *Mobile) composerBadge(c *ui.Context) {
 // view builds the composer into c.
 func (co *mobileComposer) view(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).Padding(8, 12).Gap(6).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+	ui.Column(c).Padding(8, 12).Gap(8).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		if co.error != "" {
 			ui.Text(c, co.error).TextColor(t.Danger).FontSize(12)
 		}
@@ -248,7 +248,7 @@ func (co *mobileComposer) view(c *ui.Context) {
 				BorderWidth(1).BorderColor(t.Border).Children(func() {
 				for _, command := range choices {
 					command := command
-					ui.Row(c.Key("slash-"+command.ID)).Padding(4, 10).Gap(8).Children(func() {
+					ui.Row(c.Key("slash-"+command.ID)).Padding(4, 8).Gap(8).Children(func() {
 						if ui.Button(c, command.Title).Justify(ui.Start).Clicked() {
 							co.draft = "/" + command.ID + " "
 							co.input.Focus()
@@ -262,10 +262,10 @@ func (co *mobileComposer) view(c *ui.Context) {
 		}
 		// The attachment chips.
 		if len(co.attachments) > 0 {
-			ui.Row(c).Gap(6).Children(func() {
+			ui.Row(c).Gap(8).Children(func() {
 				for i, item := range co.attachments {
 					i, item := i, item
-					ui.Row(c.Key("att-"+item.Name)).Gap(4).AlignItems(ui.Center).Padding(2, 6).
+					ui.Row(c.Key("att-"+item.Name)).Gap(4).AlignItems(ui.Center).Padding(2, 8).
 						Background(t.Surface).Radius(6).Children(func() {
 						ui.Icon(c, icons.Paperclip).FontSize(12)
 						ui.Text(c, item.Name).FontSize(12)
@@ -278,8 +278,13 @@ func (co *mobileComposer) view(c *ui.Context) {
 				}
 			})
 		}
-		// The pickers, the delivery choice, and stop.
-		ui.Row(c.Key("composer-pickers")).Gap(6).AlignItems(ui.Center).Children(func() {
+		// The pickers, the delivery choice, and stop. A large text scale
+		// wraps the row rather than clipping Stop off the right edge.
+		pickers := ui.Row(c.Key("composer-pickers")).Gap(8).AlignItems(ui.Center)
+		if c.Preferences().TextScale > 1.25 {
+			pickers.Wrap()
+		}
+		pickers.Children(func() {
 			ui.MenuButton(c.Key("agent-picker"),
 				msg(c, "composer.agent", map[string]any{"agent": co.agentDisplay()}), co.agentMenu)
 			ui.MenuButton(c.Key("model-picker"),

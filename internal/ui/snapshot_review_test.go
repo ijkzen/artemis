@@ -2,9 +2,7 @@ package ui
 
 import (
 	"fmt"
-	"image/png"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -74,27 +72,10 @@ func TestSnapshotReview(t *testing.T) {
 	}
 	h.tt.Frame()
 
-	write := func(name string, tt *ui.Tester) {
-		img := tt.Image()
-		if img == nil {
-			t.Fatalf("%s: the tester rendered no image", name)
-		}
-		file, err := os.Create(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if err := png.Encode(file, img); err != nil {
-			_ = file.Close()
-			t.Fatalf("%s: %v", name, err)
-		}
-		if err := file.Close(); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-	}
-	write("shell-light.png", h.tt)
+	writeSnapshot(t, dir, "shell-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()
-	write("shell-dark.png", h.tt)
+	writeSnapshot(t, dir, "shell-dark.png", h.tt)
 
 	// The sidebar closed: the action keeps the window's top-left corner and
 	// the header takes the width back.
@@ -105,10 +86,10 @@ func TestSnapshotReview(t *testing.T) {
 	}
 	h.tt.Advance(sidebarAnimation)
 	h.tt.Frame()
-	write("shell-sidebar-closed-light.png", h.tt)
+	writeSnapshot(t, dir, "shell-sidebar-closed-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()
-	write("shell-sidebar-closed-dark.png", h.tt)
+	writeSnapshot(t, dir, "shell-sidebar-closed-dark.png", h.tt)
 	if err := h.tt.Click("Expand sidebar"); err != nil {
 		t.Fatalf("expand the sidebar for the review images: %v", err)
 	}
@@ -116,12 +97,12 @@ func TestSnapshotReview(t *testing.T) {
 	h.tt.Frame()
 
 	rightClickSidebarRow(t, h.tt, "Project repo")
-	write("project-menu-dark.png", h.tt)
+	writeSnapshot(t, dir, "project-menu-dark.png", h.tt)
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.SetDark(false)
 	h.tt.Frame()
 	rightClickSidebarRow(t, h.tt, "Session Fix the relay reconnect loop")
-	write("session-menu-light.png", h.tt)
+	writeSnapshot(t, dir, "session-menu-light.png", h.tt)
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.Frame()
 
@@ -131,10 +112,10 @@ func TestSnapshotReview(t *testing.T) {
 		t.Fatalf("open the server switcher: %v", err)
 	}
 	h.tt.Frame()
-	write("server-menu-light.png", h.tt)
+	writeSnapshot(t, dir, "server-menu-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()
-	write("server-menu-dark.png", h.tt)
+	writeSnapshot(t, dir, "server-menu-dark.png", h.tt)
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.SetDark(false)
 	h.tt.Frame()
@@ -150,7 +131,7 @@ func TestSnapshotReview(t *testing.T) {
 		t.Fatalf("open the server switcher with an offline server: %v", err)
 	}
 	h.tt.Frame()
-	write("server-menu-offline-light.png", h.tt)
+	writeSnapshot(t, dir, "server-menu-offline-light.png", h.tt)
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.Frame()
 
@@ -161,10 +142,10 @@ func TestSnapshotReview(t *testing.T) {
 		t.Fatalf("open the project delete dialog: %v", err)
 	}
 	h.tt.Frame()
-	write("project-delete-light.png", h.tt)
+	writeSnapshot(t, dir, "project-delete-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()
-	write("project-delete-dark.png", h.tt)
+	writeSnapshot(t, dir, "project-delete-dark.png", h.tt)
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.SetDark(false)
 	h.tt.Frame()
@@ -174,10 +155,10 @@ func TestSnapshotReview(t *testing.T) {
 		t.Fatalf("open the session delete dialog: %v", err)
 	}
 	h.tt.Frame()
-	write("session-delete-light.png", h.tt)
+	writeSnapshot(t, dir, "session-delete-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()
-	write("session-delete-dark.png", h.tt)
+	writeSnapshot(t, dir, "session-delete-dark.png", h.tt)
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.SetDark(false)
 	h.tt.Frame()
@@ -191,7 +172,7 @@ func TestSnapshotReview(t *testing.T) {
 			tt.SetDark(dark)
 			tt.Frame()
 			name := fmt.Sprintf("sidebar-%d-%s.png", width, map[bool]string{false: "light", true: "dark"}[dark])
-			write(name, tt)
+			writeSnapshot(t, dir, name, tt)
 		}
 	}
 	tt := ui.NewTester(func(c *ui.Context) {
@@ -200,7 +181,7 @@ func TestSnapshotReview(t *testing.T) {
 	}, 320, 800)
 	tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
 	tt.Frame()
-	write("sidebar-320-text-200.png", tt)
+	writeSnapshot(t, dir, "sidebar-320-text-200.png", tt)
 
 	// The draft state: New session opens a local conversation, and the list
 	// stays unchanged until its first prompt creates the session.
@@ -208,10 +189,10 @@ func TestSnapshotReview(t *testing.T) {
 	h.tt.SetSize(1200, 800)
 	h.tt.SetDark(false)
 	h.tt.Frame()
-	write("shell-draft-light.png", h.tt)
+	writeSnapshot(t, dir, "shell-draft-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()
-	write("shell-draft-dark.png", h.tt)
+	writeSnapshot(t, dir, "shell-draft-dark.png", h.tt)
 
 	// The session-less landing is the same draft page: clearing the open
 	// session lets ensureDraft open one. Review it at the desktop's minimum
@@ -226,7 +207,7 @@ func TestSnapshotReview(t *testing.T) {
 			h.tt.SetDark(dark)
 			h.tt.Frame()
 			name := fmt.Sprintf("landing-%d-%s.png", width, map[bool]string{false: "light", true: "dark"}[dark])
-			write(name, h.tt)
+			writeSnapshot(t, dir, name, h.tt)
 		}
 	}
 	h.tt.SetDark(false)
@@ -246,28 +227,28 @@ func TestSnapshotReview(t *testing.T) {
 	h.d.quickAddWorkspace()
 	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("artemis") },
 		"the picker's folder list")
-	write("picker-light.png", h.tt)
+	writeSnapshot(t, dir, "picker-light.png", h.tt)
 	h.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
 	h.tt.Frame()
-	write("picker-text-200.png", h.tt)
+	writeSnapshot(t, dir, "picker-text-200.png", h.tt)
 	h.tt.SetPreferences(ui.Preferences{})
 	h.tt.Frame()
 	if rect, ok := h.tt.Find("artemis"); ok {
 		h.tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
 		h.tt.Frame()
-		write("picker-hover-light.png", h.tt)
+		writeSnapshot(t, dir, "picker-hover-light.png", h.tt)
 	}
 	if err := h.tt.Click("artemis"); err != nil {
 		t.Fatalf("select a folder for the review image: %v", err)
 	}
 	h.tt.Frame()
-	write("picker-selected-light.png", h.tt)
+	writeSnapshot(t, dir, "picker-selected-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()
-	write("picker-dark.png", h.tt)
+	writeSnapshot(t, dir, "picker-dark.png", h.tt)
 	h.tt.SetSize(960, 620)
 	h.tt.Frame()
-	write("picker-min-dark.png", h.tt)
+	writeSnapshot(t, dir, "picker-min-dark.png", h.tt)
 	h.tt.SetDark(false)
 	h.tt.SetSize(1280, 820)
 	h.tt.Frame()
@@ -280,7 +261,7 @@ func TestSnapshotReview(t *testing.T) {
 	h.tt.Key(0, ui.KeyEnter)
 	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("Could not open") },
 		"the picker's load failure")
-	write("picker-error-light.png", h.tt)
+	writeSnapshot(t, dir, "picker-error-light.png", h.tt)
 	if err := h.tt.Click("Cancel"); err != nil {
 		t.Fatalf("close the picker: %v", err)
 	}
@@ -298,8 +279,8 @@ func TestSnapshotReview(t *testing.T) {
 	}
 	awaitSettings(t, settings, func() bool { return settings.HasText("artemis") },
 		"the settings folder list")
-	write("settings-projects-light.png", settings)
+	writeSnapshot(t, dir, "settings-projects-light.png", settings)
 	settings.SetDark(true)
 	settings.Frame()
-	write("settings-projects-dark.png", settings)
+	writeSnapshot(t, dir, "settings-projects-dark.png", settings)
 }

@@ -330,7 +330,7 @@ func (d *Desktop) filesView(c *ui.Context) {
 	tree := d.snapshotTreeLocked(panel)
 	viewer := d.snapshotViewerLocked(panel)
 	d.mu.Unlock()
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, icons.File).FontSize(14)
 		ui.Text(c, msg(c, "panel.workspaceFiles", nil)).FontSize(12)
 	})
@@ -485,9 +485,9 @@ func (d *Desktop) viewerView(c *ui.Context, viewer *viewerSnapshot) {
 		ui.Text(c, msg(c, "panel.noFile", nil)).TextColor(t.TextMuted).FontSize(12)
 		return
 	}
-	ui.Column(c.Key("file-viewer")).Gap(4).Padding(6, 0).BorderWidth(1, 0, 0, 0).
+	ui.Column(c.Key("file-viewer")).Gap(4).Padding(4, 0).BorderWidth(1, 0, 0, 0).
 		BorderColor(t.Border).Height(220).Shrink(0).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icons.File).FontSize(12)
 			ui.Text(c, viewer.path).FontSize(12)
 			if viewer.size > 0 {
@@ -542,17 +542,21 @@ func (d *Desktop) changesView(c *ui.Context) {
 	revert := proj.Revert
 	banner := msg(c, "panel.revertStaged", map[string]any{"count": len(revert.Files)})
 	ui.Column(c.Key("changes")).Grow(1).Gap(8).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(6, 8).Background(t.Warning).
+		ui.Column(c).FillWidth().Gap(8).Padding(8).Background(t.Warning).
 			Radius(8).Role(ui.RoleStatus).Label(banner).Children(func() {
-			ui.Icon(c, icons.GitBranch).FontSize(14)
-			ui.Text(c, banner).FontSize(12)
-			ui.Spacer(c)
-			if ui.Button(c.Key("revert-commit"), msg(c, "panel.commitRevert", nil)).Clicked() {
-				d.commitRevert(proj.Session.ID, revert.SnapshotID)
-			}
-			if ui.Button(c.Key("revert-cancel"), msg(c, "panel.cancelRevert", nil)).Clicked() {
-				d.clearRevert(proj.Session.ID)
-			}
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icons.GitBranch).FontSize(14)
+				ui.Text(c, banner).FontSize(12).Grow(1).SingleLine()
+			})
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Spacer(c)
+				if ui.Button(c.Key("revert-commit"), msg(c, "panel.commitRevert", nil)).Clicked() {
+					d.commitRevert(proj.Session.ID, revert.SnapshotID)
+				}
+				if ui.Button(c.Key("revert-cancel"), msg(c, "panel.cancelRevert", nil)).Clicked() {
+					d.clearRevert(proj.Session.ID)
+				}
+			})
 		})
 		d.groupedDiff(c, revert.Diff)
 	})
@@ -671,7 +675,7 @@ func (d *Desktop) groupedDiff(c *ui.Context, diff string) {
 		return
 	}
 	ui.Scroll(c.Key("changes-diff")).Grow(1).Shrink(1).Children(func() {
-		ui.Column(c).Gap(10).Children(func() {
+		ui.Column(c).Gap(12).Children(func() {
 			for gi, group := range groups {
 				gi, group := gi, group
 				ui.Column(c.Key("diff-group-" + itoa(gi))).Gap(2).Children(func() {

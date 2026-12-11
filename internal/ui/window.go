@@ -1452,8 +1452,8 @@ func (d *Desktop) header(c *ui.Context, sidebarWidth float32) {
 			status = msg(c, "shell.status.running", nil)
 		}
 	}
-	ui.Row(c.Key("header")).Height(headerHeight).Padding(0, 18).PaddingLeft(headerLeading(c, sidebarWidth)).
-		Gap(10).AlignItems(ui.Center).
+	ui.Row(c.Key("header")).Height(headerHeight).Padding(0, 16).PaddingLeft(headerLeading(c, sidebarWidth)).
+		Gap(8).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).DragWindow().
 		Children(func() {
 			// Without a macOS title bar there are no traffic lights to put
@@ -1461,14 +1461,14 @@ func (d *Desktop) header(c *ui.Context, sidebarWidth float32) {
 			if c.TitleBar().Height == 0 {
 				d.sidebarHeaderToggle(c)
 			}
-			ui.Column(c).Gap(1).Children(func() {
+			ui.Column(c).Gap(2).Children(func() {
 				ui.Text(c, title).Bold()
 				if workspace != "" {
 					ui.Text(c, workspace).TextColor(t.TextMuted).FontSize(11)
 				}
 			})
 			if status != "" {
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(3, 8).Background(t.Surface).Radius(9).
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(4, 8).Background(t.Surface).Radius(9).
 					Role(ui.RoleStatus).Label(msg(c, "shell.sessionStatus",
 					map[string]any{"status": status})).Children(func() {
 					ui.Box(c).Width(6).Height(6).Radius(3).Background(clientui.SessionStatusColor(t, string(proj.Session.Status)))
@@ -1505,9 +1505,9 @@ func (d *Desktop) sheetNoticeView(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	ui.Row(c.Key("sheet-notice")).Gap(6).AlignItems(ui.Center).Justify(ui.Center).
+	ui.Row(c.Key("sheet-notice")).Gap(4).AlignItems(ui.Center).Justify(ui.Center).
 		Padding(4, 0).Children(func() {
-		pill := ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 10).
+		pill := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(4, 8).
 			Background(t.Surface).Radius(10).
 			Role(ui.RoleStatus).Label(notice)
 		pill.Children(func() {
@@ -1546,9 +1546,9 @@ func (d *Desktop) pendingChip(c *ui.Context) {
 	default:
 		text = msg(c, "shell.pending.questionSuffix", map[string]any{"count": questions})
 	}
-	ui.Row(c.Key("pending-chip")).Gap(6).AlignItems(ui.Center).Justify(ui.Center).
+	ui.Row(c.Key("pending-chip")).Gap(4).AlignItems(ui.Center).Justify(ui.Center).
 		Padding(4, 0).Children(func() {
-		pill := ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 10).
+		pill := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(4, 8).
 			Background(t.SurfacePressed).Radius(10).
 			Role(ui.RoleStatus).Label(text)
 		pill.Children(func() {
@@ -1587,7 +1587,7 @@ func (d *Desktop) composerView(c *ui.Context) {
 // projection.
 func (d *Desktop) rightPanel(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c.Key("right-panel")).Width(rightPanelWidth).FillHeight().Padding(10, 12).Gap(8).
+	ui.Column(c.Key("right-panel")).Width(rightPanelWidth).FillHeight().Padding(8, 12).Gap(8).
 		Label(msg(c, "shell.contextPanel", nil)).
 		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).
 		Children(func() {
@@ -1622,7 +1622,7 @@ func (d *Desktop) todoList(c *ui.Context) {
 	}
 	for _, todo := range proj.Todos {
 		todo := todo
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Box(c).Width(8).Height(8).Radius(4).
 				Background(todoStatusColor(t, string(todo.Status)))
 			ui.Text(c, todo.Content).Grow(1)

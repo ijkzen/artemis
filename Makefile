@@ -17,7 +17,7 @@ GO_FILES := $(shell find . -name '*.go' \
 	-not -path './bin/*' \
 	-not -path './dist/*')
 
-.PHONY: all gen gen-check fmt fmt-check vet lint test test-i18n snapshot-check check build app run licenses vulncheck clean
+.PHONY: all gen gen-check fmt fmt-check vet lint test test-i18n test-ui-layout ui-review snapshot-check check build app run licenses vulncheck clean
 
 all: check
 
@@ -76,6 +76,20 @@ test-i18n:
 test: test-i18n
 	$(GO) test -race -shuffle=on -count=1 $(PACKAGES)
 
+# test-ui-layout is the layout guard (DESIGN.md §10.4): all client UI spacing
+# must stay on the 4/8 scale, and the provider page's measured edges must hold at
+# the default and wide windows and at 200% text. Every new settings page adds
+# its measured geometry here before it ships.
+test-ui-layout:
+	$(GO) test -count=1 ./internal/ui -run 'TestSettingsProviderLayout|TestUISpacingUsesTheScale'
+
+# ui-review writes the desktop and mobile review images under
+# dist/ui-review for a human or agent to inspect before submitting a UI change.
+ui-review:
+	@rm -rf dist/ui-review
+	@mkdir -p dist/ui-review
+	ARTEMIS_UI_SNAPSHOT=$(CURDIR)/dist/ui-review $(GO) test -count=1 ./internal/ui ./internal/mobileui -run 'TestSnapshot'
+
 # The embedded models.dev snapshot is a supply-chain trust anchor (SUP-5): its
 # SHA-256 digest is committed next to it and every build verifies it, so a
 # snapshot edited without regenerating the pin fails. Regenerate the pin with
@@ -89,7 +103,7 @@ snapshot-check:
 			shasum -a 256 -c models.dev.json.gz.sha256; \
 		fi; }
 
-check: snapshot-check gen-check fmt-check lint test build
+check: snapshot-check gen-check fmt-check lint test test-ui-layout build
 
 build: snapshot-check
 	@mkdir -p $(BIN)
