@@ -83,6 +83,25 @@ func ThemeFor(dark bool) *ui.Theme {
 	return appLight
 }
 
+// InputSurface is the composer editor's fill, the reference Zai theme's input
+// token: white on the light page, #2b2b2b on the dark one. It is not a hover
+// layer, and focus does not change it — only the hairline steps up.
+func InputSurface(t *ui.Theme) ui.Color {
+	if t.Dark {
+		return ui.Hex("#2b2b2b")
+	}
+	return ui.Hex("#ffffff")
+}
+
+// InputBorderFocused is the focused editor's hairline, the reference theme's
+// border-hover: 15% of the text color, one step above the idle 10% border.
+func InputBorderFocused(t *ui.Theme) ui.Color {
+	if t.Dark {
+		return ui.RGBA(0xff, 0xff, 0xff, 0.15)
+	}
+	return ui.RGBA(0x0d, 0x0d, 0x0d, 0.15)
+}
+
 // SidebarTheme applies the neutral ZCode sidebar palette to a copy of base:
 // the sidebar keeps the slightly darker light page ZCode gives it.
 func SidebarTheme(base *ui.Theme) *ui.Theme {

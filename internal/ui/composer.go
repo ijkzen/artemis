@@ -235,73 +235,78 @@ func (co *composer) view(c *ui.Context) {
 		outer.Padding(12, 16)
 	}
 	outer.Children(func() {
-		// The card is the draft's surface; the input well inside it carries
-		// the editor and the action row behind one hairline, as the
-		// reference layout does. No border on the card: the surface already
-		// separates it from the page.
-		ui.Column(c.Key("composer-card")).Padding(8).Gap(8).Background(t.Surface).Radius(12).
-			Children(func() {
-				if draftPage && projectName != "" {
-					co.projectChip(c, projectID, projectName)
-				}
-				if choices := co.slashChoices(); len(choices) > 0 {
-					ui.Column(c.Key("slash-menu")).MaxHeight(180).Background(t.Background).Radius(8).
-						BorderWidth(1).BorderColor(t.Border).Children(func() {
-						for _, command := range choices {
-							command := command
-							ui.Row(c.Key("slash-"+command.ID)).Padding(6, 10).Gap(8).Children(func() {
-								if ui.Button(c, command.Title).Justify(ui.Start).Clicked() {
-									co.draft = "/" + command.ID + " "
-									co.input.Focus()
-								}
-								if command.Description != "" {
-									ui.Text(c, command.Description).TextColor(t.TextMuted).FontSize(11)
+		// The draft's context chip needs a card of its own; a session's
+		// composer is the input surface alone, as the reference layout has
+		// it. The card stays off the session so the input is not framed
+		// twice. No border on the card: the surface already separates it
+		// from the page.
+		card := ui.Column(c.Key("composer-card")).Gap(8)
+		if draftPage {
+			card.Padding(8).Background(t.Surface).Radius(12)
+		}
+		card.Children(func() {
+			if draftPage && projectName != "" {
+				co.projectChip(c, projectID, projectName)
+			}
+			if choices := co.slashChoices(); len(choices) > 0 {
+				ui.Column(c.Key("slash-menu")).MaxHeight(180).Background(t.Background).Radius(8).
+					BorderWidth(1).BorderColor(t.Border).Children(func() {
+					for _, command := range choices {
+						command := command
+						ui.Row(c.Key("slash-"+command.ID)).Padding(6, 10).Gap(8).Children(func() {
+							if ui.Button(c, command.Title).Justify(ui.Start).Clicked() {
+								co.draft = "/" + command.ID + " "
+								co.input.Focus()
+							}
+							if command.Description != "" {
+								ui.Text(c, command.Description).TextColor(t.TextMuted).FontSize(11)
+							}
+						})
+					}
+				})
+			}
+			// The input surface carries the editor and the action row
+			// behind one hairline; its fill is the reference theme's
+			// input token, not a hover step.
+			well := ui.Column(c.Key("composer-well")).Padding(12).Gap(8).Radius(12).
+				BorderWidth(1).BorderColor(t.Border).Background(clientui.InputSurface(t))
+			var editor ui.Element
+			well.Children(func() {
+				if len(co.attachments) > 0 {
+					ui.Row(c).Gap(8).Children(func() {
+						for i, item := range co.attachments {
+							i, item := i, item
+							ui.Row(c.Key("att-"+item.Name)).Gap(4).AlignItems(ui.Center).Padding(2, 8).
+								Background(t.Surface).Radius(6).Children(func() {
+								ui.Icon(c, icons.Paperclip).FontSize(12)
+								ui.Text(c, item.Name).FontSize(12)
+								if ui.Button(c, "").Label(msg(c, "composer.remove", map[string]any{"name": item.Name})).
+									Tooltip(msg(c, "composer.remove", map[string]any{"name": item.Name})).Children(func() {
+									ui.Icon(c, icons.Close).FontSize(12)
+								}).Clicked() {
+									co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
 								}
 							})
 						}
 					})
 				}
-				// The well sits one step above the card, as the reference
-				// layout's input surface does.
-				well := ui.Column(c.Key("composer-well")).Padding(12).Gap(8).Radius(12).
-					BorderWidth(1).BorderColor(t.Border).Background(t.SurfaceHover)
-				var editor ui.Element
-				well.Children(func() {
-					if len(co.attachments) > 0 {
-						ui.Row(c).Gap(8).Children(func() {
-							for i, item := range co.attachments {
-								i, item := i, item
-								ui.Row(c.Key("att-"+item.Name)).Gap(4).AlignItems(ui.Center).Padding(2, 8).
-									Background(t.Surface).Radius(6).Children(func() {
-									ui.Icon(c, icons.Paperclip).FontSize(12)
-									ui.Text(c, item.Name).FontSize(12)
-									if ui.Button(c, "").Label(msg(c, "composer.remove", map[string]any{"name": item.Name})).
-										Tooltip(msg(c, "composer.remove", map[string]any{"name": item.Name})).Children(func() {
-										ui.Icon(c, icons.Close).FontSize(12)
-									}).Clicked() {
-										co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
-									}
-								})
-							}
-						})
-					}
-					editor = ui.TextAreaBase(c.Key("composer-input"), &co.draft).Lines(2, 6).Grow(1).
-						MinHeight(52).
-						Label(msg(c, "composer.inputLabel", nil)).
-						Placeholder(msg(c, "composer.placeholder", nil)).
-						Bind(&co.input).
-						OnTextKey(co.onTextKey)
-					ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
-						co.actionRow(c)
-					})
+				editor = ui.TextAreaBase(c.Key("composer-input"), &co.draft).Lines(2, 6).Grow(1).
+					MinHeight(52).
+					Label(msg(c, "composer.inputLabel", nil)).
+					Placeholder(msg(c, "composer.placeholder", nil)).
+					Bind(&co.input).
+					OnTextKey(co.onTextKey)
+				ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
+					co.actionRow(c)
 				})
-				// Focus lives on the editor, so the well carries the state:
-				// one hairline, subtle as the reference layout's focused
-				// border, instead of a second ring.
-				if editor.Focused() {
-					well.BorderColor(t.Accent.Alpha(0.4))
-				}
 			})
+			// Focus lives on the editor, so the well carries the state: the
+			// hairline steps from 10% to 15%, while the fill stays put, as
+			// the reference theme's input token does.
+			if editor.Focused() {
+				well.BorderColor(clientui.InputBorderFocused(t))
+			}
+		})
 		if co.focusPending {
 			co.input.Focus()
 			co.focusPending = false
@@ -433,8 +438,8 @@ func (co *composer) pickerChip(c *ui.Context, key string, icon *ui.SVG, value, l
 		chip.Label(label)
 		switch {
 		case chip.Pressed(), chip.Hovered():
-			// The chip sits on the well, already SurfaceHover: its own state
-			// must step above that to stay visible.
+			// The chip sits on the input surface: its own state steps one
+			// layer up to stay visible.
 			chip.Background(t.SurfacePressed)
 		}
 		chip.Children(func() {
