@@ -51,6 +51,20 @@ const (
 	ControlHeight float32 = 32
 	// IconControlSize is the desktop icon-button target (A11Y-03: 28).
 	IconControlSize float32 = 28
+
+	// SearchFieldHeight is the search field's measured height, 36 DIP: the
+	// ZCode reference's SettingsSearchInput (size="lg"). One step above
+	// ControlHeight, so a column's filter reads as one box rather than as
+	// another list row.
+	SearchFieldHeight float32 = 36
+	// SearchFieldInset is the search field's horizontal padding, 12 DIP,
+	// which puts the magnifier 12 in from the box's leading edge as the
+	// reference does.
+	SearchFieldInset float32 = Space12
+	// SearchFieldGap separates the magnifier from the text inside the
+	// search field, 8 DIP, so the text follows the glyph and never starts
+	// at the box's edge.
+	SearchFieldGap float32 = Space8
 	// Hairline is the width of a one-DIP divider.
 	Hairline float32 = 1
 	// ScrollbarGutter reserves the scroll bar's strip inside a scroll pane,
@@ -79,6 +93,33 @@ func SettingsSection(c *ui.Context, title string, build func()) ui.Element {
 		build()
 	})
 	return section
+}
+
+// SearchFieldOptions names a search field and the text it filters.
+type SearchFieldOptions struct {
+	// Key identifies the field across frames.
+	Key string
+	// Query is the text the field edits and the view filters by.
+	Query *string
+	// Label names the field; the placeholder defaults to it.
+	Label string
+	// Placeholder shows while the field is empty; empty uses Label.
+	Placeholder string
+}
+
+// SearchField is the shared search field: one bordered box with the
+// magnifier inside its leading edge, the text after it, and a clear button
+// at its trailing edge while it holds text. The box is the search landmark
+// and its input carries the label. The glyph can never sit outside the
+// field, and the box takes the measured metrics above.
+func SearchField(c *ui.Context, o SearchFieldOptions) ui.Element {
+	if o.Placeholder == "" {
+		o.Placeholder = o.Label
+	}
+	return ui.SearchField(c.Key(o.Key), o.Query).
+		Role(ui.RoleSearch).Label(o.Label).Placeholder(o.Placeholder).
+		Padding(Space8, SearchFieldInset).Gap(SearchFieldGap).
+		MinHeight(SearchFieldHeight)
 }
 
 // SettingsSplitOptions describes a two-column settings split.

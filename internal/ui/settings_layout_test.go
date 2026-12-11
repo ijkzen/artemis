@@ -118,12 +118,23 @@ func TestSettingsProviderLayoutFollowsMeasuredSpec(t *testing.T) {
 		requireNear(t, "provider row height", gateway.H, clientui.ControlHeight)
 		requireGap(t, "provider row gap", gateway, openai, clientui.ProviderNavRowGap)
 
-		// The search glyph and its field start inside the same 8-DIP row
-		// inset, and the list begins 8 DIPs below the search.
-		search := layoutRect(t, tt, ui.RoleTextField, "Search providers")
-		requireNear(t, "search field left", search.X,
-			rowX+clientui.ProviderNavInset+providerSearchIconSize+clientui.Space8)
-		requireNear(t, "search right", search.X+search.W, gateway.X+gateway.W)
+		// The search is one box across the list: it starts at the same
+		// 8-DIP row inset, keeps the rows' right edge, and is the measured
+		// height. Its magnifier sits inside the box, so the text input
+		// starts after the leading inset instead of at the box's edge.
+		search := layoutRect(t, tt, ui.RoleSearch, "Search providers")
+		requireNear(t, "search field left", search.X, rowX)
+		requireNear(t, "search field width", search.W, rowWidth)
+		requireNear(t, "search field height", search.H, clientui.SearchFieldHeight)
+		searchInput := layoutRect(t, tt, ui.RoleTextField, "Search providers")
+		if searchInput.X <= search.X+clientui.SearchFieldInset {
+			t.Errorf("the search text starts at %.1f, not after the field's %.1f-DIP leading inset",
+				searchInput.X, clientui.SearchFieldInset)
+		}
+		if searchInput.X+searchInput.W > search.X+search.W {
+			t.Errorf("the search text leaves the field: input ends at %.1f, field at %.1f",
+				searchInput.X+searchInput.W, search.X+search.W)
+		}
 		requireGap(t, "search to first row", search, gateway, clientui.ProviderNavRowGap)
 
 		// The detail column owns a 24-DIP inset on every edge; its right

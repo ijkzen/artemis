@@ -23,11 +23,7 @@ import (
 // provider's detail. Models live in the detail and are edited through a modal.
 // The model catalog never contributes a provider entry.
 
-const (
-	providerDialogWidth = 560
-	// providerSearchIconSize is the search glyph beside the provider list.
-	providerSearchIconSize float32 = 14
-)
+const providerDialogWidth = 560
 
 // providerIDPattern is the accepted provider ID shape, matching the server's.
 var providerIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -211,21 +207,16 @@ func (d *Desktop) providerTitleRow(c *ui.Context, server *clientcore.ServerCore)
 	})
 }
 
-// providerSearchRow filters the configured provider list.
+// providerSearchRow filters the configured provider list. The field is one
+// box across the list: its magnifier sits inside the leading edge, and the
+// scroll's gutter keeps its right edge on the provider rows below.
 func (d *Desktop) providerSearchRow(c *ui.Context) {
-	ui.Row(c).FillWidth().Gap(clientui.Space8).AlignItems(ui.Center).
-		Padding(0, clientui.Space8).Children(func() {
-		ui.Icon(c, icons.Search).FontSize(providerSearchIconSize).TextColor(c.Theme().TextMuted)
-		ui.TextInput(c.Key("provider-search"), &d.providerSearch).
-			Placeholder(msg(c, "settings.providers.search", nil)).
-			Label(msg(c, "settings.providers.search", nil)).Grow(1).
-			OnTextKey(func(k ui.TextKey) bool {
-				if k.Key == ui.KeyEscape {
-					d.providerSearch = ""
-					return true
-				}
-				return false
-			})
+	ui.Column(c).Padding(0, clientui.ScrollbarGutter, 0, 0).Children(func() {
+		clientui.SearchField(c, clientui.SearchFieldOptions{
+			Key:   "provider-search",
+			Query: &d.providerSearch,
+			Label: msg(c, "settings.providers.search", nil),
+		})
 	})
 }
 
