@@ -44,7 +44,14 @@ func purgeOrphanProviderCredentials(ctx context.Context, store *state.Store, con
 		cursor = next
 	}
 	removed := 0
-	for _, id := range credentials.Known(credential.ScopeProviders) {
+	known, err := credentials.Known(ctx, credential.ScopeProviders)
+	if err != nil {
+		// An unreadable credential table must not cost a live secret: skip
+		// the purge and retry at the next startup.
+		logger.Warn("daemon: skip orphan provider credential cleanup", "error", err)
+		return
+	}
+	for _, id := range known {
 		if configured[id] {
 			continue
 		}

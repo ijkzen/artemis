@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,23 +18,21 @@ import (
 	"testing"
 	"time"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/ijkzen/artemis/internal/childenv"
-	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/daemon"
 	"github.com/ijkzen/artemis/internal/logging"
 	"github.com/ijkzen/artemis/protocol"
 )
 
 // TestCredentialsNeverEnterStateEventsExportsLogsOrChildEnvironments is the
-// SEC-1 canary: a credential written through the write-only API must not appear
-// in the database, the event log, an export, a log file, the process
-// environment, or a child environment.
+// SEC-1 canary: a credential written through the write-only API lives in the
+// credentials table (ADR-0013) and nowhere else — not in another table, the
+// event log, an export, a log file, the process environment, or a child
+// environment.
 func TestCredentialsNeverEnterStateEventsExportsLogsOrChildEnvironments(t *testing.T) {
-	const (
-		canary     = "sk-canary-never-persisted-0123456789"
-		passphrase = "canary test passphrase never in argv"
-	)
-	t.Setenv(credential.PassphraseEnv, passphrase)
+	const canary = "sk-canary-never-persisted-0123456789"
 
 	stateDir := t.TempDir()
 	logPath := filepath.Join(stateDir, "logs", "artemisd.log")
@@ -43,23 +42,12 @@ func TestCredentialsNeverEnterStateEventsExportsLogsOrChildEnvironments(t *testi
 	}
 	logger := slog.New(slog.NewJSONHandler(logWriter, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	credentialStore, err := credential.New(context.Background(), credential.Options{
-		Path:             filepath.Join(stateDir, "credentials.age"),
-		Mode:             credential.ModeFile,
-		ScryptWorkFactor: 10,
-		Logger:           logger,
-	})
-	if err != nil {
-		t.Fatalf("credential.New: %v", err)
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srv, err := daemon.Start(ctx, daemon.Options{
-		ConfigHome:  t.TempDir(),
-		StateDir:    stateDir,
-		Logger:      logger,
-		Credentials: credentialStore,
+		ConfigHome: t.TempDir(),
+		StateDir:   stateDir,
+		Logger:     logger,
 	})
 	if err != nil {
 		t.Fatalf("daemon.Start: %v", err)
@@ -153,20 +141,40 @@ func TestCredentialsNeverEnterStateEventsExportsLogsOrChildEnvironments(t *testi
 		t.Fatalf("close log: %v", err)
 	}
 
-	// No file under the state directory may carry the credential, the
-	// passphrase, or an unencrypted placeholder.
-	for _, secret := range []string{canary, passphrase} {
-		for _, path := range scanTree(t, stateDir, secret) {
-			t.Errorf("state file %s contains %q", path, secret)
+	// The value is present exactly where the design puts it: the credentials
+	// table.
+	dbPath := filepath.Join(stateDir, "artemisd.db")
+	db := openReadOnlyDB(t, dbPath)
+	defer func() { _ = db.Close() }()
+	var stored string
+	if err := db.QueryRow(
+		`SELECT value FROM credentials WHERE scope = 'providers' AND id = 'openai'`).Scan(&stored); err != nil {
+		t.Fatalf("read the stored credential: %v", err)
+	}
+	if stored != canary {
+		t.Fatalf("stored credential = %q, want the canary", stored)
+	}
+
+	// No other table carries the value.
+	for _, table := range tablesWithValue(t, db, canary) {
+		if table != "credentials" {
+			t.Errorf("table %s contains the credential", table)
 		}
+	}
+
+	// No file outside the database carries it: the database and its WAL are
+	// the plaintext store by design.
+	for _, path := range scanTree(t, stateDir, canary) {
+		if isDatabaseFile(path) {
+			continue
+		}
+		t.Errorf("state file %s contains the credential", path)
 	}
 
 	env := childenv.Build(os.Environ(), childenv.Options{})
 	joined := strings.Join(env, "\n")
-	for _, forbidden := range []string{canary, passphrase} {
-		if strings.Contains(joined, forbidden) {
-			t.Errorf("child environment contains %q", forbidden)
-		}
+	if strings.Contains(joined, canary) {
+		t.Errorf("child environment contains the credential")
 	}
 	for _, entry := range env {
 		if strings.HasPrefix(entry, "ARTEMIS_") {
@@ -177,13 +185,12 @@ func TestCredentialsNeverEnterStateEventsExportsLogsOrChildEnvironments(t *testi
 		t.Error("the server exported the credential value into its own environment")
 	}
 
-	// The store still holds the value, encrypted at rest.
+	// The state directory and the database keep their modes.
 	if runtime.GOOS != "windows" {
 		for path, want := range map[string]os.FileMode{
-			stateDir:                               0o700,
-			logPath:                                0o600,
-			filepath.Join(stateDir, "artemisd.db"): 0o600,
-			filepath.Join(stateDir, "credentials.age"): 0o600,
+			stateDir: 0o700,
+			logPath:  0o600,
+			dbPath:   0o600,
 		} {
 			info, err := os.Stat(path)
 			if err != nil {
@@ -194,35 +201,14 @@ func TestCredentialsNeverEnterStateEventsExportsLogsOrChildEnvironments(t *testi
 			}
 		}
 	}
-	stored, err := credentialStore.Get(context.Background(), mustCredentialKey(t, "providers", "openai"))
-	if err != nil {
-		t.Fatalf("read stored credential: %v", err)
-	}
-	if stored.Value() != canary {
-		t.Error("the credential store lost the value")
-	}
 }
 
 // TestServerAdvertisesTheCredentialCapability checks that GET /meta reports
-// the credential seam once a store is attached.
+// the credential seam the state database always backs.
 func TestServerAdvertisesTheCredentialCapability(t *testing.T) {
 	t.Parallel()
 
-	passFile := filepath.Join(t.TempDir(), "passphrase")
-	if err := os.WriteFile(passFile, []byte("capability passphrase\n"), 0o600); err != nil {
-		t.Fatalf("write passphrase: %v", err)
-	}
-	credentialStore, err := credential.New(context.Background(), credential.Options{
-		Path:             filepath.Join(t.TempDir(), "credentials.age"),
-		Mode:             credential.ModeFile,
-		PassphraseEnv:    "ARTEMIS_TEST_CAPABILITY_SECRETS_PASSPHRASE",
-		PassphraseFile:   passFile,
-		ScryptWorkFactor: 10,
-	})
-	if err != nil {
-		t.Fatalf("credential.New: %v", err)
-	}
-	srv := startTestServer(t, daemon.Options{StateDir: t.TempDir(), Credentials: credentialStore})
+	srv := startTestServer(t, daemon.Options{StateDir: t.TempDir()})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
@@ -244,6 +230,113 @@ func TestServerAdvertisesTheCredentialCapability(t *testing.T) {
 	if !found {
 		t.Errorf("capabilities = %v, want %s", meta.Capabilities, protocol.CapabilityCredentials)
 	}
+}
+
+// openReadOnlyDB opens the state database for the canary's SQL checks without
+// taking the state-directory lock.
+func openReadOnlyDB(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	if err := db.Ping(); err != nil {
+		t.Fatalf("ping database: %v", err)
+	}
+	return db
+}
+
+// tablesWithValue returns every table whose any column contains needle. The
+// canary must appear in the credentials table and in no other.
+func tablesWithValue(t *testing.T, db *sql.DB, needle string) []string {
+	t.Helper()
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	if err != nil {
+		t.Fatalf("list tables: %v", err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan table name: %v", err)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("list tables: %v", err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("close tables: %v", err)
+	}
+
+	var hits []string
+	for _, table := range tables {
+		if tableHasValue(t, db, table, needle) {
+			hits = append(hits, table)
+		}
+	}
+	return hits
+}
+
+// tableHasValue scans one table for a value, casting every column to text so
+// an embedded JSON blob is covered too.
+func tableHasValue(t *testing.T, db *sql.DB, table, needle string) bool {
+	t.Helper()
+	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info("%s")`, quoteIdentifier(table)))
+	if err != nil {
+		t.Fatalf("table info %s: %v", table, err)
+	}
+	var columns []string
+	for rows.Next() {
+		var (
+			cid     int
+			name    string
+			typ     string
+			notNull int
+			dflt    any
+			pk      int
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			t.Fatalf("scan table info %s: %v", table, err)
+		}
+		columns = append(columns, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("table info %s: %v", table, err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("close table info %s: %v", table, err)
+	}
+	if len(columns) == 0 {
+		return false
+	}
+
+	conditions := make([]string, 0, len(columns))
+	args := make([]any, 0, len(columns))
+	for _, column := range columns {
+		conditions = append(conditions, fmt.Sprintf(`CAST("%s" AS TEXT) LIKE ?`, quoteIdentifier(column)))
+		args = append(args, "%"+needle+"%")
+	}
+	var count int
+	query := fmt.Sprintf(`SELECT COUNT(*) FROM "%s" WHERE %s`,
+		quoteIdentifier(table), strings.Join(conditions, " OR "))
+	if err := db.QueryRow(query, args...).Scan(&count); err != nil {
+		t.Fatalf("scan table %s: %v", table, err)
+	}
+	return count > 0
+}
+
+// quoteIdentifier doubles embedded quotes inside a double-quoted SQL
+// identifier.
+func quoteIdentifier(name string) string {
+	return strings.ReplaceAll(name, `"`, `""`)
+}
+
+// isDatabaseFile reports whether path is the state database or one of its
+// journal files, the design's plaintext credential store.
+func isDatabaseFile(path string) bool {
+	base := filepath.Base(path)
+	return base == "artemisd.db" || base == "artemisd.db-wal" || base == "artemisd.db-shm"
 }
 
 // scanTree returns every regular file under root that contains needle.

@@ -125,9 +125,9 @@ type Options struct {
 	// QuestionTimeout bounds how long a question waits for an answer. Zero
 	// disables the timeout until configuration loading lands.
 	QuestionTimeout time.Duration
-	// Credentials is the credential store. Nil opens the default store: the OS
-	// keychain, or an age file when the keychain is unavailable and a
-	// passphrase source is configured. Tests inject a file-backed store here.
+	// Credentials is the credential store. Nil opens the default store over
+	// the state database. Tests inject a store over their own state database
+	// here.
 	Credentials *credential.Store
 	// Catalog overrides the merged model catalog. Nil builds one over the
 	// state directory with the embedded snapshot and the configured refresh.
@@ -198,16 +198,14 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		return nil, err
 	}
 
-	// Credentials live outside the database. The default store is the OS
-	// keychain; when it is unavailable the age file is used only if a
-	// passphrase source is configured. An unusable store never stops the
-	// server: the credential endpoints report it as unavailable instead.
+	// Credentials live in the state database in plaintext (ADR-0013). The
+	// store keeps them out of events, exports, logs, and child environments;
+	// only the provider request that needs one reads the value. An unusable
+	// store never stops the server: the credential endpoints report it as
+	// unavailable instead.
 	credentials := opts.Credentials
 	if credentials == nil {
-		credentials, err = credential.New(ctx, credential.Options{
-			Path:   filepath.Join(dir, "credentials.age"),
-			Logger: logger,
-		})
+		credentials, err = credential.New(credential.Options{State: store, Logger: logger})
 		if err != nil {
 			logger.Warn("daemon: credential store unavailable", "error", err)
 			credentials = nil

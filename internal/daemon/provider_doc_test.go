@@ -69,17 +69,7 @@ func newProviderDocHarness(t *testing.T, document string) *providerDocHarness {
 		},
 		Getenv: func(string) string { return "" },
 	})
-	passphraseFile := filepath.Join(base, "passphrase")
-	if err := os.WriteFile(passphraseFile, []byte("provider doc test passphrase\n"), 0o600); err != nil {
-		t.Fatalf("write passphrase: %v", err)
-	}
-	credentials, err := credential.New(context.Background(), credential.Options{
-		Path:             filepath.Join(base, "credentials.age"),
-		Mode:             credential.ModeFile,
-		PassphraseEnv:    "ARTEMIS_TEST_PROVIDER_DOC_PASSPHRASE",
-		PassphraseFile:   passphraseFile,
-		ScryptWorkFactor: 10,
-	})
+	credentials, err := credential.New(credential.Options{State: store})
 	if err != nil {
 		t.Fatalf("credential.New: %v", err)
 	}

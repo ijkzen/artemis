@@ -1556,8 +1556,8 @@ func (s *CredentialScope) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/CredentialWriteRequest
 type CredentialWriteRequest struct {
-	// The secret value. It is never echoed, logged, persisted in the database, or returned by a later
-	// read.
+	// The secret value. It is stored in the server's credential store and never echoed, logged, written to
+	// events or exports, or returned by a later read.
 	Value string `json:"value"`
 }
 

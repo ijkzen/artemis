@@ -8,9 +8,7 @@ import (
 	"testing"
 
 	"github.com/ijkzen/artemis/internal/config"
-	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/provider/registry"
-	"github.com/ijkzen/artemis/internal/secret"
 )
 
 // The discovery request carries the provider's credential in the protocol's
@@ -60,10 +58,8 @@ func TestRemoteModelsUsesTheProtocolHeaders(t *testing.T) {
 				_, _ = w.Write([]byte(`{"data":[{"id":"zeta"},{"id":"alpha","display_name":"Alpha"}]}`))
 			}))
 			t.Cleanup(server.Close)
-			keychain := newFakeKeychain()
-			if err := keychain.Set(context.Background(), credential.Service, "providers/p", secret.New("test-key")); err != nil {
-				t.Fatalf("seed the keychain: %v", err)
-			}
+			store := newCredentialStore(t)
+			storeCredential(t, store, "p", "test-key")
 			registryService, _ := newRegistry(t, map[string]config.Provider{
 				"p": {
 					ID:       "p",
@@ -71,7 +67,7 @@ func TestRemoteModelsUsesTheProtocolHeaders(t *testing.T) {
 					BaseURL:  server.URL,
 					Auth:     config.Auth{Type: config.AuthStore},
 				},
-			}, keychain, nil, nil)
+			}, store, nil, nil)
 			models, err := registryService.RemoteModels(context.Background(), "p")
 			if err != nil {
 				t.Fatalf("RemoteModels: %v", err)

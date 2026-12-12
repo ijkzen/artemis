@@ -5,52 +5,23 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"regexp"
-	"runtime"
-	"sort"
-	"strings"
-	"sync"
 
 	"github.com/ijkzen/artemis/internal/secret"
 	"github.com/ijkzen/artemis/internal/state"
 )
 
-// Service is the keychain service name every Artemis item is stored under.
-const Service = "artemis"
+// BackendSQLite is the store's backend: the state database's credentials
+// table. Values are plaintext by decision (ADR-0013).
+const BackendSQLite = "sqlite"
 
-// PassphraseEnv names the environment variable that may carry the age file
-// passphrase. The passphrase is never accepted as a command-line argument.
-const PassphraseEnv = "ARTEMIS_SECRETS_PASSPHRASE"
-
-// MaxValueBytes bounds one credential value. It fits the Windows Credential
-// Manager blob limit and keeps a corrupt write small.
+// MaxValueBytes bounds one credential value so a corrupt write stays small.
 const MaxValueBytes = 2048
 
-// Mode selects the credential store backend.
-type Mode string
-
-// Store modes. The zero value is auto: the keychain, else the age file when a
-// passphrase source is configured.
-const (
-	ModeAuto     Mode = ""
-	ModeKeychain Mode = "keychain"
-	ModeFile     Mode = "file"
-)
-
-// Backend names reported by Store.Backend.
-const (
-	BackendKeychain = "keychain"
-	BackendFile     = "file"
-)
-
-// Errors the store and its backends return. None of them carries a credential
-// or a passphrase.
+// Errors the store returns. None of them carries a credential.
 var (
-	// ErrUnavailable reports a credential store that cannot be used: no
-	// keychain and no passphrase, a passphrase file that is not 0600, a
-	// corrupt encrypted file, or a failed keychain command.
+	// ErrUnavailable reports a credential store that cannot be used: the
+	// store was built without a state database, or the receiver is nil.
 	ErrUnavailable = errors.New("credential: secret store unavailable")
 	// ErrNotFound reports a credential that is not stored.
 	ErrNotFound = errors.New("credential: credential not found")
@@ -120,186 +91,36 @@ func (k Key) validate() error {
 
 // Options configures a store.
 type Options struct {
-	// Path is the age-encrypted file a file-backed store reads and writes.
-	// It is ignored by the keychain backend.
-	Path string
-	// Mode selects the backend. The zero value is ModeAuto.
-	Mode Mode
-	// Keychain replaces the platform keychain. Tests use it; production leaves
-	// it nil.
-	Keychain Keychain
-	// PassphraseEnv is the passphrase environment variable. Empty uses
-	// PassphraseEnv.
-	PassphraseEnv string
-	// PassphraseFile is a 0600 file holding the passphrase. The environment
-	// variable wins when both are configured.
-	PassphraseFile string
-	// ScryptWorkFactor overrides age's scrypt work factor. Zero uses age's
-	// default; tests lower it.
-	ScryptWorkFactor int
+	// State is the state database that holds the credentials table. It is
+	// required: the store has no other backend.
+	State *state.Store
 	// Logger receives lifecycle messages. Nil means slog.Default. The package
-	// never logs a value or a passphrase.
+	// never logs a value.
 	Logger *slog.Logger
 }
 
-// Store is a credential store. It is safe for concurrent use.
+// Store is the credential store over the state database's credentials table.
+// It is safe for concurrent use.
 type Store struct {
-	backend Backend
-	name    string
-
-	mu    sync.Mutex
-	known map[Scope]map[string]bool
+	state *state.Store
+	name  string
 }
 
-// Backend is the storage behind a Store.
-type Backend interface {
-	Get(ctx context.Context, name string) (secret.Secret, error)
-	Set(ctx context.Context, name string, value secret.Secret) error
-	Delete(ctx context.Context, name string) error
-}
-
-// enumerator is implemented by backends that can list their stored keys: the
-// encrypted file, and the platform keychains whose tooling can enumerate.
-type enumerator interface {
-	Names(ctx context.Context) ([]string, error)
-}
-
-// New opens a store. ModeAuto uses the keychain when it is available and falls
-// back to the age file only when a passphrase source is configured. A store
-// that cannot work returns ErrUnavailable; it never degrades to plaintext.
-func New(ctx context.Context, opts Options) (*Store, error) {
+// New opens the store. The store has no fallback: a missing state database
+// leaves the credential endpoints reporting the store as unavailable.
+func New(opts Options) (*Store, error) {
+	if opts.State == nil {
+		return nil, fmt.Errorf("%w: no state database", ErrUnavailable)
+	}
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-
-	keychain := opts.Keychain
-	if keychain == nil {
-		keychain = platformKeychain()
-	}
-
-	var store *Store
-	var err error
-	switch opts.Mode {
-	case ModeKeychain:
-		if err := keychain.Available(ctx); err != nil {
-			return nil, err
-		}
-		store = ready(&keychainBackend{keychain: keychain}, BackendKeychain, logger)
-	case ModeFile:
-		store, err = fileStore(opts, logger)
-		if err != nil {
-			return nil, err
-		}
-	case ModeAuto:
-		keychainErr := keychain.Available(ctx)
-		if keychainErr == nil {
-			store = ready(&keychainBackend{keychain: keychain}, BackendKeychain, logger)
-			break
-		}
-		store, err = fileStore(opts, logger)
-		if err != nil {
-			return nil, fmt.Errorf("%w: keychain: %v; file: %v", ErrUnavailable, keychainErr, err)
-		}
-	default:
-		return nil, fmt.Errorf("%w: unknown store mode %q", ErrUnavailable, opts.Mode)
-	}
-	primeKnown(ctx, store, logger)
-	return store, nil
+	logger.Debug("credential store ready", "backend", BackendSQLite)
+	return &Store{state: opts.State, name: BackendSQLite}, nil
 }
 
-// ready builds a store and records the selected backend. The log line names
-// only the backend; it never includes a path, a value, or a passphrase.
-func ready(backend Backend, name string, logger *slog.Logger) *Store {
-	if logger != nil {
-		logger.Debug("credential store ready", "backend", name)
-	}
-	return &Store{backend: backend, name: name, known: map[Scope]map[string]bool{}}
-}
-
-// primeKnown fills the in-memory known index from a backend that can
-// enumerate, so a restarted server sees stored credentials before any first
-// use. A backend that cannot enumerate leaves the index to fill on use.
-func primeKnown(ctx context.Context, store *Store, logger *slog.Logger) {
-	lister, ok := store.backend.(enumerator)
-	if !ok {
-		return
-	}
-	names, err := lister.Names(ctx)
-	if err != nil {
-		logger.Debug("credential: store enumeration failed; known credentials fill on use", "error", err)
-		return
-	}
-	for _, name := range names {
-		scopeName, id, found := strings.Cut(name, "/")
-		if !found {
-			continue
-		}
-		key, err := NewKey(scopeName, id)
-		if err != nil {
-			continue
-		}
-		store.mark(key.scope, key.id)
-	}
-}
-
-func fileStore(opts Options, logger *slog.Logger) (*Store, error) {
-	if opts.Path == "" {
-		return nil, fmt.Errorf("%w: no credential file path", ErrUnavailable)
-	}
-	path, err := filepath.Abs(opts.Path)
-	if err != nil {
-		return nil, fmt.Errorf("%w: resolve credential file path: %v", ErrUnavailable, err)
-	}
-	passphrase, err := resolvePassphrase(opts.PassphraseEnv, opts.PassphraseFile)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := state.EnsureDir(filepath.Dir(path)); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
-	}
-	return ready(&fileBackend{
-		path:       path,
-		passphrase: passphrase,
-		workFactor: opts.ScryptWorkFactor,
-	}, BackendFile, logger), nil
-}
-
-// resolvePassphrase reads the passphrase from the environment or a 0600 file.
-// It never logs or returns the passphrase in an error.
-func resolvePassphrase(envName, file string) (string, error) {
-	if envName == "" {
-		envName = PassphraseEnv
-	}
-	if value := os.Getenv(envName); value != "" {
-		return value, nil
-	}
-	if file == "" {
-		return "", fmt.Errorf("%w: no passphrase; set %s or configure a passphrase file",
-			ErrUnavailable, envName)
-	}
-	info, err := os.Stat(file)
-	if err != nil {
-		return "", fmt.Errorf("%w: passphrase file: %v", ErrUnavailable, err)
-	}
-	if info.IsDir() {
-		return "", fmt.Errorf("%w: passphrase file %s is a directory", ErrUnavailable, file)
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return "", fmt.Errorf("%w: passphrase file %s must be mode 0600", ErrUnavailable, file)
-	}
-	raw, err := os.ReadFile(file)
-	if err != nil {
-		return "", fmt.Errorf("%w: read passphrase file: %v", ErrUnavailable, err)
-	}
-	value := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
-	if value == "" {
-		return "", fmt.Errorf("%w: passphrase file %s is empty", ErrUnavailable, file)
-	}
-	return value, nil
-}
-
-// Backend returns the backend name, "keychain" or "file".
+// Backend returns the backend name, "sqlite".
 func (s *Store) Backend() string {
 	if s == nil {
 		return ""
@@ -309,29 +130,26 @@ func (s *Store) Backend() string {
 
 // Get returns a stored credential.
 func (s *Store) Get(ctx context.Context, key Key) (secret.Secret, error) {
-	if s == nil {
+	if s == nil || s.state == nil {
 		return secret.Secret{}, ErrUnavailable
 	}
 	if err := key.validate(); err != nil {
 		return secret.Secret{}, err
 	}
-	value, err := s.backend.Get(ctx, key.Name())
+	value, found, err := s.state.GetCredential(ctx, string(key.scope), key.id)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			s.unmark(key.scope, key.id)
-		}
 		return secret.Secret{}, err
 	}
-	if !value.IsZero() {
-		s.mark(key.scope, key.id)
+	if !found {
+		return secret.Secret{}, ErrNotFound
 	}
-	return value, nil
+	return secret.New(value), nil
 }
 
 // Set stores or replaces a credential. A failed write leaves the previous
 // value in place.
 func (s *Store) Set(ctx context.Context, key Key, value secret.Secret) error {
-	if s == nil {
+	if s == nil || s.state == nil {
 		return ErrUnavailable
 	}
 	if err := key.validate(); err != nil {
@@ -343,61 +161,36 @@ func (s *Store) Set(ctx context.Context, key Key, value secret.Secret) error {
 	if len(value.Value()) > MaxValueBytes {
 		return fmt.Errorf("%w: value exceeds %d bytes", ErrInvalidValue, MaxValueBytes)
 	}
-	if err := s.backend.Set(ctx, key.Name(), value); err != nil {
-		return err
-	}
-	s.mark(key.scope, key.id)
-	return nil
+	return s.state.PutCredential(ctx, string(key.scope), key.id, value.Value())
 }
 
 // Delete removes a credential.
 func (s *Store) Delete(ctx context.Context, key Key) error {
-	if s == nil {
+	if s == nil || s.state == nil {
 		return ErrUnavailable
 	}
 	if err := key.validate(); err != nil {
 		return err
 	}
-	if err := s.backend.Delete(ctx, key.Name()); err != nil {
+	deleted, err := s.state.DeleteCredential(ctx, string(key.scope), key.id)
+	if err != nil {
 		return err
 	}
-	s.unmark(key.scope, key.id)
+	if !deleted {
+		return ErrNotFound
+	}
 	return nil
 }
 
-// Known returns the provider or MCP IDs this process has stored, read, or
-// written, plus the keys a backend enumerated when it opened. It is an
-// in-memory index for availability checks; a backend whose platform cannot
-// enumerate, such as a keychain without enumeration support, fills its index
-// on use. The result is sorted.
-func (s *Store) Known(scope Scope) []string {
-	if s == nil {
-		return nil
+// Known returns the provider or MCP IDs the state database holds for one
+// scope, sorted. An error is reported rather than swallowed: the orphan purge
+// must not treat a failed listing as "nothing stored".
+func (s *Store) Known(ctx context.Context, scope Scope) ([]string, error) {
+	if s == nil || s.state == nil {
+		return nil, ErrUnavailable
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ids := make([]string, 0, len(s.known[scope]))
-	for id := range s.known[scope] {
-		ids = append(ids, id)
+	if scope != ScopeProviders && scope != ScopeMCP {
+		return nil, fmt.Errorf("%w: unknown scope %q", ErrInvalidKey, scope)
 	}
-	sort.Strings(ids)
-	return ids
-}
-
-func (s *Store) mark(scope Scope, id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.known == nil {
-		s.known = map[Scope]map[string]bool{}
-	}
-	if s.known[scope] == nil {
-		s.known[scope] = map[string]bool{}
-	}
-	s.known[scope][id] = true
-}
-
-func (s *Store) unmark(scope Scope, id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.known[scope], id)
+	return s.state.ListCredentialIDs(ctx, string(scope))
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/definition"
+	"github.com/ijkzen/artemis/internal/state"
 )
 
 // testImportOptions builds import options rooted in temporary directories.
@@ -226,9 +227,10 @@ You are in read-only mode.
 
 // Credential import happens only with --credentials and only for API-key
 // entries; OAuth and other entries are dropped with diagnostics, and values
-// never appear in the report. It is not parallel because it sets the
-// passphrase environment variable the file store reads.
+// never appear in the report.
 func TestOpenCodeImportCredentialsOnlyAPIKeys(t *testing.T) {
+	t.Parallel()
+
 	opts, _, artemisHome, opencodeHome := testImportOptions(t)
 	writeTestFile(t, filepath.Join(opencodeHome, "opencode.json"), `{"model": "anthropic/claude-sonnet-4"}`)
 	dataHome := t.TempDir()
@@ -239,13 +241,12 @@ func TestOpenCodeImportCredentialsOnlyAPIKeys(t *testing.T) {
 		"empty-prov": {"type": "api", "key": ""}
 	}`)
 	opts.DataHome = dataHome
-	t.Setenv("ARTEMIS_TEST_IMPORT_PASSPHRASE", "test-passphrase")
-	store, err := credential.New(context.Background(), credential.Options{
-		Mode:             credential.ModeFile,
-		Path:             filepath.Join(t.TempDir(), "credentials.age"),
-		PassphraseEnv:    "ARTEMIS_TEST_IMPORT_PASSPHRASE",
-		ScryptWorkFactor: 10,
-	})
+	stateStore, err := state.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = stateStore.Close() })
+	store, err := credential.New(credential.Options{State: stateStore})
 	if err != nil {
 		t.Fatalf("credential store: %v", err)
 	}

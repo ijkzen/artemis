@@ -4,8 +4,6 @@
 # scripts/check-licenses.sh checks every module linked into the three binaries,
 # the SDK, and the protocol packages. A version bump or a new module requires
 # the same review; the script fails until the reviewed version is recorded.
-filippo.io/age v1.4.0 BSD-3-Clause
-filippo.io/hpke v0.4.0 BSD-3-Clause
 github.com/cespare/xxhash/v2 v2.3.0 MIT
 github.com/dlclark/regexp2/v2 v2.13.3 MIT
 github.com/ebitengine/purego v0.11.1 Apache-2.0

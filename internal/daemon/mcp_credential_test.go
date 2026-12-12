@@ -73,16 +73,14 @@ func TestMCPCredentialsAreWriteOnlyAndMergeUnderExplicitValues(t *testing.T) {
 		}
 	}`)
 
-	// The credential store is the age file, so the value lives outside the
-	// database.
-	passFile := filepath.Join(base, "passphrase")
-	writeText(t, passFile, "mcp-credential-test-passphrase\n")
-	credStore, err := credential.New(context.Background(), credential.Options{
-		Path:             filepath.Join(base, "credentials.age"),
-		Mode:             credential.ModeFile,
-		PassphraseFile:   passFile,
-		ScryptWorkFactor: 10,
-	})
+	// The credential store lives in the state database; the value is
+	// write-only and must stay out of events, logs, and config responses.
+	store, err := state.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	credStore, err := credential.New(credential.Options{State: store})
 	if err != nil {
 		t.Fatalf("credential.New: %v", err)
 	}
@@ -104,11 +102,6 @@ func TestMCPCredentialsAreWriteOnlyAndMergeUnderExplicitValues(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	manager := config.New(config.Options{Home: home, ConfigHome: configHome, Logger: logger})
 	t.Cleanup(manager.Close)
-	store, err := state.Open(context.Background(), t.TempDir())
-	if err != nil {
-		t.Fatalf("state.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
 	workspace, err := store.RegisterWorkspace(context.Background(), root)
 	if err != nil {
 		t.Fatalf("RegisterWorkspace: %v", err)

@@ -9,9 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/ijkzen/artemis/internal/agent"
@@ -268,26 +266,14 @@ func TestSessionModelSelectionIsValidatedAndDurable(t *testing.T) {
 // adds no provider of its own: the catalog lists models only for a provider
 // the user declared, and the stored credential then makes them available.
 func TestStoredCredentialNeedsAConfiguredProvider(t *testing.T) {
-	t.Setenv("ARTEMIS_TEST_CREDENTIAL_PASS", "test-passphrase")
-
-	credentials, err := credential.New(context.Background(), credential.Options{
-		Mode:             credential.ModeFile,
-		Path:             filepath.Join(t.TempDir(), "credentials.age"),
-		PassphraseEnv:    "ARTEMIS_TEST_CREDENTIAL_PASS",
-		ScryptWorkFactor: 10,
-	})
-	if err != nil {
-		t.Fatalf("credential.New: %v", err)
-	}
 	configHome := filepath.Join(t.TempDir(), "config")
 	if err := os.MkdirAll(configHome, 0o755); err != nil {
 		t.Fatalf("mkdir config: %v", err)
 	}
 	srv := startTestServer(t, daemon.Options{
-		StateDir:    t.TempDir(),
-		ConfigHome:  configHome,
-		Listen:      "127.0.0.1:0",
-		Credentials: credentials,
+		StateDir:   t.TempDir(),
+		ConfigHome: configHome,
+		Listen:     "127.0.0.1:0",
 	})
 	client := testClient(t)
 	token := srv.LocalToken()
@@ -347,11 +333,9 @@ func findModelInList(list modelListBody, id string) (modelSummaryBody, bool) {
 }
 
 // TestConfiguredProviderCredentialSurvivesARestart proves a declared catalog
-// provider whose credential sits in the store is available immediately after
-// a restart.
+// provider whose credential sits in the state database is available
+// immediately after a restart.
 func TestConfiguredProviderCredentialSurvivesARestart(t *testing.T) {
-	t.Setenv("ARTEMIS_TEST_CREDENTIAL_PASS", "test-passphrase")
-
 	configHome := filepath.Join(t.TempDir(), "config")
 	if err := os.MkdirAll(configHome, 0o755); err != nil {
 		t.Fatalf("mkdir config: %v", err)
@@ -359,36 +343,32 @@ func TestConfiguredProviderCredentialSurvivesARestart(t *testing.T) {
 	writeConfig(t, filepath.Join(configHome, "artemis.json"), `{"providers": {"anthropic": {
 		"name": "Anthropic", "protocol": "anthropic-messages",
 		"baseURL": "https://api.anthropic.com", "auth": {"type": "store"}}}}`)
-	path := filepath.Join(t.TempDir(), "credentials.age")
-	open := func() *credential.Store {
-		t.Helper()
-		store, err := credential.New(context.Background(), credential.Options{
-			Mode:             credential.ModeFile,
-			Path:             path,
-			PassphraseEnv:    "ARTEMIS_TEST_CREDENTIAL_PASS",
-			ScryptWorkFactor: 10,
-		})
-		if err != nil {
-			t.Fatalf("credential.New: %v", err)
-		}
-		return store
-	}
+	stateDir := t.TempDir()
 
-	// The previous run stored the key; the fresh store over the same file is
-	// the restarted daemon's store.
+	// The previous run stored the key; closing the database ends that run.
+	previous, err := state.Open(context.Background(), stateDir)
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	store, err := credential.New(credential.Options{State: previous})
+	if err != nil {
+		t.Fatalf("credential.New: %v", err)
+	}
 	key, err := credential.NewKey(string(credential.ScopeProviders), "anthropic")
 	if err != nil {
 		t.Fatalf("NewKey: %v", err)
 	}
-	if err := open().Set(context.Background(), key, secret.New("sk-stored-anthropic")); err != nil {
+	if err := store.Set(context.Background(), key, secret.New("sk-stored-anthropic")); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
-	restarted := open()
+	if err := previous.Close(); err != nil {
+		t.Fatalf("close the previous state: %v", err)
+	}
+
 	srv := startTestServer(t, daemon.Options{
-		StateDir:    t.TempDir(),
-		ConfigHome:  configHome,
-		Listen:      "127.0.0.1:0",
-		Credentials: restarted,
+		StateDir:   stateDir,
+		ConfigHome: configHome,
+		Listen:     "127.0.0.1:0",
 	})
 	client := testClient(t)
 	token := srv.LocalToken()
@@ -406,114 +386,6 @@ func TestConfiguredProviderCredentialSurvivesARestart(t *testing.T) {
 	model, ok := findModelInList(list, "anthropic/claude-sonnet-5")
 	if !ok {
 		t.Fatal("the configured provider lost its catalog models after a restart")
-	}
-	if !model.Available {
-		t.Errorf("anthropic model is unavailable after restart: %s", model.Reason)
-	}
-}
-
-// restartKeychain is an enumerable in-memory keychain standing in for the OS
-// secret service. Its Names method satisfies the credential store's optional
-// enumeration seam, like the macOS dump or the Secret Service search do.
-type restartKeychain struct {
-	mu    sync.Mutex
-	items map[string]string
-}
-
-func (k *restartKeychain) Available(context.Context) error { return nil }
-
-func (k *restartKeychain) Get(_ context.Context, service, account string) (secret.Secret, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if value, ok := k.items[service+"/"+account]; ok {
-		return secret.New(value), nil
-	}
-	return secret.Secret{}, credential.ErrNotFound
-}
-
-func (k *restartKeychain) Set(_ context.Context, service, account string, value secret.Secret) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.items[service+"/"+account] = value.Value()
-	return nil
-}
-
-func (k *restartKeychain) Delete(_ context.Context, service, account string) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	delete(k.items, service+"/"+account)
-	return nil
-}
-
-func (k *restartKeychain) Names(context.Context) ([]string, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	names := make([]string, 0, len(k.items))
-	for key := range k.items {
-		if name, ok := strings.CutPrefix(key, credential.Service+"/"); ok && name != "" {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	return names, nil
-}
-
-// TestKeychainConfiguredProviderCredentialSurvivesARestart proves the
-// keychain path of the restart: a configured provider whose only credential
-// sits in an enumerable keychain is available in GET /models after a restart.
-func TestKeychainConfiguredProviderCredentialSurvivesARestart(t *testing.T) {
-	configHome := filepath.Join(t.TempDir(), "config")
-	if err := os.MkdirAll(configHome, 0o755); err != nil {
-		t.Fatalf("mkdir config: %v", err)
-	}
-	writeConfig(t, filepath.Join(configHome, "artemis.json"), `{"providers": {"anthropic": {
-		"name": "Anthropic", "protocol": "anthropic-messages",
-		"baseURL": "https://api.anthropic.com", "auth": {"type": "store"}}}}`)
-	keychain := &restartKeychain{items: map[string]string{}}
-	newStore := func() *credential.Store {
-		t.Helper()
-		store, err := credential.New(context.Background(), credential.Options{
-			Mode:     credential.ModeKeychain,
-			Keychain: keychain,
-		})
-		if err != nil {
-			t.Fatalf("credential.New: %v", err)
-		}
-		return store
-	}
-
-	// The previous run stored the key; the fresh store over the same keychain
-	// is the restarted daemon's store.
-	key, err := credential.NewKey(string(credential.ScopeProviders), "anthropic")
-	if err != nil {
-		t.Fatalf("NewKey: %v", err)
-	}
-	if err := newStore().Set(context.Background(), key, secret.New("sk-stored-anthropic")); err != nil {
-		t.Fatalf("Set: %v", err)
-	}
-	restarted := newStore()
-	srv := startTestServer(t, daemon.Options{
-		StateDir:    t.TempDir(),
-		ConfigHome:  configHome,
-		Listen:      "127.0.0.1:0",
-		Credentials: restarted,
-	})
-	client := testClient(t)
-	token := srv.LocalToken()
-	response, body := doJSON(t, client, http.MethodGet, srv.Endpoint()+"/api/v1/models", token)
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("GET models status = %d, body = %s", response.StatusCode, body)
-	}
-	if strings.Contains(string(body), "sk-stored-anthropic") {
-		t.Fatalf("models leaked the stored credential: %s", body)
-	}
-	var list modelListBody
-	if err := json.Unmarshal(body, &list); err != nil {
-		t.Fatalf("decode models: %v", err)
-	}
-	model, ok := findModelInList(list, "anthropic/claude-sonnet-5")
-	if !ok {
-		t.Fatal("the configured provider lost its keychain-backed catalog models after a restart")
 	}
 	if !model.Available {
 		t.Errorf("anthropic model is unavailable after restart: %s", model.Reason)

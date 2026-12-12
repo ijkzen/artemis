@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -20,12 +18,12 @@ import (
 )
 
 const (
-	credentialCanary   = "sk-daemon-canary-0123456789"
-	credentialPassEnv  = "ARTEMIS_TEST_DAEMON_SECRETS_PASSPHRASE"
-	credentialPassFile = "test secrets passphrase"
+	credentialCanary = "sk-daemon-canary-0123456789"
 )
 
-// credentialTestServer serves the API with a file-backed credential store.
+// credentialTestServer serves the API with a state-backed credential store;
+// withStore false leaves the handler without one, which the unavailable-store
+// test needs.
 func credentialTestServer(t *testing.T, logger *slog.Logger, withStore bool) (*httptest.Server, *credential.Store) {
 	t.Helper()
 
@@ -38,17 +36,7 @@ func credentialTestServer(t *testing.T, logger *slog.Logger, withStore bool) (*h
 	var credStore *credential.Store
 	var opts []daemon.HandlerOption
 	if withStore {
-		passFile := filepath.Join(t.TempDir(), "passphrase")
-		if err := os.WriteFile(passFile, []byte(credentialPassFile+"\n"), 0o600); err != nil {
-			t.Fatalf("write passphrase: %v", err)
-		}
-		credStore, err = credential.New(context.Background(), credential.Options{
-			Path:             filepath.Join(t.TempDir(), "credentials.age"),
-			Mode:             credential.ModeFile,
-			PassphraseEnv:    credentialPassEnv,
-			PassphraseFile:   passFile,
-			ScryptWorkFactor: 10,
-		})
+		credStore, err = credential.New(credential.Options{State: store})
 		if err != nil {
 			t.Fatalf("credential.New: %v", err)
 		}

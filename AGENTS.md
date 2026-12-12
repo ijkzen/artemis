@@ -59,7 +59,7 @@ Enforced by `depguard` in `make lint`:
 ## Conventions
 
 - Use `GLOSSARY.md` vocabulary. Read `docs/adr/` and `docs/security/threat-model.md` before touching permissions, config, filesystem paths, providers, or updates.
-- Security posture: the permission gate is not a sandbox (ADR-0001). Project config may only tighten security and never turns `ask`/`deny` into `allow` (ADR-0002). Credentials must not reach model context or child environments.
+- Security posture: the permission gate is not a sandbox (ADR-0001). Project config may only tighten security and never turns `ask`/`deny` into `allow` (ADR-0002). Credentials must not reach model context or child environments; provider and MCP credentials live in the state database's `credentials` table in plaintext (ADR-0013), so never log, export, or copy a value.
 - Read-before-write (ADR-0006): `write`/`edit` require a successful prior `read` in the session, and fail with `file_changed` if the file changed underneath.
 - Config resolution is low-to-high with no ancestor walk or worktree config; JSONC is accepted; arrays replace, objects merge, definitions merge by ID.
 - Every user-visible client string goes through `msg()` from `internal/clienttext`, with matching keys in `locales/en.json` and `locales/zh-Hans.json`.

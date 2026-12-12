@@ -59,8 +59,9 @@ type Handler struct {
 	// searchBinDir and shellPath configure the environment of a new PTY.
 	searchBinDir string
 	shellPath    string
-	// credentials stores provider and MCP credentials outside the database.
-	// Nil reports the credential endpoints as unavailable.
+	// credentials stores provider and MCP credentials in the state database's
+	// credentials table (ADR-0013). Nil reports the credential endpoints as
+	// unavailable.
 	credentials *credential.Store
 	// config resolves and watches configuration. Nil reports the built-in
 	// layer and refuses patches.

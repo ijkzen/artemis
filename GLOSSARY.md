@@ -45,8 +45,8 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Variant**: A named overlay of request options on a model, such as reasoning effort, thinking budget, or a provider-specific mode.
 - **Model catalog**: The merged inventory of models from the bundled models.dev snapshot and project and global configuration. The snapshot contributes model metadata to a configured provider by ID; it never contributes a provider entry. Catalog entries are metadata, not entitlements.
 - **Catalog pin**: The trusted provider endpoint and credential-source mapping first established from the embedded snapshot or user configuration. A runtime catalog refresh may update model metadata but cannot change a catalog pin without explicit user adoption.
-- **Provider credential**: The secret material a provider uses to authenticate. Credentials are stored outside the database and never appear in events, exports, or logs.
-- **Credential store**: The OS keychain or a passphrase-encrypted file that holds provider credentials outside the database.
+- **Provider credential**: The secret material a provider uses to authenticate. Credentials are stored in the state database's `credentials` table (ADR-0013), plaintext inside the 0600 database, and never appear in events, exports, logs, or a child environment.
+- **Credential store**: The state database's `credentials` table, holding provider and MCP credentials. There is no keychain, age-file, or passphrase backend.
 - **Provider metadata**: Opaque provider-owned data attached to reasoning or tool-call content so a later request can replay it. It is preserved but never interpreted by clients.
 - **Reasoning replay**: Resending provider-specific reasoning artifacts, such as thinking signatures or encrypted reasoning, on a later request when the same model is still selected.
 - **Usage**: The normalized token counts and cost a provider reports for one request, including cached and reasoning tokens.

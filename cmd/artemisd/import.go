@@ -13,6 +13,7 @@ import (
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/credential"
 	"github.com/ijkzen/artemis/internal/definition"
+	"github.com/ijkzen/artemis/internal/state"
 )
 
 // runImport implements `artemisd import`: the one-way OpenCode import
@@ -27,6 +28,7 @@ func runImport(args []string) int {
 	global := flags.Bool("global", false, "import OpenCode's global configuration and definitions")
 	workspace := flags.String("workspace", "", "import a workspace's OpenCode project configuration and definitions")
 	credentials := flags.Bool("credentials", false, "import OpenCode's API-key credentials into the credential store")
+	stateDir := flags.String("state-dir", "", "state directory (default: the platform data directory)")
 	dryRun := flags.Bool("dry-run", false, "report what would change and write nothing")
 	force := flags.Bool("force", false, "overwrite conflicting definitions, keeping a timestamped backup")
 	jsonOutput := flags.Bool("json", false, "print the structured report as JSON")
@@ -34,7 +36,7 @@ func runImport(args []string) int {
 		return 2
 	}
 	if !*global && *workspace == "" {
-		fmt.Fprintln(os.Stderr, "usage: artemisd import [--global] [--workspace DIR] [--credentials] [--dry-run] [--force] [--json]")
+		fmt.Fprintln(os.Stderr, "usage: artemisd import [--global] [--workspace DIR] [--credentials] [--state-dir DIR] [--dry-run] [--force] [--json]")
 		fmt.Fprintln(os.Stderr, "artemisd import: select a scope with --global or --workspace")
 		return 2
 	}
@@ -50,7 +52,24 @@ func runImport(args []string) int {
 		Force:       *force,
 	}
 	if *credentials && !*dryRun {
-		store, err := credential.New(ctx, credential.Options{})
+		dir := *stateDir
+		if dir == "" {
+			var err error
+			dir, err = state.DefaultDir()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "artemisd import: %v\n", err)
+				return 2
+			}
+		}
+		stateStore, err := state.Open(ctx, dir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr,
+				"artemisd import: open the state directory %s: %v\n"+
+					"stop a running server first, or run without --credentials\n", dir, err)
+			return 2
+		}
+		defer func() { _ = stateStore.Close() }()
+		store, err := credential.New(credential.Options{State: stateStore})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "artemisd import: %v\n", err)
 			return 2

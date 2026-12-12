@@ -11029,8 +11029,9 @@ func (s *Server) handlePatchConfigRequest(args [0]string, argsEscaped bool, w ht
 
 // handlePutCredentialRequest handles putCredential operation.
 //
-// Stores or replaces the credential's value. The value is accepted but never echoed in the response,
-// logged, persisted in the database, or returned by a later read. Errors: `400 invalid_body`,
+// Stores or replaces the credential's value in the server's credential store (the state database's
+// `credentials` table, ADR-0013). The value is accepted but never echoed in the response, logged,
+// written to events or exports, or returned by a later read. Errors: `400 invalid_body`,
 // `503 secret_store_unavailable`.
 //
 // PUT /api/v1/credentials/{scope}/{id}

@@ -1,8 +1,9 @@
-// Package credential stores provider and MCP credentials outside the database.
+// Package credential stores provider and MCP credentials in the state
+// database.
 //
-// The default store is the operating system's keychain; when it is unavailable
-// a passphrase-encrypted age file is used instead. The passphrase comes from an
-// environment variable or a 0600 file, never from the command line. Nothing in
-// this package logs a credential value or a passphrase, and the file store has
-// no plaintext mode.
+// The values are plaintext by decision (ADR-0013): the database file is 0600
+// inside the 0700 state directory, and the server keeps them out of events,
+// exports, notifications, logs, model context, and child environments. The
+// write-only API never returns a value; the store has no keychain, age file,
+// or passphrase, and no other backend.
 package credential

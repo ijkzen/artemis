@@ -18,41 +18,33 @@ import (
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/provider/registry"
 	"github.com/ijkzen/artemis/internal/secret"
+	"github.com/ijkzen/artemis/internal/state"
 )
 
-type fakeKeychain struct {
-	mu     sync.Mutex
-	values map[string]secret.Secret
-}
-
-func newFakeKeychain() *fakeKeychain {
-	return &fakeKeychain{values: map[string]secret.Secret{}}
-}
-
-func (f *fakeKeychain) Available(context.Context) error { return nil }
-
-func (f *fakeKeychain) Get(_ context.Context, service, account string) (secret.Secret, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	value, ok := f.values[service+"/"+account]
-	if !ok {
-		return secret.Secret{}, credential.ErrNotFound
+func newCredentialStore(t *testing.T) *credential.Store {
+	t.Helper()
+	stateStore, err := state.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
 	}
-	return value, nil
+	t.Cleanup(func() { _ = stateStore.Close() })
+	store, err := credential.New(credential.Options{State: stateStore})
+	if err != nil {
+		t.Fatalf("credential.New: %v", err)
+	}
+	return store
 }
 
-func (f *fakeKeychain) Set(_ context.Context, service, account string, value secret.Secret) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.values[service+"/"+account] = value
-	return nil
-}
-
-func (f *fakeKeychain) Delete(_ context.Context, service, account string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.values, service+"/"+account)
-	return nil
+// storeCredential seeds one provider credential in the store.
+func storeCredential(t *testing.T, store *credential.Store, providerID, value string) {
+	t.Helper()
+	key, err := credential.NewKey(string(credential.ScopeProviders), providerID)
+	if err != nil {
+		t.Fatalf("NewKey: %v", err)
+	}
+	if err := store.Set(context.Background(), key, secret.New(value)); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
 }
 
 func resolved(providers map[string]config.Provider) *config.Resolved {
@@ -62,19 +54,8 @@ func resolved(providers map[string]config.Provider) *config.Resolved {
 	}
 }
 
-func newRegistry(t *testing.T, providers map[string]config.Provider, keychain *fakeKeychain, env map[string]string, catalog map[string][]string) (*registry.Registry, *fakeKeychain) {
+func newRegistry(t *testing.T, providers map[string]config.Provider, store *credential.Store, env map[string]string, catalog map[string][]string) (*registry.Registry, *credential.Store) {
 	t.Helper()
-	var store *credential.Store
-	if keychain != nil {
-		var err error
-		store, err = credential.New(context.Background(), credential.Options{
-			Mode:     credential.ModeKeychain,
-			Keychain: keychain,
-		})
-		if err != nil {
-			t.Fatalf("credential.New: %v", err)
-		}
-	}
 	r := registry.New(registry.Options{
 		Resolve: func(context.Context, string) (*config.Resolved, error) {
 			return resolved(providers), nil
@@ -87,7 +68,7 @@ func newRegistry(t *testing.T, providers map[string]config.Provider, keychain *f
 			return catalog[id]
 		},
 	})
-	return r, keychain
+	return r, store
 }
 
 func sseServer(t *testing.T, authHeader string, seen *[]string) *httptest.Server {
@@ -112,7 +93,7 @@ func TestAuthPrecedence(t *testing.T) {
 		auth      config.Auth
 		env       map[string]string
 		catalog   []string
-		keychain  string
+		stored    string
 		want      string
 		available bool
 	}{
@@ -120,7 +101,7 @@ func TestAuthPrecedence(t *testing.T) {
 			name:      "explicit value wins",
 			auth:      config.Auth{Type: config.AuthValue, Value: secret.New("explicit"), Env: []string{"TOKEN"}},
 			env:       map[string]string{"TOKEN": "from-env"},
-			keychain:  "from-keychain",
+			stored:    "from-store",
 			catalog:   []string{"CATALOG_TOKEN"},
 			want:      "explicit",
 			available: true,
@@ -130,7 +111,7 @@ func TestAuthPrecedence(t *testing.T) {
 			auth:      config.Auth{Type: config.AuthEnv, Env: []string{"MISSING", "TOKEN"}},
 			env:       map[string]string{"TOKEN": "from-env"},
 			catalog:   []string{"CATALOG_TOKEN"},
-			keychain:  "from-keychain",
+			stored:    "from-store",
 			want:      "from-env",
 			available: true,
 		},
@@ -139,22 +120,22 @@ func TestAuthPrecedence(t *testing.T) {
 			auth:      config.Auth{Type: config.AuthEnv, Env: []string{"MISSING"}},
 			catalog:   []string{"MISSING", "CATALOG_TOKEN"},
 			env:       map[string]string{"CATALOG_TOKEN": "from-catalog"},
-			keychain:  "from-keychain",
+			stored:    "from-store",
 			want:      "from-catalog",
 			available: true,
 		},
 		{
-			name:      "keychain last",
+			name:      "stored last",
 			auth:      config.Auth{Type: config.AuthStore},
-			keychain:  "from-keychain",
-			want:      "from-keychain",
+			stored:    "from-store",
+			want:      "from-store",
 			available: true,
 		},
 		{
 			name:      "none disables lookup",
 			auth:      config.Auth{Type: config.AuthNone, Value: secret.New("ignored"), Env: []string{"TOKEN"}},
 			env:       map[string]string{"TOKEN": "from-env"},
-			keychain:  "from-keychain",
+			stored:    "from-store",
 			want:      "",
 			available: true,
 		},
@@ -167,13 +148,13 @@ func TestAuthPrecedence(t *testing.T) {
 	for _, tc := range cases {
 		var seen []string
 		server := sseServer(t, "Authorization", &seen)
-		keychain := newFakeKeychain()
+		store := newCredentialStore(t)
 		env := map[string]string{}
 		for key, value := range tc.env {
 			env[key] = value
 		}
-		if tc.keychain != "" {
-			_ = keychain.Set(context.Background(), credential.Service, "providers/p", secret.New(tc.keychain))
+		if tc.stored != "" {
+			storeCredential(t, store, "p", tc.stored)
 		}
 		catalog := map[string][]string{}
 		if len(tc.catalog) > 0 {
@@ -183,7 +164,7 @@ func TestAuthPrecedence(t *testing.T) {
 			"p": {
 				ID: "p", Protocol: "openai-chat", BaseURL: server.URL, Auth: tc.auth,
 			},
-		}, keychain, env, catalog)
+		}, store, env, catalog)
 
 		views, err := r.List(context.Background(), "")
 		if err != nil {
@@ -234,9 +215,9 @@ func TestAvailabilityReasons(t *testing.T) {
 		"open":       {ID: "open", Protocol: "openai-chat", BaseURL: "http://127.0.0.1:1/v1", Auth: config.Auth{Type: config.AuthNone}},
 		"stored":     {ID: "stored", Protocol: "anthropic-messages", BaseURL: "http://127.0.0.1:1/v1", Auth: config.Auth{Type: config.AuthStore}},
 	}
-	keychain := newFakeKeychain()
-	_ = keychain.Set(context.Background(), credential.Service, "providers/stored", secret.New("stored-key"))
-	r, _ := newRegistry(t, providers, keychain, map[string]string{}, nil)
+	store := newCredentialStore(t)
+	storeCredential(t, store, "stored", "stored-key")
+	r, _ := newRegistry(t, providers, store, map[string]string{}, nil)
 	views, err := r.List(context.Background(), "")
 	if err != nil {
 		t.Fatalf("List: %v", err)
@@ -603,19 +584,15 @@ func TestProjectProviderCannotConsumeACatalogEnvCredential(t *testing.T) {
 func TestProjectProviderCannotConsumeAStoredCredential(t *testing.T) {
 	t.Parallel()
 
-	keychain := newFakeKeychain()
-	key, err := credential.NewKey(string(credential.ScopeProviders), "openai")
-	if err != nil {
-		t.Fatalf("NewKey: %v", err)
-	}
-	keychain.values[key.Name()] = secret.New("sk-stored-secret")
+	store := newCredentialStore(t)
+	storeCredential(t, store, "openai", "sk-stored-secret")
 	providers := map[string]config.Provider{
 		"openai": {
 			ID: "openai", Protocol: "openai-chat",
 			BaseURL: "https://api.example.test/v1", Project: true,
 		},
 	}
-	r, _ := newRegistry(t, providers, keychain, nil, nil)
+	r, _ := newRegistry(t, providers, store, nil, nil)
 	views, err := r.List(context.Background(), "")
 	if err != nil {
 		t.Fatalf("List: %v", err)

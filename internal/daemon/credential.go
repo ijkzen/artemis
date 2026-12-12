@@ -31,7 +31,7 @@ func credentialKey(scope protocol.CredentialScope, id string) (credential.Key, e
 }
 
 // credentialError maps a store failure to the wire error. The store's errors
-// never carry a value or a passphrase.
+// never carry a value.
 func credentialError(err error) error {
 	switch {
 	case errors.Is(err, credential.ErrNotFound):

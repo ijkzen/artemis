@@ -4,8 +4,9 @@
 // A Secret redacts itself on every formatting verb, JSON and text encoding,
 // structured logging, and error wrapping. The raw value is available only
 // through Value, and every call site that uses it is explicit about handling
-// secret material. Credentials are stored outside the database and never enter
-// events, exports, logs, notifications, or child environments.
+// secret material. Credentials live in the state database's credentials table
+// (ADR-0013) and never enter events, exports, logs, notifications, or child
+// environments.
 package secret
 
 import (
