@@ -219,7 +219,7 @@ func TestShellLayout(t *testing.T) {
 // under desktopWindowChrome: three 14 DIP buttons starting at x=16 and
 // centered on the header band.
 func macTrafficLights() ui.TitleBar {
-	return ui.TitleBar{Height: headerHeight, Left: 70, Bottom: 35}
+	return ui.TitleBar{Height: headerHeight, Left: 70, Bottom: (headerHeight + 14) / 2}
 }
 
 // With the macOS title bar hidden, the shell owns the window's top edge: the
@@ -364,8 +364,114 @@ func TestSidebarToggleLeadsTheHeaderWithoutTheHiddenTitleBar(t *testing.T) {
 	h.tt.Advance(sidebarAnimation)
 	h.tt.Frame()
 	open, ok := h.tt.Access("Expand sidebar")
-	if !ok || open.Bounds.X != 18 {
-		t.Errorf("the expansion action is at %v (found %v), want the header's 18 inset", open.Bounds, ok)
+	if !ok || open.Bounds.X != headerInset {
+		t.Errorf("the expansion action is at %v (found %v), want the header's %d inset", open.Bounds, ok, headerInset)
+	}
+}
+
+// The header follows the reference WorkspaceHeader: one 48 DIP band with
+// 8 DIP insets, a single line of session title (the sidebar owns the project
+// name), no pill while idle, and three 28 DIP icon actions 2 DIPs apart.
+func TestHeaderFollowsTheReferenceToolbar(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.tt.SetSize(1200, 800)
+	h.tt.Frame()
+
+	var title ui.Rect
+	titleFound := false
+	for _, item := range h.tt.AccessAll() {
+		if item.Name == "Wire test" && item.Bounds.X >= sidebarWidth && item.Bounds.Y < headerHeight {
+			title, titleFound = item.Bounds, true
+			break
+		}
+	}
+	if !titleFound {
+		t.Fatalf("the header's session title is missing: %q", h.tt.Texts())
+	}
+	if center := title.Y + title.H/2; center < headerHeight/2-1 || center > headerHeight/2+1 {
+		t.Errorf("the title centers at %v, not on the %d DIP band", center, headerHeight)
+	}
+	if title.H > 20 {
+		t.Errorf("the title is %v high, taller than the reference's one 14 DIP line", title.H)
+	}
+
+	// The project name is not a second header line: the sidebar carries it.
+	for _, item := range h.tt.AccessAll() {
+		if item.Bounds.X < sidebarWidth || item.Bounds.Y > headerHeight {
+			continue
+		}
+		if item.Name == "repo" {
+			t.Errorf("the header repeats the project name at %v", item.Bounds)
+		}
+	}
+
+	// Idle keeps the header quiet; the pill appears only while a turn runs.
+	if _, ok := h.tt.AccessByRole(ui.RoleStatus, "Session Idle"); ok {
+		t.Errorf("the idle header shows a status pill")
+	}
+
+	review, ok := h.tt.Find("Review changes")
+	if !ok {
+		t.Fatalf("the review action is missing: %q", h.tt.Texts())
+	}
+	terminal, ok := h.tt.Find("Toggle terminal")
+	if !ok {
+		t.Fatalf("the terminal action is missing: %q", h.tt.Texts())
+	}
+	panel, ok := h.tt.Find("Toggle context panel")
+	if !ok {
+		t.Fatalf("the panel action is missing: %q", h.tt.Texts())
+	}
+	for name, action := range map[string]ui.Rect{
+		"review": review, "terminal": terminal, "panel": panel,
+	} {
+		if action.W != headerActionSize || action.H != headerActionSize {
+			t.Errorf("the %s action is %vx%v, want the reference's %d DIP square", name, action.W, action.H, headerActionSize)
+		}
+		if action.Y < 0 || action.Y+action.H > headerHeight {
+			t.Errorf("the %s action at %v leaves the %d DIP band", name, action, headerHeight)
+		}
+	}
+	if review.X+review.W+headerActionGap != terminal.X {
+		t.Errorf("review ends at %v and terminal starts at %v, want the %d DIP gap", review.X+review.W, terminal.X, headerActionGap)
+	}
+	if terminal.X+terminal.W+headerActionGap != panel.X {
+		t.Errorf("terminal ends at %v and panel starts at %v, want the %d DIP gap", terminal.X+terminal.W, panel.X, headerActionGap)
+	}
+	if got := panel.X + panel.W; got != 1200-headerInset {
+		t.Errorf("the trailing action ends at %v, want the header's %d DIP inset", got, headerInset)
+	}
+
+	// A running turn brings the state pill back beside the title.
+	busy := newDesktopHarnessFull(t, wireBusySessionSync(), "", "")
+	busy.tt.Frame()
+	if _, ok := busy.tt.AccessByRole(ui.RoleStatus, "Session Running"); !ok {
+		t.Errorf("the running header is missing its status pill: %q", busy.tt.Texts())
+	}
+
+	// The narrow window's long title truncates at the reference's 400 DIP
+	// cap instead of pushing the trailing actions out of the band.
+	longTitle := strings.Repeat("A long session title ", 10)
+	long := newDesktopHarnessWith(t, strings.Replace(wireSessionSync(),
+		`"title":"Wire test"`, `"title":"`+longTitle+`"`, 1))
+	long.tt.SetSize(960, 800)
+	long.tt.Frame()
+	var narrowTitle ui.Rect
+	for _, item := range long.tt.AccessAll() {
+		if strings.HasPrefix(item.Name, "A long session title") && item.Bounds.X >= sidebarWidth && item.Bounds.Y < headerHeight {
+			narrowTitle = item.Bounds
+			break
+		}
+	}
+	narrowReview, ok := long.tt.Find("Review changes")
+	if !ok {
+		t.Fatalf("the narrow header's review action is missing: %q", long.tt.Texts())
+	}
+	if narrowTitle.W > 400 {
+		t.Errorf("the long title is %v wide, over the reference's 400 DIP cap", narrowTitle.W)
+	}
+	if narrowTitle.X+narrowTitle.W > narrowReview.X {
+		t.Errorf("the long title ends at %v, over the review action at %v", narrowTitle.X+narrowTitle.W, narrowReview.X)
 	}
 }
 

@@ -77,6 +77,26 @@ func TestSnapshotReview(t *testing.T) {
 	h.tt.Frame()
 	writeSnapshot(t, dir, "shell-dark.png", h.tt)
 
+	// The closed panel swaps the header's toggle to the collapsed glyph.
+	if err := h.tt.Click("Toggle context panel"); err != nil {
+		t.Fatalf("close the context panel for the review images: %v", err)
+	}
+	h.tt.Frame()
+	writeSnapshot(t, dir, "shell-panel-closed-dark.png", h.tt)
+	if err := h.tt.Click("Toggle context panel"); err != nil {
+		t.Fatalf("reopen the context panel for the review images: %v", err)
+	}
+	h.tt.Frame()
+
+	// A running turn is the one state the header's status pill appears in.
+	busy := newDesktopHarnessFull(t, wireBusySessionSync(), "", "")
+	busy.tt.SetSize(1200, 800)
+	busy.tt.Frame()
+	writeSnapshot(t, dir, "shell-busy-light.png", busy.tt)
+	busy.tt.SetDark(true)
+	busy.tt.Frame()
+	writeSnapshot(t, dir, "shell-busy-dark.png", busy.tt)
+
 	// The sidebar closed: the action keeps the window's top-left corner and
 	// the header takes the width back.
 	h.tt.SetDark(false)

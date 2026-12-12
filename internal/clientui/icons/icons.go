@@ -1,7 +1,8 @@
 // Package icons is the shared client's vendored Lucide icon set, rendered
-// with ui.Icon. Each
-// file is Lucide v0.525.0, ISC licensed; the license notice at the top of
-// every file travels with it.
+// with ui.Icon. Each file is Lucide v0.525.0, ISC licensed, except
+// panel-right-collapsed.svg, which follows ZCode's own collapsed-pane glyph
+// on the same frame; the license notice at the top of every file travels
+// with it.
 package icons
 
 import (
@@ -32,10 +33,12 @@ var (
 	Settings = mustIcon("settings.svg")
 	// PanelRight toggles the right context panel.
 	PanelRight = mustIcon("panel-right.svg")
+	// PanelRightCollapsed marks the right panel's closed state.
+	PanelRightCollapsed = mustIcon("panel-right-collapsed.svg")
 	// PanelLeft toggles the sidebar.
 	PanelLeft = mustIcon("panel-left.svg")
 	// Terminal opens the terminal drawer.
-	Terminal = mustIcon("terminal.svg")
+	Terminal = mustIcon("square-terminal.svg")
 	// Bell is pending asks: approvals and questions.
 	Bell = mustIcon("bell.svg")
 	// ArrowDown is the jump-to-latest pill.
@@ -70,6 +73,8 @@ var (
 	ListChecks = mustIcon("list-checks.svg")
 	// GitBranch is the changes list.
 	GitBranch = mustIcon("git-branch.svg")
+	// FileDiff is the review changes action.
+	FileDiff = mustIcon("file-diff.svg")
 	// File is the workspace file tree.
 	File = mustIcon("file.svg")
 	// MessageCirclePlus starts a session.

@@ -23,8 +23,17 @@ const (
 	// content; the outer sidebar box includes it.
 	sidebarBorderWidth = 1
 	// headerHeight is the content header's band, which the macOS traffic
-	// lights center on when the system title bar is hidden.
-	headerHeight = 56
+	// lights center on when the system title bar is hidden: the reference
+	// WorkspaceHeader's 48 DIPs.
+	headerHeight = 48
+	// headerInset is the header's horizontal padding, the reference header's
+	// p-2 (8 DIPs).
+	headerInset = 8
+	// headerActionSize and headerActionGap are the trailing icon group's
+	// target and spacing: the reference header's 28 DIP icon-md buttons with
+	// its 2 DIP gap.
+	headerActionSize = 28
+	headerActionGap  = 2
 	// sidebarToggleSize is the sidebar action's hit box, the shared quiet
 	// action's 28 DIPs, centered on the header band.
 	sidebarToggleSize = 28
@@ -490,13 +499,13 @@ func stateDotColor(t *ui.Theme, state clientkit.State) ui.Color {
 func headerLeading(c *ui.Context, sidebarWidth float32) float32 {
 	bar := c.TitleBar()
 	if bar.Height == 0 {
-		return 18
+		return headerInset
 	}
 	leadingEnd := bar.Left + 8 + sidebarToggleSize + 12
-	if gap := leadingEnd - sidebarWidth; gap > 18 {
+	if gap := leadingEnd - sidebarWidth; gap > headerInset {
 		return gap
 	}
-	return 18
+	return headerInset
 }
 
 // sidebarToggle floats the sidebar action beside the macOS traffic lights,
@@ -1431,42 +1440,31 @@ func (d *Desktop) sessionEmptyState(c *ui.Context) {
 	})
 }
 
-// header is the content header: workspace and session context, live state,
-// review, terminal, and context-panel actions.
+// header is the content header: the session title, the live state while a
+// turn runs, and the review, terminal, and context-panel actions. Its band,
+// inset, and icon actions follow ZCode's WorkspaceHeader.
 func (d *Desktop) header(c *ui.Context, sidebarWidth float32) {
 	t := c.Theme()
-	server, proj, open := d.activeSession()
+	_, proj, open := d.activeSession()
 	title := msg(c, "shell.header.fallback", nil)
-	workspace := ""
 	status := ""
 	if open {
 		title = d.sessionTitle(c, &proj)
-		for _, item := range server.Workspaces() {
-			if item.ID == proj.Session.WorkspaceID {
-				workspace = item.Name
-				break
-			}
-		}
-		status = msg(c, "shell.status.idle", nil)
 		if proj.Execution != nil && string(proj.Execution.Status) == "running" {
 			status = msg(c, "shell.status.running", nil)
 		}
 	}
-	ui.Row(c.Key("header")).Height(headerHeight).Padding(0, 16).PaddingLeft(headerLeading(c, sidebarWidth)).
+	ui.Row(c.Key("header")).Height(headerHeight).Padding(0, headerInset).PaddingLeft(headerLeading(c, sidebarWidth)).
 		Gap(8).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).DragWindow().
+		BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.5)).DragWindow().
 		Children(func() {
 			// Without a macOS title bar there are no traffic lights to put
 			// the sidebar action beside: it leads the header instead.
 			if c.TitleBar().Height == 0 {
 				d.sidebarHeaderToggle(c)
 			}
-			ui.Column(c).Gap(2).Children(func() {
-				ui.Text(c, title).Bold()
-				if workspace != "" {
-					ui.Text(c, workspace).TextColor(t.TextMuted).FontSize(11)
-				}
-			})
+			ui.Text(c, title).FontSize(14).FontWeight(600).SingleLine().
+				MinWidth(48).MaxWidth(400).Shrink(1)
 			if status != "" {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(4, 8).Background(t.Surface).Radius(9).
 					Role(ui.RoleStatus).Label(msg(c, "shell.sessionStatus",
@@ -1477,21 +1475,47 @@ func (d *Desktop) header(c *ui.Context, sidebarWidth float32) {
 			}
 			ui.Spacer(c)
 			if open {
-				if ui.Button(c.Key("review-changes"), msg(c, "shell.reviewChanges", nil)).Clicked() {
-					d.rightOpen = true
-					d.rightTab = 1
-				}
-				if ui.Button(c.Key("terminal-toggle"), msg(c, "shell.terminal", nil)).
-					Label(msg(c, "shell.toggleTerminal", nil)).Clicked() {
-					d.terminalOpen = !d.terminalOpen
-				}
-				if ui.Button(c, "").Label(msg(c, "shell.togglePanel", nil)).Children(func() {
-					ui.Icon(c, icons.PanelRight)
-				}).Clicked() {
-					d.rightOpen = !d.rightOpen
-				}
+				ui.Row(c).Gap(headerActionGap).AlignItems(ui.Center).Children(func() {
+					headerAction(c, "review-changes", msg(c, "shell.reviewChanges", nil),
+						icons.FileDiff, false, func() {
+							d.rightOpen = true
+							d.rightTab = 1
+						})
+					headerAction(c, "terminal-toggle", msg(c, "shell.toggleTerminal", nil),
+						icons.Terminal, d.terminalOpen, func() {
+							d.terminalOpen = !d.terminalOpen
+						})
+					panelIcon := icons.PanelRight
+					if !d.rightOpen {
+						panelIcon = icons.PanelRightCollapsed
+					}
+					headerAction(c, "context-panel-toggle", msg(c, "shell.togglePanel", nil),
+						panelIcon, d.rightOpen, func() {
+							d.rightOpen = !d.rightOpen
+						})
+				})
 			}
 		})
+}
+
+// headerAction is one quiet icon action in the header's trailing group: the
+// 28 DIP target, selected fill, and hover the reference toolbar uses.
+func headerAction(c *ui.Context, key, label string, icon *ui.SVG, selected bool, action func()) {
+	t := c.Theme()
+	button := ui.ButtonBase(c.Key(key)).Width(headerActionSize).Height(headerActionSize).
+		Radius(8).Center().Label(label).Tooltip(label)
+	switch {
+	case selected:
+		button.Background(t.SurfaceHover)
+	case button.Pressed():
+		button.Background(t.SurfacePressed)
+	case button.Hovered():
+		button.Background(t.SurfaceHover)
+	}
+	button.Children(func() { ui.Icon(c, icon).FontSize(16).TextColor(t.Text) })
+	if button.Clicked() {
+		action()
+	}
 }
 
 // sheetNoticeView is the transient notice a watched resolution or a lost
