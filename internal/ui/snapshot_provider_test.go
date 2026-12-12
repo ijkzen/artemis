@@ -21,6 +21,14 @@ func TestSnapshotProviderReview(t *testing.T) {
 	tt.SetDark(true)
 	tt.Frame()
 	writeSnapshot(t, dir, "provider-detail-dark.png", tt)
+	if err := tt.Click("OpenAI Chat"); err != nil {
+		t.Fatalf("open the protocol menu in the dark theme: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Anthropic Messages") },
+		"the protocol menu in the dark theme")
+	writeSnapshot(t, dir, "provider-protocol-menu-dark.png", tt)
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
 	tt.SetDark(false)
 	tt.Frame()
 
@@ -33,6 +41,16 @@ func TestSnapshotProviderReview(t *testing.T) {
 	tt.Frame()
 	writeSnapshot(t, dir, "provider-detail-600-light.png", tt)
 	tt.SetSize(providerLayoutWindowWidth, 1000)
+	tt.Frame()
+
+	// The protocol menu: it takes the width of the field it edits.
+	if err := tt.Click("OpenAI Chat"); err != nil {
+		t.Fatalf("open the protocol menu: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Anthropic Messages") },
+		"the protocol menu")
+	writeSnapshot(t, dir, "provider-protocol-menu-light.png", tt)
+	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 
 	// A search that matches nothing: the list's empty state.
@@ -73,18 +91,21 @@ func TestSnapshotProviderReview(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 
-	// The delete confirmation.
-	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("open the provider delete dialog: %v", err)
+	// The delete confirmation, reached through the header's actions menu.
+	if err := tt.Click("More"); err != nil {
+		t.Fatalf("open the provider actions menu: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Delete"); err != nil {
+		t.Fatalf("choose the delete action: %v", err)
 	}
 	awaitSettings(t, tt, func() bool {
-		return textsContain(tt.Texts(), `Delete provider "gateway"?`)
+		return textsContain(tt.Texts(), `Delete provider "Gateway"?`)
 	}, "the delete confirmation")
 	writeSnapshot(t, dir, "provider-delete-dialog-light.png", tt)
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 
-	// 200% text: the same page with the footer still reachable.
+	// 200% text: the same page with the header actions still reachable.
 	tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
 	tt.Frame()
 	writeSnapshot(t, dir, "provider-detail-text-200.png", tt)
@@ -99,4 +120,17 @@ func TestSnapshotProviderReview(t *testing.T) {
 	writeSnapshot(t, dir, "provider-model-dialog-text-200.png", tt)
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
+
+	// The save feedback's failure state: a write the server refuses stays in
+	// the pane's bottom bar with a retry.
+	fake := h.fake
+	fake.setRoute("PUT", "/api/v1/providers/gateway", 409,
+		`{"error":{"type":"api","code":"provider_conflict","message":"moved","status":409}}`)
+	clickField(t, tt, "Name")
+	tt.Type(" again")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Failed to save Gateway") },
+		"the failure feedback")
+	writeSnapshot(t, dir, "provider-save-failed-light.png", tt)
 }

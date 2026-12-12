@@ -130,6 +130,13 @@ func sidebarMenuColor(dark bool) ui.Color {
 	return ui.Hex("#ffffff")
 }
 
+// MenuPanel styles a menu panel drawn in the window: the window's surface, a
+// hairline, the control radius, and the shadow of something floating.
+func MenuPanel(t *ui.Theme, panel ui.Element) {
+	panel.Background(InputSurface(t)).BorderWidth(1).BorderColor(t.Border).
+		Radius(t.Radius).Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18))
+}
+
 // SidebarMenuPanel gives a sidebar popover the shared menu surface: the
 // menu color, one hairline border, and the menu radius.
 func SidebarMenuPanel(t *ui.Theme, panel ui.Element) {

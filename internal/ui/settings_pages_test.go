@@ -220,12 +220,14 @@ func TestShellSettingsServersPairsAndRevokes(t *testing.T) {
 	}, "the revoke")
 }
 
-// The Providers page opens the editor, and a save writes the structured PUT
-// with the revision it read; the credential goes through its own endpoint.
+// The provider editor saves itself: leaving a text field writes the document
+// with the revision it read, a protocol choice writes at once, and the
+// credential goes through its own write-only endpoint.
 func TestShellSettingsProvidersEditorWrites(t *testing.T) {
 	h := newDesktopHarness(t)
 	fake := h.fake
 	revision := "cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	saved := "cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	fake.setRoute("GET", "/api/v1/providers", 200, `{"providers":[
 		{"id":"openai","name":"OpenAI","protocol":"openai-chat","baseURL":"https://api.example.test/v1",
 		 "available":true,"auth":{"type":"store","configured":true,"source":"store"}}]}`)
@@ -233,7 +235,7 @@ func TestShellSettingsProvidersEditorWrites(t *testing.T) {
 		`{"id":"openai","revision":%q,"source":"configured","provider":{"name":"OpenAI",
 		 "protocol":"openai-chat","baseURL":"https://api.example.test/v1","auth":{"type":"store"},
 		 "disabled":false}}`, revision))
-	fake.setRoute("PUT", "/api/v1/providers/openai", 200, `{"id":"openai","revision":"cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","source":"configured",
+	fake.setRoute("PUT", "/api/v1/providers/openai", 200, `{"id":"openai","revision":"`+saved+`","source":"configured",
 		 "provider":{"name":"OpenAI","protocol":"openai-responses","baseURL":"https://api.example.test/v1",
 		 "auth":{"type":"store"},"disabled":false}}`)
 	fake.setRoute("PUT", "/api/v1/credentials/providers/openai", 204, "")
@@ -247,36 +249,54 @@ func TestShellSettingsProvidersEditorWrites(t *testing.T) {
 		return textsContain(tt.Texts(), "Base URL")
 	}, "the selected provider's editor")
 
-	// The credential goes through the write-only endpoint, and its value is
-	// never in the provider document.
-	clickField(t, tt, "Credential value")
+	// Leaving the name field writes the document: no save button is involved.
+	clickField(t, tt, "Name")
+	tt.Type(" OpenAI Gateway")
+	tt.Frame()
+	clickField(t, tt, "Base URL")
+	tt.Frame()
+	awaitSettings(t, tt, func() bool {
+		for _, body := range fake.postBodies("/openai") {
+			if strings.Contains(body, `"baseRevision":"`+revision+`"`) &&
+				strings.Contains(body, `"name":"OpenAI OpenAI Gateway"`) {
+				return true
+			}
+		}
+		return false
+	}, "the name write on blur")
+
+	// The credential goes through the write-only endpoint on Enter, and its
+	// value never appears in a provider document.
+	clickField(t, tt, "API key")
 	tt.Type("sk-credential-canary")
 	tt.Frame()
-	if err := tt.Click("Store credential"); err != nil {
-		t.Fatalf("Store credential is not clickable: %v", err)
-	}
+	tt.Key(0, ui.KeyEnter)
 	awaitSettings(t, tt, func() bool {
-		body := fake.lastPost("/openai")
-		return strings.Contains(body, `"value":"sk-credential-canary"`) &&
-			textsContain(tt.Texts(), "Credential stored")
+		for _, body := range fake.postBodies("/openai") {
+			if strings.Contains(body, `"value":"sk-credential-canary"`) {
+				return true
+			}
+		}
+		return false
 	}, "the credential store")
 
-	// Save writes the structured PUT carrying the base revision. The form is
-	// dirty only after a field changes.
+	// Choosing the protocol writes at once.
 	if err := tt.Click("OpenAI Chat"); err != nil {
 		t.Fatalf("the protocol select is not clickable: %v", err)
 	}
-	if err := tt.ChooseMenuItem("OpenAI Responses"); err != nil {
+	tt.Frame()
+	if err := tt.Click("OpenAI Responses"); err != nil {
 		t.Fatalf("choose the protocol: %v", err)
 	}
-	tt.Frame()
-	if err := tt.Click("Save"); err != nil {
-		t.Fatalf("Save is not clickable: %v", err)
-	}
 	awaitSettings(t, tt, func() bool {
-		body := fake.lastPost("/openai")
-		return strings.Contains(body, `"baseRevision":"`+revision+`"`)
-	}, "the provider write")
+		for _, body := range fake.postBodies("/openai") {
+			if strings.Contains(body, `"baseRevision":"`+saved+`"`) &&
+				strings.Contains(body, `"protocol":"openai-responses"`) {
+				return true
+			}
+		}
+		return false
+	}, "the protocol write")
 }
 
 // Adding a custom provider and then a model exercises the split page, the
@@ -329,7 +349,6 @@ func TestShellSettingsAddsAProviderAndModel(t *testing.T) {
 		return textsContain(tt.Texts(), "New provider")
 	}, "the add-provider form")
 	for _, field := range []struct{ label, value string }{
-		{"Provider ID", "my-gateway"},
 		{"Name", "My gateway"},
 		{"Base URL", "https://api.example.test/v1"},
 	} {
@@ -340,10 +359,17 @@ func TestShellSettingsAddsAProviderAndModel(t *testing.T) {
 	if err := tt.Click("Create provider"); err != nil {
 		t.Fatalf("Create provider is not clickable: %v", err)
 	}
+	// The form asks for no ID: the name seeds it, and a blank API key means
+	// the provider needs no authentication.
 	awaitSettings(t, tt, func() bool {
-		return strings.Contains(fake.lastPost("/providers"), `"id":"my-gateway"`) &&
+		body := fake.lastPost("/providers")
+		return strings.Contains(body, `"id":"my-gateway"`) &&
+			strings.Contains(body, `"type":"none"`) &&
 			textsContain(tt.Texts(), "My gateway")
 	}, "the provider create")
+	if hits := fake.postHits("/my-gateway"); hits != 0 {
+		t.Fatalf("a keyless provider wrote %d credentials", hits)
+	}
 
 	if err := tt.Click("Add model"); err != nil {
 		t.Fatalf("Add model is not clickable: %v", err)
@@ -366,6 +392,331 @@ func TestShellSettingsAddsAProviderAndModel(t *testing.T) {
 			strings.Contains(body, `"maxOutput":65432`) &&
 			strings.Contains(body, `"reasoningEffort":"high"`)
 	}, "the model write")
+}
+
+// The add form never asks for an ID: a name whose slug is taken moves to the
+// next numeric suffix instead of failing the create.
+func TestShellSettingsProviderCreateSuffixesATakenID(t *testing.T) {
+	h := newDesktopHarness(t)
+	fake := h.fake
+	revision := "cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	created := "cfg_dddddddddddddddddddddddddddddddd"
+	fake.setRoute("GET", "/api/v1/config", 200,
+		`{"revision":"`+revision+`","scope":"global","sources":[],"diagnostics":[],"values":{},"updated":1}`)
+	fake.setRoute("GET", "/api/v1/providers", 200, `{"providers":[
+		{"id":"openai","name":"OpenAI","protocol":"openai-chat","baseURL":"https://api.example.test/v1",
+		 "available":true,"source":"configured","auth":{"type":"store","configured":true,"source":"store"}}]}`)
+	fake.setRoute("GET", "/api/v1/providers/openai", 200, `{"id":"openai","revision":"`+revision+`",
+		"source":"configured","provider":{"name":"OpenAI","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/openai/models", 200,
+		`{"providerID":"openai","revision":"`+revision+`","models":[],"diagnostics":[]}`)
+	fake.setRoute("POST", "/api/v1/providers", 200, `{"id":"openai-2","revision":"`+created+`",
+		"source":"configured","provider":{"name":"OpenAI","protocol":"openai-chat",
+		"baseURL":"https://api2.example.test/v1","auth":{"type":"none"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/openai-2", 200, `{"id":"openai-2","revision":"`+created+`",
+		"source":"configured","provider":{"name":"OpenAI","protocol":"openai-chat",
+		"baseURL":"https://api2.example.test/v1","auth":{"type":"none"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/openai-2/models", 200,
+		`{"providerID":"openai-2","revision":"`+created+`","models":[],"diagnostics":[]}`)
+	tt := settingsTester(t, h)
+	tt.Frame()
+
+	if err := tt.Click("Providers & Models"); err != nil {
+		t.Fatalf("the Providers category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Add model")
+	}, "the provider detail")
+	if err := tt.Click("Add provider"); err != nil {
+		t.Fatalf("Add provider is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "New provider")
+	}, "the add-provider form")
+	clickField(t, tt, "Name")
+	tt.Type("OpenAI")
+	clickField(t, tt, "Base URL")
+	tt.Type("https://api2.example.test/v1")
+	tt.Frame()
+	if err := tt.Click("Create provider"); err != nil {
+		t.Fatalf("Create provider is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return strings.Contains(fake.lastPost("/providers"), `"id":"openai-2"`)
+	}, "the suffixed provider create")
+}
+
+// A key typed into the add form makes the provider a credential-store one,
+// and the value travels through the write-only endpoint.
+func TestShellSettingsProviderCreateStoresTheKey(t *testing.T) {
+	h := newDesktopHarness(t)
+	fake := h.fake
+	revision := "cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	created := "cfg_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	fake.setRoute("GET", "/api/v1/config", 200,
+		`{"revision":"`+revision+`","scope":"global","sources":[],"diagnostics":[],"values":{},"updated":1}`)
+	fake.setRoute("GET", "/api/v1/providers", 200, `{"providers":[]}`)
+	fake.setRoute("POST", "/api/v1/providers", 200, `{"id":"local-gateway","revision":"`+created+`",
+		"source":"configured","provider":{"name":"Local Gateway","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/local-gateway", 200, `{"id":"local-gateway","revision":"`+created+`",
+		"source":"configured","provider":{"name":"Local Gateway","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/local-gateway/models", 200,
+		`{"providerID":"local-gateway","revision":"`+created+`","models":[],"diagnostics":[]}`)
+	fake.setRoute("PUT", "/api/v1/credentials/providers/local-gateway", 204, "")
+	tt := settingsTester(t, h)
+	tt.Frame()
+
+	if err := tt.Click("Providers & Models"); err != nil {
+		t.Fatalf("the Providers category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "No providers yet")
+	}, "the empty provider page")
+	if err := tt.Click("Add provider"); err != nil {
+		t.Fatalf("Add provider is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "New provider")
+	}, "the add-provider form")
+	clickField(t, tt, "Name")
+	tt.Type("Local Gateway")
+	clickField(t, tt, "Base URL")
+	tt.Type("https://api.example.test/v1")
+	clickField(t, tt, "API key")
+	tt.Type("sk-provider-canary")
+	tt.Frame()
+	if err := tt.Click("Create provider"); err != nil {
+		t.Fatalf("Create provider is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return strings.Contains(fake.lastPost("/providers"), `"type":"store"`) &&
+			strings.Contains(fake.lastPost("/local-gateway"), `"value":"sk-provider-canary"`)
+	}, "the provider create and its credential")
+}
+
+// Saving a key for a no-auth provider switches it to the credential store:
+// the stored value would otherwise never be read. The key saves on Enter, as
+// the reference's field does.
+func TestShellSettingsProviderCredentialSwitchesAKeylessProviderToStore(t *testing.T) {
+	h := newDesktopHarness(t)
+	fake := h.fake
+	revision := "cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	saved := "cfg_ffffffffffffffffffffffffffffffff"
+	fake.setRoute("GET", "/api/v1/providers", 200, `{"providers":[
+		{"id":"local","name":"Local","protocol":"openai-chat","baseURL":"http://127.0.0.1:11434/v1",
+		 "available":true,"source":"configured","auth":{"type":"none","configured":true,"source":"none"}}]}`)
+	fake.setRoute("GET", "/api/v1/providers/local", 200, `{"id":"local","revision":"`+revision+`",
+		"source":"configured","provider":{"name":"Local","protocol":"openai-chat",
+		"baseURL":"http://127.0.0.1:11434/v1","auth":{"type":"none"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/local/models", 200,
+		`{"providerID":"local","revision":"`+revision+`","models":[],"diagnostics":[]}`)
+	fake.setRoute("PUT", "/api/v1/providers/local", 200, `{"id":"local","revision":"`+saved+`",
+		"source":"configured","provider":{"name":"Local","protocol":"openai-chat",
+		"baseURL":"http://127.0.0.1:11434/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("PUT", "/api/v1/credentials/providers/local", 204, "")
+	tt := settingsTester(t, h)
+	tt.Frame()
+
+	if err := tt.Click("Providers & Models"); err != nil {
+		t.Fatalf("the Providers category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "uses no authentication")
+	}, "the no-auth credential section")
+	clickField(t, tt, "API key")
+	tt.Type("sk-local-canary")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	awaitSettings(t, tt, func() bool {
+		switched, stored := false, false
+		for _, body := range fake.postBodies("/local") {
+			if strings.Contains(body, `"baseRevision":"`+revision+`"`) && strings.Contains(body, `"type":"store"`) {
+				switched = true
+			}
+			if strings.Contains(body, `"value":"sk-local-canary"`) {
+				stored = true
+			}
+		}
+		return switched && stored
+	}, "the no-auth switch and the credential write")
+	// The key lands first; the provider then reads it by switching its
+	// source to the store.
+	if switchAt, storeAt := fake.requestOrder("PUT /api/v1/providers/local"),
+		fake.requestOrder("PUT /api/v1/credentials/providers/local"); switchAt < 0 || storeAt < 0 || storeAt > switchAt {
+		t.Fatalf("the provider switched before the credential was stored: switch=%d store=%d", switchAt, storeAt)
+	}
+}
+
+// The header switch writes at once: no save button stands between the user
+// and the provider's enabled state.
+func TestShellSettingsProviderSwitchSavesAtOnce(t *testing.T) {
+	h := newDesktopHarness(t)
+	fake := h.fake
+	revision := "cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	saved := "cfg_99999999999999999999999999999999"
+	fake.setRoute("GET", "/api/v1/providers", 200, `{"providers":[
+		{"id":"gateway","name":"Gateway","protocol":"openai-chat","baseURL":"https://api.example.test/v1",
+		 "available":true,"source":"configured","auth":{"type":"store","configured":true,"source":"store"}}]}`)
+	fake.setRoute("GET", "/api/v1/providers/gateway", 200, `{"id":"gateway","revision":"`+revision+`",
+		"source":"configured","provider":{"name":"Gateway","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/gateway/models", 200,
+		`{"providerID":"gateway","revision":"`+revision+`","models":[],"diagnostics":[]}`)
+	fake.setRoute("PUT", "/api/v1/providers/gateway", 200, `{"id":"gateway","revision":"`+saved+`",
+		"source":"configured","provider":{"name":"Gateway","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":true}}`)
+	tt := settingsTester(t, h)
+	tt.Frame()
+
+	if err := tt.Click("Providers & Models"); err != nil {
+		t.Fatalf("the Providers category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Disable provider") },
+		"the enabled switch")
+	if err := tt.Click("Disable provider"); err != nil {
+		t.Fatalf("the enabled switch is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		for _, body := range fake.postBodies("/gateway") {
+			if strings.Contains(body, `"baseRevision":"`+revision+`"`) &&
+				strings.Contains(body, `"disabled":true`) {
+				return true
+			}
+		}
+		return false
+	}, "the switch write")
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Gateway saved")
+	}, "the save feedback")
+}
+
+// Clearing the stored credential reaches its write-only endpoint from the
+// field's trailing action.
+func TestShellSettingsProviderClearsTheCredential(t *testing.T) {
+	h := newDesktopHarness(t)
+	fake := h.fake
+	revision := "cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	fake.setRoute("GET", "/api/v1/providers", 200, `{"providers":[
+		{"id":"gateway","name":"Gateway","protocol":"openai-chat","baseURL":"https://api.example.test/v1",
+		 "available":true,"source":"configured","auth":{"type":"store","configured":true,"source":"store"}}]}`)
+	fake.setRoute("GET", "/api/v1/providers/gateway", 200, `{"id":"gateway","revision":"`+revision+`",
+		"source":"configured","provider":{"name":"Gateway","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/gateway/models", 200,
+		`{"providerID":"gateway","revision":"`+revision+`","models":[],"diagnostics":[]}`)
+	fake.setRoute("DELETE", "/api/v1/credentials/providers/gateway", 204, "")
+	tt := settingsTester(t, h)
+	tt.Frame()
+
+	if err := tt.Click("Providers & Models"); err != nil {
+		t.Fatalf("the Providers category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Clear credential") },
+		"the stored credential's clear action")
+	if err := tt.Click("Clear credential"); err != nil {
+		t.Fatalf("Clear credential is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return fake.deleteHits("/gateway") > 0 && textsContain(tt.Texts(), "Gateway saved")
+	}, "the credential delete")
+}
+
+// Switching providers flushes text the user typed but did not leave: the
+// editor saves itself instead of asking to discard.
+func TestShellSettingsProviderSwitchFlushesTypedText(t *testing.T) {
+	h := newDesktopHarness(t)
+	fake := h.fake
+	revision := "cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	fake.setRoute("GET", "/api/v1/providers", 200, `{"providers":[
+		{"id":"gateway","name":"Gateway","protocol":"openai-chat","baseURL":"https://api.example.test/v1",
+		 "available":true,"source":"configured","auth":{"type":"store","configured":true,"source":"store"}},
+		{"id":"openai","name":"OpenAI","protocol":"openai-chat","baseURL":"https://api2.example.test/v1",
+		 "available":true,"source":"configured","auth":{"type":"store","configured":true,"source":"store"}}]}`)
+	fake.setRoute("GET", "/api/v1/providers/gateway", 200, `{"id":"gateway","revision":"`+revision+`",
+		"source":"configured","provider":{"name":"Gateway","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/gateway/models", 200,
+		`{"providerID":"gateway","revision":"`+revision+`","models":[],"diagnostics":[]}`)
+	fake.setRoute("PUT", "/api/v1/providers/gateway", 200, `{"id":"gateway","revision":"cfg_88888888888888888888888888888888",
+		"source":"configured","provider":{"name":"Gateway typed","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/openai", 200, `{"id":"openai","revision":"`+revision+`",
+		"source":"configured","provider":{"name":"OpenAI","protocol":"openai-chat",
+		"baseURL":"https://api2.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/openai/models", 200,
+		`{"providerID":"openai","revision":"`+revision+`","models":[],"diagnostics":[]}`)
+	tt := settingsTester(t, h)
+	tt.Frame()
+
+	if err := tt.Click("Providers & Models"); err != nil {
+		t.Fatalf("the Providers category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Base URL") },
+		"the selected provider's editor")
+	clickField(t, tt, "Name")
+	tt.Type(" typed")
+	tt.Frame()
+	row, ok := tt.AccessByRole(ui.RoleButton, "OpenAI Available")
+	if !ok {
+		t.Fatal("the OpenAI row is missing")
+	}
+	tt.ClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+	awaitSettings(t, tt, func() bool {
+		for _, body := range fake.postBodies("/gateway") {
+			if strings.Contains(body, `"name":"Gateway typed"`) {
+				return true
+			}
+		}
+		return false
+	}, "the pending name write on switch")
+	awaitSettings(t, tt, func() bool {
+		baseURL, ok := tt.AccessByRole(ui.RoleTextField, "Base URL")
+		return ok && baseURL.Value == "https://api2.example.test/v1"
+	}, "the next provider's editor")
+}
+
+// Text that never leaves the field still saves once typing stops: the idle
+// save covers a closed window or another app taking the focus.
+func TestShellSettingsProviderIdleSaveWrites(t *testing.T) {
+	h := newDesktopHarness(t)
+	fake := h.fake
+	revision := "cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	fake.setRoute("GET", "/api/v1/providers", 200, `{"providers":[
+		{"id":"gateway","name":"Gateway","protocol":"openai-chat","baseURL":"https://api.example.test/v1",
+		 "available":true,"source":"configured","auth":{"type":"store","configured":true,"source":"store"}}]}`)
+	fake.setRoute("GET", "/api/v1/providers/gateway", 200, `{"id":"gateway","revision":"`+revision+`",
+		"source":"configured","provider":{"name":"Gateway","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	fake.setRoute("GET", "/api/v1/providers/gateway/models", 200,
+		`{"providerID":"gateway","revision":"`+revision+`","models":[],"diagnostics":[]}`)
+	fake.setRoute("PUT", "/api/v1/providers/gateway", 200, `{"id":"gateway","revision":"cfg_77777777777777777777777777777777",
+		"source":"configured","provider":{"name":"Gateway idle","protocol":"openai-chat",
+		"baseURL":"https://api.example.test/v1","auth":{"type":"store"},"disabled":false}}`)
+	tt := settingsTester(t, h)
+	tt.Frame()
+
+	if err := tt.Click("Providers & Models"); err != nil {
+		t.Fatalf("the Providers category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		baseURL, ok := tt.AccessByRole(ui.RoleTextField, "Base URL")
+		return ok && baseURL.Value != ""
+	}, "the selected provider's editor")
+	clickField(t, tt, "Name")
+	tt.Type(" idle")
+	tt.Frame()
+	// No blur and no Enter: the idle delay writes it.
+	awaitSettings(t, tt, func() bool {
+		for _, body := range fake.postBodies("/gateway") {
+			if strings.Contains(body, `"name":"Gateway idle"`) {
+				return true
+			}
+		}
+		return false
+	}, "the idle write")
 }
 
 // The Permissions page lists the workspace's saved rules and deletes one.

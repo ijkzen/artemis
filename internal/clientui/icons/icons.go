@@ -94,6 +94,8 @@ var (
 	CheckCircle = mustIcon("check-circle.svg")
 	// CircleSlash marks an unavailable provider or model.
 	CircleSlash = mustIcon("circle-slash.svg")
+	// CircleAlert marks a failed action, as a refused save.
+	CircleAlert = mustIcon("circle-alert.svg")
 	// PauseCircle marks a disabled provider.
 	PauseCircle = mustIcon("pause-circle.svg")
 	// Pencil is the edit action.

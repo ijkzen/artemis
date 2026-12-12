@@ -6,8 +6,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -25,8 +26,17 @@ import (
 
 const providerDialogWidth = 560
 
-// providerIDPattern is the accepted provider ID shape, matching the server's.
-var providerIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+// providerIDAttempts is how many generated IDs one create may try before it
+// gives up on the name: the base ID plus three numeric suffixes.
+const providerIDAttempts = 3
+
+// providerIDSeedLimit bounds the name-derived ID so a numeric collision
+// suffix still fits the server's 64-character limit.
+const providerIDSeedLimit = 56
+
+// providerIdleDelay is how long typed text waits after the last keystroke
+// before it saves, as the reference's idle save does.
+const providerIdleDelay = 1200 * time.Millisecond
 
 // providerRow is one provider summary for the page.
 type providerRow struct {
@@ -37,19 +47,41 @@ type providerRow struct {
 	source    string
 	available bool
 	project   bool
+	// credential reports that the credential store holds a value for the
+	// provider, which gives the editor something to clear.
+	credential bool
 }
 
 // providerForm is the editor's fields, owned by the UI thread once the
 // document lands. The credential value rides it too — it travels only
-// through the write-only credential endpoint.
+// through the write-only credential endpoint, so it never makes the form
+// dirty.
 type providerForm struct {
-	name       string
-	protocol   string
-	baseURL    string
-	authType   string
-	envNames   string
-	disabled   bool
+	name     string
+	protocol string
+	baseURL  string
+	authType string
+	envNames string
+	enabled  bool
+	// credential is the value typed into the write-only field, never the
+	// stored one: the server does not return credentials.
 	credential string
+}
+
+// saveable is the form state a provider write carries. The credential has
+// its own endpoint and does not move with the document write.
+func (f providerForm) saveable() providerForm {
+	f.credential = ""
+	return f
+}
+
+// providerFeedback is the detail pane's save feedback, pinned to the pane's
+// bottom edge: a pending, success, or failure bar with an optional retry.
+type providerFeedback struct {
+	// state is "pending", "success", or "failure".
+	state   string
+	message string
+	retry   func()
 }
 
 // providerDocState is the selected provider's document and its form.
@@ -62,27 +94,19 @@ type providerDocState struct {
 }
 
 // providerCreateForm is the add-provider draft. Its fields are UI-thread
-// owned; the worker only records the outcome.
+// owned; the worker only records the outcome. The provider ID and the
+// credential source are derived from these fields rather than asked for: the
+// ID is a slug of the name, and a non-empty key means the credential store.
 type providerCreateForm struct {
-	id       string
 	name     string
 	protocol string
 	baseURL  string
-	authType string
-	envNames string
 	apiKey   string
 }
 
 // dirty reports whether the draft carries a value beyond its defaults.
 func (f providerCreateForm) dirty() bool {
-	return f.id != "" || f.name != "" || f.baseURL != "" || f.envNames != "" ||
-		f.apiKey != "" || f.protocol != "openai-chat" || f.authType != "store"
-}
-
-// providerDiscard is a pending switch that would drop unsaved form input.
-type providerDiscard struct {
-	action string
-	target string
+	return f.name != "" || f.baseURL != "" || f.apiKey != "" || f.protocol != "openai-chat"
 }
 
 // providerConfirm is a pending delete.
@@ -115,13 +139,14 @@ func (d *Desktop) refreshProviders(server *clientcore.ServerCore) {
 			for _, summary := range list.Providers {
 				source := string(summary.Source.Or(""))
 				rows = append(rows, providerRow{
-					id:        summary.ID,
-					name:      summary.Name,
-					protocol:  summary.Protocol,
-					reason:    summary.Reason.Or(""),
-					source:    source,
-					available: summary.Available,
-					project:   source == "project",
+					id:         summary.ID,
+					name:       summary.Name,
+					protocol:   summary.Protocol,
+					reason:     summary.Reason.Or(""),
+					source:     source,
+					available:  summary.Available,
+					project:    source == "project",
+					credential: summary.Auth.Configured && summary.Auth.Source.Or("") == "store",
 				})
 			}
 			d.providers = rows
@@ -337,6 +362,10 @@ func (d *Desktop) selectProvider(server *clientcore.ServerCore, id string) {
 	d.providerModelsExpanded = false
 	d.providersNote = ""
 	d.providersErr = ""
+	d.providerFocus = ""
+	d.providerFeedback = nil
+	d.providerCredentialVisible = false
+	d.providerIdleToken++
 	d.mu.Unlock()
 }
 
@@ -373,7 +402,7 @@ func (d *Desktop) loadProviderDocument(server *clientcore.ServerCore, id string)
 				baseURL:  doc.Provider.BaseURL,
 				authType: doc.Provider.Auth.Type,
 				envNames: strings.Join(doc.Provider.Auth.Env, ", "),
-				disabled: doc.Provider.Disabled,
+				enabled:  !doc.Provider.Disabled,
 			}
 			d.providerDoc = &providerDocState{
 				id:       doc.ID,
@@ -386,19 +415,15 @@ func (d *Desktop) loadProviderDocument(server *clientcore.ServerCore, id string)
 	}()
 }
 
-// requestProviderSelect switches the detail, confirming a dirty form first.
+// requestProviderSelect switches the detail. The editor saves itself, so any
+// text the user typed but did not leave is flushed before the switch instead
+// of being thrown away by a discard dialog.
 func (d *Desktop) requestProviderSelect(server *clientcore.ServerCore, id string) {
-	if d.providerDirty() {
-		d.mu.Lock()
-		d.providerDiscard = &providerDiscard{action: "select", target: id}
-		d.providerDiscardOpen = true
-		d.mu.Unlock()
-		return
-	}
+	d.flushProviderEdits(server)
 	d.selectProvider(server, id)
 }
 
-// requestProviderDraft opens the add draft, confirming a dirty form first.
+// requestProviderDraft opens the add draft, flushing pending edits first.
 func (d *Desktop) requestProviderDraft(server *clientcore.ServerCore) {
 	if d.providerCreating {
 		d.mu.Lock()
@@ -406,14 +431,29 @@ func (d *Desktop) requestProviderDraft(server *clientcore.ServerCore) {
 		d.mu.Unlock()
 		return
 	}
-	if d.providerDirty() {
-		d.mu.Lock()
-		d.providerDiscard = &providerDiscard{action: "draft"}
-		d.providerDiscardOpen = true
-		d.mu.Unlock()
+	d.flushProviderEdits(server)
+	d.beginProviderDraft(server)
+}
+
+// flushProviderEdits writes input that is still focused, so a switch or a new
+// draft never drops text the user cannot see is unsaved. A typed credential
+// goes to its own endpoint first, which may also switch the provider's source.
+func (d *Desktop) flushProviderEdits(server *clientcore.ServerCore) {
+	d.mu.Lock()
+	doc := d.providerDoc
+	credential := ""
+	if doc != nil {
+		credential = strings.TrimSpace(doc.form.credential)
+	}
+	d.mu.Unlock()
+	if doc == nil {
 		return
 	}
-	d.beginProviderDraft(server)
+	if credential != "" {
+		d.storeProviderCredential(server, doc, credential)
+		return
+	}
+	d.saveProviderDocument(server, doc)
 }
 
 // beginProviderDraft starts the add form and fetches the global revision.
@@ -428,7 +468,7 @@ func (d *Desktop) beginProviderDraft(server *clientcore.ServerCore) {
 	d.providerDocLoadingID = ""
 	d.providerModels = nil
 	d.providerModelsErr = ""
-	d.providerCreate = providerCreateForm{protocol: "openai-chat", authType: "store"}
+	d.providerCreate = providerCreateForm{protocol: "openai-chat"}
 	d.providerCreateRevision = ""
 	d.providerCreateErr = ""
 	d.providerCreateBusy = false
@@ -436,6 +476,9 @@ func (d *Desktop) beginProviderDraft(server *clientcore.ServerCore) {
 	d.providerSearch = ""
 	d.providersNote = ""
 	d.providersErr = ""
+	d.providerFocus = ""
+	d.providerFeedback = nil
+	d.providerCredentialVisible = false
 	d.mu.Unlock()
 	d.loadProviderCreateRevision(server)
 }
@@ -474,19 +517,6 @@ func (d *Desktop) cancelProviderDraft(server *clientcore.ServerCore) {
 	if previous != "" {
 		d.selectProvider(server, previous)
 	}
-}
-
-// providerDirty reports whether the visible form has unsaved input.
-func (d *Desktop) providerDirty() bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.providerCreating {
-		return d.providerCreate.dirty()
-	}
-	if d.providerDoc == nil || d.providerDoc.form == nil {
-		return false
-	}
-	return *d.providerDoc.form != d.providerDoc.original
 }
 
 // providerDetail renders the selected provider's editor and models.
@@ -546,21 +576,7 @@ func (d *Desktop) providerDetail(c *ui.Context, server *clientcore.ServerCore) {
 	row, _ := d.providerRowByID(doc.id)
 	readOnly := doc.source == "project"
 	ui.Column(c).Grow(1).FillHeight().Gap(clientui.Space12).Children(func() {
-		ui.Column(c).FillWidth().Gap(clientui.Space2).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
-				name := doc.form.name
-				if name == "" {
-					name = doc.id
-				}
-				ui.Text(c, name).Bold().FontSize(16).Grow(1).SingleLine().TruncateMiddle().Tooltip(name)
-				d.providerStatusIcon(c, row)
-			})
-			ui.Row(c).FillWidth().Gap(clientui.Space8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, doc.id).FontSize(11).TextColor(c.Theme().TextMuted).SingleLine()
-				ui.Text(c, providerSourceText(c, doc.source)).FontSize(11).
-					TextColor(c.Theme().TextMuted)
-			})
-		})
+		d.providerHeader(c, server, doc, row, readOnly)
 		ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Gap(clientui.Space24).
 				Padding(0, clientui.ScrollbarGutter, 0, 0).Children(func() {
@@ -570,51 +586,214 @@ func (d *Desktop) providerDetail(c *ui.Context, server *clientcore.ServerCore) {
 				// A configured provider is opened to manage its models, so the
 				// models come before the connection fields.
 				d.providerModelsSection(c, server, doc)
-				d.providerConnectionForm(c, server, doc, readOnly)
-				if !readOnly {
-					d.providerDangerSection(c, doc)
-				}
+				d.providerConnectionForm(c, server, doc, readOnly, row.credential)
 			})
 		})
-		if !readOnly {
-			d.providerFooter(c, server, doc)
-		}
+		// The save feedback floats over the pane's bottom edge, as the
+		// reference's sticky bar does, so it never pushes the content.
+		d.providerFeedbackBar(c)
 	})
 }
 
-// providerProtocolSelect is the compact API-format choice: a 32-high input-
-// like button with a chevron, matching ZCode's select rather than three radio
-// rows.
-func providerProtocolSelect(c *ui.Context, key string, value *string, disabled bool) {
+// providerHeader is the pane's title row: the name and status, then the
+// enable switch and the actions menu the reference keeps there.
+func (d *Desktop) providerHeader(c *ui.Context, server *clientcore.ServerCore, doc *providerDocState, row providerRow, readOnly bool) {
 	t := c.Theme()
-	label := providerProtocolLabel(*value)
-	button := ui.ButtonBase(c.Key(key)).FillWidth().Height(clientui.ControlHeight).Radius(6).
-		Padding(clientui.Space4, clientui.Space12).
-		BorderWidth(1).BorderColor(t.Border).Background(clientui.InputSurface(t)).
-		AlignItems(ui.Center).Disabled(disabled)
-	button.Label(label)
+	ui.Column(c).FillWidth().Gap(clientui.Space2).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
+			name := doc.form.name
+			if name == "" {
+				name = doc.id
+			}
+			ui.Text(c, name).Bold().FontSize(16).Grow(1).SingleLine().TruncateMiddle().Tooltip(name)
+			d.providerStatusIcon(c, row)
+			if !readOnly {
+				d.providerEnabledSwitch(c, server, doc)
+				d.providerMenu(c, server, doc)
+			}
+		})
+		ui.Row(c).FillWidth().Gap(clientui.Space8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, doc.id).FontSize(11).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, providerSourceText(c, doc.source)).FontSize(11).
+				TextColor(t.TextMuted)
+		})
+	})
+}
+
+// providerEnabledSwitch is the header switch that enables or disables the
+// provider at once, as the reference's header switch does.
+func (d *Desktop) providerEnabledSwitch(c *ui.Context, server *clientcore.ServerCore, doc *providerDocState) {
+	form := doc.form
+	label := msg(c, "settings.providers.enable", nil)
+	if form.enabled {
+		label = msg(c, "settings.providers.disable", nil)
+	}
+	sw := ui.Switch(c, &form.enabled).Label(label).Tooltip(label)
+	d.mu.Lock()
+	saving := d.providerSaving
+	d.mu.Unlock()
+	sw.Disabled(saving)
+	if sw.Changed() {
+		d.requestProviderSave(server, doc)
+	}
+}
+
+// providerMenu is the header's actions menu: the provider's only destructive
+// action lives here, as in the reference.
+func (d *Desktop) providerMenu(c *ui.Context, server *clientcore.ServerCore, doc *providerDocState) {
+	t := c.Theme()
+	label := msg(c, "settings.providers.more", nil)
+	button := ui.ButtonBase(c.Key("provider-more")).
+		Width(clientui.IconControlSize).Height(clientui.IconControlSize).Radius(6).
+		Center().Label(label).Tooltip(label)
 	switch {
 	case button.Pressed():
 		button.Background(t.SurfacePressed)
 	case button.Hovered():
 		button.Background(t.SurfaceHover)
 	}
-	button.Children(func() {
-		ui.Text(c, label).FontSize(13).Grow(1)
-		ui.Icon(c, icons.ChevronDown).FontSize(14).TextColor(t.TextMuted)
-	})
+	button.Children(func() { ui.Icon(c, icons.Ellipsis).FontSize(16).TextColor(t.TextMuted) })
 	button.PopoverMenuButton(func(m *ui.Menu) {
-		for _, option := range []string{"openai-chat", "openai-responses", "anthropic-messages"} {
-			option := option
-			item := m.Item(providerProtocolLabel(option))
-			if *value == option {
-				item.Trailing(menuCheckMark)
+		if m.Item(msg(c, "settings.providers.delete", nil)).Chosen() {
+			d.mu.Lock()
+			d.providerConfirm = &providerConfirm{id: doc.id}
+			d.providerConfirmOpen = true
+			d.mu.Unlock()
+		}
+	})
+}
+
+// providerFeedbackBar is the floating save feedback at the pane's bottom
+// edge: pending, success, or failure, the failure carrying a retry and a
+// close action.
+func (d *Desktop) providerFeedbackBar(c *ui.Context) {
+	d.mu.Lock()
+	fb := d.providerFeedback
+	d.mu.Unlock()
+	if fb == nil {
+		return
+	}
+	t := c.Theme()
+	bar := ui.Row(c).Absolute().Left(0).Right(0).Bottom(clientui.Space12).
+		FillWidth().MinHeight(clientui.ProviderFeedbackHeight).
+		AlignItems(ui.Center).Gap(clientui.Space8).
+		Padding(clientui.Space8, clientui.Space12).Radius(12).
+		BorderWidth(1).BorderColor(t.Border).Background(t.Surface)
+	role := ui.RoleStatus
+	if fb.state == "failure" {
+		bar.BorderColor(t.Danger.Alpha(0.3)).Background(t.Danger.Alpha(0.08))
+		role = ui.RoleAlert
+	}
+	bar.Role(role).Label(fb.message)
+	bar.Children(func() {
+		switch fb.state {
+		case "pending":
+			ui.Spinner(c).Label(fb.message)
+		case "success":
+			ui.Icon(c, icons.CheckCircle).FontSize(14).TextColor(t.Success)
+		default:
+			ui.Icon(c, icons.CircleAlert).FontSize(14).TextColor(t.Danger)
+		}
+		ui.Text(c, fb.message).FontSize(12).Grow(1).TextColor(t.Text)
+		if fb.retry != nil {
+			if ui.Button(c, msg(c, "settings.providers.retry", nil)).
+				Height(clientui.IconControlSize).Clicked() {
+				retry := fb.retry
+				d.showProviderFeedback(nil, 0)
+				retry()
 			}
-			if item.Chosen() {
-				*value = option
+		}
+		if fb.state != "pending" {
+			if clientui.QuietIcon(c, "provider-feedback-close",
+				msg(c, "settings.providers.closeFeedback", nil),
+				msg(c, "settings.providers.closeFeedback", nil), icons.Close).Clicked() {
+				d.showProviderFeedback(nil, 0)
 			}
 		}
 	})
+}
+
+// showProviderFeedback replaces the pane's feedback bar and clears it after
+// ttl unless a newer bar replaced it first.
+func (d *Desktop) showProviderFeedback(fb *providerFeedback, ttl time.Duration) {
+	d.mu.Lock()
+	d.providerFeedbackToken++
+	token := d.providerFeedbackToken
+	d.providerFeedback = fb
+	d.mu.Unlock()
+	if ttl <= 0 {
+		return
+	}
+	time.AfterFunc(ttl, func() {
+		d.onMain(func() {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.providerFeedbackToken == token {
+				d.providerFeedback = nil
+			}
+		})
+	})
+}
+
+// providerProtocolOptions are the wire protocols the select offers, in menu
+// order.
+var providerProtocolOptions = []string{"openai-chat", "openai-responses", "anthropic-messages"}
+
+// providerProtocolSelect is the compact API-format choice: a 32-high input-
+// like button with a chevron, whose menu takes the button's width so the list
+// lines up with the field it edits instead of shrinking to its labels. It
+// reports whether the choice changed this frame, which saves at once.
+func (d *Desktop) providerProtocolSelect(c *ui.Context, key string, value *string, disabled bool) bool {
+	t := c.Theme()
+	label := providerProtocolLabel(*value)
+	menu := ui.MenuBase(c.Key(key), &d.providerProtocolOpen)
+	trigger := menu.Trigger
+	trigger.FillWidth().Height(clientui.ControlHeight).Radius(6).
+		Padding(clientui.Space4, clientui.Space12).
+		BorderWidth(1).BorderColor(t.Border).Background(clientui.InputSurface(t)).
+		AlignItems(ui.Center).Disabled(disabled)
+	trigger.Label(label)
+	switch {
+	case trigger.Pressed():
+		trigger.Background(t.SurfacePressed)
+	case trigger.Hovered():
+		trigger.Background(t.SurfaceHover)
+	}
+	trigger.Children(func() {
+		ui.Text(c, label).FontSize(13).Grow(1)
+		ui.Icon(c, icons.ChevronDown).FontSize(14).TextColor(t.TextMuted)
+	})
+	width := trigger.Bounds().W
+	changed := false
+	menu.Popup(func(panel ui.Element) {
+		clientui.MenuPanel(t, panel)
+		panel.Padding(clientui.Space4)
+		if width > 0 {
+			panel.Width(width)
+		}
+		for _, option := range providerProtocolOptions {
+			option := option
+			item := menu.Item().Height(clientui.ControlHeight).Padding(0, clientui.Space8).
+				Radius(6).Gap(clientui.Space8).AlignItems(ui.Center).
+				Label(providerProtocolLabel(option))
+			text := t.Text
+			if item.Highlighted() {
+				item.Background(t.Accent)
+				text = t.AccentText
+			}
+			item.Children(func() {
+				ui.Text(c, providerProtocolLabel(option)).FontSize(13).Grow(1).TextColor(text)
+				if *value == option {
+					ui.Text(c, menuCheckMark).FontSize(13).TextColor(text)
+				}
+			})
+			if item.Clicked() {
+				*value = option
+				changed = true
+			}
+		}
+	})
+	return changed
 }
 
 // providerProtocolLabel is the display name for one wire protocol.
@@ -639,7 +818,10 @@ func providerSourceText(c *ui.Context, source string) string {
 
 // providerConnectionForm renders the provider fields. The shared field
 // primitive owns the label-to-control gap; fields sit twelve DIPs apart.
-func (d *Desktop) providerConnectionForm(c *ui.Context, server *clientcore.ServerCore, doc *providerDocState, readOnly bool) {
+// Every field saves itself, as the reference does: Enter or leaving a text
+// field writes the document, and the protocol and credential source write
+// at once.
+func (d *Desktop) providerConnectionForm(c *ui.Context, server *clientcore.ServerCore, doc *providerDocState, readOnly, credentialStored bool) {
 	form := doc.form
 	field := func(labelKey string, build func()) {
 		clientui.SettingsField(c, msg(c, labelKey, nil), build)
@@ -648,101 +830,157 @@ func (d *Desktop) providerConnectionForm(c *ui.Context, server *clientcore.Serve
 		ui.Text(c, msg(c, "settings.providers.connection", nil)).Bold().
 			Role(ui.RoleHeading).Level(3)
 		field("settings.providers.name", func() {
-			ui.TextInput(c.Key("prov-name"), &form.name).
+			name := ui.TextInput(c.Key("prov-name"), &form.name).
 				Label(msg(c, "settings.providers.name", nil)).Disabled(readOnly)
+			d.providerTextCommit(name, "name", server, doc, readOnly)
 		})
 		field("settings.providers.protocol", func() {
-			providerProtocolSelect(c, "prov-protocol", &form.protocol, readOnly)
+			if d.providerProtocolSelect(c, "prov-protocol", &form.protocol, readOnly) {
+				d.requestProviderSave(server, doc)
+			}
 		})
 		field("settings.providers.baseURL", func() {
-			ui.TextInput(c.Key("prov-url"), &form.baseURL).
+			baseURL := ui.TextInput(c.Key("prov-url"), &form.baseURL).
 				Label(msg(c, "settings.providers.baseURL", nil)).Disabled(readOnly)
+			d.providerTextCommit(baseURL, "baseURL", server, doc, readOnly)
 		})
-		if !readOnly {
-			field("settings.providers.authentication", func() {
-				auth := form.authType
-				ui.RadioGroup(c, func() {
-					ui.Row(c).Gap(clientui.Space12).Wrap().Children(func() {
-						ui.Radio(c, &auth, "none", msg(c, "settings.providers.authNone", nil))
-						ui.Radio(c, &auth, "env", msg(c, "settings.providers.authEnv", nil))
-						ui.Radio(c, &auth, "store", msg(c, "settings.providers.authStore", nil))
-					})
-				})
-				form.authType = auth
-			})
-			if form.authType == "env" {
-				field("settings.providers.envNames", func() {
-					ui.TextInput(c.Key("prov-env"), &form.envNames).
-						Label(msg(c, "settings.providers.envNames", nil)).Placeholder("OPENAI_API_KEY")
-				})
-			}
-			ui.Checkbox(c, &form.disabled, msg(c, "settings.providers.disabled", nil))
-
+		if readOnly {
+			return
+		}
+		// The credential source is not a choice: a stored key, or none. A
+		// provider whose config names environment variables reports them
+		// read-only, because the editor never writes that source.
+		if form.authType == "env" {
 			ui.Column(c).FillWidth().Gap(clientui.Space4).Children(func() {
 				ui.Text(c, msg(c, "settings.providers.auth", nil)).Bold().Role(ui.RoleHeading).Level(3)
-				settingsNote(c, "settings.providers.credentialHint", nil)
-			})
-			d.mu.Lock()
-			if d.providerCredReset {
-				d.providerCredReset = false
-				form.credential = ""
-			}
-			d.mu.Unlock()
-			field("settings.providers.credential", func() {
-				ui.TextInput(c.Key("prov-credential"), &form.credential).
-					Label(msg(c, "settings.providers.credential", nil)).Password()
-			})
-			ui.Row(c).Gap(clientui.Space8).Wrap().Children(func() {
-				if ui.Button(c, msg(c, "settings.providers.credentialSave", nil)).
-					Height(clientui.ControlHeight).
-					Disabled(strings.TrimSpace(form.credential) == "").Clicked() {
-					d.storeProviderCredential(server, doc.id, strings.TrimSpace(form.credential))
-				}
-				if ui.Button(c, msg(c, "settings.providers.credentialRemove", nil)).
-					Height(clientui.ControlHeight).Clicked() {
-					d.removeProviderCredential(server, doc.id)
+				if names := strings.TrimSpace(form.envNames); names != "" {
+					settingsNote(c, "settings.providers.authEnvNote", map[string]any{"names": names})
+				} else {
+					settingsNote(c, "settings.providers.authEnvNoteNoNames", nil)
 				}
 			})
+			return
 		}
+		d.providerCredentialField(c, server, doc, credentialStored)
 	})
 }
 
-// providerFooter is the fixed save bar.
-func (d *Desktop) providerFooter(c *ui.Context, server *clientcore.ServerCore, doc *providerDocState) {
+// providerTextCommit saves a text field when Enter is pressed or the focus
+// leaves it: the two gestures the reference commits on.
+func (d *Desktop) providerTextCommit(field ui.Element, key string, server *clientcore.ServerCore, doc *providerDocState, readOnly bool) {
+	if readOnly {
+		return
+	}
+	if field.Changed() {
+		d.scheduleProviderSave(server, doc)
+	}
+	lost := d.providerFieldLostFocus(key, field.Focused())
+	if field.Submitted() || lost {
+		d.requestProviderSave(server, doc)
+	}
+}
+
+// scheduleProviderSave writes the form once typing stops, so input that never
+// loses the focus — the window closes, another app takes it — is not lost.
+func (d *Desktop) scheduleProviderSave(server *clientcore.ServerCore, doc *providerDocState) {
 	d.mu.Lock()
-	saving := d.providerSaving
+	d.providerIdleToken++
+	token := d.providerIdleToken
 	d.mu.Unlock()
-	dirty := doc.form != nil && *doc.form != doc.original
-	ui.Row(c).FillWidth().Gap(clientui.Space8).AlignItems(ui.Center).
-		Padding(clientui.Space12, 0, 0, 0).
-		BorderWidth(1, 0, 0, 0).BorderColor(c.Theme().Border).Children(func() {
-		if ui.Button(c, msg(c, "settings.providers.revert", nil)).
-			Height(clientui.ControlHeight).Disabled(!dirty).Clicked() {
+	time.AfterFunc(providerIdleDelay, func() {
+		d.onMain(func() {
 			d.mu.Lock()
-			*doc.form = doc.original
+			current := d.providerIdleToken == token
 			d.mu.Unlock()
-		}
-		ui.Spacer(c)
-		if ui.PrimaryButton(c, msg(c, "settings.providers.save", nil)).
-			Height(clientui.ControlHeight).Disabled(!dirty || saving).Clicked() {
-			d.saveProvider(server, doc)
-		}
-	})
-}
-
-// providerDangerSection is the delete area.
-func (d *Desktop) providerDangerSection(c *ui.Context, doc *providerDocState) {
-	clientui.SettingsSection(c, msg(c, "settings.providers.danger", nil), func() {
-		ui.Row(c).Gap(clientui.Space8).Wrap().Children(func() {
-			if ui.Button(c, msg(c, "settings.providers.delete", nil)).
-				Height(clientui.ControlHeight).
-				TextColor(c.Theme().Danger).Clicked() {
-				d.mu.Lock()
-				d.providerConfirm = &providerConfirm{id: doc.id}
-				d.providerConfirmOpen = true
-				d.mu.Unlock()
+			if current {
+				d.saveProviderDocument(server, doc)
 			}
 		})
+	})
+}
+
+// providerFieldLostFocus reports whether the field key lost the focus it
+// held last frame. MyGo reports focus, not its loss, so the editor tracks
+// the one text field that held it.
+func (d *Desktop) providerFieldLostFocus(key string, focused bool) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if focused {
+		d.providerFocus = key
+		return false
+	}
+	if d.providerFocus == key {
+		d.providerFocus = ""
+		return true
+	}
+	return false
+}
+
+// providerCredentialField is the write-only credential input: one box with
+// the reveal toggle and, while the store holds a value, a clear action
+// inside its trailing edge. It saves on Enter or focus loss.
+func (d *Desktop) providerCredentialField(c *ui.Context, server *clientcore.ServerCore, doc *providerDocState, stored bool) {
+	t := c.Theme()
+	form := doc.form
+	ui.Column(c).FillWidth().Gap(clientui.Space4).Children(func() {
+		ui.Text(c, msg(c, "settings.providers.auth", nil)).Bold().Role(ui.RoleHeading).Level(3)
+		if form.authType == "none" {
+			settingsNote(c, "settings.providers.authNoneNote", nil)
+		} else {
+			settingsNote(c, "settings.providers.credentialHint", nil)
+		}
+	})
+	placeholder := msg(c, "settings.providers.apiKeyPlaceholder", nil)
+	if stored {
+		placeholder = msg(c, "settings.providers.apiKeyStored", nil)
+	}
+	d.mu.Lock()
+	if d.providerCredReset {
+		d.providerCredReset = false
+		form.credential = ""
+	}
+	visible := d.providerCredentialVisible
+	d.mu.Unlock()
+	box := ui.Row(c).FillWidth().Height(clientui.SearchFieldHeight).Radius(6).
+		Padding(0, clientui.Space4).Gap(clientui.Space4).
+		BorderWidth(1).BorderColor(t.Border).Background(clientui.InputSurface(t)).
+		AlignItems(ui.Center)
+	box.Children(func() {
+		input := ui.TextInputBase(c.Key("prov-credential"), &form.credential).Grow(1).
+			Padding(0, clientui.Space8).
+			Label(msg(c, "settings.providers.apiKey", nil)).Placeholder(placeholder)
+		if !visible {
+			input.Password()
+		}
+		if stored {
+			label := msg(c, "settings.providers.clearCredential", nil)
+			if clientui.QuietIcon(c, "prov-credential-clear", label, label, icons.Trash).Clicked() {
+				d.removeProviderCredential(server, doc.id)
+			}
+		}
+		revealLabel := msg(c, "settings.providers.showKey", nil)
+		revealIcon := icons.Eye
+		if visible {
+			revealLabel = msg(c, "settings.providers.hideKey", nil)
+			revealIcon = icons.EyeOff
+		}
+		if clientui.QuietIcon(c, "prov-credential-reveal", revealLabel, revealLabel, revealIcon).Clicked() {
+			d.mu.Lock()
+			d.providerCredentialVisible = !d.providerCredentialVisible
+			d.mu.Unlock()
+		}
+		// The box carries the border the plain inputs draw, from the same
+		// focus and hover states.
+		switch {
+		case input.Focused():
+			box.BorderColor(clientui.InputBorderFocused(t))
+		case box.Hovered():
+			box.BorderColor(t.Border.Mix(t.Text, 0.25))
+		}
+		lost := d.providerFieldLostFocus("credential", input.Focused())
+		if (input.Submitted() || lost) && strings.TrimSpace(form.credential) != "" {
+			d.storeProviderCredential(server, doc, strings.TrimSpace(form.credential))
+		}
 	})
 }
 
@@ -776,7 +1014,6 @@ func (d *Desktop) providerRowByID(id string) (providerRow, bool) {
 // providerAddForm renders the new-provider draft in the detail column.
 func (d *Desktop) providerAddForm(c *ui.Context, server *clientcore.ServerCore) {
 	d.mu.Lock()
-	form := d.providerCreate
 	err := d.providerCreateErr
 	revision := d.providerCreateRevision
 	busy := d.providerCreateBusy
@@ -798,21 +1035,15 @@ func (d *Desktop) providerAddForm(c *ui.Context, server *clientcore.ServerCore) 
 			ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
 				ui.Column(c).FillWidth().Gap(clientui.Space12).
 					Padding(0, clientui.ScrollbarGutter, 0, 0).Children(func() {
-					clientui.SettingsField(c, msg(c, "settings.providers.id", nil), func() {
-						id := ui.TextInput(c.Key("prov-new-id"), &d.providerCreate.id).
-							Label(msg(c, "settings.providers.id", nil)).
-							Placeholder(msg(c, "settings.providers.idPlaceholder", nil))
-						if focus || field == "id" {
-							id.AutoFocus()
-						}
-						settingsNote(c, "settings.providers.idHint", nil)
-					})
 					clientui.SettingsField(c, msg(c, "settings.providers.name", nil), func() {
-						ui.TextInput(c.Key("prov-new-name"), &d.providerCreate.name).
+						name := ui.TextInput(c.Key("prov-new-name"), &d.providerCreate.name).
 							Label(msg(c, "settings.providers.name", nil))
+						if focus || field == "name" {
+							name.AutoFocus()
+						}
 					})
 					clientui.SettingsField(c, msg(c, "settings.providers.protocol", nil), func() {
-						providerProtocolSelect(c, "prov-new-protocol", &d.providerCreate.protocol, false)
+						d.providerProtocolSelect(c, "prov-new-protocol", &d.providerCreate.protocol, false)
 					})
 					clientui.SettingsField(c, msg(c, "settings.providers.baseURL", nil), func() {
 						baseURL := ui.TextInput(c.Key("prov-new-url"), &d.providerCreate.baseURL).
@@ -823,33 +1054,14 @@ func (d *Desktop) providerAddForm(c *ui.Context, server *clientcore.ServerCore) 
 						}
 						settingsNote(c, "settings.providers.baseURLHint", nil)
 					})
-					clientui.SettingsField(c, msg(c, "settings.providers.authentication", nil), func() {
-						auth := d.providerCreate.authType
-						ui.RadioGroup(c, func() {
-							ui.Row(c).Gap(clientui.Space12).Wrap().Children(func() {
-								ui.Radio(c, &auth, "store", msg(c, "settings.providers.authStore", nil))
-								ui.Radio(c, &auth, "env", msg(c, "settings.providers.authEnv", nil))
-								ui.Radio(c, &auth, "none", msg(c, "settings.providers.authNone", nil))
-							})
-						})
-						d.providerCreate.authType = auth
+					clientui.SettingsField(c, msg(c, "settings.providers.apiKey", nil), func() {
+						key := ui.TextInput(c.Key("prov-new-key"), &d.providerCreate.apiKey).
+							Label(msg(c, "settings.providers.apiKey", nil)).Password()
+						if field == "apiKey" {
+							key.AutoFocus()
+						}
+						settingsNote(c, "settings.providers.apiKeyHint", nil)
 					})
-					if d.providerCreate.authType == "env" {
-						clientui.SettingsField(c, msg(c, "settings.providers.envNames", nil), func() {
-							env := ui.TextInput(c.Key("prov-new-env"), &d.providerCreate.envNames).
-								Label(msg(c, "settings.providers.envNames", nil)).Placeholder("OPENAI_API_KEY")
-							if field == "env" {
-								env.AutoFocus()
-							}
-						})
-					}
-					if d.providerCreate.authType == "store" {
-						clientui.SettingsField(c, msg(c, "settings.providers.apiKey", nil), func() {
-							ui.TextInput(c.Key("prov-new-key"), &d.providerCreate.apiKey).
-								Label(msg(c, "settings.providers.apiKey", nil)).Password()
-							settingsNote(c, "settings.providers.credentialHint", nil)
-						})
-					}
 				})
 			})
 		})
@@ -861,7 +1073,8 @@ func (d *Desktop) providerAddForm(c *ui.Context, server *clientcore.ServerCore) 
 				d.requestCancelDraft(server)
 			}
 			ui.Spacer(c)
-			disabled := busy || revision == "" || form.id == "" || form.baseURL == ""
+			disabled := busy || revision == "" || strings.TrimSpace(d.providerCreate.name) == "" ||
+				strings.TrimSpace(d.providerCreate.baseURL) == ""
 			if ui.PrimaryButton(c, msg(c, "settings.providers.createAction", nil)).
 				Height(clientui.ControlHeight).Disabled(disabled).Clicked() {
 				d.submitProviderDraft(server)
@@ -874,8 +1087,7 @@ func (d *Desktop) providerAddForm(c *ui.Context, server *clientcore.ServerCore) 
 func (d *Desktop) requestCancelDraft(server *clientcore.ServerCore) {
 	if d.providerCreate.dirty() {
 		d.mu.Lock()
-		d.providerDiscard = &providerDiscard{action: "cancel-draft"}
-		d.providerDiscardOpen = true
+		d.providerDraftDiscardOpen = true
 		d.mu.Unlock()
 		return
 	}
@@ -883,6 +1095,8 @@ func (d *Desktop) requestCancelDraft(server *clientcore.ServerCore) {
 }
 
 // submitProviderDraft validates and creates the provider, then stores the key.
+// The provider ID is derived from the name: a taken ID moves to the next
+// numeric suffix instead of asking the user to invent one.
 func (d *Desktop) submitProviderDraft(server *clientcore.ServerCore) {
 	d.mu.Lock()
 	form := d.providerCreate
@@ -893,77 +1107,142 @@ func (d *Desktop) submitProviderDraft(server *clientcore.ServerCore) {
 		d.mu.Unlock()
 		return
 	}
+	base := providerIDBase(form.name)
+	taken := make(map[string]bool, len(d.providers))
+	for _, row := range d.providers {
+		taken[row.id] = true
+	}
 	d.providerCreateBusy = true
 	d.providerCreateErr = ""
 	d.mu.Unlock()
+
+	// A key means the credential store; a blank key means the provider needs
+	// no authentication (local runtimes). The editor never asks.
+	apiKey := strings.TrimSpace(form.apiKey)
+	authType := "none"
+	if apiKey != "" {
+		authType = "store"
+	}
 	go func() {
-		doc, err := server.Connection().CreateProviderInput(context.Background(), form.id, clientkit.ProviderWriteInput{
-			BaseRevision: revision,
-			Name:         strings.TrimSpace(form.name),
-			Protocol:     form.protocol,
-			BaseURL:      strings.TrimSpace(form.baseURL),
-			AuthType:     form.authType,
-			AuthEnv:      envNamesOf(form.envNames),
-		})
-		if err != nil {
+		for attempt := 0; ; attempt++ {
+			id := providerIDCandidate(base, taken, attempt)
+			doc, err := server.Connection().CreateProviderInput(context.Background(), id, clientkit.ProviderWriteInput{
+				BaseRevision: revision,
+				Name:         strings.TrimSpace(form.name),
+				Protocol:     form.protocol,
+				BaseURL:      strings.TrimSpace(form.baseURL),
+				AuthType:     authType,
+			})
+			if err != nil {
+				if strings.Contains(err.Error(), "provider_exists") && attempt < providerIDAttempts {
+					// The list snapshot missed a provider another client
+					// created; the next candidate has to skip this ID too.
+					taken[id] = true
+					continue
+				}
+				d.onMain(func() {
+					d.mu.Lock()
+					d.providerCreateBusy = false
+					if strings.Contains(err.Error(), "provider_exists") {
+						d.providerCreateErr = msgNow("settings.providers.errNameTaken", nil)
+						d.providerCreateField = "name"
+					} else {
+						d.providerCreateErr = providerErrorText(err.Error())
+					}
+					d.mu.Unlock()
+				})
+				return
+			}
+			var credentialErr error
+			if authType == "store" {
+				credentialErr = server.Connection().StoreProviderCredential(context.Background(), id, apiKey)
+			}
 			d.onMain(func() {
 				d.mu.Lock()
 				d.providerCreateBusy = false
-				d.providerCreateErr = providerErrorText(err.Error())
-				if strings.Contains(err.Error(), "provider_exists") {
-					d.providerCreateField = "id"
+				d.providerCreating = false
+				d.providerCreate = providerCreateForm{}
+				d.providerCreateErr = ""
+				d.providerCreateRevision = ""
+				d.openProvider = doc.ID
+				d.providerDoc = nil
+				d.providerDocErr = ""
+				d.providerDocLoading = false
+				d.providerDocLoadingID = ""
+				d.providerModels = nil
+				d.providerModelsErr = ""
+				d.providerModelsRevision = ""
+				d.providerModelsExpanded = false
+				d.providersNote = msgNow("settings.providers.added", nil)
+				if credentialErr != nil {
+					d.providersNote = ""
+					d.providersErr = providerErrorText(credentialErr.Error())
+				}
+				if d.providersTried == nil {
+					d.providersTried = map[string]bool{}
+				}
+				delete(d.providersTried, server.ID())
+				if d.modelsTried != nil {
+					delete(d.modelsTried, server.ID())
 				}
 				d.mu.Unlock()
 			})
 			return
 		}
-		var credentialErr error
-		if form.authType == "store" && strings.TrimSpace(form.apiKey) != "" {
-			credentialErr = server.Connection().StoreProviderCredential(context.Background(), form.id, strings.TrimSpace(form.apiKey))
-		}
-		d.onMain(func() {
-			d.mu.Lock()
-			d.providerCreateBusy = false
-			d.providerCreating = false
-			d.providerCreate = providerCreateForm{}
-			d.providerCreateErr = ""
-			d.providerCreateRevision = ""
-			d.openProvider = doc.ID
-			d.providerDoc = nil
-			d.providerDocErr = ""
-			d.providerDocLoading = false
-			d.providerDocLoadingID = ""
-			d.providerModels = nil
-			d.providerModelsErr = ""
-			d.providerModelsRevision = ""
-			d.providerModelsExpanded = false
-			d.providersNote = msgNow("settings.providers.added", nil)
-			if credentialErr != nil {
-				d.providersNote = ""
-				d.providersErr = providerErrorText(credentialErr.Error())
-			}
-			if d.providersTried == nil {
-				d.providersTried = map[string]bool{}
-			}
-			delete(d.providersTried, server.ID())
-			if d.modelsTried != nil {
-				delete(d.modelsTried, server.ID())
-			}
-			d.mu.Unlock()
-		})
 	}()
+}
+
+// providerIDBase turns the provider name into the ID seed: lowercase ASCII
+// letters and digits, with every other run collapsed to one hyphen. A name
+// with no such characters seeds "provider"; callers add a suffix when taken.
+func providerIDBase(name string) string {
+	var b strings.Builder
+	hyphen := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+			hyphen = false
+		case !hyphen && b.Len() > 0:
+			b.WriteByte('-')
+			hyphen = true
+		}
+	}
+	seed := strings.Trim(b.String(), "-")
+	if len(seed) > providerIDSeedLimit {
+		seed = strings.TrimRight(seed[:providerIDSeedLimit], "-")
+	}
+	if seed == "" {
+		return "provider"
+	}
+	return seed
+}
+
+// providerIDCandidate is the attempt-th ID for a seed: the seed itself, then
+// the seed with -2, -3, … skipping every ID the caller already knows is taken.
+func providerIDCandidate(base string, taken map[string]bool, attempt int) string {
+	if attempt == 0 && !taken[base] {
+		return base
+	}
+	suffix := attempt + 1
+	if attempt == 0 {
+		suffix = 2
+	}
+	for ; ; suffix++ {
+		candidate := base + "-" + strconv.Itoa(suffix)
+		if !taken[candidate] {
+			return candidate
+		}
+	}
 }
 
 // validateProviderDraft checks the fields the add form owns.
 func validateProviderDraft(form providerCreateForm) (field, key string) {
-	if !providerIDPattern.MatchString(strings.TrimSpace(form.id)) {
-		return "id", "settings.providers.errID"
+	if strings.TrimSpace(form.name) == "" {
+		return "name", "settings.providers.errName"
 	}
 	if !validProviderBaseURL(form.baseURL) {
 		return "baseURL", "settings.providers.errBaseURL"
-	}
-	if form.authType == "env" && len(envNamesOf(form.envNames)) == 0 {
-		return "env", "settings.providers.errEnv"
 	}
 	return "", ""
 }
@@ -990,48 +1269,118 @@ func validProviderBaseURL(raw string) bool {
 	}
 }
 
-// saveProvider writes the editor's fields through the structured PUT.
-func (d *Desktop) saveProvider(server *clientcore.ServerCore, doc *providerDocState) {
-	form := *doc.form
+// requestProviderSave writes the editor's fields after an auto-save trigger.
+// Saves serialize: a write that arrives while another is in flight is queued
+// and runs against the revision the first one returns.
+func (d *Desktop) requestProviderSave(server *clientcore.ServerCore, doc *providerDocState) {
+	d.saveProviderDocument(server, doc)
+}
+
+// saveProviderDocument writes the editor's fields through the structured
+// PUT and reports the outcome in the pane's feedback bar.
+func (d *Desktop) saveProviderDocument(server *clientcore.ServerCore, doc *providerDocState) {
 	d.mu.Lock()
+	if d.providerDoc == nil || d.providerDoc.id != doc.id {
+		d.mu.Unlock()
+		return
+	}
+	form := *doc.form
+	saved := form.saveable()
+	if saved == doc.original.saveable() {
+		d.mu.Unlock()
+		return
+	}
+	if d.providerSaving {
+		if saved != d.providerSent.saveable() {
+			d.providerSaveQueued = true
+		}
+		d.mu.Unlock()
+		return
+	}
+	revision := doc.revision
+	id := doc.id
+	name := providerFormName(&form, id)
 	d.providerSaving = true
-	d.providerDocErr = ""
+	d.providerSent = form
 	d.mu.Unlock()
+
+	d.showProviderFeedback(&providerFeedback{
+		state:   "pending",
+		message: msgNow("settings.providers.saving", map[string]any{"provider": name}),
+	}, 0)
 	go func() {
-		written, err := server.Connection().PutProviderInput(context.Background(), doc.id, clientkit.ProviderWriteInput{
-			BaseRevision: doc.revision,
+		written, err := server.Connection().PutProviderInput(context.Background(), id, clientkit.ProviderWriteInput{
+			BaseRevision: revision,
 			Name:         strings.TrimSpace(form.name),
 			Protocol:     form.protocol,
 			BaseURL:      strings.TrimSpace(form.baseURL),
 			AuthType:     form.authType,
 			AuthEnv:      envNamesOf(form.envNames),
-			Disabled:     form.disabled,
+			Disabled:     !form.enabled,
 		})
 		d.onMain(func() {
 			d.mu.Lock()
 			d.providerSaving = false
-			if err != nil {
-				d.providerDocErr = providerErrorText(err.Error())
+			queued := d.providerSaveQueued
+			d.providerSaveQueued = false
+			if d.providerDoc == nil || d.providerDoc.id != id {
 				d.mu.Unlock()
 				return
 			}
-			d.providerDocErr = ""
-			d.providersNote = msgNow("settings.providers.saved", nil)
-			if written != nil && d.providerDoc != nil && d.providerDoc.id == doc.id {
-				d.providerDoc.revision = written.Revision
-				d.providerDoc.source = "configured"
-				d.providerDoc.original = *d.providerDoc.form
+			if err != nil {
+				// The two switches snap back to the saved state; text the
+				// user typed stays where it is.
+				d.providerDoc.form.enabled = d.providerDoc.original.enabled
+				d.providerDoc.form.protocol = d.providerDoc.original.protocol
+				d.mu.Unlock()
+				d.showProviderFailure(name, providerErrorText(err.Error()),
+					func() { d.saveProviderDocument(server, doc) })
+				return
 			}
+			d.providerDoc.revision = written.Revision
+			d.providerDoc.source = "configured"
+			d.providerDoc.original = saved
 			if d.providersTried == nil {
 				d.providersTried = map[string]bool{}
 			}
 			delete(d.providersTried, server.ID())
-			if d.modelsTried != nil {
-				delete(d.modelsTried, server.ID())
-			}
 			d.mu.Unlock()
+			if queued {
+				d.saveProviderDocument(server, doc)
+				d.refreshProviders(server)
+				return
+			}
+			d.showProviderSuccess(name)
+			d.refreshProviders(server)
 		})
 	}()
+}
+
+// providerFormName is the name the page shows for a form, or its ID.
+func providerFormName(form *providerForm, id string) string {
+	if name := strings.TrimSpace(form.name); name != "" {
+		return name
+	}
+	return id
+}
+
+// showProviderSuccess reports a completed write in the pane's feedback bar.
+func (d *Desktop) showProviderSuccess(name string) {
+	d.showProviderFeedback(&providerFeedback{
+		state:   "success",
+		message: msgNow("settings.providers.saved", map[string]any{"provider": name}),
+	}, 3500*time.Millisecond)
+}
+
+// showProviderFailure reports a refused write, with a retry and a close
+// action, for longer than a success.
+func (d *Desktop) showProviderFailure(name, reason string, retry func()) {
+	d.showProviderFeedback(&providerFeedback{
+		state: "failure",
+		message: msgNow("settings.providers.saveFailed",
+			map[string]any{"provider": name, "error": reason}),
+		retry: retry,
+	}, 8000*time.Millisecond)
 }
 
 // deleteProvider removes the entry, after the confirmation dialog.
@@ -1054,6 +1403,7 @@ func (d *Desktop) deleteProvider(server *clientcore.ServerCore, id, baseRevision
 			d.providerModelsErr = ""
 			d.providerModelsRevision = ""
 			d.providersNote = ""
+			d.providerFeedback = nil
 			if d.providersTried == nil {
 				d.providersTried = map[string]bool{}
 			}
@@ -1066,38 +1416,65 @@ func (d *Desktop) deleteProvider(server *clientcore.ServerCore, id, baseRevision
 }
 
 // storeProviderCredential writes the credential value through the write-only
-// endpoint. It runs off the UI thread; the view clears the field.
-func (d *Desktop) storeProviderCredential(server *clientcore.ServerCore, id, value string) {
+// endpoint. A provider in no-auth mode never reads a stored credential, so
+// saving a key there first switches the saved provider to the store.
+func (d *Desktop) storeProviderCredential(server *clientcore.ServerCore, doc *providerDocState, value string) {
+	d.mu.Lock()
+	if d.providerDoc == nil || d.providerDoc.id != doc.id {
+		d.mu.Unlock()
+		return
+	}
+	id := doc.id
+	flip := doc.form.authType == "none"
+	name := providerFormName(doc.form, id)
+	d.mu.Unlock()
+
+	d.showProviderFeedback(&providerFeedback{
+		state:   "pending",
+		message: msgNow("settings.providers.saving", map[string]any{"provider": name}),
+	}, 0)
 	go func() {
 		err := server.Connection().StoreProviderCredential(context.Background(), id, value)
 		d.onMain(func() {
-			d.mu.Lock()
-			defer d.mu.Unlock()
 			if err != nil {
-				d.providersErr = providerErrorText(err.Error())
-				d.providersNote = ""
+				d.showProviderFailure(name, providerErrorText(err.Error()),
+					func() { d.storeProviderCredential(server, doc, value) })
 				return
 			}
-			d.providersErr = ""
-			d.providersNote = msgNow("settings.providers.stored", nil)
+			d.mu.Lock()
 			d.providerCredReset = true
+			if flip && d.providerDoc != nil && d.providerDoc.id == id {
+				d.providerDoc.form.authType = "store"
+			}
+			d.mu.Unlock()
+			if flip {
+				d.saveProviderDocument(server, doc)
+				return
+			}
+			d.showProviderSuccess(name)
+			d.refreshProviders(server)
 		})
 	}()
 }
 
 // removeProviderCredential deletes the stored credential.
 func (d *Desktop) removeProviderCredential(server *clientcore.ServerCore, id string) {
+	d.mu.Lock()
+	name := id
+	if d.providerDoc != nil && d.providerDoc.id == id {
+		name = providerFormName(d.providerDoc.form, id)
+	}
+	d.mu.Unlock()
 	go func() {
 		err := server.Connection().DeleteProviderCredential(context.Background(), id)
 		d.onMain(func() {
-			d.mu.Lock()
-			defer d.mu.Unlock()
 			if err != nil && !clientkitIsNotFound(err) {
-				d.providersErr = providerErrorText(err.Error())
+				d.showProviderFailure(name, providerErrorText(err.Error()),
+					func() { d.removeProviderCredential(server, id) })
 				return
 			}
-			d.providersErr = ""
-			d.providersNote = msgNow("settings.providers.removed", nil)
+			d.showProviderSuccess(name)
+			d.refreshProviders(server)
 		})
 	}()
 }
@@ -1128,7 +1505,6 @@ func providerErrorText(err string) string {
 		"provider_default":        "settings.providers.errDefault",
 		"provider_managed":        "settings.providers.errManaged",
 		"provider_not_found":      "settings.providers.errUnknown",
-		"provider_exists":         "settings.providers.errExists",
 		"model_default":           "settings.providers.errModelDefault",
 		"provider_not_ready":      "settings.providers.errNotReady",
 		"provider_request_failed": "settings.providers.errRequestFailed",

@@ -251,34 +251,41 @@ type Desktop struct {
 	// editor's document, the provider's models, and the notes the workers
 	// leave. The page's forms are UI-thread owned; the fetched data is under
 	// mu.
-	providers              []providerRow
-	providersTried         map[string]bool
-	providersErr           string
-	providersNote          string
-	openProvider           string
-	providerDoc            *providerDocState
-	providerDocErr         string
-	providerDocLoading     bool
-	providerDocLoadingID   string
-	providerSearch         string
-	providerCreating       bool
-	providerReturn         string
-	providerCreate         providerCreateForm
-	providerCreateRevision string
-	providerCreateErr      string
-	providerCreateField    string
-	providerCreateBusy     bool
-	providerCreateFocus    bool
-	providerModels         []providerModelRow
-	providerModelsRevision string
-	providerModelsErr      string
-	providerModelsLoading  bool
-	providerModelsExpanded bool
-	providerSaving         bool
-	providerDiscard        *providerDiscard
-	providerDiscardOpen    bool
-	providerConfirm        *providerConfirm
-	providerConfirmOpen    bool
+	providers                 []providerRow
+	providersTried            map[string]bool
+	providersErr              string
+	providersNote             string
+	openProvider              string
+	providerDoc               *providerDocState
+	providerDocErr            string
+	providerDocLoading        bool
+	providerDocLoadingID      string
+	providerSearch            string
+	providerCreating          bool
+	providerReturn            string
+	providerCreate            providerCreateForm
+	providerCreateRevision    string
+	providerCreateErr         string
+	providerCreateField       string
+	providerCreateBusy        bool
+	providerCreateFocus       bool
+	providerModels            []providerModelRow
+	providerModelsRevision    string
+	providerModelsErr         string
+	providerModelsLoading     bool
+	providerModelsExpanded    bool
+	providerSaving            bool
+	providerSaveQueued        bool
+	providerSent              providerForm
+	providerFocus             string
+	providerFeedback          *providerFeedback
+	providerFeedbackToken     int
+	providerIdleToken         int
+	providerProtocolOpen      bool
+	providerDraftDiscardOpen  bool
+	providerCredentialVisible bool
+	providerConfirm           *providerConfirm
+	providerConfirmOpen       bool
 
 	// modelOpen and modelDialog are the add/edit-model modal; modelConfirm
 	// is the pending delete or reset.

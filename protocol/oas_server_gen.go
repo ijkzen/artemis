@@ -162,12 +162,12 @@ type Handler interface {
 	// CreateProviderDocument implements createProviderDocument operation.
 	//
 	// Creates a provider declaration in the highest-precedence global configuration document. The ID must
-	// not name an existing configured, catalog, or project provider: catalog providers are configured
-	// through their own document, and project providers are repository-owned. The write is structured like
-	// the provider editor's PUT and preserves the entry's hand-written advanced keys. A literal credential
-	// value is rejected; credentials travel only through the write-only credential endpoint. Errors:
-	// `400 invalid_body`, `400 provider_invalid`, `409 provider_exists`, `409 provider_conflict`,
-	// `409 provider_managed`.
+	// not name a configured or project provider; an ID the model catalog describes is allowed, and the
+	// catalog's model metadata then applies to the entry. A client normally derives the ID from the
+	// provider's display name. The write is structured like the provider editor's PUT and preserves the
+	// entry's hand-written advanced keys. A literal credential value is rejected; credentials travel only
+	// through the write-only credential endpoint. Errors: `400 invalid_body`, `400 provider_invalid`,
+	// `409 provider_exists`, `409 provider_conflict`, `409 provider_managed`.
 	//
 	// POST /api/v1/providers
 	CreateProviderDocument(ctx context.Context, req *ProviderCreate) (*ProviderDocument, error)

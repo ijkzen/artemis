@@ -137,24 +137,25 @@ func TestSettingsProviderLayoutFollowsMeasuredSpec(t *testing.T) {
 		}
 		requireGap(t, "search to first row", search, gateway, clientui.ProviderNavRowGap)
 
-		// The detail column owns a 24-DIP inset on every edge; its right
-		// edge and the footer stay inside the page margin.
+		// The detail column owns a 24-DIP inset on every edge. The header
+		// carries the enable switch and the actions menu at its trailing
+		// edge, and the model list's add action ends on the content edge.
 		name := layoutRect(t, tt, ui.RoleText, "Gateway")
 		requireNear(t, "detail title left", name.X, detailLeft)
 		connection := layoutRect(t, tt, ui.RoleHeading, "Connection")
 		requireNear(t, "detail section left", connection.X, detailLeft)
-		danger := layoutRect(t, tt, ui.RoleHeading, "Danger zone")
-		requireNear(t, "danger section left", danger.X, detailLeft)
-		save := layoutRect(t, tt, ui.RoleButton, "Save")
-		requireNear(t, "save right", save.X+save.W, detailRight)
-		revert := layoutRect(t, tt, ui.RoleButton, "Revert")
-		requireNear(t, "revert height", revert.H, clientui.ControlHeight)
-		requireNear(t, "save height", save.H, clientui.ControlHeight)
-		requireNear(t, "footer baseline", save.Y, revert.Y)
-		if save.X < revert.X+revert.W+clientui.Space8 {
-			t.Errorf("footer actions are not 8 DIPs apart: revert ends at %.1f, save starts at %.1f",
-				revert.X+revert.W, save.X)
+		menu := layoutRect(t, tt, ui.RoleMenuButton, "More")
+		requireNear(t, "actions menu right", menu.X+menu.W, detailRight)
+		requireNear(t, "actions menu width", menu.W, clientui.IconControlSize)
+		requireNear(t, "actions menu height", menu.H, clientui.IconControlSize)
+		toggle := layoutRect(t, tt, ui.RoleSwitch, "Disable provider")
+		if toggle.X+toggle.W > menu.X-clientui.Space8 {
+			t.Errorf("the enable switch overlaps the actions menu: switch ends at %.1f, menu starts at %.1f",
+				toggle.X+toggle.W, menu.X)
 		}
+		addModel := layoutRect(t, tt, ui.RoleButton, "Add model")
+		requireNear(t, "add model right", addModel.X+addModel.W, detailRight-clientui.ScrollbarGutter)
+		requireNear(t, "add model height", addModel.H, clientui.IconControlSize)
 
 		// A label sits 4 DIPs above its control, and the next field starts
 		// 12 below the control.
@@ -165,7 +166,7 @@ func TestSettingsProviderLayoutFollowsMeasuredSpec(t *testing.T) {
 		requireGap(t, "field to field", input, protocol, clientui.Space12)
 
 		// Every control in the detail stays inside the window.
-		for _, rect := range []ui.Rect{gateway, openai, search, name, connection, danger, save, revert, label, input, protocol} {
+		for _, rect := range []ui.Rect{gateway, openai, search, name, connection, menu, toggle, addModel, label, input, protocol} {
 			if rect.X < 0 || rect.Y < 0 || rect.X+rect.W > windowWidth || rect.Y+rect.H > 1000 {
 				t.Errorf("element at %+v leaves the %d×1000 window", rect, width)
 			}
@@ -173,22 +174,41 @@ func TestSettingsProviderLayoutFollowsMeasuredSpec(t *testing.T) {
 	}
 }
 
-// At 200% text the footer actions stay reachable and do not overlap.
+// The protocol menu takes the field's width, as the reference's select does,
+// so its options line up with the value they replace.
+func TestSettingsProviderProtocolMenuMatchesTheField(t *testing.T) {
+	_, tt := providerLayoutHarness(t)
+	baseURL := layoutRect(t, tt, ui.RoleTextField, "Base URL")
+	if err := tt.Click("OpenAI Chat"); err != nil {
+		t.Fatalf("open the protocol menu: %v", err)
+	}
+	tt.Frame()
+	menu, ok := tt.AccessByRole(ui.RoleMenu, "")
+	if !ok {
+		t.Fatal("the protocol menu is missing")
+	}
+	requireNear(t, "protocol menu width", menu.Bounds.W, baseURL.W)
+	requireNear(t, "protocol menu left", menu.Bounds.X, baseURL.X)
+	for _, option := range []string{"OpenAI Responses", "Anthropic Messages"} {
+		if _, ok := tt.AccessByRole(ui.RoleMenuItem, option); !ok {
+			t.Errorf("the protocol menu lacks %q", option)
+		}
+	}
+}
+
+// At 200% text the header controls and the add action stay reachable.
 func TestSettingsProviderLayoutHoldsAtTwoTimesText(t *testing.T) {
 	_, tt := providerLayoutHarness(t)
 	tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
 	tt.Frame()
-	save := layoutRect(t, tt, ui.RoleButton, "Save")
-	revert := layoutRect(t, tt, ui.RoleButton, "Revert")
-	for name, rect := range map[string]ui.Rect{"Save": save, "Revert": revert} {
-		if rect.W < clientui.IconControlSize || rect.H < clientui.ControlHeight {
+	menu := layoutRect(t, tt, ui.RoleMenuButton, "More")
+	addModel := layoutRect(t, tt, ui.RoleButton, "Add model")
+	for name, rect := range map[string]ui.Rect{"More": menu, "Add model": addModel} {
+		if rect.W < clientui.IconControlSize || rect.H < clientui.IconControlSize {
 			t.Errorf("%s is not a visible target at 200%% text: %+v", name, rect)
 		}
-	}
-	if save.X+save.W > providerLayoutWindowWidth || save.Y+save.H > 1000 {
-		t.Errorf("Save leaves the window at 200%% text: %+v", save)
-	}
-	if save.X < revert.X+revert.W+clientui.Space8 {
-		t.Errorf("footer actions overlap at 200%% text: revert %+v, save %+v", revert, save)
+		if rect.X+rect.W > providerLayoutWindowWidth || rect.Y+rect.H > 1000 {
+			t.Errorf("%s leaves the window at 200%% text: %+v", name, rect)
+		}
 	}
 }

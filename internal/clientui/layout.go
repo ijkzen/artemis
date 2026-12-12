@@ -71,6 +71,12 @@ const (
 	// like CSS scrollbar-gutter: stable, so a scrolling list or form never
 	// paints its controls under the bar.
 	ScrollbarGutter float32 = Space8
+	// ProviderModelEmptyHeight is the provider model list's empty
+	// placeholder, 48 DIP as the reference's dashed h-12 box.
+	ProviderModelEmptyHeight float32 = 48
+	// ProviderFeedbackHeight is the minimum height of the provider detail's
+	// floating save feedback, 44 DIP as the reference's min-h-11 bar.
+	ProviderFeedbackHeight float32 = 44
 )
 
 // SettingsField renders a label above its control, four DIPs apart, as

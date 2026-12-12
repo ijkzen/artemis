@@ -177,7 +177,9 @@ func (d *Desktop) loadProviderModels(server *clientcore.ServerCore, id string) {
 	}()
 }
 
-// providerModelsSection is the detail's Models area.
+// providerModelsSection is the detail's Models area: the reference's muted
+// section label with its add action on one row, then the models in a bordered
+// list, or a dashed placeholder while it is empty.
 func (d *Desktop) providerModelsSection(c *ui.Context, server *clientcore.ServerCore, doc *providerDocState) {
 	t := c.Theme()
 	d.mu.Lock()
@@ -187,15 +189,15 @@ func (d *Desktop) providerModelsSection(c *ui.Context, server *clientcore.Server
 	expanded := d.providerModelsExpanded
 	revision := d.providerModelsRevision
 	d.mu.Unlock()
-	ui.Column(c).FillWidth().Gap(clientui.Space12).Children(func() {
+	readOnly := doc.source == "project"
+	ui.Column(c).FillWidth().Gap(clientui.Space8).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
-			ui.Text(c, msg(c, "settings.providers.models", nil)).Bold().
-				Role(ui.RoleHeading).Level(3).Grow(1)
-			if doc.source != "project" {
-				if ui.Button(c, msg(c, "settings.providers.addModel", nil)).
-					Height(clientui.ControlHeight).Disabled(revision == "").Clicked() {
-					d.openModelDialog(server, true, nil)
-				}
+			ui.Text(c, msg(c, "settings.providers.models", nil)).FontSize(12).
+				TextColor(t.TextMuted).Grow(1)
+			if !readOnly {
+				providerSecondaryButton(c, "provider-add-model",
+					msg(c, "settings.providers.addModel", nil), icons.Plus,
+					revision == "", func() { d.openModelDialog(server, true, nil) })
 			}
 		})
 		if err != "" {
@@ -209,20 +211,37 @@ func (d *Desktop) providerModelsSection(c *ui.Context, server *clientcore.Server
 			return
 		}
 		if loading && models == nil {
-			ui.Text(c, "…").TextColor(t.TextMuted)
+			// The placeholder holds the empty list's height: the rows below
+			// never jump when the request lands, which also keeps the form's
+			// hit geometry stable.
+			ui.Row(c).FillWidth().Height(clientui.ProviderModelEmptyHeight).Radius(8).
+				BorderWidth(1).BorderStyle(ui.BorderDashed).BorderColor(t.Border).
+				AlignItems(ui.Center).Gap(clientui.Space8).
+				Padding(0, clientui.Space12).Children(func() {
+				ui.Text(c, "…").FontSize(12).TextColor(t.TextMuted)
+			})
 			return
 		}
 		if len(models) == 0 {
-			ui.Text(c, msg(c, "settings.providers.modelsEmpty", nil)).FontSize(12).TextColor(t.TextMuted)
+			ui.Row(c).FillWidth().Height(clientui.ProviderModelEmptyHeight).Radius(8).
+				BorderWidth(1).BorderStyle(ui.BorderDashed).BorderColor(t.Border).
+				AlignItems(ui.Center).Gap(clientui.Space8).
+				Padding(0, clientui.Space12).Children(func() {
+				ui.Icon(c, icons.Info).FontSize(14).TextColor(t.TextMuted)
+				ui.Text(c, msg(c, "settings.providers.modelsEmpty", nil)).
+					FontSize(12).TextColor(t.TextMuted)
+			})
 			return
 		}
 		limit := len(models)
 		if !expanded && limit > 8 {
 			limit = 8
 		}
-		ui.Column(c).FillWidth().Gap(clientui.Space8).Children(func() {
-			for _, model := range models[:limit] {
-				d.providerModelRow(c, server, model, doc.source == "project")
+		list := ui.Column(c).FillWidth().Radius(8).
+			BorderWidth(1).BorderColor(t.Border).Background(clientui.InputSurface(t))
+		list.Children(func() {
+			for index, model := range models[:limit] {
+				d.providerModelRow(c, server, model, readOnly, index < limit-1)
 			}
 		})
 		if len(models) > 8 {
@@ -239,11 +258,39 @@ func (d *Desktop) providerModelsSection(c *ui.Context, server *clientcore.Server
 	})
 }
 
-// providerModelRow is one two-line model row: the ID and actions, then the
-// context, capability icons, levels, source, and status.
-func (d *Desktop) providerModelRow(c *ui.Context, server *clientcore.ServerCore, model providerModelRow, readOnly bool) {
+// providerSecondaryButton is the reference's secondary control: a filled
+// surface with no border, a 14-DIP icon, and a 28-DIP height.
+func providerSecondaryButton(c *ui.Context, key, label string, icon *ui.SVG, disabled bool, click func()) {
 	t := c.Theme()
-	ui.Column(c.Key("model-"+model.id)).FillWidth().Gap(2).Padding(4, 0).Children(func() {
+	button := ui.ButtonBase(c.Key(key)).Height(clientui.IconControlSize).Radius(6).
+		Padding(0, clientui.Space8).Gap(clientui.Space4).AlignItems(ui.Center).
+		Background(clientui.InputSurface(t)).Label(label).Disabled(disabled)
+	switch {
+	case button.Pressed():
+		button.Background(t.SurfacePressed)
+	case button.Hovered():
+		button.Background(t.SurfaceHover)
+	}
+	button.Children(func() {
+		ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted)
+		ui.Text(c, label).FontSize(12)
+	})
+	if button.Clicked() {
+		click()
+	}
+}
+
+// providerModelRow is one two-line model row: the ID and actions, then the
+// context, capability icons, levels, source, and status. Rows sit in the
+// bordered list, a hairline apart.
+func (d *Desktop) providerModelRow(c *ui.Context, server *clientcore.ServerCore, model providerModelRow, readOnly, divider bool) {
+	t := c.Theme()
+	row := ui.Column(c.Key("model-"+model.id)).FillWidth().Gap(2).
+		Padding(clientui.Space8, clientui.Space12)
+	if divider {
+		row.BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+	}
+	row.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
 			name := model.id
 			ui.Text(c, name).FontSize(12).Grow(1).SingleLine().TruncateMiddle().Tooltip(name)
@@ -252,8 +299,8 @@ func (d *Desktop) providerModelRow(c *ui.Context, server *clientcore.ServerCore,
 					if clientui.QuietIcon(c, "model-edit-"+model.id,
 						msg(c, "settings.providers.edit", nil),
 						msg(c, "settings.providers.edit", nil), icons.Pencil).Clicked() {
-						row := model
-						d.openModelDialog(server, false, &row)
+						edit := model
+						d.openModelDialog(server, false, &edit)
 					}
 					if clientui.QuietIcon(c, "model-remove-"+model.id,
 						msg(c, "settings.providers.removeModel", nil),
@@ -271,8 +318,8 @@ func (d *Desktop) providerModelRow(c *ui.Context, server *clientcore.ServerCore,
 					if clientui.QuietIcon(c, "model-edit-"+model.id,
 						msg(c, "settings.providers.overrideModel", nil),
 						msg(c, "settings.providers.overrideModel", nil), icons.Pencil).Clicked() {
-						row := model
-						d.openModelDialog(server, false, &row)
+						edit := model
+						d.openModelDialog(server, false, &edit)
 					}
 				}
 			}
@@ -951,44 +998,35 @@ func (d *Desktop) providerDialogs(c *ui.Context) {
 	d.modelDialogView(c, server)
 }
 
-// providerDiscardDialog confirms dropping unsaved provider input.
+// providerDiscardDialog confirms dropping the unsaved add-provider draft.
+// The detail editor saves itself, so only the new-provider form can hold input
+// worth this question.
 func (d *Desktop) providerDiscardDialog(c *ui.Context, server *clientcore.ServerCore) {
-	if !d.providerDiscardOpen {
+	if !d.providerDraftDiscardOpen {
 		return
 	}
 	title := msg(c, "settings.providers.discardTitle", nil)
-	modal := ui.Modal(c, &d.providerDiscardOpen, func() {
+	modal := ui.Modal(c, &d.providerDraftDiscardOpen, func() {
 		ui.Text(c, title).Bold().FontSize(15)
 		ui.Text(c, msg(c, "settings.providers.discardBody", nil)).
 			FontSize(13).TextColor(c.Theme().TextMuted)
 		ui.Row(c).Gap(clientui.Space8).Wrap().Justify(ui.End).Children(func() {
 			if ui.Button(c, msg(c, "common.cancel", nil)).Height(clientui.ControlHeight).AutoFocus().Clicked() {
-				d.providerDiscardOpen = false
-				d.providerDiscard = nil
+				d.providerDraftDiscardOpen = false
 			}
 			if ui.Button(c, msg(c, "settings.providers.discardAction", nil)).
 				Height(clientui.ControlHeight).TextColor(c.Theme().Danger).Clicked() {
-				discard := d.providerDiscard
-				d.providerDiscardOpen = false
-				d.providerDiscard = nil
-				if discard == nil || server == nil {
+				d.providerDraftDiscardOpen = false
+				if server == nil {
 					return
 				}
-				switch discard.action {
-				case "select":
-					d.selectProvider(server, discard.target)
-				case "draft":
-					d.beginProviderDraft(server)
-				case "cancel-draft":
-					d.cancelProviderDraft(server)
-				}
+				d.cancelProviderDraft(server)
 			}
 		})
 	})
 	modal.Width(420).Label(title)
 	if modal.Dismissed() {
-		d.providerDiscardOpen = false
-		d.providerDiscard = nil
+		d.providerDraftDiscardOpen = false
 	}
 }
 
@@ -1004,9 +1042,15 @@ func (d *Desktop) providerConfirmDialog(c *ui.Context, server *clientcore.Server
 		revision = d.providerDoc.revision
 	}
 	d.mu.Unlock()
-	title := msg(c, "settings.providers.deleteTitle", map[string]any{"id": confirm.id})
-	body := msg(c, "settings.providers.deleteBody", map[string]any{"id": confirm.id})
-	action := msg(c, "settings.providers.delete", nil)
+	// The dialog names the provider the way the page does; the ID stays in
+	// the body because model references and the credential key use it.
+	name := confirm.id
+	if row, ok := d.providerRowByID(confirm.id); ok && strings.TrimSpace(row.name) != "" {
+		name = row.name
+	}
+	title := msg(c, "settings.providers.deleteTitle", map[string]any{"name": name})
+	body := msg(c, "settings.providers.deleteBody", map[string]any{"name": name, "id": confirm.id})
+	action := msg(c, "settings.providers.deleteConfirmAction", nil)
 	modal := ui.Modal(c, &d.providerConfirmOpen, func() {
 		ui.Text(c, title).Bold().FontSize(15)
 		ui.Text(c, body).FontSize(13).TextColor(c.Theme().TextMuted)
