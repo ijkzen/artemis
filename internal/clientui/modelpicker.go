@@ -38,6 +38,11 @@ type ModelOption struct {
 	// Levels are the model's reasoning variant IDs, low to high. Empty means
 	// the model offers no reasoning choice.
 	Levels []string
+	// Unavailable marks a configured model the picker lists but cannot
+	// choose, such as one whose provider has no credential. Reason is the
+	// stable availability code behind it.
+	Unavailable bool
+	Reason      string
 }
 
 // ModelPickerState is what a model picker keeps between frames: the search
@@ -74,15 +79,16 @@ type ModelPickerOptions struct {
 	// RowHeight is one model row's height: the desktop row or the touch
 	// target.
 	RowHeight float32
-	// NoHeading hides the search row's "Model" heading, for a surface whose
-	// own header already names the picker.
-	NoHeading bool
 	// SliderHeight is the effort slider's height: 32 on the desktop, the
 	// touch target on mobile. Zero uses the desktop height.
 	SliderHeight float32
 	// Row builds one model row and reports whether the pointer or the keys
 	// chose it. selected marks the model the shell reports as current.
 	Row func(model ModelOption, selected bool) (chosen bool)
+	// OpenProviders opens the surface that fixes a catalog with nothing
+	// usable: the provider settings. Nil hides the action, as on a shell
+	// without provider settings.
+	OpenProviders func()
 }
 
 // ModelPickerBody builds a model picker's content: the search, the list of
@@ -108,11 +114,7 @@ func ModelPickerBody(c *ui.Context, state *ModelPickerState, options ModelPicker
 		state.stop = float64(modelLevelIndex(model, current))
 	}
 
-	ui.Row(c.Key("model-search-row")).Gap(Space8).AlignItems(ui.Center).Padding(Space0, Space8).Children(func() {
-		if !options.NoHeading {
-			ui.Text(c, clienttext.Msg(c, "composer.model.heading", nil)).FontSize(12).
-				TextColor(t.TextMuted).Shrink(0)
-		}
+	ui.Row(c.Key("model-search-row")).AlignItems(ui.Center).Padding(Space0, Space8).Children(func() {
 		SearchField(c, SearchFieldOptions{
 			Key:   "model-search",
 			Query: &state.Search,
@@ -124,21 +126,31 @@ func ModelPickerBody(c *ui.Context, state *ModelPickerState, options ModelPicker
 
 	query := strings.ToLower(strings.TrimSpace(state.Search))
 	filtered := make([]ModelOption, 0, len(models))
+	usable := 0
 	for _, model := range models {
+		if !model.Unavailable {
+			usable++
+		}
 		if query == "" || strings.Contains(strings.ToLower(model.Title), query) {
 			filtered = append(filtered, model)
 		}
 	}
 	if len(filtered) == 0 {
-		ui.Text(c, clienttext.Msg(c, "composer.model.empty", nil)).FontSize(12).
-			TextColor(t.TextMuted).MinHeight(options.RowHeight).Padding(Space0, Space8)
+		empty := "composer.model.empty"
+		if len(models) == 0 {
+			empty = "composer.model.none"
+		}
+		ui.Row(c.Key("model-empty")).MinHeight(options.RowHeight).Padding(Space0, Space8).
+			AlignItems(ui.Center).Children(func() {
+			ui.Text(c, clienttext.Msg(c, empty, nil)).FontSize(12).TextColor(t.TextMuted)
+		})
 	} else {
 		ui.Scroll(c.Key("model-list")).MaxHeight(modelPickerListHeight).Children(func() {
 			ui.Column(c).Children(func() {
 				for _, model := range filtered {
 					model := model
-					chosen := options.Row != nil && options.Row(model, model.Reference == base)
-					if !chosen {
+					chosen := options.Row != nil && options.Row(model, model.Reference == base && !model.Unavailable)
+					if !chosen || model.Unavailable {
 						continue
 					}
 					// Choosing a model starts at its default level: the
@@ -157,8 +169,35 @@ func ModelPickerBody(c *ui.Context, state *ModelPickerState, options ModelPicker
 		})
 	}
 
+	// An empty catalog, or one whose models are all unusable, gets the
+	// reason and the way out: the rows carry each model's reason, and this
+	// block names the surface that fixes it.
+	if usable == 0 && options.OpenProviders != nil {
+		hint := "composer.model.noneHint"
+		if len(models) > 0 {
+			hint = "composer.model.unavailableHint"
+		}
+		label := clienttext.Msg(c, "composer.model.manage", nil)
+		ui.Box(c).Height(Hairline).FillWidth().Margin(Space4, 0).Background(t.Border)
+		ui.Column(c.Key("model-none")).Gap(Space4).Padding(Space4, Space8).Children(func() {
+			ui.Text(c, clienttext.Msg(c, hint, nil)).FontSize(12).TextColor(t.TextMuted)
+			action := ui.ButtonBase(c.Key("model-manage-providers")).
+				Padding(Space4, Space8).Radius(6).AlignItems(ui.Center).Justify(ui.Start)
+			if action.Hovered() {
+				action.Background(t.SurfaceHover)
+			}
+			action.Label(label)
+			action.Children(func() {
+				ui.Text(c, label).FontSize(12).TextColor(t.Text)
+			})
+			if action.Clicked() {
+				options.OpenProviders()
+			}
+		})
+	}
+
 	selected, ok := modelFor(models, base)
-	if !ok || len(selected.Levels) == 0 {
+	if !ok || selected.Unavailable || len(selected.Levels) == 0 {
 		return
 	}
 	ui.Box(c).Height(Hairline).FillWidth().Margin(Space4, 0).Background(t.Border)
@@ -205,6 +244,40 @@ func ModelRow(c *ui.Context, row ui.Element, title string, selected bool, text u
 			ui.Icon(c, icons.Check).FontSize(14).TextColor(text)
 		}
 	})
+}
+
+// ModelUnavailableRow lays out one catalog model the picker cannot choose:
+// the title and the reason, both muted, with no check and no hover surface.
+func ModelUnavailableRow(c *ui.Context, row ui.Element, model ModelOption, height float32) {
+	t := c.Theme()
+	row.Padding(Space0, Space8).Radius(6).Gap(Space8).AlignItems(ui.Center).
+		MinHeight(height).Label(model.Title + " · " + ProviderReasonText(c, model.Reason))
+	row.Children(func() {
+		ui.Text(c, model.Title).FontSize(13).Grow(1).SingleLine().TextColor(t.TextMuted)
+		ui.Text(c, ProviderReasonText(c, model.Reason)).FontSize(12).Shrink(0).SingleLine().
+			TextColor(t.TextMuted)
+	})
+}
+
+// ProviderReasonText localizes the stable provider and model availability
+// codes the server reports, so a picker row and a provider page say the same
+// thing about the same reason.
+func ProviderReasonText(c *ui.Context, reason string) string {
+	switch reason {
+	case "provider_unsupported_protocol":
+		return clienttext.Msg(c, "settings.providers.reasonProtocol", nil)
+	case "provider_base_url_missing":
+		return clienttext.Msg(c, "settings.providers.reasonBaseURL", nil)
+	case "provider_base_url_invalid":
+		return clienttext.Msg(c, "settings.providers.reasonBaseURLInvalid", nil)
+	case "provider_auth_missing":
+		return clienttext.Msg(c, "settings.providers.reasonAuth", nil)
+	case "provider_disabled", "model_disabled":
+		return clienttext.Msg(c, "settings.providers.reasonDisabled", nil)
+	case "provider_not_configured":
+		return clienttext.Msg(c, "settings.providers.reasonNotConfigured", nil)
+	}
+	return reason
 }
 
 // ModelDisplay returns the chip's text for a selection: the catalog title and

@@ -485,10 +485,14 @@ func (co *mobileComposer) modelPickerSheet(c *ui.Context) {
 						}
 					},
 					RowHeight: clientui.ModelPickerTouchRowHeight,
-					NoHeading: true,
 					// The slider's drag target is a touch target here.
 					SliderHeight: clientui.ModelPickerTouchRowHeight,
 					Row: func(model clientui.ModelOption, selected bool) bool {
+						if model.Unavailable {
+							clientui.ModelUnavailableRow(c, ui.Row(c), model,
+								clientui.ModelPickerTouchRowHeight)
+							return false
+						}
 						row := ui.ButtonBase(c).Padding(0, 8).Radius(6).Gap(8).
 							AlignItems(ui.Center).MinHeight(clientui.ModelPickerTouchRowHeight)
 						text := t.Text

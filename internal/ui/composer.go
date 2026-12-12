@@ -70,6 +70,9 @@ type ComposerActions struct {
 	Agents func() []AgentOption
 	// Models lists the catalog models.
 	Models func() []ModelOption
+	// OpenProviders opens the provider settings, the surface that fixes a
+	// catalog with nothing usable.
+	OpenProviders func()
 	// ApplyModel applies one model selection to the session.
 	ApplyModel func(reference string)
 	// Model is the open session's durable model selection, or the draft's
@@ -583,6 +586,10 @@ func (co *composer) modelPickerChip(c *ui.Context) {
 			},
 			RowHeight: clientui.ModelPickerRowHeight,
 			Row: func(model clientui.ModelOption, selected bool) bool {
+				if model.Unavailable {
+					clientui.ModelUnavailableRow(c, ui.Row(c), model, clientui.ModelPickerRowHeight)
+					return false
+				}
 				item := menu.Item().KeepOpen()
 				text := menuTheme.Text
 				if item.Highlighted() {
@@ -591,6 +598,14 @@ func (co *composer) modelPickerChip(c *ui.Context) {
 				}
 				clientui.ModelRow(c, item, model.Title, selected, text, clientui.ModelPickerRowHeight)
 				return item.Clicked()
+			},
+			// The fix for a picker with nothing usable lives in the provider
+			// settings, so the shortcut closes the popover and opens them.
+			OpenProviders: func() {
+				co.modelOpen = false
+				if co.actions.OpenProviders != nil {
+					co.actions.OpenProviders()
+				}
 			},
 		})
 	})

@@ -197,7 +197,7 @@ func (m *Mobile) refreshModels() {
 		return
 	}
 	go func() {
-		list, err := server.Connection().Models(context.Background())
+		list, err := server.Connection().Models(context.Background(), true)
 		if err != nil {
 			m.onMain(func() {
 				m.mu.Lock()
@@ -215,9 +215,11 @@ func (m *Mobile) refreshModels() {
 				levels = append(levels, variant.ID)
 			}
 			options = append(options, ModelOption{
-				Reference: model.ID,
-				Title:     model.Name,
-				Levels:    levels,
+				Reference:   model.ID,
+				Title:       model.Name,
+				Levels:      levels,
+				Unavailable: !model.Available,
+				Reason:      model.Reason.Or(""),
 			})
 		}
 		m.onMain(func() {

@@ -935,6 +935,7 @@ func (d *Desktop) composerActions() ComposerActions {
 		Commands:      d.commandsSource,
 		Agents:        d.agentsSource,
 		Models:        d.modelsSource,
+		OpenProviders: d.openProvidersSettings,
 		ApplyModel:    d.applyModel,
 		Model:         d.liveModel,
 		ApplyAgent:    d.applyAgent,
@@ -1161,7 +1162,7 @@ func (d *Desktop) refreshModels() {
 		return
 	}
 	go func() {
-		list, err := server.Connection().Models(context.Background())
+		list, err := server.Connection().Models(context.Background(), true)
 		if err != nil {
 			// An unreachable catalog takes its try back: the next attach
 			// retries the server.
@@ -1182,9 +1183,11 @@ func (d *Desktop) refreshModels() {
 				levels = append(levels, variant.ID)
 			}
 			options = append(options, ModelOption{
-				Reference: model.ID,
-				Title:     model.Name,
-				Levels:    levels,
+				Reference:   model.ID,
+				Title:       model.Name,
+				Levels:      levels,
+				Unavailable: !model.Available,
+				Reason:      model.Reason.Or(""),
 			})
 		}
 		d.onMain(func() {
@@ -1193,6 +1196,21 @@ func (d *Desktop) refreshModels() {
 			d.mu.Unlock()
 		})
 	}()
+}
+
+// refreshModelCatalog re-reads the active server's catalog after a write that
+// changes what the picker offers — a provider, its credential, or a model
+// overlay. It forgets the server's tried mark first, so the fetch runs even
+// though the server is already attached; the old list stays visible until the
+// new one lands.
+func (d *Desktop) refreshModelCatalog(server *clientcore.ServerCore) {
+	if server == nil {
+		return
+	}
+	d.mu.Lock()
+	delete(d.modelsTried, server.ID())
+	d.mu.Unlock()
+	d.refreshModels()
 }
 
 // sendPrompt admits one prompt through the optimistic overlay and releases

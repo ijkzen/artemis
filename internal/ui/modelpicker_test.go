@@ -140,4 +140,140 @@ func TestSnapshotModelPicker(t *testing.T) {
 	clickLabelled(t, h.tt, "Model: ")
 	h.tt.Frame()
 	writeSnapshot(t, dir, "model-picker-draft-light.png", h.tt)
+	// Nothing usable: the reason on each row and the provider-settings
+	// shortcut below them. The popover stays open, so only the catalog
+	// changes.
+	loadModelCatalog(t, h, unavailableModelCatalog)
+	h.tt.Frame()
+	writeSnapshot(t, dir, "model-picker-unavailable-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	writeSnapshot(t, dir, "model-picker-unavailable-dark.png", h.tt)
+	h.tt.SetDark(false)
+	loadModelCatalog(t, h, `{"models":[],"diagnostics":[]}`)
+	h.tt.Frame()
+	writeSnapshot(t, dir, "model-picker-none-light.png", h.tt)
+}
+
+// unavailableModelCatalog is the failed-credential fixture: the provider's
+// models are configured, but the server reports them unavailable because no
+// stored credential resolves.
+const unavailableModelCatalog = `{"models":[
+	{"id":"llm-gateway/deepseek-test","providerID":"llm-gateway","modelID":"deepseek-test",
+	 "name":"DeepSeek Test","protocol":"openai_chat","available":false,
+	 "reason":"provider_auth_missing",
+	 "capabilities":{"tools":true,"input":["text"],"output":["text"]},
+	 "limits":{"context":4096,"input":4096,"output":1024},"variants":[]},
+	{"id":"llm-gateway/glm-test","providerID":"llm-gateway","modelID":"glm-test",
+	 "name":"GLM Test","protocol":"openai_chat","available":false,
+	 "reason":"provider_auth_missing",
+	 "capabilities":{"tools":true,"input":["text"],"output":["text"]},
+	 "limits":{"context":4096,"input":4096,"output":1024},"variants":[]}],
+	"diagnostics":[]}`
+
+// loadModelCatalog scripts the fake's catalog and waits for the shell's fetch
+// to land — an empty catalog included, which is why the wait watches the
+// fetched slice rather than its length.
+func loadModelCatalog(t *testing.T, h *desktopHarness, catalog string) {
+	t.Helper()
+	h.fake.setModels(catalog)
+	h.d.mu.Lock()
+	h.d.models = nil
+	h.d.modelsTried = nil
+	h.d.mu.Unlock()
+	h.d.wireComposerSources()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		h.d.mu.Lock()
+		landed := h.d.models != nil
+		h.d.mu.Unlock()
+		if landed {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the model catalog never loaded")
+		}
+		h.tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestDesktopModelPickerExplainsUnavailableModels protects the picker's empty
+// state: a configured model the server cannot use is listed with its reason,
+// never silently dropped, and offers the way to the provider settings.
+func TestDesktopModelPickerExplainsUnavailableModels(t *testing.T) {
+	h := newDesktopHarness(t)
+	loadModelCatalog(t, h, unavailableModelCatalog)
+	clickLabelled(t, h.tt, "Model: ")
+	h.tt.Frame()
+
+	if !h.tt.HasText("DeepSeek Test") || !h.tt.HasText("GLM Test") {
+		t.Fatalf("the unavailable models are missing: %q", h.tt.Texts())
+	}
+	if !h.tt.HasText("Missing credential") {
+		t.Fatalf("the row does not name the reason: %q", h.tt.Texts())
+	}
+	if !h.tt.HasText("Manage providers") {
+		t.Fatalf("the picker offers no way to fix the catalog: %q", h.tt.Texts())
+	}
+
+	// An unavailable row is not a choice: the click leaves the chip on the
+	// session's model and keeps the popover open.
+	_ = h.tt.Click("GLM Test")
+	h.tt.Frame()
+	if _, ok := h.tt.Find("Model picker"); !ok {
+		t.Fatalf("clicking an unavailable model closed the popover")
+	}
+	if h.tt.HasText("Model: GLM Test") {
+		t.Fatalf("an unavailable model was applied")
+	}
+}
+
+// TestDesktopModelPickerExplainsAnEmptyCatalog protects the no-provider case:
+// the picker says there are no models at all, rather than reporting a search
+// with no match, and offers the provider settings.
+func TestDesktopModelPickerExplainsAnEmptyCatalog(t *testing.T) {
+	h := newDesktopHarness(t)
+	loadModelCatalog(t, h, `{"models":[],"diagnostics":[]}`)
+	clickLabelled(t, h.tt, "Model: ")
+	h.tt.Frame()
+
+	if !h.tt.HasText("No models available") {
+		t.Fatalf("the empty catalog is not explained: %q", h.tt.Texts())
+	}
+	if !h.tt.HasText("Manage providers") {
+		t.Fatalf("the picker offers no way to add a provider: %q", h.tt.Texts())
+	}
+}
+
+// TestDesktopModelCatalogRefreshesAfterAProviderWrite protects the picker's
+// freshness: a credential change alters which models are usable, so the
+// catalog refetches without a restart.
+func TestDesktopModelCatalogRefreshesAfterAProviderWrite(t *testing.T) {
+	h := newDesktopHarness(t)
+	loadModelCatalog(t, h, modelPickerCatalog)
+	server, err := h.d.Core().Server("wire")
+	if err != nil {
+		t.Fatalf("server: %v", err)
+	}
+	before := h.fake.getHits("/api/v1/models")
+	h.fake.setModels(unavailableModelCatalog)
+
+	h.d.removeProviderCredential(server, "openai")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		h.tt.Frame()
+		h.d.mu.Lock()
+		models := append([]ModelOption(nil), h.d.models...)
+		h.d.mu.Unlock()
+		if h.fake.getHits("/api/v1/models") == before+1 && len(models) == 2 &&
+			models[0].Unavailable && models[1].Unavailable {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the catalog did not refetch after the credential write: hits %d, models %+v",
+				h.fake.getHits("/api/v1/models"), models)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }

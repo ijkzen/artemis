@@ -3,6 +3,7 @@ package clientkit_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/ijkzen/artemis/protocol"
@@ -17,7 +18,7 @@ func TestConnectionModelsReadsTheCatalog(t *testing.T) {
 		`{"models":[{"id":"openai/gpt-test","providerID":"p_0192f3a0-7b1c-7d2e-8f3a-123456789abc","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]}]}`)
 	conn := newCmdConn(t, fake)
 
-	list, err := conn.Models(context.Background())
+	list, err := conn.Models(context.Background(), false)
 	if err != nil {
 		t.Fatalf("Models: %v", err)
 	}
@@ -26,6 +27,26 @@ func TestConnectionModelsReadsTheCatalog(t *testing.T) {
 	}
 	if fake.hits("/models") == 0 {
 		t.Errorf("GET /api/v1/models never reached the server")
+	}
+}
+
+// The picker asks for unavailable entries so it can say why they cannot be
+// chosen: the flag travels as the query parameter the endpoint documents.
+func TestConnectionModelsRequestsUnavailableEntries(t *testing.T) {
+	t.Parallel()
+
+	fake := newCmdServer()
+	fake.answer("/models", http.StatusOK, `{"models":[]}`)
+	conn := newCmdConn(t, fake)
+
+	if _, err := conn.Models(context.Background(), true); err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	fake.mu.Lock()
+	queries := append([]string(nil), fake.queries["/models"]...)
+	fake.mu.Unlock()
+	if len(queries) != 1 || !strings.Contains(queries[0], "includeUnavailable=true") {
+		t.Fatalf("queries = %q, want includeUnavailable=true", queries)
 	}
 }
 
@@ -60,7 +81,7 @@ func TestConnectionModelsFailsClosed(t *testing.T) {
 	fake.answer("/models", http.StatusInternalServerError, errorBody(500, "api", "try_later", "no"))
 	conn := newCmdConn(t, fake)
 
-	if _, err := conn.Models(context.Background()); err == nil {
+	if _, err := conn.Models(context.Background(), false); err == nil {
 		t.Fatalf("Models with a failing server: want an error")
 	}
 }

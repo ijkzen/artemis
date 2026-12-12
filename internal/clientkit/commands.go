@@ -78,13 +78,17 @@ func (c *Connection) UpdateSession(ctx context.Context, id protocol.ID, req *pro
 	return &out, nil
 }
 
-// Models reads the merged model catalog: the snapshot, the effective
-// configuration, and local discovery, in stable reference order. Only
-// available and enabled entries come back unless the server is asked
-// otherwise, which the picker does not.
-func (c *Connection) Models(ctx context.Context) (*protocol.ModelList, error) {
+// Models reads the merged model catalog: the effective configuration over the
+// embedded catalog snapshot, in stable reference order. includeUnavailable
+// adds disabled and uncredentialed entries with their reasons, which the
+// model picker asks for so it can say why a model cannot be chosen.
+func (c *Connection) Models(ctx context.Context, includeUnavailable bool) (*protocol.ModelList, error) {
+	path := "/api/v1/models"
+	if includeUnavailable {
+		path += "?includeUnavailable=true"
+	}
 	var out protocol.ModelList
-	if err := c.sendJSON(ctx, http.MethodGet, "/api/v1/models", nil, &out); err != nil {
+	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

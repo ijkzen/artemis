@@ -130,4 +130,87 @@ func TestSnapshotModelPickerMobile(t *testing.T) {
 	h.tt.SetDark(true)
 	h.tt.Frame()
 	writeMobileSnapshot(t, dir, "model-sheet-dark.png", h.tt)
+	// Nothing usable: each row names its reason. The sheet stays open, so
+	// only the catalog changes.
+	h.tt.SetDark(false)
+	h.fake.mu.Lock()
+	h.fake.models = mobileUnavailableCatalog
+	h.fake.mu.Unlock()
+	h.m.mu.Lock()
+	h.m.models = nil
+	h.m.modelsTried = nil
+	h.m.mu.Unlock()
+	h.m.wireComposerSources()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		h.tt.Frame()
+		if len(h.m.composer.modelOptions()) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the model catalog never loaded")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.tt.Frame()
+	writeMobileSnapshot(t, dir, "model-sheet-unavailable-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	writeMobileSnapshot(t, dir, "model-sheet-unavailable-dark.png", h.tt)
+}
+
+// mobileUnavailableCatalog is the failed-credential fixture: a configured
+// provider whose models the server reports as unavailable.
+const mobileUnavailableCatalog = `{"models":[
+	{"id":"llm-gateway/deepseek-test","providerID":"llm-gateway","modelID":"deepseek-test",
+	 "name":"DeepSeek Test","protocol":"openai_chat","available":false,
+	 "reason":"provider_auth_missing",
+	 "capabilities":{"tools":true,"input":["text"],"output":["text"]},
+	 "limits":{"context":4096,"input":4096,"output":1024},"variants":[]}],
+	"diagnostics":[]}`
+
+// TestMobileModelPickerListsUnavailableModels protects the sheet's empty
+// state: the model is listed with its reason and is not a choice, and the
+// shell without provider settings shows no shortcut into them.
+func TestMobileModelPickerListsUnavailableModels(t *testing.T) {
+	h := newMobileHarness(t)
+	h.fake.mu.Lock()
+	h.fake.models = mobileUnavailableCatalog
+	h.fake.mu.Unlock()
+	h.m.mu.Lock()
+	h.m.models = nil
+	h.m.modelsTried = nil
+	h.m.mu.Unlock()
+	h.m.wireComposerSources()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		h.tt.Frame()
+		if len(h.m.composer.modelOptions()) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the model catalog never loaded")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	clickModelChip(t, h.tt)
+	h.tt.Frame()
+	if !h.tt.HasText("DeepSeek Test") {
+		t.Fatalf("the unavailable model is missing: %q", h.tt.Texts())
+	}
+	if !h.tt.HasText("Missing credential") {
+		t.Fatalf("the row does not name the reason: %q", h.tt.Texts())
+	}
+	if h.tt.HasText("Manage providers") {
+		t.Fatalf("the sheet offers a settings action the shell does not have")
+	}
+	_ = h.tt.Click("DeepSeek Test")
+	h.tt.Frame()
+	if !h.tt.HasText("Search models…") {
+		t.Fatalf("clicking an unavailable model closed the sheet")
+	}
+	if got := h.m.composer.model; got == "llm-gateway/deepseek-test" {
+		t.Fatalf("an unavailable model was applied")
+	}
 }

@@ -330,21 +330,7 @@ func providerStatusText(c *ui.Context, row providerRow) string {
 
 // providerReasonText localizes the stable availability reason codes.
 func providerReasonText(c *ui.Context, reason string) string {
-	switch reason {
-	case "provider_unsupported_protocol":
-		return msg(c, "settings.providers.reasonProtocol", nil)
-	case "provider_base_url_missing":
-		return msg(c, "settings.providers.reasonBaseURL", nil)
-	case "provider_base_url_invalid":
-		return msg(c, "settings.providers.reasonBaseURLInvalid", nil)
-	case "provider_auth_missing":
-		return msg(c, "settings.providers.reasonAuth", nil)
-	case "provider_disabled", "model_disabled":
-		return msg(c, "settings.providers.reasonDisabled", nil)
-	case "provider_not_configured":
-		return msg(c, "settings.providers.reasonNotConfigured", nil)
-	}
-	return reason
+	return clientui.ProviderReasonText(c, reason)
 }
 
 // selectProvider selects one provider and clears the detail's fetched state.
@@ -1182,10 +1168,8 @@ func (d *Desktop) submitProviderDraft(server *clientcore.ServerCore) {
 					d.providersTried = map[string]bool{}
 				}
 				delete(d.providersTried, server.ID())
-				if d.modelsTried != nil {
-					delete(d.modelsTried, server.ID())
-				}
 				d.mu.Unlock()
+				d.refreshModelCatalog(server)
 			})
 			return
 		}
@@ -1352,6 +1336,7 @@ func (d *Desktop) saveProviderDocument(server *clientcore.ServerCore, doc *provi
 			}
 			d.showProviderSuccess(name)
 			d.refreshProviders(server)
+			d.refreshModelCatalog(server)
 		})
 	}()
 }
@@ -1389,9 +1374,9 @@ func (d *Desktop) deleteProvider(server *clientcore.ServerCore, id, baseRevision
 		err := server.Connection().DeleteProviderDocument(context.Background(), id, baseRevision)
 		d.onMain(func() {
 			d.mu.Lock()
-			defer d.mu.Unlock()
 			if err != nil {
 				d.providerDocErr = providerErrorText(err.Error())
+				d.mu.Unlock()
 				return
 			}
 			d.openProvider = ""
@@ -1408,9 +1393,8 @@ func (d *Desktop) deleteProvider(server *clientcore.ServerCore, id, baseRevision
 				d.providersTried = map[string]bool{}
 			}
 			delete(d.providersTried, server.ID())
-			if d.modelsTried != nil {
-				delete(d.modelsTried, server.ID())
-			}
+			d.mu.Unlock()
+			d.refreshModelCatalog(server)
 		})
 	}()
 }
@@ -1448,11 +1432,14 @@ func (d *Desktop) storeProviderCredential(server *clientcore.ServerCore, doc *pr
 			}
 			d.mu.Unlock()
 			if flip {
+				// The document write flips the provider to store auth and
+				// refreshes the catalog when it lands.
 				d.saveProviderDocument(server, doc)
 				return
 			}
 			d.showProviderSuccess(name)
 			d.refreshProviders(server)
+			d.refreshModelCatalog(server)
 		})
 	}()
 }
@@ -1475,6 +1462,7 @@ func (d *Desktop) removeProviderCredential(server *clientcore.ServerCore, id str
 			}
 			d.showProviderSuccess(name)
 			d.refreshProviders(server)
+			d.refreshModelCatalog(server)
 		})
 	}()
 }

@@ -904,7 +904,6 @@ func (d *Desktop) saveModelDialog(server *clientcore.ServerCore) {
 		list, err := server.Connection().PutProviderModelInput(context.Background(), dialog.providerID, input)
 		d.onMain(func() {
 			d.mu.Lock()
-			defer d.mu.Unlock()
 			d.modelDialog.saving = false
 			if err != nil {
 				d.modelDialog.err = providerErrorText(err.Error())
@@ -912,6 +911,7 @@ func (d *Desktop) saveModelDialog(server *clientcore.ServerCore) {
 					d.providerModels = nil
 					d.providerModelsRevision = ""
 				}
+				d.mu.Unlock()
 				return
 			}
 			d.modelOpen = false
@@ -925,14 +925,13 @@ func (d *Desktop) saveModelDialog(server *clientcore.ServerCore) {
 				d.providersTried = map[string]bool{}
 			}
 			delete(d.providersTried, server.ID())
-			if d.modelsTried != nil {
-				delete(d.modelsTried, server.ID())
-			}
 			if dialog.creating {
 				d.providersNote = msgNow("settings.providers.modelAdded", nil)
 			} else {
 				d.providersNote = msgNow("settings.providers.modelSaved", nil)
 			}
+			d.mu.Unlock()
+			d.refreshModelCatalog(server)
 		})
 	}()
 }
@@ -1115,18 +1114,17 @@ func (d *Desktop) deleteProviderModel(server *clientcore.ServerCore, confirm mod
 			context.Background(), confirm.providerID, confirm.modelID, confirm.revision)
 		d.onMain(func() {
 			d.mu.Lock()
-			defer d.mu.Unlock()
 			if err != nil {
 				d.providerModelsErr = providerErrorText(err.Error())
+				d.mu.Unlock()
 				return
 			}
 			d.providerModels = nil
 			d.providerModelsErr = ""
 			d.providerModelsRevision = ""
 			d.providersNote = msgNow("settings.providers.modelRemoved", nil)
-			if d.modelsTried != nil {
-				delete(d.modelsTried, server.ID())
-			}
+			d.mu.Unlock()
+			d.refreshModelCatalog(server)
 		})
 	}()
 }
