@@ -27,6 +27,7 @@ func runtimeServerWith(t *testing.T, agentOpts agent.Options, permissions permis
 	t.Helper()
 	d, err := daemon.Start(context.Background(), daemon.Options{
 		StateDir:    t.TempDir(),
+		ConfigHome:  t.TempDir(),
 		Logger:      quietLogger(),
 		Agent:       agentOpts,
 		Permissions: permissions,

@@ -30,10 +30,11 @@ func runtimeServerWithCatalog(t *testing.T, dir string, opts agent.Options) (*da
 		t.Fatalf("catalog.New: %v", err)
 	}
 	d, err := daemon.Start(context.Background(), daemon.Options{
-		StateDir: dir,
-		Logger:   quietLogger(),
-		Agent:    opts,
-		Catalog:  catalogService,
+		StateDir:   dir,
+		ConfigHome: t.TempDir(),
+		Logger:     quietLogger(),
+		Agent:      opts,
+		Catalog:    catalogService,
 	})
 	if err != nil {
 		t.Fatalf("daemon.Start: %v", err)

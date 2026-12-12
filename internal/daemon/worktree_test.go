@@ -285,7 +285,7 @@ func TestStartReconcilesWorktrees(t *testing.T) {
 
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	srv, err := daemon.Start(ctx, daemon.Options{StateDir: stateDir, Logger: logger})
+	srv, err := daemon.Start(ctx, daemon.Options{StateDir: stateDir, ConfigHome: t.TempDir(), Logger: logger})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

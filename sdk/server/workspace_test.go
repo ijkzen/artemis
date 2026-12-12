@@ -26,7 +26,7 @@ func embedded(t *testing.T) (*server.Server, *sdk.Client) {
 // the same dir after shutting the first one down models a server restart.
 func embeddedAt(t *testing.T, dir string) (*server.Server, *sdk.Client) {
 	t.Helper()
-	srv, err := server.Start(context.Background(), server.Options{StateDir: dir, Logger: quietLogger()})
+	srv, err := server.Start(context.Background(), server.Options{StateDir: dir, ConfigHome: t.TempDir(), Logger: quietLogger()})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

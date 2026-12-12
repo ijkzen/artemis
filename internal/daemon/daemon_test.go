@@ -25,6 +25,11 @@ func startTestServer(t *testing.T, opts daemon.Options) *daemon.Server {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	if opts.ConfigHome == "" {
+		// The gate must not read the developer's Artemis config: a changed
+		// global model or provider would change these fake-provider tests.
+		opts.ConfigHome = t.TempDir()
+	}
 	srv, err := daemon.Start(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -306,9 +311,10 @@ func TestSecondInstanceIsRefused(t *testing.T) {
 	first := startTestServer(t, daemon.Options{StateDir: dir, Listen: "127.0.0.1:0"})
 
 	second, err := daemon.Start(context.Background(), daemon.Options{
-		StateDir: dir,
-		Listen:   "127.0.0.1:0",
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		StateDir:   dir,
+		ConfigHome: t.TempDir(),
+		Listen:     "127.0.0.1:0",
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err == nil {
 		_ = second.Shutdown(context.Background())
@@ -430,9 +436,10 @@ func TestNewerSchemaRefusesStartup(t *testing.T) {
 	}
 
 	srv, err := daemon.Start(context.Background(), daemon.Options{
-		StateDir: dir,
-		Listen:   "127.0.0.1:0",
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		StateDir:   dir,
+		ConfigHome: t.TempDir(),
+		Listen:     "127.0.0.1:0",
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err == nil {
 		_ = srv.Shutdown(context.Background())

@@ -430,7 +430,7 @@ func waitAttached(t *testing.T, transport *wireTransport) {
 // pass through a transport the test controls.
 func wired(t *testing.T) (*sdk.Client, *wireTransport) {
 	t.Helper()
-	d, err := daemon.Start(context.Background(), daemon.Options{StateDir: t.TempDir(), Logger: quietLogger()})
+	d, err := daemon.Start(context.Background(), daemon.Options{StateDir: t.TempDir(), ConfigHome: t.TempDir(), Logger: quietLogger()})
 	if err != nil {
 		t.Fatalf("daemon.Start: %v", err)
 	}

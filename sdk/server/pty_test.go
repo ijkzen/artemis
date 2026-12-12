@@ -22,9 +22,10 @@ import (
 func TestDaemonPTYSurface(t *testing.T) {
 	t.Parallel()
 	d, err := daemon.Start(context.Background(), daemon.Options{
-		StateDir: t.TempDir(),
-		Logger:   quietLogger(),
-		PTY:      pty.Limits{PerWorkspace: 1},
+		StateDir:   t.TempDir(),
+		ConfigHome: t.TempDir(),
+		Logger:     quietLogger(),
+		PTY:        pty.Limits{PerWorkspace: 1},
 	})
 	if err != nil {
 		t.Fatalf("daemon.Start: %v", err)

@@ -364,7 +364,7 @@ func TestOversizedRequestBodyIsRefused(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	srv, err := server.Start(ctx, server.Options{StateDir: t.TempDir(), Logger: quietLogger()})
+	srv, err := server.Start(ctx, server.Options{StateDir: t.TempDir(), ConfigHome: t.TempDir(), Logger: quietLogger()})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

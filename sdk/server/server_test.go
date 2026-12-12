@@ -40,8 +40,9 @@ func TestEmbeddedServerReturnsAuthenticatedClient(t *testing.T) {
 
 	ctx := context.Background()
 	srv, err := server.Start(ctx, server.Options{
-		StateDir: t.TempDir(),
-		Logger:   quietLogger(),
+		StateDir:   t.TempDir(),
+		ConfigHome: t.TempDir(),
+		Logger:     quietLogger(),
 	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -85,9 +86,10 @@ func TestEmbeddedServerWithListener(t *testing.T) {
 
 	ctx := context.Background()
 	srv, err := server.Start(ctx, server.Options{
-		StateDir: t.TempDir(),
-		Listen:   "127.0.0.1:0",
-		Logger:   quietLogger(),
+		StateDir:   t.TempDir(),
+		ConfigHome: t.TempDir(),
+		Listen:     "127.0.0.1:0",
+		Logger:     quietLogger(),
 	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -122,13 +124,13 @@ func TestEmbeddedSecondInstanceIsRefused(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	first, err := server.Start(context.Background(), server.Options{StateDir: dir, Logger: quietLogger()})
+	first, err := server.Start(context.Background(), server.Options{StateDir: dir, ConfigHome: t.TempDir(), Logger: quietLogger()})
 	if err != nil {
 		t.Fatalf("first Start: %v", err)
 	}
 	t.Cleanup(func() { _ = first.Shutdown(context.Background()) })
 
-	second, err := server.Start(context.Background(), server.Options{StateDir: dir, Logger: quietLogger()})
+	second, err := server.Start(context.Background(), server.Options{StateDir: dir, ConfigHome: t.TempDir(), Logger: quietLogger()})
 	if err == nil {
 		_ = second.Shutdown(context.Background())
 		t.Fatal("second Start succeeded")
@@ -140,9 +142,10 @@ func TestPublicSDKDrivesTheTLSListener(t *testing.T) {
 
 	dir := t.TempDir()
 	srv, err := server.Start(context.Background(), server.Options{
-		StateDir: dir,
-		Listen:   "127.0.0.1:0",
-		Logger:   quietLogger(),
+		StateDir:   dir,
+		ConfigHome: t.TempDir(),
+		Listen:     "127.0.0.1:0",
+		Logger:     quietLogger(),
 	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)

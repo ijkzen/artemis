@@ -27,8 +27,11 @@ func runtimeServer(t *testing.T, dir string, opts agent.Options) (*daemon.Server
 	t.Helper()
 	d, err := daemon.Start(context.Background(), daemon.Options{
 		StateDir: dir,
-		Logger:   quietLogger(),
-		Agent:    opts,
+		// The gate must not read the developer's Artemis config: a changed
+		// global model/provider would change these fake-provider tests.
+		ConfigHome: t.TempDir(),
+		Logger:     quietLogger(),
+		Agent:      opts,
 	})
 	if err != nil {
 		t.Fatalf("daemon.Start: %v", err)
@@ -57,9 +60,10 @@ func runtimeServer(t *testing.T, dir string, opts agent.Options) (*daemon.Server
 func wiredRuntime(t *testing.T, opts agent.Options) (*sdk.Client, *wireTransport) {
 	t.Helper()
 	d, err := daemon.Start(context.Background(), daemon.Options{
-		StateDir: t.TempDir(),
-		Logger:   quietLogger(),
-		Agent:    opts,
+		StateDir:   t.TempDir(),
+		ConfigHome: t.TempDir(),
+		Logger:     quietLogger(),
+		Agent:      opts,
 	})
 	if err != nil {
 		t.Fatalf("daemon.Start: %v", err)
@@ -914,7 +918,7 @@ func TestEmbeddedFacadeFailsPromptsWithoutAProvider(t *testing.T) {
 	clearCatalogEnvironment(t)
 
 	ctx := context.Background()
-	srv, err := server.Start(ctx, server.Options{StateDir: t.TempDir(), Logger: quietLogger()})
+	srv, err := server.Start(ctx, server.Options{StateDir: t.TempDir(), ConfigHome: t.TempDir(), Logger: quietLogger()})
 	if err != nil {
 		t.Fatalf("server.Start: %v", err)
 	}

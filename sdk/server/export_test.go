@@ -37,7 +37,7 @@ func TestSDKExportAndImportRoundTrip(t *testing.T) {
 	clearCatalogEnvironment(t)
 
 	ctx := context.Background()
-	source, err := server.Start(ctx, server.Options{StateDir: t.TempDir(), Logger: quietLogger()})
+	source, err := server.Start(ctx, server.Options{StateDir: t.TempDir(), ConfigHome: t.TempDir(), Logger: quietLogger()})
 	if err != nil {
 		t.Fatalf("Start(source): %v", err)
 	}
@@ -61,7 +61,7 @@ func TestSDKExportAndImportRoundTrip(t *testing.T) {
 		t.Fatal("ExportSession wrote an empty archive")
 	}
 
-	target, err := server.Start(ctx, server.Options{StateDir: t.TempDir(), Logger: quietLogger()})
+	target, err := server.Start(ctx, server.Options{StateDir: t.TempDir(), ConfigHome: t.TempDir(), Logger: quietLogger()})
 	if err != nil {
 		t.Fatalf("Start(target): %v", err)
 	}
