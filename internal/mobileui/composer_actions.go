@@ -16,6 +16,7 @@ func (m *Mobile) composerActions() ComposerActions {
 		Agents:     m.agentsSource,
 		Models:     m.modelsSource,
 		ApplyModel: m.applyModel,
+		Model:      m.liveModel,
 		ApplyAgent: m.applyAgent,
 		Agent:      m.liveAgent,
 		CanSend:    m.canSend,
@@ -135,6 +136,22 @@ func (m *Mobile) liveAgent() string {
 	return ""
 }
 
+// liveModel is the open session's durable model selection, or the draft's
+// picker choice before its session exists.
+func (m *Mobile) liveModel() string {
+	if top, active := m.draftActive(); active {
+		if draft := m.drafts[string(top.workspace)]; draft != nil {
+			return draft.model
+		}
+		return ""
+	}
+	_, proj, ok := m.activeSession()
+	if !ok {
+		return ""
+	}
+	return proj.Session.Model.Or("")
+}
+
 // canSend reports whether a send has somewhere to go.
 func (m *Mobile) canSend() bool {
 	if _, _, ok := m.activeSession(); ok {
@@ -191,7 +208,17 @@ func (m *Mobile) refreshModels() {
 		}
 		options := make([]ModelOption, 0, len(list.Models))
 		for _, model := range list.Models {
-			options = append(options, ModelOption{Reference: model.ID, Title: model.Name})
+			// Reasoning levels are model variants: the picker lists the model
+			// once and offers the levels as its effort.
+			levels := make([]string, 0, len(model.Variants))
+			for _, variant := range model.Variants {
+				levels = append(levels, variant.ID)
+			}
+			options = append(options, ModelOption{
+				Reference: model.ID,
+				Title:     model.Name,
+				Levels:    levels,
+			})
 		}
 		m.onMain(func() {
 			m.mu.Lock()

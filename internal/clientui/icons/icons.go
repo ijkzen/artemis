@@ -26,6 +26,8 @@ var (
 	Bot = mustIcon("bot.svg")
 	// CPU is the model picker.
 	CPU = mustIcon("cpu.svg")
+	// Check marks the chosen model in the model picker.
+	Check = mustIcon("check.svg")
 	// Settings is the settings action.
 	Settings = mustIcon("settings.svg")
 	// PanelRight toggles the right context panel.

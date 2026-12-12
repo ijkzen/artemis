@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
@@ -24,12 +25,9 @@ type AgentOption struct {
 	Title string
 }
 
-// ModelOption is one catalog model the model picker offers.
-type ModelOption struct {
-	// Reference is the durable `provider/model#variant` selection.
-	Reference string
-	Title     string
-}
+// ModelOption is one catalog model the model picker offers, with the
+// reasoning levels the picker can select on top of it.
+type ModelOption = clientui.ModelOption
 
 // ComposerActions are the composer's effects, wired by the app.
 type ComposerActions struct {
@@ -53,6 +51,9 @@ type ComposerActions struct {
 	Models func() []ModelOption
 	// ApplyModel applies one model selection to the session.
 	ApplyModel func(reference string)
+	// Model is the open session's durable model selection, or the draft's
+	// picker choice before its session exists.
+	Model func() string
 	// ApplyAgent applies one agent profile to the session.
 	ApplyAgent func(agentID string)
 	// Agent is the open session's running agent profile.
@@ -86,9 +87,13 @@ type mobileComposer struct {
 	// overlay reconciles.
 	sending bool
 
-	// model is the model picker's selection; empty is the session's
-	// default.
+	// model is the model picker's own choice: empty shows the session's
+	// model, which the actions carry.
 	model string
+	// modelOpen is the model sheet's state, and modelPicker what its search
+	// and effort slider keep between frames.
+	modelOpen   bool
+	modelPicker clientui.ModelPickerState
 
 	// error is the last send failure, shown above the input until the next
 	// send clears it.
@@ -125,6 +130,8 @@ func (co *mobileComposer) Reset() {
 	co.attachments = nil
 	co.sending = false
 	co.model = ""
+	co.modelOpen = false
+	co.modelPicker.Reset()
 	co.error = ""
 	co.focusPending = false
 }
@@ -281,14 +288,20 @@ func (co *mobileComposer) view(c *ui.Context) {
 		// The pickers, the delivery choice, and stop. A large text scale
 		// wraps the row rather than clipping Stop off the right edge.
 		pickers := ui.Row(c.Key("composer-pickers")).Gap(8).AlignItems(ui.Center)
-		if c.Preferences().TextScale > 1.25 {
+		width, _ := c.Size()
+		if c.Preferences().TextScale > 1.25 || width < 360 {
+			// A large text scale or a narrow phone wraps the row rather than
+			// clipping the model chip's name off the right edge.
 			pickers.Wrap()
 		}
 		pickers.Children(func() {
+			agent := co.agentDisplay()
+			if agent == "" {
+				agent = msg(c, "composer.default", nil)
+			}
 			ui.MenuButton(c.Key("agent-picker"),
-				msg(c, "composer.agent", map[string]any{"agent": co.agentDisplay()}), co.agentMenu)
-			ui.MenuButton(c.Key("model-picker"),
-				msg(c, "composer.model", map[string]any{"model": co.modelDisplay()}), co.modelMenu)
+				msg(c, "composer.agent", map[string]any{"agent": agent}), co.agentMenu)
+			co.modelPickerButton(c)
 			ui.Spacer(c)
 			if co.running {
 				if !co.draftEmpty() {
@@ -335,6 +348,7 @@ func (co *mobileComposer) view(c *ui.Context) {
 			co.focusPending = false
 		}
 	})
+	co.modelPickerSheet(c)
 }
 
 // enterDelivery is what the primary button sends: steer while an execution
@@ -351,7 +365,7 @@ func (co *mobileComposer) enterDelivery() clientcore.InboxDelivery {
 func (co *mobileComposer) agentDisplay() string {
 	live := co.liveAgent()
 	if live == "" {
-		return "default"
+		return ""
 	}
 	if co.actions.Agents != nil {
 		for _, agent := range co.actions.Agents() {
@@ -371,19 +385,127 @@ func (co *mobileComposer) liveAgent() string {
 	return co.actions.Agent()
 }
 
-// modelDisplay is the model picker's label.
-func (co *mobileComposer) modelDisplay() string {
-	if co.model == "" {
-		return "default"
+// currentModel is the selection the model picker shows: its own choice while
+// a patch is in flight, else the session's or draft's model.
+func (co *mobileComposer) currentModel() string {
+	if co.model != "" {
+		return co.model
 	}
-	if co.actions.Models != nil {
-		for _, model := range co.actions.Models() {
-			if model.Reference == co.model {
-				return model.Title
-			}
+	if co.actions.Model != nil {
+		return co.actions.Model()
+	}
+	return ""
+}
+
+// modelOptions is the model picker's catalog.
+func (co *mobileComposer) modelOptions() []clientui.ModelOption {
+	if co.actions.Models == nil {
+		return nil
+	}
+	return co.actions.Models()
+}
+
+// modelPickerButton is the composer's model chip: it names the current model
+// and level, and opens the model sheet.
+func (co *mobileComposer) modelPickerButton(c *ui.Context) {
+	t := c.Theme()
+	chip := ui.ButtonBase(c.Key("model-picker")).Padding(4, 8).Radius(6).Gap(4).
+		AlignItems(ui.Center).MinHeight(36)
+	title, level := clientui.ModelDisplay(c, co.modelOptions(), co.currentModel())
+	display := title
+	if display == "" {
+		display = msg(c, "composer.model.select", nil)
+	}
+	label := display
+	if level != "" {
+		label += " · " + level
+	}
+	chip.Label(msg(c, "composer.model", map[string]any{"model": label}))
+	switch {
+	case chip.Pressed():
+		chip.Background(t.SurfacePressed)
+	case chip.Hovered():
+		chip.Background(t.SurfaceHover)
+	}
+	chip.Children(func() {
+		ui.Icon(c, icons.CPU).FontSize(14).TextColor(t.TextMuted)
+		text := t.Text
+		if title == "" {
+			text = t.TextMuted
 		}
+		ui.Text(c, display).FontSize(13).TextColor(text).SingleLine().MaxWidth(160)
+		if level != "" {
+			ui.Text(c, level).FontSize(13).TextColor(t.TextMuted).SingleLine()
+		}
+		ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
+	})
+	if chip.Clicked() {
+		co.modelOpen = true
 	}
-	return co.model
+}
+
+// modelPickerSheet is the model picker on touch: the same search, model list
+// and effort slider as the desktop's popover, in a sheet. Picking a model
+// stays open for the slider; the close button, the backdrop and Escape close
+// it.
+func (co *mobileComposer) modelPickerSheet(c *ui.Context) {
+	if !co.modelOpen {
+		return
+	}
+	t := c.Theme()
+	ui.Overlay(c, func() {
+		back := ui.Box(c.Key("model-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+			Center().Background(ui.RGBA(0, 0, 0, 0.4)).Modal()
+		if back.Clicked() {
+			co.modelOpen = false
+		}
+		back.Children(func() {
+			panel := ui.Column(c.Key("model-sheet")).FillWidth().MaxWidth(360).MaxHeight(560).
+				Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
+				Role(ui.RoleDialog).Label(msg(c, "composer.model.panel", nil))
+			// Clicks in the sheet stay in it; only the backdrop closes.
+			panel.Clicked()
+			panel.Children(func() {
+				ui.Row(c.Key("model-sheet-header")).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, msg(c, "composer.model.heading", nil)).Bold()
+					ui.Spacer(c)
+					if ui.Button(c, "").Label(msg(c, "mobile.model.close", nil)).Children(func() {
+						ui.Icon(c, icons.Close)
+					}).Clicked() {
+						co.modelOpen = false
+					}
+				})
+				clientui.ModelPickerBody(c, &co.modelPicker, clientui.ModelPickerOptions{
+					Models:  co.modelOptions,
+					Current: co.currentModel,
+					Apply: func(reference string) {
+						co.model = reference
+						if co.actions.ApplyModel != nil {
+							co.actions.ApplyModel(reference)
+						}
+					},
+					RowHeight: clientui.ModelPickerTouchRowHeight,
+					NoHeading: true,
+					// The slider's drag target is a touch target here.
+					SliderHeight: clientui.ModelPickerTouchRowHeight,
+					Row: func(model clientui.ModelOption, selected bool) bool {
+						row := ui.ButtonBase(c).Padding(0, 8).Radius(6).Gap(8).
+							AlignItems(ui.Center).MinHeight(clientui.ModelPickerTouchRowHeight)
+						text := t.Text
+						switch {
+						case row.Pressed():
+							row.Background(t.SurfacePressed)
+						case row.Hovered():
+							row.Background(t.SurfaceHover)
+						}
+						clientui.ModelRow(c, row, model.Title, selected, text,
+							clientui.ModelPickerTouchRowHeight)
+						return row.Clicked()
+					},
+				})
+			})
+		})
+	})
 }
 
 // agentMenu builds the agent picker's menu.
@@ -397,23 +519,6 @@ func (co *mobileComposer) agentMenu(menu *ui.Menu) {
 		if menu.Item(agent.Title).Radio(agent.ID == live).Chosen() {
 			if co.actions.ApplyAgent != nil {
 				co.actions.ApplyAgent(agent.ID)
-			}
-		}
-	}
-}
-
-// modelMenu builds the model picker's menu; a choice applies to the session
-// at once.
-func (co *mobileComposer) modelMenu(menu *ui.Menu) {
-	if co.actions.Models == nil {
-		return
-	}
-	for _, model := range co.actions.Models() {
-		model := model
-		if menu.Item(model.Title).Radio(co.model == model.Reference).Chosen() {
-			co.model = model.Reference
-			if co.actions.ApplyModel != nil {
-				co.actions.ApplyModel(model.Reference)
 			}
 		}
 	}

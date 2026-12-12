@@ -594,28 +594,30 @@ func TestShellSendEchoesIntoTranscript(t *testing.T) {
 // session.
 func TestShellComposerSourcesWired(t *testing.T) {
 	h := newDesktopHarness(t)
-	h.fake.setModels(`{"models":[{"id":"openai/gpt-test","providerID":"p_0192f3a0-7b1c-7d2e-8f3a-123456789abc","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]}]}`)
+	h.fake.setModels(`{"models":[{"id":"openai/gpt-test","providerID":"p_0192f3a0-7b1c-7d2e-8f3a-123456789abc","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]},
+		{"id":"anthropic/claude-test","providerID":"anthropic","modelID":"claude-test","name":"Claude Test","protocol":"anthropic-messages","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]}]}`)
 	h.d.wireComposerSources()
 
 	deadline := time.Now().Add(5 * time.Second)
 	tt := h.tt
 	for {
 		tt.Frame()
-		if err := tt.Click("Model: default"); err == nil {
+		if len(h.d.modelsSource()) > 1 {
 			break
 		}
 		// The catalog fetch is asynchronous; keep framing until the picker
-		// answers or the deadline passes.
+		// has models to list or the deadline passes.
 		if time.Now().After(deadline) {
-			t.Fatalf("the model picker never became clickable")
+			t.Fatalf("the model picker never loaded the catalog")
 		}
 	}
-	if err := tt.ChooseMenuItem("GPT Test"); err != nil {
+	clickLabelled(t, tt, "Model: ")
+	if err := tt.Click("Claude Test"); err != nil {
 		t.Fatalf("choose the model: %v", err)
 	}
 	deadline = time.Now().Add(5 * time.Second)
 	for {
-		if body := h.fake.lastPost("/" + wireSession); strings.Contains(body, "openai/gpt-test") {
+		if body := h.fake.lastPost("/" + wireSession); strings.Contains(body, "anthropic/claude-test") {
 			break
 		}
 		if time.Now().After(deadline) {

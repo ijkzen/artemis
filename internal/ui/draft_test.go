@@ -163,10 +163,8 @@ func TestShellDraftAppliesModelAndAgentBeforeThePrompt(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if err := h.tt.Click("Model: default"); err != nil {
-		t.Fatalf("open the model picker: %v", err)
-	}
-	if err := h.tt.ChooseMenuItem("GPT Test"); err != nil {
+	clickLabelled(t, h.tt, "Model: ")
+	if err := h.tt.Click("GPT Test"); err != nil {
 		t.Fatalf("choose the model: %v", err)
 	}
 	h.tt.Frame()

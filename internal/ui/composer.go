@@ -28,12 +28,9 @@ type AgentOption struct {
 	DescriptionKey string
 }
 
-// ModelOption is one catalog model the model picker offers.
-type ModelOption struct {
-	// Reference is the durable `provider/model#variant` selection.
-	Reference string
-	Title     string
-}
+// ModelOption is one catalog model the model picker offers, with the
+// reasoning levels the picker can select on top of it.
+type ModelOption = clientui.ModelOption
 
 // menuCheckMark marks the chosen row of a composer picker menu. A trailing
 // check keeps the row's icon at the panel's edge; the engine's radio mark
@@ -45,7 +42,6 @@ const menuCheckMark = "✓"
 const (
 	composerProjectMenuWidth = 288
 	composerAgentMenuWidth   = 256
-	composerModelMenuWidth   = 288
 )
 
 // ProjectOption is one project the composer's project chip offers.
@@ -76,6 +72,10 @@ type ComposerActions struct {
 	Models func() []ModelOption
 	// ApplyModel applies one model selection to the session.
 	ApplyModel func(reference string)
+	// Model is the open session's durable model selection, or the draft's
+	// picker choice before its session exists. The picker shows it until the
+	// user picks another.
+	Model func() string
 	// ApplyAgent applies one agent profile to the session.
 	ApplyAgent func(agentID string)
 	// Agent is the open session's running agent profile, shown as the
@@ -121,11 +121,15 @@ type composer struct {
 	// overlay reconciles.
 	sending bool
 
-	// model is the model picker's selection; empty is the session's
-	// default. The agent is not a picker-owned field: the picker shows the
-	// session's running profile, which the actions carry, and a choice
-	// applies to the session through them.
+	// model is the model picker's own choice: empty shows the session's
+	// model, which the actions carry. The agent is not a picker-owned field
+	// either: the picker shows the session's running profile, which the
+	// actions carry, and a choice applies to the session through them.
 	model string
+	// modelOpen is the model popover's state, and modelPicker what it keeps
+	// between frames: the search and the effort slider's stop.
+	modelOpen   bool
+	modelPicker clientui.ModelPickerState
 
 	// input is the draft's bound focus handle: choosing a slash command
 	// hands the keyboard back to the input.
@@ -159,6 +163,8 @@ func (co *composer) Reset() {
 	co.attachments = nil
 	co.sending = false
 	co.model = ""
+	co.modelOpen = false
+	co.modelPicker.Reset()
 	co.focusPending = false
 }
 
@@ -383,8 +389,12 @@ func (co *composer) actionRow(c *ui.Context) {
 		msg(c, "composer.attach", nil), icons.Plus).Clicked() && co.actions.Attach != nil {
 		co.actions.Attach(co.acceptAttachments)
 	}
-	co.pickerChip(c, "agent-picker", icons.Bot, co.agentDisplay(),
-		msg(c, "composer.agent", map[string]any{"agent": co.agentDisplay()}),
+	agent := co.agentDisplay()
+	if agent == "" {
+		agent = msg(c, "composer.default", nil)
+	}
+	co.pickerChip(c, "agent-picker", icons.Bot, agent,
+		msg(c, "composer.agent", map[string]any{"agent": agent}),
 		false, composerAgentMenuWidth, co.agentMenu, clientui.ComposerAgentMenuOptions)
 	ui.Spacer(c)
 	if co.running && !co.draftEmpty() {
@@ -402,9 +412,7 @@ func (co *composer) actionRow(c *ui.Context) {
 			co.actions.Stop()
 		}
 	}
-	co.pickerChip(c, "model-picker", icons.CPU, co.modelDisplay(),
-		msg(c, "composer.model", map[string]any{"model": co.modelDisplay()}),
-		true, composerModelMenuWidth, co.modelMenu, clientui.ComposerMenuOptions)
+	co.modelPickerChip(c)
 	primary := msg(c, "composer.send", nil)
 	if co.sending {
 		primary = msg(c, "composer.sending", nil)
@@ -485,7 +493,7 @@ func (co *composer) enterDelivery() clientcore.InboxDelivery {
 func (co *composer) agentDisplay() string {
 	live := co.liveAgent()
 	if live == "" {
-		return "default"
+		return ""
 	}
 	if co.actions.Agents != nil {
 		for _, agent := range co.actions.Agents() {
@@ -505,19 +513,90 @@ func (co *composer) liveAgent() string {
 	return co.actions.Agent()
 }
 
-// modelDisplay is the model picker's label.
-func (co *composer) modelDisplay() string {
-	if co.model == "" {
-		return "default"
+// currentModel is the selection the model picker shows: its own choice while
+// a patch is in flight, else the session's or draft's model.
+func (co *composer) currentModel() string {
+	if co.model != "" {
+		return co.model
 	}
-	if co.actions.Models != nil {
-		for _, model := range co.actions.Models() {
-			if model.Reference == co.model {
-				return model.Title
-			}
+	if co.actions.Model != nil {
+		return co.actions.Model()
+	}
+	return ""
+}
+
+// modelOptions is the picker's catalog.
+func (co *composer) modelOptions() []clientui.ModelOption {
+	if co.actions.Models == nil {
+		return nil
+	}
+	return co.actions.Models()
+}
+
+// modelPickerChip is the model picker: the chip names the current model and
+// its reasoning level, and its popover searches the catalog and adjusts the
+// selected model's effort in place. A choice stays on the session, so the
+// popover stays open for the slider.
+func (co *composer) modelPickerChip(c *ui.Context) {
+	t := c.Theme()
+	menuTheme := clientui.ComposerMenuTheme(t)
+	menu := ui.MenuBase(c.Key("model-picker"), &co.modelOpen)
+	chip := menu.Trigger
+	chip.Padding(4, 8).Radius(6).Gap(4).AlignItems(ui.Center).MinHeight(28)
+	title, level := clientui.ModelDisplay(c, co.modelOptions(), co.currentModel())
+	display := title
+	if display == "" {
+		display = msg(c, "composer.model.select", nil)
+	}
+	label := display
+	if level != "" {
+		label += " · " + level
+	}
+	chip.Label(msg(c, "composer.model", map[string]any{"model": label}))
+	switch {
+	case chip.Pressed(), chip.Hovered():
+		chip.Background(t.SurfacePressed)
+	}
+	chip.Children(func() {
+		ui.Icon(c, icons.CPU).FontSize(14).TextColor(t.TextMuted)
+		text := t.Text
+		if title == "" {
+			text = t.TextMuted
 		}
-	}
-	return co.model
+		ui.Text(c, display).FontSize(12).TextColor(text).SingleLine().MaxWidth(200)
+		if level != "" {
+			ui.Text(c, level).FontSize(12).TextColor(t.TextMuted).SingleLine()
+		}
+		ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
+	})
+	panel := menu.Popup(func(panel ui.Element) {
+		clientui.ModelPickerPanel(menuTheme, panel, clientui.ModelPickerWidth)
+		panel.Label(msg(c, "composer.model.panel", nil))
+		clientui.ModelPickerBody(c, &co.modelPicker, clientui.ModelPickerOptions{
+			Models:  co.modelOptions,
+			Current: co.currentModel,
+			Apply: func(reference string) {
+				co.model = reference
+				if co.actions.ApplyModel != nil {
+					co.actions.ApplyModel(reference)
+				}
+			},
+			RowHeight: clientui.ModelPickerRowHeight,
+			Row: func(model clientui.ModelOption, selected bool) bool {
+				item := menu.Item().KeepOpen()
+				text := menuTheme.Text
+				if item.Highlighted() {
+					item.Background(menuTheme.Accent)
+					text = menuTheme.AccentText
+				}
+				clientui.ModelRow(c, item, model.Title, selected, text, clientui.ModelPickerRowHeight)
+				return item.Clicked()
+			},
+		})
+	})
+	// The reference's popover opens below the chip and flips above where the
+	// window has no room, which is where a session's composer sits.
+	panel.AttachTo(chip, ui.AnchorBottomEnd, ui.AnchorTopEnd).Margin(4, 0, 0, 0)
 }
 
 // agentMenu builds the agent picker's menu: every built-in profile listed,
@@ -541,27 +620,6 @@ func (co *composer) agentMenu(m *ui.Menu) {
 		if item.Chosen() {
 			if co.actions.ApplyAgent != nil {
 				co.actions.ApplyAgent(agent.ID)
-			}
-		}
-	}
-}
-
-// modelMenu builds the model picker's menu; a choice applies to the
-// session at once.
-func (co *composer) modelMenu(m *ui.Menu) {
-	if co.actions.Models == nil {
-		return
-	}
-	for _, model := range co.actions.Models() {
-		model := model
-		item := m.Item(model.Title).Icon(icons.MenuCPU())
-		if model.Reference == co.model {
-			item.Trailing(menuCheckMark)
-		}
-		if item.Chosen() {
-			co.model = model.Reference
-			if co.actions.ApplyModel != nil {
-				co.actions.ApplyModel(model.Reference)
 			}
 		}
 	}

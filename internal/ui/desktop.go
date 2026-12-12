@@ -936,6 +936,7 @@ func (d *Desktop) composerActions() ComposerActions {
 		Agents:        d.agentsSource,
 		Models:        d.modelsSource,
 		ApplyModel:    d.applyModel,
+		Model:         d.liveModel,
 		ApplyAgent:    d.applyAgent,
 		Agent:         d.liveAgent,
 		CanSend:       d.canSend,
@@ -1098,6 +1099,22 @@ func (d *Desktop) liveAgent() string {
 	return ""
 }
 
+// liveModel is the open session's durable model selection, or the draft's
+// picker choice before its session exists.
+func (d *Desktop) liveModel() string {
+	if d.draftWorkspace != "" {
+		if draft := d.currentDraft(); draft != nil {
+			return draft.model
+		}
+		return ""
+	}
+	_, proj, ok := d.activeSession()
+	if !ok {
+		return ""
+	}
+	return proj.Session.Model.Or("")
+}
+
 // canSend reports whether a send has somewhere to go.
 func (d *Desktop) canSend() bool {
 	if _, _, ok := d.activeSession(); ok {
@@ -1157,15 +1174,18 @@ func (d *Desktop) refreshModels() {
 		}
 		options := make([]ModelOption, 0, len(list.Models))
 		for _, model := range list.Models {
-			options = append(options, ModelOption{Reference: model.ID, Title: model.Name})
-			// Reasoning levels are model variants; the picker shows each as
-			// its own entry so the selection carries the #level suffix.
+			// Reasoning levels are model variants: the picker lists the model
+			// once and offers the levels as its effort, so a choice carries
+			// the #level suffix only when the user raises it.
+			levels := make([]string, 0, len(model.Variants))
 			for _, variant := range model.Variants {
-				options = append(options, ModelOption{
-					Reference: model.ID + "#" + variant.ID,
-					Title:     model.Name + " · " + variant.ID,
-				})
+				levels = append(levels, variant.ID)
 			}
+			options = append(options, ModelOption{
+				Reference: model.ID,
+				Title:     model.Name,
+				Levels:    levels,
+			})
 		}
 		d.onMain(func() {
 			d.mu.Lock()

@@ -7,6 +7,7 @@ import (
 	"embed"
 	"io/fs"
 	"log"
+	"strings"
 
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
@@ -59,6 +60,39 @@ func Languages() []string {
 		return nil
 	}
 	return catalog.Languages()
+}
+
+// modelLevelKeys names the reasoning levels the catalog recommends, and the
+// aliases providers use for the same level. A level outside the table keeps
+// the provider's own ID.
+var modelLevelKeys = map[string]string{
+	"disabled":   "composer.model.level.off",
+	"false":      "composer.model.level.off",
+	"no":         "composer.model.level.off",
+	"none":       "composer.model.level.off",
+	"nothink":    "composer.model.level.off",
+	"no-think":   "composer.model.level.off",
+	"no_think":   "composer.model.level.off",
+	"off":        "composer.model.level.off",
+	"minimal":    "composer.model.level.minimal",
+	"low":        "composer.model.level.low",
+	"medium":     "composer.model.level.medium",
+	"high":       "composer.model.level.high",
+	"extra-high": "composer.model.level.xhigh",
+	"extra_high": "composer.model.level.xhigh",
+	"xhigh":      "composer.model.level.xhigh",
+	"max":        "composer.model.level.max",
+	"ultra":      "composer.model.level.ultra",
+}
+
+// ModelLevelLabel names a reasoning level in the context's language. A level
+// the shared table does not know is the provider's own name and shows as is.
+func ModelLevelLabel(c *ui.Context, level string) string {
+	key, ok := modelLevelKeys[strings.ToLower(strings.TrimSpace(level))]
+	if !ok {
+		return level
+	}
+	return Msg(c, key, nil)
 }
 
 // localeFiles returns the embedded locale directory, for the catalog's own

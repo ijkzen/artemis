@@ -24,6 +24,8 @@ type composerHarness struct {
 	agentSet []string
 	// liveAgent is the session's running profile the picker reads.
 	liveAgent string
+	// liveModel is the session's durable model the picker reads.
+	liveModel string
 	// canSend gates whether a send has somewhere to go.
 	canSend bool
 }
@@ -49,7 +51,7 @@ func newComposerHarness() *composerHarness {
 		},
 		models: []ModelOption{
 			{Reference: "openai/gpt-test", Title: "GPT Test"},
-			{Reference: "anthropic/claude-test", Title: "Claude Test"},
+			{Reference: "anthropic/claude-test", Title: "Claude Test", Levels: []string{"low", "high"}},
 		},
 	}
 	h.c.actions = ComposerActions{
@@ -68,6 +70,7 @@ func newComposerHarness() *composerHarness {
 		ApplyModel: func(reference string) { h.modelSet = append(h.modelSet, reference) },
 		ApplyAgent: func(agent string) { h.agentSet = append(h.agentSet, agent) },
 		Agent:      func() string { return h.liveAgent },
+		Model:      func() string { return h.liveModel },
 		CanSend:    func() bool { return h.canSend },
 	}
 	return h
@@ -247,26 +250,60 @@ func TestComposerSlashCommands(t *testing.T) {
 	}
 }
 
-// The model picker lists the catalog and applies the choice to the session.
+// The model picker lists the catalog once per model and applies the choice to
+// the session.
 func TestComposerModelPicker(t *testing.T) {
 	h := newComposerHarness()
 	tt := h.tester(t)
 	tt.Frame()
 
-	if err := tt.Click("Model: default"); err != nil {
-		t.Fatalf("the model picker is not clickable: %v", err)
-	}
-	if err := tt.ChooseMenuItem("Claude Test"); err != nil {
+	clickLabelled(t, tt, "Model: ")
+	if err := tt.Click("Claude Test"); err != nil {
 		t.Fatalf("choose the model: %v", err)
 	}
 	tt.Frame()
 	if len(h.modelSet) != 1 || h.modelSet[0] != "anthropic/claude-test" {
 		t.Fatalf("model applied = %v, want anthropic/claude-test", h.modelSet)
 	}
+	// The chip follows the choice, so the popover can stay open for the
+	// effort slider.
+	if !hasLabelled(tt, "Model: Claude Test") {
+		t.Errorf("the chip does not show the choice: %q", tt.Texts())
+	}
 }
 
-// The desktop model picker expands reasoning levels into their own entries;
-// choosing one applies the provider/model#level reference.
+// The chip shows the session's model and level, not a placeholder, so a
+// reopened session reads its real model.
+func TestComposerModelChipShowsLiveModel(t *testing.T) {
+	h := newComposerHarness()
+	h.liveModel = "anthropic/claude-test#high"
+	tt := h.tester(t)
+	tt.Frame()
+	if !hasLabelled(tt, "Model: Claude Test · High") {
+		t.Fatalf("the chip does not show the live model: %q", tt.Texts())
+	}
+}
+
+// Picking another model applies that model alone: the effort section must
+// follow the row chosen in the same build, not the model the frame opened on.
+func TestComposerModelPickerDoesNotReapplyTheOldLevel(t *testing.T) {
+	h := newComposerHarness()
+	h.liveModel = "anthropic/claude-test#high"
+	tt := h.tester(t)
+	tt.Frame()
+	clickLabelled(t, tt, "Model: ")
+	if err := tt.Click("GPT Test"); err != nil {
+		t.Fatalf("choose the other model: %v", err)
+	}
+	tt.Frame()
+	if len(h.modelSet) != 1 || h.modelSet[0] != "openai/gpt-test" {
+		t.Fatalf("model applied = %v, want only the picked model", h.modelSet)
+	}
+}
+
+// The desktop model picker lists each model once and offers its reasoning
+// levels as one effort control; raising the effort applies the
+// provider/model#level reference.
 func TestDesktopModelPickerShowsReasoningLevels(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setRoute("GET", "/api/v1/models", 200, `{"models":[
@@ -290,7 +327,7 @@ func TestDesktopModelPickerShowsReasoningLevels(t *testing.T) {
 		h.d.mu.Lock()
 		options := append([]ModelOption(nil), h.d.models...)
 		h.d.mu.Unlock()
-		if len(options) == 3 {
+		if len(options) == 1 && len(options[0].Levels) == 2 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -299,12 +336,18 @@ func TestDesktopModelPickerShowsReasoningLevels(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	if err := h.tt.Click("Model: default"); err != nil {
-		t.Fatalf("the model picker is not clickable: %v", err)
+	clickLabelled(t, h.tt, "Model: ")
+	if err := h.tt.Click("Claude Test"); err != nil {
+		t.Fatalf("choose the model: %v", err)
 	}
-	if err := h.tt.ChooseMenuItem("Claude Test · high"); err != nil {
-		t.Fatalf("choose the reasoning level: %v", err)
+	h.tt.Frame()
+	// The model list stays open for the effort slider: dragging to its end
+	// applies the highest level.
+	slider, ok := h.tt.Find("Adjust reasoning effort")
+	if !ok {
+		t.Fatalf("the effort slider is not shown: %q", h.tt.Texts())
 	}
+	h.tt.ClickAt(slider.X+slider.W-2, slider.Y+slider.H/2)
 	h.tt.Frame()
 	if body := h.fake.lastPost("/" + wireSession); !strings.Contains(body, `"model":"anthropic/claude-test#high"`) {
 		t.Fatalf("session model update = %q, want the level reference", body)
