@@ -13,11 +13,12 @@ pkg=$1
 shards=$2
 go_bin=${GO:-go}
 flags=${TEST_FLAGS:--race}
+timeout=${TEST_TIMEOUT:-180s}
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-$go_bin test $flags -list '^Test' "$pkg" | grep '^Test' > "$tmp/tests" || true
+$go_bin test $flags -timeout "$timeout" -list '^Test' "$pkg" | grep '^Test' > "$tmp/tests" || true
 count=$(wc -l < "$tmp/tests" | tr -d ' ')
 if [ "$count" -eq 0 ]; then
 	exit 0
@@ -34,12 +35,12 @@ awk -v n="$shards" '
 # Build and link the test binary once before the shards start: otherwise
 # they all queue on the build cache's lock after an edit, and the wait shows
 # up in the wall time.
-$go_bin test $flags -run '^$' "$pkg" > /dev/null 2>&1 || true
+$go_bin test $flags -timeout "$timeout" -run '^$' "$pkg" > /dev/null 2>&1 || true
 
 pids=""
 i=0
 while IFS= read -r re; do
-	$go_bin test $flags -run "^($re)$" "$pkg" > "$tmp/shard.$i.log" 2>&1 &
+	$go_bin test $flags -timeout "$timeout" -run "^($re)$" "$pkg" > "$tmp/shard.$i.log" 2>&1 &
 	pids="$pids $!:$i"
 	i=$((i + 1))
 done < "$tmp/regex"

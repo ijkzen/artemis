@@ -17,7 +17,12 @@ GO_FILES := $(shell find . -name '*.go' \
 	-not -path './bin/*' \
 	-not -path './dist/*')
 
-.PHONY: all gen gen-check fmt fmt-check vet lint test test-fast test-i18n test-ui-layout ui-review snapshot-check check check-deps build app run licenses vulncheck clean
+# announce names the target at the start of its recipe. `make check` runs its
+# targets in parallel, so the last printed name is the job a stalled gate is
+# waiting on.
+announce = @printf '== %s ==\n' '$@'
+
+.PHONY: all gen gen-check fmt fmt-check vet lint test test-fast test-i18n test-ui-layout ui-review ui-shot snapshot-check check check-deps build app run licenses vulncheck clean
 
 all: check
 
@@ -29,6 +34,7 @@ gen:
 # hand-written files in protocol/ (version constants, ID validation, decoder)
 # and uncommitted work do not trip the drift check.
 gen-check:
+	$(announce)
 	@tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
 	$(GO) run github.com/ogen-go/ogen/cmd/ogen@$(OGEN_VERSION) \
@@ -52,6 +58,7 @@ fmt:
 	gofmt -w $(GO_FILES)
 
 fmt-check:
+	$(announce)
 	@files="$$(gofmt -l $(GO_FILES))"; \
 	if [ -n "$$files" ]; then \
 		echo "gofmt required:"; \
@@ -60,9 +67,11 @@ fmt-check:
 	fi
 
 vet:
+	$(announce)
 	$(GO) vet $(PACKAGES)
 
 lint: vet
+	$(announce)
 	$(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run $(PACKAGES)
 
 # test-i18n is the UI text guard (DESIGN.md §10.4): every
@@ -71,6 +80,7 @@ lint: vet
 # sync. It runs inside test as well; it is its own target so a UI change can
 # run just it.
 test-i18n:
+	$(announce)
 	$(GO) test -count=1 ./internal/clienttext
 
 test: test-i18n
@@ -82,20 +92,26 @@ test: test-i18n
 # unchanged package returns from the cache. It is the gate check uses; CI
 # and `make test` keep the fresh, shuffled, whole-suite command.
 TEST_SHARDED ?= ./internal/ui:10
+# TEST_TIMEOUT bounds one shard (or the rest run): a hung test fails there
+# with its goroutine dump instead of holding the gate for Go's 10-minute
+# default.
+TEST_TIMEOUT ?= 180s
 # The shell suite's local gate runs under the race detector; pass
 # TEST_FLAGS= to drop it for a still-faster run (make test and CI keep
 # -race -shuffle=on).
 TEST_FLAGS ?= -race
 
 test-fast:
+	$(announce)
 	@GO=$(GO) TEST_FLAGS="$(TEST_FLAGS)" TEST_SHARDED="$(TEST_SHARDED)" \
-		PACKAGES="$(PACKAGES)" sh scripts/test-fast.sh
+		TEST_TIMEOUT="$(TEST_TIMEOUT)" PACKAGES="$(PACKAGES)" sh scripts/test-fast.sh
 
 # test-ui-layout is the layout guard (DESIGN.md §10.4): all client UI spacing
 # must stay on the 4/8 scale, and the provider page's measured edges must hold at
 # the default and wide windows and at 200% text. Every new settings page adds
 # its measured geometry here before it ships.
 test-ui-layout:
+	$(announce)
 	$(GO) test -count=1 ./internal/ui -run 'TestSettingsProviderLayout|TestUISpacingUsesTheScale'
 
 # ui-review writes the desktop and mobile review images under
@@ -105,12 +121,28 @@ ui-review:
 	@mkdir -p dist/ui-review
 	ARTEMIS_UI_SNAPSHOT=$(CURDIR)/dist/ui-review $(GO) test -count=1 ./internal/ui ./internal/mobileui -run 'TestSnapshot'
 
+# ui-shot renders one snapshot test's images for the tight UI loop, without
+# the whole review set: `make ui-shot TEST=TestSnapshotModelPicker`.
+ui-shot:
+	@if [ -z "$(TEST)" ]; then \
+		echo "usage: make ui-shot TEST=TestSnapshotModelPicker" >&2; \
+		exit 2; \
+	fi
+	@mkdir -p dist/ui-review
+	@stamp=$$(mktemp); \
+	ARTEMIS_UI_SNAPSHOT=$(CURDIR)/dist/ui-review $(GO) test -count=1 ./internal/ui ./internal/mobileui -run '^$(TEST)$$'; \
+	status=$$?; \
+	find dist/ui-review -name '*.png' -newer "$$stamp" -print; \
+	rm -f "$$stamp"; \
+	exit $$status
+
 # The embedded models.dev snapshot is a supply-chain trust anchor (SUP-5): its
 # SHA-256 digest is committed next to it and every build verifies it, so a
 # snapshot edited without regenerating the pin fails. Regenerate the pin with
 # `cd internal/catalog && shasum -a 256 models.dev.json.gz > models.dev.json.gz.sha256`
 # after deliberately refreshing the snapshot.
 snapshot-check:
+	$(announce)
 	@cd internal/catalog && { \
 		if command -v sha256sum >/dev/null 2>&1; then \
 			sha256sum -c models.dev.json.gz.sha256; \
@@ -130,6 +162,7 @@ check:
 check-deps: test-fast snapshot-check gen-check fmt-check lint test-i18n test-ui-layout build
 
 build: snapshot-check
+	$(announce)
 	@mkdir -p $(BIN)
 	@for binary in $(BINARIES); do \
 		echo "building $(BIN)/$$binary"; \

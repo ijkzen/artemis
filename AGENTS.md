@@ -33,6 +33,7 @@ make test-fast    # the gate check runs: same tests, sharded + test cache
 make test-i18n    # UI text catalog guard only
 make test-ui-layout # client UI spacing + provider page geometry guard
 make ui-review    # render desktop + mobile review PNGs to dist/ui-review/
+make ui-shot TEST=TestSnapshotModelPicker  # one snapshot test's PNGs (tight loop)
 make lint         # vet + golangci-lint (includes depguard)
 make gen          # regenerate protocol/oas_*.go after editing api/openapi.yaml
 make build        # bin/artemisd, bin/artemis, bin/artemis-relay
@@ -64,6 +65,7 @@ Enforced by `depguard` in `make lint`:
 - Every user-visible client string goes through `msg()` from `internal/clienttext`, with matching keys in `locales/en.json` and `locales/zh-Hans.json`.
 - All client UI (`internal/ui`, `internal/mobileui`, `internal/clientui`) keeps spacing literals (`Padding`, `Gap`, `Margin`, and their directional variants) on the 4/8 scale; the shrink-only ratchet in `internal/ui/testdata/layout_spacing_baseline.txt` is empty, so any new literal fails. Settings pages use `internal/clientui`'s `SettingsSplit` / `SettingsField` / `SettingsSection` and the measured constants in `layout.go`, and a new or redesigned settings page ships with a geometry test and reviewed `make ui-review` screenshots.
 - Tests prefer external `_test` packages, use `t.Parallel()`, and carry descriptive names plus a comment naming the invariant they protect; use an `_internal_test.go` file only when the test needs unexported state.
+- A test that starts `daemon.Start` or `server.Start` must point `ConfigHome` (and `Home` when compat discovery matters) at `t.TempDir()`. Empty means the real `~/Library/Application Support/artemis` config, so the gate would change with the developer's local model/provider settings.
 - Server logging is `slog`; wrap errors with context (`fmt.Errorf("...: %w", err)`).
 - `make licenses` checks every linked module version against `scripts/license-allowlist.txt`; when adding or bumping a dependency, review its license and add the exact module version to that file.
 - Generated-code and snapshot gotchas:
@@ -87,3 +89,11 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/d
 ### UI/UX
 
 Any client UI change must follow the repository's only design guidance source, `DESIGN.md`: read it before editing `internal/clientui`, `internal/ui`, or `internal/mobileui`, reuse the shared widgets in `internal/clientui` instead of duplicating them per shell, and run its review checklist (with screenshots at the required widths and themes) before submitting. Open P0 findings block completion.
+
+The tight loop for a component — do not run the whole gate after every tweak:
+
+1. Measure the reference before coding: read its source constants or decode a screenshot (widths, heights, gaps, states) and turn those numbers into the geometry test.
+2. Write the component and its snapshot test together; one test should render every state under review (light, dark, open, selected level, draft/other surface) so one `make ui-shot TEST=...` pass covers the visual inspection.
+3. Assert behavior in focused tests — placement, search filtering, selection persistence, close paths — instead of eyeballing it. Clip the touching suite to the relevant tests while iterating.
+4. Click picker controls by accessible-label prefix, never by a value that changes: `clickLabelled(t, tt, "Model: ")` in `internal/ui`, and the same prefix pattern in `internal/mobileui`. A test pinned to `Model: default` breaks on every model change and costs more than it proves.
+5. Run `make check` once at the end. It prints `== target ==` before each parallel job, so a stalled gate names the job to investigate instead of hanging silently.

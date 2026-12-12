@@ -12,6 +12,7 @@ set -u
 
 go_bin=${GO:-go}
 flags=${TEST_FLAGS:--race}
+timeout=${TEST_TIMEOUT:-180s}
 sharded=${TEST_SHARDED:-}
 patterns=${PACKAGES:-}
 here=$(dirname "$0")
@@ -48,7 +49,7 @@ if [ -n "$patterns" ]; then
 fi
 
 if [ -n "$rest" ]; then
-	$go_bin test $flags $rest > "$tmp/rest.log" 2>&1 &
+	$go_bin test $flags -timeout "$timeout" $rest > "$tmp/rest.log" 2>&1 &
 	echo "$! rest $(date +%s)" >> "$jobs"
 fi
 
