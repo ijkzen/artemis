@@ -43,7 +43,7 @@ func TestMobileFailureBannerExplainsAFailedExecution(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleButton, "Configure"); ok {
 		t.Errorf("the phone offered a configuration page it does not have: %q", tt.Texts())
 	}
-	if tt.HasText("Show details") || tt.HasText("Copy") {
+	if tt.HasText("Show details") {
 		t.Errorf("a configuration gap offered raw details: %q", tt.Texts())
 	}
 	if err := tt.Click("Dismiss error"); err != nil {

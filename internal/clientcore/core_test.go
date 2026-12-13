@@ -104,6 +104,7 @@ func TestCoreSyncReadBuildsTheProjection(t *testing.T) {
 		Streaming: protocol.NewOptActiveMessage(protocol.ActiveMessage{
 			MessageID: protocol.ID(testMessage),
 			Text:      "streaming text",
+			Reasoning: protocol.NewOptString("streaming thought"),
 		}),
 		Questions:   []protocol.Question{},
 		Todos:       []protocol.TodoItem{{ID: "todo_0192f3a0-7b1c-7d2e-8f3a-123456789ab", Content: "do it", Status: "pending"}},
@@ -132,8 +133,9 @@ func TestCoreSyncReadBuildsTheProjection(t *testing.T) {
 	if projection.Execution == nil || projection.Execution.Status != protocol.ExecutionStatusRunning {
 		t.Errorf("execution = %+v, want the running execution", projection.Execution)
 	}
-	if projection.Streaming == nil || projection.Streaming.Text != "streaming text" {
-		t.Errorf("streaming = %+v, want the active message", projection.Streaming)
+	if projection.Streaming == nil || projection.Streaming.Text != "streaming text" ||
+		projection.Streaming.Reasoning.Or("") != "streaming thought" {
+		t.Errorf("streaming = %+v, want the active message with its thought", projection.Streaming)
 	}
 	if len(projection.Todos) != 1 {
 		t.Errorf("todos = %+v, want the synced list", projection.Todos)
@@ -308,6 +310,31 @@ func TestCoreReducesToolCallsAndReasoning(t *testing.T) {
 	if len(message.Reasoning) != 1 || message.Reasoning[0].Text != "why" {
 		t.Errorf("reasoning = %+v, want the reasoning text", message.Reasoning)
 	}
+}
+
+// Streamed reasoning and text accumulate on the active message, so a client
+// joining mid-thought renders the thought while it arrives.
+func TestCoreAccumulatesStreamedReasoning(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	fake.publish(controlEvent(protocol.EventMessageReasoning,
+		protocol.MessageReasoningDeltaData{MessageID: testMessage, Text: "think "}, protocol.ID(testSession)))
+	fake.publish(controlEvent(protocol.EventMessageReasoning,
+		protocol.MessageReasoningDeltaData{MessageID: testMessage, Text: "hard"}, protocol.ID(testSession)))
+	fake.publish(controlEvent(protocol.EventMessageDelta,
+		protocol.MessageDeltaData{MessageID: testMessage, Text: "answer"}, protocol.ID(testSession)))
+
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Streaming != nil &&
+			projection.Streaming.Reasoning.Or("") == "think hard" &&
+			projection.Streaming.Text == "answer"
+	}, "the streamed reasoning and text")
 }
 
 // TestCoreDeduplicatesDurableEventsAcrossFeedAndLedger proves a durable event

@@ -3782,6 +3782,10 @@ components:
         text:
           type: string
           description: Assistant text accumulated so far by the live provider stream.
+        reasoning:
+          type: string
+          description: Assistant reasoning accumulated so far by the live provider stream. Display only;
+            the completed message carries the recorded artifacts.
     SessionSync:
       type: object
       additionalProperties: true

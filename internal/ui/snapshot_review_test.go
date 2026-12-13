@@ -9,7 +9,155 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientui"
 )
+
+// TestSnapshotTranscriptRunningReview writes the running state at two
+// phases of the 4 s scan: the scanning tool verb and the Working row.
+func TestSnapshotTranscriptRunningReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	tr := newTranscript()
+	entry := turnEntry("m0", "Run the reconnect test until it passes.", "")
+	entry.Turn.Running = true
+	entry.Turn.DurationMS = 4200
+	entry.Turn.Work = []clientui.TranscriptRow{
+		{ID: "m0:tool:a", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolShell, Tool: "shell", Command: "go test ./internal/clientkit/ -run TestReconnect",
+			Status: "running", Output: "=== RUN   TestReconnect\n",
+		}},
+	}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tr.setMore(false)
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560, ui.TesterOptions{})
+	settle := func() {
+		for range 8 {
+			tt.Advance(60 * time.Millisecond)
+			tt.Frame()
+		}
+	}
+	settle()
+	writeSnapshot(t, dir, "transcript-running-scan-a-light.png", tt)
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	writeSnapshot(t, dir, "transcript-running-scan-b-light.png", tt)
+}
+
+// TestSnapshotTranscriptReview writes the transcript's ZCode-aligned rows:
+// a finished turn with its folded history, the compaction divider, tool
+// summaries, the unfolded group, and an edit's diff.
+func TestSnapshotTranscriptReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	h := newDesktopHarnessWith(t, wireTranscriptReview())
+	tt := h.tt
+	tt.SetSize(1280, 900)
+	if runtime.GOOS == "darwin" {
+		tt.SetTitleBar(macTrafficLights())
+	}
+	settle := func() {
+		for range 12 {
+			tt.Advance(20 * time.Millisecond)
+			tt.Frame()
+		}
+	}
+	settle()
+	if !tt.HasText("Worked for 1m") {
+		t.Fatalf("the transcript review fixture never rendered: %q", tt.Texts())
+	}
+	writeSnapshot(t, dir, "transcript-review-light.png", tt)
+
+	// Scrolled to the top, the first prompt's bubble and its attachments
+	// are part of the review too.
+	h.d.transcript.list.ScrollTo(0, ui.Start)
+	settle()
+	writeSnapshot(t, dir, "transcript-review-top-light.png", tt)
+
+	// The unfolded state: the history, its grouped work, and the edit's
+	// diff. It is captured from the top, where the header is in view.
+	if err := tt.Click("Worked for 1m"); err != nil {
+		t.Fatalf("open the history: %v", err)
+	}
+	settle()
+	if err := tt.Click("Explored 1 item, Ran 1 command, Changed 1 file"); err != nil {
+		t.Fatalf("open the grouped work: %v", err)
+	}
+	settle()
+	if err := tt.Click("Edited internal/clientkit/connection.go"); err != nil {
+		t.Fatalf("open the edit diff: %v", err)
+	}
+	settle()
+	writeSnapshot(t, dir, "transcript-review-expanded-light.png", tt)
+
+	// The unfolded state at the end of the conversation, where the second
+	// turn and its own folded run sit.
+	h.d.transcript.JumpToEnd()
+	settle()
+	writeSnapshot(t, dir, "transcript-review-expanded-end-light.png", tt)
+
+	// With the context panel closed the reading column passes 800 DIPs, so
+	// the query map appears at its left.
+	if err := tt.Click("Toggle context panel"); err != nil {
+		t.Fatalf("close the context panel: %v", err)
+	}
+	settle()
+	writeSnapshot(t, dir, "transcript-review-wide-light.png", tt)
+
+	tt.SetDark(true)
+	settle()
+	writeSnapshot(t, dir, "transcript-review-expanded-dark.png", tt)
+}
+
+// wireTranscriptReview is a finished two-turn session with reasoning, tool
+// calls, a compaction marker, and an edit's diff, all stamped near now so
+// the worked-for durations read like a real session.
+func wireTranscriptReview() string {
+	now := time.Now().UnixMilli()
+	return fmt.Sprintf(`{
+	  "session": {"id":"%s","workspaceID":"%s","directory":"/repo",
+	    "title":"Fix the relay reconnect loop","status":"idle","agentID":"build","model":"openai/gpt-test","depth":0,"created":%d,"updated":%d},
+	  "watermark": 100,
+	  "messages": [
+	    {"id":"msg_review_u1","role":"user","text":"Walk through the failing relay reconnect test and fix the backoff.","status":"complete","created":%d},
+	    {"id":"msg_review_a1","role":"assistant","status":"complete","created":%d,
+	     "text":"# Relay reconnect loop\n\nThe client retried at the same delay, so a flapping relay kept every tab in the same retry burst. The loop now backs off between attempts and resets on a successful frame.\n\n~~~go\nif !connected {\n\tdelay = min(delay*2, maxDelay)\n}\n~~~\n\n| Attempt | Delay |\n| --- | --- |\n| 1 | 250ms |\n| 2 | 500ms |",
+	     "reasoning":[{"text":"The test fails in the reconnect backoff: the client reuses the first delay after every failed attempt. The fix belongs in the connection loop, not the transport."}],
+	     "toolCalls":[
+	       {"toolCallID":"call_review_read_1","tool":"read","input":{"path":"internal/clientkit/connection.go"},"status":"success",
+	        "content":[{"type":"text","text":"Read file internal/clientkit/connection.go, lines 1120-1145\n1120: func (c *Connection) backoff() time.Duration {\n1121: \treturn c.delay\n1122: }"}],"durationMs":12},
+	       {"toolCallID":"call_review_shell_1","tool":"shell","input":{"command":"go test ./internal/clientkit/ -run TestReconnect"},"status":"success",
+	        "content":[{"type":"text","text":"ok  github.com/ijkzen/artemis/internal/clientkit  1.204s"}],"durationMs":2400},
+	       {"toolCallID":"call_review_edit_1","tool":"edit","input":{"path":"internal/clientkit/connection.go","oldString":"func (c *Connection) backoff() time.Duration {\n\treturn c.delay\n}","newString":"func (c *Connection) backoff() time.Duration {\n\tc.delay = min(c.delay*2, maxReconnectDelay)\n\treturn c.delay\n}"},"status":"success",
+	        "content":[{"type":"text","text":"Edited internal/clientkit/connection.go (1 replacement)"}],"durationMs":30}
+	     ]},
+	    {"id":"msg_review_u2","role":"user","text":"Summarize the change for the release notes.","status":"complete","created":%d},
+	    {"id":"msg_review_a2","role":"assistant","status":"complete","created":%d,
+	     "text":"The reconnect loop now backs off exponentially and resets after a successful frame, so a flapping relay no longer puts every tab in the same retry burst.",
+	     "toolCalls":[
+	       {"toolCallID":"call_review_read_2","tool":"read","input":{"path":"internal/clientkit/connection.go"},"status":"success",
+	        "content":[{"type":"text","text":"Read file internal/clientkit/connection.go, lines 1120-1128\n1120: func (c *Connection) backoff() time.Duration {"}],"durationMs":9},
+	       {"toolCallID":"call_review_read_3","tool":"read","input":{"path":"internal/clientkit/connection_test.go"},"status":"success",
+	        "content":[{"type":"text","text":"Read file internal/clientkit/connection_test.go, lines 40-66\n40: func TestReconnectBackoff(t *testing.T) {"}],"durationMs":7},
+	       {"toolCallID":"call_review_shell_2","tool":"shell","input":{"command":"git diff --stat"},"status":"success",
+	        "content":[{"type":"text","text":" internal/clientkit/connection.go      | 4 +++-\n 1 file changed, 3 insertions(+), 1 deletion(-)"}],"durationMs":25}
+	     ]}
+	  ],
+	  "inbox": [],
+	  "questions": [],
+	  "todos": [],
+	  "compactions": [
+	    {"id":"cmp_review_a","agent":"compaction","trigger":"overflow","summary":"Earlier turns covered the relay reconnect loop.",
+	     "firstKeptMessageID":"msg_review_u2","summarizedThroughMessageID":"msg_review_a1",
+	     "beforeTokens":12000,"afterTokens":2400,"created":%d}
+	  ]
+	}`, wireSession, wireWorkspace, now-300000, now-30000,
+		now-240000, now-180000, now-60000, now-30000, now-100000)
+}
 
 // TestSnapshotReview renders the shell to PNG files for a human or agent to
 // look at. It writes nothing unless ARTEMIS_UI_SNAPSHOT names an output

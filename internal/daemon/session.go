@@ -364,10 +364,14 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 	}
 	if h.runtime != nil {
 		if messageID, text, ok := h.runtime.Streaming(sessionID); ok {
-			sync.Streaming = protocol.NewOptActiveMessage(protocol.ActiveMessage{
+			active := protocol.ActiveMessage{
 				MessageID: protocol.ID(messageID),
 				Text:      text,
-			})
+			}
+			if _, reasoning, ok := h.runtime.StreamingReasoning(sessionID); ok {
+				active.Reasoning = protocol.NewOptString(reasoning)
+			}
+			sync.Streaming = protocol.NewOptActiveMessage(active)
 		}
 	}
 	return sync, nil

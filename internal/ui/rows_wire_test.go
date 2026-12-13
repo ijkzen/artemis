@@ -18,6 +18,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
 
 // The projection-to-rows conversion runs against the real client core: a
@@ -747,7 +748,8 @@ func wireManyMessagesSync(n int) string {
 		if i > 0 {
 			b.WriteString(",")
 		}
-		fmt.Fprintf(&b, `{"id":"msg_wire_%03d","role":"assistant","text":"older reply %03d","status":"complete","created":%d}`, i, i, i)
+		fmt.Fprintf(&b, `{"id":"msg_wire_u%03d","role":"user","text":"prompt %03d","status":"complete","created":%d},`, i, i, i*2)
+		fmt.Fprintf(&b, `{"id":"msg_wire_%03d","role":"assistant","text":"older reply %03d","status":"complete","created":%d}`, i, i, i*2+1)
 	}
 	b.WriteString(`],
 	  "inbox": [],
@@ -786,8 +788,9 @@ func wireCardSync() string {
 	}`
 }
 
-// The rows the transcript shows match the projection: prompts, finished
-// replies, and the streaming reply's accumulated text, oldest first.
+// The transcript turns the projection into ZCode's turns: a prompt opens a
+// turn, a finished reply stays outside the folded work, and the streaming
+// reply's accumulated text is the turn's live text, oldest first.
 func TestTranscriptRowsFromProjection(t *testing.T) {
 	fake := newWireServer()
 	fake.setSync(wireSession, wireSessionSync())
@@ -807,27 +810,28 @@ func TestTranscriptRowsFromProjection(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	rows := transcriptRows(&proj)
-	if len(rows) != 3 {
-		t.Fatalf("rows = %d (%v), want 3", len(rows), rows)
+	entries := clientui.BuildTranscript(&proj)
+	if len(entries) != 1 || entries[0].Turn == nil {
+		t.Fatalf("entries = %v, want one turn", entryIDs(entries))
 	}
-	if rows[0].Kind != TranscriptUser || !rows[0].Mine || rows[0].Text != "fix the failing test" {
-		t.Errorf("user row = %+v", rows[0])
+	turn := entries[0].Turn
+	if turn.ID != wireUserMsg || turn.User == nil || turn.User.Text != "fix the failing test" {
+		t.Errorf("user row = %+v", turn.User)
 	}
-	if rows[1].Text != "done: fixed" || rows[1].Streaming {
-		t.Errorf("finished reply = %+v", rows[1])
+	if turn.Text == nil || turn.Text.Text != "streaming half a reply" || !turn.Text.Streaming {
+		t.Errorf("live text = %+v, want the streaming reply", turn.Text)
 	}
-	if rows[2].Text != "streaming half a reply" || !rows[2].Streaming {
-		t.Errorf("streaming reply = %+v", rows[2])
+	if len(turn.Work) != 1 || turn.Work[0].Text != "done: fixed" || turn.Work[0].Kind != clientui.TranscriptAssistant {
+		t.Errorf("work = %+v, want the finished reply folded as history", turn.Work)
 	}
-	if rows[0].ID != wireUserMsg || rows[2].ID != wireStreamMsg {
-		t.Errorf("row keys drifted: %q %q", rows[0].ID, rows[2].ID)
+	if !turn.Running {
+		t.Errorf("the streaming turn is not running")
 	}
 }
 
-// The finished reply's reasoning and tool calls become their own rows: the
-// reasoning block first, the calls in call order, the text last, all keyed
-// by stable IDs.
+// The finished reply's reasoning and tool calls become the turn's work: the
+// reasoning block first, the calls in call order, the reply text last, all
+// keyed by stable IDs.
 func TestTranscriptRowsCarryReasoningAndToolCards(t *testing.T) {
 	fake := newWireServer()
 	fake.setSync(wireSession, wireCardSync())
@@ -847,43 +851,45 @@ func TestTranscriptRowsCarryReasoningAndToolCards(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	rows := transcriptRows(&proj)
-	if len(rows) != 5 {
-		t.Fatalf("rows = %d (%v), want 5", len(rows), rows)
+	entries := clientui.BuildTranscript(&proj)
+	if len(entries) != 1 {
+		t.Fatalf("entries = %v, want one turn", entryIDs(entries))
 	}
-	if rows[0].Kind != TranscriptUser || rows[0].Text != "inspect the failing test" {
-		t.Fatalf("first row = %+v, want the prompt", rows[0])
+	turn := entries[0].Turn
+	if turn.User == nil || turn.User.Text != "inspect the failing test" {
+		t.Fatalf("user row = %+v, want the prompt", turn.User)
 	}
-	if rows[1].Kind != TranscriptReasoning || rows[1].Text != "the failure is in the fixture" {
-		t.Errorf("reasoning row = %+v, want the recorded reasoning", rows[1])
+	if len(turn.Work) != 3 {
+		t.Fatalf("work rows = %d (%v), want 3", len(turn.Work), turn.Work)
 	}
-	if rows[1].ID != string(wireReplyMsg)+":rsn:0" {
-		t.Errorf("reasoning key = %q, want a stable message key", rows[1].ID)
+	if turn.Work[0].Kind != clientui.TranscriptReasoning || turn.Work[0].Text != "the failure is in the fixture" {
+		t.Errorf("reasoning row = %+v, want the recorded reasoning", turn.Work[0])
 	}
-	if rows[2].Kind != TranscriptToolCard || rows[2].Card == nil {
-		t.Fatalf("second row = %+v, want a tool card", rows[2])
+	if turn.Work[0].ID != string(wireReplyMsg)+":rsn:0" {
+		t.Errorf("reasoning key = %q, want a stable message key", turn.Work[0].ID)
 	}
-	if rows[2].Card.Tool != "read" || rows[2].Card.Title != "Read tracked.txt" {
-		t.Errorf("card identity = %+v, want read/Read tracked.txt", rows[2].Card)
+	card := turn.Work[1].Card
+	if card == nil || card.Tool != "read" || card.Path != "tracked.txt" {
+		t.Fatalf("card = %+v, want the read call", card)
 	}
-	if rows[2].Card.Status != "success" || rows[2].Card.Output != "original" {
-		t.Errorf("card outcome = %+v, want the succeeded call's result", rows[2].Card)
+	if card.Status != "success" || !strings.Contains(card.Output, "original") {
+		t.Errorf("card outcome = %+v, want the succeeded call's result", card)
 	}
-	if !strings.Contains(rows[2].Card.Input, `"path": "tracked.txt"`) {
-		t.Errorf("card input = %q, want the pretty input JSON", rows[2].Card.Input)
+	if !strings.Contains(card.Input, `"path": "tracked.txt"`) {
+		t.Errorf("card input = %q, want the pretty input JSON", card.Input)
 	}
-	if rows[2].Card.DurationMS != 12 {
-		t.Errorf("card duration = %d, want 12", rows[2].Card.DurationMS)
+	if card.DurationMS != 12 {
+		t.Errorf("card duration = %d, want 12", card.DurationMS)
 	}
-	if rows[3].Kind != TranscriptToolCard || rows[3].Card.Status != "failed" ||
-		rows[3].Card.Error != "exited with code 1" {
-		t.Errorf("failed card = %+v, want the typed failure", rows[3].Card)
+	failed := turn.Work[2].Card
+	if failed == nil || failed.Status != "failed" || failed.Error != "exited with code 1" {
+		t.Errorf("failed card = %+v, want the typed failure", failed)
 	}
-	if rows[3].ID == rows[2].ID {
-		t.Errorf("two calls share the key %q", rows[2].ID)
+	if turn.Work[2].ID == turn.Work[1].ID {
+		t.Errorf("two calls share the key %q", turn.Work[1].ID)
 	}
-	if rows[4].Kind != TranscriptAssistant || rows[4].Text != "done: inspected" {
-		t.Errorf("text row = %+v, want the reply text", rows[4])
+	if turn.Text == nil || turn.Text.Text != "done: inspected" {
+		t.Errorf("text row = %+v, want the reply text", turn.Text)
 	}
 }
 
@@ -969,22 +975,22 @@ func TestTranscriptRowsPlaceCompactionMarkers(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	rows := transcriptRows(&proj)
+	entries := clientui.BuildTranscript(&proj)
 	want := []string{
-		"msg_wire_000", "msg_wire_001", "cmp:cmp_wire_a",
-		"msg_wire_002", "msg_wire_003", "cmp:cmp_wire_b",
-		"msg_wire_004", "msg_wire_005",
+		"msg_wire_000", "cmp:cmp_wire_a",
+		"msg_wire_002", "cmp:cmp_wire_b",
+		"msg_wire_004",
 	}
-	if len(rows) != len(want) {
-		t.Fatalf("rows = %d (%v), want %d", len(rows), rowIDs(rows), len(want))
+	if len(entries) != len(want) {
+		t.Fatalf("entries = %d (%v), want %d", len(entries), entryIDs(entries), len(want))
 	}
 	for i, id := range want {
-		if rows[i].ID != id {
-			t.Fatalf("row %d = %q, want %q (all: %v)", i, rows[i].ID, id, rowIDs(rows))
+		if entries[i].ID != id {
+			t.Fatalf("entry %d = %q, want %q (all: %v)", i, entries[i].ID, id, entryIDs(entries))
 		}
 	}
-	if rows[2].Kind != TranscriptSystem || rows[2].Label != "Compaction" {
-		t.Errorf("marker row = %+v, want the compaction marker", rows[2])
+	if entries[1].Notice == nil || entries[1].Notice.Label != "Compaction" {
+		t.Errorf("marker entry = %+v, want the compaction marker", entries[1])
 	}
 
 	// Past the client's message bound, the summarized messages are gone: a
@@ -1005,26 +1011,26 @@ func TestTranscriptRowsPlaceCompactionMarkers(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	rows = transcriptRows(&proj)
+	entries = clientui.BuildTranscript(&proj)
 	want = []string{
 		"cmp:cmp_wire_a", "cmp:cmp_wire_b",
-		"msg_wire_002", "msg_wire_003", "msg_wire_004", "msg_wire_005",
+		"msg_wire_002", "msg_wire_004",
 	}
-	if len(rows) != len(want) {
-		t.Fatalf("trimmed rows = %d (%v), want %d", len(rows), rowIDs(rows), len(want))
+	if len(entries) != len(want) {
+		t.Fatalf("trimmed entries = %d (%v), want %d", len(entries), entryIDs(entries), len(want))
 	}
 	for i, id := range want {
-		if rows[i].ID != id {
-			t.Fatalf("trimmed row %d = %q, want %q (all: %v)", i, rows[i].ID, id, rowIDs(rows))
+		if entries[i].ID != id {
+			t.Fatalf("trimmed entry %d = %q, want %q (all: %v)", i, entries[i].ID, id, entryIDs(entries))
 		}
 	}
 }
 
-// rowIDs is a row list's IDs, for failure messages.
-func rowIDs(rows []TranscriptRow) []string {
-	ids := make([]string, len(rows))
-	for i, row := range rows {
-		ids[i] = row.ID
+// entryIDs is an entry list's IDs, for failure messages.
+func entryIDs(entries []clientui.TranscriptEntry) []string {
+	ids := make([]string, len(entries))
+	for i, entry := range entries {
+		ids[i] = entry.ID
 	}
 	return ids
 }
@@ -1049,7 +1055,7 @@ func TestSessionTitleAndPending(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if got := SessionTitle(&proj); got != "Wire test" {
+	if got := proj.Session.Title; got != "Wire test" {
 		t.Errorf("title = %q, want Wire test", got)
 	}
 	approvals, questions := PendingCount(&proj)

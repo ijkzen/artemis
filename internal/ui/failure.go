@@ -98,3 +98,34 @@ func (d *Desktop) copyFailure(c *ui.Context, text string) {
 		})
 	})
 }
+
+// transcriptCopyNotice is how long a copied transcript row shows its
+// confirmation.
+const transcriptCopyNotice = 2 * time.Second
+
+// copyTranscript writes one transcript row's text and confirms it on that
+// row's copy button. The clipboard callback runs off the UI thread, so the
+// state change hops back to the main one.
+func (d *Desktop) copyTranscript(c *ui.Context, id, text string) {
+	c.WriteClipboardThen(text, func(err error) {
+		d.onMain(func() {
+			if err != nil {
+				log.Printf("ui: copy the transcript row: %v", err)
+				return
+			}
+			if d.transcriptCopied == nil {
+				d.transcriptCopied = map[string]bool{}
+			}
+			d.transcriptCopied[id] = true
+			d.transcriptCopySeq++
+			seq := d.transcriptCopySeq
+			time.AfterFunc(transcriptCopyNotice, func() {
+				d.onMain(func() {
+					if d.transcriptCopySeq == seq {
+						d.transcriptCopied = nil
+					}
+				})
+			})
+		})
+	})
+}

@@ -90,6 +90,15 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		if sp.Streaming.MessageID == protocol.ID(payload.MessageID) {
 			sp.Streaming.Text += payload.Text
 		}
+	case *protocol.MessageReasoningDeltaData:
+		// Reasoning arrives before the message's text; a client that joined
+		// mid-thought still shows it once the started event is missed.
+		if sp.Streaming == nil {
+			sp.Streaming = &protocol.ActiveMessage{MessageID: protocol.ID(payload.MessageID)}
+		}
+		if sp.Streaming.MessageID == protocol.ID(payload.MessageID) {
+			sp.Streaming.Reasoning = protocol.NewOptString(sp.Streaming.Reasoning.Or("") + payload.Text)
+		}
 	case *protocol.MessageCompletedData:
 		message := protocol.Message{
 			ID:      protocol.ID(payload.MessageID),

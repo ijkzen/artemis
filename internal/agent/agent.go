@@ -274,6 +274,7 @@ type Runtime struct {
 type streamState struct {
 	messageID string
 	text      string
+	reasoning string
 }
 
 // activeExecution is the cancel handle of one open execution.
@@ -608,6 +609,30 @@ func (r *Runtime) Streaming(sessionID string) (messageID, text string, ok bool) 
 	defer r.mu.Unlock()
 	stream, ok := r.streaming[sessionID]
 	return stream.messageID, stream.text, ok
+}
+
+// StreamingReasoning is the reasoning a session's live stream has shown so
+// far, for the client that renders the thought while it arrives.
+func (r *Runtime) StreamingReasoning(sessionID string) (messageID, reasoning string, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stream, ok := r.streaming[sessionID]
+	if !ok || stream.reasoning == "" {
+		return "", "", false
+	}
+	return stream.messageID, stream.reasoning, true
+}
+
+// appendStreamingReasoning adds one reasoning delta to the live stream.
+func (r *Runtime) appendStreamingReasoning(sessionID, messageID, delta string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stream := r.streaming[sessionID]
+	if stream.messageID != messageID {
+		stream = streamState{messageID: messageID}
+	}
+	stream.reasoning += delta
+	r.streaming[sessionID] = stream
 }
 
 // Shutdown stops admission, interrupts every open execution as shutdown, and

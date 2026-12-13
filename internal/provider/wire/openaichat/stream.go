@@ -193,10 +193,10 @@ func (s *stream) consume(data []byte) error {
 	return nil
 }
 
-// reasoning reads the configured compatibility field, then the common
-// alternatives a compatible server may use.
+// reasoning reads the configured capture field, or the common alternatives
+// a compatible server may use when it is "auto".
 func (s *stream) reasoning(delta chatDelta) string {
-	switch s.adapter.config.ReasoningField {
+	switch s.adapter.config.ReasoningCaptureField {
 	case "reasoning_content":
 		return delta.ReasoningContent
 	case "reasoning":

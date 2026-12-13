@@ -29,6 +29,12 @@ func (s *ActiveMessage) encodeFields(e *jx.Encoder) {
 		e.FieldStart("text")
 		e.Str(s.Text)
 	}
+	{
+		if s.Reasoning.Set {
+			e.FieldStart("reasoning")
+			s.Reasoning.Encode(e)
+		}
+	}
 	for k, elem := range s.AdditionalProps {
 		e.FieldStart(k)
 
@@ -38,9 +44,10 @@ func (s *ActiveMessage) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfActiveMessage = [2]string{
+var jsonFieldsNameOfActiveMessage = [3]string{
 	0: "messageID",
 	1: "text",
+	2: "reasoning",
 }
 
 // Decode decodes ActiveMessage from json.
@@ -74,6 +81,16 @@ func (s *ActiveMessage) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"text\"")
+			}
+		case "reasoning":
+			if err := func() error {
+				s.Reasoning.Reset()
+				if err := s.Reasoning.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"reasoning\"")
 			}
 		default:
 			var elem jx.Raw

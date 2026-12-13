@@ -1,0 +1,503 @@
+package clientui
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientui/icons"
+)
+
+// The tool row follows ZCode's ToolLayout: one summary line — icon, verb,
+// target, status — that unfolds the call's own detail. The detail is as
+// specific as the tool: a command and its output, a file's text, a diff.
+
+// transcriptToolRow is one tool call's summary and detail.
+func transcriptToolRow(c *ui.Context, row TranscriptRow, o TranscriptOptions) {
+	card := row.Card
+	if card == nil {
+		return
+	}
+	t := c.Theme()
+	open := o.open("tool:"+row.ID, false)
+	label := transcriptToolLabel(c, card)
+	transcriptDisclosure(c, "tool-"+row.ID, label, open, o, func(hint ui.Color) {
+		ui.Icon(c, transcriptToolIcon(card)).FontSize(16).TextColor(hint)
+		if card.Running() {
+			// A running call's verb scans; a finished one settles to the
+			// summary's muted color.
+			transcriptShimmerText(c, "tool-verb-"+row.ID, transcriptToolVerb(c, card),
+				14*textScale(c), t.Text, 0)
+		} else {
+			ui.Text(c, transcriptToolVerb(c, card)).FontSize(14 * textScale(c)).
+				TextColor(hint).SingleLine().Shrink(0)
+		}
+		transcriptToolSummary(c, card, hint)
+		if card.Status == "failed" {
+			ui.Text(c, msg(c, "transcript.tool.failedStatus", nil)).FontSize(14 * textScale(c)).
+				TextColor(t.Danger).SingleLine().Shrink(0)
+		}
+	}, func() {
+		ui.Column(c).FillWidth().AlignItems(ui.Stretch).Padding(Space8, 0, 0, 0).Children(func() {
+			transcriptToolDetail(c, card)
+		})
+	}, false)
+}
+
+// transcriptToolLabel names a tool row for assistive technology and tests:
+// the verb, the target, and the failure state.
+func transcriptToolLabel(c *ui.Context, card *ToolCard) string {
+	label := transcriptToolVerb(c, card)
+	switch card.Family {
+	case ToolShell:
+		label += " " + firstLine(card.Command)
+	case ToolRead, ToolWrite, ToolEdit:
+		label += " " + card.Path
+	case ToolSearch:
+		label += " " + card.Query
+	case ToolQuestion:
+		label += " " + card.Question
+	case ToolSkill, ToolSubagent:
+		if card.Name != "" {
+			label += " " + card.Name
+		}
+	default:
+		if card.Title != "" {
+			label += " " + card.Title
+		}
+	}
+	if card.Status == "failed" {
+		label += " " + msg(c, "transcript.tool.failedStatus", nil)
+	}
+	return strings.TrimSpace(label)
+}
+
+// transcriptToolIcon picks the call's glyph.
+func transcriptToolIcon(card *ToolCard) *ui.SVG {
+	switch card.Family {
+	case ToolShell:
+		return icons.Terminal
+	case ToolRead:
+		return icons.FileText
+	case ToolWrite:
+		return icons.FileDiff
+	case ToolEdit:
+		return icons.Pencil
+	case ToolSearch:
+		return icons.Search
+	case ToolTodo:
+		return icons.ListChecks
+	case ToolQuestion:
+		return icons.MessageCirclePlus
+	case ToolSkill:
+		return icons.Sparkles
+	case ToolSubagent:
+		return icons.Bot
+	}
+	return icons.Wrench
+}
+
+// transcriptToolVerb is the summary's verb: the running or finished word
+// for the tool's family.
+func transcriptToolVerb(c *ui.Context, card *ToolCard) string {
+	running := card.Running()
+	key := ""
+	switch card.Family {
+	case ToolShell:
+		key = pick(running, "transcript.tool.running", "transcript.tool.ran")
+	case ToolRead:
+		key = pick(running, "transcript.tool.reading", "transcript.tool.read")
+	case ToolWrite:
+		key = pick(running, "transcript.tool.writing", "transcript.tool.wrote")
+	case ToolEdit:
+		key = pick(running, "transcript.tool.editing", "transcript.tool.edited")
+	case ToolSearch:
+		key = pick(running, "transcript.tool.searching", "transcript.tool.searched")
+	case ToolTodo:
+		key = pick(running, "transcript.tool.todoUpdating", "transcript.tool.todoUpdated")
+	case ToolQuestion:
+		key = pick(running, "transcript.tool.asking", "transcript.tool.asked")
+	case ToolSkill:
+		key = pick(running, "transcript.tool.runningSkill", "transcript.tool.ranSkill")
+	case ToolSubagent:
+		key = pick(running, "transcript.tool.runningSubagent", "transcript.tool.ranSubagent")
+	default:
+		key = pick(running, "transcript.tool.using", "transcript.tool.used")
+	}
+	return msg(c, key, nil)
+}
+
+// pick chooses between two catalog keys.
+func pick(condition bool, yes, no string) string {
+	if condition {
+		return yes
+	}
+	return no
+}
+
+// transcriptToolSummary writes the call's target after its verb. The hint
+// is the summary row's animated muted color: it brightens on hover.
+func transcriptToolSummary(c *ui.Context, card *ToolCard, hint ui.Color) {
+	t := c.Theme()
+	scale := textScale(c)
+	text := func(value string, color ui.Color) {
+		if value == "" {
+			return
+		}
+		ui.Text(c, value).FontSize(14 * scale).TextColor(color).SingleLine().Shrink(1)
+	}
+	switch card.Family {
+	case ToolShell:
+		text(firstLine(card.Command), hint)
+	case ToolRead:
+		text(card.Path, t.Text)
+		if card.LineStart > 0 {
+			rangeText := ":" + itoa(card.LineStart)
+			if card.LineEnd >= card.LineStart {
+				rangeText = ":" + itoa(card.LineStart) + "-" + itoa(card.LineEnd)
+			}
+			ui.Text(c, rangeText).Font("monospace").FontSize(12).
+				TextColor(hint).SingleLine().Shrink(0)
+		}
+	case ToolWrite, ToolEdit:
+		text(card.Path, t.Text)
+		transcriptDiffCount(c, card)
+	case ToolSearch:
+		text(card.Query, t.Text)
+	case ToolTodo:
+		if card.TodoTotal > 0 {
+			text(itoa(card.TodoDone)+"/"+itoa(card.TodoTotal), hint)
+		}
+	case ToolQuestion:
+		text(card.Question, hint)
+	case ToolSkill, ToolSubagent:
+		if card.Name != "" {
+			text(card.Name, t.Text)
+		} else {
+			text(firstLine(card.Prompt), hint)
+		}
+	default:
+		if card.Title != "" {
+			text(card.Title, hint)
+		} else {
+			text(card.Tool, hint)
+		}
+	}
+}
+
+// transcriptDiffCount writes a change's added and removed line counts.
+func transcriptDiffCount(c *ui.Context, card *ToolCard) {
+	t := c.Theme()
+	if card.DiffAdded <= 0 && card.DiffRemoved <= 0 {
+		return
+	}
+	ui.Row(c).Gap(Space4).AlignItems(ui.Center).Shrink(0).Children(func() {
+		if card.DiffAdded > 0 {
+			ui.Text(c, "+"+itoa(card.DiffAdded)).Font("monospace").FontSize(12).
+				TextColor(t.Success).SingleLine()
+		}
+		if card.DiffRemoved > 0 {
+			ui.Text(c, "-"+itoa(card.DiffRemoved)).Font("monospace").FontSize(12).
+				TextColor(t.Danger).SingleLine()
+		}
+	})
+}
+
+// transcriptToolDetail unfolds the call: the failure, then the family's own
+// body.
+func transcriptToolDetail(c *ui.Context, card *ToolCard) {
+	t := c.Theme()
+	column := ui.Column(c).FillWidth().AlignItems(ui.Stretch).Gap(Space8)
+	column.Children(func() {
+		if card.Error != "" {
+			ui.Text(c, card.Error).FontSize(13 * textScale(c)).TextColor(t.Danger).Selectable()
+		}
+		switch card.Family {
+		case ToolShell:
+			if strings.TrimSpace(card.Command) != "" {
+				transcriptCodeCard(c, card.Command, true)
+			} else if card.Input != "" {
+				transcriptCodeCard(c, card.Input, false)
+			}
+			transcriptOutputCard(c, card.Output, card.Running())
+		case ToolRead:
+			transcriptOutputCard(c, stripReadHeader(card.Output), false)
+		case ToolWrite:
+			if strings.TrimSpace(card.Content) != "" {
+				transcriptDiffCard(c, "", card.Content)
+			} else if card.Input != "" {
+				transcriptCodeCard(c, card.Input, false)
+			}
+		case ToolEdit:
+			if card.OldString == "" && card.NewString == "" {
+				if card.Input != "" {
+					transcriptCodeCard(c, card.Input, false)
+				}
+			} else {
+				transcriptDiffCard(c, card.OldString, card.NewString)
+			}
+		case ToolTodo:
+			transcriptTodoCard(c, card)
+			transcriptOutputCard(c, card.Output, card.Running())
+		case ToolQuestion:
+			transcriptQuestionCard(c, card)
+			transcriptOutputCard(c, card.Output, card.Running())
+		case ToolSearch, ToolSkill, ToolSubagent:
+			transcriptOutputCard(c, card.Output, card.Running())
+		default:
+			if card.Input != "" {
+				transcriptCodeCard(c, card.Input, false)
+			}
+			transcriptOutputCard(c, card.Output, card.Running())
+		}
+	})
+}
+
+// transcriptTodoCard is a todo update's list: one row per item with its
+// state, as the reference's todo renderer.
+func transcriptTodoCard(c *ui.Context, card *ToolCard) {
+	if len(card.TodoLines) == 0 {
+		return
+	}
+	t := c.Theme()
+	ui.Column(c).FillWidth().Gap(Space4).Children(func() {
+		for _, line := range card.TodoLines {
+			done := line.Status == "completed" || line.Status == "done" || line.Status == "cancelled"
+			ui.Row(c).Gap(Space8).AlignItems(ui.Center).Children(func() {
+				if done {
+					ui.Icon(c, icons.CheckCircle).FontSize(14).TextColor(t.TextMuted)
+				} else {
+					color := t.TextMuted
+					if line.Status == "in_progress" {
+						color = t.Warning
+					}
+					ui.Box(c).Width(10).Height(10).Radius(5).BorderWidth(1).BorderColor(color)
+				}
+				text := ui.Text(c, line.Content).FontSize(13 * textScale(c)).TextColor(t.Text).
+					Selectable()
+				if done {
+					text.TextColor(t.TextMuted)
+				}
+			})
+		}
+	})
+}
+
+// transcriptQuestionCard is an ask's question and its options.
+func transcriptQuestionCard(c *ui.Context, card *ToolCard) {
+	if card.Question == "" {
+		return
+	}
+	t := c.Theme()
+	ui.Column(c).FillWidth().Gap(Space8).Padding(Space12, Space16).
+		Background(t.Surface).BorderWidth(1).BorderColor(t.Border).Radius(ToolDetailRadius).
+		Children(func() {
+			ui.Text(c, card.Question).FontSize(14 * textScale(c)).TextColor(t.Text).Selectable()
+			for _, option := range card.QuestionOptions {
+				ui.Row(c).Gap(Space8).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Width(8).Height(8).Radius(4).Background(t.TextMuted)
+					ui.Text(c, option).FontSize(13 * textScale(c)).TextColor(t.TextMuted)
+				})
+			}
+		})
+}
+
+// transcriptCodeCard is a monochrome, copyable code block inside a tool
+// detail: the command or the fallback input.
+func transcriptCodeCard(c *ui.Context, text string, command bool) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	t := c.Theme()
+	card := ui.Column(c).FillWidth().Padding(Space12, Space16).Gap(Space8).
+		Background(t.Surface).BorderWidth(1).BorderColor(t.Border).Radius(ToolDetailRadius)
+	card.Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, pick(command, msg(c, "transcript.tool.command", nil), msg(c, "transcript.tool.input", nil))).
+				FontSize(11).TextColor(t.TextMuted).SingleLine()
+			ui.Spacer(c)
+			if ui.Button(c, msg(c, "transcript.copy", nil)).
+				Label(msg(c, "transcript.copyCommand", nil)).Clicked() {
+				c.WriteClipboard(text)
+			}
+		})
+		ui.ScrollBoth(c).MaxHeight(ToolDetailMaxHeight).Children(func() {
+			ui.Text(c, text).Font("monospace").FontSize(12).LineHeight(1.5).
+				TextColor(t.Text).Selectable()
+		})
+	})
+}
+
+// transcriptOutputCard is a tool result: bounded, scrollable, monospace.
+func transcriptOutputCard(c *ui.Context, text string, running bool) {
+	if strings.TrimSpace(text) == "" {
+		if !running {
+			ui.Text(c, msg(c, "transcript.tool.noOutput", nil)).FontSize(13).
+				TextColor(c.Theme().TextMuted)
+		}
+		return
+	}
+	t := c.Theme()
+	ui.Column(c).FillWidth().Gap(Space8).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, msg(c, "transcript.output", nil)).FontSize(11).TextColor(t.TextMuted).SingleLine()
+			ui.Spacer(c)
+			if ui.Button(c, msg(c, "transcript.copy", nil)).
+				Label(msg(c, "transcript.copyOutput", nil)).Clicked() {
+				c.WriteClipboard(text)
+			}
+		})
+		ui.ScrollBoth(c).MaxHeight(ToolDetailMaxHeight).FillWidth().Padding(Space12, Space16).
+			Background(t.Surface).BorderWidth(1).BorderColor(t.Border).Radius(8).Children(func() {
+			ui.Text(c, text).Font("monospace").FontSize(12).LineHeight(1.5).
+				TextColor(t.Text).Selectable()
+		})
+	})
+}
+
+// transcriptDiffCard writes a change as a unified line diff.
+func transcriptDiffCard(c *ui.Context, before, after string) {
+	t := c.Theme()
+	lines := DiffLines(before, after)
+	if len(lines) == 0 {
+		return
+	}
+	ui.Column(c).FillWidth().Gap(Space8).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, msg(c, "transcript.diff", nil)).FontSize(11).TextColor(t.TextMuted).SingleLine()
+			ui.Spacer(c)
+			if ui.Button(c, msg(c, "transcript.copy", nil)).
+				Label(msg(c, "transcript.copyDiff", nil)).Clicked() {
+				c.WriteClipboard(diffText(lines))
+			}
+		})
+		ui.ScrollBoth(c).MaxHeight(ToolDetailMaxHeight).FillWidth().Padding(Space8, 0).
+			Background(t.Surface).BorderWidth(1).BorderColor(t.Border).Radius(8).Children(func() {
+			ui.Column(c).Gap(0).Children(func() {
+				for _, line := range lines {
+					transcriptDiffLine(c, line)
+				}
+			})
+		})
+	})
+}
+
+// transcriptDiffLine draws one diff line with its marker and color.
+func transcriptDiffLine(c *ui.Context, line DiffLine) {
+	t := c.Theme()
+	color := t.TextMuted
+	marker := " "
+	switch line.Kind {
+	case '-':
+		color = t.Danger
+		marker = "-"
+	case '+':
+		color = t.Success
+		marker = "+"
+	}
+	ui.Row(c).FillWidth().Gap(Space8).Padding(Space2, Space12).Children(func() {
+		ui.Text(c, marker).Font("monospace").FontSize(12).TextColor(color).SingleLine().Shrink(0)
+		ui.Text(c, line.Text).Font("monospace").FontSize(12).LineHeight(1.4).
+			TextColor(color).Selectable().SingleLine()
+	})
+}
+
+// stripReadHeader removes a read result's "Read file ..." header, leaving
+// the numbered text the detail shows.
+func stripReadHeader(output string) string {
+	if !strings.HasPrefix(output, "Read file ") {
+		return output
+	}
+	if _, rest, found := strings.Cut(output, "\n"); found {
+		return rest
+	}
+	return ""
+}
+
+// firstLine returns a text's first line, for a summary.
+func firstLine(text string) string {
+	text = strings.TrimSpace(text)
+	if line, _, found := strings.Cut(text, "\n"); found {
+		return line
+	}
+	return text
+}
+
+// itoa writes an int without importing strconv at every call site.
+func itoa(value int) string {
+	return strconv.Itoa(value)
+}
+
+// diffText writes a diff as plain text for copying.
+func diffText(lines []DiffLine) string {
+	var b strings.Builder
+	for _, line := range lines {
+		b.WriteByte(line.Kind)
+		b.WriteString(line.Text)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// DiffLine is one line of a unified diff.
+type DiffLine struct {
+	Kind byte // ' ' unchanged, '-' removed, '+' added
+	Text string
+}
+
+// DiffLines writes a line-based unified diff of a replacement. The longest
+// common subsequence keeps unchanged lines out of both sides; a
+// pathologically large pair falls back to a whole-block change.
+func DiffLines(before, after string) []DiffLine {
+	a, b := splitLines(before), splitLines(after)
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	if len(a)*len(b) > 4_000_000 {
+		return blockDiff(a, b)
+	}
+	dp := make([][]int32, len(a)+1)
+	for i := range dp {
+		dp[i] = make([]int32, len(b)+1)
+	}
+	for i := len(a) - 1; i >= 0; i-- {
+		for j := len(b) - 1; j >= 0; j-- {
+			if a[i] == b[j] {
+				dp[i][j] = dp[i+1][j+1] + 1
+			} else if dp[i+1][j] >= dp[i][j+1] {
+				dp[i][j] = dp[i+1][j]
+			} else {
+				dp[i][j] = dp[i][j+1]
+			}
+		}
+	}
+	out := make([]DiffLine, 0, len(a)+len(b))
+	for i, j := 0, 0; i < len(a) || j < len(b); {
+		switch {
+		case i < len(a) && j < len(b) && a[i] == b[j]:
+			out = append(out, DiffLine{Kind: ' ', Text: a[i]})
+			i++
+			j++
+		case j >= len(b) || (i < len(a) && dp[i+1][j] >= dp[i][j+1]):
+			out = append(out, DiffLine{Kind: '-', Text: a[i]})
+			i++
+		default:
+			out = append(out, DiffLine{Kind: '+', Text: b[j]})
+			j++
+		}
+	}
+	return out
+}
+
+// blockDiff writes a change without a common subsequence.
+func blockDiff(before, after []string) []DiffLine {
+	out := make([]DiffLine, 0, len(before)+len(after))
+	for _, line := range before {
+		out = append(out, DiffLine{Kind: '-', Text: line})
+	}
+	for _, line := range after {
+		out = append(out, DiffLine{Kind: '+', Text: line})
+	}
+	return out
+}

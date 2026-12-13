@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui/markdown"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
@@ -95,10 +94,14 @@ type Mobile struct {
 	wsCollapsed  map[string]bool
 	jobsOpen     string
 	transcript   mobileTranscript
-	// md renders the open transcript's markdown.
-	md markdown.Options
 	// open keeps the collapsible rows' state across streaming rebuilds.
 	open map[string]*bool
+	// running mirrors which turns ran in the previous frame, so a finished
+	// turn folds its work as the reference does; copied and copySeq hold the
+	// transient copy confirmation.
+	running map[string]bool
+	copied  map[string]bool
+	copySeq uint64
 
 	// The new-session drafts, view-thread only: one per workspace, keyed by
 	// workspace ID. titleHints are the provisional row titles — the first

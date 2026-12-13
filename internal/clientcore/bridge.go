@@ -43,6 +43,10 @@ type AttachmentRef = protocol.AttachmentRef
 // The assistant message's content parts, re-exported so the UI layers that
 // render them name them through clientcore.
 type (
+	// Attachment is one file a message carries.
+	Attachment = protocol.Attachment
+	// ExecutionState is one agent execution's state and timing.
+	ExecutionState = protocol.ExecutionState
 	// ToolCall is one tool call with its terminal state and result.
 	ToolCall = protocol.ToolCall
 	// ToolContent is one part of a tool call's result.

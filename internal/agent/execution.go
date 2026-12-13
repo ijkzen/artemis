@@ -702,6 +702,10 @@ func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messag
 			r.publishDelta(sessionID, workspaceID, messageID, event.Text)
 		case *provider.ReasoningDelta:
 			appendReasoning(reasoning, event)
+			if event.Text != "" {
+				r.appendStreamingReasoning(sessionID, messageID, event.Text)
+				r.publishReasoningDelta(sessionID, workspaceID, messageID, event.Text)
+			}
 		case *provider.Usage:
 			copied := *event
 			*usage = &copied
@@ -805,6 +809,15 @@ func (r *Runtime) publishDelta(sessionID, workspaceID, messageID, delta string) 
 		return
 	}
 	r.store.PublishTransient(state.NewTransientEvent(protocol.EventMessageDelta,
+		sessionID, workspaceID, protocol.EventVersion1, raw))
+}
+
+func (r *Runtime) publishReasoningDelta(sessionID, workspaceID, messageID, delta string) {
+	raw, err := json.Marshal(protocol.MessageReasoningDeltaData{MessageID: messageID, Text: delta})
+	if err != nil {
+		return
+	}
+	r.store.PublishTransient(state.NewTransientEvent(protocol.EventMessageReasoning,
 		sessionID, workspaceID, protocol.EventVersion1, raw))
 }
 

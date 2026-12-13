@@ -377,6 +377,62 @@ func TestChatTruncatedStreamIsIncomplete(t *testing.T) {
 	}
 }
 
+// A provider whose replay field is unset still captures the thought for the
+// transcript: display and replay are separate choices, so a server that
+// rejects its own reasoning echo can still show it.
+func TestChatCapturesReasoningWithoutReplay(t *testing.T) {
+	t.Parallel()
+
+	var captured map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decodeJSONBody(t, r, &captured)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		write := func(data string) {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		write(`{"choices":[{"delta":{"reasoning_content":"the thought"}}]}`)
+		write(`{"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}`)
+		write(`[DONE]`)
+	}))
+	t.Cleanup(server.Close)
+
+	adapter := newAdapter(t, server.URL+"/v1", func(c *openaichat.Config) {
+		c.ReasoningField = ""
+	})
+	stream, err := adapter.Stream(context.Background(), provider.Request{
+		Model:    "gpt-test",
+		Messages: []provider.Message{{Role: provider.RoleUser, Text: "look"}},
+	})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events, err := collect(stream)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	found := false
+	for _, event := range events {
+		if delta, ok := event.(*provider.ReasoningDelta); ok && delta.Text == "the thought" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("events = %v, want the captured reasoning delta", eventTypes(events))
+	}
+	messages, _ := captured["messages"].([]any)
+	for _, entry := range messages {
+		if record, ok := entry.(map[string]any); ok {
+			if _, replay := record["reasoning_content"]; replay {
+				t.Errorf("the request replayed reasoning with replay disabled: %v", record)
+			}
+		}
+	}
+}
+
 func collect(stream provider.Stream) ([]provider.Event, error) {
 	var events []provider.Event
 	for {

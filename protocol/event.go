@@ -43,6 +43,10 @@ const (
 	// EventMessageDelta carries streamed assistant text. It is transient and
 	// never stored; the completed message carries the full text.
 	EventMessageDelta = "message.delta"
+	// EventMessageReasoning carries streamed assistant reasoning. It is
+	// transient and never stored; the completed message carries the recorded
+	// artifacts.
+	EventMessageReasoning = "message.reasoning"
 
 	// EventInboxEnqueued admits a prompt into the session's durable inbox.
 	EventInboxEnqueued = "inbox.enqueued"
@@ -309,6 +313,13 @@ type MessageCompletedData struct {
 
 // MessageDeltaData is the payload of the transient message.delta event.
 type MessageDeltaData struct {
+	MessageID string `json:"messageID"`
+	Text      string `json:"text"`
+}
+
+// MessageReasoningDeltaData is the payload of the transient
+// message.reasoning event.
+type MessageReasoningDeltaData struct {
 	MessageID string `json:"messageID"`
 	Text      string `json:"text"`
 }
@@ -716,6 +727,7 @@ func (*MessageCreatedData) eventData()         {}
 func (*MessageStartedData) eventData()         {}
 func (*MessageCompletedData) eventData()       {}
 func (*MessageDeltaData) eventData()           {}
+func (*MessageReasoningDeltaData) eventData()  {}
 func (*InboxEnqueuedData) eventData()          {}
 func (*InboxDeliveredData) eventData()         {}
 func (*InboxConsumedData) eventData()          {}
@@ -774,6 +786,7 @@ var latestVersions = map[string]int64{
 	EventMessageStarted:         EventVersion1,
 	EventMessageCompleted:       EventVersion1,
 	EventMessageDelta:           EventVersion1,
+	EventMessageReasoning:       EventVersion1,
 	EventInboxEnqueued:          EventVersion1,
 	EventInboxDelivered:         EventVersion1,
 	EventInboxConsumed:          EventVersion1,
@@ -850,6 +863,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &MessageCompletedData{}
 	case EventMessageDelta:
 		target = &MessageDeltaData{}
+	case EventMessageReasoning:
+		target = &MessageReasoningDeltaData{}
 	case EventInboxEnqueued:
 		target = &InboxEnqueuedData{}
 	case EventInboxDelivered:

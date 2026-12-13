@@ -343,6 +343,8 @@ func (m *Mobile) syncSessionView() {
 		if m.shownSession != "" {
 			m.transcript = mobileTranscript{}
 			m.open = nil
+			m.running = nil
+			m.copied = nil
 			m.shownSession = ""
 			m.shownRevision = 0
 		}
@@ -357,6 +359,8 @@ func (m *Mobile) syncSessionView() {
 		// A session change carries nothing over, including which rows the
 		// user had opened.
 		m.open = nil
+		m.running = nil
+		m.copied = nil
 	}
 	_, proj, ok := m.activeSession()
 	if !ok {
@@ -367,15 +371,17 @@ func (m *Mobile) syncSessionView() {
 		m.shownRevision = revision
 		return
 	}
-	m.transcript = mobileTranscript{rows: transcriptRows(&proj)}
+	entries := transcriptEntries(&proj)
+	m.syncHistoryFolding(entries)
+	m.transcript = mobileTranscript{entries: entries}
 	m.shownSession = sessionID
 	m.shownRevision = revision
 }
 
-// mobileTranscript is the open session's rendered rows, mirrored from the
-// projection on each revision bump.
+// mobileTranscript is the open session's rendered entries, mirrored from
+// the projection on each revision bump.
 type mobileTranscript struct {
-	rows []TranscriptRow
+	entries []clientui.TranscriptEntry
 }
 
 // activeSessionIs reports whether the named session is the open one.

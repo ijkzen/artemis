@@ -93,6 +93,16 @@ func InputSurface(t *ui.Theme) ui.Color {
 	return ui.Hex("#ffffff")
 }
 
+// InputSurfaceHover is InputSurface's hover step: a solid color, because a
+// translucent hover layer would let the content behind a floating control
+// show through it.
+func InputSurfaceHover(t *ui.Theme) ui.Color {
+	if t.Dark {
+		return ui.Hex("#363636")
+	}
+	return ui.Hex("#ececec")
+}
+
 // InputBorderFocused is the focused editor's hairline, the reference theme's
 // border-hover: 15% of the text color, one step above the idle 10% border.
 func InputBorderFocused(t *ui.Theme) ui.Color {

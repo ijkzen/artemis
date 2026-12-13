@@ -27,7 +27,10 @@ func (s *ErrorStatusCode) Error() string {
 type ActiveMessage struct {
 	MessageID ID `json:"messageID"`
 	// Assistant text accumulated so far by the live provider stream.
-	Text            string `json:"text"`
+	Text string `json:"text"`
+	// Assistant reasoning accumulated so far by the live provider stream. Display only; the completed
+	// message carries the recorded artifacts.
+	Reasoning       OptString `json:"reasoning"`
 	AdditionalProps ActiveMessageAdditional
 }
 
@@ -39,6 +42,11 @@ func (s *ActiveMessage) GetMessageID() ID {
 // GetText returns the value of Text.
 func (s *ActiveMessage) GetText() string {
 	return s.Text
+}
+
+// GetReasoning returns the value of Reasoning.
+func (s *ActiveMessage) GetReasoning() OptString {
+	return s.Reasoning
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -54,6 +62,11 @@ func (s *ActiveMessage) SetMessageID(val ID) {
 // SetText sets the value of Text.
 func (s *ActiveMessage) SetText(val string) {
 	s.Text = val
+}
+
+// SetReasoning sets the value of Reasoning.
+func (s *ActiveMessage) SetReasoning(val OptString) {
+	s.Reasoning = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.

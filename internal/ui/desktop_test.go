@@ -15,6 +15,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
 
 // desktopHarness is one shell over the wire fake, with its own files.
@@ -173,7 +174,7 @@ func TestShellLayout(t *testing.T) {
 	tt := h.tt
 	tt.Frame()
 
-	for _, want := range []string{"Artemis", "Wire test", "Message the agent…", "New session", "Session list"} {
+	for _, want := range []string{"Wire test", "Message the agent…", "New session", "Session list"} {
 		if !tt.HasText(want) {
 			t.Errorf("the shell is missing %q: %q", want, tt.Texts())
 		}
@@ -1112,7 +1113,7 @@ func TestShellTranscriptPagesEarlierHistory(t *testing.T) {
 	// window, the composed list holds the whole projection.
 	deadline = time.Now().Add(5 * time.Second)
 	for {
-		if err := tt.Click("Load earlier"); err == nil {
+		if err := tt.Click("Load earlier messages"); err == nil {
 			break
 		}
 		tt.Frame()
@@ -1121,16 +1122,16 @@ func TestShellTranscriptPagesEarlierHistory(t *testing.T) {
 		}
 	}
 	tt.Frame()
-	if got := len(h.d.transcript.rows); got != 45 {
-		t.Fatalf("rows after load earlier = %d, want 45", got)
+	if got := len(h.d.transcript.entries); got != 45 {
+		t.Fatalf("entries after load earlier = %d, want 45", got)
 	}
-	if h.d.transcript.rows[0].ID != "msg_wire_000" {
-		t.Fatalf("the page did not prepend: first row %q", h.d.transcript.rows[0].ID)
+	if h.d.transcript.entries[0].ID != "msg_wire_u000" {
+		t.Fatalf("the page did not prepend: first entry %q", h.d.transcript.entries[0].ID)
 	}
 
 	// History spent: the button is gone.
 	tt.Frame()
-	if err := tt.Click("Load earlier"); err == nil {
+	if err := tt.Click("Load earlier messages"); err == nil {
 		t.Errorf("the load-earlier button stayed after history ran out")
 	}
 
@@ -1154,74 +1155,74 @@ func TestTranscriptPagingReanchorsAcrossRebuilds(t *testing.T) {
 		t.Fatalf("NewDesktop: %v", err)
 	}
 	d.transcript = newTranscript()
-	rows := make([]TranscriptRow, 0, 100)
+	entries := make([]clientui.TranscriptEntry, 0, 100)
 	for i := 0; i < 100; i++ {
-		rows = append(rows, turnRow(fmt.Sprint("m", i), "reply "+fmt.Sprint(i)))
+		entries = append(entries, replyEntry(fmt.Sprint("m", i), "reply "+fmt.Sprint(i)))
 	}
 
 	// A fresh open shows the newest page and offers the older ones.
-	live := d.rebuildTranscriptPaging(rows, true)
+	live := d.rebuildTranscriptPaging(entries, true)
 	d.transcript.earlier = d.loadEarlierPage
-	d.transcript.SetRows(live)
+	d.transcript.SetEntries(live)
 	d.transcript.setMore(d.paging.pagedAt > 0)
 	if len(live) != 40 || live[0].ID != "m60" || live[len(live)-1].ID != "m99" {
-		t.Fatalf("fresh live window = [%s..%s] (%d rows), want [m60..m99] (40)", live[0].ID, live[len(live)-1].ID, len(live))
+		t.Fatalf("fresh live window = [%s..%s] (%d entries), want [m60..m99] (40)", live[0].ID, live[len(live)-1].ID, len(live))
 	}
 	// Paging goes through the transcript's own load-earlier path: the
 	// pages prepend in front of the live window until history is spent.
 	d.transcript.loadEarlier()
-	if len(d.transcript.rows) != 80 || d.transcript.rows[0].ID != "m20" {
-		t.Fatalf("rows after the first page = %d from %q, want 80 from m20", len(d.transcript.rows), d.transcript.rows[0].ID)
+	if len(d.transcript.entries) != 80 || d.transcript.entries[0].ID != "m20" {
+		t.Fatalf("entries after the first page = %d from %q, want 80 from m20", len(d.transcript.entries), d.transcript.entries[0].ID)
 	}
 	d.transcript.loadEarlier()
-	if len(d.transcript.rows) != 100 || d.transcript.rows[0].ID != "m0" || d.transcript.more {
-		t.Fatalf("rows after the second page = %d from %q (more=%v), want 100 from m0 with no more", len(d.transcript.rows), d.transcript.rows[0].ID, d.transcript.more)
+	if len(d.transcript.entries) != 100 || d.transcript.entries[0].ID != "m0" || d.transcript.more {
+		t.Fatalf("entries after the second page = %d from %q (more=%v), want 100 from m0 with no more", len(d.transcript.entries), d.transcript.entries[0].ID, d.transcript.more)
 	}
 
 	// A rebuild with a new turn grows the live window; the composed list
 	// covers the whole projection without duplicates.
-	rows = append(rows, turnRow("m100", "newest"))
-	live = d.rebuildTranscriptPaging(rows, false)
-	d.transcript.SetRows(live)
+	entries = append(entries, replyEntry("m100", "newest"))
+	live = d.rebuildTranscriptPaging(entries, false)
+	d.transcript.SetEntries(live)
 	d.transcript.setMore(d.paging.pagedAt > 0)
 	if len(live) != 41 || live[0].ID != "m60" || live[len(live)-1].ID != "m100" {
-		t.Fatalf("rebuilt live window = [%s..%s] (%d rows), want [m60..m100] (41)", live[0].ID, live[len(live)-1].ID, len(live))
+		t.Fatalf("rebuilt live window = [%s..%s] (%d entries), want [m60..m100] (41)", live[0].ID, live[len(live)-1].ID, len(live))
 	}
-	if got := len(d.transcript.rows); got != 101 {
-		t.Fatalf("composed rows = %d, want 101", got)
+	if got := len(d.transcript.entries); got != 101 {
+		t.Fatalf("composed entries = %d, want 101", got)
 	}
 	seen := map[string]int{}
-	for _, row := range d.transcript.rows {
-		seen[row.ID]++
-		if seen[row.ID] > 1 {
-			t.Fatalf("row %q rendered twice", row.ID)
+	for _, entry := range d.transcript.entries {
+		seen[entry.ID]++
+		if seen[entry.ID] > 1 {
+			t.Fatalf("entry %q rendered twice", entry.ID)
 		}
 	}
 
-	// A front trim removes the oldest loaded rows; the walk pins the
-	// paging cursor at the oldest loaded row the projection still holds.
-	trimmed := rows[10:]
+	// A front trim removes the oldest loaded entries; the walk pins the
+	// paging cursor at the oldest loaded entry the projection still holds.
+	trimmed := entries[10:]
 	before := d.transcript
 	live = d.rebuildTranscriptPaging(trimmed, false)
-	d.transcript.SetRows(live)
+	d.transcript.SetEntries(live)
 	if len(live) != 41 || live[0].ID != "m60" {
-		t.Fatalf("trimmed live window = [%s..] (%d rows), want [m60..] (41)", live[0].ID, len(live))
+		t.Fatalf("trimmed live window = [%s..] (%d entries), want [m60..] (41)", live[0].ID, len(live))
 	}
 	if d.paging.pagedAt != 0 || d.paging.pagedFrom != "m10" {
 		t.Fatalf("paged cursor = %d from %q, want 0 from m10", d.paging.pagedAt, d.paging.pagedFrom)
 	}
-	if got := len(d.transcript.rows); got != 101 {
-		t.Fatalf("composed rows after the trim = %d, want 101 (the dropped rows stay visible)", got)
+	if got := len(d.transcript.entries); got != 101 {
+		t.Fatalf("composed entries after the trim = %d, want 101 (the dropped entries stay visible)", got)
 	}
 
 	// A history rewrite takes the live anchor away: the paging restarts
 	// from the newest page on a fresh transcript.
 	rewritten := trimmed[60:]
 	live = d.rebuildTranscriptPaging(rewritten, false)
-	d.transcript.SetRows(live)
+	d.transcript.SetEntries(live)
 	d.transcript.setMore(d.paging.pagedAt > 0)
 	if live[0].ID != "m70" || len(live) != 31 {
-		t.Fatalf("rewritten live window = [%s..] (%d rows), want the whole projection", live[0].ID, len(live))
+		t.Fatalf("rewritten live window = [%s..] (%d entries), want the whole projection", live[0].ID, len(live))
 	}
 	if d.transcript == before {
 		t.Errorf("the stale pages were not dropped with the rewrite")
@@ -1231,9 +1232,10 @@ func TestTranscriptPagingReanchorsAcrossRebuilds(t *testing.T) {
 	}
 }
 
-// The transcript renders an assistant message's reasoning and tool cards
-// in the product shell: the cards wear their one-line summary, and opening
-// one shows the input and the result.
+// The transcript renders an assistant message's reasoning and tool calls
+// in the product shell: a finished turn folds its work under the worked-for
+// header, and opening the history and its run shows the summary, the rows,
+// and their details.
 func TestShellRendersReasoningAndToolCards(t *testing.T) {
 	h := newDesktopHarnessWith(t, wireCardSync())
 	tt := h.tt
@@ -1241,25 +1243,49 @@ func TestShellRendersReasoningAndToolCards(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		tt.Frame()
-		if tt.HasText("read — Read tracked.txt — succeeded") {
+		if tt.HasText("Worked") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the tool card never showed: %q", tt.Texts())
+			t.Fatalf("the history header never showed: %q", tt.Texts())
 		}
 	}
-	if tt.HasText(`"path": "tracked.txt"`) {
-		t.Errorf("a closed card shows its input: %q", tt.Texts())
+	if tt.HasText("tracked.txt") {
+		t.Errorf("a folded history shows its work: %q", tt.Texts())
 	}
-	if err := tt.Click("read — Read tracked.txt — succeeded · 12ms"); err != nil {
-		t.Fatalf("the card is not clickable: %v", err)
+	if err := tt.Click("Worked for 1s"); err != nil {
+		t.Fatalf("the history header is not clickable: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText(`"path": "tracked.txt"`) || !tt.HasText("original") {
-		t.Errorf("the opened card does not show its input and result: %q", tt.Texts())
+	clickWhenVisible(t, tt, "Explored 1 item, Ran 1 command")
+	if !tt.HasText("Read tracked.txt") {
+		t.Fatalf("the read row is missing: %q", tt.Texts())
 	}
-	if !tt.HasText("shell — shell — failed") {
-		t.Errorf("the failed card is missing: %q", tt.Texts())
+	clickWhenVisible(t, tt, "Read tracked.txt")
+	tt.Frame()
+	if !tt.HasText("original") {
+		t.Errorf("the opened read row does not show its result: %q", tt.Texts())
+	}
+	clickWhenVisible(t, tt, "Ran false Failed")
+	tt.Frame()
+	if !tt.HasText("exited with code 1") {
+		t.Errorf("the opened failed row does not show its error: %q", tt.Texts())
+	}
+}
+
+// clickWhenVisible clicks a target once its disclosure animation gives it a
+// visible area.
+func clickWhenVisible(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if err := tt.Click(label); err == nil {
+			return
+		}
+		tt.Frame()
+		if time.Now().After(deadline) {
+			t.Fatalf("%q never became clickable", label)
+		}
 	}
 }
 
@@ -1609,12 +1635,12 @@ func TestShellThemesRender(t *testing.T) {
 	h := newDesktopHarness(t)
 	dark := ui.NewTesterWith(h.d.view, 1280, 820, ui.TesterOptions{Dark: true})
 	dark.Frame()
-	if !dark.HasText("Artemis") || !dark.HasText("Message the agent…") {
+	if !dark.HasText("Wire test") || !dark.HasText("Message the agent…") {
 		t.Errorf("the dark shell is missing its regions: %q", dark.Texts())
 	}
 	light := ui.NewTester(h.d.view, 1280, 820)
 	light.Frame()
-	if !light.HasText("Artemis") {
+	if !light.HasText("Wire test") {
 		t.Errorf("the light shell is missing its regions: %q", light.Texts())
 	}
 }

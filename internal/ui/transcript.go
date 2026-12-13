@@ -1,9 +1,11 @@
 package ui
 
 import (
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown"
+	"time"
 
+	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
@@ -14,31 +16,35 @@ const maxTranscriptRows = 500
 
 // transcript is the virtualized transcript: a keyed ui.List of turns with
 // stick-to-bottom, a jump-to-latest pill, anchored "load earlier" paging,
-// and streamed markdown for the reply still arriving. Rows are keyed by
-// stable IDs, so a prepend keeps the turn in view in view and an append
-// never moves the viewport the user scrolled to.
-//
-// Appends coalesce per frame: the caller applies text growth to the rows and
-// the frame shows it once; markdown.Stream renders the arriving reply.
+// the query map at the wide layout's left, and streamed markdown for the
+// reply still arriving. Entries are keyed by stable IDs, so a prepend keeps
+// the turn in view and an append never moves the viewport the user scrolled
+// to.
 type transcript struct {
 	list ui.ListState
-	// rows is the composed view: the pages loaded earlier, then the
+	// entries is the composed view: the pages loaded earlier, then the
 	// projection's live window.
-	rows   []TranscriptRow
-	loaded []TranscriptRow
-	live   []TranscriptRow
+	entries []clientui.TranscriptEntry
+	loaded  []clientui.TranscriptEntry
+	live    []clientui.TranscriptEntry
 
-	// earlier supplies the next page of older rows and whether more may
+	// earlier supplies the next page of older entries and whether more may
 	// remain. Nil disables paging.
-	earlier func() ([]TranscriptRow, bool)
+	earlier func() ([]clientui.TranscriptEntry, bool)
 	// more reports that earlier pages may exist.
 	more bool
 
-	// open keeps the collapsed rows' state across rebuilds: a reasoning
-	// block or tool card the user opened stays open while its key exists.
+	// open keeps the disclosures' state across rebuilds: a folded history,
+	// reasoning block, or tool card the user opened stays open while its key
+	// exists.
 	open map[string]*bool
 
-	md markdown.Options
+	// running remembers which turns ran in the previous frame, so a turn
+	// that just finished folds its work as the reference does.
+	running map[string]bool
+
+	// copied reports a row's transient copy confirmation.
+	copied func(string) bool
 }
 
 // newTranscript returns a transcript pinned to the bottom.
@@ -51,9 +57,9 @@ func newTranscript() *transcript {
 // setMore records whether earlier pages may exist.
 func (tr *transcript) setMore(more bool) { tr.more = more }
 
-// SetRows replaces the projection's live window, keeping the pages the
+// SetEntries replaces the projection's live window, keeping the pages the
 // user loaded earlier and the list's keyed place.
-func (tr *transcript) SetRows(live []TranscriptRow) {
+func (tr *transcript) SetEntries(live []clientui.TranscriptEntry) {
 	tr.live = live
 	tr.recompose()
 }
@@ -64,29 +70,54 @@ func (tr *transcript) Reset() {
 	tr.live = nil
 	tr.more = false
 	tr.open = nil
+	tr.running = nil
 	tr.recompose()
 }
 
-// openState returns a row's open flag, creating it on first use. The flag
-// lives in the transcript, so a rebuild keeps the state.
-func (tr *transcript) openState(key string) *bool {
+// openState returns a row's open flag, creating it with defaultOpen on
+// first use. The flag lives in the transcript, so a rebuild keeps the
+// state.
+func (tr *transcript) openState(key string, defaultOpen bool) *bool {
 	if tr.open == nil {
 		tr.open = map[string]*bool{}
 	}
 	if flag, ok := tr.open[key]; ok {
 		return flag
 	}
-	closed := false
-	tr.open[key] = &closed
-	return &closed
+	flag := defaultOpen
+	tr.open[key] = &flag
+	return &flag
+}
+
+// syncHistoryFolding folds a turn's work when it stops running, unless the
+// user opened it while the turn was still working. This mirrors the
+// reference's auto-collapse at the end of a turn.
+func (tr *transcript) syncHistoryFolding(entries []clientui.TranscriptEntry) {
+	if tr.running == nil {
+		tr.running = map[string]bool{}
+	}
+	for _, entry := range entries {
+		if entry.Turn == nil {
+			continue
+		}
+		turn := entry.Turn
+		was := tr.running[turn.ID]
+		tr.running[turn.ID] = turn.Running
+		if !was || turn.Running || turn.Failed || turn.Interrupted || turn.Text == nil {
+			continue
+		}
+		if flag, ok := tr.open["history:"+turn.ID]; ok && *flag {
+			*flag = false
+		}
+	}
 }
 
 // recompose lays the loaded pages in front of the live window.
 func (tr *transcript) recompose() {
-	rows := make([]TranscriptRow, 0, len(tr.loaded)+len(tr.live))
-	rows = append(rows, tr.loaded...)
-	rows = append(rows, tr.live...)
-	tr.rows = rows
+	entries := make([]clientui.TranscriptEntry, 0, len(tr.loaded)+len(tr.live))
+	entries = append(entries, tr.loaded...)
+	entries = append(entries, tr.live...)
+	tr.entries = entries
 }
 
 // AtEnd reports whether the transcript shows the newest turn.
@@ -96,8 +127,8 @@ func (tr *transcript) AtEnd() bool { return tr.list.AtEnd() }
 // following it.
 func (tr *transcript) JumpToEnd() { tr.list.ScrollToEnd() }
 
-// loadEarlier prepends one page of older rows, anchored by the list's keys,
-// until the loaded window's bound.
+// loadEarlier prepends one page of older entries, anchored by the list's
+// keys, until the loaded window's bound.
 func (tr *transcript) loadEarlier() {
 	if tr.earlier == nil || !tr.more {
 		return
@@ -107,7 +138,7 @@ func (tr *transcript) loadEarlier() {
 		tr.more = false
 		return
 	}
-	room := maxTranscriptRows - len(tr.rows)
+	room := maxTranscriptRows - len(tr.entries)
 	if room <= 0 {
 		tr.more = false
 		return
@@ -120,24 +151,8 @@ func (tr *transcript) loadEarlier() {
 	tr.recompose()
 }
 
-// rowsInView copies the IDs of the rows the list currently shows.
-func (tr *transcript) rowsInView() []string {
-	first, last := tr.list.Visible()
-	if first < 0 || last < first {
-		return nil
-	}
-	if last >= len(tr.rows) {
-		last = len(tr.rows) - 1
-	}
-	ids := make([]string, 0, last-first+1)
-	for i := first; i <= last; i++ {
-		ids = append(ids, tr.rows[i].ID)
-	}
-	return ids
-}
-
-// containsRow reports whether ids holds id, and where.
-func containsRow(ids []string, id string) (int, bool) {
+// containsEntry reports whether ids holds id, and where.
+func containsEntry(ids []string, id string) (int, bool) {
 	for i, candidate := range ids {
 		if candidate == id {
 			return i, true
@@ -146,128 +161,147 @@ func containsRow(ids []string, id string) (int, bool) {
 	return -1, false
 }
 
-// view builds the transcript into c.
-func (tr *transcript) view(c *ui.Context) {
-	t := c.Theme()
+// view builds the transcript into c at the content column's measured width.
+// The wide layout caps the reading column at the reference's 1152 and adds
+// the query map once the column can hold it.
+func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, string, string)) {
+	wide := width >= clientui.TranscriptWideMin
+	inset := clientui.TranscriptInset
+	if wide {
+		inset = clientui.TranscriptWideInset
+	}
+	turns := transcriptTurns(tr.entries)
+	rail := wide && len(turns) >= 2
+	opts := tr.options(c, copy)
 	ui.Column(c).Grow(1).Fill().Children(func() {
 		if tr.more && tr.earlier != nil {
-			ui.Row(c).Justify(ui.Center).Padding(4, 8).Children(func() {
+			ui.Row(c).Justify(ui.Center).Padding(clientui.Space4, clientui.Space8).Children(func() {
 				if ui.Button(c, msg(c, "transcript.loadEarlier", nil)).Clicked() {
 					tr.loadEarlier()
 				}
 			})
 		}
-		tr.list.Key = func(i int) any { return tr.rows[i].ID }
-		ui.List(c, &tr.list, len(tr.rows), func(i int) {
-			// The reading column is bounded and centered: the window's extra
-			// width belongs to the side panels, never to the prose.
-			ui.Column(c).MaxWidth(820).AlignSelf(ui.Center).FillWidth().Children(func() {
-				tr.row(c, tr.rows[i])
-			})
-		}).Grow(1).Gap(20).Padding(16, 24).Children(func() {
-			if len(tr.rows) == 0 {
-				ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, msg(c, "transcript.empty.title", nil)).Bold()
-					ui.Text(c, msg(c, "transcript.empty.hint", nil)).TextColor(t.TextMuted).FontSize(12)
-				})
+		content := ui.Row(c).Grow(1).FillWidth().MaxWidth(clientui.TranscriptMaxWidth).
+			AlignSelf(ui.Center)
+		content.Children(func() {
+			if rail {
+				active := tr.activeTurn(turns)
+				clientui.TranscriptNavigator(c, turns, active, func(index int) {
+					tr.jumpToTurn(index)
+				}, opts)
 			}
-		})
-		if !tr.list.AtEnd() {
-			ui.Row(c).Justify(ui.Center).Padding(2, 0).Children(func() {
-				if ui.Button(c, msg(c, "transcript.jumpLatest", nil)).Clicked() {
-					tr.list.ScrollToEnd()
-				}
-			})
-		}
-	})
-}
-
-// toolBlock is one section of an opened tool card: a caption with a copy
-// action and a bounded, scrollable body. The bound keeps a 2000-line result
-// from owning the window; the scroll keeps all of it reachable.
-func (tr *transcript) toolBlock(c *ui.Context, title, copyLabel, body string, height float32, t *ui.Theme) {
-	ui.Row(c).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title).TextColor(t.TextMuted).FontSize(11)
-		ui.Spacer(c)
-		if ui.Button(c, msg(c, "transcript.copy", nil)).Label(copyLabel).Clicked() {
-			c.WriteClipboard(body)
-		}
-	})
-	ui.Scroll(c).MaxHeight(height).Padding(8, 12).Background(t.Background).Radius(6).Children(func() {
-		ui.Text(c, body).Font("monospace").FontSize(12).Selectable()
-	})
-}
-
-// row builds one turn's chrome.
-func (tr *transcript) row(c *ui.Context, r TranscriptRow) {
-	t := c.Theme()
-	switch r.Kind {
-	case TranscriptUser:
-		ui.Row(c).Children(func() {
-			ui.Spacer(c)
-			ui.Column(c).MaxWidth(640).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
-					ui.Text(c, msg(c, "transcript.you", nil)).TextColor(t.TextMuted).FontSize(11)
+			ui.Column(c).Grow(1).FillHeight().Children(func() {
+				tr.list.Key = func(i int) any { return tr.entries[i].ID }
+				ui.List(c, &tr.list, len(tr.entries), func(i int) {
+					entry := tr.entries[i]
+					if entry.Turn != nil {
+						clientui.TranscriptTurnView(c, entry.Turn, opts)
+					} else if entry.Notice != nil {
+						clientui.TranscriptNoticeView(c, entry.Notice, opts)
+					}
+				}).Grow(1).Padding(0, inset).Children(func() {
+					if len(tr.entries) == 0 {
+						clientui.TranscriptEmptyView(c)
+					}
 				})
-				ui.Text(c, r.Text).Selectable().Padding(8, 12).Radius(8).
-					Background(t.Surface).MaxWidth(640)
-			})
-		})
-	case TranscriptAssistant:
-		ui.Column(c).MaxWidth(800).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icons.Bot)
-				ui.Text(c, r.Label).TextColor(t.TextMuted).FontSize(11)
-				if r.Streaming {
-					ui.Text(c, msg(c, "transcript.working", nil)).TextColor(t.Accent).FontSize(11)
+				if !tr.list.AtEnd() {
+					// The reference floats its scroll-to-latest control over
+					// the transcript's bottom edge. It is an opaque input
+					// surface, not a translucent hover layer: a 3-5% layer
+					// over the page reads as no background at all.
+					jump := ui.Row(c).Absolute().Bottom(clientui.Space16).FillWidth().
+						Justify(ui.Center)
+					jump.Children(func() {
+						shadow := ui.RGBA(0, 0, 0, 0.12)
+						if c.Theme().Dark {
+							shadow = ui.RGBA(0, 0, 0, 0.45)
+						}
+						button := ui.ButtonBase(c.Key("jump-latest")).
+							Width(clientui.ControlHeight).Height(clientui.ControlHeight).
+							Radius(clientui.ControlHeight/2).Center().
+							BorderWidth(1).BorderColor(c.Theme().Border).
+							Shadow(0, 6, 16, 0, shadow).
+							Label(msg(c, "transcript.jumpLatest", nil)).
+							Tooltip(msg(c, "transcript.jumpLatest", nil))
+						background := clientui.InputSurface(c.Theme())
+						if button.Hovered() {
+							background = clientui.InputSurfaceHover(c.Theme())
+						}
+						button.Background(button.AnimateColor("jump-latest-bg", background,
+							ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}))
+						button.Children(func() {
+							ui.Icon(c, icons.ArrowDown).FontSize(16).TextColor(c.Theme().Text)
+						})
+						if button.Clicked() {
+							tr.list.ScrollToEnd()
+						}
+					})
 				}
 			})
-			if r.Streaming {
-				markdown.Stream(c, r.Text, &tr.md)
+		})
+	})
+}
+
+// options is the shared transcript's per-frame state.
+func (tr *transcript) options(c *ui.Context, copy func(*ui.Context, string, string)) clientui.TranscriptOptions {
+	md := clientui.TranscriptMarkdown(c)
+	return clientui.TranscriptOptions{
+		Density:  clientui.DensityCompact,
+		Markdown: &md,
+		Now:      time.Now(),
+		Open:     tr.openState,
+		Copied: func(id string) bool {
+			return tr.copied != nil && tr.copied(id)
+		},
+		OnCopy: func(id, text string) {
+			if copy != nil {
+				copy(c, id, text)
 			} else {
-				markdown.View(c, r.Text, &tr.md)
+				c.WriteClipboard(text)
 			}
-		})
-	case TranscriptReasoning:
-		ui.Column(c).MaxWidth(800).Children(func() {
-			ui.Collapsible(c, msg(c, "transcript.reasoning", nil), tr.openState("rsn:"+r.ID), func() {
-				if r.Text != "" {
-					markdown.View(c, r.Text, &tr.md)
-				}
-			})
-		})
-	case TranscriptToolCard:
-		card := r.Card
-		if card == nil {
+		},
+	}
+}
+
+// transcriptTurns lists the entries' turns for the query map.
+func transcriptTurns(entries []clientui.TranscriptEntry) []*clientui.TranscriptTurn {
+	turns := make([]*clientui.TranscriptTurn, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Turn != nil {
+			turns = append(turns, entry.Turn)
+		}
+	}
+	return turns
+}
+
+// activeTurn finds the turn the viewport starts on, for the query map's
+// selected mark.
+func (tr *transcript) activeTurn(turns []*clientui.TranscriptTurn) int {
+	first, _ := tr.list.Visible()
+	if first < 0 || first >= len(tr.entries) {
+		return -1
+	}
+	// Walk back to the turn that owns the first visible entry.
+	active := -1
+	for i := 0; i <= first && i < len(tr.entries); i++ {
+		if tr.entries[i].Turn != nil {
+			active++
+		}
+	}
+	return active
+}
+
+// jumpToTurn scrolls the list to the index'th turn.
+func (tr *transcript) jumpToTurn(index int) {
+	turns := 0
+	for i, entry := range tr.entries {
+		if entry.Turn == nil {
+			continue
+		}
+		if turns == index {
+			tr.list.ScrollTo(i, ui.Start)
 			return
 		}
-		ui.Column(c).MaxWidth(800).Children(func() {
-			ui.Collapsible(c, card.Headline(c), tr.openState("card:"+r.ID), func() {
-				ui.Column(c).Gap(8).Padding(0, 4).Children(func() {
-					if card.Error != "" {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Icon(c, icons.Close).FontSize(12).TextColor(t.Danger)
-							ui.Text(c, card.Error).TextColor(t.Danger)
-						})
-					}
-					if card.Input != "" {
-						tr.toolBlock(c, msg(c, "transcript.input", nil),
-							msg(c, "transcript.copyInput", nil), card.Input, 240, t)
-					}
-					if card.Output != "" {
-						tr.toolBlock(c, msg(c, "transcript.output", nil),
-							msg(c, "transcript.copyOutput", nil), card.Output, 320, t)
-					}
-				})
-			})
-		})
-	default:
-		text := r.Text
-		if r.Key != "" {
-			text = msg(c, r.Key, nil)
-		}
-		ui.Row(c).Justify(ui.Center).Children(func() {
-			ui.Text(c, text).TextColor(t.TextMuted).FontSize(12)
-		})
+		turns++
 	}
 }

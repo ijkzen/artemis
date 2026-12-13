@@ -28,7 +28,7 @@ func (m *Mobile) sessionPageView(c *ui.Context) {
 	ui.Column(c.Key("session-page")).Fill().Background(t.Background).Children(func() {
 		m.sessionHeader(c)
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-			ui.Column(c).Padding(12, 16).Gap(12).FillWidth().Children(func() {
+			ui.Column(c).Padding(0, clientui.Space16).FillWidth().Children(func() {
 				if _, proj, ok := m.activeSession(); ok && proj.Stale {
 					// A projection the core marked stale is not rendered as a
 					// trusted transcript; the shell says so instead.

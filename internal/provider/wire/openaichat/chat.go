@@ -27,8 +27,15 @@ type Config struct {
 	// StreamUsage controls stream_options.include_usage. Nil sends it.
 	StreamUsage *bool
 	// ReasoningField is the compatibility field a reasoning-compatible server
-	// uses. Empty disables Chat reasoning replay, as for official OpenAI.
+	// uses for replay. Empty disables Chat reasoning replay, as for official
+	// OpenAI.
 	ReasoningField string
+	// ReasoningCaptureField is the field a compatible server streams
+	// reasoning in, read for display and replay data. Empty reads none;
+	// "auto" reads whichever of the common fields the server sends. Replay
+	// stays governed by ReasoningField, so a server that rejects its own
+	// reasoning echo can still stream the thought.
+	ReasoningCaptureField string
 }
 
 // Adapter implements provider.Provider for the Chat protocol.
@@ -44,6 +51,11 @@ func New(config Config) (*Adapter, error) {
 	}
 	if config.Wire.AuthPrefix == "" {
 		config.Wire.AuthPrefix = "Bearer "
+	}
+	if config.ReasoningCaptureField == "" {
+		// Most compatible servers stream the thought in one of the three
+		// common fields; capture all of them unless a caller asks for none.
+		config.ReasoningCaptureField = "auto"
 	}
 	client, err := wire.New(config.Wire)
 	if err != nil {

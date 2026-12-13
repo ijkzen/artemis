@@ -46,7 +46,7 @@ func TestSessionFailureBannerExplainsAFailedExecution(t *testing.T) {
 	// failureBanner, and the visual check covers the page it lands on.
 	// A configuration gap points at settings; raw provider details are not
 	// the next step.
-	if tt.HasText("Show details") || tt.HasText("Copy") {
+	if tt.HasText("Show details") {
 		t.Errorf("a configuration gap offered raw details: %q", tt.Texts())
 	}
 

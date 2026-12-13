@@ -167,9 +167,16 @@ type Desktop struct {
 	terminalTabChoiceSeen int
 
 	// paging is the shell's side of the transcript's load-earlier paging,
-	// in rows of the open session's projection. The view builds and the
+	// in entries of the open session's projection. The view builds and the
 	// pages load on the UI thread alone.
 	paging transcriptPaging
+	// contentWidth is the content column's width measured the frame before,
+	// for the transcript's wide layout and its query map.
+	contentWidth float32
+	// transcriptCopied names the transcript rows whose copy just succeeded,
+	// with the sequence that clears the confirmation.
+	transcriptCopied  map[string]bool
+	transcriptCopySeq uint64
 
 	// The failure banner above the composer: the dismissals this shell
 	// remembers, the failure currently rendered, the open details dialog,

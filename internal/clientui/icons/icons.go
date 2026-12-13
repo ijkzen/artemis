@@ -111,6 +111,12 @@ var (
 	Trash = mustIcon("trash-2.svg")
 	// Layers marks reasoning levels.
 	Layers = mustIcon("layers.svg")
+	// Archive marks a compacted conversation.
+	Archive = mustIcon("archive.svg")
+	// Copy copies a row's text.
+	Copy = mustIcon("copy.svg")
+	// Sparkles marks a loaded skill.
+	Sparkles = mustIcon("sparkles.svg")
 )
 
 // mustIcon parses one embedded Lucide file; a broken icon is a build bug.

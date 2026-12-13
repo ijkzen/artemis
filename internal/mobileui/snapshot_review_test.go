@@ -146,6 +146,74 @@ func TestSnapshotSurfacesReview(t *testing.T) {
 	writeMobileSnapshot(t, dir, "mobile-workspace-editor-320-light.png", editor.tt)
 }
 
+// TestSnapshotTranscriptReview writes the phone's transcript rows: the
+// prompt bubble with its visible copy action, the folded history, the tool
+// run, and an unfolded diff.
+func TestSnapshotTranscriptReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	h := newMobileHarnessSync(t, wireMobileTranscriptReview(), "")
+	h.tt.SetSize(320, 844)
+	settle := func() {
+		for range 12 {
+			h.tt.Advance(20 * time.Millisecond)
+			h.tt.Frame()
+		}
+	}
+	settle()
+	if !h.tt.HasText("Worked for 1m") {
+		t.Fatalf("the mobile transcript fixture never rendered: %q", h.tt.Texts())
+	}
+	writeMobileSnapshot(t, dir, "mobile-transcript-320-light.png", h.tt)
+
+	// Open the history, its run, and the edit's diff: the touch layout
+	// shows the same rows without hover.
+	if err := h.tt.Click("Worked for 1m"); err != nil {
+		t.Fatalf("open the history: %v", err)
+	}
+	settle()
+	if err := h.tt.Click("Explored 1 item, Ran 1 command, Changed 1 file"); err != nil {
+		t.Fatalf("open the grouped work: %v", err)
+	}
+	settle()
+	if err := h.tt.Click("Edited internal/clientkit/connection.go"); err != nil {
+		t.Fatalf("open the edit diff: %v", err)
+	}
+	settle()
+	writeMobileSnapshot(t, dir, "mobile-transcript-expanded-320-light.png", h.tt)
+}
+
+// wireMobileTranscriptReview is one finished turn with reasoning, a read, a
+// shell run, and an edit, stamped near now for a believable duration.
+func wireMobileTranscriptReview() string {
+	now := time.Now().UnixMilli()
+	return fmt.Sprintf(`{
+	  "session": {"id":"%s","workspaceID":"%s","directory":"/repo",
+	    "title":"Wire test","status":"idle","agentID":"build","model":"openai/gpt-test","depth":0,"created":%d,"updated":%d},
+	  "watermark": 100,
+	  "messages": [
+	    {"id":"msg_mobile_u1","role":"user","text":"Fix the relay reconnect backoff and explain the change.","status":"complete","created":%d},
+	    {"id":"msg_mobile_a1","role":"assistant","status":"complete","created":%d,
+	     "text":"The reconnect loop now backs off exponentially and resets after a successful frame, so a flapping relay no longer puts every tab in the same retry burst.",
+	     "reasoning":[{"text":"The test fails because the client reuses the first delay after every failed attempt; the fix belongs in the connection loop."}],
+	     "toolCalls":[
+	       {"toolCallID":"call_mobile_read","tool":"read","input":{"path":"internal/clientkit/connection.go"},"status":"success",
+	        "content":[{"type":"text","text":"Read file internal/clientkit/connection.go, lines 1120-1122\n1120: func (c *Connection) backoff() time.Duration {\n1121: \treturn c.delay\n1122: }"}],"durationMs":12},
+	       {"toolCallID":"call_mobile_shell","tool":"shell","input":{"command":"go test ./internal/clientkit/ -run TestReconnect"},"status":"success",
+	        "content":[{"type":"text","text":"ok  github.com/ijkzen/artemis/internal/clientkit  1.204s"}],"durationMs":2400},
+	       {"toolCallID":"call_mobile_edit","tool":"edit","input":{"path":"internal/clientkit/connection.go","oldString":"func (c *Connection) backoff() time.Duration {\n\treturn c.delay\n}","newString":"func (c *Connection) backoff() time.Duration {\n\tc.delay = min(c.delay*2, maxReconnectDelay)\n\treturn c.delay\n}"},"status":"success",
+	        "content":[{"type":"text","text":"Edited internal/clientkit/connection.go (1 replacement)"}],"durationMs":30}
+	     ]}
+	  ],
+	  "inbox": [],
+	  "questions": [],
+	  "todos": [],
+	  "compactions": []
+	}`, wireSession, wireWorkspace, now-120000, now-30000, now-90000, now-30000)
+}
+
 // waitMobileText frames until the text shows, bounded so a broken fixture
 // fails instead of hanging the review run.
 func waitMobileText(t *testing.T, tt *ui.Tester, text string) {

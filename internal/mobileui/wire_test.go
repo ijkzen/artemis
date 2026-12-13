@@ -411,7 +411,7 @@ func awaitSession(t *testing.T, server *clientcore.ServerCore) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if proj, ok := server.Session(wireSession); ok && len(proj.Messages) == 3 {
+		if proj, ok := server.Session(wireSession); ok && len(proj.Messages) > 0 {
 			return
 		}
 		if time.Now().After(deadline) {

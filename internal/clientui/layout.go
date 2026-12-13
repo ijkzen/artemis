@@ -20,6 +20,7 @@ const (
 	Space32 float32 = 32
 	Space40 float32 = 40
 	Space48 float32 = 48
+	Space56 float32 = 56
 	Space64 float32 = 64
 )
 
@@ -77,6 +78,70 @@ const (
 	// ProviderFeedbackHeight is the minimum height of the provider detail's
 	// floating save feedback, 44 DIP as the reference's min-h-11 bar.
 	ProviderFeedbackHeight float32 = 44
+)
+
+// Transcript metrics, measured from ZCode's conversation timeline and row
+// components: the reading column is the reference's max-w-6xl (1152), turns
+// sit 20 apart, the user bubble caps at max-w-xl (576) with a 12-DIP radius
+// and a 2-DIP top-right corner, and the work history folds under a header
+// whose panel body keeps 4-DIP rows.
+const (
+	// TranscriptMaxWidth is the conversation column's cap (ZCode max-w-6xl).
+	TranscriptMaxWidth float32 = 1152
+	// TranscriptInset is the message column's horizontal padding below the
+	// wide breakpoint (ZCode px-4).
+	TranscriptInset float32 = Space16
+	// TranscriptWideInset is the horizontal padding at the wide breakpoint
+	// (ZCode px-6 at md).
+	TranscriptWideInset float32 = Space24
+	// TranscriptWideMin is the width from which the wide inset and the query
+	// rail apply (ZCode names the rail breakpoint at 800).
+	TranscriptWideMin float32 = 800
+	// TranscriptTurnGap separates a turn's flow items (ZCode gap-5).
+	TranscriptTurnGap float32 = Space20
+	// TranscriptTurnTopGap is a turn's breathing room above its prompt
+	// (ZCode pt-14), and TranscriptTurnBottomGap the room below the turn
+	// (ZCode pb-5).
+	TranscriptTurnTopGap    float32 = Space56
+	TranscriptTurnBottomGap float32 = Space20
+	// TranscriptBottomGap is the list's bottom padding (ZCode pb-5).
+	TranscriptBottomGap float32 = Space20
+	// TranscriptWorkGap separates folded work items: ZCode's gap-1 (4) plus
+	// its 12-DIP inter-item padding, which a gap-1-only reading missed.
+	TranscriptWorkGap float32 = Space16
+	// TranscriptRailWidth is the query map's column (ZCode w-12).
+	TranscriptRailWidth float32 = Space48
+	// TranscriptRailItemHeight is one query mark's hit row (ZCode h-2.5).
+	TranscriptRailItemHeight float32 = 10
+	// TranscriptRailBarHeight is the mark itself (ZCode h-0.5).
+	TranscriptRailBarHeight float32 = 2
+	// TranscriptRailBarWidth is the mark's width (ZCode w-6).
+	TranscriptRailBarWidth float32 = Space24
+
+	// UserBubbleMaxWidth is the prompt bubble's cap (ZCode max-w-xl).
+	UserBubbleMaxWidth float32 = 576
+	// UserBubbleRadius is the bubble's corner; the top-right one is the
+	// reference's rounded-tr-xs, 2.
+	UserBubbleRadius   float32 = 12
+	UserBubbleCorner   float32 = 2
+	UserBubbleInsetY   float32 = Space12
+	UserBubbleInsetX   float32 = Space16
+	UserBubbleGap      float32 = Space8
+	UserBubbleCollapse float32 = 120
+
+	// ReasoningIndent is the left rail's offset and rule inset (ZCode ml-2
+	// + border-l + pl-3.5).
+	ReasoningIndent float32 = Space8
+	ReasoningRule   float32 = 14
+	// ReasoningMaxHeight bounds the unfolded thought (ZCode max-h-60).
+	ReasoningMaxHeight float32 = 240
+	// ToolDetailMaxHeight bounds a tool result's scroll box (DESIGN TR-03:
+	// 320).
+	ToolDetailMaxHeight float32 = 320
+	// ToolGroupMaxHeight bounds a folded work group's body.
+	ToolGroupMaxHeight float32 = 480
+	// ToolDetailRadius is the expanded detail card's corner (rounded-xl).
+	ToolDetailRadius float32 = 12
 )
 
 // SettingsField renders a label above its control, four DIPs apart, as

@@ -1,0 +1,842 @@
+package clientui
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
+)
+
+// The transcript model follows ZCode's conversation: a turn starts at the
+// user's prompt, the assistant's work (reasoning and tool calls) folds into
+// one history block, and only the turn's last assistant text stays outside
+// it. Both shells share this model so the two clients cannot drift.
+
+// TranscriptKind is the chrome a transcript row wears.
+type TranscriptKind uint8
+
+const (
+	// TranscriptUser is the user's own prompt.
+	TranscriptUser TranscriptKind = iota
+	// TranscriptAssistant is the assistant's markdown reply.
+	TranscriptAssistant
+	// TranscriptReasoning is the assistant's recorded reasoning: one line
+	// that unfolds the whole thought.
+	TranscriptReasoning
+	// TranscriptTool is one tool call: one summary line that unfolds the
+	// call's detail.
+	TranscriptTool
+)
+
+// TranscriptAttachment is one file a user message carried.
+type TranscriptAttachment struct {
+	ID   string
+	Name string
+	Mime string
+}
+
+// TranscriptRow is one message or work item inside a turn.
+type TranscriptRow struct {
+	// ID is the row's stable key: a message ID, a reasoning part or tool
+	// call key, so a rebuild keeps the list's place while text streams.
+	ID string
+	// Kind picks the row's chrome.
+	Kind TranscriptKind
+	// Text is the prompt, reply, or reasoning body; markdown for an
+	// assistant or reasoning row.
+	Text string
+	// Streaming marks a row whose text still arrives.
+	Streaming bool
+	// Created is the message's Unix-millisecond timestamp, when it has one.
+	Created int64
+	// Attachments are the files a user message carried, in part order.
+	Attachments []TranscriptAttachment
+	// Card is the tool call's data when Kind is TranscriptTool.
+	Card *ToolCard
+}
+
+// ToolFamily groups tool calls by the verb the summary speaks and by the
+// statistics a folded run counts.
+type ToolFamily uint8
+
+const (
+	// ToolOther is any tool without a renderer of its own.
+	ToolOther ToolFamily = iota
+	// ToolShell runs a command.
+	ToolShell
+	// ToolRead reads a file or directory.
+	ToolRead
+	// ToolWrite creates or replaces a file.
+	ToolWrite
+	// ToolEdit changes part of a file.
+	ToolEdit
+	// ToolSearch searches documentation.
+	ToolSearch
+	// ToolTodo updates the session's todo list.
+	ToolTodo
+	// ToolQuestion asks the user.
+	ToolQuestion
+	// ToolSkill loads a skill.
+	ToolSkill
+	// ToolSubagent delegates work to a child session.
+	ToolSubagent
+)
+
+// ToolCard is one tool call: the one-line summary the transcript shows and
+// the detail it unfolds.
+type ToolCard struct {
+	// Family picks the summary verb, icon, and detail renderer.
+	Family ToolFamily
+	// Tool is the call's tool name as the protocol carries it.
+	Tool string
+	// Title is the call's short display title, when the protocol carried
+	// one.
+	Title string
+	// Status is the call's state: running, success, or failed.
+	Status string
+	// Error is the failure's message when the call failed.
+	Error string
+	// DurationMS is the call's wall-clock duration, when recorded.
+	DurationMS int64
+
+	// Input is the call's input as pretty JSON, kept for the fallback
+	// detail and copying.
+	Input string
+	// Output is the result's text, attachments named where they sat.
+	Output string
+
+	// Command is a shell call's command.
+	Command string
+	// Path is a file tool's target.
+	Path string
+	// LineStart and LineEnd are a read call's page, zero when unknown.
+	LineStart, LineEnd int
+	// Query is a search call's query.
+	Query string
+	// Name is a skill or subagent name.
+	Name string
+	// Prompt is a subagent prompt.
+	Prompt string
+	// Content is a write call's new file body.
+	Content string
+	// OldString and NewString are an edit call's replacement.
+	OldString, NewString string
+	// DiffAdded and DiffRemoved count the lines a change adds and removes.
+	DiffAdded, DiffRemoved int
+	// TodoDone and TodoTotal count the todo list's states.
+	TodoDone, TodoTotal int
+	// TodoLines are a todo call's items in order.
+	TodoLines []TodoLine
+	// Question is the first question an ask carries.
+	Question string
+	// QuestionOptions are the first question's options.
+	QuestionOptions []string
+}
+
+// TodoLine is one item of a todo list update.
+type TodoLine struct {
+	// Content is the item's text.
+	Content string
+	// Status is the item's state: pending, in_progress, completed, or
+	// cancelled.
+	Status string
+}
+
+// Running reports that the call has no terminal fact yet.
+func (c *ToolCard) Running() bool { return c.Status == "running" }
+
+// TranscriptTurn is one user prompt and everything the assistant did for it.
+type TranscriptTurn struct {
+	// ID is the turn's stable key: the prompt's message ID.
+	ID string
+	// User is the prompt, nil for assistant-only history.
+	User *TranscriptRow
+	// Work is the reasoning, tool calls, and earlier assistant text, in
+	// part order.
+	Work []TranscriptRow
+	// Text is the turn's last assistant text, the part that stays outside
+	// the folded history; nil while the turn has none.
+	Text *TranscriptRow
+	// Running reports that the turn's execution is still open.
+	Running bool
+	// Failed reports that the execution failed.
+	Failed bool
+	// Interrupted reports that the execution was stopped without failing.
+	Interrupted bool
+	// DurationMS is the turn's wall-clock duration, zero when unknown.
+	DurationMS int64
+	// UserPreview and AssistantPreview summarize the turn for the query
+	// map, whitespace collapsed.
+	UserPreview      string
+	AssistantPreview string
+}
+
+// TranscriptNotice is a system marker between turns: compaction, revert.
+type TranscriptNotice struct {
+	// ID is the marker's stable key.
+	ID string
+	// Key names the marker's text in the catalog.
+	Key string
+	// Fallback is the text shown when Key is empty.
+	Fallback string
+	// Label names the marker's kind, as the navigator and tests read it.
+	Label string
+}
+
+// TranscriptEntry is one row of the transcript: a turn or a notice.
+type TranscriptEntry struct {
+	// ID is the entry's stable key.
+	ID string
+	// Turn is set for a conversation turn.
+	Turn *TranscriptTurn
+	// Notice is set for a system marker.
+	Notice *TranscriptNotice
+}
+
+// BuildTranscript turns one projection into transcript entries, oldest
+// first. A turn starts at a user prompt; an assistant message that opens
+// the session (a subagent result or a background notice) forms a turn of
+// its own. Compaction markers sit where the summary replaced the
+// conversation — after the turn that holds their anchor, before the first
+// kept turn when the anchor is not held, or in front of everything when
+// the whole boundary is out of the window. A staged revert names itself at
+// the end.
+func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
+	if proj == nil {
+		return nil
+	}
+	entries := make([]TranscriptEntry, 0, len(proj.Messages)/2+len(proj.Compactions)+2)
+	byMessage := map[string]int{} // message ID -> turn index
+	var current *TranscriptTurn
+	for _, message := range proj.Messages {
+		id := string(message.ID)
+		role := string(message.Role)
+		if role == "user" {
+			current = &TranscriptTurn{ID: id}
+			entries = append(entries, TranscriptEntry{ID: id, Turn: current})
+			byMessage[id] = len(entries) - 1
+			current.User = &TranscriptRow{
+				ID:          id,
+				Kind:        TranscriptUser,
+				Text:        message.Text,
+				Created:     message.Created,
+				Attachments: transcriptAttachments(message.Attachments),
+			}
+			current.UserPreview = previewText(message.Text)
+			continue
+		}
+		if role != "assistant" {
+			continue
+		}
+		if current == nil || (current.User == nil && (current.Text != nil || len(current.Work) > 0)) {
+			// An assistant message that opens the session (a subagent result
+			// or a background notice) is a turn of its own; only a prompt
+			// gathers following assistant messages into one turn.
+			current = &TranscriptTurn{ID: id}
+			entries = append(entries, TranscriptEntry{ID: id, Turn: current})
+		}
+		byMessage[id] = len(entries) - 1
+		text := message.Text
+		streaming := string(message.Status) == "streaming"
+		if proj.Streaming != nil && proj.Streaming.MessageID == message.ID {
+			text = proj.Streaming.Text
+		}
+		if proj.Streaming != nil && proj.Streaming.MessageID == message.ID {
+			if live := proj.Streaming.Reasoning.Or(""); strings.TrimSpace(live) != "" {
+				// Reasoning arrives through the live stream before the
+				// completed message carries its recorded artifacts.
+				current.Work = append(current.Work, TranscriptRow{
+					ID:      id + ":rsn:live",
+					Kind:    TranscriptReasoning,
+					Text:    live,
+					Created: message.Created,
+				})
+			}
+		}
+		for i, part := range message.Reasoning {
+			if strings.TrimSpace(part.Text) == "" {
+				continue
+			}
+			current.Work = append(current.Work, TranscriptRow{
+				ID:      id + ":rsn:" + strconv.Itoa(i),
+				Kind:    TranscriptReasoning,
+				Text:    part.Text,
+				Created: message.Created,
+			})
+		}
+		if streaming || text != "" {
+			// Text arrives before the step's tool calls in the wire stream;
+			// keeping it here puts prose between calls where it was written.
+			current.Work = append(current.Work, TranscriptRow{
+				ID:          id,
+				Kind:        TranscriptAssistant,
+				Text:        text,
+				Streaming:   streaming,
+				Created:     message.Created,
+				Attachments: transcriptAttachments(message.Attachments),
+			})
+			current.AssistantPreview = previewText(text)
+		}
+		if streaming {
+			current.Running = true
+		}
+		for _, call := range message.ToolCalls {
+			current.Work = append(current.Work, TranscriptRow{
+				ID:      id + ":tool:" + call.ToolCallID,
+				Kind:    TranscriptTool,
+				Created: message.Created,
+				Card:    buildToolCard(call),
+			})
+		}
+	}
+
+	// The turn's latest assistant text stays outside the folded work; earlier
+	// texts keep the position their message had, so prose written between
+	// tool calls is not pushed to the end.
+	for _, entry := range entries {
+		turn := entry.Turn
+		if turn == nil {
+			continue
+		}
+		for i := len(turn.Work) - 1; i >= 0; i-- {
+			if turn.Work[i].Kind != TranscriptAssistant {
+				continue
+			}
+			row := turn.Work[i]
+			turn.Work = append(turn.Work[:i], turn.Work[i+1:]...)
+			turn.Text = &row
+			break
+		}
+	}
+
+	// The newest execution belongs to the last turn: its start and end are
+	// the most accurate duration the wire carries. Older turns use the gap
+	// between their prompt and their last message.
+	if n := len(entries); n > 0 && entries[n-1].Turn != nil && proj.Execution != nil {
+		turn := entries[n-1].Turn
+		exec := proj.Execution
+		switch string(exec.Status) {
+		case "running":
+			turn.Running = true
+		case "failed":
+			turn.Failed = true
+		case "interrupted":
+			turn.Interrupted = true
+		}
+		if exec.Started > 0 {
+			switch string(exec.Status) {
+			case "running":
+				if plausibleEpoch(exec.Started) {
+					turn.DurationMS = maxInt64(0, time.Now().UnixMilli()-exec.Started)
+				}
+			default:
+				turn.DurationMS = executionDuration(exec)
+			}
+		}
+	}
+	for i := range entries {
+		turn := entries[i].Turn
+		if turn == nil || turn.DurationMS > 0 {
+			continue
+		}
+		if ms := turnSpan(turn); ms > 0 {
+			turn.DurationMS = ms
+		}
+	}
+
+	// Compaction markers anchor to the turn that holds the message the
+	// summary replaced, so a folded turn keeps its marker right after it.
+	type insertion struct {
+		index  int
+		after  bool
+		notice TranscriptEntry
+	}
+	var insertions []insertion
+	var front []TranscriptEntry
+	for _, compaction := range proj.Compactions {
+		notice := TranscriptEntry{
+			ID: "cmp:" + string(compaction.ID),
+			Notice: &TranscriptNotice{
+				ID:       "cmp:" + string(compaction.ID),
+				Key:      "transcript.compacted",
+				Fallback: "Context compressed",
+				Label:    "Compaction",
+			},
+		}
+		if index, ok := byMessage[string(compaction.SummarizedThroughMessageID)]; ok {
+			insertions = append(insertions, insertion{index: index, after: true, notice: notice})
+		} else if index, ok := byMessage[string(compaction.FirstKeptMessageID)]; ok {
+			insertions = append(insertions, insertion{index: index, notice: notice})
+		} else {
+			front = append(front, notice)
+		}
+	}
+	if len(insertions) > 0 || len(front) > 0 || proj.Revert != nil {
+		laid := make([]TranscriptEntry, 0, len(entries)+len(insertions)+len(front)+1)
+		laid = append(laid, front...)
+		for index, entry := range entries {
+			for _, ins := range insertions {
+				if ins.index == index && !ins.after {
+					laid = append(laid, ins.notice)
+				}
+			}
+			laid = append(laid, entry)
+			for _, ins := range insertions {
+				if ins.index == index && ins.after {
+					laid = append(laid, ins.notice)
+				}
+			}
+		}
+		entries = laid
+	}
+	if proj.Revert != nil {
+		entries = append(entries, TranscriptEntry{
+			ID: "rev:" + string(proj.Revert.SnapshotID),
+			Notice: &TranscriptNotice{
+				ID:       "rev:" + string(proj.Revert.SnapshotID),
+				Key:      "transcript.revert",
+				Fallback: "A revert is staged; commit or cancel it from the banner.",
+				Label:    "Revert",
+			},
+		})
+	}
+	return entries
+}
+
+// executionDuration is one execution's wall-clock time, zero while open.
+func executionDuration(exec *clientcore.ExecutionState) int64 {
+	ended, ok := exec.Ended.Get()
+	if !ok || ended < exec.Started {
+		return 0
+	}
+	return ended - exec.Started
+}
+
+// plausibleEpoch reports whether a timestamp can be a real Unix-millisecond
+// wall clock: fixtures and cleared rows carry tiny values, which must not
+// turn into a fifty-year running time.
+func plausibleEpoch(ms int64) bool {
+	return ms >= 946_684_800_000 // 2000-01-01
+}
+
+// maxInt64 returns the larger of two int64s.
+func maxInt64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// turnSpan is the gap between a prompt and the turn's last message, the
+// fallback duration for history the execution no longer describes.
+func turnSpan(turn *TranscriptTurn) int64 {
+	if turn.User == nil || turn.User.Created <= 0 {
+		return 0
+	}
+	end := int64(0)
+	if turn.Text != nil && turn.Text.Created > end {
+		end = turn.Text.Created
+	}
+	for _, row := range turn.Work {
+		if row.Created > end {
+			end = row.Created
+		}
+	}
+	if end <= turn.User.Created {
+		return 0
+	}
+	return end - turn.User.Created
+}
+
+// transcriptAttachments copies one message's attachments for the bubble.
+func transcriptAttachments(attachments []clientcore.Attachment) []TranscriptAttachment {
+	if len(attachments) == 0 {
+		return nil
+	}
+	out := make([]TranscriptAttachment, 0, len(attachments))
+	for _, attachment := range attachments {
+		out = append(out, TranscriptAttachment{
+			ID:   string(attachment.ID),
+			Name: attachment.Filename,
+			Mime: attachment.Mime,
+		})
+	}
+	return out
+}
+
+// previewText collapses one message's whitespace for the query map.
+func previewText(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
+// buildToolCard derives one call's summary and detail fields. The wire
+// carries no display title, so the fields come from the model's own input.
+func buildToolCard(call clientcore.ToolCall) *ToolCard {
+	card := &ToolCard{
+		Family:     toolFamily(call.Tool),
+		Tool:       call.Tool,
+		Title:      call.Title.Or(""),
+		Status:     string(call.Status),
+		Error:      call.Error.Value.Message,
+		Output:     toolOutputText(call.Content),
+		DurationMS: call.DurationMs.Or(0),
+	}
+	fields := map[string]any{}
+	if input, ok := call.Input.Get(); ok && len(input) > 0 {
+		if pretty, err := json.MarshalIndent(input, "", "  "); err == nil {
+			card.Input = string(pretty)
+		}
+		if raw, err := json.Marshal(input); err == nil {
+			_ = json.Unmarshal(raw, &fields)
+		}
+	}
+	card.Command = stringField(fields, "command")
+	card.Path = stringField(fields, "path")
+	card.Query = firstString(fields, "query", "q", "pattern")
+	card.Name = firstString(fields, "name", "skill", "agent", "agentType", "description")
+	card.Prompt = stringField(fields, "prompt")
+	card.Content = stringField(fields, "content")
+	card.OldString = stringField(fields, "oldString")
+	card.NewString = stringField(fields, "newString")
+	if offset := intField(fields, "offset"); offset > 0 {
+		card.LineStart = offset
+	}
+	if limit := intField(fields, "limit"); limit > 0 && card.LineStart > 0 {
+		card.LineEnd = card.LineStart + limit - 1
+	}
+	switch card.Family {
+	case ToolEdit:
+		card.DiffAdded, card.DiffRemoved = diffStat(card.OldString, card.NewString)
+	case ToolWrite:
+		card.DiffAdded = countLines(card.Content)
+	case ToolRead:
+		card.LineStart, card.LineEnd = readPage(card.Output, card.LineStart, card.LineEnd)
+	}
+	if card.Family == ToolTodo {
+		card.TodoDone, card.TodoTotal = todoCounts(fields)
+		card.TodoLines = todoLines(fields)
+	}
+	if card.Family == ToolQuestion {
+		card.Question = firstQuestion(fields)
+		card.QuestionOptions = firstQuestionOptions(fields)
+	}
+	return card
+}
+
+// toolFamily maps a tool name to its renderer.
+func toolFamily(name string) ToolFamily {
+	switch name {
+	case "shell":
+		return ToolShell
+	case "read":
+		return ToolRead
+	case "write":
+		return ToolWrite
+	case "edit":
+		return ToolEdit
+	case "docs_search":
+		return ToolSearch
+	case "todo":
+		return ToolTodo
+	case "question":
+		return ToolQuestion
+	case "skill":
+		return ToolSkill
+	case "subagent":
+		return ToolSubagent
+	}
+	return ToolOther
+}
+
+// stringField reads one string field from a tool input.
+func stringField(fields map[string]any, key string) string {
+	value, _ := fields[key].(string)
+	return value
+}
+
+// firstString reads the first non-empty string among keys.
+func firstString(fields map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value := stringField(fields, key); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// intField reads one number field from a tool input.
+func intField(fields map[string]any, key string) int {
+	switch value := fields[key].(type) {
+	case float64:
+		return int(value)
+	case int:
+		return value
+	}
+	return 0
+}
+
+// countLines counts a text's lines.
+func countLines(text string) int {
+	if text == "" {
+		return 0
+	}
+	return strings.Count(text, "\n") + 1
+}
+
+// readPage recovers a read call's page from its result header, which names
+// the lines the call returned.
+func readPage(output string, start, end int) (int, int) {
+	if !strings.HasPrefix(output, "Read file ") {
+		return start, end
+	}
+	header, _, _ := strings.Cut(output, "\n")
+	index := strings.Index(header, "lines ")
+	if index < 0 {
+		return start, end
+	}
+	var pageStart, pageEnd int
+	if _, err := fmt.Sscanf(header[index:], "lines %d-%d", &pageStart, &pageEnd); err == nil {
+		return pageStart, pageEnd
+	}
+	return start, end
+}
+
+// todoCounts counts a todo call's total and completed items.
+func todoCounts(fields map[string]any) (done, total int) {
+	items, _ := fields["todos"].([]any)
+	if items == nil {
+		items, _ = fields["items"].([]any)
+	}
+	for _, item := range items {
+		record, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		total++
+		if status := stringField(record, "status"); status == "completed" || status == "done" {
+			done++
+		}
+	}
+	return done, total
+}
+
+// firstQuestion reads the first question of an ask.
+func firstQuestion(fields map[string]any) string {
+	questions, _ := fields["questions"].([]any)
+	for _, item := range questions {
+		record, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if question := stringField(record, "question"); question != "" {
+			return question
+		}
+		if header := stringField(record, "header"); header != "" {
+			return header
+		}
+	}
+	return ""
+}
+
+// firstQuestionOptions reads the first question's option labels.
+func firstQuestionOptions(fields map[string]any) []string {
+	questions, _ := fields["questions"].([]any)
+	for _, item := range questions {
+		record, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		options, _ := record["options"].([]any)
+		labels := make([]string, 0, len(options))
+		for _, option := range options {
+			choice, ok := option.(map[string]any)
+			if !ok {
+				continue
+			}
+			if label := stringField(choice, "label"); label != "" {
+				labels = append(labels, label)
+			}
+		}
+		if len(labels) > 0 {
+			return labels
+		}
+	}
+	return nil
+}
+
+// todoLines reads a todo call's items in order.
+func todoLines(fields map[string]any) []TodoLine {
+	items, _ := fields["todos"].([]any)
+	if items == nil {
+		items, _ = fields["items"].([]any)
+	}
+	lines := make([]TodoLine, 0, len(items))
+	for _, item := range items {
+		record, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		content := firstString(record, "content", "text", "title")
+		if content == "" {
+			continue
+		}
+		lines = append(lines, TodoLine{Content: content, Status: stringField(record, "status")})
+	}
+	return lines
+}
+
+// toolOutputText joins a result's text parts, naming attachments where
+// they sat.
+func toolOutputText(parts []clientcore.ToolContent) string {
+	var out []string
+	for _, part := range parts {
+		if text := part.Text.Or(""); text != "" {
+			out = append(out, text)
+			continue
+		}
+		if id := part.AttachmentID.Or(""); id != "" {
+			out = append(out, "["+part.Name.Or("attachment")+" — "+part.Mime.Or("file")+"]")
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// TranscriptWorkGroup is one entry of a turn's work history: a single row,
+// or a run of consecutive reasoning and tool rows the transcript folds
+// into one summary line.
+type TranscriptWorkGroup struct {
+	// Key is the group's stable key.
+	Key string
+	// Rows are the grouped rows, one for a single row.
+	Rows []TranscriptRow
+}
+
+// TranscriptWorkStats counts a folded group's work for its summary line.
+type TranscriptWorkStats struct {
+	// Explore, Run, and Change count tool calls by family.
+	Explore, Run, Change int
+	// Unresolved counts change calls with no path.
+	Unresolved int
+	// Files are the distinct changed paths.
+	Files []string
+	// Reasoning counts the group's reasoning rows.
+	Reasoning int
+}
+
+// GroupTranscriptWork folds consecutive reasoning and tool rows into
+// summary groups; any other row, and a tool family without a summary verb,
+// breaks the run. A group of one renders as its own row.
+func GroupTranscriptWork(rows []TranscriptRow) []TranscriptWorkGroup {
+	groups := make([]TranscriptWorkGroup, 0, len(rows))
+	var current *TranscriptWorkGroup
+	flush := func() {
+		if current != nil {
+			groups = append(groups, *current)
+			current = nil
+		}
+	}
+	for _, row := range rows {
+		if !groupable(row) {
+			flush()
+			groups = append(groups, TranscriptWorkGroup{Key: row.ID, Rows: []TranscriptRow{row}})
+			continue
+		}
+		if current == nil {
+			current = &TranscriptWorkGroup{Key: row.ID}
+		}
+		current.Rows = append(current.Rows, row)
+	}
+	flush()
+	return groups
+}
+
+// groupable reports whether a row joins a folded run.
+func groupable(row TranscriptRow) bool {
+	if row.Kind == TranscriptReasoning {
+		return true
+	}
+	if row.Kind != TranscriptTool || row.Card == nil {
+		return false
+	}
+	switch row.Card.Family {
+	case ToolRead, ToolSearch, ToolShell, ToolEdit, ToolWrite:
+		return true
+	}
+	return false
+}
+
+// Stats counts a group's work for its summary line.
+func (g TranscriptWorkGroup) Stats() TranscriptWorkStats {
+	var stats TranscriptWorkStats
+	seen := map[string]bool{}
+	for _, row := range g.Rows {
+		if row.Kind == TranscriptReasoning {
+			stats.Reasoning++
+			continue
+		}
+		card := row.Card
+		if card == nil {
+			continue
+		}
+		switch card.Family {
+		case ToolRead, ToolSearch:
+			stats.Explore++
+		case ToolShell:
+			stats.Run++
+		case ToolEdit, ToolWrite:
+			if card.Path == "" {
+				stats.Unresolved++
+				continue
+			}
+			if !seen[card.Path] {
+				seen[card.Path] = true
+				stats.Files = append(stats.Files, card.Path)
+			}
+		}
+	}
+	stats.Change = len(stats.Files)
+	return stats
+}
+
+// diffStat counts the lines a replacement adds and removes. A line-based
+// longest-common-subsequence keeps unchanged lines out of both counts.
+func diffStat(before, after string) (added, removed int) {
+	a, b := splitLines(before), splitLines(after)
+	if len(a)*len(b) > 4_000_000 {
+		// A pathological pair falls back to whole-block counts.
+		return len(b), len(a)
+	}
+	dp := make([][]int32, len(a)+1)
+	for i := range dp {
+		dp[i] = make([]int32, len(b)+1)
+	}
+	for i := len(a) - 1; i >= 0; i-- {
+		for j := len(b) - 1; j >= 0; j-- {
+			if a[i] == b[j] {
+				dp[i][j] = dp[i+1][j+1] + 1
+			} else if dp[i+1][j] >= dp[i][j+1] {
+				dp[i][j] = dp[i+1][j]
+			} else {
+				dp[i][j] = dp[i][j+1]
+			}
+		}
+	}
+	same := int(dp[0][0])
+	return len(b) - same, len(a) - same
+}
+
+// splitLines splits a text into lines, keeping a trailing newline from
+// inventing an empty last line.
+func splitLines(text string) []string {
+	if text == "" {
+		return nil
+	}
+	text = strings.TrimSuffix(text, "\n")
+	if text == "" {
+		return []string{""}
+	}
+	return strings.Split(text, "\n")
+}
