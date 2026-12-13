@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/ogen-go/ogen/ogenerrors"
@@ -92,6 +93,11 @@ type Handler struct {
 	// publish emits transient events. It is the same publisher the gate and
 	// question broker use.
 	publish func(eventType, sessionID, workspaceID string, data protocol.EventData)
+	// draining reports a shutdown in progress. A draining server still answers
+	// requests while it finishes its work, but it is no longer an instance a
+	// client may attach to: health fails and the discovery file is already
+	// gone.
+	draining atomic.Bool
 }
 
 // HandlerOption configures optional handler services.
@@ -199,8 +205,19 @@ func NewHandler(store *state.Store, meta protocol.Meta, logger *slog.Logger, run
 	return handler
 }
 
+// SetDraining marks the server as shutting down. Health then reports 503 so a
+// supervisor probing for an instance to attach to cannot adopt a server that
+// is on its way out.
+func (h *Handler) SetDraining() {
+	h.draining.Store(true)
+}
+
 // GetHealth implements GET /health.
 func (h *Handler) GetHealth(context.Context) (*protocol.Health, error) {
+	if h.draining.Load() {
+		return nil, apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
+			"shutting_down", "the server is shutting down")
+	}
 	return &protocol.Health{Status: protocol.HealthStatusOk}, nil
 }
 

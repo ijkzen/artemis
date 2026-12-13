@@ -1015,6 +1015,35 @@ func TestConnectionFeedDropIsDegradedAndTheLedgerKeepsFlowing(t *testing.T) {
 	}
 }
 
+// TestConnectionFeedThatCannotReattachLeavesDegraded: degraded is for a feed
+// its retry loop is working on. After a few consecutive failed reattaches the
+// server is gone; the connection must report that and reconnect as a whole,
+// instead of displaying degraded against a dead server forever.
+func TestConnectionFeedThatCannotReattachLeavesDegraded(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeConnServer()
+	conn, hooks, _ := newConn(t, fake, nil)
+	mustConnect(t, conn, hooks, watchSession)
+
+	// The feed drops and every reattach is refused with a retryable 500.
+	fake.failAuth(1<<20, http.StatusInternalServerError, "/api/v1/events")
+	fake.dropFeeds()
+
+	failure := awaitState(t, &hooks.states, clientkit.StateServerOffline)
+	if failure.err == nil {
+		t.Fatal("the failure state carries no error")
+	}
+	if state := conn.State(); state == clientkit.StateDegraded {
+		t.Errorf("state = %s, want the connection out of degraded", state)
+	}
+	// The failed fast path now retries the whole connection, not just the feed.
+	awaitOccurrence(t, &hooks.states, clientkit.StateConnecting, 2)
+	if got := fake.hits("/meta"); got < 2 {
+		t.Errorf("/meta attempted %d times, want a full reconnect", got)
+	}
+}
+
 // TestConnectionGapForcesResync: a gap in a focused session's ledger forces a
 // fresh sync read and attach instead of applying a hole.
 func TestConnectionGapForcesResync(t *testing.T) {

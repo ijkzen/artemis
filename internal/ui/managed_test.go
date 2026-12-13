@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -372,6 +373,49 @@ func TestManagedStabilityResetsWindow(t *testing.T) {
 	awaitState(t, m, ManagedFailed)
 	if got := len(clock.requestedDelays()); got != 10 {
 		t.Errorf("attempts after the reset = %d, want 10 (a fresh window)", got)
+	}
+}
+
+// An attached instance is not the app's child, so nobody waits on its exit.
+// When it goes away the supervisor must notice through its health watch and
+// spawn its own child instead of keeping a dead endpoint forever.
+func TestManagedAttachedDeathSpawns(t *testing.T) {
+	dir := t.TempDir()
+	attachedEndpoint, _ := startLivingChild(t, dir)
+
+	var mu sync.Mutex
+	probes := 0
+	cfg := spawnConfig(dir)
+	cfg.AttachProbeInterval = 10 * time.Millisecond
+	cfg.Probe = func(_ context.Context, endpoint, _ string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if endpoint != attachedEndpoint {
+			return nil // the spawned child's fresh endpoint
+		}
+		probes++
+		if probes == 1 {
+			return nil // the attach probe: the instance is healthy
+		}
+		return errors.New("the attached instance went away")
+	}
+	m, _ := newManaged(t, cfg)
+	if err := m.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	awaitState(t, m, ManagedAttached)
+	attachedPID := m.PID()
+
+	// The watch's failed probes must hand the round to the spawn path.
+	awaitState(t, m, ManagedRunning)
+	if m.PID() == attachedPID {
+		t.Errorf("PID = %d still names the dead attached instance", m.PID())
+	}
+	if !m.SpawnedByUs() {
+		t.Errorf("SpawnedByUs = false after the attached instance died")
+	}
+	if endpoint := m.Endpoint(); endpoint == "" || endpoint == attachedEndpoint {
+		t.Errorf("Endpoint = %q, want the spawned child's fresh endpoint", endpoint)
 	}
 }
 

@@ -146,6 +146,7 @@ type Server struct {
 	token    *auth.LocalToken
 	identity *tlsutil.Identity
 	handler  http.Handler
+	api      *Handler
 	http     *http.Server
 	listener net.Listener
 	endpoint string
@@ -803,6 +804,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		token:    token,
 		identity: identity,
 		handler:  handler,
+		api:      handlerInstance,
 		dir:      dir,
 		logger:   logger,
 		relayLeg: relayLeg,
@@ -908,6 +910,19 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 
 		var errs []error
+		// A shutdown is no longer an instance to attach to. Withdraw the
+		// discovery file — the only pointer a supervisor trusts — and fail
+		// health before the drain begins, so a relaunch racing this shutdown
+		// spawns its own child instead of adopting this one. The endpoint
+		// keeps answering while the runtime and jobs finish.
+		if s.api != nil {
+			s.api.SetDraining()
+		}
+		if s.discoveryPath != "" {
+			if err := os.Remove(s.discoveryPath); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("daemon: remove discovery file: %w", err))
+			}
+		}
 		// The relay leg goes first: it stops pulling grants and dials while
 		// the store is still open, and its connections close at once.
 		if s.relayLeg != nil {
@@ -942,11 +957,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			if err := s.http.Shutdown(shutdownCtx); err != nil {
 				_ = s.http.Close()
 				errs = append(errs, fmt.Errorf("daemon: graceful shutdown: %w", err))
-			}
-		}
-		if s.discoveryPath != "" {
-			if err := os.Remove(s.discoveryPath); err != nil && !os.IsNotExist(err) {
-				errs = append(errs, fmt.Errorf("daemon: remove discovery file: %w", err))
 			}
 		}
 		if s.store != nil {

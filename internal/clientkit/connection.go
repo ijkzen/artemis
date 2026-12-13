@@ -71,6 +71,14 @@ const DefaultFastPathBufferBytes int64 = 4 << 20
 // app's calls for long.
 const maxCommands = 64
 
+// maxFeedReattachFailures bounds how many consecutive failed reattaches a
+// global feed that was once up may hide behind the degraded state. A single
+// drop is a blip the feed's own retry loop papers over while the durable
+// ledgers keep flowing; repeated hard failures mean the server is gone, and
+// the state must say so and let the whole connection reconnect instead of
+// displaying "degraded" forever.
+const maxFeedReattachFailures = 3
+
 // SyncHooks receives what one connection learns, in delivery order per
 // component. Every field is optional.
 //
@@ -209,6 +217,7 @@ type Connection struct {
 	watchers      map[protocol.ID]*sessionWatch
 	feedBackoff   *Backoff
 	feedUp        bool
+	feedFailures  int
 	feedBuffering bool
 	feedBuf       *EventBuffer
 	livedSince    time.Time
@@ -751,11 +760,21 @@ func (c *Connection) run() {
 				continue // a stream of an ended lifetime
 			}
 			// A stream that failed terminally while the connection was up
-			// parks the whole connection; no other stream retries for it.
-			if fail := c.absorb(oc); fail != nil && fail.terminal {
+			// parks the whole connection; a feed that gave up reconnecting
+			// ends the attempt and retries the whole connection on the
+			// schedule.
+			if fail := c.absorb(oc); fail != nil {
 				c.cancelEpoch()
 				c.clearStreams()
 				c.set(fail.state, fail.err)
+				if fail.terminal {
+					continue
+				}
+				if pending {
+					stopTimer(timer)
+				}
+				pending = true
+				timer.Reset(c.nextRetryDelay(*fail))
 			}
 		case <-timer.C:
 			pending = false
@@ -811,6 +830,13 @@ func (c *Connection) runAttempt() retryPlan {
 
 	// A connection that lived long enough starts over from the first delay;
 	// once it fails, the "lived" window closes until the next success.
+	return retryPlan{retried: true, delay: c.nextRetryDelay(res)}
+}
+
+// nextRetryDelay computes how long the owner waits before the next attempt
+// after a non-terminal failure. A connection that stayed up past LiveReset
+// starts the schedule over, so an occasional blip never grows the delay.
+func (c *Connection) nextRetryDelay(res attemptResult) time.Duration {
 	c.mu.Lock()
 	reset := c.hasLived && time.Since(c.livedSince) >= c.liveReset
 	c.hasLived = false
@@ -822,7 +848,7 @@ func (c *Connection) runAttempt() retryPlan {
 	if res.retryAfter > delay {
 		delay = res.retryAfter
 	}
-	return retryPlan{retried: true, delay: delay}
+	return delay
 }
 
 // attempt runs the documented connect sequence: /meta, capability and version
@@ -944,6 +970,7 @@ func (c *Connection) absorb(oc connOutcome) *attemptResult {
 	case outcomeFeedAttached:
 		c.mu.Lock()
 		c.feedUp = true
+		c.feedFailures = 0
 		c.mu.Unlock()
 		c.recompute()
 	case outcomeFeedEnded:
@@ -953,6 +980,10 @@ func (c *Connection) absorb(oc connOutcome) *attemptResult {
 		c.mu.Lock()
 		wasUp := c.feedUp
 		c.feedUp = false
+		if wasUp {
+			c.feedFailures++
+		}
+		failures := c.feedFailures
 		c.mu.Unlock()
 		state, terminal, retryAfter := classifyFailure(oc.err, c.cfg.Link, c.cfg.Classify)
 		if terminal {
@@ -961,6 +992,13 @@ func (c *Connection) absorb(oc connOutcome) *attemptResult {
 		if !wasUp {
 			// The first attach of this attempt never happened, and the feed
 			// goroutine has stopped; the attempt cannot go live without it.
+			return &attemptResult{state: state, err: oc.err, retryAfter: retryAfter}
+		}
+		if failures >= maxFeedReattachFailures {
+			// The fast path kept failing: the server is not merely
+			// hiccuping. End the attempt so the connection reports the
+			// failure and reconnects as a whole, instead of leaving the
+			// machine degraded against a server that is gone.
 			return &attemptResult{state: state, err: oc.err, retryAfter: retryAfter}
 		}
 		c.recompute() // degraded: the feed's retry loop is working on it
@@ -1138,6 +1176,7 @@ func (c *Connection) startFeed(gen uint64, epochCtx context.Context) {
 	c.mu.Lock()
 	c.feedBackoff = backoff
 	c.feedUp = false
+	c.feedFailures = 0
 	c.feedBuffering = true
 	c.feedBuf = NewEventBuffer(c.fastPathCount, c.fastPathBytes)
 	c.mu.Unlock()

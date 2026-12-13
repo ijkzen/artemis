@@ -43,6 +43,11 @@ const (
 	// answers cannot hold a probe — and with it the supervision — open
 	// past it.
 	probeTimeout = 2 * time.Second
+	// defaultAttachProbeInterval is how often an attached instance's health
+	// is checked. The app did not spawn it, so there is no child process to
+	// wait on; the health probe is the only signal that it went away, and
+	// the interval trades a little loopback traffic for a prompt recovery.
+	defaultAttachProbeInterval = 2 * time.Second
 )
 
 // ManagedState is the managed child's supervision state.
@@ -94,6 +99,9 @@ type ManagedConfig struct {
 	// Probe replaces the built-in health probe. Nil probes the endpoint's
 	// /health over pinned TLS for https and plain HTTP for http.
 	Probe func(ctx context.Context, endpoint, fingerprint string) error
+	// AttachProbeInterval is how often an attached instance's health is
+	// checked. Zero uses the default 2 seconds.
+	AttachProbeInterval time.Duration
 	// SpawnWait bounds one spawn's wait for the discovery file and health.
 	// Zero uses ten seconds.
 	SpawnWait time.Duration
@@ -146,6 +154,7 @@ type ManagedServer struct {
 	after     func(time.Duration) <-chan time.Time
 	now       func() time.Time
 	spawnWait time.Duration
+	probeGap  time.Duration
 	stopGrace time.Duration
 
 	mu          sync.Mutex
@@ -184,12 +193,17 @@ func NewManagedServer(cfg ManagedConfig) *ManagedServer {
 	if spawnWait <= 0 {
 		spawnWait = defaultSpawnWait
 	}
+	probeGap := cfg.AttachProbeInterval
+	if probeGap <= 0 {
+		probeGap = defaultAttachProbeInterval
+	}
 	return &ManagedServer{
 		cfg:        cfg,
 		probe:      probe,
 		after:      cfg.After,
 		now:        cfg.Now,
 		spawnWait:  spawnWait,
+		probeGap:   probeGap,
 		stopGrace:  stopGrace,
 		state:      ManagedIdle,
 		stopSignal: make(chan struct{}),
@@ -235,6 +249,7 @@ func (m *ManagedServer) Start(ctx context.Context) error {
 	m.mu.Unlock()
 
 	if err := m.tryAttach(ctx); err == nil {
+		m.startAttachWatch()
 		return nil
 	}
 	// No healthy instance: spawn. A stale discovery file — a crashed child
@@ -291,6 +306,132 @@ func (m *ManagedServer) tryAttach(ctx context.Context) error {
 		}
 	}
 	return fmt.Errorf("ui: the discovered instance is not healthy: %w", last)
+}
+
+// startAttachWatch begins watching the attached instance's liveness. The
+// caller must hold a done slot (the supervision round) first, so the counter
+// never reaches zero between one watcher and the next.
+func (m *ManagedServer) startAttachWatch() {
+	m.done.Add(1)
+	go m.watchAttached()
+}
+
+// attachProbeMisses is how many consecutive health probes must fail before an
+// attached instance counts as gone. One failed probe can be a slow endpoint
+// or a TLS hiccup; spawning a second server over it would be worse than the
+// delay.
+const attachProbeMisses = 2
+
+// watchAttached keeps an attached instance honest. The app did not spawn it,
+// so there is no child process to wait on and no exit to observe; a health
+// probe every probeGap is the only way to learn it went away. When it does,
+// the supervisor takes over: a fresh instance the discovery file names is
+// adopted (the shell re-attaches through its state signal), and otherwise the
+// app spawns its own child.
+func (m *ManagedServer) watchAttached() {
+	defer m.done.Done()
+	ticker := time.NewTicker(m.probeGap)
+	defer ticker.Stop()
+	misses := 0
+	for {
+		select {
+		case <-m.stopSignal:
+			return
+		case <-ticker.C:
+		}
+		if m.isStopping() {
+			return
+		}
+		endpoint, fingerprint, pid, ok := m.attachedTarget()
+		if !ok {
+			return // another path already replaced the attachment
+		}
+		if m.probeOnce(endpoint, fingerprint) == nil {
+			misses = 0
+			// The instance may have been replaced under the same state
+			// directory while this one kept answering; adopt the fresh
+			// pointer so a stale endpoint does not outlive its server.
+			m.adoptReplacement(pid)
+			continue
+		}
+		misses++
+		if m.isStopping() {
+			return
+		}
+		if m.adoptReplacement(pid) {
+			return
+		}
+		if misses < attachProbeMisses {
+			continue
+		}
+		m.spawnAfterAttach(fmt.Errorf("ui: the attached server at %s went away", endpoint))
+		return
+	}
+}
+
+// attachedTarget copies the attached instance's identity while the supervisor
+// is still attached to it.
+func (m *ManagedServer) attachedTarget() (endpoint, fingerprint string, pid int, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state != ManagedAttached {
+		return "", "", 0, false
+	}
+	return m.endpoint, m.fingerprint, m.pid, true
+}
+
+// adoptReplacement attaches the discovery file's instance when it names a
+// different, healthy process than the one being watched. It reports whether
+// the watch should end: a successful adoption (the new pointer is recorded
+// and the shell re-attaches) or a state the watcher no longer owns.
+func (m *ManagedServer) adoptReplacement(watchedPID int) bool {
+	d, err := readManagedDiscovery(m.cfg.StateDir)
+	if err != nil || d.PID == watchedPID {
+		return false
+	}
+	if m.probeOnce(d.Endpoint, d.Fingerprint) != nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopping || m.state != ManagedAttached {
+		return true
+	}
+	m.endpoint = d.Endpoint
+	m.fingerprint = d.Fingerprint
+	m.pid = d.PID
+	m.stateErr = nil
+	m.notifyLocked()
+	return true
+}
+
+// probeOnce runs one bounded health probe, the unit both the attach path and
+// the liveness watcher use.
+func (m *ManagedServer) probeOnce(endpoint, fingerprint string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	return m.probe(ctx, endpoint, fingerprint)
+}
+
+// spawnAfterAttach hands an attached instance that went away to the spawn
+// path. The watcher still holds its done slot, so adding the supervision's
+// slot here cannot race a WaitGroup that has reached zero.
+func (m *ManagedServer) spawnAfterAttach(cause error) {
+	m.mu.Lock()
+	if m.stopping {
+		m.mu.Unlock()
+		return
+	}
+	m.state = ManagedStarting
+	m.stateErr = cause
+	m.endpoint = ""
+	m.fingerprint = ""
+	m.pid = 0
+	m.spawned = false
+	m.done.Add(1)
+	m.notifyLocked()
+	m.mu.Unlock()
+	go m.supervise()
 }
 
 // launch spawns one child process and returns it with the channel its exit
@@ -410,6 +551,7 @@ func (m *ManagedServer) awaitReady(cmd *exec.Cmd, exited <-chan childExit) spawn
 				return spawnEnded
 			}
 			if m.tryAttach(ctx) == nil {
+				m.startAttachWatch()
 				return spawnEnded
 			}
 			if m.recordCrash(fmt.Errorf("ui: the managed server exited before reporting: %v", exit.err)) {

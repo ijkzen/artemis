@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/daemon"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
@@ -339,6 +341,40 @@ func TestFingerprintIsStableAcrossRestarts(t *testing.T) {
 	second := startTestServer(t, daemon.Options{StateDir: dir, Listen: "127.0.0.1:0"})
 	if got := second.Fingerprint(); got != fingerprint {
 		t.Errorf("fingerprint changed across restarts: %q != %q", got, fingerprint)
+	}
+}
+
+// A server on its way out must not present itself as healthy: a relaunch
+// racing the shutdown probes /health before adopting an instance, and a
+// draining server is not one to adopt.
+func TestHealthReportsDraining(t *testing.T) {
+	t.Parallel()
+
+	h := daemon.NewHandler(nil, protocol.Meta{}, nil, nil, nil, false)
+	if _, err := h.GetHealth(context.Background()); err != nil {
+		t.Fatalf("GetHealth before draining: %v", err)
+	}
+	h.SetDraining()
+	_, err := h.GetHealth(context.Background())
+	var api *apierr.Error
+	if !errors.As(err, &api) || api.Status != http.StatusServiceUnavailable {
+		t.Fatalf("GetHealth while draining = %v, want a 503 API error", err)
+	}
+
+	// The wire answer is what a supervisor's probe actually reads.
+	wire, err := protocol.NewServer(h)
+	if err != nil {
+		t.Fatalf("protocol.NewServer: %v", err)
+	}
+	ts := httptest.NewServer(wire)
+	defer ts.Close()
+	resp, err := http.Get(ts.URL + "/health")
+	if err != nil {
+		t.Fatalf("GET /health: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("/health status = %d, want 503", resp.StatusCode)
 	}
 }
 
