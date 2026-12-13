@@ -343,6 +343,7 @@ func (m *Mobile) syncSessionView() {
 		if m.shownSession != "" {
 			m.transcript = mobileTranscript{}
 			m.open = nil
+			m.scroll = nil
 			m.running = nil
 			m.copied = nil
 			m.shownSession = ""
@@ -359,6 +360,7 @@ func (m *Mobile) syncSessionView() {
 		// A session change carries nothing over, including which rows the
 		// user had opened.
 		m.open = nil
+		m.scroll = nil
 		m.running = nil
 		m.copied = nil
 	}

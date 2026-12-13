@@ -5318,6 +5318,10 @@ func (s *MessageAdditional) init() MessageAdditional {
 type MessageReasoning struct {
 	// The reasoning text, markdown. Empty parts are not sent.
 	Text string `json:"text"`
+	// How long the part's text took to arrive, in milliseconds, from its first delta to its last. Display
+	// data only: the transcript labels a finished thought with it. Absent when the runtime recorded no
+	// timing, as for messages written before the field existed.
+	DurationMs OptInt64 `json:"durationMs"`
 }
 
 // GetText returns the value of Text.
@@ -5325,9 +5329,19 @@ func (s *MessageReasoning) GetText() string {
 	return s.Text
 }
 
+// GetDurationMs returns the value of DurationMs.
+func (s *MessageReasoning) GetDurationMs() OptInt64 {
+	return s.DurationMs
+}
+
 // SetText sets the value of Text.
 func (s *MessageReasoning) SetText(val string) {
 	s.Text = val
+}
+
+// SetDurationMs sets the value of DurationMs.
+func (s *MessageReasoning) SetDurationMs(val OptInt64) {
+	s.DurationMs = val
 }
 
 // Ref: #/components/schemas/MessageRole

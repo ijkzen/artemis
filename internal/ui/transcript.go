@@ -39,6 +39,10 @@ type transcript struct {
 	// exists.
 	open map[string]*bool
 
+	// scroll keeps the transcript rows' scroll places: a streaming thought
+	// follows its newest text in its summary line and in its opened body.
+	scroll map[string]*ui.ScrollState
+
 	// running remembers which turns ran in the previous frame, so a turn
 	// that just finished folds its work as the reference does.
 	running map[string]bool
@@ -70,6 +74,7 @@ func (tr *transcript) Reset() {
 	tr.live = nil
 	tr.more = false
 	tr.open = nil
+	tr.scroll = nil
 	tr.running = nil
 	tr.recompose()
 }
@@ -89,6 +94,19 @@ func (tr *transcript) openState(key string, defaultOpen bool) *bool {
 	return &flag
 }
 
+// scrollState returns a row's scroll place, creating it on first use.
+func (tr *transcript) scrollState(key string) *ui.ScrollState {
+	if tr.scroll == nil {
+		tr.scroll = map[string]*ui.ScrollState{}
+	}
+	if state, ok := tr.scroll[key]; ok {
+		return state
+	}
+	state := &ui.ScrollState{}
+	tr.scroll[key] = state
+	return state
+}
+
 // syncHistoryFolding folds a turn's work when it stops running, unless the
 // user opened it while the turn was still working. This mirrors the
 // reference's auto-collapse at the end of a turn.
@@ -103,7 +121,7 @@ func (tr *transcript) syncHistoryFolding(entries []clientui.TranscriptEntry) {
 		turn := entry.Turn
 		was := tr.running[turn.ID]
 		tr.running[turn.ID] = turn.Running
-		if !was || turn.Running || turn.Failed || turn.Interrupted || turn.Text == nil {
+		if !was || turn.Running || turn.Failed || turn.Interrupted || turn.User == nil {
 			continue
 		}
 		if flag, ok := tr.open["history:"+turn.ID]; ok && *flag {
@@ -250,6 +268,7 @@ func (tr *transcript) options(c *ui.Context, copy func(*ui.Context, string, stri
 		Markdown: &md,
 		Now:      time.Now(),
 		Open:     tr.openState,
+		Scroll:   tr.scrollState,
 		Copied: func(id string) bool {
 			return tr.copied != nil && tr.copied(id)
 		},

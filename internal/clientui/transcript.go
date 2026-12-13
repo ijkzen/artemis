@@ -52,6 +52,9 @@ type TranscriptRow struct {
 	Streaming bool
 	// Created is the message's Unix-millisecond timestamp, when it has one.
 	Created int64
+	// DurationMS is how long a reasoning block's text took to arrive, zero
+	// when the wire carried no timing.
+	DurationMS int64
 	// Attachments are the files a user message carried, in part order.
 	Attachments []TranscriptAttachment
 	// Card is the tool call's data when Kind is TranscriptTool.
@@ -247,12 +250,17 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 		if proj.Streaming != nil && proj.Streaming.MessageID == message.ID {
 			if live := proj.Streaming.Reasoning.Or(""); strings.TrimSpace(live) != "" {
 				// Reasoning arrives through the live stream before the
-				// completed message carries its recorded artifacts.
+				// completed message carries its recorded artifacts. The row
+				// keeps the first part's key, so a thought the user opened
+				// stays open when the message completes. Once the message
+				// streams its text the thought has ended, even though the
+				// message is still open.
 				current.Work = append(current.Work, TranscriptRow{
-					ID:      id + ":rsn:live",
-					Kind:    TranscriptReasoning,
-					Text:    live,
-					Created: message.Created,
+					ID:        id + ":rsn:0",
+					Kind:      TranscriptReasoning,
+					Text:      live,
+					Streaming: strings.TrimSpace(text) == "",
+					Created:   message.Created,
 				})
 			}
 		}
@@ -261,10 +269,11 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 				continue
 			}
 			current.Work = append(current.Work, TranscriptRow{
-				ID:      id + ":rsn:" + strconv.Itoa(i),
-				Kind:    TranscriptReasoning,
-				Text:    part.Text,
-				Created: message.Created,
+				ID:         id + ":rsn:" + strconv.Itoa(i),
+				Kind:       TranscriptReasoning,
+				Text:       part.Text,
+				Created:    message.Created,
+				DurationMS: part.DurationMs.Or(0),
 			})
 		}
 		if streaming || text != "" {
@@ -293,23 +302,23 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 		}
 	}
 
-	// The turn's latest assistant text stays outside the folded work; earlier
-	// texts keep the position their message had, so prose written between
-	// tool calls is not pushed to the end.
+	// The turn's last row stays outside the folded work when it is an assistant
+	// text: that is the reply a finished turn ends on, and taking it out of the
+	// work changes nothing while it is last. A text with rows after it — a
+	// step's preamble, or prose written between tool calls — keeps its place in
+	// the work, so a step that moves on never reorders the rows above the
+	// reader.
 	for _, entry := range entries {
 		turn := entry.Turn
-		if turn == nil {
+		if turn == nil || len(turn.Work) == 0 {
 			continue
 		}
-		for i := len(turn.Work) - 1; i >= 0; i-- {
-			if turn.Work[i].Kind != TranscriptAssistant {
-				continue
-			}
-			row := turn.Work[i]
-			turn.Work = append(turn.Work[:i], turn.Work[i+1:]...)
-			turn.Text = &row
-			break
+		last := turn.Work[len(turn.Work)-1]
+		if last.Kind != TranscriptAssistant {
+			continue
 		}
+		turn.Work = turn.Work[:len(turn.Work)-1]
+		turn.Text = &last
 	}
 
 	// The newest execution belongs to the last turn: its start and end are

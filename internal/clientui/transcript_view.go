@@ -62,6 +62,10 @@ type TranscriptOptions struct {
 	// Open returns a row's disclosure state, creating it with defaultOpen
 	// the first time the row is built.
 	Open func(key string, defaultOpen bool) *bool
+	// Scroll returns a scroll container's state, creating it on first use, so
+	// a streaming thought follows its newest text and its opened body follows
+	// its end. Nil leaves those containers where they start.
+	Scroll func(key string) *ui.ScrollState
 	// Copied reports that a row's copy just succeeded, so its button shows
 	// the confirmation.
 	Copied func(id string) bool
@@ -77,6 +81,15 @@ func (o TranscriptOptions) open(key string, defaultOpen bool) *bool {
 	}
 	closed := defaultOpen
 	return &closed
+}
+
+// scroll returns one container's scroll state, nil when the caller keeps
+// none: the container then keeps whatever place it starts at.
+func (o TranscriptOptions) scroll(key string) *ui.ScrollState {
+	if o.Scroll != nil {
+		return o.Scroll(key)
+	}
+	return nil
 }
 
 // TranscriptTurnView builds one turn: the prompt, the folded work history,
@@ -214,14 +227,22 @@ func transcriptReplyRow(c *ui.Context, row *TranscriptRow, hovered bool, o Trans
 
 // transcriptWorkHistory builds the folded history: the header naming what
 // the assistant did, and the work itself while open. A running turn keeps
-// its work open without the header, as the reference does.
+// its work open without the header, as the reference does; so does a turn
+// without a prompt — an assistant-only entry, such as a background notice.
 func transcriptWorkHistory(c *ui.Context, turn *TranscriptTurn, hovered bool, o TranscriptOptions) {
 	if len(turn.Work) == 0 {
 		return
 	}
-	defaultOpen := turn.Running || turn.Failed || turn.Interrupted || turn.Text == nil
+	prompted := turn.User != nil
+	if !prompted {
+		// An assistant-only entry is its own story: no prompt to fold it
+		// under, so it shows its work without a header.
+		transcriptWorkRows(c, turn, hovered, o)
+		return
+	}
+	defaultOpen := turn.Running || turn.Failed || turn.Interrupted
 	open := o.open("history:"+turn.ID, defaultOpen)
-	if turn.Running || turn.Text == nil {
+	if turn.Running {
 		// While the turn runs its work is the story: show it without a
 		// header, as the reference does.
 		transcriptWorkRows(c, turn, hovered, o)
@@ -229,7 +250,7 @@ func transcriptWorkHistory(c *ui.Context, turn *TranscriptTurn, hovered bool, o 
 	}
 	label := transcriptHistoryLabel(c, turn, o.Now)
 	transcriptDisclosure(c, "history-"+turn.ID, label, open, o,
-		func(hint ui.Color) {
+		func(hint ui.Color, _ bool) {
 			ui.Text(c, label).FontSize(14 * textScale(c)).TextColor(hint).SingleLine()
 		},
 		func() {
@@ -252,7 +273,7 @@ func transcriptWorkHistory(c *ui.Context, turn *TranscriptTurn, hovered bool, o 
 // the whole distance between its header and its expanded content, so a
 // parent's Gap cannot leak in between them and double that distance.
 func transcriptDisclosure(c *ui.Context, key, label string, open *bool, o TranscriptOptions,
-	header func(hint ui.Color), body func(), rule bool) {
+	header func(hint ui.Color, hovered bool), body func(), rule bool) {
 	t := c.Theme()
 	fold := ui.Column(c.Key("fold-" + key)).FillWidth().AlignItems(ui.Stretch)
 	fold.Children(func() {
@@ -280,7 +301,7 @@ func transcriptDisclosure(c *ui.Context, key, label string, open *bool, o Transc
 		}
 		chevron := trigger.Animate("chevron-"+key, visible, 150*time.Millisecond)
 		trigger.Children(func() {
-			header(tint)
+			header(tint, trigger.Hovered())
 			ui.Icon(c, icons.ChevronRight).FontSize(16).TextColor(tint).
 				Rotate(90 * progress).Opacity(chevron)
 		})
@@ -330,7 +351,7 @@ func transcriptWorkGroup(c *ui.Context, turn *TranscriptTurn, group TranscriptWo
 	t := c.Theme()
 	open := o.open("workgroup:"+group.Key, false)
 	stats := transcriptGroupStats(c, group, running)
-	transcriptDisclosure(c, "workgroup-"+group.Key, stats, open, o, func(hint ui.Color) {
+	transcriptDisclosure(c, "workgroup-"+group.Key, stats, open, o, func(hint ui.Color, _ bool) {
 		ui.Icon(c, transcriptGroupIcon(group)).FontSize(16).TextColor(hint)
 		if running {
 			// The reference keeps an unfinished group's statistics
@@ -361,7 +382,7 @@ func transcriptWorkGroup(c *ui.Context, turn *TranscriptTurn, group TranscriptWo
 func transcriptWorkRow(c *ui.Context, turn *TranscriptTurn, row TranscriptRow, hovered bool, o TranscriptOptions) {
 	switch row.Kind {
 	case TranscriptReasoning:
-		transcriptReasoningRow(c, turn, row, o)
+		transcriptReasoningRow(c, row, o)
 	case TranscriptAssistant:
 		// An earlier assistant text of the same turn folds with the work.
 		if row.Streaming {
@@ -377,37 +398,108 @@ func transcriptWorkRow(c *ui.Context, turn *TranscriptTurn, row TranscriptRow, h
 }
 
 // transcriptReasoningRow is one thought: a one-line disclosure that unfolds
-// the plain text, as the reference's Reasoning row.
-func transcriptReasoningRow(c *ui.Context, turn *TranscriptTurn, row TranscriptRow, o TranscriptOptions) {
+// the plain text, as the reference's Reasoning row. Only the row still
+// arriving says Thinking; a finished one names itself and how long it took,
+// and keeps its newest line in view while it streams.
+func transcriptReasoningRow(c *ui.Context, row TranscriptRow, o TranscriptOptions) {
 	t := c.Theme()
 	open := o.open("reason:"+row.ID, false)
 	label := msg(c, "transcript.thought", nil)
-	if turn.Running {
+	if row.Streaming {
 		label = msg(c, "transcript.thinking", nil)
 	}
-	transcriptDisclosure(c, "reason-"+row.ID, label, open, o, func(hint ui.Color) {
+	transcriptDisclosure(c, "reason-"+row.ID, label, open, o, func(hint ui.Color, hovered bool) {
 		ui.Icon(c, icons.Brain).FontSize(16).TextColor(hint)
-		if turn.Running {
-			// A thought that is still arriving scans, as the reference's
-			// thinking label does.
-			transcriptShimmerText(c, "thinking-"+row.ID, label, 14*textScale(c), t.Text, 0)
-		} else {
+		// The label is one unit that never shrinks, so a long preview takes
+		// the room it leaves, as the reference's shrink-0 label does.
+		ui.Row(c).Gap(Space8).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if row.Streaming {
+				// A thought that is still arriving scans, as the reference's
+				// thinking label does.
+				transcriptShimmerText(c, "thinking-"+row.ID, label, 14*textScale(c), t.Text, 0)
+				return
+			}
 			ui.Text(c, label).FontSize(14 * textScale(c)).TextColor(hint).SingleLine()
-		}
-		if !*open && turn.Running {
+			if duration := transcriptThoughtDuration(c, row.DurationMS); duration != "" {
+				// The duration is dimmer at rest and brightens with the label
+				// on hover, as the reference's summary-hover-text does.
+				color := TextSubtle(t)
+				if hovered {
+					color = hint
+				}
+				text := ui.Text(c, duration).FontSize(14 * textScale(c)).SingleLine()
+				text.TextColor(text.AnimateColor("thought-duration-"+row.ID, color,
+					ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}))
+			}
+		})
+		if row.Streaming && !*open {
 			if line := lastLine(row.Text); line != "" {
-				ui.Text(c, line).FontSize(14 * textScale(c)).TextColor(t.TextMuted).SingleLine().Shrink(1)
+				transcriptStreamingPreview(c, "preview-"+row.ID, line, o)
 			}
 		}
 	}, func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Stretch).Margin(0, 0, 0, ReasoningIndent).Padding(Space12, 0, 0, ReasoningRule).
 			BorderWidth(0, 0, 0, 1).BorderColor(t.Border).Children(func() {
-			ui.Scroll(c).MaxHeight(ReasoningMaxHeight).Children(func() {
+			body := ui.Scroll(c).MaxHeight(ReasoningMaxHeight)
+			if state := o.scroll("reason-scroll:" + row.ID); state != nil {
+				body.TrackScroll(state)
+				if row.Streaming && state.Y >= state.MaxY {
+					// While the thought arrives its newest line stays in view,
+					// unless the reader scrolled up from it.
+					state.Y = math.MaxFloat32
+				}
+			}
+			body.Children(func() {
 				ui.Text(c, row.Text).FontSize(14 * textScale(c)).LineHeight(1.5).
 					TextColor(t.TextMuted).Selectable()
 			})
 		})
 	}, false)
+}
+
+// transcriptStreamingPreview is the one-line tail of a thought still
+// arriving: the line scrolls to its end as it grows, so the newest text shows
+// instead of its first words, as the reference's streaming summary does. A
+// line wider than the row fades at both edges, which is how the reference
+// marks what the viewport cuts.
+func transcriptStreamingPreview(c *ui.Context, key, line string, o TranscriptOptions) {
+	state := o.scroll(key)
+	if state != nil {
+		state.X = math.MaxFloat32
+	}
+	container := ui.ScrollHorizontal(c.Key(key)).Shrink(1).Clip()
+	if state != nil {
+		container.TrackScroll(state)
+	}
+	container.Scrollbars(false).Children(func() {
+		ui.Text(c, line).FontSize(14 * textScale(c)).TextColor(TextSubtle(c.Theme())).NoWrap()
+	})
+	// The mask is in the container's own box: 16 DIPs of fade at each edge,
+	// as the reference's 16px mask, and it shows only over a line the
+	// viewport cuts.
+	if bounds := container.Bounds(); bounds.W > 2*ReasoningPreviewFade && state != nil && state.MaxX > 0.5 {
+		fade := ReasoningPreviewFade / bounds.W
+		black := ui.RGB(0, 0, 0)
+		container.MaskLinearGradient(ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
+			{Color: ui.Transparent, At: 0},
+			{Color: black, At: fade},
+			{Color: black, At: 1 - fade},
+			{Color: ui.Transparent, At: 1},
+		}})
+	}
+}
+
+// transcriptThoughtDuration is a finished thought's tail: how long it took, or
+// the reference's few-seconds wording when the wire carried no timing.
+func transcriptThoughtDuration(c *ui.Context, ms int64) string {
+	if ms <= 0 {
+		return msg(c, "transcript.thoughtFewSeconds", nil)
+	}
+	seconds := (ms + 999) / 1000
+	if seconds < 1 {
+		seconds = 1
+	}
+	return msg(c, "transcript.thoughtDuration", map[string]any{"seconds": strconv.FormatInt(seconds, 10)})
 }
 
 // transcriptLoadingRow is the running turn's status: the reference's orb,

@@ -88,7 +88,7 @@ func TestSessionSyncCarriesReasoningAndToolCalls(t *testing.T) {
 	env.append(t, &protocol.MessageCompletedData{
 		MessageID: messageID,
 		Text:      "done",
-		Reasoning: []protocol.MessageReasoningData{{Text: "why"}},
+		Reasoning: []protocol.MessageReasoningData{{Text: "why", DurationMs: 4200}},
 	})
 
 	sync, err := env.handler.GetSessionSync(context.Background(),
@@ -107,6 +107,9 @@ func TestSessionSyncCarriesReasoningAndToolCalls(t *testing.T) {
 	}
 	if len(message.Reasoning) != 1 || message.Reasoning[0].Text != "why" {
 		t.Errorf("reasoning = %+v, want the reasoning text", message.Reasoning)
+	}
+	if got := message.Reasoning[0].DurationMs.Or(0); got != 4200 {
+		t.Errorf("reasoning duration = %d, want the recorded 4200 ms", got)
 	}
 	if len(message.ToolCalls) != 1 {
 		t.Fatalf("toolCalls = %+v, want the one call", message.ToolCalls)

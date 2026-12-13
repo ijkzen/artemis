@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -523,5 +524,198 @@ func TestTranscriptNavigatorJumpsToTurn(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("reply 29") {
 		t.Errorf("the last query mark did not reach the newest turn: %q", tt.Texts())
+	}
+}
+
+// A finished thought stops saying Thinking when the turn moves on to its next
+// step: the row that is still arriving scans, the earlier one names itself and
+// how long it took, and only the arriving row keeps a preview line.
+func TestTranscriptFinishedThoughtNamesItsDuration(t *testing.T) {
+	tr := newTranscript()
+	entry := clientui.TranscriptEntry{ID: "m0", Turn: &clientui.TranscriptTurn{ID: "m0", Running: true}}
+	entry.Turn.User = &clientui.TranscriptRow{ID: "m0:user", Kind: clientui.TranscriptUser, Text: "look"}
+	entry.Turn.Work = []clientui.TranscriptRow{
+		{ID: "m0:rsn:0", Kind: clientui.TranscriptReasoning, Text: "the first thought ended here", DurationMS: 12000},
+		// A todo call breaks the run, so both thoughts render as rows of their
+		// own instead of folding into one group summary.
+		{ID: "m0:tool:todo", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolTodo, Tool: "todo", Status: "success", TodoDone: 1, TodoTotal: 2,
+		}},
+		{ID: "m1:rsn:0", Kind: clientui.TranscriptReasoning, Text: "the second thought is still arriving", Streaming: true},
+	}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+
+	if !tt.HasText("Thought") {
+		t.Errorf("the finished thought lost its label: %q", tt.Texts())
+	}
+	if !tt.HasText("12 seconds") {
+		t.Errorf("the finished thought does not name how long it took: %q", tt.Texts())
+	}
+	if !tt.HasText("Thinking") {
+		t.Errorf("the arriving thought lost its label: %q", tt.Texts())
+	}
+	if !tt.HasText("the second thought is still arriving") {
+		t.Errorf("the arriving thought does not show its newest line: %q", tt.Texts())
+	}
+	if tt.HasText("the first thought ended here") {
+		t.Errorf("a finished thought keeps a streaming preview: %q", tt.Texts())
+	}
+
+	// The thought finishes and its row says so without the preview.
+	entry.Turn.Work[2].Streaming = false
+	entry.Turn.Work[2].DurationMS = 4000
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt.Frame()
+	if tt.HasText("Thinking") {
+		t.Errorf("a finished turn still says Thinking: %q", tt.Texts())
+	}
+	if !tt.HasText("4 seconds") {
+		t.Errorf("the finished thought lost its own duration: %q", tt.Texts())
+	}
+}
+
+// A thought still arriving keeps its newest text in view: the one-line
+// preview's viewport rolls to the end as the line grows, rather than showing
+// the words it started with.
+func TestTranscriptStreamingThoughtRollsToItsNewestLine(t *testing.T) {
+	tr := newTranscript()
+	entry := clientui.TranscriptEntry{ID: "m0", Turn: &clientui.TranscriptTurn{ID: "m0", Running: true}}
+	entry.Turn.User = &clientui.TranscriptRow{ID: "m0:user", Kind: clientui.TranscriptUser, Text: "look"}
+	text := strings.Repeat("first words ", 20) + "first tail"
+	entry.Turn.Work = []clientui.TranscriptRow{
+		{ID: "m0:rsn:0", Kind: clientui.TranscriptReasoning, Text: text, Streaming: true},
+	}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+
+	state := tr.scroll["preview-m0:rsn:0"]
+	if state == nil {
+		t.Fatalf("the streaming preview keeps no scroll place")
+	}
+	if state.MaxX < 50 {
+		t.Fatalf("the preview line did not overflow its row: MaxX = %v", state.MaxX)
+	}
+	if state.X != state.MaxX {
+		t.Errorf("the preview shows its start, not the newest text: X = %v of MaxX %v", state.X, state.MaxX)
+	}
+
+	// More text arrives: the viewport moves with the line's new end.
+	entry.Turn.Work[0].Text = text + " and then a much longer newest tail arrives"
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt.Frame()
+	if state.X != state.MaxX {
+		t.Errorf("a grown preview left the viewport behind: X = %v of MaxX %v", state.X, state.MaxX)
+	}
+	if !tt.HasText("and then a much longer newest tail arrives") {
+		t.Errorf("the preview lost its newest line: %q", tt.Texts())
+	}
+}
+
+// The opened body of a thought still arriving follows its end, unless the
+// reader scrolled up from it: then the place the reader chose stays put while
+// the text keeps growing.
+func TestTranscriptStreamingThoughtBodyFollowsItsEnd(t *testing.T) {
+	tr := newTranscript()
+	var lines []string
+	for i := 0; i < 40; i++ {
+		lines = append(lines, fmt.Sprintf("line %d of the arriving thought", i))
+	}
+	entry := clientui.TranscriptEntry{ID: "m0", Turn: &clientui.TranscriptTurn{ID: "m0", Running: true}}
+	entry.Turn.User = &clientui.TranscriptRow{ID: "m0:user", Kind: clientui.TranscriptUser, Text: "look"}
+	entry.Turn.Work = []clientui.TranscriptRow{
+		{ID: "m0:rsn:0", Kind: clientui.TranscriptReasoning, Text: strings.Join(lines, "\n"), Streaming: true},
+	}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+	if err := tt.Click("Thinking"); err != nil {
+		t.Fatalf("the thought is not clickable: %v", err)
+	}
+	tt.Frame()
+
+	state := tr.scroll["reason-scroll:m0:rsn:0"]
+	if state == nil {
+		t.Fatalf("the opened thought keeps no scroll place")
+	}
+	if state.MaxY < 40 {
+		t.Fatalf("the opened thought did not overflow its 240-high body: MaxY = %v", state.MaxY)
+	}
+	if state.Y != state.MaxY {
+		t.Errorf("the opened thought did not follow its end: Y = %v of MaxY %v", state.Y, state.MaxY)
+	}
+
+	// The reader scrolls up: the next arrival must not yank the view back.
+	state.Y = 0
+	tt.Frame()
+	entry.Turn.Work[0].Text = strings.Join(append(lines, "line 40 of the arriving thought"), "\n")
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt.Frame()
+	if state.Y != 0 {
+		t.Errorf("an arrival moved the reader's place: Y = %v", state.Y)
+	}
+}
+
+// A running step's preamble keeps its place as the next step starts: the row
+// stays above the call it introduced, so the summary rows around it never jump
+// while the turn moves on.
+func TestShellRunningStepKeepsItsRowsInPlace(t *testing.T) {
+	h := newDesktopHarnessFull(t, wireBusySessionSync(), "", "")
+	tt := h.tt
+	tt.Frame()
+	settle := func() {
+		for i := 0; i < 12; i++ {
+			tt.Advance(50 * time.Millisecond)
+			tt.Frame()
+		}
+	}
+	h.fake.publish(wireEnvelope("message.created", wireSession,
+		`{"messageID":"msg_0192f3d0-7b1c-7d2e-8f3a-000000000000","role":"user","text":"请再核对一次"}`))
+	settle()
+
+	const m1 = "msg_0192f3d1-7b1c-7d2e-8f3a-000000000001"
+	const m2 = "msg_0192f3d1-7b1c-7d2e-8f3a-000000000002"
+	const preamble = "我来完整逐行核对这四个文件。"
+	h.fake.publish(wireEnvelope("message.started", wireSession, fmt.Sprintf(`{"messageID":%q,"step":2}`, m1)))
+	h.fake.publish(wireEnvelope("message.reasoning", wireSession, fmt.Sprintf(`{"messageID":%q,"text":"先看文件"}`, m1)))
+	h.fake.publish(wireEnvelope("message.delta", wireSession, fmt.Sprintf(`{"messageID":%q,"text":%q}`, m1, preamble)))
+	settle()
+	h.fake.publish(wireEnvelope("message.completed", wireSession, fmt.Sprintf(
+		`{"messageID":%q,"text":%q,"reasoning":[{"text":"先看文件","durationMs":3000}]}`, m1, preamble)))
+	h.fake.publish(wireEnvelope("session.tool.called", wireSession, fmt.Sprintf(
+		`{"toolCallID":"call_1","tool":"read","title":"Read a.go","input":{"path":"a.go"},"messageID":%q}`, m1)))
+	settle()
+
+	before, ok := tt.Find(preamble)
+	if !ok {
+		t.Fatalf("the preamble never rendered: %q", tt.Texts())
+	}
+	call, ok := tt.Find("Reading a.go")
+	if !ok {
+		t.Fatalf("the call the preamble introduced is not a row of its own: %q", tt.Texts())
+	}
+	if before.Y >= call.Y {
+		t.Fatalf("the preamble is below the call it introduced: %.2f vs %.2f", before.Y, call.Y)
+	}
+
+	// The next step writes its own text: the finished rows must not move.
+	h.fake.publish(wireEnvelope("message.started", wireSession, fmt.Sprintf(`{"messageID":%q,"step":3}`, m2)))
+	h.fake.publish(wireEnvelope("message.delta", wireSession,
+		fmt.Sprintf(`{"messageID":%q,"text":"核对完 types 口径，现在运行测试。"}`, m2)))
+	settle()
+	after, ok := tt.Find(preamble)
+	if !ok {
+		t.Fatalf("the preamble vanished when the next step started: %q", tt.Texts())
+	}
+	if delta := after.Y - before.Y; delta > 1 || delta < -1 {
+		t.Errorf("the preamble moved %.2f DIP when the next step started", delta)
+	}
+	if callAfter, ok := tt.Find("Reading a.go"); ok && after.Y >= callAfter.Y {
+		t.Errorf("the preamble slid below its call: %.2f vs %.2f", after.Y, callAfter.Y)
 	}
 }

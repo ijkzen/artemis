@@ -295,10 +295,12 @@ type ProviderMetaData struct {
 
 // MessageReasoningData is one provider reasoning artifact of an assistant
 // message. It is durable so a later request can replay it for the same
-// provider and model.
+// provider and model. DurationMs is display data: how long the artifact's text
+// took to arrive, in milliseconds, absent when no timing was recorded.
 type MessageReasoningData struct {
-	Text string            `json:"text,omitempty"`
-	Meta *ProviderMetaData `json:"providerMeta,omitempty"`
+	Text       string            `json:"text,omitempty"`
+	DurationMs int64             `json:"durationMs,omitempty"`
+	Meta       *ProviderMetaData `json:"providerMeta,omitempty"`
 }
 
 // MessageCompletedData is the payload of message.completed. Reasoning is an

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
@@ -38,6 +39,40 @@ func TestAppendReasoningMergesStreamedArtifacts(t *testing.T) {
 	}})
 	if len(parts) != 2 || parts[1].Text != "second" || parts[1].Meta.Signature != "sig2" {
 		t.Fatalf("two-block parts = %#v, want a new artifact after the signature", parts)
+	}
+}
+
+// The trace times each artifact from its first delta to its last, so the
+// transcript can label a finished thought with how long it took; the artifact
+// after a signature starts its own window.
+func TestReasoningTraceTimesEachArtifact(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	var trace reasoningTrace
+	trace.append(&provider.ReasoningDelta{Text: "first"}, base)
+	trace.append(&provider.ReasoningDelta{Text: "-extended"}, base.Add(2*time.Second))
+	trace.append(&provider.ReasoningDelta{Meta: &provider.ProviderMeta{
+		ProviderID: "p", ModelID: "m", Protocol: provider.ProtocolAnthropicMessages, Signature: "sig",
+	}}, base.Add(3*time.Second))
+	trace.append(&provider.ReasoningDelta{Text: "second"}, base.Add(10*time.Second))
+	trace.append(&provider.ReasoningDelta{Text: "-end"}, base.Add(12500*time.Millisecond))
+
+	data := trace.data()
+	if len(data) != 2 {
+		t.Fatalf("reasoning data = %+v, want the two artifacts", data)
+	}
+	if data[0].Text != "first-extended" || data[0].DurationMs != 3000 {
+		t.Errorf("first artifact = %+v, want 3 s from its first delta to its signature", data[0])
+	}
+	if data[1].Text != "second-end" || data[1].DurationMs != 2500 {
+		t.Errorf("second artifact = %+v, want 2.5 s of its own", data[1])
+	}
+
+	// An event no artifact takes leaves the window alone.
+	trace.append(&provider.ReasoningDelta{}, base.Add(30*time.Second))
+	if got := trace.data()[1].DurationMs; got != 2500 {
+		t.Errorf("ignored delta moved the second artifact's duration to %d", got)
 	}
 }
 

@@ -22,7 +22,7 @@ func transcriptToolRow(c *ui.Context, row TranscriptRow, o TranscriptOptions) {
 	t := c.Theme()
 	open := o.open("tool:"+row.ID, false)
 	label := transcriptToolLabel(c, card)
-	transcriptDisclosure(c, "tool-"+row.ID, label, open, o, func(hint ui.Color) {
+	transcriptDisclosure(c, "tool-"+row.ID, label, open, o, func(hint ui.Color, _ bool) {
 		ui.Icon(c, transcriptToolIcon(card)).FontSize(16).TextColor(hint)
 		if card.Running() {
 			// A running call's verb scans; a finished one settles to the

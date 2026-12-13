@@ -272,7 +272,7 @@ func TestCoreReducesToolCallsAndReasoning(t *testing.T) {
 		}, protocol.ID(testSession), 3, protocol.EventVersion1))
 	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventMessageCompleted,
 		protocol.MessageCompletedData{MessageID: testMessage, Text: "done",
-			Reasoning: []protocol.MessageReasoningData{{Text: "why"}},
+			Reasoning: []protocol.MessageReasoningData{{Text: "why", DurationMs: 2500}},
 		}, protocol.ID(testSession), 4, protocol.EventVersion1))
 
 	awaitCore(t, func() bool {
@@ -309,6 +309,9 @@ func TestCoreReducesToolCallsAndReasoning(t *testing.T) {
 	}
 	if len(message.Reasoning) != 1 || message.Reasoning[0].Text != "why" {
 		t.Errorf("reasoning = %+v, want the reasoning text", message.Reasoning)
+	}
+	if got := message.Reasoning[0].DurationMs.Or(0); got != 2500 {
+		t.Errorf("reasoning duration = %d, want the event's 2500 ms", got)
 	}
 }
 

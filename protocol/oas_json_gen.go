@@ -10399,10 +10399,17 @@ func (s *MessageReasoning) encodeFields(e *jx.Encoder) {
 		e.FieldStart("text")
 		e.Str(s.Text)
 	}
+	{
+		if s.DurationMs.Set {
+			e.FieldStart("durationMs")
+			s.DurationMs.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfMessageReasoning = [1]string{
+var jsonFieldsNameOfMessageReasoning = [2]string{
 	0: "text",
+	1: "durationMs",
 }
 
 // Decode decodes MessageReasoning from json.
@@ -10425,6 +10432,16 @@ func (s *MessageReasoning) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"text\"")
+			}
+		case "durationMs":
+			if err := func() error {
+				s.DurationMs.Reset()
+				if err := s.DurationMs.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"durationMs\"")
 			}
 		default:
 			return d.Skip()

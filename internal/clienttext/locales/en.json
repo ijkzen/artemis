@@ -321,6 +321,8 @@
   "transcript.stopped": "Stopped",
   "transcript.thought": "Thought",
   "transcript.thinking": "Thinking",
+  "transcript.thoughtDuration": "{seconds} seconds",
+  "transcript.thoughtFewSeconds": "a few seconds",
   "transcript.showMore": "Show more",
   "transcript.showMoreHint": "Show the whole message",
   "transcript.showLess": "Show less",

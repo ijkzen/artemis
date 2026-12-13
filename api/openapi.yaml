@@ -3561,6 +3561,14 @@ components:
         text:
           type: string
           description: The reasoning text, markdown. Empty parts are not sent.
+        durationMs:
+          type: integer
+          format: int64
+          description: |
+            How long the part's text took to arrive, in milliseconds, from its
+            first delta to its last. Display data only: the transcript labels a
+            finished thought with it. Absent when the runtime recorded no
+            timing, as for messages written before the field existed.
     ToolCallStatus:
       type: string
       description: The terminal state of one tool call; a call without one is running.

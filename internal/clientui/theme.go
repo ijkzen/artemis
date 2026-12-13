@@ -83,6 +83,13 @@ func ThemeFor(dark bool) *ui.Theme {
 	return appLight
 }
 
+// TextSubtle is the quietest text step, the reference's
+// foreground-subtlest: trailing metadata such as a thought's duration or the
+// streaming tail, one step dimmer than TextMuted.
+func TextSubtle(t *ui.Theme) ui.Color {
+	return t.TextMuted.Alpha(0.55)
+}
+
 // InputSurface is the composer editor's fill, the reference Zai theme's input
 // token: white on the light page, #2b2b2b on the dark one. It is not a hover
 // layer, and focus does not change it — only the hairline steps up.

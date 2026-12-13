@@ -195,8 +195,7 @@ func wireMobileTranscriptReview() string {
 	  "watermark": 100,
 	  "messages": [
 	    {"id":"msg_mobile_u1","role":"user","text":"Fix the relay reconnect backoff and explain the change.","status":"complete","created":%d},
-	    {"id":"msg_mobile_a1","role":"assistant","status":"complete","created":%d,
-	     "text":"The reconnect loop now backs off exponentially and resets after a successful frame, so a flapping relay no longer puts every tab in the same retry burst.",
+	    {"id":"msg_mobile_a1","role":"assistant","status":"complete","created":%d,"text":"",
 	     "reasoning":[{"text":"The test fails because the client reuses the first delay after every failed attempt; the fix belongs in the connection loop."}],
 	     "toolCalls":[
 	       {"toolCallID":"call_mobile_read","tool":"read","input":{"path":"internal/clientkit/connection.go"},"status":"success",
@@ -205,13 +204,15 @@ func wireMobileTranscriptReview() string {
 	        "content":[{"type":"text","text":"ok  github.com/ijkzen/artemis/internal/clientkit  1.204s"}],"durationMs":2400},
 	       {"toolCallID":"call_mobile_edit","tool":"edit","input":{"path":"internal/clientkit/connection.go","oldString":"func (c *Connection) backoff() time.Duration {\n\treturn c.delay\n}","newString":"func (c *Connection) backoff() time.Duration {\n\tc.delay = min(c.delay*2, maxReconnectDelay)\n\treturn c.delay\n}"},"status":"success",
 	        "content":[{"type":"text","text":"Edited internal/clientkit/connection.go (1 replacement)"}],"durationMs":30}
-	     ]}
+	     ]},
+	    {"id":"msg_mobile_a1_reply","role":"assistant","status":"complete","created":%d,
+	     "text":"The reconnect loop now backs off exponentially and resets after a successful frame, so a flapping relay no longer puts every tab in the same retry burst."}
 	  ],
 	  "inbox": [],
 	  "questions": [],
 	  "todos": [],
 	  "compactions": []
-	}`, wireSession, wireWorkspace, now-120000, now-30000, now-90000, now-30000)
+	}`, wireSession, wireWorkspace, now-120000, now-30000, now-90000, now-40000, now-30000)
 }
 
 // waitMobileText frames until the text shows, bounded so a broken fixture

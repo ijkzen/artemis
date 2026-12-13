@@ -417,7 +417,10 @@ func toMessage(m *state.Message, calls []protocol.ToolCall) *protocol.Message {
 			if part.Text == "" {
 				continue
 			}
-			reasoning = append(reasoning, protocol.MessageReasoning{Text: part.Text})
+			reasoning = append(reasoning, protocol.MessageReasoning{
+				Text:       part.Text,
+				DurationMs: protocol.NewOptInt64(part.DurationMs),
+			})
 		}
 		if len(reasoning) > 0 {
 			message.Reasoning = reasoning

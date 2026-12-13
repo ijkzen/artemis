@@ -829,9 +829,10 @@ func TestTranscriptRowsFromProjection(t *testing.T) {
 	}
 }
 
-// The finished reply's reasoning and tool calls become the turn's work: the
-// reasoning block first, the calls in call order, the reply text last, all
-// keyed by stable IDs.
+// A message's reasoning, text, and tool calls become the turn's work in part
+// order — the prose above the calls it introduced — all keyed by stable IDs.
+// Rows after the text keep it inside the work instead of lifting it to the
+// reply, so no row the reader is looking at moves when the step moves on.
 func TestTranscriptRowsCarryReasoningAndToolCards(t *testing.T) {
 	fake := newWireServer()
 	fake.setSync(wireSession, wireCardSync())
@@ -859,8 +860,8 @@ func TestTranscriptRowsCarryReasoningAndToolCards(t *testing.T) {
 	if turn.User == nil || turn.User.Text != "inspect the failing test" {
 		t.Fatalf("user row = %+v, want the prompt", turn.User)
 	}
-	if len(turn.Work) != 3 {
-		t.Fatalf("work rows = %d (%v), want 3", len(turn.Work), turn.Work)
+	if len(turn.Work) != 4 {
+		t.Fatalf("work rows = %d (%v), want the reasoning, the text, and both calls", len(turn.Work), turn.Work)
 	}
 	if turn.Work[0].Kind != clientui.TranscriptReasoning || turn.Work[0].Text != "the failure is in the fixture" {
 		t.Errorf("reasoning row = %+v, want the recorded reasoning", turn.Work[0])
@@ -868,7 +869,13 @@ func TestTranscriptRowsCarryReasoningAndToolCards(t *testing.T) {
 	if turn.Work[0].ID != string(wireReplyMsg)+":rsn:0" {
 		t.Errorf("reasoning key = %q, want a stable message key", turn.Work[0].ID)
 	}
-	card := turn.Work[1].Card
+	if turn.Work[1].Kind != clientui.TranscriptAssistant || turn.Work[1].Text != "done: inspected" {
+		t.Errorf("text row = %+v, want the message's text above the calls it introduced", turn.Work[1])
+	}
+	if turn.Text != nil {
+		t.Errorf("reply = %+v, want no reply: the text has rows after it", turn.Text)
+	}
+	card := turn.Work[2].Card
 	if card == nil || card.Tool != "read" || card.Path != "tracked.txt" {
 		t.Fatalf("card = %+v, want the read call", card)
 	}
@@ -881,15 +888,12 @@ func TestTranscriptRowsCarryReasoningAndToolCards(t *testing.T) {
 	if card.DurationMS != 12 {
 		t.Errorf("card duration = %d, want 12", card.DurationMS)
 	}
-	failed := turn.Work[2].Card
+	failed := turn.Work[3].Card
 	if failed == nil || failed.Status != "failed" || failed.Error != "exited with code 1" {
 		t.Errorf("failed card = %+v, want the typed failure", failed)
 	}
-	if turn.Work[2].ID == turn.Work[1].ID {
-		t.Errorf("two calls share the key %q", turn.Work[1].ID)
-	}
-	if turn.Text == nil || turn.Text.Text != "done: inspected" {
-		t.Errorf("text row = %+v, want the reply text", turn.Text)
+	if turn.Work[3].ID == turn.Work[2].ID {
+		t.Errorf("two calls share the key %q", turn.Work[2].ID)
 	}
 }
 

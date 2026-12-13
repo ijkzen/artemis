@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
@@ -94,8 +95,11 @@ type Mobile struct {
 	wsCollapsed  map[string]bool
 	jobsOpen     string
 	transcript   mobileTranscript
-	// open keeps the collapsible rows' state across streaming rebuilds.
-	open map[string]*bool
+	// open keeps the collapsible rows' state across streaming rebuilds, and
+	// scroll keeps the transcript rows' scroll places: a streaming thought
+	// follows its newest text in both.
+	open   map[string]*bool
+	scroll map[string]*ui.ScrollState
 	// running mirrors which turns ran in the previous frame, so a finished
 	// turn folds its work as the reference does; copied and copySeq hold the
 	// transient copy confirmation.

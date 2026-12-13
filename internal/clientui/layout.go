@@ -135,6 +135,9 @@ const (
 	ReasoningRule   float32 = 14
 	// ReasoningMaxHeight bounds the unfolded thought (ZCode max-h-60).
 	ReasoningMaxHeight float32 = 240
+	// ReasoningPreviewFade is the streaming summary line's edge fade (ZCode's
+	// 16px mask over a rolled line).
+	ReasoningPreviewFade float32 = 16
 	// ToolDetailMaxHeight bounds a tool result's scroll box (DESIGN TR-03:
 	// 320).
 	ToolDetailMaxHeight float32 = 320

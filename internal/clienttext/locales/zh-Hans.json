@@ -321,6 +321,8 @@
   "transcript.stopped": "已停止",
   "transcript.thought": "思考",
   "transcript.thinking": "正在思考",
+  "transcript.thoughtDuration": "持续了 {seconds} 秒",
+  "transcript.thoughtFewSeconds": "持续了几秒",
   "transcript.showMore": "显示更多",
   "transcript.showMoreHint": "显示完整消息",
   "transcript.showLess": "收起",

@@ -654,7 +654,7 @@ func wireUsage(from *protocol.UsageData) protocol.Usage {
 
 // wireReasoning converts the completed message's reasoning artifacts to the
 // wire's display parts. The provider-owned replay artifacts stay durable
-// server-side; the client shows the text alone.
+// server-side; the client shows the text and how long it took.
 func wireReasoning(from []protocol.MessageReasoningData) []protocol.MessageReasoning {
 	if len(from) == 0 {
 		return nil
@@ -664,7 +664,10 @@ func wireReasoning(from []protocol.MessageReasoningData) []protocol.MessageReaso
 		if part.Text == "" {
 			continue
 		}
-		out = append(out, protocol.MessageReasoning{Text: part.Text})
+		out = append(out, protocol.MessageReasoning{
+			Text:       part.Text,
+			DurationMs: protocol.NewOptInt64(part.DurationMs),
+		})
 	}
 	if len(out) == 0 {
 		return nil

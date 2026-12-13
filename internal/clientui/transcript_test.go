@@ -153,30 +153,31 @@ func TestToolCardFields(t *testing.T) {
 		},
 	}}}
 	turn := clientui.BuildTranscript(&proj)[0].Turn
-	if len(turn.Work) != 6 {
-		t.Fatalf("work rows = %d, want 6", len(turn.Work))
+	// The message's text opens the work, above the calls it introduced.
+	if len(turn.Work) != 7 || turn.Work[0].Kind != clientui.TranscriptAssistant {
+		t.Fatalf("work rows = %d (%+v), want the text and six calls", len(turn.Work), turn.Work)
 	}
-	shell := turn.Work[0].Card
+	shell := turn.Work[1].Card
 	if shell.Family != clientui.ToolShell || shell.Command != "go test ./..." {
 		t.Errorf("shell = %+v", shell)
 	}
-	read := turn.Work[1].Card
+	read := turn.Work[2].Card
 	if read.Family != clientui.ToolRead || read.Path != "main.go" || read.LineStart != 3 || read.LineEnd != 9 {
 		t.Errorf("read = %+v", read)
 	}
-	edit := turn.Work[2].Card
+	edit := turn.Work[3].Card
 	if edit.Family != clientui.ToolEdit || edit.DiffAdded != 1 || edit.DiffRemoved != 0 {
 		t.Errorf("edit = %+v, want one added line", edit)
 	}
-	write := turn.Work[3].Card
+	write := turn.Work[4].Card
 	if write.Family != clientui.ToolWrite || write.DiffAdded != 3 {
 		t.Errorf("write = %+v, want three added lines", write)
 	}
-	search := turn.Work[4].Card
+	search := turn.Work[5].Card
 	if search.Family != clientui.ToolSearch || search.Query != "reconnect" {
 		t.Errorf("search = %+v", search)
 	}
-	todo := turn.Work[5].Card
+	todo := turn.Work[6].Card
 	if todo.Family != clientui.ToolTodo || todo.TodoDone != 1 || todo.TodoTotal != 2 {
 		t.Errorf("todo = %+v", todo)
 	}
@@ -225,5 +226,90 @@ func TestDiffLines(t *testing.T) {
 		if lines[i] != want[i] {
 			t.Errorf("line %d = %+v, want %+v", i, lines[i], want[i])
 		}
+	}
+}
+
+// Only the thought the live stream is still writing is streaming: a finished
+// step's recorded parts are done and carry how long they took, so a running
+// turn never scans its earlier thoughts.
+func TestBuildTranscriptMarksOnlyTheLiveThoughtStreaming(t *testing.T) {
+	t.Parallel()
+
+	proj := clientcore.SessionProjection{
+		Messages: []protocol.Message{
+			{ID: "u1", Role: "user", Text: "look", Status: "complete", Created: 1000},
+			{ID: "a1", Role: "assistant", Status: "complete", Created: 1500,
+				Reasoning: []protocol.MessageReasoning{{
+					Text: "first thought", DurationMs: protocol.NewOptInt64(4200),
+				}}},
+			{ID: "a2", Role: "assistant", Status: "streaming", Created: 3000},
+		},
+		Streaming: &protocol.ActiveMessage{MessageID: "a2", Reasoning: protocol.NewOptString("second thought")},
+	}
+	entries := clientui.BuildTranscript(&proj)
+	if len(entries) != 1 || entries[0].Turn == nil {
+		t.Fatalf("entries = %+v, want one turn", entries)
+	}
+	turn := entries[0].Turn
+	if !turn.Running {
+		t.Fatalf("the streaming execution did not mark the turn running")
+	}
+	var reasons []clientui.TranscriptRow
+	for _, row := range turn.Work {
+		if row.Kind == clientui.TranscriptReasoning {
+			reasons = append(reasons, row)
+		}
+	}
+	if len(reasons) != 2 {
+		t.Fatalf("reasoning rows = %+v, want the finished step's and the live one", reasons)
+	}
+	if reasons[0].ID != "a1:rsn:0" || reasons[0].Streaming || reasons[0].DurationMS != 4200 {
+		t.Errorf("finished reasoning = %+v, want a done row with its duration", reasons[0])
+	}
+	if reasons[1].ID != "a2:rsn:0" || !reasons[1].Streaming || reasons[1].DurationMS != 0 {
+		t.Errorf("live reasoning = %+v, want the streaming row under the first part's key", reasons[1])
+	}
+
+	// Once the message streams its text the thought has ended, though the
+	// message is still open: the row stops scanning.
+	proj.Streaming.Text = "an answer is arriving"
+	turn = clientui.BuildTranscript(&proj)[0].Turn
+	for _, row := range turn.Work {
+		if row.ID == "a2:rsn:0" && row.Streaming {
+			t.Errorf("a thought still scans after the message moved on to its text: %+v", row)
+		}
+	}
+}
+
+// A step's preamble keeps its place in the work. Only the turn's last row can
+// be the reply, so a running turn never lifts a text out of the middle of its
+// history and back: the rows above the reader stay put as the next step starts.
+func TestBuildTranscriptKeepsAPreambleInItsPlace(t *testing.T) {
+	t.Parallel()
+
+	proj := clientcore.SessionProjection{
+		Messages: []protocol.Message{
+			{ID: "u1", Role: "user", Text: "look", Status: "complete", Created: 1000},
+			{ID: "a1", Role: "assistant", Text: "reading the loop first", Status: "complete", Created: 1500,
+				ToolCalls: []protocol.ToolCall{{
+					ToolCallID: "call_read", Tool: "read", Status: "success",
+					Input: protocol.NewOptToolCallInput(protocol.ToolCallInput{"path": jx.Raw(`"a.go"`)}),
+				}}},
+			{ID: "a2", Role: "assistant", Status: "streaming", Created: 3000},
+		},
+		Streaming: &protocol.ActiveMessage{MessageID: "a2", Text: "now the tests"},
+	}
+	turn := clientui.BuildTranscript(&proj)[0].Turn
+	if turn.Text == nil || turn.Text.Text != "now the tests" {
+		t.Fatalf("reply = %+v, want the turn's last text outside the work", turn.Text)
+	}
+	if len(turn.Work) != 2 {
+		t.Fatalf("work = %+v, want the preamble and its call", turn.Work)
+	}
+	if turn.Work[0].Kind != clientui.TranscriptAssistant || turn.Work[0].Text != "reading the loop first" {
+		t.Errorf("preamble = %+v, want it above the call it introduced", turn.Work[0])
+	}
+	if turn.Work[1].Kind != clientui.TranscriptTool {
+		t.Errorf("work after the preamble = %+v, want its call", turn.Work[1])
 	}
 }

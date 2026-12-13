@@ -56,6 +56,7 @@ func (m *Mobile) transcriptOptions(c *ui.Context) clientui.TranscriptOptions {
 		Open: func(key string, defaultOpen bool) *bool {
 			return m.openFlag(key, defaultOpen)
 		},
+		Scroll: m.scrollState,
 		Copied: func(id string) bool { return m.copied[id] },
 		OnCopy: func(id, text string) { m.copyTranscript(c, id, text) },
 	}
@@ -76,6 +77,21 @@ func (m *Mobile) openFlag(key string, defaultOpen bool) *bool {
 	return &flag
 }
 
+// scrollState returns a transcript row's scroll place, creating it on first
+// use. It lives on the shell, so a streaming rebuild keeps the place the
+// bottom-following kept.
+func (m *Mobile) scrollState(key string) *ui.ScrollState {
+	if m.scroll == nil {
+		m.scroll = map[string]*ui.ScrollState{}
+	}
+	if state, ok := m.scroll[key]; ok {
+		return state
+	}
+	state := &ui.ScrollState{}
+	m.scroll[key] = state
+	return state
+}
+
 // syncHistoryFolding folds a turn's work when it stops running, unless the
 // user opened it while the turn was still working.
 func (m *Mobile) syncHistoryFolding(entries []clientui.TranscriptEntry) {
@@ -89,7 +105,7 @@ func (m *Mobile) syncHistoryFolding(entries []clientui.TranscriptEntry) {
 		turn := entry.Turn
 		was := m.running[turn.ID]
 		m.running[turn.ID] = turn.Running
-		if !was || turn.Running || turn.Failed || turn.Interrupted || turn.Text == nil {
+		if !was || turn.Running || turn.Failed || turn.Interrupted || turn.User == nil {
 			continue
 		}
 		if flag, ok := m.open["history:"+turn.ID]; ok && *flag {

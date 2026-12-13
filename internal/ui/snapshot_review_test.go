@@ -46,6 +46,69 @@ func TestSnapshotTranscriptRunningReview(t *testing.T) {
 	writeSnapshot(t, dir, "transcript-running-scan-b-light.png", tt)
 }
 
+// TestSnapshotTranscriptThoughtReview writes the two thought states side by
+// side at one turn's end: a finished thought that names how long it took and
+// a thought still arriving whose newest line rolls under its scanning label.
+func TestSnapshotTranscriptThoughtReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	tr := newTranscript()
+	entry := clientui.TranscriptEntry{ID: "m0", Turn: &clientui.TranscriptTurn{
+		ID: "m0", Running: true, DurationMS: 0,
+		User: &clientui.TranscriptRow{ID: "m0:user", Kind: clientui.TranscriptUser,
+			Text: "How does the reconnect backoff work?"},
+	}}
+	entry.Turn.Work = []clientui.TranscriptRow{
+		{ID: "m0:rsn:0", Kind: clientui.TranscriptReasoning, DurationMS: 12400,
+			Text: "The client reuses the first delay after every failed attempt, so I should check the connection loop before the transport."},
+		// A todo call breaks the run so both thoughts render as rows.
+		{ID: "m0:tool:todo", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolTodo, Tool: "todo", Status: "success", TodoDone: 1, TodoTotal: 3,
+			TodoLines: []clientui.TodoLine{
+				{Content: "Trace the reconnect loop", Status: "completed"},
+				{Content: "Fix the backoff reset", Status: "in_progress"},
+				{Content: "Run the reconnect test", Status: "pending"},
+			},
+		}},
+		{ID: "m1:rsn:0", Kind: clientui.TranscriptReasoning, Streaming: true,
+			Text: "Reading the loop now: the delay comes from a cached plan built once per connection, and the retry branch never rebuilds it, so every attempt after the first keeps waiting the same 250 milliseconds while the telemetry keeps counting the failures."},
+	}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tr.setMore(false)
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560, ui.TesterOptions{})
+	settle := func() {
+		for range 8 {
+			tt.Advance(60 * time.Millisecond)
+			tt.Frame()
+		}
+	}
+	settle()
+	writeSnapshot(t, dir, "transcript-thought-states-light.png", tt)
+
+	// The opened body of the arriving thought follows its end.
+	if err := tt.Click("Thinking"); err != nil {
+		t.Fatalf("open the arriving thought: %v", err)
+	}
+	settle()
+	writeSnapshot(t, dir, "transcript-thought-streaming-open-light.png", tt)
+
+	tt.SetDark(true)
+	settle()
+	writeSnapshot(t, dir, "transcript-thought-streaming-open-dark.png", tt)
+
+	// The finished thought under the pointer: the label, the duration and the
+	// icon brighten together, as the reference's summary-hover-text does.
+	tt.SetDark(false)
+	settle()
+	if rect, ok := tt.Find("Thought"); ok {
+		tt.Move(rect.X+8, rect.Y+rect.H/2)
+	}
+	settle()
+	writeSnapshot(t, dir, "transcript-thought-hover-light.png", tt)
+}
+
 // TestSnapshotTranscriptReview writes the transcript's ZCode-aligned rows:
 // a finished turn with its folded history, the compaction divider, tool
 // summaries, the unfolded group, and an edit's diff.
@@ -124,8 +187,7 @@ func wireTranscriptReview() string {
 	  "watermark": 100,
 	  "messages": [
 	    {"id":"msg_review_u1","role":"user","text":"Walk through the failing relay reconnect test and fix the backoff.","status":"complete","created":%d},
-	    {"id":"msg_review_a1","role":"assistant","status":"complete","created":%d,
-	     "text":"# Relay reconnect loop\n\nThe client retried at the same delay, so a flapping relay kept every tab in the same retry burst. The loop now backs off between attempts and resets on a successful frame.\n\n~~~go\nif !connected {\n\tdelay = min(delay*2, maxDelay)\n}\n~~~\n\n| Attempt | Delay |\n| --- | --- |\n| 1 | 250ms |\n| 2 | 500ms |",
+	    {"id":"msg_review_a1","role":"assistant","status":"complete","created":%d,"text":"",
 	     "reasoning":[{"text":"The test fails in the reconnect backoff: the client reuses the first delay after every failed attempt. The fix belongs in the connection loop, not the transport."}],
 	     "toolCalls":[
 	       {"toolCallID":"call_review_read_1","tool":"read","input":{"path":"internal/clientkit/connection.go"},"status":"success",
@@ -135,9 +197,10 @@ func wireTranscriptReview() string {
 	       {"toolCallID":"call_review_edit_1","tool":"edit","input":{"path":"internal/clientkit/connection.go","oldString":"func (c *Connection) backoff() time.Duration {\n\treturn c.delay\n}","newString":"func (c *Connection) backoff() time.Duration {\n\tc.delay = min(c.delay*2, maxReconnectDelay)\n\treturn c.delay\n}"},"status":"success",
 	        "content":[{"type":"text","text":"Edited internal/clientkit/connection.go (1 replacement)"}],"durationMs":30}
 	     ]},
+	    {"id":"msg_review_a1_reply","role":"assistant","status":"complete","created":%d,
+	     "text":"# Relay reconnect loop\n\nThe client retried at the same delay, so a flapping relay kept every tab in the same retry burst. The loop now backs off between attempts and resets on a successful frame.\n\n~~~go\nif !connected {\n\tdelay = min(delay*2, maxDelay)\n}\n~~~\n\n| Attempt | Delay |\n| --- | --- |\n| 1 | 250ms |\n| 2 | 500ms |"},
 	    {"id":"msg_review_u2","role":"user","text":"Summarize the change for the release notes.","status":"complete","created":%d},
-	    {"id":"msg_review_a2","role":"assistant","status":"complete","created":%d,
-	     "text":"The reconnect loop now backs off exponentially and resets after a successful frame, so a flapping relay no longer puts every tab in the same retry burst.",
+	    {"id":"msg_review_a2","role":"assistant","status":"complete","created":%d,"text":"",
 	     "toolCalls":[
 	       {"toolCallID":"call_review_read_2","tool":"read","input":{"path":"internal/clientkit/connection.go"},"status":"success",
 	        "content":[{"type":"text","text":"Read file internal/clientkit/connection.go, lines 1120-1128\n1120: func (c *Connection) backoff() time.Duration {"}],"durationMs":9},
@@ -145,7 +208,9 @@ func wireTranscriptReview() string {
 	        "content":[{"type":"text","text":"Read file internal/clientkit/connection_test.go, lines 40-66\n40: func TestReconnectBackoff(t *testing.T) {"}],"durationMs":7},
 	       {"toolCallID":"call_review_shell_2","tool":"shell","input":{"command":"git diff --stat"},"status":"success",
 	        "content":[{"type":"text","text":" internal/clientkit/connection.go      | 4 +++-\n 1 file changed, 3 insertions(+), 1 deletion(-)"}],"durationMs":25}
-	     ]}
+	     ]},
+	    {"id":"msg_review_a2_reply","role":"assistant","status":"complete","created":%d,
+	     "text":"The reconnect loop now backs off exponentially and resets after a successful frame, so a flapping relay no longer puts every tab in the same retry burst."}
 	  ],
 	  "inbox": [],
 	  "questions": [],
@@ -156,7 +221,7 @@ func wireTranscriptReview() string {
 	     "beforeTokens":12000,"afterTokens":2400,"created":%d}
 	  ]
 	}`, wireSession, wireWorkspace, now-300000, now-30000,
-		now-240000, now-180000, now-60000, now-30000, now-100000)
+		now-240000, now-180000, now-179999, now-60000, now-59000, now-58000, now-100000)
 }
 
 // TestSnapshotReview renders the shell to PNG files for a human or agent to
