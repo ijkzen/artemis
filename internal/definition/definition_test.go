@@ -83,6 +83,11 @@ func TestBuiltinsProvideEveryProfile(t *testing.T) {
 	if agent := set.Agents["explore"]; !hasRule(agent.Rules, permission.ActionEdit, permission.Deny) {
 		t.Errorf("explore rules = %+v, want edit denied", agent.Rules)
 	}
+	// The base policy allows shell like OpenCode V2; plan keeps its own ask so
+	// planning stays approval-gated.
+	if agent := set.Agents["plan"]; !hasRule(agent.Rules, permission.ActionShell, permission.Ask) {
+		t.Errorf("plan rules = %+v, want shell asked", agent.Rules)
+	}
 }
 
 func hasRule(rules []permission.Rule, action string, effect permission.Effect) bool {

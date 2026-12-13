@@ -61,6 +61,14 @@ func shellAllowed() permission.Config {
 	}}}
 }
 
+// shellAsks reverses the shipped shell allow for the approval-path tests,
+// which exercise the ask plumbing rather than the default policy.
+func shellAsks() permission.Config {
+	return permission.Config{Global: []permission.Rule{{
+		Action: permission.ActionShell, Resource: "*", Effect: permission.Ask, Layer: permission.LayerGlobal,
+	}}}
+}
+
 // jobToolSuccess returns the shell tool success event and its decoded data.
 func jobToolSuccess(t *testing.T, events <-chan protocol.EventEnvelope) (*protocol.ToolSuccessData, map[string]any) {
 	t.Helper()

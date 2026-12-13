@@ -64,10 +64,10 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Trusted root**: A canonical directory a session may use without an external-directory check — the workspace root, the session directory including its worktree, and the read-only Artemis roots for skills and tool output.
 - **External directory**: A directory outside the session's trusted roots. Path actions consult external-directory rules before their own read/edit rules.
 - **Hard-deny policy**: A deny-only policy evaluated after permission rules and saved rules. It converts `allow` or `ask` to `deny` and cannot be overridden by configuration or approvals.
-- **Shell scanner**: The static analyzer that extracts the commands, `cd` targets, redirection targets, and file operands from a shell program for permission checks. It fails closed on constructs it cannot analyze.
-- **Read-path inference**: The scanner's extraction of file operands for content-reading commands so that `read` rules apply to shell reads, not only to the file tools.
+- **Shell scanner**: The static analyzer that extracts the shell resources (`cd` targets for external checks, every other simple command for shell rules) from a shell program. It follows OpenCode's extraction contract and fails the call on input it cannot parse.
+- **Read-path inference**: Removed. The scanner does not turn shell file operands into `read` resources; read rules apply to the file tools only.
 - **Git hardening**: The invocation policy that neutralizes repository-local Git configuration which could execute programs — hooks, fsmonitor, filters, textconv, external diff, pagers, and credential helpers.
-- **Unanalyzable command**: A shell program the scanner cannot reduce to static command resources. It requires whole-command approval and cannot produce a saved rule.
+- **Unanalyzable command**: A shell program the scanner cannot parse. The shell tool fails the call with `invalid_command`; it never runs and never asks.
 - **Read-only shell command**: A shell command matched by a read-only agent profile's allowlist (for example `explore`); it is a profile permission, not a scanner classification.
 - **Compaction**: Replacement of earlier conversation with a durable summary message so the model context stays within budget.
 - **Compaction summary**: The durable summary message that replaces earlier conversation after compaction; later model requests start from it.

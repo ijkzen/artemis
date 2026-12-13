@@ -85,11 +85,11 @@ type Rule struct {
 	Sensitive bool
 }
 
-// Matches reports whether the rule applies to action and resource. A pattern
-// matches the whole resource; "*" matches any run of characters including
-// "/", and "?" matches one character.
+// Matches reports whether the rule applies to action and resource. Both are
+// wildcard patterns, as in OpenCode: a pattern matches the whole value; "*"
+// matches any run of characters including "/", and "?" matches one character.
 func (r Rule) Matches(action string, candidates []string, foldCase bool) bool {
-	if r.Action != ActionAll && r.Action != action {
+	if !matchPattern(r.Action, action, false) {
 		return false
 	}
 	for _, candidate := range candidates {
@@ -102,7 +102,9 @@ func (r Rule) Matches(action string, candidates []string, foldCase bool) bool {
 
 // matchPattern reports whether value matches pattern. A pattern ending in
 // " *" also matches the bare prefix, so "git status *" covers "git status".
+// Backslashes are normalized to "/" in both sides, like OpenCode's wildcard.
 func matchPattern(pattern, value string, foldCase bool) bool {
+	pattern, value = strings.ReplaceAll(pattern, `\`, "/"), strings.ReplaceAll(value, `\`, "/")
 	if foldCase {
 		pattern, value = strings.ToLower(pattern), strings.ToLower(value)
 	}
@@ -140,18 +142,18 @@ func wildcard(pattern, value string) bool {
 	return pi == len(p)
 }
 
-// DefaultRules is the built-in base layer. Read, write, and edit are allowed
-// inside a workspace; shell asks except for a small read-only allowlist;
-// external directories ask; credential-bearing files ask.
+// DefaultRules is the built-in base layer, aligned with OpenCode V2's default
+// agent: everything is allowed, external directories ask, and credential-
+// bearing files ask. Shell commands run without an ask; unanalyzable commands
+// still force a required ask from the scanner, and the plan profile keeps its
+// own shell ask.
 func DefaultRules() []Rule {
 	rules := []Rule{
 		{Action: ActionAll, Resource: "*", Effect: Allow, Layer: LayerBase},
-		{Action: ActionShell, Resource: "*", Effect: Ask, Layer: LayerBase},
 		{Action: ActionExternalDirectory, Resource: "*", Effect: Ask, Layer: LayerBase},
 	}
 	rules = append(rules, envRules()...)
 	rules = append(rules, sensitiveRules()...)
-	rules = append(rules, readOnlyShellRules()...)
 	return rules
 }
 
@@ -247,8 +249,9 @@ func SensitivePath(path string) bool {
 	return false
 }
 
-// readOnlyShellRules re-allows the starter read-only command set after the
-// blanket shell ask. The shell scanner consumes them in a later ticket.
+// readOnlyShellRules is the read-only command set a read-only agent profile
+// re-allows after its own shell deny. It is not part of the base layer, which
+// now allows shell like OpenCode V2.
 func readOnlyShellRules() []Rule {
 	commands := []string{
 		"pwd",
@@ -274,7 +277,7 @@ func readOnlyShellRules() []Rule {
 
 // ReadOnlyShellRules returns a copy of the built-in read-only shell allowlist.
 // A read-only agent profile layers it after its own shell deny, so the profile
-// keeps exactly the commands its base layer already allowed.
+// keeps exactly these commands runnable.
 func ReadOnlyShellRules() []Rule {
 	rules := readOnlyShellRules()
 	out := make([]Rule, len(rules))

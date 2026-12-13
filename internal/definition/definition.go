@@ -326,6 +326,9 @@ func builtinAgents() map[string]Agent {
 	exploreRules := append([]permission.Rule(nil), readOnlyRules...)
 	planRules := []permission.Rule{
 		{Action: permission.ActionEdit, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+		// The base layer allows shell like OpenCode V2; plan keeps an explicit
+		// ask because its job is to inspect and propose, not to execute.
+		{Action: permission.ActionShell, Resource: "*", Effect: permission.Ask, Layer: permission.LayerAgent},
 	}
 	return map[string]Agent{
 		"build": {

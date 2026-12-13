@@ -1,11 +1,16 @@
-// Package shellscan is the fail-closed shell command scanner behind the shell
-// permission gate. It parses a command with the same grammar the execution
-// shell uses, extracts the simple commands and paths the command mentions, and
-// reports an unanalyzable program whenever it cannot account for what will run.
+// Package shellscan extracts the commands and directories a shell program
+// mentions, for the permission gate.
+//
+// The extraction follows OpenCode V2's legacy scanner: every simple command
+// other than a directory builtin is one shell resource, printed from its
+// original source span including redirections; each resource carries the
+// deterministic `always` prefix from OpenCode's ARITY table. Directory
+// builtins contribute external-directory candidates. Content reads, wrapper
+// unwrapping, and read inference are not part of this contract.
 //
 // The scanner is for matching only. Execution always uses the original bytes;
-// a normalized resource is never executed. It is a gate, not a sandbox: an
-// approved command runs with the server user's authority.
+// a resource is never executed. It is a gate, not a sandbox: an allowed
+// command runs with the server user's authority.
 package shellscan
 
 import (
@@ -42,112 +47,79 @@ const (
 
 // Analysis is one command's permission-relevant structure.
 type Analysis struct {
-	// Unanalyzable reports that no safe resource extraction was possible. The
-	// caller must ask once for WholeCommand and add an all-directories
-	// external check; no saved pattern may be offered.
+	// Unanalyzable reports that no resource extraction was possible. The shell
+	// tool fails the call; it never runs and never asks.
 	Unanalyzable bool
-	// Reason explains an unanalyzable result. It is for logs, never a rule.
+	// Reason explains an unanalyzable result. It is for the failure text.
 	Reason string
-	// WholeCommand is the whitespace-normalized original program, set when
-	// Unanalyzable is true.
-	WholeCommand string
-	// Commands are the normalized simple commands that are shell resources, in
-	// execution order.
+	// Commands are the shell resources in source order.
 	Commands []Command
-	// Directories are static path candidates that may be external.
+	// Directories are static directory-builtin targets that may be external.
 	Directories []PathCandidate
-	// ReadPaths are static operands of content-reading commands.
-	ReadPaths []string
-	// DynamicPath reports a cd or redirection target the scanner could not
-	// resolve. The caller adds a single external_directory:* check.
-	DynamicPath bool
 }
 
 // Command is one simple command.
 type Command struct {
-	// Resource is the canonical printed command, for example "git status".
+	// Resource is the command's exact source text, including redirections.
 	Resource string
-	// Pattern is the deterministic saved pattern for this command alone, empty
-	// when none exists.
+	// Pattern is the OpenCode `always` prefix for this command.
 	Pattern string
 }
 
-// PathCandidate is one static path the command mentions.
+// PathCandidate is one static directory-builtin target.
 type PathCandidate struct {
-	// Path is an absolute lexical path. Relative words were resolved against
-	// the inferred working directory.
+	// Path is an absolute lexical path. A relative word is resolved against the
+	// workdir the command starts in, never against a directory an earlier
+	// command changed to.
 	Path string
-	// RequireExists suppresses an external check when the path does not exist:
-	// a general argument or cd target that does not exist cannot reach
-	// anything. Redirection targets are kept even when missing.
-	RequireExists bool
 }
 
 // Scan analyzes command with language. workdir is the absolute directory the
-// command starts in; relative words are resolved against the inferred shell
-// working directory, never against the server's own.
+// command starts in.
 func Scan(command string, language Language, workdir string) Analysis {
-	s := &scanner{workdir: workdir}
-	return s.scan(command, language)
-}
-
-// Unanalyzable builds the whole-command analysis for a program the caller
-// already knows it cannot analyze (an unsupported shell).
-func Unanalyzable(command, reason string) Analysis {
-	return Analysis{
-		Unanalyzable: true,
-		Reason:       reason,
-		WholeCommand: normalizeRaw(command),
-	}
+	s := &scanner{source: command, workdir: workdir}
+	return s.scan(language)
 }
 
 // scanner carries the extraction state.
 type scanner struct {
+	source  string
 	workdir string
-	// nodes counts AST nodes across the command and every nested -c script.
+	// nodes counts AST nodes across the command and every nested substitution.
 	nodes  int
 	bad    bool
 	reason string
 
 	commands    []Command
 	directories []PathCandidate
-	readPaths   []string
-	dynamicPath bool
 }
 
-// scanState is the inferred shell state along one linear execution path.
-type scanState struct {
-	cwd      string
-	cwdKnown bool
-}
-
-func (s *scanner) scan(command string, language Language) Analysis {
+func (s *scanner) scan(language Language) Analysis {
 	if language == LanguageUnknown {
-		return Unanalyzable(command, "the shell language is not analyzable")
+		return s.unanalyzable("the shell language is not analyzable")
 	}
-	if len(command) > MaxInputBytes {
-		return Unanalyzable(command, "the command exceeds the 1 MiB scanner limit")
+	if len(s.source) > MaxInputBytes {
+		return s.unanalyzable("the command exceeds the 1 MiB scanner limit")
 	}
 	parser := syntax.NewParser(syntax.Variant(language.variant()))
-	file, err := parser.Parse(strings.NewReader(command), "<command>")
+	file, err := parser.Parse(strings.NewReader(s.source), "<command>")
 	if err != nil {
-		return Unanalyzable(command, "the command could not be parsed")
+		return s.unanalyzable("the command could not be parsed")
 	}
 	s.nodes = s.countNodes(file)
 	if s.nodes > MaxNodes {
-		return Unanalyzable(command, "the command exceeds the AST node limit")
+		return s.unanalyzable("the command exceeds the AST node limit")
 	}
 
-	s.walkStmts(file.Stmts, scanState{cwd: s.workdir, cwdKnown: true}, 1)
+	s.walkStmts(file.Stmts, 1)
 	if s.bad {
-		return Unanalyzable(command, s.reason)
+		return s.unanalyzable(s.reason)
 	}
-	return Analysis{
-		Commands:    s.commands,
-		Directories: s.directories,
-		ReadPaths:   s.readPaths,
-		DynamicPath: s.dynamicPath,
-	}
+	return Analysis{Commands: s.commands, Directories: s.directories}
+}
+
+func (s *scanner) unanalyzable(reason string) Analysis {
+	return Analysis{Unanalyzable: true, Reason: reason}
 }
 
 // countNodes counts every node in the tree, stopping once the limit is
@@ -178,215 +150,128 @@ func (s *scanner) fail(reason string) {
 	s.reason = reason
 }
 
-// walkStmts walks a statement list in order. Working-directory changes
-// propagate along the sequence.
-func (s *scanner) walkStmts(stmts []*syntax.Stmt, st scanState, depth int) scanState {
+// walkStmts walks a statement list in source order.
+func (s *scanner) walkStmts(stmts []*syntax.Stmt, depth int) {
 	for _, stmt := range stmts {
 		if s.bad {
-			return st
+			return
 		}
-		st = s.walkStmt(stmt, st, depth)
+		s.walkStmt(stmt, depth)
 	}
-	return st
 }
 
-// walkStmt walks one statement: its redirections, then its command. A
-// background statement runs in a subshell-like copy, so its state never leaks.
-func (s *scanner) walkStmt(stmt *syntax.Stmt, st scanState, depth int) scanState {
+// walkStmt walks one statement: its command, then its redirection
+// substitutions. OpenCode visits the outer command before the substitutions it
+// contains.
+func (s *scanner) walkStmt(stmt *syntax.Stmt, depth int) {
 	if stmt == nil || s.bad {
-		return st
+		return
 	}
 	if !s.entered(depth) {
-		return st
+		return
 	}
-	if call, ok := stmt.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 {
-		if program, ok := literalWord(call.Args[0]); ok && scriptInterpreters[program] && hasStdinScript(stmt.Redirs) {
-			s.fail("an interpreter reading a heredoc is not analyzable")
-			return st
-		}
-	}
+	s.walkCommand(stmt, stmt.Cmd, depth+1)
 	for _, redir := range stmt.Redirs {
-		s.walkRedirect(redir, st, depth+1)
+		s.walkRedirect(redir, depth+1)
 	}
-	if stmt.Background || stmt.Coprocess {
-		s.walkCommand(stmt.Cmd, st, depth+1)
-		return st
-	}
-	return s.walkCommand(stmt.Cmd, st, depth+1)
 }
 
-// walkCommand walks one command node and returns the state after it.
-func (s *scanner) walkCommand(cmd syntax.Command, st scanState, depth int) scanState {
+// walkCommand walks one command node.
+func (s *scanner) walkCommand(stmt *syntax.Stmt, cmd syntax.Command, depth int) {
 	if cmd == nil || s.bad {
-		return st
+		return
 	}
 	if !s.entered(depth) {
-		return st
+		return
 	}
 	switch c := cmd.(type) {
 	case *syntax.CallExpr:
-		return s.call(c, st, depth)
-	case *syntax.BinaryCmd:
-		return s.binary(c, st, depth)
-	case *syntax.Subshell:
-		s.walkStmts(c.Stmts, st, depth+1)
-		return st
-	case *syntax.Block:
-		return s.walkStmts(c.Stmts, st, depth+1)
-	case *syntax.IfClause:
-		return s.ifClause(c, st, depth)
-	case *syntax.ForClause:
-		return s.forClause(c, st, depth)
-	case *syntax.WhileClause:
-		return s.whileClause(c, st, depth)
-	case *syntax.CaseClause:
-		return s.caseClause(c, st, depth)
-	case *syntax.FuncDecl:
-		// A function body can run at any later point, possibly under another
-		// name. It cannot be accounted for statically.
-		s.fail("function definitions are not analyzable")
-		return st
-	case *syntax.CoprocClause:
-		s.fail("coprocesses are not analyzable")
-		return st
-	case *syntax.TimeClause:
-		if c.Stmt != nil {
-			return s.walkStmt(c.Stmt, st, depth+1)
+		if len(c.Args) == 0 {
+			// A bare assignment list changes only this shell's variables.
+			s.walkCallSubstitutions(c, depth+1)
+			return
 		}
-		return st
+		if s.cwdCall(c) {
+			s.changeDir(c.Args[1:])
+			s.walkCallSubstitutions(c, depth+1)
+			return
+		}
+		s.emit(stmt)
+		s.walkCallSubstitutions(c, depth+1)
 	case *syntax.DeclClause:
-		s.walkSubstitutions(c, st, depth+1)
-		return st
+		s.emit(stmt)
+		s.walkDeclSubstitutions(c, depth+1)
+	case *syntax.BinaryCmd:
+		s.walkStmt(c.X, depth+1)
+		s.walkStmt(c.Y, depth+1)
+	case *syntax.Subshell:
+		s.walkStmts(c.Stmts, depth+1)
+	case *syntax.Block:
+		s.walkStmts(c.Stmts, depth+1)
+	case *syntax.IfClause:
+		s.walkIf(c, depth)
+	case *syntax.ForClause:
+		s.walkLoop(c.Loop, depth+1)
+		s.walkStmts(c.Do, depth+1)
+	case *syntax.WhileClause:
+		s.walkStmts(c.Cond, depth+1)
+		s.walkStmts(c.Do, depth+1)
+	case *syntax.CaseClause:
+		s.walkWordSubstitutions(c.Word, depth+1)
+		for _, item := range c.Items {
+			s.walkStmts(item.Stmts, depth+1)
+		}
+	case *syntax.FuncDecl:
+		// OpenCode's scanner descends into the body; the body commands are
+		// resources of their own.
+		s.walkStmt(c.Body, depth+1)
+	case *syntax.CoprocClause:
+		s.walkStmt(c.Stmt, depth+1)
+	case *syntax.TimeClause:
+		s.walkStmt(c.Stmt, depth+1)
 	case *syntax.LetClause:
-		s.walkSubstitutions(c, st, depth+1)
-		return st
+		s.walkSubstitutions(c, depth+1)
 	case *syntax.ArithmCmd:
-		s.walkSubstitutions(c, st, depth+1)
-		return st
+		s.walkSubstitutions(c, depth+1)
 	case *syntax.TestClause:
-		s.walkSubstitutions(c, st, depth+1)
-		return st
+		s.walkSubstitutions(c, depth+1)
 	default:
 		s.fail(fmt.Sprintf("unsupported shell construct %T", cmd))
-		return st
 	}
 }
 
-// binary walks `&&` and `||` linearly; pipeline stages (and their implicit
-// subshells) start from the state before the pipeline.
-func (s *scanner) binary(c *syntax.BinaryCmd, st scanState, depth int) scanState {
-	switch c.Op {
-	case syntax.AndStmt, syntax.OrStmt:
-		st = s.walkStmt(c.X, st, depth+1)
-		return s.walkStmt(c.Y, st, depth+1)
-	default:
-		s.walkStmt(c.X, st, depth+1)
-		s.walkStmt(c.Y, st, depth+1)
-		return st
-	}
-}
-
-// ifClause walks both branches from the same incoming state and merges the
-// outcomes. A branch that may not run makes the directory uncertain.
-func (s *scanner) ifClause(c *syntax.IfClause, st scanState, depth int) scanState {
-	st = s.walkStmts(c.Cond, st, depth+1)
-	thenState := s.walkStmts(c.Then, st, depth+1)
-	ends := []scanState{st, thenState}
+// walkIf walks both branches in source order.
+func (s *scanner) walkIf(c *syntax.IfClause, depth int) {
+	s.walkStmts(c.Cond, depth+1)
+	s.walkStmts(c.Then, depth+1)
 	if c.Else != nil {
-		ends = append(ends, s.walkCommand(c.Else, st, depth+1))
+		s.walkIf(c.Else, depth+1)
 	}
-	return mergeStates(ends)
-}
-
-// forClause walks the loop body in a copy. Zero iterations is possible, so a
-// body that changes the directory leaves it unknown.
-func (s *scanner) forClause(c *syntax.ForClause, st scanState, depth int) scanState {
-	s.walkLoop(c.Loop, st, depth+1)
-	body := s.walkStmts(c.Do, st, depth+1)
-	return mergeStates([]scanState{st, body})
-}
-
-// whileClause walks condition and body in copies; either may run zero times.
-func (s *scanner) whileClause(c *syntax.WhileClause, st scanState, depth int) scanState {
-	cond := s.walkStmts(c.Cond, st, depth+1)
-	body := s.walkStmts(c.Do, st, depth+1)
-	return mergeStates([]scanState{st, cond, body})
-}
-
-// caseClause walks one item per possible branch and merges with the no-match
-// path.
-func (s *scanner) caseClause(c *syntax.CaseClause, st scanState, depth int) scanState {
-	s.walkWordSubstitutions(c.Word, st, depth+1)
-	ends := []scanState{st}
-	for _, item := range c.Items {
-		ends = append(ends, s.walkStmts(item.Stmts, st, depth+1))
-	}
-	return mergeStates(ends)
 }
 
 // walkLoop walks a for loop's words or arithmetic expressions for command
 // substitutions.
-func (s *scanner) walkLoop(loop syntax.Loop, st scanState, depth int) {
+func (s *scanner) walkLoop(loop syntax.Loop, depth int) {
 	switch l := loop.(type) {
 	case *syntax.WordIter:
 		for _, word := range l.Items {
-			s.walkWordSubstitutions(word, st, depth+1)
+			s.walkWordSubstitutions(word, depth+1)
 		}
 	case *syntax.CStyleLoop:
-		s.walkSubstitutions(l, st, depth+1)
+		s.walkSubstitutions(l, depth+1)
 	}
 }
 
-// walkRedirect checks a redirection's file target. A dynamic target cannot be
-// inferred, so the caller must ask for any external directory.
-func (s *scanner) walkRedirect(redir *syntax.Redirect, st scanState, depth int) {
+// walkRedirect records only the substitutions a redirection target runs.
+// Redirect targets are not directory candidates, matching OpenCode's scanner.
+func (s *scanner) walkRedirect(redir *syntax.Redirect, depth int) {
 	if redir == nil {
 		return
 	}
-	// The target may contain a substitution that runs even when the path is
-	// dynamic; extract it before deciding the target is unanalyzable.
-	s.walkWordSubstitutions(redir.Word, st, depth+1)
-	switch redir.Op {
-	case syntax.Hdoc, syntax.DashHdoc:
-		// The body is data, but it may contain command substitutions.
-		s.walkWordSubstitutions(redir.Hdoc, st, depth+1)
-		return
-	case syntax.WordHdoc:
-		return
-	case syntax.DplIn, syntax.DplOut:
-		// File-descriptor duplication names another descriptor, not a path.
-		return
+	s.walkWordSubstitutions(redir.Word, depth+1)
+	if redir.Op == syntax.Hdoc || redir.Op == syntax.DashHdoc {
+		s.walkWordSubstitutions(redir.Hdoc, depth+1)
 	}
-	if redir.Word == nil {
-		return
-	}
-	value, ok := s.pathWord(redir.Word, st)
-	if !ok {
-		s.dynamicPath = true
-		return
-	}
-	s.addDirectory(value, false)
-	if redir.Op == syntax.RdrIn || redir.Op == syntax.RdrInOut {
-		// A read redirection is a content read, so sensitive-file asks apply
-		// here too.
-		s.addReadPath(value)
-	}
-}
-
-// mergeStates keeps a known directory only when every reachable path leaves
-// the shell in the same directory.
-func mergeStates(states []scanState) scanState {
-	if len(states) == 0 {
-		return scanState{}
-	}
-	merged := states[0]
-	for _, state := range states[1:] {
-		if !merged.cwdKnown || !state.cwdKnown || merged.cwd != state.cwd {
-			merged.cwdKnown = false
-			return merged
-		}
-	}
-	return merged
 }
 
 // entered reports whether the walker may descend to depth, failing the whole
@@ -397,24 +282,4 @@ func (s *scanner) entered(depth int) bool {
 		return false
 	}
 	return true
-}
-
-// hasStdinScript reports a redirect that feeds program text on stdin.
-func hasStdinScript(redirs []*syntax.Redirect) bool {
-	for _, redir := range redirs {
-		if redir == nil {
-			continue
-		}
-		switch redir.Op {
-		case syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
-			return true
-		}
-	}
-	return false
-}
-
-// normalizeRaw collapses the whitespace of a program that could not be parsed
-// into a single-line permission resource.
-func normalizeRaw(command string) string {
-	return strings.Join(strings.Fields(command), " ")
 }

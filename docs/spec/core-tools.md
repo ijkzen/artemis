@@ -371,12 +371,13 @@ A successful edit updates the read tracker.
 | Platform | Default | Scanner language | Notes |
 |---|---|---|---|
 | Linux/macOS | first of `bash`, `sh` on `PATH`, resolved absolute | `bash` → LangBash, `sh` → LangPOSIX | `zsh` configured explicitly parses as LangBash (#10) |
-| Windows | `bash.exe` (Git Bash) if found on `PATH`; else `cmd.exe` | `bash` → LangBash; `cmd.exe` → unanalyzable | `cmd.exe` is approval-only and cannot produce a saved rule |
+| Windows | `bash.exe` (Git Bash) if found on `PATH`; else `cmd.exe` | `bash` → LangBash; `cmd.exe` → unanalyzable | `cmd.exe` fails the call with `invalid_command` |
 
 `tools.shell.path` (global config only) overrides the shell. A resolved shell whose language the
-scanner cannot analyze (fish, `cmd.exe`, unknown) makes every command unanalyzable: one
-whole-program ask, no `always` (#10 §8). The scanner language always matches the execution shell;
-the tool never scans bash and executes with `cmd.exe`.
+scanner cannot analyze (fish, `cmd.exe`, unknown) makes every command unanalyzable: the call fails
+with `invalid_command` before permissions or execution, matching OpenCode's fail-on-parse behavior
+(ADR-0016). The scanner language always matches the execution shell; the tool never scans bash and
+executes with `cmd.exe`.
 
 The shell is invoked non-interactively with no rc files (`--noprofile --norc` for bash, `-f` for
 zsh, no rc for POSIX sh), as #21 SH-3 requires.
@@ -611,7 +612,7 @@ Writes to the Artemis tool-output/attachment roots are rejected (`read_only_root
 | `read` | `external_directory`? → `read(path)` | exact canonical path |
 | `write` | `external_directory`? → `edit(path)` | exact canonical path |
 | `edit` | `external_directory`? → `edit(path)` | exact canonical path |
-| `shell` | `external_directory` (cwd and inferred paths)? → `shell(command)` per simple command | per #10 §5 |
+| `shell` | `external_directory` (cwd and `cd` targets) → `shell(command)` per simple command, as separate requests | OpenCode ARITY prefix per command (ADR-0016) |
 | `question` | `question(*)` | `*` |
 
 Tool-supplied `permission.asked.metadata`:
@@ -673,8 +674,9 @@ a policy denial is `policy_denied` and never produces a request (#10 §6). The a
   a job card that opens the session job list.
 - The question sheet is §6.5; add the explicit **Skip** action. The pending chip shows
   `N approvals · M questions`.
-- Windows shell: Git Bash is used when present; otherwise `cmd.exe` commands are approval-only
-  (whole-program ask, no saved rule). This amends the deferred Windows-shell question in #10/#18.
+- Windows shell: Git Bash is used when present; otherwise a `cmd.exe` program is unanalyzable and
+  the call fails with `invalid_command` (ADR-0016). This amends the deferred Windows-shell question
+  in #10/#18.
 
 ## 10. Divergences and rationale
 

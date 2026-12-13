@@ -205,7 +205,7 @@ func (e *Evaluator) WhollyDenied(action string) bool {
 	for _, layer := range e.layers {
 		for i := range layer {
 			rule := &layer[i]
-			if rule.Action != ActionAll && rule.Action != action {
+			if !matchPattern(rule.Action, action, false) {
 				continue
 			}
 			switch {

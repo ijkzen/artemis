@@ -45,8 +45,8 @@ func (*Shell) Name() string { return "shell" }
 // Description implements Tool.
 func (*Shell) Description() string {
 	return "Run a shell command in the session directory or workdir. The command " +
-		"is parsed before it runs; a command the scanner cannot analyze always asks " +
-		"for approval and cannot be saved. Exit status is reported in the result; a " +
+		"is parsed before it runs; a command the scanner cannot parse fails the call. " +
+		"Exit status is reported in the result; a " +
 		"timeout, signal, or spawn failure fails the call. There is no persistent " +
 		"shell state; use workdir instead of cd for separate calls. With background " +
 		"set, the command becomes an ephemeral session job and the call returns at once."
@@ -151,15 +151,27 @@ func (sh *Shell) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 		return nil, err
 	}
 	analysis := shellscan.Scan(in.Command, shell.Language, workdir.Canonical)
-	checks, required := shellChecks(env, workdir, analysis)
+	if analysis.Unanalyzable {
+		return nil, &Error{
+			Type:    "invalid_command",
+			Message: "The shell command could not be analyzed: " + analysis.Reason + ".",
+		}
+	}
+	externalChecks, commandChecks := shellChecks(env, workdir, analysis)
 	metadata, err := shellApprovalMetadata(in.Command, workdir.Canonical, shell.Path)
 	if err != nil {
 		return nil, err
 	}
+	stages := make([]Stage, 0, 2)
+	if len(externalChecks) > 0 {
+		// OpenCode authorizes the workdir and cd targets before the commands.
+		stages = append(stages, Stage{Checks: externalChecks, IncludeAll: true, Metadata: metadata})
+	}
+	if len(commandChecks) > 0 {
+		stages = append(stages, Stage{Checks: commandChecks, IncludeAll: true, Metadata: metadata})
+	}
 	return &Plan{
-		Checks:   checks,
-		Required: required,
-		Metadata: metadata,
+		Stages: stages,
 		Run: func(ctx context.Context) (*Result, error) {
 			if in.Background {
 				return startBackground(ctx, env, shell, workdir, in)
@@ -358,116 +370,78 @@ func resolveWorkdir(env *Env, requested string) (*pathjail.Target, *Error) {
 	return target, nil
 }
 
-// shellChecks builds the permission checks in the documented order: the
-// workdir and inferred directories, then inferred reads, then one shell check
-// per simple command.
-func shellChecks(env *Env, workdir *pathjail.Target, analysis shellscan.Analysis) ([]permission.Check, bool) {
-	var checks []permission.Check
+// shellChecks builds OpenCode's checks: the workdir and directory-builtin
+// targets as one external-directory group, then one shell check per command.
+func shellChecks(env *Env, workdir *pathjail.Target, analysis shellscan.Analysis) ([]permission.Check, []permission.Check) {
+	external := make([]permission.Check, 0, 1+len(analysis.Directories))
 	seen := map[string]bool{}
-	add := func(check permission.Check) {
-		key := check.Action + "\x00" + check.Resource
-		if seen[key] {
+	addExternal := func(check permission.Check) {
+		if seen[check.Resource] {
 			return
 		}
-		seen[key] = true
-		checks = append(checks, check)
+		seen[check.Resource] = true
+		external = append(external, check)
 	}
 
 	if workdir.External {
-		add(externalDirectoryCheck(env, workdir))
+		addExternal(externalDirectoryCheck(env, workdir))
 	}
-
-	if analysis.Unanalyzable {
-		// The whole program is one required ask and cannot be saved. The
-		// all-directories check keeps a program that may touch anywhere from
-		// running on an allow rule for the command text alone.
-		add(permission.Check{
-			Action:         permission.ActionExternalDirectory,
-			Resource:       "*",
-			Candidates:     []string{"*"},
-			FoldCase:       env.Jail.FoldCase(),
-			ReasonHint:     permission.ReasonUnanalyzable,
-			NoSavedPattern: true,
-		})
-		add(permission.Check{
-			Action:         permission.ActionShell,
-			Resource:       analysis.WholeCommand,
-			Candidates:     []string{analysis.WholeCommand},
-			ReasonHint:     permission.ReasonUnanalyzable,
-			NoSavedPattern: true,
-		})
-		return checks, true
-	}
-
 	for _, candidate := range analysis.Directories {
 		target, err := env.Jail.Resolve(candidate.Path)
-		if err != nil {
+		if err != nil || !target.External {
 			continue
 		}
-		if !target.External {
-			continue
-		}
-		if candidate.RequireExists && !target.Exists {
-			continue
-		}
-		add(externalDirectoryCheck(env, target))
-	}
-	if analysis.DynamicPath {
-		add(permission.Check{
-			Action:         permission.ActionExternalDirectory,
-			Resource:       "*",
-			Candidates:     []string{"*"},
-			FoldCase:       env.Jail.FoldCase(),
-			ReasonHint:     permission.ReasonExternalDirectory,
-			NoSavedPattern: true,
-		})
+		addExternal(externalDirectoryCheck(env, target))
 	}
 
-	for _, path := range analysis.ReadPaths {
-		target, err := env.Jail.Resolve(path)
-		if err != nil {
-			continue
-		}
-		for _, check := range pathPermissionChecks(env, target, permission.ActionRead) {
-			add(check)
-		}
-	}
-
-	single := len(analysis.Commands) == 1
+	commands := make([]permission.Check, 0, len(analysis.Commands))
 	for _, command := range analysis.Commands {
 		check := permission.Check{
 			Action:     permission.ActionShell,
 			Resource:   command.Resource,
 			Candidates: []string{command.Resource},
 		}
-		pattern := command.Pattern
-		if !single {
-			// A compound program saves each exact simple command, never a
-			// prefix that would cover a different pipeline. A resource with a
-			// rule wildcard in it cannot be an exact pattern.
-			pattern = command.Resource
-			if strings.ContainsAny(pattern, "*?\\\n\r\x00") {
-				pattern = ""
-			}
+		if command.Pattern != "" {
+			check.SavedPatterns = []string{command.Pattern}
 		}
-		if pattern != "" {
-			check.SavedPatterns = []string{pattern}
-		}
-		add(check)
+		commands = append(commands, check)
 	}
-	return checks, false
+	return external, commands
 }
 
 // externalDirectoryCheck is the external-directory boundary check for one
-// resolved path.
+// resolved path. Its `always` pattern is the enclosing project root, matching
+// OpenCode's Project.root save.
 func externalDirectoryCheck(env *Env, target *pathjail.Target) permission.Check {
 	boundary := externalBoundary(target)
 	return permission.Check{
-		Action:     permission.ActionExternalDirectory,
-		Resource:   boundary,
-		Candidates: []string{boundary},
-		FoldCase:   env.Jail.FoldCase(),
-		ReasonHint: permission.ReasonExternalDirectory,
+		Action:        permission.ActionExternalDirectory,
+		Resource:      boundary,
+		Candidates:    []string{boundary},
+		FoldCase:      env.Jail.FoldCase(),
+		ReasonHint:    permission.ReasonExternalDirectory,
+		SavedPatterns: []string{externalSavePattern(target)},
+	}
+}
+
+// externalSavePattern is the project-root wildcard OpenCode saves for an
+// external directory: the nearest enclosing .git or .hg root, or the directory
+// itself when neither exists.
+func externalSavePattern(target *pathjail.Target) string {
+	dir := target.Canonical
+	if !target.Exists || !target.IsDir {
+		dir = filepath.Dir(target.Canonical)
+	}
+	for current := dir; ; current = filepath.Dir(current) {
+		for _, marker := range []string{".git", ".hg"} {
+			if _, err := os.Stat(filepath.Join(current, marker)); err == nil {
+				return filepath.ToSlash(current) + "/*"
+			}
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return filepath.ToSlash(dir) + "/*"
+		}
 	}
 }
 

@@ -96,6 +96,9 @@ type Request struct {
 	Message string
 	// Metadata is tool-specific opaque JSON for the approval sheet.
 	Metadata json.RawMessage
+	// IncludeAll reports every check in the request, not only the asking ones.
+	// OpenCode's shell permission request carries all parsed commands.
+	IncludeAll bool
 }
 
 // SavedRule is a durable allow rule loaded from storage.
@@ -160,6 +163,7 @@ type Gate struct {
 // pending is one open or recently resolved request.
 type pending struct {
 	request  protocol.PermissionRequestData
+	req      Request
 	asks     []ask
 	required bool
 	done     chan struct{}
@@ -330,6 +334,31 @@ func (g *Gate) addPending(req Request, asks []ask) *pending {
 			Patterns: planned.patterns,
 		}
 	}
+	if req.IncludeAll {
+		// OpenCode's request carries every parsed resource, including the ones
+		// a rule already allowed. The whole save list stays visible so an
+		// "always" reply can cover it.
+		resources = resources[:0]
+		for _, check := range req.Checks {
+			effect := Allow
+			var patterns []string
+			for _, planned := range asks {
+				if planned.check.Action == check.Action && planned.check.Resource == check.Resource {
+					effect = Ask
+					break
+				}
+			}
+			if !req.Required {
+				patterns = savedPatterns(check)
+			}
+			resources = append(resources, protocol.PermissionResourceData{
+				Action:   check.Action,
+				Resource: check.Resource,
+				Effect:   string(effect),
+				Patterns: patterns,
+			})
+		}
+	}
 	now := g.opts.Now().UnixMilli()
 	request := protocol.PermissionRequestData{
 		ID:          protocol.NewID(protocol.PrefixPermission),
@@ -347,6 +376,7 @@ func (g *Gate) addPending(req Request, asks []ask) *pending {
 	}
 	p := &pending{
 		request:  request,
+		req:      req,
 		asks:     asks,
 		required: req.Required,
 		done:     make(chan struct{}),
@@ -487,17 +517,16 @@ func (g *Gate) Reply(ctx context.Context, sessionID, requestID string, decision 
 			g.mu.Unlock()
 			return nil, &AlwaysNotAvailableError{Resources: unpatternedResources(p.asks)}
 		}
+		// OpenCode saves the request's whole `save` list, including patterns
+		// for resources a rule already allowed. A resource without a pattern
+		// contributes nothing instead of refusing the reply.
 		var rules []NewRule
-		for _, planned := range p.asks {
-			if len(planned.patterns) == 0 {
-				g.mu.Unlock()
-				return nil, &AlwaysNotAvailableError{Resources: unpatternedResources(p.asks)}
-			}
-			for _, pattern := range planned.patterns {
-				rules = append(rules, NewRule{Action: planned.check.Action, Resource: pattern})
+		for _, check := range p.req.Checks {
+			for _, pattern := range savedPatterns(check) {
+				rules = append(rules, NewRule{Action: check.Action, Resource: pattern})
 			}
 		}
-		if g.opts.CreateRules != nil {
+		if len(rules) > 0 && g.opts.CreateRules != nil {
 			// The request stays pending if the durable write fails, so the
 			// client can retry the reply instead of losing the decision.
 			saved, err := g.opts.CreateRules(ctx, p.request.WorkspaceID, rules, actor)
@@ -537,7 +566,80 @@ func (g *Gate) Reply(ctx context.Context, sessionID, requestID string, decision 
 		"actor", actor,
 		"saved_rules", len(reply.SavedRules),
 	)
+	switch decision {
+	case DecisionAlways:
+		g.resolvePendingAfterAlways(ctx, sessionID, actor)
+	case DecisionReject:
+		g.rejectPendingSession(sessionID, message, actor)
+	}
 	return &reply, nil
+}
+
+// resolvePendingAfterAlways re-evaluates the session's other open requests
+// after the new rules are durable, and resolves those that now allow. This is
+// OpenCode's "always" behavior.
+func (g *Gate) resolvePendingAfterAlways(ctx context.Context, sessionID, actor string) {
+	g.mu.Lock()
+	others := make([]*pending, 0, len(g.pending))
+	for _, p := range g.pending {
+		if !p.resolved && p.request.SessionID == sessionID {
+			others = append(others, p)
+		}
+	}
+	g.mu.Unlock()
+
+	for _, other := range others {
+		asks, err := g.decide(ctx, other.req)
+		if err != nil || len(asks) > 0 {
+			continue
+		}
+		g.mu.Lock()
+		if other.resolved {
+			g.mu.Unlock()
+			continue
+		}
+		other.resolved = true
+		other.reply = protocol.PermissionRepliedData{
+			RequestID: other.request.ID,
+			SessionID: sessionID,
+			Decision:  string(DecisionAlways),
+			Actor:     actor,
+			At:        g.opts.Now().UnixMilli(),
+		}
+		g.noteResolvedLocked(other.request.ID)
+		close(other.done)
+		g.mu.Unlock()
+		g.publishReplied(other)
+	}
+}
+
+// rejectPendingSession rejects the session's other open requests with the
+// same feedback, matching OpenCode's reject reply.
+func (g *Gate) rejectPendingSession(sessionID, message, actor string) {
+	g.mu.Lock()
+	var rejected []*pending
+	now := g.opts.Now().UnixMilli()
+	for _, p := range g.pending {
+		if p.resolved || p.request.SessionID != sessionID {
+			continue
+		}
+		p.resolved = true
+		p.reply = protocol.PermissionRepliedData{
+			RequestID: p.request.ID,
+			SessionID: sessionID,
+			Decision:  string(DecisionReject),
+			Message:   message,
+			Actor:     actor,
+			At:        now,
+		}
+		g.noteResolvedLocked(p.request.ID)
+		close(p.done)
+		rejected = append(rejected, p)
+	}
+	g.mu.Unlock()
+	for _, p := range rejected {
+		g.publishReplied(p)
+	}
 }
 
 // CancelSession ends every pending request of one session without a reply.

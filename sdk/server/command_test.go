@@ -259,9 +259,9 @@ func TestACommandShellBlockAskIsListableAndApprovable(t *testing.T) {
 
 	ctx := context.Background()
 	models := fake.New(fake.Step{Deltas: []string{"ok"}})
-	// The built-in rules ask for every shell command, which is what an
-	// unconfigured server does with a command block.
-	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: models})
+	// The base policy allows shell like OpenCode V2, so these tests configure an
+	// ask to exercise a command block's list-and-approve (or reject) path.
+	_, client := runtimeServerWith(t, agent.Options{Provider: models}, shellAsks())
 	workspace, session := workspaceAndSession(t, client)
 	writeDefinition(t, workspace.Root, "commands", "state.md",
 		"---\ndescription: Show state\n---\nState: !`printf clean`\n")
@@ -300,7 +300,7 @@ func TestARejectedCommandShellBlockRejectsThePrompt(t *testing.T) {
 
 	ctx := context.Background()
 	models := fake.New(fake.Step{Deltas: []string{"ok"}})
-	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: models})
+	_, client := runtimeServerWith(t, agent.Options{Provider: models}, shellAsks())
 	workspace, session := workspaceAndSession(t, client)
 	writeDefinition(t, workspace.Root, "commands", "state.md",
 		"---\ndescription: Show state\n---\nState: !`printf clean`\n")

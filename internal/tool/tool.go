@@ -31,6 +31,21 @@ type Call struct {
 	Input json.RawMessage
 }
 
+// Stage is one permission request in a call. OpenCode authorizes external
+// directories and the tool action with separate permission.assert calls, so a
+// call can ask more than once.
+type Stage struct {
+	// Checks are the permission checks this stage needs.
+	Checks []permission.Check
+	// Required marks an ask that rules and saved rules cannot satisfy.
+	Required bool
+	// IncludeAll reports every check in the approval request, not only the
+	// asking ones. OpenCode's shell request carries all parsed commands.
+	IncludeAll bool
+	// Metadata is tool-specific opaque JSON for the approval sheet.
+	Metadata json.RawMessage
+}
+
 // Plan is a validated call before its permission decision. Prepare must not
 // have a side effect beyond resolving the input.
 type Plan struct {
@@ -42,6 +57,9 @@ type Plan struct {
 	Message string
 	// Metadata is tool-specific opaque JSON for the approval sheet.
 	Metadata json.RawMessage
+	// Stages authorizes in order, one request per stage. When non-empty it
+	// replaces Checks, Required, and Metadata.
+	Stages []Stage
 	// Run performs the side effect. It runs only after every check allows.
 	Run func(ctx context.Context) (*Result, error)
 }
@@ -401,17 +419,27 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	if r.gate == nil {
 		return nil, newFailure("internal_error", "The tool runtime has no permission gate.")
 	}
-	if err := r.gate.Authorize(ctx, permission.Request{
-		SessionID:   env.SessionID,
-		WorkspaceID: env.WorkspaceID,
-		ToolCallID:  call.ID,
-		Tool:        call.Name,
-		Checks:      plan.Checks,
-		Required:    plan.Required,
-		Message:     plan.Message,
-		Metadata:    plan.Metadata,
-	}); err != nil {
-		return nil, authorizationFailure(err)
+	stages := plan.Stages
+	if len(stages) == 0 {
+		stages = []Stage{{Checks: plan.Checks, Required: plan.Required, Metadata: plan.Metadata}}
+	}
+	for _, stage := range stages {
+		if len(stage.Checks) == 0 {
+			continue
+		}
+		if err := r.gate.Authorize(ctx, permission.Request{
+			SessionID:   env.SessionID,
+			WorkspaceID: env.WorkspaceID,
+			ToolCallID:  call.ID,
+			Tool:        call.Name,
+			Checks:      stage.Checks,
+			Required:    stage.Required,
+			Message:     plan.Message,
+			Metadata:    stage.Metadata,
+			IncludeAll:  stage.IncludeAll,
+		}); err != nil {
+			return nil, authorizationFailure(err)
+		}
 	}
 
 	result, err := plan.Run(ctx)

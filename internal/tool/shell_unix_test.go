@@ -21,7 +21,6 @@ import (
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/searchbin"
 	"github.com/ijkzen/artemis/internal/tool"
-	"github.com/ijkzen/artemis/protocol"
 )
 
 // unixShellPath returns bash when available, then sh. The shell tool's
@@ -279,27 +278,19 @@ func TestShellReportsScannerResources(t *testing.T) {
 		t.Fatalf("requests = %d, want 1", len(gate.requests))
 	}
 	request := gate.requests[0]
-	if request.Required {
-		t.Fatal("an analyzable command was required")
-	}
 	canonicalRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var readCheck, shellCheck bool
-	for _, check := range request.Checks {
-		switch {
-		case check.Action == permission.ActionRead && check.Resource == filepath.Join(canonicalRoot, ".env"):
-			readCheck = true
-		case check.Action == permission.ActionShell && check.Resource == "cat .env":
-			shellCheck = true
-			if len(check.SavedPatterns) != 1 || check.SavedPatterns[0] != "cat *" {
-				t.Fatalf("shell saved patterns = %q, want [cat *]", check.SavedPatterns)
-			}
-		}
+	if len(request.Checks) != 1 {
+		t.Fatalf("checks = %+v, want only the shell resource", request.Checks)
 	}
-	if !readCheck || !shellCheck {
-		t.Fatalf("checks = %+v, want a read check for .env and the shell command", request.Checks)
+	check := request.Checks[0]
+	if check.Action != permission.ActionShell || check.Resource != "cat .env" {
+		t.Fatalf("check = %+v, want shell cat .env", check)
+	}
+	if len(check.SavedPatterns) != 1 || check.SavedPatterns[0] != "cat *" {
+		t.Fatalf("shell saved patterns = %q, want [cat *]", check.SavedPatterns)
 	}
 
 	var metadata map[string]string
@@ -314,44 +305,20 @@ func TestShellReportsScannerResources(t *testing.T) {
 	}
 }
 
-func TestShellUnanalyzableIsRequiredAndUnsaveable(t *testing.T) {
+func TestShellUnanalyzableFailsTheCall(t *testing.T) {
 	env, _, gate := shellEnv(t)
-	if _, failure := runShellTool(t, gate, env, shellInputJSON(t, map[string]any{
-		"command": "$CMD --help",
-	})); failure != nil {
-		// The command itself fails at runtime (empty command name), which is a
-		// successful tool call with a non-zero exit. A failure here is not the
-		// subject of this test.
-		t.Logf("command execution: %+v", failure)
+	_, failure := runShellTool(t, gate, env, shellInputJSON(t, map[string]any{
+		"command": "if true; then",
+	}))
+	if failure == nil || failure.Type != "invalid_command" {
+		t.Fatalf("failure = %+v, want invalid_command", failure)
 	}
-	if len(gate.requests) != 1 {
-		t.Fatalf("requests = %d, want 1", len(gate.requests))
-	}
-	request := gate.requests[0]
-	if !request.Required {
-		t.Fatal("an unanalyzable command was not required")
-	}
-	var shellCheck, externalCheck bool
-	for _, check := range request.Checks {
-		if len(check.SavedPatterns) != 0 || !check.NoSavedPattern {
-			t.Fatalf("unanalyzable check can be saved: %+v", check)
-		}
-		switch check.Action {
-		case permission.ActionShell:
-			shellCheck = true
-			if check.Resource != "$CMD --help" {
-				t.Fatalf("whole command = %q", check.Resource)
-			}
-		case permission.ActionExternalDirectory:
-			externalCheck = check.Resource == "*"
-		}
-	}
-	if !shellCheck || !externalCheck {
-		t.Fatalf("checks = %+v, want the whole command and external_directory:*", request.Checks)
+	if len(gate.requests) != 0 {
+		t.Fatalf("requests = %d, want none", len(gate.requests))
 	}
 }
 
-func TestShellCompoundCommandsSaveExactPatterns(t *testing.T) {
+func TestShellCompoundCommandsUseOpenCodePatterns(t *testing.T) {
 	env, _, gate := shellEnv(t)
 	if _, failure := runShellTool(t, gate, env, shellInputJSON(t, map[string]any{
 		"command": "git status | head -n 1",
@@ -367,15 +334,15 @@ func TestShellCompoundCommandsSaveExactPatterns(t *testing.T) {
 			patterns[check.Resource] = check.SavedPatterns
 		}
 	}
-	if got := patterns["git status"]; len(got) != 1 || got[0] != "git status" {
-		t.Fatalf("git status patterns = %q, want the exact command", got)
+	if got := patterns["git status"]; len(got) != 1 || got[0] != "git status *" {
+		t.Fatalf("git status patterns = %q, want [git status *]", got)
 	}
-	if got := patterns["head -n 1"]; len(got) != 1 || got[0] != "head -n 1" {
-		t.Fatalf("head patterns = %q, want the exact command", got)
+	if got := patterns["head -n 1"]; len(got) != 1 || got[0] != "head *" {
+		t.Fatalf("head patterns = %q, want [head *]", got)
 	}
 }
 
-func TestShellCompoundWildcardResourceHasNoPattern(t *testing.T) {
+func TestShellWildcardResourceStillHasAPattern(t *testing.T) {
 	env, _, gate := shellEnv(t)
 	if _, failure := runShellTool(t, gate, env, shellInputJSON(t, map[string]any{
 		"command": "printf '*' | cat",
@@ -387,8 +354,8 @@ func TestShellCompoundWildcardResourceHasNoPattern(t *testing.T) {
 	}
 	for _, check := range gate.requests[0].Checks {
 		if check.Action == permission.ActionShell && check.Resource == "printf '*'" {
-			if len(check.SavedPatterns) != 0 {
-				t.Fatalf("wildcard resource saved a pattern: %q", check.SavedPatterns)
+			if len(check.SavedPatterns) != 1 || check.SavedPatterns[0] != "printf *" {
+				t.Fatalf("wildcard resource patterns = %q, want [printf *]", check.SavedPatterns)
 			}
 			return
 		}
@@ -410,14 +377,16 @@ func TestShellWorkdirIsCheckedAsExternal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(gate.requests) != 1 {
-		t.Fatalf("requests = %d, want 1", len(gate.requests))
+	if len(gate.requests) != 2 {
+		t.Fatalf("requests = %d, want an external stage then a shell stage", len(gate.requests))
 	}
 	found := false
 	for _, check := range gate.requests[0].Checks {
-		if check.Action == permission.ActionExternalDirectory &&
-			check.Resource == canonical+"/*" {
+		if check.Action == permission.ActionExternalDirectory && check.Resource == canonical+"/*" {
 			found = true
+			if len(check.SavedPatterns) != 1 || check.SavedPatterns[0] != canonical+"/*" {
+				t.Fatalf("external saved patterns = %q, want the project-root wildcard", check.SavedPatterns)
+			}
 		}
 	}
 	if !found {
@@ -439,13 +408,16 @@ func TestShellCdTargetIsCheckedAsExternal(t *testing.T) {
 	})); failure != nil {
 		t.Fatalf("cd failed: %+v", failure)
 	}
-	if len(gate.requests) != 1 {
-		t.Fatalf("requests = %d, want 1", len(gate.requests))
+	if len(gate.requests) != 2 {
+		t.Fatalf("requests = %d, want an external stage then a shell stage", len(gate.requests))
 	}
 	found := false
 	for _, check := range gate.requests[0].Checks {
 		if check.Action == permission.ActionExternalDirectory && strings.HasSuffix(check.Resource, "/*") {
 			found = true
+			if len(check.SavedPatterns) != 1 || !strings.HasSuffix(check.SavedPatterns[0], "/*") {
+				t.Fatalf("cd saved patterns = %q, want a project-root wildcard", check.SavedPatterns)
+			}
 		}
 	}
 	if !found {
@@ -533,61 +505,6 @@ func TestShellTimeoutZeroMeansNoTimeout(t *testing.T) {
 	}
 	if !strings.Contains(resultText(t, result), "done") {
 		t.Fatalf("output = %q", resultText(t, result))
-	}
-}
-
-// TestShellSensitiveReadStillAsksWhenTheCommandIsAllowed is the SH-4 check:
-// rg is on the read-only allowlist, but a .env operand must still produce a
-// read ask.
-func TestShellSensitiveReadStillAsksWhenTheCommandIsAllowed(t *testing.T) {
-	env, root, _ := shellEnv(t)
-	bundled := t.TempDir()
-	writeExecutable(t, filepath.Join(bundled, "rg"), "#!/bin/sh\nexit 0\n")
-	env.SearchBinDir = bundled
-	writeFile(t, root, ".env", "SECRET=1\n")
-
-	gate := permission.NewGate(permission.Options{})
-	rt := tool.NewRuntime(tool.Options{Gate: gate})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	done := make(chan *tool.Failure, 1)
-	go func() {
-		_, failure := rt.Execute(ctx, env, tool.Call{
-			ID: "call_shell", Name: "shell",
-			Input: shellInputJSON(t, map[string]any{"command": "rg secret .env"}),
-		})
-		done <- failure
-	}()
-
-	deadline := time.Now().Add(5 * time.Second)
-	var request protocol.PermissionRequestData
-	for {
-		pending := gate.Pending("ses_1")
-		if len(pending) == 1 {
-			request = pending[0]
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("pending requests = %d, want 1", len(pending))
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	canonicalRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := filepath.Join(canonicalRoot, ".env")
-	if len(request.Resources) != 1 {
-		t.Fatalf("resources = %+v, want only the read ask", request.Resources)
-	}
-	if request.Resources[0].Action != permission.ActionRead || request.Resources[0].Resource != want {
-		t.Fatalf("resource = %+v, want read %s", request.Resources[0], want)
-	}
-	if _, err := gate.Reply(ctx, "ses_1", request.ID, permission.DecisionOnce, "", "test"); err != nil {
-		t.Fatalf("reply: %v", err)
-	}
-	if failure := <-done; failure != nil {
-		t.Fatalf("allowed rg command failed after approval: %+v", failure)
 	}
 }
 

@@ -83,6 +83,14 @@ var readCheck = permission.Check{
 	Candidates: []string{".env", "/work/repo/.env"},
 }
 
+// shellAsks keeps the ask-path tests independent of the shipped base policy,
+// which allows shell like OpenCode V2.
+func shellAsks() permission.Config {
+	return permission.Config{Global: []permission.Rule{{
+		Action: permission.ActionShell, Resource: "*", Effect: permission.Ask, Layer: permission.LayerGlobal,
+	}}}
+}
+
 func TestEvaluateLastMatchWinsAndLayers(t *testing.T) {
 	t.Parallel()
 
@@ -105,7 +113,10 @@ func TestEvaluateLastMatchWinsAndLayers(t *testing.T) {
 	}
 }
 
-func TestDefaultRulesAskForSensitiveFilesAndExternalDirectories(t *testing.T) {
+// TestDefaultRulesAllowShellAndAskForSensitiveFilesAndExternalDirectories
+// protects the OpenCode-parity base policy: shell runs without an ask, while
+// external directories and credential-bearing files still ask.
+func TestDefaultRulesAllowShellAndAskForSensitiveFilesAndExternalDirectories(t *testing.T) {
 	t.Parallel()
 
 	evaluator := permission.NewEvaluator(permission.Config{})
@@ -115,6 +126,8 @@ func TestDefaultRulesAskForSensitiveFilesAndExternalDirectories(t *testing.T) {
 		effect     permission.Effect
 		reason     permission.Reason
 	}{
+		{permission.ActionShell, []string{"go test ./..."}, permission.Allow, permission.ReasonDefault},
+		{permission.ActionShell, []string{"git push origin main"}, permission.Allow, permission.ReasonDefault},
 		{permission.ActionRead, []string{"src/main.go", "/work/repo/src/main.go"}, permission.Allow, permission.ReasonDefault},
 		{permission.ActionRead, []string{".env", "/work/repo/.env"}, permission.Ask, permission.ReasonSensitiveFile},
 		{permission.ActionRead, []string{".env.example"}, permission.Allow, permission.ReasonDefault},
@@ -157,6 +170,24 @@ func TestPatternMatching(t *testing.T) {
 		if got := rule.Matches("read", []string{tc.value}, false); got != tc.want {
 			t.Errorf("pattern %q against %q = %v, want %v", tc.pattern, tc.value, got, tc.want)
 		}
+	}
+}
+
+// TestRuleActionsAreWildcardsAndNormalizeSlashes protects OpenCode's matcher:
+// the action is a wildcard pattern, and backslashes normalize to "/".
+func TestRuleActionsAreWildcardsAndNormalizeSlashes(t *testing.T) {
+	t.Parallel()
+
+	rule := permission.Rule{Action: "she*", Resource: "git *"}
+	if !rule.Matches("shell", []string{"git push"}, false) {
+		t.Error("a wildcard action did not match shell")
+	}
+	if rule.Matches("read", []string{"git push"}, false) {
+		t.Error("a wildcard action matched read")
+	}
+	rule = permission.Rule{Action: permission.ActionRead, Resource: `C:\work\*`}
+	if !rule.Matches("read", []string{"C:/work/a.txt"}, false) {
+		t.Error("a backslash pattern did not match the slash resource")
 	}
 }
 
@@ -512,10 +543,13 @@ func TestOneDeniedResourceFailsTheWholeCall(t *testing.T) {
 	}
 }
 
-func TestAlwaysFailsWhenAnyResourceHasNoPattern(t *testing.T) {
+// TestAlwaysSavesThePatternsItHas protects OpenCode's always reply: the
+// request's save list contributes every pattern, and a resource without one
+// does not refuse the reply.
+func TestAlwaysSavesThePatternsItHas(t *testing.T) {
 	t.Parallel()
 
-	h := newHarness(t, permission.Config{})
+	h := newHarness(t, shellAsks())
 	done := make(chan error, 1)
 	go func() {
 		done <- h.gate.Authorize(context.Background(), permission.Request{
@@ -530,21 +564,20 @@ func TestAlwaysFailsWhenAnyResourceHasNoPattern(t *testing.T) {
 	if len(asked.Request.Resources) != 2 {
 		t.Fatalf("resources = %+v, want both asks", asked.Request.Resources)
 	}
-	_, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
+	reply, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
 		permission.DecisionAlways, "", "dev_1")
-	var unavailable *permission.AlwaysNotAvailableError
-	if !errors.As(err, &unavailable) {
-		t.Fatalf("always error = %v, want AlwaysNotAvailableError", err)
+	if err != nil {
+		t.Fatalf("always Reply: %v", err)
+	}
+	if len(reply.SavedRules) != 1 {
+		t.Fatalf("saved rules = %v, want only the read rule", reply.SavedRules)
 	}
 	h.mu.Lock()
-	created := len(h.created)
+	created := append([]permission.NewRule(nil), h.created...)
 	h.mu.Unlock()
-	if created != 0 {
-		t.Errorf("created %d rules for an ineligible always; want none", created)
-	}
-	if _, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
-		permission.DecisionOnce, "", "dev_1"); err != nil {
-		t.Fatalf("once Reply: %v", err)
+	if len(created) != 1 || created[0].Action != permission.ActionRead ||
+		created[0].Resource != "/work/repo/.env" {
+		t.Fatalf("created = %+v, want the read pattern only", created)
 	}
 	if err := <-done; err != nil {
 		t.Fatalf("Authorize: %v", err)
@@ -554,7 +587,7 @@ func TestAlwaysFailsWhenAnyResourceHasNoPattern(t *testing.T) {
 func TestShellAlwaysSavesTheScannerPattern(t *testing.T) {
 	t.Parallel()
 
-	h := newHarness(t, permission.Config{})
+	h := newHarness(t, shellAsks())
 	check := permission.Check{
 		Action:        permission.ActionShell,
 		Resource:      "git push origin main",
@@ -603,7 +636,9 @@ func TestShellAlwaysSavesTheScannerPattern(t *testing.T) {
 	}
 }
 
-func TestNoSavedPatternMakesAlwaysUnavailable(t *testing.T) {
+// TestAlwaysWithoutAPatternActsAsOnce protects OpenCode's always reply: a
+// request with no saved pattern contributes no rule and still resolves.
+func TestAlwaysWithoutAPatternActsAsOnce(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t, permission.Config{})
@@ -624,15 +659,19 @@ func TestNoSavedPatternMakesAlwaysUnavailable(t *testing.T) {
 	if patterns := asked.Request.Resources[0].Patterns; len(patterns) != 0 {
 		t.Fatalf("patterns = %q, want none", patterns)
 	}
-	_, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
+	reply, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
 		permission.DecisionAlways, "", "dev_1")
-	var unavailable *permission.AlwaysNotAvailableError
-	if !errors.As(err, &unavailable) {
-		t.Fatalf("always error = %v, want AlwaysNotAvailableError", err)
+	if err != nil {
+		t.Fatalf("always Reply: %v", err)
 	}
-	if _, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
-		permission.DecisionOnce, "", "dev_1"); err != nil {
-		t.Fatalf("once Reply: %v", err)
+	if len(reply.SavedRules) != 0 {
+		t.Fatalf("saved rules = %v, want none", reply.SavedRules)
+	}
+	h.mu.Lock()
+	created := len(h.created)
+	h.mu.Unlock()
+	if created != 0 {
+		t.Errorf("created %d rules for a patternless always; want none", created)
 	}
 	if err := <-done; err != nil {
 		t.Fatalf("Authorize: %v", err)
@@ -809,6 +848,126 @@ func TestMCPChangedDefinitionBypassesASavedAllow(t *testing.T) {
 	if _, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
 		permission.DecisionOnce, "", "dev_1"); err != nil {
 		t.Fatalf("once Reply: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Authorize: %v", err)
+	}
+}
+
+// waitPending waits for n open requests in one session.
+func (h *harness) waitPending(t *testing.T, sessionID string, n int) []protocol.PermissionRequestData {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if pending := h.gate.Pending(sessionID); len(pending) == n {
+			return pending
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("pending requests = %d, want %d", len(h.gate.Pending(sessionID)), n)
+	return nil
+}
+
+// TestAlwaysResolvesOtherPendingRequests protects OpenCode's always behavior:
+// after the rule is saved, the session's other open requests that now allow
+// resolve themselves.
+func TestAlwaysResolvesOtherPendingRequests(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, permission.Config{})
+	check := permission.Check{
+		Action:        permission.ActionExternalDirectory,
+		Resource:      "/other/*",
+		Candidates:    []string{"/other/*"},
+		SavedPatterns: []string{"/other/*"},
+	}
+	done := make(chan error, 2)
+	for _, callID := range []string{"call_1", "call_2"} {
+		go func(callID string) {
+			done <- h.gate.Authorize(context.Background(), permission.Request{
+				SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: callID, Tool: "read",
+				Checks: []permission.Check{check},
+			})
+		}(callID)
+	}
+	pending := h.waitPending(t, "ses_1", 2)
+	if _, err := h.gate.Reply(context.Background(), "ses_1", pending[0].ID,
+		permission.DecisionAlways, "", "dev_1"); err != nil {
+		t.Fatalf("always Reply: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := <-done; err != nil {
+			t.Fatalf("Authorize after always: %v", err)
+		}
+	}
+}
+
+// TestRejectResolvesOtherPendingRequests protects OpenCode's reject behavior:
+// a reject with feedback rejects the session's other open requests too.
+func TestRejectResolvesOtherPendingRequests(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, permission.Config{})
+	done := make(chan error, 2)
+	for _, callID := range []string{"call_1", "call_2"} {
+		go func(callID string) {
+			done <- h.gate.Authorize(context.Background(), permission.Request{
+				SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: callID, Tool: "read",
+				Checks: []permission.Check{readCheck},
+			})
+		}(callID)
+	}
+	pending := h.waitPending(t, "ses_1", 2)
+	if _, err := h.gate.Reply(context.Background(), "ses_1", pending[0].ID,
+		permission.DecisionReject, "stop", "dev_1"); err != nil {
+		t.Fatalf("reject Reply: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		err := <-done
+		var rejected *permission.RejectedError
+		if !errors.As(err, &rejected) || rejected.Message != "stop" {
+			t.Fatalf("Authorize error = %v, want the shared rejection", err)
+		}
+	}
+}
+
+// TestIncludeAllCarriesAllowedResources protects OpenCode's request shape: a
+// shell request lists every parsed command, with only the asking ones marked
+// ask and offering patterns.
+func TestIncludeAllCarriesAllowedResources(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, shellAsks())
+	allowed := permission.Check{
+		Action:     permission.ActionRead,
+		Resource:   "/w/repo/main.go",
+		Candidates: []string{"main.go", "/w/repo/main.go"},
+	}
+	asking := permission.Check{Action: permission.ActionShell, Resource: "make test"}
+	done := make(chan error, 1)
+	go func() {
+		done <- h.gate.Authorize(context.Background(), permission.Request{
+			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "shell",
+			Checks:     []permission.Check{allowed, asking},
+			IncludeAll: true,
+		})
+	}()
+	asked := h.findEvent[*protocol.PermissionAskedData](t)
+	if len(asked.Request.Resources) != 2 {
+		t.Fatalf("resources = %+v, want both checks", asked.Request.Resources)
+	}
+	if got := asked.Request.Resources[0]; got.Action != permission.ActionRead ||
+		got.Effect != string(permission.Allow) || len(got.Patterns) != 1 ||
+		got.Patterns[0] != "/w/repo/main.go" {
+		t.Errorf("allowed resource = %+v, want read/allow with its pattern", got)
+	}
+	if got := asked.Request.Resources[1]; got.Action != permission.ActionShell ||
+		got.Effect != string(permission.Ask) {
+		t.Errorf("asking resource = %+v, want shell/ask", got)
+	}
+	if _, err := h.gate.Reply(context.Background(), "ses_1", asked.Request.ID,
+		permission.DecisionOnce, "", "dev_1"); err != nil {
+		t.Fatalf("Reply: %v", err)
 	}
 	if err := <-done; err != nil {
 		t.Fatalf("Authorize: %v", err)

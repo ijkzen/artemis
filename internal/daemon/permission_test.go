@@ -58,10 +58,15 @@ func ask(t *testing.T, gate *permission.Gate, workspace *state.Workspace, sessio
 	return protocol.PermissionRequestData{}
 }
 
-func TestReplyAlwaysNotAvailableForUnpatternedResource(t *testing.T) {
+func TestReplyAlwaysWithoutAPatternResolves(t *testing.T) {
 	t.Parallel()
 
-	handler, gate, workspace, session := permissionFixture(t, permission.Config{})
+	// The base policy allows shell like OpenCode V2, so this test supplies its
+	// own ask to exercise the patternless always reply.
+	cfg := permission.Config{Global: []permission.Rule{{
+		Action: permission.ActionShell, Resource: "*", Effect: permission.Ask, Layer: permission.LayerGlobal,
+	}}}
+	handler, gate, workspace, session := permissionFixture(t, cfg)
 	request := ask(t, gate, workspace, session, permission.Request{
 		Tool: "shell",
 		Checks: []permission.Check{{
@@ -72,21 +77,17 @@ func TestReplyAlwaysNotAvailableForUnpatternedResource(t *testing.T) {
 		t.Fatalf("request = %+v, want a shell ask with no pattern", request)
 	}
 
-	_, err := handler.ReplyPermission(context.Background(), &protocol.PermissionReplyRequest{
+	reply, err := handler.ReplyPermission(context.Background(), &protocol.PermissionReplyRequest{
 		Decision: protocol.PermissionDecisionAlways,
 	}, protocol.ReplyPermissionParams{ID: protocol.ID(session.ID), RequestID: protocol.ID(request.ID)})
-	var api *apierr.Error
-	if !errors.As(err, &api) || api.Code != "always_not_available" {
-		t.Fatalf("ReplyPermission = %v, want always_not_available", err)
+	if err != nil {
+		t.Fatalf("ReplyPermission: %v", err)
 	}
-	if len(gate.Pending(session.ID)) != 1 {
-		t.Error("a refused always resolved the request")
+	if len(reply.SavedRules) != 0 {
+		t.Fatalf("saved rules = %v, want none", reply.SavedRules)
 	}
-
-	if _, err := handler.ReplyPermission(context.Background(), &protocol.PermissionReplyRequest{
-		Decision: protocol.PermissionDecisionOnce,
-	}, protocol.ReplyPermissionParams{ID: protocol.ID(session.ID), RequestID: protocol.ID(request.ID)}); err != nil {
-		t.Fatalf("once reply: %v", err)
+	if len(gate.Pending(session.ID)) != 0 {
+		t.Error("the always reply left the request pending")
 	}
 }
 
