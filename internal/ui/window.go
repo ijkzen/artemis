@@ -1452,19 +1452,16 @@ func (d *Desktop) sessionEmptyState(c *ui.Context) {
 	})
 }
 
-// header is the content header: the session title, the live state while a
-// turn runs, and the review, terminal, and context-panel actions. Its band,
-// inset, and icon actions follow ZCode's WorkspaceHeader.
+// header is the content header: the session title and the review, terminal,
+// and context-panel actions. Its band, inset, and icon actions follow ZCode's
+// WorkspaceHeader, whose title row carries no state pill: the transcript's
+// Working line and the sidebar's row indicator own the running state.
 func (d *Desktop) header(c *ui.Context, sidebarWidth float32) {
 	t := c.Theme()
 	_, proj, open := d.activeSession()
 	title := msg(c, "shell.header.fallback", nil)
-	status := ""
 	if open {
 		title = d.sessionTitle(c, &proj)
-		if proj.Execution != nil && string(proj.Execution.Status) == "running" {
-			status = msg(c, "shell.status.running", nil)
-		}
 	}
 	ui.Row(c.Key("header")).Height(headerHeight).Padding(0, headerInset).PaddingLeft(headerLeading(c, sidebarWidth)).
 		Gap(8).AlignItems(ui.Center).
@@ -1477,14 +1474,6 @@ func (d *Desktop) header(c *ui.Context, sidebarWidth float32) {
 			}
 			ui.Text(c, title).FontSize(14).FontWeight(600).SingleLine().
 				MinWidth(48).MaxWidth(400).Shrink(1)
-			if status != "" {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(4, 8).Background(t.Surface).Radius(9).
-					Role(ui.RoleStatus).Label(msg(c, "shell.sessionStatus",
-					map[string]any{"status": status})).Children(func() {
-					ui.Box(c).Width(6).Height(6).Radius(3).Background(clientui.SessionStatusColor(t, string(proj.Session.Status)))
-					ui.Text(c, status).FontSize(11).TextColor(t.TextMuted)
-				})
-			}
 			ui.Spacer(c)
 			if open {
 				ui.Row(c).Gap(headerActionGap).AlignItems(ui.Center).Children(func() {

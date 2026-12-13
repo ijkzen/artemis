@@ -255,7 +255,6 @@
   "shell.header.fallback": "智能体工作区",
   "shell.status.idle": "空闲",
   "shell.status.running": "运行中",
-  "shell.sessionStatus": "会话状态：{status}",
   "shell.reviewChanges": "审查变更",
   "shell.terminal": "终端",
   "shell.toggleTerminal": "切换终端",

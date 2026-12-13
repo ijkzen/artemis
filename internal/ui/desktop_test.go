@@ -380,7 +380,8 @@ func TestSidebarToggleLeadsTheHeaderWithoutTheHiddenTitleBar(t *testing.T) {
 
 // The header follows the reference WorkspaceHeader: one 48 DIP band with
 // 8 DIP insets, a single line of session title (the sidebar owns the project
-// name), no pill while idle, and three 28 DIP icon actions 2 DIPs apart.
+// name), no status pill in any state, and three 28 DIP icon actions 2 DIPs
+// apart.
 func TestHeaderFollowsTheReferenceToolbar(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.tt.SetSize(1200, 800)
@@ -414,7 +415,8 @@ func TestHeaderFollowsTheReferenceToolbar(t *testing.T) {
 		}
 	}
 
-	// Idle keeps the header quiet; the pill appears only while a turn runs.
+	// The reference's title row stays quiet in every state: no idle or
+	// running pill. The transcript's Working line owns the running state.
 	if _, ok := h.tt.AccessByRole(ui.RoleStatus, "Session Idle"); ok {
 		t.Errorf("the idle header shows a status pill")
 	}
@@ -451,11 +453,12 @@ func TestHeaderFollowsTheReferenceToolbar(t *testing.T) {
 		t.Errorf("the trailing action ends at %v, want the header's %d DIP inset", got, headerInset)
 	}
 
-	// A running turn brings the state pill back beside the title.
+	// A running turn keeps the header's title row quiet too: the reference
+	// shows its state in the transcript, not beside the title.
 	busy := newDesktopHarnessFull(t, wireBusySessionSync(), "", "")
 	busy.tt.Frame()
-	if _, ok := busy.tt.AccessByRole(ui.RoleStatus, "Session Running"); !ok {
-		t.Errorf("the running header is missing its status pill: %q", busy.tt.Texts())
+	if _, ok := busy.tt.AccessByRole(ui.RoleStatus, "Session Running"); ok {
+		t.Errorf("the running header shows a status pill: %q", busy.tt.Texts())
 	}
 
 	// The narrow window's long title truncates at the reference's 400 DIP

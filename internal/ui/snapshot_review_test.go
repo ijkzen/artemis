@@ -236,7 +236,8 @@ func TestSnapshotReview(t *testing.T) {
 	}
 	h.tt.Frame()
 
-	// A running turn is the one state the header's status pill appears in.
+	// A running turn: the transcript owns the state (Working + elapsed); the
+	// header's title row stays quiet like the reference's.
 	busy := newDesktopHarnessFull(t, wireBusySessionSync(), "", "")
 	busy.tt.SetSize(1200, 800)
 	busy.tt.Frame()

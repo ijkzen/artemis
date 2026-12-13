@@ -255,7 +255,6 @@
   "shell.header.fallback": "Agent workspace",
   "shell.status.idle": "Idle",
   "shell.status.running": "Running",
-  "shell.sessionStatus": "Session {status}",
   "shell.reviewChanges": "Review changes",
   "shell.terminal": "Terminal",
   "shell.toggleTerminal": "Toggle terminal",
