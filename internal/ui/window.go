@@ -18,7 +18,6 @@ import (
 const (
 	sidebarWidth    = 264
 	rightPanelWidth = 340
-	terminalHeight  = 240
 	// sidebarBorderWidth is the hairline between the sidebar and the
 	// content; the outer sidebar box includes it.
 	sidebarBorderWidth = 1
@@ -46,7 +45,7 @@ const (
 )
 
 // view is the whole main window: the sidebar, the session content with the
-// transcript, pending chip, composer, and terminal drawer, and the right
+// transcript, pending chip, composer, and terminal panel, and the right
 // context panel. The app's own theme carries its accent on the current
 // appearance and follows the desktop's preferences.
 func (d *Desktop) view(c *ui.Context) {
@@ -59,7 +58,7 @@ func (d *Desktop) view(c *ui.Context) {
 	d.syncSessionView()
 	d.syncSheet()
 	d.syncPanel()
-	d.syncDrawer()
+	d.syncTerminals()
 	t := c.Theme()
 	d.mu.Lock()
 	sidebarOpen := d.sidebarOpen
@@ -92,7 +91,11 @@ func (d *Desktop) view(c *ui.Context) {
 				d.header(c, sidebarNow)
 			}
 			ui.Row(c).Grow(1).Children(func() {
-				ui.Column(c).Grow(1).FillHeight().Children(func() {
+				column := ui.Column(c.Key("content-column")).Grow(1).FillHeight()
+				d.terminalColumnH = column.Bounds().H
+				d.terminalFraction = column.Animate("terminal-fraction",
+					d.terminalFractionTarget(), terminalAnimation)
+				column.Children(func() {
 					if _, _, ok := d.activeSession(); !ok {
 						if d.draftWorkspace != "" {
 							d.draftBody(c)
@@ -100,17 +103,21 @@ func (d *Desktop) view(c *ui.Context) {
 							d.sessionEmptyState(c)
 						}
 					} else {
-						if d.staleSession() {
-							d.staleNotice(c)
-						} else {
-							d.transcript.view(c)
+						content := func() {
+							if d.staleSession() {
+								d.staleNotice(c)
+							} else {
+								d.transcript.view(c)
+							}
+							d.sheetNoticeView(c)
+							d.pendingChip(c)
+							d.failureBanner(c)
+							d.composerView(c)
 						}
-						d.sheetNoticeView(c)
-						d.pendingChip(c)
-						d.failureBanner(c)
-						d.composerView(c)
-						if d.terminalOpen {
-							d.terminalDrawer(c)
+						if d.terminalVisible() {
+							d.splitTerminal(c, content)
+						} else {
+							content()
 						}
 					}
 				})
@@ -1482,8 +1489,8 @@ func (d *Desktop) header(c *ui.Context, sidebarWidth float32) {
 							d.rightTab = 1
 						})
 					headerAction(c, "terminal-toggle", msg(c, "shell.toggleTerminal", nil),
-						icons.Terminal, d.terminalOpen, func() {
-							d.terminalOpen = !d.terminalOpen
+						icons.Terminal, d.terminalVisible(), func() {
+							d.toggleTerminalPanel()
 						})
 					panelIcon := icons.PanelRight
 					if !d.rightOpen {

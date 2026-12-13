@@ -104,11 +104,15 @@ A PTY child uses the same sanitized environment builder as shell and jobs,
 with `TERM=xterm-256color` instead of `TERM=dumb`; an inherited `NO_COLOR` is
 stripped so the terminal is colored.
 
-For bash, zsh, and sh the interactive shell uses the same no-profile/no-rc
-flags as the shell tool (`--noprofile --norc`, `-f`, or no rc respectively).
-Default discovery only chooses bash or sh. An explicitly configured shell
-whose rc-suppression flag is unknown starts with `-i` and may read its own
-configuration; that is the administrator's choice, not the model's.
+The interactive shell is the user's own, as the reference terminal's: the
+layered configuration's `shell.path` when set, else the login shell
+(`$SHELL`), else the platform's usual shell (`/bin/zsh`, `/bin/bash`,
+`/bin/sh` on Unix; `pwsh`, `powershell`, `%ComSpec%`, `cmd` on Windows). It
+starts without flags on its terminal, so the user's startup files
+(`.zshrc`, `.bashrc`) load and bring their prompt, aliases, and PATH. The
+agent's `shell` tool is separate: it resolves the configured shell (else
+bash then sh) and always runs profile-free, so tool behavior stays
+deterministic.
 
 Every PTY child gets its own process group; closing a PTY sends `SIGTERM`,
 waits two seconds, then `SIGKILL`.

@@ -118,6 +118,9 @@ func newDesktopHarnessFull(t *testing.T, syncBody, permissions, summaries string
 		t.Fatalf("NewDesktop: %v", err)
 	}
 	h.d = d
+	// Tests render terminals with the minimal VT grid: the native terminal
+	// library must not be downloaded or loaded by a test run.
+	d.cfg.TerminalFactory = gridFactory
 	if err := d.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -201,17 +204,22 @@ func TestShellLayout(t *testing.T) {
 		t.Errorf("panel width = %v (found %v), want %d", panel.Bounds.W, ok, rightPanelWidth)
 	}
 
-	// The terminal drawer opens into the content area.
-	if err := tt.Click("Toggle terminal"); err != nil {
-		t.Fatalf("the terminal toggle is not clickable: %v", err)
+	// The terminal panel opens under the conversation, starts a terminal
+	// for the workspace by itself, and takes about the reference's 30% of
+	// the content column.
+	openTerminalPanel(t, h)
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("repo") },
+		"the started terminal's tab")
+	terminalPanel, ok := tt.Access("Terminal panel")
+	if !ok {
+		t.Fatalf("the terminal panel is not there: %v", tt.Texts())
 	}
-	tt.Frame()
-	drawer, ok := tt.Access("Terminal drawer")
-	if !ok || int(drawer.Bounds.H) != terminalHeight {
-		t.Errorf("drawer height = %v (found %v), want %d", drawer.Bounds.H, ok, terminalHeight)
+	if terminalPanel.Bounds.H < 150 || terminalPanel.Bounds.H > 320 {
+		t.Errorf("terminal panel height = %v, want about 30%% of the content column",
+			terminalPanel.Bounds.H)
 	}
-	if !tt.HasText("No terminal attached") {
-		t.Errorf("the terminal area's empty state is missing")
+	if !tt.HasText("zsh") {
+		t.Errorf("the panel is missing the shell label: %q", tt.Texts())
 	}
 }
 

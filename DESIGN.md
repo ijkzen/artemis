@@ -139,7 +139,7 @@ Artemis 不使用 Tailwind 的 `text-ui-*`。字号通过 MyGo 的 `FontSize` �
 | 主内容 | 自适应，正文列不超过 820 | 居中；面板打开时尽量保持至少 480 |
 | 右侧面板 | 280–420 | 可折叠；一次只显示一个 |
 | 顶栏 | 48 | 标题、运行状态和最多三个图标动作 |
-| 终端抽屉 | 200–320 | 默认关闭；保留已有终端状态 |
+| 终端面板 | 内容区 30%，可拖拽到 12–80% | 默认关闭；打开时自动创建或复用终端；关面板保留 PTY 和 tab |
 | Composer | 与正文同宽 | 固定底部，不随正文滚动 |
 
 - **LAY-01（MUST）** 内容列必须有最大宽度并居中。
@@ -189,7 +189,7 @@ Artemis 不使用 Tailwind 的 `text-ui-*`。字号通过 MyGo 的 `FontSize` �
 | sheet / 页面切换 | 200–250 ms | ease-out |
 | 退出 | 入场时长的 0.8 倍 | ease-in |
 
-- **MOT-01（MUST）** 只动 `opacity`、`transform` 和侧栏收展的宽度，不动其他布局尺寸。
+- **MOT-01（MUST）** 只动 `opacity`、`transform`、侧栏收展的宽度和终端面板的开合高度，不动其他布局尺寸。
 - **MOT-02（MUST NOT）** 禁止 bounce、elastic、弹簧回弹和大面积视差。
 - **MOT-03（MUST）** 尊重系统减少动态效果，改为淡入或直接切换。
 - **MOT-04（MUST）** 流式输出不得触发布局动画或滚动跳跃。
@@ -323,11 +323,15 @@ Composer 是完整控制面，但视觉上只有一个主操作。
 
 ### 5.8 文件与终端面板
 
-- **PANEL-01（MUST）** 终端空状态提供可见的 `New terminal` 主按钮。
-- **PANEL-02（MUST）** 终端支持多 tab、关闭、复制、滚动回看和高度调整。
+- **PANEL-01（MUST）** 终端启动失败的空状态提供可见的 `New terminal` 主按钮。
+- **PANEL-02（MUST）** 终端支持多 tab、关闭、复制、滚动回看和高度调整；tab 标题取工作目录名，第二个起带序号。
 - **PANEL-03（MUST）** 文件树和查看器有清晰路径；只读与可编辑必须有可见区别。
-- **PANEL-04（MUST）** 面板关闭后保留终端内容和打开的文件。
+- **PANEL-04（MUST）** 面板关闭后保留终端内容和打开的文件；只有关闭 tab 或进程退出才结束 PTY。
 - **PANEL-05（MUST）** 面板不得挤压正文到不可读，窄窗口改为覆盖层。
+- **PANEL-06（MUST）** 面板顶部按 ZCode 终端参考排列：`Terminal` 标题、当前 shell 名、tab 条、`+` 和关闭图标；打开或切换 tab 时键盘焦点进入终端。
+- **PANEL-07（MUST）** 打开面板时按 workspace 列出现有 PTY 并自动连接；一个都没有时自动启动一个，以工作区目录为 cwd。
+- **PANEL-08（MUST）** 最后一个 tab 关闭或进程退出时面板收起；终端配色使用 ZCode 终端色板（深色底 neutral-950、浅色底 neutral-50、sky 选区），不跟随页面底色。
+- 终端面板的开合以 180 ms ease-out 改变可见高度（`terminalAnimation`），减少动态效果时直接切换；动画期间面板按最终高度排版，只裁剪可见区域，避免逐帧 resize 终端网格。
 - `Files` 面板是项目文件的只读浏览入口；项目或会话菜单可以直接打开它，不要求先创建会话。
 - 侧栏不提供文件树图标，不把文件面板伪装成项目资源管理器。
 
@@ -470,6 +474,6 @@ P0 未清零不允许提交完成。
 - `TestSettingsProviderLayoutHoldsAtTwoTimesText` 校验 200% 字号下主操作仍可见且不重叠。
 - 新增或改版设置页时必须先量参考（ZCode 源码或既有页面）并把度量写进 `internal/clientui/layout.go`，再补对应的几何断言；页面不得手写单边 `Padding` 绕过原语。
 
-`make ui-review` 把桌面 shell、Changes/Todos 面板、终端抽屉、审批 sheet、provider 设置页，以及移动端列表、草稿、会话页、详情 sheet、Jobs 和工作区编辑器渲染到 `dist/ui-review/`，覆盖浅色/深色、空态、表单、弹窗和 200% 字号。提交 UI 改动前，人或 agent 必须逐张查看这些 PNG；几何断言负责边距，截图负责状态与整体观感，两者都不能省略。
+`make ui-review` 把桌面 shell、Changes/Todos 面板、终端面板、审批 sheet、provider 设置页，以及移动端列表、草稿、会话页、详情 sheet、Jobs 和工作区编辑器渲染到 `dist/ui-review/`，覆盖浅色/深色、空态、表单、弹窗和 200% 字号。提交 UI 改动前，人或 agent 必须逐张查看这些 PNG；几何断言负责边距，截图负责状态与整体观感，两者都不能省略。
 
 经过变量或辅助函数中转的文案可能逃过 AST 检查，仍需人工评审兜底。UI 行为还必须通过对应的真实交互测试；只有截图、导入或编译成功不能证明交互正确。

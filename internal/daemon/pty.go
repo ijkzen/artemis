@@ -37,7 +37,14 @@ func (h *Handler) CreatePTY(ctx context.Context, req *protocol.CreatePTYRequest,
 		workdir = session.Directory
 	}
 
-	shell, shellErr := tool.ResolveShell(h.shellPath)
+	// The terminal is the user's own shell: an explicit shell.path in the
+	// layered configuration wins, else the login shell ($SHELL), else the
+	// platform's usual shell — the reference terminal's order.
+	shellPath := h.shellPath
+	if shellPath == "" && h.config != nil {
+		shellPath = h.config.Resolve(workspace.Root).Settings.Shell.Path
+	}
+	shell, shellErr := tool.ResolveInteractiveShell(shellPath)
 	if shellErr != nil {
 		return nil, apierr.New(http.StatusNotImplemented, apierr.TypeUnavailable,
 			"pty_unsupported", "no shell is available for a PTY")

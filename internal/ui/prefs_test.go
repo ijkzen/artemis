@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -138,4 +139,31 @@ func TestNotificationsSwitchPersists(t *testing.T) {
 	waitFor(false, "after the switch went off")
 	d.setNotifications(true)
 	waitFor(true, "after the switch went back on")
+}
+
+// The terminal panel's saved height loads only inside its band: a stray or
+// hand-edited value falls back to the reference's 30%.
+func TestTerminalPercentLoadsWithinItsBand(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/prefs.json"
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write the preferences: %v", err)
+		}
+	}
+	write(`{"appearance":"system","notifications":true,"terminalPercent":42}`)
+	if got := loadPrefs(path).TerminalPercent; got != 42 {
+		t.Errorf("the saved terminal height = %v, want 42", got)
+	}
+	for _, body := range []string{
+		`{"terminalPercent":5}`,
+		`{"terminalPercent":95}`,
+		`{}`,
+	} {
+		write(body)
+		if got := loadPrefs(path).TerminalPercent; got != terminalPercentDefault {
+			t.Errorf("%s: the terminal height = %v, want the default", body, got)
+		}
+	}
 }

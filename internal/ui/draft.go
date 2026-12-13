@@ -80,7 +80,9 @@ func (d *Desktop) startDraft(workspace string) {
 	d.clearPanel()
 	d.clearTerminals()
 	d.rightOpen = false
+	d.mu.Lock()
 	d.terminalOpen = false
+	d.mu.Unlock()
 	d.refreshCommands(clientcore.ParseID(workspace))
 	d.saveNavigation()
 }
@@ -202,31 +204,35 @@ func nextGreetingBoundary(now time.Time) time.Time {
 }
 
 // draftBody is the content area of one draft: the time greeting over the
-// composer, centered in the reading column, with the terminal drawer below
+// composer, centered in the reading column, with the terminal panel below
 // when open. The header is the shell's draft header.
 func (d *Desktop) draftBody(c *ui.Context) {
 	ui.Column(c).Key("draft-body").Grow(1).FillHeight().Children(func() {
-		ui.Column(c).Grow(1).FillHeight().Children(func() {
-			// The greeting sits about a third down the page, so the composer
-			// lands where the eye is, as the reference layout does. The
-			// remaining space below stays empty: no suggestions or lists.
-			// The empty top band also drags the window, standing in for the
-			// title bar the draft page does not have.
-			ui.Box(c).HeightPercent(34).DragWindow()
-			now := c.Now()
-			if wait := nextGreetingBoundary(now).Sub(now); wait > 0 {
-				c.After(wait)
-			}
-			ui.Row(c).FillWidth().Justify(ui.Center).Padding(0, 24).Children(func() {
-				ui.Column(c).MaxWidth(draftColumnWidth).FillWidth().Gap(40).Children(func() {
-					ui.Text(c, msg(c, greetingKeyForTime(now), nil)).
-						FillWidth().TextAlign(ui.Center).FontSize(28).FontWeight(500).LineHeight(1.3)
-					d.composerView(c)
+		content := func() {
+			ui.Column(c).Grow(1).FillHeight().Children(func() {
+				// The greeting sits about a third down the page, so the composer
+				// lands where the eye is, as the reference layout does. The
+				// remaining space below stays empty: no suggestions or lists.
+				// The empty top band also drags the window, standing in for the
+				// title bar the draft page does not have.
+				ui.Box(c).HeightPercent(34).DragWindow()
+				now := c.Now()
+				if wait := nextGreetingBoundary(now).Sub(now); wait > 0 {
+					c.After(wait)
+				}
+				ui.Row(c).FillWidth().Justify(ui.Center).Padding(0, 24).Children(func() {
+					ui.Column(c).MaxWidth(draftColumnWidth).FillWidth().Gap(40).Children(func() {
+						ui.Text(c, msg(c, greetingKeyForTime(now), nil)).
+							FillWidth().TextAlign(ui.Center).FontSize(28).FontWeight(500).LineHeight(1.3)
+						d.composerView(c)
+					})
 				})
 			})
-		})
-		if d.terminalOpen {
-			d.terminalDrawer(c)
+		}
+		if d.terminalVisible() {
+			d.splitTerminal(c, content)
+		} else {
+			content()
 		}
 		// The terminal and panel actions float over the page's top-right,
 		// icon-only as the reference layout has them. Both work off the
@@ -235,7 +241,7 @@ func (d *Desktop) draftBody(c *ui.Context) {
 			Children(func() {
 				if clientui.QuietIcon(c, "terminal-toggle", msg(c, "shell.toggleTerminal", nil),
 					msg(c, "shell.toggleTerminal", nil), icons.Terminal).Clicked() {
-					d.terminalOpen = !d.terminalOpen
+					d.toggleTerminalPanel()
 				}
 				if clientui.QuietIcon(c, "draft-panel-toggle", msg(c, "shell.togglePanel", nil),
 					msg(c, "shell.togglePanel", nil), icons.PanelRight).Clicked() {

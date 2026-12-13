@@ -47,6 +47,9 @@ func awaitPanel(t *testing.T, h *desktopHarness, want func(*ui.Tester) bool, des
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
+		// Registered animations (the terminal panel's open and close)
+		// run on the tester's clock, which only Advance moves.
+		h.tt.Advance(10 * time.Millisecond)
 		h.tt.Frame()
 		if want(h.tt) {
 			return

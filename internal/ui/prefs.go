@@ -29,11 +29,18 @@ type desktopPrefs struct {
 	Appearance string `json:"appearance"`
 	// Notifications reports whether attention intents post notifications.
 	Notifications bool `json:"notifications"`
+	// TerminalPercent is the terminal panel's height, a percentage of the
+	// content column, as the user last dragged it.
+	TerminalPercent float32 `json:"terminalPercent,omitempty"`
 }
 
 // defaultPrefs are the preferences a fresh desktop starts with.
 func defaultPrefs() desktopPrefs {
-	return desktopPrefs{Appearance: appearanceSystem, Notifications: true}
+	return desktopPrefs{
+		Appearance:      appearanceSystem,
+		Notifications:   true,
+		TerminalPercent: terminalPercentDefault,
+	}
 }
 
 // prefsPath is the preference file's path, next to the registry.
@@ -58,6 +65,9 @@ func loadPrefs(path string) desktopPrefs {
 		prefs.Appearance = saved.Appearance
 	}
 	prefs.Notifications = saved.Notifications
+	if saved.TerminalPercent >= terminalPercentMin && saved.TerminalPercent <= terminalPercentMax {
+		prefs.TerminalPercent = saved.TerminalPercent
+	}
 	return prefs
 }
 

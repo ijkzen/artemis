@@ -139,12 +139,32 @@ type Desktop struct {
 	panelWorkspace string
 	revertBusy     bool
 
-	// The terminal drawer's attached sessions, one list fetch per
-	// workspace, and a create in flight. The sessions' widgets are
-	// UI-thread state; mu guards the slice and the marks.
-	terminals        []*terminalSession
-	terminalsTried   map[string]bool
-	terminalCreating bool
+	// The terminal panel's tabs across workspaces, each workspace's active
+	// tab, the one-list-fetch-per-open marks, creates in flight, and the
+	// last failure per workspace. The tabs' widgets are UI-thread state;
+	// mu guards the slice and the maps. terminalPercent is the panel's
+	// saved height, a percentage of the content column, written by the
+	// split on the UI thread alone.
+	terminals         []*terminalTab
+	terminalsActive   map[string]string
+	terminalsTried    map[string]bool
+	terminalsCreating map[string]bool
+	terminalsFailed   map[string]terminalFailure
+	terminalFocus     bool
+	terminalSeq       int64
+	// terminalFraction is the panel's animated share of the content column
+	// (0 closed, 1 at its saved height), and terminalColumnH the column's
+	// height measured the frame before; both are UI-thread state.
+	terminalFraction float32
+	terminalColumnH  float32
+	// terminalSettling marks the open animation, whose end remounts the
+	// panel in its split and gives the terminal the keyboard again.
+	terminalSettling      bool
+	terminalPercent       float32
+	terminalPercentShown  float32
+	terminalPercentAt     time.Time
+	terminalTabChoice     int
+	terminalTabChoiceSeen int
 
 	// paging is the shell's side of the transcript's load-earlier paging,
 	// in rows of the open session's projection. The view builds and the
@@ -394,6 +414,8 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 	}
 	d.prefsPath = prefsPath(d.cfg.RegistryPath)
 	d.prefs = loadPrefs(d.prefsPath)
+	d.terminalPercent = d.prefs.TerminalPercent
+	d.terminalPercentShown = d.terminalPercent
 	registry, err := clientcore.OpenRegistry(d.cfg.RegistryPath)
 	if err != nil {
 		return nil, err

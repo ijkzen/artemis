@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -46,16 +47,29 @@ type wireServer struct {
 	contents    map[string]string
 	ptys        map[string]string
 	ptyReplay   string
-	ptyCloses   bool
-	live        chan string
-	ptyAttaches int
-	ptyInput    []string
-	summaries   string
-	logs        map[string]map[chan string]struct{}
-	feeds       map[chan string]struct{}
-	posts       map[string][]string
-	gets        map[string]int
-	deletes     map[string]int
+	// ptyReplays overrides one PTY's replay by ID, and
+	// ptyNextCreateReplay is the replay the next created PTY gets;
+	// ptyTickets maps an attach token to the PTY it was minted for.
+	ptyReplays          map[string]string
+	ptyNextCreateReplay string
+	ptyTickets          map[string]string
+	ptyCloses           bool
+	live                chan string
+	ptyAttaches         int
+	ptyInput            []string
+	// ptyConn is the live attach socket, closed on demand to simulate an
+	// exited process; ptyCreates counts CreatePTY posts and ptyCreateIDs
+	// are the IDs they returned, in order.
+	ptyConn      net.Conn
+	ptyCreates   int
+	ptyCreateIDs []string
+	ptyDeleted   []string
+	summaries    string
+	logs         map[string]map[chan string]struct{}
+	feeds        map[chan string]struct{}
+	posts        map[string][]string
+	gets         map[string]int
+	deletes      map[string]int
 	// requests records every request's "METHOD /path" in arrival order.
 	requests     []string
 	models       string
@@ -84,6 +98,8 @@ func newWireServer() *wireServer {
 		filesFail:   map[string]bool{},
 		contents:    map[string]string{},
 		ptys:        map[string]string{},
+		ptyReplays:  map[string]string{},
+		ptyTickets:  map[string]string{},
 		live:        make(chan string, 8),
 		logs:        map[string]map[chan string]struct{}{},
 		feeds:       map[chan string]struct{}{},
@@ -131,6 +147,14 @@ func (f *wireServer) setPTYs(body string) {
 	f.ptys[wireWorkspace] = body
 }
 
+// setNextCreateReplay scripts the replay the next created PTY serves, so a
+// test can tell two tabs apart.
+func (f *wireServer) setNextCreateReplay(replay string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ptyNextCreateReplay = replay
+}
+
 // setPTYReplay scripts the replay the attach socket sends, and whether it
 // closes with 1000 right after.
 func (f *wireServer) setPTYReplay(replay string, closes bool) {
@@ -160,6 +184,31 @@ func (f *wireServer) ptyInputs() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.ptyInput...)
+}
+
+// ptyCreateCount reports how many CreatePTY posts arrived.
+func (f *wireServer) ptyCreateCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ptyCreates
+}
+
+// ptyDeletes returns the PTY IDs the client deleted, in order.
+func (f *wireServer) ptyDeletes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ptyDeleted...)
+}
+
+// closePTY ends the live attach socket, as an exited process does.
+func (f *wireServer) closePTY() {
+	f.mu.Lock()
+	conn := f.ptyConn
+	f.ptyConn = nil
+	f.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
 }
 
 // setSync scripts one session's sync read.
@@ -447,11 +496,25 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/revert/commit"):
 		writeRawJSON(w, http.StatusNoContent, "")
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/ptys"):
-		// CreatePTY: the stored PTY.
+		// CreatePTY: a fresh PTY per post, as the server starts one.
+		f.mu.Lock()
+		f.ptyCreates++
+		id := fmt.Sprintf("pty_0192f3a0-7b1c-7d2e-8f3a-%012d", f.ptyCreates)
+		f.ptyCreateIDs = append(f.ptyCreateIDs, id)
+		if f.ptyNextCreateReplay != "" {
+			f.ptyReplays[id] = f.ptyNextCreateReplay
+			f.ptyNextCreateReplay = ""
+		}
+		f.mu.Unlock()
 		writeRawJSON(w, http.StatusCreated, fmt.Sprintf(
-			`{"id":"pty_0192f3a0-7b1c-7d2e-8f3a-123456789abc","workspaceID":%q,`+
+			`{"id":%q,"workspaceID":%q,`+
 				`"title":"zsh","shell":"/bin/zsh","workdir":"/repo","status":"running",`+
-				`"cols":80,"rows":24,"created":5}`, wireWorkspace))
+				`"cols":80,"rows":24,"created":5}`, id, wireWorkspace))
+	case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/ptys/"):
+		f.mu.Lock()
+		f.ptyDeleted = append(f.ptyDeleted, r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
+		f.mu.Unlock()
+		writeRawJSON(w, http.StatusNoContent, "")
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/ptys"):
 		f.mu.Lock()
 		body := f.ptys[wireWorkspace]
@@ -461,10 +524,12 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeRawJSON(w, http.StatusOK, body)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/attach"):
-		// AttachPTY: a single-use ticket.
+		// AttachPTY: a single-use ticket, remembered for its PTY.
 		f.mu.Lock()
 		f.ptyAttaches++
 		token := fmt.Sprintf("t%d", f.ptyAttaches)
+		trimmed := strings.TrimSuffix(r.URL.Path, "/attach")
+		f.ptyTickets[token] = trimmed[strings.LastIndex(trimmed, "/")+1:]
 		f.mu.Unlock()
 		writeRawJSON(w, http.StatusOK, fmt.Sprintf(
 			`{"token":%q,"expiresAt":60000,"wsPath":"/api/v1/ptys/attach?token=%s"}`, token, token))
@@ -1018,11 +1083,24 @@ func (f *wireServer) servePTYAttach(w http.ResponseWriter, r *http.Request) {
 
 	out := bufio.NewWriter(conn)
 	f.mu.Lock()
-	replay := f.ptyReplay
+	replay := f.ptyReplays[f.ptyTickets[r.URL.Query().Get("token")]]
+	if replay == "" {
+		replay = f.ptyReplay
+	}
 	// Only the first attach closes right away, so a reattach keeps its
 	// socket open and the drawer shows the restored state.
 	closes := f.ptyCloses && f.ptyAttaches <= 1
+	if !closes {
+		f.ptyConn = conn
+	}
 	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		if f.ptyConn == conn {
+			f.ptyConn = nil
+		}
+		f.mu.Unlock()
+	}()
 	if replay != "" {
 		_ = wsWriteFrame(out, 0x1, []byte(replay))
 	}

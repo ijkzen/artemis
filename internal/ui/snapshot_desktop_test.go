@@ -9,7 +9,7 @@ import (
 
 // TestSnapshotDesktopSurfacesReview writes the desktop surfaces that the
 // spacing cleanup touches: the shell (window, transcript, composer), the
-// changes and todos panels, the terminal drawer, and the approval sheet. It
+// changes and todos panels, the terminal panel, and the approval sheet. It
 // writes nothing unless ARTEMIS_UI_SNAPSHOT names an output directory.
 func TestSnapshotDesktopSurfacesReview(t *testing.T) {
 	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
@@ -41,25 +41,23 @@ func TestSnapshotDesktopSurfacesReview(t *testing.T) {
 		"the todo list")
 	writeSnapshot(t, dir, "panel-todos-light.png", todos.tt)
 
-	// The terminal drawer with an attached PTY and its replay.
+	// The terminal panel with its tab strip, shell label and replay.
 	terminal := newDesktopHarness(t)
-	terminal.d.cfg.TerminalFactory = gridFactory
 	terminal.fake.setPTYs(wirePTYS())
 	terminal.fake.setPTYReplay("hello from the fake\r\n$ ", false)
-	if err := terminal.tt.Click("Toggle terminal"); err != nil {
-		t.Fatalf("open the terminal drawer: %v", err)
+	openTerminalPanel(t, terminal)
+	awaitPanel(t, terminal, func(tt *ui.Tester) bool {
+		return tt.HasText("hello from the fake") && tt.HasText("repo")
+	}, "the terminal replay")
+	if err := terminal.tt.Click("New terminal"); err != nil {
+		t.Fatalf("start a second terminal: %v", err)
 	}
-	awaitPanel(t, terminal, func(tt *ui.Tester) bool { return tt.HasText("Attach zsh") },
-		"the PTY list")
-	if err := terminal.tt.Click("Attach zsh"); err != nil {
-		t.Fatalf("attach the PTY: %v", err)
-	}
-	awaitPanel(t, terminal, func(tt *ui.Tester) bool { return tt.HasText("hello from the fake") },
-		"the terminal replay")
-	writeSnapshot(t, dir, "terminal-drawer-light.png", terminal.tt)
+	awaitPanel(t, terminal, func(tt *ui.Tester) bool { return tt.HasText("repo 2") },
+		"the second tab")
+	writeSnapshot(t, dir, "terminal-panel-light.png", terminal.tt)
 	terminal.tt.SetDark(true)
 	terminal.tt.Frame()
-	writeSnapshot(t, dir, "terminal-drawer-dark.png", terminal.tt)
+	writeSnapshot(t, dir, "terminal-panel-dark.png", terminal.tt)
 
 	// The approval sheet: title, resources, shell program, diff, actions.
 	approval := newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")

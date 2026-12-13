@@ -2,7 +2,9 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,56 +16,96 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-// The terminal drawer attaches workspace PTYs and renders them: MyGo's
-// terminal renderer first, the minimal VT grid when the native terminal
-// library is unavailable. A socket that drops is reattached with a fresh
-// ticket — the server replays the ring — and the drawer never silently
-// disappears: an attached terminal keeps its place, its state surviving a
-// drawer close and reopen.
+// The terminal panel follows the reference ZCode terminal: a resizable
+// panel under the conversation that starts a terminal for the workspace
+// the first time it opens, keeps one tab per PTY, and closes the panel
+// with its last tab. The renderer is MyGo's terminal (a real terminal:
+// keyboard, selection, copy/paste, links, scrollback), with the minimal
+// VT grid when the native terminal library is unavailable. A socket that
+// drops is reattached with a fresh ticket — the server replays the ring —
+// and closing the panel never kills a PTY: only closing a tab does.
 
-// TerminalWidget is one terminal renderer the drawer shows.
+// TerminalWidget is one terminal renderer the panel shows.
 type TerminalWidget interface {
-	// View builds the renderer into c. It runs inside the view build.
-	View(c *ui.Context)
+	// View builds the renderer into c. focus puts the keyboard in it, the
+	// way a click would. It runs inside the view build.
+	View(c *ui.Context, focus bool)
 	// Close stops the renderer and releases its socket.
 	Close()
 	// Done closes once the renderer's stream ended.
 	Done() <-chan struct{}
 }
 
-// terminalAttempts bounds one session's reattach attempts after its socket
-// dropped, and terminalRetryPause waits between them.
+// The panel's geometry and lifecycle constants: the reference tab strip
+// (28 high, 4 apart, 144 at most), the panel's p-3/pb-2 insets (12 around,
+// 8 under) on the 4/8 scale, a terminal that starts at 30% of the content
+// column and keeps 12–80% of it, and the bounded reattach attempts after a
+// socket drops.
 const (
+	terminalTabHeight        = 28
+	terminalTabGap           = 4
+	terminalTabMaxWidth      = 144
+	terminalPanelPadX        = 12
+	terminalPanelPadBottom   = 8
+	terminalPanelGap         = 8
+	terminalBodyMinHeight    = 120
+	terminalContentMinHeight = 160
+	terminalPercentDefault   = 30
+	terminalPercentMin       = 12
+	terminalPercentMax       = 80
+	terminalPrefsSettle      = 500 * time.Millisecond
+	// terminalAnimation is the panel's open and close motion, in the
+	// sidebar's 150–200 ms band: the panel grows to and shrinks from its
+	// saved height while its renderer keeps that height, so opening a
+	// terminal never resizes the shell's grid.
+	terminalAnimation  = 180 * time.Millisecond
 	terminalAttempts   = 5
 	terminalRetryPause = 300 * time.Millisecond
 )
 
-// terminalSession is one attached PTY in the drawer.
-type terminalSession struct {
+// terminalTab is one PTY the panel shows as a tab.
+type terminalTab struct {
 	workspace string
 	id        string
-	title     string
+	workdir   string
+	shell     string
+	// index numbers the tab in its workspace the way the reference does:
+	// the smallest free number, kept until the tab closes.
+	index int
 
-	// status is attaching, attached, reconnecting, exited, or failed; note
-	// is what the status line says when the terminal is not rendering.
+	// status is attaching, reconnecting, or failed; note carries the
+	// failure's detail. A tab with no widget and an empty status attaches
+	// on the next frame.
 	status string
 	note   string
 
 	widget  TerminalWidget
 	stream  *clientkit.PTYStream
 	attempt int
+	// seq orders the tab against list fetches: a tab this client started
+	// after a fetch began is newer than the fetched list and outlives it.
+	seq int64
+	// closed marks a tab the panel dropped: a late attach must release
+	// what it built instead of handing it a widget nobody shows.
+	closed bool
+}
+
+// terminalFailure is a workspace's last list or create failure.
+type terminalFailure struct {
+	code   string // "create" or "list"
+	detail string
 }
 
 // terminalRenderer picks the renderer for one attached socket: the
 // injected factory, the MyGo terminal, then the minimal VT grid. A
-// fallback is not an error — the drawer renders something.
+// fallback is not an error — the panel renders something.
 func (d *Desktop) terminalRenderer(conn io.ReadWriteCloser, factory func(io.ReadWriteCloser) (TerminalWidget, error)) (TerminalWidget, error) {
 	if factory != nil {
 		if widget, err := factory(conn); err == nil {
 			return widget, nil
 		}
 		// The app's chosen renderer failed: the grid fallback renders,
-		// and the drawer keeps working.
+		// and the panel keeps working.
 		return newGridWidget(conn, 80, 24), nil
 	}
 	widget, err := defaultTerminalFactory(conn)
@@ -73,16 +115,110 @@ func (d *Desktop) terminalRenderer(conn io.ReadWriteCloser, factory func(io.Read
 	return widget, nil
 }
 
-// defaultTerminalFactory builds the MyGo terminal over the socket, or the
-// minimal VT grid when the native terminal library is unavailable.
+// defaultTerminalFactory builds the MyGo terminal over the socket with the
+// reference terminal's colors and font, or the minimal VT grid when the
+// native terminal library is unavailable.
 func defaultTerminalFactory(conn io.ReadWriteCloser) (TerminalWidget, error) {
 	if term, err := terminal.New(terminal.Options{
 		Conn:       conn,
 		Scrollback: 10 << 20,
+		Font: terminal.Font{
+			Family: terminalFontFamily,
+			Size:   13,
+		},
+		// The reference gives every terminal the same palette in both
+		// appearances, switching only the page colors; the view picks by
+		// the window's appearance.
+		Theme:     terminalTheme(false),
+		DarkTheme: terminalTheme(true),
+		// The panel already insets the grid by 12 DIPs; the terminal adds
+		// no padding of its own, as the reference xterm has none.
+		Padding: terminal.Padding{X: -1, Y: -1},
 	}); err == nil {
 		return &mygoWidget{term: term}, nil
 	}
 	return newGridWidget(conn, 80, 24), nil
+}
+
+// terminalFontFamily is the reference terminal's font stack: the platform
+// monospaced font, then the usual fallbacks.
+const terminalFontFamily = "SF Mono, Menlo, Monaco, Consolas, Cascadia Mono, monospace"
+
+// terminalTheme is the reference terminal palette. Light and dark share
+// the ANSI colors' hue families but differ in steps, as the reference's
+// tokens do: the dark page is neutral-950 under neutral-50 text, the
+// light one the reverse, and the selection is the brand sky.
+func terminalTheme(dark bool) *terminal.Theme {
+	if dark {
+		return &terminal.Theme{
+			Foreground: ui.Hex("#fafafa"),
+			Background: ui.Hex("#0a0a0a"),
+			Cursor:     ui.Hex("#fafafa"),
+			CursorText: ui.Hex("#0a0a0a"),
+			Selection:  ui.RGBA(0x0e, 0xa5, 0xe9, 0.26),
+			Palette: [16]ui.Color{
+				ui.Hex("#262626"), ui.Hex("#dc2626"), ui.Hex("#16a34a"), ui.Hex("#ca8a04"),
+				ui.Hex("#0284c7"), ui.Hex("#c026d3"), ui.Hex("#0891b2"), ui.Hex("#e5e5e5"),
+				ui.Hex("#737373"), ui.Hex("#dc2626"), ui.Hex("#16a34a"), ui.Hex("#ca8a04"),
+				ui.Hex("#0284c7"), ui.Hex("#c026d3"), ui.Hex("#0891b2"), ui.Hex("#fafafa"),
+			},
+		}
+	}
+	return &terminal.Theme{
+		Foreground: ui.Hex("#0a0a0a"),
+		Background: ui.Hex("#fafafa"),
+		Cursor:     ui.Hex("#0a0a0a"),
+		CursorText: ui.Hex("#fafafa"),
+		Selection:  ui.RGBA(0x0e, 0xa5, 0xe9, 0.32),
+		Palette: [16]ui.Color{
+			ui.Hex("#404040"), ui.Hex("#ef4444"), ui.Hex("#22c55e"), ui.Hex("#eab308"),
+			ui.Hex("#0ea5e9"), ui.Hex("#d946ef"), ui.Hex("#06b6d4"), ui.Hex("#737373"),
+			ui.Hex("#737373"), ui.Hex("#ef4444"), ui.Hex("#22c55e"), ui.Hex("#eab308"),
+			ui.Hex("#0ea5e9"), ui.Hex("#d946ef"), ui.Hex("#06b6d4"), ui.Hex("#0a0a0a"),
+		},
+	}
+}
+
+// formatShellLabel names the shell the reference way: the executable's
+// base name, PowerShell spelled out.
+func formatShellLabel(shell string) string {
+	if shell == "" {
+		return ""
+	}
+	name := pathLeaf(shell)
+	name = strings.TrimSuffix(name, ".exe")
+	name = strings.TrimSuffix(name, ".EXE")
+	if name == "" {
+		return shell
+	}
+	lower := strings.ToLower(name)
+	if lower == "powershell" || lower == "pwsh" {
+		return "PowerShell"
+	}
+	return lower
+}
+
+// pathLeaf is a path's last segment for either separator, as a workspace
+// path from any server.
+func pathLeaf(path string) string {
+	path = strings.TrimRight(path, `/\`)
+	if i := strings.LastIndexAny(path, `/\`); i >= 0 {
+		path = path[i+1:]
+	}
+	return path
+}
+
+// terminalTabTitle is one tab's label, the reference's: the working
+// directory's leaf, numbered from the second tab on.
+func terminalTabTitle(c *ui.Context, tab *terminalTab) string {
+	leaf := pathLeaf(tab.workdir)
+	if leaf == "" || leaf == "." {
+		leaf = msg(c, "terminal.title", nil)
+	}
+	if tab.index <= 1 {
+		return leaf
+	}
+	return fmt.Sprintf("%s %d", leaf, tab.index)
 }
 
 // mygoWidget adapts MyGo's terminal to the widget seam.
@@ -90,8 +226,15 @@ type mygoWidget struct {
 	term *terminal.Terminal
 }
 
-// View builds the terminal into c.
-func (w *mygoWidget) View(c *ui.Context) { terminal.View(c, w.term) }
+// View builds the terminal into c and puts the keyboard in it when asked.
+// The terminal sizes to the element around it, so the element fills the
+// panel's body: the reference xterm does the same.
+func (w *mygoWidget) View(c *ui.Context, focus bool) {
+	el := terminal.View(c, w.term).Fill()
+	if focus {
+		el.Focus()
+	}
+}
 
 // Close stops the terminal and its socket.
 func (w *mygoWidget) Close() { _ = w.term.Close() }
@@ -139,7 +282,7 @@ func (w *gridWidget) pump() {
 // its input through a send line, the one piece of terminal input a
 // non-editor element cannot take; the MyGo renderer takes the keyboard
 // natively.
-func (w *gridWidget) View(c *ui.Context) {
+func (w *gridWidget) View(c *ui.Context, focus bool) {
 	t := c.Theme()
 	ui.Scroll(c.Key("grid-scroll")).Grow(1).Children(func() {
 		ui.Column(c).Gap(0).Padding(4, 8).Children(func() {
@@ -147,9 +290,14 @@ func (w *gridWidget) View(c *ui.Context) {
 		})
 	})
 	ui.Row(c.Key("grid-input-row")).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.TextInput(c.Key("grid-input"), &w.input).Grow(1).
+		input := ui.TextInput(c.Key("grid-input"), &w.input).Grow(1).
 			Label(msg(c, "terminal.inputLabel", nil)).Placeholder(msg(c, "terminal.inputHint", nil)).
 			OnTextKey(w.onTextKey)
+		if focus {
+			// The fallback has no terminal element to focus: the send
+			// line is where its input goes.
+			input.Focus()
+		}
 	})
 }
 
@@ -175,203 +323,469 @@ func (w *gridWidget) Close() { _ = w.stream.Close() }
 // Done closes once the socket ended.
 func (w *gridWidget) Done() <-chan struct{} { return w.done }
 
-// Desktop fields the drawer owns, all under mu:
-//
-//	(mu) terminals []*terminalSession  the attached PTYs, attach order
-//	(mu) terminalsTried map[string]bool one list fetch per workspace
-//	(mu) terminalCreating bool          a create in flight
+// terminalWorkspace is the workspace whose terminals the panel shows: the
+// open session's, or the open draft's. PTYs are workspace-owned, so the
+// panel works before the first message creates a session.
+func (d *Desktop) terminalWorkspace() string {
+	if _, proj, ok := d.activeSession(); ok {
+		return string(proj.Session.WorkspaceID)
+	}
+	return d.draftWorkspace
+}
 
-// syncDrawer fetches the workspace's PTY list once per workspace while the
-// drawer is open. It runs on the UI thread every frame.
-func (d *Desktop) syncDrawer() {
-	if !d.terminalOpen {
-		return
+// terminalFractionTarget is where the open and close animation heads.
+func (d *Desktop) terminalFractionTarget() float32 {
+	if d.terminalIsOpen() {
+		return 1
 	}
-	_, proj, ok := d.activeSession()
-	workspace := ""
-	if ok {
-		workspace = string(proj.Session.WorkspaceID)
-	} else if d.draftWorkspace != "" {
-		// The draft's terminal is the project's: PTYs are workspace-owned,
-		// so the drawer works before the first message creates a session.
-		workspace = d.draftWorkspace
+	return 0
+}
+
+// terminalVisible reports whether the panel shows or is still animating
+// out. The fraction is UI-thread state, read while the view builds.
+func (d *Desktop) terminalVisible() bool {
+	return d.terminalIsOpen() || d.terminalFraction > 0
+}
+
+// terminalPanelHeight is the panel's height at rest, a share of the
+// content column measured the frame before.
+func (d *Desktop) terminalPanelHeight() float32 {
+	if d.terminalColumnH <= 0 {
+		return 0
 	}
+	return d.terminalColumnH * d.terminalPercent / 100
+}
+
+// terminalIsOpen reports whether the panel shows. It is read from the
+// view and from menu callbacks, so it takes the store lock.
+func (d *Desktop) terminalIsOpen() bool {
 	d.mu.Lock()
-	tried := d.terminalsTried[workspace] && workspace != ""
-	d.mu.Unlock()
-	if tried || workspace == "" {
-		return
-	}
+	defer d.mu.Unlock()
+	return d.terminalOpen
+}
+
+// setTerminalOpen opens or closes the panel. Closing keeps every PTY and
+// its renderer, so the state survives the reopen; the next open lists the
+// workspace again. Opening asks for the keyboard.
+func (d *Desktop) setTerminalOpen(open bool) {
+	workspace := d.terminalWorkspace()
 	d.mu.Lock()
-	if d.terminalsTried == nil {
-		d.terminalsTried = map[string]bool{}
-	}
-	d.terminalsTried[workspace] = true
-	d.mu.Unlock()
-	server, _, okServer := d.activeServer()
-	if !okServer || server == nil {
-		d.mu.Lock()
+	d.terminalOpen = open
+	if !open && workspace != "" {
+		// A reopen lists the workspace again: another client may have
+		// deleted a tab in between.
 		delete(d.terminalsTried, workspace)
-		d.mu.Unlock()
-		return
-	}
-	go func() {
-		list, err := server.Connection().ListPTYs(context.Background(),
-			clientcore.ParseID(workspace), "")
-		d.onMain(func() {
-			d.mu.Lock()
-			d.terminalListLocked(workspace, list, err)
-			d.mu.Unlock()
-		})
-	}()
-}
-
-// terminalList lands one fetched PTY list: new PTYs join the drawer's
-// rows, gone ones leave, attached sessions keep their widgets.
-// terminalListLocked is terminalList with the store lock held.
-func (d *Desktop) terminalListLocked(workspace string, list *clientcore.PTYList, err error) {
-	if err != nil {
-		delete(d.terminalsTried, workspace)
-		return
-	}
-	seen := map[string]bool{}
-	for _, pty := range list.Items {
-		id := string(pty.ID)
-		seen[id] = true
-		d.terminalRowLocked(workspace, id, pty.Title, string(pty.Status))
-	}
-	kept := d.terminals[:0]
-	for _, session := range d.terminals {
-		if session.workspace == workspace && !seen[session.id] {
-			// The PTY was deleted: the socket ends, the widget goes.
-			if session.widget != nil {
-				session.widget.Close()
-			}
-			continue
-		}
-		kept = append(kept, session)
-	}
-	d.terminals = kept
-}
-
-// terminalRowLocked records one listed PTY the drawer can attach; an
-// already attached session keeps its row. The caller holds the lock.
-func (d *Desktop) terminalRowLocked(workspace, id, title, status string) {
-	for _, session := range d.terminals {
-		if session.workspace == workspace && session.id == id {
-			return
-		}
-	}
-	session := &terminalSession{workspace: workspace, id: id, title: title, status: status}
-	d.terminals = append(d.terminals, session)
-}
-
-// attachTerminal attaches one listed PTY: the ticket, the socket, the
-// renderer, and the reattach watch. It runs off the view build.
-func (d *Desktop) attachTerminal(workspace, id, title string) {
-	d.mu.Lock()
-	for _, session := range d.terminals {
-		if session.workspace == workspace && session.id == id && session.widget != nil {
-			d.mu.Unlock()
-			return
-		}
 	}
 	d.mu.Unlock()
+	if open {
+		d.requestTerminalFocus()
+	}
+}
+
+// toggleTerminalPanel is the toolbar and menu action.
+func (d *Desktop) toggleTerminalPanel() {
+	d.setTerminalOpen(!d.terminalIsOpen())
+}
+
+// requestTerminalFocus asks the next terminal frame to put the keyboard
+// in the active renderer.
+func (d *Desktop) requestTerminalFocus() {
+	d.mu.Lock()
+	d.terminalFocus = true
+	d.mu.Unlock()
+}
+
+// takeTerminalFocus consumes a pending focus request.
+func (d *Desktop) takeTerminalFocus() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	focus := d.terminalFocus
+	d.terminalFocus = false
+	return focus
+}
+
+// syncTerminals starts the workspace's list fetch the first time the
+// panel shows it, and attaches the active tab. It runs on the UI thread
+// every frame.
+func (d *Desktop) syncTerminals() {
+	if !d.terminalIsOpen() {
+		return
+	}
+	workspace := d.terminalWorkspace()
+	if workspace == "" {
+		return
+	}
 	server, _, ok := d.activeServer()
 	if !ok || server == nil {
 		return
 	}
-	session := &terminalSession{workspace: workspace, id: id, title: title, status: "attaching"}
 	d.mu.Lock()
-	replaced := false
-	for i, existing := range d.terminals {
-		if existing.workspace == workspace && existing.id == id {
-			d.terminals[i] = session
-			replaced = true
+	if d.terminalsTried[workspace] {
+		tab := d.activeTabLocked(workspace)
+		attach := tab != nil && tab.widget == nil && tab.status == ""
+		if attach {
+			tab.status = "attaching"
+		}
+		d.mu.Unlock()
+		if attach {
+			go d.attachOnce(server, tab)
+		}
+		return
+	}
+	if d.terminalsTried == nil {
+		d.terminalsTried = map[string]bool{}
+	}
+	d.terminalsTried[workspace] = true
+	startSeq := d.terminalSeq
+	d.mu.Unlock()
+	go func() {
+		list, err := server.Connection().ListPTYs(context.Background(),
+			clientcore.ParseID(workspace), "")
+		d.onMain(func() { d.terminalList(server, workspace, startSeq, list, err) })
+	}()
+}
+
+// terminalList lands one fetched PTY list: running PTYs join the tab
+// strip, gone or exited ones leave it, cleared PTYs are deleted on the
+// server, and a workspace with none starts a terminal, as the reference
+// does when its panel opens.
+func (d *Desktop) terminalList(server *clientcore.ServerCore, workspace string, startSeq int64, list *clientcore.PTYList, err error) {
+	if err != nil {
+		d.mu.Lock()
+		if d.terminalsFailed == nil {
+			d.terminalsFailed = map[string]terminalFailure{}
+		}
+		// The mark stays: a failing list must not refetch every frame.
+		// Closing and reopening the panel lists again.
+		d.terminalsFailed[workspace] = terminalFailure{code: "list", detail: err.Error()}
+		d.mu.Unlock()
+		return
+	}
+	d.mu.Lock()
+	delete(d.terminalsFailed, workspace)
+	running := make(map[string]bool, len(list.Items))
+	var exited []clientcore.ID
+	for i := range list.Items {
+		pty := &list.Items[i]
+		if string(pty.Status) != "running" {
+			exited = append(exited, pty.ID)
+			continue
+		}
+		running[string(pty.ID)] = true
+	}
+	kept := d.terminals[:0]
+	for _, tab := range d.terminals {
+		if tab.workspace != workspace {
+			kept = append(kept, tab)
+			continue
+		}
+		if !running[tab.id] && tab.seq <= startSeq {
+			tab.closed = true
+			if tab.widget != nil {
+				tab.widget.Close()
+				tab.widget = nil
+			}
+			continue
+		}
+		kept = append(kept, tab)
+	}
+	d.terminals = kept
+	// The list is newest first; tabs read oldest first, as the reference
+	// numbers them.
+	for i := len(list.Items) - 1; i >= 0; i-- {
+		pty := &list.Items[i]
+		if string(pty.Status) != "running" {
+			continue
+		}
+		d.terminalAddLocked(workspace, string(pty.ID), pty.Workdir, pty.Shell)
+	}
+	d.terminalChooseActiveLocked(workspace)
+	needCreate := len(d.workspaceTabsLocked(workspace)) == 0
+	d.mu.Unlock()
+	for _, id := range exited {
+		go func(id clientcore.ID) {
+			_ = server.Connection().DeletePTY(context.Background(),
+				clientcore.ParseID(workspace), id)
+		}(id)
+	}
+	if needCreate {
+		d.createTerminal(workspace)
+	}
+}
+
+// terminalAddLocked records one running PTY the panel can show; an
+// already known tab keeps its number and renderer. The caller holds the
+// lock.
+func (d *Desktop) terminalAddLocked(workspace, id, workdir, shell string) *terminalTab {
+	for _, tab := range d.terminals {
+		if tab.workspace == workspace && tab.id == id {
+			return tab
 		}
 	}
-	if !replaced {
-		d.terminals = append(d.terminals, session)
+	used := map[int]bool{}
+	for _, tab := range d.terminals {
+		if tab.workspace == workspace {
+			used[tab.index] = true
+		}
+	}
+	index := 1
+	for used[index] {
+		index++
+	}
+	d.terminalSeq++
+	tab := &terminalTab{
+		workspace: workspace, id: id, workdir: workdir, shell: shell,
+		index: index, seq: d.terminalSeq,
+	}
+	d.terminals = append(d.terminals, tab)
+	return tab
+}
+
+// workspaceTabsLocked copies one workspace's tabs in tab order. The
+// caller holds the lock.
+func (d *Desktop) workspaceTabsLocked(workspace string) []*terminalTab {
+	var tabs []*terminalTab
+	for _, tab := range d.terminals {
+		if tab.workspace == workspace {
+			tabs = append(tabs, tab)
+		}
+	}
+	for i := 1; i < len(tabs); i++ {
+		for j := i; j > 0 && tabs[j-1].index > tabs[j].index; j-- {
+			tabs[j-1], tabs[j] = tabs[j], tabs[j-1]
+		}
+	}
+	return tabs
+}
+
+// terminalChooseActiveLocked makes a workspace's active tab one that
+// still exists: the current one, else the first. The caller holds the
+// lock.
+func (d *Desktop) terminalChooseActiveLocked(workspace string) {
+	tabs := d.workspaceTabsLocked(workspace)
+	if len(tabs) == 0 {
+		delete(d.terminalsActive, workspace)
+		return
+	}
+	if d.terminalsActive == nil {
+		d.terminalsActive = map[string]string{}
+	}
+	active := d.terminalsActive[workspace]
+	for _, tab := range tabs {
+		if tab.id == active {
+			return
+		}
+	}
+	d.terminalsActive[workspace] = tabs[0].id
+}
+
+// activeTabLocked returns a workspace's active tab. The caller holds the
+// lock.
+func (d *Desktop) activeTabLocked(workspace string) *terminalTab {
+	active := d.terminalsActive[workspace]
+	for _, tab := range d.terminals {
+		if tab.workspace == workspace && tab.id == active {
+			return tab
+		}
+	}
+	tabs := d.workspaceTabsLocked(workspace)
+	if len(tabs) > 0 {
+		return tabs[0]
+	}
+	return nil
+}
+
+// activateTerminal makes one tab the workspace's active one, retries one
+// that failed, and gives it the keyboard.
+func (d *Desktop) activateTerminal(workspace, id string) {
+	d.mu.Lock()
+	if d.terminalsActive == nil {
+		d.terminalsActive = map[string]string{}
+	}
+	d.terminalsActive[workspace] = id
+	for _, tab := range d.terminals {
+		if tab.workspace == workspace && tab.id == id && tab.status == "failed" {
+			tab.status = ""
+			tab.note = ""
+			tab.attempt = 0
+		}
 	}
 	d.mu.Unlock()
-	go d.attachOnce(server, session)
+	d.requestTerminalFocus()
+}
+
+// createTerminal starts a new workspace PTY, in the workspace directory
+// as the reference does, and makes it the active tab. A failure keeps the
+// panel's empty state with its New terminal button.
+func (d *Desktop) createTerminal(workspace string) {
+	if workspace == "" {
+		return
+	}
+	d.mu.Lock()
+	if d.terminalsCreating[workspace] {
+		d.mu.Unlock()
+		return
+	}
+	if d.terminalsCreating == nil {
+		d.terminalsCreating = map[string]bool{}
+	}
+	d.terminalsCreating[workspace] = true
+	if d.terminalsFailed != nil {
+		delete(d.terminalsFailed, workspace)
+	}
+	d.mu.Unlock()
+	server, _, ok := d.activeServer()
+	if !ok || server == nil {
+		d.mu.Lock()
+		d.terminalsCreating[workspace] = false
+		d.mu.Unlock()
+		return
+	}
+	go func() {
+		pty, err := server.Connection().CreatePTY(context.Background(),
+			clientcore.ParseID(workspace), "", "", "", 0, 0)
+		d.onMain(func() {
+			d.mu.Lock()
+			d.terminalsCreating[workspace] = false
+			if err != nil {
+				if d.terminalsFailed == nil {
+					d.terminalsFailed = map[string]terminalFailure{}
+				}
+				d.terminalsFailed[workspace] = terminalFailure{code: "create", detail: err.Error()}
+				d.mu.Unlock()
+				return
+			}
+			d.terminalAddLocked(workspace, string(pty.ID), pty.Workdir, pty.Shell)
+			if d.terminalsActive == nil {
+				d.terminalsActive = map[string]string{}
+			}
+			d.terminalsActive[workspace] = string(pty.ID)
+			d.mu.Unlock()
+			if d.terminalWorkspace() == workspace {
+				d.requestTerminalFocus()
+			}
+		})
+	}()
+}
+
+// retryTerminal tries one failed tab again.
+func (d *Desktop) retryTerminal(workspace, id string) {
+	d.activateTerminal(workspace, id)
 }
 
 // attachOnce exchanges the ticket, opens the socket, builds the renderer,
 // and watches its end for the reattach.
-func (d *Desktop) attachOnce(server *clientcore.ServerCore, session *terminalSession) {
+func (d *Desktop) attachOnce(server *clientcore.ServerCore, tab *terminalTab) {
 	stream, err := server.Connection().AttachPTYStream(context.Background(),
-		clientcore.ParseID(session.workspace), clientcore.ParseID(session.id))
+		clientcore.ParseID(tab.workspace), clientcore.ParseID(tab.id))
 	if err != nil {
-		d.onMain(func() { d.terminalFailed(session, "Attach failed — "+err.Error()) })
+		d.onMain(func() { d.terminalRetry(tab, err.Error()) })
 		return
 	}
 	widget, err := d.terminalRenderer(stream, d.cfg.TerminalFactory)
 	if err != nil {
 		_ = stream.Close()
-		d.onMain(func() { d.terminalFailed(session, "The terminal renderer failed") })
+		d.onMain(func() { d.terminalRetry(tab, "the terminal renderer failed") })
 		return
 	}
 	d.onMain(func() {
 		d.mu.Lock()
-		session.stream = stream
-		session.widget = widget
-		session.status = "attached"
-		session.note = ""
+		if tab.closed {
+			d.mu.Unlock()
+			_ = stream.Close()
+			widget.Close()
+			return
+		}
+		tab.stream = stream
+		tab.widget = widget
+		tab.status = ""
+		tab.note = ""
+		tab.attempt = 0
 		d.mu.Unlock()
 	})
 	<-widget.Done()
-	d.onMain(func() { d.terminalEnded(session) })
+	d.onMain(func() { d.terminalEnded(tab) })
 }
 
-// terminalEnded handles one renderer's stream end: a session the user
-// detached drops; anything else is a dropped socket the drawer reattaches,
-// bounded by the attempts, while the PTY still runs.
-func (d *Desktop) terminalEnded(session *terminalSession) {
+// terminalEnded handles one renderer's stream end: a dropped socket for a
+// PTY that still runs is reattached, bounded by the attempts; a process
+// that exited closes its tab, and the last tab closes the panel, as the
+// reference does.
+func (d *Desktop) terminalEnded(tab *terminalTab) {
 	d.mu.Lock()
-	if session.widget != nil {
-		session.widget.Close()
-		session.widget = nil
-	}
-	session.stream = nil
-	session.attempt++
-	if session.attempt > terminalAttempts {
-		session.status = "failed"
-		session.note = "The connection kept dropping. Attach again to retry."
+	if tab.closed {
 		d.mu.Unlock()
 		return
 	}
-	session.status = "reconnecting"
-	session.note = "Reconnecting…"
+	if tab.widget != nil {
+		tab.widget.Close()
+		tab.widget = nil
+	}
+	tab.stream = nil
 	d.mu.Unlock()
 	server, _, ok := d.activeServer()
 	if !ok || server == nil {
 		d.mu.Lock()
-		session.status = "failed"
-		session.note = "No server attached"
+		tab.status = "failed"
+		tab.note = ""
 		d.mu.Unlock()
 		return
 	}
 	go func() {
-		running := d.ptyStillRunning(server, session.workspace, session.id)
+		running := d.ptyStillRunning(server, tab.workspace, tab.id)
 		d.onMain(func() {
-			d.mu.Lock()
-			if running {
-				d.mu.Unlock()
-				go d.reattachLater(server, session)
+			if !running {
+				d.removeTerminalTab(tab.workspace, tab.id)
+				go func() {
+					_ = server.Connection().DeletePTY(context.Background(),
+						clientcore.ParseID(tab.workspace), clientcore.ParseID(tab.id))
+				}()
 				return
 			}
-			session.status = "exited"
-			session.note = "The terminal's process exited."
-			d.mu.Unlock()
+			d.terminalRetry(tab, "")
 		})
 	}()
 }
 
-// reattachLater waits out one retry pause and attaches again.
-func (d *Desktop) reattachLater(server *clientcore.ServerCore, session *terminalSession) {
-	time.Sleep(terminalRetryPause)
-	d.attachOnce(server, session)
+// terminalRetry schedules one reattach after the retry pause, bounded by
+// the attempts; past them the tab keeps its failure and the user retries.
+func (d *Desktop) terminalRetry(tab *terminalTab, detail string) {
+	d.mu.Lock()
+	if tab.closed {
+		d.mu.Unlock()
+		return
+	}
+	tab.attempt++
+	if tab.attempt > terminalAttempts {
+		tab.status = "failed"
+		tab.note = detail
+		d.mu.Unlock()
+		return
+	}
+	tab.status = "reconnecting"
+	tab.note = detail
+	d.mu.Unlock()
+	server, _, ok := d.activeServer()
+	if !ok || server == nil {
+		d.mu.Lock()
+		tab.status = "failed"
+		tab.note = ""
+		d.mu.Unlock()
+		return
+	}
+	go func() {
+		time.Sleep(terminalRetryPause)
+		d.mu.Lock()
+		closed := tab.closed
+		if !closed {
+			tab.status = "attaching"
+		}
+		d.mu.Unlock()
+		if closed {
+			return
+		}
+		d.attachOnce(server, tab)
+	}()
 }
 
 // ptyStillRunning reports whether the PTY is still listed and running.
@@ -389,202 +803,368 @@ func (d *Desktop) ptyStillRunning(server *clientcore.ServerCore, workspace, id s
 	return false
 }
 
-// terminalFailed marks a session whose attach or renderer failed.
-func (d *Desktop) terminalFailed(session *terminalSession, note string) {
-	d.mu.Lock()
-	session.status = "failed"
-	session.note = note
-	d.mu.Unlock()
-}
-
-// createTerminal starts a new workspace PTY and refreshes the list.
-func (d *Desktop) createTerminal(workspace string) {
-	d.mu.Lock()
-	if d.terminalCreating {
-		d.mu.Unlock()
-		return
-	}
-	d.terminalCreating = true
-	d.mu.Unlock()
+// closeTerminalTab closes one tab: its PTY ends, the tab leaves the
+// strip, and the last one closes the panel. The reference's tab close is
+// the only action that kills a terminal.
+func (d *Desktop) closeTerminalTab(workspace, id string) {
 	server, _, ok := d.activeServer()
-	if !ok || server == nil {
-		d.mu.Lock()
-		d.terminalCreating = false
-		d.mu.Unlock()
-		return
-	}
-	go func() {
-		pty, err := server.Connection().CreatePTY(context.Background(),
-			clientcore.ParseID(workspace), "", "", "", 0, 0)
-		d.onMain(func() {
-			d.mu.Lock()
-			d.terminalCreating = false
-			if err != nil {
-				d.mu.Unlock()
-				return
-			}
-			d.terminalRowLocked(workspace, string(pty.ID), pty.Title, string(pty.Status))
-			d.mu.Unlock()
-		})
-	}()
-}
-
-// terminalDrawer is the terminal area at the bottom of the content column.
-func (d *Desktop) terminalDrawer(c *ui.Context) {
-	t := c.Theme()
-	_, proj, ok := d.activeSession()
-	workspace := ""
-	if ok {
-		workspace = string(proj.Session.WorkspaceID)
-	} else if d.draftWorkspace != "" {
-		workspace = d.draftWorkspace
-	}
-	ui.Column(c.Key("terminal-drawer")).Height(terminalHeight).Gap(8).Padding(8, 12).
-		Label(msg(c, "terminal.drawerLabel", nil)).
-		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
-		Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icons.Terminal)
-				ui.Text(c, msg(c, "terminal.title", nil)).Bold()
-				ui.Spacer(c)
-				if workspace != "" {
-					if ui.Button(c.Key("new-terminal"), msg(c, "terminal.new", nil)).Clicked() {
-						d.createTerminal(workspace)
-					}
-				}
-				if ui.Button(c, "").Label(msg(c, "terminal.close", nil)).Children(func() {
-					ui.Icon(c, icons.Close)
-				}).Clicked() {
-					d.terminalOpen = false
-				}
-			})
-			d.drawerBody(c, workspace)
-		})
-}
-
-// drawerSessionView is one drawer row's copied fields: the view reads the
-// copy, so the attach goroutine's writes and the view's reads never share
-// a field.
-type drawerSessionView struct {
-	id, title string
-	// workspace and status drive the row's actions and note.
-	workspace, status, note string
-	widget                  TerminalWidget
-}
-
-// drawerBody is the drawer's body: the attached sessions' renderers, or
-// the workspace's listed PTYs, or the empty state.
-func (d *Desktop) drawerBody(c *ui.Context, workspace string) {
-	t := c.Theme()
-	var attached, listed []drawerSessionView
-	d.mu.Lock()
-	for _, session := range d.terminals {
-		view := drawerSessionView{
-			id: session.id, title: session.title,
-			workspace: session.workspace, status: session.status, note: session.note,
-			widget: session.widget,
-		}
-		if view.widget != nil {
-			attached = append(attached, view)
-		} else {
-			listed = append(listed, view)
-		}
-	}
-	d.mu.Unlock()
-	if len(attached) == 0 && len(listed) == 0 {
-		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(8).
-			Children(func() {
-				ui.Text(c, msg(c, "terminal.empty", nil)).Bold()
-				ui.Text(c, msg(c, "terminal.empty.hint", nil)).TextColor(t.TextMuted).FontSize(12)
-				if workspace != "" {
-					if ui.Button(c.Key("empty-new-terminal"), msg(c, "terminal.create", nil)).Clicked() {
-						d.createTerminal(workspace)
-					}
-				}
-			})
-		return
-	}
-	for _, session := range attached {
-		session := session
-		ui.Column(c.Key("terminal-" + session.id)).Grow(1).Gap(2).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, session.title).FontSize(12)
-				ui.Text(c, terminalStatusNote(c, session.status, session.note)).TextColor(t.TextMuted).FontSize(11)
-				ui.Spacer(c)
-				if ui.Button(c, "").Label(msg(c, "terminal.detach",
-					map[string]any{"label": session.title})).Children(func() {
-					ui.Icon(c, icons.Close).FontSize(12)
-				}).Clicked() {
-					d.detachTerminal(session.id, session.workspace)
-				}
-			})
-			ui.Column(c.Key("terminal-view")).Grow(1).Children(func() {
-				session.widget.View(c)
-			})
-		})
-	}
-	if len(attached) == 0 && len(listed) > 0 {
-		ui.Scroll(c.Key("pty-list")).Grow(1).Children(func() {
-			ui.Column(c).Gap(4).Children(func() {
-				for _, session := range listed {
-					session := session
-					label := session.title
-					if label == "" {
-						label = session.id
-					}
-					if ui.Button(c.Key("attach-"+session.id), msg(c, "terminal.attach",
-						map[string]any{"label": label})).
-						Justify(ui.Start).Clicked() {
-						d.attachTerminal(session.workspace, session.id, session.title)
-					}
-				}
-			})
-		})
+	d.removeTerminalTab(workspace, id)
+	if ok && server != nil {
+		go func() {
+			_ = server.Connection().DeletePTY(context.Background(),
+				clientcore.ParseID(workspace), clientcore.ParseID(id))
+		}()
 	}
 }
 
-// terminalStatusNote is one attached session's status line.
-func terminalStatusNote(c *ui.Context, status, note string) string {
-	switch status {
-	case "reconnecting":
-		return msg(c, "terminal.reconnecting", nil)
-	case "failed", "exited":
-		return note
-	}
-	return ""
-}
-
-// detachTerminal stops one session's renderer and drops it from the
-// drawer. The PTY itself survives: it is workspace-owned.
-func (d *Desktop) detachTerminal(id, workspace string) {
+// removeTerminalTab drops one tab from the strip, closes its renderer,
+// moves the active tab to the one before it, and closes the panel when it
+// was the workspace's last, as the reference does.
+func (d *Desktop) removeTerminalTab(workspace, id string) {
+	// The view asks whether this workspace still shows the panel; the
+	// question locks, so ask it before the store lock, never under it.
+	current := d.terminalWorkspace() == workspace
 	d.mu.Lock()
 	var widget TerminalWidget
+	closedIndex := 0
+	removed := false
 	kept := d.terminals[:0]
-	for _, existing := range d.terminals {
-		if existing.workspace == workspace && existing.id == id {
-			widget = existing.widget
+	for _, tab := range d.terminals {
+		if tab.workspace == workspace && tab.id == id {
+			tab.closed = true
+			widget = tab.widget
+			tab.widget = nil
+			closedIndex = tab.index
+			removed = true
 			continue
 		}
-		kept = append(kept, existing)
+		kept = append(kept, tab)
+	}
+	if !removed {
+		d.mu.Unlock()
+		return
 	}
 	d.terminals = kept
+	if d.terminalsActive[workspace] == id {
+		tabs := d.workspaceTabsLocked(workspace)
+		if len(tabs) == 0 {
+			delete(d.terminalsActive, workspace)
+		} else {
+			// The reference falls back to the tab before the closed one.
+			fallback := tabs[0]
+			for _, tab := range tabs {
+				if tab.index < closedIndex {
+					fallback = tab
+				}
+			}
+			d.terminalsActive[workspace] = fallback.id
+		}
+	}
+	empty := len(d.workspaceTabsLocked(workspace)) == 0
 	d.mu.Unlock()
 	if widget != nil {
 		widget.Close()
 	}
+	if empty && current {
+		// The reference closes the panel with its last tab.
+		d.setTerminalOpen(false)
+	}
 }
 
-// clearTerminals drops the drawer's state: a server or session change
-// carries nothing over, and the sockets close.
-func (d *Desktop) clearTerminals() {
+// terminalPanel is the panel itself: the reference's header with the
+// title, the active shell, the tab strip and the two icon actions, and
+// the active renderer below.
+func (d *Desktop) terminalPanel(c *ui.Context) {
+	t := c.Theme()
+	workspace := d.terminalWorkspace()
 	d.mu.Lock()
-	sessions := d.terminals
-	d.terminals = nil
-	d.terminalsTried = nil
-	d.mu.Unlock()
-	for _, session := range sessions {
-		if session.widget != nil {
-			session.widget.Close()
+	tabs := d.workspaceTabsLocked(workspace)
+	activeID := d.terminalsActive[workspace]
+	var active *terminalTab
+	for _, tab := range tabs {
+		if tab.id == activeID {
+			active = tab
 		}
 	}
+	creating := d.terminalsCreating[workspace]
+	failure, failed := d.terminalsFailed[workspace]
+	var widget TerminalWidget
+	var status, note, shell string
+	if active != nil {
+		widget, status, note, shell = active.widget, active.status, active.note, active.shell
+	}
+	d.mu.Unlock()
+
+	ui.Column(c.Key("terminal-panel")).FillWidth().FillHeight().
+		Padding(terminalPanelPadX).PaddingBottom(terminalPanelPadBottom).
+		Gap(terminalPanelGap).
+		Background(t.Background).
+		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
+		Label(msg(c, "terminal.drawerLabel", nil)).
+		Children(func() {
+			ui.Row(c.Key("terminal-header")).Gap(terminalPanelGap).AlignItems(ui.Center).
+				Children(func() {
+					ui.Text(c, msg(c, "terminal.title", nil)).FontSize(13).FontWeight(500)
+					if label := formatShellLabel(shell); label != "" {
+						ui.Text(c, label).FontSize(13).TextColor(t.TextMuted)
+					}
+					d.terminalTabStrip(c, workspace, tabs, activeID)
+					// With no tab the body carries the action (or the
+					// panel is already starting one): a second plus would
+					// only duplicate it.
+					if workspace != "" && len(tabs) > 0 {
+						headerAction(c, "new-terminal", msg(c, "terminal.new", nil),
+							icons.Plus, false, func() { d.createTerminal(workspace) })
+					}
+					headerAction(c, "terminal-close", msg(c, "terminal.close", nil),
+						icons.Close, false, func() { d.setTerminalOpen(false) })
+				})
+			switch {
+			case widget != nil:
+				ui.Column(c.Key("terminal-body")).Grow(1).Clip().Children(func() {
+					widget.View(c, d.takeTerminalFocus())
+				})
+			case active != nil:
+				d.terminalStatusView(c, workspace, active.id, status,
+					terminalStatusText(c, status, note))
+			case failed:
+				d.terminalEmptyView(c, workspace, failure)
+			case !d.terminalIsOpen():
+				// The last tab ended and the panel is animating out: there
+				// is nothing left to show under the header.
+				ui.Box(c)
+			case creating || len(tabs) == 0:
+				ui.Column(c.Key("terminal-body")).Grow(1).Justify(ui.Center).
+					AlignItems(ui.Center).Children(func() {
+					ui.Text(c, msg(c, "terminal.starting", nil)).TextColor(t.TextMuted).FontSize(12)
+				})
+			default:
+				d.terminalEmptyView(c, workspace, terminalFailure{code: "create"})
+			}
+		})
+}
+
+// terminalTabStrip is the reference's tab list: the selected tab carries
+// its background, an inactive tab its hover, and the close button shows
+// on the selected or hovered tab.
+func (d *Desktop) terminalTabStrip(c *ui.Context, workspace string, tabs []*terminalTab, activeID string) {
+	t := c.Theme()
+	area := ui.Row(c.Key("terminal-tabs")).Grow(1).Clip().AlignItems(ui.Center)
+	area.Children(func() {
+		if len(tabs) == 0 {
+			return
+		}
+		activeIndex := 0
+		for i, tab := range tabs {
+			if tab.id == activeID {
+				activeIndex = i
+			}
+		}
+		// The keys and the pointer write the choice as the input passes,
+		// between builds: a value that moved since the last build is a
+		// choice to apply, anything else is this frame's snapshot.
+		if choice := d.terminalTabChoice; choice != d.terminalTabChoiceSeen {
+			if choice >= 0 && choice < len(tabs) {
+				d.activateTerminal(workspace, tabs[choice].id)
+				activeID = tabs[choice].id
+				activeIndex = choice
+			}
+		}
+		d.terminalTabChoice = activeIndex
+		d.terminalTabChoiceSeen = activeIndex
+		list := ui.TabsBase(c, &d.terminalTabChoice, len(tabs))
+		list.List.Label(msg(c, "terminal.tabs", nil))
+		list.List.Gap(terminalTabGap).AlignItems(ui.Center).Children(func() {
+			for i, tab := range tabs {
+				i, tab := i, tab
+				el := list.Tab(i).Height(terminalTabHeight).Radius(8).
+					PaddingLeft(8).PaddingRight(4).Gap(terminalTabGap).
+					MaxWidth(terminalTabMaxWidth).Clip()
+				el.Label(msg(c, "terminal.tabLabel", map[string]any{"title": terminalTabTitle(c, tab)}))
+				selected := i == activeIndex
+				switch {
+				case el.Pressed():
+					el.Background(t.SurfacePressed)
+				case selected:
+					el.Background(t.SurfacePressed)
+				case el.Hovered():
+					el.Background(t.SurfaceHover)
+				}
+				title := t.TextMuted
+				if selected {
+					title = t.Text
+				}
+				el.Children(func() {
+					ui.Text(c, terminalTabTitle(c, tab)).FontSize(13).FontWeight(500).
+						TextColor(title).SingleLine().MaxWidth(terminalTabMaxWidth - 40)
+					if selected || el.Hovered() {
+						close := ui.ButtonBase(c.Key("terminal-tab-close-" + tab.id)).
+							Width(16).Height(16).Radius(4).Center().
+							Label(msg(c, "terminal.closeTab",
+								map[string]any{"title": terminalTabTitle(c, tab)}))
+						if close.Hovered() {
+							close.Background(t.SurfacePressed)
+						}
+						close.Children(func() {
+							ui.Icon(c, icons.Close).FontSize(12).TextColor(t.TextMuted)
+						})
+						if close.Clicked() {
+							d.closeTerminalTab(workspace, tab.id)
+						}
+					}
+				})
+			}
+		})
+	})
+}
+
+// terminalStatusView is a tab that has no renderer yet: attaching,
+// reconnecting, or failed, the last with its retry.
+func (d *Desktop) terminalStatusView(c *ui.Context, workspace, id, status, text string) {
+	t := c.Theme()
+	ui.Column(c.Key("terminal-body")).Grow(1).Justify(ui.Center).AlignItems(ui.Center).
+		Gap(terminalPanelGap).Children(func() {
+		ui.Text(c, text).TextColor(t.TextMuted).FontSize(12).TextAlign(ui.Center)
+		if status != "failed" {
+			return
+		}
+		if ui.Button(c.Key("terminal-retry"), msg(c, "terminal.retry", nil)).Clicked() {
+			d.retryTerminal(workspace, id)
+		}
+	})
+}
+
+// terminalEmptyView is a workspace the panel could not start a terminal
+// for: the failure, and the New terminal primary action.
+func (d *Desktop) terminalEmptyView(c *ui.Context, workspace string, failure terminalFailure) {
+	t := c.Theme()
+	ui.Column(c.Key("terminal-body")).Grow(1).Justify(ui.Center).AlignItems(ui.Center).
+		Gap(terminalPanelGap).Children(func() {
+		ui.Text(c, msg(c, "terminal.empty", nil)).Bold()
+		key, detail := "terminal.createFailed", failure.detail
+		if failure.code == "list" {
+			key = "terminal.listFailed"
+		}
+		if detail != "" {
+			ui.Text(c, msg(c, key, map[string]any{"detail": detail})).
+				TextColor(t.TextMuted).FontSize(12).TextAlign(ui.Center)
+		}
+		ui.Text(c, msg(c, "terminal.empty.hint", nil)).TextColor(t.TextMuted).FontSize(12)
+		if workspace != "" {
+			if ui.PrimaryButton(c.Key("empty-new-terminal"),
+				msg(c, "terminal.create", nil)).Clicked() {
+				d.createTerminal(workspace)
+			}
+		}
+	})
+}
+
+// terminalStatusText is a rendererless tab's line.
+func terminalStatusText(c *ui.Context, status, note string) string {
+	switch status {
+	case "reconnecting":
+		return msg(c, "terminal.reconnecting", nil)
+	case "failed":
+		if note != "" {
+			return msg(c, "terminal.failed", map[string]any{"detail": note})
+		}
+		return msg(c, "terminal.failed.generic", nil)
+	}
+	return msg(c, "terminal.attaching", nil)
+}
+
+// clearTerminals drops the panel's state: a server or session change
+// carries nothing over, and the sockets close. The PTYs themselves are
+// workspace-owned and keep running.
+func (d *Desktop) clearTerminals() {
+	d.mu.Lock()
+	tabs := d.terminals
+	d.terminals = nil
+	d.terminalsTried = nil
+	d.terminalsActive = nil
+	d.terminalsCreating = nil
+	d.terminalsFailed = nil
+	d.terminalFocus = false
+	d.mu.Unlock()
+	for _, tab := range tabs {
+		tab.closed = true
+		if tab.widget != nil {
+			tab.widget.Close()
+		}
+	}
+}
+
+// splitTerminal builds the content column with the panel under it: the
+// resizable split at rest, sized by the saved percentage, and a clipped
+// slot at its share of the height while the panel opens or closes. The
+// slot measures the panel at its final height, so the animation grows the
+// panel without resizing the shell's grid frame by frame.
+func (d *Desktop) splitTerminal(c *ui.Context, content func()) {
+	if !d.terminalIsOpen() || d.terminalFraction < 1 {
+		d.animatingTerminal(c, content)
+		return
+	}
+	if d.terminalSettling {
+		// The panel moved from its animated slot into the split, so its
+		// terminal element is new: give it the keyboard again.
+		d.terminalSettling = false
+		d.requestTerminalFocus()
+	}
+	ui.SplitVerticalPercent(c, &d.terminalPercent, content, func() {
+		d.terminalPanel(c)
+	}).
+		SplitSecond().
+		SplitLimits(ui.SplitLimits{
+			FirstMin:  terminalContentMinHeight,
+			SecondMin: terminalBodyMinHeight,
+		}).
+		SplitReset(terminalPercentDefault).
+		Grow(1).FillWidth()
+	d.persistTerminalPercent(c)
+}
+
+// animatingTerminal lays the content over the panel's clipped share of the
+// column: the slot's height follows the animation, the panel inside it
+// keeps the height it rests at.
+func (d *Desktop) animatingTerminal(c *ui.Context, content func()) {
+	if d.terminalIsOpen() {
+		d.terminalSettling = true
+	}
+	content()
+	height := d.terminalPanelHeight()
+	ui.Column(c.Key("terminal-slot")).Height(height * d.terminalFraction).Clip().
+		Children(func() {
+			if height <= 0 {
+				return
+			}
+			ui.Column(c).Height(height).Clip().Children(func() {
+				d.terminalPanel(c)
+			})
+		})
+}
+
+// persistTerminalPercent saves a dragged height once it settles: every
+// change asks for one frame after the drag's pause, and that frame writes
+// the preference.
+func (d *Desktop) persistTerminalPercent(c *ui.Context) {
+	now := c.Now()
+	if d.terminalPercent != d.terminalPercentShown {
+		d.terminalPercentShown = d.terminalPercent
+		d.terminalPercentAt = now
+		c.After(terminalPrefsSettle)
+		return
+	}
+	d.mu.Lock()
+	stored := d.prefs.TerminalPercent
+	d.mu.Unlock()
+	if d.terminalPercent == stored || now.Sub(d.terminalPercentAt) < terminalPrefsSettle {
+		return
+	}
+	percent := d.terminalPercent
+	d.mu.Lock()
+	prefs := d.prefs
+	prefs.TerminalPercent = percent
+	d.prefs = prefs
+	d.mu.Unlock()
+	go savePrefs(d.prefsPath, prefs)
 }

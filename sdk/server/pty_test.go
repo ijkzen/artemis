@@ -5,8 +5,11 @@ package server_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -70,7 +73,7 @@ func TestDaemonPTYSurface(t *testing.T) {
 	if terminal.Status != protocol.PTYStatusRunning || terminal.Cols != 100 || terminal.Rows != 30 {
 		t.Fatalf("PTY = %+v", terminal)
 	}
-	if terminal.Title != "test terminal" || !strings.HasSuffix(terminal.Shell, "sh") && !strings.HasSuffix(terminal.Shell, "bash") {
+	if terminal.Title != "test terminal" || terminal.Shell == "" {
 		t.Fatalf("PTY title/shell = %q/%q", terminal.Title, terminal.Shell)
 	}
 
@@ -133,5 +136,98 @@ func TestDaemonPTYSurface(t *testing.T) {
 	}
 	if err := client.ResizePTY(ctx, workspace.ID, terminal.ID, 80, 24); !errors.As(err, &apiErr) || apiErr.Code != "pty_not_found" {
 		t.Fatalf("ResizePTY after delete = %v, want pty_not_found", err)
+	}
+}
+
+// writeFakeShell writes an executable shell script that stays alive, so a
+// PTY can start it and the test can read its path back.
+func writeFakeShell(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "fake-shell")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatalf("write the fake shell: %v", err)
+	}
+	return path
+}
+
+// newPTYHarness starts one daemon over the given config home (empty for a
+// fresh one) and a connected client over real HTTP.
+func newPTYHarness(t *testing.T, configHome string) (*sdk.Client, context.Context) {
+	t.Helper()
+	if configHome == "" {
+		configHome = t.TempDir()
+	}
+	d, err := daemon.Start(context.Background(), daemon.Options{
+		StateDir:   t.TempDir(),
+		ConfigHome: configHome,
+		Logger:     quietLogger(),
+	})
+	if err != nil {
+		t.Fatalf("daemon.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Shutdown(context.Background()) })
+	server := httptest.NewServer(d.Handler())
+	t.Cleanup(server.Close)
+	client, err := sdk.NewClient(sdk.Config{
+		Endpoint:  server.URL,
+		Transport: http.DefaultTransport,
+		Token:     sdk.StaticToken(d.LocalToken()),
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	return client, ctx
+}
+
+// The terminal runs the user's login shell, as the reference does, not the
+// shell tool's profile-free bash.
+func TestDaemonPTYUsesTheLoginShell(t *testing.T) {
+	shell := writeFakeShell(t)
+	t.Setenv("SHELL", shell)
+	client, ctx := newPTYHarness(t, "")
+
+	workspace, err := client.CreateWorkspace(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	terminal, err := client.CreatePTY(ctx, workspace.ID, sdk.CreatePTYRequest{})
+	if err != nil {
+		t.Fatalf("CreatePTY: %v", err)
+	}
+	t.Cleanup(func() { _ = client.DeletePTY(ctx, workspace.ID, terminal.ID) })
+	if terminal.Shell != shell {
+		t.Fatalf("the PTY shell = %q, want the login shell %q", terminal.Shell, shell)
+	}
+}
+
+// An explicit shell.path in the global configuration wins over the login
+// shell, so the terminal is not fixed to bash.
+func TestDaemonPTYUsesTheConfiguredShell(t *testing.T) {
+	shell := writeFakeShell(t)
+	configHome := t.TempDir()
+	config := fmt.Sprintf(`{"shell":{"path":%q}}`, shell)
+	if err := os.WriteFile(filepath.Join(configHome, "artemis.json"), []byte(config), 0o600); err != nil {
+		t.Fatalf("write the global config: %v", err)
+	}
+	t.Setenv("SHELL", "/bin/sh")
+	client, ctx := newPTYHarness(t, configHome)
+
+	workspace, err := client.CreateWorkspace(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	terminal, err := client.CreatePTY(ctx, workspace.ID, sdk.CreatePTYRequest{})
+	if err != nil {
+		t.Fatalf("CreatePTY: %v", err)
+	}
+	t.Cleanup(func() { _ = client.DeletePTY(ctx, workspace.ID, terminal.ID) })
+	if terminal.Shell != shell {
+		t.Fatalf("the PTY shell = %q, want the configured %q", terminal.Shell, shell)
 	}
 }

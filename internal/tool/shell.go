@@ -222,6 +222,72 @@ func ResolveShell(configured string) (ShellSpec, *Error) {
 	}
 }
 
+// ResolveInteractiveShell resolves the shell a user's interactive terminal
+// runs: the configured shell, else the user's login shell ($SHELL), else
+// the platform's usual shell, as the reference terminal does. The caller
+// starts it with InteractiveArgs, so the user's own startup files run.
+// The agent's shell tool keeps ResolveShell's deterministic bash/sh choice
+// and profile-free flags.
+func ResolveInteractiveShell(configured string) (ShellSpec, *Error) {
+	if configured != "" {
+		return ResolveShell(configured)
+	}
+	if runtime.GOOS == "windows" {
+		candidates := []string{"pwsh", "powershell"}
+		if comspec := os.Getenv("ComSpec"); comspec != "" {
+			candidates = append(candidates, comspec)
+		}
+		candidates = append(candidates, "cmd")
+		for _, name := range candidates {
+			if spec, ok := executableShell(name); ok {
+				return spec, nil
+			}
+		}
+		return ShellSpec{}, &Error{
+			Type:    "spawn_failed",
+			Message: "Unable to start the shell: no usable Windows shell was found.",
+		}
+	}
+	candidates := []string{os.Getenv("SHELL"), "/bin/zsh", "/bin/bash", "/bin/sh"}
+	for _, name := range candidates {
+		if name == "" {
+			continue
+		}
+		if spec, ok := executableShell(name); ok {
+			return spec, nil
+		}
+	}
+	return ShellSpec{}, &Error{
+		Type:    "spawn_failed",
+		Message: "Unable to start the shell: no usable shell was found.",
+	}
+}
+
+// executableShell resolves one shell name or path to a spec, reporting
+// whether it is an executable file.
+func executableShell(name string) (ShellSpec, bool) {
+	path := name
+	if !filepath.IsAbs(path) {
+		found, err := exec.LookPath(name)
+		if err != nil {
+			return ShellSpec{}, false
+		}
+		path = found
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return ShellSpec{}, false
+	}
+	info, err := os.Stat(absolute)
+	if err != nil || info.IsDir() {
+		return ShellSpec{}, false
+	}
+	if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+		return ShellSpec{}, false
+	}
+	return newShellSpec(filepath.Clean(absolute)), true
+}
+
 // newShellSpec derives the scanner language and non-interactive arguments
 // from the shell's invoked name.
 func newShellSpec(path string) ShellSpec {
@@ -246,24 +312,13 @@ func newShellSpec(path string) ShellSpec {
 	return spec
 }
 
-// InteractiveArgs returns the flags for an interactive PTY shell. The shell
-// starts without profile or rc files so the terminal matches the sanitized
-// non-interactive environment.
+// InteractiveArgs returns the flags for a user's interactive PTY shell.
+// A shell on a terminal is interactive without flags, so the reference's
+// terminal starts it bare and the user's startup files (.zshrc, .bashrc)
+// load — the prompt, aliases, and PATH the user expects. The shell tool's
+// Args stay profile-free: only the terminal is the user's own.
 func (s ShellSpec) InteractiveArgs() []string {
-	switch filepath.Base(strings.ToLower(s.Path)) {
-	case "bash":
-		return []string{"--noprofile", "--norc", "-i"}
-	case "zsh":
-		return []string{"-f", "-i"}
-	case "sh", "dash":
-		return []string{"-i"}
-	case "cmd", "cmd.exe":
-		return nil
-	case "powershell", "powershell.exe", "pwsh", "pwsh.exe":
-		return []string{"-NoProfile", "-NoLogo"}
-	default:
-		return []string{"-i"}
-	}
+	return nil
 }
 
 // CommandArgs returns the flags that run command through the shell.

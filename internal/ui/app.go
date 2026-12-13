@@ -157,9 +157,7 @@ func (d *Desktop) applyMenu() {
 				d.onMain(func() {})
 			}},
 			{Label: "Toggle Terminal", Accelerator: "CmdOrCtrl+`", Click: func(*mygo.MenuItem, *mygo.Window) {
-				d.mu.Lock()
-				d.terminalOpen = !d.terminalOpen
-				d.mu.Unlock()
+				d.toggleTerminalPanel()
 				d.onMain(func() {})
 			}},
 		}},
