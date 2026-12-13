@@ -55,6 +55,9 @@ func TestBuildTranscriptFoldsTurns(t *testing.T) {
 	if turn.Text == nil || turn.Text.Text != "done: inspected" {
 		t.Fatalf("turn text = %+v, want the latest reply", turn.Text)
 	}
+	if turn.CopyText != "first draft\n\ndone: inspected" {
+		t.Errorf("copy text = %q, want every assistant segment in row order", turn.CopyText)
+	}
 	if len(turn.Work) != 3 {
 		t.Fatalf("work rows = %d, want the reasoning, the earlier text, and the call", len(turn.Work))
 	}
@@ -311,5 +314,24 @@ func TestBuildTranscriptKeepsAPreambleInItsPlace(t *testing.T) {
 	}
 	if turn.Work[1].Kind != clientui.TranscriptTool {
 		t.Errorf("work after the preamble = %+v, want its call", turn.Work[1])
+	}
+}
+
+// A streaming message with reasoning but no visible text must not create an
+// empty assistant row: that row is invisible but still affects turn spacing.
+func TestBuildTranscriptSkipsEmptyStreamingText(t *testing.T) {
+	proj := clientcore.SessionProjection{
+		Messages: []protocol.Message{
+			{ID: "u1", Role: "user", Text: "inspect", Status: "complete", Created: 1000},
+			{ID: "a1", Role: "assistant", Status: "streaming", Created: 1500},
+		},
+		Streaming: &protocol.ActiveMessage{MessageID: "a1", Reasoning: protocol.NewOptString("still thinking")},
+	}
+	turn := clientui.BuildTranscript(&proj)[0].Turn
+	if turn.Text != nil {
+		t.Fatalf("empty streaming text became a reply row: %+v", turn.Text)
+	}
+	if len(turn.Work) != 1 || turn.Work[0].Kind != clientui.TranscriptReasoning {
+		t.Fatalf("work rows = %+v, want only the live reasoning", turn.Work)
 	}
 }

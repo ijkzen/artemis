@@ -52,7 +52,7 @@ func msg(c *ui.Context, key string, args map[string]any) string {
 type TranscriptOptions struct {
 	// Density adapts the rows to pointer or touch.
 	Density Density
-	// Markdown renders assistant and reasoning text; nil uses the defaults.
+	// Markdown renders assistant text; nil uses the defaults.
 	Markdown *markdown.Options
 	// Now is the frame's clock for relative times and running durations.
 	Now time.Time
@@ -104,11 +104,11 @@ func TranscriptTurnView(c *ui.Context, turn *TranscriptTurn, o TranscriptOptions
 	hovered := root.Hovered() || root.FocusWithin() || o.ActionsAlways
 	root.Children(func() {
 		if turn.User != nil {
-			transcriptPromptRow(c, turn.User, hovered, o)
+			transcriptPromptRow(c, turn.User, o)
 		}
 		transcriptWorkHistory(c, turn, hovered, o)
-		if turn.Text != nil {
-			transcriptReplyRow(c, turn.Text, hovered, o)
+		if turn.Text != nil && (turn.Text.Text != "" || len(turn.Text.Attachments) > 0) {
+			transcriptReplyRow(c, turn, hovered, o)
 		}
 		if turn.Running {
 			transcriptLoadingRow(c, turn.DurationMS, o)
@@ -119,47 +119,71 @@ func TranscriptTurnView(c *ui.Context, turn *TranscriptTurn, o TranscriptOptions
 
 // transcriptPromptRow is the user's prompt: attachments above a right-ended
 // bubble, then its quiet copy action under it.
-func transcriptPromptRow(c *ui.Context, row *TranscriptRow, hovered bool, o TranscriptOptions) {
+func transcriptPromptRow(c *ui.Context, row *TranscriptRow, o TranscriptOptions) {
 	t := c.Theme()
 	scale := textScale(c)
-	ui.Column(c.Key("user-" + row.ID)).FillWidth().AlignItems(ui.End).Gap(UserBubbleGap).Children(func() {
+	prompt := ui.Column(c.Key("user-" + row.ID)).FillWidth().AlignItems(ui.End)
+	hovered := prompt.Hovered() || prompt.FocusWithin() || o.ActionsAlways
+	prompt.Children(func() {
+		hasText := strings.TrimSpace(row.Text) != ""
 		if len(row.Attachments) > 0 {
-			ui.Row(c).Gap(UserBubbleGap).Justify(ui.End).Wrap().MaxWidth(UserBubbleMaxWidth).Children(func() {
+			attachments := ui.Row(c).Gap(UserBubbleGap).Justify(ui.End).Wrap().MaxWidth(UserBubbleMaxWidth)
+			if hasText {
+				attachments.Padding(0, 0, UserBubbleGap, 0)
+			}
+			attachments.Children(func() {
 				for i, attachment := range row.Attachments {
 					transcriptAttachmentChip(c, row.ID, i, attachment, t)
 				}
 			})
 		}
-		if strings.TrimSpace(row.Text) == "" {
-			return
-		}
-		bubble := ui.Column(c.Key("bubble-"+row.ID)).MaxWidth(UserBubbleMaxWidth).
-			Padding(UserBubbleInsetY, UserBubbleInsetX).Gap(UserBubbleGap).
-			Background(t.Surface).BorderWidth(1).BorderColor(t.Border).
-			Radius(UserBubbleRadius, UserBubbleCorner, UserBubbleRadius, UserBubbleRadius).
-			Role(ui.RoleGroup).Label(msg(c, "transcript.promptLabel", nil))
-		bubble.Children(func() {
-			open := o.open("prompt:"+row.ID, false)
-			collapsible := transcriptPromptCollapses(row.Text)
-			if collapsible && !*open {
-				ui.Text(c, row.Text).FontSize(14 * scale).LineHeight(1.5).
-					TextColor(t.Text).Selectable().MaxHeight(UserBubbleCollapse).Clip()
-				if ui.Button(c, msg(c, "transcript.showMore", nil)).Label(msg(c, "transcript.showMoreHint", nil)).Clicked() {
-					*open = true
+		if hasText {
+			bubble := ui.Column(c.Key("bubble-"+row.ID)).MaxWidth(UserBubbleMaxWidth).
+				Padding(UserBubbleInsetY, UserBubbleInsetX).Gap(UserBubbleGap).
+				Background(t.Surface).BorderWidth(1).BorderColor(t.Border).
+				Radius(UserBubbleRadius, UserBubbleCorner, UserBubbleRadius, UserBubbleRadius).
+				Role(ui.RoleGroup).Label(msg(c, "transcript.promptLabel", nil))
+			bubble.Children(func() {
+				open := o.open("prompt:"+row.ID, false)
+				width := bubble.Bounds().W - 2*UserBubbleInsetX - 2*Hairline
+				if width <= 0 {
+					width = UserBubbleMaxWidth - 2*UserBubbleInsetX - 2*Hairline
 				}
-			} else {
-				ui.Text(c, row.Text).FontSize(14 * scale).LineHeight(1.5).
-					TextColor(t.Text).Selectable()
-				if collapsible {
-					if ui.Button(c, msg(c, "transcript.showLess", nil)).Label(msg(c, "transcript.showLessHint", nil)).Clicked() {
-						*open = false
+				collapsible := transcriptPromptCollapses(c, row.Text, width, scale)
+				text := func() ui.Element {
+					return ui.Text(c, row.Text).FontSize(14 * scale).LineHeight(1.5).
+						TextColor(t.Text).Selectable()
+				}
+				if !collapsible {
+					text()
+					return
+				}
+				body := ui.Column(c).FillWidth()
+				body.Children(func() {
+					content := text()
+					if !*open {
+						content.MaxHeight(UserBubbleCollapse).Clip().MaskLinearGradient(ui.LinearGradient{
+							Angle: 180,
+							Stops: []ui.GradientStop{
+								{Color: ui.RGB(0, 0, 0), At: 0},
+								{Color: ui.RGB(0, 0, 0), At: 0.7},
+								{Color: ui.Transparent, At: 1},
+							},
+						})
 					}
-				}
-			}
-		})
-		actions := ui.Row(c).Gap(2).AlignItems(ui.Center).Justify(ui.End)
+					toggle := ui.Row(c).FillWidth().Justify(ui.Center)
+					if *open {
+						toggle.Padding(Space8, 0, 0, 0)
+					} else {
+						toggle.Absolute().Bottom(0)
+					}
+					toggle.Children(func() { transcriptPromptToggle(c, row.ID, open) })
+				})
+			})
+		}
+		actions := ui.Row(c).Gap(Space4).AlignItems(ui.Center).Justify(ui.End).Padding(Space4, 0, 0, 0)
 		target := float32(0)
-		if hovered || o.ActionsAlways {
+		if hovered {
 			target = 1
 		}
 		actions.Opacity(actions.Animate("actions-"+row.ID, target, 150*time.Millisecond))
@@ -169,10 +193,35 @@ func transcriptPromptRow(c *ui.Context, row *TranscriptRow, hovered bool, o Tran
 	})
 }
 
-// transcriptPromptCollapses reports whether a prompt is long enough to fold
-// under the bubble's 120-DIP preview.
-func transcriptPromptCollapses(text string) bool {
-	return countLines(text) > 6 || len([]rune(text)) > 360
+// transcriptPromptCollapses measures the wrapped text at its actual width,
+// with the reference's one-pixel overflow tolerance.
+func transcriptPromptCollapses(c *ui.Context, text string, width, scale float32) bool {
+	_, height := c.MeasureText(width, ui.Span{Text: text, Size: 14 * scale})
+	return height > UserBubbleCollapse+1
+}
+
+// transcriptPromptToggle is the circular disclosure control floating over a
+// collapsed prompt's fade, or sitting below its expanded text.
+func transcriptPromptToggle(c *ui.Context, rowID string, open *bool) {
+	t := c.Theme()
+	label := msg(c, "transcript.showMore", nil)
+	hint := msg(c, "transcript.showMoreHint", nil)
+	rotation := float32(90)
+	if *open {
+		label = msg(c, "transcript.showLess", nil)
+		hint = msg(c, "transcript.showLessHint", nil)
+		rotation = -90
+	}
+	button := ui.ButtonBase(c.Key("prompt-toggle-"+rowID)).Width(IconControlSize).Height(IconControlSize).
+		Center().Radius(IconControlSize/2).Background(t.Background).
+		BorderWidth(1).BorderColor(t.Border).Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.12)).
+		Label(label).Tooltip(hint)
+	button.Children(func() {
+		ui.Icon(c, icons.ChevronRight).FontSize(16).TextColor(t.TextMuted).Rotate(rotation)
+	})
+	if button.Clicked() {
+		*open = !*open
+	}
 }
 
 // transcriptAttachmentChip names one attachment of a prompt.
@@ -189,9 +238,10 @@ func transcriptAttachmentChip(c *ui.Context, rowID string, index int, attachment
 		})
 }
 
-// transcriptReplyRow is one assistant text: the full markdown column with
-// its copy action and message time.
-func transcriptReplyRow(c *ui.Context, row *TranscriptRow, hovered bool, o TranscriptOptions) {
+// transcriptReplyRow is one assistant text: the full markdown column, with
+// copy and time actions only after the turn stops running.
+func transcriptReplyRow(c *ui.Context, turn *TranscriptTurn, hovered bool, o TranscriptOptions) {
+	row := turn.Text
 	t := c.Theme()
 	column := ui.Column(c.Key("reply-" + row.ID)).FillWidth()
 	column.Children(func() {
@@ -207,18 +257,22 @@ func transcriptReplyRow(c *ui.Context, row *TranscriptRow, hovered bool, o Trans
 				}
 			})
 		}
-		if !row.Streaming && row.Text != "" {
-			actions := ui.Row(c).Gap(Space8).AlignItems(ui.Center).Padding(Space4, 0)
+		if !turn.Running && !row.Streaming && row.Text != "" {
+			actions := ui.Row(c).Gap(Space4).AlignItems(ui.Center).Padding(Space4, 0, 0, 0)
 			target := float32(0)
 			if hovered || o.ActionsAlways {
 				target = 1
 			}
 			actions.Opacity(actions.Animate("actions-"+row.ID, target, 150*time.Millisecond))
 			actions.Children(func() {
-				transcriptCopyAction(c, "copy:"+row.ID, msg(c, "transcript.copy", nil), row.Text, o)
+				copyText := turn.CopyText
+				if copyText == "" {
+					copyText = row.Text
+				}
+				transcriptCopyAction(c, "copy:"+row.ID, msg(c, "transcript.copy", nil), copyText, o)
 				if row.Created > 0 {
 					ui.Text(c, transcriptMessageTime(c, row.Created, o.Now)).FontSize(12).
-						TextColor(t.TextMuted).SingleLine()
+						TextColor(TextSubtle(t)).SingleLine()
 				}
 			})
 		}
@@ -280,29 +334,32 @@ func transcriptDisclosure(c *ui.Context, key, label string, open *bool, o Transc
 		trigger := ui.ButtonBase(c.Key("disclosure-"+key)).FillWidth().AlignItems(ui.Center).
 			Justify(ui.Start).Gap(Space8).Padding(0, 0, 0, 0).Label(label)
 		if rule {
-			trigger.Padding(0, 0, Space8, 0).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+			trigger.Padding(0, 0, Space8, 0).BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.5))
 		}
 		target := float32(0)
 		if *open {
 			target = 1
 		}
-		progress := trigger.Animate("disclosure-"+key, target, 160*time.Millisecond)
+		progress := trigger.Animate("disclosure-"+key, target, 200*time.Millisecond)
 		// Summary rows brighten their muted text and icon to the primary
-		// text color on hover, as the reference's summary-hover-text does.
+		// text color on hover. The history status keeps its quiet label.
 		hint := t.TextMuted
-		if trigger.Hovered() {
+		if trigger.Hovered() && !rule {
 			hint = t.Text
 		}
 		tint := trigger.AnimateColor("tint-"+key, hint,
 			ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
 		visible := float32(0)
-		if *open || trigger.Hovered() || o.ActionsAlways {
+		if rule || *open || trigger.Hovered() || o.ActionsAlways {
 			visible = 1
 		}
-		chevron := trigger.Animate("chevron-"+key, visible, 150*time.Millisecond)
+		chevron := trigger.Animate("chevron-"+key, visible, 200*time.Millisecond)
+		if rule {
+			chevron *= 0.7
+		}
 		trigger.Children(func() {
 			header(tint, trigger.Hovered())
-			ui.Icon(c, icons.ChevronRight).FontSize(16).TextColor(tint).
+			ui.Icon(c, icons.ChevronRight).FontSize(16).TextColor(TextSubtle(t)).
 				Rotate(90 * progress).Opacity(chevron)
 		})
 		if trigger.Clicked() {
@@ -329,7 +386,7 @@ func transcriptHistoryLabel(c *ui.Context, turn *TranscriptTurn, now time.Time) 
 	}
 }
 
-// transcriptWorkRows lays a turn's work groups four DIPs apart. Only the
+// transcriptWorkRows lays a turn's work groups sixteen DIPs apart. Only the
 // last group of a running turn is still working; earlier groups are done.
 func transcriptWorkRows(c *ui.Context, turn *TranscriptTurn, hovered bool, o TranscriptOptions) {
 	groups := GroupTranscriptWork(turn.Work)
@@ -351,11 +408,34 @@ func transcriptWorkGroup(c *ui.Context, turn *TranscriptTurn, group TranscriptWo
 	t := c.Theme()
 	open := o.open("workgroup:"+group.Key, false)
 	stats := transcriptGroupStats(c, group, running)
-	transcriptDisclosure(c, "workgroup-"+group.Key, stats, open, o, func(hint ui.Color, _ bool) {
+	var active *TranscriptRow
+	if running {
+		for i := len(group.Rows) - 1; i >= 0; i-- {
+			row := &group.Rows[i]
+			if row.Kind == TranscriptReasoning && row.Streaming ||
+				row.Kind == TranscriptTool && row.Card != nil && row.Card.Running() {
+				active = row
+				break
+			}
+		}
+	}
+	transcriptDisclosure(c, "workgroup-"+group.Key, stats, open, o, func(hint ui.Color, rowHovered bool) {
+		if running && !*open && active != nil {
+			switch active.Kind {
+			case TranscriptTool:
+				transcriptToolSummaryHeader(c, *active, o, hint, rowHovered)
+			case TranscriptReasoning:
+				transcriptReasoningPreview(c, *active, o, hint)
+			}
+			return
+		}
 		ui.Icon(c, transcriptGroupIcon(group)).FontSize(16).TextColor(hint)
-		if running {
-			// The reference keeps an unfinished group's statistics
-			// scanning, since the group is still doing work.
+		if transcriptCollapsedChangeSummary(c, group, running, running && active == nil, hint) {
+			return
+		}
+		if running && active == nil {
+			// With no active row the unfinished group's aggregate scans;
+			// an active row instead lends the header its own summary above.
 			transcriptShimmerText(c, "group-"+group.Key, stats, 14*textScale(c), t.Text, 1)
 			return
 		}
@@ -375,6 +455,57 @@ func transcriptWorkGroup(c *ui.Context, turn *TranscriptTurn, group TranscriptWo
 			})
 		})
 	}, false)
+}
+
+// transcriptReasoningPreview lends a running group's header the thought that
+// is still arriving, including its newest line.
+func transcriptReasoningPreview(c *ui.Context, row TranscriptRow, o TranscriptOptions, hint ui.Color) {
+	t := c.Theme()
+	ui.Icon(c, icons.Brain).FontSize(16).TextColor(hint)
+	label := msg(c, "transcript.thinking", nil)
+	ui.Row(c).Gap(Space8).AlignItems(ui.Center).Shrink(0).Children(func() {
+		transcriptShimmerText(c, "group-thinking-"+row.ID, label, 14*textScale(c), t.Text, 0)
+	})
+	if line := lastLine(row.Text); line != "" {
+		transcriptStreamingPreview(c, "group-preview-"+row.ID, line, o)
+	}
+}
+
+// transcriptCollapsedChangeSummary renders a pure one-file change group as
+// the reference does: the change label, its file chip, and its diff counts.
+func transcriptCollapsedChangeSummary(c *ui.Context, group TranscriptWorkGroup, running, shimmer bool, hint ui.Color) bool {
+	stats := group.Stats()
+	if stats.Change != 1 || stats.Unresolved != 0 || len(stats.Files) != 1 {
+		return false
+	}
+	path := stats.Files[0]
+	card := ToolCard{Path: path}
+	for _, row := range group.Rows {
+		if row.Kind == TranscriptReasoning {
+			continue
+		}
+		if row.Kind != TranscriptTool || row.Card == nil ||
+			(row.Card.Family != ToolEdit && row.Card.Family != ToolWrite) {
+			return false
+		}
+		if row.Card.Path == path {
+			card.DiffAdded += row.Card.DiffAdded
+			card.DiffRemoved += row.Card.DiffRemoved
+		}
+	}
+	suffix := ".completed"
+	if running {
+		suffix = ""
+	}
+	label := msg(c, pluralKey("transcript.group.change", 1, suffix), map[string]any{"count": 1})
+	if shimmer {
+		transcriptShimmerText(c, "group-change-"+group.Key, label, 14*textScale(c), c.Theme().Text, 1)
+	} else {
+		ui.Text(c, label).FontSize(14 * textScale(c)).TextColor(hint).SingleLine().Shrink(0)
+	}
+	transcriptFileSummary(c, path, textScale(c), c.Theme().Text)
+	transcriptDiffCount(c, &card)
+	return true
 }
 
 // transcriptWorkRow renders one reasoning, tool, or earlier assistant text
@@ -502,15 +633,13 @@ func transcriptThoughtDuration(c *ui.Context, ms int64) string {
 	return msg(c, "transcript.thoughtDuration", map[string]any{"seconds": strconv.FormatInt(seconds, 10)})
 }
 
-// transcriptLoadingRow is the running turn's status: the reference's orb,
-// the scanning working word, and the elapsed time.
+// transcriptLoadingRow is the running turn's status: the scanning working
+// word and elapsed time on one stable line, without a leading animated icon.
 func transcriptLoadingRow(c *ui.Context, elapsedMS int64, o TranscriptOptions) {
 	t := c.Theme()
-	row := ui.Row(c.Key("transcript-loading")).Gap(Space8).AlignItems(ui.Center).
+	row := ui.Row(c.Key("transcript-loading")).Gap(Space8).AlignItems(ui.Center).MinHeight(Space20).
 		Role(ui.RoleStatus).Label(msg(c, "transcript.working", nil))
-	phase := row.Loop("transcript-orb", 8240*time.Millisecond, ui.Linear)
 	row.Children(func() {
-		transcriptOrb(c, phase, t.Accent)
 		transcriptShimmerText(c, "loading", msg(c, "transcript.workingWord", nil),
 			14*textScale(c), t.Text, 1)
 		if elapsedMS > 0 {
@@ -529,13 +658,13 @@ func TranscriptNoticeView(c *ui.Context, notice *TranscriptNotice, o TranscriptO
 	}
 	ui.Row(c.Key("notice-"+notice.ID)).FillWidth().AlignItems(ui.Center).Gap(Space12).
 		Padding(Space8, Space16).Children(func() {
-		ui.Box(c).Height(1).Grow(1).Background(t.Border)
+		ui.Box(c).Height(1).Grow(1).Background(t.Border.Alpha(0.5))
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icons.Archive).FontSize(14).TextColor(t.TextMuted)
 			ui.Text(c, text).FontSize(14 * textScale(c)).TextColor(t.TextMuted).
 				Role(ui.RoleStatus).Label(text)
 		})
-		ui.Box(c).Height(1).Grow(1).Background(t.Border)
+		ui.Box(c).Height(1).Grow(1).Background(t.Border.Alpha(0.5))
 	})
 }
 
@@ -601,8 +730,10 @@ func transcriptCopyAction(c *ui.Context, key, label, text string, o TranscriptOp
 		label = msg(c, "transcript.copied", nil)
 	}
 	icon := icons.Copy
+	color := t.TextMuted
 	if copied {
 		icon = icons.Check
+		color = t.Success
 	}
 	button := ui.ButtonBase(c.Key(key)).Width(IconControlSize).Height(IconControlSize).
 		Center().Radius(6).Label(label).Tooltip(label)
@@ -610,7 +741,7 @@ func transcriptCopyAction(c *ui.Context, key, label, text string, o TranscriptOp
 		button.Background(t.SurfaceHover)
 	}
 	button.Children(func() {
-		ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted)
+		ui.Icon(c, icon).FontSize(14).TextColor(color)
 	})
 	if button.Clicked() {
 		if o.OnCopy != nil {
@@ -621,13 +752,29 @@ func transcriptCopyAction(c *ui.Context, key, label, text string, o TranscriptOp
 	}
 }
 
-// transcriptGroupIcon picks the icon of a folded run: the first tool's own,
-// or the thought icon when the run is only reasoning.
+// transcriptGroupIcon picks the folded run's representative icon by the
+// reference's priority: a change, then a command, then exploration.
 func transcriptGroupIcon(group TranscriptWorkGroup) *ui.SVG {
+	selected := (*ui.SVG)(nil)
+	priority := len(group.Rows) + 1
 	for _, row := range group.Rows {
-		if row.Kind == TranscriptTool && row.Card != nil {
-			return transcriptToolIcon(row.Card)
+		if row.Kind != TranscriptTool || row.Card == nil {
+			continue
 		}
+		candidate := 2
+		switch row.Card.Family {
+		case ToolEdit, ToolWrite:
+			candidate = 0
+		case ToolShell:
+			candidate = 1
+		}
+		if candidate < priority {
+			selected = transcriptToolIcon(row.Card)
+			priority = candidate
+		}
+	}
+	if selected != nil {
+		return selected
 	}
 	return icons.Brain
 }
@@ -756,155 +903,4 @@ func lastLine(text string) string {
 		}
 	}
 	return ""
-}
-
-// transcriptOrb draws the reference's working indicator: a dot sphere that
-// turns into a Z and back, 105 points on a 20-DIP frame.
-func transcriptOrb(c *ui.Context, phase float32, color ui.Color) {
-	box := ui.Box(c).Width(20).Height(20).Shrink(0)
-	box.Children(func() {
-		for _, dot := range orbDots(phase) {
-			if dot.opacity <= 0 {
-				continue
-			}
-			ui.Box(c).Absolute().Left(dot.x).Top(dot.y).Width(1.2).Height(1.2).
-				Radius(0.6).Background(color).Opacity(dot.opacity)
-		}
-	})
-}
-
-// orbDot is one point of the working indicator.
-type orbDot struct {
-	x, y    float32
-	opacity float32
-}
-
-// orbSphere is the dot distribution on the sphere, a Fibonacci lattice.
-var orbSphere = func() [][3]float32 {
-	out := make([][3]float32, orbPointCount)
-	for i := range out {
-		y := 1 - (float32(i)/float32(orbPointCount-1))*2
-		radius := sqrt32(max32(0, 1-y*y))
-		theta := float32(3.141592653589793) * (3 - 1.7320508) * float32(i)
-		out[i] = [3]float32{cos32(theta) * radius, y, sin32(theta) * radius}
-	}
-	return out
-}()
-
-// orbZPoints is the Z the sphere morphs into, on the 20-DIP frame.
-var orbZPoints = [][2]float32{
-	{3, 4}, {5, 4}, {7, 4}, {9, 4}, {13, 4}, {15, 4}, {17, 4},
-	{11, 6}, {13, 6}, {15, 6},
-	{9, 8}, {11, 8}, {13, 8},
-	{9, 10}, {11, 10},
-	{7, 12}, {9, 12}, {11, 12},
-	{5, 14}, {7, 14}, {9, 14},
-	{3, 16}, {5, 16}, {7, 16}, {11, 16}, {13, 16}, {15, 16}, {17, 16},
-}
-
-// orbPointCount is the reference's dot count.
-const orbPointCount = 105
-
-// orbZTargets maps a dot to its Z position, as the reference distributes
-// the 28 glyph points across 105 dots.
-var orbZTargets = func() map[int][2]float32 {
-	out := map[int][2]float32{}
-	for i, point := range orbZPoints {
-		out[(i*orbPointCount)/len(orbZPoints)] = point
-	}
-	return out
-}()
-
-// orbDots places the indicator's dots for one phase, 0 to 1, following the
-// reference's 8240 ms sphere, morph, and Z cycle.
-func orbDots(phase float32) []orbDot {
-	elapsed := phase * 8240
-	var morph float32
-	switch {
-	case elapsed < 5000:
-		morph = 0
-	case elapsed < 6296:
-		morph = easeOrb((elapsed - 5000) / 1296)
-	case elapsed < 7160:
-		morph = 1
-	case elapsed < 7952:
-		morph = 1 - easeOrb((elapsed-7160)/792)
-	default:
-		morph = 0
-	}
-	angle := phase * (8240.0 / 2500.0) * 2 * 3.141592653589793
-	cos, sin := cos32(angle), sin32(angle)
-	out := make([]orbDot, 0, orbPointCount)
-	for index, sphere := range orbSphere {
-		x, y, z := sphere[0], sphere[1], sphere[2]
-		orbX := 10 + 8.5*(x*cos+z*sin)
-		orbY := 10 - 8.5*y
-		depth := (-x*sin + z*cos + 1) / 2
-		opacity := float32(0)
-		if index%3 == 0 {
-			opacity = 0.35 + 0.6*depth
-		}
-		target, hasTarget := orbZTargets[index]
-		zx, zy := orbX, orbY
-		if hasTarget {
-			zx, zy = target[0], target[1]
-		}
-		stagger := morph
-		if morph != 0 && morph != 1 {
-			stagger = clamp01(morph + (float32(index)/float32(orbPointCount)-0.5)*0.06)
-		}
-		dx, dy := zx-orbX, zy-orbY
-		length := sqrt32(dx*dx+dy*dy) + 0.0001
-		arc := sin32(3.141592653589793*stagger) * 0.45
-		if index%2 == 1 {
-			arc = -arc
-		}
-		opacity += (float32(boolToInt(hasTarget)) - opacity) * stagger
-		out = append(out, orbDot{
-			x:       orbX + dx*stagger - (dy/length)*arc - 0.6,
-			y:       orbY + dy*stagger + (dx/length)*arc - 0.6,
-			opacity: opacity,
-		})
-	}
-	return out
-}
-
-// easeOrb is the reference's cubic in-out morph easing.
-func easeOrb(t float32) float32 {
-	if t < 0.5 {
-		return 4 * t * t * t
-	}
-	u := -2*t + 2
-	return 1 - (u*u*u)/2
-}
-
-// boolToInt is 1 for true, 0 for false.
-func boolToInt(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
-}
-
-// clamp01 bounds a value to [0, 1].
-func clamp01(value float32) float32 {
-	if value < 0 {
-		return 0
-	}
-	if value > 1 {
-		return 1
-	}
-	return value
-}
-
-// The math wrappers keep the orb free of float64 conversions at its call
-// sites; the package only draws at DIP precision.
-func sqrt32(v float32) float32 { return float32(math.Sqrt(float64(v))) }
-func cos32(v float32) float32  { return float32(math.Cos(float64(v))) }
-func sin32(v float32) float32  { return float32(math.Sin(float64(v))) }
-func max32(a, b float32) float32 {
-	if a > b {
-		return a
-	}
-	return b
 }

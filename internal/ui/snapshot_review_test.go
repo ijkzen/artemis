@@ -13,8 +13,8 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui"
 )
 
-// TestSnapshotTranscriptRunningReview writes the running state at two
-// phases of the 4 s scan: the scanning tool verb and the Working row.
+// TestSnapshotTranscriptRunningReview writes the running state at two scan
+// phases and at a step-text completion while the turn stays running.
 func TestSnapshotTranscriptRunningReview(t *testing.T) {
 	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
 	if dir == "" {
@@ -25,6 +25,9 @@ func TestSnapshotTranscriptRunningReview(t *testing.T) {
 	entry.Turn.Running = true
 	entry.Turn.DurationMS = 4200
 	entry.Turn.Work = []clientui.TranscriptRow{
+		{ID: "m0:tool:read", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolRead, Tool: "read", Path: "internal/clientkit/connection.go", Status: "success",
+		}},
 		{ID: "m0:tool:a", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
 			Family: clientui.ToolShell, Tool: "shell", Command: "go test ./internal/clientkit/ -run TestReconnect",
 			Status: "running", Output: "=== RUN   TestReconnect\n",
@@ -44,6 +47,47 @@ func TestSnapshotTranscriptRunningReview(t *testing.T) {
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
 	writeSnapshot(t, dir, "transcript-running-scan-b-light.png", tt)
+
+	// Completing one text segment while the turn stays running must not add
+	// an action row or move Working; these two frames review that boundary.
+	entry.Turn.Text = &clientui.TranscriptRow{
+		ID: "m0:reply", Kind: clientui.TranscriptAssistant,
+		Text: "The first reconnect attempt is still running.", Streaming: true,
+	}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	settle()
+	writeSnapshot(t, dir, "transcript-running-step-streaming-light.png", tt)
+	entry.Turn.Text.Streaming = false
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	settle()
+	writeSnapshot(t, dir, "transcript-running-step-complete-light.png", tt)
+	tt.SetDark(true)
+	settle()
+	writeSnapshot(t, dir, "transcript-running-step-complete-dark.png", tt)
+
+	// The video's boundary: live reasoning becomes a tool call. The empty
+	// streaming text has no row and Working keeps the same baseline.
+	tt.SetDark(false)
+	entry.Turn.Text = &clientui.TranscriptRow{ID: "empty", Kind: clientui.TranscriptAssistant, Streaming: true}
+	entry.Turn.Work = []clientui.TranscriptRow{
+		{ID: "previous", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolShell, Tool: "shell", Command: "go test ./internal/clientkit", Status: "success",
+		}},
+		{ID: "current-reasoning", Kind: clientui.TranscriptReasoning, Text: "checking the proxy fallback", Streaming: true},
+	}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	settle()
+	writeSnapshot(t, dir, "transcript-working-boundary-reasoning-light.png", tt)
+	entry.Turn.Text = nil
+	entry.Turn.Work[1].Streaming = false
+	entry.Turn.Work = append(entry.Turn.Work, clientui.TranscriptRow{
+		ID: "current-tool", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolShell, Tool: "shell", Command: "sed -n 90,175p src/proxy/forward.rs", Status: "running",
+		},
+	})
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	settle()
+	writeSnapshot(t, dir, "transcript-working-boundary-tool-light.png", tt)
 }
 
 // TestSnapshotTranscriptThoughtReview writes the two thought states side by
@@ -517,4 +561,45 @@ func TestSnapshotReview(t *testing.T) {
 	settings.SetDark(true)
 	settings.Frame()
 	writeSnapshot(t, dir, "settings-projects-dark.png", settings)
+}
+
+// TestSnapshotTranscriptPromptReview renders the measured long-prompt fold,
+// its opaque circular disclosure, and the expanded state across the review
+// widths and both themes.
+func TestSnapshotTranscriptPromptReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	text := strings.Repeat("The reconnect loop keeps every retry at the same delay.\n", 7) +
+		"Check the reset path before changing the transport."
+	for _, width := range []int{320, 760, 1280} {
+		for _, dark := range []bool{false, true} {
+			tr := newTranscript()
+			entry := turnEntry("prompt-review", text, "The complete message stays readable when expanded.")
+			tr.SetEntries([]clientui.TranscriptEntry{entry})
+			tr.setMore(false)
+			tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, float32(width), nil) }, width, 720, ui.TesterOptions{})
+			tt.SetDark(dark)
+			settle := func() {
+				for range 8 {
+					tt.Advance(20 * time.Millisecond)
+					tt.Frame()
+				}
+			}
+			settle()
+			theme := "light"
+			if dark {
+				theme = "dark"
+			}
+			writeSnapshot(t, dir, fmt.Sprintf("transcript-prompt-%d-collapsed-%s.png", width, theme), tt)
+			if width == 760 {
+				if err := tt.Click("Show more"); err != nil {
+					t.Fatalf("expand the review prompt: %v", err)
+				}
+				settle()
+				writeSnapshot(t, dir, fmt.Sprintf("transcript-prompt-%d-expanded-%s.png", width, theme), tt)
+			}
+		}
+	}
 }

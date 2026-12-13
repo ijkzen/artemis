@@ -47,10 +47,10 @@ func TestTranscriptLayoutFollowsMeasuredSpec(t *testing.T) {
 		header := layoutRect(t, tt, ui.RoleButton, "Worked for 1m")
 		requireNear(t, "history header left", header.X, itemLeft)
 		requireNear(t, "history header width", header.W, itemWidth)
-		// The prompt's hover actions keep their 28-DIP row between the
-		// bubble and the flow gap, as the reference reserves the action row.
+		// The prompt's 28-DIP action row has a 4-DIP top margin, followed
+		// by the turn's 20-DIP flow gap: 52 in total.
 		requireGap(t, "prompt to history", bubble, header,
-			clientui.UserBubbleGap+clientui.IconControlSize+clientui.TranscriptTurnGap)
+			clientui.Space4+clientui.IconControlSize+clientui.TranscriptTurnGap)
 		if readingWidth > clientui.TranscriptMaxWidth {
 			t.Fatalf("the reading column grew past its cap: %.1f", readingWidth)
 		}

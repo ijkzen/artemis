@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
 )
 
@@ -717,5 +719,316 @@ func TestShellRunningStepKeepsItsRowsInPlace(t *testing.T) {
 	}
 	if callAfter, ok := tt.Find("Reading a.go"); ok && after.Y >= callAfter.Y {
 		t.Errorf("the preamble slid below its call: %.2f vs %.2f", after.Y, callAfter.Y)
+	}
+}
+
+// A prompt folds from its measured height at the current width, rather than
+// a character-count proxy that changes meaning when the column narrows.
+func TestTranscriptPromptCollapsesByRenderedHeight(t *testing.T) {
+	tr := newTranscript()
+	entry := turnEntry("m0", strings.Repeat("short ", 62), "")
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	for range 4 {
+		tt.Frame()
+	}
+	if tt.HasText("Show more") {
+		t.Fatalf("a prompt that fits the 120-DIP preview folded at the wide size")
+	}
+
+	tt.SetSize(360, 560)
+	for range 4 {
+		tt.Frame()
+	}
+	if !tt.HasText("Show more") {
+		t.Fatalf("the same prompt did not fold after its wrapped height grew: %q", tt.Texts())
+	}
+	if err := tt.Click("Show more"); err != nil {
+		t.Fatalf("open the long prompt: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Show less") {
+		t.Errorf("the expanded prompt has no collapse control: %q", tt.Texts())
+	}
+	if err := tt.Click("Show less"); err != nil {
+		t.Fatalf("fold the long prompt again: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Show more") {
+		t.Errorf("the folded prompt has no expand control: %q", tt.Texts())
+	}
+}
+
+// The reply action copies all assistant text in the turn, including prose
+// folded into the work history before the final reply.
+func TestTranscriptReplyCopiesTheWholeTurn(t *testing.T) {
+	tr := newTranscript()
+	entry := clientui.TranscriptEntry{ID: "m0", Turn: &clientui.TranscriptTurn{
+		ID:       "m0",
+		CopyText: "first I inspect\n\nthe final answer",
+		Work: []clientui.TranscriptRow{{
+			ID: "a0", Kind: clientui.TranscriptAssistant, Text: "first I inspect",
+		}},
+		Text: &clientui.TranscriptRow{ID: "a1", Kind: clientui.TranscriptAssistant, Text: "the final answer"},
+	}}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	copied := ""
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		tr.view(c, 760, func(_ *ui.Context, _, text string) { copied = text })
+	}, 760, 560, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+	if rect, ok := tt.Find("the final answer"); ok {
+		tt.Move(rect.X+8, rect.Y+rect.H/2)
+	}
+	tt.Frame()
+	if err := tt.Click("Copy"); err != nil {
+		t.Fatalf("copy the reply: %v", err)
+	}
+	if copied != "first I inspect\n\nthe final answer" {
+		t.Errorf("copied text = %q, want the whole turn", copied)
+	}
+}
+
+// A running consecutive group lends its header to the active tool; the
+// aggregate returns when the reader opens the group.
+func TestTranscriptRunningGroupShowsActiveTool(t *testing.T) {
+	tr := newTranscript()
+	entry := turnEntry("m0", "run the checks", "")
+	entry.Turn.Running = true
+	entry.Turn.Work = []clientui.TranscriptRow{
+		{ID: "read", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolRead, Tool: "read", Path: "internal/clientkit/connection.go", Status: "success",
+		}},
+		{ID: "shell", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolShell, Tool: "shell", Command: "go test ./internal/clientkit", Status: "running",
+		}},
+	}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+	if !tt.HasText("Running") || !tt.HasText("go test ./internal/clientkit") {
+		t.Fatalf("the running group does not show its active tool: %q", tt.Texts())
+	}
+	aggregate := "Explore 1 item, Run 1 command"
+	aggregateCount := func() int {
+		count := 0
+		for _, text := range tt.Texts() {
+			if text == aggregate {
+				count++
+			}
+		}
+		return count
+	}
+	// The closed header carries the aggregate as its accessible name; it is
+	// not also a visible statistics text until the reader opens the group.
+	if got := aggregateCount(); got != 1 {
+		t.Errorf("aggregate occurrences while closed = %d, want only the accessible name", got)
+	}
+	if err := tt.Click(aggregate); err != nil {
+		t.Fatalf("open the running group: %v", err)
+	}
+	tt.Frame()
+	if got := aggregateCount(); got < 2 {
+		t.Errorf("the opened group does not show its aggregate: %q", tt.Texts())
+	}
+}
+
+// A pure one-file change group names the file and its diff instead of making
+// the reader expand the group to learn what changed.
+func TestTranscriptCollapsedChangeGroupNamesTheFile(t *testing.T) {
+	tr := newTranscript()
+	entry := turnEntry("m0", "fix it", "done")
+	entry.Turn.Work = []clientui.TranscriptRow{
+		{ID: "edit-a", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolEdit, Tool: "edit", Path: "internal/clientkit/connection.go",
+			OldString: "return delay", NewString: "return delay * 2", DiffAdded: 1, DiffRemoved: 1, Status: "success",
+		}},
+		{ID: "edit-b", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolEdit, Tool: "edit", Path: "internal/clientkit/connection.go",
+			OldString: "delay * 2", NewString: "min(delay*2, maxDelay)", DiffAdded: 1, DiffRemoved: 1, Status: "success",
+		}},
+	}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+	if err := tt.Click("Worked"); err != nil {
+		t.Fatalf("open the history: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Changed 1 file") || !tt.HasText("connection.go") || !tt.HasText("+2") || !tt.HasText("-2") {
+		t.Errorf("the collapsed change summary is incomplete: %q", tt.Texts())
+	}
+}
+
+// The Working status owns one stable line while its elapsed time and shimmer
+// update; neither may push it onto another line or change the transcript height.
+func TestTranscriptWorkingRowStaysOnOneLine(t *testing.T) {
+	for _, width := range []int{320, 760} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			tr := newTranscript()
+			entry := turnEntry("m0", "Run the reconnect test until it passes.", "")
+			entry.Turn.Running = true
+			entry.Turn.Work = []clientui.TranscriptRow{
+				{ID: "read", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+					Family: clientui.ToolRead, Tool: "read", Path: "internal/clientkit/connection.go", Status: "success",
+				}},
+				{ID: "shell", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+					Family: clientui.ToolShell, Tool: "shell", Command: "go test ./internal/clientkit/ -run TestReconnect", Status: "running",
+				}},
+			}
+			tr.SetEntries([]clientui.TranscriptEntry{entry})
+			tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, float32(width), nil) }, width, 560, ui.TesterOptions{})
+			var baseline ui.Rect
+			for frame := 0; frame < 80; frame++ {
+				entry.Turn.DurationMS = 4200 + int64(frame)*50
+				tr.SetEntries([]clientui.TranscriptEntry{entry})
+				tt.Advance(50 * time.Millisecond)
+				tt.Frame()
+				status, ok := tt.AccessByRole(ui.RoleStatus, "Working…")
+				if !ok {
+					t.Fatalf("frame %d lost the Working status: %q", frame, tt.Texts())
+				}
+				if frame == 0 {
+					baseline = status.Bounds
+					continue
+				}
+				if status.Bounds.Y != baseline.Y || status.Bounds.H != baseline.H {
+					t.Fatalf("frame %d moved the Working row: first=%+v now=%+v", frame, baseline, status.Bounds)
+				}
+			}
+		})
+	}
+}
+
+// A completed text segment inside a still-running turn must not mount its
+// hover actions and push Working onto a different line.
+func TestTranscriptWorkingRowDoesNotMoveWhenStepTextCompletes(t *testing.T) {
+	tr := newTranscript()
+	entry := turnEntry("m0", "inspect", "")
+	entry.Turn.Running = true
+	entry.Turn.Text = &clientui.TranscriptRow{
+		ID: "a0", Kind: clientui.TranscriptAssistant, Text: "I found the cause.", Streaming: true,
+	}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	copyButtons := func() int {
+		count := 0
+		for _, item := range tt.AccessAll() {
+			if item.Role == ui.RoleButton && item.Name == "Copy" {
+				count++
+			}
+		}
+		return count
+	}
+	tt.Frame()
+	before, ok := tt.AccessByRole(ui.RoleStatus, "Working…")
+	if !ok {
+		t.Fatalf("the running status is missing: %q", tt.Texts())
+	}
+	beforeCopies := copyButtons()
+
+	entry.Turn.Text.Streaming = false
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt.Frame()
+	after, ok := tt.AccessByRole(ui.RoleStatus, "Working…")
+	if !ok {
+		t.Fatalf("the running status disappeared: %q", tt.Texts())
+	}
+	if after.Bounds.Y != before.Bounds.Y || after.Bounds.H != before.Bounds.H {
+		t.Fatalf("completed step text moved Working: before=%+v after=%+v copy buttons=%d->%d",
+			before.Bounds, after.Bounds, beforeCopies, copyButtons())
+	}
+}
+
+// An empty streaming text row has no visible content and must not add a turn
+// gap before Working, including while a work group stays on the same row.
+func TestTranscriptWorkingRowIgnoresEmptyStreamingText(t *testing.T) {
+	tr := newTranscript()
+	entry := turnEntry("m0", "inspect", "")
+	entry.Turn.Running = true
+	entry.Turn.Work = []clientui.TranscriptRow{
+		{ID: "reason", Kind: clientui.TranscriptReasoning, Text: "checking the transport", Streaming: true},
+		{ID: "shell", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolShell, Tool: "shell", Command: "go test ./internal/clientkit", Status: "running",
+		}},
+	}
+	entry.Turn.Text = &clientui.TranscriptRow{ID: "empty", Kind: clientui.TranscriptAssistant, Streaming: true}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560, ui.TesterOptions{})
+	tt.Frame()
+	before, ok := tt.AccessByRole(ui.RoleStatus, "Working…")
+	if !ok {
+		t.Fatalf("the running status is missing: %q", tt.Texts())
+	}
+
+	entry.Turn.Text = nil
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt.Frame()
+	after, ok := tt.AccessByRole(ui.RoleStatus, "Working…")
+	if !ok {
+		t.Fatalf("the running status disappeared: %q", tt.Texts())
+	}
+	if after.Bounds.Y != before.Bounds.Y || after.Bounds.H != before.Bounds.H {
+		t.Fatalf("empty streaming text moved Working: before=%+v after=%+v", before.Bounds, after.Bounds)
+	}
+}
+
+// A live reasoning step becoming a tool call changes only the tail row; the
+// status must keep its line when the projection crosses that boundary.
+func TestTranscriptWorkingRowStaysWhenReasoningBecomesATool(t *testing.T) {
+	decode := func(body string) clientcore.SessionProjection {
+		t.Helper()
+		var projection clientcore.SessionProjection
+		if err := json.Unmarshal([]byte(body), &projection); err != nil {
+			t.Fatalf("decode the projection: %v", err)
+		}
+		return projection
+	}
+	reasoning := decode(`{
+	  "messages": [
+	    {"id":"u1","role":"user","text":"inspect","status":"complete","created":1000},
+	    {"id":"previous","role":"assistant","text":"","status":"complete","created":1200,
+	     "toolCalls":[{"toolCallID":"previous-call","tool":"shell","status":"success"}]},
+	    {"id":"current","role":"assistant","text":"","status":"streaming","created":1500}
+	  ],
+	  "streaming": {"messageID":"current","text":"","reasoning":"checking the proxy"},
+	  "execution": {"id":"exec1","status":"running","started":946684800000}
+	}`)
+	tool := decode(`{
+	  "messages": [
+	    {"id":"u1","role":"user","text":"inspect","status":"complete","created":1000},
+	    {"id":"previous","role":"assistant","text":"","status":"complete","created":1200,
+	     "toolCalls":[{"toolCallID":"previous-call","tool":"shell","status":"success"}]},
+	    {"id":"current","role":"assistant","text":"","status":"complete","created":1500,
+	     "reasoning":[{"text":"checking the proxy"}],
+	     "toolCalls":[{"toolCallID":"current-call","tool":"shell","status":"running"}]}
+	  ],
+	  "execution": {"id":"exec1","status":"running","started":946684800000}
+	}`)
+	tr := newTranscript()
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560, ui.TesterOptions{})
+	tr.SetEntries(clientui.BuildTranscript(&reasoning))
+	tt.Frame()
+	before, ok := tt.AccessByRole(ui.RoleStatus, "Working…")
+	if !ok {
+		t.Fatalf("the running status is missing: %q", tt.Texts())
+	}
+	withoutEmpty := clientui.BuildTranscript(&reasoning)
+	withoutEmpty[0].Turn.Text = nil
+	tr.SetEntries(withoutEmpty)
+	tt.Frame()
+	middle, _ := tt.AccessByRole(ui.RoleStatus, "Working…")
+	tr.SetEntries(clientui.BuildTranscript(&tool))
+	tt.Frame()
+	after, ok := tt.AccessByRole(ui.RoleStatus, "Working…")
+	if !ok {
+		t.Fatalf("the running status disappeared: %q", tt.Texts())
+	}
+	if after.Bounds.Y != before.Bounds.Y || after.Bounds.H != before.Bounds.H {
+		t.Fatalf("reasoning to tool moved Working: before=%+v without empty=%+v after=%+v", before.Bounds, middle.Bounds, after.Bounds)
 	}
 }

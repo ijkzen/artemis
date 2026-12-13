@@ -84,7 +84,7 @@ const (
 // components: the reading column is the reference's max-w-6xl (1152), turns
 // sit 20 apart, the user bubble caps at max-w-xl (576) with a 12-DIP radius
 // and a 2-DIP top-right corner, and the work history folds under a header
-// whose panel body keeps 4-DIP rows.
+// whose panel body keeps 16-DIP rows.
 const (
 	// TranscriptMaxWidth is the conversation column's cap (ZCode max-w-6xl).
 	TranscriptMaxWidth float32 = 1152

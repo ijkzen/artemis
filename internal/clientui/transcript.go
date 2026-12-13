@@ -46,7 +46,7 @@ type TranscriptRow struct {
 	// Kind picks the row's chrome.
 	Kind TranscriptKind
 	// Text is the prompt, reply, or reasoning body; markdown for an
-	// assistant or reasoning row.
+	// assistant row and plain text for a reasoning row.
 	Text string
 	// Streaming marks a row whose text still arrives.
 	Streaming bool
@@ -163,6 +163,9 @@ type TranscriptTurn struct {
 	// Text is the turn's last assistant text, the part that stays outside
 	// the folded history; nil while the turn has none.
 	Text *TranscriptRow
+	// CopyText is every assistant text segment in this turn, joined in row
+	// order, so the reply action copies the whole answer.
+	CopyText string
 	// Running reports that the turn's execution is still open.
 	Running bool
 	// Failed reports that the execution failed.
@@ -276,9 +279,10 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 				DurationMS: part.DurationMs.Or(0),
 			})
 		}
-		if streaming || text != "" {
+		if text != "" || len(message.Attachments) > 0 {
 			// Text arrives before the step's tool calls in the wire stream;
 			// keeping it here puts prose between calls where it was written.
+			// An empty streaming text has no visible row and creates no spacing.
 			current.Work = append(current.Work, TranscriptRow{
 				ID:          id,
 				Kind:        TranscriptAssistant,
@@ -288,6 +292,12 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 				Attachments: transcriptAttachments(message.Attachments),
 			})
 			current.AssistantPreview = previewText(text)
+			if text != "" {
+				if current.CopyText != "" {
+					current.CopyText += "\n\n"
+				}
+				current.CopyText += text
+			}
 		}
 		if streaming {
 			current.Running = true

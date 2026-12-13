@@ -19,30 +19,35 @@ func transcriptToolRow(c *ui.Context, row TranscriptRow, o TranscriptOptions) {
 	if card == nil {
 		return
 	}
-	t := c.Theme()
 	open := o.open("tool:"+row.ID, false)
 	label := transcriptToolLabel(c, card)
-	transcriptDisclosure(c, "tool-"+row.ID, label, open, o, func(hint ui.Color, _ bool) {
-		ui.Icon(c, transcriptToolIcon(card)).FontSize(16).TextColor(hint)
-		if card.Running() {
-			// A running call's verb scans; a finished one settles to the
-			// summary's muted color.
-			transcriptShimmerText(c, "tool-verb-"+row.ID, transcriptToolVerb(c, card),
-				14*textScale(c), t.Text, 0)
-		} else {
-			ui.Text(c, transcriptToolVerb(c, card)).FontSize(14 * textScale(c)).
-				TextColor(hint).SingleLine().Shrink(0)
-		}
-		transcriptToolSummary(c, card, hint)
-		if card.Status == "failed" {
-			ui.Text(c, msg(c, "transcript.tool.failedStatus", nil)).FontSize(14 * textScale(c)).
-				TextColor(t.Danger).SingleLine().Shrink(0)
-		}
+	transcriptDisclosure(c, "tool-"+row.ID, label, open, o, func(hint ui.Color, hovered bool) {
+		transcriptToolSummaryHeader(c, row, o, hint, hovered)
 	}, func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Stretch).Padding(Space8, 0, 0, 0).Children(func() {
 			transcriptToolDetail(c, card)
 		})
 	}, false)
+}
+
+// transcriptToolSummaryHeader is shared by an individual call and the active
+// preview of a running consecutive-work group.
+func transcriptToolSummaryHeader(c *ui.Context, row TranscriptRow, o TranscriptOptions, hint ui.Color, hovered bool) {
+	card := row.Card
+	t := c.Theme()
+	ui.Icon(c, transcriptToolIcon(card)).FontSize(16).TextColor(hint)
+	if card.Running() {
+		transcriptShimmerText(c, "tool-verb-"+row.ID, transcriptToolVerb(c, card),
+			14*textScale(c), t.Text, 0)
+	} else {
+		ui.Text(c, transcriptToolVerb(c, card)).FontSize(14 * textScale(c)).
+			TextColor(hint).SingleLine().Shrink(0)
+	}
+	transcriptToolSummary(c, card, hint, hovered)
+	if card.Status == "failed" {
+		ui.Text(c, msg(c, "transcript.tool.failedStatus", nil)).FontSize(14 * textScale(c)).
+			TextColor(t.Danger).SingleLine().Shrink(0)
+	}
 }
 
 // transcriptToolLabel names a tool row for assistive technology and tests:
@@ -79,10 +84,8 @@ func transcriptToolIcon(card *ToolCard) *ui.SVG {
 	case ToolShell:
 		return icons.Terminal
 	case ToolRead:
-		return icons.FileText
-	case ToolWrite:
-		return icons.FileDiff
-	case ToolEdit:
+		return icons.Search
+	case ToolWrite, ToolEdit:
 		return icons.Pencil
 	case ToolSearch:
 		return icons.Search
@@ -138,7 +141,7 @@ func pick(condition bool, yes, no string) string {
 
 // transcriptToolSummary writes the call's target after its verb. The hint
 // is the summary row's animated muted color: it brightens on hover.
-func transcriptToolSummary(c *ui.Context, card *ToolCard, hint ui.Color) {
+func transcriptToolSummary(c *ui.Context, card *ToolCard, hint ui.Color, hovered bool) {
 	t := c.Theme()
 	scale := textScale(c)
 	text := func(value string, color ui.Color) {
@@ -149,9 +152,13 @@ func transcriptToolSummary(c *ui.Context, card *ToolCard, hint ui.Color) {
 	}
 	switch card.Family {
 	case ToolShell:
-		text(firstLine(card.Command), hint)
+		color := TextSubtle(t)
+		if hovered {
+			color = hint
+		}
+		text(firstLine(card.Command), color)
 	case ToolRead:
-		text(card.Path, t.Text)
+		transcriptFileSummary(c, card.Path, scale, t.Text)
 		if card.LineStart > 0 {
 			rangeText := ":" + itoa(card.LineStart)
 			if card.LineEnd >= card.LineStart {
@@ -161,7 +168,7 @@ func transcriptToolSummary(c *ui.Context, card *ToolCard, hint ui.Color) {
 				TextColor(hint).SingleLine().Shrink(0)
 		}
 	case ToolWrite, ToolEdit:
-		text(card.Path, t.Text)
+		transcriptFileSummary(c, card.Path, scale, t.Text)
 		transcriptDiffCount(c, card)
 	case ToolSearch:
 		text(card.Query, t.Text)
@@ -184,6 +191,31 @@ func transcriptToolSummary(c *ui.Context, card *ToolCard, hint ui.Color) {
 			text(card.Tool, hint)
 		}
 	}
+}
+
+// transcriptFileSummary is the reference's compact file chip: a file icon
+// and the leaf name, with the complete path available in the tooltip.
+func transcriptFileSummary(c *ui.Context, path string, scale float32, color ui.Color) {
+	if path == "" {
+		return
+	}
+	ui.Row(c).Gap(Space4).AlignItems(ui.Center).Shrink(1).Children(func() {
+		ui.Icon(c, icons.FileText).FontSize(16).TextColor(color).Shrink(0)
+		ui.Text(c, pathLeaf(path)).FontSize(14 * scale).TextColor(color).
+			SingleLine().Shrink(1).Tooltip(path)
+	})
+}
+
+// pathLeaf keeps a file summary readable while the tooltip carries its path.
+func pathLeaf(path string) string {
+	trimmed := strings.TrimRight(path, "/\\")
+	if trimmed == "" {
+		return path
+	}
+	if index := strings.LastIndexAny(trimmed, "/\\"); index >= 0 {
+		return trimmed[index+1:]
+	}
+	return trimmed
 }
 
 // transcriptDiffCount writes a change's added and removed line counts.
