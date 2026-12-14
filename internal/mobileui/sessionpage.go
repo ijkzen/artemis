@@ -24,6 +24,9 @@ func (m *Mobile) sessionPageView(c *ui.Context) {
 		m.draftPageView(c, top)
 		return
 	}
+	// The approval card mirrors the projection before the page builds, so a
+	// fresh ask shows on its first frame.
+	m.syncApproval()
 	t := c.Theme()
 	ui.Column(c.Key("session-page")).Fill().Background(t.Background).Children(func() {
 		m.sessionHeader(c)
@@ -39,7 +42,11 @@ func (m *Mobile) sessionPageView(c *ui.Context) {
 			})
 		})
 		m.failureBanner(c)
-		m.composerView(c)
+		// The approval card takes the composer's slot while a permission
+		// waits, exactly as the reference hides its composer.
+		if !m.approvalView(c) {
+			m.composerView(c)
+		}
 		width, _ := c.Size()
 		if int(width) < tabletMinWidth {
 			m.detailsSheet(c)

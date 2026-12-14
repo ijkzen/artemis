@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +63,21 @@ func wireExternalApproval() string {
 		wireAskID, wireSession, wireWorkspace)
 }
 
-// awaitSheetOrNotice frames until want holds, for the sheet to appear after
+// wireEditApproval is one pending edit of a tracked file: the file chip,
+// its change counts, and the patch the expanded card shows.
+func wireEditApproval() string {
+	return fmt.Sprintf(`{"requests":[{
+	  "id":%q,"sessionID":%q,"workspaceID":%q,"toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",
+	  "tool":"edit","action":"edit",
+	  "resources":[{"action":"edit","resource":"main.go","effect":"ask","patterns":["main.go"]}],
+	  "required":false,"reason":"default","createdAt":5,
+	  "metadata":{"path":"main.go","kind":"file","files":[{"file":"main.go","status":"modified",
+	    "additions":2,"deletions":1,
+	    "patch":"--- main.go\n+++ main.go\n@@ -1,3 +1,4 @@\n package main\n-fmt.Println(\"hi\")\n+fmt.Println(\"hello\")\n+// new line\n"}]}}]}`,
+		wireAskID, wireSession, wireWorkspace)
+}
+
+// awaitSheetOrNotice frames until want holds, for a card to appear after
 // an event or a reply.
 func awaitSheetOrNotice(t *testing.T, h *desktopHarness, want func(*ui.Tester) bool, describe string) {
 	t.Helper()
@@ -79,149 +94,329 @@ func awaitSheetOrNotice(t *testing.T, h *desktopHarness, want func(*ui.Tester) b
 	}
 }
 
-// A pending approval shows the sheet: the tool and agent context, every
-// resource with its normalized value, the matched pattern, the exact shell
-// program, and the diff, with Allow once, Always allow, and Reject.
-func TestShellApprovalSheetRendersTheAsk(t *testing.T) {
-	h := newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")
-	tt := h.tt
-	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow once") },
-		"the approval sheet to show")
-
-	for _, want := range []string{
-		"Approval", "shell", "Agent: build", "default",
-		"git status && rm -rf /tmp/keep", "git status*", "/bin/zsh", "/repo",
-		"fmt.Println(\"hello\")",
-	} {
-		if !tt.HasText(want) {
-			t.Errorf("the sheet is missing %q: %q", want, tt.Texts())
-		}
-	}
-	// The optional hint the tool carried shows too.
-	if !tt.HasText("could not reduce") {
-		t.Errorf("the tool hint is missing")
-	}
-}
-
-// Always is disabled for a required ask and for one whose resources carry no
-// deterministic pattern, and enabled when every resource has one and the
-// ask is not required.
-func TestShellApprovalSheetAlwaysGating(t *testing.T) {
-	// Required: Always never offers itself.
-	h := newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(true), "")
-	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow once") },
-		"the required ask's sheet to show")
-	if info, ok := h.tt.Access("Always allow"); !ok || !info.Disabled {
-		t.Errorf("a required ask's Always is not disabled: %+v (found %v)", info, ok)
-	}
-
-	// Not required, but the unanalyzable command has no pattern: disabled.
-	h = newDesktopHarnessFull(t, wireSessionSync(), wireApprovalNoPattern(), "")
-	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow once") },
-		"the pattern-less ask's sheet to show")
-	if info, ok := h.tt.Access("Always allow"); !ok || !info.Disabled {
-		t.Errorf("a pattern-less ask's Always is not disabled: %+v (found %v)", info, ok)
-	}
-
-	// Not required, every resource with a pattern: enabled, and choosing it
-	// replies always.
-	h = newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")
-	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow once") },
-		"the ask's sheet to show")
-	if info, ok := h.tt.Access("Always allow"); !ok || info.Disabled {
-		t.Errorf("a deterministic ask's Always is disabled: %+v (found %v)", info, ok)
-	}
-	if err := h.tt.Click("Always allow"); err != nil {
-		t.Fatalf("click Always allow: %v", err)
-	}
+// awaitReplyPost frames until the reply reached the fake, and returns its
+// body.
+func awaitReplyPost(t *testing.T, h *desktopHarness, want int, describe string) string {
+	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for h.fake.postHits("/reply") == 0 {
+	for h.fake.postHits("/reply") < want {
 		if time.Now().After(deadline) {
-			t.Fatalf("the always reply never reached the server")
+			t.Fatalf("never %s: %d posts", describe, h.fake.postHits("/reply"))
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if body := h.fake.lastPost("/reply"); !strings.Contains(body, `"decision":"always"`) {
+	return h.fake.lastPost("/reply")
+}
+
+// The approval dock shows the ask as the reference's card does: the
+// permission title and reason, the command behind its $ prompt, the three
+// numbered options with their descriptions, the deny-feedback row, and the
+// hint-and-confirm footer. The composer and the pending chip hold back
+// while it shows.
+func TestShellApprovalDockRendersTheAsk(t *testing.T) {
+	h := newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")
+	tt := h.tt
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow") },
+		"the approval dock to show")
+
+	for _, want := range []string{
+		"Permission required", "The scanner could not reduce the compound command.",
+		"$ git status && rm -rf /tmp/keep",
+		"Always allow", "Do not ask again for the same command",
+		"Deny", "Reject it for now",
+		"Use Tab / arrow keys to choose, then press Enter to confirm", "Confirm",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("the dock is missing %q: %q", want, tt.Texts())
+		}
+	}
+	// The composer and the pending chip hold back: the dock is the pending
+	// indicator, exactly as the reference hides its composer.
+	if tt.HasText("Describe the task you want Artemis to complete…") {
+		t.Errorf("the composer still shows beside the dock: %q", tt.Texts())
+	}
+
+	// The first click selects the Always row, the second submits it: the
+	// reference's two-step click.
+	if err := tt.Click("Always allow"); err != nil {
+		t.Fatalf("click Always allow: %v", err)
+	}
+	tt.Frame()
+	if hits := h.fake.postHits("/reply"); hits != 0 {
+		t.Fatalf("the first click already replied: %d posts", hits)
+	}
+	if err := tt.Click("Always allow"); err != nil {
+		t.Fatalf("click Always allow again: %v", err)
+	}
+	body := awaitReplyPost(t, h, 1, "the always reply to reach the server")
+	if !strings.Contains(body, `"decision":"always"`) {
 		t.Errorf("the always reply lost its decision: %s", body)
 	}
 }
 
-// Allow once replies once, the ask leaves pending, and the sheet goes
-// without any notice: this client's own reply is not handled elsewhere.
-func TestShellApprovalSheetAllowOnceReplies(t *testing.T) {
+// The Allow row is selected and focused from the start, so one click or
+// Enter replies once, and the dock vanishes without a notice: this
+// client's own reply is not handled elsewhere.
+func TestShellApprovalDockAllowRepliesOnce(t *testing.T) {
 	h := newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")
-	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow once") },
-		"the approval sheet to show")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow") },
+		"the approval dock to show")
 
-	if err := h.tt.Click("Allow once"); err != nil {
-		t.Fatalf("click Allow once: %v", err)
+	if err := h.tt.Click("Allow"); err != nil {
+		t.Fatalf("click Allow: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for h.fake.postHits("/reply") == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the once reply never reached the server")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if body := h.fake.lastPost("/reply"); !strings.Contains(body, `"decision":"once"`) {
+	body := awaitReplyPost(t, h, 1, "the once reply to reach the server")
+	if !strings.Contains(body, `"decision":"once"`) {
 		t.Errorf("the once reply lost its decision: %s", body)
 	}
-	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return !tt.HasText("Allow once") },
-		"the sheet to dismiss after the reply")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return !h.tt.HasText("Confirm") },
+		"the dock to dismiss after the reply")
 	if h.tt.HasText("another device") {
 		t.Errorf("our own reply shows the handled-elsewhere notice: %q", h.tt.Texts())
 	}
+	// The composer comes back with its slot.
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool {
+		return h.tt.HasText("Message the agent…")
+	}, "the composer to return")
 }
 
-// Reject carries the optional note and replies reject.
-func TestShellApprovalSheetRejectCarriesTheNote(t *testing.T) {
+// Enter confirms the selected row, the number keys submit their own
+// option, and digit four moves into the feedback row instead of
+// submitting; the reference's keyboard model.
+func TestShellApprovalDockKeyboard(t *testing.T) {
+	// Enter on the focused first row replies once.
 	h := newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")
-	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow once") },
-		"the approval sheet to show")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Confirm") },
+		"the approval dock to show")
+	h.tt.Key(0, ui.KeyEnter)
+	body := awaitReplyPost(t, h, 1, "the Enter reply to reach the server")
+	if !strings.Contains(body, `"decision":"once"`) {
+		t.Errorf("the Enter reply lost its decision: %s", body)
+	}
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return !h.tt.HasText("Confirm") },
+		"the dock to dismiss after the reply")
 
-	if err := h.tt.Click("Why not?"); err != nil {
-		t.Fatalf("focus the reject note: %v", err)
+	// Arrow down selects Always, then Enter submits it.
+	h = newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Confirm") },
+		"the second approval dock to show")
+	h.tt.Key(0, ui.KeyDown)
+	h.tt.Frame()
+	h.tt.Key(0, ui.KeyEnter)
+	body = awaitReplyPost(t, h, 1, "the arrowed reply to reach the server")
+	if !strings.Contains(body, `"decision":"always"`) {
+		t.Errorf("the arrowed reply lost its decision: %s", body)
+	}
+
+	// Digit 2 submits Always without touching the selection.
+	h = newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Confirm") },
+		"the third approval dock to show")
+	h.tt.Key(0, ui.Key2)
+	body = awaitReplyPost(t, h, 1, "the digit reply to reach the server")
+	if !strings.Contains(body, `"decision":"always"`) {
+		t.Errorf("the digit reply lost its decision: %s", body)
+	}
+}
+
+// Digit three denies, and digit four focuses the feedback row: what is
+// typed there leaves as the deny's message, the way the reference's
+// feedback row does. Escape never closes the dock.
+func TestShellApprovalDockDenyCarriesTheFeedback(t *testing.T) {
+	h := newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Confirm") },
+		"the approval dock to show")
+
+	// Escape closes nothing: the ask stays until it is decided.
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+	if !h.tt.HasText("Permission required") {
+		t.Fatalf("escape dismissed the dock")
+	}
+
+	// Digit four moves into the feedback row; what is typed there leaves as
+	// the deny's message.
+	h.tt.Key(0, ui.Key4)
+	h.tt.Frame()
+	if err := h.tt.Click("Optional feedback for the model when denying"); err != nil {
+		t.Fatalf("focus the feedback input: %v", err)
 	}
 	h.tt.Type("not while it deletes files")
-	if err := h.tt.Click("Reject"); err != nil {
-		t.Fatalf("click Reject: %v", err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for h.fake.postHits("/reply") == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the reject reply never reached the server")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	body := h.fake.lastPost("/reply")
+	h.tt.Key(0, ui.KeyEnter)
+	body := awaitReplyPost(t, h, 1, "the deny reply to reach the server")
 	if !strings.Contains(body, `"decision":"reject"`) || !strings.Contains(body, "not while it deletes files") {
-		t.Errorf("the reject reply lost its decision or note: %s", body)
+		t.Errorf("the deny reply lost its decision or feedback: %s", body)
 	}
 }
 
-// The sheet shows the queue: when two approvals wait, the sheet names the
-// shown one and the one still waiting.
-func TestShellApprovalSheetQueueCountsEveryPendingAsk(t *testing.T) {
-	both := `{"requests":[` +
-		approvalObject("per_0192f3a1-7b1c-7d2e-8f3a-123456789abc", false) + "," +
-		approvalObject(wireAskID, false) + `]}`
-	h := newDesktopHarnessFull(t, wireSessionSync(), both, "")
-	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow once") },
-		"the approval sheet to show")
-	if !h.tt.HasText("1 of 2") {
-		t.Errorf("the queue line is missing: %q", h.tt.Texts())
+// Always is disabled only when the server would refuse it: a required ask
+// or one it already refused. A patternless ask keeps Always — the server
+// tolerates a reply whose patternless resources contribute nothing. A
+// disabled row still selects, but no click, key, or confirm sends it.
+func TestShellApprovalDockAlwaysGating(t *testing.T) {
+	h := newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(true), "")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Always allow") },
+		"the required ask's dock to show")
+	if !h.tt.HasText("Always is unavailable for required asks") {
+		t.Errorf("the disabled row lost its reason: %q", h.tt.Texts())
+	}
+	// Clicking it selects but never submits.
+	if err := h.tt.Click("Always allow"); err != nil {
+		t.Fatalf("click Always allow: %v", err)
+	}
+	h.tt.Frame()
+	if err := h.tt.Click("Always allow"); err != nil {
+		t.Fatalf("click Always allow again: %v", err)
+	}
+	h.tt.Key(0, ui.Key2)
+	h.tt.Frame()
+	if hits := h.fake.postHits("/reply"); hits != 0 {
+		t.Fatalf("a required ask's Always replied: %d posts", hits)
+	}
+
+	// Not required, and the unanalyzable command carries no pattern: still
+	// available, with the unanalyzable reason naming the why.
+	h = newDesktopHarnessFull(t, wireSessionSync(), wireApprovalNoPattern(), "")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Always allow") },
+		"the pattern-less ask's dock to show")
+	if !h.tt.HasText("This command could not be analyzed") {
+		t.Errorf("the unanalyzable reason is missing: %q", h.tt.Texts())
+	}
+
+	// Deterministic pattern: available, and choosing it replies always.
+	h = newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Always allow") },
+		"the ask's dock to show")
+	if err := h.tt.Click("Always allow"); err != nil {
+		t.Fatalf("click Always allow: %v", err)
+	}
+	h.tt.Frame()
+	if err := h.tt.Click("Always allow"); err != nil {
+		t.Fatalf("click Always allow again: %v", err)
+	}
+	body := awaitReplyPost(t, h, 1, "the always reply to reach the server")
+	if !strings.Contains(body, `"decision":"always"`) {
+		t.Errorf("the always reply lost its decision: %s", body)
 	}
 }
 
-// The external-directory ask shows the exact external target.
-func TestShellApprovalSheetShowsTheExternalTarget(t *testing.T) {
+// A failed reply leaves the ask pending and shows the retry line; a fresh
+// attempt clears it.
+func TestShellApprovalDockShowsTheRetryLine(t *testing.T) {
+	h := newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Confirm") },
+		"the approval dock to show")
+	h.fake.setRoute("POST", "/api/v1/sessions/"+wireSession+"/permissions/"+wireAskID+"/reply",
+		http.StatusInternalServerError, `{"error":{"type":"internal","code":"boom","message":"broken"}}`)
+
+	if err := h.tt.Click("Allow"); err != nil {
+		t.Fatalf("click Allow: %v", err)
+	}
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool {
+		return tt.HasText("Approval did not complete. Please retry.")
+	}, "the retry line to show")
+	if !h.tt.HasText("Confirm") {
+		t.Errorf("the failed reply dismissed the dock")
+	}
+
+	// A fresh attempt clears the line when the reply lands.
+	h.fake.setRoute("POST", "/api/v1/sessions/"+wireSession+"/permissions/"+wireAskID+"/reply",
+		http.StatusOK, fmt.Sprintf(`{"requestID":%q,"sessionID":%q,"decision":"once","actor":"local","at":11}`,
+			wireAskID, wireSession))
+	if err := h.tt.Click("Allow"); err != nil {
+		t.Fatalf("click Allow again: %v", err)
+	}
+	body := awaitReplyPost(t, h, 2, "the retried reply to reach the server")
+	if !strings.Contains(body, `"decision":"once"`) {
+		t.Errorf("the retried reply lost its decision: %s", body)
+	}
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return !h.tt.HasText("Confirm") },
+		"the dock to dismiss after the retry")
+}
+
+// Two waiting approvals show one at a time: the oldest, then the next once
+// the first leaves pending. The card carries no queue count.
+func TestShellApprovalDockShowsOneAskAtATime(t *testing.T) {
+	first := fmt.Sprintf(`{"requests":[{
+	  "id":%q,"sessionID":%q,"workspaceID":%q,"toolCallID":"call_a","tool":"shell","action":"shell",
+	  "resources":[{"action":"shell","resource":"go test ./...","effect":"ask"}],
+	  "required":false,"reason":"default","createdAt":5}]}`, wireAskID, wireSession, wireWorkspace)
+	second := fmt.Sprintf(`{"requests":[
+	  {"id":%q,"sessionID":%q,"workspaceID":%q,"toolCallID":"call_b","tool":"shell","action":"shell",
+	   "resources":[{"action":"shell","resource":"make check","effect":"ask"}],
+	   "required":false,"reason":"default","createdAt":6},
+	  {"id":%q,"sessionID":%q,"workspaceID":%q,"toolCallID":"call_a","tool":"shell","action":"shell",
+	   "resources":[{"action":"shell","resource":"go test ./...","effect":"ask"}],
+	   "required":false,"reason":"default","createdAt":5}]}`,
+		"per_0192f3a1-7b1c-7d2e-8f3a-123456789abc", wireSession, wireWorkspace,
+		wireAskID, wireSession, wireWorkspace)
+	h := newDesktopHarnessFull(t, wireSessionSync(), first, "")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("$ go test ./...") },
+		"the first dock to show")
+	if h.tt.HasText("1 of 2") {
+		t.Errorf("the card still carries a queue count: %q", h.tt.Texts())
+	}
+
+	// The next ask replaces the answered one without a count.
+	h = newDesktopHarnessFull(t, wireSessionSync(), second, "")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("$ go test ./...") },
+		"the oldest ask's dock to show")
+	h.fake.publish(wireEnvelope("permission.replied", wireSession, fmt.Sprintf(
+		`{"requestID":%q,"sessionID":%q,"decision":"once","at":9}`, wireAskID, wireSession)))
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("$ make check") },
+		"the next ask's dock to show")
+}
+
+// The edit ask previews its file chip and change counts, and expands into
+// the diff the reference caps at 240.
+func TestShellApprovalDockShowsTheEditDiff(t *testing.T) {
+	h := newDesktopHarnessFull(t, wireSessionSync(), wireEditApproval(), "")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow") },
+		"the edit dock to show")
+	for _, want := range []string{"main.go", "+2", "−1"} {
+		if !h.tt.HasText(want) {
+			t.Errorf("the edit summary is missing %q: %q", want, h.tt.Texts())
+		}
+	}
+	if h.tt.HasText("fmt.Println(\"hello\")") {
+		t.Errorf("the diff shows while collapsed")
+	}
+	if err := h.tt.Click("Awaiting approval"); err != nil {
+		t.Fatalf("expand the diff: %v", err)
+	}
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool {
+		return h.tt.HasText(`fmt.Println("hello")`)
+	}, "the diff to expand")
+}
+
+// The external-directory ask shows the directory behind its localized
+// reason.
+func TestShellApprovalDockShowsTheExternalTarget(t *testing.T) {
 	h := newDesktopHarnessFull(t, wireSessionSync(), wireExternalApproval(), "")
-	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow once") },
-		"the external ask's sheet to show")
-	for _, want := range []string{"/var/log/*", "External directory"} {
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow") },
+		"the external ask's dock to show")
+	for _, want := range []string{"/var/log/*", "This reaches outside the workspace"} {
 		if !h.tt.HasText(want) {
 			t.Errorf("the external ask is missing %q: %q", want, h.tt.Texts())
 		}
+	}
+}
+
+// A resolution another device made dismisses the dock with the
+// handled-on-another-device notice.
+func TestShellApprovalDockAutoDismissesWithTheHandledElsewhereNotice(t *testing.T) {
+	h := newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow") },
+		"the approval dock to show")
+
+	h.fake.publish(wireEnvelope("permission.replied", wireSession, fmt.Sprintf(
+		`{"requestID":%q,"sessionID":%q,"decision":"reject","actor":"dev_2","at":9}`,
+		wireAskID, wireSession)))
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool {
+		return !tt.HasText("Confirm") && tt.HasText("another device")
+	}, "the notice to replace the dock")
+	if !h.tt.HasText("reject") {
+		t.Errorf("the notice lost the winning decision: %q", h.tt.Texts())
 	}
 }
 
@@ -317,15 +512,15 @@ func TestShellQuestionSheetSkips(t *testing.T) {
 // resolved shows the notice instead of vanishing silently.
 func TestShellSheetsAutoDismissWithTheHandledElsewhereNotice(t *testing.T) {
 	h := newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")
-	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Allow once") },
-		"the approval sheet to show")
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Confirm") },
+		"the approval dock to show")
 
 	h.fake.publish(wireEnvelope("permission.replied", wireSession, fmt.Sprintf(
 		`{"requestID":%q,"sessionID":%q,"decision":"reject","actor":"dev_2","at":9}`,
 		wireAskID, wireSession)))
 	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool {
-		return !tt.HasText("Allow once") && tt.HasText("another device")
-	}, "the notice to replace the sheet")
+		return !tt.HasText("Confirm") && tt.HasText("another device")
+	}, "the notice to replace the dock")
 	if !h.tt.HasText("reject") {
 		t.Errorf("the notice lost the winning decision: %q", h.tt.Texts())
 	}

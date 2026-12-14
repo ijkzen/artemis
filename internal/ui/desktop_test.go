@@ -538,8 +538,10 @@ func TestShellSendFlow(t *testing.T) {
 	}
 }
 
-// A pending approval shows the chip. The pending list rides the session's
-// sync read, so the fake serves it from the first connect.
+// An approval's pending indicator is the dock itself: the chip, whose
+// count the dock is, holds back while it shows. A question keeps the chip.
+// The pending list rides the session's sync read, so the fake serves it
+// from the first connect.
 func TestShellPendingChip(t *testing.T) {
 	h := newDesktopHarnessFull(t, wireSessionSync(), fmt.Sprintf(
 		`{"requests":[{"id":"per_0192f3a0-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession+`",`+
@@ -548,18 +550,31 @@ func TestShellPendingChip(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		h.tt.Frame()
-		if h.tt.HasText("1 approval pending") {
+		if h.tt.HasText("Confirm") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the approval dock is missing: %q", h.tt.Texts())
+		}
+	}
+	if h.tt.HasText("1 approval pending") {
+		t.Errorf("the pending chip shows beside the approval dock: %q", h.tt.Texts())
+	}
+
+	h = newDesktopHarness(t)
+	h.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(
+		`{"question":{"id":"qst_0192f3a0-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession+`",`+
+			`"workspaceID":"`+wireWorkspace+`","callID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
+			`"messageID":"msg_0192f3a0-7b1c-7d2e-8f3a-123456789abc","createdAt":5,"questions":[`+
+			`{"header":"Deploy","question":"Ship to staging now?","options":[{"label":"Ship it"}],"multiple":false}]}}`)))
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		h.tt.Frame()
+		if h.tt.HasText("1 question pending") {
 			return
 		}
 		if time.Now().After(deadline) {
-			if server, err := h.d.Core().Server("wire"); err == nil {
-				if proj, ok := server.Session(wireSession); ok {
-					t.Logf("projection permissions = %d", len(proj.Permissions))
-				} else {
-					t.Logf("no projection for the fixture session")
-				}
-			}
-			t.Fatalf("the pending chip is missing: %q", h.tt.Texts())
+			t.Fatalf("the question's pending chip is missing: %q", h.tt.Texts())
 		}
 	}
 }

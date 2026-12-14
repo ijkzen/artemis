@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"encoding/json"
 	"sort"
 	"strings"
 
@@ -11,45 +10,26 @@ import (
 	"github.com/ijkzen/artemis/internal/clientcore"
 )
 
-// The sheets are the desktop's approval and question frames: one modal card
-// over the session content, carrying the ask's queue, its tool and agent
-// context, every resource with its normalized value, the matched patterns,
-// the exact shell program or external target, the diff, and the actions.
-// The frame is non-dismissible: the ask leaves pending only through a
-// decision, the server's own resolution, or a withdrawal — and a resolution
-// this client did not make shows the handled-on-another-device notice.
+// The sheets are the desktop's question frames: one modal card over the
+// session content, carrying the ask's queue and the question's options and
+// free answers. Approvals render differently: the approval dock takes the
+// composer's slot in the page, as the reference's PermissionDialog does.
+// Both frames are non-dismissible: an ask leaves pending only through a
+// decision, the server's own resolution, or a withdrawal — and a
+// resolution this client did not make shows the handled-on-another-device
+// notice.
 
-// sheetWidth is the sheet card's width, and sheetBodyHeight the body's
-// scroll cap.
+// sheetWidth is the question sheet card's width, and sheetBodyHeight the
+// body's scroll cap.
 const (
 	sheetWidth      = 560
 	sheetBodyHeight = 420
 )
 
-// sheetMeta is the tool metadata the approval sheet reads: the shell tool's
-// program, working directory, and shell; the path tools' exact target; and
-// the mutation tools' file diffs.
-type sheetMeta struct {
-	Program string      `json:"program"`
-	Workdir string      `json:"workdir"`
-	Shell   string      `json:"shell"`
-	Path    string      `json:"path"`
-	Kind    string      `json:"kind"`
-	Files   []sheetFile `json:"files"`
-}
-
-// sheetFile is one previewed file mutation.
-type sheetFile struct {
-	File      string `json:"file"`
-	Status    string `json:"status"`
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
-	Patch     string `json:"patch"`
-}
-
-// sheetDraft is the sheet's memory-only input state: the optional note an
-// approval's reject or a question's skip carries, and the question's
-// selections and free texts. A session change or a new ask drops it.
+// sheetDraft is the sheet's memory-only input state: the optional note a
+// question's skip or an approval's deny feedback carries, and the
+// question's selections and free texts. A session change or a new ask
+// drops it.
 type sheetDraft struct {
 	note string
 	// chosen marks one option per prompt index; free holds one free text
@@ -85,8 +65,21 @@ func (d *Desktop) syncSheet() {
 		d.sheetDraft = newSheetDraft(proj, ask)
 		delete(d.sheetSent, previous)
 		if ask != "" {
-			// A new decision point is a clean slate.
+			// A new decision point is a clean slate: the notice, the reply
+			// error, the previews, and the dock's selection — which starts
+			// on the first option with the focus requested there, the way
+			// the reference's selection does.
 			d.sheetNotice = ""
+			d.sheetError = ""
+			d.approvalCommandOpen = false
+			d.approvalFileOpen = false
+			if entries[0].permission {
+				d.approvalSel = 0
+				d.approvalFocus = 1
+			} else {
+				d.approvalSel = 0
+				d.approvalFocus = 0
+			}
 		} else if ok {
 			// The ask left pending: the projection carries what a watched
 			// resolution said. An ask this shell settled, or one a fresh
@@ -169,8 +162,8 @@ func sheetActor(actor string) string {
 	return msgNow("sheet.by", map[string]any{"actor": actor})
 }
 
-// sheetOverlay renders the sheet card over the window while an ask shows.
-// It runs inside the view build.
+// sheetOverlay renders the question sheet over the window while a question
+// shows. It runs inside the view build; approvals show as the dock instead.
 func (d *Desktop) sheetOverlay(c *ui.Context) {
 	d.mu.Lock()
 	ask := d.sheetAsk
@@ -183,10 +176,6 @@ func (d *Desktop) sheetOverlay(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	if request, isPermission := findSheetPermission(&proj, ask); isPermission {
-		d.approvalSheet(c, t, server, &proj, request)
-		return
-	}
 	if question, isQuestion := findSheetQuestion(&proj, ask); isQuestion {
 		d.questionSheet(c, t, server, &proj, question)
 	}
@@ -212,135 +201,6 @@ func (d *Desktop) sheetFrame(c *ui.Context, t *ui.Theme, title, queue string, bo
 					actions()
 				})
 		})
-	})
-}
-
-// approvalSheet builds one approval's frame.
-func (d *Desktop) approvalSheet(c *ui.Context, t *ui.Theme, server *clientcore.ServerCore,
-	proj *clientcore.SessionProjection, request clientcore.PermissionRequest) {
-	d.mu.Lock()
-	draft := d.sheetDraft
-	if draft == nil {
-		draft = &sheetDraft{}
-		d.sheetDraft = draft
-	}
-	note := &draft.note
-	replying := sheetReplying(proj, request)
-	alwaysHint := alwaysHint(proj, request)
-	d.mu.Unlock()
-
-	d.sheetFrame(c, t, msg(c, "sheet.approval", nil), sheetQueue(c, proj, request.ID), func() {
-		ui.Scroll(c.Key("approval-body")).MaxHeight(sheetBodyHeight).Children(func() {
-			ui.Column(c).Gap(12).Children(func() {
-				// Tool and agent context.
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, request.Tool).Bold()
-					ui.Text(c, sheetReason(c, request)).TextColor(t.TextMuted).FontSize(12)
-				})
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, msg(c, "sheet.agent", map[string]any{"agent": sheetAgent(proj)})).FontSize(12)
-					if model := proj.Session.Model.Or(""); model != "" {
-						ui.Text(c, msg(c, "sheet.model", map[string]any{"model": model})).
-							TextColor(t.TextMuted).FontSize(12)
-					}
-				})
-				if message := request.Message.Or(""); message != "" {
-					ui.Text(c, message).TextColor(t.Warning).FontSize(12)
-				}
-				// Every resource with its normalized value and patterns.
-				for _, resource := range request.Resources {
-					resource := resource
-					ui.Column(c.Key("resource-row")).Gap(2).Padding(8, 8).
-						Background(t.Surface).Radius(6).Children(func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, resourceLabel(c, resource)).Bold().FontSize(13)
-							ui.Text(c, resource.Resource).FontSize(13)
-						})
-						if len(resource.Patterns) > 0 {
-							ui.Text(c, msg(c, "sheet.alwaysSaves",
-								map[string]any{"patterns": strings.Join(resource.Patterns, ", ")})).TextColor(t.TextMuted).FontSize(12)
-						} else {
-							ui.Text(c, msg(c, "sheet.noPattern", nil)).TextColor(t.TextMuted).FontSize(12)
-						}
-						if resource.Action == "external_directory" {
-							ui.Text(c, msg(c, "sheet.externalTarget", map[string]any{"path": resource.Resource})).
-								TextColor(t.TextMuted).FontSize(12)
-						}
-					})
-				}
-				d.sheetMetadata(c, t, request)
-			})
-		})
-	}, func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("reject-note"), note).Grow(1).Label(msg(c, "sheet.whyNot", nil)).
-				Placeholder(msg(c, "sheet.noteReject", nil))
-		})
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			always := ui.Button(c.Key("always"), msg(c, "sheet.alwaysAllow", nil))
-			if alwaysHint != "" {
-				always.Disabled(true)
-				ui.Text(c, msg(c, "sheet.alwaysUnavailable",
-					map[string]any{"reason": msg(c, alwaysHint, nil)})).TextColor(t.TextMuted).FontSize(11)
-			} else if always.Clicked() {
-				d.replyApproval(server, proj, request, clientcore.DecisionAlways, "")
-			}
-			ui.Spacer(c)
-			if ui.Button(c.Key("reject"), msg(c, "sheet.reject", nil)).Disabled(replying).Clicked() {
-				d.replyApproval(server, proj, request, clientcore.DecisionReject, strings.TrimSpace(*note))
-			}
-			if ui.PrimaryButton(c.Key("allow-once"), msg(c, "sheet.allowOnce", nil)).Disabled(replying).Clicked() {
-				d.replyApproval(server, proj, request, clientcore.DecisionOnce, "")
-			}
-		})
-	})
-}
-
-// sheetMetadata renders the tool's own metadata: the exact shell program,
-// the read target, and the file diffs, with the shell's workdir and shell.
-func (d *Desktop) sheetMetadata(c *ui.Context, t *ui.Theme, request clientcore.PermissionRequest) {
-	meta := sheetMeta{}
-	if len(request.Metadata) > 0 {
-		_ = json.Unmarshal(request.Metadata, &meta)
-	}
-	ui.Column(c.Key("sheet-meta").Key("meta")).Gap(2).Children(func() {
-		if meta.Program != "" {
-			ui.Text(c, msg(c, "sheet.program", map[string]any{"program": meta.Program})).FontSize(13)
-		}
-		if meta.Workdir != "" {
-			ui.Text(c, msg(c, "sheet.workdir", map[string]any{"path": meta.Workdir})).TextColor(t.TextMuted).FontSize(12)
-		}
-		if meta.Shell != "" {
-			ui.Text(c, msg(c, "sheet.shell", map[string]any{"shell": meta.Shell})).TextColor(t.TextMuted).FontSize(12)
-		}
-		if meta.Path != "" {
-			kind := meta.Kind
-			if kind == "" {
-				kind = "file"
-			}
-			ui.Text(c, msg(c, "sheet.target", map[string]any{"path": meta.Path, "kind": kind})).FontSize(13)
-		}
-		for fi, file := range meta.Files {
-			fi, file := fi, file
-			ui.Column(c.Key("diff-file-" + itoa(fi))).Gap(2).Children(func() {
-				ui.Text(c, file.File+" — "+file.Status+
-					" (+"+itoa(file.Additions)+" −"+itoa(file.Deletions)+")").FontSize(12)
-				for _, line := range strings.Split(file.Patch, "\n") {
-					if line == "" {
-						continue
-					}
-					text := ui.Text(c, line).FontSize(12)
-					switch {
-					case strings.HasPrefix(line, "+"):
-						text.TextColor(t.Success)
-					case strings.HasPrefix(line, "-"):
-						text.TextColor(t.Danger)
-					default:
-						text.TextColor(t.TextMuted)
-					}
-				}
-			})
-		}
 	})
 }
 
@@ -450,6 +310,8 @@ func (d *Desktop) replyApproval(server *clientcore.ServerCore, proj *clientcore.
 		d.sheetSent = map[string]bool{}
 	}
 	d.sheetSent[string(request.ID)] = true
+	// A fresh attempt clears the last one's retry line.
+	d.sheetError = ""
 	d.mu.Unlock()
 	result := server.ReplyPermission(context.Background(), proj.Session.ID, request.ID, decision, note)
 	go func() {
@@ -475,10 +337,17 @@ func (d *Desktop) answerQuestion(server *clientcore.ServerCore, proj *clientcore
 	}()
 }
 
-// sheetReplySettled shows the handled-elsewhere notice when another client's
-// reply won. An applied reply stays silent: the ask vanishes and the sheet
-// with it.
+// sheetReplySettled settles the reply: a transport or validation failure
+// leaves the ask pending and shows the dock's retry line until the next
+// attempt; a reply that lost to another client's shows the handled notice.
+// An applied reply stays silent: the ask vanishes and the card with it.
 func (d *Desktop) sheetReplySettled(settle clientcore.ReplyResult) {
+	if settle.Err != nil {
+		d.mu.Lock()
+		d.sheetError = msgNow("approval.responseFailed", nil)
+		d.mu.Unlock()
+		return
+	}
 	if settle.Outcome != clientcore.ReplyAlreadyAnswered {
 		return
 	}
@@ -507,6 +376,11 @@ func (d *Desktop) clearSheet() {
 	d.sheetDraft = nil
 	d.sheetNotice = ""
 	d.sheetSent = nil
+	d.approvalSel = 0
+	d.approvalFocus = 0
+	d.approvalCommandOpen = false
+	d.approvalFileOpen = false
+	d.sheetError = ""
 	d.mu.Unlock()
 }
 
@@ -558,23 +432,6 @@ func sheetQueue(c *ui.Context, proj *clientcore.SessionProjection, shown clientc
 	return strings.Join(parts, " · ")
 }
 
-// sheetReason is an approval's why.
-func sheetReason(c *ui.Context, request clientcore.PermissionRequest) string {
-	reason := string(request.Reason)
-	if reason == "" {
-		return msg(c, "sheet.asked", nil)
-	}
-	return reason
-}
-
-// sheetAgent is the open session's agent profile for the context row.
-func sheetAgent(proj *clientcore.SessionProjection) string {
-	if agent := proj.Session.AgentID.Or(""); agent != "" {
-		return agent
-	}
-	return "default"
-}
-
 // sheetReplying reports whether one of this shell's replies for the ask is
 // in flight, so the actions hold still until the overlay reconciles.
 func sheetReplying(proj *clientcore.SessionProjection, request clientcore.PermissionRequest) bool {
@@ -584,33 +441,4 @@ func sheetReplying(proj *clientcore.SessionProjection, request clientcore.Permis
 		}
 	}
 	return false
-}
-
-// alwaysHint is why Always is disabled, empty when it is not: a required
-// ask, one the server already refused Always for, or one whose resources
-// carry no deterministic pattern. The result names a catalog key.
-func alwaysHint(proj *clientcore.SessionProjection, request clientcore.PermissionRequest) string {
-	if request.Required {
-		return "sheet.required"
-	}
-	if _, refused := proj.AlwaysUnavailable[request.ID]; refused {
-		return "sheet.serverRefused"
-	}
-	for _, resource := range request.Resources {
-		if len(resource.Patterns) == 0 {
-			return "sheet.noPattern"
-		}
-	}
-	return ""
-}
-
-// resourceLabel is one resource's action display.
-func resourceLabel(c *ui.Context, resource clientcore.PermissionResource) string {
-	switch resource.Action {
-	case "external_directory":
-		return msg(c, "sheet.externalDirectory", nil)
-	case "read", "edit", "write", "shell", "subagent", "skill", "question", "todo":
-		return strings.ToUpper(resource.Action[:1]) + resource.Action[1:]
-	}
-	return resource.Action
 }

@@ -147,6 +147,48 @@ const (
 	ToolDetailRadius float32 = 12
 )
 
+// Approval card metrics, measured from ZCode's PermissionDialog: the card
+// pads 12 with a 12-DIP flow between its blocks, the header-reason-preview
+// group breathes 16, option rows sit 4 apart with 12/8 insets and a 20-DIP
+// index column, the command preview clips at three lines and scrolls ten,
+// and the edit diff scrolls within 240. The card radius keeps DESIGN.md
+// SHP-01's cap of 12 where the reference uses 16.
+const (
+	// ApprovalCardRadius is the dock card's corner (DESIGN cap; reference
+	// rounded-2xl).
+	ApprovalCardRadius float32 = 12
+	// ApprovalCardPadding is the card's padding on every edge (p-3), and
+	// ApprovalCardGap the flow between the card's blocks (gap-3).
+	ApprovalCardPadding float32 = Space12
+	ApprovalCardGap     float32 = Space12
+	// ApprovalSectionGap separates title, reason, and preview (space-y-4).
+	ApprovalSectionGap float32 = Space16
+	// ApprovalRowGap separates option rows and a row's label from its
+	// description (space-y-1).
+	ApprovalRowGap float32 = Space4
+	// ApprovalRowInsetX/Y are one option row's padding (px-3 py-2).
+	ApprovalRowInsetX float32 = Space12
+	ApprovalRowInsetY float32 = Space8
+	// ApprovalRowGapX separates a row's index column from its body
+	// (gap-3).
+	ApprovalRowGapX float32 = Space12
+	// ApprovalIndexWidth is the numbered column (w-5).
+	ApprovalIndexWidth float32 = Space20
+	// ApprovalTouchRowMinHeight keeps a touch option row at the 44-DIP
+	// target (A11Y-03).
+	ApprovalTouchRowMinHeight float32 = 44
+	// ApprovalCommandClip is the collapsed command preview's line count and
+	// ApprovalCommandLines the expanded scroll's (3lh / 10lh).
+	ApprovalCommandClip  = 3
+	ApprovalCommandLines = 10
+	// ApprovalCommandLineHeight is one mono command line's height, and
+	// ApprovalCommandMaxHeight the expanded viewport's cap.
+	ApprovalCommandLineHeight float32 = 19
+	ApprovalCommandMaxHeight  float32 = 190
+	// ApprovalDiffMaxHeight bounds the edit diff's scroll box (max-h-60).
+	ApprovalDiffMaxHeight float32 = 240
+)
+
 // SettingsField renders a label above its control, four DIPs apart, as
 // SET-02 requires. The label is visible as well as accessible.
 func SettingsField(c *ui.Context, label string, build func()) ui.Element {

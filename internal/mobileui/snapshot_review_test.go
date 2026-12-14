@@ -228,3 +228,30 @@ func waitMobileText(t *testing.T, tt *ui.Tester, text string) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// TestSnapshotApprovalReview writes the approval card's states for the
+// DESIGN.md review: the dock over the transcript at both widths and
+// themes, and at 200% text.
+func TestSnapshotApprovalReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	h := newMobileHarnessSync(t, wireSessionSync(), wirePermission())
+	waitMobileText(t, h.tt, "Confirm")
+	for _, width := range []int{320, 768} {
+		for _, dark := range []bool{false, true} {
+			h.tt.SetSize(width, 844)
+			h.tt.SetDark(dark)
+			h.tt.Frame()
+			writeMobileSnapshot(t, dir,
+				fmt.Sprintf("mobile-approval-%d-%s.png", width, map[bool]string{false: "light", true: "dark"}[dark]),
+				h.tt)
+		}
+	}
+	h.tt.SetSize(320, 844)
+	h.tt.SetDark(false)
+	h.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+	h.tt.Frame()
+	writeMobileSnapshot(t, dir, "mobile-approval-320-text-200.png", h.tt)
+}

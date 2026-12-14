@@ -239,8 +239,9 @@ func TestTabletShellSwitchesAt900(t *testing.T) {
 	}
 }
 
-// The tab badge: the Sessions tab carries the app-wide pending count while
-// anything waits, and the Settings tab opens the settings page.
+// The tabs: the approval card replaces the composer and its badge while a
+// permission waits — the card is the pending indicator — and the Settings
+// tab opens the settings page.
 func TestTabSwitchAndBadge(t *testing.T) {
 	h := newMobileHarnessSync(t, wireSessionSync(), wirePermission())
 	tt := h.tt
@@ -249,13 +250,16 @@ func TestTabSwitchAndBadge(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		tt.Frame()
-		if tt.HasText("1 approval pending") {
+		if tt.HasText("Confirm") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the composer badge never showed: %q", tt.Texts())
+			t.Fatalf("the approval card never showed: %q", tt.Texts())
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	if tt.HasText("1 approval pending") {
+		t.Errorf("the composer badge shows beside the approval card: %q", tt.Texts())
 	}
 
 	if err := tt.Click("Settings tab"); err != nil {

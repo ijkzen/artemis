@@ -59,15 +59,31 @@ func TestSnapshotDesktopSurfacesReview(t *testing.T) {
 	terminal.tt.Frame()
 	writeSnapshot(t, dir, "terminal-panel-dark.png", terminal.tt)
 
-	// The approval sheet: title, resources, shell program, diff, actions.
+	// The approval dock: the reference's PermissionDialog as the composer's
+	// stand-in, in both themes and at 200% text.
 	approval := newDesktopHarnessFull(t, wireSessionSync(), wireApprovalWithMetadata(false), "")
-	awaitSheetOrNotice(t, approval, func(tt *ui.Tester) bool { return tt.HasText("Allow once") },
-		"the approval sheet")
-	writeSnapshot(t, dir, "sheet-approval-light.png", approval.tt)
+	awaitSheetOrNotice(t, approval, func(tt *ui.Tester) bool { return tt.HasText("Confirm") },
+		"the approval dock")
+	writeSnapshot(t, dir, "approval-dock-light.png", approval.tt)
 	approval.tt.SetDark(true)
 	approval.tt.Frame()
-	writeSnapshot(t, dir, "sheet-approval-dark.png", approval.tt)
+	writeSnapshot(t, dir, "approval-dock-dark.png", approval.tt)
 	approval.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
 	approval.tt.Frame()
-	writeSnapshot(t, dir, "sheet-approval-text-200.png", approval.tt)
+	writeSnapshot(t, dir, "approval-dock-text-200.png", approval.tt)
+
+	// The edit ask: the collapsed file-chip row, then the expanded diff.
+	edit := newDesktopHarnessFull(t, wireSessionSync(), wireEditApproval(), "")
+	awaitSheetOrNotice(t, edit, func(tt *ui.Tester) bool { return tt.HasText("Confirm") },
+		"the edit dock")
+	writeSnapshot(t, dir, "approval-edit-light.png", edit.tt)
+	if err := edit.tt.Click("Awaiting approval"); err != nil {
+		t.Fatalf("expand the edit diff: %v", err)
+	}
+	awaitSheetOrNotice(t, edit, func(tt *ui.Tester) bool {
+		return edit.tt.HasText(`fmt.Println("hello")`)
+	}, "the diff to expand")
+	edit.tt.SetDark(true)
+	edit.tt.Frame()
+	writeSnapshot(t, dir, "approval-edit-expanded-dark.png", edit.tt)
 }

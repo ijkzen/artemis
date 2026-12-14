@@ -131,6 +131,18 @@ type Desktop struct {
 	sheetNotice string
 	sheetSent   map[string]bool
 
+	// The approval dock's state, all under mu and touched on the UI thread
+	// alone: the selected row (an option index, or the options' count for
+	// the feedback row), the roving focus request (the selected row plus
+	// one, zero when nothing holds focus), the command and diff previews'
+	// open flags, and the reply error the dock shows until the next
+	// attempt.
+	approvalSel         int
+	approvalFocus       int
+	approvalCommandOpen bool
+	approvalFileOpen    bool
+	sheetError          string
+
 	// The right panel's Files tab state, and the revert banner's in-flight
 	// mark: one tree per workspace, dropped on a session or server change.
 	// panelWorkspace lets the project sidebar open files without a session.

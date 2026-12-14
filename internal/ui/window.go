@@ -111,9 +111,18 @@ func (d *Desktop) view(c *ui.Context) {
 								d.transcript.view(c, d.contentWidth, d.copyTranscript)
 							}
 							d.sheetNoticeView(c)
-							d.pendingChip(c)
+							// The approval dock takes the composer's slot while
+							// a permission waits, so the pending chip — whose
+							// count the dock itself is — and the composer hold
+							// back until it is answered.
+							approval := d.approvalDockView(c)
+							if !approval {
+								d.pendingChip(c)
+							}
 							d.failureBanner(c)
-							d.composerView(c)
+							if !approval {
+								d.composerView(c)
+							}
 						}
 						if d.terminalVisible() {
 							d.splitTerminal(c, content)

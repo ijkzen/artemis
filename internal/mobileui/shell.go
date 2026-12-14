@@ -124,6 +124,16 @@ type Mobile struct {
 	workspaceBrowseBusy  bool
 	workspaceBrowseError string
 
+	// The approval card's state, view-thread only: the shown ask's ID, the
+	// selected row, the previews' open flags, the deny-note draft, and the
+	// reply error the card shows until the next attempt.
+	approvalAsk         string
+	approvalSel         int
+	approvalCommandOpen bool
+	approvalFileOpen    bool
+	approvalFeedback    string
+	approvalErr         string
+
 	// The composer's sources and their fetch marks, mirroring the desktop's
 	// once-per-server discipline.
 	agents        []AgentOption
