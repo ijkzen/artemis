@@ -147,6 +147,72 @@ const (
 	ToolDetailRadius float32 = 12
 )
 
+// Side pane metrics, measured from ZCode's AnimatedSidePanePanel,
+// SidePaneTabTrigger, NewTabLauncher, and GitPaneChangeCard. The strip is a
+// 48-DIP band whose tabs stand 28 tall, 156 wide with a 60-DIP floor, 4
+// apart; the pane opens at 45% of the body with a 240-DIP floor against a
+// 360-DIP content column.
+const (
+	// PaneTabStripHeight is the tab strip's band (ZCode h-12).
+	PaneTabStripHeight float32 = Space48
+	// PaneStripInsetX is the strip's horizontal padding (ZCode pl-2 pr-2).
+	PaneStripInsetX float32 = Space8
+	// PaneStripInsetY is the tab viewport's vertical padding (ZCode
+	// py-2.5), centering a 28 tab in the 48 band.
+	PaneStripInsetY float32 = 10
+	// PaneTabHeight is one tab (ZCode h-7).
+	PaneTabHeight float32 = 28
+	// PaneTabGap separates tabs (ZCode gap-1).
+	PaneTabGap float32 = Space4
+	// PaneTabInsetX is one tab's padding (ZCode px-1.5 pr-2, rounded to 6).
+	PaneTabInsetX float32 = 6
+	// PaneTabBasisWidth is one tab's default and cap (ZCode
+	// flex-[1_1_9.75rem] max-w-39).
+	PaneTabBasisWidth float32 = 156
+	// PaneTabMinWidth is a tab's floor once the strip fills (ZCode min-w-15).
+	PaneTabMinWidth float32 = 60
+	// PaneIconSize is a tab's type icon (ZCode size-4), and PaneCloseSize
+	// the close button's hit box: the reference's icon-xs, a 20-DIP box
+	// around a 12 glyph, absolute at the tab's right edge.
+	PaneIconSize  float32 = Space16
+	PaneCloseSize float32 = 20
+	// PaneActionSize is the strip's "+" and toggle targets (the shared
+	// quiet action's 28).
+	PaneActionSize float32 = IconControlSize
+	// PaneDefaultPercent is the pane's share of the body when it opens
+	// (ZCode SIDE_PANE_DEFAULT_EXPANDED_SIZE).
+	PaneDefaultPercent float32 = 45
+	// PaneMinWidth is the pane's floor (ZCode minSize) and
+	// PaneContentMinWidth the content column's (ZCode conversation-column
+	// minSize).
+	PaneMinWidth        float32 = 240
+	PaneContentMinWidth float32 = 360
+	// PaneLauncherInsetX/Y is the launcher's padding (ZCode px-7 py-6) and
+	// PaneLauncherGap the room between its sections (gap-6).
+	PaneLauncherInsetX float32 = 28
+	PaneLauncherInsetY float32 = Space24
+	PaneLauncherGap    float32 = Space24
+	// PaneToolMaxWidth caps the launcher grid (ZCode max-w-3xl) and
+	// PaneToolColumnsMin the width from which it runs two columns (ZCode's
+	// 36rem container width).
+	PaneToolMaxWidth   float32 = 768
+	PaneToolColumnsMin float32 = 576
+	// PaneToolIconSize is a tool row's icon block (ZCode size-12
+	// rounded-xl), PaneToolRowInsetY its vertical padding (py-2.5), and
+	// PaneToolRowGap the gap between icon and label (gap-3).
+	PaneToolIconSize  float32 = 48
+	PaneToolRowInsetY float32 = 10
+	PaneToolRowGap    float32 = Space12
+	// ReviewRowHeight is one changed-file row (ZCode GitPaneChangeCard
+	// h-8) and ReviewRowInset its horizontal padding (px-3).
+	ReviewRowHeight float32 = 32
+	ReviewRowInset  float32 = Space12
+	// ReviewLineCap is the inline diff's rendered line cap; the wire clips
+	// the text at 64 KiB, and the view renders the first 300 lines over a
+	// note so one build cannot lay out thousands of rows.
+	ReviewLineCap = 300
+)
+
 // Approval card metrics, measured from ZCode's PermissionDialog: the card
 // pads 12 with a 12-DIP flow between its blocks, the header-reason-preview
 // group breathes 16, option rows sit 4 apart with 12/8 insets and a 20-DIP

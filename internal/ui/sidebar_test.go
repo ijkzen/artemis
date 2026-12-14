@@ -279,9 +279,9 @@ func TestShellSidebarOpensProjectFilesWithoutASession(t *testing.T) {
 	if h.d.activeSessionID != "" {
 		t.Errorf("viewing files opened a session: %q", h.d.activeSessionID)
 	}
-	if !h.d.rightOpen || h.d.rightTab != 0 || h.d.filesWorkspace() != wireWorkspace {
-		t.Errorf("the project files panel has the wrong target: open=%v tab=%d workspace=%q",
-			h.d.rightOpen, h.d.rightTab, h.d.filesWorkspace())
+	if !h.d.paneOpenNow() || h.d.paneActiveKind() != paneTabFiles || h.d.filesWorkspace() != wireWorkspace {
+		t.Errorf("the project files pane has the wrong target: open=%v tab=%q workspace=%q",
+			h.d.paneOpenNow(), h.d.paneActiveKind(), h.d.filesWorkspace())
 	}
 }
 

@@ -14,10 +14,10 @@ import (
 )
 
 // The one-window layout's documented widths: a sidebar of 240–340 and a
-// right context panel of 280–560. The shell picks one value inside each band.
+// side pane at 45% of the body with a 240-DIP floor. The shell picks one
+// value inside each band.
 const (
-	sidebarWidth    = 264
-	rightPanelWidth = 340
+	sidebarWidth = 264
 	// sidebarBorderWidth is the hairline between the sidebar and the
 	// content; the outer sidebar box includes it.
 	sidebarBorderWidth = 1
@@ -45,9 +45,8 @@ const (
 )
 
 // view is the whole main window: the sidebar, the session content with the
-// transcript, pending chip, composer, and terminal panel, and the right
-// context panel. The app's own theme carries its accent on the current
-// appearance and follows the desktop's preferences.
+// transcript, pending chip, composer, and terminal panel, and the side
+// pane beside it all at the content column's full height.
 func (d *Desktop) view(c *ui.Context) {
 	d.viewMu.Lock()
 	defer d.viewMu.Unlock()
@@ -57,6 +56,7 @@ func (d *Desktop) view(c *ui.Context) {
 	d.ensureDraft()
 	d.syncSessionView()
 	d.syncSheet()
+	d.syncPane()
 	d.syncPanel()
 	d.syncTerminals()
 	t := c.Theme()
@@ -69,6 +69,9 @@ func (d *Desktop) view(c *ui.Context) {
 	}
 	shell := ui.Row(c.Key("shell")).Fill().Background(t.Background)
 	sidebarNow := shell.Animate("sidebar-width", sidebarTarget, sidebarAnimation)
+	// The pane's animated share of the body: its saved percentage while
+	// open, zero while closed.
+	paneFraction := shell.Animate("pane-width", d.paneFractionTarget(), paneAnimation)
 	shell.Children(func() {
 		// A hidden title bar leaves the traffic lights over the window's
 		// top-left corner, where no flow child can hold the sidebar action
@@ -84,60 +87,58 @@ func (d *Desktop) view(c *ui.Context) {
 		if sidebarNow > 0 {
 			d.sidebar(c, sidebarNow)
 		}
-		ui.Column(c).Grow(1).FillHeight().Children(func() {
-			if d.draftWorkspace == "" {
-				// The draft page floats its actions over the page instead,
-				// as the reference layout does: no title band, no hairline.
-				d.header(c, sidebarNow)
-			}
-			ui.Row(c).Grow(1).Children(func() {
-				column := ui.Column(c.Key("content-column")).Grow(1).FillHeight()
-				d.terminalColumnH = column.Bounds().H
-				d.contentWidth = column.Bounds().W
-				d.terminalFraction = column.Animate("terminal-fraction",
-					d.terminalFractionTarget(), terminalAnimation)
-				column.Children(func() {
-					if _, _, ok := d.activeSession(); !ok {
-						if d.draftWorkspace != "" {
-							d.draftBody(c)
-						} else {
-							d.sessionEmptyState(c)
-						}
-					} else {
-						content := func() {
-							if d.staleSession() {
-								d.staleNotice(c)
-							} else {
-								d.transcript.view(c, d.contentWidth, d.copyTranscript)
-							}
-							d.sheetNoticeView(c)
-							// The approval dock takes the composer's slot while
-							// a permission waits, so the pending chip — whose
-							// count the dock itself is — and the composer hold
-							// back until it is answered.
-							approval := d.approvalDockView(c)
-							if !approval {
-								d.pendingChip(c)
-							}
-							d.failureBanner(c)
-							if !approval {
-								d.composerView(c)
-							}
-						}
-						if d.terminalVisible() {
-							d.splitTerminal(c, content)
-						} else {
-							content()
-						}
-					}
-				})
-				if d.rightOpen {
-					if _, _, ok := d.activeSession(); ok || d.filesWorkspace() != "" {
-						d.rightPanel(c)
-					}
+		content := func() {
+			ui.Column(c).Grow(1).FillHeight().Children(func() {
+				if d.draftWorkspace == "" {
+					// The draft page floats its actions over the page instead,
+					// as the reference layout does: no title band, no hairline.
+					d.header(c, sidebarNow)
 				}
+				ui.Row(c).Grow(1).Children(func() {
+					column := ui.Column(c.Key("content-column")).Grow(1).FillHeight()
+					d.terminalColumnH = column.Bounds().H
+					d.contentWidth = column.Bounds().W
+					d.terminalFraction = column.Animate("terminal-fraction",
+						d.terminalFractionTarget(), terminalAnimation)
+					column.Children(func() {
+						if _, _, ok := d.activeSession(); !ok {
+							if d.draftWorkspace != "" {
+								d.draftBody(c)
+							} else {
+								d.sessionEmptyState(c)
+							}
+						} else {
+							content := func() {
+								if d.staleSession() {
+									d.staleNotice(c)
+								} else {
+									d.transcript.view(c, d.contentWidth, d.copyTranscript)
+								}
+								d.sheetNoticeView(c)
+								// The approval dock takes the composer's slot while
+								// a permission waits, so the pending chip — whose
+								// count the dock itself is — and the composer hold
+								// back until it is answered.
+								approval := d.approvalDockView(c)
+								if !approval {
+									d.pendingChip(c)
+								}
+								d.failureBanner(c)
+								if !approval {
+									d.composerView(c)
+								}
+							}
+							if d.terminalVisible() {
+								d.splitTerminal(c, content)
+							} else {
+								content()
+							}
+						}
+					})
+				})
 			})
-		})
+		}
+		d.splitPane(c, paneFraction, content)
 	})
 	d.sheetOverlay(c)
 	d.workspaceDialogView(c)
@@ -1488,21 +1489,21 @@ func (d *Desktop) header(c *ui.Context, sidebarWidth float32) {
 				ui.Row(c).Gap(headerActionGap).AlignItems(ui.Center).Children(func() {
 					headerAction(c, "review-changes", msg(c, "shell.reviewChanges", nil),
 						icons.FileDiff, false, func() {
-							d.rightOpen = true
-							d.rightTab = 1
+							d.openPaneWith(paneTabReview)
 						})
 					headerAction(c, "terminal-toggle", msg(c, "shell.toggleTerminal", nil),
 						icons.Terminal, d.terminalVisible(), func() {
 							d.toggleTerminalPanel()
 						})
-					panelIcon := icons.PanelRight
-					if !d.rightOpen {
-						panelIcon = icons.PanelRightCollapsed
+					// The panel toggle lives in the header only while the pane
+					// is closed; once it is open, the pane's own strip carries
+					// it, as the reference's header does.
+					if !d.paneOpenNow() {
+						headerAction(c, "context-panel-toggle", msg(c, "shell.togglePanel", nil),
+							icons.PanelRight, false, func() {
+								d.togglePane()
+							})
 					}
-					headerAction(c, "context-panel-toggle", msg(c, "shell.togglePanel", nil),
-						panelIcon, d.rightOpen, func() {
-							d.rightOpen = !d.rightOpen
-						})
 				})
 			}
 		})
@@ -1615,82 +1616,6 @@ func (d *Desktop) composerView(c *ui.Context) {
 		d.composer.running = false
 	}
 	d.composer.view(c)
-}
-
-// rightPanel is the read-only context panel: Files, Changes, and the todo
-// projection.
-func (d *Desktop) rightPanel(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c.Key("right-panel")).Width(rightPanelWidth).FillHeight().Padding(8, 12).Gap(8).
-		Label(msg(c, "shell.contextPanel", nil)).
-		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).
-		Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Tabs(c, &d.rightTab, msg(c, "shell.tab.files", nil),
-					msg(c, "shell.tab.changes", nil), msg(c, "shell.tab.todos", nil))
-				ui.Spacer(c)
-				if ui.Button(c, "").Label(msg(c, "shell.closePanel", nil)).Children(func() {
-					ui.Icon(c, icons.Close)
-				}).Clicked() {
-					d.rightOpen = false
-				}
-			})
-			switch d.rightTab {
-			case 0:
-				d.filesView(c)
-			case 1:
-				d.changesView(c)
-			case 2:
-				d.todoList(c)
-			}
-		})
-}
-
-// todoList renders the open session's todo projection.
-func (d *Desktop) todoList(c *ui.Context) {
-	t := c.Theme()
-	_, proj, ok := d.activeSession()
-	if !ok || len(proj.Todos) == 0 {
-		ui.Text(c, msg(c, "shell.noTodos", nil)).TextColor(t.TextMuted)
-		return
-	}
-	for _, todo := range proj.Todos {
-		todo := todo
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Width(8).Height(8).Radius(4).
-				Background(todoStatusColor(t, string(todo.Status)))
-			ui.Text(c, todo.Content).Grow(1)
-			ui.Text(c, todoStatusText(c, string(todo.Status))).TextColor(t.TextMuted).FontSize(11)
-		})
-	}
-}
-
-// todoStatusText is a todo's status in the user's words.
-func todoStatusText(c *ui.Context, status string) string {
-	switch status {
-	case "in-progress":
-		return msg(c, "shell.todo.inProgress", nil)
-	case "completed":
-		return msg(c, "shell.todo.completed", nil)
-	case "cancelled":
-		return msg(c, "shell.todo.cancelled", nil)
-	case "pending":
-		return msg(c, "shell.todo.pending", nil)
-	}
-	return status
-}
-
-// todoStatusColor maps a todo's status to its dot.
-func todoStatusColor(t *ui.Theme, status string) ui.Color {
-	switch status {
-	case "in-progress":
-		return t.Accent
-	case "completed":
-		return t.Success
-	case "cancelled":
-		return t.TextMuted
-	}
-	return t.Warning
 }
 
 // selectServer makes a footer menu choice the active server.

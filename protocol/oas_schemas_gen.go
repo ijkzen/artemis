@@ -4312,6 +4312,47 @@ func (s *JobSummaryAdditional) init() JobSummaryAdditional {
 	return m
 }
 
+type ListSessionChangesScope string
+
+const (
+	ListSessionChangesScopeTurn    ListSessionChangesScope = "turn"
+	ListSessionChangesScopeSession ListSessionChangesScope = "session"
+)
+
+// AllValues returns all ListSessionChangesScope values.
+func (ListSessionChangesScope) AllValues() []ListSessionChangesScope {
+	return []ListSessionChangesScope{
+		ListSessionChangesScopeTurn,
+		ListSessionChangesScopeSession,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListSessionChangesScope) MarshalText() ([]byte, error) {
+	switch s {
+	case ListSessionChangesScopeTurn:
+		return []byte(s), nil
+	case ListSessionChangesScopeSession:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListSessionChangesScope) UnmarshalText(data []byte) error {
+	switch ListSessionChangesScope(data) {
+	case ListSessionChangesScopeTurn:
+		*s = ListSessionChangesScopeTurn
+		return nil
+	case ListSessionChangesScopeSession:
+		*s = ListSessionChangesScopeSession
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/MCPConnectRequest
 type MCPConnectRequest struct {
 	// The hash the listing reported for a project server. Required to enable one; it must match the
@@ -7012,6 +7053,52 @@ func (o OptInterruptReason) Get() (v InterruptReason, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptInterruptReason) Or(d InterruptReason) InterruptReason {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptListSessionChangesScope returns new OptListSessionChangesScope with value set to v.
+func NewOptListSessionChangesScope(v ListSessionChangesScope) OptListSessionChangesScope {
+	return OptListSessionChangesScope{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListSessionChangesScope is optional ListSessionChangesScope.
+type OptListSessionChangesScope struct {
+	Value ListSessionChangesScope
+	Set   bool
+}
+
+// IsSet returns true if OptListSessionChangesScope was set.
+func (o OptListSessionChangesScope) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListSessionChangesScope) Reset() {
+	var v ListSessionChangesScope
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListSessionChangesScope) SetTo(v ListSessionChangesScope) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListSessionChangesScope) Get() (v ListSessionChangesScope, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListSessionChangesScope) Or(d ListSessionChangesScope) ListSessionChangesScope {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -11636,6 +11723,200 @@ func (s *SessionAdditional) init() SessionAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/SessionChanges
+type SessionChanges struct {
+	BaseSnapshotID OptID `json:"baseSnapshotID"`
+	// The changed files, in tree order.
+	Files           []SessionChangesFile `json:"files"`
+	AdditionalProps SessionChangesAdditional
+}
+
+// GetBaseSnapshotID returns the value of BaseSnapshotID.
+func (s *SessionChanges) GetBaseSnapshotID() OptID {
+	return s.BaseSnapshotID
+}
+
+// GetFiles returns the value of Files.
+func (s *SessionChanges) GetFiles() []SessionChangesFile {
+	return s.Files
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SessionChanges) GetAdditionalProps() SessionChangesAdditional {
+	return s.AdditionalProps
+}
+
+// SetBaseSnapshotID sets the value of BaseSnapshotID.
+func (s *SessionChanges) SetBaseSnapshotID(val OptID) {
+	s.BaseSnapshotID = val
+}
+
+// SetFiles sets the value of Files.
+func (s *SessionChanges) SetFiles(val []SessionChangesFile) {
+	s.Files = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SessionChanges) SetAdditionalProps(val SessionChangesAdditional) {
+	s.AdditionalProps = val
+}
+
+type SessionChangesAdditional map[string]jx.Raw
+
+func (s *SessionChangesAdditional) init() SessionChangesAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/SessionChangesFile
+type SessionChangesFile struct {
+	// Repository-relative path of the changed file.
+	Path   string                   `json:"path"`
+	Status SessionChangesFileStatus `json:"status"`
+	// Lines the change added; a binary file reports 0.
+	Added int64 `json:"added"`
+	// Lines the change removed; a binary file reports 0.
+	Removed int64 `json:"removed"`
+	// The change touches binary content, so no diff text exists.
+	Binary bool `json:"binary"`
+	// The file's own unified diff, clipped at 64 KiB per file. Empty for a binary file.
+	Diff            string `json:"diff"`
+	AdditionalProps SessionChangesFileAdditional
+}
+
+// GetPath returns the value of Path.
+func (s *SessionChangesFile) GetPath() string {
+	return s.Path
+}
+
+// GetStatus returns the value of Status.
+func (s *SessionChangesFile) GetStatus() SessionChangesFileStatus {
+	return s.Status
+}
+
+// GetAdded returns the value of Added.
+func (s *SessionChangesFile) GetAdded() int64 {
+	return s.Added
+}
+
+// GetRemoved returns the value of Removed.
+func (s *SessionChangesFile) GetRemoved() int64 {
+	return s.Removed
+}
+
+// GetBinary returns the value of Binary.
+func (s *SessionChangesFile) GetBinary() bool {
+	return s.Binary
+}
+
+// GetDiff returns the value of Diff.
+func (s *SessionChangesFile) GetDiff() string {
+	return s.Diff
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SessionChangesFile) GetAdditionalProps() SessionChangesFileAdditional {
+	return s.AdditionalProps
+}
+
+// SetPath sets the value of Path.
+func (s *SessionChangesFile) SetPath(val string) {
+	s.Path = val
+}
+
+// SetStatus sets the value of Status.
+func (s *SessionChangesFile) SetStatus(val SessionChangesFileStatus) {
+	s.Status = val
+}
+
+// SetAdded sets the value of Added.
+func (s *SessionChangesFile) SetAdded(val int64) {
+	s.Added = val
+}
+
+// SetRemoved sets the value of Removed.
+func (s *SessionChangesFile) SetRemoved(val int64) {
+	s.Removed = val
+}
+
+// SetBinary sets the value of Binary.
+func (s *SessionChangesFile) SetBinary(val bool) {
+	s.Binary = val
+}
+
+// SetDiff sets the value of Diff.
+func (s *SessionChangesFile) SetDiff(val string) {
+	s.Diff = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SessionChangesFile) SetAdditionalProps(val SessionChangesFileAdditional) {
+	s.AdditionalProps = val
+}
+
+type SessionChangesFileAdditional map[string]jx.Raw
+
+func (s *SessionChangesFileAdditional) init() SessionChangesFileAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type SessionChangesFileStatus string
+
+const (
+	SessionChangesFileStatusAdded    SessionChangesFileStatus = "added"
+	SessionChangesFileStatusModified SessionChangesFileStatus = "modified"
+	SessionChangesFileStatusDeleted  SessionChangesFileStatus = "deleted"
+)
+
+// AllValues returns all SessionChangesFileStatus values.
+func (SessionChangesFileStatus) AllValues() []SessionChangesFileStatus {
+	return []SessionChangesFileStatus{
+		SessionChangesFileStatusAdded,
+		SessionChangesFileStatusModified,
+		SessionChangesFileStatusDeleted,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SessionChangesFileStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case SessionChangesFileStatusAdded:
+		return []byte(s), nil
+	case SessionChangesFileStatusModified:
+		return []byte(s), nil
+	case SessionChangesFileStatusDeleted:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SessionChangesFileStatus) UnmarshalText(data []byte) error {
+	switch SessionChangesFileStatus(data) {
+	case SessionChangesFileStatusAdded:
+		*s = SessionChangesFileStatusAdded
+		return nil
+	case SessionChangesFileStatusModified:
+		*s = SessionChangesFileStatusModified
+		return nil
+	case SessionChangesFileStatusDeleted:
+		*s = SessionChangesFileStatusDeleted
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/SessionList

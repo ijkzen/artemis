@@ -150,13 +150,11 @@ func (d *Desktop) applyMenu() {
 				d.toggleSidebar()
 				d.onMain(func() {})
 			}},
-			{Label: "Toggle Context Panel", Accelerator: "CmdOrCtrl+Shift+E", Click: func(*mygo.MenuItem, *mygo.Window) {
-				d.mu.Lock()
-				d.rightOpen = !d.rightOpen
-				d.mu.Unlock()
+			{Label: "Toggle Side Pane", Accelerator: "CmdOrCtrl+Alt+B", Click: func(*mygo.MenuItem, *mygo.Window) {
+				d.togglePane()
 				d.onMain(func() {})
 			}},
-			{Label: "Toggle Terminal", Accelerator: "CmdOrCtrl+`", Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: "Toggle Terminal", Accelerator: "CmdOrCtrl+J", Click: func(*mygo.MenuItem, *mygo.Window) {
 				d.toggleTerminalPanel()
 				d.onMain(func() {})
 			}},

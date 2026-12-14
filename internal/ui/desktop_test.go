@@ -167,8 +167,9 @@ func readSaveState(t *testing.T, path string) string {
 	return string(data)
 }
 
-// The one-window layout: server rail, sidebar, transcript, context panel,
-// pending chip, composer, and terminal area at the documented widths.
+// The one-window layout: server rail, sidebar, transcript, pending chip,
+// composer, and terminal area at the documented widths. The side pane is
+// closed on a fresh shell, as the reference's default is.
 func TestShellLayout(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := h.tt
@@ -200,9 +201,11 @@ func TestShellLayout(t *testing.T) {
 	if !tt.HasText("Build box") {
 		t.Errorf("the sidebar footer is missing the server: %q", tt.Texts())
 	}
-	panel, ok := tt.Access("Context panel")
-	if !ok || int(panel.Bounds.W) != rightPanelWidth {
-		t.Errorf("panel width = %v (found %v), want %d", panel.Bounds.W, ok, rightPanelWidth)
+	if _, ok := tt.Access("Side pane"); ok {
+		t.Errorf("the side pane is open on a fresh shell, want closed by default")
+	}
+	if h.d.paneOpenNow() {
+		t.Errorf("paneOpen = true on a fresh shell, want false")
 	}
 
 	// The terminal panel opens under the conversation, starts a terminal
@@ -429,7 +432,7 @@ func TestHeaderFollowsTheReferenceToolbar(t *testing.T) {
 	if !ok {
 		t.Fatalf("the terminal action is missing: %q", h.tt.Texts())
 	}
-	panel, ok := h.tt.Find("Toggle context panel")
+	panel, ok := h.tt.Find("Toggle side pane")
 	if !ok {
 		t.Fatalf("the panel action is missing: %q", h.tt.Texts())
 	}
@@ -956,7 +959,12 @@ func TestShellLateAttachFetchesTheModelCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDesktop: %v", err)
 	}
-	t.Cleanup(d.Quit)
+	t.Cleanup(func() {
+		d.mu.Lock()
+		d.quitting = true // skip the confirmation path in cleanup
+		d.mu.Unlock()
+		d.finishQuit()
+	})
 
 	if err := d.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -1700,7 +1708,12 @@ func TestShellStartAttachesTheSpawnedChild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDesktop: %v", err)
 	}
-	t.Cleanup(d.Quit)
+	t.Cleanup(func() {
+		d.mu.Lock()
+		d.quitting = true // skip the confirmation path in cleanup
+		d.mu.Unlock()
+		d.finishQuit()
+	})
 
 	if err := d.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -1781,7 +1794,12 @@ func TestShellStartSurvivesAChildThatCrashesFirst(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDesktop: %v", err)
 	}
-	t.Cleanup(d.Quit)
+	t.Cleanup(func() {
+		d.mu.Lock()
+		d.quitting = true // skip the confirmation path in cleanup
+		d.mu.Unlock()
+		d.finishQuit()
+	})
 
 	if err := d.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -1858,7 +1876,12 @@ func TestShellStartReattachesAfterAChildCrash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDesktop: %v", err)
 	}
-	t.Cleanup(d.Quit)
+	t.Cleanup(func() {
+		d.mu.Lock()
+		d.quitting = true // skip the confirmation path in cleanup
+		d.mu.Unlock()
+		d.finishQuit()
+	})
 
 	if err := d.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)

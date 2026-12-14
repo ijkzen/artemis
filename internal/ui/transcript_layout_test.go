@@ -15,7 +15,9 @@ import (
 func TestTranscriptLayoutFollowsMeasuredSpec(t *testing.T) {
 	h := newDesktopHarnessWith(t, wireTranscriptReview())
 	tt := h.tt
-	h.d.rightOpen = false
+	h.d.mu.Lock()
+	h.d.paneOpen = false
+	h.d.mu.Unlock()
 	for _, width := range []int{1280, 1600} {
 		tt.SetSize(width, 900)
 		for range 4 {

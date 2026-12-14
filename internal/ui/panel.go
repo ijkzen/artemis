@@ -91,16 +91,19 @@ func (d *Desktop) syncPanel() {
 		// the header's panel action works before the first message.
 		workspace = d.draftWorkspace
 	}
+	// paneActiveKind takes the lock itself, so it reads before this
+	// function's own lock, never inside it.
+	active := d.paneActiveKind()
 	d.mu.Lock()
 	if d.panelWorkspace != "" {
 		workspace = d.panelWorkspace
 	}
 	if d.filesPanel != nil && d.filesPanel.workspace == workspace {
-		// A tree built while the panel was hidden has no root listing yet:
-		// opening the panel under the same workspace starts that fetch. A
-		// failed root keeps its node, so this does not retry every rebuild.
+		// A tree built while the pane was hidden has no root listing yet:
+		// opening the pane on the Files tab starts that fetch. A failed
+		// root keeps its node, so this does not retry every rebuild.
 		root := d.filesPanel.dirs[""]
-		fetch := d.rightOpen && d.rightTab == 0 && workspace != "" && root == nil
+		fetch := d.paneOpen && active == paneTabFiles && workspace != "" && root == nil
 		d.mu.Unlock()
 		if fetch {
 			d.fetchDir(workspace, "", "")
@@ -112,7 +115,7 @@ func (d *Desktop) syncPanel() {
 		dirs:      map[string]*dirNode{},
 		open:      map[string]bool{},
 	}
-	fetch := d.rightOpen && d.rightTab == 0 && workspace != ""
+	fetch := d.paneOpen && active == paneTabFiles && workspace != ""
 	d.mu.Unlock()
 	if fetch {
 		d.fetchDir(workspace, "", "")
@@ -530,38 +533,6 @@ func (d *Desktop) viewerView(c *ui.Context, viewer *viewerSnapshot) {
 	})
 }
 
-// changesView builds the Changes tab: the staged revert's banner over its
-// grouped diff, or the empty state.
-func (d *Desktop) changesView(c *ui.Context) {
-	t := c.Theme()
-	_, proj, ok := d.activeSession()
-	if !ok || proj.Revert == nil {
-		ui.Text(c, msg(c, "panel.noStaged", nil)).TextColor(t.TextMuted)
-		return
-	}
-	revert := proj.Revert
-	banner := msg(c, "panel.revertStaged", map[string]any{"count": len(revert.Files)})
-	ui.Column(c.Key("changes")).Grow(1).Gap(8).Children(func() {
-		ui.Column(c).FillWidth().Gap(8).Padding(8).Background(t.Warning).
-			Radius(8).Role(ui.RoleStatus).Label(banner).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icons.GitBranch).FontSize(14)
-				ui.Text(c, banner).FontSize(12).Grow(1).SingleLine()
-			})
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Spacer(c)
-				if ui.Button(c.Key("revert-commit"), msg(c, "panel.commitRevert", nil)).Clicked() {
-					d.commitRevert(proj.Session.ID, revert.SnapshotID)
-				}
-				if ui.Button(c.Key("revert-cancel"), msg(c, "panel.cancelRevert", nil)).Clicked() {
-					d.clearRevert(proj.Session.ID)
-				}
-			})
-		})
-		d.groupedDiff(c, revert.Diff)
-	})
-}
-
 // commitRevert commits the staged revert through the connection. The busy
 // mark keeps a double-click from posting twice; the projection's
 // revert.committed event clears the banner.
@@ -712,12 +683,5 @@ func (d *Desktop) clearPanel() {
 }
 
 func (d *Desktop) showWorkspaceFiles(workspace string) {
-	if workspace == "" {
-		return
-	}
-	d.mu.Lock()
-	d.panelWorkspace = workspace
-	d.rightOpen = true
-	d.rightTab = 0
-	d.mu.Unlock()
+	d.openPaneFiles(workspace)
 }

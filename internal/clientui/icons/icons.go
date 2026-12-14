@@ -117,6 +117,8 @@ var (
 	Copy = mustIcon("copy.svg")
 	// Sparkles marks a loaded skill.
 	Sparkles = mustIcon("sparkles.svg")
+	// RefreshCw refetches a data view.
+	RefreshCw = mustIcon("refresh-cw.svg")
 )
 
 // mustIcon parses one embedded Lucide file; a broken icon is a build bug.

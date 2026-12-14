@@ -32,6 +32,11 @@ type desktopPrefs struct {
 	// TerminalPercent is the terminal panel's height, a percentage of the
 	// content column, as the user last dragged it.
 	TerminalPercent float32 `json:"terminalPercent,omitempty"`
+	// PanePercent is the side pane's width, a percentage of the body, as
+	// the user last dragged it. The pane's open state and tabs are not
+	// saved: they are in-memory state per workspace, as the reference
+	// keeps them.
+	PanePercent float32 `json:"panePercent,omitempty"`
 }
 
 // defaultPrefs are the preferences a fresh desktop starts with.
@@ -40,6 +45,7 @@ func defaultPrefs() desktopPrefs {
 		Appearance:      appearanceSystem,
 		Notifications:   true,
 		TerminalPercent: terminalPercentDefault,
+		PanePercent:     panePercentDefault,
 	}
 }
 
@@ -67,6 +73,9 @@ func loadPrefs(path string) desktopPrefs {
 	prefs.Notifications = saved.Notifications
 	if saved.TerminalPercent >= terminalPercentMin && saved.TerminalPercent <= terminalPercentMax {
 		prefs.TerminalPercent = saved.TerminalPercent
+	}
+	if saved.PanePercent >= panePercentMin && saved.PanePercent <= panePercentMax {
+		prefs.PanePercent = saved.PanePercent
 	}
 	return prefs
 }

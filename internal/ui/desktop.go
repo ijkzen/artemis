@@ -103,12 +103,31 @@ type Desktop struct {
 	viewMu sync.Mutex
 	// nav is the shell's navigation. The view builds on the UI thread and
 	// the lifecycle calls come from hooks and goroutines, so mu guards it.
-	mu              sync.Mutex
-	filter          string
-	filterOpen      bool
-	sidebarOpen     bool
-	rightOpen       bool
-	rightTab        int
+	mu          sync.Mutex
+	filter      string
+	filterOpen  bool
+	sidebarOpen bool
+	// paneOpen is the side pane's open flag: the menu callback and the
+	// toggles write it under mu, and the view reads it per build. The
+	// pane's tabs, active index, and per-workspace memory below are
+	// UI-thread state, as the reference keeps them: they are not saved.
+	// panePercent is the pane's saved width, a percentage of the body,
+	// written by the split on the UI thread alone; panePercentShown and
+	// panePercentAt debounce its preference write. reviewScope is the
+	// review select's binding.
+	paneOpen         bool
+	panePercent      float32
+	panePercentShown float32
+	panePercentAt    time.Time
+	paneTabs         []string
+	paneActive       int
+	paneTabsByWS     map[string][]string
+	paneActiveByWS   map[string]int
+	paneWorkspace    string
+	// paneW is the settled pane column's width measured the frame before,
+	// for the strip's tab math. UI-thread state.
+	paneW           float32
+	reviewScope     string
 	terminalOpen    bool
 	quitting        bool
 	activeServerID  string
@@ -150,6 +169,12 @@ type Desktop struct {
 	filesPanel     *panelFiles
 	panelWorkspace string
 	revertBusy     bool
+
+	// The review tab's fetch state, one per session, under mu: the fetch
+	// goroutine reports back through onMain, and the busy mark keeps a
+	// re-entry from starting a second fetch per session.
+	reviewBySession map[string]*reviewState
+	reviewBusy      map[string]bool
 
 	// The terminal panel's tabs across workspaces, each workspace's active
 	// tab, the one-list-fetch-per-open marks, creates in flight, and the
@@ -427,7 +452,10 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 		transcript:              newTranscript(),
 		composer:                newComposer(),
 		sidebarOpen:             true,
-		rightOpen:               true,
+		paneTabsByWS:            map[string][]string{},
+		paneActiveByWS:          map[string]int{},
+		reviewBySession:         map[string]*reviewState{},
+		reviewBusy:              map[string]bool{},
 		workspaceFolderSelected: -1,
 		settingsFolderSelected:  -1,
 	}
@@ -435,6 +463,7 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 	d.prefs = loadPrefs(d.prefsPath)
 	d.terminalPercent = d.prefs.TerminalPercent
 	d.terminalPercentShown = d.terminalPercent
+	d.panePercent = d.prefs.PanePercent
 	registry, err := clientcore.OpenRegistry(d.cfg.RegistryPath)
 	if err != nil {
 		return nil, err
@@ -1530,6 +1559,12 @@ func (d *Desktop) Quit() {
 		d.mu.Unlock()
 		return
 	}
+	d.finishQuit()
+}
+
+// finishQuit closes the core and stops only a child this app spawned. An
+// attached server keeps running.
+func (d *Desktop) finishQuit() {
 	_ = d.core.Close()
 	if d.managed != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

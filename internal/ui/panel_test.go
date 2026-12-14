@@ -61,6 +61,19 @@ func awaitPanel(t *testing.T, h *desktopHarness, want func(*ui.Tester) bool, des
 	}
 }
 
+// openPaneOn opens the side pane with one tab kind. The pane is closed on
+// a fresh shell, so the tab tests open it the way a user's first action
+// does and wait through the open animation.
+func openPaneOn(t *testing.T, h *desktopHarness, kind string) {
+	t.Helper()
+	h.d.mu.Lock()
+	h.d.paneOpen = true
+	h.d.mu.Unlock()
+	h.d.openPaneWith(kind)
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("Side pane") },
+		"the side pane to open")
+}
+
 // The Files tab walks the workspace lazily: the root lists at once, opening
 // a directory fetches its children once, and opening a file pages its text.
 func TestShellFilesTabWalksTheTree(t *testing.T) {
@@ -73,6 +86,7 @@ func TestShellFilesTabWalksTheTree(t *testing.T) {
 	fake.setFileContent("main.go", "NDk5Mg", filesMainPage2())
 	fake.setFileContent("main.go", "ODk5Mg", filesMainPage3())
 	forgetFetchedFiles(h.d)
+	openPaneOn(t, h, paneTabFiles)
 	tt := h.tt
 
 	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("cmd") },
@@ -138,27 +152,6 @@ func TestShellFilesTabWalksTheTree(t *testing.T) {
 	}
 }
 
-// A file the agent's diff names is reachable from the Changes tab: the
-// grouped diff renders read-only, the staged-revert banner commits or
-// cancels, and the todo projection renders. (Slice 4 covers the details;
-// this one pins the tab frame.)
-func TestShellChangesTabPlaceholderIsGone(t *testing.T) {
-	h := newDesktopHarness(t)
-	tt := h.tt
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("Context panel") },
-		"the panel to show")
-	if err := tt.Click("Changes"); err != nil {
-		t.Fatalf("switch to Changes: %v", err)
-	}
-	tt.Frame()
-	if tt.HasText("No changes") {
-		t.Errorf("the Changes tab still shows its placeholder: %q", tt.Texts())
-	}
-	if !tt.HasText("No staged changes") {
-		t.Errorf("the Changes tab lost its empty state: %q", tt.Texts())
-	}
-}
-
 // forgetFetchedFiles resets the Files tab's tree, the way the suite resets
 // the model and command fetches: a test scripts the listings after the
 // harness's first frame, then watches the fetch run.
@@ -193,6 +186,7 @@ func TestShellFilesTabPagesADirectory(t *testing.T) {
 	h.fake.setFilesPage("", "", page1.String())
 	h.fake.setFilesPage("", "NQ", page2.String())
 	forgetFetchedFiles(h.d)
+	openPaneOn(t, h, paneTabFiles)
 	tt := h.tt
 
 	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("file-000.go") },
@@ -224,6 +218,7 @@ func TestShellFilesTabRecoversFromAFailedPage(t *testing.T) {
 	h.fake.setFilesPage("cmd", "NQ", `{"items":[{"name":"b.go","kind":"file","size":2}]}`)
 	h.fake.setFilesFail("cmd", "NQ")
 	forgetFetchedFiles(h.d)
+	openPaneOn(t, h, paneTabFiles)
 	tt := h.tt
 
 	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("cmd") },

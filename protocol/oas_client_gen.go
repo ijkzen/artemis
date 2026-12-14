@@ -753,6 +753,16 @@ type Invoker interface {
 	//
 	// GET /api/v1/server/directories
 	ListServerDirectories(ctx context.Context, params ListServerDirectoriesParams) (*ServerDirectoryList, error)
+	// ListSessionChanges invokes listSessionChanges operation.
+	//
+	// Diffs the session directory's current files against a snapshot baseline: the latest turn's start for
+	// `scope=turn`, the session's first snapshot for `scope=session`. Read-only: it captures a fresh
+	// snapshot of the worktree but never restores or stages anything, and it appends no event. Each file
+	// carries its own added and removed counts and its own diff, clipped per file. Errors:
+	// `404 session_not_found`, `409 snapshots_disabled` when the session directory is not a Git work tree.
+	//
+	// GET /api/v1/sessions/{id}/changes
+	ListSessionChanges(ctx context.Context, params ListSessionChangesParams) (*SessionChanges, error)
 	// ListSessions invokes listSessions operation.
 	//
 	// Returns sessions, most recently active first. Errors: `400 invalid_params` for a malformed cursor.
@@ -7636,6 +7646,133 @@ func (c *Client) sendListServerDirectories(ctx context.Context, params ListServe
 
 	stage = "DecodeResponse"
 	result, err := decodeListServerDirectoriesResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListSessionChanges invokes listSessionChanges operation.
+//
+// Diffs the session directory's current files against a snapshot baseline: the latest turn's start for
+// `scope=turn`, the session's first snapshot for `scope=session`. Read-only: it captures a fresh
+// snapshot of the worktree but never restores or stages anything, and it appends no event. Each file
+// carries its own added and removed counts and its own diff, clipped per file. Errors:
+// `404 session_not_found`, `409 snapshots_disabled` when the session directory is not a Git work tree.
+//
+// GET /api/v1/sessions/{id}/changes
+func (c *Client) ListSessionChanges(ctx context.Context, params ListSessionChangesParams) (*SessionChanges, error) {
+	res, err := c.sendListSessionChanges(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListSessionChanges(ctx context.Context, params ListSessionChangesParams) (res *SessionChanges, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listSessionChanges"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/changes"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListSessionChangesOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/changes"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "scope" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "scope",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Scope.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListSessionChangesResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

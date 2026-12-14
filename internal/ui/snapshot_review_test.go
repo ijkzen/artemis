@@ -207,11 +207,8 @@ func TestSnapshotTranscriptReview(t *testing.T) {
 	settle()
 	writeSnapshot(t, dir, "transcript-review-expanded-end-light.png", tt)
 
-	// With the context panel closed the reading column passes 800 DIPs, so
-	// the query map appears at its left.
-	if err := tt.Click("Toggle context panel"); err != nil {
-		t.Fatalf("close the context panel: %v", err)
-	}
+	// The reading column passes 800 DIPs with the side pane closed — its
+	// default — so the query map appears at its left.
 	settle()
 	writeSnapshot(t, dir, "transcript-review-wide-light.png", tt)
 
@@ -334,15 +331,23 @@ func TestSnapshotReview(t *testing.T) {
 	h.tt.Frame()
 	writeSnapshot(t, dir, "shell-dark.png", h.tt)
 
-	// The closed panel swaps the header's toggle to the collapsed glyph.
-	if err := h.tt.Click("Toggle context panel"); err != nil {
-		t.Fatalf("close the context panel for the review images: %v", err)
-	}
+	// The shell's default has the side pane closed; the open state moves
+	// the toggle into the pane's own strip and narrows the reading column.
+	h.tt.SetDark(false)
 	h.tt.Frame()
-	writeSnapshot(t, dir, "shell-panel-closed-dark.png", h.tt)
-	if err := h.tt.Click("Toggle context panel"); err != nil {
-		t.Fatalf("reopen the context panel for the review images: %v", err)
+	if err := h.tt.Click("Toggle side pane"); err != nil {
+		t.Fatalf("open the side pane for the review images: %v", err)
 	}
+	h.tt.Advance(time.Second)
+	h.tt.Frame()
+	writeSnapshot(t, dir, "shell-pane-open-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	writeSnapshot(t, dir, "shell-pane-open-dark.png", h.tt)
+	if err := h.tt.Click("Toggle side pane"); err != nil {
+		t.Fatalf("close the side pane for the review images: %v", err)
+	}
+	h.tt.Advance(time.Second)
 	h.tt.Frame()
 
 	// A running turn: the transcript owns the state (Working + elapsed); the

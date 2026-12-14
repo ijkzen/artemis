@@ -167,3 +167,30 @@ func TestTerminalPercentLoadsWithinItsBand(t *testing.T) {
 		}
 	}
 }
+
+// The side pane's saved width loads only inside its band: a stray or
+// hand-edited value falls back to the reference's 45%.
+func TestPanePercentLoadsWithinItsBand(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/prefs.json"
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write the preferences: %v", err)
+		}
+	}
+	write(`{"appearance":"dark","panePercent":60}`)
+	if got := loadPrefs(path).PanePercent; got != 60 {
+		t.Errorf("the saved pane width = %v, want 60", got)
+	}
+	for _, body := range []string{
+		`{"panePercent":5}`,
+		`{"panePercent":95}`,
+		`{}`,
+	} {
+		write(body)
+		if got := loadPrefs(path).PanePercent; got != panePercentDefault {
+			t.Errorf("%s: the pane width = %v, want the default", body, got)
+		}
+	}
+}

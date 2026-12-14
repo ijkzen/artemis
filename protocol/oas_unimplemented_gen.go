@@ -758,6 +758,19 @@ func (UnimplementedHandler) ListServerDirectories(ctx context.Context, params Li
 	return r, ht.ErrNotImplemented
 }
 
+// ListSessionChanges implements listSessionChanges operation.
+//
+// Diffs the session directory's current files against a snapshot baseline: the latest turn's start for
+// `scope=turn`, the session's first snapshot for `scope=session`. Read-only: it captures a fresh
+// snapshot of the worktree but never restores or stages anything, and it appends no event. Each file
+// carries its own added and removed counts and its own diff, clipped per file. Errors:
+// `404 session_not_found`, `409 snapshots_disabled` when the session directory is not a Git work tree.
+//
+// GET /api/v1/sessions/{id}/changes
+func (UnimplementedHandler) ListSessionChanges(ctx context.Context, params ListSessionChangesParams) (r *SessionChanges, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ListSessions implements listSessions operation.
 //
 // Returns sessions, most recently active first. Errors: `400 invalid_params` for a malformed cursor.

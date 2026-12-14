@@ -1021,6 +1021,40 @@ paths:
           description: No revert is staged.
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/changes:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    get:
+      operationId: listSessionChanges
+      summary: Read the session's current file changes
+      description: |
+        Diffs the session directory's current files against a snapshot
+        baseline: the latest turn's start for `scope=turn`, the session's
+        first snapshot for `scope=session`. Read-only: it captures a fresh
+        snapshot of the worktree but never restores or stages anything, and
+        it appends no event. Each file carries its own added and removed
+        counts and its own diff, clipped per file. Errors:
+        `404 session_not_found`, `409 snapshots_disabled` when the session
+        directory is not a Git work tree.
+      parameters:
+        - name: scope
+          in: query
+          description: What the diff's baseline snapshot is.
+          schema:
+            type: string
+            enum:
+              - turn
+              - session
+            default: turn
+      responses:
+        "200":
+          description: The changed files against the baseline snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionChanges"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/sessions/{id}/sync:
     get:
       operationId: getSessionSync
@@ -3902,6 +3936,57 @@ components:
           type: integer
           format: int64
           description: Unix milliseconds.
+    SessionChangesFile:
+      type: object
+      additionalProperties: true
+      required:
+        - path
+        - status
+        - added
+        - removed
+        - binary
+        - diff
+      properties:
+        path:
+          type: string
+          description: Repository-relative path of the changed file.
+        status:
+          type: string
+          enum:
+            - added
+            - modified
+            - deleted
+        added:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Lines the change added; a binary file reports 0.
+        removed:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Lines the change removed; a binary file reports 0.
+        binary:
+          type: boolean
+          description: The change touches binary content, so no diff text exists.
+        diff:
+          type: string
+          description: |
+            The file's own unified diff, clipped at 64 KiB per file. Empty
+            for a binary file.
+    SessionChanges:
+      type: object
+      additionalProperties: true
+      required:
+        - files
+      properties:
+        baseSnapshotID:
+          $ref: "#/components/schemas/ID"
+        files:
+          type: array
+          description: The changed files, in tree order.
+          items:
+            $ref: "#/components/schemas/SessionChangesFile"
     CompactionTrigger:
       type: string
       description: What asked for a compaction.

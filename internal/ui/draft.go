@@ -79,7 +79,6 @@ func (d *Desktop) startDraft(workspace string) {
 	d.clearSheet()
 	d.clearPanel()
 	d.clearTerminals()
-	d.rightOpen = false
 	d.mu.Lock()
 	d.terminalOpen = false
 	d.mu.Unlock()
@@ -245,7 +244,7 @@ func (d *Desktop) draftBody(c *ui.Context) {
 				}
 				if clientui.QuietIcon(c, "draft-panel-toggle", msg(c, "shell.togglePanel", nil),
 					msg(c, "shell.togglePanel", nil), icons.PanelRight).Clicked() {
-					d.rightOpen = !d.rightOpen
+					d.togglePane()
 				}
 			})
 	})

@@ -66,6 +66,7 @@ const (
 	ListRemoteProviderModelsOperation OperationName = "ListRemoteProviderModels"
 	ListSavedRulesOperation           OperationName = "ListSavedRules"
 	ListServerDirectoriesOperation    OperationName = "ListServerDirectories"
+	ListSessionChangesOperation       OperationName = "ListSessionChanges"
 	ListSessionsOperation             OperationName = "ListSessions"
 	ListWorkspaceCommandsOperation    OperationName = "ListWorkspaceCommands"
 	ListWorkspaceFilesOperation       OperationName = "ListWorkspaceFiles"

@@ -24,30 +24,17 @@ func wireStagedRevertSync() string {
 	return strings.Replace(wireSessionSync(), `"questions": [],`, `"revert": `+revert+`,`, 1)
 }
 
-// wireTodoSync is the fixture session's sync read with todos.
-func wireTodoSync() string {
-	return strings.Replace(wireSessionSync(),
-		`"todos": [],`,
-		`"todos": [{"id":"todo_a","content":"reproduce the failure","status":"completed"},`+
-			`{"id":"todo_b","content":"patch the parser","status":"in-progress"},`+
-			`{"id":"todo_c","content":"add a regression test","status":"pending"}],`, 1)
-}
-
-// The Changes tab groups the staged revert's diff by file, with the
-// additions and deletions colored, and names the plan's files.
-func TestShellChangesTabGroupsTheDiff(t *testing.T) {
+// The review tab shows the staged revert: the grouped diff renders
+// read-only and names the plan's files.
+func TestShellReviewTabGroupsTheStagedDiff(t *testing.T) {
 	h := newDesktopHarnessWith(t, wireStagedRevertSync())
 	tt := h.tt
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("staged") },
-		"the staged-revert banner to show")
-	if err := tt.Click("Changes"); err != nil {
-		t.Fatalf("switch to Changes: %v", err)
-	}
+	openPaneOn(t, h, paneTabReview)
 	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("main.go") },
 		"the grouped diff to show")
-	for _, want := range []string{"lib/new.go", "package lib", "func new() {}", "+func extra() {}", "-func old() {}"} {
+	for _, want := range []string{"lib/new.go", "package lib", "func new() {}", "+func extra() {}", "-func old() {}", "A revert is staged"} {
 		if !tt.HasText(want) {
-			t.Errorf("the diff is missing %q: %q", want, tt.Texts())
+			t.Errorf("the staged view is missing %q: %q", want, tt.Texts())
 		}
 	}
 	if !tt.HasText("2 files") {
@@ -56,14 +43,10 @@ func TestShellChangesTabGroupsTheDiff(t *testing.T) {
 }
 
 // The banner commits the staged revert through the connection.
-func TestShellChangesTabCommitsTheRevert(t *testing.T) {
+func TestShellReviewTabCommitsTheRevert(t *testing.T) {
 	h := newDesktopHarnessWith(t, wireStagedRevertSync())
 	tt := h.tt
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("staged") },
-		"the staged-revert banner to show")
-	if err := tt.Click("Changes"); err != nil {
-		t.Fatalf("switch to Changes: %v", err)
-	}
+	openPaneOn(t, h, paneTabReview)
 	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("Commit revert") },
 		"the banner's actions to show")
 	if err := tt.Click("Commit revert"); err != nil {
@@ -82,14 +65,10 @@ func TestShellChangesTabCommitsTheRevert(t *testing.T) {
 }
 
 // The banner cancels the staged revert.
-func TestShellChangesTabCancelsTheRevert(t *testing.T) {
+func TestShellReviewTabCancelsTheRevert(t *testing.T) {
 	h := newDesktopHarnessWith(t, wireStagedRevertSync())
 	tt := h.tt
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("staged") },
-		"the staged-revert banner to show")
-	if err := tt.Click("Changes"); err != nil {
-		t.Fatalf("switch to Changes: %v", err)
-	}
+	openPaneOn(t, h, paneTabReview)
 	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("Cancel revert") },
 		"the banner's actions to show")
 	if err := tt.Click("Cancel revert"); err != nil {
@@ -104,22 +83,6 @@ func TestShellChangesTabCancelsTheRevert(t *testing.T) {
 			t.Fatalf("the cancel never reached the server")
 		}
 		time.Sleep(5 * time.Millisecond)
-	}
-}
-
-// The todo projection renders read-only with its statuses.
-func TestShellTodosTabRendersTheProjection(t *testing.T) {
-	h := newDesktopHarnessWith(t, wireTodoSync())
-	tt := h.tt
-	if err := tt.Click("Todos"); err != nil {
-		t.Fatalf("switch to Todos: %v", err)
-	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("reproduce the failure") },
-		"the todos to show")
-	for _, want := range []string{"patch the parser", "add a regression test", "Completed", "In progress", "Pending"} {
-		if !tt.HasText(want) {
-			t.Errorf("the todos are missing %q: %q", want, tt.Texts())
-		}
 	}
 }
 
