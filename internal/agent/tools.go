@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ijkzen/artemis/internal/pathjail"
+	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tool"
@@ -80,7 +81,7 @@ func (r *Runtime) toolDefinitionsFor(profile toolProfile, workspaceID string) []
 // fact. A failed call is fed back to the model as its tool result and never
 // fails its siblings or the turn.
 func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageID string, calls []provider.ToolCall,
-	skills tool.SkillStore, profile toolProfile) ([]toolOutput, error) {
+	skills tool.SkillStore, profile toolProfile, agentRules []permission.Rule) ([]toolOutput, error) {
 	outputs := make([]toolOutput, len(calls))
 	callIDs := make([]string, len(calls))
 	for i := range calls {
@@ -90,7 +91,7 @@ func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageI
 	var env *tool.Env
 	if r.opts.Tools != nil {
 		var err error
-		env, err = r.toolEnv(ctx, sessionID, workspaceID, skills)
+		env, err = r.toolEnv(ctx, sessionID, workspaceID, skills, agentRules)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, errInterrupted
@@ -188,7 +189,8 @@ func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageI
 }
 
 // toolEnv builds the per-session environment for one step's tool batch.
-func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, skills tool.SkillStore) (*tool.Env, error) {
+func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, skills tool.SkillStore,
+	agentRules []permission.Rule) (*tool.Env, error) {
 	session, err := r.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -212,6 +214,7 @@ func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, sk
 		SessionID:     sessionID,
 		WorkspaceID:   workspaceID,
 		AgentID:       session.AgentID,
+		AgentRules:    agentRules,
 		Subagents:     r,
 		Skills:        skills,
 		Jail:          jail,

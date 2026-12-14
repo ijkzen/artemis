@@ -613,6 +613,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			Skills:        snapshot.ToolSkills(),
 			Tools:         snapshot.Agent.Tools,
 			DenyTools:     snapshot.DenyTools,
+			AgentRules:    snapshot.Agent.Rules,
 		}, nil
 	}
 	agentOpts.TitleContext = func(ctx context.Context, sessionID, workspaceID string) (*agent.TurnContext, error) {

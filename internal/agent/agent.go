@@ -159,6 +159,10 @@ type TurnContext struct {
 	Tools []string
 	// DenyTools removes named tools; "*" removes every tool.
 	DenyTools []string
+	// AgentRules is the profile's agent-layer permission rules. They ride the
+	// tool calls' permission requests, so the plan profile's `shell * ask`
+	// gates a plan session at the gate, not only in the tool advertisement.
+	AgentRules []permission.Rule
 }
 
 // configRevision returns the revision to pin, or an empty string when no
@@ -294,14 +298,16 @@ type activeExecution struct {
 	// succeeded reports a normally closed execution so its actor can schedule
 	// background naming only after releasing the active session.
 	succeeded bool
-	// system, model, and skills are pinned at the turn boundary. Every step
-	// of the turn reuses them, so an edit applies to the next turn only.
+	// system, model, skills, and the agent permission rules are pinned at the
+	// turn boundary. Every step of the turn reuses them, so an edit applies
+	// to the next turn only.
 	system        string
 	model         string
 	contextWindow int64
 	outputLimit   int64
 	skills        tool.SkillStore
 	profile       toolProfile
+	agentRules    []permission.Rule
 }
 
 func (e *activeExecution) setReason(reason protocol.InterruptReason) {

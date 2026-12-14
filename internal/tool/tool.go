@@ -144,6 +144,10 @@ type Env struct {
 	// AgentID is the running agent profile, exported as ARTEMIS_AGENT. Empty
 	// means the built-in build profile until profiles land.
 	AgentID string
+	// AgentRules is the profile's agent-layer permission rules, which ride the
+	// permission request so the plan profile's `shell * ask` gates a plan
+	// session. Nil keeps the server-wide configuration's agent layer alone.
+	AgentRules []permission.Rule
 }
 
 // Attachment reference owners.
@@ -437,6 +441,7 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 			Message:     plan.Message,
 			Metadata:    stage.Metadata,
 			IncludeAll:  stage.IncludeAll,
+			AgentRules:  env.AgentRules,
 		}); err != nil {
 			return nil, authorizationFailure(err)
 		}

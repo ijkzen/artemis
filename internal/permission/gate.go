@@ -99,6 +99,10 @@ type Request struct {
 	// IncludeAll reports every check in the request, not only the asking ones.
 	// OpenCode's shell permission request carries all parsed commands.
 	IncludeAll bool
+	// AgentRules is the session profile's agent-layer rules, applied after the
+	// project layer for this request alone. The plan profile's `shell * ask`
+	// rides here; nil keeps the server-wide configuration's agent layer.
+	AgentRules []Rule
 }
 
 // SavedRule is a durable allow rule loaded from storage.
@@ -246,6 +250,10 @@ func (g *Gate) decide(ctx context.Context, req Request) ([]ask, error) {
 
 	var touched []string
 	var asks []ask
+	// The session profile's agent rules ride the request; with them the
+	// checks evaluate over one extra layer, so plan's `shell * ask` gates a
+	// plan session even though the server-wide configuration allows shell.
+	eval := g.eval.WithAgentRules(req.AgentRules)
 	for _, check := range req.Checks {
 		if g.eval.PolicyDenies(check.Action, check.Resource, check.FoldCase) {
 			g.log.Info("security event",
@@ -260,7 +268,7 @@ func (g *Gate) decide(ctx context.Context, req Request) ([]ask, error) {
 			return nil, ErrPolicyDenied
 		}
 
-		evaluation := g.eval.EvaluateCheck(check)
+		evaluation := eval.EvaluateCheck(check)
 		effect, reason := evaluation.Effect, evaluation.Reason
 
 		if effect == Deny {

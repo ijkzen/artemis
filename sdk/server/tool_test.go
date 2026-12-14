@@ -582,3 +582,60 @@ func TestInterruptCancelsAPendingAskAndFailsTheTool(t *testing.T) {
 		t.Errorf("pending after interrupt = %+v, %v; want none", pending, err)
 	}
 }
+
+// A plan session asks before every shell call: the profile's `shell * ask`
+// rides the tool call's permission request, so the gate asks where the
+// server-wide configuration would have allowed the command.
+func TestPlanAgentAsksForEveryShellCall(t *testing.T) {
+	t.Parallel()
+
+	model := fake.New(
+		shellStep("call_plan_shell", "git status"),
+		fake.Step{Deltas: []string{"Understood; the plan needs no commands."}},
+	)
+	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: model})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	workspace, err := client.CreateWorkspace(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := client.API().UpdateSession(ctx, &protocol.UpdateSessionRequest{
+		Agent: protocol.NewOptString("plan"),
+	}, protocol.UpdateSessionParams{ID: session.ID}); err != nil {
+		t.Fatalf("select the plan agent: %v", err)
+	}
+	events := followSession(ctx, t, client, session.ID)
+
+	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "check the repository status"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	asked := decodeEvent(t, waitEvent(t, events, protocol.EventPermissionAsked)).(*protocol.PermissionAskedData)
+	if asked.Request.Tool != "shell" {
+		t.Errorf("the ask is for %q, want shell", asked.Request.Tool)
+	}
+	if asked.Request.Reason != string(permission.ReasonRule) {
+		t.Errorf("reason = %q, want rule", asked.Request.Reason)
+	}
+	if asked.Request.Required {
+		t.Error("the plan ask is unexpectedly required")
+	}
+
+	if _, err := client.ReplyPermission(ctx, session.ID, protocol.ID(asked.Request.ID),
+		sdk.PermissionReply{Decision: protocol.PermissionDecisionReject,
+			Message: "no commands while planning"}); err != nil {
+		t.Fatalf("ReplyPermission: %v", err)
+	}
+
+	waitSessionIdle(t, client, session.ID)
+	failure := toolFailedOf(t, readLog(t, ctx, client, session.ID, 0), "shell")
+	if !strings.Contains(failure.Error.Message, "no commands while planning") {
+		t.Errorf("the rejected shell did not carry the feedback: %+v", failure)
+	}
+}

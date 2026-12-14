@@ -205,6 +205,55 @@ func TestAuthorizeAllowRunsWithoutAsk(t *testing.T) {
 	}
 }
 
+// The session profile's agent rules ride the request: without them the base
+// layer's `* allow` answers a shell call, with them plan's `shell * ask`
+// asks, and an agent deny refuses the call outright.
+func TestAgentRulesRideTheRequest(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, permission.Config{})
+	request := func(rules []permission.Rule) permission.Request {
+		return permission.Request{
+			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "shell",
+			Checks:     []permission.Check{{Action: permission.ActionShell, Resource: "git status"}},
+			AgentRules: rules,
+		}
+	}
+	planRules := []permission.Rule{{
+		Action: permission.ActionShell, Resource: "*", Effect: permission.Ask, Layer: permission.LayerAgent,
+	}}
+
+	// Without the profile's rules the base allow answers.
+	if err := h.gate.Authorize(context.Background(), request(nil)); err != nil {
+		t.Fatalf("Authorize without agent rules: %v", err)
+	}
+
+	// With them the call blocks on an ask until a reply lands.
+	done := make(chan error, 1)
+	go func() {
+		done <- h.gate.Authorize(context.Background(), request(planRules))
+	}()
+	pending := h.waitPending(t, "ses_1", 1)
+	if pending[0].Reason != string(permission.ReasonRule) {
+		t.Errorf("the ask's reason is %q, want rule", pending[0].Reason)
+	}
+	if _, err := h.gate.Reply(context.Background(), "ses_1", pending[0].ID,
+		permission.DecisionOnce, "", permission.LocalActor); err != nil {
+		t.Fatalf("Reply: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Authorize after reply: %v", err)
+	}
+
+	// An agent deny refuses the call without an ask.
+	deny := []permission.Rule{{
+		Action: permission.ActionShell, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent,
+	}}
+	if err := h.gate.Authorize(context.Background(), request(deny)); err == nil {
+		t.Fatalf("an agent deny authorized the call")
+	}
+}
+
 func TestAskOnceAndSecondReplyLoses(t *testing.T) {
 	t.Parallel()
 

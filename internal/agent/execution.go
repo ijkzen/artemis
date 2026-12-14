@@ -186,6 +186,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 			execution.outputLimit = turnContext.OutputLimit
 			execution.skills = turnContext.Skills
 			execution.profile = toolProfile{allow: turnContext.Tools, deny: turnContext.DenyTools}
+			execution.agentRules = turnContext.AgentRules
 			model = turnContext.Model
 		}
 		// The delivery records the exact selection pinned for this turn, so a
@@ -333,7 +334,7 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 		// terminal. A failed call is fed back as its tool result; it never
 		// fails its siblings or the turn.
 		if _, err := r.runTools(ctx, sessionID, workspaceID, step.messageID, step.calls,
-			execution.skills, execution.profile); err != nil {
+			execution.skills, execution.profile, execution.agentRules); err != nil {
 			r.endStep(ctx, sessionID, execution)
 			return err
 		}

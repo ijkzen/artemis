@@ -124,6 +124,21 @@ func (e *Evaluator) EvaluateCheck(check Check) Evaluation {
 	return e.evaluateLayers(e.layers[1:], action, candidates, foldCase, out)
 }
 
+// WithAgentRules returns an evaluator with the given rules appended as one
+// more agent layer, after the configured one. The session's profile rules
+// ride the request, not the server-wide configuration, so the gate builds
+// this per request; the shared base layers and policies are read-only and
+// safe to share. Empty rules return the receiver unchanged.
+func (e *Evaluator) WithAgentRules(rules []Rule) *Evaluator {
+	if len(rules) == 0 {
+		return e
+	}
+	layers := make([][]Rule, len(e.layers)+1)
+	copy(layers, e.layers)
+	layers[len(e.layers)] = rules
+	return &Evaluator{layers: layers, policies: e.policies}
+}
+
 // evaluateLayers runs the last-match-wins pass over layers starting from out.
 func (e *Evaluator) evaluateLayers(layers [][]Rule, action string, candidates []string, foldCase bool, out Evaluation) Evaluation {
 	for _, layer := range layers {
