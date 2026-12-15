@@ -202,6 +202,13 @@ const (
 	ToolGroupMaxHeight float32 = 480
 	// ToolDetailRadius is the expanded detail card's corner (rounded-xl).
 	ToolDetailRadius float32 = 12
+
+	// ScrollbarLane is the gutter a scroll container's content keeps clear
+	// on its right for MyGo's overlay scrollbar: the track is 12 wide
+	// (6-DIP thumb with 3 on each side), and the bar shows whenever the
+	// pointer rests over the scroll, so content laid to the box edge sits
+	// under the thumb.
+	ScrollbarLane float32 = Space12
 )
 
 // Side pane metrics, measured from ZCode's AnimatedSidePanePanel,

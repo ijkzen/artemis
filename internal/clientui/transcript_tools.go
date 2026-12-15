@@ -336,7 +336,10 @@ func transcriptQuestionCard(c *ui.Context, card *ToolCard) {
 }
 
 // transcriptCodeCard is a monochrome, copyable code block inside a tool
-// detail: the command or the fallback input.
+// detail: the command or the fallback input. The reference wraps the
+// command instead of scrolling it sideways (ExecuteCommand's
+// whitespace-pre-wrap), so the body is a vertically bounded scroll whose
+// lines wrap at the card's own width.
 func transcriptCodeCard(c *ui.Context, text string, command bool) {
 	if strings.TrimSpace(text) == "" {
 		return
@@ -354,7 +357,7 @@ func transcriptCodeCard(c *ui.Context, text string, command bool) {
 				c.WriteClipboard(text)
 			}
 		})
-		ui.ScrollBoth(c).MaxHeight(ToolDetailMaxHeight).Children(func() {
+		ui.Scroll(c).MaxHeight(ToolDetailMaxHeight).Padding(0, ScrollbarLane, 0, 0).Children(func() {
 			ui.Text(c, text).Font("monospace").FontSize(12).LineHeight(1.5).
 				TextColor(t.Text).Selectable()
 		})
@@ -362,6 +365,9 @@ func transcriptCodeCard(c *ui.Context, text string, command bool) {
 }
 
 // transcriptOutputCard is a tool result: bounded, scrollable, monospace.
+// The card chrome sits on a plain column and the body is a vertical scroll
+// (the reference's ExecuteOutput keeps the viewport width-bounded and
+// wraps), so long lines wrap inside the card instead of painting past it.
 func transcriptOutputCard(c *ui.Context, text string, running bool) {
 	if strings.TrimSpace(text) == "" {
 		if !running {
@@ -380,10 +386,12 @@ func transcriptOutputCard(c *ui.Context, text string, running bool) {
 				c.WriteClipboard(text)
 			}
 		})
-		ui.ScrollBoth(c).MaxHeight(ToolDetailMaxHeight).FillWidth().Padding(Space12, Space16).
+		ui.Column(c).FillWidth().Padding(Space12, Space16).
 			Background(t.Surface).BorderWidth(1).BorderColor(t.Border).Radius(8).Children(func() {
-			ui.Text(c, text).Font("monospace").FontSize(12).LineHeight(1.5).
-				TextColor(t.Text).Selectable()
+			ui.Scroll(c).MaxHeight(ToolDetailMaxHeight).Padding(0, ScrollbarLane, 0, 0).Children(func() {
+				ui.Text(c, text).Font("monospace").FontSize(12).LineHeight(1.5).
+					TextColor(t.Text).Selectable()
+			})
 		})
 	})
 }
@@ -404,7 +412,8 @@ func transcriptDiffCard(c *ui.Context, before, after string) {
 				c.WriteClipboard(diffText(lines))
 			}
 		})
-		ui.ScrollBoth(c).MaxHeight(ToolDetailMaxHeight).FillWidth().Padding(Space8, 0).
+		ui.ScrollBoth(c).MaxHeight(ToolDetailMaxHeight).FillWidth().
+			Padding(Space8, ScrollbarLane, Space8, 0).
 			Background(t.Surface).BorderWidth(1).BorderColor(t.Border).Radius(8).Children(func() {
 			ui.Column(c).Gap(0).Children(func() {
 				for _, line := range lines {

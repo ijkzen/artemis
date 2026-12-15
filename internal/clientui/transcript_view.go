@@ -478,10 +478,18 @@ func transcriptWorkGroup(c *ui.Context, turn *TranscriptTurn, group TranscriptWo
 		ui.Text(c, stats).FontSize(14 * textScale(c)).TextColor(hint).SingleLine().Shrink(1)
 	}, func() {
 		// The reference's group content starts 8 DIPs below its summary
-		// row and indents the rows behind one rail.
+		// row and indents the rows behind one rail. The scroll body keeps
+		// the scrollbar's lane clear on the right (MyGo's overlay bars sit
+		// 9 DIPs in from the box edge, 12 wide): without it the thumb
+		// covers the cards' right edge and the copy buttons.
 		ui.Column(c).FillWidth().Padding(Space8, 0, 0, 0).Children(func() {
-			ui.Scroll(c).MaxHeight(ToolGroupMaxHeight).Children(func() {
-				ui.Column(c).FillWidth().AlignItems(ui.Stretch).Gap(Space8).Margin(0, 0, 0, ReasoningIndent).
+			ui.Scroll(c).MaxHeight(ToolGroupMaxHeight).Padding(0, ScrollbarLane, 0, 0).Children(func() {
+				// No FillWidth here: MyGo's FillWidth takes the parent's full
+				// width and the left Margin then translates the box without
+				// shrinking it (FillWidth+Margin = +8 past the parent), while
+				// the flex cross-stretch sizes an auto-width column to the
+				// parent minus its margins.
+				ui.Column(c).AlignItems(ui.Stretch).Gap(Space8).Margin(0, 0, 0, ReasoningIndent).
 					Padding(0, 0, 0, Space16).BorderWidth(0, 0, 0, 1).BorderColor(t.Border).
 					Children(func() {
 						for _, row := range group.Rows {
@@ -605,7 +613,10 @@ func transcriptReasoningRow(c *ui.Context, row TranscriptRow, o TranscriptOption
 			}
 		}
 	}, func() {
-		ui.Column(c).FillWidth().AlignItems(ui.Stretch).Margin(0, 0, 0, ReasoningIndent).Padding(Space12, 0, 0, ReasoningRule).
+		// Auto width, not FillWidth: a FillWidth column translates under
+		// its left Margin without shrinking (8 DIPs past the parent), while
+		// the stretched column takes the parent's width minus the margin.
+		ui.Column(c).AlignItems(ui.Stretch).Margin(0, 0, 0, ReasoningIndent).Padding(Space12, 0, 0, ReasoningRule).
 			BorderWidth(0, 0, 0, 1).BorderColor(t.Border).Children(func() {
 			body := ui.Scroll(c).MaxHeight(ReasoningMaxHeight)
 			if state := o.scroll("reason-scroll:" + row.ID); state != nil {

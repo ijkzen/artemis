@@ -245,9 +245,13 @@ func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, 
 						clientui.TranscriptNoticeView(c, entry.Notice, opts)
 					}
 				})
-				// The inset rides the rail's appearance as the reference's
-				// --conversation-inset transition does.
-				list.Grow(1).Padding(0, list.Animate("rail-inset", inset, 150*time.Millisecond)).
+				// The inset follows the rail's appearance as the reference's
+				// --conversation-inset does, but MOT-01 keeps motion on
+				// opacity and transform: an animated padding relayouts the
+				// whole list every frame, and the cached row layouts then
+				// disagree about the column's width — the overflow the
+				// expanded tool cards showed. The inset lands in one frame.
+				list.Grow(1).Padding(0, inset).
 					Children(func() {
 						if len(tr.entries) == 0 {
 							clientui.TranscriptEmptyView(c)
