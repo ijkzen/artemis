@@ -9,6 +9,9 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
+// DebugJumpDriveCount counts the drive block's runs. Temporary.
+var DebugJumpDriveCount = 0
+
 // maxTranscriptRows bounds the transcript's loaded window. Past the bound
 // no earlier page is offered: the loaded history stays bounded even when a
 // session is paged through for a long time.
@@ -49,12 +52,21 @@ type transcript struct {
 
 	// copied reports a row's transient copy confirmation.
 	copied func(string) bool
+
+	// railScroll is the query map rail's own scroll place: the rail keeps
+	// the active mark in view within its capped height.
+	railScroll ui.ScrollState
+	// inset is the message column's horizontal padding this frame: 16, or
+	// the reference's rail-driven 48 while the query map shows. The
+	// composer shares it, as the reference's --conversation-inset does.
+	inset float32
 }
 
 // newTranscript returns a transcript pinned to the bottom.
 func newTranscript() *transcript {
 	tr := &transcript{}
 	tr.list = ui.ListState{FollowEnd: true, FollowAnimation: &ui.Smooth}
+	tr.inset = clientui.TranscriptInset
 	return tr
 }
 
@@ -76,6 +88,7 @@ func (tr *transcript) Reset() {
 	tr.open = nil
 	tr.scroll = nil
 	tr.running = nil
+	tr.inset = clientui.TranscriptInset
 	tr.recompose()
 }
 
@@ -180,18 +193,32 @@ func containsEntry(ids []string, id string) (int, bool) {
 }
 
 // view builds the transcript into c at the content column's measured width.
-// The wide layout caps the reading column at the reference's 1152 and adds
-// the query map once the column can hold it.
+// The wide layout caps the reading column at the reference's 1152, floats
+// the query map over the root's left edge once two turns are held, and
+// widens the message column's inset to the reference's rail-driven 48 so
+// the rail's hit zone never covers the text.
 func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, string, string), openAttachment func(string, clientui.TranscriptAttachment)) {
 	wide := width >= clientui.TranscriptWideMin
-	inset := clientui.TranscriptInset
 	if wide {
-		inset = clientui.TranscriptWideInset
+		// The complete query directory, as the reference's loadAllOlder
+		// hydrates once the rail can show: a jump then reaches any turn the
+		// client holds, not just the loaded pages.
+		tr.hydrateDirectory()
 	}
 	turns := transcriptTurns(tr.entries)
 	rail := wide && len(turns) >= 2
+	inset := clientui.TranscriptInset
+	if rail {
+		// The reference widens --conversation-inset to 48 while the query
+		// map shows (ConversationTimeline's min-[800px] rule), and the
+		// composer shares it below.
+		inset = clientui.TranscriptRailInset
+	}
+	tr.inset = inset
 	opts := tr.options(c, copy, openAttachment)
-	ui.Column(c).Grow(1).Fill().Children(func() {
+	root := ui.Column(c).Grow(1).Fill()
+	rootH := root.Bounds().H
+	root.Children(func() {
 		if tr.more && tr.earlier != nil {
 			ui.Row(c).Justify(ui.Center).Padding(clientui.Space4, clientui.Space8).Children(func() {
 				if ui.Button(c, msg(c, "transcript.loadEarlier", nil)).Clicked() {
@@ -199,29 +226,33 @@ func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, 
 				}
 			})
 		}
+		if rail {
+			active := tr.activeTurn(turns)
+			clientui.TranscriptNavigator(c, turns, active, rootH, &tr.railScroll, func(index int) {
+				tr.jumpToTurn(index)
+			}, opts)
+		}
 		content := ui.Row(c).Grow(1).FillWidth().MaxWidth(clientui.TranscriptMaxWidth).
 			AlignSelf(ui.Center)
 		content.Children(func() {
-			if rail {
-				active := tr.activeTurn(turns)
-				clientui.TranscriptNavigator(c, turns, active, func(index int) {
-					tr.jumpToTurn(index)
-				}, opts)
-			}
 			ui.Column(c).Grow(1).FillHeight().Children(func() {
 				tr.list.Key = func(i int) any { return tr.entries[i].ID }
-				ui.List(c, &tr.list, len(tr.entries), func(i int) {
+				list := ui.List(c.Key("transcript-list"), &tr.list, len(tr.entries), func(i int) {
 					entry := tr.entries[i]
 					if entry.Turn != nil {
 						clientui.TranscriptTurnView(c, entry.Turn, opts)
 					} else if entry.Notice != nil {
 						clientui.TranscriptNoticeView(c, entry.Notice, opts)
 					}
-				}).Grow(1).Padding(0, inset).Children(func() {
-					if len(tr.entries) == 0 {
-						clientui.TranscriptEmptyView(c)
-					}
 				})
+				// The inset rides the rail's appearance as the reference's
+				// --conversation-inset transition does.
+				list.Grow(1).Padding(0, list.Animate("rail-inset", inset, 150*time.Millisecond)).
+					Children(func() {
+						if len(tr.entries) == 0 {
+							clientui.TranscriptEmptyView(c)
+						}
+					})
 				if !tr.list.AtEnd() {
 					// The reference floats its scroll-to-latest control over
 					// the transcript's bottom edge. It is an opaque input
@@ -284,10 +315,14 @@ func (tr *transcript) options(c *ui.Context, copy func(*ui.Context, string, stri
 }
 
 // transcriptTurns lists the entries' turns for the query map.
+// transcriptTurns lists the turns the query map marks: the user's queries.
+// A turn that opens the session without a prompt (a subagent result or a
+// background notice) is no query; the reference's directory only marks
+// realUser rows.
 func transcriptTurns(entries []clientui.TranscriptEntry) []*clientui.TranscriptTurn {
 	turns := make([]*clientui.TranscriptTurn, 0, len(entries))
 	for _, entry := range entries {
-		if entry.Turn != nil {
+		if entry.Turn != nil && entry.Turn.User != nil {
 			turns = append(turns, entry.Turn)
 		}
 	}
@@ -295,27 +330,56 @@ func transcriptTurns(entries []clientui.TranscriptEntry) []*clientui.TranscriptT
 }
 
 // activeTurn finds the turn the viewport starts on, for the query map's
-// selected mark.
+// selected mark: the query the first visible entry belongs to.
 func (tr *transcript) activeTurn(turns []*clientui.TranscriptTurn) int {
 	first, _ := tr.list.Visible()
 	if first < 0 || first >= len(tr.entries) {
 		return -1
 	}
-	// Walk back to the turn that owns the first visible entry.
+	// Walk back to the query that owns the first visible entry, counting
+	// the same turns the rail marks.
 	active := -1
 	for i := 0; i <= first && i < len(tr.entries); i++ {
-		if tr.entries[i].Turn != nil {
+		if entry := tr.entries[i]; entry.Turn != nil && entry.Turn.User != nil {
 			active++
 		}
 	}
 	return active
 }
 
-// jumpToTurn scrolls the list to the index'th turn.
+// hydrateDirectory merges every page the projection holds in front of the
+// loaded window, as the reference's loadAllOlder does once the query map
+// can show: the rail's directory then covers the whole history the client
+// holds, and a jump reaches any turn. The pages are slices of the
+// projection the shell already laid out, so this aliases memory the frame
+// already holds; maxTranscriptRows keeps bounding the manual pager.
+func (tr *transcript) hydrateDirectory() {
+	if !tr.more || tr.earlier == nil {
+		return
+	}
+	for tr.more {
+		older, more := tr.earlier()
+		if len(older) == 0 {
+			tr.more = false
+			break
+		}
+		tr.loaded = append(older, tr.loaded...)
+		tr.more = more
+	}
+	tr.recompose()
+}
+
+// jumpToTurn scrolls the list to the index'th turn, its top at the
+// viewport's. The reference glides to a query the timeline already shows
+// and mounts an unmounted one straight there; MyGo's List has no smooth
+// scroll of its own (its ListState scrolls by rows at once, an element's
+// reveal glide does not move a List, and a tracked scroll write during
+// the build is reset), so both land the closest way it does scroll:
+// straight there.
 func (tr *transcript) jumpToTurn(index int) {
 	turns := 0
 	for i, entry := range tr.entries {
-		if entry.Turn == nil {
+		if entry.Turn == nil || entry.Turn.User == nil {
 			continue
 		}
 		if turns == index {

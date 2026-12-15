@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -484,8 +485,9 @@ func (co *composer) slashSkillsLoading() bool {
 // view builds the composer into c: the draft page's project chip, the slash
 // menu and attachment chips, the editor, and the action row. The draft page
 // supplies the centered column and its page padding; a session keeps the
-// shell's own padding.
-func (co *composer) view(c *ui.Context) {
+// shell's own padding, widened to the query map's inset while the rail
+// shows, as the reference's --conversation-inset keeps the two aligned.
+func (co *composer) view(c *ui.Context, inset float32) {
 	t := c.Theme()
 	projectID, projectName, draftPage := co.draftProject()
 	// The comma rewrite above can fill the notice too — the toast goes out
@@ -522,7 +524,9 @@ func (co *composer) view(c *ui.Context) {
 	}
 	outer := ui.Column(c)
 	if !draftPage {
-		outer.Padding(12, 16)
+		// The session page's inset tracks the transcript's rail-driven
+		// value, animated as the reference's --conversation-inset is.
+		outer.Padding(12, outer.Animate("composer-inset", inset, 150*time.Millisecond))
 	}
 	outer.Children(func() {
 		// The draft's context chip needs a card of its own; a session's

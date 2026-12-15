@@ -213,9 +213,34 @@ func TestSnapshotTranscriptReview(t *testing.T) {
 	settle()
 	writeSnapshot(t, dir, "transcript-review-wide-light.png", tt)
 
+	// The query map's hover states: the mark under the pointer raises the
+	// mountain and its preview card opens to the right.
+	mark, ok := tt.Find("Jump to query 2")
+	if !ok {
+		t.Fatal("find the second mark: missing")
+	}
+	tt.Move(mark.X+mark.W/2, mark.Y+mark.H/2)
+	for range 15 {
+		tt.Advance(20 * time.Millisecond)
+		tt.Frame()
+	}
+	writeSnapshot(t, dir, "transcript-review-rail-hover-light.png", tt)
+
 	tt.SetDark(true)
 	settle()
 	writeSnapshot(t, dir, "transcript-review-expanded-dark.png", tt)
+
+	// The same hover state in the dark theme.
+	mark, ok = tt.Find("Jump to query 2")
+	if !ok {
+		t.Fatal("find the second mark in the dark theme: missing")
+	}
+	tt.Move(mark.X+mark.W/2, mark.Y+mark.H/2)
+	for range 15 {
+		tt.Advance(20 * time.Millisecond)
+		tt.Frame()
+	}
+	writeSnapshot(t, dir, "transcript-review-rail-hover-dark.png", tt)
 }
 
 // wireTranscriptReview is a finished two-turn session with reasoning, tool

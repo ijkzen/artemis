@@ -1635,7 +1635,7 @@ func (d *Desktop) composerView(c *ui.Context) {
 	c.OnWindowShortcut(ui.Ctrl, ui.KeyM, d.composer.openModelPicker)
 	c.OnWindowShortcut(ui.Cmd, ui.KeyT, d.composer.cycleEffort)
 	c.OnWindowShortcut(ui.Ctrl, ui.KeyT, d.composer.cycleEffort)
-	d.composer.view(c)
+	d.composer.view(c, d.transcript.inset)
 }
 
 // selectServer makes a footer menu choice the active server.

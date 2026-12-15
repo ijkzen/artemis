@@ -95,7 +95,15 @@ func newDesktopHarnessWith(t *testing.T, syncBody string) *desktopHarness {
 	return newDesktopHarnessFull(t, syncBody, "", "")
 }
 
-func newDesktopHarnessFull(t *testing.T, syncBody, permissions, summaries string) *desktopHarness {
+// newDesktopHarnessAt builds the standard session harness with the window
+// starting at w×h, for tests that must run below the wide breakpoint from
+// the first frame on: the query map's hydration reads the width the first
+// build measures.
+func newDesktopHarnessAt(t *testing.T, syncBody string, w, h int) *desktopHarness {
+	return newDesktopHarnessFull(t, syncBody, "", "", w, h)
+}
+
+func newDesktopHarnessFull(t *testing.T, syncBody, permissions, summaries string, size ...int) *desktopHarness {
 	t.Helper()
 	fake := newWireServer()
 	fake.setSync(wireSession, syncBody)
@@ -136,7 +144,11 @@ func newDesktopHarnessFull(t *testing.T, syncBody, permissions, summaries string
 	awaitLive(t, server)
 	d.selectServer("wire")
 	d.selectSession(wireSession)
-	h.tt = ui.NewTester(d.view, 1280, 820)
+	tw, th := 1280, 820
+	if len(size) == 2 {
+		tw, th = size[0], size[1]
+	}
+	h.tt = ui.NewTester(d.view, tw, th)
 	t.Cleanup(func() {
 		d.mu.Lock()
 		d.quitting = true // skip the confirmation path in cleanup
@@ -1150,9 +1162,11 @@ func TestShellSidebarSessionPagination(t *testing.T) {
 // The transcript pages the session's earlier history in the product shell:
 // a projection with more turns than one page opens on the newest page, the
 // load-earlier button pages the rest of what the projection carries, and
-// the button goes away once the history is spent.
+// the button goes away once the history is spent. Below the wide
+// breakpoint the query map is absent, so the manual pager stays: the
+// reference's directory hydration only fires from the wide layout on.
 func TestShellTranscriptPagesEarlierHistory(t *testing.T) {
-	h := newDesktopHarnessWith(t, wireManyMessagesSync(45))
+	h := newDesktopHarnessAt(t, wireManyMessagesSync(45), 700, 900)
 	tt := h.tt
 
 	// The live window opens on the newest page: the newest turn shows, the
@@ -1202,6 +1216,39 @@ func TestShellTranscriptPagesEarlierHistory(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("older reply 000") {
 		t.Errorf("the loaded page's oldest turn is not rendered: %q", tt.Texts())
+	}
+}
+
+// At the wide layout the query map hydrates the whole held history, as the
+// reference's loadAllOlder does once the rail can show: every entry the
+// projection holds composes without a click, the manual pager retires, and
+// a jump reaches the oldest turn.
+func TestShellTranscriptHydratesTheQueryDirectory(t *testing.T) {
+	h := newDesktopHarnessWith(t, wireManyMessagesSync(45))
+	tt := h.tt
+	tt.SetSize(1280, 900)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if got := len(h.d.transcript.entries); got == 45 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the query directory never hydrated: %d entries", len(h.d.transcript.entries))
+		}
+	}
+	if err := tt.Click("Load earlier messages"); err == nil {
+		t.Errorf("the load-earlier button stayed after the rail hydrated the directory")
+	}
+
+	// The rail's jump reaches the oldest turn without any manual paging.
+	h.d.transcript.jumpToTurn(0)
+	tt.Frame()
+	if h.d.transcript.entries[0].ID != "msg_wire_u000" {
+		t.Fatalf("the directory's oldest turn did not land first: %q", h.d.transcript.entries[0].ID)
+	}
+	if !tt.HasText("older reply 000") {
+		t.Errorf("the jumped-to oldest turn is not rendered: %q", tt.Texts())
 	}
 }
 

@@ -2,6 +2,7 @@ package clientui
 
 import (
 	"runtime"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -16,6 +17,9 @@ func init() {
 	applyZCodePalette(light)
 	light.Focus = ui.RGBA(0x0d, 0x0d, 0x0d, 0.45)
 	light.Selection = ui.RGBA(0x0d, 0x0d, 0x0d, 0.15)
+	// The query map's hover card opens after the reference's 120ms rest
+	// (HoverCard openDelay); MyGo derives the 80ms warm window from it.
+	light.TooltipDelay = 120 * time.Millisecond
 	if runtime.GOOS == "darwin" {
 		light.Font = "SF Pro Text"
 	}
@@ -25,6 +29,7 @@ func init() {
 	applyZCodePalette(dark)
 	dark.Focus = ui.RGBA(0xff, 0xff, 0xff, 0.45)
 	dark.Selection = ui.RGBA(0xff, 0xff, 0xff, 0.18)
+	dark.TooltipDelay = 120 * time.Millisecond
 	if runtime.GOOS == "darwin" {
 		dark.Font = "SF Pro Text"
 	}

@@ -87,7 +87,7 @@ func newComposerHarness() *composerHarness {
 
 func (h *composerHarness) tester(t *testing.T) *ui.Tester {
 	t.Helper()
-	return ui.NewTester(func(c *ui.Context) { h.c.view(c) }, 760, 440)
+	return ui.NewTester(func(c *ui.Context) { h.c.view(c, 16) }, 760, 440)
 }
 
 // Enter on an idle session queues the prompt; Send and Enter agree.

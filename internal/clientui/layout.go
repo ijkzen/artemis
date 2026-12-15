@@ -1,6 +1,10 @@
 package clientui
 
-import "github.com/egoist/mygo/ui"
+import (
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // The layout scale and the measured settings metrics. A page composes these
 // names instead of writing numbers, so its spacing cannot drift from
@@ -109,14 +113,67 @@ const (
 	// TranscriptWorkGap separates folded work items: ZCode's gap-1 (4) plus
 	// its 12-DIP inter-item padding, which a gap-1-only reading missed.
 	TranscriptWorkGap float32 = Space16
-	// TranscriptRailWidth is the query map's column (ZCode w-12).
-	TranscriptRailWidth float32 = Space48
-	// TranscriptRailItemHeight is one query mark's hit row (ZCode h-2.5).
-	TranscriptRailItemHeight float32 = 10
-	// TranscriptRailBarHeight is the mark itself (ZCode h-0.5).
+	// TranscriptRailLeft is the query map's left inset over the transcript's
+	// root (ZCode left-3), and TranscriptRailWidth the rail's own column
+	// (ZCode w-6). The reference floats the rail over the timeline's left
+	// edge instead of reserving a column for it, so the reading column keeps
+	// the reference's own inset.
+	TranscriptRailLeft  float32 = Space12
+	TranscriptRailWidth float32 = Space24
+	// TranscriptRailMargin is the room the query map keeps at the
+	// transcript root's top and bottom (ZCode max-h calc(100%-6rem), 48 each
+	// way), TranscriptRailPadding the rail's own py-1, and
+	// TranscriptRailPitch one mark's row slot (ZCode h-2.5, also the rail's
+	// virtual estimateSize 10).
+	TranscriptRailMargin  float32 = Space48
+	TranscriptRailPadding float32 = Space4
+	TranscriptRailPitch   float32 = 10
+	// TranscriptRailBarHeight is the mark itself (ZCode h-0.5), and the
+	// bar widths are the hover mountain: the idle line (ZCode w-2) grows
+	// from its left edge to the mid, near and peak widths — the reference's
+	// scaleX 1.25, 1.7 and 2.6 times the view's 1.5, clamped to 3, on the
+	// 8px idle base (resolveConversationTurnNavigatorBarVisualState and the
+	// ×1.5 in ConversationTurnNavigatorItemView).
 	TranscriptRailBarHeight float32 = 2
-	// TranscriptRailBarWidth is the mark's width (ZCode w-6).
-	TranscriptRailBarWidth float32 = Space24
+	TranscriptRailBarIdle   float32 = 8
+	TranscriptRailBarMid    float32 = 15
+	TranscriptRailBarNear   float32 = 20.4
+	TranscriptRailBarPeak   float32 = 24
+	// TranscriptRailOpacityIdle, Mid, Near and Active are the mark
+	// opacities by the same states: the idle 0.58, the mid neighbor 0.72 —
+	// also the floor a running turn's newest mark keeps (max(opacity, 0.72))
+	// — the near one 0.86, and the scroll-tracked active bar 0.9, which
+	// shows in the foreground color rather than the subtlest one.
+	TranscriptRailOpacityIdle   float32 = 0.58
+	TranscriptRailOpacityMid    float32 = 0.72
+	TranscriptRailOpacityNear   float32 = 0.86
+	TranscriptRailOpacityActive float32 = 0.9
+	// TranscriptRailInset is the message column's horizontal padding while
+	// the query map shows: the reference widens --conversation-inset from
+	// 16 to 48 (ConversationTimeline's min-[800px] rule) so the rail's hit
+	// zone at 12..36 never covers the text, and the composer shares it.
+	TranscriptRailInset float32 = Space48
+	// TranscriptRailBarDuration is the hover mountain's transition (ZCode
+	// duration-150 ease-out), TranscriptRailEnterDuration one mark's
+	// entrance (zcode-turn-navigator-enter, 180ms ease-out), and
+	// TranscriptRailShellDuration the rail's own entrance (the nav's
+	// transition, 150ms ease-out).
+	TranscriptRailBarDuration   = 150 * time.Millisecond
+	TranscriptRailEnterDuration = 180 * time.Millisecond
+	TranscriptRailShellDuration = 150 * time.Millisecond
+	// TranscriptHoverCard measures the mark's hover preview card (ZCode
+	// HoverCardContent over the shadcn base): w-80 at p-3 with space-y-2,
+	// the base's rounded-lg, 8 right of the mark (side right, sideOffset 8).
+	TranscriptHoverCardWidth   float32 = 320
+	TranscriptHoverCardPadding float32 = Space12
+	TranscriptHoverCardGap     float32 = Space8
+	TranscriptHoverCardRadius  float32 = 8
+	TranscriptHoverCardOffset  float32 = Space8
+	// TranscriptPreviewChars caps a hover preview at 220 characters over at
+	// most 2 paragraphs, ending a longer one with "..." (the reference's
+	// buildPreviewText defaults).
+	TranscriptPreviewChars      = 220
+	TranscriptPreviewParagraphs = 2
 
 	// UserBubbleMaxWidth is the prompt bubble's cap (ZCode max-w-xl).
 	UserBubbleMaxWidth float32 = 576

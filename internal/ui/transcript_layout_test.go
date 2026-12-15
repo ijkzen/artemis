@@ -11,7 +11,9 @@ import (
 // The transcript's geometry follows the ZCode measurements: a turn opens 56
 // DIPs below the header, the prompt bubble keeps the reference's 12/16
 // padding and 2-DIP top-right corner, the reading column caps at 1152, and
-// the folded history's header spans the same column.
+// the folded history's header spans the same column. While the query map
+// shows, the reading column sits at the reference's rail-driven 48-DIP
+// inset (--conversation-inset), not the in-flow rail column it replaced.
 func TestTranscriptLayoutFollowsMeasuredSpec(t *testing.T) {
 	h := newDesktopHarnessWith(t, wireTranscriptReview())
 	tt := h.tt
@@ -30,8 +32,8 @@ func TestTranscriptLayoutFollowsMeasuredSpec(t *testing.T) {
 		contentWidth := windowWidth - sidebarWidth
 		readingWidth := min(contentWidth, clientui.TranscriptMaxWidth)
 		readingLeft := sidebarWidth + (contentWidth-readingWidth)/2
-		itemLeft := readingLeft + clientui.TranscriptRailWidth + clientui.TranscriptWideInset
-		itemRight := readingLeft + readingWidth - clientui.TranscriptWideInset
+		itemLeft := readingLeft + clientui.TranscriptRailInset
+		itemRight := readingLeft + readingWidth - clientui.TranscriptRailInset
 		itemWidth := itemRight - itemLeft
 
 		bubble := layoutRect(t, tt, ui.RoleGroup, "Your message")

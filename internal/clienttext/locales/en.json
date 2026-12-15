@@ -295,6 +295,8 @@
   "transcript.jumpToTurn": "Jump to query {index}",
   "transcript.untitledTurn": "User query",
   "transcript.emptyAssistant": "No assistant text yet",
+  "transcript.runningAssistant": "Assistant is still working",
+  "transcript.railLabel": "Conversation query map",
   "transcript.promptLabel": "Your message",
   "transcript.copy": "Copy",
   "transcript.copied": "Copied",

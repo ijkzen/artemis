@@ -714,48 +714,202 @@ func TranscriptEmptyView(c *ui.Context) {
 		})
 }
 
-// TranscriptNavigator is the query map at the transcript's left: one mark
-// per turn, each showing the prompt and reply on hover.
-func TranscriptNavigator(c *ui.Context, turns []*TranscriptTurn, active int, onJump func(int), o TranscriptOptions) {
-	t := c.Theme()
-	column := ui.Column(c.Key("transcript-rail")).Width(TranscriptRailWidth).FillHeight().
-		AlignItems(ui.Center).Justify(ui.Center).Gap(Space2)
-	column.Children(func() {
-		for i, turn := range turns {
-			index := i
-			button := ui.ButtonBase(c.Key("rail-" + turn.ID)).Width(TranscriptRailBarWidth).
-				Height(TranscriptRailItemHeight).Center().Radius(4).
-				Label(msg(c, "transcript.jumpToTurn", map[string]any{"index": i + 1})).
-				Tooltip(transcriptRailHint(c, turn))
-			color := t.TextMuted
-			if index == active {
-				color = t.Text
-			}
-			if button.Hovered() {
-				color = t.Text
-			}
-			button.Children(func() {
-				ui.Box(c).Width(TranscriptRailBarWidth).Height(TranscriptRailBarHeight).
-					Radius(1).Background(color)
-			})
-			if button.Clicked() {
-				onJump(index)
-			}
-		}
-	})
+// railBarSubtle is the query map's bar color in its quiet tones: the
+// reference's foreground-subtlest, half the muted text step's alpha (zai
+// light neutral-900 at 0.40, dark neutral-300 at 0.30, styles.css
+// .theme-zai-{light,dark}).
+func railBarSubtle(t *ui.Theme) ui.Color {
+	if t.Dark {
+		return t.TextMuted.Alpha(0.5)
+	}
+	return t.Text.Alpha(0.40)
 }
 
-// transcriptRailHint names a turn for the query map's hover.
-func transcriptRailHint(c *ui.Context, turn *TranscriptTurn) string {
-	user := turn.UserPreview
-	if user == "" {
-		user = msg(c, "transcript.untitledTurn", nil)
+// railMarkLook is one mark's hover-mountain look by its distance from the
+// mark under the pointer: width, opacity, and whether the bar shows in the
+// foreground color. The reference's resolveConversationTurnNavigatorBarVisualState
+// puts the peak at scaleX 2.6 opacity 1, the neighbors at 1.7/0.86 and
+// 1.25/0.72, and everything else at the idle 0.58; the view multiplies the
+// scales by 1.5 (clamped to 3) on the 8px base. With no mark under the
+// pointer the scroll-tracked active bar shows in the foreground color at
+// 0.9, and a running turn's newest mark keeps the 0.72 floor.
+func railMarkLook(distance int, hasHover, active, running bool) (float32, float32, bool) {
+	if !hasHover {
+		width, opacity, focus := TranscriptRailBarIdle, TranscriptRailOpacityIdle, false
+		if active {
+			return width, TranscriptRailOpacityActive, true
+		}
+		if running {
+			opacity = TranscriptRailOpacityMid
+		}
+		return width, opacity, focus
 	}
-	assistant := turn.AssistantPreview
-	if assistant == "" {
-		assistant = msg(c, "transcript.emptyAssistant", nil)
+	switch d := distance; {
+	case d <= 0:
+		return TranscriptRailBarPeak, 1, true
+	case d == 1:
+		return TranscriptRailBarNear, TranscriptRailOpacityNear, false
+	case d == 2:
+		return TranscriptRailBarMid, TranscriptRailOpacityMid, false
+	default:
+		if running {
+			return TranscriptRailBarIdle, TranscriptRailOpacityMid, false
+		}
+		return TranscriptRailBarIdle, TranscriptRailOpacityIdle, false
 	}
-	return user + "\n" + assistant
+}
+
+// railBar paints one mark's bar: the height-2 rounded line whose width,
+// color and opacity follow the hover mountain over the reference's 150ms
+// ease-out.
+func railBar(c *ui.Context, id string, width float32, color ui.Color, opacity float32) ui.Element {
+	bar := ui.Box(c.Key("rail-bar-" + id))
+	tone := ui.Animation{Duration: TranscriptRailBarDuration}
+	bar.Width(bar.AnimateWith("rail-width", width, TranscriptRailBarDuration, ui.EaseOut)).
+		Height(TranscriptRailBarHeight).Radius(1).
+		Background(bar.AnimateColor("rail-color", color, tone)).
+		Opacity(bar.AnimateWith("rail-opacity", opacity, TranscriptRailBarDuration, ui.EaseOut))
+	return bar
+}
+
+// railMark builds one mark: the 24×10 hit row (ZCode h-2.5 w-6, rounded-sm)
+// carrying the bar left-aligned and centered, its 6px fading entrance
+// (zcode-turn-navigator-enter), and the prompt-and-reply preview card 8
+// right of it (HoverCardContent side right sideOffset 8).
+func railMark(c *ui.Context, turn *TranscriptTurn, index int, width float32, color ui.Color, opacity float32, onJump func(int)) {
+	button := ui.ButtonBase(c.Key("rail-" + turn.ID)).Width(TranscriptRailWidth).
+		Height(TranscriptRailPitch).Radius(2).
+		Label(msg(c, "transcript.jumpToTurn", map[string]any{"index": index + 1}))
+	button.Children(func() {
+		holder := ui.Box(c.Key("rail-enter-" + turn.ID)).Fill()
+		entered := ui.Local(holder, "rail-entered", func() bool { return false })
+		pose := ui.Pose{}
+		if !*entered {
+			pose, *entered = ui.Pose{X: -6, Fade: 1}, true
+			c.Invalidate()
+		}
+		holder.AnimatePose(pose, ui.Animation{Duration: TranscriptRailEnterDuration})
+		holder.Children(func() {
+			ui.Box(c).Fill().Children(func() {
+				railBar(c, turn.ID, width, color, opacity).Absolute().
+					Top((TranscriptRailPitch - TranscriptRailBarHeight) / 2).Left(0)
+			})
+		})
+	})
+	ui.TooltipBase(c, button, func(tip ui.Element) {
+		t := c.Theme()
+		// The card rides right of the mark with their tops aligned (side
+		// right, align start, sideOffset 8), on the popover surface: w-80
+		// at p-3 with space-y-2, rounded-lg.
+		tip.AttachTo(button, ui.AnchorTopRight, ui.AnchorTopLeft).MarginStart(TranscriptHoverCardOffset).
+			Width(TranscriptHoverCardWidth).Padding(TranscriptHoverCardPadding).
+			Radius(TranscriptHoverCardRadius)
+		ComposerPanelSurface(t, tip, TranscriptHoverCardRadius)
+		tip.Gap(TranscriptHoverCardGap).Children(func() {
+			user := turn.UserPreview
+			if user == "" {
+				user = msg(c, "transcript.untitledTurn", nil)
+			}
+			// The prompt: two lines at most, medium (ZCode line-clamp-2
+			// font-medium, text-ui-base at leading-5).
+			ui.Text(c, user).FontSize(14).FontWeight(500).LineHeight(20.0 / 14.0).
+				TextColor(t.Text).MaxLines(2)
+			// The reply: three lines at most (line-clamp-3); a reply still
+			// working or with no text yet shows in the subtle step.
+			assistant := turn.AssistantPreview
+			quiet := t.TextMuted
+			if assistant == "" {
+				if turn.Running {
+					assistant = msg(c, "transcript.runningAssistant", nil)
+				} else {
+					assistant = msg(c, "transcript.emptyAssistant", nil)
+				}
+			} else {
+				quiet = t.Text.Alpha(0.80)
+			}
+			ui.Text(c, assistant).FontSize(14).LineHeight(20.0 / 14.0).
+				TextColor(quiet).MaxLines(3)
+		})
+	})
+	if button.Clicked() {
+		onJump(index)
+	}
+}
+
+// TranscriptNavigator is the query map at the transcript's left: one mark
+// per turn, each showing the prompt and reply on hover (ZCode's
+// ConversationTurnNavigator). The rail floats over the transcript root's
+// left edge 12 in (left-3), 24 wide (w-6), capped 48 from the root's top
+// and bottom (max-h calc(100%-6rem)) — height is the root's measured
+// height — one 10-high hit row per turn (the rail's estimateSize 10), and
+// it slides in with a fade when it appears. The mark under the pointer
+// raises a mountain: the pointer's row grows to the full 24 in the
+// foreground color while the neighbors rise to 20.4 and 15 at 0.86 and
+// 0.72, and the rail scrolls as little as keeps the active mark whole.
+func TranscriptNavigator(c *ui.Context, turns []*TranscriptTurn, active int, height float32, rail *ui.ScrollState, onJump func(int), o TranscriptOptions) {
+	t := c.Theme()
+	count := len(turns)
+	if count < 2 || height < 2*TranscriptRailMargin+TranscriptRailPitch {
+		// The reference hides the rail under two queries, and the caller
+		// gates the wide breakpoint; an unmeasured root waits a frame.
+		return
+	}
+	contentH := 2*TranscriptRailPadding + float32(count)*TranscriptRailPitch
+	boxH, top := contentH, (height-contentH)/2
+	if maxH := height - 2*TranscriptRailMargin; contentH > maxH {
+		boxH, top = maxH, TranscriptRailMargin
+	}
+	// Follow the active mark as the reference's scrollToIndex(align auto):
+	// scroll as little as shows it whole, and only when it is not.
+	if active >= 0 {
+		markTop := TranscriptRailPadding + float32(active)*TranscriptRailPitch
+		y := rail.Y
+		if markTop < y || markTop+TranscriptRailPitch > y+boxH {
+			rail.Y = max(0, min(markTop+TranscriptRailPitch-boxH, markTop))
+		}
+	}
+	shell := ui.Column(c.Key("transcript-rail")).Absolute().
+		Left(TranscriptRailLeft).Top(top).
+		Width(TranscriptRailWidth).Height(boxH).
+		Role(ui.RoleNavigation).Label(msg(c, "transcript.railLabel", nil))
+	// The rail's own entrance: an 8px slide with a fade over 150ms (ZCode's
+	// transition-[opacity,transform,visibility] duration-150 on the nav).
+	railEntered := ui.Local(shell, "rail-entered", func() bool { return false })
+	pose := ui.Pose{}
+	if !*railEntered {
+		pose, *railEntered = ui.Pose{X: -8, Fade: 1}, true
+		c.Invalidate()
+	}
+	shell.AnimatePose(pose, ui.Animation{Duration: TranscriptRailShellDuration})
+	shell.Children(func() {
+		scroller := ui.Scroll(c).TrackScroll(rail).Scrollbars(false).Grow(1)
+		// The mark under the pointer, from the rail's own pointer: the rows
+		// are contiguous 10-high slots, as the reference's hit zones are.
+		_, py, inside := scroller.PointerPosition()
+		hover := -1
+		if inside {
+			hover = max(0, min(int((py+rail.Y-TranscriptRailPadding)/TranscriptRailPitch), count-1))
+		}
+		scroller.Children(func() {
+			ui.Column(c).Width(TranscriptRailWidth).Padding(TranscriptRailPadding, 0).Children(func() {
+				for i, turn := range turns {
+					// The mountain grades on the absolute distance, as the
+					// reference's Math.abs does: both sides of the mark
+					// under the pointer rise alike.
+					distance := hover - i
+					if distance < 0 {
+						distance = -distance
+					}
+					width, opacity, focus := railMarkLook(distance, hover >= 0, i == active, turn.Running)
+					color := railBarSubtle(t)
+					if focus {
+						color = t.Text
+					}
+					railMark(c, turn, i, width, color, opacity, onJump)
+				}
+			})
+		})
+	})
 }
 
 // transcriptCopyAction is one quiet copy button with its confirmation.

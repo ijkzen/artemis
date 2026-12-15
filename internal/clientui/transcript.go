@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 )
@@ -237,7 +238,7 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 				Created:     message.Created,
 				Attachments: transcriptAttachments(message.Attachments),
 			}
-			current.UserPreview = previewText(message.Text)
+			current.UserPreview = transcriptPreview(message.Text)
 			continue
 		}
 		if role != "assistant" {
@@ -297,12 +298,15 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 				Created:     message.Created,
 				Attachments: transcriptAttachments(message.Attachments),
 			})
-			current.AssistantPreview = previewText(text)
+			// The preview covers every assistant text of the turn, joined in
+			// row order as CopyText is (the reference builds the hover's
+			// reply preview over the turn's whole text, not its last part).
 			if text != "" {
 				if current.CopyText != "" {
 					current.CopyText += "\n\n"
 				}
 				current.CopyText += text
+				current.AssistantPreview = transcriptPreview(current.CopyText)
 			}
 		}
 		if streaming {
@@ -495,6 +499,54 @@ func transcriptAttachments(attachments []clientcore.Attachment) []TranscriptAtta
 // previewText collapses one message's whitespace for the query map.
 func previewText(text string) string {
 	return strings.Join(strings.Fields(text), " ")
+}
+
+// transcriptPreview builds a hover preview the reference's
+// buildPreviewText does: whitespace folded, at most two paragraphs (runs
+// of two or more newlines break one), capped at 220 characters and ended
+// with "..." past that.
+func transcriptPreview(text string) string {
+	const (
+		maxChars      = TranscriptPreviewChars
+		maxParagraphs = TranscriptPreviewParagraphs
+	)
+	var out []rune
+	paragraphs, whitespace, newlines := 1, false, 0
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			whitespace = true
+			if r == '\n' {
+				newlines++
+			}
+			continue
+		}
+		if whitespace && len(out) > 0 {
+			if newlines >= 2 {
+				if paragraphs >= maxParagraphs {
+					break
+				}
+				paragraphs++
+				out = append(out, '\n')
+			} else {
+				out = append(out, ' ')
+			}
+		}
+		whitespace, newlines = false, 0
+		out = append(out, r)
+		if len(out) > maxChars {
+			break
+		}
+	}
+	if len(out) <= maxChars {
+		return string(out)
+	}
+	// truncatePreview: maxChars-3 characters, trailing whitespace trimmed,
+	// then the ellipsis.
+	end := maxChars - 3
+	for end > 0 && unicode.IsSpace(out[end-1]) {
+		end--
+	}
+	return string(out[:end]) + "..."
 }
 
 // buildToolCard derives one call's summary and detail fields. The wire
