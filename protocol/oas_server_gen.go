@@ -617,6 +617,14 @@ type Handler interface {
 	//
 	// GET /api/v1/workspaces/{id}/files
 	ListWorkspaceFiles(ctx context.Context, params ListWorkspaceFilesParams) (*WorkspaceFileList, error)
+	// ListWorkspaceSkills implements listWorkspaceSkills operation.
+	//
+	// Returns the workspace's skill definitions — the same catalog the skill tool activates through —
+	// by ID, oldest discovered first. A definition that failed to load is dropped with a diagnostic, never
+	// listed. Errors: `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/skills
+	ListWorkspaceSkills(ctx context.Context, params ListWorkspaceSkillsParams) (*SkillList, error)
 	// ListWorkspaces implements listWorkspaces operation.
 	//
 	// Returns workspaces in registration order. Errors: `400 invalid_params` for a malformed cursor.

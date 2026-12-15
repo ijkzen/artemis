@@ -143,6 +143,7 @@ func (m *Mobile) selectSession(workspace, sessionID string) {
 	if ok {
 		_ = server.SetFocus(clientcore.IDs(clientcore.ParseID(sessionID)))
 		m.refreshCommands(clientcore.ParseID(workspace))
+		m.refreshSkills(clientcore.ParseID(workspace))
 	}
 	m.composer.Reset()
 }
@@ -255,6 +256,7 @@ func (m *Mobile) restoreNavigation() {
 	if ok && state.Session != "" {
 		_ = server.SetFocus(clientcore.IDs(state.Session))
 		m.refreshCommands(state.Workspace)
+		m.refreshSkills(state.Workspace)
 	}
 }
 

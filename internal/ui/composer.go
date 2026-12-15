@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -16,6 +15,16 @@ import (
 // prompt whose text starts with `/<command ID>`; the composer fills the
 // draft and lets the server do the expanding.
 type SlashCommand struct {
+	ID          string
+	Title       string
+	Description string
+}
+
+// SkillOption is one skill the slash panel's skills section offers. A
+// prompt's `$<ID>` token names it; the model activates it through the skill
+// tool, so the composer fills the draft with the token and lets the model
+// do the activating.
+type SkillOption struct {
 	ID          string
 	Title       string
 	Description string
@@ -100,6 +109,12 @@ type ComposerActions struct {
 	// is still being fetched, so the panel shows its loading row. Nil
 	// means never.
 	CommandsLoading func() bool
+	// Skills lists the workspace's skills for the panel's skills section.
+	Skills func() []SkillOption
+	// SkillsLoading reports whether the open workspace's skill catalog is
+	// still being fetched, as CommandsLoading does for commands. Nil means
+	// never.
+	SkillsLoading func() bool
 	// Paste handles one paste into the editor: clipboard files and images
 	// become attachments, long text becomes a Pasted text one, and short
 	// text inserts. It returns whether the paste was consumed.
@@ -206,9 +221,17 @@ type composer struct {
 	// against, as the reference does.
 	slashDismissed bool
 	// slashSeen is the draft the dismissal was recorded against, and
-	// slashIndex the panel row the keys highlight.
-	slashSeen  string
-	slashIndex int
+	// slashIndex the panel row the keys highlight. slashReset marks a draft
+	// change: the highlight goes back to the best match until an arrow
+	// moves it, as the reference's selection does. slashReveal scrolls the
+	// highlight into view once, on the change that moved it.
+	slashSeen   string
+	slashIndex  int
+	slashReset  bool
+	slashReveal bool
+	// slashWidth is the composer card's laid-out width, which the floating
+	// panel spans.
+	slashWidth float32
 
 	// histIndex walks the workspace's recorded prompts while the editor is
 	// empty or already browsing: Up pulls an older one in, Down returns.
@@ -339,19 +362,9 @@ func (co *composer) send(delivery clientcore.InboxDelivery) bool {
 	return true
 }
 
-// slashEntry is one row of the command panel: a workspace command or an
-// agent profile, with the score its match earned against the typed filter.
-type slashEntry struct {
-	command *SlashCommand
-	agent   *AgentOption
-	title   string
-	detail  string
-	score   int
-}
-
 // slashActive reports whether the command panel is up: the draft names a
 // bare command word and Esc has not dismissed this word. A draft change
-// reopens a panel Esc closed and resets the highlight to the best match.
+// reopens a panel Esc closed and puts the highlight back on the best match.
 func (co *composer) slashActive() bool {
 	if !strings.HasPrefix(co.draft, "/") {
 		return false
@@ -360,72 +373,68 @@ func (co *composer) slashActive() bool {
 		co.slashSeen = co.draft
 		co.slashDismissed = false
 		co.slashIndex = 0
+		co.slashReset = true
+		co.slashReveal = true
 	}
 	return !co.slashDismissed && !strings.ContainsAny(strings.TrimPrefix(co.draft, "/"), " \n")
 }
 
-// slashEntries is the panel's rows, best match first: the workspace's
-// commands, then the agent profiles.
-func (co *composer) slashEntries() []slashEntry {
+// slashEntries is the panel's rows, grouped as the reference's: the
+// workspace's commands, then its skills, then the agent profiles, each
+// section's best matches first.
+func (co *composer) slashEntries() []clientui.SlashEntry {
 	if !co.slashActive() {
 		return nil
 	}
 	prefix := strings.ToLower(strings.TrimPrefix(co.draft, "/"))
-	var out []slashEntry
+	var all []clientui.SlashEntry
 	if co.actions.Commands != nil {
 		for _, command := range co.actions.Commands() {
-			command := command
-			score := slashMatch(prefix, command.ID, command.Title, command.Description)
-			if score < 0 {
-				continue
-			}
-			out = append(out, slashEntry{command: &command, title: command.Title, detail: command.Description, score: score})
+			all = append(all, clientui.SlashEntry{
+				Kind: clientui.SlashKindCommand, ID: command.ID,
+				// A command row shows the token the choice fills the draft
+				// with, as the reference's `/value` rows do.
+				Title: "/" + command.ID, Detail: command.Description,
+				Score: clientui.SlashMatch(prefix, command.ID, command.Title, command.Description),
+			})
+		}
+	}
+	if co.actions.Skills != nil {
+		for _, skill := range co.actions.Skills() {
+			all = append(all, clientui.SlashEntry{
+				Kind: clientui.SlashKindSkill, ID: skill.ID,
+				// A skill row shows the `$<ID>` token the choice fills the
+				// draft with, as the reference's skill rows do.
+				Title: "$" + skill.ID, Detail: skill.Description,
+				Score: clientui.SlashMatch(prefix, skill.ID, skill.Title, skill.Description),
+			})
 		}
 	}
 	if co.actions.Agents != nil {
 		for _, agent := range co.actions.Agents() {
-			agent := agent
-			// The description localizes in the panel's build; the filter
-			// scores the key's words.
-			detail := agent.DescriptionKey
-			score := slashMatch(prefix, agent.ID, agent.Title, detail)
-			if score < 0 {
-				continue
-			}
-			out = append(out, slashEntry{agent: &agent, title: agent.Title, detail: detail, score: score})
+			// The description localizes here; the filter scores the key's
+			// words.
+			all = append(all, clientui.SlashEntry{
+				Kind: clientui.SlashKindAgent, ID: agent.ID, Title: agent.Title,
+				Detail: msgNow(agent.DescriptionKey, nil),
+				Score:  clientui.SlashMatch(prefix, agent.ID, agent.Title, agent.DescriptionKey),
+			})
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].score > out[j].score })
-	return out
+	return clientui.SlashEntries(all)
 }
 
-// slashMatch scores one candidate against the typed filter, or -1 when it
-// does not match: an ID prefix outranks an ID substring, then the title,
-// then the description.
-func slashMatch(prefix, id, title, description string) int {
-	if prefix == "" {
+// slashSelection is the panel's highlighted row, kept inside the list: a
+// draft change puts it back on the best match across the sections, as the
+// reference's selection does, until an arrow moves it.
+func (co *composer) slashSelection(entries []clientui.SlashEntry) int {
+	if len(entries) == 0 {
 		return 0
 	}
-	id, title, description = strings.ToLower(id), strings.ToLower(title), strings.ToLower(description)
-	switch {
-	case strings.HasPrefix(id, prefix):
-		return 4
-	case strings.Contains(id, prefix):
-		return 3
-	case strings.Contains(title, prefix):
-		return 2
-	case strings.Contains(description, prefix):
-		return 1
+	if co.slashReset {
+		return clientui.SlashBestIndex(entries)
 	}
-	return -1
-}
-
-// slashSelection is the panel's highlighted row, kept inside the list.
-func (co *composer) slashSelection(length int) int {
-	if length == 0 {
-		return 0
-	}
-	return min(max(co.slashIndex, 0), length-1)
+	return min(max(co.slashIndex, 0), len(entries)-1)
 }
 
 // slashMove moves the panel's highlighted row, clamped at the ends; while
@@ -435,28 +444,41 @@ func (co *composer) slashMove(step int) bool {
 	if len(entries) == 0 {
 		return true // the panel is up with no rows: the caret stays put
 	}
-	co.slashIndex = co.slashSelection(len(entries)) + step
+	co.slashReset = false
+	co.slashReveal = true
+	co.slashIndex = co.slashSelection(entries) + step
 	co.slashIndex = min(max(co.slashIndex, 0), len(entries)-1)
 	return true
 }
 
-// chooseSlash takes the highlighted row: a command fills the draft with the
-// word the server expands, an agent applies to the session and closes the
-// panel.
-func (co *composer) chooseSlash(entry slashEntry) {
-	switch {
-	case entry.agent != nil && co.actions.ApplyAgent != nil:
+// chooseSlash takes the highlighted row: a command or a skill fills the
+// draft with the token its row showed, an agent applies to the session and
+// closes the panel.
+func (co *composer) chooseSlash(entry clientui.SlashEntry) {
+	switch entry.Kind {
+	case clientui.SlashKindAgent:
 		co.draft = ""
-		co.actions.ApplyAgent(entry.agent.ID)
-	case entry.command != nil:
-		co.draft = "/" + entry.command.ID + " "
+		if co.actions.ApplyAgent != nil {
+			co.actions.ApplyAgent(entry.ID)
+		}
+	case clientui.SlashKindSkill:
+		co.draft = "$" + entry.ID + " "
+	default:
+		co.draft = "/" + entry.ID + " "
 	}
 	co.input.Focus()
 }
 
-// slashLoading reports whether the panel's catalog is still arriving.
+// slashLoading reports whether the panel's command catalog is still
+// arriving.
 func (co *composer) slashLoading() bool {
 	return co.actions.CommandsLoading != nil && co.actions.CommandsLoading()
+}
+
+// slashSkillsLoading reports whether the panel's skill catalog is still
+// arriving.
+func (co *composer) slashSkillsLoading() bool {
+	return co.actions.SkillsLoading != nil && co.actions.SkillsLoading()
 }
 
 // view builds the composer into c: the draft page's project chip, the slash
@@ -516,9 +538,6 @@ func (co *composer) view(c *ui.Context) {
 			if draftPage && projectName != "" {
 				co.projectChip(c, projectID, projectName)
 			}
-			if co.slashActive() {
-				co.slashPanel(c)
-			}
 			// The queue sheet joins the input well from above: its top
 			// corners round, its bottom edge meets the well's hairline on
 			// one straight seam, and the well rounds its bottom only.
@@ -569,6 +588,15 @@ func (co *composer) view(c *ui.Context) {
 				well.BorderColor(clientui.InputBorderHover(t))
 			}
 		})
+		// The command panel floats above the card, as the reference's
+		// portal layer does: it overlays the message area instead of
+		// squeezing the layout. Its width spans the card, so it reads the
+		// card's laid-out bounds, as the reference's inset-x-0 container
+		// spans the composer.
+		if co.slashActive() {
+			co.slashWidth = card.Bounds().W
+			co.slashOverlay(c, card)
+		}
 		if co.focusPending {
 			co.input.Focus()
 			co.focusPending = false
@@ -696,86 +724,88 @@ func removeBadge(c *ui.Context, key, label string, t *ui.Theme, remove func()) {
 	}
 }
 
-// slashPanel is the command panel above the editor: the search hint, the
-// workspace's commands and the agent profiles as scored sections, and the
-// empty and loading states. The keys highlight a row and Enter or Tab takes
-// it; clicking chooses it too.
-func (co *composer) slashPanel(c *ui.Context) {
+// slashOverlay floats the command panel above the composer, as the
+// reference's portal layer does: the panel spans the card, one 4px gap
+// over its top edge, and covers the message area instead of displacing it.
+// A press elsewhere closes it for this trigger word, as the reference's
+// blur does.
+func (co *composer) slashOverlay(c *ui.Context, card ui.Element) {
 	t := c.Theme()
-	menuTheme := clientui.ComposerMenuTheme(t)
-	panel := ui.Column(c.Key("slash-panel")).MaxHeight(slashPanelMaxHeight)
-	clientui.ComposerPanelSurface(t, panel, slashPanelRadius)
-	panel.Padding(4)
-	panel.Children(func() {
-		ui.Row(c.Key("slash-hint")).Padding(4, 8).Children(func() {
-			ui.Text(c, msg(c, "composer.slash.hint", nil)).FontSize(11).TextColor(t.TextMuted)
-		})
-		entries := co.slashEntries()
-		switch {
-		case co.slashLoading() && len(entries) == 0:
-			ui.Row(c.Key("slash-loading")).Padding(4, 8).Children(func() {
-				ui.Text(c, msg(c, "composer.slash.loading", nil)).FontSize(12).TextColor(t.TextMuted)
-			})
-		case len(entries) == 0:
-			ui.Row(c.Key("slash-empty")).Padding(4, 8).Children(func() {
-				ui.Text(c, msg(c, "composer.slash.empty", nil)).FontSize(12).TextColor(t.TextMuted)
-			})
-		default:
-			selection := co.slashSelection(len(entries))
-			section := ""
-			for i, entry := range entries {
-				if heading := slashSection(entry); heading != section {
-					section = heading
-					ui.Row(c.Key("slash-section-"+heading)).Padding(4, 8).Children(func() {
-						ui.Text(c, heading).FontSize(11).FontWeight(600).TextColor(t.TextMuted)
-					})
-				}
-				selected := i == selection
-				key := ""
-				if entry.command != nil {
-					key = "slash-" + entry.command.ID
-				} else {
-					key = "slash-agent-" + entry.agent.ID
-				}
-				row := ui.ButtonBase(c.Key(key)).Padding(4, 8).Gap(8).AlignItems(ui.Center).
-					MinHeight(34).Radius(8).Justify(ui.Start)
-				row.Label(entry.title)
-				switch {
-				case selected:
-					row.Background(menuTheme.Accent)
-				case row.Pressed(), row.Hovered():
-					row.Background(menuTheme.AccentHover)
-				}
-				row.Children(func() {
-					text := menuTheme.Text
-					if selected {
-						text = menuTheme.AccentText
-					}
-					ui.Text(c, entry.title).FontSize(13).TextColor(text).SingleLine()
-					detail := entry.detail
-					if entry.agent != nil && detail != "" {
-						detail = msg(c, detail, nil)
-					}
-					if detail != "" {
-						ui.Text(c, detail).FontSize(11).TextColor(t.TextMuted).
-							SingleLine().Grow(1)
-					}
-				})
-				if row.Clicked() {
-					co.chooseSlash(entry)
-				}
+	ui.Overlay(c, func() {
+		panel := ui.Column(c.Key("slash-panel")).Width(co.slashWidth)
+		clientui.ComposerPanelSurface(t, panel, slashPanelRadius)
+		panel.Children(func() {
+			co.slashList(c)
+			if !co.slashQueried() {
+				clientui.SlashHintRow(c, msg(c, "composer.slash.hint", nil))
 			}
+		})
+		panel.AttachTo(card, ui.AnchorTopStart, ui.AnchorBottomStart).Margin(0, 0, 4, 0)
+		if panel.PressedOutside() {
+			co.slashDismissed = true
 		}
 	})
 }
 
-// slashSection is a row's section heading: agent profiles list under their
-// own section, after the commands.
-func slashSection(entry slashEntry) string {
-	if entry.agent != nil {
-		return msgNow("composer.slash.section.agents", nil)
+// slashQueried reports whether the trigger word carries a filter, which
+// hides the panel's footer hint.
+func (co *composer) slashQueried() bool {
+	return strings.TrimPrefix(co.draft, "/") != ""
+}
+
+// slashList builds the panel's sections: the workspace's commands, its
+// skills, and the agent profiles, each with its own status line, and one
+// highlight across them.
+func (co *composer) slashList(c *ui.Context) {
+	entries := co.slashEntries()
+	selection := co.slashSelection(entries)
+	clientui.SlashPanelBody(c, co.slashSections(entries), selection, slashPanelMaxHeight,
+		co.slashReveal, co.chooseSlash)
+	co.slashReveal = false
+}
+
+// slashSections is the panel's three sections in the reference's order,
+// each with its own status line: a workspace without any command
+// definition says so, a filtered-out one says no match.
+func (co *composer) slashSections(entries []clientui.SlashEntry) []clientui.SlashSection {
+	of := func(kind clientui.SlashKind) []clientui.SlashEntry {
+		var out []clientui.SlashEntry
+		for _, entry := range entries {
+			if entry.Kind == kind {
+				out = append(out, entry)
+			}
+		}
+		return out
 	}
-	return msgNow("composer.slash.section.commands", nil)
+	emptyKey := "composer.slash.empty"
+	if co.actions.Commands != nil && len(co.actions.Commands()) == 0 {
+		emptyKey = "composer.slash.emptyUnavailable"
+	}
+	return []clientui.SlashSection{
+		{
+			Kind:        clientui.SlashKindCommand,
+			Title:       msgNow("composer.slash.section.commands", nil),
+			Entries:     of(clientui.SlashKindCommand),
+			Loading:     co.slashLoading(),
+			LoadingText: msgNow("composer.slash.loading", nil),
+			EmptyText:   msgNow(emptyKey, nil),
+		},
+		{
+			Kind:        clientui.SlashKindSkill,
+			Title:       msgNow("composer.slash.section.skills", nil),
+			Entries:     of(clientui.SlashKindSkill),
+			Loading:     co.slashSkillsLoading(),
+			LoadingText: msgNow("composer.slash.loadingSkills", nil),
+			EmptyText:   msgNow("composer.slash.emptySkills", nil),
+		},
+		{
+			Kind:        clientui.SlashKindAgent,
+			Title:       msgNow("composer.slash.section.agents", nil),
+			Entries:     of(clientui.SlashKindAgent),
+			LoadingText: msgNow("composer.slash.loading", nil),
+			EmptyText:   msgNow("composer.slash.emptyAgents", nil),
+		},
+	}
 }
 
 // placeholder is the editor's hint, derived like the reference's: a running
@@ -1086,7 +1116,7 @@ func (co *composer) onTextKey(k ui.TextKey) bool {
 		return co.recallHistory(k, 1)
 	case k.Key == ui.KeyTab && k.Mods == 0:
 		if entries := co.slashEntries(); len(entries) > 0 {
-			co.chooseSlash(entries[co.slashSelection(len(entries))])
+			co.chooseSlash(entries[co.slashSelection(entries)])
 			return true
 		}
 		return false
@@ -1094,7 +1124,7 @@ func (co *composer) onTextKey(k ui.TextKey) bool {
 		// A candidate takes Enter; with none — the empty or loading panel,
 		// or the panel closed — the draft goes out as it stands.
 		if entries := co.slashEntries(); co.slashActive() && len(entries) > 0 {
-			co.chooseSlash(entries[co.slashSelection(len(entries))])
+			co.chooseSlash(entries[co.slashSelection(entries)])
 			return true
 		}
 		if co.send(co.enterDelivery()) {

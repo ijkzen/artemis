@@ -416,6 +416,8 @@ func mcpGuidance(servers []string) string {
 func skillCatalog(skills []SkillCatalog) string {
 	var body strings.Builder
 	body.WriteString("Activate a skill with the skill tool before following it; bodies are not repeated here.\n")
+	body.WriteString("A prompt may reference a skill as $<ID>; when it does, activate the named " +
+		"skill with the skill tool before proceeding, unless it is already active.\n")
 	for _, skill := range skills {
 		fmt.Fprintf(&body, "- %s: %s", singleLine(skill.ID, 64), singleLine(skill.Name, 80))
 		if skill.Description != "" {

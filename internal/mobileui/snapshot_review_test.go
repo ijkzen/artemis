@@ -96,6 +96,33 @@ func TestSnapshotSurfacesReview(t *testing.T) {
 	session.tt.SetSize(320, 844)
 	session.tt.Frame()
 	writeMobileSnapshot(t, dir, "mobile-session-320-light.png", session.tt)
+
+	// The floating slash panel over the composer: the workspace's commands
+	// and skills in the same sections the desktop floats.
+	slash := newMobileHarness(t)
+	slash.tt.SetSize(320, 844)
+	slash.fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/commands", 200,
+		`{"items":[{"id":"review","description":"Review code"}]}`)
+	slash.fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/skills", 200,
+		`{"items":[{"id":"go-review","description":"Check the diff"}]}`)
+	slash.openWorkspacesPage()
+	if err := slash.tt.Click("Workspace repo"); err != nil {
+		t.Fatalf("open sessions: %v", err)
+	}
+	slash.tt.Frame()
+	if err := slash.tt.Click("Session Wire test"); err != nil {
+		t.Fatalf("open session: %v", err)
+	}
+	slash.tt.Frame()
+	if err := slash.tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	slash.tt.Type("/")
+	waitMobileText(t, slash.tt, "/review")
+	writeMobileSnapshot(t, dir, "mobile-slash-320-light.png", slash.tt)
+	slash.tt.SetDark(true)
+	slash.tt.Frame()
+	writeMobileSnapshot(t, dir, "mobile-slash-320-dark.png", slash.tt)
 	if err := session.tt.Click("Session details"); err != nil {
 		t.Fatalf("open the details sheet: %v", err)
 	}

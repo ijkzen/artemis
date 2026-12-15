@@ -60,6 +60,7 @@ func (m *Mobile) openDraft(workspace string) {
 	m.composer.focus()
 	m.pushRoute(route{kind: routeSessionPage, workspace: clientcore.ParseID(workspace), draft: true})
 	m.refreshCommands(clientcore.ParseID(workspace))
+	m.refreshSkills(clientcore.ParseID(workspace))
 }
 
 // stashDraft records one draft's composer state before navigation resets it.

@@ -75,6 +75,7 @@ type wireServer struct {
 	requests     []string
 	models       string
 	commands     map[string]string
+	skills       map[string]string
 	failCommands bool
 	failModels   bool
 	meta         string
@@ -108,6 +109,7 @@ func newWireServer() *wireServer {
 		gets:        map[string]int{},
 		deletes:     map[string]int{},
 		commands:    map[string]string{},
+		skills:      map[string]string{},
 	}
 }
 
@@ -251,6 +253,13 @@ func (f *wireServer) setCommands(workspace, body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.commands[workspace] = body
+}
+
+// setSkills scripts one workspace's skill list the slash panel reads.
+func (f *wireServer) setSkills(workspace, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.skills[workspace] = body
 }
 
 // setRoute scripts one response for a method and path.
@@ -442,6 +451,14 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeRawJSON(w, http.StatusInternalServerError, `{"error":{"type":"api","code":"internal","message":"no","status":500}}`)
 			return
 		}
+		if body == "" {
+			body = `{"items":[]}`
+		}
+		writeRawJSON(w, http.StatusOK, body)
+	case r.URL.Path == "/api/v1/workspaces/"+wireWorkspace+"/skills":
+		f.mu.Lock()
+		body := f.skills[wireWorkspace]
+		f.mu.Unlock()
 		if body == "" {
 			body = `{"items":[]}`
 		}

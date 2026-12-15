@@ -63,6 +63,40 @@ func (h *Handler) ListWorkspaceCommands(ctx context.Context, params protocol.Lis
 	return list, nil
 }
 
+// ListWorkspaceSkills implements GET /api/v1/workspaces/{id}/skills. It is
+// the slash menu's skills section: the workspace's skill definitions — the
+// same catalog the skill tool activates through — by ID. A handler without
+// the definitions resolver reports the empty catalog: nothing would
+// activate with it.
+func (h *Handler) ListWorkspaceSkills(ctx context.Context, params protocol.ListWorkspaceSkillsParams) (*protocol.SkillList, error) {
+	list := &protocol.SkillList{Items: []protocol.SkillSummary{}}
+	if h.contexts == nil {
+		return list, nil
+	}
+	set, err := h.contexts.Definitions(ctx, string(params.ID))
+	if err != nil {
+		return nil, notFound(err, "workspace_not_found", "workspace not found")
+	}
+	ids := make([]string, 0, len(set.Skills))
+	for id := range set.Skills {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	list.Items = make([]protocol.SkillSummary, 0, len(ids))
+	for _, id := range ids {
+		skill := set.Skills[id]
+		item := protocol.SkillSummary{ID: id}
+		if skill.Name != "" && skill.Name != id {
+			item.Name = protocol.NewOptString(skill.Name)
+		}
+		if skill.Description != "" {
+			item.Description = protocol.NewOptString(skill.Description)
+		}
+		list.Items = append(list.Items, item)
+	}
+	return list, nil
+}
+
 // commandOutputLimit bounds the bytes captured from one shell block. The
 // command package truncates the injected text to command.MaxShellOutput; the
 // larger capture keeps the truncation notice meaningful.

@@ -12490,6 +12490,105 @@ func (s *SessionSyncAdditional) init() SessionSyncAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/SkillList
+type SkillList struct {
+	Items           []SkillSummary `json:"items"`
+	AdditionalProps SkillListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *SkillList) GetItems() []SkillSummary {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SkillList) GetAdditionalProps() SkillListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *SkillList) SetItems(val []SkillSummary) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SkillList) SetAdditionalProps(val SkillListAdditional) {
+	s.AdditionalProps = val
+}
+
+type SkillListAdditional map[string]jx.Raw
+
+func (s *SkillListAdditional) init() SkillListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/SkillSummary
+type SkillSummary struct {
+	// The skill's ID, the `$<ID>` token a prompt names.
+	ID string `json:"id"`
+	// The skill's display name. Optional; defaults to the ID.
+	Name OptString `json:"name"`
+	// The skill's frontmatter description. Optional.
+	Description     OptString `json:"description"`
+	AdditionalProps SkillSummaryAdditional
+}
+
+// GetID returns the value of ID.
+func (s *SkillSummary) GetID() string {
+	return s.ID
+}
+
+// GetName returns the value of Name.
+func (s *SkillSummary) GetName() OptString {
+	return s.Name
+}
+
+// GetDescription returns the value of Description.
+func (s *SkillSummary) GetDescription() OptString {
+	return s.Description
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SkillSummary) GetAdditionalProps() SkillSummaryAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *SkillSummary) SetID(val string) {
+	s.ID = val
+}
+
+// SetName sets the value of Name.
+func (s *SkillSummary) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetDescription sets the value of Description.
+func (s *SkillSummary) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SkillSummary) SetAdditionalProps(val SkillSummaryAdditional) {
+	s.AdditionalProps = val
+}
+
+type SkillSummaryAdditional map[string]jx.Raw
+
+func (s *SkillSummaryAdditional) init() SkillSummaryAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/TodoItem
 type TodoItem struct {
 	ID ID `json:"id"`

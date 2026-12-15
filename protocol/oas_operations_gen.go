@@ -71,6 +71,7 @@ const (
 	ListSessionsOperation             OperationName = "ListSessions"
 	ListWorkspaceCommandsOperation    OperationName = "ListWorkspaceCommands"
 	ListWorkspaceFilesOperation       OperationName = "ListWorkspaceFiles"
+	ListWorkspaceSkillsOperation      OperationName = "ListWorkspaceSkills"
 	ListWorkspacesOperation           OperationName = "ListWorkspaces"
 	ListWorktreesOperation            OperationName = "ListWorktrees"
 	LockInboxItemEditOperation        OperationName = "LockInboxItemEdit"

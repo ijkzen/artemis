@@ -1383,9 +1383,9 @@ func TestShellSlashMenuListsServerCommands(t *testing.T) {
 	tt.Type("/")
 	tt.Frame()
 	if !tt.HasText("Review the working tree") {
-		t.Fatalf("the slash menu never showed the workspace command: %q", tt.Texts())
+		t.Fatalf("the slash panel never showed the workspace command: %q", tt.Texts())
 	}
-	if err := tt.Click("review"); err != nil {
+	if err := tt.Click("/review"); err != nil {
 		t.Fatalf("the command is not clickable: %v", err)
 	}
 	tt.Frame()
@@ -1505,6 +1505,15 @@ func forgetFetchedCommands(d *Desktop) {
 	d.mu.Lock()
 	d.commands = nil
 	d.commandsTried = nil
+	d.mu.Unlock()
+}
+
+// forgetFetchedSkills drops the shell's fetched skill entries and their
+// tries, as forgetFetchedCommands does for commands.
+func forgetFetchedSkills(d *Desktop) {
+	d.mu.Lock()
+	d.skills = nil
+	d.skillsTried = nil
 	d.mu.Unlock()
 }
 

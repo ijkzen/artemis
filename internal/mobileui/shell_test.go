@@ -659,11 +659,15 @@ func TestTabletSharedProjectRowCollapsesSessions(t *testing.T) {
 	}
 }
 
-// The composer loads the focused workspace's slash commands from the server.
+// The composer loads the focused workspace's slash commands and skills from
+// the server into the panel's sections, and a skill choice fills the draft
+// with the `$<ID>` token the model activates through the skill tool.
 func TestComposerLoadsSlashCommands(t *testing.T) {
 	h := newMobileHarness(t)
 	h.fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/commands", 200,
 		`{"items":[{"id":"review","description":"Review code"}]}`)
+	h.fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/skills", 200,
+		`{"items":[{"id":"go-review","description":"Check the diff"}]}`)
 	h.openWorkspacesPage()
 	if err := h.tt.Click("Workspace repo"); err != nil {
 		t.Fatalf("open sessions: %v", err)
@@ -679,12 +683,19 @@ func TestComposerLoadsSlashCommands(t *testing.T) {
 	h.tt.Type("/rev")
 	h.tt.Frame()
 	deadline := time.Now().Add(10 * time.Second)
-	for !h.tt.HasText("Review code") {
+	for !h.tt.HasText("/review") || !h.tt.HasText("$go-review") {
 		h.tt.Frame()
 		if time.Now().After(deadline) {
-			t.Fatalf("the server command never reached the slash menu: %q", h.tt.Texts())
+			t.Fatalf("the server catalog never reached the slash panel: %q", h.tt.Texts())
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	if err := h.tt.Click("$go-review"); err != nil {
+		t.Fatalf("the skill row is not clickable: %v", err)
+	}
+	h.tt.Frame()
+	if got := h.m.composer.draft; got != "$go-review " {
+		t.Fatalf("draft = %q, want the skill token filled in", got)
 	}
 }
 

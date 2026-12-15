@@ -1549,6 +1549,26 @@ paths:
                 $ref: "#/components/schemas/CommandList"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/skills:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: listWorkspaceSkills
+      summary: List a workspace's skills
+      description: |
+        Returns the workspace's skill definitions — the same catalog the
+        skill tool activates through — by ID, oldest discovered first. A
+        definition that failed to load is dropped with a diagnostic, never
+        listed. Errors: `404 workspace_not_found`.
+      responses:
+        "200":
+          description: The workspace's skills.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillList"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/workspaces/{id}/ptys:
     parameters:
       - $ref: "#/components/parameters/WorkspaceID"
@@ -3226,6 +3246,31 @@ components:
         description:
           type: string
           description: The command's frontmatter description. Optional.
+    SkillList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SkillSummary"
+    SkillSummary:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+      properties:
+        id:
+          type: string
+          description: The skill's ID, the `$<ID>` token a prompt names.
+        name:
+          type: string
+          description: The skill's display name. Optional; defaults to the ID.
+        description:
+          type: string
+          description: The skill's frontmatter description. Optional.
     CreateWorktreeRequest:
       type: object
       required:

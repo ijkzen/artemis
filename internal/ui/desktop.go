@@ -308,6 +308,15 @@ type Desktop struct {
 	commands      map[string][]SlashCommand
 	commandsTried map[string]bool
 
+	// skills are the slash panel's skills section per workspace, fetched
+	// over the skills endpoint beside the commands, and skillsTried marks
+	// the workspaces a fetch was attempted for, under the same discipline
+	// as commandsTried: the mark goes on before the fetch leaves, and a
+	// failed fetch takes the mark back off so a later session switch
+	// retries the workspace.
+	skills      map[string][]SkillOption
+	skillsTried map[string]bool
+
 	// modelsTried marks the servers a model-catalog fetch was attempted
 	// for, under the same discipline as commandsTried: the mark goes on
 	// before the fetch leaves, so a re-entry during the fetch does not
@@ -1060,6 +1069,7 @@ func (d *Desktop) composerActions() ComposerActions {
 		Attach:          d.attachFiles,
 		Commands:        d.commandsSource,
 		Agents:          d.agentsSource,
+		Skills:          d.skillsSource,
 		Models:          d.modelsSource,
 		ApplyModel:      d.applyModel,
 		Model:           d.liveModel,
@@ -1068,6 +1078,7 @@ func (d *Desktop) composerActions() ComposerActions {
 		CanSend:         d.canSend,
 		History:         d.composerHistory,
 		CommandsLoading: d.commandsLoading,
+		SkillsLoading:   d.skillsLoading,
 		Paste:           d.pasteInto,
 		OpenAttachment:  d.openComposerAttachment,
 		ContextUsage:    d.contextUsage,
@@ -1107,6 +1118,23 @@ func (d *Desktop) commandsLoading() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.commandsTried[workspace] && d.commands[workspace] == nil
+}
+
+// skillsLoading reports whether the focused workspace's skill fetch is in
+// flight, as commandsLoading does for commands.
+func (d *Desktop) skillsLoading() bool {
+	workspace := ""
+	if d.draftWorkspace != "" {
+		workspace = d.draftWorkspace
+	} else if _, proj, ok := d.activeSession(); ok {
+		workspace = string(proj.Session.WorkspaceID)
+	}
+	if workspace == "" {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.skillsTried[workspace] && d.skills[workspace] == nil
 }
 
 // contextUsage reads the open session's context usage: the last reported
@@ -1244,6 +1272,85 @@ func (d *Desktop) commandsSource() []SlashCommand {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.commands[string(proj.Session.WorkspaceID)]
+}
+
+// skillsSource is the slash panel's skills section: the focused
+// workspace's skills fetched over the server's skills endpoint — the same
+// catalog the skill tool activates through.
+func (d *Desktop) skillsSource() []SkillOption {
+	if d.draftWorkspace != "" {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.skills[d.draftWorkspace]
+	}
+	_, proj, ok := d.activeSession()
+	if !ok {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.skills[string(proj.Session.WorkspaceID)]
+}
+
+// refreshSkills fetches one workspace's skills for the slash panel, once
+// per workspace under the commands' discipline: the tried mark goes on
+// before the fetch leaves, and an unreachable listing takes the mark back
+// off, so a later session switch retries the workspace.
+func (d *Desktop) refreshSkills(workspace clientcore.ID) {
+	if workspace == "" {
+		return
+	}
+	d.mu.Lock()
+	tried := d.skillsTried[string(workspace)]
+	serverID := d.activeServerID
+	if !tried {
+		if d.skillsTried == nil {
+			d.skillsTried = map[string]bool{}
+		}
+		d.skillsTried[string(workspace)] = true
+	}
+	d.mu.Unlock()
+	if tried {
+		return
+	}
+	server, err := d.core.Server(serverID)
+	if err != nil {
+		d.mu.Lock()
+		delete(d.skillsTried, string(workspace))
+		d.mu.Unlock()
+		return
+	}
+	go func() {
+		list, err := server.Connection().ListSkills(context.Background(), workspace)
+		if err != nil {
+			d.onMain(func() {
+				d.mu.Lock()
+				delete(d.skillsTried, string(workspace))
+				d.mu.Unlock()
+			})
+			return
+		}
+		options := make([]SkillOption, 0, len(list.Items))
+		for _, item := range list.Items {
+			title := item.ID
+			if item.Name.Set && item.Name.Value != "" {
+				title = item.Name.Value
+			}
+			options = append(options, SkillOption{
+				ID:          item.ID,
+				Title:       title,
+				Description: item.Description.Or(""),
+			})
+		}
+		d.onMain(func() {
+			d.mu.Lock()
+			if d.skills == nil {
+				d.skills = map[string][]SkillOption{}
+			}
+			d.skills[string(workspace)] = options
+			d.mu.Unlock()
+		})
+	}()
 }
 
 // refreshCommands fetches one workspace's commands for the slash menu, once

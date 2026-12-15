@@ -19,6 +19,16 @@ type SlashCommand struct {
 	Description string
 }
 
+// SkillOption is one skill the slash panel's skills section offers. A
+// prompt's `$<ID>` token names it; the model activates it through the skill
+// tool, so the composer fills the draft with the token and lets the model
+// do the activating.
+type SkillOption struct {
+	ID          string
+	Title       string
+	Description string
+}
+
 // AgentOption is one agent profile the agent picker offers.
 type AgentOption struct {
 	ID    string
@@ -45,6 +55,11 @@ type ComposerActions struct {
 	Attach func(deliver func(files []AttachedFile))
 	// Commands lists the slash commands.
 	Commands func() []SlashCommand
+	// Skills lists the workspace's skills for the panel's skills section.
+	Skills func() []SkillOption
+	// SkillsLoading reports whether the open workspace's skill catalog is
+	// still being fetched. Nil means never.
+	SkillsLoading func() bool
 	// Agents lists the agent profiles.
 	Agents func() []AgentOption
 	// Models lists the catalog models.
@@ -80,6 +95,10 @@ type AttachedFile struct {
 	Path string
 	Mime string
 }
+
+// mobileSlashMaxHeight caps the floating command panel's list: the phone's
+// tighter room keeps the reference's desktop 224 out of the keyboard's way.
+const mobileSlashMaxHeight float32 = 180
 
 // mobileComposer is the prompt composer: send, steer while running, queue,
 // stop, and the pickers. The draft and the attachments are memory-only:
@@ -129,6 +148,15 @@ type mobileComposer struct {
 	// or restoring a draft readies the keyboard without stealing focus on
 	// every rebuild.
 	focusPending bool
+
+	// slashDismissed keeps the panel closed after a tap outside, until the
+	// draft changes: the dismissal sticks to the trigger word it was made
+	// against, and slashSeen is that draft.
+	slashDismissed bool
+	slashSeen      string
+	// slashWidth is the composer column's laid-out width, which the
+	// floating panel spans.
+	slashWidth float32
 }
 
 // builtinAgents is the shell's list of the server's built-in profiles
@@ -162,6 +190,8 @@ func (co *mobileComposer) Reset() {
 	co.queueEdit = queueEditState{}
 	co.focusPending = false
 	co.commaSeen = ""
+	co.slashDismissed = false
+	co.slashSeen = ""
 }
 
 // focus asks the next view build to focus the input.
@@ -216,22 +246,130 @@ func (co *mobileComposer) send(delivery clientcore.InboxDelivery) bool {
 	return true
 }
 
-// slashChoices filters the command menu to the draft's `/<prefix>`.
-func (co *mobileComposer) slashChoices() []SlashCommand {
-	if co.actions.Commands == nil || !strings.HasPrefix(co.draft, "/") {
+// slashActive reports whether the panel is up: the draft names a bare
+// command word and a tap outside has not dismissed this word. A draft
+// change reopens a panel a tap closed.
+func (co *mobileComposer) slashActive() bool {
+	if !strings.HasPrefix(co.draft, "/") {
+		return false
+	}
+	if co.draft != co.slashSeen {
+		co.slashSeen = co.draft
+		co.slashDismissed = false
+	}
+	return !co.slashDismissed && !strings.ContainsAny(strings.TrimPrefix(co.draft, "/"), " \n")
+}
+
+// slashEntries is the panel's rows, grouped as the reference's: the
+// workspace's commands, then its skills, then the agent profiles, each
+// section's best matches first.
+func (co *mobileComposer) slashEntries() []clientui.SlashEntry {
+	if !co.slashActive() {
 		return nil
 	}
-	word := co.draft
-	if i := strings.IndexAny(word, " \n"); i >= 0 {
-		return nil
+	prefix := strings.ToLower(strings.TrimPrefix(co.draft, "/"))
+	var all []clientui.SlashEntry
+	if co.actions.Commands != nil {
+		for _, command := range co.actions.Commands() {
+			all = append(all, clientui.SlashEntry{
+				Kind: clientui.SlashKindCommand, ID: command.ID,
+				// A command row shows the token the choice fills the draft
+				// with, as the reference's `/value` rows do.
+				Title: "/" + command.ID, Detail: command.Description,
+				Score: clientui.SlashMatch(prefix, command.ID, command.Title, command.Description),
+			})
+		}
 	}
-	prefix := strings.TrimPrefix(word, "/")
-	var out []SlashCommand
-	for _, command := range co.actions.Commands() {
-		if prefix == "" ||
-			strings.HasPrefix(command.ID, prefix) ||
-			strings.Contains(strings.ToLower(command.Title), strings.ToLower(prefix)) {
-			out = append(out, command)
+	if co.actions.Skills != nil {
+		for _, skill := range co.actions.Skills() {
+			all = append(all, clientui.SlashEntry{
+				Kind: clientui.SlashKindSkill, ID: skill.ID,
+				// A skill row shows the `$<ID>` token the choice fills the
+				// draft with, as the reference's skill rows do.
+				Title: "$" + skill.ID, Detail: skill.Description,
+				Score: clientui.SlashMatch(prefix, skill.ID, skill.Title, skill.Description),
+			})
+		}
+	}
+	if co.actions.Agents != nil {
+		for _, agent := range co.actions.Agents() {
+			all = append(all, clientui.SlashEntry{
+				Kind: clientui.SlashKindAgent, ID: agent.ID, Title: agent.Title,
+				Score: clientui.SlashMatch(prefix, agent.ID, agent.Title, ""),
+			})
+		}
+	}
+	return clientui.SlashEntries(all)
+}
+
+// chooseSlash takes the tapped row: a command or a skill fills the draft
+// with the token its row showed, an agent applies to the session and
+// closes the panel.
+func (co *mobileComposer) chooseSlash(entry clientui.SlashEntry) {
+	switch entry.Kind {
+	case clientui.SlashKindAgent:
+		co.draft = ""
+		if co.actions.ApplyAgent != nil {
+			co.actions.ApplyAgent(entry.ID)
+		}
+	case clientui.SlashKindSkill:
+		co.draft = "$" + entry.ID + " "
+	default:
+		co.draft = "/" + entry.ID + " "
+	}
+	co.input.Focus()
+}
+
+// slashOverlay floats the command panel above the composer, as the
+// reference's portal layer does: the panel spans the composer's width, one
+// 4px gap over its top edge, and covers the conversation instead of
+// displacing it. A tap elsewhere closes it for this trigger word.
+func (co *mobileComposer) slashOverlay(c *ui.Context, column ui.Element) {
+	t := c.Theme()
+	ui.Overlay(c, func() {
+		panel := ui.Column(c.Key("slash-panel")).Width(co.slashWidth)
+		clientui.ComposerPanelSurface(t, panel, 16)
+		panel.Children(func() {
+			entries := co.slashEntries()
+			sections := []clientui.SlashSection{
+				{
+					Kind:      clientui.SlashKindCommand,
+					Title:     msgNow("composer.slash.section.commands", nil),
+					Entries:   slashOfKind(entries, clientui.SlashKindCommand),
+					EmptyText: msgNow("composer.slash.empty", nil),
+				},
+				{
+					Kind:      clientui.SlashKindSkill,
+					Title:     msgNow("composer.slash.section.skills", nil),
+					Entries:   slashOfKind(entries, clientui.SlashKindSkill),
+					Loading:   co.actions.SkillsLoading != nil && co.actions.SkillsLoading(),
+					EmptyText: msgNow("composer.slash.emptySkills", nil),
+				},
+				{
+					Kind:      clientui.SlashKindAgent,
+					Title:     msgNow("composer.slash.section.agents", nil),
+					Entries:   slashOfKind(entries, clientui.SlashKindAgent),
+					EmptyText: msgNow("composer.slash.emptyAgents", nil),
+				},
+			}
+			clientui.SlashPanelBody(c, sections, 0, mobileSlashMaxHeight, false, co.chooseSlash)
+			if strings.TrimPrefix(co.draft, "/") == "" {
+				clientui.SlashHintRow(c, msg(c, "composer.slash.hint", nil))
+			}
+		})
+		panel.AttachTo(column, ui.AnchorTopStart, ui.AnchorBottomStart).Margin(0, 0, 4, 0)
+		if panel.PressedOutside() {
+			co.slashDismissed = true
+		}
+	})
+}
+
+// slashOfKind is one section's rows.
+func slashOfKind(entries []clientui.SlashEntry, kind clientui.SlashKind) []clientui.SlashEntry {
+	var out []clientui.SlashEntry
+	for _, entry := range entries {
+		if entry.Kind == kind {
+			out = append(out, entry)
 		}
 	}
 	return out
@@ -302,7 +440,8 @@ func (co *mobileComposer) view(c *ui.Context) {
 	if co.actions.Queue.Items != nil {
 		queueEntries = co.actions.Queue.Items()
 	}
-	ui.Column(c).Padding(8, 12).Gap(8).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+	column := ui.Column(c).Padding(8, 12).Gap(8).BorderWidth(1, 0, 0, 0).BorderColor(t.Border)
+	column.Children(func() {
 		if co.notice != "" {
 			ui.Text(c, msg(c, co.notice, nil)).TextColor(t.Danger).FontSize(12)
 			co.notice = ""
@@ -313,25 +452,6 @@ func (co *mobileComposer) view(c *ui.Context) {
 		// The queue sheet rides above the input, as the desktop panel does.
 		if len(queueEntries) > 0 {
 			co.queuePanelView(c)
-		}
-		// The slash command menu rides above the input while the draft
-		// names one.
-		if choices := co.slashChoices(); len(choices) > 0 {
-			ui.Column(c.Key("slash-menu")).MaxHeight(180).Background(t.Surface).Radius(8).
-				BorderWidth(1).BorderColor(t.Border).Children(func() {
-				for _, command := range choices {
-					command := command
-					ui.Row(c.Key("slash-"+command.ID)).Padding(4, 8).Gap(8).Children(func() {
-						if ui.Button(c, command.Title).Justify(ui.Start).Clicked() {
-							co.draft = "/" + command.ID + " "
-							co.input.Focus()
-						}
-						if command.Description != "" {
-							ui.Text(c, command.Description).TextColor(t.TextMuted).FontSize(11)
-						}
-					})
-				}
-			})
 		}
 		// The attachment chips, under the editing notice a queue edit shows.
 		// A chip an attachment viewer covers is a button — a tap opens it,
@@ -460,6 +580,14 @@ func (co *mobileComposer) view(c *ui.Context) {
 			co.focusPending = false
 		}
 	})
+	// The command panel floats above the composer, as the reference's
+	// portal layer does: it covers the conversation instead of squeezing
+	// the layout. Its width spans the composer column, so it reads the
+	// column's laid-out bounds.
+	if co.slashActive() {
+		co.slashWidth = column.Bounds().W
+		co.slashOverlay(c, column)
+	}
 	co.modelPickerSheet(c)
 }
 

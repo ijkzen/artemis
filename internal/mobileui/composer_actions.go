@@ -18,6 +18,8 @@ func (m *Mobile) composerActions() ComposerActions {
 		Stop:           m.interrupt,
 		Attach:         m.attachFiles,
 		Commands:       m.commandsSource,
+		Skills:         m.skillsSource,
+		SkillsLoading:  m.skillsLoading,
 		Agents:         m.agentsSource,
 		Models:         m.modelsSource,
 		ApplyModel:     m.applyModel,
@@ -107,6 +109,97 @@ func (m *Mobile) refreshCommands(workspace clientcore.ID) {
 				m.commands = map[string][]SlashCommand{}
 			}
 			m.commands[string(workspace)] = options
+			m.mu.Unlock()
+		})
+	}()
+}
+
+// skillsSource is the slash panel's skills section: the focused
+// workspace's skills fetched over the server's skills endpoint — the same
+// catalog the skill tool activates through.
+func (m *Mobile) skillsSource() []SkillOption {
+	if top, active := m.draftActive(); active {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.skills[string(top.workspace)]
+	}
+	_, proj, ok := m.activeSession()
+	if !ok {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.skills[string(proj.Session.WorkspaceID)]
+}
+
+// skillsLoading reports whether the focused workspace's skill fetch is in
+// flight.
+func (m *Mobile) skillsLoading() bool {
+	workspace := ""
+	if top, active := m.draftActive(); active {
+		workspace = string(top.workspace)
+	} else if _, proj, ok := m.activeSession(); ok {
+		workspace = string(proj.Session.WorkspaceID)
+	}
+	if workspace == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.skillsTried[workspace] && m.skills[workspace] == nil
+}
+
+// refreshSkills fetches one workspace's skills for the slash panel once,
+// under the commands' once-per-workspace discipline. A failed fetch clears
+// its mark so a later session switch retries.
+func (m *Mobile) refreshSkills(workspace clientcore.ID) {
+	if workspace == "" {
+		return
+	}
+	server, _, ok := m.activeServer()
+	if !ok {
+		return
+	}
+	m.mu.Lock()
+	tried := m.skillsTried[string(workspace)]
+	if !tried {
+		if m.skillsTried == nil {
+			m.skillsTried = map[string]bool{}
+		}
+		m.skillsTried[string(workspace)] = true
+	}
+	m.mu.Unlock()
+	if tried {
+		return
+	}
+	go func() {
+		list, err := server.Connection().ListSkills(context.Background(), workspace)
+		if err != nil {
+			m.onMain(func() {
+				m.mu.Lock()
+				delete(m.skillsTried, string(workspace))
+				m.mu.Unlock()
+			})
+			return
+		}
+		options := make([]SkillOption, 0, len(list.Items))
+		for _, item := range list.Items {
+			title := item.ID
+			if item.Name.Set && item.Name.Value != "" {
+				title = item.Name.Value
+			}
+			options = append(options, SkillOption{
+				ID:          item.ID,
+				Title:       title,
+				Description: item.Description.Or(""),
+			})
+		}
+		m.onMain(func() {
+			m.mu.Lock()
+			if m.skills == nil {
+				m.skills = map[string][]SkillOption{}
+			}
+			m.skills[string(workspace)] = options
 			m.mu.Unlock()
 		})
 	}()

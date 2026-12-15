@@ -96,6 +96,7 @@ func (d *Desktop) startDraft(workspace string) {
 	d.terminalOpen = false
 	d.mu.Unlock()
 	d.refreshCommands(clientcore.ParseID(workspace))
+	d.refreshSkills(clientcore.ParseID(workspace))
 	d.saveNavigation()
 }
 

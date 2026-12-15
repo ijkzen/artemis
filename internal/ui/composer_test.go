@@ -21,6 +21,7 @@ type composerHarness struct {
 	stopped  int
 	attached []func([]AttachedFile)
 	commands []SlashCommand
+	skills   []SkillOption
 	agents   []AgentOption
 	models   []ModelOption
 	modelSet []string
@@ -48,6 +49,10 @@ func newComposerHarness() *composerHarness {
 			{ID: "review", Title: "Review the diff", Description: "Review the working tree"},
 			{ID: "test", Title: "Run the tests", Description: "Run the suite"},
 		},
+		skills: []SkillOption{
+			{ID: "go-review", Title: "Go review", Description: "Check the diff conventions"},
+			{ID: "diff-style", Title: "Diff style", Description: "Format the change notes"},
+		},
 		agents: []AgentOption{
 			{ID: "build", Title: "Build", DescriptionKey: "composer.agent.build.description"},
 			{ID: "plan", Title: "Plan", DescriptionKey: "composer.agent.plan.description"},
@@ -68,6 +73,7 @@ func newComposerHarness() *composerHarness {
 			h.attached = append(h.attached, deliver)
 		},
 		Commands:   func() []SlashCommand { return h.commands },
+		Skills:     func() []SkillOption { return h.skills },
 		Agents:     func() []AgentOption { return h.agents },
 		Models:     func() []ModelOption { return h.models },
 		ApplyModel: func(reference string) { h.modelSet = append(h.modelSet, reference) },
@@ -246,7 +252,7 @@ func TestComposerAttachments(t *testing.T) {
 	}
 }
 
-// Typing a slash at the start of the draft opens the command menu; choosing
+// Typing a slash at the start of the draft opens the command panel; choosing
 // one fills the draft with the command the server expands.
 func TestComposerSlashCommands(t *testing.T) {
 	h := newComposerHarness()
@@ -256,16 +262,19 @@ func TestComposerSlashCommands(t *testing.T) {
 	}
 	tt.Type("/")
 	tt.Frame()
-	if !tt.HasText("Review the diff") {
-		t.Fatalf("the slash menu is missing: %q", tt.Texts())
+	if !tt.HasText("/review") {
+		t.Fatalf("the slash panel is missing: %q", tt.Texts())
+	}
+	if !tt.HasText("Review the working tree") {
+		t.Errorf("the command rows lack their description: %q", tt.Texts())
 	}
 	// Filter to one command.
 	tt.Type("rev")
 	tt.Frame()
-	if tt.HasText("Run the tests") {
-		t.Errorf("the filter left the other command in the menu")
+	if tt.HasText("/test") {
+		t.Errorf("the filter left the other command in the panel")
 	}
-	if err := tt.Click("Review the diff"); err != nil {
+	if err := tt.Click("/review"); err != nil {
 		t.Fatalf("the command is not clickable: %v", err)
 	}
 	tt.Frame()
@@ -507,27 +516,27 @@ func TestComposerEscapeClosesTheSlashMenu(t *testing.T) {
 	}
 	tt.Type("/")
 	tt.Frame()
-	if !tt.HasText("Review the diff") {
-		t.Fatalf("the slash menu is missing: %q", tt.Texts())
+	if !tt.HasText("/review") {
+		t.Fatalf("the slash panel is missing: %q", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if tt.HasText("Review the diff") {
-		t.Errorf("Esc did not close the slash menu: %q", tt.Texts())
+	if tt.HasText("/review") {
+		t.Errorf("Esc did not close the slash panel: %q", tt.Texts())
 	}
 	if got := h.c.draft; got != "/" {
 		t.Fatalf("draft = %q, want the command word kept", got)
 	}
-	// A draft change reopens the menu on the new word.
+	// A draft change reopens the panel on the new word.
 	tt.Type("rev")
 	tt.Frame()
-	if !tt.HasText("Review the diff") {
-		t.Errorf("the menu did not reopen on the new word: %q", tt.Texts())
+	if !tt.HasText("/review") {
+		t.Errorf("the panel did not reopen on the new word: %q", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if tt.HasText("Review the diff") {
-		t.Errorf("the menu stayed open after Esc")
+	if tt.HasText("/review") {
+		t.Errorf("the panel stayed open after Esc")
 	}
 	// With the menu closed, Enter sends the raw draft and Esc consumed
 	// nothing of the composer's own.
@@ -710,8 +719,8 @@ func TestComposerIdeographicCommaOpensTheSlashMenu(t *testing.T) {
 	}
 	tt.Type("、")
 	tt.Frame()
-	if !tt.HasText("Review the diff") {
-		t.Fatalf("the comma did not open the slash menu: %q", tt.Texts())
+	if !tt.HasText("/review") {
+		t.Fatalf("the comma did not open the slash panel: %q", tt.Texts())
 	}
 	if got := h.c.draft; got != "/" {
 		t.Fatalf("draft = %q, want the comma rewritten to the trigger", got)
@@ -726,8 +735,8 @@ func TestComposerIdeographicCommaOpensTheSlashMenu(t *testing.T) {
 	tt.Type("hi")
 	tt.Type("、you")
 	tt.Frame()
-	if tt.HasText("Review the diff") {
-		t.Errorf("a mid-draft comma opened the slash menu")
+	if tt.HasText("/review") {
+		t.Errorf("a mid-draft comma opened the slash panel")
 	}
 	if got := h.c.draft; got != "hi、you" {
 		t.Fatalf("draft = %q, want the comma kept as text", got)
@@ -850,7 +859,7 @@ func TestComposerSlashKeyboardSelection(t *testing.T) {
 	// The empty filter preselects the first row: the first command.
 	tt.Type("/")
 	tt.Frame()
-	if !tt.HasText("Run the tests") {
+	if !tt.HasText("/test") {
 		t.Fatalf("the rows are missing: %q", tt.Texts())
 	}
 	// Down moves the highlight; Enter takes it and fills the word.
@@ -913,13 +922,12 @@ func TestComposerSlashChoosesAgents(t *testing.T) {
 	if err := tt.Click("Message the agent…"); err != nil {
 		t.Fatalf("focus the composer: %v", err)
 	}
-	tt.Type("/")
+	// The filter keeps the panel short enough to click: the plan profile is
+	// the one row whose ID prefixes the query.
+	tt.Type("/pl")
 	tt.Frame()
-	if !tt.HasText("Agents") {
-		t.Fatalf("the agent section is missing: %q", tt.Texts())
-	}
-	if !tt.HasText("Edits files and runs commands.") {
-		t.Errorf("the agent rows lack their description: %q", tt.Texts())
+	if !tt.HasText("Reads and plans without changing files.") {
+		t.Fatalf("the agent row is missing: %q", tt.Texts())
 	}
 	if err := tt.Click("Plan"); err != nil {
 		t.Fatalf("the agent row is not clickable: %v", err)
@@ -973,6 +981,127 @@ func TestComposerSlashLoadingState(t *testing.T) {
 	tt.Frame()
 	if got := h.c.draft; got != "/" {
 		t.Fatalf("draft = %q, want the caret held while the panel shows", got)
+	}
+}
+
+// The panel lists the workspace's skills under their own section between
+// the commands and the agents, and choosing one fills the draft with the
+// `$<ID>` token the model activates through the skill tool.
+func TestComposerSlashSkillsSection(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/go")
+	tt.Frame()
+	if !tt.HasText("SKILLS") {
+		t.Fatalf("the skills section is missing: %q", tt.Texts())
+	}
+	if !tt.HasText("Check the diff conventions") {
+		t.Errorf("the skill rows lack their description: %q", tt.Texts())
+	}
+	if err := tt.Click("$go-review"); err != nil {
+		t.Fatalf("the skill row is not clickable: %v", err)
+	}
+	tt.Frame()
+	if got := h.c.draft; got != "$go-review " {
+		t.Fatalf("draft = %q, want the skill token filled in", got)
+	}
+}
+
+// A skill catalog still arriving shows the skills section's loading row
+// while the other sections list theirs.
+func TestComposerSlashSkillsLoading(t *testing.T) {
+	h := newComposerHarness()
+	h.c.actions.Skills = nil // no rows yet: the fetch is in flight
+	h.c.actions.SkillsLoading = func() bool { return true }
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/")
+	tt.Frame()
+	if !tt.HasText("Loading skills…") {
+		t.Fatalf("the skills loading row is missing: %q", tt.Texts())
+	}
+	if !tt.HasText("/review") {
+		t.Errorf("the commands section vanished behind the skills fetch: %q", tt.Texts())
+	}
+}
+
+// A workspace with no command definitions says so instead of showing an
+// empty section, as the reference's unavailable state does.
+func TestComposerSlashEmptyCatalogSaysSo(t *testing.T) {
+	h := newComposerHarness()
+	h.c.actions.Commands = func() []SlashCommand { return nil }
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/")
+	tt.Frame()
+	if !tt.HasText("No commands are defined for this workspace") {
+		t.Fatalf("the unavailable state is missing: %q", tt.Texts())
+	}
+	if tt.HasText("No matching commands") {
+		t.Errorf("an empty catalog read as a filtered-out one: %q", tt.Texts())
+	}
+}
+
+// The panel floats above the composer, as the reference's portal layer
+// does: opening it leaves the editor where it was — no layout squeeze —
+// and its bottom edge holds one 4px gap over the input surface's top,
+// with the sections covering the message area. An idle session keeps the
+// queue sheet out of the way, so the anchor is the input surface itself.
+func TestShellSlashPanelFloatsOverTheComposer(t *testing.T) {
+	h := newDesktopHarnessWith(t, wireManyMessagesSync(1))
+	h.fake.setCommands(wireWorkspace,
+		`{"items":[{"id":"review","description":"Review the working tree"}]}`)
+	h.fake.setSkills(wireWorkspace,
+		`{"items":[{"id":"go-review","description":"Check the diff conventions"}]}`)
+	forgetShownSession(h.d)
+	forgetFetchedCommands(h.d)
+	forgetFetchedSkills(h.d)
+	h.d.selectSession(wireSession)
+	tt := h.tt
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if src := h.d.commandsSource(); len(src) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the workspace commands never arrived")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Frame()
+	closed := composerEditor(t, tt).Bounds
+	tt.Type("/")
+	tt.Frame()
+	open := composerEditor(t, tt).Bounds
+	if diff := open.Y - closed.Y; diff < -0.5 || diff > 0.5 {
+		t.Fatalf("the panel moved the editor %.1f DIP, want it floating in place", diff)
+	}
+	hint, ok := tt.Find("Type to search commands, skills, or agents")
+	if !ok {
+		t.Fatalf("the panel's hint row is missing: %q", tt.Texts())
+	}
+	// The well pads the editor by 12 and the gap is 4, so the panel's
+	// bottom rests 16 DIP over the editor's top.
+	gap := open.Y - (hint.Y + hint.H)
+	if gap < 14.5 || gap > 17.5 {
+		t.Errorf("the panel sits %.1f DIP over the editor, want the 4px gap", gap)
+	}
+	if header, ok := tt.Find("COMMANDS"); ok && header.Y >= open.Y {
+		t.Errorf("the panel does not cover the message area above the composer")
+	}
+	if !tt.HasText("$go-review") {
+		t.Errorf("the workspace skills never reached the panel: %q", tt.Texts())
 	}
 }
 

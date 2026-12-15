@@ -106,6 +106,18 @@ func (c *Connection) ListCommands(ctx context.Context, workspace protocol.ID) (*
 	return &out, nil
 }
 
+// ListSkills reads a workspace's skill definitions — the same catalog the
+// skill tool activates through — by ID. The slash menu's skills section
+// comes from here.
+func (c *Connection) ListSkills(ctx context.Context, workspace protocol.ID) (*protocol.SkillList, error) {
+	var out protocol.SkillList
+	path := "/api/v1/workspaces/" + url.PathEscape(string(workspace)) + "/skills"
+	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // CreateSession opens one session in a workspace and returns it.
 func (c *Connection) CreateSession(ctx context.Context, req *protocol.CreateSessionRequest) (*protocol.Session, error) {
 	var out protocol.Session

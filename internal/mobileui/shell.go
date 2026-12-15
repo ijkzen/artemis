@@ -155,10 +155,12 @@ type Mobile struct {
 	models      []ModelOption
 	modelsTried map[string]bool
 	commands    map[string][]SlashCommand
+	skills      map[string][]SkillOption
 	// recent is the models the user picked, most recent first, this
 	// process's memory of them: the touch shell keeps no preference file.
 	recent        []string
 	commandsTried map[string]bool
+	skillsTried   map[string]bool
 
 	// The failure banner above the composer: the dismissals this shell
 	// remembers, the failure currently rendered, the open details overlay,
