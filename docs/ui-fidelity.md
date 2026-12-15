@@ -1,6 +1,6 @@
 # 复刻参考 UI 的失效模式
 
-这份文档记录 2026-12-14 会话记录（transcript）与 ZCode 对齐后暴露的七类缺陷。它们都被误认为是“样式微调”，但每一类都有可复用的根因。复刻任何参考界面（ZCode `packages/ui`、设计稿、截图）时，按本文逐条核对；评审时把它们当作检查项，而不是事后回想。
+这份文档记录与参考对齐后暴露的十二类缺陷：前七类来自 2026-12-14 的会话记录（transcript）对齐，8–11 来自 2026-12-15 的 composer 队列面板返工，12 来自同日模型弹窗的连续返工。它们都被误认为是“样式微调”，但每一类都有可复用的根因。复刻任何参考界面（ZCode `packages/ui`、设计稿、截图）时，按本文逐条核对；评审时把它们当作检查项，而不是事后回想。
 
 参考源码位置：`/Users/ijkzen/Projects/FRONT-Project/ZCode/packages/ui`。MyGo v0.11.1 的能力边界见 `internal/clientui` 现有实现。
 
@@ -131,3 +131,114 @@
 - [ ] 测试覆盖可见性、间距、帧差，而不仅是存在/点击。
 - [ ] 流式行有序列断言：两帧对比证明旧行不移动、不重排、不换组，行 key 跨状态不变。
 - [ ] 至少一张 hover/展开/running 状态截图进入 `make ui-review`。
+
+---
+
+## 复刻流程 v2：为什么还会返工，以及新的闭环
+
+2026-12-15 的 composer 队列面板与工具条交付后又返工了四次：用量环大了一倍且缺起笔圆帽、未选模型的会话显示 0.0%、附件删除钮浮在芯片外。四次全部通过了当时的自查——截图生成过、行为测试全绿、门禁全绿。七条旧失效模式解释不了其中三件，因为它们的根因不在“某个样式抄错了”，而在**验证闭环本身缺了一环**：
+
+- 我的验证 = 读自己写的代码 + 看自己的整窗截图。
+- 参考的真实渲染从头到尾没有参与过对比。
+- 参考的测量值经过“调研散文 → 记忆 → 代码常量 → 渲染”四次人手转写，没有任何一环被断言钉住。
+
+业界把这分成两件不同的事：视觉回归（和上周的截图比，抓“改坏了”）与设计校验（和参考比，抓“从来没对过”）。快照测试只做了前者；缺的是后者。
+
+### 8. 测量值经人手转写，渲染后没有断言钉住
+
+**现象**：用量环铺满整个 28 DIP 触发器，参考是按钮里居中的 14 DIP 图形（`size-3.5`）。
+
+**根因**：参考的 viewBox 24 / r10 / stroke4 / 14px 渲染在调研时是对的，写进代码时缩放链被手写错了（viewBox 缩放又乘了 `r.W/14`）。数字隔了四次转写，没有一环是断言。`TestTranscriptHistoryHeaderToWorkGap` 早就证明过“渲染后量数”能拦住这类错误，但它只被用在出过事的地方。
+
+**规则**：
+
+- 每个测量值（尺寸、间距、半径、透明度）落成**成对物**：代码常量 + 渲染后几何断言。断言量的是画面（`tt.Find` / `tt.AccessByRole(...).Bounds` / `tt.Image().At()`），不是代码。
+- 组件所有可见元素逐项入表（见追溯表），空格即门禁。
+- 绝对定位元素的 inset 按芯片**外缘**钉数（我方芯片带 1 DIP 边框，代码 inset 1 = 外缘 2）。
+
+**参考**：`components/ai-elements/context.tsx` 的 `ContextIcon`（ICON_RADIUS 10 / ICON_VIEWBOX 24 / ICON_STROKE_WIDTH 4 / `size-3.5`）；返工样板 `TestAttachmentRemoveBadgeSitsOnTheChipsCorner`（写完当天就抓到了修复自身的 3 DIP 二次偏差）。
+
+### 9. 端点类属性只按字面抄，没查语义、没在极限状态验收
+
+**现象**：环的起笔是平头；参考的 `strokeLinecap="round"` 是**两端**圆帽——12 点的帽常驻，弧尾随用量移动。
+
+**根因**：调研只记了 "round cap" 四个词，实现时按直觉做了“末端”。SVG 属性的语义没有逐值查证；40% 的弧上少一个起笔帽肉眼几乎不可见，但在 5% 的弧上“一头平一头圆”一目了然——而状态矩阵里没有小百分比的状态。
+
+**规则**：
+
+- 参考里的每个属性**逐值查语义**（`strokeLinecap` 两端、`pathLength` 归一化、`transform-origin` 参照物），不凭直觉读。
+- 端点/边界类属性必须在极限状态验收：0、100%、最小弧、空列表。极限状态的差异，中间状态看不见。
+- 像素验收不止看“有没有”，还要量覆盖角度（修完的环用像素量过：40% ⇒ −90°..54°，两端帽各外凸 stroke/2）。
+
+**参考**：`context.tsx` 的 `strokeLinecap="round"` + `transform: rotate(-90deg)`；验收方法见返工记录（像素量角）。
+
+### 10. 状态矩阵漏了数据分支——尤其“缺省选择”类
+
+**现象**：未选模型的会话显示 0.0%：已用 6.6k 是对的，窗口取不到。
+
+**根因**：窗口只从会话当前选中的模型取。上一轮实际跑在哪个模型上，服务端的 usage 报告本来就带（`providerID/modelID`），客户端没接——因为第一个 fixture 就有模型，测试从没见过没有模型的会话。参考的条件分支（三元、`??`、`||` 回退）才是状态矩阵的来源，不是“挑一个典型值”。
+
+**规则**：
+
+- fixture 矩阵从**参考的条件分支**枚举：每个 `?:`、每个回退链、每个可选字段缺席的状态，至少一行 fixture。
+- 数据模型里已有而客户端没接的字段，接上就是修复；新会话/未选模型/空目录类“缺省状态”必须有渲染断言。
+- 大百分比这类聚合显示，要与它的组成部分（明细行）分开验收：明细对、聚合错，就是窗口取错了源。
+
+**参考**：`context.tsx` 的 `formatUsagePercent`（`maxTokens <= 0` 回退）与 Artemis 修复 `TestContextShareResolvesTheWindowFromTheTurnsModel`。
+
+### 11. 调研粒度停在组件级，元素级规格从没提取
+
+**现象**：文件芯片的删除钮浮在芯片右侧（兄弟节点），与缩略图芯片的角标两种样式。
+
+**根因**：第 4 组调研提取了“48px 芯片 + 删除钮”，但删除钮本身没有一行规格——参考里它是 `right-0.5 top-0.5 size-3.5 rounded-full bg-primary`（实心主色圆、白 ×、内缩 2、压角），两张芯片共用。没有规格的元素就按直觉实现，直觉给了个兄弟节点。快照每次都拍到了它，但整窗一瞥看不出来。
+
+**规则**：
+
+- 清单粒度 = **每个可见元素一行**：徽章、把手、角标、分隔线、空态插图，不是“芯片组件”。
+- 每行带参考源码行号；实现时对照行号，验收时对照渲染。
+- 两处以上共用的元素（角标），第一次出现时就抽成共享实现，不许各写一份。
+
+**参考**：`ConversationComposer.tsx` 附件 remove（2615-2632）；返工样板 `TestAttachmentRemoveBadgeSitsOnTheChipsCorner`。
+
+### 12. 把“读过框架/参考源码”当成“核对过自己组件走的路径”，交付前没看过自己的渲染
+
+**现象**：供应商触发行没有箭头、子浮窗顶边戳出父面板且勾挤在文字上、mobile 钻取列表的勾消失——三个缺陷全部通过了当时的 make check（行为测试全绿）。
+
+**根因**：三个不同来源、同一个闭环缺口。① 我在 `popovermenu.go` 里看到 `drawnItem` 的自动展开箭头分支，就假设它对我的行生效——但 `MenuParts.Item()/SubmenuItem()` 的行走的是**调用方自绘**路线，框架不替你画箭头和勾：读过文件 ≠ 核对过自己的组件实际走哪条路径。② 浮窗几何照抄框架内部补偿（-5 顶边距）抄错了对象，宽度没有下限。③ 钻取勾的比较源用了会被外部选择清空的存储态。**交付前的第 3 步（渲染后测量 + 过图）整步被跳过**——三个缺陷都是 `make ui-shot` 过图 30 秒能抓到的。
+
+**规则**：
+
+- 框架能力声明必须落到“我的组件走的代码路径”上验证：顺着 `MenuParts.Item()` 的调用链走到绘制处，不是看到相邻分支就外推。
+- 交付判定 = 第 3 步全过，`make check` 全绿只是必要条件。
+- 用户转述的机制在参考源码里指不出对应实现时，先一句话确认再动手（本轮第 1 次返工的根源）。
+
+**参考**：`popovermenu.go` 的 `menuParts.item()`（自绘路线）与 `drawnItem`（content 回调路线）；返工样板 `TestDesktopProviderRowCarriesItsArrow`、`TestDesktopProviderFlyoutChecksTheViewedProvider`、`TestMobileDrilldownChecksTheViewedProvider`。
+
+### 流程 v2：五步闭环
+
+旧循环（测量参考 → 实现 → 快照 → 整窗自查）缺的是“量自己的渲染”和“和参考比”。新循环每步有**退出条件**，不满足不进下一步：
+
+1. **提取**（门禁产物 = 追溯表）：
+   每个可见元素一行：`元素 | 参考值 | 参考源码行号 | 我的常量/实现 | 我的断言测试`。粒度到元素，条件分支全枚举，属性语义逐值查。**表没填齐不开工。**
+2. **实现**：常量直接来自表；转写即写断言（第 8 条）。
+3. **渲染后测量**：`ui.Tester` 离屏渲染 + `Find`/`AccessByRole().Bounds`/`Image().At()` 量自己的画面 = 参考数字（本仓库已有整套原语：`TestTranscriptJumpControlIsOpaque` 像素采样、`TestTranscriptHistoryHeaderToWorkGap` 矩形间距、`TestTranscriptRunningVerbShimmers` 两帧像素差）。容差：几何 ±0（有边框的按外缘折算），颜色不折算。**数错了按数改，不凭感觉调。**
+4. **状态矩阵**：从参考的条件分支枚举 fixture，逐格快照进 `make ui-review`，极限状态（0/空/100%/超长/未选模型/锁定）必在。
+5. **评审协议**（替代“整窗一瞥”）：
+   - 按追溯表逐行核对渲染；每元素 1:1 裁剪对比参考源码语义。
+   - 全窗截图只证明布局没塌，不证明元素规格对——**任何元素级返工都说明快照自查不算数**。
+
+### 参考仓库自己是怎么防漂移的（2026-12-15 调研）
+
+对 ZCode 仓库的调研结论：**它完全不用截图对比**。621 处截图调用全部只是人工复盘的证据；`docs/conversation-session-ui-testid-contract.md` 明文规定“截图不是通过判定”。它的防线按强度排序：
+
+1. **钉死数值的几何/computed-style 断言**——E2E 里直接断言 `borderTopRightRadius === "6px"`、`{left:17,top:19}`、徽章宽 20、12px 间距、264/64px 侧栏（`settings-ui-polish.test.ts:88-145,245-247,278-287`）。错误像素在断言处失败，不靠人眼。
+2. **逐帧探针**——点击前装探针，rAF + MutationObserver 逐帧采样，只存状态变化；断言同 DOM 不重建、opacity 连续、几何跳变 ≤1 次、正文只在 lock 接受后载入一次（`queue-edit-visual.ts` 的 `expectQueueFreezeEditWithoutFlash`）。防“自查通过、用户看到闪一帧”。
+3. **独立 fixture × 固定矩阵**——Vite + Playwright-core 起 64 个组件级 fixture，逐个跑 390/1200 × Zai 亮暗 × 中英文（`packages/ui/test/browser/manual-review/pending/`），DPR 钉 1。
+4. **test-id 单一来源 + 状态属性契约**——所有 `data-testid` 集中在 `packages/shared/src/test-ids.ts`（975 行，每个带注释），状态经 `data-edit-locked`/`data-queue-item-id` 暴露，动态后缀用稳定身份不用序号。
+5. **规格先行 + 验收案例表**——规格带精确 px 与 `Case | 操作 | 断言 | 状态` 表（`composer-edit-mode.md`、`settings-sidebar-layout.md`、`case-catalog.md` B09g）。
+6. **候选测试人工评审晋升**——新测试全部进 `manual-review/pending`，人工确认后才进正式 CI。
+
+它自己承认的缺口：无自动像素对比、无 token lint——没被几何断言覆盖的 1-2px 偏差只能靠人工评审抓。这正是本流程第 3 步（渲染后量数）+ 追溯表要补的位。
+
+映射到本仓库：第 3 步 = ZCode 的 computed-style 断言（MyGo `Tester` 的 `Find`/`AccessByRole().Bounds`/`Image().At()` 是同构原语，且更强——直接量像素）；第 4 步 = 它的 fixture 矩阵（`make ui-review` 的状态矩阵）；可访问标签约定 = 它的 test-id 契约；`make ui-review` 截图 = 它的“证据不作判定”。业界同构做法（headless 渲染提取 `getBoundingClientRect`/`getComputedStyle` 与规格对表）与第 3 步一致——Playwright 在那类团队里也是“测量仪”，不是视觉回归器。
+

@@ -88,12 +88,13 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/d
 
 ### UI/UX
 
-Any client UI change must follow the repository's only design guidance source, `DESIGN.md`: read it before editing `internal/clientui`, `internal/ui`, or `internal/mobileui`, reuse the shared widgets in `internal/clientui` instead of duplicating them per shell, and run its review checklist (with screenshots at the required widths and themes) before submitting. Open P0 findings block completion. When replicating a reference interface, read `docs/ui-fidelity.md` first and check its seven failure modes in review.
+Any client UI change must follow the repository's only design guidance source, `DESIGN.md`: read it before editing `internal/clientui`, `internal/ui`, or `internal/mobileui`, reuse the shared widgets in `internal/clientui` instead of duplicating them per shell, and run its review checklist (with screenshots at the required widths and themes) before submitting. Open P0 findings block completion. When replicating a reference interface, invoke the `ui-fidelity` skill and run its five-step loop with exit criteria; `docs/ui-fidelity.md` carries the failure modes 1–12 and the pre-submit checklist — review checklist items, not afterthoughts.
 
 The tight loop for a component — do not run the whole gate after every tweak:
 
-1. Measure the reference before coding: read its source constants or decode a screenshot (widths, heights, gaps, states) and turn those numbers into the geometry test.
+1. Extract the reference **per visible element** into the traceability table (element | reference value | reference source line | my constant | my assertion test) before coding: read the source constants, enumerate every conditional branch as a state, and check each SVG/CSS property's actual semantics. No table, no work. States include the degenerate ones — 0, empty, 100%, no selection, longest text.
 2. Write the component and its snapshot test together; one test should render every state under review (light, dark, open, selected level, draft/other surface) so one `make ui-shot TEST=...` pass covers the visual inspection.
-3. Assert behavior in focused tests — placement, search filtering, selection persistence, close paths — instead of eyeballing it. Clip the touching suite to the relevant tests while iterating.
-4. Click picker controls by accessible-label prefix, never by a value that changes: `clickLabelled(t, tt, "Model: ")` in `internal/ui`, and the same prefix pattern in `internal/mobileui`. A test pinned to `Model: default` breaks on every model change and costs more than it proves.
-5. Run `make check` once at the end. It prints `== target ==` before each parallel job, so a stalled gate names the job to investigate instead of hanging silently.
+3. Measure **your own render** against the table, not the code: `ui.Tester` geometry (`Find`/`AccessByRole(...).Bounds`) and pixel sampling (`Image().At()`) assert the painted numbers equal the reference's. Numbers wrong → change the numbers, not vibes.
+4. Assert behavior in focused tests — placement, search filtering, selection persistence, close paths — instead of eyeballing it. Clip the touching suite to the relevant tests while iterating.
+5. Click picker controls by accessible-label prefix, never by a value that changes: `clickLabelled(t, tt, "Model: ")` in `internal/ui`, and the same prefix pattern in `internal/mobileui`. A test pinned to `Model: default` breaks on every model change and costs more than it proves.
+6. Run `make check` once at the end. It prints `== target ==` before each parallel job, so a stalled gate names the job to investigate instead of hanging silently.
