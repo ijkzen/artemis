@@ -212,7 +212,8 @@ func TestTranscriptRailMarksOnlyUserQueries(t *testing.T) {
 
 // A single-turn session keeps the query map hidden until the second turn,
 // and its inset stays at the reference's resting 16.
-func TestTranscriptRailWaitsForTwoTurns(t *testing.T) {	h := newDesktopHarnessWith(t, wireManyMessagesSync(1))
+func TestTranscriptRailWaitsForTwoTurns(t *testing.T) {
+	h := newDesktopHarnessWith(t, wireManyMessagesSync(1))
 	tt := h.tt
 	railSettle(tt)
 	if _, ok := tt.Find("Jump to query 1"); ok {

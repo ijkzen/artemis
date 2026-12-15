@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -216,6 +217,11 @@ type composer struct {
 	// or restoring a draft readies the keyboard without stealing focus on
 	// every rebuild.
 	focusPending bool
+	// caretEndPending asks the next view build to rest the caret at the
+	// draft's end: a recalled prompt or a chosen command completes ready
+	// to be extended, where the app-set text would leave the caret where
+	// the old draft held it.
+	caretEndPending bool
 
 	// slashDismissed keeps the command panel closed after Esc, until the
 	// draft changes: the dismissal sticks to the trigger word it was made
@@ -283,6 +289,7 @@ func (co *composer) Reset() {
 	co.compactModel = false
 	co.compactAgent = false
 	co.focusPending = false
+	co.caretEndPending = false
 	co.history = false
 	co.slashDismissed = false
 	co.slashSeen = ""
@@ -464,8 +471,16 @@ func (co *composer) chooseSlash(entry clientui.SlashEntry) {
 		}
 	case clientui.SlashKindSkill:
 		co.draft = "$" + entry.ID + " "
+		// The token completes with the caret after it, ready for its
+		// arguments: the app-set value would leave the caret where the
+		// filter word held it.
+		co.caretEndPending = true
 	default:
 		co.draft = "/" + entry.ID + " "
+		// The token completes with the caret after it, ready for its
+		// arguments: the app-set value would leave the caret where the
+		// filter word held it.
+		co.caretEndPending = true
 	}
 	co.input.Focus()
 }
@@ -577,6 +592,13 @@ func (co *composer) view(c *ui.Context, inset float32) {
 					Bind(&co.input).
 					OnTextKey(co.onTextKey).
 					OnPaste(co.onPaste)
+				// The recalled prompt or chosen command rests the caret at
+				// the draft's end: the editor keeps the caret where the old
+				// draft held it. MaxInt is kept within the text.
+				if co.caretEndPending {
+					co.caretEndPending = false
+					editor.SetTextSelection(math.MaxInt, math.MaxInt)
+				}
 				ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
 					co.actionRow(c)
 				})
@@ -1193,6 +1215,10 @@ func (co *composer) recallHistory(k ui.TextKey, step int) bool {
 	entry := entries[co.histIndex]
 	co.histSeen = entry
 	k.SetText(entry)
+	// The recalled prompt rests the caret at its end: the walk starts from
+	// an empty draft, whose caret would stay at 0, and the next walk step
+	// would leave it where the previous prompt ended.
+	co.caretEndPending = true
 	return true
 }
 

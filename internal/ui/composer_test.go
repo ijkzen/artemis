@@ -674,6 +674,87 @@ func TestComposerHistoryRecall(t *testing.T) {
 	}
 }
 
+// A recalled prompt rests the caret at its end, ready to be extended: the
+// walk starts from an empty draft, whose app-set text would leave the
+// caret at 0, and walking back to a longer prompt would leave it mid-text.
+// Typing right after the recall shows where the caret rests.
+func TestComposerHistoryRecallRestsTheCaretAtTheEnd(t *testing.T) {
+	h := newComposerHarness()
+	entries := []string{"first prompt", "second prompt with more words"}
+	h.c.actions.History = func() []string { return entries }
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+
+	// The first recall pulls the newest prompt in, and the caret follows.
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if got := h.c.draft; got != "second prompt with more words" {
+		t.Fatalf("draft = %q, want the newest prompt recalled", got)
+	}
+	tt.Type("x")
+	tt.Frame()
+	if got := h.c.draft; got != "second prompt with more wordsx" {
+		t.Fatalf("draft = %q, want the recalled prompt extended at its end", got)
+	}
+
+	// The edit ended the walk; an empty draft recalls again. Up twice
+	// walks to the oldest prompt, and Down returns to the newest, longer
+	// than the one the walk held — the caret follows it too.
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if got := h.c.draft; got != "second prompt with more words" {
+		t.Fatalf("draft = %q, want the newest prompt recalled again", got)
+	}
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if got := h.c.draft; got != "first prompt" {
+		t.Fatalf("draft = %q, want the oldest prompt", got)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if got := h.c.draft; got != "second prompt with more words" {
+		t.Fatalf("draft = %q, want the walk back to the newest", got)
+	}
+	tt.Type("x")
+	tt.Frame()
+	if got := h.c.draft; got != "second prompt with more wordsx" {
+		t.Fatalf("draft = %q, want the recalled prompt extended at its end", got)
+	}
+}
+
+// Choosing a slash command rests the caret after the filled token, ready
+// for its arguments: the app-set draft would leave the caret where the
+// filter word held it, in the middle of "/test ". Typing right after the
+// choice shows where the caret rests.
+func TestComposerSlashChoiceRestsTheCaretAtTheEnd(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/")
+	tt.Frame()
+	if !tt.HasText("/test") {
+		t.Fatalf("the rows are missing: %q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := h.c.draft; got != "/test " {
+		t.Fatalf("draft = %q, want the highlighted command chosen", got)
+	}
+	tt.Type("x")
+	tt.Frame()
+	if got := h.c.draft; got != "/test x" {
+		t.Fatalf("draft = %q, want the choice extended after the command word", got)
+	}
+}
+
 // A recorded history collapses a consecutive repeat and stays inside the
 // newest 30.
 func TestComposerRecordPromptCollapsesAndCaps(t *testing.T) {
