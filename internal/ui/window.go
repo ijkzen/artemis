@@ -1210,7 +1210,7 @@ func (d *Desktop) toggleProject(id string) {
 	d.wsCollapsed[id] = !d.wsCollapsed[id]
 }
 
-// sessionRow builds one selectable row with hover actions and a context menu.
+// sessionRow builds one selectable row with a context menu.
 func (d *Desktop) sessionRow(c *ui.Context, session groupSession, depth int) {
 	t := c.Theme()
 	d.mu.Lock()
@@ -1224,24 +1224,16 @@ func (d *Desktop) sessionRow(c *ui.Context, session groupSession, depth int) {
 		d.sessionRenameRow(c, session, label)
 		return
 	}
-	menuOpen := sidebarMenuState(&d.sessionMenuOpen, session.ID)
 	ui.Column(c.Key("ses-" + session.ID)).Gap(2).Children(func() {
 		row := clientui.SessionRow(c, clientui.SessionRowOptions{
 			Key: session.ID, Title: label, Status: session.Status,
 			RelativeTime: sidebarRelativeTime(c, session.Updated), Depth: depth,
-			Selected: selected, Active: *menuOpen, RunningRing: true,
+			Selected: selected, RunningRing: true,
 			OnOpen: func() { d.selectSession(session.ID) },
 			OnRename: func() {
 				d.sessionRename = session.ID
 				d.sessionRenameDraft = session.Title
 				d.clearSessionDelete()
-			},
-			Actions: func() {
-				more := clientui.QuietIcon(c, "ses-more-"+session.ID, msg(c, "sidebar.sessionMenu", nil),
-					msg(c, "sidebar.sessionMenu", nil), icons.Ellipsis)
-				more.PopoverMenuButton(func(m *ui.Menu) {
-					d.sessionActionMenu(c, m, session)
-				}, clientui.SidebarMenuButtonOptions(t, menuOpen))
 			},
 		})
 		row.PopoverMenu(func(m *ui.Menu) {

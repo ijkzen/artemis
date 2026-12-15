@@ -664,7 +664,6 @@
   "sidebar.projectRow": "Project {name}",
   "sidebar.sessionRow": "Session {title}",
   "sidebar.projectMenu": "Project actions",
-  "sidebar.sessionMenu": "Session actions",
   "sidebar.renameProject": "Rename project",
   "sidebar.projectName": "Project name",
   "sidebar.changeFolder": "Change folder…",

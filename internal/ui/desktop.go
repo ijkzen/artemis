@@ -253,7 +253,6 @@ type Desktop struct {
 	wsRenameDraft      string
 	wsDelete           clientcore.Workspace
 	wsDeleteOpen       bool
-	sessionMenuOpen    map[string]*bool
 	sessionRename      string
 	sessionRenameDraft string
 	sessionDelete      groupSession

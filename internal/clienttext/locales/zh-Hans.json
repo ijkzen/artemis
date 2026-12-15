@@ -664,7 +664,6 @@
   "sidebar.projectRow": "项目 {name}",
   "sidebar.sessionRow": "会话 {title}",
   "sidebar.projectMenu": "项目操作",
-  "sidebar.sessionMenu": "会话操作",
   "sidebar.renameProject": "重命名项目",
   "sidebar.projectName": "项目名称",
   "sidebar.changeFolder": "更改文件夹…",
