@@ -6,6 +6,7 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 	"net/http"
 	"testing"
+	"time"
 )
 
 // The queue-management endpoints behind the composer's queue panel: remove,
@@ -55,11 +56,38 @@ func createDaemonSession(t *testing.T, srv *daemon.Server) string {
 	return session.ID
 }
 
+// waitQueuePaused waits for the first prompt's execution to fail against
+// the placeholder provider, which pauses the queue: items admitted to a
+// paused queue stay pending no matter how slowly the test process runs, so
+// the management endpoints race nothing.
+func waitQueuePaused(t *testing.T, srv *daemon.Server, sessionID string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		resp, raw := doJSON(t, testClient(t), http.MethodGet,
+			srv.Endpoint()+"/api/v1/sessions/"+sessionID, srv.LocalToken())
+		if resp.StatusCode == http.StatusOK {
+			var session protocol.Session
+			if err := json.Unmarshal(raw, &session); err == nil {
+				if paused, _ := session.InboxPaused.Get(); paused {
+					return
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the queue never paused: %s", raw)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestRemoveInboxItemWithdrawsThePrompt(t *testing.T) {
 	t.Parallel()
 
 	srv := startTestServer(t, daemon.Options{StateDir: t.TempDir(), Listen: "127.0.0.1:0"})
 	sessionID := createDaemonSession(t, srv)
+	admitInboxPrompt(t, srv, sessionID, "runs and pauses the queue")
+	waitQueuePaused(t, srv, sessionID)
 	first := admitInboxPrompt(t, srv, sessionID, "keep")
 	second := admitInboxPrompt(t, srv, sessionID, "drop me")
 
@@ -100,6 +128,10 @@ func TestInboxEditLockGuardsTheEdit(t *testing.T) {
 
 	srv := startTestServer(t, daemon.Options{StateDir: t.TempDir(), Listen: "127.0.0.1:0"})
 	sessionID := createDaemonSession(t, srv)
+	// The queue pauses on the warm-up prompt's failure, so the item the
+	// test edits stays pending however slowly the calls arrive.
+	admitInboxPrompt(t, srv, sessionID, "runs and pauses the queue")
+	waitQueuePaused(t, srv, sessionID)
 	prompt := admitInboxPrompt(t, srv, sessionID, "first draft")
 	itemURL := srv.Endpoint() + "/api/v1/sessions/" + sessionID + "/inbox/" + string(prompt.Inbox.ID)
 
@@ -159,6 +191,10 @@ func TestInboxPromoteReorderAndResume(t *testing.T) {
 
 	srv := startTestServer(t, daemon.Options{StateDir: t.TempDir(), Listen: "127.0.0.1:0"})
 	sessionID := createDaemonSession(t, srv)
+	// The queue pauses on the warm-up prompt's failure, so the two items
+	// the test manages stay pending however slowly the calls arrive.
+	admitInboxPrompt(t, srv, sessionID, "runs and pauses the queue")
+	waitQueuePaused(t, srv, sessionID)
 	first := admitInboxPrompt(t, srv, sessionID, "one")
 	second := admitInboxPrompt(t, srv, sessionID, "two")
 
@@ -178,11 +214,17 @@ func TestInboxPromoteReorderAndResume(t *testing.T) {
 		t.Fatalf("reorder status = %d, want 204", resp.StatusCode)
 	}
 
-	// The resume is idempotent on an unpaused queue.
+	// The resume unpauses the queue, and a second resume is idempotent on
+	// the unpaused queue.
 	resp, _ = doJSON(t, testClient(t), http.MethodPost,
 		srv.Endpoint()+"/api/v1/sessions/"+sessionID+"/inbox/resume", srv.LocalToken())
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("resume status = %d, want 204", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, testClient(t), http.MethodPost,
+		srv.Endpoint()+"/api/v1/sessions/"+sessionID+"/inbox/resume", srv.LocalToken())
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("second resume status = %d, want 204", resp.StatusCode)
 	}
 	_, raw := doJSON(t, testClient(t), http.MethodGet,
 		srv.Endpoint()+"/api/v1/sessions/"+sessionID, srv.LocalToken())
