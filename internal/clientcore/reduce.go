@@ -531,6 +531,26 @@ func projectionFromSync(sync *protocol.SessionSync, limits Limits) SessionProjec
 			out.markAlwaysUnavailable(request.ID)
 		}
 	}
+	// The sync's pending queue items ride with their messages: the queue
+	// panel renders the joined text and attachments. The join is by the
+	// item's message ID; the preview is keyed by the item's own ID.
+	for _, item := range out.Inbox {
+		if item.State != protocol.InboxStatePending {
+			continue
+		}
+		for _, message := range out.Messages {
+			if message.ID == item.MessageID {
+				if out.InboxPreviews == nil {
+					out.InboxPreviews = map[protocol.ID]InboxPreview{}
+				}
+				out.InboxPreviews[item.ID] = InboxPreview{
+					Text:        message.Text,
+					Attachments: append([]protocol.Attachment(nil), message.Attachments...),
+				}
+				break
+			}
+		}
+	}
 	return out
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/credential"
+	"github.com/ijkzen/artemis/internal/inboxlock"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/mcp"
 	"github.com/ijkzen/artemis/internal/pairing"
@@ -54,6 +55,9 @@ type Handler struct {
 	// questions holds pending model questions. Nil reports none and refuses
 	// replies.
 	questions *question.Broker
+	// inboxLocks holds the session inbox items' edit locks. Nil reports the
+	// lock endpoints as unavailable.
+	inboxLocks *inboxlock.Broker
 	// worktrees owns Artemis-created Git checkouts. Nil reports worktrees as
 	// unavailable in this build.
 	worktrees *worktree.Manager
@@ -127,6 +131,11 @@ func WithPTY(opts PTYOptions) HandlerOption {
 // WithQuestions attaches the pending-question broker.
 func WithQuestions(broker *question.Broker) HandlerOption {
 	return func(h *Handler) { h.questions = broker }
+}
+
+// WithInboxLocks attaches the inbox items' edit-lock broker.
+func WithInboxLocks(broker *inboxlock.Broker) HandlerOption {
+	return func(h *Handler) { h.inboxLocks = broker }
 }
 
 // WithWorktrees attaches the Git worktree manager.

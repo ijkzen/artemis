@@ -69,6 +69,10 @@ type Mobile struct {
 
 	win *mygo.Window
 
+	// editorID is the opaque identity this shell's queue edit locks carry,
+	// generated per process: the touch shell keeps no preference file.
+	editorID string
+
 	// viewMu serializes view builds with main-thread callbacks when tests run
 	// without a window.
 	viewMu sync.Mutex
@@ -136,10 +140,13 @@ type Mobile struct {
 
 	// The composer's sources and their fetch marks, mirroring the desktop's
 	// once-per-server discipline.
-	agents        []AgentOption
-	models        []ModelOption
-	modelsTried   map[string]bool
-	commands      map[string][]SlashCommand
+	agents      []AgentOption
+	models      []ModelOption
+	modelsTried map[string]bool
+	commands    map[string][]SlashCommand
+	// recent is the models the user picked, most recent first, this
+	// process's memory of them: the touch shell keeps no preference file.
+	recent        []string
 	commandsTried map[string]bool
 
 	// The failure banner above the composer: the dismissals this shell
@@ -203,7 +210,9 @@ func NewMobile(cfg MobileConfig) (*Mobile, error) {
 		composer:  newMobileComposer(),
 	}
 	m.core = clientcore.NewCore(clientcore.CoreConfig{Limits: clientcore.MobileLimits()})
+	m.editorID = queueEditorToken()
 	m.composer.actions = m.composerActions()
+	m.composer.queueEditor = m.editorID
 	if cfg.PickFiles == nil {
 		m.composer.actions.Attach = nil
 	}

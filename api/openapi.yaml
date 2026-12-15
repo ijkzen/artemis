@@ -904,6 +904,170 @@ paths:
                 $ref: "#/components/schemas/Prompt"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/inbox/{itemID}:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+      - name: itemID
+        in: path
+        required: true
+        description: The inbox item's ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+    delete:
+      operationId: removeInboxItem
+      summary: Remove a pending inbox item
+      description: |
+        Removes a pending item from the session's inbox and appends
+        `inbox.removed`; the message it would have delivered is withdrawn with
+        it and no longer belongs to the conversation. An item that is
+        delivering or already consumed cannot be removed: its turn has begun
+        or ended. Errors: `404 session_not_found`, `404 item_not_found`,
+        `409 item_not_pending`.
+      responses:
+        "204":
+          description: The item was removed.
+        default:
+          $ref: "#/components/responses/Error"
+    patch:
+      operationId: editInboxItem
+      summary: Replace a pending inbox item's content
+      description: |
+        Replaces a pending item's text and attachments in place and appends
+        `inbox.edited`, releasing the caller's edit lock in the same call. The
+        caller must hold the item's edit lock (`lockInboxItemEdit`) and name
+        the same editor, or the request fails with `409 edit_not_held`. An
+        item that is delivering or consumed cannot be edited. Errors: `404
+        session_not_found`, `404 item_not_found`, `409 item_not_pending`,
+        `409 edit_not_held`, `400 invalid_attachment`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InboxEditRequest"
+      responses:
+        "204":
+          description: The item was edited and its lock released.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/inbox/{itemID}/lock:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+      - name: itemID
+        in: path
+        required: true
+        description: The inbox item's ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+    post:
+      operationId: lockInboxItemEdit
+      summary: Take an inbox item's edit lock
+      description: |
+        Locks a pending item for editing by one editor and broadcasts the
+        transient `inbox.locked`. The lock is memory-only: it disappears when
+        the server restarts, and any client may release it. The held item
+        waits in the queue until the lock is released or the edit lands.
+        Errors: `404 session_not_found`, `404 item_not_found`, `409
+        item_not_pending`, `409 edit_locked` when another editor holds the
+        lock, `429 edit_lock_busy` when the editor already holds a lock.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InboxEditLock"
+      responses:
+        "204":
+          description: The lock was taken.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/inbox/{itemID}/release:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+      - name: itemID
+        in: path
+        required: true
+        description: The inbox item's ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+    post:
+      operationId: releaseInboxItemEdit
+      summary: Release an inbox item's edit lock
+      description: |
+        Releases the item's edit lock and broadcasts the transient
+        `inbox.unlocked`. Release succeeds whether or not a lock is held, so
+        an orphaned lock is always recoverable. Errors: `404
+        session_not_found`, `404 item_not_found`.
+      responses:
+        "204":
+          description: The lock is gone.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/inbox/{itemID}/promote:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+      - name: itemID
+        in: path
+        required: true
+        description: The inbox item's ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+    post:
+      operationId: promoteInboxItem
+      summary: Run a queued item now
+      description: |
+        Makes the pending item the next one the session delivers: it appends
+        `inbox.promoted`, interrupts a running execution (`execution.
+        interrupted` with reason `superseded`, whose item returns to the
+        queue), and wakes the scheduler. The promoted item runs as soon as a
+        slot is open, ahead of the queue. Errors: `404 session_not_found`,
+        `404 item_not_found`, `409 item_not_pending`, `503 shutting_down`.
+      responses:
+        "202":
+          description: The item was promoted.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/inbox/reorder:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    post:
+      operationId: reorderInbox
+      summary: Reorder the session's pending queue
+      description: |
+        Applies the listed order to the session's pending items and appends
+        `inbox.reordered`. Every named item must be pending in this session;
+        the reply is `400 unknown_item` otherwise. Items absent from the list
+        keep their relative order after the named ones. Errors: `404
+        session_not_found`, `400 unknown_item`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InboxReorderRequest"
+      responses:
+        "204":
+          description: The order was applied.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/inbox/resume:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    post:
+      operationId: resumeInbox
+      summary: Resume the session's paused queue
+      description: |
+        Clears the session's queue pause and appends `inbox.resumed`; the
+        scheduler then delivers pending items again. Idempotent: resuming an
+        unpaused session succeeds. The queue pauses itself when the user
+        stops a response or a turn fails (`inbox.paused` with reason
+        `stopped` or `error`); there is no endpoint to pause by hand.
+        Errors: `404 session_not_found`.
+      responses:
+        "204":
+          description: The queue is resumed.
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/sessions/{id}/interrupt:
     parameters:
       - $ref: "#/components/parameters/SessionID"
@@ -3326,6 +3490,19 @@ components:
             The durable model selection, written as `provider/model#variant`.
             Empty when the session has none and resolution falls through to
             the agent profile, config default, or newest available model.
+        inboxPaused:
+          type: boolean
+          description: |
+            True while the session's queue is paused: pending items wait until
+            `inbox.resumed`. The queue pauses itself when the user stops a
+            response (reason `stopped`) or a turn fails (`error`).
+        inboxPauseReason:
+          type: string
+          description: Why the queue is paused, empty when it is not.
+          enum:
+            - stopped
+            - error
+            - manual
         created:
           type: integer
           format: int64
@@ -3766,6 +3943,19 @@ components:
           description: Unix milliseconds.
         source:
           $ref: "#/components/schemas/InboxSource"
+        editLock:
+          type: object
+          additionalProperties: true
+          required:
+            - editor
+          description: |
+            The item's edit lock, present while an editor holds it. Memory-only:
+            it disappears when the server restarts and any client may release
+            it.
+          properties:
+            editor:
+              type: string
+              description: The opaque editor identity that holds the lock.
     InboxSource:
       type: object
       additionalProperties: true
@@ -3784,6 +3974,49 @@ components:
           description: |
             The command ID when `type` is `command`. Command IDs are
             path-derived strings such as `ops/deploy`, not prefixed IDs.
+    InboxEditRequest:
+      type: object
+      required:
+        - editor
+      properties:
+        editor:
+          type: string
+          description: The editor identity that must hold the item's edit lock.
+        text:
+          type: string
+          description: |
+            The replacement text. It may be empty only when the edit carries
+            attachments.
+        attachments:
+          type: array
+          description: |
+            Attachments to replace the message's with, in part order. At most
+            8 files and 40 MiB total; every attachment must belong to this
+            session. Errors: `400 too_many_attachments`,
+            `413 payload_too_large`, `400 invalid_attachment`.
+          items:
+            $ref: "#/components/schemas/AttachmentRef"
+    InboxEditLock:
+      type: object
+      required:
+        - editor
+      properties:
+        editor:
+          type: string
+          description: |
+            The opaque editor identity taking the lock. A client generates it
+            once and reuses it across restarts, so its own lock survives.
+    InboxReorderRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          description: The pending items in their new order.
+          items:
+            $ref: "#/components/schemas/ID"
     ExecutionState:
       type: object
       additionalProperties: true

@@ -1611,10 +1611,36 @@ func (d *Desktop) composerView(c *ui.Context) {
 	if _, proj, ok := d.activeSession(); ok {
 		d.composer.running = proj.Execution != nil &&
 			string(proj.Execution.Status) == "running"
+		d.composer.history = len(proj.Messages) > 0
 	} else {
 		// Nothing open: the composer still renders, sends to nothing.
 		d.composer.running = false
+		d.composer.history = false
 	}
+	d.syncComposerScope()
+	if d.composerFlushPending {
+		// The frame the debounced write asked for: persist what the draft
+		// holds now, then re-arm when typing went on.
+		d.composerFlushPending = false
+		d.flushComposerDraft()
+	}
+	if !d.composerFlushPending && d.composerDraftDirty() {
+		d.composerFlushPending = true
+		c.After(draftFlushDelay)
+	}
+	if d.composer.running {
+		// Esc stops the run wherever the focus is; overlays, dialogs, and
+		// the composer's own menu take the key first, so only a bare Esc
+		// reaches here.
+		c.OnWindowShortcut(0, ui.KeyEscape, d.interrupt)
+	}
+	// The toolbar's shortcuts, registered while the composer shows: Cmd and
+	// Ctrl variants carry them across platforms, and overlays take their
+	// keys first as the reference's do.
+	c.OnWindowShortcut(ui.Cmd, ui.KeyM, d.composer.openModelPicker)
+	c.OnWindowShortcut(ui.Ctrl, ui.KeyM, d.composer.openModelPicker)
+	c.OnWindowShortcut(ui.Cmd, ui.KeyT, d.composer.cycleEffort)
+	c.OnWindowShortcut(ui.Ctrl, ui.KeyT, d.composer.cycleEffort)
 	d.composer.view(c)
 }
 
@@ -1636,6 +1662,7 @@ func (d *Desktop) selectServer(serverID string) {
 	d.sidebarError = ""
 	d.sidebarNotice = ""
 	d.composer.Reset()
+	d.composerScope = ""
 	d.transcript = newTranscript()
 	d.clearSheet()
 	d.clearPanel()

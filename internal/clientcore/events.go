@@ -163,6 +163,7 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 			item.Source = protocol.NewOptInboxSource(source)
 		}
 		sp.upsertInbox(item)
+		stashInboxPreview(sp, protocol.ID(payload.ItemID), protocol.ID(payload.MessageID))
 		delete(sp.PendingInbox, protocol.ID(payload.ItemID))
 		if payload.SourceType == inboxSourceSubagent {
 			s.core.fireAttention(s, session, AttentionSubagentReturned, "")
@@ -171,11 +172,62 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		if item := findInbox(sp.Inbox, protocol.ID(payload.ItemID)); item != nil {
 			item.State = protocol.InboxStateDelivering
 		}
+		// The delivered prompt belongs to the transcript now, where the
+		// message itself carries the display.
+		delete(sp.InboxPreviews, protocol.ID(payload.ItemID))
 	case *protocol.InboxConsumedData:
 		removeInbox(sp, protocol.ID(payload.ItemID))
+		delete(sp.InboxPreviews, protocol.ID(payload.ItemID))
 	case *protocol.InboxResetData:
 		if item := findInbox(sp.Inbox, protocol.ID(payload.ItemID)); item != nil {
 			item.State = protocol.InboxStatePending
+		}
+		// The item waits in the queue again; the queue panel needs its text
+		// whether or not the message still sits in the bounded list.
+		if item := findInbox(sp.Inbox, protocol.ID(payload.ItemID)); item != nil {
+			stashInboxPreview(sp, item.ID, item.MessageID)
+		}
+	case *protocol.InboxRemovedData:
+		// The withdrawn prompt leaves the conversation with its item: the
+		// transcript never shows a prompt that was never delivered.
+		removeInbox(sp, protocol.ID(payload.ItemID))
+		removeMessage(sp, protocol.ID(payload.MessageID))
+		delete(sp.InboxPreviews, protocol.ID(payload.ItemID))
+		delete(sp.PendingMessages, protocol.ID(payload.MessageID))
+		delete(sp.PendingInbox, protocol.ID(payload.ItemID))
+	case *protocol.InboxEditedData:
+		if message := findMessage(sp.Messages, protocol.ID(payload.MessageID)); message != nil {
+			message.Text = payload.Text
+			message.Attachments = wireAttachments(payload.Attachments)
+		}
+		if sp.InboxPreviews == nil {
+			sp.InboxPreviews = map[protocol.ID]InboxPreview{}
+		}
+		sp.InboxPreviews[protocol.ID(payload.ItemID)] = InboxPreview{
+			Text:        payload.Text,
+			Attachments: wireAttachments(payload.Attachments),
+		}
+	case *protocol.InboxPromotedData:
+		// The promoted item is the queue's head now.
+		reorderInboxItem(sp, protocol.ID(payload.ItemID), 0)
+	case *protocol.InboxReorderedData:
+		for i, itemID := range payload.Items {
+			reorderInboxItem(sp, protocol.ID(itemID), i)
+		}
+	case *protocol.InboxPausedData:
+		sp.Session.InboxPaused = protocol.NewOptBool(true)
+		sp.Session.InboxPauseReason = protocol.NewOptSessionInboxPauseReason(
+			protocol.SessionInboxPauseReason(payload.Reason))
+	case *protocol.InboxResumedData:
+		sp.Session.InboxPaused = protocol.NewOptBool(false)
+		sp.Session.InboxPauseReason = protocol.OptSessionInboxPauseReason{}
+	case *protocol.InboxLockedData:
+		if item := findInbox(sp.Inbox, protocol.ID(payload.ItemID)); item != nil {
+			item.EditLock = protocol.NewOptInboxItemEditLock(protocol.InboxItemEditLock{Editor: payload.Editor})
+		}
+	case *protocol.InboxUnlockedData:
+		if item := findInbox(sp.Inbox, protocol.ID(payload.ItemID)); item != nil {
+			item.EditLock = protocol.OptInboxItemEditLock{}
 		}
 	case *protocol.ExecutionStartedData:
 		// The started event's ID names the execution.
@@ -489,6 +541,86 @@ func findInbox(items []protocol.InboxItem, id protocol.ID) *protocol.InboxItem {
 		}
 	}
 	return nil
+}
+
+// stashInboxPreview records a pending queue item's display payload from the
+// message it admitted, so the queue panel keeps its text and attachment names
+// even when the message leaves the bounded message list. The item and its
+// message carry the same ID on the wire, but the join is by the message ID
+// and the stash is keyed by the item's.
+func stashInboxPreview(sp *SessionProjection, itemID, messageID protocol.ID) {
+	message := findMessage(sp.Messages, messageID)
+	if message == nil {
+		return
+	}
+	attachments := make([]protocol.Attachment, len(message.Attachments))
+	copy(attachments, message.Attachments)
+	if sp.InboxPreviews == nil {
+		sp.InboxPreviews = map[protocol.ID]InboxPreview{}
+	}
+	sp.InboxPreviews[itemID] = InboxPreview{Text: message.Text, Attachments: attachments}
+}
+
+// reorderInboxItem moves one inbox item to the given position among the
+// pending items, leaving delivering and consumed entries alone.
+func reorderInboxItem(sp *SessionProjection, id protocol.ID, to int) {
+	if to < 0 || len(sp.Inbox) < 2 {
+		return
+	}
+	from := -1
+	for i := range sp.Inbox {
+		if sp.Inbox[i].ID == id {
+			from = i
+			break
+		}
+	}
+	if from < 0 {
+		return
+	}
+	// The position counts pending items only; the item's neighbors in the
+	// wire order are whichever pending rows surround the target slot.
+	pending := make([]int, 0, len(sp.Inbox))
+	for i := range sp.Inbox {
+		if sp.Inbox[i].State == protocol.InboxStatePending {
+			pending = append(pending, i)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	current := -1
+	for i, index := range pending {
+		if index == from {
+			current = i
+			break
+		}
+	}
+	if current < 0 || current == to || to >= len(pending) {
+		return
+	}
+	// Map the pending-slot position back to a slice position: the item lands
+	// just before the pending item that holds that slot now.
+	slot := pending[to]
+	if to > current {
+		// Moving down: the slot's occupant shifts first, so the item lands
+		// after it.
+		if slot+1 > len(sp.Inbox) {
+			slot = len(sp.Inbox)
+		}
+		item := sp.Inbox[from]
+		sp.Inbox = append(sp.Inbox[:from], sp.Inbox[from+1:]...)
+		if slot > from {
+			slot--
+		}
+		sp.Inbox = append(sp.Inbox[:slot], append([]protocol.InboxItem{item}, sp.Inbox[slot:]...)...)
+		return
+	}
+	item := sp.Inbox[from]
+	sp.Inbox = append(sp.Inbox[:from], sp.Inbox[from+1:]...)
+	if slot > from {
+		slot--
+	}
+	sp.Inbox = append(sp.Inbox[:slot], append([]protocol.InboxItem{item}, sp.Inbox[slot:]...)...)
 }
 
 // removeInbox drops one inbox item by ID.

@@ -168,7 +168,7 @@ func TestShellDraftAppliesModelAndAgentBeforeThePrompt(t *testing.T) {
 		t.Fatalf("choose the model: %v", err)
 	}
 	h.tt.Frame()
-	if err := h.tt.Click("Agent: default"); err != nil {
+	if err := h.tt.Click("Agent: Build"); err != nil {
 		t.Fatalf("open the agent picker: %v", err)
 	}
 	if err := h.tt.ChooseMenuItem("Plan"); err != nil {

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
 
 // composerHarness wires the composer to recording callbacks the tests
@@ -42,16 +45,16 @@ func newComposerHarness() *composerHarness {
 		// A target exists by default; the no-target test turns it off.
 		canSend: true,
 		commands: []SlashCommand{
-			{ID: "review", Title: "Review the diff"},
-			{ID: "test", Title: "Run the tests"},
+			{ID: "review", Title: "Review the diff", Description: "Review the working tree"},
+			{ID: "test", Title: "Run the tests", Description: "Run the suite"},
 		},
 		agents: []AgentOption{
-			{ID: "build", Title: "Build"},
-			{ID: "plan", Title: "Plan"},
+			{ID: "build", Title: "Build", DescriptionKey: "composer.agent.build.description"},
+			{ID: "plan", Title: "Plan", DescriptionKey: "composer.agent.plan.description"},
 		},
 		models: []ModelOption{
-			{Reference: "openai/gpt-test", Title: "GPT Test"},
-			{Reference: "anthropic/claude-test", Title: "Claude Test", Levels: []string{"low", "high"}},
+			{Reference: "openai/gpt-test", Title: "GPT Test", ProviderID: "openai"},
+			{Reference: "anthropic/claude-test", Title: "Claude Test", ProviderID: "anthropic", Levels: []string{"low", "high"}},
 		},
 	}
 	h.c.actions = ComposerActions{
@@ -78,7 +81,7 @@ func newComposerHarness() *composerHarness {
 
 func (h *composerHarness) tester(t *testing.T) *ui.Tester {
 	t.Helper()
-	return ui.NewTester(func(c *ui.Context) { h.c.view(c) }, 760, 220)
+	return ui.NewTester(func(c *ui.Context) { h.c.view(c) }, 760, 440)
 }
 
 // Enter on an idle session queues the prompt; Send and Enter agree.
@@ -120,30 +123,57 @@ func TestComposerImmediateCompletionDoesNotLatchSending(t *testing.T) {
 	}
 }
 
-// While an execution runs, Enter steers and the split button's Queue waits
-// for the next execution; Stop interrupts.
-func TestComposerSteerQueueStop(t *testing.T) {
+// While an execution runs, plain Enter queues the draft and Cmd/Ctrl+Enter
+// steers, the reference's reverse delivery; the one primary morphs from a
+// queue message (draft holds text) to stop (draft empty).
+func TestComposerRunningKeysAndPrimary(t *testing.T) {
 	h := newComposerHarness()
 	h.c.running = true
+	// The overlay reconciles within the frame, so the labels read true.
+	h.c.actions.Send = func(text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
+		h.sent = append(h.sent, sentPrompt{text: text, delivery: delivery, attachments: len(files)})
+		h.c.sending = false
+	}
 	tt := h.tester(t)
+	tt.Frame()
+	// An empty draft's primary is stop; nothing offers to send.
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Stop"); !ok {
+		t.Fatalf("a running empty draft does not show stop: %q", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Queue message"); ok {
+		t.Errorf("the empty draft offers a queue message button")
+	}
+
 	if err := tt.Click("Message the agent…"); err != nil {
 		t.Fatalf("focus the composer: %v", err)
 	}
-
 	tt.Type("also update the README")
+	tt.Frame()
+	send, ok := tt.AccessByRole(ui.RoleButton, "Queue message")
+	if !ok {
+		t.Fatalf("the running draft's primary is not a queue message: %q", tt.Texts())
+	}
+	if send.Disabled {
+		t.Errorf("the queue message button is disabled with a draft")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Stop"); ok {
+		t.Errorf("stop stays visible while a draft waits to queue")
+	}
+
+	// Plain Enter queues; the modified key steers.
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if len(h.sent) != 1 || h.sent[0].delivery != clientcore.DeliverySteer {
-		t.Fatalf("sent = %+v, want one steer item", h.sent)
+	if len(h.sent) != 1 || h.sent[0].delivery != clientcore.DeliveryQueue {
+		t.Fatalf("sent = %+v, want one queued item", h.sent)
 	}
-
-	tt.Type("and a second pass later")
+	tt.Type("steer the current pass")
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	tt.Frame()
-	if len(h.sent) != 2 || h.sent[1].delivery != clientcore.DeliveryQueue {
-		t.Fatalf("sent = %+v, want a queued second item", h.sent)
+	if len(h.sent) != 2 || h.sent[1].delivery != clientcore.DeliverySteer {
+		t.Fatalf("sent = %+v, want one steered item", h.sent)
 	}
 
+	// The draft is spent; stop comes back as the primary.
 	if err := tt.Click("Stop"); err != nil {
 		t.Fatalf("stop is not clickable: %v", err)
 	}
@@ -250,14 +280,24 @@ func TestComposerSlashCommands(t *testing.T) {
 	}
 }
 
-// The model picker lists the catalog once per model and applies the choice to
-// the session.
+// The model picker browses one provider at a time: the provider row opens
+// the flyout, a choice there switches the list, and a model applies to the
+// session.
 func TestComposerModelPicker(t *testing.T) {
 	h := newComposerHarness()
 	tt := h.tester(t)
 	tt.Frame()
 
 	clickLabelled(t, tt, "Model: ")
+	tt.Frame()
+	if err := tt.Click("Provider: openai"); err != nil {
+		t.Fatalf("open the provider flyout: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("anthropic"); err != nil {
+		t.Fatalf("browse the provider: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Claude Test"); err != nil {
 		t.Fatalf("choose the model: %v", err)
 	}
@@ -292,6 +332,15 @@ func TestComposerModelPickerDoesNotReapplyTheOldLevel(t *testing.T) {
 	tt := h.tester(t)
 	tt.Frame()
 	clickLabelled(t, tt, "Model: ")
+	tt.Frame()
+	if err := tt.Click("Provider: anthropic"); err != nil {
+		t.Fatalf("open the provider flyout: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("openai"); err != nil {
+		t.Fatalf("browse the provider: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("GPT Test"); err != nil {
 		t.Fatalf("choose the other model: %v", err)
 	}
@@ -405,9 +454,10 @@ func TestComposerNoTargetKeepsDraft(t *testing.T) {
 	}
 }
 
-// A draft is memory-only: switching sessions drops it, and nothing writes
-// it anywhere durable.
-func TestComposerDraftIsMemoryOnly(t *testing.T) {
+// Reset drops the composer's own state — the attachments, the pickers, the
+// recall walk: the draft text and model pick travel with the workspace
+// instead.
+func TestComposerResetDropsItsOwnState(t *testing.T) {
 	h := newComposerHarness()
 	tt := h.tester(t)
 	if err := tt.Click("Message the agent…"); err != nil {
@@ -415,7 +465,7 @@ func TestComposerDraftIsMemoryOnly(t *testing.T) {
 	}
 	tt.Type("a draft nobody may keep")
 
-	// The session changes; the composer resets.
+	// The workspace changes; the composer resets.
 	h.c.Reset()
 	tt.Frame()
 	if h.c.draft != "" || len(h.c.attachments) != 0 {
@@ -443,5 +493,674 @@ func TestComposerIMESafety(t *testing.T) {
 	tt.Frame()
 	if len(h.sent) != 1 || h.sent[0].text != "hello" {
 		t.Fatalf("sent = %+v, want the composed-then-typed text", h.sent)
+	}
+}
+
+// Esc closes the command menu and keeps the draft's command word; a draft
+// change reopens the menu; a bare Esc outside the menu is left for the
+// shell's stop shortcut.
+func TestComposerEscapeClosesTheSlashMenu(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/")
+	tt.Frame()
+	if !tt.HasText("Review the diff") {
+		t.Fatalf("the slash menu is missing: %q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if tt.HasText("Review the diff") {
+		t.Errorf("Esc did not close the slash menu: %q", tt.Texts())
+	}
+	if got := h.c.draft; got != "/" {
+		t.Fatalf("draft = %q, want the command word kept", got)
+	}
+	// A draft change reopens the menu on the new word.
+	tt.Type("rev")
+	tt.Frame()
+	if !tt.HasText("Review the diff") {
+		t.Errorf("the menu did not reopen on the new word: %q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if tt.HasText("Review the diff") {
+		t.Errorf("the menu stayed open after Esc")
+	}
+	// With the menu closed, Enter sends the raw draft and Esc consumed
+	// nothing of the composer's own.
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(h.sent) != 1 || h.sent[0].text != "/rev" {
+		t.Fatalf("sent = %+v, want the raw command word", h.sent)
+	}
+	if h.stopped != 0 {
+		t.Fatalf("stop clicks = %d, want 0", h.stopped)
+	}
+}
+
+// The placeholder follows the session: a fresh one introduces the composer,
+// a session with history asks for follow-up changes, and a running one asks
+// for queued follow-ups.
+func TestComposerPlaceholderFollowsTheSession(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	tt.Frame()
+	if got := composerEditor(t, tt).Placeholder; got != "Ask Artemis anything, / for commands" {
+		t.Errorf("fresh placeholder = %q", got)
+	}
+	h.c.history = true
+	tt.Frame()
+	if got := composerEditor(t, tt).Placeholder; got != "Ask for follow-up changes" {
+		t.Errorf("follow-up placeholder = %q", got)
+	}
+	h.c.running = true
+	tt.Frame()
+	if got := composerEditor(t, tt).Placeholder; got != "Keep typing to queue follow-up changes" {
+		t.Errorf("running placeholder = %q", got)
+	}
+}
+
+// composerEditor finds the composer's editor in the accessibility tree.
+func composerEditor(t *testing.T, tt *ui.Tester) ui.AccessInfo {
+	t.Helper()
+	for _, info := range tt.AccessAll() {
+		if info.Name == "Message the agent…" {
+			return info
+		}
+	}
+	t.Fatalf("the composer editor is missing: %q", tt.Texts())
+	return ui.AccessInfo{}
+}
+
+// A bare Esc anywhere in the window stops the running execution; the
+// reference gives Esc-stop to the whole window, and overlays take their own
+// Esc first.
+func TestShellEscapeStopsTheRun(t *testing.T) {
+	h := newDesktopHarnessFull(t, wireBusySessionSync(), "", "")
+	tt := h.tt
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	deadline := time.Now().Add(10 * time.Second)
+	for h.fake.postHits("/interrupt") == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("Esc did not stop the run: %q", tt.Texts())
+		}
+		time.Sleep(5 * time.Millisecond)
+		tt.Frame()
+	}
+}
+
+// The composer shell follows the reference's measured geometry: the editor
+// rests 40 DIP tall and the shell keeps 12 DIP between it and the action
+// row.
+func TestComposerShellGeometry(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	tt.Frame()
+	editor := composerEditor(t, tt)
+	if got := editor.Bounds.H; got < 39.5 || got > 40.5 {
+		t.Errorf("the resting editor is %.1f DIP tall, want 40", got)
+	}
+	row, ok := tt.Find("Add attachment")
+	if !ok {
+		t.Fatalf("the action row is missing: %q", tt.Texts())
+	}
+	if got := row.Y - (editor.Bounds.Y + editor.Bounds.H); got < 11.5 || got > 12.5 {
+		t.Errorf("the editor sits %.1f DIP above the action row, want 12", got)
+	}
+}
+
+// An empty draft's Up pulls the newest recorded prompt in and walks older;
+// Down returns, and Down past the newest gives the empty draft back. An
+// edit ends the walk.
+func TestComposerHistoryRecall(t *testing.T) {
+	h := newComposerHarness()
+	entries := []string{"first prompt", "second prompt"}
+	h.c.actions.History = func() []string { return entries }
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if got := h.c.draft; got != "second prompt" {
+		t.Fatalf("draft = %q, want the newest prompt recalled", got)
+	}
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if got := h.c.draft; got != "first prompt" {
+		t.Fatalf("draft = %q, want the older prompt", got)
+	}
+	// The oldest stays; the caret does not jump either.
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if got := h.c.draft; got != "first prompt" {
+		t.Fatalf("draft = %q, want the walk held at the oldest", got)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if got := h.c.draft; got != "second prompt" {
+		t.Fatalf("draft = %q, want the walk back to the newest", got)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if got := h.c.draft; got != "" {
+		t.Fatalf("draft = %q, want the walk to end with the empty draft", got)
+	}
+
+	// An edit ends the walk: Up moves the caret instead of recalling.
+	tt.Type("typed over the recall")
+	tt.Frame()
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if got := h.c.draft; !strings.HasPrefix(got, "typed over the recall") {
+		t.Fatalf("draft = %q, want the edit kept and no recall", got)
+	}
+	if h.c.histIndex != -1 {
+		t.Fatalf("histIndex = %d, want the walk over", h.c.histIndex)
+	}
+}
+
+// A recorded history collapses a consecutive repeat and stays inside the
+// newest 30.
+func TestComposerRecordPromptCollapsesAndCaps(t *testing.T) {
+	h := newDesktopHarness(t)
+	record := func(text string) { h.d.recordPrompt(wireWorkspace, text) }
+	record("first")
+	record("first")
+	record("second")
+	// Alternating texts never repeat consecutively, so the cap has to
+	// retire the oldest on its own.
+	for i := 0; i < promptHistoryLimit+5; i++ {
+		if i%2 == 0 {
+			record("even filler")
+		} else {
+			record("odd filler")
+		}
+	}
+	entries := h.d.composerHistory()
+	if len(entries) != promptHistoryLimit {
+		t.Fatalf("history length = %d, want the %d cap", len(entries), promptHistoryLimit)
+	}
+	if got := entries[len(entries)-1]; got != "even filler" {
+		t.Errorf("newest = %q, want the last prompt", got)
+	}
+	for _, entry := range entries {
+		if entry == "second" {
+			t.Errorf("the oldest prompt survived beyond the cap")
+			break
+		}
+	}
+	if got := h.d.composerHistory(); len(got) > 1 && got[len(got)-2] == got[len(got)-1] {
+		t.Errorf("a consecutive repeat stayed in the history: %v", got[len(got)-2:])
+	}
+}
+
+// An ideographic comma typed into an empty draft becomes the slash trigger;
+// one exposed by an edit does not.
+func TestComposerIdeographicCommaOpensTheSlashMenu(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("、")
+	tt.Frame()
+	if !tt.HasText("Review the diff") {
+		t.Fatalf("the comma did not open the slash menu: %q", tt.Texts())
+	}
+	if got := h.c.draft; got != "/" {
+		t.Fatalf("draft = %q, want the comma rewritten to the trigger", got)
+	}
+
+	// A comma that only an edit exposed stays text.
+	h.c.Reset()
+	tt.Frame()
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("re-focus the composer: %v", err)
+	}
+	tt.Type("hi")
+	tt.Type("、you")
+	tt.Frame()
+	if tt.HasText("Review the diff") {
+		t.Errorf("a mid-draft comma opened the slash menu")
+	}
+	if got := h.c.draft; got != "hi、you" {
+		t.Fatalf("draft = %q, want the comma kept as text", got)
+	}
+}
+
+// readComposerStore reads the desktop's composer store file, waiting for
+// the off-thread write.
+func readComposerStore(t *testing.T, path string) composerStoreDocument {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			var document composerStoreDocument
+			if err := json.Unmarshal(data, &document); err != nil {
+				t.Fatalf("parse the composer store: %v", err)
+			}
+			if document.Version != composerStoreVersion {
+				t.Fatalf("store version = %d, want %d", document.Version, composerStoreVersion)
+			}
+			return document
+		}
+		if !time.Now().After(deadline) {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		t.Fatalf("the composer store never reached %s", path)
+	}
+}
+
+// A typed draft reaches the store through the view's debounced write.
+func TestComposerDraftFlushesToTheStore(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("a draft worth keeping")
+	tt.Frame()
+	tt.Advance(draftFlushDelay)
+	tt.Frame()
+
+	document := readComposerStore(t, h.d.composerStorePath)
+	saved, ok := document.Drafts[wireWorkspace]
+	if !ok {
+		t.Fatalf("the store holds no draft for the workspace: %+v", document.Drafts)
+	}
+	if saved.Text != "a draft worth keeping" {
+		t.Fatalf("saved draft = %q", saved.Text)
+	}
+}
+
+// A draft follows its workspace: another session of the same workspace
+// opens with the text still in the composer.
+func TestComposerDraftCarriesAcrossSessionsInAWorkspace(t *testing.T) {
+	second := "ses_0192f3a0-7b1c-7d2e-8f3a-123456789def"
+	h := newDesktopHarness(t)
+	h.fake.setSync(second, strings.ReplaceAll(wireSessionSync(), wireSession, second))
+	tt := h.tt
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("carried text")
+	tt.Frame()
+
+	h.d.selectSession(second)
+	tt.Frame()
+	if got := h.d.composer.draft; got != "carried text" {
+		t.Fatalf("draft = %q, want it carried across the workspace's sessions", got)
+	}
+
+	// Another workspace's draft does not take it along.
+	h.d.startDraft(wireWorkspace)
+	tt.Frame()
+	// The draft page reopens the workspace's own draft: the same text.
+	if got := h.d.composer.draft; got != "carried text" {
+		t.Fatalf("draft page draft = %q, want the workspace's draft", got)
+	}
+}
+
+// A restart restores the store: a draft page opens with the saved text and
+// model pick.
+func TestComposerDraftRestoresFromTheStore(t *testing.T) {
+	h := newDesktopHarness(t)
+	fixture := t.TempDir() + "/composer.json"
+	body := `{"version":1,"drafts":{"` + wireWorkspace + `":{"text":"restored draft","model":"anthropic/claude-test#high"}}}`
+	if err := os.WriteFile(fixture, []byte(body), 0o600); err != nil {
+		t.Fatalf("write the store fixture: %v", err)
+	}
+	h.d.composerStore = loadComposerStore(fixture)
+
+	h.d.startDraft(wireWorkspace)
+	h.tt.Frame()
+	if got := h.d.composer.draft; got != "restored draft" {
+		t.Fatalf("draft = %q, want the store's draft restored", got)
+	}
+	if got := h.d.composer.model; got != "anthropic/claude-test#high" {
+		t.Fatalf("model pick = %q, want the store's pick restored", got)
+	}
+	// The recall reads the store's history for the workspace.
+	h.d.composerStore.history[wireWorkspace] = []string{"recorded prompt"}
+	h.d.composer.model = ""
+	h.d.composer.draft = ""
+	h.tt.Frame()
+	if got := h.d.composerHistory(); len(got) != 1 || got[0] != "recorded prompt" {
+		t.Fatalf("history = %v, want the store's recorded prompt", got)
+	}
+}
+
+// The command panel's keys walk its rows: Down and Up move the highlight
+// with clamps at the ends, Enter and Tab take the highlighted row, and the
+// best match is preselected from the start.
+func TestComposerSlashKeyboardSelection(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	// The empty filter preselects the first row: the first command.
+	tt.Type("/")
+	tt.Frame()
+	if !tt.HasText("Run the tests") {
+		t.Fatalf("the rows are missing: %q", tt.Texts())
+	}
+	// Down moves the highlight; Enter takes it and fills the word.
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := h.c.draft; got != "/test " {
+		t.Fatalf("draft = %q, want the highlighted command chosen", got)
+	}
+	// A fresh panel preselects again, and Up clamps at the top.
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("/")
+	tt.Frame()
+	tt.Key(0, ui.KeyUp)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := h.c.draft; got != "/review " {
+		t.Fatalf("draft = %q, want the clamped first row chosen", got)
+	}
+	// Tab takes the highlighted row too.
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("/")
+	tt.Frame()
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if got := h.c.draft; got != "/test " {
+		t.Fatalf("draft = %q, want Tab choosing the highlighted row", got)
+	}
+}
+
+// The panel scores the filter: an ID prefix outranks a title substring, so
+// the best match heads the list and is what Enter takes.
+func TestComposerSlashScoresTheFilter(t *testing.T) {
+	h := newComposerHarness()
+	h.commands = []SlashCommand{
+		{ID: "plan", Title: "Run the planner"},
+		{ID: "test", Title: "Run the tests"},
+	}
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/t")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	// "t" prefixes "test"'s ID but only sits inside the planner's title,
+	// so the test command is the preselected best match.
+	if got := h.c.draft; got != "/test " {
+		t.Fatalf("draft = %q, want the ID prefix match chosen", got)
+	}
+}
+
+// The panel lists the agent profiles under their own section, and choosing
+// one applies it to the session and clears the typed word.
+func TestComposerSlashChoosesAgents(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/")
+	tt.Frame()
+	if !tt.HasText("Agents") {
+		t.Fatalf("the agent section is missing: %q", tt.Texts())
+	}
+	if !tt.HasText("Edits files and runs commands.") {
+		t.Errorf("the agent rows lack their description: %q", tt.Texts())
+	}
+	if err := tt.Click("Plan"); err != nil {
+		t.Fatalf("the agent row is not clickable: %v", err)
+	}
+	tt.Frame()
+	if len(h.agentSet) != 1 || h.agentSet[0] != "plan" {
+		t.Fatalf("agent applied = %v, want plan", h.agentSet)
+	}
+	if got := h.c.draft; got != "" {
+		t.Fatalf("draft = %q, want the typed word cleared", got)
+	}
+}
+
+// A filter with no matches shows the empty state, and Enter still sends the
+// raw word for the server to judge.
+func TestComposerSlashEmptyState(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/zzz")
+	tt.Frame()
+	if !tt.HasText("No matching commands") {
+		t.Fatalf("the empty state is missing: %q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(h.sent) != 1 || h.sent[0].text != "/zzz" {
+		t.Fatalf("sent = %+v, want the raw word sent", h.sent)
+	}
+}
+
+// A workspace whose command catalog is still arriving shows the loading
+// row, and the panel's keys keep the caret in place.
+func TestComposerSlashLoadingState(t *testing.T) {
+	h := newComposerHarness()
+	h.c.actions.Commands = nil // no rows yet: the fetch is in flight
+	h.c.actions.Agents = nil   // the loading panel has nothing to list
+	h.c.actions.CommandsLoading = func() bool { return true }
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/")
+	tt.Frame()
+	if !tt.HasText("Loading commands…") {
+		t.Fatalf("the loading row is missing: %q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if got := h.c.draft; got != "/" {
+		t.Fatalf("draft = %q, want the caret held while the panel shows", got)
+	}
+}
+
+// The toolbar's context ring shows once the session has measured usage, and
+// its card reads the share and the last turn's breakdown.
+func TestComposerContextRingAndCard(t *testing.T) {
+	h := newComposerHarness()
+	levels := []clientui.ModelOption{{
+		Reference: "openai/gpt-test", Title: "GPT Test", Levels: []string{"low", "high"},
+		Context: 1000,
+	}}
+	h.models = levels
+	h.c.actions.ContextUsage = func() clientui.ContextUsageInfo {
+		return clientui.ContextUsageInfo{
+			Used: 360, Limit: 1000,
+			Last: &clientui.UsageSnapshot{
+				Input: 300, Output: 60, Reasoning: 20, CacheRead: 270,
+			},
+		}
+	}
+	tt := h.tester(t)
+	tt.Frame()
+	// The ring is the toolbar's context control, its name carrying the
+	// share.
+	if _, ok := tt.Access("Context: 36.0%"); !ok {
+		t.Fatalf("the context ring is missing: %q", tt.Texts())
+	}
+	if err := tt.Click("Context: 36.0%"); err != nil {
+		t.Fatalf("the ring is not clickable: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("36.0%") || !tt.HasText("360 / 1.0k") {
+		t.Fatalf("the card lost its share: %q", tt.Texts())
+	}
+	// The breakdown names the last turn's parts, and the cache hit rate
+	// rides its own row.
+	if !tt.HasText("Input") || !tt.HasText("Output") || !tt.HasText("Reasoning") {
+		t.Errorf("the card lost the breakdown: %q", tt.Texts())
+	}
+	if !tt.HasText("90.0%") {
+		t.Errorf("the cache hit rate row is missing: %q", tt.Texts())
+	}
+	// A turn with no usage and no window shows nothing.
+	h.c.actions.ContextUsage = func() clientui.ContextUsageInfo { return clientui.ContextUsageInfo{} }
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if _, ok := tt.Access("Context: 36.0%"); ok {
+		t.Errorf("an unmeasured session still shows the ring")
+	}
+}
+
+// The model chip names the level beside the model, and the chip's popover
+// alone carries the effort control.
+func TestComposerModelMeter(t *testing.T) {
+	h := newComposerHarness()
+	h.liveModel = "anthropic/claude-test#high"
+	tt := h.tester(t)
+	tt.Frame()
+	if !hasLabelled(tt, "Model: Claude Test · High") {
+		t.Fatalf("the chip lost its value: %q", tt.Texts())
+	}
+	if _, ok := tt.Access("Adjust reasoning effort"); ok {
+		t.Errorf("the chip leaked the slider's label")
+	}
+}
+
+// The provider row is the panel's first row: it names the provider the
+// panel browses, its flyout lists every provider with a check on the
+// browsed one, and a choice there switches the model list to that provider.
+func TestComposerModelProviderFlyout(t *testing.T) {
+	h := newComposerHarness()
+	h.models = []ModelOption{
+		{Reference: "openai/gpt-test", Title: "GPT Test", ProviderID: "openai"},
+		{Reference: "anthropic/claude-test", Title: "Claude Test", ProviderID: "anthropic"},
+	}
+	h.c.actions.ProviderTitle = func(id string) string {
+		if id == "anthropic" {
+			return "Anthropic"
+		}
+		return id
+	}
+	tt := h.tester(t)
+	tt.Frame()
+	clickLabelled(t, tt, "Model: ")
+	// The row names the browsed provider — the catalog's first with no
+	// selection.
+	if !tt.HasText("Provider: openai") {
+		t.Fatalf("the provider row is missing: %q", tt.Texts())
+	}
+	if err := tt.Click("Provider: openai"); err != nil {
+		t.Fatalf("open the provider flyout: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("GPT Test") || !tt.HasText("Anthropic") {
+		t.Fatalf("the flyout is missing the providers: %q", tt.Texts())
+	}
+	if err := tt.Click("Anthropic"); err != nil {
+		t.Fatalf("browse the provider: %v", err)
+	}
+	tt.Frame()
+	// The row shows the browsed provider and the list switched to it.
+	if !tt.HasText("Provider: Anthropic") {
+		t.Fatalf("the row does not follow the choice: %q", tt.Texts())
+	}
+	if !tt.HasText("Claude Test") || tt.HasText("GPT Test") {
+		t.Fatalf("the list did not switch to the provider: %q", tt.Texts())
+	}
+}
+
+// A single-provider catalog keeps the provider row and its flyout: the
+// reference never drops to a bare model list.
+func TestComposerModelSingleProviderKeepsItsRow(t *testing.T) {
+	h := newComposerHarness()
+	h.models = []ModelOption{
+		{Reference: "openai/gpt-test", Title: "GPT Test", ProviderID: "openai"},
+	}
+	tt := h.tester(t)
+	tt.Frame()
+	clickLabelled(t, tt, "Model: ")
+	tt.Frame()
+	if !tt.HasText("Provider: openai") {
+		t.Fatalf("the provider row is missing: %q", tt.Texts())
+	}
+	if err := tt.Click("Provider: openai"); err != nil {
+		t.Fatalf("open the provider flyout: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("GPT Test") {
+		t.Fatalf("the flyout does not list the provider: %q", tt.Texts())
+	}
+}
+
+// The effort cycle walks the model's levels and wraps through its default.
+func TestComposerCycleEffort(t *testing.T) {
+	h := newComposerHarness()
+	h.liveModel = "anthropic/claude-test"
+	if next := clientui.NextEffortLevel(h.models, h.liveModel); next != "anthropic/claude-test#low" {
+		t.Fatalf("next = %q, want the first level", next)
+	}
+	if next := clientui.NextEffortLevel(h.models, "anthropic/claude-test#low"); next != "anthropic/claude-test#high" {
+		t.Fatalf("next = %q, want the next level", next)
+	}
+	if next := clientui.NextEffortLevel(h.models, "anthropic/claude-test#high"); next != "anthropic/claude-test" {
+		t.Fatalf("next = %q, want the wrap to the default", next)
+	}
+	// The cycle applies through the shell, as the picker does. It runs
+	// before the levelless fixture replaces the catalog below.
+	tt := h.tester(t)
+	tt.Frame()
+	h.c.cycleEffort()
+	tt.Frame()
+	if len(h.modelSet) != 1 || h.modelSet[0] != "anthropic/claude-test#low" {
+		t.Fatalf("applied = %v, want the cycled level", h.modelSet)
+	}
+
+	// A levelless model stays.
+	h.models = []ModelOption{{Reference: "openai/gpt-plain", Title: "Plain"}}
+	if next := clientui.NextEffortLevel(h.models, "openai/gpt-plain"); next != "" {
+		t.Fatalf("next = %q, want no cycle", next)
+	}
+}
+
+// The toolbar's shortcuts open the model picker and cycle the effort,
+// wherever the focus is.
+func TestComposerToolbarShortcuts(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setModels(`{"models":[{"id":"openai/gpt-test","providerID":"openai","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,
+		"capabilities":{"tools":true,"input":["text"],"output":["text"]},
+		"limits":{"context":4096,"input":4096,"output":1024},
+		"variants":[{"id":"low","settings":{"reasoningEffort":"low"}},{"id":"high","settings":{"reasoningEffort":"high"}}]}],"diagnostics":[]}`)
+	h.d.wireComposerSources()
+	tt := h.tt
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return hasLabelled(tt, "Model: GPT Test")
+	}, "the model catalog")
+
+	// Cmd+M opens the picker with the focus elsewhere.
+	tt.Key(ui.Cmd, ui.KeyM)
+	tt.Frame()
+	if _, ok := tt.Access("Search models…"); !ok {
+		t.Fatalf("Cmd+M never opened the model picker: %q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	// Cmd+T cycles the level through the shell.
+	tt.Key(ui.Cmd, ui.KeyT)
+	tt.Frame()
+	if body := h.fake.lastPost("/" + wireSession); !strings.Contains(body, `"model":"openai/gpt-test#low"`) {
+		t.Fatalf("Cmd+T applied %q", body)
 	}
 }

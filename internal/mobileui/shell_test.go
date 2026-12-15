@@ -562,8 +562,9 @@ func TestComposerAttachLandsPickedFiles(t *testing.T) {
 	}
 }
 
-// Steering from the composer posts the typed prompt to the open session.
-func TestComposerSteersOpenSession(t *testing.T) {
+// Queueing from the composer posts the typed prompt to the open session's
+// inbox while its execution runs.
+func TestComposerQueuesIntoOpenSession(t *testing.T) {
 	h := newMobileHarness(t)
 	h.tt.Frame()
 	if err := h.tt.Click("Message the agent…"); err != nil {
@@ -571,8 +572,8 @@ func TestComposerSteersOpenSession(t *testing.T) {
 	}
 	h.tt.Type("ship it")
 	h.tt.Frame()
-	if err := h.tt.Click("Steer"); err != nil {
-		t.Fatalf("steer: %v", err)
+	if err := h.tt.Click("Queue message"); err != nil {
+		t.Fatalf("queue: %v", err)
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for h.fake.postHits("/prompt") == 0 {
@@ -588,8 +589,8 @@ func TestComposerSteersOpenSession(t *testing.T) {
 	if err := json.Unmarshal([]byte(h.fake.lastPost("/prompt")), &sent); err != nil {
 		t.Fatalf("decode prompt: %v", err)
 	}
-	if sent.Text != "ship it" || sent.Delivery != "steer" {
-		t.Fatalf("prompt = %+v, want the typed steer", sent)
+	if sent.Text != "ship it" || sent.Delivery != "queue" {
+		t.Fatalf("prompt = %+v, want the typed queue item", sent)
 	}
 }
 

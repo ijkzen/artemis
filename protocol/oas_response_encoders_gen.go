@@ -318,6 +318,12 @@ func encodeDisconnectMCPServerResponse(response *DisconnectMCPServerNoContent, w
 	return nil
 }
 
+func encodeEditInboxItemResponse(response *EditInboxItemNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
 func encodeExportSessionResponse(response *ExportSessionOKHeaders, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition")
@@ -1275,6 +1281,12 @@ func encodeListWorktreesResponse(response *WorktreeList, w http.ResponseWriter, 
 	return nil
 }
 
+func encodeLockInboxItemEditResponse(response *LockInboxItemEditNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
 func encodeMoveSessionResponse(response *Session, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
@@ -1297,6 +1309,12 @@ func encodePatchConfigResponse(response *ConfigRevision, w http.ResponseWriter, 
 	if _, err := e.WriteTo(w); err != nil {
 		return errors.Wrap(err, "write")
 	}
+
+	return nil
+}
+
+func encodePromoteInboxItemResponse(response *PromoteInboxItemAccepted, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(202)
 
 	return nil
 }
@@ -1359,6 +1377,12 @@ func encodeRecommendModelResponse(response *ModelRecommendation, w http.Response
 	return nil
 }
 
+func encodeReleaseInboxItemEditResponse(response *ReleaseInboxItemEditNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
 func encodeReloadConfigResponse(response *ConfigRevision, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
@@ -1368,6 +1392,18 @@ func encodeReloadConfigResponse(response *ConfigRevision, w http.ResponseWriter,
 	if _, err := e.WriteTo(w); err != nil {
 		return errors.Wrap(err, "write")
 	}
+
+	return nil
+}
+
+func encodeRemoveInboxItemResponse(response *RemoveInboxItemNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
+func encodeReorderInboxResponse(response *ReorderInboxNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
 
 	return nil
 }
@@ -1399,6 +1435,12 @@ func encodeReplyQuestionResponse(response *QuestionReply, w http.ResponseWriter,
 }
 
 func encodeResizePTYResponse(response *ResizePTYNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
+func encodeResumeInboxResponse(response *ResumeInboxNoContent, w http.ResponseWriter, span trace.Span) error {
 	w.WriteHeader(204)
 
 	return nil

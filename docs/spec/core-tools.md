@@ -678,6 +678,45 @@ a policy denial is `policy_denied` and never produces a request (#10 §6). The a
   the call fails with `invalid_command` (ADR-0016). This amends the deferred Windows-shell question
   in #10/#18.
 
+### 9.5 Queue management (2026-12-15)
+
+The composer's queue panel manages the pending inbox items. Every mutation is a durable event;
+the edit lock alone is memory-only.
+
+- Durable events: `inbox.removed {itemID, messageID}` (the projection drops the inbox row, the
+  message, and the message's attachment references — the inbox row first, because its
+  `message_id` cascades), `inbox.edited {itemID, messageID, text, attachments?}` (replaces a
+  pending item's content in place), `inbox.promoted {itemID}` (sets `ord` one step before the
+  smallest pending order, so the item delivers next), `inbox.reordered {items}` (assigns the
+  listed pending items their positions; unnamed items keep their relative order),
+  `inbox.paused {reason: stopped|error|manual}` and `inbox.resumed {}` (the session's queue
+  pause). The runtime pauses the queue itself when the user stops a response (reason
+  `stopped`) or a turn fails (`error`), and only while items remain queued; there is no
+  endpoint to pause by hand.
+- Transient events: `inbox.locked {itemID, editor}` and `inbox.unlocked {itemID}` — the edit
+  lock is memory-only and disappears when the server restarts; any client may release it.
+- Storage: `inbox_items.ord INTEGER NOT NULL DEFAULT 0` and
+  `sessions.inbox_paused / inbox_pause_reason` (migration 0026). Pending reads order by
+  `ord, created_ms, id`.
+- Endpoints: `DELETE /api/v1/sessions/{id}/inbox/{itemID}` (404 `item_not_found`, 409
+  `item_not_pending`), `PATCH …/inbox/{itemID}` (`InboxEditRequest{editor, text, attachments}`,
+  409 `edit_not_held`), `POST …/inbox/{itemID}/lock` (`InboxEditLock{editor}`, 409
+  `edit_locked`, 429 `edit_lock_busy`), `POST …/inbox/{itemID}/release` (idempotent), `POST
+  …/inbox/{itemID}/promote` (202; the running execution closes as `superseded`), `POST
+  …/inbox/reorder` (`InboxReorderRequest{items}`), `POST …/inbox/resume` (idempotent).
+- The edit lock's atomicity: the ownership check, the durable append, and the lock's release
+  run in one broker critical section (`EditAndRelease`), so a release cannot interleave
+  between the check and the append, and another editor's lock cannot be taken and then
+  mistakenly released.
+- UI: the queue panel sits above the composer input (no header, no scroll, one truncated line
+  per item plus a comma-joined attachment-filename line, drag reorder, steer/edit/remove
+  per row), the paused banner with its resume button, and the edit flow — lock, load the text
+  into the composer ("editing below" placeholder on the row, "being edited in another window
+  or device" + release elsewhere), submit replaces in place and frees the lock. Pending
+  queue-delivery prompts leave the transcript and render in the panel only; pending steers
+  keep rendering in the conversation immediately. When the projection goes stale, the panel
+  withholds its rows like the transcript.
+
 ## 10. Divergences and rationale
 
 From **OpenCode V2** (the capability benchmark):

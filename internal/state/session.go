@@ -37,8 +37,13 @@ type Session struct {
 	ModelOverride bool
 	Depth         int64
 	Status        string
-	CreatedMs     int64
-	UpdatedMs     int64
+	// InboxPaused holds the session's queue: pending items wait until the
+	// queue resumes. It is a projection of inbox.paused and inbox.resumed.
+	InboxPaused bool
+	// InboxPauseReason is why the queue is paused, empty when it is not.
+	InboxPauseReason protocol.InboxPauseReason
+	CreatedMs        int64
+	UpdatedMs        int64
 }
 
 // Event errors, matched with errors.Is.
@@ -191,6 +196,26 @@ func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 
 func (s *Store) readSession(ctx context.Context, q queryRower, id string) (*Session, error) {
 	var session Session
+	// The queue's pause columns arrived at 0026. A database that stopped at
+	// an older migration — the migration tests' old-phase handles — has no
+	// such columns to read; every real store has migrated past it at open.
+	if s.SchemaVersion >= 26 {
+		err := q.QueryRowContext(ctx, `
+			SELECT id, workspace_id, COALESCE(parent_id, ''), directory, title, agent_id, depth,
+			       status, inbox_paused, inbox_pause_reason, created_ms, updated_ms, model, model_override
+			FROM sessions WHERE id = ?`, id,
+		).Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
+			&session.Title, &session.AgentID, &session.Depth, &session.Status,
+			&session.InboxPaused, &session.InboxPauseReason,
+			&session.CreatedMs, &session.UpdatedMs, &session.Model, &session.ModelOverride)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: session %s", ErrNotFound, id)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("state: read session: %w", err)
+		}
+		return &session, nil
+	}
 	err := q.QueryRowContext(ctx, `
 		SELECT id, workspace_id, COALESCE(parent_id, ''), directory, title, agent_id, depth,
 		       status, created_ms, updated_ms, model, model_override
@@ -207,6 +232,22 @@ func (s *Store) readSession(ctx context.Context, q queryRower, id string) (*Sess
 	return &session, nil
 }
 
+// SessionWorkspace returns the workspace the session belongs to, or an error
+// wrapping ErrNotFound.
+func (s *Store) SessionWorkspace(ctx context.Context, id string) (string, error) {
+	var workspace string
+	err := s.Read.QueryRowContext(ctx,
+		`SELECT workspace_id FROM sessions WHERE id = ?`, id,
+	).Scan(&workspace)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: session %s", ErrNotFound, id)
+	}
+	if err != nil {
+		return "", fmt.Errorf("state: read session workspace: %w", err)
+	}
+	return workspace, nil
+}
+
 // SessionSync performs the session's sync read: the session and the
 // watermark its state is valid to, the sequence of its last durable event or
 // 0 when it has none. Both come from one statement, so the read is
@@ -216,11 +257,13 @@ func (s *Store) SessionSync(ctx context.Context, id string) (*Session, int64, er
 	var watermark int64
 	err := s.Read.QueryRowContext(ctx, `
 		SELECT s.id, s.workspace_id, COALESCE(s.parent_id, ''), s.directory, s.title,
-		       s.agent_id, s.depth, s.status, s.created_ms, s.updated_ms, s.model, s.model_override,
+		       s.agent_id, s.depth, s.status, s.inbox_paused, s.inbox_pause_reason,
+		       s.created_ms, s.updated_ms, s.model, s.model_override,
 		       (SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = s.id)
 		FROM sessions s WHERE s.id = ?`, id,
 	).Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
 		&session.Title, &session.AgentID, &session.Depth, &session.Status,
+		&session.InboxPaused, &session.InboxPauseReason,
 		&session.CreatedMs, &session.UpdatedMs, &session.Model, &session.ModelOverride, &watermark)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, fmt.Errorf("%w: session %s", ErrNotFound, id)

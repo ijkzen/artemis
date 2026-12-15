@@ -1788,6 +1788,9 @@ func (s *DurableEventMetaAdditional) init() DurableEventMetaAdditional {
 	return m
 }
 
+// EditInboxItemNoContent is response for EditInboxItem operation.
+type EditInboxItemNoContent struct{}
+
 // Ref: #/components/schemas/Error
 type Error struct {
 	Error           ErrorBody `json:"error"`
@@ -3508,6 +3511,65 @@ func (s *InboxDelivery) UnmarshalText(data []byte) error {
 	}
 }
 
+// Ref: #/components/schemas/InboxEditLock
+type InboxEditLock struct {
+	// The opaque editor identity taking the lock. A client generates it once and reuses it across
+	// restarts, so its own lock survives.
+	Editor string `json:"editor"`
+}
+
+// GetEditor returns the value of Editor.
+func (s *InboxEditLock) GetEditor() string {
+	return s.Editor
+}
+
+// SetEditor sets the value of Editor.
+func (s *InboxEditLock) SetEditor(val string) {
+	s.Editor = val
+}
+
+// Ref: #/components/schemas/InboxEditRequest
+type InboxEditRequest struct {
+	// The editor identity that must hold the item's edit lock.
+	Editor string `json:"editor"`
+	// The replacement text. It may be empty only when the edit carries attachments.
+	Text OptString `json:"text"`
+	// Attachments to replace the message's with, in part order. At most 8 files and 40 MiB total; every
+	// attachment must belong to this session. Errors: `400 too_many_attachments`, `413 payload_too_large`,
+	// `400 invalid_attachment`.
+	Attachments []AttachmentRef `json:"attachments"`
+}
+
+// GetEditor returns the value of Editor.
+func (s *InboxEditRequest) GetEditor() string {
+	return s.Editor
+}
+
+// GetText returns the value of Text.
+func (s *InboxEditRequest) GetText() OptString {
+	return s.Text
+}
+
+// GetAttachments returns the value of Attachments.
+func (s *InboxEditRequest) GetAttachments() []AttachmentRef {
+	return s.Attachments
+}
+
+// SetEditor sets the value of Editor.
+func (s *InboxEditRequest) SetEditor(val string) {
+	s.Editor = val
+}
+
+// SetText sets the value of Text.
+func (s *InboxEditRequest) SetText(val OptString) {
+	s.Text = val
+}
+
+// SetAttachments sets the value of Attachments.
+func (s *InboxEditRequest) SetAttachments(val []AttachmentRef) {
+	s.Attachments = val
+}
+
 // Ref: #/components/schemas/InboxItem
 type InboxItem struct {
 	ID        ID            `json:"id"`
@@ -3515,8 +3577,11 @@ type InboxItem struct {
 	Delivery  InboxDelivery `json:"delivery"`
 	State     InboxState    `json:"state"`
 	// Unix milliseconds.
-	Created         int64          `json:"created"`
-	Source          OptInboxSource `json:"source"`
+	Created int64          `json:"created"`
+	Source  OptInboxSource `json:"source"`
+	// The item's edit lock, present while an editor holds it. Memory-only: it disappears when the server
+	// restarts and any client may release it.
+	EditLock        OptInboxItemEditLock `json:"editLock"`
 	AdditionalProps InboxItemAdditional
 }
 
@@ -3548,6 +3613,11 @@ func (s *InboxItem) GetCreated() int64 {
 // GetSource returns the value of Source.
 func (s *InboxItem) GetSource() OptInboxSource {
 	return s.Source
+}
+
+// GetEditLock returns the value of EditLock.
+func (s *InboxItem) GetEditLock() OptInboxItemEditLock {
+	return s.EditLock
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -3585,6 +3655,11 @@ func (s *InboxItem) SetSource(val OptInboxSource) {
 	s.Source = val
 }
 
+// SetEditLock sets the value of EditLock.
+func (s *InboxItem) SetEditLock(val OptInboxItemEditLock) {
+	s.EditLock = val
+}
+
 // SetAdditionalProps sets the value of AdditionalProps.
 func (s *InboxItem) SetAdditionalProps(val InboxItemAdditional) {
 	s.AdditionalProps = val
@@ -3593,6 +3668,83 @@ func (s *InboxItem) SetAdditionalProps(val InboxItemAdditional) {
 type InboxItemAdditional map[string]jx.Raw
 
 func (s *InboxItemAdditional) init() InboxItemAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The item's edit lock, present while an editor holds it. Memory-only: it disappears when the server
+// restarts and any client may release it.
+type InboxItemEditLock struct {
+	// The opaque editor identity that holds the lock.
+	Editor          string `json:"editor"`
+	AdditionalProps InboxItemEditLockAdditional
+}
+
+// GetEditor returns the value of Editor.
+func (s *InboxItemEditLock) GetEditor() string {
+	return s.Editor
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *InboxItemEditLock) GetAdditionalProps() InboxItemEditLockAdditional {
+	return s.AdditionalProps
+}
+
+// SetEditor sets the value of Editor.
+func (s *InboxItemEditLock) SetEditor(val string) {
+	s.Editor = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *InboxItemEditLock) SetAdditionalProps(val InboxItemEditLockAdditional) {
+	s.AdditionalProps = val
+}
+
+type InboxItemEditLockAdditional map[string]jx.Raw
+
+func (s *InboxItemEditLockAdditional) init() InboxItemEditLockAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/InboxReorderRequest
+type InboxReorderRequest struct {
+	// The pending items in their new order.
+	Items           []ID `json:"items"`
+	AdditionalProps InboxReorderRequestAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *InboxReorderRequest) GetItems() []ID {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *InboxReorderRequest) GetAdditionalProps() InboxReorderRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *InboxReorderRequest) SetItems(val []ID) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *InboxReorderRequest) SetAdditionalProps(val InboxReorderRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type InboxReorderRequestAdditional map[string]jx.Raw
+
+func (s *InboxReorderRequestAdditional) init() InboxReorderRequestAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}
@@ -4352,6 +4504,9 @@ func (s *ListSessionChangesScope) UnmarshalText(data []byte) error {
 		return errors.Errorf("invalid value: %q", data)
 	}
 }
+
+// LockInboxItemEditNoContent is response for LockInboxItemEdit operation.
+type LockInboxItemEditNoContent struct{}
 
 // Ref: #/components/schemas/MCPConnectRequest
 type MCPConnectRequest struct {
@@ -6829,6 +6984,52 @@ func (o OptInboxDelivery) Or(d InboxDelivery) InboxDelivery {
 	return d
 }
 
+// NewOptInboxItemEditLock returns new OptInboxItemEditLock with value set to v.
+func NewOptInboxItemEditLock(v InboxItemEditLock) OptInboxItemEditLock {
+	return OptInboxItemEditLock{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptInboxItemEditLock is optional InboxItemEditLock.
+type OptInboxItemEditLock struct {
+	Value InboxItemEditLock
+	Set   bool
+}
+
+// IsSet returns true if OptInboxItemEditLock was set.
+func (o OptInboxItemEditLock) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptInboxItemEditLock) Reset() {
+	var v InboxItemEditLock
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptInboxItemEditLock) SetTo(v InboxItemEditLock) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptInboxItemEditLock) Get() (v InboxItemEditLock, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptInboxItemEditLock) Or(d InboxItemEditLock) InboxItemEditLock {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptInboxSource returns new OptInboxSource with value set to v.
 func NewOptInboxSource(v InboxSource) OptInboxSource {
 	return OptInboxSource{
@@ -7559,6 +7760,52 @@ func (o OptRevert) Get() (v Revert, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptRevert) Or(d Revert) Revert {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptSessionInboxPauseReason returns new OptSessionInboxPauseReason with value set to v.
+func NewOptSessionInboxPauseReason(v SessionInboxPauseReason) OptSessionInboxPauseReason {
+	return OptSessionInboxPauseReason{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptSessionInboxPauseReason is optional SessionInboxPauseReason.
+type OptSessionInboxPauseReason struct {
+	Value SessionInboxPauseReason
+	Set   bool
+}
+
+// IsSet returns true if OptSessionInboxPauseReason was set.
+func (o OptSessionInboxPauseReason) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptSessionInboxPauseReason) Reset() {
+	var v SessionInboxPauseReason
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptSessionInboxPauseReason) SetTo(v SessionInboxPauseReason) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptSessionInboxPauseReason) Get() (v SessionInboxPauseReason, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptSessionInboxPauseReason) Or(d SessionInboxPauseReason) SessionInboxPauseReason {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -9407,6 +9654,9 @@ func (s *ProjectionSkipReason) UnmarshalText(data []byte) error {
 	}
 }
 
+// PromoteInboxItemAccepted is response for PromoteInboxItem operation.
+type PromoteInboxItemAccepted struct{}
+
 // Ref: #/components/schemas/Prompt
 type Prompt struct {
 	Message         Message   `json:"message"`
@@ -10759,6 +11009,9 @@ func (s *QuestionReplyRequestAdditional) init() QuestionReplyRequestAdditional {
 	return m
 }
 
+// ReleaseInboxItemEditNoContent is response for ReleaseInboxItemEdit operation.
+type ReleaseInboxItemEditNoContent struct{}
+
 // Ref: #/components/schemas/RemoteModel
 type RemoteModel struct {
 	ID   string    `json:"id"`
@@ -10800,6 +11053,12 @@ func (s *RemoteModelList) SetModels(val []RemoteModel) {
 	s.Models = val
 }
 
+// RemoveInboxItemNoContent is response for RemoveInboxItem operation.
+type RemoveInboxItemNoContent struct{}
+
+// ReorderInboxNoContent is response for ReorderInbox operation.
+type ReorderInboxNoContent struct{}
+
 // ResizePTYNoContent is response for ResizePTY operation.
 type ResizePTYNoContent struct{}
 
@@ -10828,6 +11087,9 @@ func (s *ResizePTYRequest) SetCols(val int32) {
 func (s *ResizePTYRequest) SetRows(val int32) {
 	s.Rows = val
 }
+
+// ResumeInboxNoContent is response for ResumeInbox operation.
+type ResumeInboxNoContent struct{}
 
 // Ref: #/components/schemas/Revert
 type Revert struct {
@@ -11587,6 +11849,11 @@ type Session struct {
 	// The durable model selection, written as `provider/model#variant`. Empty when the session has none
 	// and resolution falls through to the agent profile, config default, or newest available model.
 	Model OptString `json:"model"`
+	// True while the session's queue is paused: pending items wait until `inbox.resumed`. The queue pauses
+	// itself when the user stops a response (reason `stopped`) or a turn fails (`error`).
+	InboxPaused OptBool `json:"inboxPaused"`
+	// Why the queue is paused, empty when it is not.
+	InboxPauseReason OptSessionInboxPauseReason `json:"inboxPauseReason"`
 	// Unix milliseconds.
 	Created int64 `json:"created"`
 	// Unix milliseconds of the last durable change.
@@ -11637,6 +11904,16 @@ func (s *Session) GetAgentID() OptString {
 // GetModel returns the value of Model.
 func (s *Session) GetModel() OptString {
 	return s.Model
+}
+
+// GetInboxPaused returns the value of InboxPaused.
+func (s *Session) GetInboxPaused() OptBool {
+	return s.InboxPaused
+}
+
+// GetInboxPauseReason returns the value of InboxPauseReason.
+func (s *Session) GetInboxPauseReason() OptSessionInboxPauseReason {
+	return s.InboxPauseReason
 }
 
 // GetCreated returns the value of Created.
@@ -11697,6 +11974,16 @@ func (s *Session) SetAgentID(val OptString) {
 // SetModel sets the value of Model.
 func (s *Session) SetModel(val OptString) {
 	s.Model = val
+}
+
+// SetInboxPaused sets the value of InboxPaused.
+func (s *Session) SetInboxPaused(val OptBool) {
+	s.InboxPaused = val
+}
+
+// SetInboxPauseReason sets the value of InboxPauseReason.
+func (s *Session) SetInboxPauseReason(val OptSessionInboxPauseReason) {
+	s.InboxPauseReason = val
 }
 
 // SetCreated sets the value of Created.
@@ -11913,6 +12200,55 @@ func (s *SessionChangesFileStatus) UnmarshalText(data []byte) error {
 		return nil
 	case SessionChangesFileStatusDeleted:
 		*s = SessionChangesFileStatusDeleted
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Why the queue is paused, empty when it is not.
+type SessionInboxPauseReason string
+
+const (
+	SessionInboxPauseReasonStopped SessionInboxPauseReason = "stopped"
+	SessionInboxPauseReasonError   SessionInboxPauseReason = "error"
+	SessionInboxPauseReasonManual  SessionInboxPauseReason = "manual"
+)
+
+// AllValues returns all SessionInboxPauseReason values.
+func (SessionInboxPauseReason) AllValues() []SessionInboxPauseReason {
+	return []SessionInboxPauseReason{
+		SessionInboxPauseReasonStopped,
+		SessionInboxPauseReasonError,
+		SessionInboxPauseReasonManual,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SessionInboxPauseReason) MarshalText() ([]byte, error) {
+	switch s {
+	case SessionInboxPauseReasonStopped:
+		return []byte(s), nil
+	case SessionInboxPauseReasonError:
+		return []byte(s), nil
+	case SessionInboxPauseReasonManual:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SessionInboxPauseReason) UnmarshalText(data []byte) error {
+	switch SessionInboxPauseReason(data) {
+	case SessionInboxPauseReasonStopped:
+		*s = SessionInboxPauseReasonStopped
+		return nil
+	case SessionInboxPauseReasonError:
+		*s = SessionInboxPauseReasonError
+		return nil
+	case SessionInboxPauseReasonManual:
+		*s = SessionInboxPauseReasonManual
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)

@@ -221,6 +221,12 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 		id := string(message.ID)
 		role := string(message.Role)
 		if role == "user" {
+			if _, queued := proj.QueuedInbox(message.ID); queued {
+				// A prompt still waiting in the queue shows in the composer's
+				// queue panel, not the conversation: it appears here only
+				// once its delivery begins.
+				continue
+			}
 			current = &TranscriptTurn{ID: id}
 			entries = append(entries, TranscriptEntry{ID: id, Turn: current})
 			byMessage[id] = len(entries) - 1

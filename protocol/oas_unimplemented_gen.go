@@ -380,6 +380,19 @@ func (UnimplementedHandler) DisconnectMCPServer(ctx context.Context, params Disc
 	return ht.ErrNotImplemented
 }
 
+// EditInboxItem implements editInboxItem operation.
+//
+// Replaces a pending item's text and attachments in place and appends `inbox.edited`, releasing the
+// caller's edit lock in the same call. The caller must hold the item's edit lock (`lockInboxItemEdit`)
+// and name the same editor, or the request fails with `409 edit_not_held`. An item that is delivering
+// or consumed cannot be edited. Errors: `404 session_not_found`, `404 item_not_found`,
+// `409 item_not_pending`, `409 edit_not_held`, `400 invalid_attachment`.
+//
+// PATCH /api/v1/sessions/{id}/inbox/{itemID}
+func (UnimplementedHandler) EditInboxItem(ctx context.Context, req *InboxEditRequest, params EditInboxItemParams) error {
+	return ht.ErrNotImplemented
+}
+
 // ExportSession implements exportSession operation.
 //
 // Streams a versioned zip archive of an idle session and, by default, its descendant sessions. The
@@ -823,6 +836,19 @@ func (UnimplementedHandler) ListWorktrees(ctx context.Context, params ListWorktr
 	return r, ht.ErrNotImplemented
 }
 
+// LockInboxItemEdit implements lockInboxItemEdit operation.
+//
+// Locks a pending item for editing by one editor and broadcasts the transient `inbox.locked`. The lock
+// is memory-only: it disappears when the server restarts, and any client may release it. The held item
+// waits in the queue until the lock is released or the edit lands. Errors: `404 session_not_found`,
+// `404 item_not_found`, `409 item_not_pending`, `409 edit_locked` when another editor holds the lock,
+// `429 edit_lock_busy` when the editor already holds a lock.
+//
+// POST /api/v1/sessions/{id}/inbox/{itemID}/lock
+func (UnimplementedHandler) LockInboxItemEdit(ctx context.Context, req *InboxEditLock, params LockInboxItemEditParams) error {
+	return ht.ErrNotImplemented
+}
+
 // MoveSession implements moveSession operation.
 //
 // Moves an idle session into one of its workspace's worktrees, or back to the workspace root when
@@ -848,6 +874,19 @@ func (UnimplementedHandler) MoveSession(ctx context.Context, req *MoveSessionReq
 // PATCH /api/v1/config
 func (UnimplementedHandler) PatchConfig(ctx context.Context, req *ConfigPatch) (r *ConfigRevision, _ error) {
 	return r, ht.ErrNotImplemented
+}
+
+// PromoteInboxItem implements promoteInboxItem operation.
+//
+// Makes the pending item the next one the session delivers: it appends `inbox.promoted`, interrupts a
+// running execution (`execution. interrupted` with reason `superseded`, whose item returns to the
+// queue), and wakes the scheduler. The promoted item runs as soon as a slot is open, ahead of the
+// queue. Errors: `404 session_not_found`, `404 item_not_found`, `409 item_not_pending`,
+// `503 shutting_down`.
+//
+// POST /api/v1/sessions/{id}/inbox/{itemID}/promote
+func (UnimplementedHandler) PromoteInboxItem(ctx context.Context, params PromoteInboxItemParams) error {
+	return ht.ErrNotImplemented
 }
 
 // PutCredential implements putCredential operation.
@@ -919,6 +958,17 @@ func (UnimplementedHandler) RecommendModel(ctx context.Context, params Recommend
 	return r, ht.ErrNotImplemented
 }
 
+// ReleaseInboxItemEdit implements releaseInboxItemEdit operation.
+//
+// Releases the item's edit lock and broadcasts the transient `inbox.unlocked`. Release succeeds
+// whether or not a lock is held, so an orphaned lock is always recoverable. Errors: `404
+// session_not_found`, `404 item_not_found`.
+//
+// POST /api/v1/sessions/{id}/inbox/{itemID}/release
+func (UnimplementedHandler) ReleaseInboxItemEdit(ctx context.Context, params ReleaseInboxItemEditParams) error {
+	return ht.ErrNotImplemented
+}
+
 // ReloadConfig implements reloadConfig operation.
 //
 // Re-resolves the selected configuration without waiting for the watcher; the returned revision is
@@ -927,6 +977,30 @@ func (UnimplementedHandler) RecommendModel(ctx context.Context, params Recommend
 // POST /api/v1/config/reload
 func (UnimplementedHandler) ReloadConfig(ctx context.Context, params ReloadConfigParams) (r *ConfigRevision, _ error) {
 	return r, ht.ErrNotImplemented
+}
+
+// RemoveInboxItem implements removeInboxItem operation.
+//
+// Removes a pending item from the session's inbox and appends `inbox.removed`; the message it would
+// have delivered is withdrawn with it and no longer belongs to the conversation. An item that is
+// delivering or already consumed cannot be removed: its turn has begun or ended. Errors:
+// `404 session_not_found`, `404 item_not_found`, `409 item_not_pending`.
+//
+// DELETE /api/v1/sessions/{id}/inbox/{itemID}
+func (UnimplementedHandler) RemoveInboxItem(ctx context.Context, params RemoveInboxItemParams) error {
+	return ht.ErrNotImplemented
+}
+
+// ReorderInbox implements reorderInbox operation.
+//
+// Applies the listed order to the session's pending items and appends `inbox.reordered`. Every named
+// item must be pending in this session; the reply is `400 unknown_item` otherwise. Items absent from
+// the list keep their relative order after the named ones. Errors: `404 session_not_found`,
+// `400 unknown_item`.
+//
+// POST /api/v1/sessions/{id}/inbox/reorder
+func (UnimplementedHandler) ReorderInbox(ctx context.Context, req *InboxReorderRequest, params ReorderInboxParams) error {
+	return ht.ErrNotImplemented
 }
 
 // ReplyPermission implements replyPermission operation.
@@ -967,6 +1041,18 @@ func (UnimplementedHandler) ReplyQuestion(ctx context.Context, req *QuestionRepl
 //
 // POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
 func (UnimplementedHandler) ResizePTY(ctx context.Context, req *ResizePTYRequest, params ResizePTYParams) error {
+	return ht.ErrNotImplemented
+}
+
+// ResumeInbox implements resumeInbox operation.
+//
+// Clears the session's queue pause and appends `inbox.resumed`; the scheduler then delivers pending
+// items again. Idempotent: resuming an unpaused session succeeds. The queue pauses itself when the
+// user stops a response or a turn fails (`inbox.paused` with reason `stopped` or `error`); there is no
+// endpoint to pause by hand. Errors: `404 session_not_found`.
+//
+// POST /api/v1/sessions/{id}/inbox/resume
+func (UnimplementedHandler) ResumeInbox(ctx context.Context, params ResumeInboxParams) error {
 	return ht.ErrNotImplemented
 }
 

@@ -471,6 +471,16 @@ type Invoker interface {
 	//
 	// POST /api/v1/workspaces/{id}/mcp/{server}/disconnect
 	DisconnectMCPServer(ctx context.Context, params DisconnectMCPServerParams) error
+	// EditInboxItem invokes editInboxItem operation.
+	//
+	// Replaces a pending item's text and attachments in place and appends `inbox.edited`, releasing the
+	// caller's edit lock in the same call. The caller must hold the item's edit lock (`lockInboxItemEdit`)
+	// and name the same editor, or the request fails with `409 edit_not_held`. An item that is delivering
+	// or consumed cannot be edited. Errors: `404 session_not_found`, `404 item_not_found`,
+	// `409 item_not_pending`, `409 edit_not_held`, `400 invalid_attachment`.
+	//
+	// PATCH /api/v1/sessions/{id}/inbox/{itemID}
+	EditInboxItem(ctx context.Context, request *InboxEditRequest, params EditInboxItemParams) error
 	// ExportSession invokes exportSession operation.
 	//
 	// Streams a versioned zip archive of an idle session and, by default, its descendant sessions. The
@@ -800,6 +810,16 @@ type Invoker interface {
 	//
 	// GET /api/v1/worktrees
 	ListWorktrees(ctx context.Context, params ListWorktreesParams) (*WorktreeList, error)
+	// LockInboxItemEdit invokes lockInboxItemEdit operation.
+	//
+	// Locks a pending item for editing by one editor and broadcasts the transient `inbox.locked`. The lock
+	// is memory-only: it disappears when the server restarts, and any client may release it. The held item
+	// waits in the queue until the lock is released or the edit lands. Errors: `404 session_not_found`,
+	// `404 item_not_found`, `409 item_not_pending`, `409 edit_locked` when another editor holds the lock,
+	// `429 edit_lock_busy` when the editor already holds a lock.
+	//
+	// POST /api/v1/sessions/{id}/inbox/{itemID}/lock
+	LockInboxItemEdit(ctx context.Context, request *InboxEditLock, params LockInboxItemEditParams) error
 	// MoveSession invokes moveSession operation.
 	//
 	// Moves an idle session into one of its workspace's worktrees, or back to the workspace root when
@@ -821,6 +841,16 @@ type Invoker interface {
 	//
 	// PATCH /api/v1/config
 	PatchConfig(ctx context.Context, request *ConfigPatch) (*ConfigRevision, error)
+	// PromoteInboxItem invokes promoteInboxItem operation.
+	//
+	// Makes the pending item the next one the session delivers: it appends `inbox.promoted`, interrupts a
+	// running execution (`execution. interrupted` with reason `superseded`, whose item returns to the
+	// queue), and wakes the scheduler. The promoted item runs as soon as a slot is open, ahead of the
+	// queue. Errors: `404 session_not_found`, `404 item_not_found`, `409 item_not_pending`,
+	// `503 shutting_down`.
+	//
+	// POST /api/v1/sessions/{id}/inbox/{itemID}/promote
+	PromoteInboxItem(ctx context.Context, params PromoteInboxItemParams) error
 	// PutCredential invokes putCredential operation.
 	//
 	// Stores or replaces the credential's value in the server's credential store (the state database's
@@ -875,6 +905,14 @@ type Invoker interface {
 	//
 	// GET /api/v1/models/recommendation
 	RecommendModel(ctx context.Context, params RecommendModelParams) (*ModelRecommendation, error)
+	// ReleaseInboxItemEdit invokes releaseInboxItemEdit operation.
+	//
+	// Releases the item's edit lock and broadcasts the transient `inbox.unlocked`. Release succeeds
+	// whether or not a lock is held, so an orphaned lock is always recoverable. Errors: `404
+	// session_not_found`, `404 item_not_found`.
+	//
+	// POST /api/v1/sessions/{id}/inbox/{itemID}/release
+	ReleaseInboxItemEdit(ctx context.Context, params ReleaseInboxItemEditParams) error
 	// ReloadConfig invokes reloadConfig operation.
 	//
 	// Re-resolves the selected configuration without waiting for the watcher; the returned revision is
@@ -882,6 +920,24 @@ type Invoker interface {
 	//
 	// POST /api/v1/config/reload
 	ReloadConfig(ctx context.Context, params ReloadConfigParams) (*ConfigRevision, error)
+	// RemoveInboxItem invokes removeInboxItem operation.
+	//
+	// Removes a pending item from the session's inbox and appends `inbox.removed`; the message it would
+	// have delivered is withdrawn with it and no longer belongs to the conversation. An item that is
+	// delivering or already consumed cannot be removed: its turn has begun or ended. Errors:
+	// `404 session_not_found`, `404 item_not_found`, `409 item_not_pending`.
+	//
+	// DELETE /api/v1/sessions/{id}/inbox/{itemID}
+	RemoveInboxItem(ctx context.Context, params RemoveInboxItemParams) error
+	// ReorderInbox invokes reorderInbox operation.
+	//
+	// Applies the listed order to the session's pending items and appends `inbox.reordered`. Every named
+	// item must be pending in this session; the reply is `400 unknown_item` otherwise. Items absent from
+	// the list keep their relative order after the named ones. Errors: `404 session_not_found`,
+	// `400 unknown_item`.
+	//
+	// POST /api/v1/sessions/{id}/inbox/reorder
+	ReorderInbox(ctx context.Context, request *InboxReorderRequest, params ReorderInboxParams) error
 	// ReplyPermission invokes replyPermission operation.
 	//
 	// Answers a pending request with `once`, `always`, or `reject`. The first valid reply wins and is
@@ -914,6 +970,15 @@ type Invoker interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
 	ResizePTY(ctx context.Context, request *ResizePTYRequest, params ResizePTYParams) error
+	// ResumeInbox invokes resumeInbox operation.
+	//
+	// Clears the session's queue pause and appends `inbox.resumed`; the scheduler then delivers pending
+	// items again. Idempotent: resuming an unpaused session succeeds. The queue pauses itself when the
+	// user stops a response or a turn fails (`inbox.paused` with reason `stopped` or `error`); there is no
+	// endpoint to pause by hand. Errors: `404 session_not_found`.
+	//
+	// POST /api/v1/sessions/{id}/inbox/resume
+	ResumeInbox(ctx context.Context, params ResumeInboxParams) error
 	// RevokeDevice invokes revokeDevice operation.
 	//
 	// Revokes one device: its token stops authenticating immediately and its stored hash is discarded.
@@ -4048,6 +4113,136 @@ func (c *Client) sendDisconnectMCPServer(ctx context.Context, params DisconnectM
 
 	stage = "DecodeResponse"
 	result, err := decodeDisconnectMCPServerResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// EditInboxItem invokes editInboxItem operation.
+//
+// Replaces a pending item's text and attachments in place and appends `inbox.edited`, releasing the
+// caller's edit lock in the same call. The caller must hold the item's edit lock (`lockInboxItemEdit`)
+// and name the same editor, or the request fails with `409 edit_not_held`. An item that is delivering
+// or consumed cannot be edited. Errors: `404 session_not_found`, `404 item_not_found`,
+// `409 item_not_pending`, `409 edit_not_held`, `400 invalid_attachment`.
+//
+// PATCH /api/v1/sessions/{id}/inbox/{itemID}
+func (c *Client) EditInboxItem(ctx context.Context, request *InboxEditRequest, params EditInboxItemParams) error {
+	_, err := c.sendEditInboxItem(ctx, request, params)
+	return err
+}
+
+func (c *Client) sendEditInboxItem(ctx context.Context, request *InboxEditRequest, params EditInboxItemParams) (res *EditInboxItemNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("editInboxItem"),
+		semconv.HTTPRequestMethodKey.String("PATCH"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/inbox/{itemID}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, EditInboxItemOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/inbox/"
+	{
+		// Encode "itemID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "itemID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ItemID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeEditInboxItemRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeEditInboxItemResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -8406,6 +8601,137 @@ func (c *Client) sendListWorktrees(ctx context.Context, params ListWorktreesPara
 	return result, nil
 }
 
+// LockInboxItemEdit invokes lockInboxItemEdit operation.
+//
+// Locks a pending item for editing by one editor and broadcasts the transient `inbox.locked`. The lock
+// is memory-only: it disappears when the server restarts, and any client may release it. The held item
+// waits in the queue until the lock is released or the edit lands. Errors: `404 session_not_found`,
+// `404 item_not_found`, `409 item_not_pending`, `409 edit_locked` when another editor holds the lock,
+// `429 edit_lock_busy` when the editor already holds a lock.
+//
+// POST /api/v1/sessions/{id}/inbox/{itemID}/lock
+func (c *Client) LockInboxItemEdit(ctx context.Context, request *InboxEditLock, params LockInboxItemEditParams) error {
+	_, err := c.sendLockInboxItemEdit(ctx, request, params)
+	return err
+}
+
+func (c *Client) sendLockInboxItemEdit(ctx context.Context, request *InboxEditLock, params LockInboxItemEditParams) (res *LockInboxItemEditNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("lockInboxItemEdit"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/inbox/{itemID}/lock"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, LockInboxItemEditOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/inbox/"
+	{
+		// Encode "itemID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "itemID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ItemID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/lock"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeLockInboxItemEditRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeLockInboxItemEditResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // MoveSession invokes moveSession operation.
 //
 // Moves an idle session into one of its workspace's worktrees, or back to the workspace root when
@@ -8596,6 +8922,134 @@ func (c *Client) sendPatchConfig(ctx context.Context, request *ConfigPatch) (res
 
 	stage = "DecodeResponse"
 	result, err := decodePatchConfigResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// PromoteInboxItem invokes promoteInboxItem operation.
+//
+// Makes the pending item the next one the session delivers: it appends `inbox.promoted`, interrupts a
+// running execution (`execution. interrupted` with reason `superseded`, whose item returns to the
+// queue), and wakes the scheduler. The promoted item runs as soon as a slot is open, ahead of the
+// queue. Errors: `404 session_not_found`, `404 item_not_found`, `409 item_not_pending`,
+// `503 shutting_down`.
+//
+// POST /api/v1/sessions/{id}/inbox/{itemID}/promote
+func (c *Client) PromoteInboxItem(ctx context.Context, params PromoteInboxItemParams) error {
+	_, err := c.sendPromoteInboxItem(ctx, params)
+	return err
+}
+
+func (c *Client) sendPromoteInboxItem(ctx context.Context, params PromoteInboxItemParams) (res *PromoteInboxItemAccepted, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("promoteInboxItem"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/inbox/{itemID}/promote"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, PromoteInboxItemOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/inbox/"
+	{
+		// Encode "itemID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "itemID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ItemID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/promote"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodePromoteInboxItemResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -9206,6 +9660,132 @@ func (c *Client) sendRecommendModel(ctx context.Context, params RecommendModelPa
 	return result, nil
 }
 
+// ReleaseInboxItemEdit invokes releaseInboxItemEdit operation.
+//
+// Releases the item's edit lock and broadcasts the transient `inbox.unlocked`. Release succeeds
+// whether or not a lock is held, so an orphaned lock is always recoverable. Errors: `404
+// session_not_found`, `404 item_not_found`.
+//
+// POST /api/v1/sessions/{id}/inbox/{itemID}/release
+func (c *Client) ReleaseInboxItemEdit(ctx context.Context, params ReleaseInboxItemEditParams) error {
+	_, err := c.sendReleaseInboxItemEdit(ctx, params)
+	return err
+}
+
+func (c *Client) sendReleaseInboxItemEdit(ctx context.Context, params ReleaseInboxItemEditParams) (res *ReleaseInboxItemEditNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("releaseInboxItemEdit"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/inbox/{itemID}/release"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ReleaseInboxItemEditOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/inbox/"
+	{
+		// Encode "itemID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "itemID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ItemID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/release"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeReleaseInboxItemEditResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ReloadConfig invokes reloadConfig operation.
 //
 // Re-resolves the selected configuration without waiting for the watcher; the returned revision is
@@ -9304,6 +9884,240 @@ func (c *Client) sendReloadConfig(ctx context.Context, params ReloadConfigParams
 
 	stage = "DecodeResponse"
 	result, err := decodeReloadConfigResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// RemoveInboxItem invokes removeInboxItem operation.
+//
+// Removes a pending item from the session's inbox and appends `inbox.removed`; the message it would
+// have delivered is withdrawn with it and no longer belongs to the conversation. An item that is
+// delivering or already consumed cannot be removed: its turn has begun or ended. Errors:
+// `404 session_not_found`, `404 item_not_found`, `409 item_not_pending`.
+//
+// DELETE /api/v1/sessions/{id}/inbox/{itemID}
+func (c *Client) RemoveInboxItem(ctx context.Context, params RemoveInboxItemParams) error {
+	_, err := c.sendRemoveInboxItem(ctx, params)
+	return err
+}
+
+func (c *Client) sendRemoveInboxItem(ctx context.Context, params RemoveInboxItemParams) (res *RemoveInboxItemNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("removeInboxItem"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/inbox/{itemID}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, RemoveInboxItemOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/inbox/"
+	{
+		// Encode "itemID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "itemID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ItemID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeRemoveInboxItemResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ReorderInbox invokes reorderInbox operation.
+//
+// Applies the listed order to the session's pending items and appends `inbox.reordered`. Every named
+// item must be pending in this session; the reply is `400 unknown_item` otherwise. Items absent from
+// the list keep their relative order after the named ones. Errors: `404 session_not_found`,
+// `400 unknown_item`.
+//
+// POST /api/v1/sessions/{id}/inbox/reorder
+func (c *Client) ReorderInbox(ctx context.Context, request *InboxReorderRequest, params ReorderInboxParams) error {
+	_, err := c.sendReorderInbox(ctx, request, params)
+	return err
+}
+
+func (c *Client) sendReorderInbox(ctx context.Context, request *InboxReorderRequest, params ReorderInboxParams) (res *ReorderInboxNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("reorderInbox"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/inbox/reorder"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ReorderInboxOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/inbox/reorder"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeReorderInboxRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeReorderInboxResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -9699,6 +10513,111 @@ func (c *Client) sendResizePTY(ctx context.Context, request *ResizePTYRequest, p
 
 	stage = "DecodeResponse"
 	result, err := decodeResizePTYResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ResumeInbox invokes resumeInbox operation.
+//
+// Clears the session's queue pause and appends `inbox.resumed`; the scheduler then delivers pending
+// items again. Idempotent: resuming an unpaused session succeeds. The queue pauses itself when the
+// user stops a response or a turn fails (`inbox.paused` with reason `stopped` or `error`); there is no
+// endpoint to pause by hand. Errors: `404 session_not_found`.
+//
+// POST /api/v1/sessions/{id}/inbox/resume
+func (c *Client) ResumeInbox(ctx context.Context, params ResumeInboxParams) error {
+	_, err := c.sendResumeInbox(ctx, params)
+	return err
+}
+
+func (c *Client) sendResumeInbox(ctx context.Context, params ResumeInboxParams) (res *ResumeInboxNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("resumeInbox"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/inbox/resume"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ResumeInboxOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/inbox/resume"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeResumeInboxResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

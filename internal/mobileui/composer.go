@@ -60,6 +60,9 @@ type ComposerActions struct {
 	Agent func() string
 	// CanSend reports whether a send has somewhere to go. Nil means yes.
 	CanSend func() bool
+	// Queue is the queue panel's data and effects. Items nil hides the
+	// panel.
+	Queue QueuePanel
 }
 
 // AttachedFile is one file the composer attaches: the name its chip shows,
@@ -80,6 +83,9 @@ type mobileComposer struct {
 	draft       string
 	attachments []AttachedFile
 
+	// commaSeen is the draft the ideographic-comma rewrite last saw.
+	commaSeen string
+
 	// running marks a live execution: the primary button steers, and Stop
 	// shows.
 	running bool
@@ -87,17 +93,28 @@ type mobileComposer struct {
 	// overlay reconciles.
 	sending bool
 
-	// model is the model picker's own choice: empty shows the session's
-	// model, which the actions carry.
+	// model is the model picker's own choice: empty shows the resolved
+	// default, which the actions carry.
 	model string
-	// modelOpen is the model sheet's state, and modelPicker what its search
-	// and effort slider keep between frames.
-	modelOpen   bool
-	modelPicker clientui.ModelPickerState
+	// modelOpen is the model sheet's state, and modelPicker what its search,
+	// browsed provider, and effort slider keep between frames.
+	// modelOpenSeen tracks the sheet's open transition, which seeds the
+	// browsed provider on the selection's provider.
+	modelOpen     bool
+	modelOpenSeen bool
+	modelPicker   clientui.ModelPickerState
 
 	// error is the last send failure, shown above the input until the next
 	// send clears it.
 	error string
+	// notice is a one-shot queue-panel failure, shown above the input one
+	// frame.
+	notice string
+
+	// queueEdit is an edit in progress on a queued item, and queueEditor
+	// this client's lock identity.
+	queueEdit   queueEditState
+	queueEditor string
 
 	// input is the draft's bound focus handle.
 	input ui.Handle
@@ -131,9 +148,13 @@ func (co *mobileComposer) Reset() {
 	co.sending = false
 	co.model = ""
 	co.modelOpen = false
+	co.modelOpenSeen = false
 	co.modelPicker.Reset()
 	co.error = ""
+	co.notice = ""
+	co.queueEdit = queueEditState{}
 	co.focusPending = false
+	co.commaSeen = ""
 }
 
 // focus asks the next view build to focus the input.
@@ -158,8 +179,16 @@ func (co *mobileComposer) acceptAttachments(files []AttachedFile) {
 }
 
 // send admits the draft with the delivery kind and clears it. The
-// attachments travel with it and leave the chip row.
+// attachments travel with it and leave the chip row. While an edit on a
+// queued item is in progress, every delivery is the edit instead.
 func (co *mobileComposer) send(delivery clientcore.InboxDelivery) bool {
+	if co.queueEdit.item != "" {
+		if co.draftEmpty() || !co.canSend() {
+			return false
+		}
+		co.submitQueueEdit()
+		return true
+	}
 	if co.draftEmpty() || !co.canSend() || co.actions.Send == nil {
 		return false
 	}
@@ -202,6 +231,12 @@ func (m *Mobile) composerView(c *ui.Context) {
 	} else {
 		m.composer.running = false
 	}
+	// The reference turns an ideographic comma typed into an empty draft
+	// into the slash trigger, so an IME's 、 opens the command menu.
+	if m.composer.commaSeen == "" && strings.HasPrefix(m.composer.draft, "、") {
+		m.composer.draft = "/" + m.composer.draft[len("、"):]
+	}
+	m.composer.commaSeen = m.composer.draft
 	m.composerBadge(c)
 	m.composer.view(c)
 }
@@ -244,9 +279,26 @@ func (m *Mobile) composerBadge(c *ui.Context) {
 // view builds the composer into c.
 func (co *mobileComposer) view(c *ui.Context) {
 	t := c.Theme()
+	// An edit whose item left the queue becomes an ordinary draft.
+	if co.queueEdit.item != "" && co.queueEdit.lockWait == "" &&
+		co.actions.Queue.EditHeld != nil && !co.actions.Queue.EditHeld(co.queueEdit.item) {
+		co.queueEditInvalidated()
+	}
+	var queueEntries []QueueEntry
+	if co.actions.Queue.Items != nil {
+		queueEntries = co.actions.Queue.Items()
+	}
 	ui.Column(c).Padding(8, 12).Gap(8).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		if co.notice != "" {
+			ui.Text(c, msg(c, co.notice, nil)).TextColor(t.Danger).FontSize(12)
+			co.notice = ""
+		}
 		if co.error != "" {
 			ui.Text(c, co.error).TextColor(t.Danger).FontSize(12)
+		}
+		// The queue sheet rides above the input, as the desktop panel does.
+		if len(queueEntries) > 0 {
+			co.queuePanelView(c)
 		}
 		// The slash command menu rides above the input while the draft
 		// names one.
@@ -267,7 +319,10 @@ func (co *mobileComposer) view(c *ui.Context) {
 				}
 			})
 		}
-		// The attachment chips.
+		// The attachment chips, under the editing notice a queue edit shows.
+		if co.queueEdit.item != "" {
+			co.queueEditBar(c)
+		}
 		if len(co.attachments) > 0 {
 			ui.Row(c).Gap(8).Children(func() {
 				for i, item := range co.attachments {
@@ -297,30 +352,22 @@ func (co *mobileComposer) view(c *ui.Context) {
 		pickers.Children(func() {
 			agent := co.agentDisplay()
 			if agent == "" {
-				agent = msg(c, "composer.default", nil)
+				// No live profile and no action to read one from: the picker
+				// still names a profile, the list's first, as the
+				// reference's resolver does.
+				if co.actions.Agents != nil {
+					if options := co.actions.Agents(); len(options) > 0 {
+						agent = options[0].Title
+					}
+				}
 			}
 			ui.MenuButton(c.Key("agent-picker"),
 				msg(c, "composer.agent", map[string]any{"agent": agent}), co.agentMenu)
 			co.modelPickerButton(c)
-			ui.Spacer(c)
-			if co.running {
-				if !co.draftEmpty() {
-					if ui.Button(c.Key("queue"), msg(c, "composer.queue", nil)).
-						Disabled(co.sending || !co.canSend()).Clicked() {
-						co.send(clientcore.DeliveryQueue)
-						co.input.Focus()
-					}
-				}
-				// Stop stays reachable through the whole run; the send button
-				// below is the one primary action.
-				if ui.Button(c.Key("stop"), "").Label(msg(c, "composer.stop", nil)).
-					Tooltip(msg(c, "composer.stopHint", nil)).
-					Children(func() { ui.Icon(c, icons.Square).FontSize(12) }).Clicked() && co.actions.Stop != nil {
-					co.actions.Stop()
-				}
-			}
 		})
-		// The input and the primary action.
+		// The input and the primary action. The primary is send while there
+		// is something to send — a queue message while an execution runs —
+		// and stop while a run holds the empty draft.
 		ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.End).Children(func() {
 			if co.actions.Attach != nil {
 				if ui.Button(c.Key("attach"), "").Label(msg(c, "composer.attachLabel", nil)).
@@ -332,14 +379,26 @@ func (co *mobileComposer) view(c *ui.Context) {
 			}
 			ui.TextArea(c.Key("composer-input"), &co.draft).Lines(1, 5).Grow(1).
 				Label(msg(c, "composer.inputLabel", nil)).
-				Placeholder(msg(c, "composer.inputLabel", nil)).
+				Placeholder(co.placeholder(c)).
 				Bind(&co.input)
+			if co.running && co.draftEmpty() {
+				stop := ui.Button(c.Key("primary-stop"), "").Label(msg(c, "composer.stop", nil)).
+					Tooltip(msg(c, "composer.stopHint", nil)).Children(func() {
+					ui.Icon(c, icons.Square).FontSize(14)
+				})
+				if stop.Clicked() && co.actions.Stop != nil {
+					co.actions.Stop()
+				}
+				return
+			}
 			primary := msg(c, "composer.send", nil)
 			if co.running {
-				primary = msg(c, "composer.steer", nil)
+				// The run keeps going: the send becomes a queue message.
+				primary = msg(c, "composer.queueMessage", nil)
 			}
-			if ui.PrimaryButton(c.Key("primary-send"), primary).Disabled(co.draftEmpty() || co.sending || !co.canSend()).Clicked() {
-				co.send(co.enterDelivery())
+			if ui.PrimaryButton(c.Key("primary-send"), primary).
+				Disabled(co.sending || !co.canSend() || (!co.running && co.draftEmpty())).Clicked() {
+				co.send(clientcore.DeliveryQueue)
 				co.input.Focus()
 			}
 		})
@@ -351,13 +410,13 @@ func (co *mobileComposer) view(c *ui.Context) {
 	co.modelPickerSheet(c)
 }
 
-// enterDelivery is what the primary button sends: steer while an execution
-// runs, queue otherwise.
-func (co *mobileComposer) enterDelivery() clientcore.InboxDelivery {
+// placeholder is the editor's hint on a compact surface: a running
+// execution asks for queued follow-ups, and the short form otherwise.
+func (co *mobileComposer) placeholder(c *ui.Context) string {
 	if co.running {
-		return clientcore.DeliverySteer
+		return msg(c, "composer.placeholder.queueing", nil)
 	}
-	return clientcore.DeliveryQueue
+	return msg(c, "composer.placeholder.short", nil)
 }
 
 // agentDisplay is the agent picker's label: the open session's running
@@ -451,6 +510,12 @@ func (co *mobileComposer) modelPickerButton(c *ui.Context) {
 func (co *mobileComposer) modelPickerSheet(c *ui.Context) {
 	if !co.modelOpen {
 		return
+	}
+	// Each open starts on the selection's provider, as the reference's menu
+	// opens on the selected group; the user's browse lasts the open.
+	if !co.modelOpenSeen {
+		co.modelOpenSeen = true
+		co.modelPicker.SeedProvider(clientui.ProviderIDOf(co.modelOptions(), co.currentModel()))
 	}
 	t := c.Theme()
 	ui.Overlay(c, func() {

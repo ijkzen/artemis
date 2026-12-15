@@ -2,12 +2,14 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -77,6 +79,13 @@ type DesktopConfig struct {
 	// OnDeepLink handles one artemis:// URL. Nil uses the shell's pairing
 	// confirmation; tests inject their own handler.
 	OnDeepLink func(link string)
+	// ClipboardFiles reads the clipboard's file list. Nil uses MyGo's
+	// clipboard; tests inject their own.
+	ClipboardFiles func() ([]string, error)
+	// ClipboardImage reads the clipboard's image bytes, ok=false when the
+	// clipboard holds none. Nil uses MyGo's clipboard; tests inject their
+	// own.
+	ClipboardImage func() ([]byte, bool)
 }
 
 // Desktop is the desktop client shell: one memory-only client core, the
@@ -255,6 +264,23 @@ type Desktop struct {
 	drafts         map[string]*draftConversation
 	titleHints     map[string]string
 
+	// The composer's durable store, loaded at start: each workspace's draft
+	// text and model pick plus the prompts its recall walks. composerScope
+	// is the workspace the composer is loaded for, and composerFlushPending
+	// marks the debounced draft write the view scheduled.
+	composerStore        *composerStore
+	composerStorePath    string
+	composerScope        string
+	composerFlushPending bool
+
+	// editorID is the opaque identity this desktop's queue edit locks carry,
+	// generated once and saved with the prefs.
+	editorID string
+
+	// clipboardReady gates the native clipboard reads on the app's main
+	// loop, which startApp brings up; tests inject the clipboard instead.
+	clipboardReady bool
+
 	// agents and models are the composer sources' data: the built-in
 	// profiles and the server's merged catalog, fetched once the
 	// attachment is live. The config's injections win when present.
@@ -374,6 +400,13 @@ type Desktop struct {
 	mcpForm           mcpAddForm
 	mcpReset          bool
 
+	// The config values the composer's pickers resolve through: the default
+	// model, the default agent, and each agent's own model. Fetched once
+	// per server at attach, beside the model catalog.
+	configDefaultModel string
+	configDefaultAgent string
+	configAgents       map[string]string
+
 	// The General and About pages' radio selections, owned by the UI thread:
 	// each is a pointer the radios write through, so a change applies once.
 	settingsTheme   *string
@@ -464,6 +497,14 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 	d.terminalPercent = d.prefs.TerminalPercent
 	d.terminalPercentShown = d.terminalPercent
 	d.panePercent = d.prefs.PanePercent
+	d.editorID = d.prefs.EditorID
+	if d.editorID == "" {
+		// The edit locks name their editor; the identity is opaque, random
+		// once, and saved so a restart keeps it.
+		d.editorID = "ed_" + randomToken()
+		d.prefs.EditorID = d.editorID
+		savePrefs(d.prefsPath, d.prefs)
+	}
 	registry, err := clientcore.OpenRegistry(d.cfg.RegistryPath)
 	if err != nil {
 		return nil, err
@@ -474,8 +515,11 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 		return nil, err
 	}
 	d.saveState = saveState
+	d.composerStorePath = filepath.Join(filepath.Dir(d.cfg.RegistryPath), composerStoreFile)
+	d.composerStore = loadComposerStore(d.composerStorePath)
 	d.core = clientcore.NewCore(clientcore.CoreConfig{})
 	d.composer.actions = d.composerActions()
+	d.composer.queueEditor = d.editorID
 	return d, nil
 }
 
@@ -957,6 +1001,7 @@ func (d *Desktop) finishRemoveServer(serverID string) {
 		d.titleHints = nil
 	}
 	d.composer.Reset()
+	d.composerScope = ""
 	d.transcript = newTranscript()
 	d.clearSheet()
 	d.clearPanel()
@@ -999,23 +1044,142 @@ func (d *Desktop) restoreNavigation() {
 // composerActions wires the composer to the shell's calls.
 func (d *Desktop) composerActions() ComposerActions {
 	return ComposerActions{
-		Send:          d.sendPrompt,
-		Stop:          d.interrupt,
-		Attach:        d.attachFiles,
-		Commands:      d.commandsSource,
-		Agents:        d.agentsSource,
-		Models:        d.modelsSource,
-		OpenProviders: d.openProvidersSettings,
-		ApplyModel:    d.applyModel,
-		Model:         d.liveModel,
-		ApplyAgent:    d.applyAgent,
-		Agent:         d.liveAgent,
-		CanSend:       d.canSend,
-		Project:       d.composerProject,
-		Projects:      d.composerProjects,
-		SelectProject: d.startDraft,
-		AddProject:    d.quickAddWorkspace,
+		Send:            d.sendPrompt,
+		Stop:            d.interrupt,
+		Attach:          d.attachFiles,
+		Commands:        d.commandsSource,
+		Agents:          d.agentsSource,
+		Models:          d.modelsSource,
+		ApplyModel:      d.applyModel,
+		Model:           d.liveModel,
+		ApplyAgent:      d.applyAgent,
+		Agent:           d.liveAgent,
+		CanSend:         d.canSend,
+		History:         d.composerHistory,
+		CommandsLoading: d.commandsLoading,
+		Paste:           d.pasteInto,
+		ContextUsage:    d.contextUsage,
+		ProviderTitle:   d.providerTitle,
+		Project:         d.composerProject,
+		Projects:        d.composerProjects,
+		SelectProject:   d.startDraft,
+		AddProject:      d.quickAddWorkspace,
+		Queue: QueuePanel{
+			Items:      d.queueEntries,
+			Paused:     d.queuePaused,
+			Withdraw:   d.queueWithdraw,
+			RunNow:     d.queueRunNow,
+			Reorder:    d.queueReorder,
+			Resume:     d.queueResume,
+			BeginEdit:  d.queueBeginEdit,
+			SubmitEdit: d.queueSubmitEdit,
+			CancelEdit: d.queueReleaseEdit,
+			EditHeld:   d.queueEditHeld,
+		},
 	}
+}
+
+// commandsLoading reports whether the focused workspace's command fetch is
+// in flight, so the slash panel shows its loading row. An injected command
+// source is never loading.
+func (d *Desktop) commandsLoading() bool {
+	workspace := ""
+	if d.draftWorkspace != "" {
+		workspace = d.draftWorkspace
+	} else if _, proj, ok := d.activeSession(); ok {
+		workspace = string(proj.Session.WorkspaceID)
+	}
+	if workspace == "" || d.cfg.Commands != nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.commandsTried[workspace] && d.commands[workspace] == nil
+}
+
+// contextUsage reads the open session's context usage: the last reported
+// turn's input plus its output — the context the next request carries —
+// over the model's window. The window is the session's own selection when
+// it has one, and the model the turn actually ran on otherwise: a session
+// without a selection falls through at turn time, and its choice rides the
+// usage report.
+func (d *Desktop) contextUsage() clientui.ContextUsageInfo {
+	info := clientui.ContextUsageInfo{}
+	_, proj, ok := d.activeSession()
+	if !ok {
+		return info
+	}
+	usage, ok := clientcore.LastTurnUsage(proj.Messages)
+	if !ok {
+		return info
+	}
+	info.Last = &clientui.UsageSnapshot{
+		Input:      usage.Input,
+		Output:     usage.Output,
+		Reasoning:  usage.Reasoning,
+		CacheRead:  usage.CacheRead,
+		CacheWrite: usage.CacheWrite,
+	}
+	info.Used = usage.Input + usage.Output
+	info.Limit = d.currentModelContext()
+	if info.Limit <= 0 {
+		info.Limit = d.modelContextOf(usage.ProviderID, usage.ModelID)
+	}
+	return info
+}
+
+// currentModelContext is the open model's context window, 0 when the
+// catalog lacks the model or its limits.
+func (d *Desktop) currentModelContext() int64 {
+	reference := d.liveModel()
+	base, _ := clientcore.SplitModelReference(reference)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, model := range d.models {
+		if model.Reference == base {
+			return model.Context
+		}
+	}
+	return 0
+}
+
+// modelContextOf is the context window the catalog reports for a turn's
+// provider/model pair — the selection a session without its own resolves
+// at turn time — 0 when the catalog lacks the pair.
+func (d *Desktop) modelContextOf(providerID, modelID string) int64 {
+	if providerID == "" || modelID == "" {
+		return 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, model := range d.models {
+		if model.ProviderID != providerID {
+			continue
+		}
+		// The reference is provider/model#variant; the pair matches the
+		// model's segment exactly, variant aside.
+		base := model.Reference
+		if i := strings.IndexByte(base, '#'); i >= 0 {
+			base = base[:i]
+		}
+		if base == providerID+"/"+modelID {
+			return model.Context
+		}
+	}
+	return 0
+}
+
+// providerTitle is one provider's display name: the settings page's rows
+// when they arrived, the raw ID otherwise.
+func (d *Desktop) providerTitle(id string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, row := range d.providers {
+		if row.id == id {
+			return row.name
+		}
+	}
+	return id
 }
 
 // composerProject reports the open draft's project for the composer chip.
@@ -1151,39 +1315,45 @@ func (d *Desktop) modelsSource() []ModelOption {
 	return d.models
 }
 
-// liveAgent is the open session's running agent profile, or the draft's
-// picker choice before its session exists.
+// liveAgent is the profile the agent picker names: the open session's
+// running agent, or the draft's resolved one — its pick, else the config's
+// default agent, else the built-in. The reference's picker never shows a
+// "default" placeholder.
 func (d *Desktop) liveAgent() string {
 	if d.draftWorkspace != "" {
 		if draft := d.currentDraft(); draft != nil {
-			return draft.agent
+			return clientui.ResolveAgentSelection(draft.agent, d.configDefaultAgent)
 		}
-		return ""
+		return clientui.ResolveAgentSelection("", d.configDefaultAgent)
 	}
 	_, proj, ok := d.activeSession()
 	if !ok {
 		return ""
 	}
-	if agent, ok := proj.Session.AgentID.Get(); ok {
+	if agent, ok := proj.Session.AgentID.Get(); ok && agent != "" {
 		return agent
 	}
 	return ""
 }
 
-// liveModel is the open session's durable model selection, or the draft's
-// picker choice before its session exists.
+// liveModel is the model the picker names: the open session's durable
+// selection, or the draft's resolved one — its pick, else the agent's
+// configured model, the config's default, the most recent usable remembered
+// pick, then the first usable catalog model, as the reference resolves.
 func (d *Desktop) liveModel() string {
+	own := ""
 	if d.draftWorkspace != "" {
 		if draft := d.currentDraft(); draft != nil {
-			return draft.model
+			own = draft.model
 		}
-		return ""
+	} else if _, proj, ok := d.activeSession(); ok {
+		own = proj.Session.Model.Or("")
 	}
-	_, proj, ok := d.activeSession()
-	if !ok {
-		return ""
+	if own != "" {
+		return own
 	}
-	return proj.Session.Model.Or("")
+	return clientui.ResolveModelSelection("", d.agentModelOf(d.liveAgent()),
+		d.configDefaultModel, d.rememberedModels(), d.modelsSource())
 }
 
 // canSend reports whether a send has somewhere to go.
@@ -1202,6 +1372,65 @@ func (d *Desktop) wireComposerSources() {
 	d.agents = builtinAgents()
 	d.mu.Unlock()
 	d.refreshModels()
+	d.refreshConfigValues()
+}
+
+// refreshConfigValues fetches the active server's redacted config values the
+// composer's defaults resolve through, once per attach. A failed fetch
+// leaves the values empty: the chains then skip those rungs, and the
+// settings page's own fetch fills them when it runs. The values are
+// UI-thread state, written and read on the main goroutine.
+func (d *Desktop) refreshConfigValues() {
+	server, _, ok := d.activeServer()
+	if !ok {
+		return
+	}
+	go func() {
+		revision, err := server.Connection().Config(context.Background())
+		d.onMain(func() {
+			if err != nil {
+				return
+			}
+			if raw, ok := revision.Values["model"]; ok {
+				_ = json.Unmarshal(raw, &d.configDefaultModel)
+			}
+			if raw, ok := revision.Values["defaultAgent"]; ok {
+				_ = json.Unmarshal(raw, &d.configDefaultAgent)
+			}
+			if raw, ok := revision.Values["agents"]; ok {
+				var agents any
+				if err := json.Unmarshal(raw, &agents); err == nil {
+					d.configAgents = configAgentModels(agents)
+				}
+			}
+		})
+	}()
+}
+
+// configAgentModels reads each agent's configured model out of the redacted
+// agents map: an entry that is not an object, or names no model, contributes
+// nothing.
+func configAgentModels(raw any) map[string]string {
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]string, len(object))
+	for id, entry := range object {
+		fields, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if model, ok := fields["model"].(string); ok && model != "" {
+			out[id] = model
+		}
+	}
+	return out
+}
+
+// agentModelOf is one agent profile's configured model.
+func (d *Desktop) agentModelOf(agent string) string {
+	return d.configAgents[agent]
 }
 
 // refreshModels fetches the active server's merged catalog for the model
@@ -1258,6 +1487,8 @@ func (d *Desktop) refreshModels() {
 				Levels:      levels,
 				Unavailable: !model.Available,
 				Reason:      model.Reason.Or(""),
+				ProviderID:  model.ProviderID,
+				Context:     model.Limits.Context,
 			})
 		}
 		d.onMain(func() {
@@ -1287,6 +1518,11 @@ func (d *Desktop) refreshModelCatalog(server *clientcore.ServerCore) {
 // the composer when the send settles. A draft has no session yet: its first
 // prompt creates the session and then sends.
 func (d *Desktop) sendPrompt(text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
+	// The prompt joins its workspace's history the moment it leaves the
+	// composer, wherever the prompt lands.
+	if workspace := d.composerWorkspace(); workspace != "" {
+		d.recordPrompt(workspace, text)
+	}
 	server, session, ok := d.activeSession()
 	if ok {
 		refs := make([]clientcore.AttachmentRef, 0, len(files))
@@ -1322,13 +1558,14 @@ func (d *Desktop) interrupt() {
 	}()
 }
 
-// attachFiles opens the picker and uploads every chosen file, so a chip is
-// a real attachment reference before it shows. The picker blocks until it
-// is dismissed and each upload is a network round trip — one request
-// timeout apiece — so the work runs off the UI thread and the files are
-// handed back through deliver on it: the window keeps answering while the
-// picker is open and the uploads run. A failed pick or upload is dropped
-// the way the composer dropped the error before.
+// attachFiles opens the picker and hands the chosen paths to the shared
+// attach pipeline, so a chip is a real attachment reference before it
+// shows. The picker blocks until it is dismissed and each upload is a
+// network round trip — one request timeout apiece — so the work runs off
+// the UI thread and the files are handed back through deliver on it: the
+// window keeps answering while the picker is open and the uploads run. A
+// failed pick or upload is dropped the way the composer dropped the error
+// before.
 func (d *Desktop) attachFiles(deliver func([]AttachedFile)) {
 	if d.cfg.PickFiles != nil {
 		// The injected picker answers at once (tests drive it inline), so
@@ -1340,31 +1577,6 @@ func (d *Desktop) attachFiles(deliver func([]AttachedFile)) {
 		deliver(files)
 		return
 	}
-	if d.draftWorkspace != "" {
-		// A draft has no session to upload to: the files ride as local paths
-		// until the first prompt creates the session.
-		go func() {
-			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-				Title:    "Attach files",
-				Multiple: true,
-			})
-			if err != nil {
-				return // the user cancelled the picker, or it failed
-			}
-			files := make([]AttachedFile, 0, len(paths))
-			for _, path := range paths {
-				files = append(files, AttachedFile{Name: filepath.Base(path), Path: path})
-			}
-			d.onMain(func() { deliver(files) })
-		}()
-		return
-	}
-	// The session the user was composing for at the click: the uploads bind
-	// to it, whatever the user does while the picker is open.
-	server, session, ok := d.activeSession()
-	if !ok {
-		return
-	}
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Title:    "Attach files",
@@ -1373,49 +1585,21 @@ func (d *Desktop) attachFiles(deliver func([]AttachedFile)) {
 		if err != nil {
 			return // the user cancelled the picker, or it failed
 		}
-		d.uploadChosen(server, session, paths, deliver)
+		d.onMain(func() { d.attachPaths(paths, deliver) })
 	}()
-}
-
-// uploadChosen uploads every chosen path to the session the user was
-// composing for, then hands the attachment references back on the UI
-// thread. It runs off the UI thread.
-func (d *Desktop) uploadChosen(server *clientcore.ServerCore, session clientcore.SessionProjection, paths []string, deliver func([]AttachedFile)) {
-	conn := server.Connection()
-	files := make([]AttachedFile, 0, len(paths))
-	for _, path := range paths {
-		file, err := os.Open(path)
-		if err != nil {
-			return
-		}
-		attachment, err := conn.UploadAttachment(context.Background(), session.Session.ID,
-			filepath.Base(path), "", file)
-		_ = file.Close()
-		if err != nil {
-			return
-		}
-		files = append(files, AttachedFile{
-			Name: attachment.Filename,
-			Ref:  clientcore.AttachmentRef{AttachmentID: attachment.ID},
-		})
-	}
-	d.onMain(func() {
-		// The session the user was composing for is still the open one: a
-		// session switch reset the composer, and these references belong to
-		// the session they were uploaded to.
-		if _, live, ok := d.activeSession(); ok && live.Session.ID == session.Session.ID {
-			deliver(files)
-		}
-	})
 }
 
 // applyModel applies one model selection to the open session. A refusal
 // clears the picker: the session's model never lies. In a draft the pick is
-// held for the session the first prompt creates.
+// held for the session the first prompt creates, in the composer store.
+// Every explicit pick is remembered: the next composer without a pick of
+// its own preselects it, as the reference's recent list does.
 func (d *Desktop) applyModel(reference string) {
+	d.pushRecentModel(reference)
 	if d.draftWorkspace != "" {
 		if draft := d.currentDraft(); draft != nil {
 			draft.model = reference
+			d.applyComposerDraftEntry(d.draftWorkspace, d.composer.draft, reference, draft.agent)
 		}
 		return
 	}
@@ -1435,11 +1619,13 @@ func (d *Desktop) applyModel(reference string) {
 // applyAgent applies one agent profile to the open session. The session's
 // agent event the server appends is the truth the picker shows; a running
 // execution keeps the profile it pinned at the turn's start. In a draft the
-// pick is held for the session the first prompt creates.
+// pick is held for the session the first prompt creates, persisted beside
+// the draft's text and model pick.
 func (d *Desktop) applyAgent(agent string) {
 	if d.draftWorkspace != "" {
 		if draft := d.currentDraft(); draft != nil {
 			draft.agent = agent
+			d.applyComposerDraftEntry(d.draftWorkspace, d.composer.draft, draft.model, agent)
 		}
 		return
 	}
@@ -1478,8 +1664,9 @@ func (d *Desktop) createDefaultSession() {
 }
 
 // selectSession focuses one session: the connection syncs it and the
-// content area shows its projection. The draft and per-session UI state
-// stay memory-only and the composer resets with the session.
+// content area shows its projection. The composer's draft follows the
+// workspace, so the scope swap carries it; the per-session UI state stays
+// memory-only.
 func (d *Desktop) selectSession(sessionID string) {
 	server, _, ok := d.activeServer()
 	if !ok {
@@ -1490,7 +1677,7 @@ func (d *Desktop) selectSession(sessionID string) {
 	d.activeSessionID = sessionID
 	d.mu.Unlock()
 	_ = server.SetFocus(clientcore.IDs(clientcore.ParseID(sessionID)))
-	d.composer.Reset()
+	d.syncComposerScope()
 	d.transcript = newTranscript()
 	d.clearSheet()
 	d.clearPanel()

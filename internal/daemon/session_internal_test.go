@@ -51,7 +51,7 @@ func TestToInboxItemNamesTheSubagentSource(t *testing.T) {
 		State:      protocol.InboxStatePending,
 		SourceType: "subagent",
 		SourceID:   "ses_child",
-	})
+	}, "")
 	source, ok := item.Source.Get()
 	if !ok || source.Type != "subagent" {
 		t.Fatalf("source = %+v/%v, want a subagent source", source, ok)

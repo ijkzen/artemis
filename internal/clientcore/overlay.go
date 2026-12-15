@@ -173,6 +173,11 @@ func (s *ServerCore) runSendPrompt(ctx context.Context, session protocol.ID, in 
 	}
 	state.projection.upsertMessage(message)
 	state.projection.upsertInbox(item)
+	// The queue panel renders the pending item at once, from the text it
+	// carries.
+	if item.Delivery == protocol.InboxDeliveryQueue {
+		state.projection.stashPreview(item.ID, message.Text, message.Attachments)
+	}
 	state.projection.markPendingMessage(in.ID)
 	state.projection.markPendingInbox(in.ID)
 	trimMessagesLocked(&state.projection, s.core.limits)
@@ -207,6 +212,12 @@ func (s *ServerCore) runSendPrompt(ctx context.Context, session protocol.ID, in 
 		if prompt != nil {
 			state.projection.upsertMessage(prompt.Message)
 			state.projection.upsertInbox(prompt.Inbox)
+			// The reply's item may name a different ID than the overlay's;
+			// its preview follows the item the queue now shows.
+			if prompt.Inbox.Delivery == protocol.InboxDeliveryQueue &&
+				prompt.Inbox.State == protocol.InboxStatePending {
+				state.projection.stashPreview(prompt.Inbox.ID, prompt.Message.Text, prompt.Message.Attachments)
+			}
 		}
 		delete(state.projection.PendingMessages, in.ID)
 		delete(state.projection.PendingInbox, in.ID)

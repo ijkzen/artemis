@@ -455,6 +455,27 @@ func remapForkEvent(event Event, ids *forkIDs, notes, authored map[string]struct
 		typed.ItemID = ids.message(typed.ItemID)
 	case *protocol.InboxResetData:
 		typed.ItemID = ids.message(typed.ItemID)
+	case *protocol.InboxRemovedData:
+		typed.ItemID = ids.message(typed.ItemID)
+		typed.MessageID = ids.message(typed.MessageID)
+	case *protocol.InboxEditedData:
+		typed.ItemID = ids.message(typed.ItemID)
+		typed.MessageID = ids.message(typed.MessageID)
+		for i := range typed.Attachments {
+			mapped, ok := ids.attachments[typed.Attachments[i].AttachmentID]
+			if !ok {
+				return "", nil, fmt.Errorf("state: fork: edited message %s names unknown attachment %s",
+					typed.MessageID, typed.Attachments[i].AttachmentID)
+			}
+			typed.Attachments[i].AttachmentID = mapped
+		}
+	case *protocol.InboxPromotedData:
+		typed.ItemID = ids.message(typed.ItemID)
+	case *protocol.InboxReorderedData:
+		for i := range typed.Items {
+			typed.Items[i] = ids.message(typed.Items[i])
+		}
+	case *protocol.InboxPausedData, *protocol.InboxResumedData:
 	case *protocol.StepStartedData:
 		typed.MessageID = ids.message(typed.MessageID)
 		if mapped, ok := ids.stepSnapshot(typed.SnapshotID); ok {

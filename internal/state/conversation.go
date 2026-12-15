@@ -19,6 +19,10 @@ var (
 	// ErrIDConflict reports a client-supplied ID already used by a different
 	// session or content type.
 	ErrIDConflict = errors.New("state: ID conflicts with a different stored item")
+	// ErrInboxState reports an inbox mutation an item's state refuses: a
+	// delivering or consumed item cannot be removed, edited, promoted, or
+	// reordered.
+	ErrInboxState = errors.New("state: inbox item is not pending")
 )
 
 // DefaultInboxLimit is the provisional cap on pending and delivering inbox
@@ -63,7 +67,11 @@ type InboxItem struct {
 	ExecutionID string
 	SourceType  string
 	SourceID    string
-	CreatedMs   int64
+	// Ord orders the session's pending items ahead of their admission time:
+	// a drag reorder and a promotion write it. Ties and zero-order items fall
+	// back to created_ms, so a pre-reorder inbox reads as before.
+	Ord       int64
+	CreatedMs int64
 }
 
 // InboxSource names an inbox item's server-produced origin, such as the job
@@ -344,27 +352,39 @@ func (s *Store) AdmitNote(ctx context.Context, sessionID, text string, delivery 
 	return &message, &item, nil
 }
 
+// pendingOrder is the queue's read order: an explicit ord first, then the
+// admission order.
+const pendingOrder = ` ORDER BY ord, created_ms, id`
+
 // NextPendingItem returns the session's oldest pending inbox item, or an
 // error wrapping ErrNotFound when the inbox has none.
 func (s *Store) NextPendingItem(ctx context.Context, sessionID string) (*InboxItem, error) {
 	return scanInboxItem(s.Read.QueryRowContext(ctx, inboxSelect+`
-		WHERE session_id = ? AND state = 'pending'
-		ORDER BY created_ms, id LIMIT 1`, sessionID))
+		WHERE session_id = ? AND state = 'pending'`+pendingOrder+` LIMIT 1`, sessionID))
 }
 
 // NextPendingSteer returns the session's oldest pending steer item, or an
 // error wrapping ErrNotFound when no steer is waiting.
 func (s *Store) NextPendingSteer(ctx context.Context, sessionID string) (*InboxItem, error) {
 	return scanInboxItem(s.Read.QueryRowContext(ctx, inboxSelect+`
-		WHERE session_id = ? AND state = 'pending' AND delivery = 'steer'
-		ORDER BY created_ms, id LIMIT 1`, sessionID))
+		WHERE session_id = ? AND state = 'pending' AND delivery = 'steer'`+pendingOrder+` LIMIT 1`, sessionID))
+}
+
+// ListPendingItems returns the session's pending items in the queue's order.
+func (s *Store) ListPendingItems(ctx context.Context, sessionID string) ([]InboxItem, error) {
+	rows, err := s.Read.QueryContext(ctx, inboxSelect+`
+		WHERE session_id = ? AND state = 'pending'`+pendingOrder, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("state: list pending items: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanInboxItems(rows)
 }
 
 // ListInbox returns the session's pending and delivering items, oldest first.
 func (s *Store) ListInbox(ctx context.Context, sessionID string) ([]InboxItem, error) {
 	rows, err := s.Read.QueryContext(ctx, inboxSelect+`
-		WHERE session_id = ? AND state != 'consumed'
-		ORDER BY created_ms, id`, sessionID)
+		WHERE session_id = ? AND state != 'consumed'`+pendingOrder, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("state: list inbox: %w", err)
 	}
@@ -447,11 +467,13 @@ func (s *Store) SessionState(ctx context.Context, sessionID string) (*SessionSta
 	var session Session
 	err = tx.QueryRowContext(ctx, `
 		SELECT s.id, s.workspace_id, COALESCE(s.parent_id, ''), s.directory, s.title,
-		       s.agent_id, s.depth, s.status, s.created_ms, s.updated_ms, s.model, s.model_override,
+		       s.agent_id, s.depth, s.status, s.inbox_paused, s.inbox_pause_reason,
+		       s.created_ms, s.updated_ms, s.model, s.model_override,
 		       (SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = s.id)
 		FROM sessions s WHERE s.id = ?`, sessionID,
 	).Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
 		&session.Title, &session.AgentID, &session.Depth, &session.Status,
+		&session.InboxPaused, &session.InboxPauseReason,
 		&session.CreatedMs, &session.UpdatedMs, &session.Model, &session.ModelOverride, &out.Watermark)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: session %s", ErrNotFound, sessionID)
@@ -564,7 +586,7 @@ const messageSelect = `
 
 const inboxSelect = `
 	SELECT id, session_id, message_id, delivery, state, COALESCE(execution_id, ''),
-	       COALESCE(source_type, ''), COALESCE(source_id, ''), created_ms
+	       COALESCE(source_type, ''), COALESCE(source_id, ''), ord, created_ms
 	FROM inbox_items`
 
 const executionSelect = `
@@ -634,7 +656,7 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 func scanInboxItem(row scanner) (*InboxItem, error) {
 	var item InboxItem
 	err := row.Scan(&item.ID, &item.SessionID, &item.MessageID, &item.Delivery, &item.State,
-		&item.ExecutionID, &item.SourceType, &item.SourceID, &item.CreatedMs)
+		&item.ExecutionID, &item.SourceType, &item.SourceID, &item.Ord, &item.CreatedMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: inbox item", ErrNotFound)
 	}

@@ -114,16 +114,26 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 					}
 				}
 				if execution.itemID != "" {
-					_, _ = r.store.AppendBatch(persist, sessionID,
+					inputs := []state.EventInput{
 						eventInput(protocol.EventInboxReset, &protocol.InboxResetData{ItemID: execution.itemID}),
 						eventInput(protocol.EventExecutionFailed, &protocol.ExecutionFailedData{
 							Code: "panic", Message: "internal error",
-						}))
+						}),
+					}
+					if paused, ok := r.pauseOnError(persist, sessionID); ok {
+						inputs = append(inputs, paused)
+					}
+					_, _ = r.store.AppendBatch(persist, sessionID, inputs...)
 				} else {
-					_, _ = r.store.AppendBatch(persist, sessionID,
+					inputs := []state.EventInput{
 						eventInput(protocol.EventExecutionFailed, &protocol.ExecutionFailedData{
 							Code: "panic", Message: "internal error",
-						}))
+						}),
+					}
+					if paused, ok := r.pauseOnError(persist, sessionID); ok {
+						inputs = append(inputs, paused)
+					}
+					_, _ = r.store.AppendBatch(persist, sessionID, inputs...)
 				}
 				cancel()
 			}
@@ -148,22 +158,47 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		}
 		var item *state.InboxItem
 		if first {
-			item, err = r.store.NextPendingItem(ctx, sessionID)
-		} else {
-			item, err = r.store.NextPendingSteer(ctx, sessionID)
-		}
-		if errors.Is(err, state.ErrNotFound) {
-			break
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				r.closeInterrupted(ctx, sessionID, execution.interruptReason(), "")
-				terminal = true
-				return true
+			// The scheduler checked the queue before the actor started, but a
+			// pause or an edit lock can land in between: deliver nothing they
+			// hold back, and let the scheduler wake the session again later.
+			paused := r.store.InboxPaused(ctx, sessionID)
+			items, listErr := r.store.ListPendingItems(ctx, sessionID)
+			if listErr != nil {
+				if ctx.Err() != nil {
+					r.closeInterrupted(ctx, sessionID, execution.interruptReason(), "")
+					terminal = true
+					return true
+				}
+				r.log.Error("agent: read inbox", "session", sessionID, "error", listErr)
+				r.finishFailed(ctx, sessionID, executionID, "internal_error", "cannot read the session inbox")
+				return false
 			}
-			r.log.Error("agent: read inbox", "session", sessionID, "error", err)
-			r.finishFailed(ctx, sessionID, executionID, "internal_error", "cannot read the session inbox")
-			return false
+			for i := range items {
+				if paused || r.locked(sessionID, items[i].ID) {
+					continue
+				}
+				item = &items[i]
+				break
+			}
+			if item == nil {
+				break
+			}
+		} else {
+			picked, pickErr := r.store.NextPendingSteer(ctx, sessionID)
+			if errors.Is(pickErr, state.ErrNotFound) {
+				break
+			}
+			if pickErr != nil {
+				if ctx.Err() != nil {
+					r.closeInterrupted(ctx, sessionID, execution.interruptReason(), "")
+					terminal = true
+					return true
+				}
+				r.log.Error("agent: read inbox", "session", sessionID, "error", pickErr)
+				r.finishFailed(ctx, sessionID, executionID, "internal_error", "cannot read the session inbox")
+				return false
+			}
+			item = picked
 		}
 		first = false
 
@@ -217,11 +252,17 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 
 		var failure *turnFailure
 		if errors.As(turnErr, &failure) && ctx.Err() == nil {
-			if _, err := r.appendEvents(ctx, sessionID,
+			inputs := []state.EventInput{
 				eventInput(protocol.EventInboxConsumed, &protocol.InboxConsumedData{ItemID: item.ID}),
 				eventInput(protocol.EventExecutionFailed, &protocol.ExecutionFailedData{
 					Code: failure.code, Message: failure.message,
-				})); err != nil {
+				}),
+			}
+			// A failed turn holds the queue when work is still queued.
+			if paused, ok := r.pauseOnError(ctx, sessionID); ok {
+				inputs = append(inputs, paused)
+			}
+			if _, err := r.appendEvents(ctx, sessionID, inputs...); err != nil {
 				r.log.Error("agent: close failed execution", "session", sessionID, "error", err)
 			}
 			terminal = true
@@ -250,17 +291,38 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 }
 
 // closeInterrupted flushes the terminal fact of a stopped execution and, when
-// a turn was in progress, returns its item to the inbox.
+// a turn was in progress, returns its item to the inbox. A user stop also
+// holds the queue: queued work waits until the queue resumes, instead of
+// firing into a turn the user just stopped. An empty inbox is left alone —
+// the pause exists to protect queued work. The read uses a fresh context:
+// the execution's own may already be canceled, and the stop is exactly the
+// moment the queue must still be readable.
 func (r *Runtime) closeInterrupted(ctx context.Context, sessionID string, reason protocol.InterruptReason, itemID string) {
-	inputs := make([]state.EventInput, 0, 2)
+	inputs := make([]state.EventInput, 0, 3)
 	if itemID != "" {
 		inputs = append(inputs, eventInput(protocol.EventInboxReset, &protocol.InboxResetData{ItemID: itemID}))
 	}
 	inputs = append(inputs, eventInput(protocol.EventExecutionInterrupted,
 		&protocol.ExecutionInterruptedData{Reason: reason}))
+	if reason == protocol.InterruptReasonUser {
+		holdCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		holds := r.queueHoldsWork(holdCtx, sessionID)
+		cancel()
+		if holds {
+			inputs = append(inputs, eventInput(protocol.EventInboxPaused,
+				&protocol.InboxPausedData{Reason: protocol.InboxPauseStopped}))
+		}
+	}
 	if _, err := r.appendEvents(ctx, sessionID, inputs...); err != nil {
 		r.log.Error("agent: close interrupted execution", "session", sessionID, "error", err)
 	}
+}
+
+// queueHoldsWork reports whether the session's inbox still has pending or
+// delivering items.
+func (r *Runtime) queueHoldsWork(ctx context.Context, sessionID string) bool {
+	items, err := r.store.ListInbox(ctx, sessionID)
+	return err == nil && len(items) > 0
 }
 
 // finishFailed closes an execution that could not continue. It is used when
@@ -268,8 +330,15 @@ func (r *Runtime) closeInterrupted(ctx context.Context, sessionID string, reason
 func (r *Runtime) finishFailed(ctx context.Context, sessionID, executionID, code, message string) {
 	persist, cancel := persistContext(ctx)
 	defer cancel()
-	if _, err := r.store.AppendBatch(persist, sessionID,
-		eventInput(protocol.EventExecutionFailed, &protocol.ExecutionFailedData{Code: code, Message: message})); err != nil {
+	inputs := []state.EventInput{
+		eventInput(protocol.EventExecutionFailed, &protocol.ExecutionFailedData{Code: code, Message: message}),
+	}
+	// A failed turn holds the queue when work is still queued, so the next
+	// item does not fire into the same failure until the queue resumes.
+	if paused, ok := r.pauseOnError(persist, sessionID); ok {
+		inputs = append(inputs, paused)
+	}
+	if _, err := r.store.AppendBatch(persist, sessionID, inputs...); err != nil {
 		r.log.Error("agent: close failed execution", "session", sessionID, "execution", executionID, "error", err)
 	}
 }

@@ -48,6 +48,12 @@ func (d *Desktop) startDraft(workspace string) {
 		d.composer.focus()
 		return
 	}
+	// A pending debounced write lands now: the draft page reloads from the
+	// store, so the last keystrokes must be in it.
+	if d.composerFlushPending {
+		d.composerFlushPending = false
+		d.flushComposerDraft()
+	}
 	d.stashDraft()
 	d.mu.Lock()
 	d.activeSessionID = ""
@@ -59,13 +65,20 @@ func (d *Desktop) startDraft(workspace string) {
 	}
 	draft := d.drafts[workspace]
 	if draft == nil {
+		// A draft this desktop has not opened yet picks up the store's
+		// saved text and picks.
 		draft = &draftConversation{}
+		if saved, ok := d.composerStore.drafts[workspace]; ok {
+			draft.text, draft.model, draft.agent = saved.Text, saved.Model, saved.Agent
+		}
 		d.drafts[workspace] = draft
 	}
-	d.composer.Reset()
-	d.composer.draft = draft.text
+	// The scope key does not change when the open session shares the
+	// workspace, so the swap below is forced: the draft page always shows
+	// the workspace's draft.
+	d.composerScope = ""
+	d.syncComposerScope()
 	d.composer.attachments = cloneAttachments(draft.attachments)
-	d.composer.model = draft.model
 	d.composer.focus()
 	d.sidebarError = ""
 	d.sidebarNotice = ""
@@ -147,6 +160,9 @@ func (d *Desktop) stashDraft() {
 	draft.text = d.composer.draft
 	draft.attachments = cloneAttachments(d.composer.attachments)
 	draft.model = d.composer.model
+	// The stash is the durable write too: leaving the draft's scope is
+	// where its text lands in the store.
+	d.applyComposerDraftEntry(d.draftWorkspace, draft.text, draft.model, draft.agent)
 }
 
 // leaveDraft stashes the open draft and closes it: a session or server switch
@@ -160,15 +176,28 @@ func (d *Desktop) leaveDraft() {
 	d.composer.focusPending = false
 }
 
-// discardDraft drops one workspace's draft, with the composer when it was the
-// open one.
+// discardDraft drops one workspace's draft, with the composer when it was
+// the open one. The store forgets the workspace's draft and history too: a
+// deleted project leaves nothing behind.
 func (d *Desktop) discardDraft(workspace string) {
 	delete(d.drafts, workspace)
+	if d.composerStore != nil {
+		delete(d.composerStore.drafts, workspace)
+		delete(d.composerStore.history, workspace)
+		for i, key := range d.composerStore.recency {
+			if key == workspace {
+				d.composerStore.recency = append(d.composerStore.recency[:i], d.composerStore.recency[i+1:]...)
+				break
+			}
+		}
+		d.saveComposerStore()
+	}
 	if d.draftWorkspace != workspace {
 		return
 	}
 	d.draftWorkspace = ""
 	d.composer.Reset()
+	d.composerScope = ""
 }
 
 // greetingKeyForTime picks the draft page's greeting for the hour, in the
@@ -257,8 +286,17 @@ func (d *Desktop) draftBody(c *ui.Context) {
 func (d *Desktop) sendDraft(server *clientcore.ServerCore, serverID, workspace, text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
 	draft := d.drafts[workspace]
 	model, agent := "", ""
+	// The restore path puts back what the user picked, not what the
+	// resolver chose for them.
+	rawModel, rawAgent := "", ""
 	if draft != nil {
-		model, agent = draft.model, draft.agent
+		rawModel, rawAgent = draft.model, draft.agent
+		// The session the first prompt creates carries what the composer
+		// showed: the picks resolved through the defaults and the
+		// remembered choices, not the bare stored values.
+		agent = clientui.ResolveAgentSelection(draft.agent, d.configDefaultAgent)
+		model = clientui.ResolveModelSelection(draft.model, d.agentModelOf(agent),
+			d.configDefaultModel, d.rememberedModels(), d.modelsSource())
 	}
 	excerpt := clientui.SessionExcerpt(text)
 	if excerpt == "" && len(files) > 0 {
@@ -274,7 +312,7 @@ func (d *Desktop) sendDraft(server *clientcore.ServerCore, serverID, workspace, 
 			d.onMain(func() {
 				d.sessionCreating = false
 				d.composer.sending = false
-				d.restoreDraft(workspace, text, files, model, agent, true)
+				d.restoreDraft(workspace, text, files, rawModel, rawAgent, true)
 				d.sidebarError = msgNow("sidebar.createSessionFailed", map[string]any{"error": err.Error()})
 			})
 			return
@@ -304,7 +342,7 @@ func (d *Desktop) sendDraft(server *clientcore.ServerCore, serverID, workspace, 
 					d.activeSessionID = ""
 				}
 				d.mu.Unlock()
-				d.restoreDraft(workspace, text, files, model, agent, true)
+				d.restoreDraft(workspace, text, files, rawModel, rawAgent, true)
 				d.sidebarError = msgNow("composer.startFailed", map[string]any{"error": err.Error()})
 			})
 		}
@@ -337,6 +375,11 @@ func (d *Desktop) sendDraft(server *clientcore.ServerCore, serverID, workspace, 
 		d.onMain(func() {
 			d.sessionCreating = false
 			d.composer.sending = false
+			// The sent prompt empties the draft; the model pick stays for
+			// the workspace's next one.
+			if draft := d.drafts[workspace]; draft != nil {
+				d.applyComposerDraftEntry(workspace, "", draft.model, draft.agent)
+			}
 			delete(d.drafts, workspace)
 			// A session the user switched to while the send was in flight
 			// wins over the draft's session: the row still lands in the list.
@@ -367,6 +410,9 @@ func (d *Desktop) restoreDraft(workspace, text string, files []AttachedFile, mod
 		model:       model,
 		agent:       agent,
 	}
+	// The restored values are the store's too: the failed send never
+	// happened as far as the draft is concerned.
+	d.applyComposerDraftEntry(workspace, text, model, agent)
 	if d.draftWorkspace != workspace || !restoreComposer {
 		return
 	}

@@ -251,7 +251,7 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 	if h.runtime != nil {
 		h.runtime.Wake(ctx, sessionID, session.WorkspaceID)
 	}
-	return &protocol.Prompt{Message: *toMessage(message, nil), Inbox: *toInboxItem(item)}, nil
+	return &protocol.Prompt{Message: *toMessage(message, nil), Inbox: *toInboxItem(item, "")}, nil
 }
 
 // CompactSession implements POST /api/v1/sessions/{id}/compact. Generation is
@@ -343,7 +343,11 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 		sync.Messages[i] = *toMessage(&current.Messages[i], calls[current.Messages[i].ID])
 	}
 	for i := range current.Inbox {
-		sync.Inbox[i] = *toInboxItem(&current.Inbox[i])
+		editor := ""
+		if h.inboxLocks != nil {
+			editor = h.inboxLocks.Held(sessionID, current.Inbox[i].ID)
+		}
+		sync.Inbox[i] = *toInboxItem(&current.Inbox[i], editor)
 	}
 	for i, item := range current.Todos {
 		sync.Todos[i] = toTodo(item)
@@ -385,6 +389,7 @@ func toSession(s *state.Session) *protocol.Session {
 		Title:       s.Title,
 		Status:      protocol.SessionStatus(s.Status),
 		Depth:       protocol.NewOptInt64(s.Depth),
+		InboxPaused: protocol.NewOptBool(s.InboxPaused),
 		Created:     s.CreatedMs,
 		Updated:     s.UpdatedMs,
 	}
@@ -396,6 +401,10 @@ func toSession(s *state.Session) *protocol.Session {
 	}
 	if s.Model != "" {
 		out.Model = protocol.NewOptString(s.Model)
+	}
+	if s.InboxPaused && s.InboxPauseReason != "" {
+		out.InboxPauseReason = protocol.NewOptSessionInboxPauseReason(
+			protocol.SessionInboxPauseReason(s.InboxPauseReason))
 	}
 	return out
 }
@@ -511,13 +520,16 @@ func wireToolCallStatus(status string) protocol.ToolCallStatus {
 	return protocol.ToolCallStatusRunning
 }
 
-func toInboxItem(item *state.InboxItem) *protocol.InboxItem {
+func toInboxItem(item *state.InboxItem, editor string) *protocol.InboxItem {
 	out := &protocol.InboxItem{
 		ID:        protocol.ID(item.ID),
 		MessageID: protocol.ID(item.MessageID),
 		Delivery:  item.Delivery,
 		State:     item.State,
 		Created:   item.CreatedMs,
+	}
+	if editor != "" && item.State == protocol.InboxStatePending {
+		out.EditLock = protocol.NewOptInboxItemEditLock(protocol.InboxItemEditLock{Editor: editor})
 	}
 	if item.SourceType != "" {
 		source := protocol.InboxSource{Type: item.SourceType}

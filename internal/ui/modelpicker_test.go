@@ -94,6 +94,15 @@ func TestDesktopModelPickerSearchesAndStaysOpen(t *testing.T) {
 		h.tt.Key(0, ui.KeyBackspace)
 	}
 	h.tt.Frame()
+	// The list browses one provider: Claude Test sits behind the flyout.
+	if err := h.tt.Click("Provider: openai"); err != nil {
+		t.Fatalf("open the provider flyout: %v", err)
+	}
+	h.tt.Frame()
+	if err := h.tt.Click("anthropic"); err != nil {
+		t.Fatalf("browse the provider: %v", err)
+	}
+	h.tt.Frame()
 	if err := h.tt.Click("Claude Test"); err != nil {
 		t.Fatalf("choose a model: %v", err)
 	}
@@ -103,6 +112,78 @@ func TestDesktopModelPickerSearchesAndStaysOpen(t *testing.T) {
 	}
 	if !h.tt.HasText("Model: Claude Test") {
 		t.Errorf("the chip does not follow the choice: %q", h.tt.Texts())
+	}
+}
+
+// TestDesktopProviderRowCarriesItsArrow protects the trigger's arrow: the
+// framework draws no disclosure for a picker-built row, so the row paints
+// its own chevron at its end — the miss that once shipped without it.
+func TestDesktopProviderRowCarriesItsArrow(t *testing.T) {
+	h := newDesktopHarness(t)
+	openModelPicker(t, h)
+	row, ok := labelledRect(h.tt, "Provider: ")
+	if !ok {
+		t.Fatalf("the provider row is missing: %q", h.tt.Texts())
+	}
+	img := h.tt.Image()
+	found := false
+	for y := int(row.Y) + 4; y < int(row.Y+row.H)-4 && !found; y++ {
+		for x := int(row.X+row.W) - 20; x < int(row.X+row.W)-6 && !found; x++ {
+			r, g, b, _ := img.At(x, y).RGBA()
+			if r < 40000 && g < 40000 && b < 40000 {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("the provider row carries no arrow at its end")
+	}
+}
+
+// TestDesktopProviderFlyoutChecksTheViewedProvider protects the flyout's
+// check: it marks the browsed provider at the row's end — the floor width
+// keeps it past the name, as the reference's list does.
+func TestDesktopProviderFlyoutChecksTheViewedProvider(t *testing.T) {
+	h := newDesktopHarness(t)
+	openModelPicker(t, h)
+	if err := h.tt.Click("Provider: openai"); err != nil {
+		t.Fatalf("open the provider flyout: %v", err)
+	}
+	h.tt.Frame()
+	panel, ok := h.tt.Find("Model picker")
+	if !ok {
+		t.Fatalf("the model panel did not open: %q", h.tt.Texts())
+	}
+	// The check rides the flyout's first row at 8px from its edge, in the
+	// reference's subtle step: its ink is the 70% foreground, visibly lighter
+	// than a full-strength check. The row below, an unbrowsed provider, has
+	// none. The zones anchor on the panel box: the flyout hangs 4px off its
+	// left edge, its first row just inside the top.
+	img := h.tt.Image()
+	checkInk := func(dy int) (found, muted bool) {
+		for y := int(panel.Y) + 12 + dy; y < int(panel.Y)+30+dy; y++ {
+			for x := int(panel.X) - 36; x < int(panel.X)-6; x++ {
+				r, g, b, _ := img.At(x, y).RGBA()
+				lum := (r + g + b) / 3
+				if lum < 40000 && lum > 15000 {
+					found = true
+				}
+				if lum < 26000 {
+					muted = true
+				}
+			}
+		}
+		return found, muted
+	}
+	found, muted := checkInk(0)
+	if !found {
+		t.Fatalf("the browsed provider's flyout row carries no check")
+	}
+	if !muted {
+		t.Errorf("the check is not the reference's subtle step")
+	}
+	if found, _ := checkInk(32); found {
+		t.Errorf("an unbrowsed provider's flyout row carries a check")
 	}
 }
 
@@ -120,6 +201,19 @@ func TestSnapshotModelPicker(t *testing.T) {
 	h.tt.SetDark(true)
 	h.tt.Frame()
 	writeSnapshot(t, dir, "model-picker-dark.png", h.tt)
+	// The provider flyout open: the checked browsed provider beside the
+	// panel, the arrow on the trigger row.
+	if err := h.tt.Click("Provider: openai"); err != nil {
+		t.Fatalf("open the provider flyout: %v", err)
+	}
+	h.tt.Frame()
+	writeSnapshot(t, dir, "model-picker-flyout-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	writeSnapshot(t, dir, "model-picker-flyout-dark.png", h.tt)
+	h.tt.SetDark(false)
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
 	// The effort slider at its highest stop: the chip names the level.
 	slider, ok := h.tt.Find("Adjust reasoning effort")
 	if !ok {
@@ -200,7 +294,7 @@ func loadModelCatalog(t *testing.T, h *desktopHarness, catalog string) {
 
 // TestDesktopModelPickerExplainsUnavailableModels protects the picker's empty
 // state: a configured model the server cannot use is listed with its reason,
-// never silently dropped, and offers the way to the provider settings.
+// never silently dropped.
 func TestDesktopModelPickerExplainsUnavailableModels(t *testing.T) {
 	h := newDesktopHarness(t)
 	loadModelCatalog(t, h, unavailableModelCatalog)
@@ -212,9 +306,6 @@ func TestDesktopModelPickerExplainsUnavailableModels(t *testing.T) {
 	}
 	if !h.tt.HasText("Missing credential") {
 		t.Fatalf("the row does not name the reason: %q", h.tt.Texts())
-	}
-	if !h.tt.HasText("Manage providers") {
-		t.Fatalf("the picker offers no way to fix the catalog: %q", h.tt.Texts())
 	}
 
 	// An unavailable row is not a choice: the click leaves the chip on the
@@ -231,7 +322,7 @@ func TestDesktopModelPickerExplainsUnavailableModels(t *testing.T) {
 
 // TestDesktopModelPickerExplainsAnEmptyCatalog protects the no-provider case:
 // the picker says there are no models at all, rather than reporting a search
-// with no match, and offers the provider settings.
+// with no match.
 func TestDesktopModelPickerExplainsAnEmptyCatalog(t *testing.T) {
 	h := newDesktopHarness(t)
 	loadModelCatalog(t, h, `{"models":[],"diagnostics":[]}`)
@@ -240,9 +331,6 @@ func TestDesktopModelPickerExplainsAnEmptyCatalog(t *testing.T) {
 
 	if !h.tt.HasText("No models available") {
 		t.Fatalf("the empty catalog is not explained: %q", h.tt.Texts())
-	}
-	if !h.tt.HasText("Manage providers") {
-		t.Fatalf("the picker offers no way to add a provider: %q", h.tt.Texts())
 	}
 }
 

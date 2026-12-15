@@ -57,6 +57,29 @@ const (
 	// EventInboxReset returns a delivering item to the inbox after an
 	// interruption or a crash, so it can be resumed.
 	EventInboxReset = "inbox.reset"
+	// EventInboxRemoved withdraws a pending item from the inbox. The message
+	// it would have delivered leaves the conversation with it.
+	EventInboxRemoved = "inbox.removed"
+	// EventInboxEdited replaces a pending item's text and attachments in
+	// place, at the editor's request.
+	EventInboxEdited = "inbox.edited"
+	// EventInboxPromoted makes a pending item the next one the session
+	// delivers, ahead of the queue.
+	EventInboxPromoted = "inbox.promoted"
+	// EventInboxReordered applies a new order to the session's pending items.
+	EventInboxReordered = "inbox.reordered"
+	// EventInboxPaused holds a session's queue: pending items wait until the
+	// queue resumes. The reason is `stopped` when the user stopped a response
+	// and `error` when a turn failed.
+	EventInboxPaused = "inbox.paused"
+	// EventInboxResumed releases a session's queue pause.
+	EventInboxResumed = "inbox.resumed"
+	// EventInboxLocked takes an item's edit lock for one editor. It is
+	// transient and memory-only: the lock disappears when the server
+	// restarts, and any client may release it.
+	EventInboxLocked = "inbox.locked"
+	// EventInboxUnlocked releases an item's edit lock. It is transient.
+	EventInboxUnlocked = "inbox.unlocked"
 
 	// EventExecutionStarted opens a busy period. At most one execution per
 	// session is open at a time.
@@ -357,6 +380,66 @@ type InboxConsumedData struct {
 
 // InboxResetData is the payload of inbox.reset.
 type InboxResetData struct {
+	ItemID string `json:"itemID"`
+}
+
+// InboxRemovedData is the payload of inbox.removed. MessageID names the user
+// message the item would have delivered; the projection drops both rows.
+type InboxRemovedData struct {
+	ItemID    string `json:"itemID"`
+	MessageID string `json:"messageID"`
+}
+
+// InboxEditedData is the payload of inbox.edited. Attachments is an additive
+// optional field: an edit without attachments leaves the message's as they
+// were.
+type InboxEditedData struct {
+	ItemID      string                  `json:"itemID"`
+	MessageID   string                  `json:"messageID"`
+	Text        string                  `json:"text"`
+	Attachments []MessageAttachmentData `json:"attachments,omitempty"`
+}
+
+// InboxPromotedData is the payload of inbox.promoted.
+type InboxPromotedData struct {
+	ItemID string `json:"itemID"`
+}
+
+// InboxReorderedData is the payload of inbox.reordered. Items name the
+// session's pending items in their new order; unnamed items keep their
+// relative order behind them.
+type InboxReorderedData struct {
+	Items []string `json:"items"`
+}
+
+// InboxPauseReason says why a session's queue is holding its pending items.
+type InboxPauseReason string
+
+const (
+	// InboxPauseStopped is a pause the user's stop of a response recorded.
+	InboxPauseStopped InboxPauseReason = "stopped"
+	// InboxPauseError is a pause a failed turn recorded.
+	InboxPauseError InboxPauseReason = "error"
+	// InboxPauseManual is a pause set without a stop or a failure.
+	InboxPauseManual InboxPauseReason = "manual"
+)
+
+// InboxPausedData is the payload of inbox.paused.
+type InboxPausedData struct {
+	Reason InboxPauseReason `json:"reason,omitempty"`
+}
+
+// InboxResumedData is the payload of inbox.resumed.
+type InboxResumedData struct{}
+
+// InboxLockedData is the payload of the transient inbox.locked event.
+type InboxLockedData struct {
+	ItemID string `json:"itemID"`
+	Editor string `json:"editor"`
+}
+
+// InboxUnlockedData is the payload of the transient inbox.unlocked event.
+type InboxUnlockedData struct {
 	ItemID string `json:"itemID"`
 }
 
@@ -734,6 +817,14 @@ func (*InboxEnqueuedData) eventData()          {}
 func (*InboxDeliveredData) eventData()         {}
 func (*InboxConsumedData) eventData()          {}
 func (*InboxResetData) eventData()             {}
+func (*InboxRemovedData) eventData()           {}
+func (*InboxEditedData) eventData()            {}
+func (*InboxPromotedData) eventData()          {}
+func (*InboxReorderedData) eventData()         {}
+func (*InboxPausedData) eventData()            {}
+func (*InboxResumedData) eventData()           {}
+func (*InboxLockedData) eventData()            {}
+func (*InboxUnlockedData) eventData()          {}
 func (*ExecutionStartedData) eventData()       {}
 func (*ExecutionSucceededData) eventData()     {}
 func (*ExecutionFailedData) eventData()        {}
@@ -793,6 +884,14 @@ var latestVersions = map[string]int64{
 	EventInboxDelivered:         EventVersion1,
 	EventInboxConsumed:          EventVersion1,
 	EventInboxReset:             EventVersion1,
+	EventInboxRemoved:           EventVersion1,
+	EventInboxEdited:            EventVersion1,
+	EventInboxPromoted:          EventVersion1,
+	EventInboxReordered:         EventVersion1,
+	EventInboxPaused:            EventVersion1,
+	EventInboxResumed:           EventVersion1,
+	EventInboxLocked:            EventVersion1,
+	EventInboxUnlocked:          EventVersion1,
 	EventExecutionStarted:       EventVersion1,
 	EventExecutionSucceeded:     EventVersion1,
 	EventExecutionFailed:        EventVersion1,
@@ -875,6 +974,22 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &InboxConsumedData{}
 	case EventInboxReset:
 		target = &InboxResetData{}
+	case EventInboxRemoved:
+		target = &InboxRemovedData{}
+	case EventInboxEdited:
+		target = &InboxEditedData{}
+	case EventInboxPromoted:
+		target = &InboxPromotedData{}
+	case EventInboxReordered:
+		target = &InboxReorderedData{}
+	case EventInboxPaused:
+		target = &InboxPausedData{}
+	case EventInboxResumed:
+		target = &InboxResumedData{}
+	case EventInboxLocked:
+		target = &InboxLockedData{}
+	case EventInboxUnlocked:
+		target = &InboxUnlockedData{}
 	case EventExecutionStarted:
 		target = &ExecutionStartedData{}
 	case EventExecutionSucceeded:

@@ -209,6 +209,10 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// CreateSession.
 		writeRawJSON(w, http.StatusCreated, `{"id":"`+wireSession2+`","workspaceID":"`+wireWorkspace+`",`+
 			`"directory":"/repo","title":"Created","status":"idle","depth":0,"created":9,"updated":9}`)
+	case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/sessions/"):
+		// UpdateSession: the draft's model and agent picks land as patches.
+		writeRawJSON(w, http.StatusOK, `{"id":"`+wireSession2+`","workspaceID":"`+wireWorkspace+`",`+
+			`"directory":"/repo","title":"Picked","status":"idle","depth":0,"created":9,"updated":9}`)
 	case r.URL.Path == "/api/v1/events":
 		f.stream(w, r, f.feeds)
 	case r.URL.Path == "/api/v1/models":

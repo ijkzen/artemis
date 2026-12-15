@@ -8,7 +8,7 @@ package agent
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -87,6 +87,9 @@ type Options struct {
 	// CancelPending ends a session's pending asks (permission and question)
 	// when its execution is interrupted or the server shuts down.
 	CancelPending []PendingCanceller
+	// Locks holds the inbox items' edit locks. A locked item waits in the
+	// queue; nil holds nothing, which is the pre-lock build's behavior.
+	Locks InboxLocks
 	// MaxSubagentDepth bounds child-session nesting. Zero uses
 	// DefaultMaxSubagentDepth.
 	MaxSubagentDepth int64
@@ -178,6 +181,14 @@ func (r *Runtime) configRevision(ctx context.Context, workspaceID string) string
 // permission gate and a question broker both implement it.
 type PendingCanceller interface {
 	CancelSession(sessionID, reason string) int
+}
+
+// InboxLocks names the item edit locks a queue must respect: a held item
+// waits in the queue until its editor releases it, so a running edit never
+// races the delivery it is rewriting. The daemon wires its lock broker; nil
+// holds nothing.
+type InboxLocks interface {
+	Held(sessionID, itemID string) string
 }
 
 func (o Options) withDefaults() Options {
@@ -375,6 +386,48 @@ func (r *Runtime) cancelPending(sessionID, reason string) {
 			canceller.CancelSession(sessionID, reason)
 		}
 	}
+}
+
+// locked reports whether an item's edit lock is held. Nil locks hold nothing.
+func (r *Runtime) locked(sessionID, itemID string) bool {
+	return r.opts.Locks != nil && r.opts.Locks.Held(sessionID, itemID) != ""
+}
+
+// PromoteInbox makes the session deliver its promoted item next: a running
+// execution is interrupted as superseded, which returns its own item to the
+// queue, and the caller's wake starts the promoted one as soon as a slot is
+// open.
+func (r *Runtime) PromoteInbox(sessionID string) {
+	r.mu.Lock()
+	execution := r.active[sessionID]
+	r.mu.Unlock()
+	if execution == nil {
+		return
+	}
+	r.cancelPending(sessionID, permission.CancelInterrupted)
+	execution.setReason(protocol.InterruptReasonSuperseded)
+	execution.cancel()
+}
+
+// pauseOnError holds the session's queue when a turn failed with work still
+// queued, so the queue does not fire the next item into the same failure. An
+// empty queue stays alone: the pause exists to protect queued work, and a
+// paused empty queue would wedge the next prompt until a resume nobody knows
+// they owe.
+func (r *Runtime) pauseOnError(ctx context.Context, sessionID string) (state.EventInput, bool) {
+	items, err := r.store.ListInbox(ctx, sessionID)
+	if err != nil || len(items) == 0 {
+		return state.EventInput{}, false
+	}
+	raw, err := json.Marshal(protocol.InboxPausedData{Reason: protocol.InboxPauseError})
+	if err != nil {
+		return state.EventInput{}, false
+	}
+	return state.EventInput{
+		Type:    protocol.EventInboxPaused,
+		Version: protocol.EventVersion1,
+		Data:    raw,
+	}, true
 }
 
 // Interrupt asks the session's running execution to stop and cascades to every
@@ -732,17 +785,36 @@ func (r *Runtime) loop() {
 	activeGlobal := 0
 	activeWorkspace := map[string]int{}
 
-	hasPending := func(sessionID string) bool {
+	// firstRunnable returns the session's first pending item no edit lock
+	// holds, or nil when every pending item is held: a locked item waits in
+	// the queue until its editor releases it, so a running edit never races
+	// the delivery it is rewriting.
+	firstRunnable := func(sessionID string) bool {
 		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 		defer cancel()
-		_, err := r.store.NextPendingItem(ctx, sessionID)
-		if err == nil {
-			return true
-		}
-		if !errors.Is(err, state.ErrNotFound) {
+		items, err := r.store.ListPendingItems(ctx, sessionID)
+		if err != nil {
 			r.log.Warn("agent: read pending inbox", "session", sessionID, "error", err)
+			return false
+		}
+		for i := range items {
+			if r.opts.Locks == nil || r.opts.Locks.Held(sessionID, items[i].ID) == "" {
+				return true
+			}
 		}
 		return false
+	}
+
+	// hasRunnable reports whether the scheduler may start the session: it has
+	// pending work, the queue is not paused, and no edit lock holds every
+	// item back.
+	hasRunnable := func(sessionID string) bool {
+		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+		defer cancel()
+		if r.store.InboxPaused(ctx, sessionID) {
+			return false
+		}
+		return firstRunnable(sessionID)
 	}
 
 	enqueue := func(workspaceID, sessionID string) {
@@ -790,7 +862,7 @@ func (r *Runtime) loop() {
 			if !ok {
 				return
 			}
-			if r.Active(sessionID) || !hasPending(sessionID) {
+			if r.Active(sessionID) || !hasRunnable(sessionID) {
 				continue
 			}
 			activeGlobal++
@@ -828,7 +900,7 @@ func (r *Runtime) loop() {
 				delete(wokeWhileActive, cmd.sessionID)
 				if cmd.pause && !woke {
 					paused[cmd.sessionID] = true
-				} else if !r.Active(cmd.sessionID) && hasPending(cmd.sessionID) {
+				} else if !r.Active(cmd.sessionID) && hasRunnable(cmd.sessionID) {
 					enqueue(cmd.workspaceID, cmd.sessionID)
 				}
 			}

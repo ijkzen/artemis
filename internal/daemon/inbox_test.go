@@ -1,0 +1,196 @@
+package daemon_test
+
+import (
+	"encoding/json"
+	"github.com/ijkzen/artemis/internal/daemon"
+	"github.com/ijkzen/artemis/protocol"
+	"net/http"
+	"testing"
+)
+
+// The queue-management endpoints behind the composer's queue panel: remove,
+// edit under the lock, promote, reorder, and resume, with the conflicts the
+// panel's buttons map to toasts.
+
+func admitInboxPrompt(t *testing.T, srv *daemon.Server, sessionID, text string) *protocol.Prompt {
+	t.Helper()
+	resp, raw := doJSONBody(t, testClient(t), http.MethodPost,
+		srv.Endpoint()+"/api/v1/sessions/"+sessionID+"/prompt", srv.LocalToken(),
+		map[string]any{"text": text, "delivery": "queue"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("prompt status = %d (%s)", resp.StatusCode, raw)
+	}
+	var prompt protocol.Prompt
+	if err := json.Unmarshal(raw, &prompt); err != nil {
+		t.Fatalf("decode prompt: %v (%s)", err, raw)
+	}
+	return &prompt
+}
+
+func createDaemonSession(t *testing.T, srv *daemon.Server) string {
+	t.Helper()
+	client := testClient(t)
+	resp, raw := doJSONBody(t, client, http.MethodPost, srv.Endpoint()+"/api/v1/workspaces",
+		srv.LocalToken(), map[string]any{"root": t.TempDir()})
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		t.Fatalf("workspace status = %d (%s)", resp.StatusCode, raw)
+	}
+	var workspace struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &workspace); err != nil {
+		t.Fatalf("decode workspace: %v", err)
+	}
+	resp, raw = doJSONBody(t, client, http.MethodPost, srv.Endpoint()+"/api/v1/sessions",
+		srv.LocalToken(), map[string]any{"workspaceID": workspace.ID})
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		t.Fatalf("session status = %d (%s)", resp.StatusCode, raw)
+	}
+	var session struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &session); err != nil {
+		t.Fatalf("decode session: %v", err)
+	}
+	return session.ID
+}
+
+func TestRemoveInboxItemWithdrawsThePrompt(t *testing.T) {
+	t.Parallel()
+
+	srv := startTestServer(t, daemon.Options{StateDir: t.TempDir(), Listen: "127.0.0.1:0"})
+	sessionID := createDaemonSession(t, srv)
+	first := admitInboxPrompt(t, srv, sessionID, "keep")
+	second := admitInboxPrompt(t, srv, sessionID, "drop me")
+
+	itemURL := srv.Endpoint() + "/api/v1/sessions/" + sessionID + "/inbox/" + string(second.Inbox.ID)
+	resp, _ := doJSON(t, testClient(t), http.MethodDelete, itemURL, srv.LocalToken())
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("remove status = %d, want 204", resp.StatusCode)
+	}
+
+	// The sync read no longer carries the item or its message.
+	resp, raw := doJSON(t, testClient(t), http.MethodGet,
+		srv.Endpoint()+"/api/v1/sessions/"+sessionID+"/sync", srv.LocalToken())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("sync status = %d", resp.StatusCode)
+	}
+	var sync protocol.SessionSync
+	if err := json.Unmarshal(raw, &sync); err != nil {
+		t.Fatalf("decode sync: %v", err)
+	}
+	if len(sync.Inbox) != 1 || string(sync.Inbox[0].ID) != string(first.Inbox.ID) {
+		t.Errorf("inbox = %+v, want only the first item", sync.Inbox)
+	}
+	for _, message := range sync.Messages {
+		if string(message.ID) == string(second.Inbox.ID) {
+			t.Error("the withdrawn message is still in the conversation")
+		}
+	}
+
+	// A second remove is gone.
+	resp, raw = doJSON(t, testClient(t), http.MethodDelete, itemURL, srv.LocalToken())
+	if code := decodeErrorCode(t, raw); resp.StatusCode != http.StatusNotFound || code != "item_not_found" {
+		t.Errorf("second remove = %d %q, want 404 item_not_found", resp.StatusCode, code)
+	}
+}
+
+func TestInboxEditLockGuardsTheEdit(t *testing.T) {
+	t.Parallel()
+
+	srv := startTestServer(t, daemon.Options{StateDir: t.TempDir(), Listen: "127.0.0.1:0"})
+	sessionID := createDaemonSession(t, srv)
+	prompt := admitInboxPrompt(t, srv, sessionID, "first draft")
+	itemURL := srv.Endpoint() + "/api/v1/sessions/" + sessionID + "/inbox/" + string(prompt.Inbox.ID)
+
+	// An edit without the lock is refused.
+	resp, raw := doJSONBody(t, testClient(t), http.MethodPatch, itemURL, srv.LocalToken(),
+		map[string]any{"editor": "ed_a", "text": "nope"})
+	if code := decodeErrorCode(t, raw); resp.StatusCode != http.StatusConflict || code != "edit_not_held" {
+		t.Fatalf("unlocked edit = %d %q, want 409 edit_not_held", resp.StatusCode, code)
+	}
+
+	// The lock lands, and a second editor's lock is refused.
+	resp, raw = doJSONBody(t, testClient(t), http.MethodPost, itemURL+"/lock", srv.LocalToken(),
+		map[string]any{"editor": "ed_a"})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("lock status = %d (%s)", resp.StatusCode, raw)
+	}
+	resp, raw = doJSONBody(t, testClient(t), http.MethodPost, itemURL+"/lock", srv.LocalToken(),
+		map[string]any{"editor": "ed_b"})
+	if code := decodeErrorCode(t, raw); resp.StatusCode != http.StatusConflict || code != "edit_locked" {
+		t.Fatalf("second lock = %d %q, want 409 edit_locked", resp.StatusCode, code)
+	}
+
+	// The holder edits in place; the lock leaves with the edit.
+	resp, raw = doJSONBody(t, testClient(t), http.MethodPatch, itemURL, srv.LocalToken(),
+		map[string]any{"editor": "ed_a", "text": "second draft"})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("edit status = %d (%s)", resp.StatusCode, raw)
+	}
+	_, raw = doJSON(t, testClient(t), http.MethodGet,
+		srv.Endpoint()+"/api/v1/sessions/"+sessionID+"/sync", srv.LocalToken())
+	var sync protocol.SessionSync
+	if err := json.Unmarshal(raw, &sync); err != nil {
+		t.Fatalf("decode sync: %v", err)
+	}
+	for _, message := range sync.Messages {
+		if string(message.ID) == string(prompt.Inbox.ID) && message.Text != "second draft" {
+			t.Errorf("message text = %q, want the replacement", message.Text)
+		}
+	}
+	for _, item := range sync.Inbox {
+		if string(item.ID) == string(prompt.Inbox.ID) {
+			if _, locked := item.EditLock.Get(); locked {
+				t.Error("the edit lock survived its edit")
+			}
+		}
+	}
+
+	// The release is always safe, even with nothing held.
+	resp, _ = doJSON(t, testClient(t), http.MethodPost, itemURL+"/release", srv.LocalToken())
+	if resp.StatusCode != http.StatusNoContent {
+		t.Errorf("release status = %d, want 204", resp.StatusCode)
+	}
+}
+
+func TestInboxPromoteReorderAndResume(t *testing.T) {
+	t.Parallel()
+
+	srv := startTestServer(t, daemon.Options{StateDir: t.TempDir(), Listen: "127.0.0.1:0"})
+	sessionID := createDaemonSession(t, srv)
+	first := admitInboxPrompt(t, srv, sessionID, "one")
+	second := admitInboxPrompt(t, srv, sessionID, "two")
+
+	// Promote the second: it becomes the queue's head.
+	resp, _ := doJSON(t, testClient(t), http.MethodPost,
+		srv.Endpoint()+"/api/v1/sessions/"+sessionID+"/inbox/"+string(second.Inbox.ID)+"/promote",
+		srv.LocalToken())
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("promote status = %d, want 202", resp.StatusCode)
+	}
+
+	// Reorder back to the admitted order.
+	resp, _ = doJSONBody(t, testClient(t), http.MethodPost,
+		srv.Endpoint()+"/api/v1/sessions/"+sessionID+"/inbox/reorder", srv.LocalToken(),
+		map[string]any{"items": []string{string(first.Inbox.ID), string(second.Inbox.ID)}})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("reorder status = %d, want 204", resp.StatusCode)
+	}
+
+	// The resume is idempotent on an unpaused queue.
+	resp, _ = doJSON(t, testClient(t), http.MethodPost,
+		srv.Endpoint()+"/api/v1/sessions/"+sessionID+"/inbox/resume", srv.LocalToken())
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("resume status = %d, want 204", resp.StatusCode)
+	}
+	_, raw := doJSON(t, testClient(t), http.MethodGet,
+		srv.Endpoint()+"/api/v1/sessions/"+sessionID, srv.LocalToken())
+	var session protocol.Session
+	if err := json.Unmarshal(raw, &session); err != nil {
+		t.Fatalf("decode session: %v", err)
+	}
+	if paused, _ := session.InboxPaused.Get(); paused {
+		t.Error("the session reads paused with no pause event in the log")
+	}
+}

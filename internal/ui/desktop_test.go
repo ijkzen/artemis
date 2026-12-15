@@ -701,17 +701,19 @@ func TestShellStaleProjectionIsNotRendered(t *testing.T) {
 	}
 }
 
-// The user's own prompt echoes into the transcript at once, through the
-// optimistic overlay, before the server's reply.
+// The user's own steer echoes into the transcript at once, through the
+// optimistic overlay, before the server's reply. A queue delivery while the
+// session runs waits in the queue panel instead — that is the panel's own
+// test below.
 func TestShellSendEchoesIntoTranscript(t *testing.T) {
-	h := newDesktopHarness(t)
+	h := newDesktopHarnessFull(t, wireBusySessionSync(), "", "")
 	tt := h.tt
 	tt.Frame()
 	if err := tt.Click("Message the agent…"); err != nil {
 		t.Fatalf("focus the composer: %v", err)
 	}
 	tt.Type("echo this prompt")
-	tt.Key(0, ui.KeyEnter)
+	tt.Key(ui.Cmd, ui.KeyEnter)
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -721,6 +723,31 @@ func TestShellSendEchoesIntoTranscript(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the prompt never echoed into the transcript: %q", tt.Texts())
+		}
+	}
+}
+
+// A queue delivery into a running session waits in the queue panel: the
+// transcript hides it until the delivery begins, and the panel carries its
+// text from the moment the optimistic overlay lands.
+func TestShellQueueSendWaitsInThePanel(t *testing.T) {
+	h := newDesktopHarnessFull(t, wireBusySessionSync(), "", "")
+	tt := h.tt
+	tt.Frame()
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("hold this for later")
+	tt.Key(0, ui.KeyEnter)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if tt.HasText("hold this for later") && tt.HasText("Remove queued message") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the queued prompt never reached the panel: %q", tt.Texts())
 		}
 	}
 }
@@ -748,6 +775,15 @@ func TestShellComposerSourcesWired(t *testing.T) {
 		}
 	}
 	clickLabelled(t, tt, "Model: ")
+	// The list browses one provider: Claude Test sits behind the flyout.
+	if err := tt.Click("Provider: p_0192f3a0-7b1c-7d2e-8f3a-123456789abc"); err != nil {
+		t.Fatalf("open the provider flyout: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("anthropic"); err != nil {
+		t.Fatalf("browse the provider: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Claude Test"); err != nil {
 		t.Fatalf("choose the model: %v", err)
 	}
@@ -1690,6 +1726,134 @@ func TestShellDraftMemoryOnly(t *testing.T) {
 	}
 }
 
+// The draft's agent chip names the profile the session will run — the
+// built-in default, as the reference's resolver lands on — never a
+// "default" placeholder.
+func TestShellDraftAgentNamesTheDefaultProfile(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.d.wireComposerSources()
+	h.d.mu.Lock()
+	h.d.activeSessionID = ""
+	h.d.mu.Unlock()
+	h.tt.Frame()
+	if !h.tt.HasText("Agent: Build") {
+		t.Fatalf("the draft's agent chip does not name the default profile: %q", h.tt.Texts())
+	}
+	if h.tt.HasText("默认") {
+		t.Errorf("the agent chip fell back to the placeholder: %q", h.tt.Texts())
+	}
+}
+
+// A draft with no pick of its own preselects the model the user picked
+// last, from the shell's remembered list, and the pick survives the draft's
+// own reset.
+func TestShellDraftResolvesTheRememberedModel(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.d.mu.Lock()
+	h.d.activeSessionID = ""
+	h.d.mu.Unlock()
+	loadModelCatalog(t, h, modelPickerCatalog)
+	tt := h.tt
+	tt.Frame()
+	// The pick lands through the shell, the way the picker's choice does.
+	h.d.applyModel("anthropic/claude-test")
+	tt.Frame()
+
+	// The pick is remembered across workspaces, not just this draft's:
+	// dropping the draft leaves the memory, and the next one opens on it.
+	h.d.discardDraft(wireWorkspace)
+	h.d.startDraft(wireWorkspace)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if hasLabelled(tt, "Model: Claude Test") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the new draft does not show the remembered model: %q", tt.Texts())
+		}
+	}
+	if !tt.HasText("Agent: Build") {
+		t.Errorf("the agent chip lost its default: %q", tt.Texts())
+	}
+
+	// The store holds the memory and the pick durably.
+	store, err := os.ReadFile(h.d.composerStorePath)
+	if err != nil {
+		t.Fatalf("read the composer store: %v", err)
+	}
+	body := string(store)
+	if !strings.Contains(body, `"recent"`) || !strings.Contains(body, "anthropic/claude-test") {
+		t.Errorf("the remembered pick never reached the store: %s", body)
+	}
+}
+
+// The config's defaults resolve a fresh draft too: the default model names
+// the chip, the default agent names the agent chip.
+func TestShellDraftResolvesTheConfiguredDefaults(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setRoute("GET", "/api/v1/config", 200, `{"revision":"cfg_0192f3a0-7b1c-7d2e-8f3a-123456789abc",
+		"scope":"global","sources":[],"diagnostics":[],
+		"values":{"model":"anthropic/claude-test","defaultAgent":"plan"},"updated":1}`)
+	h.d.mu.Lock()
+	h.d.activeSessionID = ""
+	h.d.mu.Unlock()
+	loadModelCatalog(t, h, modelPickerCatalog)
+	h.d.wireComposerSources()
+	deadline := time.Now().Add(5 * time.Second)
+	for h.d.configDefaultModel == "" || h.d.configDefaultAgent == "" {
+		if time.Now().After(deadline) {
+			t.Fatalf("the config values never landed: %q %q", h.d.configDefaultModel, h.d.configDefaultAgent)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	tt := h.tt
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if hasLabelled(tt, "Model: Claude Test") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the draft does not show the configured model: %q", tt.Texts())
+		}
+	}
+	if !tt.HasText("Agent: Plan") {
+		t.Errorf("the agent chip does not name the configured profile: %q", tt.Texts())
+	}
+}
+
+// The draft's send creates the session with the selection the composer
+// showed: the picked model and the resolved agent, not just the bare pick.
+func TestShellDraftSendsTheResolvedSelection(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.d.mu.Lock()
+	h.d.activeSessionID = ""
+	h.d.mu.Unlock()
+	loadModelCatalog(t, h, modelPickerCatalog)
+	tt := h.tt
+	tt.Frame()
+	// The user picks nothing: the chain resolves the agent to the built-in
+	// default, and the model to the first usable catalog model.
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("start from the draft")
+	tt.Key(0, ui.KeyEnter)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		bodies := strings.Join(h.fake.postBodies("/"+wireSession), "\n")
+		if strings.Contains(bodies, `"agent":"build"`) && strings.Contains(bodies, "openai/gpt-test") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the resolved selection never reached the session: %q", h.fake.postBodies("/"+wireSession))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // The cold start with a bundled server: the shell spawns the child, waits
 // out the spawn it started, and attaches the core to the child over its
 // pinned loopback endpoint once it reports — the connection goes live, and
@@ -1954,4 +2118,27 @@ func TestShellStartReattachesAfterAChildCrash(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// A session without its own model selection shows the context share against
+// the window of the model the last turn actually ran on: the usage report
+// names it, so the ring and card never read 0.0% just because the picker is
+// empty.
+func TestContextShareResolvesTheWindowFromTheTurnsModel(t *testing.T) {
+	usageSync := strings.Replace(wireSessionSync(),
+		`"role":"assistant","text":"done: fixed","status":"complete","created":6}`,
+		`"role":"assistant","text":"done: fixed","status":"complete","created":6,
+		   "usage":{"inputTokens":72000,"outputTokens":8000,"reasoningTokens":2400,
+		            "cacheReadTokens":64000,"cacheWriteTokens":1200,
+		            "providerID":"openai","modelID":"gpt-test"}}`, 1)
+	noModel := strings.Replace(usageSync, `"model":"openai/gpt-test",`, ``, 1)
+	h := newDesktopHarnessFull(t, noModel, "", "")
+	h.fake.setModels(`{"models":[{"id":"openai/gpt-test","providerID":"openai","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":200000,"input":200000,"output":64000},"variants":[]}],"diagnostics":[]}`)
+	h.d.wireComposerSources()
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return hasLabelled(tt, "Context: ")
+	}, "the context ring")
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return hasLabelled(tt, "Context: 40.0%")
+	}, "the turn's window")
 }

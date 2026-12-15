@@ -119,6 +119,14 @@ func InputBorderFocused(t *ui.Theme) ui.Color {
 	return ui.RGBA(0x0d, 0x0d, 0x0d, 0.15)
 }
 
+// InputBorderHover is the hovered editor's hairline, the reference's
+// border-hover token: 15% of the text color. In the Zai theme the focused
+// hairline is the same token, so hover and focus step the border up
+// together.
+func InputBorderHover(t *ui.Theme) ui.Color {
+	return InputBorderFocused(t)
+}
+
 // SidebarTheme applies the neutral ZCode sidebar palette to a copy of base:
 // the sidebar keeps the slightly darker light page ZCode gives it.
 func SidebarTheme(base *ui.Theme) *ui.Theme {
@@ -184,6 +192,27 @@ func SidebarMenuButtonOptions(t *ui.Theme, open *bool) ui.PopoverMenuButtonOptio
 	}
 }
 
+// ComposerPanelSurface styles the composer's command panel: the menu
+// surface, one hairline, the panel's radius, and the shadow the composer
+// menus float with.
+func ComposerPanelSurface(t *ui.Theme, panel ui.Element, radius float32) {
+	shadow := ui.RGBA(0, 0, 0, 0.18)
+	if t.Dark {
+		shadow = ui.RGBA(0, 0, 0, 0.45)
+	}
+	panel.Background(sidebarMenuColor(t.Dark)).BorderWidth(1).BorderColor(t.Border).
+		Radius(radius).Shadow(0, 16, 40, 0, shadow)
+}
+
+// QueueSheetSurface is the composer queue panel's sheet tone: the reference
+// draws it on a translucent surface above the page, no shadow of its own.
+func QueueSheetSurface(t *ui.Theme) ui.Color {
+	if t.Dark {
+		return ui.RGBA(255, 255, 255, 0.05)
+	}
+	return ui.RGBA(0, 0, 0, 0.03)
+}
+
 // ComposerMenuTheme is the theme a composer picker's menu draws its
 // highlighted row with: the reference layout's menu hover, not the white
 // brand the page's primary actions use. The chip stays in the page theme.
@@ -199,7 +228,19 @@ func ComposerMenuTheme(base *ui.Theme) *ui.Theme {
 		t.AccentPressed = ui.Hex("#dcdcdc")
 	}
 	t.AccentText = t.Text
+	// The menus' hover layer is the reference's menu-hover token, not the
+	// page's surface hover: a hard fill on the opaque menu surface.
+	t.SurfaceHover = menuHoverColor(t.Dark)
 	return &t
+}
+
+// menuHoverColor is the reference's --color-menu-hover: the hover and open
+// fill of the menu rows on the opaque menu surface.
+func menuHoverColor(dark bool) ui.Color {
+	if dark {
+		return ui.Hex("#363636")
+	}
+	return ui.Hex("#f0f0f0")
 }
 
 // ComposerAgentMenuOptions is the agent picker's menu: the reference

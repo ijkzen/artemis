@@ -39,6 +39,11 @@ type SessionProjection struct {
 	// a prompt send inserted and a response has not reconciled yet.
 	PendingMessages map[protocol.ID]struct{}
 	PendingInbox    map[protocol.ID]struct{}
+	// InboxPreviews holds a pending queue item's display payload, keyed by
+	// the item's ID. The queue panel renders it even when the item's message
+	// has left the bounded message list; the item's delivery, removal, or
+	// consumption drops it.
+	InboxPreviews map[protocol.ID]InboxPreview
 	// ReplyingRequests names the asks whose reply is in flight, so the UI
 	// disables the sheet's actions while the double-submit lock holds.
 	ReplyingRequests map[protocol.ID]struct{}
@@ -51,6 +56,13 @@ type SessionProjection struct {
 	// this client itself posted never records here: its own result carries
 	// the winner. Memory-only like the asks it follows.
 	Resolved map[protocol.ID]ResolvedAsk
+}
+
+// InboxPreview is a pending queue item's display payload: its prompt text and
+// the attachments it carries.
+type InboxPreview struct {
+	Text        string
+	Attachments []protocol.Attachment
 }
 
 // ResolvedAsk is what a resolution event said about one pending ask this
@@ -73,6 +85,31 @@ type ResolvedAsk struct {
 	Actor string
 	// ClientID names the answering client, when the reply carried one.
 	ClientID string
+}
+
+// stashPreview records one pending queue item's display payload.
+func (p *SessionProjection) stashPreview(itemID protocol.ID, text string, attachments []protocol.Attachment) {
+	if p.InboxPreviews == nil {
+		p.InboxPreviews = map[protocol.ID]InboxPreview{}
+	}
+	p.InboxPreviews[itemID] = InboxPreview{
+		Text:        text,
+		Attachments: append([]protocol.Attachment(nil), attachments...),
+	}
+}
+
+// QueuedInbox returns the pending queue item the message ID admitted. A
+// prompt still waiting in the queue shows in the composer's queue panel
+// instead of the conversation; it appears in the transcript only once it
+// delivers.
+func (p *SessionProjection) QueuedInbox(id protocol.ID) (protocol.InboxItem, bool) {
+	for _, item := range p.Inbox {
+		if item.ID == id && item.State == protocol.InboxStatePending &&
+			item.Delivery == protocol.InboxDeliveryQueue {
+			return item, true
+		}
+	}
+	return protocol.InboxItem{}, false
 }
 
 // FirstUserText is the text of the earliest user message the projection
@@ -150,6 +187,13 @@ func copyProjection(in *SessionProjection) SessionProjection {
 		out.PendingInbox = make(map[protocol.ID]struct{}, len(in.PendingInbox))
 		for id := range in.PendingInbox {
 			out.PendingInbox[id] = struct{}{}
+		}
+	}
+	if in.InboxPreviews != nil {
+		out.InboxPreviews = make(map[protocol.ID]InboxPreview, len(in.InboxPreviews))
+		for id, preview := range in.InboxPreviews {
+			preview.Attachments = append([]protocol.Attachment(nil), preview.Attachments...)
+			out.InboxPreviews[id] = preview
 		}
 	}
 	if in.ReplyingRequests != nil {

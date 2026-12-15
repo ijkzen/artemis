@@ -125,14 +125,6 @@ func (d *Desktop) openSettings() {
 	d.settings.Show()
 }
 
-// openProvidersSettings shows the Settings window on the providers page, the
-// surface that fixes a model catalog with nothing usable.
-func (d *Desktop) openProvidersSettings() {
-	d.settingsNav = settingsPage("providers")
-	d.refetchSettingsPage(d.settingsNav)
-	d.openSettings()
-}
-
 // settingsView builds the Settings window's content, with the app's theme,
 // its appearance preference, and the desktop's accessibility preferences.
 func (d *Desktop) settingsView(c *ui.Context) {

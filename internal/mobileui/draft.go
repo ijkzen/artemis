@@ -130,8 +130,17 @@ func (m *Mobile) replaceTopSession(workspace, sessionID string) {
 func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
 	draft := m.drafts[workspace]
 	model, agent := "", ""
+	// The restore path puts back what the user picked, not what the
+	// resolver chose for them.
+	rawModel, rawAgent := "", ""
 	if draft != nil {
-		model, agent = draft.model, draft.agent
+		rawModel, rawAgent = draft.model, draft.agent
+		// The session the first prompt creates carries what the composer
+		// showed: the picks resolved through the remembered choices, not
+		// the bare stored values.
+		agent = clientui.ResolveAgentSelection(draft.agent, "")
+		model = clientui.ResolveModelSelection(draft.model, "", "",
+			m.recentModels(), m.modelsSource())
 	}
 	excerpt := clientui.SessionExcerpt(text)
 	if excerpt == "" && len(files) > 0 {
@@ -145,7 +154,7 @@ func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string
 		if err != nil {
 			m.onMain(func() {
 				m.composer.sending = false
-				m.restoreFailedDraft(workspace, text, files, model, agent)
+				m.restoreFailedDraft(workspace, text, files, rawModel, rawAgent)
 				m.composerError(msgNow("sidebar.createSessionFailed", map[string]any{"error": err.Error()}))
 			})
 			return
@@ -170,7 +179,7 @@ func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string
 					m.activeSessionID = ""
 				}
 				m.mu.Unlock()
-				m.restoreFailedDraft(workspace, text, files, model, agent)
+				m.restoreFailedDraft(workspace, text, files, rawModel, rawAgent)
 				m.composerError(msgNow("composer.startFailed", map[string]any{"error": err.Error()}))
 			})
 		}

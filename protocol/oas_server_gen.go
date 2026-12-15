@@ -291,6 +291,16 @@ type Handler interface {
 	//
 	// POST /api/v1/workspaces/{id}/mcp/{server}/disconnect
 	DisconnectMCPServer(ctx context.Context, params DisconnectMCPServerParams) error
+	// EditInboxItem implements editInboxItem operation.
+	//
+	// Replaces a pending item's text and attachments in place and appends `inbox.edited`, releasing the
+	// caller's edit lock in the same call. The caller must hold the item's edit lock (`lockInboxItemEdit`)
+	// and name the same editor, or the request fails with `409 edit_not_held`. An item that is delivering
+	// or consumed cannot be edited. Errors: `404 session_not_found`, `404 item_not_found`,
+	// `409 item_not_pending`, `409 edit_not_held`, `400 invalid_attachment`.
+	//
+	// PATCH /api/v1/sessions/{id}/inbox/{itemID}
+	EditInboxItem(ctx context.Context, req *InboxEditRequest, params EditInboxItemParams) error
 	// ExportSession implements exportSession operation.
 	//
 	// Streams a versioned zip archive of an idle session and, by default, its descendant sessions. The
@@ -620,6 +630,16 @@ type Handler interface {
 	//
 	// GET /api/v1/worktrees
 	ListWorktrees(ctx context.Context, params ListWorktreesParams) (*WorktreeList, error)
+	// LockInboxItemEdit implements lockInboxItemEdit operation.
+	//
+	// Locks a pending item for editing by one editor and broadcasts the transient `inbox.locked`. The lock
+	// is memory-only: it disappears when the server restarts, and any client may release it. The held item
+	// waits in the queue until the lock is released or the edit lands. Errors: `404 session_not_found`,
+	// `404 item_not_found`, `409 item_not_pending`, `409 edit_locked` when another editor holds the lock,
+	// `429 edit_lock_busy` when the editor already holds a lock.
+	//
+	// POST /api/v1/sessions/{id}/inbox/{itemID}/lock
+	LockInboxItemEdit(ctx context.Context, req *InboxEditLock, params LockInboxItemEditParams) error
 	// MoveSession implements moveSession operation.
 	//
 	// Moves an idle session into one of its workspace's worktrees, or back to the workspace root when
@@ -641,6 +661,16 @@ type Handler interface {
 	//
 	// PATCH /api/v1/config
 	PatchConfig(ctx context.Context, req *ConfigPatch) (*ConfigRevision, error)
+	// PromoteInboxItem implements promoteInboxItem operation.
+	//
+	// Makes the pending item the next one the session delivers: it appends `inbox.promoted`, interrupts a
+	// running execution (`execution. interrupted` with reason `superseded`, whose item returns to the
+	// queue), and wakes the scheduler. The promoted item runs as soon as a slot is open, ahead of the
+	// queue. Errors: `404 session_not_found`, `404 item_not_found`, `409 item_not_pending`,
+	// `503 shutting_down`.
+	//
+	// POST /api/v1/sessions/{id}/inbox/{itemID}/promote
+	PromoteInboxItem(ctx context.Context, params PromoteInboxItemParams) error
 	// PutCredential implements putCredential operation.
 	//
 	// Stores or replaces the credential's value in the server's credential store (the state database's
@@ -695,6 +725,14 @@ type Handler interface {
 	//
 	// GET /api/v1/models/recommendation
 	RecommendModel(ctx context.Context, params RecommendModelParams) (*ModelRecommendation, error)
+	// ReleaseInboxItemEdit implements releaseInboxItemEdit operation.
+	//
+	// Releases the item's edit lock and broadcasts the transient `inbox.unlocked`. Release succeeds
+	// whether or not a lock is held, so an orphaned lock is always recoverable. Errors: `404
+	// session_not_found`, `404 item_not_found`.
+	//
+	// POST /api/v1/sessions/{id}/inbox/{itemID}/release
+	ReleaseInboxItemEdit(ctx context.Context, params ReleaseInboxItemEditParams) error
 	// ReloadConfig implements reloadConfig operation.
 	//
 	// Re-resolves the selected configuration without waiting for the watcher; the returned revision is
@@ -702,6 +740,24 @@ type Handler interface {
 	//
 	// POST /api/v1/config/reload
 	ReloadConfig(ctx context.Context, params ReloadConfigParams) (*ConfigRevision, error)
+	// RemoveInboxItem implements removeInboxItem operation.
+	//
+	// Removes a pending item from the session's inbox and appends `inbox.removed`; the message it would
+	// have delivered is withdrawn with it and no longer belongs to the conversation. An item that is
+	// delivering or already consumed cannot be removed: its turn has begun or ended. Errors:
+	// `404 session_not_found`, `404 item_not_found`, `409 item_not_pending`.
+	//
+	// DELETE /api/v1/sessions/{id}/inbox/{itemID}
+	RemoveInboxItem(ctx context.Context, params RemoveInboxItemParams) error
+	// ReorderInbox implements reorderInbox operation.
+	//
+	// Applies the listed order to the session's pending items and appends `inbox.reordered`. Every named
+	// item must be pending in this session; the reply is `400 unknown_item` otherwise. Items absent from
+	// the list keep their relative order after the named ones. Errors: `404 session_not_found`,
+	// `400 unknown_item`.
+	//
+	// POST /api/v1/sessions/{id}/inbox/reorder
+	ReorderInbox(ctx context.Context, req *InboxReorderRequest, params ReorderInboxParams) error
 	// ReplyPermission implements replyPermission operation.
 	//
 	// Answers a pending request with `once`, `always`, or `reject`. The first valid reply wins and is
@@ -734,6 +790,15 @@ type Handler interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
 	ResizePTY(ctx context.Context, req *ResizePTYRequest, params ResizePTYParams) error
+	// ResumeInbox implements resumeInbox operation.
+	//
+	// Clears the session's queue pause and appends `inbox.resumed`; the scheduler then delivers pending
+	// items again. Idempotent: resuming an unpaused session succeeds. The queue pauses itself when the
+	// user stops a response or a turn fails (`inbox.paused` with reason `stopped` or `error`); there is no
+	// endpoint to pause by hand. Errors: `404 session_not_found`.
+	//
+	// POST /api/v1/sessions/{id}/inbox/resume
+	ResumeInbox(ctx context.Context, params ResumeInboxParams) error
 	// RevokeDevice implements revokeDevice operation.
 	//
 	// Revokes one device: its token stops authenticating immediately and its stored hash is discarded.

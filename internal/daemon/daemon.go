@@ -22,6 +22,7 @@ import (
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/credential"
+	"github.com/ijkzen/artemis/internal/inboxlock"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/mcp"
 	"github.com/ijkzen/artemis/internal/media"
@@ -446,6 +447,19 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		Publish: publish,
 		Timeout: opts.QuestionTimeout,
 	})
+	// The inbox items' edit locks share the publisher, and they resolve the
+	// workspace per session so a transient event publishes under it.
+	locks := inboxlock.NewBroker(inboxlock.Options{
+		Logger:  logger,
+		Publish: publish,
+		WorkspaceOf: func(sessionID string) string {
+			workspace, err := store.SessionWorkspace(ctx, sessionID)
+			if err != nil {
+				return ""
+			}
+			return workspace
+		},
+	})
 	// The MCP manager owns every stdio and Streamable HTTP connection. It is
 	// created before the tool runtime so the runtime can advertise a
 	// workspace's ready MCP tools through the dynamic provider.
@@ -634,6 +648,9 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		}, nil
 	}
 	agentOpts.CancelPending = []agent.PendingCanceller{gate, questions}
+	// The queue holds an edit-locked item back, so a running edit never races
+	// the delivery it is rewriting.
+	agentOpts.Locks = locks
 	// Snapshots live beside the database. A failure to initialize the manager
 	// disables snapshots with a diagnostic; it never prevents the server from
 	// starting or a session from running.
@@ -761,7 +778,8 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 
 	handlerInstance := NewHandler(store, newMeta(identity, capabilities), logger, runtime, gate, recovered,
 		WithJobs(jobsManager), WithPTY(PTYOptions{Manager: ptyManager, SearchBinDir: searchBinDir}),
-		WithQuestions(questions), WithWorktrees(worktrees), WithCredentials(credentials), WithConfig(configManager),
+		WithQuestions(questions), WithInboxLocks(locks), WithWorktrees(worktrees),
+		WithCredentials(credentials), WithConfig(configManager),
 		WithProviders(providers), WithModels(catalogService), WithCommands(CommandOptions{Contexts: turnContexts}),
 		WithMCP(mcpManager), WithPairing(pairingService), WithEndpoint(endpoint), WithPublisher(publish),
 		WithRelayLink(relayLink))

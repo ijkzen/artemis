@@ -79,6 +79,15 @@ func TestMobileModelPicker(t *testing.T) {
 	if !h.tt.HasText("Search models…") {
 		t.Fatalf("the model sheet did not open: %q", h.tt.Texts())
 	}
+	// The sheet browses one provider: Claude Test sits behind the drill-down.
+	if err := h.tt.Click("Provider: openai"); err != nil {
+		t.Fatalf("open the provider drill-down: %v", err)
+	}
+	h.tt.Frame()
+	if err := h.tt.Click("anthropic"); err != nil {
+		t.Fatalf("browse the provider: %v", err)
+	}
+	h.tt.Frame()
 	if err := h.tt.Click("Claude Test"); err != nil {
 		t.Fatalf("choose a model: %v", err)
 	}
@@ -90,6 +99,14 @@ func TestMobileModelPicker(t *testing.T) {
 		t.Fatalf("choosing a model closed the sheet")
 	}
 	// Back to the model with levels, then raise its effort to the top.
+	if err := h.tt.Click("Provider: anthropic"); err != nil {
+		t.Fatalf("open the provider drill-down: %v", err)
+	}
+	h.tt.Frame()
+	if err := h.tt.Click("openai"); err != nil {
+		t.Fatalf("browse the provider: %v", err)
+	}
+	h.tt.Frame()
 	if err := h.tt.Click("GPT Test"); err != nil {
 		t.Fatalf("reselect the model: %v", err)
 	}
@@ -130,6 +147,22 @@ func TestSnapshotModelPickerMobile(t *testing.T) {
 	h.tt.SetDark(true)
 	h.tt.Frame()
 	writeMobileSnapshot(t, dir, "model-sheet-dark.png", h.tt)
+	// The provider drill-down: the way back, the provider list, the check on
+	// the browsed one.
+	h.tt.SetDark(false)
+	if err := h.tt.Click("Provider: openai"); err != nil {
+		t.Fatalf("open the provider drill-down: %v", err)
+	}
+	h.tt.Frame()
+	writeMobileSnapshot(t, dir, "model-sheet-providers-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	writeMobileSnapshot(t, dir, "model-sheet-providers-dark.png", h.tt)
+	h.tt.SetDark(false)
+	if err := h.tt.Click("Back"); err != nil {
+		t.Fatalf("close the drill-down: %v", err)
+	}
+	h.tt.Frame()
 	// Nothing usable: each row names its reason. The sheet stays open, so
 	// only the catalog changes.
 	h.tt.SetDark(false)
@@ -169,6 +202,55 @@ const mobileUnavailableCatalog = `{"models":[
 	 "limits":{"context":4096,"input":4096,"output":1024},"variants":[]}],
 	"diagnostics":[]}`
 
+// TestMobileDrilldownChecksTheViewedProvider protects the drill-down's
+// check: it marks the provider the panel browses — the derived view, not
+// the stored browse state an outside selection resets. The session model
+// names openai's provider, so the openai row carries the check at its end.
+func TestMobileDrilldownChecksTheViewedProvider(t *testing.T) {
+	h := newMobileHarness(t)
+	loadMobileModels(t, h)
+	clickModelChip(t, h.tt)
+	h.tt.Frame()
+	if err := h.tt.Click("Provider: openai"); err != nil {
+		t.Fatalf("open the provider drill-down: %v", err)
+	}
+	h.tt.Frame()
+	row, ok := labelledRect(h.tt, "openai")
+	if !ok {
+		t.Fatalf("the drill-down does not list the providers: %q", h.tt.Texts())
+	}
+	img := h.tt.Image()
+	found := false
+	for y := int(row.Y) + 4; y < int(row.Y+row.H)-4 && !found; y++ {
+		for x := int(row.X+row.W) - 24; x < int(row.X+row.W)-6 && !found; x++ {
+			r, g, b, _ := img.At(x, y).RGBA()
+			if r < 40000 && g < 40000 && b < 40000 {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("the browsed provider's row carries no check")
+	}
+	// Another provider's row carries none.
+	row, ok = labelledRect(h.tt, "anthropic")
+	if !ok {
+		t.Fatalf("the drill-down lost the other provider: %q", h.tt.Texts())
+	}
+	found = false
+	for y := int(row.Y) + 4; y < int(row.Y+row.H)-4 && !found; y++ {
+		for x := int(row.X+row.W) - 24; x < int(row.X+row.W)-6 && !found; x++ {
+			r, g, b, _ := img.At(x, y).RGBA()
+			if r < 40000 && g < 40000 && b < 40000 {
+				found = true
+			}
+		}
+	}
+	if found {
+		t.Errorf("an unbrowsed provider's row carries a check")
+	}
+}
+
 // TestMobileModelPickerListsUnavailableModels protects the sheet's empty
 // state: the model is listed with its reason and is not a choice, and the
 // shell without provider settings shows no shortcut into them.
@@ -201,9 +283,6 @@ func TestMobileModelPickerListsUnavailableModels(t *testing.T) {
 	}
 	if !h.tt.HasText("Missing credential") {
 		t.Fatalf("the row does not name the reason: %q", h.tt.Texts())
-	}
-	if h.tt.HasText("Manage providers") {
-		t.Fatalf("the sheet offers a settings action the shell does not have")
 	}
 	_ = h.tt.Click("DeepSeek Test")
 	h.tt.Frame()

@@ -37,6 +37,10 @@ type desktopPrefs struct {
 	// saved: they are in-memory state per workspace, as the reference
 	// keeps them.
 	PanePercent float32 `json:"panePercent,omitempty"`
+	// EditorID is the opaque identity this desktop's queue edit locks carry.
+	// It survives restarts, so a lock the app took mid-edit is still its own
+	// when it comes back.
+	EditorID string `json:"editorID,omitempty"`
 }
 
 // defaultPrefs are the preferences a fresh desktop starts with.

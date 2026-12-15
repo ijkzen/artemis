@@ -121,7 +121,8 @@ var projectionTables = []projectionTable{
 		// administratively, so it is not a pure function of the log. The
 		// repair preserves the live value, as it does revert_json.
 		query: `SELECT id, workspace_id, parent_id, directory, title, agent_id, depth,
-		               status, next_event_seq, created_ms, model, model_override
+		               status, next_event_seq, created_ms, model, model_override,
+		               inbox_paused, inbox_pause_reason
 		        FROM sessions WHERE id = ?`,
 		key: []string{"id"},
 	},
@@ -137,7 +138,8 @@ var projectionTables = []projectionTable{
 	},
 	{
 		name: "inbox_items",
-		query: `SELECT id, session_id, message_id, delivery, state, execution_id, created_ms
+		query: `SELECT id, session_id, message_id, delivery, state, execution_id,
+		               ord, created_ms
 		        FROM inbox_items WHERE session_id = ?`,
 		key: []string{"id"},
 	},
@@ -685,11 +687,13 @@ func updateSessionProjection(ctx context.Context, tx *sql.Tx, sessionID string, 
 	result, err := tx.ExecContext(ctx, `
 		UPDATE sessions SET workspace_id = ?, parent_id = ?, directory = ?, title = ?,
 		                    agent_id = ?, depth = ?, status = ?, next_event_seq = ?,
-		                    created_ms = ?
+		                    created_ms = ?, model = ?, model_override = ?,
+		                    inbox_paused = ?, inbox_pause_reason = ?
 		WHERE id = ?`,
 		row["workspace_id"], row["parent_id"], row["directory"], row["title"],
 		row["agent_id"], row["depth"], row["status"], row["next_event_seq"],
-		row["created_ms"], sessionID)
+		row["created_ms"], row["model"], row["model_override"],
+		row["inbox_paused"], row["inbox_pause_reason"], sessionID)
 	if err != nil {
 		return fmt.Errorf("state: update session projection: %w", err)
 	}

@@ -93,6 +93,16 @@ func (d *Desktop) startApp() {
 		TrafficLightPosition: trafficLights,
 		Content:              ui.View(d.view),
 	})
+	// A drop anywhere in the window attaches, as the reference treats the
+	// whole conversation surface as the drop target.
+	d.win.OnFileDrop(func(e *mygo.FileDropEvent) {
+		if len(e.Paths) == 0 {
+			return
+		}
+		d.onMain(func() { d.attachPaths(e.Paths, d.composerAttachments()) })
+	})
+	// The app's main loop is up: the native clipboard reads answer now.
+	d.clipboardReady = true
 	// Closing hides to tray; quitting is the tray and menu's job.
 	d.win.OnClose(func(e *mygo.CloseEvent) {
 		d.mu.Lock()

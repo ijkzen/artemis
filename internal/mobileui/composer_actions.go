@@ -4,7 +4,12 @@ import (
 	"context"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
+
+// recentModelsLimit is how many models the shell remembers, the reference's
+// recent list: the picks a later composer preselects.
+const recentModelsLimit = 5
 
 // composerActions wires the composer to the shell's calls.
 func (m *Mobile) composerActions() ComposerActions {
@@ -20,6 +25,17 @@ func (m *Mobile) composerActions() ComposerActions {
 		ApplyAgent: m.applyAgent,
 		Agent:      m.liveAgent,
 		CanSend:    m.canSend,
+		Queue: QueuePanel{
+			Items:      m.queueEntries,
+			Paused:     m.queuePaused,
+			Withdraw:   m.queueWithdraw,
+			RunNow:     m.queueRunNow,
+			Resume:     m.queueResume,
+			BeginEdit:  m.queueBeginEdit,
+			SubmitEdit: m.queueSubmitEdit,
+			CancelEdit: m.queueReleaseEdit,
+			EditHeld:   m.queueEditHeld,
+		},
 	}
 }
 
@@ -117,39 +133,60 @@ func (m *Mobile) modelsSource() []ModelOption {
 	return m.models
 }
 
-// liveAgent is the open session's running agent profile, or the draft's
-// picker choice before its session exists.
+// liveAgent is the profile the agent picker names: the open session's
+// running agent, or the draft's resolved one — its pick, else the built-in
+// default. The reference's picker never shows a "default" placeholder.
 func (m *Mobile) liveAgent() string {
 	if top, active := m.draftActive(); active {
+		own := ""
 		if draft := m.drafts[string(top.workspace)]; draft != nil {
-			return draft.agent
+			own = draft.agent
 		}
-		return ""
+		return clientui.ResolveAgentSelection(own, "")
 	}
 	_, proj, ok := m.activeSession()
 	if !ok {
 		return ""
 	}
-	if agent, ok := proj.Session.AgentID.Get(); ok {
+	if agent, ok := proj.Session.AgentID.Get(); ok && agent != "" {
 		return agent
 	}
 	return ""
 }
 
-// liveModel is the open session's durable model selection, or the draft's
-// picker choice before its session exists.
+// liveModel is the model the picker names: the open session's durable
+// selection, or the draft's resolved one — its pick, else the most recent
+// usable remembered pick, then the first usable catalog model, as the
+// reference resolves.
 func (m *Mobile) liveModel() string {
+	own := ""
 	if top, active := m.draftActive(); active {
 		if draft := m.drafts[string(top.workspace)]; draft != nil {
-			return draft.model
+			own = draft.model
 		}
-		return ""
+	} else if _, proj, ok := m.activeSession(); ok {
+		own = proj.Session.Model.Or("")
 	}
-	_, proj, ok := m.activeSession()
-	if !ok {
-		return ""
+	if own != "" {
+		return own
 	}
-	return proj.Session.Model.Or("")
+	return clientui.ResolveModelSelection("", "", "", m.recentModels(), m.modelsSource())
+}
+
+// pushRecentModel remembers one model pick, most recent first. A level
+// variant is not a pick of its own: the effort slider's references leave the
+// list alone.
+func (m *Mobile) pushRecentModel(reference string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.recent = clientui.PushRecentModel(m.recent, reference, recentModelsLimit)
+}
+
+// recentModels is the remembered picks, most recent first.
+func (m *Mobile) recentModels() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.recent...)
 }
 
 // canSend reports whether a send has somewhere to go.
@@ -220,6 +257,8 @@ func (m *Mobile) refreshModels() {
 				Levels:      levels,
 				Unavailable: !model.Available,
 				Reason:      model.Reason.Or(""),
+				ProviderID:  model.ProviderID,
+				Context:     model.Limits.Context,
 			})
 		}
 		m.onMain(func() {
@@ -290,6 +329,7 @@ func (m *Mobile) attachFiles(deliver func([]AttachedFile)) {
 // clears the picker: the session's model never lies. In a draft the pick is
 // held for the session the first prompt creates.
 func (m *Mobile) applyModel(reference string) {
+	m.pushRecentModel(reference)
 	if top, active := m.draftActive(); active {
 		if m.drafts == nil {
 			m.drafts = map[string]*mobileDraft{}

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -42,6 +44,14 @@ const menuCheckMark = "✓"
 const (
 	composerProjectMenuWidth = 288
 	composerAgentMenuWidth   = 256
+	// The command panel matches the reference's: a 224-high list on a
+	// 16-corner menu surface.
+	slashPanelMaxHeight = 224
+	slashPanelRadius    = 16
+	// The toolbar's narrow steps: below the first width the model chip
+	// shows its icon only, below the second the agent chip does too.
+	composerCompactModel = 480
+	composerCompactAgent = 360
 )
 
 // ProjectOption is one project the composer's project chip offers.
@@ -70,9 +80,6 @@ type ComposerActions struct {
 	Agents func() []AgentOption
 	// Models lists the catalog models.
 	Models func() []ModelOption
-	// OpenProviders opens the provider settings, the surface that fixes a
-	// catalog with nothing usable.
-	OpenProviders func()
 	// ApplyModel applies one model selection to the session.
 	ApplyModel func(reference string)
 	// Model is the open session's durable model selection, or the draft's
@@ -86,6 +93,23 @@ type ComposerActions struct {
 	Agent func() string
 	// CanSend reports whether a send has somewhere to go. Nil means yes.
 	CanSend func() bool
+	// History lists the open workspace's recorded prompts, oldest first.
+	// Nil keeps the recall keys on caret movement.
+	History func() []string
+	// CommandsLoading reports whether the open workspace's command catalog
+	// is still being fetched, so the panel shows its loading row. Nil
+	// means never.
+	CommandsLoading func() bool
+	// Paste handles one paste into the editor: clipboard files and images
+	// become attachments, long text becomes a Pasted text one, and short
+	// text inserts. It returns whether the paste was consumed.
+	Paste func(text string) bool
+	// ContextUsage reads the open session's context usage. Nil hides the
+	// context ring.
+	ContextUsage func() clientui.ContextUsageInfo
+	// ProviderTitle names one provider for the picker's provider menu. Nil
+	// shows the raw provider ID.
+	ProviderTitle func(id string) string
 	// Project reports the open draft's project for the chip above the
 	// editor. Nil or ok=false hides the chip: a session's composer shows
 	// none.
@@ -96,33 +120,52 @@ type ComposerActions struct {
 	SelectProject func(id string)
 	// AddProject opens the add-project flow.
 	AddProject func()
+	// Queue is the queue panel's data and effects. Items nil hides the
+	// panel.
+	Queue QueuePanel
 }
 
 // AttachedFile is one file the composer attaches: the name its chip shows,
-// the server-side reference a real session send carries, and the local path
-// a draft holds until its first prompt creates the session.
+// the server-side reference a real session send carries, the local path a
+// draft holds until its first prompt creates the session, and the decoded
+// thumbnail an image chip shows.
 type AttachedFile struct {
-	Name string
-	Ref  clientcore.AttachmentRef
-	Path string
+	Name  string
+	Ref   clientcore.AttachmentRef
+	Path  string
+	Thumb *ui.Bitmap
 }
 
+// composerAttachmentLimit is how many attachments one draft carries, as
+// the reference allows.
+const composerAttachmentLimit = 10
+
 // composer is the prompt composer: send, steer while running, queue, stop,
-// attachments, slash commands, and the agent and model pickers. The draft
-// and the attachments are memory-only: nothing about them is ever
-// persisted, and a session change drops them.
+// attachments, slash commands, and the agent and model pickers. The draft's
+// text and model pick persist per workspace in the shell's composer store;
+// the attachments and the rest of the state are memory-only, and a workspace
+// change drops them.
 type composer struct {
 	actions ComposerActions
 
 	draft       string
 	attachments []AttachedFile
 
-	// running marks a live execution: Enter steers, the primary button
-	// says so, and Stop shows.
+	// notice is a one-shot toast the next build shows, as the attachment
+	// limit's rejection: a toast can only be added while the view builds.
+	notice string
+
+	// running marks a live execution: the primary button queues the draft
+	// as a message, and an empty draft's primary is stop.
 	running bool
 	// sending marks a send in flight; the buttons hold still until the
 	// overlay reconciles.
 	sending bool
+
+	// history marks a session that already carries messages: the
+	// placeholder asks for follow-up changes, a fresh one introduces the
+	// composer.
+	history bool
 
 	// model is the model picker's own choice: empty shows the session's
 	// model, which the actions carry. The agent is not a picker-owned field
@@ -130,9 +173,19 @@ type composer struct {
 	// actions carry, and a choice applies to the session through them.
 	model string
 	// modelOpen is the model popover's state, and modelPicker what it keeps
-	// between frames: the search and the effort slider's stop.
+	// between frames: the search, the browsed provider, and the effort
+	// slider's stop. modelOpenSeen tracks the picker's open transition,
+	// which seeds the browsed provider on the selection's provider.
 	modelOpen   bool
 	modelPicker clientui.ModelPickerState
+	// modelOpenSeen marks the open the seed ran for.
+	modelOpenSeen bool
+
+	// contextOpen is the context card's popover, and compactModel and
+	// compactAgent the toolbar's narrow steps.
+	contextOpen  bool
+	compactModel bool
+	compactAgent bool
 
 	// input is the draft's bound focus handle: choosing a slash command
 	// hands the keyboard back to the input.
@@ -141,6 +194,32 @@ type composer struct {
 	// or restoring a draft readies the keyboard without stealing focus on
 	// every rebuild.
 	focusPending bool
+
+	// slashDismissed keeps the command panel closed after Esc, until the
+	// draft changes: the dismissal sticks to the trigger word it was made
+	// against, as the reference does.
+	slashDismissed bool
+	// slashSeen is the draft the dismissal was recorded against, and
+	// slashIndex the panel row the keys highlight.
+	slashSeen  string
+	slashIndex int
+
+	// histIndex walks the workspace's recorded prompts while the editor is
+	// empty or already browsing: Up pulls an older one in, Down returns.
+	// histSeen marks the text the walk put in the editor, so a draft change
+	// by any other means ends the walk.
+	histIndex int
+	histSeen  string
+	// commaSeen is the draft the ideographic-comma rewrite last saw.
+	commaSeen string
+
+	// queueEdit is an edit in progress on a queued item: the item's text
+	// sits in the draft, the displaced one waits in the stash, and the row
+	// shows its placeholder. queueEditor is the editor identity this
+	// client's locks carry, and queueList the sheet's reorderable rows.
+	queueEdit   queueEditState
+	queueEditor string
+	queueList   ui.ListState
 }
 
 // builtinAgents is the shell's list of the server's built-in profiles
@@ -156,19 +235,31 @@ func builtinAgents() []AgentOption {
 
 // newComposer returns a composer.
 func newComposer() *composer {
-	return &composer{}
+	return &composer{histIndex: -1}
 }
 
-// Reset drops the memory-only state: a session change never carries a
-// draft, attachments, or picker choices over.
+// Reset drops the state a workspace change does not carry over: the
+// attachments, the pickers, and the recall walk. The draft text and model
+// pick travel with the workspace instead.
 func (co *composer) Reset() {
 	co.draft = ""
 	co.attachments = nil
 	co.sending = false
 	co.model = ""
 	co.modelOpen = false
+	co.modelOpenSeen = false
 	co.modelPicker.Reset()
+	co.contextOpen = false
+	co.compactModel = false
+	co.compactAgent = false
 	co.focusPending = false
+	co.history = false
+	co.slashDismissed = false
+	co.slashSeen = ""
+	co.histIndex = -1
+	co.histSeen = ""
+	co.commaSeen = ""
+	co.notice = ""
 }
 
 // focus asks the next view build to focus the input.
@@ -186,16 +277,41 @@ func (co *composer) draftEmpty() bool {
 	return strings.TrimSpace(co.draft) == "" && len(co.attachments) == 0
 }
 
-// acceptAttachments lands the picked files as chips. It runs on the UI
-// thread, whenever the picker's uploads finish — a chip is a real
-// attachment reference by the time it shows.
+// acceptAttachments lands the picked files as chips, within the
+// attachment limit. It runs on the UI thread, whenever the picker's uploads
+// finish — a chip is a real attachment reference by the time it shows.
 func (co *composer) acceptAttachments(files []AttachedFile) {
+	if over := len(co.attachments) + len(files) - composerAttachmentLimit; over > 0 {
+		// The batch overflows the limit: none of it lands, the draft keeps
+		// what it had, and the next build says why.
+		co.notice = "composer.attach.limit"
+		return
+	}
 	co.attachments = append(co.attachments, files...)
 }
 
+// onPaste is the paste seam: the shell decides whether the clipboard
+// carries attachments or a text too long for the editor; an unconsumed
+// paste inserts as text.
+func (co *composer) onPaste(text string) bool {
+	if co.actions.Paste == nil {
+		return false
+	}
+	return co.actions.Paste(text)
+}
+
 // send admits the draft with the delivery kind and clears it. The
-// attachments travel with it and leave the chip row.
+// attachments travel with it and leave the chip row. While an edit on a
+// queued item is in progress, every delivery is the edit instead: the item's
+// content is replaced in place and the displaced draft comes back.
 func (co *composer) send(delivery clientcore.InboxDelivery) bool {
+	if co.queueEdit.item != "" {
+		if co.draftEmpty() || !co.canSend() {
+			return false
+		}
+		co.submitQueueEdit()
+		return true
+	}
 	if co.draftEmpty() || !co.canSend() || co.actions.Send == nil {
 		// Nothing goes out: with no target the draft stays for the
 		// session that opens next, and nothing is dropped silently.
@@ -210,26 +326,124 @@ func (co *composer) send(delivery clientcore.InboxDelivery) bool {
 	return true
 }
 
-// slashChoices filters the command menu to the draft's `/<prefix>`.
-func (co *composer) slashChoices() []SlashCommand {
-	if co.actions.Commands == nil || !strings.HasPrefix(co.draft, "/") {
+// slashEntry is one row of the command panel: a workspace command or an
+// agent profile, with the score its match earned against the typed filter.
+type slashEntry struct {
+	command *SlashCommand
+	agent   *AgentOption
+	title   string
+	detail  string
+	score   int
+}
+
+// slashActive reports whether the command panel is up: the draft names a
+// bare command word and Esc has not dismissed this word. A draft change
+// reopens a panel Esc closed and resets the highlight to the best match.
+func (co *composer) slashActive() bool {
+	if !strings.HasPrefix(co.draft, "/") {
+		return false
+	}
+	if co.draft != co.slashSeen {
+		co.slashSeen = co.draft
+		co.slashDismissed = false
+		co.slashIndex = 0
+	}
+	return !co.slashDismissed && !strings.ContainsAny(strings.TrimPrefix(co.draft, "/"), " \n")
+}
+
+// slashEntries is the panel's rows, best match first: the workspace's
+// commands, then the agent profiles.
+func (co *composer) slashEntries() []slashEntry {
+	if !co.slashActive() {
 		return nil
 	}
-	word := co.draft
-	if i := strings.IndexAny(word, " \n"); i >= 0 {
-		// A space ends the command word: the menu closes.
-		return nil
-	}
-	prefix := strings.TrimPrefix(word, "/")
-	var out []SlashCommand
-	for _, command := range co.actions.Commands() {
-		if prefix == "" ||
-			strings.HasPrefix(command.ID, prefix) ||
-			strings.Contains(strings.ToLower(command.Title), strings.ToLower(prefix)) {
-			out = append(out, command)
+	prefix := strings.ToLower(strings.TrimPrefix(co.draft, "/"))
+	var out []slashEntry
+	if co.actions.Commands != nil {
+		for _, command := range co.actions.Commands() {
+			command := command
+			score := slashMatch(prefix, command.ID, command.Title, command.Description)
+			if score < 0 {
+				continue
+			}
+			out = append(out, slashEntry{command: &command, title: command.Title, detail: command.Description, score: score})
 		}
 	}
+	if co.actions.Agents != nil {
+		for _, agent := range co.actions.Agents() {
+			agent := agent
+			// The description localizes in the panel's build; the filter
+			// scores the key's words.
+			detail := agent.DescriptionKey
+			score := slashMatch(prefix, agent.ID, agent.Title, detail)
+			if score < 0 {
+				continue
+			}
+			out = append(out, slashEntry{agent: &agent, title: agent.Title, detail: detail, score: score})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].score > out[j].score })
 	return out
+}
+
+// slashMatch scores one candidate against the typed filter, or -1 when it
+// does not match: an ID prefix outranks an ID substring, then the title,
+// then the description.
+func slashMatch(prefix, id, title, description string) int {
+	if prefix == "" {
+		return 0
+	}
+	id, title, description = strings.ToLower(id), strings.ToLower(title), strings.ToLower(description)
+	switch {
+	case strings.HasPrefix(id, prefix):
+		return 4
+	case strings.Contains(id, prefix):
+		return 3
+	case strings.Contains(title, prefix):
+		return 2
+	case strings.Contains(description, prefix):
+		return 1
+	}
+	return -1
+}
+
+// slashSelection is the panel's highlighted row, kept inside the list.
+func (co *composer) slashSelection(length int) int {
+	if length == 0 {
+		return 0
+	}
+	return min(max(co.slashIndex, 0), length-1)
+}
+
+// slashMove moves the panel's highlighted row, clamped at the ends; while
+// the panel shows the key never reaches the caret.
+func (co *composer) slashMove(step int) bool {
+	entries := co.slashEntries()
+	if len(entries) == 0 {
+		return true // the panel is up with no rows: the caret stays put
+	}
+	co.slashIndex = co.slashSelection(len(entries)) + step
+	co.slashIndex = min(max(co.slashIndex, 0), len(entries)-1)
+	return true
+}
+
+// chooseSlash takes the highlighted row: a command fills the draft with the
+// word the server expands, an agent applies to the session and closes the
+// panel.
+func (co *composer) chooseSlash(entry slashEntry) {
+	switch {
+	case entry.agent != nil && co.actions.ApplyAgent != nil:
+		co.draft = ""
+		co.actions.ApplyAgent(entry.agent.ID)
+	case entry.command != nil:
+		co.draft = "/" + entry.command.ID + " "
+	}
+	co.input.Focus()
+}
+
+// slashLoading reports whether the panel's catalog is still arriving.
+func (co *composer) slashLoading() bool {
+	return co.actions.CommandsLoading != nil && co.actions.CommandsLoading()
 }
 
 // view builds the composer into c: the draft page's project chip, the slash
@@ -239,6 +453,38 @@ func (co *composer) slashChoices() []SlashCommand {
 func (co *composer) view(c *ui.Context) {
 	t := c.Theme()
 	projectID, projectName, draftPage := co.draftProject()
+	// The comma rewrite above can fill the notice too — the toast goes out
+	// before anything else of the frame.
+	if co.notice != "" {
+		c.AddToast(ui.Toast{
+			Title: msg(c, co.notice, map[string]any{"count": composerAttachmentLimit}),
+			Type:  "error",
+		})
+		co.notice = ""
+	}
+	// A draft change by any other means ends a history walk: the recalled
+	// text marks itself, so only an edit or a send lands here.
+	if co.draft != co.histSeen {
+		co.histIndex = -1
+		co.histSeen = co.draft
+	}
+	// The reference turns an ideographic comma typed into an empty draft
+	// into the slash trigger, so an IME's 、 opens the command menu the
+	// same frame.
+	if co.commaSeen == "" && strings.HasPrefix(co.draft, "、") {
+		co.draft = "/" + co.draft[len("、"):]
+	}
+	co.commaSeen = co.draft
+	// An edit whose item left the queue — delivered by the agent or removed
+	// elsewhere — becomes an ordinary draft; the edit bar is gone.
+	if co.queueEdit.item != "" && co.queueEdit.lockWait == "" &&
+		co.actions.Queue.EditHeld != nil && !co.actions.Queue.EditHeld(co.queueEdit.item) {
+		co.queueEditInvalidated()
+	}
+	var queueEntries []QueueEntry
+	if co.actions.Queue.Items != nil {
+		queueEntries = co.actions.Queue.Items()
+	}
 	outer := ui.Column(c)
 	if !draftPage {
 		outer.Padding(12, 16)
@@ -251,69 +497,63 @@ func (co *composer) view(c *ui.Context) {
 		// from the page.
 		card := ui.Column(c.Key("composer-card")).Gap(8)
 		if draftPage {
-			card.Padding(8).Background(t.Surface).Radius(12)
+			card.Padding(8).Background(t.Surface).Radius(16)
 		}
 		card.Children(func() {
 			if draftPage && projectName != "" {
 				co.projectChip(c, projectID, projectName)
 			}
-			if choices := co.slashChoices(); len(choices) > 0 {
-				ui.Column(c.Key("slash-menu")).MaxHeight(180).Background(t.Background).Radius(8).
-					BorderWidth(1).BorderColor(t.Border).Children(func() {
-					for _, command := range choices {
-						command := command
-						ui.Row(c.Key("slash-"+command.ID)).Padding(4, 8).Gap(8).Children(func() {
-							if ui.Button(c, command.Title).Justify(ui.Start).Clicked() {
-								co.draft = "/" + command.ID + " "
-								co.input.Focus()
-							}
-							if command.Description != "" {
-								ui.Text(c, command.Description).TextColor(t.TextMuted).FontSize(11)
-							}
-						})
-					}
-				})
+			if co.slashActive() {
+				co.slashPanel(c)
+			}
+			// The queue sheet joins the input well from above: its top
+			// corners round, its bottom edge meets the well's hairline on
+			// one straight seam, and the well rounds its bottom only.
+			if len(queueEntries) > 0 {
+				co.queuePanelView(c)
 			}
 			// The input surface carries the editor and the action row
 			// behind one hairline; its fill is the reference theme's
-			// input token, not a hover step.
-			well := ui.Column(c.Key("composer-well")).Padding(12).Gap(8).Radius(12).
-				BorderWidth(1).BorderColor(t.Border).Background(clientui.InputSurface(t))
+			// input token, not a hover step. The reference shell is the
+			// 16-corner, half-pixel-hairline card with a soft shadow in
+			// the light theme (its dark shadow token is empty).
+			well := ui.Column(c.Key("composer-well")).Padding(12).Gap(12).Radius(16).
+				BorderWidth(0.5).BorderColor(t.Border).Background(clientui.InputSurface(t))
+			if len(queueEntries) > 0 {
+				well.Radius(0, 0, 16, 16).BorderWidth(0, 0.5, 0.5, 0.5)
+			}
+			if !t.Dark {
+				well.Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.04)).
+					Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.04))
+			}
 			var editor ui.Element
 			well.Children(func() {
-				if len(co.attachments) > 0 {
-					ui.Row(c).Gap(8).Children(func() {
-						for i, item := range co.attachments {
-							i, item := i, item
-							ui.Row(c.Key("att-"+item.Name)).Gap(4).AlignItems(ui.Center).Padding(2, 8).
-								Background(t.Surface).Radius(6).Children(func() {
-								ui.Icon(c, icons.Paperclip).FontSize(12)
-								ui.Text(c, item.Name).FontSize(12)
-								if ui.Button(c, "").Label(msg(c, "composer.remove", map[string]any{"name": item.Name})).
-									Tooltip(msg(c, "composer.remove", map[string]any{"name": item.Name})).Children(func() {
-									ui.Icon(c, icons.Close).FontSize(12)
-								}).Clicked() {
-									co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
-								}
-							})
-						}
-					})
+				if co.queueEdit.item != "" {
+					co.queueEditBar(c)
 				}
-				editor = ui.TextAreaBase(c.Key("composer-input"), &co.draft).Lines(2, 6).Grow(1).
-					MinHeight(52).
+				if len(co.attachments) > 0 {
+					co.attachmentChips(c)
+				}
+				editor = ui.TextAreaBase(c.Key("composer-input"), &co.draft).Lines(2, 8).Grow(1).
+					MinHeight(40).FontSize(14).
 					Label(msg(c, "composer.inputLabel", nil)).
-					Placeholder(msg(c, "composer.placeholder", nil)).
+					Placeholder(co.placeholder(c)).
 					Bind(&co.input).
-					OnTextKey(co.onTextKey)
+					OnTextKey(co.onTextKey).
+					OnPaste(co.onPaste)
 				ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
 					co.actionRow(c)
 				})
 			})
-			// Focus lives on the editor, so the well carries the state: the
-			// hairline steps from 10% to 15%, while the fill stays put, as
-			// the reference theme's input token does.
-			if editor.Focused() {
+			// Focus lives on the editor, so the well carries the state:
+			// the hairline steps from 10% to 15% — the reference's
+			// border-hover — which is also the hover step, while the
+			// fill stays put, as the reference theme's input tokens do.
+			switch {
+			case editor.Focused():
 				well.BorderColor(clientui.InputBorderFocused(t))
+			case well.Hovered():
+				well.BorderColor(clientui.InputBorderHover(t))
 			}
 		})
 		if co.focusPending {
@@ -321,6 +561,157 @@ func (co *composer) view(c *ui.Context) {
 			co.focusPending = false
 		}
 	})
+}
+
+// attachmentChips is the composer's attachment row: an image as a 48×48
+// thumbnail, anything else as a 48-high file row, each with its own remove
+// button kept visible for touch and keyboard paths.
+func (co *composer) attachmentChips(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Gap(8).Children(func() {
+		for i, item := range co.attachments {
+			i, item := i, item
+			remove := func() {
+				co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
+			}
+			label := msg(c, "composer.remove", map[string]any{"name": item.Name})
+			// The keys carry the row's index: two attachments may share a
+			// name, and a key belongs to one element.
+			key := fmt.Sprintf("att-%d-%s", i, item.Name)
+			if item.Thumb != nil {
+				// An image chip: the thumbnail fills the 48 box, and the
+				// remove rides on its corner — the reference's filled badge.
+				chip := ui.Box(c.Key(key)).Size(48, 48).Radius(8).
+					Background(t.Surface).Border(1, t.Border)
+				chip.Label(label)
+				chip.Children(func() {
+					ui.Image(c, item.Thumb).Size(48, 48)
+					if ui.Button(c.Key("att-remove-"+key), "").Label(label).
+						Absolute().Top(1).Right(1).ZIndex(2).Size(14, 14).
+						Padding(0).Radius(7).Background(t.Accent).Children(func() {
+						ui.Icon(c, icons.Close).FontSize(10).TextColor(t.AccentText)
+					}).Clicked() {
+						remove()
+					}
+				})
+				continue
+			}
+			row := ui.Row(c.Key(key)).Gap(8).AlignItems(ui.Center).
+				MinHeight(48).Padding(4, 12).Background(t.Surface).Radius(8).
+				Border(1, t.Border)
+			row.Label(label)
+			row.Children(func() {
+				ui.Icon(c, icons.Paperclip).FontSize(14).TextColor(t.TextMuted)
+				ui.Text(c, item.Name).FontSize(12).SingleLine()
+				// The same corner badge the image chip and the reference
+				// carry: it sits on the row's top-right corner instead of
+				// floating beside the chip.
+				if ui.Button(c.Key("att-remove-"+key), "").Label(label).
+					Absolute().Top(1).Right(1).ZIndex(2).Size(14, 14).
+					Padding(0).Radius(7).Background(t.Accent).Children(func() {
+					ui.Icon(c, icons.Close).FontSize(10).TextColor(t.AccentText)
+				}).Clicked() {
+					remove()
+				}
+			})
+		}
+	})
+}
+
+// slashPanel is the command panel above the editor: the search hint, the
+// workspace's commands and the agent profiles as scored sections, and the
+// empty and loading states. The keys highlight a row and Enter or Tab takes
+// it; clicking chooses it too.
+func (co *composer) slashPanel(c *ui.Context) {
+	t := c.Theme()
+	menuTheme := clientui.ComposerMenuTheme(t)
+	panel := ui.Column(c.Key("slash-panel")).MaxHeight(slashPanelMaxHeight)
+	clientui.ComposerPanelSurface(t, panel, slashPanelRadius)
+	panel.Padding(4)
+	panel.Children(func() {
+		ui.Row(c.Key("slash-hint")).Padding(4, 8).Children(func() {
+			ui.Text(c, msg(c, "composer.slash.hint", nil)).FontSize(11).TextColor(t.TextMuted)
+		})
+		entries := co.slashEntries()
+		switch {
+		case co.slashLoading() && len(entries) == 0:
+			ui.Row(c.Key("slash-loading")).Padding(4, 8).Children(func() {
+				ui.Text(c, msg(c, "composer.slash.loading", nil)).FontSize(12).TextColor(t.TextMuted)
+			})
+		case len(entries) == 0:
+			ui.Row(c.Key("slash-empty")).Padding(4, 8).Children(func() {
+				ui.Text(c, msg(c, "composer.slash.empty", nil)).FontSize(12).TextColor(t.TextMuted)
+			})
+		default:
+			selection := co.slashSelection(len(entries))
+			section := ""
+			for i, entry := range entries {
+				if heading := slashSection(entry); heading != section {
+					section = heading
+					ui.Row(c.Key("slash-section-"+heading)).Padding(4, 8).Children(func() {
+						ui.Text(c, heading).FontSize(11).FontWeight(600).TextColor(t.TextMuted)
+					})
+				}
+				selected := i == selection
+				key := ""
+				if entry.command != nil {
+					key = "slash-" + entry.command.ID
+				} else {
+					key = "slash-agent-" + entry.agent.ID
+				}
+				row := ui.ButtonBase(c.Key(key)).Padding(4, 8).Gap(8).AlignItems(ui.Center).
+					MinHeight(34).Radius(8).Justify(ui.Start)
+				row.Label(entry.title)
+				switch {
+				case selected:
+					row.Background(menuTheme.Accent)
+				case row.Pressed(), row.Hovered():
+					row.Background(menuTheme.AccentHover)
+				}
+				row.Children(func() {
+					text := menuTheme.Text
+					if selected {
+						text = menuTheme.AccentText
+					}
+					ui.Text(c, entry.title).FontSize(13).TextColor(text).SingleLine()
+					detail := entry.detail
+					if entry.agent != nil && detail != "" {
+						detail = msg(c, detail, nil)
+					}
+					if detail != "" {
+						ui.Text(c, detail).FontSize(11).TextColor(t.TextMuted).
+							SingleLine().Grow(1)
+					}
+				})
+				if row.Clicked() {
+					co.chooseSlash(entry)
+				}
+			}
+		}
+	})
+}
+
+// slashSection is a row's section heading: agent profiles list under their
+// own section, after the commands.
+func slashSection(entry slashEntry) string {
+	if entry.agent != nil {
+		return msgNow("composer.slash.section.agents", nil)
+	}
+	return msgNow("composer.slash.section.commands", nil)
+}
+
+// placeholder is the editor's hint, derived like the reference's: a running
+// execution asks for queued follow-ups, a session with history asks for the
+// next change, and a fresh one introduces the composer.
+func (co *composer) placeholder(c *ui.Context) string {
+	switch {
+	case co.running:
+		return msg(c, "composer.placeholder.queueing", nil)
+	case co.history:
+		return msg(c, "composer.placeholder.followup", nil)
+	default:
+		return msg(c, "composer.placeholder.full", nil)
+	}
 }
 
 // draftProject reads the open draft's project through the actions.
@@ -385,46 +776,61 @@ func (co *composer) projectChipButton(c *ui.Context, t *ui.Theme, projectID, nam
 }
 
 // actionRow is the composer's bottom line: attach and the agent picker on
-// the left; the queue and stop controls while running; the model picker and
-// the one primary action on the right.
+// the left; the context ring, the model picker, and the one primary action
+// on the right. The primary is send while there is something to send — a
+// queue message while an execution runs — and stop while a run holds the
+// empty draft. A narrow row compacts the pickers to their icons, the model
+// chip first, as the reference's toolbar does.
 func (co *composer) actionRow(c *ui.Context) {
+	width, _ := c.Size()
+	// The narrow steps follow the reference's order: the model chip's text
+	// drops first, then the agent chip's. Their labels keep the full value,
+	// and the steps read the width the row lays out with.
+	co.compactModel = width < composerCompactModel
+	co.compactAgent = co.compactModel || width < composerCompactAgent
 	if clientui.QuietIcon(c, "attach", msg(c, "composer.attachLabel", nil),
 		msg(c, "composer.attach", nil), icons.Plus).Clicked() && co.actions.Attach != nil {
 		co.actions.Attach(co.acceptAttachments)
 	}
 	agent := co.agentDisplay()
 	if agent == "" {
-		agent = msg(c, "composer.default", nil)
+		// No live profile and no action to read one from: the picker still
+		// names a profile, the list's first, as the reference's resolver
+		// does — it never shows a "default" placeholder.
+		if agents := co.actions.Agents; agents != nil {
+			if options := agents(); len(options) > 0 {
+				agent = options[0].Title
+			}
+		}
 	}
 	co.pickerChip(c, "agent-picker", icons.Bot, agent,
 		msg(c, "composer.agent", map[string]any{"agent": agent}),
 		false, composerAgentMenuWidth, co.agentMenu, clientui.ComposerAgentMenuOptions)
 	ui.Spacer(c)
-	if co.running && !co.draftEmpty() {
-		// The delivery choice appears only once there is something to
-		// deliver, so the row never shows two equal primaries.
-		if ui.Button(c.Key("queue"), msg(c, "composer.queue", nil)).
-			Disabled(co.sending || !co.canSend()).Clicked() {
-			co.send(clientcore.DeliveryQueue)
-			co.input.Focus()
-		}
-	}
-	if co.running {
-		if clientui.QuietIcon(c, "stop", msg(c, "composer.stop", nil),
-			msg(c, "composer.stopHint", nil), icons.Square).Clicked() && co.actions.Stop != nil {
+	co.contextRing(c)
+	co.modelPickerChip(c)
+	if co.running && co.draftEmpty() {
+		stop := ui.Button(c.Key("primary-stop"), "").Label(msg(c, "composer.stop", nil)).
+			Tooltip(msg(c, "composer.stopHint", nil)).
+			Padding(4).Radius(12).MinHeight(28).MinWidth(28)
+		stop.Children(func() {
+			ui.Icon(c, icons.Square).FontSize(14)
+		})
+		if stop.Clicked() && co.actions.Stop != nil {
 			co.actions.Stop()
 		}
+		return
 	}
-	co.modelPickerChip(c)
 	primary := msg(c, "composer.send", nil)
 	if co.sending {
 		primary = msg(c, "composer.sending", nil)
 	} else if co.running {
-		primary = msg(c, "composer.steer", nil)
+		// The run keeps going: the send becomes a queue message.
+		primary = msg(c, "composer.queueMessage", nil)
 	}
 	send := ui.PrimaryButton(c.Key("primary-send"), "").Label(primary).Tooltip(primary).
 		Padding(4).Radius(12).MinHeight(28).MinWidth(28).
-		Disabled(co.draftEmpty() || co.sending || !co.canSend())
+		Disabled(co.sending || !co.canSend() || (!co.running && co.draftEmpty()))
 	send.Children(func() {
 		if co.sending {
 			ui.Spinner(c)
@@ -440,7 +846,8 @@ func (co *composer) actionRow(c *ui.Context) {
 
 // pickerChip is one picker in the action row: the role's icon, the current
 // value, and the framework's chevron, while the accessible name keeps the
-// full role, so the chip reads "Build" but announces "Agent: Build".
+// full role, so the chip reads "Build" but announces "Agent: Build". An
+// empty value shows the icon alone, the toolbar's narrow step.
 func (co *composer) pickerChip(c *ui.Context, key string, icon *ui.SVG, value, label string, end bool, width float32, build func(m *ui.Menu), options func(*ui.Theme, bool, float32) ui.PopoverMenuButtonOptions) {
 	t := c.Theme()
 	ui.Themed(c, clientui.ComposerMenuTheme(t)).Background(ui.Transparent).Children(func() {
@@ -455,26 +862,169 @@ func (co *composer) pickerChip(c *ui.Context, key string, icon *ui.SVG, value, l
 		}
 		chip.Children(func() {
 			ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted)
-			ui.Text(c, value).FontSize(12)
+			if value != "" {
+				ui.Text(c, value).FontSize(12)
+			}
 			ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
 		})
 		chip.PopoverMenuButton(build, options(t, end, width))
 	})
 }
 
-// onTextKey is the composer's key seam: Enter sends, Shift+Enter is a
-// newline, and Cmd/Ctrl+Enter queues. Enter during an input-method
-// composition is consumed by the input before this runs, so composition
-// never sends (the spike proved it; ui.TextKey carries it).
+// contextRing is the toolbar's context usage: the ring as its icon, and the
+// card's popover on it. Nothing shows while the shell offers no usage — no
+// measured turn and no known window.
+func (co *composer) contextRing(c *ui.Context) {
+	if co.actions.ContextUsage == nil {
+		return
+	}
+	usage := co.actions.ContextUsage()
+	// A session with nothing measured yet has no share to show, as the
+	// reference's renderable rule keeps the ring off until real usage.
+	if usage.Used <= 0 {
+		return
+	}
+	t := c.Theme()
+	menuTheme := clientui.ComposerMenuTheme(t)
+	menu := ui.MenuBase(c.Key("context-ring"), &co.contextOpen)
+	trigger := menu.Trigger
+	trigger.Padding(4).Radius(6).MinHeight(28).MinWidth(28)
+	trigger.Label(msg(c, "composer.context.button",
+		map[string]any{"percent": clientui.ContextPercentLabel(usage.Percent())}))
+	switch {
+	case trigger.Pressed(), trigger.Hovered():
+		trigger.Background(t.SurfacePressed)
+	}
+	// The ring paints in the trigger's centered 14-DIP glyph, the
+	// reference's icon inside its 28-DIP ghost button.
+	trigger.Draw(func(p *ui.Painter, r ui.Rect) {
+		clientui.PaintContextRing(p, clientui.ContextRingGlyphRect(r), t, usage.Percent())
+	})
+	panel := menu.Popup(func(panel ui.Element) {
+		clientui.ComposerPanelSurface(t, panel, slashPanelRadius)
+		panel.Width(clientui.ContextCardPanelWidth)
+		co.contextCard(c, panel, usage, *menuTheme)
+	})
+	panel.AttachTo(trigger, ui.AnchorBottomEnd, ui.AnchorTopEnd).Margin(4, 0, 0, 0)
+}
+
+// contextCard is the context card's content: the title and compact summary,
+// the used share's bar, and the last turn's breakdown with the cache hit
+// rate, as the reference's card reads.
+func (co *composer) contextCard(c *ui.Context, panel ui.Element, usage clientui.ContextUsageInfo, menuTheme ui.Theme) {
+	t := c.Theme()
+	used := usage.Last
+	input, output, reasoning := int64(0), int64(0), int64(0)
+	cacheRate := 0.0
+	if used != nil {
+		input, output, reasoning = used.Input, used.Output, used.Reasoning
+		cacheRate = used.CacheHitRate()
+	}
+	// The header: the title, the hairline, the percent over the summary.
+	ui.Column(c).Padding(12).Gap(8).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, msg(c, "composer.context.title", nil)).FontSize(12).
+				FontWeight(500).TextColor(t.TextMuted).Grow(1)
+			ui.Text(c, clientui.ContextSummaryLabel(usage.Used, usage.Limit)).
+				FontSize(12).FontWeight(500).TextColor(t.TextMuted)
+		})
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, clientui.ContextPercentLabel(usage.Percent())).
+				FontSize(15).FontWeight(500).Grow(1)
+			if used != nil {
+				ui.Text(c, msg(c, "composer.context.lastTurn", nil)).FontSize(11).
+					TextColor(t.TextMuted)
+			}
+		})
+		bar := ui.Box(c.Key("context-bar")).Height(8).Radius(4).Grow(1).
+			Background(t.Text.Alpha(0.08))
+		bar.Draw(func(p *ui.Painter, r ui.Rect) {
+			clientui.PaintContextBar(p, r, t, usage, input, output)
+		})
+	})
+	ui.Box(c).Height(1).FillWidth().Background(t.Border)
+	// The last turn's breakdown, and the cache hit rate once it earns its
+	// row.
+	if used == nil {
+		return
+	}
+	ui.Column(c).Padding(12).Gap(4).Children(func() {
+		co.contextRow(c, menuTheme, msg(c, "composer.context.input", nil), input, usage.Used)
+		co.contextRow(c, menuTheme, msg(c, "composer.context.output", nil), output, usage.Used)
+		if reasoning > 0 {
+			co.contextRow(c, menuTheme, msg(c, "composer.context.reasoning", nil), reasoning, usage.Used)
+		}
+		if rate := clientui.ContextCacheHitRateLabel(cacheRate); rate != "" {
+			ui.Row(c.Key("context-cache")).Gap(8).AlignItems(ui.Center).Padding(4, 0).Children(func() {
+				ui.Text(c, msg(c, "composer.context.cacheHitRate", nil)).FontSize(12).
+					TextColor(t.TextMuted).Grow(1)
+				ui.Text(c, rate).FontSize(12).FontWeight(500)
+			})
+		}
+	})
+}
+
+// contextRow is one breakdown line: the label, and the token count with its
+// share of the context, the reference's read.
+func (co *composer) contextRow(c *ui.Context, menuTheme ui.Theme, label string, tokens, used int64) {
+	t := c.Theme()
+	ui.Row(c.Key("context-row-" + label)).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Box(c).Size(8, 8).Radius(2).Border(1, t.Border).Background(t.Text.Alpha(0.30))
+		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).Grow(1)
+		share := ""
+		if used > 0 {
+			share = clientui.ContextPercentLabel(float64(tokens) / float64(used))
+		}
+		ui.Text(c, share).FontSize(12).SingleLine().MinWidth(48).TextAlign(ui.End)
+		ui.Text(c, clientui.FormatCompactTokens(tokens)).FontSize(12).SingleLine().
+			MinWidth(56).TextAlign(ui.End)
+	})
+}
+
+// onTextKey is the composer's key seam: the command panel takes Esc, the
+// arrows, Tab, and Enter first; then the delivery keys — Enter sends,
+// Shift+Enter is a newline, and Cmd/Ctrl+Enter is the reverse delivery —
+// and an empty draft walks the workspace's prompt history. Enter during an
+// input-method composition is consumed by the input before this runs, so
+// composition never sends (the spike proved it; ui.TextKey carries it).
 func (co *composer) onTextKey(k ui.TextKey) bool {
 	switch {
+	case k.Key == ui.KeyEscape:
+		if co.slashActive() {
+			// The draft keeps its command word; only the panel closes.
+			co.slashDismissed = true
+			return true
+		}
+		return false
+	case k.Key == ui.KeyUp && k.Mods == 0:
+		if co.slashActive() {
+			return co.slashMove(-1)
+		}
+		return co.recallHistory(k, -1)
+	case k.Key == ui.KeyDown && k.Mods == 0:
+		if co.slashActive() {
+			return co.slashMove(1)
+		}
+		return co.recallHistory(k, 1)
+	case k.Key == ui.KeyTab && k.Mods == 0:
+		if entries := co.slashEntries(); len(entries) > 0 {
+			co.chooseSlash(entries[co.slashSelection(len(entries))])
+			return true
+		}
+		return false
 	case k.Key == ui.KeyEnter && k.Mods == 0:
+		// A candidate takes Enter; with none — the empty or loading panel,
+		// or the panel closed — the draft goes out as it stands.
+		if entries := co.slashEntries(); co.slashActive() && len(entries) > 0 {
+			co.chooseSlash(entries[co.slashSelection(len(entries))])
+			return true
+		}
 		if co.send(co.enterDelivery()) {
 			k.SetText("")
 		}
 		return true
 	case k.Key == ui.KeyEnter && k.Mods&(ui.Cmd|ui.Ctrl) != 0:
-		if co.send(clientcore.DeliveryQueue) {
+		if co.send(co.modifiedDelivery()) {
 			k.SetText("")
 		}
 		return true
@@ -482,13 +1032,82 @@ func (co *composer) onTextKey(k ui.TextKey) bool {
 	return false
 }
 
-// enterDelivery is what plain Enter sends: steer while an execution runs,
-// queue otherwise.
+// enterDelivery is what plain Enter sends: a queue item, which an idle
+// session sends at once and a running execution admits after the current
+// prompt — the reference routes Enter to the queue while it runs.
 func (co *composer) enterDelivery() clientcore.InboxDelivery {
+	return clientcore.DeliveryQueue
+}
+
+// modifiedDelivery is what Cmd/Ctrl+Enter sends: the reverse delivery,
+// steering the run while one executes, a plain send otherwise.
+func (co *composer) modifiedDelivery() clientcore.InboxDelivery {
 	if co.running {
 		return clientcore.DeliverySteer
 	}
 	return clientcore.DeliveryQueue
+}
+
+// recallHistory walks the workspace's recorded prompts: Up pulls an older
+// one into an empty draft, Down returns toward it, and Down past the newest
+// gives the draft back. The walk ends the moment the draft changes any
+// other way; Up at the oldest stays put, so the caret never jumps.
+func (co *composer) recallHistory(k ui.TextKey, step int) bool {
+	if k.Text() != "" && co.histIndex < 0 {
+		return false // a non-empty draft moves its caret
+	}
+	entries := co.historyEntries()
+	if len(entries) == 0 {
+		return false
+	}
+	if co.histIndex < 0 {
+		if step > 0 {
+			return false // nothing to return to yet
+		}
+		co.histIndex = len(entries) - 1
+	} else {
+		next := co.histIndex + step
+		switch {
+		case next < 0:
+			return true
+		case next >= len(entries):
+			co.histIndex, co.histSeen = -1, ""
+			k.SetText("")
+			return true
+		default:
+			co.histIndex = next
+		}
+	}
+	entry := entries[co.histIndex]
+	co.histSeen = entry
+	k.SetText(entry)
+	return true
+}
+
+// historyEntries is the workspace's recorded prompts, oldest first.
+func (co *composer) historyEntries() []string {
+	if co.actions.History == nil {
+		return nil
+	}
+	return co.actions.History()
+}
+
+// openModelPicker opens the model popover: Cmd/Ctrl+M's work.
+func (co *composer) openModelPicker() {
+	co.modelOpen = true
+}
+
+// cycleEffort applies the current model's next reasoning level, wrapping
+// through its default: Cmd/Ctrl+T's work. A model without levels stays.
+func (co *composer) cycleEffort() {
+	next := clientui.NextEffortLevel(co.modelOptions(), co.currentModel())
+	if next == "" {
+		return
+	}
+	co.model = next
+	if co.actions.ApplyModel != nil {
+		co.actions.ApplyModel(next)
+	}
 }
 
 // agentDisplay is the agent picker's label: the open session's running
@@ -537,11 +1156,22 @@ func (co *composer) modelOptions() []clientui.ModelOption {
 }
 
 // modelPickerChip is the model picker: the chip names the current model and
-// its reasoning level, and its popover searches the catalog and adjusts the
+// its reasoning level — the level with the reference's vertical effort
+// meter beside it — and its popover searches the catalog and adjusts the
 // selected model's effort in place. A choice stays on the session, so the
-// popover stays open for the slider.
+// popover stays open for the slider. A narrow row drops the texts for the
+// icon alone.
 func (co *composer) modelPickerChip(c *ui.Context) {
 	t := c.Theme()
+	// Each open starts on the selection's provider, as the reference's menu
+	// opens on the selected group; the user's browse lasts the open.
+	if co.modelOpen && !co.modelOpenSeen {
+		co.modelOpenSeen = true
+		co.modelPicker.SeedProvider(clientui.ProviderIDOf(co.modelOptions(), co.currentModel()))
+	}
+	if !co.modelOpen {
+		co.modelOpenSeen = false
+	}
 	menuTheme := clientui.ComposerMenuTheme(t)
 	menu := ui.MenuBase(c.Key("model-picker"), &co.modelOpen)
 	chip := menu.Trigger
@@ -562,6 +1192,11 @@ func (co *composer) modelPickerChip(c *ui.Context) {
 	}
 	chip.Children(func() {
 		ui.Icon(c, icons.CPU).FontSize(14).TextColor(t.TextMuted)
+		if co.compactModel {
+			// The narrow step: the icon and the chevron alone.
+			ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
+			return
+		}
 		text := t.Text
 		if title == "" {
 			text = t.TextMuted
@@ -576,8 +1211,9 @@ func (co *composer) modelPickerChip(c *ui.Context) {
 		clientui.ModelPickerPanel(menuTheme, panel, clientui.ModelPickerWidth)
 		panel.Label(msg(c, "composer.model.panel", nil))
 		clientui.ModelPickerBody(c, &co.modelPicker, clientui.ModelPickerOptions{
-			Models:  co.modelOptions,
-			Current: co.currentModel,
+			Models:        co.modelOptions,
+			Current:       co.currentModel,
+			ProviderTitle: co.actions.ProviderTitle,
 			Apply: func(reference string) {
 				co.model = reference
 				if co.actions.ApplyModel != nil {
@@ -599,13 +1235,65 @@ func (co *composer) modelPickerChip(c *ui.Context) {
 				clientui.ModelRow(c, item, model.Title, selected, text, clientui.ModelPickerRowHeight)
 				return item.Clicked()
 			},
-			// The fix for a picker with nothing usable lives in the provider
-			// settings, so the shortcut closes the popover and opens them.
-			OpenProviders: func() {
-				co.modelOpen = false
-				if co.actions.OpenProviders != nil {
-					co.actions.OpenProviders()
+			// The provider row is the panel's first row: a submenu item the
+			// pointer's hover or a click opens, whose flyout lists the
+			// catalog's providers and checks the browsed one, as the
+			// reference's panel does.
+			ProviderRow: func(viewed string, providers []clientui.ProviderGroup, pick func(id string)) {
+				title := viewed
+				if co.actions.ProviderTitle != nil {
+					title = co.actions.ProviderTitle(viewed)
 				}
+				// The reference's trigger row: min-h 32, 8px side padding, the
+				// provider name at the base text size, and a 16px chevron at
+				// the row's end in the subtle step, hovered or open on the
+				// menu-hover layer — a navigation surface, not the selected
+				// model's accent.
+				row := menu.SubmenuItem()
+				row.Padding(clientui.Space0, clientui.Space8).Radius(6).AlignItems(ui.Center).
+					MinHeight(clientui.ModelPickerRowHeight).FillWidth()
+				row.Label(msg(c, "composer.model.provider", map[string]any{"provider": title}))
+				if row.Highlighted() {
+					row.Background(t.SurfaceHover)
+				}
+				row.Children(func() {
+					ui.Text(c, title).FontSize(14).TextColor(menuTheme.Text)
+					ui.Spacer(c)
+					ui.Icon(c, icons.ChevronRight).FontSize(16).TextColor(t.TextMuted)
+				})
+				menu.Submenu(row, func(flyout ui.Element) {
+					clientui.ModelPickerPanel(menuTheme, flyout, 0)
+					// The flyout's top rides the parent panel's top edge (the
+					// reference's align offset), a row's padding below the
+					// trigger row's own top.
+					// The reference's standoff: the flyout's right edge 9px
+					// off the trigger row's left, 4px outside the panel edge.
+					flyout.Margin(-clientui.Space4-1, -clientui.Space8-1, 0, 0)
+					for _, provider := range providers {
+						provider := provider
+						// The reference's option row: min-h 32, the name at the
+						// base text size, 8px left and a 32px right zone the
+						// check rides at 8px from the edge in the subtle step,
+						// hovered on the menu-hover layer.
+						item := menu.Item().KeepOpen()
+						item.MinHeight(clientui.ModelPickerRowHeight).FillWidth().Radius(6).
+							AlignItems(ui.Center).
+							Padding(clientui.Space0, clientui.Space8+clientui.Space24, clientui.Space0, clientui.Space8)
+						if item.Highlighted() {
+							item.Background(t.SurfaceHover)
+						}
+						item.Children(func() {
+							ui.Text(c, provider.Title).FontSize(14).TextColor(menuTheme.Text)
+							if provider.ID == viewed {
+								ui.Icon(c, icons.Check).FontSize(16).TextColor(t.TextMuted).
+									Absolute().Top(8).Right(8)
+							}
+						})
+						if item.Clicked() {
+							pick(provider.ID)
+						}
+					}
+				})
 			},
 		})
 	})

@@ -59,6 +59,8 @@ var (
 	EyeOff = mustIcon("eye-off.svg")
 	// ChevronRight is a collapsed section.
 	ChevronRight = mustIcon("chevron-right.svg")
+	// ChevronLeft is the way back to a list.
+	ChevronLeft = mustIcon("chevron-left.svg")
 	// ChevronDown is an expanded section.
 	ChevronDown = mustIcon("chevron-down.svg")
 	// Close is a dismiss action.
@@ -107,6 +109,8 @@ var (
 	PauseCircle = mustIcon("pause-circle.svg")
 	// Pencil is the edit action.
 	Pencil = mustIcon("pencil.svg")
+	// GripVertical is the queue row's drag handle.
+	GripVertical = mustIcon("grip-vertical.svg")
 	// Trash is the remove action.
 	Trash = mustIcon("trash-2.svg")
 	// Layers marks reasoning levels.

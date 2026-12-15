@@ -19,6 +19,12 @@ var conversationProjections = map[eventKey]projection{
 	{protocol.EventInboxDelivered, protocol.EventVersion1}:       {apply: projectInboxDelivered},
 	{protocol.EventInboxConsumed, protocol.EventVersion1}:        {apply: projectInboxConsumed},
 	{protocol.EventInboxReset, protocol.EventVersion1}:           {apply: projectInboxReset},
+	{protocol.EventInboxRemoved, protocol.EventVersion1}:         {apply: projectInboxRemoved},
+	{protocol.EventInboxEdited, protocol.EventVersion1}:          {apply: projectInboxEdited},
+	{protocol.EventInboxPromoted, protocol.EventVersion1}:        {apply: projectInboxPromoted},
+	{protocol.EventInboxReordered, protocol.EventVersion1}:       {apply: projectInboxReordered},
+	{protocol.EventInboxPaused, protocol.EventVersion1}:          {apply: projectInboxPaused},
+	{protocol.EventInboxResumed, protocol.EventVersion1}:         {apply: projectInboxResumed},
 	{protocol.EventExecutionStarted, protocol.EventVersion1}:     {apply: projectExecutionStarted},
 	{protocol.EventExecutionSucceeded, protocol.EventVersion1}:   {apply: projectExecutionTerminal},
 	{protocol.EventExecutionFailed, protocol.EventVersion1}:      {apply: projectExecutionTerminal},
@@ -184,6 +190,143 @@ func projectInboxReset(ctx context.Context, tx *sql.Tx, e *Event) error {
 		return err
 	}
 	return requireRow(result, reset.ItemID)
+}
+
+// projectInboxRemoved withdraws a pending prompt: the inbox row, its message,
+// and the message's attachment references all leave the projection. The log
+// keeps the admission and the removal, so a rebuild converges on the same
+// empty result.
+func projectInboxRemoved(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	removed := data.(*protocol.InboxRemovedData)
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM attachment_refs WHERE ref_type = ? AND ref_id = ?`,
+		AttachmentRefMessage, removed.MessageID); err != nil {
+		return err
+	}
+	// The inbox row goes first: its message_id references the message, whose
+	// delete would cascade it away and make this delete find nothing.
+	result, err := tx.ExecContext(ctx,
+		`DELETE FROM inbox_items WHERE id = ? AND session_id = ?`,
+		removed.ItemID, e.SessionID)
+	if err != nil {
+		return err
+	}
+	if err := requireRow(result, removed.ItemID); err != nil {
+		return err
+	}
+	result, err = tx.ExecContext(ctx,
+		`DELETE FROM messages WHERE id = ? AND session_id = ?`,
+		removed.MessageID, e.SessionID)
+	if err != nil {
+		return err
+	}
+	return requireRow(result, removed.MessageID)
+}
+
+// projectInboxEdited replaces a pending item's message text and attachments
+// in place. The attachment references are rebuilt so a later read sees the
+// edit's part order; an edit without attachments removes them.
+func projectInboxEdited(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	edited := data.(*protocol.InboxEditedData)
+	result, err := tx.ExecContext(ctx,
+		`UPDATE messages SET text = ?, updated_ms = ? WHERE id = ? AND session_id = ?`,
+		edited.Text, e.CreatedMs, edited.MessageID, e.SessionID)
+	if err != nil {
+		return err
+	}
+	if err := requireRow(result, edited.MessageID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM attachment_refs WHERE ref_type = ? AND ref_id = ?`,
+		AttachmentRefMessage, edited.MessageID); err != nil {
+		return err
+	}
+	for i, attachment := range edited.Attachments {
+		if err := insertAttachmentRef(ctx, tx, attachment.AttachmentID, AttachmentRefMessage,
+			edited.MessageID, i, e.CreatedMs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// projectInboxPromoted puts the item at the head of the queue: one step
+// before the smallest order any pending item of the session holds.
+func projectInboxPromoted(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	promoted := data.(*protocol.InboxPromotedData)
+	result, err := tx.ExecContext(ctx, `
+		UPDATE inbox_items SET ord = (
+			SELECT COALESCE(MIN(ord), 0) - 1 FROM inbox_items
+			WHERE session_id = ? AND state = 'pending')
+		WHERE id = ? AND session_id = ? AND state = 'pending'`,
+		e.SessionID, promoted.ItemID, e.SessionID)
+	if err != nil {
+		return err
+	}
+	return requireRow(result, promoted.ItemID)
+}
+
+// projectInboxReordered assigns the listed pending items their positions.
+// Unnamed items keep their rows' orders, which puts them after the named ones
+// unless they were already ahead.
+func projectInboxReordered(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	reordered := data.(*protocol.InboxReorderedData)
+	for i, itemID := range reordered.Items {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE inbox_items SET ord = ? WHERE id = ? AND session_id = ?`,
+			i, itemID, e.SessionID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// projectInboxPaused holds the session's queue until it resumes.
+func projectInboxPaused(ctx context.Context, tx *sql.Tx, e *Event) error {
+	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
+	if err != nil {
+		return err
+	}
+	paused := data.(*protocol.InboxPausedData)
+	result, err := tx.ExecContext(ctx,
+		`UPDATE sessions SET inbox_paused = 1, inbox_pause_reason = ? WHERE id = ?`,
+		string(paused.Reason), e.SessionID)
+	if err != nil {
+		return err
+	}
+	return requireRow(result, e.SessionID)
+}
+
+// projectInboxResumed releases the session's queue pause. The payload carries
+// no fields; the decode still verifies the event is a known shape.
+func projectInboxResumed(ctx context.Context, tx *sql.Tx, e *Event) error {
+	if _, err := protocol.DecodeEventData(e.Type, e.Version, e.Data); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx,
+		`UPDATE sessions SET inbox_paused = 0, inbox_pause_reason = '' WHERE id = ?`,
+		e.SessionID)
+	if err != nil {
+		return err
+	}
+	return requireRow(result, e.SessionID)
 }
 
 func projectExecutionStarted(ctx context.Context, tx *sql.Tx, e *Event) error {
