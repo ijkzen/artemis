@@ -200,7 +200,9 @@ func TestComposerPasteSeam(t *testing.T) {
 // file row's remove beside the chip as a sibling and passed every snapshot
 // glance; measuring the rendered rects pins the reference numbers instead.
 // (Reference: ConversationComposer.tsx's attachment remove — right-0.5
-// top-0.5 size-3.5 rounded-full bg-primary.)
+// top-0.5 size-3.5 rounded-full bg-primary.) The chips an attachment viewer
+// covers are buttons whose accessible name is their open action; the badge
+// keeps the remove label for itself.
 func TestAttachmentRemoveBadgeSitsOnTheChipsCorner(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.d.cfg.PickFiles = func() ([]AttachedFile, error) {
@@ -218,30 +220,31 @@ func TestAttachmentRemoveBadgeSitsOnTheChipsCorner(t *testing.T) {
 	}
 	tt.Frame()
 
-	for _, name := range []string{"Remove notes.md", "Remove shot.png"} {
-		badge, ok := tt.AccessByRole(ui.RoleButton, name)
+	for _, chip := range []struct{ badge, open string }{
+		{"Remove notes.md", "Open text preview"},
+		{"Remove shot.png", "Open image preview"},
+	} {
+		badge, ok := tt.AccessByRole(ui.RoleButton, chip.badge)
 		if !ok {
-			t.Fatalf("the %s badge is missing: %q", name, tt.Texts())
+			t.Fatalf("the %s badge is missing: %q", chip.badge, tt.Texts())
 		}
 		if badge.Bounds.W != 14 || badge.Bounds.H != 14 {
-			t.Errorf("%s badge = %v, want the reference's 14×14 circle", name, badge.Bounds)
+			t.Errorf("%s badge = %v, want the reference's 14×14 circle", chip.badge, badge.Bounds)
 		}
-		// The chip reads before its badge (the group first, its children
-		// after), so the plain-name access is the chip's box.
-		chip, ok := tt.Access(name)
-		if !ok || chip.Role == ui.RoleButton {
-			t.Fatalf("the %s chip is missing: %v/%q", name, ok, tt.Texts())
+		box, ok := tt.AccessByRole(ui.RoleButton, chip.open)
+		if !ok {
+			t.Fatalf("the %s chip is missing: %q", chip.open, tt.Texts())
 		}
 		// The badge rides the chip's top-right corner, 2 DIP inside the
 		// chip's outer edge — the reference's right-0.5 top-0.5, read
 		// against my chips' 1-DIP hairline (inset 1 inside the border). A
 		// floating sibling fails the right-edge inset; an in-row centered
 		// badge fails the top inset.
-		if gap := chip.Bounds.X + chip.Bounds.W - (badge.Bounds.X + badge.Bounds.W); gap != 2 {
-			t.Errorf("%s badge right inset = %v, want 2 from the chip's outer edge", name, gap)
+		if gap := box.Bounds.X + box.Bounds.W - (badge.Bounds.X + badge.Bounds.W); gap != 2 {
+			t.Errorf("%s badge right inset = %v, want 2 from the chip's outer edge", chip.badge, gap)
 		}
-		if gap := badge.Bounds.Y - chip.Bounds.Y; gap != 2 {
-			t.Errorf("%s badge top inset = %v, want 2 from the chip's outer edge", name, gap)
+		if gap := badge.Bounds.Y - box.Bounds.Y; gap != 2 {
+			t.Errorf("%s badge top inset = %v, want 2 from the chip's outer edge", chip.badge, gap)
 		}
 	}
 }

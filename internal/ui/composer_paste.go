@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
 
 // The composer's paste and drop pipeline: whatever the clipboard, a dropped
@@ -130,7 +131,11 @@ func (d *Desktop) attachPaths(paths []string, deliver func([]AttachedFile)) {
 					continue
 				}
 				data, ok := readThumbBytes(path)
-				files = append(files, AttachedFile{Name: filepath.Base(path), Path: path})
+				name := filepath.Base(path)
+				files = append(files, AttachedFile{
+					Name: name, Path: path,
+					Mime: clientui.InferAttachmentMime(name),
+				})
 				if ok {
 					thumbData = append(thumbData, data)
 				} else {
@@ -163,6 +168,7 @@ func (d *Desktop) attachPastedText(text string) {
 	d.attachPaths([]string{path}, func(files []AttachedFile) {
 		for i := range files {
 			files[i].Name = pastedTextName
+			files[i].Mime = clientui.InferAttachmentMime(pastedTextName)
 		}
 		d.composerAttachments()(files)
 	})
@@ -178,6 +184,7 @@ func (d *Desktop) attachPastedImage(data []byte) {
 	d.attachPaths([]string{path}, func(files []AttachedFile) {
 		for i := range files {
 			files[i].Name = "Pasted image.png"
+			files[i].Mime = clientui.InferAttachmentMime("Pasted image.png")
 		}
 		d.composerAttachments()(files)
 	})
@@ -208,6 +215,7 @@ func (d *Desktop) uploadChosen(server *clientcore.ServerCore, session clientcore
 		files = append(files, AttachedFile{
 			Name: attachment.Filename,
 			Ref:  clientcore.AttachmentRef{AttachmentID: attachment.ID},
+			Mime: attachment.Mime,
 		})
 		if ok {
 			thumbData = append(thumbData, data)

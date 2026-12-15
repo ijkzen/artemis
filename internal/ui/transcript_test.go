@@ -16,7 +16,7 @@ import (
 // newTranscriptTest builds a tester around the transcript component's view.
 func newTranscriptTest(t *testing.T, tr *transcript) *ui.Tester {
 	t.Helper()
-	return ui.NewTester(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560)
+	return ui.NewTester(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560)
 }
 
 // turnEntry builds a finished turn with a prompt and a reply.
@@ -262,7 +262,7 @@ func TestTranscriptHistoryRowsRender(t *testing.T) {
 	tr.setMore(false)
 	// Reduce Motion keeps the disclosure's open animation out of the
 	// frame's determinism.
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tt.Frame()
 
@@ -338,7 +338,7 @@ func TestTranscriptGroupsConsecutiveWork(t *testing.T) {
 		}},
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tt.Frame()
 	if err := tt.Click("Worked"); err != nil {
@@ -370,7 +370,7 @@ func TestTranscriptHistoryFoldsWhenTheTurnFinishes(t *testing.T) {
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
 	tr.syncHistoryFolding(tr.entries)
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tt.Frame()
 	if !tt.HasText("Ran sleep 1") {
@@ -406,7 +406,7 @@ func TestTranscriptJumpControlIsOpaque(t *testing.T) {
 	tr.SetEntries(entries)
 	tt := ui.NewTesterWith(func(c *ui.Context) {
 		c.SetTheme(clientui.LightTheme())
-		tr.view(c, 760, nil)
+		tr.view(c, 760, nil, nil)
 	}, 760, 560, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tt.Frame()
 	tr.list.ScrollTo(0, ui.Start)
@@ -440,7 +440,7 @@ func TestTranscriptHistoryHeaderToWorkGap(t *testing.T) {
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
 	tr.setMore(false)
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tt.Frame()
 	if err := tt.Click("Worked for 2s"); err != nil {
@@ -509,7 +509,7 @@ func TestTranscriptNavigatorJumpsToTurn(t *testing.T) {
 		entries = append(entries, turnEntry(fmt.Sprint("m", i), fmt.Sprint("prompt ", i), fmt.Sprint("reply ", i)))
 	}
 	tr.SetEntries(entries)
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 1000, nil) }, 1000, 420,
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 1000, nil, nil) }, 1000, 420,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tt.Frame()
 	if err := tt.Click("Jump to query 1"); err != nil {
@@ -546,7 +546,7 @@ func TestTranscriptFinishedThoughtNamesItsDuration(t *testing.T) {
 		{ID: "m1:rsn:0", Kind: clientui.TranscriptReasoning, Text: "the second thought is still arriving", Streaming: true},
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tt.Frame()
 
@@ -591,7 +591,7 @@ func TestTranscriptStreamingThoughtRollsToItsNewestLine(t *testing.T) {
 		{ID: "m0:rsn:0", Kind: clientui.TranscriptReasoning, Text: text, Streaming: true},
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tt.Frame()
 
@@ -633,7 +633,7 @@ func TestTranscriptStreamingThoughtBodyFollowsItsEnd(t *testing.T) {
 		{ID: "m0:rsn:0", Kind: clientui.TranscriptReasoning, Text: strings.Join(lines, "\n"), Streaming: true},
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tt.Frame()
 	if err := tt.Click("Thinking"); err != nil {
@@ -728,7 +728,7 @@ func TestTranscriptPromptCollapsesByRenderedHeight(t *testing.T) {
 	tr := newTranscript()
 	entry := turnEntry("m0", strings.Repeat("short ", 62), "")
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	for range 4 {
 		tt.Frame()
@@ -775,7 +775,7 @@ func TestTranscriptReplyCopiesTheWholeTurn(t *testing.T) {
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
 	copied := ""
 	tt := ui.NewTesterWith(func(c *ui.Context) {
-		tr.view(c, 760, func(_ *ui.Context, _, text string) { copied = text })
+		tr.view(c, 760, func(_ *ui.Context, _, text string) { copied = text }, nil)
 	}, 760, 560, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tt.Frame()
 	if rect, ok := tt.Find("the final answer"); ok {
@@ -805,7 +805,7 @@ func TestTranscriptRunningGroupShowsActiveTool(t *testing.T) {
 		}},
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tt.Frame()
 	if !tt.HasText("Running") || !tt.HasText("go test ./internal/clientkit") {
@@ -851,7 +851,7 @@ func TestTranscriptCollapsedChangeGroupNamesTheFile(t *testing.T) {
 		}},
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tt.Frame()
 	if err := tt.Click("Worked"); err != nil {
@@ -880,7 +880,7 @@ func TestTranscriptWorkingRowStaysOnOneLine(t *testing.T) {
 				}},
 			}
 			tr.SetEntries([]clientui.TranscriptEntry{entry})
-			tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, float32(width), nil) }, width, 560, ui.TesterOptions{})
+			tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, float32(width), nil, nil) }, width, 560, ui.TesterOptions{})
 			var baseline ui.Rect
 			for frame := 0; frame < 80; frame++ {
 				entry.Turn.DurationMS = 4200 + int64(frame)*50
@@ -913,7 +913,7 @@ func TestTranscriptWorkingRowDoesNotMoveWhenStepTextCompletes(t *testing.T) {
 		ID: "a0", Kind: clientui.TranscriptAssistant, Text: "I found the cause.", Streaming: true,
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560,
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	copyButtons := func() int {
 		count := 0
@@ -958,7 +958,7 @@ func TestTranscriptWorkingRowIgnoresEmptyStreamingText(t *testing.T) {
 	}
 	entry.Turn.Text = &clientui.TranscriptRow{ID: "empty", Kind: clientui.TranscriptAssistant, Streaming: true}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560, ui.TesterOptions{})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560, ui.TesterOptions{})
 	tt.Frame()
 	before, ok := tt.AccessByRole(ui.RoleStatus, "Working…")
 	if !ok {
@@ -1010,7 +1010,7 @@ func TestTranscriptWorkingRowStaysWhenReasoningBecomesATool(t *testing.T) {
 	  "execution": {"id":"exec1","status":"running","started":946684800000}
 	}`)
 	tr := newTranscript()
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560, ui.TesterOptions{})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560, ui.TesterOptions{})
 	tr.SetEntries(clientui.BuildTranscript(&reasoning))
 	tt.Frame()
 	before, ok := tt.AccessByRole(ui.RoleStatus, "Working…")

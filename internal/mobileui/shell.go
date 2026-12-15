@@ -117,6 +117,17 @@ type Mobile struct {
 	drafts     map[string]*mobileDraft
 	titleHints map[string]string
 
+	// The attachment viewers' state: the open lightbox and the text
+	// preview dialog. UI-thread state; the fetches report back onMain.
+	attViewerGen     int
+	attLightboxOpen  bool
+	attLightboxIndex int
+	attItems         []clientui.LightboxItem
+	attRefs          []attachmentRef
+	attLightbox      clientui.LightboxState
+	attTextOpen      bool
+	attText          *textAttachment
+
 	workspaceMode        string
 	workspaceTarget      clientcore.ID
 	workspaceRootDraft   string

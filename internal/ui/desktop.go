@@ -179,6 +179,17 @@ type Desktop struct {
 	panelWorkspace string
 	revertBusy     bool
 
+	// The attachment viewers' state: the open lightbox's gallery and zoom
+	// (UI-thread state, all mutations on the UI thread via onMain), and
+	// the attachment preview tabs' fetch state under the pane's memory.
+	attViewerGen     int
+	attLightboxOpen  bool
+	attLightboxIndex int
+	attItems         []clientui.LightboxItem
+	attRefs          []attachmentRef
+	attLightbox      clientui.LightboxState
+	paneAtt          map[string]*paneAttachment
+
 	// The review tab's fetch state, one per session, under mu: the fetch
 	// goroutine reports back through onMain, and the busy mark keeps a
 	// re-entry from starting a second fetch per session.
@@ -1058,6 +1069,7 @@ func (d *Desktop) composerActions() ComposerActions {
 		History:         d.composerHistory,
 		CommandsLoading: d.commandsLoading,
 		Paste:           d.pasteInto,
+		OpenAttachment:  d.openComposerAttachment,
 		ContextUsage:    d.contextUsage,
 		ProviderTitle:   d.providerTitle,
 		Project:         d.composerProject,

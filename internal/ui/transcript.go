@@ -182,7 +182,7 @@ func containsEntry(ids []string, id string) (int, bool) {
 // view builds the transcript into c at the content column's measured width.
 // The wide layout caps the reading column at the reference's 1152 and adds
 // the query map once the column can hold it.
-func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, string, string)) {
+func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, string, string), openAttachment func(string, clientui.TranscriptAttachment)) {
 	wide := width >= clientui.TranscriptWideMin
 	inset := clientui.TranscriptInset
 	if wide {
@@ -190,7 +190,7 @@ func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, 
 	}
 	turns := transcriptTurns(tr.entries)
 	rail := wide && len(turns) >= 2
-	opts := tr.options(c, copy)
+	opts := tr.options(c, copy, openAttachment)
 	ui.Column(c).Grow(1).Fill().Children(func() {
 		if tr.more && tr.earlier != nil {
 			ui.Row(c).Justify(ui.Center).Padding(clientui.Space4, clientui.Space8).Children(func() {
@@ -261,7 +261,7 @@ func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, 
 }
 
 // options is the shared transcript's per-frame state.
-func (tr *transcript) options(c *ui.Context, copy func(*ui.Context, string, string)) clientui.TranscriptOptions {
+func (tr *transcript) options(c *ui.Context, copy func(*ui.Context, string, string), openAttachment func(string, clientui.TranscriptAttachment)) clientui.TranscriptOptions {
 	md := clientui.TranscriptMarkdown(c)
 	return clientui.TranscriptOptions{
 		Density:  clientui.DensityCompact,
@@ -279,6 +279,7 @@ func (tr *transcript) options(c *ui.Context, copy func(*ui.Context, string, stri
 				c.WriteClipboard(text)
 			}
 		},
+		OnOpenAttachment: openAttachment,
 	}
 }
 

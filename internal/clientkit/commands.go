@@ -180,6 +180,46 @@ func (c *Connection) UploadAttachment(ctx context.Context, session protocol.ID, 
 	return &out, nil
 }
 
+// AttachmentContent is one stored attachment's bytes as the server holds
+// them. Mime is the server's classified type, the same header the chips'
+// viewers decode by; the caller already knows the filename it asked for.
+type AttachmentContent struct {
+	Mime string
+	Data []byte
+}
+
+// GetAttachment downloads one stored attachment's bytes, as the composer's
+// attachment viewers and the transcript's do. The server answers with the
+// raw bytes and no JSON envelope; a body past the upload bound is refused
+// before it is buffered whole.
+func (c *Connection) GetAttachment(ctx context.Context, id string) (*AttachmentContent, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet,
+		c.base+"/api/v1/attachments/"+url.PathEscape(id), nil)
+	if err != nil {
+		return nil, fmt.Errorf("clientkit: build attachment download: %w", err)
+	}
+	req.Header.Set("Accept", "*/*")
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("clientkit: download attachment: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, APIErrorFromResponse(resp)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAttachmentBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("clientkit: read attachment: %w", err)
+	}
+	if len(data) > maxAttachmentBytes {
+		return nil, fmt.Errorf("clientkit: attachment exceeds %d bytes", maxAttachmentBytes)
+	}
+	return &AttachmentContent{Mime: resp.Header.Get("Content-Type"), Data: data}, nil
+}
+
 // escapeQuotes makes a filename safe inside a quoted Content-Disposition
 // parameter: quotes are escaped, and a CR or LF is replaced with a space —
 // a raw line break would end the part header early, inject header lines,

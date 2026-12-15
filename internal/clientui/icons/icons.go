@@ -123,6 +123,12 @@ var (
 	Sparkles = mustIcon("sparkles.svg")
 	// RefreshCw refetches a data view.
 	RefreshCw = mustIcon("refresh-cw.svg")
+	// ZoomIn steps the attachment lightbox's scale up.
+	ZoomIn = mustIcon("zoom-in.svg")
+	// ZoomOut steps the attachment lightbox's scale down.
+	ZoomOut = mustIcon("zoom-out.svg")
+	// TriangleAlert marks the text preview's partial-read banner.
+	TriangleAlert = mustIcon("triangle-alert.svg")
 )
 
 // mustIcon parses one embedded Lucide file; a broken icon is a build bug.
@@ -224,6 +230,12 @@ func Get(name string) (*ui.SVG, bool) {
 		return Trash, true
 	case "layers":
 		return Layers, true
+	case "zoom-in":
+		return ZoomIn, true
+	case "zoom-out":
+		return ZoomOut, true
+	case "triangle-alert":
+		return TriangleAlert, true
 	}
 	return nil, false
 }

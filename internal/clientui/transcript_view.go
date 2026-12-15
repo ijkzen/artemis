@@ -71,6 +71,11 @@ type TranscriptOptions struct {
 	Copied func(id string) bool
 	// OnCopy writes a row's text and starts the confirmation.
 	OnCopy func(id, text string)
+	// OnOpenAttachment opens one prompt attachment's viewer: a picture in
+	// the lightbox, a text-like file in the text preview. Nil leaves the
+	// attachment chips still, as the reference leaves a chip no viewer
+	// covers.
+	OnOpenAttachment func(rowID string, att TranscriptAttachment)
 }
 
 // open returns one disclosure flag, falling back to a fresh closed flag
@@ -133,7 +138,7 @@ func transcriptPromptRow(c *ui.Context, row *TranscriptRow, o TranscriptOptions)
 			}
 			attachments.Children(func() {
 				for i, attachment := range row.Attachments {
-					transcriptAttachmentChip(c, row.ID, i, attachment, t)
+					transcriptAttachmentChip(c, row.ID, i, attachment, o)
 				}
 			})
 		}
@@ -224,13 +229,44 @@ func transcriptPromptToggle(c *ui.Context, rowID string, open *bool) {
 	}
 }
 
-// transcriptAttachmentChip names one attachment of a prompt.
-func transcriptAttachmentChip(c *ui.Context, rowID string, index int, attachment TranscriptAttachment, t *ui.Theme) {
+// transcriptAttachmentChip names one attachment of a prompt. A chip a
+// viewer covers is a button — hover lifts the fill and the border, and
+// pointer, Enter and Space open it, as the reference's openable chips do;
+// one no viewer covers stays the still row.
+func transcriptAttachmentChip(c *ui.Context, rowID string, index int, attachment TranscriptAttachment, o TranscriptOptions) {
+	t := c.Theme()
 	name := attachment.Name
 	if name == "" {
 		name = attachment.Mime
 	}
-	ui.Row(c.Key("attachment-"+rowID+"-"+strconv.Itoa(index))).Gap(Space4).AlignItems(ui.Center).
+	key := "attachment-" + rowID + "-" + strconv.Itoa(index)
+	openable := o.OnOpenAttachment != nil &&
+		AttachmentViewOf(attachment.Name, attachment.Mime) != AttachmentViewNone
+	if openable {
+		kind := AttachmentViewOf(attachment.Name, attachment.Mime)
+		openLabel := msg(c, "attachment.openText", nil)
+		if kind == AttachmentViewImage {
+			openLabel = msg(c, "attachment.openImage", nil)
+		}
+		row := ui.ButtonBase(c.Key(key)).Label(openLabel).Gap(Space4).AlignItems(ui.Center).
+			Padding(Space4, Space8).Radius(6).Background(t.Surface).BorderWidth(1).BorderColor(t.Border)
+		switch {
+		case row.Pressed():
+			row.Background(t.SurfacePressed)
+		case row.Hovered():
+			row.Background(t.SurfaceHover)
+			row.BorderColor(BorderHoverColor(t))
+		}
+		row.Children(func() {
+			ui.Icon(c, icons.File).FontSize(14).TextColor(t.TextMuted)
+			ui.Text(c, name).FontSize(12).TextColor(t.TextMuted).SingleLine()
+		})
+		if row.Clicked() {
+			o.OnOpenAttachment(rowID, attachment)
+		}
+		return
+	}
+	ui.Row(c.Key(key)).Gap(Space4).AlignItems(ui.Center).
 		Padding(Space4, Space8).Radius(6).Background(t.Surface).BorderWidth(1).BorderColor(t.Border).
 		Children(func() {
 			ui.Icon(c, icons.File).FontSize(14).TextColor(t.TextMuted)
@@ -253,7 +289,7 @@ func transcriptReplyRow(c *ui.Context, turn *TranscriptTurn, hovered bool, o Tra
 		if len(row.Attachments) > 0 {
 			ui.Row(c).Gap(UserBubbleGap).Wrap().Children(func() {
 				for i, attachment := range row.Attachments {
-					transcriptAttachmentChip(c, row.ID, i, attachment, t)
+					transcriptAttachmentChip(c, row.ID, i, attachment, o)
 				}
 			})
 		}

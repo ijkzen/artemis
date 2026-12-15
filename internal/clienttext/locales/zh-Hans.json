@@ -14,7 +14,6 @@
   "settings.cat.mcp": "MCP",
   "settings.cat.about": "关于与更新",
   "settings.readonly": "此页面为只读。",
-
   "settings.general.server": "受管服务器",
   "settings.general.identity": "标识：{id}",
   "settings.general.endpoint": "端点：{endpoint}",
@@ -29,11 +28,9 @@
   "settings.language.restart": "语言立即生效。“跟随系统”按你常用的语言解析。",
   "settings.a11y": "辅助功能",
   "settings.a11y.follows": "文字缩放 {scale, number, ::x} 倍、高对比度与减弱动态效果跟随系统设置。",
-
   "settings.notifications.enable": "当会话需要你时发送通知",
   "settings.notifications.clickonly": "点击通知会打开应用。通知正文从不携带对话内容。",
   "settings.notifications.tray": "托盘会镜像等待你的事项：审批、提问和已完成的执行。",
-
   "settings.servers.none": "还没有服务器",
   "settings.servers.remove": "移除",
   "settings.servers.removeTitle": "移除服务器",
@@ -61,7 +58,6 @@
   "settings.devices.revoke": "吊销",
   "settings.devices.revoked": "该设备已无法再连接。",
   "settings.devices.revokedShort": "已吊销",
-
   "settings.workspaces.add": "添加项目",
   "settings.workspaces.list": "项目",
   "settings.workspaces.registerHint": "在所选服务器上浏览文件夹。文件夹本身不会被移动。",
@@ -110,7 +106,6 @@
   "settings.workspaces.renamed": "项目已重命名",
   "settings.workspaces.relocated": "项目文件夹已更新",
   "settings.workspaces.deleted": "项目已删除，用户文件已保留",
-
   "settings.providers.list": "供应商",
   "settings.providers.none": "没有供应商",
   "settings.providers.available": "可用",
@@ -147,7 +142,6 @@
   "settings.providers.errDefault": "该供应商承载默认模型，无法删除。",
   "settings.providers.errManaged": "该供应商由项目配置声明，此处只读。",
   "settings.providers.errUnknown": "服务器不认识该供应商。",
-
   "settings.agents.none": "没有智能体",
   "settings.commands.none": "此工作区没有命令",
   "settings.skills.none": "没有启用的技能",
@@ -155,7 +149,6 @@
   "settings.permissions.count": "{count, plural, other {# 条已保存规则}}",
   "settings.permissions.delete": "删除",
   "settings.permissions.deleted": "该规则不再生效。",
-
   "settings.config.revision": "修订",
   "settings.config.scope": "范围",
   "settings.config.diagnostics": "诊断",
@@ -173,7 +166,6 @@
   "settings.config.shellTimeouts": "Shell 超时（毫秒）",
   "settings.config.defaultTimeout": "默认",
   "settings.config.maxTimeout": "上限",
-
   "settings.mcp.title2": "此工作区的服务器",
   "settings.mcp.none": "没有 MCP 服务器",
   "settings.mcp.needsApproval": "待批准",
@@ -188,13 +180,11 @@
   "settings.mcp.command": "命令（每行一个）",
   "settings.mcp.url": "URL",
   "settings.mcp.addServer": "添加服务器",
-
   "settings.about.title2": "关于",
   "settings.about.version": "版本：{version}",
   "settings.about.server": "服务器：{server} · 协议 {protocol}",
   "settings.about.channel": "更新通道",
   "settings.about.updates": "更新通过签名发布清单送达；通道在上面的设置中选择。",
-
   "pair.title": "配对服务器",
   "pair.endpoint": "端点",
   "pair.fingerprint": "证书指纹",
@@ -209,7 +199,6 @@
   "pair.failed": "配对失败：{error}",
   "pair.close": "关闭",
   "pair.done": "已配对。该服务器已加入你的列表。",
-
   "notify.approval": "等待审批",
   "notify.finished": "执行已完成",
   "notify.failed": "执行已失败",
@@ -219,7 +208,6 @@
   "notify.connectionRestored": "服务器连接已恢复",
   "notify.trayWaiting": "{count, plural, other {# 项等待处理}}",
   "notify.trayOpen": "打开 Artemis",
-
   "shell.stale.title": "此会话的历史不同步",
   "shell.stale.body": "收到一条当前版本无法解析的持久事件，因此对话内容已暂时隐藏：继续显示可能不再完整可信。重新同步该会话即可恢复。",
   "shell.rail.label": "服务器栏",
@@ -276,7 +264,6 @@
   "shell.pending.questions": "{count, plural, other {# 个问题}}",
   "shell.pending.approvalSuffix": "{count, plural, other {# 项审批待处理}}",
   "shell.pending.questionSuffix": "{count, plural, other {# 个问题待处理}}",
-
   "session.error.configure": "配置",
   "session.error.noProvider": "当前没有可用的模型供应商。请先完成模型配置，然后重试。",
   "session.error.providerCredential": "模型供应商的凭据缺失。请在设置中重新填写 API key。",
@@ -301,7 +288,6 @@
   "session.error.copyCode": "代码：{code}",
   "session.error.copyMessage": "信息：{message}",
   "session.error.copyExecution": "执行 ID：{id}",
-
   "transcript.loadEarlier": "加载更早的消息",
   "transcript.empty.title": "还没有消息",
   "transcript.empty.hint": "在下方描述任务，Artemis 会在这里展示它的工作过程。",
@@ -381,7 +367,6 @@
   "transcript.group.unresolved.other": "修改 {count} 次（路径未知）",
   "transcript.group.unresolved.one.completed": "已修改 {count} 次（路径未知）",
   "transcript.group.unresolved.other.completed": "已修改 {count} 次（路径未知）",
-
   "composer.agent": "智能体：{agent}",
   "composer.agent.build.description": "修改文件并运行命令。",
   "composer.agent.plan.description": "只读分析并给出计划，不改动文件。",
@@ -392,7 +377,6 @@
   "composer.model.panel": "模型选择",
   "composer.model.heading": "模型",
   "composer.model.select": "选择模型",
-  "composer.model.heading": "模型",
   "composer.model.level.placeholder": "选择思考档位",
   "composer.model.provider": "供应商：{provider}",
   "composer.model.search": "搜索模型…",
@@ -454,7 +438,6 @@
   "composer.queue.notEditable": "这条消息正在发送，无法编辑",
   "composer.queue.editBusy": "你已经在编辑另一条排队消息",
   "composer.queue.editFailed": "无法编辑这条消息，请重试。",
-
   "panel.noWorkspace": "未连接工作区",
   "panel.workspaceFiles": "工作区文件",
   "panel.loading": "加载中…",
@@ -475,7 +458,6 @@
   "panel.retryIn": "重试 {path}",
   "panel.openDir": "打开目录 {path}",
   "panel.openFile": "打开文件 {path}",
-
   "review.scope": "改动范围",
   "review.scope.turn": "最近一轮",
   "review.scope.session": "整个会话",
@@ -492,7 +474,6 @@
   "review.empty.title": "没有文件改动",
   "review.empty.detail": "当前的工作还没有改动任何文件。",
   "review.diffClipped": "还有 {count} 行未显示",
-
   "approval.title": "需要权限",
   "approval.reason.default": "该操作需要审批",
   "approval.reason.rule": "权限规则要求审批",
@@ -520,7 +501,6 @@
   "approval.responseFailed": "审批未完成，请重试。",
   "approval.feedback.aria": "拒绝时给模型的可选反馈",
   "approval.feedback.placeholder": "告诉模型接下来应该怎么做...",
-
   "sheet.question": "提问",
   "sheet.queue": "第 {place} 个，共 {total} 个",
   "sheet.queue.counts": "{approvals} · {questions}",
@@ -535,12 +515,10 @@
   "sheet.skipped": "已在其他设备跳过",
   "sheet.withdrawn": "该请求已撤回",
   "sheet.by": "，由 {actor} 操作",
-
   "shell.todo.pending": "待处理",
   "shell.todo.inProgress": "进行中",
   "shell.todo.completed": "已完成",
   "shell.todo.cancelled": "已取消",
-
   "terminal.title": "终端",
   "terminal.drawerLabel": "终端面板",
   "terminal.tabs": "终端标签页",
@@ -561,7 +539,6 @@
   "terminal.retry": "重试",
   "terminal.inputLabel": "发送到终端",
   "terminal.inputHint": "输入要发送到终端的一行命令…",
-
   "common.back": "返回",
   "common.cancel": "取消",
   "common.save": "保存",
@@ -569,7 +546,6 @@
   "common.rename": "重命名",
   "common.close": "关闭",
   "common.manage": "管理",
-
   "mobile.tabBar": "标签栏",
   "mobile.tab.sessions": "会话",
   "mobile.tab.sessionsLabel": "会话标签",
@@ -580,7 +556,6 @@
   "mobile.detailsTab": "详情",
   "mobile.closePanel": "关闭面板",
   "mobile.pending": "{count} 项待处理",
-
   "mobile.workspaces.none": "还没有注册项目",
   "mobile.workspaces.switchServer": "切换服务器",
   "mobile.workspaces.closeSwitcher": "关闭服务器切换器",
@@ -596,7 +571,6 @@
   "mobile.time.justNow": "刚刚",
   "mobile.time.minutesAgo": "{count} 分钟前",
   "mobile.time.hoursAgo": "{count} 小时前",
-
   "mobile.sessions.new": "新建会话",
   "mobile.sessions.none": "还没有会话",
   "mobile.sessions.title": "会话标题",
@@ -610,7 +584,6 @@
   "mobile.sessions.workspace": "项目",
   "mobile.sessions.status.busy": "运行中",
   "mobile.sessions.status.idle": "空闲",
-
   "mobile.session.none": "没有打开的会话",
   "mobile.session.details": "会话详情",
   "mobile.session.actions": "会话操作",
@@ -629,7 +602,6 @@
   "mobile.session.worktreeRootHint": "移回工作区根目录",
   "mobile.session.noWorktrees": "此工作区没有 Worktree",
   "mobile.session.moveTo": "移动到 Worktree {name}",
-
   "mobile.details.title": "详情",
   "mobile.details.close": "关闭详情",
   "mobile.detail.title": "标题",
@@ -640,7 +612,6 @@
   "mobile.detail.directory": "目录",
   "mobile.detail.sessionID": "会话 ID",
   "mobile.detail.updated": "更新时间",
-
   "mobile.jobs.title": "任务",
   "mobile.jobs.none": "没有后台任务",
   "mobile.jobs.output": "任务输出",
@@ -656,13 +627,11 @@
   "mobile.jobs.completed": "已完成",
   "mobile.jobs.failed": "失败",
   "mobile.jobs.cancelled": "已取消",
-
   "mobile.settings.none": "还没有配对的服务器",
   "mobile.settings.remoteOnly": "移动端 Artemis 仅作远程客户端：通过固定链路连接已配对的服务器，应用内不运行服务器。",
   "mobile.settings.version": "版本 {version}",
   "mobile.settings.remove": "移除",
   "mobile.settings.removeHint": "移除服务器",
-
   "mobile.ws.title": "项目管理",
   "mobile.ws.close": "关闭项目管理",
   "mobile.ws.relocateTitle": "更改项目根目录",
@@ -683,12 +652,10 @@
   "mobile.ws.useCurrent": "使用当前目录",
   "mobile.ws.select": "选择",
   "mobile.ws.overview": "会话 {sessions} · 活动 {active} · 任务 {jobs} · 终端 {ptys} · Worktree {worktrees}",
-
   "mobile.showAll": "显示全部",
   "mobile.showLess": "收起",
   "mobile.showAllHint": "显示完整的{title}",
   "mobile.showLessHint": "收起{title}",
-
   "sidebar.projectRow": "项目 {name}",
   "sidebar.sessionRow": "会话 {title}",
   "sidebar.projectMenu": "项目操作",
@@ -832,5 +799,20 @@
   "settings.providers.modelAdded": "模型已添加",
   "settings.providers.modelSaved": "模型已保存",
   "settings.providers.modelRemoved": "模型已移除",
-  "settings.providers.createAction": "创建供应商"
+  "settings.providers.createAction": "创建供应商",
+  "attachment.openImage": "打开图片预览",
+  "attachment.openText": "打开文本预览",
+  "attachment.preview.loading": "正在加载预览…",
+  "attachment.preview.unavailable": "这个附件已无法预览。",
+  "attachment.lightbox.previous": "上一张图片",
+  "attachment.lightbox.next": "下一张图片",
+  "attachment.lightbox.zoomIn": "放大",
+  "attachment.lightbox.zoomOut": "缩小",
+  "attachment.lightbox.percent": "{percent}%",
+  "attachment.text.partial": "只显示前 512 KB",
+  "attachment.text.partialBanner": "文件超过预览上限，请使用其他工具打开。",
+  "attachment.text.tooLarge": "文件超过 512 KB 预览上限，请使用其他编辑器打开以查看完整内容。",
+  "attachment.text.binary": "二进制文件无法预览。",
+  "attachment.text.empty": "文件为空。",
+  "sidepane.attachment": "附件预览"
 }

@@ -112,7 +112,7 @@ func (d *Desktop) view(c *ui.Context) {
 								if d.staleSession() {
 									d.staleNotice(c)
 								} else {
-									d.transcript.view(c, d.contentWidth, d.copyTranscript)
+									d.transcript.view(c, d.contentWidth, d.copyTranscript, d.openTranscriptAttachment)
 								}
 								d.sheetNoticeView(c)
 								// The approval dock takes the composer's slot while
@@ -143,6 +143,7 @@ func (d *Desktop) view(c *ui.Context) {
 	d.sheetOverlay(c)
 	d.workspaceDialogView(c)
 	d.deleteDialogsView(c)
+	d.attachmentViewerView(c)
 }
 
 // syncSessionView mirrors the open session's projection into the

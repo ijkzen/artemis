@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -35,7 +36,7 @@ func TestSnapshotTranscriptRunningReview(t *testing.T) {
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
 	tr.setMore(false)
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560, ui.TesterOptions{})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560, ui.TesterOptions{})
 	settle := func() {
 		for range 8 {
 			tt.Advance(60 * time.Millisecond)
@@ -121,7 +122,7 @@ func TestSnapshotTranscriptThoughtReview(t *testing.T) {
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
 	tr.setMore(false)
-	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil) }, 760, 560, ui.TesterOptions{})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560, ui.TesterOptions{})
 	settle := func() {
 		for range 8 {
 			tt.Advance(60 * time.Millisecond)
@@ -584,7 +585,7 @@ func TestSnapshotTranscriptPromptReview(t *testing.T) {
 			entry := turnEntry("prompt-review", text, "The complete message stays readable when expanded.")
 			tr.SetEntries([]clientui.TranscriptEntry{entry})
 			tr.setMore(false)
-			tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, float32(width), nil) }, width, 720, ui.TesterOptions{})
+			tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, float32(width), nil, nil) }, width, 720, ui.TesterOptions{})
 			tt.SetDark(dark)
 			settle := func() {
 				for range 8 {
@@ -607,4 +608,72 @@ func TestSnapshotTranscriptPromptReview(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestSnapshotAttachmentViewerReview writes the lightbox the image chips
+// open — open, zoomed in, and dark — and the side pane's attachment
+// preview tab with its bounded text.
+func TestSnapshotAttachmentViewerReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	h := newDesktopHarness(t)
+	shotPath := writeAttachmentPNG(t, os.TempDir(),
+		"artemis-snapshot-shot.png", 400, 300)
+	bitmap, err := ui.DecodeBitmap(readFile(t, shotPath))
+	if err != nil {
+		t.Fatalf("decode the review picture: %v", err)
+	}
+	tt := attachDraftChips(t, h, []AttachedFile{
+		{Name: "shot.png", Thumb: bitmap},
+		{Name: "second.png", Thumb: bitmap},
+	})
+	if err := tt.Click("Open image preview"); err != nil {
+		t.Fatalf("open the lightbox: %v", err)
+	}
+	tt.Frame()
+	writeSnapshot(t, dir, "attachment-lightbox-light.png", tt)
+
+	// A zoomed picture: the zoom strip reads it and the picture pans.
+	for i := 0; i < 2; i++ {
+		tt.Wheel(640, 410, 0, -100)
+	}
+	tt.Frame()
+	writeSnapshot(t, dir, "attachment-lightbox-zoomed-light.png", tt)
+
+	tt.SetDark(true)
+	tt.Frame()
+	writeSnapshot(t, dir, "attachment-lightbox-dark.png", tt)
+	tt.SetDark(false)
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	// The attachment preview tab: a draft text file's bounded body.
+	path := filepath.Join(os.TempDir(), "artemis-snapshot-notes.md")
+	if err := os.WriteFile(path, []byte("# Draft\n\nThe bounded text the preview tab reads, with a long third line to show the wrapping and the scroll.\n"), 0o600); err != nil {
+		t.Fatalf("write the review text: %v", err)
+	}
+	tt2 := attachDraftChips(t, h, []AttachedFile{{Name: "notes.md", Path: path}})
+	if err := tt2.Click("Open text preview"); err != nil {
+		t.Fatalf("open the preview: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !tt2.HasText("The bounded text") {
+		// The pane's open animation runs on the tester's clock, which
+		// only Advance moves.
+		tt2.Advance(10 * time.Millisecond)
+		tt2.Frame()
+		if time.Now().After(deadline) {
+			t.Fatalf("the preview never loaded: %q", tt2.Texts())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The pane rests at its saved share before the review reads it.
+	tt2.Advance(300 * time.Millisecond)
+	tt2.Frame()
+	writeSnapshot(t, dir, "attachment-pane-light.png", tt2)
+	tt2.SetDark(true)
+	tt2.Frame()
+	writeSnapshot(t, dir, "attachment-pane-dark.png", tt2)
 }

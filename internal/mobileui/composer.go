@@ -60,18 +60,25 @@ type ComposerActions struct {
 	Agent func() string
 	// CanSend reports whether a send has somewhere to go. Nil means yes.
 	CanSend func() bool
+	// OpenAttachment opens one attachment's viewer: a picture in the
+	// fullscreen lightbox, a text-like file in the preview dialog. Nil
+	// leaves the chips still.
+	OpenAttachment func(att AttachedFile, chipIndex int)
 	// Queue is the queue panel's data and effects. Items nil hides the
 	// panel.
 	Queue QueuePanel
 }
 
 // AttachedFile is one file the composer attaches: the name its chip shows,
-// the server-side reference a real session send carries, and the local path
-// a draft holds until its first prompt creates the session.
+// the server-side reference a real session send carries, the local path
+// a draft holds until its first prompt creates the session, and the MIME
+// the viewer opens by — the server's classification once uploaded, the
+// name's implication before that.
 type AttachedFile struct {
 	Name string
 	Ref  clientcore.AttachmentRef
 	Path string
+	Mime string
 }
 
 // mobileComposer is the prompt composer: send, steer while running, queue,
@@ -175,6 +182,13 @@ func (co *mobileComposer) draftEmpty() bool {
 // acceptAttachments lands the picked files as chips. It runs on the UI
 // thread, whenever the picker's work is delivered.
 func (co *mobileComposer) acceptAttachments(files []AttachedFile) {
+	// An injected picker's files carry no classification: the name implies
+	// it, and an upload overwrites it with the server's.
+	for i := range files {
+		if files[i].Mime == "" {
+			files[i].Mime = clientui.InferAttachmentMime(files[i].Name)
+		}
+	}
 	co.attachments = append(co.attachments, files...)
 }
 
@@ -320,6 +334,9 @@ func (co *mobileComposer) view(c *ui.Context) {
 			})
 		}
 		// The attachment chips, under the editing notice a queue edit shows.
+		// A chip an attachment viewer covers is a button — a tap opens it,
+		// and the row carries the reference's 48-high touch target
+		// (ConversationComposer.tsx:2423); one no viewer covers stays still.
 		if co.queueEdit.item != "" {
 			co.queueEditBar(c)
 		}
@@ -327,12 +344,48 @@ func (co *mobileComposer) view(c *ui.Context) {
 			ui.Row(c).Gap(8).Children(func() {
 				for i, item := range co.attachments {
 					i, item := i, item
-					ui.Row(c.Key("att-"+item.Name)).Gap(4).AlignItems(ui.Center).Padding(2, 8).
-						Background(t.Surface).Radius(6).Children(func() {
-						ui.Icon(c, icons.Paperclip).FontSize(12)
-						ui.Text(c, item.Name).FontSize(12)
-						if ui.Button(c, "").Label("Remove " + item.Name).Children(func() {
-							ui.Icon(c, icons.Close).FontSize(12)
+					kind := clientui.AttachmentViewOf(item.Name, item.Mime)
+					openable := co.actions.OpenAttachment != nil &&
+						kind != clientui.AttachmentViewNone
+					// The remove badge is the row's sibling, not its child:
+					// a button inside a button is invisible to the access
+					// tree and takes no click, so a plain holder carries
+					// both.
+					holder := ui.Box(c.Key("att-" + item.Name))
+					holder.Children(func() {
+						var row ui.Element
+						if openable {
+							// An openable chip's accessible name is its
+							// open action, never the remove label.
+							openLabel := msg(c, "attachment.openText", nil)
+							if kind == clientui.AttachmentViewImage {
+								openLabel = msg(c, "attachment.openImage", nil)
+							}
+							row = ui.ButtonBase(c.Key("chip-att-"+item.Name)).Label(openLabel).Gap(4).
+								AlignItems(ui.Center).MinHeight(48).Padding(4, 12).
+								Background(t.Surface).Radius(6).BorderWidth(1).BorderColor(t.Border)
+							if row.Pressed() {
+								row.Background(t.SurfacePressed)
+							}
+						} else {
+							row = ui.Row(c.Key("chip-att-"+item.Name)).Gap(4).AlignItems(ui.Center).
+								MinHeight(44).Padding(4, 12).
+								Background(t.Surface).Radius(6).BorderWidth(1).BorderColor(t.Border)
+							row.Label(item.Name)
+						}
+						row.Children(func() {
+							ui.Icon(c, icons.Paperclip).FontSize(12)
+							ui.Text(c, item.Name).FontSize(12).SingleLine()
+						})
+						if openable && row.Clicked() {
+							co.actions.OpenAttachment(item, i)
+						}
+						// The badge rides the chip's outer top-right corner,
+						// 2 DIP in, as the desktop's does.
+						if ui.Button(c, "").Label("Remove "+item.Name).
+							Absolute().Top(2).Right(2).ZIndex(2).Size(14, 14).
+							Padding(0).Radius(7).Background(t.Accent).Children(func() {
+							ui.Icon(c, icons.Close).FontSize(10).TextColor(t.AccentText)
 						}).Clicked() {
 							co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
 						}

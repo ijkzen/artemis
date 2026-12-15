@@ -1,0 +1,363 @@
+package mobileui
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
+)
+
+// The Mobile's attachment viewers: a picture chip opens the fullscreen
+// lightbox — the images of its scope as the gallery the arrows walk — and
+// a text-like chip opens the preview dialog the reference's mobile shell
+// falls back to (ChatMediaAttachmentPreviewDialog.tsx). A draft's
+// attachment reads its local path; a sent one fetches the server's copy.
+
+// attachmentMaxBytes is the server's decoded-upload bound; a viewer's read
+// stops there, as the upload did.
+const attachmentMaxBytes = 20 << 20
+
+// attachmentRef names one attachment a viewer can open: the server
+// reference a sent or uploaded chip carries, or the local path a draft
+// holds until its session exists.
+type attachmentRef struct {
+	name string
+	mime string
+	id   string
+	path string
+}
+
+// composerRef is the viewer's view of one composer chip.
+func composerRef(att AttachedFile) attachmentRef {
+	return attachmentRef{
+		name: att.Name, mime: att.Mime,
+		id:   string(att.Ref.AttachmentID),
+		path: att.Path,
+	}
+}
+
+// transcriptRef is the viewer's view of one prompt attachment.
+func transcriptRef(att clientui.TranscriptAttachment) attachmentRef {
+	return attachmentRef{name: att.Name, mime: att.Mime, id: att.ID}
+}
+
+// key is the viewer's stable identity, for the fetch gen's state.
+func (r attachmentRef) key() string {
+	if r.id != "" {
+		return "att:" + r.id
+	}
+	return "att:local:" + r.path
+}
+
+// openComposerAttachment opens one composer chip's viewer: a picture in
+// the lightbox, with the composer's other image chips as its gallery; a
+// text-like file in the preview dialog.
+func (m *Mobile) openComposerAttachment(att AttachedFile, chipIndex int) {
+	switch clientui.AttachmentViewOf(att.Name, att.Mime) {
+	case clientui.AttachmentViewImage:
+		refs := make([]attachmentRef, 0, len(m.composer.attachments))
+		index := 0
+		for i, item := range m.composer.attachments {
+			if clientui.AttachmentViewOf(item.Name, item.Mime) != clientui.AttachmentViewImage {
+				continue
+			}
+			if i == chipIndex {
+				index = len(refs)
+			}
+			refs = append(refs, composerRef(item))
+		}
+		m.openImageViewer(refs, index)
+	case clientui.AttachmentViewText:
+		m.openTextDialog(composerRef(att))
+	}
+}
+
+// openTranscriptAttachment opens one prompt attachment's viewer, with that
+// message's other images as the lightbox's gallery.
+func (m *Mobile) openTranscriptAttachment(rowID string, att clientui.TranscriptAttachment) {
+	switch clientui.AttachmentViewOf(att.Name, att.Mime) {
+	case clientui.AttachmentViewImage:
+		refs := []attachmentRef{transcriptRef(att)}
+		index := 0
+		if _, session, ok := m.activeSession(); ok {
+			refs = make([]attachmentRef, 0, len(session.Messages))
+			for _, message := range session.Messages {
+				if string(message.ID) != rowID {
+					continue
+				}
+				for _, item := range message.Attachments {
+					ref := transcriptRef(clientui.TranscriptAttachment{
+						ID:   string(item.ID),
+						Name: item.Filename,
+						Mime: item.Mime,
+					})
+					if ref.id == att.ID {
+						index = len(refs)
+					}
+					refs = append(refs, ref)
+				}
+				break
+			}
+		}
+		m.openImageViewer(refs, index)
+	case clientui.AttachmentViewText:
+		m.openTextDialog(transcriptRef(att))
+	}
+}
+
+// openImageViewer opens the lightbox on refs[index], resetting the zoom
+// the earlier open held, and starts the shown image's bytes.
+func (m *Mobile) openImageViewer(refs []attachmentRef, index int) {
+	m.attViewerGen++
+	items := make([]clientui.LightboxItem, len(refs))
+	for i, ref := range refs {
+		items[i] = clientui.LightboxItem{Name: ref.name}
+	}
+	m.attRefs = refs
+	m.attItems = items
+	m.attLightboxIndex = index
+	m.attLightbox.Reset()
+	m.attLightboxOpen = true
+	m.ensureLightboxImage(index)
+}
+
+// closeAttachmentViewer ends the open viewer; the images' decoded bytes go
+// with it, as the reference releases its object URLs on close.
+func (m *Mobile) closeAttachmentViewer() {
+	m.attViewerGen++
+	m.attLightboxOpen = false
+	m.attTextOpen = false
+	m.attRefs = nil
+	m.attItems = nil
+}
+
+// navigateAttachmentViewer walks the open gallery, wrapping at its ends.
+func (m *Mobile) navigateAttachmentViewer(delta int) {
+	if !m.attLightboxOpen || len(m.attItems) == 0 {
+		return
+	}
+	count := len(m.attItems)
+	m.attLightboxIndex = (m.attLightboxIndex + delta + count) % count
+	m.ensureLightboxImage(m.attLightboxIndex)
+}
+
+// ensureLightboxImage starts one gallery image's bytes unless it already
+// shows or failed. It runs on the UI thread.
+func (m *Mobile) ensureLightboxImage(index int) {
+	if index < 0 || index >= len(m.attItems) || index >= len(m.attRefs) {
+		return
+	}
+	item := m.attItems[index]
+	if item.Image != nil || item.Unavailable {
+		return
+	}
+	ref := m.attRefs[index]
+	gen := m.attViewerGen
+	go func() {
+		data, err := m.loadAttachmentBytes(ref)
+		m.onMain(func() {
+			if gen != m.attViewerGen || index >= len(m.attItems) {
+				return
+			}
+			if err != nil {
+				m.attItems[index].Unavailable = true
+				return
+			}
+			// The decode runs here with every other bitmap job.
+			image, imgErr := ui.DecodeImage(data)
+			if imgErr != nil {
+				m.attItems[index].Unavailable = true
+				return
+			}
+			m.attItems[index].Image = image
+		})
+	}()
+}
+
+// loadAttachmentBytes reads one attachment's bytes: the local file a draft
+// keeps, or the server's copy of a sent one. It runs off the UI thread.
+func (m *Mobile) loadAttachmentBytes(ref attachmentRef) ([]byte, error) {
+	if ref.path != "" {
+		file, err := os.Open(ref.path)
+		if err != nil {
+			return nil, fmt.Errorf("mobileui: open attachment %s: %w", ref.name, err)
+		}
+		defer func() { _ = file.Close() }()
+		data, err := io.ReadAll(io.LimitReader(file, attachmentMaxBytes+1))
+		if err != nil {
+			return nil, fmt.Errorf("mobileui: read attachment %s: %w", ref.name, err)
+		}
+		if len(data) > attachmentMaxBytes {
+			return nil, fmt.Errorf("mobileui: attachment %s exceeds %d bytes", ref.name, attachmentMaxBytes)
+		}
+		return data, nil
+	}
+	if ref.id == "" {
+		return nil, fmt.Errorf("mobileui: attachment %s carries no reference", ref.name)
+	}
+	server, _, ok := m.activeSession()
+	if !ok {
+		return nil, fmt.Errorf("mobileui: no open session to fetch %s from", ref.name)
+	}
+	content, err := server.Connection().GetAttachment(context.Background(), ref.id)
+	if err != nil {
+		return nil, fmt.Errorf("mobileui: fetch attachment %s: %w", ref.name, err)
+	}
+	return content.Data, nil
+}
+
+// textAttachment is one open text preview's state: the attachment it names
+// and the fetch that lands its bytes.
+type textAttachment struct {
+	ref attachmentRef
+
+	loading bool
+	loaded  bool
+	failed  bool
+	preview clientui.TextPreview
+}
+
+// openTextDialog opens the text preview dialog on one attachment and
+// starts its fetch. The reference's mobile shell opens this dialog for a
+// text attachment (ChatMediaAttachmentPreviewDialog.tsx); only one is open
+// at a time.
+func (m *Mobile) openTextDialog(ref attachmentRef) {
+	m.attViewerGen++
+	m.attTextOpen = true
+	m.attText = &textAttachment{ref: ref}
+	gen := m.attViewerGen
+	go func() {
+		data, err := m.loadAttachmentBytes(ref)
+		m.onMain(func() {
+			if gen != m.attViewerGen || m.attText == nil || m.attText.ref.key() != ref.key() {
+				return
+			}
+			m.attText.loading = false
+			if err != nil {
+				m.attText.failed = true
+				return
+			}
+			m.attText.preview = clientui.TextPreviewOf(data)
+			m.attText.loaded = true
+		})
+	}()
+}
+
+// attachmentViewerView builds the open viewer over the window.
+func (m *Mobile) attachmentViewerView(c *ui.Context) {
+	if m.attLightboxOpen {
+		clientui.Lightbox(c, &m.attLightbox, m.attItems, m.attLightboxIndex, clientui.LightboxOptions{
+			OnClose:    m.closeAttachmentViewer,
+			OnNavigate: m.navigateAttachmentViewer,
+		})
+		return
+	}
+	if m.attTextOpen {
+		m.textAttachmentDialog(c)
+	}
+}
+
+// textAttachmentDialog is the text preview the mobile shell falls back to,
+// the reference's ChatMediaAttachmentPreviewDialog: a centered 12-cornered
+// panel, a filename and MIME header with the close button's room, and the
+// text body on the surface fill, closing by its close button, the
+// backdrop, or Escape.
+func (m *Mobile) textAttachmentDialog(c *ui.Context) {
+	t := c.Theme()
+	att := m.attText
+	ui.Overlay(c, func() {
+		width, height := c.Size()
+		back := ui.Box(c.Key("att-dialog-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+			Center().Background(ui.RGBA(0, 0, 0, 0.6)).Modal()
+		if back.Clicked() || back.OverlayShortcut(0, ui.KeyEscape) {
+			m.closeAttachmentViewer()
+			return
+		}
+		back.Children(func() {
+			// The panel keeps the reference's bounds: 1024 wide at most,
+			// the phone's margin winning on the way there, and its content
+			// at most 72 percent of the window's height
+			// (ChatMediaAttachmentPreviewDialog.tsx:81-90).
+			panel := ui.Column(c.Key("att-dialog-panel")).
+				MaxWidth(min(width-32, 1024)).MaxHeight(height*0.72).
+				Radius(12).Background(t.Background).Clip().
+				Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.3))
+			panel.Role(ui.RoleDialog).Label(att.ref.name)
+			panel.Children(func() {
+				// The header: the filename over the raw MIME, one hairline
+				// under, the close button's room kept at its right.
+				header := ui.Column(c.Key("att-dialog-header")).FillWidth().Gap(2).
+					Padding(clientui.Space12, clientui.Space16, clientui.Space12, 48).
+					BorderWidth(0, 0, clientui.Hairline, 0).BorderColor(t.Border)
+				header.Children(func() {
+					ui.Text(c, att.ref.name).FontSize(14).FontWeight(500).SingleLine()
+					ui.Text(c, displayMime(att.ref.mime)).FontSize(12).
+						SingleLine().TextColor(t.TextMuted)
+				})
+				if ui.Button(c, "").Label(msg(c, "common.close", nil)).
+					Absolute().Top(clientui.Space16).Right(clientui.Space16).Size(24, 24).
+					Padding(0).Center().Children(func() {
+					ui.Icon(c, icons.Close).FontSize(14).TextColor(t.Text)
+				}).Clicked() {
+					m.closeAttachmentViewer()
+				}
+				// The body: the text on the surface fill, wrapped, within
+				// the header's rest of the 72-percent panel.
+				body := ui.Column(c.Key("att-dialog-body")).Grow(1).FillWidth().
+					Padding(clientui.Space16).Background(t.Surface)
+				body.Children(func() {
+					switch {
+					case att.loading:
+						ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, msg(c, "attachment.preview.loading", nil)).
+								Role(ui.RoleStatus).FontSize(13).TextColor(t.TextMuted)
+						})
+					case att.failed:
+						ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, msg(c, "attachment.preview.unavailable", nil)).
+								Role(ui.RoleAlert).FontSize(13).TextColor(t.Danger)
+						})
+					default:
+						switch att.preview.State {
+						case clientui.TextPreviewEmpty,
+							clientui.TextPreviewBinary, clientui.TextPreviewTooLarge:
+							stateKey := "attachment.text.empty"
+							switch att.preview.State {
+							case clientui.TextPreviewBinary:
+								stateKey = "attachment.text.binary"
+							case clientui.TextPreviewTooLarge:
+								stateKey = "attachment.text.tooLarge"
+							}
+							ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, msg(c, stateKey, nil)).FontSize(13).TextColor(t.TextMuted)
+							})
+						default:
+							// The reference reads the text as the page's
+							// sans, wrapped and scrollable, with no cap —
+							// the upload bound already held it.
+							ui.Scroll(c.Key("att-dialog-text")).Grow(1).FillWidth().Children(func() {
+								ui.Text(c, att.preview.Text).FontSize(14).LineHeight(1.5).
+									TextColor(t.Text).Selectable()
+							})
+						}
+					}
+				})
+			})
+		})
+	})
+}
+
+// displayMime trims a MIME to the form the reference's dialog header
+// shows.
+func displayMime(mime string) string {
+	if i := strings.Index(mime, ";"); i >= 0 {
+		mime = mime[:i]
+	}
+	return strings.TrimSpace(mime)
+}

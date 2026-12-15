@@ -2,6 +2,7 @@ package clientkit_test
 
 import (
 	"context"
+	"errors"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/ijkzen/artemis/protocol"
+
+	"github.com/ijkzen/artemis/internal/clientkit"
 )
 
 // A new session POSTs to /api/v1/sessions and decodes the created session.
@@ -115,5 +118,48 @@ func TestConnectionUploadAttachmentNeutralizesLineBreaksInTheFilename(t *testing
 	}
 	if got := form.Value["sessionID"]; len(got) != 1 || got[0] != watchSession {
 		t.Errorf("sessionID field = %v, want the session", got)
+	}
+}
+
+// An attachment download GETs the attachment's path and returns the raw
+// bytes with the server's classified MIME, no JSON envelope: the viewers
+// decode the body as the chip's kind names it.
+func TestConnectionGetAttachmentReturnsRawBytes(t *testing.T) {
+	t.Parallel()
+
+	fake := newCmdServer()
+	fake.answer("/att_0192f3a0-7b1c-7d2e-8f3a-123456789abc", http.StatusOK, "\x89PNG-bytes")
+	conn := newCmdConn(t, fake)
+
+	content, err := conn.GetAttachment(context.Background(),
+		"att_0192f3a0-7b1c-7d2e-8f3a-123456789abc")
+	if err != nil {
+		t.Fatalf("GetAttachment: %v", err)
+	}
+	if string(content.Data) != "\x89PNG-bytes" {
+		t.Fatalf("attachment data = %q, want the stored bytes", content.Data)
+	}
+	if content.Mime == "" {
+		t.Errorf("the download carried no Content-Type to decode by")
+	}
+}
+
+// A failed attachment download surfaces the server's error envelope as the
+// typed APIError, so the viewer can say the file is unavailable.
+func TestConnectionGetAttachmentSurfacesTheServerError(t *testing.T) {
+	t.Parallel()
+
+	fake := newCmdServer()
+	fake.answer("/att_gone", http.StatusNotFound,
+		errorBody(http.StatusNotFound, "not_found", "attachment_not_found", "attachment not found"))
+	conn := newCmdConn(t, fake)
+
+	_, err := conn.GetAttachment(context.Background(), "att_gone")
+	var apiErr *clientkit.APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("GetAttachment error = %v, want an APIError", err)
+	}
+	if apiErr.Code != "attachment_not_found" {
+		t.Fatalf("error code = %q, want attachment_not_found", apiErr.Code)
 	}
 }

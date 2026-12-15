@@ -56,9 +56,10 @@ func (m *Mobile) transcriptOptions(c *ui.Context) clientui.TranscriptOptions {
 		Open: func(key string, defaultOpen bool) *bool {
 			return m.openFlag(key, defaultOpen)
 		},
-		Scroll: m.scrollState,
-		Copied: func(id string) bool { return m.copied[id] },
-		OnCopy: func(id, text string) { m.copyTranscript(c, id, text) },
+		Scroll:           m.scrollState,
+		Copied:           func(id string) bool { return m.copied[id] },
+		OnCopy:           func(id, text string) { m.copyTranscript(c, id, text) },
+		OnOpenAttachment: m.openTranscriptAttachment,
 	}
 }
 

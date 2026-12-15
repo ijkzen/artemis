@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -175,7 +176,8 @@ func (d *Desktop) activatePaneTab(index int) {
 
 // closePaneTab removes the tab at an index and keeps a sensible active:
 // the removed tab's successor moves into its place, and the last tab's
-// close reopens the launcher so the pane is never bare.
+// close reopens the launcher so the pane is never bare. An attachment
+// preview's fetch state goes with its tab.
 func (d *Desktop) closePaneTab(index int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -183,6 +185,9 @@ func (d *Desktop) closePaneTab(index int) {
 		return
 	}
 	kind := d.paneTabs[index]
+	if key, ok := paneTabAttachmentKey(kind); ok {
+		d.closeTextPane(key)
+	}
 	d.paneTabs = append(d.paneTabs[:index], d.paneTabs[index+1:]...)
 	switch {
 	case len(d.paneTabs) == 0:
@@ -200,6 +205,15 @@ func (d *Desktop) closePaneTab(index int) {
 			d.paneActive = len(d.paneTabs) - 1
 		}
 	}
+}
+
+// paneTabAttachmentKey reports whether a pane tab kind is an attachment
+// preview tab, whose entry carries the attachment's key after the prefix.
+func paneTabAttachmentKey(kind string) (string, bool) {
+	if strings.HasPrefix(kind, "att:") {
+		return kind, true
+	}
+	return "", false
 }
 
 // paneActiveKind names the active tab's kind, "" when none. syncPanel
@@ -295,6 +309,10 @@ func (d *Desktop) paneInner(c *ui.Context, width float32) {
 	}
 	body := ui.Column(c.Key("pane-body")).Grow(1).FillWidth().Padding(8, 12).Gap(8)
 	body.Children(func() {
+		if key, ok := paneTabAttachmentKey(kind); ok {
+			d.attachmentPaneView(c, key)
+			return
+		}
 		switch kind {
 		case paneTabFiles:
 			d.filesView(c)
@@ -312,6 +330,20 @@ func (d *Desktop) paneTabViews(c *ui.Context) []clientui.PaneTab {
 	d.mu.Unlock()
 	tabs := make([]clientui.PaneTab, 0, len(kinds))
 	for _, kind := range kinds {
+		if key, ok := paneTabAttachmentKey(kind); ok {
+			// An attachment preview tab carries the file's name, as the
+			// reference's tab does (workspaceSidePane.ts:603-625).
+			title := key
+			if tab, ok := d.paneAtt[key]; ok {
+				title = tab.name
+			}
+			tabs = append(tabs, clientui.PaneTab{
+				Key:   key,
+				Icon:  icons.FileText,
+				Title: title,
+			})
+			continue
+		}
 		switch kind {
 		case paneTabLauncher:
 			// The reference's new-tab tab carries the plain file icon.

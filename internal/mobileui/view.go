@@ -56,6 +56,7 @@ func (m *Mobile) phoneView(c *ui.Context) {
 		})
 		m.tabBar(c)
 	})
+	m.attachmentViewerView(c)
 }
 
 // tabletView is the tablet shell: the server rail, the sessions sidebar, the
@@ -75,6 +76,7 @@ func (m *Mobile) tabletView(c *ui.Context) {
 			m.rightPanel(c)
 		}
 	})
+	m.attachmentViewerView(c)
 }
 
 // tabPage renders the active tab's page: the Sessions router or Settings.

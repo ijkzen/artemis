@@ -14,7 +14,6 @@
   "settings.cat.mcp": "MCP",
   "settings.cat.about": "About & Updates",
   "settings.readonly": "This page is read-only.",
-
   "settings.general.server": "Managed server",
   "settings.general.identity": "Identity: {id}",
   "settings.general.endpoint": "Endpoint: {endpoint}",
@@ -29,11 +28,9 @@
   "settings.language.restart": "The language applies at once. System follows the languages you read.",
   "settings.a11y": "Accessibility",
   "settings.a11y.follows": "Text scale {scale, number, ::x}×, high contrast, and Reduce Motion follow your system's settings.",
-
   "settings.notifications.enable": "Send notifications when a session needs you",
   "settings.notifications.clickonly": "Clicking a notification opens the app. A notification's body never carries conversation content.",
   "settings.notifications.tray": "The tray mirrors what waits for you: approvals, questions, and finished executions.",
-
   "settings.servers.none": "No servers yet",
   "settings.servers.remove": "Remove",
   "settings.servers.removeTitle": "Remove server",
@@ -61,7 +58,6 @@
   "settings.devices.revoke": "Revoke",
   "settings.devices.revoked": "The device can no longer connect.",
   "settings.devices.revokedShort": "Revoked",
-
   "settings.workspaces.add": "Add project",
   "settings.workspaces.list": "Projects",
   "settings.workspaces.registerHint": "Browse folders on the selected server. The folder stays where it is.",
@@ -110,7 +106,6 @@
   "settings.workspaces.renamed": "Project renamed",
   "settings.workspaces.relocated": "Project folder updated",
   "settings.workspaces.deleted": "Project deleted; user files were preserved",
-
   "settings.providers.list": "Providers",
   "settings.providers.none": "No providers",
   "settings.providers.available": "Available",
@@ -147,7 +142,6 @@
   "settings.providers.errDefault": "This provider carries the default model and cannot be deleted.",
   "settings.providers.errManaged": "This provider is declared by the project's configuration and is read-only here.",
   "settings.providers.errUnknown": "The provider is not known to the server.",
-
   "settings.agents.none": "No agents",
   "settings.commands.none": "No commands in this workspace",
   "settings.skills.none": "No skills enabled",
@@ -155,7 +149,6 @@
   "settings.permissions.count": "{count, plural, one {# saved rule} other {# saved rules}}",
   "settings.permissions.delete": "Delete",
   "settings.permissions.deleted": "The rule no longer applies.",
-
   "settings.config.revision": "Revision",
   "settings.config.scope": "Scope",
   "settings.config.diagnostics": "Diagnostics",
@@ -173,7 +166,6 @@
   "settings.config.shellTimeouts": "Shell timeouts (ms)",
   "settings.config.defaultTimeout": "Default",
   "settings.config.maxTimeout": "Maximum",
-
   "settings.mcp.title2": "Servers for this workspace",
   "settings.mcp.none": "No MCP servers",
   "settings.mcp.needsApproval": "Needs approval",
@@ -188,13 +180,11 @@
   "settings.mcp.command": "Command (one per line)",
   "settings.mcp.url": "URL",
   "settings.mcp.addServer": "Add server",
-
   "settings.about.title2": "About",
   "settings.about.version": "Version: {version}",
   "settings.about.server": "Server: {server} · protocol {protocol}",
   "settings.about.channel": "Update channel",
   "settings.about.updates": "Updates arrive through the signed release manifest; the channel is set above.",
-
   "pair.title": "Pair a server",
   "pair.endpoint": "Endpoint",
   "pair.fingerprint": "Certificate fingerprint",
@@ -209,7 +199,6 @@
   "pair.failed": "Pairing failed: {error}",
   "pair.close": "Close",
   "pair.done": "Paired. The server is in your registry.",
-
   "notify.approval": "Approval waiting",
   "notify.finished": "Execution finished",
   "notify.failed": "Execution failed",
@@ -219,7 +208,6 @@
   "notify.connectionRestored": "Server connection restored",
   "notify.trayWaiting": "{count, plural, one {# ask waiting} other {# asks waiting}}",
   "notify.trayOpen": "Open Artemis",
-
   "shell.stale.title": "This session's history is out of sync",
   "shell.stale.body": "A durable event arrived that this build cannot interpret, so the conversation is withheld: what it shows could no longer be trusted to be complete. A fresh sync of the session restores it.",
   "shell.rail.label": "Server rail",
@@ -276,7 +264,6 @@
   "shell.pending.questions": "{count, plural, one {# question} other {# questions}}",
   "shell.pending.approvalSuffix": "{count, plural, one {# approval pending} other {# approvals pending}}",
   "shell.pending.questionSuffix": "{count, plural, one {# question pending} other {# questions pending}}",
-
   "session.error.configure": "Configure",
   "session.error.noProvider": "No model provider is available. Configure a model, then try again.",
   "session.error.providerCredential": "The model provider's credential is missing. Enter its API key in Settings.",
@@ -301,7 +288,6 @@
   "session.error.copyCode": "Code: {code}",
   "session.error.copyMessage": "Message: {message}",
   "session.error.copyExecution": "Execution ID: {id}",
-
   "transcript.loadEarlier": "Load earlier messages",
   "transcript.empty.title": "No messages yet",
   "transcript.empty.hint": "Describe the task below. Artemis will show its work here.",
@@ -381,7 +367,6 @@
   "transcript.group.unresolved.other": "Change {count} times (path unknown)",
   "transcript.group.unresolved.one.completed": "Changed {count} time (path unknown)",
   "transcript.group.unresolved.other.completed": "Changed {count} times (path unknown)",
-
   "composer.agent": "Agent: {agent}",
   "composer.agent.build.description": "Edits files and runs commands.",
   "composer.agent.plan.description": "Reads and plans without changing files.",
@@ -390,9 +375,8 @@
   "composer.model": "Model: {model}",
   "mobile.model.close": "Close the model picker",
   "composer.model.panel": "Model picker",
-  "composer.model.heading": "Model",
-  "composer.model.select": "Select model",
   "composer.model.heading": "Models",
+  "composer.model.select": "Select model",
   "composer.model.level.placeholder": "Select reasoning level",
   "composer.model.provider": "Provider: {provider}",
   "composer.model.search": "Search models…",
@@ -454,7 +438,6 @@
   "composer.queue.notEditable": "This message is being sent and can't be edited",
   "composer.queue.editBusy": "You are already editing another queued message",
   "composer.queue.editFailed": "Couldn't edit this message. Try again.",
-
   "panel.noWorkspace": "No workspace attached",
   "panel.workspaceFiles": "Workspace files",
   "panel.loading": "Loading…",
@@ -475,7 +458,6 @@
   "panel.retryIn": "Retry in {path}",
   "panel.openDir": "Open directory {path}",
   "panel.openFile": "Open file {path}",
-
   "review.scope": "Changes from",
   "review.scope.turn": "Last turn",
   "review.scope.session": "Whole session",
@@ -492,7 +474,6 @@
   "review.empty.title": "No file changes",
   "review.empty.detail": "The current work has not changed any files yet.",
   "review.diffClipped": "{count} more lines not shown",
-
   "approval.title": "Permission required",
   "approval.reason.default": "This action needs your approval",
   "approval.reason.rule": "A permission rule asks for approval",
@@ -520,7 +501,6 @@
   "approval.responseFailed": "Approval did not complete. Please retry.",
   "approval.feedback.aria": "Optional feedback for the model when denying",
   "approval.feedback.placeholder": "Tell the model what to do instead...",
-
   "sheet.question": "Question",
   "sheet.queue": "{place} of {total}",
   "sheet.queue.counts": "{approvals} · {questions}",
@@ -535,12 +515,10 @@
   "sheet.skipped": "Skipped on another device",
   "sheet.withdrawn": "The ask was withdrawn",
   "sheet.by": " by {actor}",
-
   "shell.todo.pending": "Pending",
   "shell.todo.inProgress": "In progress",
   "shell.todo.completed": "Completed",
   "shell.todo.cancelled": "Cancelled",
-
   "terminal.title": "Terminal",
   "terminal.drawerLabel": "Terminal panel",
   "terminal.tabs": "Terminal tabs",
@@ -561,7 +539,6 @@
   "terminal.retry": "Retry",
   "terminal.inputLabel": "Send to terminal",
   "terminal.inputHint": "Type a line for the terminal…",
-
   "common.back": "Back",
   "common.cancel": "Cancel",
   "common.save": "Save",
@@ -569,7 +546,6 @@
   "common.rename": "Rename",
   "common.close": "Close",
   "common.manage": "Manage",
-
   "mobile.tabBar": "Tab bar",
   "mobile.tab.sessions": "Sessions",
   "mobile.tab.sessionsLabel": "Sessions tab",
@@ -580,7 +556,6 @@
   "mobile.detailsTab": "Details",
   "mobile.closePanel": "Close panel",
   "mobile.pending": "{count} pending",
-
   "mobile.workspaces.none": "No workspaces registered",
   "mobile.workspaces.switchServer": "Switch server",
   "mobile.workspaces.closeSwitcher": "Close the server switcher",
@@ -596,7 +571,6 @@
   "mobile.time.justNow": "just now",
   "mobile.time.minutesAgo": "{count}m ago",
   "mobile.time.hoursAgo": "{count}h ago",
-
   "mobile.sessions.new": "New session",
   "mobile.sessions.none": "No sessions",
   "mobile.sessions.title": "Session title",
@@ -610,7 +584,6 @@
   "mobile.sessions.workspace": "Workspace",
   "mobile.sessions.status.busy": "Running",
   "mobile.sessions.status.idle": "Idle",
-
   "mobile.session.none": "No session open",
   "mobile.session.details": "Session details",
   "mobile.session.actions": "Session actions",
@@ -629,7 +602,6 @@
   "mobile.session.worktreeRootHint": "Move back to the workspace root",
   "mobile.session.noWorktrees": "No worktrees in this workspace",
   "mobile.session.moveTo": "Move to worktree {name}",
-
   "mobile.details.title": "Details",
   "mobile.details.close": "Close the details",
   "mobile.detail.title": "Title",
@@ -640,7 +612,6 @@
   "mobile.detail.directory": "Directory",
   "mobile.detail.sessionID": "Session ID",
   "mobile.detail.updated": "Updated",
-
   "mobile.jobs.title": "Jobs",
   "mobile.jobs.none": "No background jobs",
   "mobile.jobs.output": "Job output",
@@ -656,13 +627,11 @@
   "mobile.jobs.completed": "completed",
   "mobile.jobs.failed": "failed",
   "mobile.jobs.cancelled": "cancelled",
-
   "mobile.settings.none": "No server paired yet",
   "mobile.settings.remoteOnly": "Artemis is remote-only on mobile: it attaches to paired servers over their pinned links; no server runs in the app.",
   "mobile.settings.version": "Version {version}",
   "mobile.settings.remove": "Remove",
   "mobile.settings.removeHint": "Remove the server",
-
   "mobile.ws.title": "Project management",
   "mobile.ws.close": "Close workspace management",
   "mobile.ws.relocateTitle": "Relocate workspace root",
@@ -683,12 +652,10 @@
   "mobile.ws.useCurrent": "Use current",
   "mobile.ws.select": "Select",
   "mobile.ws.overview": "Sessions {sessions} · Active {active} · Jobs {jobs} · PTYs {ptys} · Worktrees {worktrees}",
-
   "mobile.showAll": "Show all",
   "mobile.showLess": "Show less",
   "mobile.showAllHint": "Show the full {title}",
   "mobile.showLessHint": "Collapse the {title}",
-
   "sidebar.projectRow": "Project {name}",
   "sidebar.sessionRow": "Session {title}",
   "sidebar.projectMenu": "Project actions",
@@ -832,5 +799,20 @@
   "settings.providers.modelAdded": "Model added",
   "settings.providers.modelSaved": "Model saved",
   "settings.providers.modelRemoved": "Model removed",
-  "settings.providers.createAction": "Create provider"
+  "settings.providers.createAction": "Create provider",
+  "attachment.openImage": "Open image preview",
+  "attachment.openText": "Open text preview",
+  "attachment.preview.loading": "Loading preview…",
+  "attachment.preview.unavailable": "This attachment is no longer available to preview.",
+  "attachment.lightbox.previous": "Previous image",
+  "attachment.lightbox.next": "Next image",
+  "attachment.lightbox.zoomIn": "Zoom in",
+  "attachment.lightbox.zoomOut": "Zoom out",
+  "attachment.lightbox.percent": "{percent}%",
+  "attachment.text.partial": "Only the first 512 KB is shown",
+  "attachment.text.partialBanner": "The file is past the preview limit. Open it with another tool to see all of it.",
+  "attachment.text.tooLarge": "The file is past the 512 KB preview limit. Open it with another editor to see all of it.",
+  "attachment.text.binary": "This file is binary and cannot be previewed.",
+  "attachment.text.empty": "This file is empty.",
+  "sidepane.attachment": "Attachment preview"
 }

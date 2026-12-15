@@ -104,6 +104,10 @@ type ComposerActions struct {
 	// become attachments, long text becomes a Pasted text one, and short
 	// text inserts. It returns whether the paste was consumed.
 	Paste func(text string) bool
+	// OpenAttachment opens one attachment's viewer: a picture in the
+	// fullscreen lightbox, a text-like file in the side pane's attachment
+	// preview. Nil leaves the chips still.
+	OpenAttachment func(att AttachedFile, chipIndex int)
 	// ContextUsage reads the open session's context usage. Nil hides the
 	// context ring.
 	ContextUsage func() clientui.ContextUsageInfo
@@ -127,12 +131,14 @@ type ComposerActions struct {
 
 // AttachedFile is one file the composer attaches: the name its chip shows,
 // the server-side reference a real session send carries, the local path a
-// draft holds until its first prompt creates the session, and the decoded
-// thumbnail an image chip shows.
+// draft holds until its first prompt creates the session, the MIME the
+// viewer opens by — the server's classification once uploaded, the name's
+// implication before that — and the decoded thumbnail an image chip shows.
 type AttachedFile struct {
 	Name  string
 	Ref   clientcore.AttachmentRef
 	Path  string
+	Mime  string
 	Thumb *ui.Bitmap
 }
 
@@ -279,13 +285,20 @@ func (co *composer) draftEmpty() bool {
 
 // acceptAttachments lands the picked files as chips, within the
 // attachment limit. It runs on the UI thread, whenever the picker's uploads
-// finish — a chip is a real attachment reference by the time it shows.
+// finish — a chip is a real attachment reference by the time it shows. An
+// injected picker's files carry no classification: the name implies it,
+// and an upload overwrites it with the server's.
 func (co *composer) acceptAttachments(files []AttachedFile) {
 	if over := len(co.attachments) + len(files) - composerAttachmentLimit; over > 0 {
 		// The batch overflows the limit: none of it lands, the draft keeps
 		// what it had, and the next build says why.
 		co.notice = "composer.attach.limit"
 		return
+	}
+	for i := range files {
+		if files[i].Mime == "" {
+			files[i].Mime = clientui.InferAttachmentMime(files[i].Name)
+		}
 	}
 	co.attachments = append(co.attachments, files...)
 }
@@ -565,7 +578,11 @@ func (co *composer) view(c *ui.Context) {
 
 // attachmentChips is the composer's attachment row: an image as a 48×48
 // thumbnail, anything else as a 48-high file row, each with its own remove
-// button kept visible for touch and keyboard paths.
+// button kept visible for touch and keyboard paths. A chip an attachment
+// viewer covers is a button — pointer, Enter and Space open it, and hover
+// steps the border and fill up to afford it, as the reference's openable
+// chips do (attachments.tsx:278-288, ConversationComposer.tsx:2423); one
+// no viewer covers stays the still row the reference leaves a zip.
 func (co *composer) attachmentChips(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Gap(8).Children(func() {
@@ -578,44 +595,105 @@ func (co *composer) attachmentChips(c *ui.Context) {
 			// The keys carry the row's index: two attachments may share a
 			// name, and a key belongs to one element.
 			key := fmt.Sprintf("att-%d-%s", i, item.Name)
+			kind := clientui.AttachmentViewOf(item.Name, item.Mime)
+			view := co.actions.OpenAttachment != nil && kind != clientui.AttachmentViewNone
+			// An openable chip's accessible name is its open action — the
+			// reference's 打开图片预览 on a thumbnail, the file's own name
+			// on a file chip, whose content is the name
+			// (ConversationComposer.tsx:2406-2425) — never the remove
+			// label, which belongs to the corner badge alone.
+			chipLabel := item.Name
+			if view {
+				chipLabel = msg(c, "attachment.openText", nil)
+				if kind == clientui.AttachmentViewImage {
+					chipLabel = msg(c, "attachment.openImage", nil)
+				}
+			}
 			if item.Thumb != nil {
 				// An image chip: the thumbnail fills the 48 box, and the
 				// remove rides on its corner — the reference's filled badge.
-				chip := ui.Box(c.Key(key)).Size(48, 48).Radius(8).
-					Background(t.Surface).Border(1, t.Border)
-				chip.Label(label)
-				chip.Children(func() {
-					ui.Image(c, item.Thumb).Size(48, 48)
-					if ui.Button(c.Key("att-remove-"+key), "").Label(label).
-						Absolute().Top(1).Right(1).ZIndex(2).Size(14, 14).
-						Padding(0).Radius(7).Background(t.Accent).Children(func() {
-						ui.Icon(c, icons.Close).FontSize(10).TextColor(t.AccentText)
-					}).Clicked() {
-						remove()
+				// The badge is the chip's sibling, not its child: a button
+				// inside a button is invisible to the access tree and
+				// takes no click, so the holder box carries both.
+				holder := ui.Box(c.Key(key)).Size(48, 48).Shrink(0)
+				holder.Children(func() {
+					var chip ui.Element
+					if view {
+						chip = ui.ButtonBase(c.Key("chip-"+key)).Label(chipLabel).
+							Size(48, 48).Radius(8).
+							Background(t.Surface).Border(1, t.Border).Fill()
+						if chip.Hovered() {
+							// The openable chip's hover steps the hairline
+							// up, the reference's border-hover.
+							chip.BorderColor(clientui.BorderHoverColor(t))
+						}
+					} else {
+						chip = ui.Box(c.Key("chip-"+key)).Size(48, 48).Radius(8).
+							Background(t.Surface).Border(1, t.Border)
+						chip.Label(label)
 					}
+					chip.Children(func() {
+						ui.Image(c, item.Thumb).Size(48, 48)
+					})
+					if view && chip.Clicked() {
+						co.actions.OpenAttachment(item, i)
+					}
+					removeBadge(c, "att-remove-"+key, label, t, remove)
 				})
 				continue
 			}
-			row := ui.Row(c.Key(key)).Gap(8).AlignItems(ui.Center).
-				MinHeight(48).Padding(4, 12).Background(t.Surface).Radius(8).
-				Border(1, t.Border)
-			row.Label(label)
-			row.Children(func() {
-				ui.Icon(c, icons.Paperclip).FontSize(14).TextColor(t.TextMuted)
-				ui.Text(c, item.Name).FontSize(12).SingleLine()
-				// The same corner badge the image chip and the reference
-				// carry: it sits on the row's top-right corner instead of
-				// floating beside the chip.
-				if ui.Button(c.Key("att-remove-"+key), "").Label(label).
-					Absolute().Top(1).Right(1).ZIndex(2).Size(14, 14).
-					Padding(0).Radius(7).Background(t.Accent).Children(func() {
-					ui.Icon(c, icons.Close).FontSize(10).TextColor(t.AccentText)
-				}).Clicked() {
-					remove()
+			// The file chip: the same row the image chip's still state
+			// shares, with the badge riding its top-right corner instead
+			// of floating beside it. An openable chip is a button — hover
+			// lifts the fill and the border together, the reference's
+			// surface-hover and border-hover on one card — and the badge
+			// stays its sibling for the reasons above.
+			holder := ui.Box(c.Key(key))
+			holder.Children(func() {
+				var row ui.Element
+				if view {
+					row = ui.ButtonBase(c.Key("chip-"+key)).Label(chipLabel).
+						Gap(8).AlignItems(ui.Center).
+						MinHeight(48).Padding(4, 12).Background(t.Surface).Radius(8).
+						Border(1, t.Border)
+					switch {
+					case row.Pressed():
+						row.Background(t.SurfacePressed)
+					case row.Hovered():
+						row.Background(t.SurfaceHover)
+						row.BorderColor(clientui.BorderHoverColor(t))
+					}
+				} else {
+					row = ui.Row(c.Key("chip-"+key)).Gap(8).AlignItems(ui.Center).
+						MinHeight(48).Padding(4, 12).Background(t.Surface).Radius(8).
+						Border(1, t.Border)
+					row.Label(label)
 				}
+				row.Children(func() {
+					ui.Icon(c, icons.Paperclip).FontSize(14).TextColor(t.TextMuted)
+					ui.Text(c, item.Name).FontSize(12).SingleLine()
+				})
+				if view && row.Clicked() {
+					co.actions.OpenAttachment(item, i)
+				}
+				removeBadge(c, "att-remove-"+key, label, t, remove)
 			})
 		}
 	})
+}
+
+// removeBadge is the chips' corner badge: a 14-DIP filled circle inset 2
+// DIP on the chip's outer top-right corner — the reference's right-0.5
+// top-0.5, which the old in-box placement got as 1 content + 1 hairline.
+// The caller places it as a chip's sibling, inside the plain holder box.
+func removeBadge(c *ui.Context, key, label string, t *ui.Theme, remove func()) {
+	if ui.Button(c.Key(key), "").Label(label).
+		Absolute().Top(2).Right(2).ZIndex(2).Size(14, 14).
+		Padding(0).Radius(7).Background(t.Accent).Children(func() {
+		ui.Icon(c, icons.Close).FontSize(10).TextColor(t.AccentText)
+	}).Clicked() {
+		remove()
+	}
 }
 
 // slashPanel is the command panel above the editor: the search hint, the

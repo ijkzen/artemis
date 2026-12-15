@@ -255,3 +255,41 @@ func TestSnapshotApprovalReview(t *testing.T) {
 	h.tt.Frame()
 	writeMobileSnapshot(t, dir, "mobile-approval-320-text-200.png", h.tt)
 }
+
+// TestSnapshotAttachmentDialogReview writes the text preview dialog the
+// mobile shell falls back to, light and dark.
+func TestSnapshotAttachmentDialogReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	path := filepath.Join(os.TempDir(), "artemis-snapshot-mobile-notes.md")
+	if err := os.WriteFile(path, []byte("# Draft\n\nThe bounded text the preview dialog reads, wrapped, inside the reference's 72-percent panel.\n"), 0o600); err != nil {
+		t.Fatalf("write the review text: %v", err)
+	}
+	h := newMobileHarnessConfig(t, wireSessionSync(), "", MobileConfig{
+		PickFiles: func() ([]AttachedFile, error) {
+			return []AttachedFile{{Name: "notes.md", Path: path}}, nil
+		},
+	})
+	h.tt.Frame()
+	if err := h.tt.Click("Add attachment"); err != nil {
+		t.Fatalf("attach is not clickable: %v", err)
+	}
+	h.tt.Frame()
+	if err := h.tt.Click("Open text preview"); err != nil {
+		t.Fatalf("open the preview: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !h.tt.HasText("The bounded text") {
+		h.tt.Frame()
+		if time.Now().After(deadline) {
+			t.Fatalf("the dialog never loaded: %q", h.tt.Texts())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	writeMobileSnapshot(t, dir, "mobile-attachment-dialog-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	writeMobileSnapshot(t, dir, "mobile-attachment-dialog-dark.png", h.tt)
+}
