@@ -391,7 +391,7 @@ func (d *Desktop) deleteWorkspace(workspace clientcore.Workspace) {
 		confirmed = d.cfg.ConfirmWorkspaceDelete()
 	} else {
 		result, err := mygo.Dialog.Message(mygo.MessageOptions{
-			Parent:  d.settings,
+			Parent:  d.win,
 			Type:    mygo.MessageWarning,
 			Title:   msgNow("settings.workspaces.deleteTitle", map[string]any{"name": workspace.Name}),
 			Message: workspace.Root,

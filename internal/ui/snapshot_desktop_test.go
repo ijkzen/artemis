@@ -103,3 +103,37 @@ func TestSnapshotDesktopSurfacesReview(t *testing.T) {
 	edit.tt.Frame()
 	writeSnapshot(t, dir, "approval-edit-expanded-dark.png", edit.tt)
 }
+
+// TestSnapshotSettingsPageReview writes the Settings page as the shell's
+// second level: the back row over the category list, the session view it
+// replaces, and the return trip, in both themes and at 200% text.
+func TestSnapshotSettingsPageReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+
+	settings := newDesktopHarness(t)
+	settings.tt.Frame()
+	if err := settings.tt.Click("Settings"); err != nil {
+		t.Fatalf("open the Settings page: %v", err)
+	}
+	settings.tt.Frame()
+	writeSnapshot(t, dir, "settings-page-light.png", settings.tt)
+	settings.tt.SetDark(true)
+	settings.tt.Frame()
+	writeSnapshot(t, dir, "settings-page-dark.png", settings.tt)
+	settings.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+	settings.tt.Frame()
+	writeSnapshot(t, dir, "settings-page-text-200.png", settings.tt)
+	settings.tt.SetPreferences(ui.Preferences{})
+	settings.tt.SetDark(false)
+	settings.tt.Frame()
+	if err := settings.tt.Click("Close settings"); err != nil {
+		t.Fatalf("close the Settings page: %v", err)
+	}
+	settings.tt.Frame()
+	if !settings.tt.HasText("New session") {
+		t.Fatalf("the back row did not return to the session view: %q", settings.tt.Texts())
+	}
+}

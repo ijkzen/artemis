@@ -89,8 +89,8 @@ type DesktopConfig struct {
 }
 
 // Desktop is the desktop client shell: one memory-only client core, the
-// managed child, the one main window, the singleton Settings window, and a
-// tray. It never resumes work, never persists a draft, and treats the
+// managed child, the one main window that also hosts the Settings page, and
+// a tray. It never resumes work, never persists a draft, and treats the
 // server as the only source of truth: conversations, drafts, and scroll
 // positions live in memory alone.
 type Desktop struct {
@@ -100,10 +100,9 @@ type Desktop struct {
 	saveState *clientcore.SaveStateFile
 	managed   *ManagedServer
 
-	win      *mygo.Window
-	settings *mygo.Window
-	pairWin  *mygo.Window
-	tray     *mygo.Tray
+	win     *mygo.Window
+	pairWin *mygo.Window
+	tray    *mygo.Tray
 
 	transcript *transcript
 	composer   *composer
@@ -323,11 +322,13 @@ type Desktop struct {
 	// the next attach retries the server.
 	modelsTried map[string]bool
 
-	// settingsNav is the Settings window's selected category, and addServer
-	// its add form: memory-only, the token never reaching disk except
+	// settingsOpen carries the Settings page's presence in the main window,
+	// and settingsNav the page's selected category; addServer is its add
+	// form: memory-only, the token never reaching disk except
 	// through the secret store. The form's fields are owned by the UI thread
 	// — the text inputs write through their pointers — so the add worker
 	// only leaves a note here for the view to apply on its next build.
+	settingsOpen  bool
 	settingsNav   int
 	addServer     addServerForm
 	addServerDone bool
@@ -1919,12 +1920,6 @@ func (d *Desktop) onMain(fn func()) {
 	if d.win != nil {
 		d.win.Update(func() {
 			fn()
-			// The Settings window has its own frame loop. A worker that lands
-			// data while it is open must ask it for a frame, or the page keeps
-			// rendering the state it fetched from before the worker finished.
-			if d.settings != nil {
-				d.settings.Update(func() {})
-			}
 		})
 		return
 	}

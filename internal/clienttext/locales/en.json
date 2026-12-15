@@ -1,6 +1,7 @@
 {
   "@@locale": "en",
   "settings.title": "Settings",
+  "settings.back": "Close settings",
   "settings.cat.general": "General",
   "settings.cat.notifications": "Notifications",
   "settings.cat.servers": "Servers",

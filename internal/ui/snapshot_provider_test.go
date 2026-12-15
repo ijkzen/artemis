@@ -35,8 +35,8 @@ func TestSnapshotProviderReview(t *testing.T) {
 	tt.SetSize(960, 1000)
 	tt.Frame()
 	writeSnapshot(t, dir, "provider-detail-960-light.png", tt)
-	// The real settings window is 840×600; the taller tester reaches the
-	// lower controls, but the review still needs the shipped height.
+	// The settings page's measured width is 840; the taller tester reaches
+	// the lower controls, but the review still needs the shipped height.
 	tt.SetSize(providerLayoutWindowWidth, 600)
 	tt.Frame()
 	writeSnapshot(t, dir, "provider-detail-600-light.png", tt)

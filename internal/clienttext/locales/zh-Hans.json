@@ -1,6 +1,7 @@
 {
   "@@locale": "zh-Hans",
   "settings.title": "设置",
+  "settings.back": "关闭设置",
   "settings.cat.general": "通用",
   "settings.cat.notifications": "通知",
   "settings.cat.servers": "服务器",

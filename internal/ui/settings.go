@@ -12,16 +12,19 @@ import (
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 	"github.com/ijkzen/artemis/internal/version"
 )
 
-// The Settings window. Twelve categories, each with its documented actions:
+// The Settings page. It is the main window's second level, not a window of
+// its own: opening it replaces the shell with the page, and its back row
+// returns. Twelve categories, each with its documented actions:
 // General, Notifications, Servers, Workspaces, Providers & Models, Agents, Commands,
 // Skills, Permissions, Config, MCP, and About & Updates. Agents, Commands,
 // and Skills are read-only; the data pages fetch once per server or
 // workspace and repaint when the workers land.
 
-// settingsCategories is the settings window's category list, in the
+// settingsCategories is the Settings page's category list, in the
 // documented order. The nav says each one in the language the app shows.
 var settingsCategories = []string{"general", "notifications", "servers", "workspaces", "providers", "agents",
 	"commands", "skills", "permissions", "config", "mcp", "about"}
@@ -99,59 +102,80 @@ func (d *Desktop) submitAddServer() {
 	}()
 }
 
-// newSettingsWindow builds the singleton Settings window.
-func newSettingsWindow(d *Desktop) *mygo.Window {
-	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:   "Artemis Settings",
-		Width:   840,
-		Height:  600,
-		Content: ui.View(d.settingsView),
-	})
-	win.OnClosed(func() {
-		if d.settings == win {
-			d.settings = nil
-		}
-	})
-	return win
-}
-
-// openSettings shows the Settings window.
+// openSettings shows the Settings page in the main window. In-build callers
+// flip the flag and the click's repaint carries it; the menu's and tray's
+// off-thread callers pair it with onMain, as the view toggles do.
 func (d *Desktop) openSettings() {
-	if d.settings != nil {
-		d.settings.Show()
-		return
-	}
-	d.settings = newSettingsWindow(d)
-	d.settings.Show()
+	d.mu.Lock()
+	d.settingsOpen = true
+	d.mu.Unlock()
 }
 
-// settingsView builds the Settings window's content, with the app's theme,
-// its appearance preference, and the desktop's accessibility preferences.
+// closeSettings returns from the Settings page to the session view. The
+// page's own back row calls it during a build, so it only flips the flag:
+// the click's repaint carries it.
+func (d *Desktop) closeSettings() {
+	d.mu.Lock()
+	d.settingsOpen = false
+	d.mu.Unlock()
+}
+
+// settingsView builds the Settings page under the view lock, the way
+// windowless testers drive it. The shell's own build calls settingsPage
+// instead: it already holds the lock, and the mutex is not reentrant.
 func (d *Desktop) settingsView(c *ui.Context) {
 	d.viewMu.Lock()
 	defer d.viewMu.Unlock()
+	d.settingsPage(c)
+}
+
+// settingsPage builds the Settings page's content, with the app's theme,
+// its appearance preference, and the desktop's accessibility preferences.
+// It runs under viewMu, which the caller holds.
+func (d *Desktop) settingsPage(c *ui.Context) {
 	c.SetTheme(d.themeFor(c))
 	t := c.Theme()
 	ui.Row(c).Fill().Background(t.Background).Children(func() {
+		// The navigation column keeps the category list's shape; the back
+		// row leads it, as the reference's aside opens with the back
+		// button before its search and groups.
 		ui.Column(c.Key("settings-nav")).Width(clientui.SettingsNavWidth).FillHeight().
-			Padding(clientui.SettingsPageInset).Gap(clientui.Space4).
 			Role(ui.RoleList).Label(msg(c, "settings.title", nil)).
 			BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
-			ui.Text(c, msg(c, "settings.title", nil)).Bold()
-			for i, category := range settingsCategories {
-				i, category := i, category
-				row := clientui.QuietRow(c, "settings-nav-"+category, d.settingsNav == i, func() {
-					ui.Text(c, msg(c, settingsCategoryKey(category), nil)).Grow(1).SingleLine()
-				}).Height(32).Role(ui.RoleTab)
-				if row.Clicked() {
-					d.settingsNav = i
-					// A page re-entry refetches its data: the marks go off,
-					// so the next build starts the workers again. A failed
-					// fetch keeps its error until then, and no page refetches
-					// itself every frame.
-					d.refetchSettingsPage(i)
-				}
+			// A hidden title bar leaves the traffic lights over the
+			// navigation's top edge, so the band that keeps the sidebar's
+			// first row clear of them keeps the page's too.
+			if c.TitleBar().Height > 0 {
+				ui.Row(c).Height(headerHeight).FillWidth().DragWindow()
 			}
+			ui.Column(c).Padding(clientui.SettingsPageInset).Gap(clientui.Space4).Children(func() {
+				back := clientui.QuietRow(c, "settings-back", false, func() {
+					ui.Icon(c, icons.ArrowLeft).FontSize(16).TextColor(t.Text)
+					ui.Text(c, msg(c, "settings.back", nil)).Grow(1).SingleLine()
+				}).Height(32).Role(ui.RoleButton)
+				// The reference spaces the back button from what follows
+				// with 12: the column's 4 gap plus the row's 8 bottom
+				// margin reaches it.
+				back.Margin(0, 0, 8, 0)
+				if back.Clicked() {
+					d.closeSettings()
+				}
+				ui.Text(c, msg(c, "settings.title", nil)).Bold()
+				for i, category := range settingsCategories {
+					i, category := i, category
+					row := clientui.QuietRow(c, "settings-nav-"+category, d.settingsNav == i, func() {
+						ui.Text(c, msg(c, settingsCategoryKey(category), nil)).Grow(1).SingleLine()
+					}).Height(32).Role(ui.RoleTab)
+					if row.Clicked() {
+						d.settingsNav = i
+						// A page re-entry refetches its data: the marks go off,
+						// so the next build starts the workers again. A failed
+						// fetch keeps its error until then, and no page refetches
+						// itself every frame.
+						d.refetchSettingsPage(i)
+					}
+				}
+			})
 		})
 		ui.Column(c).Grow(1).FillHeight().
 			Padding(clientui.SettingsPageInset).Gap(clientui.Space12).

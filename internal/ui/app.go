@@ -149,6 +149,7 @@ func (d *Desktop) applyMenu() {
 			{Type: mygo.MenuItemSeparator},
 			{Label: "Settings…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
 				d.openSettings()
+				d.onMain(func() {})
 			}},
 			{Type: mygo.MenuItemSeparator},
 			{Label: "Quit Artemis", Accelerator: "CmdOrCtrl+Q", Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -179,7 +180,13 @@ func (d *Desktop) applyMenu() {
 func (d *Desktop) applyTray() {
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "Open Artemis", Click: func(*mygo.MenuItem, *mygo.Window) { d.showWindow() }},
-		{Label: "Settings…", Click: func(*mygo.MenuItem, *mygo.Window) { d.openSettings() }},
+		{Label: "Settings…", Click: func(*mygo.MenuItem, *mygo.Window) {
+			// The Settings page lives in the main window, so the tray's
+			// entry reveals it first.
+			d.showWindow()
+			d.openSettings()
+			d.onMain(func() {})
+		}},
 		{Type: mygo.MenuItemSeparator},
 		{Label: "Quit Artemis", Click: func(*mygo.MenuItem, *mygo.Window) { d.requestQuit() }},
 	})

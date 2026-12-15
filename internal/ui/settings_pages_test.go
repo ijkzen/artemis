@@ -14,10 +14,11 @@ import (
 // provider editor's write and credential, the saved rule's deletion, the
 // config allowlist — reach their endpoints.
 
-// settingsTester starts the Settings window's view in a tester.
+// settingsTester starts the Settings page's view in a tester.
 func settingsTester(t *testing.T, h *desktopHarness) *ui.Tester {
-	// The tester is taller than the 600-high window so the settings pages'
-	// lower controls are reachable without a scroll helper.
+	// The tester runs at the page's measured 840 width and 1000 tall, so
+	// the settings pages' lower controls are reachable without a scroll
+	// helper.
 	return ui.NewTester(func(c *ui.Context) { h.d.settingsView(c) }, 840, 1000)
 }
 
@@ -47,6 +48,90 @@ func awaitSettings(t *testing.T, tt *ui.Tester, until func() bool, what string) 
 			t.Fatalf("%s never happened: %q", what, tt.Texts())
 		}
 		tt.Frame()
+	}
+}
+
+// The Settings page is the shell's second level, not a window: opening it
+// replaces the session view the way the reference's settings tab does, and
+// the back row returns to where the shell was.
+func TestShellSettingsOpensAsAPage(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	tt.Frame()
+	if err := tt.Click("Settings"); err != nil {
+		t.Fatalf("open the Settings page: %v", err)
+	}
+	tt.Frame()
+	for _, gone := range []string{"New session", "Session list", "Message the agent…"} {
+		if tt.HasText(gone) {
+			t.Errorf("the shell's %q is still up under the Settings page: %q", gone, tt.Texts())
+		}
+	}
+	for _, want := range []string{"Close settings", "General", "Appearance"} {
+		if !tt.HasText(want) {
+			t.Errorf("the Settings page is missing %q: %q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("Close settings"); err != nil {
+		t.Fatalf("close the Settings page: %v", err)
+	}
+	tt.Frame()
+	for _, back := range []string{"New session", "Session list"} {
+		if !tt.HasText(back) {
+			t.Errorf("the session view is missing %q after closing: %q", back, tt.Texts())
+		}
+	}
+	if tt.HasText("Close settings") {
+		t.Errorf("the Settings page stayed up after the back row: %q", tt.Texts())
+	}
+}
+
+// A hidden title bar leaves the traffic lights over the Settings page's
+// navigation, so the band that keeps the sidebar's first row clear of them
+// keeps the page's rows clear too; full screen hides both.
+func TestShellSettingsNavClearsTheTrafficLights(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	tt.SetTitleBar(macTrafficLights())
+	tt.Frame()
+	if err := tt.Click("Settings"); err != nil {
+		t.Fatalf("open the Settings page: %v", err)
+	}
+	tt.Frame()
+	back := layoutRect(t, tt, ui.RoleButton, "Close settings")
+	if back.Y < macTrafficLights().Bottom {
+		t.Errorf("the back row starts at %v, inside the traffic lights' %v band", back.Y, macTrafficLights().Bottom)
+	}
+	// Full screen reports no controls, and the band goes.
+	tt.SetTitleBar(ui.TitleBar{})
+	tt.Frame()
+	bare := layoutRect(t, tt, ui.RoleButton, "Close settings")
+	if bare.Y >= back.Y {
+		t.Errorf("the band stayed without the lights: %v, was %v", bare.Y, back.Y)
+	}
+}
+
+// The documented entries land on their page: the server menu's add action
+// opens the Settings page on Servers, as it opened the window there before.
+func TestShellSettingsEntryLandsOnServers(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	tt.Frame()
+	if err := tt.Click("Server Build box"); err != nil {
+		t.Fatalf("open the server switcher: %v", err)
+	}
+	tt.Frame()
+	// The switcher's popover is a drawn panel, not a platform context
+	// menu: its rows answer ordinary clicks.
+	if err := tt.Click("Add server"); err != nil {
+		t.Fatalf("choose the add-server action: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("New session") {
+		t.Errorf("the add-server action left the session view up: %q", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleHeading, "Servers"); !ok {
+		t.Errorf("the add-server action did not land on the Servers page: %q", tt.Texts())
 	}
 }
 

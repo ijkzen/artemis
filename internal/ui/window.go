@@ -59,6 +59,17 @@ func (d *Desktop) view(c *ui.Context) {
 	d.syncPane()
 	d.syncPanel()
 	d.syncTerminals()
+	d.mu.Lock()
+	settingsOpen := d.settingsOpen
+	d.mu.Unlock()
+	if settingsOpen {
+		// The Settings page is the shell's second level: it replaces the
+		// whole window the way the reference's settings tab does, and its
+		// back row is the way out. The session's overlays stay behind it —
+		// a waiting ask is still queued and the notifications still fire.
+		d.settingsPage(c)
+		return
+	}
 	t := c.Theme()
 	d.mu.Lock()
 	sidebarOpen := d.sidebarOpen

@@ -174,6 +174,28 @@ func TestSettingsProviderLayoutFollowsMeasuredSpec(t *testing.T) {
 	}
 }
 
+// The back row leads the navigation as the reference's aside does: it is
+// one 32-DIP row at the nav's gutter, and the reference spaces it from the
+// title with 12 — the column's 4 gap plus the row's 8 bottom margin.
+func TestShellSettingsBackButtonLeadsTheNav(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	tt.Frame()
+	if err := tt.Click("Settings"); err != nil {
+		t.Fatalf("open the Settings page: %v", err)
+	}
+	tt.Frame()
+	back := layoutRect(t, tt, ui.RoleButton, "Close settings")
+	requireNear(t, "back row left", back.X, clientui.SettingsPageInset)
+	requireNear(t, "back row width", back.W,
+		clientui.SettingsNavWidth-2*clientui.SettingsPageInset-clientui.Hairline)
+	requireNear(t, "back row height", back.H, 32)
+	title := layoutRect(t, tt, ui.RoleText, "Settings")
+	requireGap(t, "back row to title", back, title, 12)
+	general := layoutRect(t, tt, ui.RoleTab, "General")
+	requireGap(t, "title to first category", title, general, clientui.Space4)
+}
+
 // The protocol menu takes the field's width, as the reference's select does,
 // so its options line up with the value they replace.
 func TestSettingsProviderProtocolMenuMatchesTheField(t *testing.T) {
