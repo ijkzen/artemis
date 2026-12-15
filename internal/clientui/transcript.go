@@ -496,11 +496,6 @@ func transcriptAttachments(attachments []clientcore.Attachment) []TranscriptAtta
 	return out
 }
 
-// previewText collapses one message's whitespace for the query map.
-func previewText(text string) string {
-	return strings.Join(strings.Fields(text), " ")
-}
-
 // transcriptPreview builds a hover preview the reference's
 // buildPreviewText does: whitespace folded, at most two paragraphs (runs
 // of two or more newlines break one), capped at 220 characters and ended
