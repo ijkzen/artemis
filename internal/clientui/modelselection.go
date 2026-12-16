@@ -33,19 +33,21 @@ func ResolveAgentSelection(own, configured string) string {
 // else the agent's configured model, else the config's default model, else
 // the most recent explicit choice that is still usable, else the first
 // usable catalog model. recent is most-recent-first; a remembered model the
-// catalog no longer offers, or whose provider is unavailable, skips out.
+// catalog no longer offers, or whose provider is unavailable, skips out. A
+// remembered reasoning level travels with its model and drops back to the
+// model's default when the catalog no longer offers it.
 func ResolveModelSelection(own, agentModel, configured string, recent []string, models []ModelOption) string {
 	if own != "" {
 		return own
 	}
 	for _, candidate := range []string{agentModel, configured} {
-		if candidate != "" && usableModel(models, candidate) {
-			return candidate
+		if resolved, ok := resolveUsableModel(models, candidate); ok {
+			return resolved
 		}
 	}
 	for _, candidate := range recent {
-		if candidate != "" && usableModel(models, candidate) {
-			return candidate
+		if resolved, ok := resolveUsableModel(models, candidate); ok {
+			return resolved
 		}
 	}
 	for _, model := range models {
@@ -56,20 +58,24 @@ func ResolveModelSelection(own, agentModel, configured string, recent []string, 
 	return ""
 }
 
-// PushRecentModel moves one model to the front of the remembered list:
-// duplicates collapse, the list keeps the reference's five, and a level
-// variant remembers its base model.
+// PushRecentModel moves one model selection — its reasoning level included —
+// to the front of the remembered list: entries for the same base model
+// collapse into the latest choice, and the list keeps limit entries. An
+// empty or default variant stores the model without an overlay.
 func PushRecentModel(recent []string, reference string, limit int) []string {
 	base, variant := clientcore.SplitModelReference(reference)
-	if base == "" || variant != "" {
+	if base == "" {
 		return recent
 	}
+	selection := clientcore.JoinModelReference(base, variant)
 	out := make([]string, 0, len(recent)+1)
-	out = append(out, base)
+	out = append(out, selection)
 	for _, item := range recent {
-		if item != base {
-			out = append(out, item)
+		itemBase, _ := clientcore.SplitModelReference(item)
+		if itemBase == base {
+			continue
 		}
+		out = append(out, item)
 	}
 	if len(out) > limit {
 		out = out[:limit]
@@ -77,19 +83,29 @@ func PushRecentModel(recent []string, reference string, limit int) []string {
 	return out
 }
 
-// usableModel reports whether a reference names a catalog model the picker
-// can choose.
-func usableModel(models []ModelOption, reference string) bool {
-	base, _ := clientcore.SplitModelReference(reference)
+// resolveUsableModel resolves a reference to the selection the picker can
+// choose: its base model must be in the catalog and available, and its
+// variant, when present, must still be one of the model's reasoning levels.
+// A variant the catalog dropped falls back to the model without an overlay,
+// so a remembered model outlives an edited level list.
+func resolveUsableModel(models []ModelOption, reference string) (string, bool) {
+	base, variant := clientcore.SplitModelReference(reference)
 	if base == "" {
-		return false
+		return "", false
 	}
-	for _, model := range models {
-		if model.Reference == base {
-			return !model.Unavailable
+	model, ok := modelFor(models, base)
+	if !ok || model.Unavailable {
+		return "", false
+	}
+	if variant == "" {
+		return model.Reference, true
+	}
+	for _, level := range model.Levels {
+		if level == variant {
+			return clientcore.JoinModelReference(model.Reference, variant), true
 		}
 	}
-	return false
+	return model.Reference, true
 }
 
 // modelGroup is one provider's slice of the catalog: the label the group

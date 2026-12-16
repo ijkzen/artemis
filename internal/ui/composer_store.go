@@ -163,9 +163,8 @@ func (d *Desktop) applyComposerDraftEntry(workspace, text, model, agent string) 
 	d.saveComposerStore()
 }
 
-// pushRecentModel remembers one model pick, most recent first. A level
-// variant is not a pick of its own: the effort slider's references leave the
-// list alone.
+// pushRecentModel remembers one model selection, reasoning level included,
+// most recent first.
 func (d *Desktop) pushRecentModel(reference string) {
 	d.composerStore.recent = clientui.PushRecentModel(d.composerStore.recent, reference, recentModelsLimit)
 	d.saveComposerStore()

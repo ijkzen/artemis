@@ -10,7 +10,7 @@ import (
 func selectionCatalog() []ModelOption {
 	return []ModelOption{
 		{Reference: "openai/gpt-test", Title: "GPT Test", ProviderID: "openai"},
-		{Reference: "anthropic/claude-test", Title: "Claude Test", ProviderID: "anthropic"},
+		{Reference: "anthropic/claude-test", Title: "Claude Test", ProviderID: "anthropic", Levels: []string{"low", "high"}},
 		{Reference: "llm-gateway/glm-test", Title: "GLM Test", ProviderID: "llm-gateway", Unavailable: true},
 	}
 }
@@ -45,11 +45,18 @@ func TestResolveModelSelectionWalksTheDefaults(t *testing.T) {
 
 // TestResolveModelSelectionRemembersTheRecentPick protects the rung the
 // remembered choices sit at: the most recent still-usable pick preselects
-// the picker for a draft that has none of its own.
+// the picker for a draft that has none of its own, and its reasoning level
+// comes along; a level the catalog dropped falls back to the model alone.
 func TestResolveModelSelectionRemembersTheRecentPick(t *testing.T) {
 	recent := []string{"anthropic/claude-test", "openai/gpt-test"}
 	if got := ResolveModelSelection("", "", "", recent, selectionCatalog()); got != "anthropic/claude-test" {
 		t.Errorf("recent rung = %q, want the newest remembered pick", got)
+	}
+	if got := ResolveModelSelection("", "", "", []string{"anthropic/claude-test#high"}, selectionCatalog()); got != "anthropic/claude-test#high" {
+		t.Errorf("recent level rung = %q, want the remembered reasoning level", got)
+	}
+	if got := ResolveModelSelection("", "", "", []string{"anthropic/claude-test#gone"}, selectionCatalog()); got != "anthropic/claude-test" {
+		t.Errorf("stale level rung = %q, want the model without an overlay", got)
 	}
 	// A remembered pick whose model is gone skips to the next one.
 	stale := []string{"llm-gateway/glm-test", "openai/gpt-test"}
@@ -90,28 +97,41 @@ func TestResolveAgentSelectionNeverShowsAPlaceholder(t *testing.T) {
 }
 
 // TestPushRecentModelKeepsTheNewestFive protects the remembered list: a push
-// moves the model to the front, collapses its duplicate, keeps five, and a
-// level variant never enters it — the reference's effort slider leaves the
-// remembered list alone.
+// moves the selection to the front, collapses earlier entries for the same
+// model, remembers its reasoning level, and keeps five entries.
 func TestPushRecentModelKeepsTheNewestFive(t *testing.T) {
 	recent := []string{"a/m1", "b/m2", "c/m3", "d/m4", "e/m5"}
 	got := PushRecentModel(recent, "b/m2#high", 5)
-	if strings.Join(got, ",") != strings.Join(recent, ",") {
-		t.Errorf("a variant push changed the list: %v", got)
+	if got[0] != "b/m2#high" {
+		t.Errorf("front = %q, want the pushed selection with its level", got[0])
 	}
-	recent = PushRecentModel(recent, "b/m2", 5)
-	if recent[0] != "b/m2" {
-		t.Errorf("front = %q, want the pushed model", recent[0])
+	if strings.Join(got[1:], ",") != "a/m1,c/m3,d/m4,e/m5" {
+		t.Errorf("list = %v, want the earlier b/m2 collapsed and the rest kept in order", got)
 	}
-	if len(recent) != 5 || recent[len(recent)-1] != "e/m5" {
-		t.Errorf("list = %v, want five entries with the duplicate collapsed", recent)
+	// Changing the level of the remembered model keeps one entry, at the
+	// front, with the latest choice.
+	got = PushRecentModel(got, "b/m2#low", 5)
+	if got[0] != "b/m2#low" || strings.Join(got[1:], ",") != "a/m1,c/m3,d/m4,e/m5" {
+		t.Errorf("list = %v, want b/m2#low first and no duplicate", got)
 	}
-	got = PushRecentModel(recent, "f/m6", 5)
-	if got[0] != "f/m6" || len(got) != 5 || got[0] == "a/m1" {
-		t.Errorf("list = %v, want f/m6 first and a/m1 dropped", got)
+	// Returning a level to the default stores the base model alone.
+	got = PushRecentModel(got, "b/m2#default", 5)
+	if got[0] != "b/m2" || len(got) != 5 {
+		t.Errorf("list = %v, want the base model and five entries", got)
+	}
+	got = PushRecentModel(got, "f/m6", 5)
+	if strings.Join(got, ",") != "f/m6,b/m2,a/m1,c/m3,d/m4" {
+		t.Errorf("list = %v, want f/m6 first and e/m5 dropped", got)
 	}
 	if got := PushRecentModel(nil, "", 5); got != nil {
 		t.Errorf("empty push = %v, want no change", got)
+	}
+	// A level-only change reuses the remembered model's level slot: the
+	// selection reaches resolve as the full reference.
+	recent = PushRecentModel(nil, "openai/gpt-test", 5)
+	recent = PushRecentModel(recent, "openai/gpt-test#high", 5)
+	if len(recent) != 1 || recent[0] != "openai/gpt-test#high" {
+		t.Errorf("recent = %v, want one selection carrying the level", recent)
 	}
 }
 
