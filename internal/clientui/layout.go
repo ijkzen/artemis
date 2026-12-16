@@ -281,6 +281,113 @@ const (
 	ReviewLineCap = 300
 )
 
+// Files panel metrics, measured from ZCode's FileManagerPane,
+// WorkspaceFileTree and PreviewPane. The panel is a 40-DIP header bar
+// over a split: the directory pane defaults to 192 DIP (160 minimum, 60%
+// maximum) and collapses to a single pane below 384 DIP. Tree rows are 28
+// DIP high with 12-DIP indentation, a 16-DIP icon column, and 8/8 padding.
+const (
+	// FilesHeaderHeight is the file-manager toolbar (ZCode h-10).
+	FilesHeaderHeight float32 = Space40
+	// FilesNavInsetX is the space either side of the nav toggle (px-1.5),
+	// and FilesNavDividerHeight the short rule after it (h-[12px]).
+	FilesNavInsetX        float32 = Space6
+	FilesNavDividerHeight float32 = Space12
+	// FilesNavToggleSize is the header toggle's icon-md target (28 DIP).
+	FilesNavToggleSize float32 = 28
+	FilesHeaderInsetX  float32 = Space12
+	// FilesHeaderActionInset is the trailing action group's pr-1.5 (6).
+	FilesHeaderActionInset float32 = Space6
+	FilesHeaderGap         float32 = Space8
+	FilesBreadcrumbGap     float32 = Space2
+	// FilesTreeDefaultWidth is the directory pane's width (defaultSize
+	// 192px), FilesTreeMinWidth its floor (minSize 160px), and
+	// FilesTreeMaxPercent its share cap when wide (maxSize 60%).
+	FilesTreeDefaultWidth float32 = 192
+	FilesTreeMinWidth     float32 = 160
+	FilesTreeMaxPercent   float32 = 60
+	// FilesNarrowWidth is the reference's compact breakpoint (384px).
+	FilesNarrowWidth float32 = 384
+
+	// FilesTreeListInsetX is the scroll area's horizontal padding (px-2),
+	// FilesTreeRowInsetX the row wrapper's (px-1), and the row itself sits
+	// at depth*12 + 8 with 8 right padding (pl-[calc(depth*0.75rem+0.5rem)]
+	// pr-2).
+	FilesTreeListInsetX      float32 = Space8
+	FilesTreeRowInsetX       float32 = Space4
+	FilesTreeRowHeight       float32 = 28
+	FilesTreeRowRadius       float32 = Space8
+	FilesTreeRowGap          float32 = Space6
+	FilesTreeIndent          float32 = Space12
+	FilesTreeRowPaddingLeft  float32 = Space8
+	FilesTreeRowPaddingRight float32 = Space8
+	FilesTreeIconBox         float32 = Space16
+	FilesTreeChevronSize     float32 = Space12
+	FilesTreeFileIconSize    float32 = Space16
+	FilesTreeStatusSize      float32 = Space12
+	FilesTreeStatusMargin    float32 = Space8
+	// FilesGuideOffset is where the first hierarchy rule lands inside a row
+	// (border 1 + left-2.5 10 + 1px rule at 5 in its 12-DIP cell), with
+	// FilesGuidePitch the 12-DIP step between levels.
+	FilesGuideOffset float32 = 16
+	FilesGuidePitch  float32 = Space12
+
+	// FilesSearchHeight is the search input (h-7), FilesSearchInsetLeft
+	// its text inset before the icon (pl-7 = 28), FilesSearchInsetRight the
+	// trailing inset (pr-7), FilesSearchIconSize the 14-DIP magnifier,
+	// FilesSearchClearSize the icon-xs 20-DIP clear target, and
+	// FilesSearchClearRight its 4-DIP right inset (right-1).
+	FilesSearchHeight     float32 = 28
+	FilesSearchRadius     float32 = Space6
+	FilesSearchInsetLeft  float32 = 28
+	FilesSearchInsetRight float32 = 28
+	FilesSearchIconSize   float32 = 14
+	FilesSearchClearSize  float32 = Space20
+	FilesSearchClearRight float32 = Space4
+
+	// FilesToolbarTitleInset is the workspace heading's pl-2.5 pr-0.5 py-1,
+	// FilesActionSize the icon-sm 24-DIP toolbar target and
+	// FilesActionIconSize its 14-DIP glyph.
+	FilesToolbarTitleInsetLeft  float32 = 10
+	FilesToolbarTitleInsetRight float32 = Space2
+	FilesToolbarTitleInsetY     float32 = Space4
+	FilesActionSize             float32 = 24
+	FilesActionIconSize         float32 = 14
+	FilesActionRadius           float32 = Space6
+
+	// FilesNoticeMinHeight is the empty/loading/error notice's min-h-32,
+	// FilesNoticeGap its gap-2, FilesNoticeInsetX its px-4 and
+	// FilesNoticeIconSize its size-4 glyph.
+	FilesNoticeMinHeight float32 = 128
+	FilesNoticeGap       float32 = Space8
+	FilesNoticeInsetX    float32 = Space16
+	FilesNoticeIconSize  float32 = Space16
+
+	// FilesEmptyPreviewIconSize is the picker's size-6 folder,
+	// FilesEmptyPreviewGap its gap-3 and FilesEmptyPreviewInset its p-4.
+	FilesEmptyPreviewIconSize float32 = Space24
+	FilesEmptyPreviewGap      float32 = Space12
+	FilesEmptyPreviewInset    float32 = Space16
+
+	// FilesPreviewInset is the loading/error/empty message's p-3. The code
+	// viewer is @pierre/diffs defaults trimmed to ZCode's settings: 12-DIP
+	// text on a 20-DIP line, gutter content at least 3ch plus 2ch left and
+	// 1ch right padding, code lines indented 2ch and 1ch trailing, and an
+	// 8-DIP block padding.
+	FilesPreviewInset         float32 = Space12
+	FilesPreviewFontSize      float32 = 12
+	FilesPreviewLineHeight    float32 = 20
+	FilesPreviewPaddingBlock  float32 = Space8
+	FilesPreviewPaddingInline float32 = Space8
+	FilesPreviewPartialRadius float32 = Space8
+	FilesPreviewPartialInset  float32 = Space12
+	FilesPreviewPartialGap    float32 = Space8
+	FilesPreviewPartialMargin float32 = Space12
+	FilesPreviewPartialIcon   float32 = Space16
+	// FilesPreviewMaxBytes is the reference's 512 KB preview cap.
+	FilesPreviewMaxBytes = 512 << 10
+)
+
 // Approval card metrics, measured from ZCode's PermissionDialog: the card
 // pads 12 with a 12-DIP flow between its blocks, the header-reason-preview
 // group breathes 16, option rows sit 4 apart with 12/8 insets and a 20-DIP

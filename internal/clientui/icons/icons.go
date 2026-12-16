@@ -1,10 +1,10 @@
 // Package icons is the shared client's vendored Lucide icon set, rendered
 // with ui.Icon. Each file is Lucide v0.525.0, ISC licensed, except
 // panel-right-collapsed.svg, which follows ZCode's own collapsed-pane glyph
-// on the same frame, and arrow-right.svg and circle.svg, whose path data
-// comes from the reference's own lucide-react v1.17.0 (the two primitives
-// are unchanged between the versions); the license notice at the top of
-// every file travels with it.
+// on the same frame, and arrow-right.svg, circle.svg, folders.svg and
+// files.svg, whose path data comes from the reference's own lucide-react
+// v1.17.0 (these primitives are unchanged between the versions); the
+// license notice at the top of every file travels with it.
 package icons
 
 import (
@@ -57,6 +57,10 @@ var (
 	Folder = mustIcon("folder.svg")
 	// FolderOpen is an expanded project.
 	FolderOpen = mustIcon("folder-open.svg")
+	// Folders is the file navigation toggle (ZCode FoldersIcon).
+	Folders = mustIcon("folders.svg")
+	// Files marks the empty file tree (ZCode Files icon).
+	Files = mustIcon("files.svg")
 	// House is the home folder.
 	House = mustIcon("house.svg")
 	// Eye shows hidden entries.

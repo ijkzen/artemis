@@ -184,6 +184,9 @@ type Desktop struct {
 	filesPanel     *panelFiles
 	panelWorkspace string
 	revertBusy     bool
+	// filesTreeWidth is the Files tab's directory-pane width, written by
+	// the split on the UI thread alone.
+	filesTreeWidth float32
 
 	// The attachment viewers' state: the open lightbox's gallery and zoom
 	// (UI-thread state, all mutations on the UI thread via onMain), and

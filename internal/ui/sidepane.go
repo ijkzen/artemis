@@ -307,6 +307,12 @@ func (d *Desktop) paneInner(c *ui.Context, width float32) {
 		clientui.PaneLauncher(c, width, d.paneTools(c))
 		return
 	}
+	if kind == paneTabFiles {
+		// The Files tab is the reference's FileManagerPane: full-bleed
+		// below the strip, its own 40-DIP header and split.
+		d.filesPane(c, width)
+		return
+	}
 	body := ui.Column(c.Key("pane-body")).Grow(1).FillWidth().Padding(8, 12).Gap(8)
 	body.Children(func() {
 		if key, ok := paneTabAttachmentKey(kind); ok {
@@ -314,8 +320,6 @@ func (d *Desktop) paneInner(c *ui.Context, width float32) {
 			return
 		}
 		switch kind {
-		case paneTabFiles:
-			d.filesView(c)
 		case paneTabReview:
 			d.reviewView(c)
 		}
@@ -353,10 +357,14 @@ func (d *Desktop) paneTabViews(c *ui.Context) []clientui.PaneTab {
 				Title: msg(c, "sidepane.newTab", nil),
 			})
 		case paneTabFiles:
+			title := msg(c, "sidepane.files", nil)
+			if open := d.filesTabTitle(); open != "" {
+				title = open
+			}
 			tabs = append(tabs, clientui.PaneTab{
 				Key:   paneTabFiles,
 				Icon:  icons.FolderOpen,
-				Title: msg(c, "sidepane.files", nil),
+				Title: title,
 			})
 		case paneTabReview:
 			tabs = append(tabs, clientui.PaneTab{

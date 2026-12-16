@@ -30,18 +30,6 @@ func filesLibFixture() string {
 	return `{"items":[{"name":"lib.go","kind":"file","size":12}]}`
 }
 
-func filesMainPage1() string {
-	return `{"path":"main.go","size":4096,"text":"package main\n\nfunc main() {\n","nextCursor":"NDk5Mg"}`
-}
-
-func filesMainPage2() string {
-	return `{"path":"main.go","size":4096,"text":"}\n","nextCursor":"ODk5Mg"}`
-}
-
-func filesMainPage3() string {
-	return `{"path":"main.go","size":4096,"text":"the end\n"}`
-}
-
 // awaitPanel frames until want holds, for a fetch to land.
 func awaitPanel(t *testing.T, h *desktopHarness, want func(*ui.Tester) bool, describe string) {
 	t.Helper()
@@ -74,17 +62,24 @@ func openPaneOn(t *testing.T, h *desktopHarness, kind string) {
 		"the side pane to open")
 }
 
+// forgetFetchedFiles resets the Files tab's tree, the way the suite resets
+// the model and command fetches: a test scripts the listings after the
+// harness's first frame, then watches the fetch run.
+func forgetFetchedFiles(d *Desktop) {
+	d.mu.Lock()
+	d.filesPanel = nil
+	d.mu.Unlock()
+}
+
 // The Files tab walks the workspace lazily: the root lists at once, opening
-// a directory fetches its children once, and opening a file pages its text.
+// a directory loads its chain once, and opening a file reads its preview.
 func TestShellFilesTabWalksTheTree(t *testing.T) {
 	h := newDesktopHarness(t)
 	fake := h.fake
 	fake.setFiles("", filesTreeFixture())
 	fake.setFiles("cmd", filesCmdFixture())
 	fake.setFiles("cmd/lib", filesLibFixture())
-	fake.setFileContent("main.go", "", filesMainPage1())
-	fake.setFileContent("main.go", "NDk5Mg", filesMainPage2())
-	fake.setFileContent("main.go", "ODk5Mg", filesMainPage3())
+	fake.setFileContent("main.go", "", `{"path":"main.go","size":420,"text":"package main\n\nfunc main() {\n\tfmt.Println(\"hello\")\n}\n"}`)
 	forgetFetchedFiles(h.d)
 	openPaneOn(t, h, paneTabFiles)
 	tt := h.tt
@@ -102,69 +97,57 @@ func TestShellFilesTabWalksTheTree(t *testing.T) {
 		t.Errorf("the root refetched on a reframe: %d then %d", rootHits, got)
 	}
 
-	// Opening the directory fetches its children.
-	if err := tt.Click("Open directory cmd"); err != nil {
+	// Opening the directory loads its single-child chain and compacts the
+	// row to cmd/lib, with lib.go under it.
+	if err := tt.Click("cmd"); err != nil {
 		t.Fatalf("open cmd: %v", err)
 	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("lib") },
-		"the directory's children to show")
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return tt.HasText("cmd/lib") && tt.HasText("lib.go")
+	}, "the directory's compacted chain to show")
 	cmdHits := fake.getHits("/api/v1/workspaces/" + wireWorkspace + "/files")
 
-	// Closing and reopening the directory does not refetch it.
-	if err := tt.Click("Open directory cmd"); err != nil {
-		t.Fatalf("close cmd: %v", err)
+	// Closing hides the children; reopening does not refetch the loaded chain.
+	if err := tt.Click("cmd/lib"); err != nil {
+		t.Fatalf("close cmd/lib: %v", err)
 	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return !tt.HasText("Open directory cmd/lib") },
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return !tt.HasText("lib.go") },
 		"the directory to close")
-	if err := tt.Click("Open directory cmd"); err != nil {
-		t.Fatalf("reopen cmd: %v", err)
+	if !tt.HasText("cmd/lib") {
+		t.Errorf("the compacted row disappeared on collapse: %q", tt.Texts())
 	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("Open directory cmd/lib") },
+	if err := tt.Click("cmd/lib"); err != nil {
+		t.Fatalf("reopen cmd/lib: %v", err)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("lib.go") },
 		"the directory to reopen")
 	if got := fake.getHits("/api/v1/workspaces/" + wireWorkspace + "/files"); got != cmdHits {
 		t.Errorf("reopening refetched the directory: %d then %d", cmdHits, got)
 	}
 
-	// Opening the file pages its text.
-	if err := tt.Click("Open file main.go"); err != nil {
+	// Opening the file shows its line-numbered preview, selects its row,
+	// and titles the tab with the file name.
+	if err := tt.Click("main.go"); err != nil {
 		t.Fatalf("open main.go: %v", err)
 	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("func main()") },
-		"the file's first page to show")
-	if !tt.HasText("Load more") {
-		t.Errorf("the paged viewer is missing its next page: %q", tt.Texts())
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("fmt.Println") },
+		"the file preview to show")
+	if !tt.HasText("1\n2\n3\n4\n5") {
+		t.Errorf("the code preview lost its line numbers: %q", tt.Texts())
 	}
-	// The second page.
-	if err := tt.Click("Load more"); err != nil {
-		t.Fatalf("load more: %v", err)
+	row, ok := tt.AccessByRole(ui.RoleTreeItem, "main.go")
+	if !ok || !row.Selected {
+		t.Errorf("main.go row selected = %v (found %v), want true", row.Selected, ok)
 	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("}") },
-		"the file's second page to show")
-	// The third page ends the file and the Load more affordance.
-	if err := tt.Click("Load more"); err != nil {
-		t.Fatalf("load more again: %v", err)
+	if !tt.HasText("Close main.go") {
+		t.Errorf("the Files tab title did not follow the open file: %q", tt.Texts())
 	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool {
-		return tt.HasText("the end") && !tt.HasText("Load more")
-	}, "the file's last page to show")
-	if tt.HasText("Load more") {
-		t.Errorf("the viewer offers a page past the end: %q", tt.Texts())
-	}
-}
-
-// forgetFetchedFiles resets the Files tab's tree, the way the suite resets
-// the model and command fetches: a test scripts the listings after the
-// harness's first frame, then watches the fetch run.
-func forgetFetchedFiles(d *Desktop) {
-	d.mu.Lock()
-	d.filesPanel = nil
-	d.mu.Unlock()
 }
 
 // The file tree consumes the listing's nextCursor: a directory wider than
-// one page shows its first page with a load-more affordance, and the
-// follow-up page appends the rest without refetching the first.
-func TestShellFilesTabPagesADirectory(t *testing.T) {
+// one page loads every page itself and shows no load-more row, the way the
+// reference's readdir does.
+func TestShellFilesTabLoadsEveryPage(t *testing.T) {
 	h := newDesktopHarness(t)
 	var page1, page2 strings.Builder
 	page1.WriteString(`{"items":[`)
@@ -189,86 +172,283 @@ func TestShellFilesTabPagesADirectory(t *testing.T) {
 	openPaneOn(t, h, paneTabFiles)
 	tt := h.tt
 
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("file-000.go") },
-		"the listing's first page to show")
-	if !tt.HasText("More in root") {
-		t.Errorf("the wider-than-one-page directory lost its load-more affordance: %q", tt.Texts())
-	}
-	firstHits := h.fake.getHits("/api/v1/workspaces/" + wireWorkspace + "/files")
-	if err := tt.Click("More in root"); err != nil {
-		t.Fatalf("load the next page: %v", err)
-	}
 	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("file-059.go") },
-		"the listing's last page to show")
-	if tt.HasText("More in root") {
-		t.Errorf("the exhausted directory still offers a page: %q", tt.Texts())
+		"the last page to land")
+	if tt.HasText("More in root") || tt.HasText("Load more") {
+		t.Errorf("the tree exposed the API's page as a load-more row: %q", tt.Texts())
 	}
-	if got := h.fake.getHits("/api/v1/workspaces/" + wireWorkspace + "/files"); got != firstHits+1 {
-		t.Errorf("the follow-up page refetched the listing: %d then %d", firstHits, got)
+	if got := h.fake.getHits("/api/v1/workspaces/" + wireWorkspace + "/files"); got != 2 {
+		t.Errorf("listing hits = %d, want 2 pages", got)
 	}
 }
 
-// A nested directory whose page fetch failed keeps its loaded rows and its
-// load-more affordance, and the retry recovers: neither the error nor the
-// first-page guard strands the directory.
-func TestShellFilesTabRecoversFromAFailedPage(t *testing.T) {
+// The root error blocks with the reference's notice and the refresh
+// command recovers it; a nested listing failure keeps the directory row
+// and retries when the directory is reopened.
+func TestShellFilesTabSurfacesFailuresAndRecovers(t *testing.T) {
+	t.Run("root error with refresh", func(t *testing.T) {
+		h := newDesktopHarness(t)
+		h.fake.setFilesFail("", "")
+		forgetFetchedFiles(h.d)
+		openPaneOn(t, h, paneTabFiles)
+		tt := h.tt
+		awaitPanel(t, h, func(tt *ui.Tester) bool {
+			return tt.HasText("Failed to read directory") && tt.HasText("no")
+		}, "the root error notice")
+		h.fake.setFiles("", filesTreeFixture())
+		h.fake.mu.Lock()
+		delete(h.fake.filesFail, "\x00")
+		h.fake.mu.Unlock()
+		if err := tt.Click("Refresh file tree"); err != nil {
+			t.Fatalf("click refresh: %v", err)
+		}
+		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("main.go") },
+			"the refresh to recover the root")
+	})
+
+	t.Run("nested directory retries on reopen", func(t *testing.T) {
+		h := newDesktopHarness(t)
+		h.fake.setFiles("", `{"items":[{"name":"cmd","kind":"directory","size":0}]}`)
+		h.fake.setFilesFail("cmd", "")
+		forgetFetchedFiles(h.d)
+		openPaneOn(t, h, paneTabFiles)
+		tt := h.tt
+		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("cmd") },
+			"the root listing to show")
+		if err := tt.Click("cmd"); err != nil {
+			t.Fatalf("open cmd: %v", err)
+		}
+		awaitPanel(t, h, func(tt *ui.Tester) bool {
+			return h.fake.getHits("/api/v1/workspaces/"+wireWorkspace+"/files") >= 2
+		}, "the failed directory read")
+		// Recover the fake; closing and reopening retries the failed listing.
+		h.fake.setFiles("cmd", filesCmdFixture())
+		h.fake.setFiles("cmd/lib", filesLibFixture())
+		h.fake.mu.Lock()
+		delete(h.fake.filesFail, "cmd\x00")
+		h.fake.mu.Unlock()
+		if err := tt.Click("cmd"); err != nil {
+			t.Fatalf("close cmd: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("cmd"); err != nil {
+			t.Fatalf("reopen cmd: %v", err)
+		}
+		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("lib.go") },
+			"the reopened directory to retry")
+	})
+}
+
+// The Files tab's refresh refetches the loaded tree, its More menu copies
+// the workspace path, and the navigation toggle hides the directory pane.
+func TestShellFilesTabRefreshesCopiesAndTogglesNavigation(t *testing.T) {
 	h := newDesktopHarness(t)
-	h.fake.setFiles("", `{"items":[{"name":"cmd","kind":"directory","size":0}]}`)
-	h.fake.setFilesPage("cmd", "", `{"items":[{"name":"a.go","kind":"file","size":1}],"nextCursor":"NQ"}`)
-	h.fake.setFilesPage("cmd", "NQ", `{"items":[{"name":"b.go","kind":"file","size":2}]}`)
-	h.fake.setFilesFail("cmd", "NQ")
+	h.fake.setFiles("", `{"items":[{"name":"cmd","kind":"directory","size":0},`+
+		`{"name":"notes.txt","kind":"file","size":2}]}`)
 	forgetFetchedFiles(h.d)
 	openPaneOn(t, h, paneTabFiles)
 	tt := h.tt
-
 	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("cmd") },
 		"the root listing to show")
-	if err := tt.Click("Open directory cmd"); err != nil {
-		t.Fatalf("open cmd: %v", err)
+
+	// Refresh reads the root again and shows the new row.
+	h.fake.setFiles("", `{"items":[{"name":"added.txt","kind":"file","size":1}]}`)
+	hits := h.fake.getHits("/api/v1/workspaces/" + wireWorkspace + "/files")
+	if err := tt.Click("Refresh file tree"); err != nil {
+		t.Fatalf("click refresh: %v", err)
 	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("a.go") },
-		"the first page to show")
-	if err := tt.Click("More in cmd"); err != nil {
-		t.Fatalf("load the next page: %v", err)
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("added.txt") },
+		"the refreshed root to show")
+	if tt.HasText("cmd") || tt.HasText("notes.txt") {
+		t.Errorf("the refreshed root kept the old rows: %q", tt.Texts())
 	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool {
-		return tt.HasText("Listing failed") && tt.HasText("a.go") && tt.HasText("More in cmd")
-	}, "the failed page to keep its rows and its affordance")
-	if tt.HasText("b.go") {
-		t.Errorf("the failed page's entries landed: %q", tt.Texts())
+	if got := h.fake.getHits("/api/v1/workspaces/" + wireWorkspace + "/files"); got != hits+1 {
+		t.Errorf("refresh hits = %d, want %d", got, hits+1)
 	}
 
-	// The retry, with the fake recovered, appends the page. The second
-	// page carries another cursor, whose third page the fake refuses: the
-	// failure keeps the affordance, and closing and reopening the
-	// directory retries the listing past the first-page guard, which
-	// yields while a failure stands.
-	h.fake.setFilesPage("cmd", "NQ", `{"items":[{"name":"b.go","kind":"file","size":2}],"nextCursor":"Nj"}`)
-	h.fake.mu.Lock()
-	delete(h.fake.filesFail, "cmd\x00NQ")
-	h.fake.mu.Unlock()
-	h.fake.setFilesFail("cmd", "Nj")
-	if err := tt.Click("More in cmd"); err != nil {
-		t.Fatalf("retry the page: %v", err)
+	// More -> Copy path puts the workspace root on the clipboard.
+	if err := tt.Click("More"); err != nil {
+		t.Fatalf("open the More menu: %v", err)
 	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool {
-		return tt.HasText("b.go") && !tt.HasText("Listing failed") && tt.HasText("More in cmd")
-	}, "the retry to recover and offer the next page")
-	if err := tt.Click("More in cmd"); err != nil {
-		t.Fatalf("load the third page: %v", err)
+	tt.Frame()
+	if err := tt.Click("Copy path"); err != nil {
+		t.Fatalf("choose Copy path: %v", err)
 	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool {
-		return tt.HasText("b.go") && tt.HasText("Listing failed") && tt.HasText("More in cmd")
-	}, "the third page's failure to keep the affordance")
-	if err := tt.Click("Open directory cmd"); err != nil {
-		t.Fatalf("close cmd: %v", err)
+	if got := tt.Clipboard(); got != "/repo" {
+		t.Errorf("clipboard = %q, want /repo", got)
 	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return !tt.HasText("a.go") },
-		"the directory to close")
-	if err := tt.Click("Open directory cmd"); err != nil {
-		t.Fatalf("reopen cmd: %v", err)
+
+	// Hiding the navigation drops the tree and leaves the preview.
+	if err := tt.Click("Hide file navigation"); err != nil {
+		t.Fatalf("hide navigation: %v", err)
 	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool {
-		return tt.HasText("a.go") && !tt.HasText("Listing failed")
-	}, "the reopened directory to retry its listing")
+	tt.Frame()
+	if tt.HasText("added.txt") {
+		t.Errorf("the tree stayed visible after hiding navigation: %q", tt.Texts())
+	}
+	if !tt.HasText("Select a file from the navigation") {
+		t.Errorf("the preview empty state is missing: %q", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Show file navigation"); !ok {
+		t.Errorf("the toggle lost its Show label: %q", tt.Texts())
+	}
+}
+
+// Below the reference's 384-DIP breakpoint the Files tab shows one pane:
+// the tree first, the preview after a file is chosen, and the toggle brings
+// the navigation back over the preview.
+func TestShellFilesTabNarrowPaneShowsOneAtATime(t *testing.T) {
+	h := newDesktopHarnessAt(t, wireSessionSync(), 1000, 820)
+	h.fake.setFiles("", filesTreeFixture())
+	h.fake.setFileContent("main.go", "", `{"path":"main.go","size":30,"text":"package main\n"}`)
+	forgetFetchedFiles(h.d)
+	openPaneOn(t, h, paneTabFiles)
+	tt := h.tt
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("main.go") },
+		"the narrow tree to show")
+	if tt.HasText("Select a file from the navigation") {
+		t.Errorf("the narrow pane shows the preview beside the tree: %q", tt.Texts())
+	}
+	if err := tt.Click("main.go"); err != nil {
+		t.Fatalf("open main.go: %v", err)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("package main") },
+		"the narrow preview to show")
+	if tt.HasText("notes.txt") {
+		t.Errorf("the narrow pane kept the tree beside the preview: %q", tt.Texts())
+	}
+	if err := tt.Click("Show file navigation"); err != nil {
+		t.Fatalf("show navigation: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("notes.txt") {
+		t.Errorf("showing navigation did not bring the tree back: %q", tt.Texts())
+	}
+	if tt.HasText("package main") {
+		t.Errorf("the preview stayed beside the navigation: %q", tt.Texts())
+	}
+}
+
+// The preview's other faces: an empty directory, an empty file, a binary
+// file, and a file cut at the 512 KB preview cap.
+func TestShellFilesTabPreviewStates(t *testing.T) {
+	t.Run("empty directory", func(t *testing.T) {
+		h := newDesktopHarness(t)
+		h.fake.setFiles("", `{"items":[]}`)
+		forgetFetchedFiles(h.d)
+		openPaneOn(t, h, paneTabFiles)
+		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("This directory is empty.") },
+			"the empty directory notice")
+	})
+
+	t.Run("empty file", func(t *testing.T) {
+		h := newDesktopHarness(t)
+		h.fake.setFiles("", `{"items":[{"name":"blank.txt","kind":"file","size":0}]}`)
+		h.fake.setFileContent("blank.txt", "", `{"path":"blank.txt","size":0,"text":""}`)
+		forgetFetchedFiles(h.d)
+		openPaneOn(t, h, paneTabFiles)
+		tt := h.tt
+		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("blank.txt") },
+			"the file row")
+		if err := tt.Click("blank.txt"); err != nil {
+			t.Fatalf("open blank.txt: %v", err)
+		}
+		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("File is empty") },
+			"the empty file state")
+	})
+
+	t.Run("binary file", func(t *testing.T) {
+		h := newDesktopHarness(t)
+		h.fake.setFiles("", `{"items":[{"name":"blob.bin","kind":"file","size":3}]}`)
+		h.fake.setFileContent("blob.bin", "", `{"path":"blob.bin","size":3,"text":"a\u0000b"}`)
+		forgetFetchedFiles(h.d)
+		openPaneOn(t, h, paneTabFiles)
+		tt := h.tt
+		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("blob.bin") },
+			"the binary file row")
+		if err := tt.Click("blob.bin"); err != nil {
+			t.Fatalf("open blob.bin: %v", err)
+		}
+		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("binary data") },
+			"the binary file state")
+	})
+
+	t.Run("partial preview", func(t *testing.T) {
+		h := newDesktopHarness(t)
+		h.fake.setFiles("", `{"items":[{"name":"big.log","kind":"file","size":999999}]}`)
+		h.fake.setFileContent("big.log", "", `{"path":"big.log","size":999999,"text":"first line\n","nextCursor":"NQ"}`)
+		forgetFetchedFiles(h.d)
+		openPaneOn(t, h, paneTabFiles)
+		tt := h.tt
+		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("big.log") },
+			"the big file row")
+		if err := tt.Click("big.log"); err != nil {
+			t.Fatalf("open big.log: %v", err)
+		}
+		awaitPanel(t, h, func(tt *ui.Tester) bool {
+			return tt.HasText("Showing first 512 KB") && tt.HasText("File exceeds the preview limit")
+		}, "the partial preview hint and banner")
+		if !tt.HasText("first line") {
+			t.Errorf("the partial preview lost the read text: %q", tt.Texts())
+		}
+	})
+
+	t.Run("markdown preview and source", func(t *testing.T) {
+		h := newDesktopHarness(t)
+		h.fake.setFiles("", `{"items":[{"name":"README.md","kind":"file","size":30}]}`)
+		h.fake.setFileContent("README.md", "", `{"path":"README.md","size":30,"text":"# Title\n\nhello **world**\n"}`)
+		forgetFetchedFiles(h.d)
+		openPaneOn(t, h, paneTabFiles)
+		tt := h.tt
+		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("README.md") },
+			"the markdown row")
+		if err := tt.Click("README.md"); err != nil {
+			t.Fatalf("open README.md: %v", err)
+		}
+		awaitPanel(t, h, func(tt *ui.Tester) bool {
+			return tt.HasText("Title") && tt.HasText("hello world")
+		}, "the rendered markdown preview")
+		if tt.HasText("# Title") {
+			t.Errorf("the markdown preview shows raw source: %q", tt.Texts())
+		}
+		if err := tt.Click("View options"); err != nil {
+			t.Fatalf("open the view menu: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Source"); err != nil {
+			t.Fatalf("choose Source: %v", err)
+		}
+		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("# Title") },
+			"the markdown source view")
+	})
+
+	t.Run("wrap lines", func(t *testing.T) {
+		h := newDesktopHarness(t)
+		long := strings.Repeat("0123456789 ", 30)
+		h.fake.setFiles("", `{"items":[{"name":"main.go","kind":"file","size":330}]}`)
+		h.fake.setFileContent("main.go", "", fmt.Sprintf(
+			`{"path":"main.go","size":330,"text":%q}`, long+"\n"))
+		forgetFetchedFiles(h.d)
+		openPaneOn(t, h, paneTabFiles)
+		tt := h.tt
+		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("main.go") },
+			"the code row")
+		if err := tt.Click("main.go"); err != nil {
+			t.Fatalf("open main.go: %v", err)
+		}
+		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText(long) },
+			"the code preview")
+		if err := tt.Click("View options"); err != nil {
+			t.Fatalf("open the view menu: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Wrap lines"); err != nil {
+			t.Fatalf("choose Wrap lines: %v", err)
+		}
+		awaitPanel(t, h, func(_ *ui.Tester) bool {
+			h.d.mu.Lock()
+			defer h.d.mu.Unlock()
+			return h.d.filesPanel != nil && h.d.filesPanel.viewWrap
+		}, "the wrap preference to turn on")
+	})
 }
