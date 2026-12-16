@@ -718,7 +718,6 @@
   "sidebar.expandAll": "展开全部项目",
   "sidebar.collapseAll": "收起全部项目",
   "sidebar.creatingSession": "正在新建会话…",
-  "sidebar.newSessionHint": "在当前项目打开草稿；没有打开的会话时使用第一个项目。发送第一条消息后才会创建会话。",
   "sidebar.createSessionFailed": "无法创建会话：{error}",
   "sidebar.noMatches": "没有匹配的项目或会话",
   "sidebar.clearSearch": "清除搜索",

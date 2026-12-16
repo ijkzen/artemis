@@ -718,7 +718,6 @@
   "sidebar.expandAll": "Expand all projects",
   "sidebar.collapseAll": "Collapse all projects",
   "sidebar.creatingSession": "Creating session…",
-  "sidebar.newSessionHint": "Open a draft in the current project, or the first project when none is open. The session appears after the first message.",
   "sidebar.createSessionFailed": "Could not create the session: {error}",
   "sidebar.noMatches": "No projects or sessions match",
   "sidebar.clearSearch": "Clear search",
