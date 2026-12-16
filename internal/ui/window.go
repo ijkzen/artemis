@@ -375,8 +375,8 @@ func (d *Desktop) sidebarFooter(c *ui.Context) {
 			menu := ui.MenuBase(c.Key("server-switcher"), &d.serverMenuOpen)
 			switcher := menu.Trigger
 			switcher.Grow(1).Justify(ui.Start).AlignItems(ui.Center).Radius(8).Padding(4, 8).
-				Label(msg(c, "shell.rail.server", map[string]any{"name": name})).
-				Tooltip(msg(c, "sidebar.switchServer", nil))
+				Label(msg(c, "shell.rail.server", map[string]any{"name": name}))
+			clientui.Tooltip(c, switcher, msg(c, "sidebar.switchServer", nil))
 			switch {
 			case d.serverMenuOpen || switcher.Pressed():
 				switcher.Background(t.SurfacePressed)
@@ -686,8 +686,8 @@ func (d *Desktop) sidebarPrimary(c *ui.Context, connected bool) {
 			if !d.sessionCreating {
 				ui.Text(c, sidebarNewSessionShortcut()).FontSize(12).TextColor(t.TextMuted)
 			}
-		}).Height(32).Disabled(!connected || d.sessionCreating).
-			Tooltip(msg(c, "sidebar.newSessionHint", nil))
+		}).Height(32).Disabled(!connected || d.sessionCreating)
+		clientui.Tooltip(c, row, msg(c, "sidebar.newSessionHint", nil))
 		if row.Clicked() {
 			d.createDefaultSession()
 		}

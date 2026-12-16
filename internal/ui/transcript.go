@@ -274,8 +274,8 @@ func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, 
 							Radius(clientui.ControlHeight/2).Center().
 							BorderWidth(1).BorderColor(c.Theme().Border).
 							Shadow(0, 6, 16, 0, shadow).
-							Label(msg(c, "transcript.jumpLatest", nil)).
-							Tooltip(msg(c, "transcript.jumpLatest", nil))
+							Label(msg(c, "transcript.jumpLatest", nil))
+						clientui.Tooltip(c, button, msg(c, "transcript.jumpLatest", nil))
 						background := clientui.InputSurface(c.Theme())
 						if button.Hovered() {
 							background = clientui.InputSurfaceHover(c.Theme())

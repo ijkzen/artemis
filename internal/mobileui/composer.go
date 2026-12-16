@@ -587,8 +587,9 @@ func (co *mobileComposer) view(c *ui.Context) {
 		// and stop while a run holds the empty draft.
 		ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.End).Children(func() {
 			if co.actions.Attach != nil {
-				if ui.Button(c.Key("attach"), "").Label(msg(c, "composer.attachLabel", nil)).
-					Tooltip(msg(c, "composer.attach", nil)).Children(func() {
+				attach := ui.Button(c.Key("attach"), "").Label(msg(c, "composer.attachLabel", nil))
+				clientui.Tooltip(c, attach, msg(c, "composer.attach", nil))
+				if attach.Children(func() {
 					ui.Icon(c, icons.Paperclip)
 				}).Clicked() {
 					co.actions.Attach(co.acceptAttachments)
@@ -608,8 +609,9 @@ func (co *mobileComposer) view(c *ui.Context) {
 			}).Grow(1).MinHeight(40).MaxHeight(120).
 				Bind(&co.input)
 			if co.running && co.draftEmpty() {
-				stop := ui.Button(c.Key("primary-stop"), "").Label(msg(c, "composer.stop", nil)).
-					Tooltip(msg(c, "composer.stopHint", nil)).Children(func() {
+				stop := ui.Button(c.Key("primary-stop"), "").Label(msg(c, "composer.stop", nil))
+				clientui.Tooltip(c, stop, msg(c, "composer.stopHint", nil))
+				stop.Children(func() {
 					ui.Icon(c, icons.Square).FontSize(14)
 				})
 				if stop.Clicked() && co.actions.Stop != nil {

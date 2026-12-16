@@ -253,15 +253,19 @@ func (co *composer) queueRowView(c *ui.Context, entry QueueEntry) {
 			if steer.Clicked() && co.actions.Queue.RunNow != nil {
 				co.actions.Queue.RunNow(entry.ID)
 			}
-			edit := ui.Button(c.Key(key+"-edit"), "").Label(msg(c, "composer.queue.edit", nil)).
-				Tooltip(msg(c, "composer.queue.edit", nil)).Children(func() {
+			editLabel := msg(c, "composer.queue.edit", nil)
+			edit := ui.Button(c.Key(key+"-edit"), "").Label(editLabel)
+			clientui.Tooltip(c, edit, editLabel)
+			edit.Children(func() {
 				ui.Icon(c, icons.Pencil).FontSize(16).TextColor(t.TextMuted)
 			})
 			if edit.Clicked() {
 				co.beginQueueEdit(entry)
 			}
-			remove := ui.Button(c.Key(key+"-remove"), "").Label(msg(c, "composer.queue.remove", nil)).
-				Tooltip(msg(c, "composer.queue.remove", nil)).Children(func() {
+			removeLabel := msg(c, "composer.queue.remove", nil)
+			remove := ui.Button(c.Key(key+"-remove"), "").Label(removeLabel)
+			clientui.Tooltip(c, remove, removeLabel)
+			remove.Children(func() {
 				ui.Icon(c, icons.Trash).FontSize(16).TextColor(t.TextMuted)
 			})
 			if remove.Clicked() && co.actions.Queue.Withdraw != nil {
