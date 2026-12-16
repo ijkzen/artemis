@@ -543,6 +543,7 @@ func TestSidebarFooterServerMenuMatchesTheSwitcher(t *testing.T) {
 		t.Fatalf("open the server switcher on the chosen server: %v", err)
 	}
 	tt.Frame()
+	overlaySettle(tt)
 	if offline, ok := tt.AccessByRole(ui.RoleMenuItemRadio, "Offline box"); !ok || !offline.Checked {
 		t.Errorf("the chosen server is not checked: %v", ok)
 	}
@@ -577,6 +578,7 @@ func TestSidebarServerMenuFollowsTheDesignSystem(t *testing.T) {
 		t.Fatalf("open the server switcher: %v", err)
 	}
 	tt.Frame()
+	overlaySettle(tt)
 	panel, ok := tt.AccessByRole(ui.RoleMenu, "")
 	if !ok {
 		t.Fatalf("the switcher popover is not a menu: %q", tt.Texts())
@@ -745,6 +747,7 @@ func TestSidebarServerMenuTextScaleKeepsRowsInsidePanel(t *testing.T) {
 		t.Fatalf("open the server switcher at 200%% text: %v", err)
 	}
 	tt.Frame()
+	overlaySettle(tt)
 	panel, ok := tt.AccessByRole(ui.RoleMenu, "")
 	if !ok {
 		t.Fatalf("the switcher popover is not a menu: %q", tt.Texts())
@@ -805,6 +808,7 @@ func TestSidebarServerMenuWithoutServersOffersAddOnly(t *testing.T) {
 		t.Fatalf("open the server switcher with no server: %v", err)
 	}
 	tt.Frame()
+	overlaySettle(tt)
 	panel, ok := tt.AccessByRole(ui.RoleMenu, "")
 	if !ok {
 		t.Fatalf("the empty switcher popover is not a menu: %q", tt.Texts())
