@@ -269,6 +269,11 @@ func menuHoverColor(dark bool) ui.Color {
 	return ui.Hex("#f0f0f0")
 }
 
+// MenuHoverFill is the reference's --color-menu-hover: the fill a drawn
+// sidebar menu row takes while the pointer or the keys highlight it. The
+// row's text keeps the foreground color over it.
+func MenuHoverFill(t *ui.Theme) ui.Color { return menuHoverColor(t.Dark) }
+
 // ComposerAgentMenuOptions is the agent picker's menu: the reference
 // layout's mode menu rows carry a description under the title, so they are
 // taller than the other pickers'.

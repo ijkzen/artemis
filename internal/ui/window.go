@@ -42,6 +42,12 @@ const (
 	// confirmDialogWidth is the width of the sidebar's delete confirmation:
 	// wide enough to name the object, narrow enough to stay a dialog.
 	confirmDialogWidth = 420
+	// serverMenuWidth is the server switcher popover's width, the
+	// reference's remote-server menu (RemoteProjectMenu.tsx:58, w-64).
+	serverMenuWidth float32 = 256
+	// serverMenuRowHeight is a server menu row's minimum height, the
+	// reference's dropdown item (dropdown-menu.tsx:96, min-h-7).
+	serverMenuRowHeight float32 = 28
 )
 
 // view is the whole main window: the sidebar, the session content with the
@@ -350,10 +356,9 @@ func (d *Desktop) staleNotice(c *ui.Context) {
 		})
 }
 
-// sidebarFooter keeps the current server and settings at the sidebar's foot.
-// The server switcher is a menu button whose popover matches its width, so
+// sidebarFooter keeps the current server and settings at the sidebar's foot:
 // the connection dot sits before the server name and the status text stays
-// as one muted line under it.
+// as one muted line under it, opening the server switcher's menu.
 func (d *Desktop) sidebarFooter(c *ui.Context) {
 	t := c.Theme()
 	server, serverID, ok := d.activeServer()
@@ -390,7 +395,7 @@ func (d *Desktop) sidebarFooter(c *ui.Context) {
 					})
 				})
 			})
-			d.serverMenu(c, menu, switcher.Bounds().W)
+			d.serverMenu(c, menu)
 			settings := clientui.QuietIcon(c, "sidebar-settings", msg(c, "shell.rail.settings", nil),
 				msg(c, "shell.rail.settings", nil), icons.Settings)
 			if settings.Clicked() {
@@ -400,22 +405,46 @@ func (d *Desktop) sidebarFooter(c *ui.Context) {
 }
 
 // serverMenu fills the server switcher's popover: the attached servers with
-// their connection state, then the add action. The panel takes the switcher's
-// width, and the group divider spans the whole panel.
-func (d *Desktop) serverMenu(c *ui.Context, m ui.MenuParts, width float32) {
+// their connection state, then the add action. The panel follows the
+// reference's dropdown menu: the menu surface with one hairline and a soft
+// shadow, 4-DIP padding, 2-DIP item gaps, 28-high rows with 8-DIP side
+// padding, the menu-hover fill for the highlighted row, a 16-DIP check at
+// the active row's end, and a full-bleed divider before the add action.
+func (d *Desktop) serverMenu(c *ui.Context, m ui.MenuParts) {
 	t := c.Theme()
 	m.Popup(func(panel ui.Element) {
 		clientui.SidebarMenuPanel(t, panel)
-		panel.Margin(4, 0, 0, 0).Padding(4, 0).Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18))
-		if width > 0 {
-			panel.Width(width)
+		// The menu keeps the reference's 256-DIP width and grows with the
+		// user's text scale, capped to the window like the reference's
+		// viewport-bounded dropdown.
+		width := serverMenuWidth * clientui.TextScale(c)
+		if winW, _ := c.Size(); winW > 0 {
+			if maxWidth := winW - 2*clientui.Space8; width > maxWidth {
+				width = maxWidth
+			}
 		}
+		panel.Width(width).Padding(clientui.Space4, clientui.Space0).Gap(clientui.Space2).
+			Margin(clientui.Space2, 0, 0, 0).Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18))
 		item := func(row ui.Element) ui.Element {
-			// The row stretches inside the panel, less its side margins: an
-			// explicit FillWidth would overflow past them and clip the
-			// highlight on the panel's right edge.
-			return row.Gap(8).AlignItems(ui.Center).Padding(4, 8).Radius(6).
-				Margin(0, 4).FontSize(t.FontSize)
+			// The row keeps its 4-DIP side inset inside the panel: an
+			// explicit FillWidth would overflow past those margins and clip
+			// the highlight on the panel's right edge.
+			return row.Gap(clientui.Space8).AlignItems(ui.Center).
+				Padding(clientui.Space4, clientui.Space8).Radius(clientui.Space6).
+				Margin(0, clientui.Space4).MinHeight(serverMenuRowHeight).
+				FontSize(t.FontSize)
+		}
+		// highlight is the reference's menu row state: the highlighted row
+		// takes the menu-hover fill, while its text stays in the foreground
+		// and the active server is marked by its end check alone.
+		highlight := func(row ui.Element) {
+			if row.Highlighted() {
+				row.Background(clientui.MenuHoverFill(t))
+			}
+		}
+		leading := func(build func()) {
+			ui.Row(c).Width(clientui.Space16).Height(clientui.Space16).Shrink(0).
+				Center().Children(build)
 		}
 		servers := d.core.Servers()
 		for _, serverID := range servers {
@@ -425,35 +454,39 @@ func (d *Desktop) serverMenu(c *ui.Context, m ui.MenuParts, width float32) {
 				state = server.State()
 			}
 			name := d.serverDisplayName(serverID)
-			row := item(m.RadioItem(d.activeServerIs(serverID))).Label(name).
-				Tooltip(serverConnectionText(c, state))
-			text := t.Text
-			switch {
-			case row.Highlighted():
-				row.Background(t.Accent)
-				text = t.AccentText
-			case d.activeServerIs(serverID):
-				row.Background(t.SurfacePressed)
-			}
+			connection := serverConnectionText(c, state)
+			active := d.activeServerIs(serverID)
+			row := item(m.RadioItem(active)).Label(name).Description(connection)
+			highlight(row)
 			row.Children(func() {
-				serverStateDot(c, state)
-				ui.Text(c, name).Grow(1).SingleLine().TextColor(text)
+				leading(func() { serverStateDot(c, state) })
+				ui.Text(c, name).Grow(1).Shrink(1).SingleLine()
+				ui.Text(c, connection).FontSize(t.FontSize - 2).TextColor(t.TextMuted).
+					Shrink(0).SingleLine()
+				// The check rides the row's end in the quiet step, with its
+				// 16-DIP slot kept on every server row so statuses line up.
+				if active {
+					ui.Icon(c, icons.Check).FontSize(16).TextColor(t.TextMuted).Shrink(0)
+				} else {
+					ui.Box(c).Width(clientui.Space16).Height(clientui.Space16).Shrink(0)
+				}
 			})
 			if row.Clicked() {
 				d.selectServer(serverID)
 			}
 		}
 		if len(servers) > 0 {
-			ui.Box(c).Height(1).FillWidth().Margin(4, 0).Background(t.Border)
+			ui.Box(c).Height(clientui.Hairline).FillWidth().
+				Margin(clientui.Space4, 0).Background(t.Border)
 		}
-		add := item(m.Item()).Label(msg(c, "shell.addServer", nil))
-		text := t.Text
-		if add.Highlighted() {
-			add.Background(t.Accent)
-			text = t.AccentText
-		}
+		addLabel := msg(c, "shell.addServer", nil)
+		add := item(m.Item()).Label(addLabel)
+		highlight(add)
 		add.Children(func() {
-			ui.Text(c, msg(c, "shell.addServer", nil)).SingleLine().TextColor(text)
+			leading(func() {
+				ui.Icon(c, icons.Plus).FontSize(16).TextColor(t.Text).Shrink(0)
+			})
+			ui.Text(c, addLabel).Shrink(1).SingleLine()
 		})
 		if add.Clicked() {
 			d.mu.Lock()
@@ -464,14 +497,11 @@ func (d *Desktop) serverMenu(c *ui.Context, m ui.MenuParts, width float32) {
 	})
 }
 
-// serverStateDotStyle is a server list row's state dot look: green and
-// filled while the server is connected, yellow and hollow while it is not,
-// so the state reads by shape as well as by color.
+// serverStateDotStyle is a server list row's state dot look: the footer's
+// state color, filled while the server is live and a hollow ring while it
+// is not, so the state reads by shape as well as by color.
 func serverStateDotStyle(t *ui.Theme, state clientkit.State) (color ui.Color, filled bool) {
-	if state == clientkit.StateLive {
-		return t.Success, true
-	}
-	return t.Warning, false
+	return stateDotColor(t, state), state == clientkit.StateLive
 }
 
 // serverStateDot draws one server list row's state dot.
@@ -517,7 +547,8 @@ func (d *Desktop) activeServerIs(serverID string) bool {
 	return d.activeServerID == serverID
 }
 
-// stateDotColor maps a connection state to the rail dot's color.
+// stateDotColor maps a connection state to a server dot's color: the
+// sidebar footer's dot and every server menu row use the same mapping.
 func stateDotColor(t *ui.Theme, state clientkit.State) ui.Color {
 	switch state {
 	case clientkit.StateLive:

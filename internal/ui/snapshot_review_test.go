@@ -415,22 +415,37 @@ func TestSnapshotReview(t *testing.T) {
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.Frame()
 
-	// The server switcher's popover: it takes the footer button's width and
-	// its group divider spans the panel.
+	// The server switcher's popover: the reference dropdown menu surface,
+	// 256 wide with its divider spanning the panel, and the highlighted row
+	// in both themes.
 	if err := h.tt.Click("Server Build box"); err != nil {
 		t.Fatalf("open the server switcher: %v", err)
 	}
 	h.tt.Frame()
 	writeSnapshot(t, dir, "server-menu-light.png", h.tt)
+	live, ok := h.tt.AccessByRole(ui.RoleMenuItemRadio, "Build box")
+	if !ok {
+		t.Fatalf("the server switcher never listed the live server: %q", h.tt.Texts())
+	}
+	h.tt.Move(live.Bounds.X+live.Bounds.W/2, live.Bounds.Y+live.Bounds.H/2)
+	h.tt.Frame()
+	writeSnapshot(t, dir, "server-menu-hover-light.png", h.tt)
+	h.tt.Move(600, 400)
+	h.tt.Frame()
 	h.tt.SetDark(true)
 	h.tt.Frame()
 	writeSnapshot(t, dir, "server-menu-dark.png", h.tt)
+	h.tt.Move(live.Bounds.X+live.Bounds.W/2, live.Bounds.Y+live.Bounds.H/2)
+	h.tt.Frame()
+	writeSnapshot(t, dir, "server-menu-hover-dark.png", h.tt)
+	h.tt.Move(600, 400)
+	h.tt.Frame()
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.SetDark(false)
 	h.tt.Frame()
 
-	// A server that never connects: its hollow yellow dot shows the state
-	// beside the live one.
+	// A server that never connects: its hollow dot and Disconnected status
+	// show the state beside the live one.
 	if _, err := h.d.Core().Attach("down", wireConnection(h.fake)); err != nil {
 		t.Fatalf("attach an offline server for the review image: %v", err)
 	}
@@ -442,6 +457,21 @@ func TestSnapshotReview(t *testing.T) {
 	h.tt.Frame()
 	writeSnapshot(t, dir, "server-menu-offline-light.png", h.tt)
 	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+
+	// At 200% text the menu widens with the text scale and truncates a long
+	// server name to one line while its full name stays the accessible label.
+	h.d.setServerName("down", "A very long offline build server name that must truncate")
+	h.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+	h.tt.Frame()
+	if err := h.tt.Click("Server Build box"); err != nil {
+		t.Fatalf("open the server switcher at 200%% text: %v", err)
+	}
+	h.tt.Frame()
+	writeSnapshot(t, dir, "server-menu-text-200.png", h.tt)
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.SetPreferences(ui.Preferences{})
+	h.d.setServerName("down", "Offline box")
 	h.tt.Frame()
 
 	// The sidebar's delete confirmations are dialogs over the shell, not
