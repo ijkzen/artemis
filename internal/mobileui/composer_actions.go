@@ -267,9 +267,8 @@ func (m *Mobile) liveModel() string {
 	return clientui.ResolveModelSelection("", "", "", m.recentModels(), m.modelsSource())
 }
 
-// pushRecentModel remembers one model pick, most recent first. A level
-// variant is not a pick of its own: the effort slider's references leave the
-// list alone.
+// pushRecentModel remembers one model selection, reasoning level included,
+// most recent first.
 func (m *Mobile) pushRecentModel(reference string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

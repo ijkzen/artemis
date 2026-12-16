@@ -442,6 +442,9 @@ func TestDesktopModelPickerShowsReasoningLevels(t *testing.T) {
 	if body := h.fake.lastPost("/" + wireSession); !strings.Contains(body, `"model":"anthropic/claude-test#high"`) {
 		t.Fatalf("session model update = %q, want the level reference", body)
 	}
+	if recent := h.d.composerStore.recent; len(recent) == 0 || recent[0] != "anthropic/claude-test#high" {
+		t.Errorf("remembered selections = %v, want the level kept", recent)
+	}
 }
 
 // The agent picker lists the profiles and applies the choice to the session;

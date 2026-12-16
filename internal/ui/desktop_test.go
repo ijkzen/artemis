@@ -1883,6 +1883,42 @@ func TestShellDraftResolvesTheRememberedModel(t *testing.T) {
 	}
 }
 
+// A remembered selection carries its reasoning level too: after the user
+// picks a model and raises its effort, a fresh draft with no pick of its own
+// opens on the same level, and the store keeps the full reference.
+func TestShellDraftRemembersTheRememberedReasoningLevel(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.d.mu.Lock()
+	h.d.activeSessionID = ""
+	h.d.mu.Unlock()
+	loadModelCatalog(t, h, modelPickerCatalog)
+	tt := h.tt
+	tt.Frame()
+	// The pick lands through the shell, the way the effort slider does.
+	h.d.applyModel("openai/gpt-test#high")
+	tt.Frame()
+
+	// Dropping the draft leaves the memory, and the next draft opens on the
+	// same model and level.
+	h.d.discardDraft(wireWorkspace)
+	h.d.startDraft(wireWorkspace)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if hasLabelled(tt, "Model: GPT Test · High") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the new draft does not show the remembered level: %q", tt.Texts())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	document := readComposerStore(t, h.d.composerStorePath)
+	if len(document.Recent) == 0 || document.Recent[0] != "openai/gpt-test#high" {
+		t.Errorf("the remembered selections = %v, want the level kept", document.Recent)
+	}
+}
+
 // The config's defaults resolve a fresh draft too: the default model names
 // the chip, the default agent names the agent chip.
 func TestShellDraftResolvesTheConfiguredDefaults(t *testing.T) {

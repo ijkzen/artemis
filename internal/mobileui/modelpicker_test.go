@@ -123,6 +123,9 @@ func TestMobileModelPicker(t *testing.T) {
 	if body := h.fake.lastPost("/" + wireSession); !strings.Contains(body, `"model":"openai/gpt-test#high"`) {
 		t.Fatalf("session update = %q, want the level reference", body)
 	}
+	if recent := h.m.recentModels(); len(recent) == 0 || recent[0] != "openai/gpt-test#high" {
+		t.Errorf("remembered selections = %v, want the level kept", recent)
+	}
 	if err := h.tt.Click("Close the model picker"); err != nil {
 		t.Fatalf("close the sheet: %v", err)
 	}
