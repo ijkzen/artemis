@@ -1045,8 +1045,8 @@ func (co *composer) actionRow(c *ui.Context) {
 	co.modelPickerChip(c)
 	if co.running && co.draftEmpty() {
 		stop := ui.Button(c.Key("primary-stop"), "").Label(msg(c, "composer.stop", nil)).
-			Tooltip(msg(c, "composer.stopHint", nil)).
 			Padding(4).Radius(12).MinHeight(28).MinWidth(28)
+		clientui.Tooltip(c, stop, msg(c, "composer.stopHint", nil))
 		stop.Children(func() {
 			ui.Icon(c, icons.Square).FontSize(14)
 		})

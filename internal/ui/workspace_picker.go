@@ -181,8 +181,8 @@ func (d *Desktop) workspaceBrowser(c *ui.Context, o workspaceBrowserOptions) {
 				d.workspaceBrowserNav(c, o, listing)
 				path := ui.TextInput(c.Key(o.key+"-path"), &d.workspaceBrowsePath).
 					Label(msg(c, "settings.workspaces.folderPath", nil)).
-					Tooltip(msg(c, "settings.workspaces.openFolderHint", nil)).Font("monospace").
-					Grow(1).AutoFocus().LabelledBy(caption)
+					Font("monospace").Grow(1).AutoFocus().LabelledBy(caption)
+				clientui.Tooltip(c, path, msg(c, "settings.workspaces.openFolderHint", nil))
 				if path.Submitted() {
 					d.browseWorkspaceDirectories(strings.TrimSpace(d.workspaceBrowsePath))
 				}
@@ -298,8 +298,8 @@ func (d *Desktop) workspaceFolderListView(c *ui.Context, o workspaceBrowserOptio
 func (d *Desktop) workspaceFolderRow(c *ui.Context, prefix string, entry clientcore.ServerDirectoryEntry, row ui.ListRow) {
 	t := c.Theme()
 	el := ui.Row(c.Key(prefix+"-dir-"+entry.Path)).Height(workspaceFolderRowHigh).
-		AlignItems(ui.Center).Gap(8).Padding(0, 12).Radius(8).FillWidth().
-		Tooltip(entry.Path)
+		AlignItems(ui.Center).Gap(8).Padding(0, 12).Radius(8).FillWidth()
+	clientui.Tooltip(c, el, entry.Path)
 	if row.Hovered() && !row.Selected() {
 		el.Background(t.SurfaceHover)
 	}

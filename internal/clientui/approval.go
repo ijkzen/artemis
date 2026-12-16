@@ -647,8 +647,8 @@ func approvalFileChips(c *ui.Context, meta approvalMeta) {
 			if fi > 0 {
 				ui.Text(c, ",").FontSize(13).TextColor(TextSubtle(t)).Shrink(0)
 			}
-			ui.Text(c, pathLeaf(file.File)).FontSize(13 * textScale(c)).SingleLine().TextColor(t.Text).
-				Tooltip(file.File)
+			leaf := ui.Text(c, pathLeaf(file.File)).FontSize(13 * textScale(c)).SingleLine().TextColor(t.Text)
+			Tooltip(c, leaf, file.File)
 		}
 		if len(meta.Files) > 0 {
 			file := meta.Files[0]
