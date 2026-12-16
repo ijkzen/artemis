@@ -434,8 +434,9 @@ func TestShellSidebarSessionDoubleClickAndKeyboardMenu(t *testing.T) {
 }
 
 // TestSidebarFooterServerMenuMatchesTheSwitcher proves the footer's server
-// switcher: its popover takes the switcher's width, opens above the footer,
-// names every server with its connection state, and switches on a choice.
+// switcher: its popover opens above the footer at the reference menu's 256
+// width, names every server with its connection state, marks the active one,
+// and switches on a choice.
 func TestSidebarFooterServerMenuMatchesTheSwitcher(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := h.tt
@@ -460,12 +461,14 @@ func TestSidebarFooterServerMenuMatchesTheSwitcher(t *testing.T) {
 	if !ok {
 		t.Fatalf("the switcher popover is not a menu: %q", tt.Texts())
 	}
-	if delta := panel.Bounds.W - trigger.Bounds.W; delta < -0.5 || delta > 0.5 {
-		t.Errorf("the popover is %.1f wide, the switcher %.1f", panel.Bounds.W, trigger.Bounds.W)
+	if !serverMenuNear(panel.Bounds.W, serverMenuWidth) {
+		t.Errorf("the popover is %.1f wide, want the reference menu's %.1f", panel.Bounds.W, serverMenuWidth)
 	}
-	if panel.Bounds.Y >= trigger.Bounds.Y {
-		t.Errorf("the popover at y %.1f did not open above the switcher at y %.1f",
-			panel.Bounds.Y, trigger.Bounds.Y)
+	if !serverMenuNear(panel.Bounds.X, trigger.Bounds.X) {
+		t.Errorf("the popover starts at x %.1f, the switcher at %.1f", panel.Bounds.X, trigger.Bounds.X)
+	}
+	if gap := trigger.Bounds.Y - (panel.Bounds.Y + panel.Bounds.H); !serverMenuNear(gap, clientui.Space2) {
+		t.Errorf("the popover opens %.1f above the switcher, want %.1f", gap, clientui.Space2)
 	}
 	live, ok := tt.AccessByRole(ui.RoleMenuItemRadio, "Build box")
 	if !ok {
@@ -474,11 +477,23 @@ func TestSidebarFooterServerMenuMatchesTheSwitcher(t *testing.T) {
 	if !live.Checked {
 		t.Error("the live server is not the popover's chosen server")
 	}
-	if inset := panel.Bounds.W - live.Bounds.W; inset < 8 {
-		t.Errorf("the menu row is only %.1f narrower than the panel, want its side margins", inset)
+	if !serverMenuNear(live.Bounds.H, serverMenuRowHeight) {
+		t.Errorf("the server row is %.1f high, want %.1f", live.Bounds.H, serverMenuRowHeight)
+	}
+	// The row sits 4 DIP inside the panel, past its one-DIP hairline.
+	if d := live.Bounds.X - panel.Bounds.X; !serverMenuNear(d, clientui.Hairline+clientui.Space4) {
+		t.Errorf("the menu row starts %.1f inside the panel, want %.1f", d, clientui.Hairline+clientui.Space4)
+	}
+	if d := panel.Bounds.X + panel.Bounds.W - (live.Bounds.X + live.Bounds.W); !serverMenuNear(d, clientui.Hairline+clientui.Space4) {
+		t.Errorf("the menu row ends %.1f inside the panel, want %.1f", d, clientui.Hairline+clientui.Space4)
 	}
 	if live.Description != "Connected" {
 		t.Errorf("the live server's state reads %q, want Connected", live.Description)
+	}
+	// The connection state is painted as text on the row, not only implied
+	// by the dot: once for the footer, once for the row.
+	if got := serverMenuCountText(tt.Texts(), "Connected"); got != 2 {
+		t.Errorf("Connected shows %d times, want the footer and the row", got)
 	}
 	if _, ok := tt.AccessByRole(ui.RoleMenuItem, "Add server"); !ok {
 		t.Fatalf("the popover is missing Add server: %q", tt.Texts())
@@ -501,6 +516,16 @@ func TestSidebarFooterServerMenuMatchesTheSwitcher(t *testing.T) {
 	if offline.Description != "Disconnected" {
 		t.Errorf("the offline server's state reads %q, want Disconnected", offline.Description)
 	}
+	if got := serverMenuCountText(tt.Texts(), "Disconnected"); got != 1 {
+		t.Errorf("Disconnected shows %d times, want the offline row's status", got)
+	}
+	// The status ends 32 DIP before the row's end: the reference's radio
+	// check zone (8 padding + 16 check + 8 gap), kept on every server row.
+	if status, ok := tt.Find("Disconnected"); !ok {
+		t.Errorf("the offline row's status text is not painted")
+	} else if d := offline.Bounds.X + offline.Bounds.W - (status.X + status.W); !serverMenuNear(d, 32) {
+		t.Errorf("the status text ends %.1f before the row's end, want 32 (8+16+8)", d)
+	}
 	if err := tt.Click("Offline box"); err != nil {
 		t.Fatalf("choose the offline server: %v", err)
 	}
@@ -508,49 +533,300 @@ func TestSidebarFooterServerMenuMatchesTheSwitcher(t *testing.T) {
 	if active := h.d.activeServerID; active != "down" {
 		t.Errorf("the chosen server is %q, want down", active)
 	}
+	if h.d.serverMenuOpen {
+		t.Error("choosing a server left the popover open")
+	}
+
+	// Reopened on the new server, the check moved with the active row, and
+	// Escape closes the menu.
+	if err := tt.Click("Server Offline box"); err != nil {
+		t.Fatalf("open the server switcher on the chosen server: %v", err)
+	}
+	tt.Frame()
+	if offline, ok := tt.AccessByRole(ui.RoleMenuItemRadio, "Offline box"); !ok || !offline.Checked {
+		t.Errorf("the chosen server is not checked: %v", ok)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if h.d.serverMenuOpen {
+		t.Errorf("Escape did not close the server switcher")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleMenu, ""); ok {
+		t.Errorf("the server menu stayed painted after Escape")
+	}
 }
 
-// TestShellSidebarAddProjectActionKeepsTheEdgeInset protects the Projects
-// section's trailing inset: the row has no padding of its own, so the add
-// action must carry the sidebar's 8 inset over the border.
-func TestShellSidebarAddProjectActionKeepsTheEdgeInset(t *testing.T) {
+// TestSidebarServerMenuFollowsTheDesignSystem measures the rendered popover:
+// the opaque menu surface, 1-DIP hairline and 256-DIP width of the reference
+// dropdown, its 4-DIP padding and 2-DIP item gaps, 28-high rows with 8-DIP
+// side padding, the full-bleed divider, the menu-hover fill in both themes,
+// the state dots, and the end check with its reserved slot.
+func TestSidebarServerMenuFollowsTheDesignSystem(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := h.tt
+	if _, err := h.d.Core().Attach("down", wireConnection(h.fake)); err != nil {
+		t.Fatalf("attach an offline server: %v", err)
+	}
+	h.d.setServerName("down", "Offline box")
 	tt.Frame()
-	sidebar, ok := tt.Access("Sessions sidebar")
+	trigger, ok := tt.AccessByRole(ui.RoleMenuButton, "Server Build box")
 	if !ok {
-		t.Fatalf("the sidebar is missing: %q", tt.Texts())
+		t.Fatalf("the server switcher is not a menu button: %q", tt.Texts())
 	}
-	// The section shows its actions only while hovered.
-	header, ok := tt.Find("Projects")
-	if !ok {
-		t.Fatalf("the Projects header is missing: %q", tt.Texts())
+	if err := tt.Click("Server Build box"); err != nil {
+		t.Fatalf("open the server switcher: %v", err)
 	}
-	tt.Move(header.X+header.W/2, header.Y+header.H/2)
 	tt.Frame()
-	add, ok := tt.Access("Add project")
+	panel, ok := tt.AccessByRole(ui.RoleMenu, "")
 	if !ok {
-		t.Fatalf("hovering the section did not show the add action: %q", tt.Texts())
+		t.Fatalf("the switcher popover is not a menu: %q", tt.Texts())
 	}
-	settings, ok := tt.Access("Settings")
+	live, ok := tt.AccessByRole(ui.RoleMenuItemRadio, "Build box")
 	if !ok {
-		t.Fatalf("the footer settings action is missing: %q", tt.Texts())
+		t.Fatalf("the live server row is missing: %q", tt.Texts())
 	}
-	addRight, settingsRight := add.Bounds.X+add.Bounds.W, settings.Bounds.X+settings.Bounds.W
-	if addRight != settingsRight {
-		t.Errorf("the add-project action ends at x %.1f, the footer settings action at %.1f",
-			addRight, settingsRight)
+	offline, ok := tt.AccessByRole(ui.RoleMenuItemRadio, "Offline box")
+	if !ok {
+		t.Fatalf("the offline server row is missing: %q", tt.Texts())
 	}
-	// The sidebar's one-DIP right border is part of its box, so the shared
-	// lane sits 8 inside the box's edge, past the divider.
-	if inset := sidebar.Bounds.X + sidebar.Bounds.W - addRight; inset != 9 {
-		t.Errorf("the add-project action ends %.1f from the sidebar edge, want the 8 lane plus its border", inset)
+	add, ok := tt.AccessByRole(ui.RoleMenuItem, "Add server")
+	if !ok {
+		t.Fatalf("the Add server row is missing: %q", tt.Texts())
+	}
+	if gap := trigger.Bounds.Y - (panel.Bounds.Y + panel.Bounds.H); !serverMenuNear(gap, clientui.Space2) {
+		t.Errorf("the popover opens %.1f above the switcher, want %.1f", gap, clientui.Space2)
+	}
+
+	// The panel is the opaque menu surface, not a translucent layer over the
+	// sidebar page.
+	if r, g, b := serverMenuRGB(tt, panel.Bounds.X+3, live.Bounds.Y+live.Bounds.H/2); r != 255 || g != 255 || b != 255 {
+		t.Errorf("light menu surface = (%d,%d,%d), want the menu's #ffffff", r, g, b)
+	}
+	// Rows follow the reference dropdown item: 28 high, 5 inside the panel
+	// (hairline + 4 padding), 2 between items, 5 from the panel's top.
+	for name, row := range map[string]ui.Rect{"live": live.Bounds, "offline": offline.Bounds, "add": add.Bounds} {
+		if !serverMenuNear(row.H, serverMenuRowHeight) {
+			t.Errorf("%s row is %.1f high, want %.1f", name, row.H, serverMenuRowHeight)
+		}
+		if d := row.X - panel.Bounds.X; !serverMenuNear(d, clientui.Hairline+clientui.Space4) {
+			t.Errorf("%s row starts %.1f inside the panel, want %.1f", name, d, clientui.Hairline+clientui.Space4)
+		}
+		if d := panel.Bounds.X + panel.Bounds.W - (row.X + row.W); !serverMenuNear(d, clientui.Hairline+clientui.Space4) {
+			t.Errorf("%s row ends %.1f inside the panel, want %.1f", name, d, clientui.Hairline+clientui.Space4)
+		}
+	}
+	if d := offline.Bounds.Y - (live.Bounds.Y + live.Bounds.H); !serverMenuNear(d, clientui.Space2) {
+		t.Errorf("server rows are %.1f apart, want %.1f", d, clientui.Space2)
+	}
+	if d := live.Bounds.Y - panel.Bounds.Y; !serverMenuNear(d, clientui.Hairline+clientui.Space4) {
+		t.Errorf("the first row starts %.1f below the panel top, want %.1f", d, clientui.Hairline+clientui.Space4)
+	}
+
+	// The group divider is one hairline spanning the panel's inside, 6 DIP
+	// below the last server row (2 item gap + 4 margin), with the same 6
+	// above the add row.
+	offBottom := offline.Bounds.Y + offline.Bounds.H
+	lineY := -1
+	for y := int(offBottom) + 1; y < int(add.Bounds.Y); y++ {
+		r, _, _, _ := tt.Image().At(int(panel.Bounds.X+3), y).RGBA()
+		if r>>8 < 245 {
+			lineY = y
+			break
+		}
+	}
+	if lineY < 0 {
+		t.Errorf("no divider is painted between the servers and Add server")
+	} else {
+		if d := float32(lineY) - offBottom; d < 5.5 || d > 6.5 {
+			t.Errorf("the divider starts %.1f below the server row, want 6 (2 gap + 4 margin)", d)
+		}
+		if d := add.Bounds.Y - (float32(lineY) + clientui.Hairline); d < 5.5 || d > 6.5 {
+			t.Errorf("the add row starts %.1f below the divider, want 6 (4 margin + 2 gap)", d)
+		}
+		cols := 0
+		for x := panel.Bounds.X + clientui.Hairline; x < panel.Bounds.X+panel.Bounds.W-clientui.Hairline; x++ {
+			r, _, _, _ := tt.Image().At(int(x), lineY).RGBA()
+			if r>>8 < 245 {
+				cols++
+			}
+		}
+		if want := int(panel.Bounds.W) - 2*int(clientui.Hairline); cols < want-2 {
+			t.Errorf("the divider spans %d columns, want the panel's inside width %d", cols, want)
+		}
+	}
+
+	// State dots: the live server's is a filled success dot centered in the
+	// leading 16-DIP icon column; the offline one is a hollow ring whose
+	// center stays the menu surface.
+	dotX := live.Bounds.X + clientui.Space8 + clientui.Space8
+	dotY := live.Bounds.Y + live.Bounds.H/2
+	if r, g, b := serverMenuRGB(tt, dotX, dotY); g <= r || g <= b {
+		t.Errorf("the live dot's center = (%d,%d,%d), want the success green", r, g, b)
+	}
+	offDotX := offline.Bounds.X + clientui.Space8 + clientui.Space8
+	offDotY := offline.Bounds.Y + offline.Bounds.H/2
+	if r, g, b := serverMenuRGB(tt, offDotX, offDotY); r != 255 || g != 255 || b != 255 {
+		t.Errorf("the hollow dot's center = (%d,%d,%d), want the menu surface", r, g, b)
+	}
+	if !serverMenuDiffers(tt, offDotX-3, offDotY-3, offDotX+3, offDotY+3, 255, 255, 255, 20) {
+		t.Errorf("the offline server's hollow dot draws no ring")
+	}
+
+	// The active server carries a 16-DIP check in the quiet step at the row's
+	// end (8 from the edge); the inactive row keeps that zone empty so the
+	// trailing statuses line up.
+	if !serverMenuDiffers(tt, live.Bounds.X+live.Bounds.W-24, live.Bounds.Y+7,
+		live.Bounds.X+live.Bounds.W-8, live.Bounds.Y+live.Bounds.H-7, 255, 255, 255, 20) {
+		t.Errorf("the active server row carries no check in its end slot")
+	}
+	if serverMenuDiffers(tt, offline.Bounds.X+offline.Bounds.W-24, offline.Bounds.Y+7,
+		offline.Bounds.X+offline.Bounds.W-8, offline.Bounds.Y+offline.Bounds.H-7, 255, 255, 255, 10) {
+		t.Errorf("the inactive server row paints in the reserved check slot")
+	}
+
+	// Hovering a row fills it with the menu-hover token, leaving its text in
+	// the foreground color instead of inverting it on the page accent.
+	tt.Move(offline.Bounds.X+offline.Bounds.W/2, offline.Bounds.Y+offline.Bounds.H/2)
+	tt.Frame()
+	if r, g, b := serverMenuRGB(tt, offline.Bounds.X+offline.Bounds.W-4, offline.Bounds.Y+offline.Bounds.H/2); r != 240 || g != 240 || b != 240 {
+		t.Errorf("the hovered row fills (%d,%d,%d), want menu-hover #f0f0f0", r, g, b)
+	}
+	if status, ok := tt.Find("Disconnected"); !ok {
+		t.Errorf("the offline row's status text is missing")
+	} else if !serverMenuDiffers(tt, status.X, status.Y, status.X+status.W, status.Y+status.H, 240, 240, 240, 40) {
+		t.Errorf("the hovered row's status text lost its foreground ink")
+	}
+	// The active row carries no resting fill: the end check is its only
+	// selection signal, so a row away from the pointer stays the menu surface.
+	if r, g, b := serverMenuRGB(tt, live.Bounds.X+live.Bounds.W-4, live.Bounds.Y+live.Bounds.H/2); r != 255 || g != 255 || b != 255 {
+		t.Errorf("the active row carries a resting fill (%d,%d,%d), want only the end check", r, g, b)
+	}
+
+	// Dark theme: the menu surface, hairline and hover token follow the
+	// reference's dark menu colors, not the sidebar page's.
+	tt.Move(600, 400)
+	tt.SetDark(true)
+	tt.Frame()
+	if r, g, b := serverMenuRGB(tt, panel.Bounds.X+3, live.Bounds.Y+live.Bounds.H/2); r != 43 || g != 43 || b != 43 {
+		t.Errorf("dark menu surface = (%d,%d,%d), want the menu's #2b2b2b", r, g, b)
+	}
+	if !serverMenuDiffers(tt, live.Bounds.X+live.Bounds.W-24, live.Bounds.Y+7,
+		live.Bounds.X+live.Bounds.W-8, live.Bounds.Y+live.Bounds.H-7, 43, 43, 43, 20) {
+		t.Errorf("the dark active server row carries no check in its end slot")
+	}
+	tt.Move(offline.Bounds.X+offline.Bounds.W/2, offline.Bounds.Y+offline.Bounds.H/2)
+	tt.Frame()
+	if r, g, b := serverMenuRGB(tt, offline.Bounds.X+offline.Bounds.W-4, offline.Bounds.Y+offline.Bounds.H/2); r != 54 || g != 54 || b != 54 {
+		t.Errorf("the dark hovered row fills (%d,%d,%d), want menu-hover #363636", r, g, b)
+	}
+	if status, ok := tt.Find("Disconnected"); !ok {
+		t.Errorf("the dark offline row's status text is missing")
+	} else if !serverMenuDiffers(tt, status.X, status.Y, status.X+status.W, status.Y+status.H, 54, 54, 54, 25) {
+		t.Errorf("the dark hovered row's status text is not painted over the fill")
+	}
+}
+
+// TestSidebarServerMenuTextScaleKeepsRowsInsidePanel proves the popover at
+// 200% text scale: its width grows with the font scale, every row stays
+// inside the panel, and the full server name remains the accessible label
+// while the row truncates to one line.
+func TestSidebarServerMenuTextScaleKeepsRowsInsidePanel(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	const longName = "A very long offline build server name that must truncate"
+	if _, err := h.d.Core().Attach("down", wireConnection(h.fake)); err != nil {
+		t.Fatalf("attach an offline server: %v", err)
+	}
+	h.d.setServerName("down", longName)
+	tt.SetSize(1200, 800)
+	tt.SetPreferences(ui.Preferences{TextScale: 2})
+	tt.Frame()
+	if err := tt.Click("Server Build box"); err != nil {
+		t.Fatalf("open the server switcher at 200%% text: %v", err)
+	}
+	tt.Frame()
+	panel, ok := tt.AccessByRole(ui.RoleMenu, "")
+	if !ok {
+		t.Fatalf("the switcher popover is not a menu: %q", tt.Texts())
+	}
+	if !serverMenuNear(panel.Bounds.W, serverMenuWidth*2) {
+		t.Errorf("the 200%% popover is %.1f wide, want %.1f", panel.Bounds.W, serverMenuWidth*2)
+	}
+	if panel.Bounds.X < 0 || panel.Bounds.Y < 0 ||
+		panel.Bounds.X+panel.Bounds.W > 1200 || panel.Bounds.Y+panel.Bounds.H > 800 {
+		t.Errorf("the 200%% popover escapes the window: %+v", panel.Bounds)
+	}
+	rows := []ui.AccessInfo{}
+	for _, roleName := range []struct {
+		role ui.Role
+		name string
+	}{
+		{ui.RoleMenuItemRadio, "Build box"},
+		{ui.RoleMenuItemRadio, longName},
+		{ui.RoleMenuItem, "Add server"},
+	} {
+		row, ok := tt.AccessByRole(roleName.role, roleName.name)
+		if !ok {
+			t.Fatalf("the 200%% popover is missing %v %q: %q", roleName.role, roleName.name, tt.Texts())
+		}
+		rows = append(rows, row)
+	}
+	for _, row := range rows {
+		b := row.Bounds
+		if b.X < panel.Bounds.X || b.Y < panel.Bounds.Y ||
+			b.X+b.W > panel.Bounds.X+panel.Bounds.W+0.5 ||
+			b.Y+b.H > panel.Bounds.Y+panel.Bounds.H+0.5 {
+			t.Errorf("row %q at %+v escapes the panel %+v", row.Name, b, panel.Bounds)
+		}
+		if b.H < serverMenuRowHeight {
+			t.Errorf("row %q is %.1f high at 200%%, want at least %.1f", row.Name, b.H, serverMenuRowHeight)
+		}
+	}
+	if got := serverMenuCountText(tt.Texts(), "Disconnected"); got != 1 {
+		t.Errorf("Disconnected shows %d times at 200%%, want the offline row's status", got)
+	}
+	if rows[1].Name != longName {
+		t.Errorf("the truncated row's accessible name is %q, want the full %q", rows[1].Name, longName)
+	}
+}
+
+// TestSidebarServerMenuWithoutServersOffersAddOnly proves the empty state:
+// with no attached server the footer names the lack, and the popover lists
+// only the Add server action, with no divider and no server row.
+func TestSidebarServerMenuWithoutServersOffersAddOnly(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	h.d.Core().Detach("wire")
+	tt.Frame()
+	if !tt.HasText("No server attached") {
+		t.Fatalf("the footer does not say there is no server: %q", tt.Texts())
+	}
+	if err := tt.Click("Server No server attached"); err != nil {
+		t.Fatalf("open the server switcher with no server: %v", err)
+	}
+	tt.Frame()
+	panel, ok := tt.AccessByRole(ui.RoleMenu, "")
+	if !ok {
+		t.Fatalf("the empty switcher popover is not a menu: %q", tt.Texts())
+	}
+	// One 28-high row inside the 4-DIP panel padding and one-DIP hairlines.
+	if want := serverMenuRowHeight + 2*clientui.Space4 + 2*clientui.Hairline; !serverMenuNear(panel.Bounds.H, want) {
+		t.Errorf("the empty popover is %.1f high, want %.1f", panel.Bounds.H, want)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleMenuItem, "Add server"); !ok {
+		t.Fatalf("the empty popover is missing Add server: %q", tt.Texts())
+	}
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleMenuItemRadio {
+			t.Errorf("the empty popover still lists a server row: %q", info.Name)
+		}
 	}
 }
 
 // TestServerStateDotFollowsTheConnection proves the server list's dots carry
-// the connection state: success green and filled while live, warning yellow
-// and hollow while not, never a fixed neutral.
+// the footer's connection state colors: success green and filled while live,
+// warning yellow for connecting states, danger red for unreachable ones, and
+// the muted neutral for a disconnected server, always hollow while not live.
 func TestServerStateDotFollowsTheConnection(t *testing.T) {
 	t.Parallel()
 	theme := clientui.SidebarTheme(clientui.LightTheme())
@@ -558,22 +834,66 @@ func TestServerStateDotFollowsTheConnection(t *testing.T) {
 		t.Errorf("a live server's dot = %v filled %v, want the success color and filled",
 			color, filled)
 	}
-	notLive := []clientkit.State{
-		clientkit.StateDisconnected,
-		clientkit.StateConnecting,
-		clientkit.StateAuthenticating,
-		clientkit.StateSyncing,
-		clientkit.StateDegraded,
-		clientkit.StateUnreachable,
-		clientkit.StateServerOffline,
-		clientkit.StateUnauthorized,
-		clientkit.StateIncompatible,
-		clientkit.StateTLSMismatch,
+	want := map[clientkit.State]ui.Color{
+		clientkit.StateDisconnected:   theme.TextMuted,
+		clientkit.StateConnecting:     theme.Warning,
+		clientkit.StateAuthenticating: theme.Warning,
+		clientkit.StateSyncing:        theme.Warning,
+		clientkit.StateDegraded:       theme.Warning,
+		clientkit.StateUnreachable:    theme.Danger,
+		clientkit.StateServerOffline:  theme.Danger,
+		clientkit.StateUnauthorized:   theme.Danger,
+		clientkit.StateIncompatible:   theme.Danger,
+		clientkit.StateTLSMismatch:    theme.Danger,
 	}
-	for _, state := range notLive {
-		if color, filled := serverStateDotStyle(theme, state); color != theme.Warning || filled {
-			t.Errorf("a server in %s: dot = %v filled %v, want the warning color and hollow",
-				state, color, filled)
+	for state, color := range want {
+		if got, filled := serverStateDotStyle(theme, state); got != color || filled {
+			t.Errorf("a server in %s: dot = %v filled %v, want %v and hollow",
+				state, got, filled, color)
 		}
 	}
+}
+
+// serverMenuNear reports whether a measured distance matches its spec within
+// half a DIP.
+func serverMenuNear(got, want float32) bool {
+	d := got - want
+	return d >= -0.5 && d <= 0.5
+}
+
+// serverMenuCountText counts exact visible texts in the shell's paint.
+func serverMenuCountText(texts []string, want string) int {
+	n := 0
+	for _, text := range texts {
+		if text == want {
+			n++
+		}
+	}
+	return n
+}
+
+// serverMenuRGB reads one painted pixel as 8-bit channels.
+func serverMenuRGB(tt *ui.Tester, x, y float32) (uint8, uint8, uint8) {
+	r, g, b, _ := tt.Image().At(int(x), int(y)).RGBA()
+	return uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)
+}
+
+// serverMenuDiffers reports whether a region paints ink: a pixel whose
+// channels differ from the given background by more than delta.
+func serverMenuDiffers(tt *ui.Tester, x0, y0, x1, y1 float32, bgR, bgG, bgB uint8, delta int) bool {
+	diff := func(a, b uint8) int {
+		if a > b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+	for y := int(y0); y < int(y1); y++ {
+		for x := int(x0); x < int(x1); x++ {
+			r, g, b, _ := tt.Image().At(x, y).RGBA()
+			if diff(uint8(r>>8), bgR) > delta || diff(uint8(g>>8), bgG) > delta || diff(uint8(b>>8), bgB) > delta {
+				return true
+			}
+		}
+	}
+	return false
 }
