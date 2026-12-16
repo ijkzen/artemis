@@ -321,14 +321,29 @@ func TestRelayTransportReportsRevocationTerminal(t *testing.T) {
 	if ok := h.leg.Revoke(transportGrant(transportTicketB).ID, true); !ok {
 		t.Fatal("Revoke of a published grant reported not found")
 	}
-	resp, err = transport.RoundTrip(newInnerRequest(t, h.inner+"/inner"))
-	if err == nil {
-		_ = resp.Body.Close()
-		t.Fatal("expected a refusal after revocation")
-	}
-	var relayErr *clientkit.RelayError
-	if !errors.As(err, &relayErr) || relayErr.Status != http.StatusForbidden || relayErr.Code != relayproto.CodeGrantRevoked {
-		t.Fatalf("refusal = %v, want 403 relay_grant_revoked", err)
+	// Revoke goes over the control socket and is applied asynchronously; poll
+	// a fresh relay dial until the relay refuses, so neither the ack race nor
+	// a reused pooled stream can mask the revocation.
+	deadline := time.Now().Add(5 * time.Second)
+	var lastErr error
+	for {
+		transport.CloseIdleConnections()
+		resp, err := transport.RoundTrip(newInnerRequest(t, h.inner+"/inner"))
+		if err == nil {
+			_ = resp.Body.Close()
+			lastErr = errors.New("request succeeded")
+		} else {
+			var relayErr *clientkit.RelayError
+			if errors.As(err, &relayErr) && relayErr.Status == http.StatusForbidden &&
+				relayErr.Code == relayproto.CodeGrantRevoked {
+				return
+			}
+			lastErr = err
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("refusal = %v, want 403 relay_grant_revoked", lastErr)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
