@@ -8,6 +8,8 @@
   <string>Artemis</string>
   <key>CFBundleExecutable</key>
   <string>artemis</string>
+  <key>CFBundleIconFile</key>
+  <string>Artemis</string>
   <key>CFBundleIdentifier</key>
   <string>io.github.ijkzen.artemis</string>
   <key>CFBundleInfoDictionaryVersion</key>
