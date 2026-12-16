@@ -274,82 +274,84 @@ func (m *Mobile) textAttachmentDialog(c *ui.Context) {
 	ui.Overlay(c, func() {
 		width, height := c.Size()
 		back := ui.Box(c.Key("att-dialog-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Center().Background(ui.RGBA(0, 0, 0, 0.6)).Modal()
+			Background(ui.RGBA(0, 0, 0, 0.6)).Modal().Transition(clientui.BackdropTransition())
 		if back.Clicked() || back.OverlayShortcut(0, ui.KeyEscape) {
 			m.closeAttachmentViewer()
 			return
 		}
-		back.Children(func() {
-			// The panel keeps the reference's bounds: 1024 wide at most,
-			// the phone's margin winning on the way there, and its content
-			// at most 72 percent of the window's height
-			// (ChatMediaAttachmentPreviewDialog.tsx:81-90).
-			panel := ui.Column(c.Key("att-dialog-panel")).
-				MaxWidth(min(width-32, 1024)).MaxHeight(height*0.72).
-				Radius(12).Background(t.Background).Clip().
-				Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.3))
-			panel.Role(ui.RoleDialog).Label(att.ref.name)
-			panel.Children(func() {
-				// The header: the filename over the raw MIME, one hairline
-				// under, the close button's room kept at its right.
-				header := ui.Column(c.Key("att-dialog-header")).FillWidth().Gap(2).
-					Padding(clientui.Space12, clientui.Space16, clientui.Space12, 48).
-					BorderWidth(0, 0, clientui.Hairline, 0).BorderColor(t.Border)
-				header.Children(func() {
-					ui.Text(c, att.ref.name).FontSize(14).FontWeight(500).SingleLine()
-					ui.Text(c, displayMime(att.ref.mime)).FontSize(12).
-						SingleLine().TextColor(t.TextMuted)
-				})
-				if ui.Button(c, "").Label(msg(c, "common.close", nil)).
-					Absolute().Top(clientui.Space16).Right(clientui.Space16).Size(24, 24).
-					Padding(0).Center().Children(func() {
-					ui.Icon(c, icons.Close).FontSize(14).TextColor(t.Text)
-				}).Clicked() {
-					m.closeAttachmentViewer()
-				}
-				// The body: the text on the surface fill, wrapped, within
-				// the header's rest of the 72-percent panel.
-				body := ui.Column(c.Key("att-dialog-body")).Grow(1).FillWidth().
-					Padding(clientui.Space16).Background(t.Surface)
-				body.Children(func() {
-					switch {
-					case att.loading:
+		// The panel keeps the reference's bounds: 1024 wide at most,
+		// the phone's margin winning on the way there, and its content
+		// at most 72 percent of the window's height
+		// (ChatMediaAttachmentPreviewDialog.tsx:81-90).
+		panel := ui.Column(c.Key("att-dialog-panel")).FillWidth().
+			MaxWidth(min(width-32, 1024)).MaxHeight(height*0.72).
+			Radius(12).Background(t.Background).Clip().
+			Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.3)).
+			Transition(clientui.DialogTransition())
+		panel.Role(ui.RoleDialog).Label(att.ref.name)
+		// Clicks in the panel stay in it; only the backdrop closes.
+		panel.Clicked()
+		panel.Children(func() {
+			// The header: the filename over the raw MIME, one hairline
+			// under, the close button's room kept at its right.
+			header := ui.Column(c.Key("att-dialog-header")).FillWidth().Gap(2).
+				Padding(clientui.Space12, clientui.Space16, clientui.Space12, 48).
+				BorderWidth(0, 0, clientui.Hairline, 0).BorderColor(t.Border)
+			header.Children(func() {
+				ui.Text(c, att.ref.name).FontSize(14).FontWeight(500).SingleLine()
+				ui.Text(c, displayMime(att.ref.mime)).FontSize(12).
+					SingleLine().TextColor(t.TextMuted)
+			})
+			if ui.Button(c, "").Label(msg(c, "common.close", nil)).
+				Absolute().Top(clientui.Space16).Right(clientui.Space16).Size(24, 24).
+				Padding(0).Center().Children(func() {
+				ui.Icon(c, icons.Close).FontSize(14).TextColor(t.Text)
+			}).Clicked() {
+				m.closeAttachmentViewer()
+			}
+			// The body: the text on the surface fill, wrapped, within
+			// the header's rest of the 72-percent panel.
+			body := ui.Column(c.Key("att-dialog-body")).Grow(1).FillWidth().
+				Padding(clientui.Space16).Background(t.Surface)
+			body.Children(func() {
+				switch {
+				case att.loading:
+					ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, msg(c, "attachment.preview.loading", nil)).
+							Role(ui.RoleStatus).FontSize(13).TextColor(t.TextMuted)
+					})
+				case att.failed:
+					ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, msg(c, "attachment.preview.unavailable", nil)).
+							Role(ui.RoleAlert).FontSize(13).TextColor(t.Danger)
+					})
+				default:
+					switch att.preview.State {
+					case clientui.TextPreviewEmpty,
+						clientui.TextPreviewBinary, clientui.TextPreviewTooLarge:
+						stateKey := "attachment.text.empty"
+						switch att.preview.State {
+						case clientui.TextPreviewBinary:
+							stateKey = "attachment.text.binary"
+						case clientui.TextPreviewTooLarge:
+							stateKey = "attachment.text.tooLarge"
+						}
 						ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, msg(c, "attachment.preview.loading", nil)).
-								Role(ui.RoleStatus).FontSize(13).TextColor(t.TextMuted)
-						})
-					case att.failed:
-						ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, msg(c, "attachment.preview.unavailable", nil)).
-								Role(ui.RoleAlert).FontSize(13).TextColor(t.Danger)
+							ui.Text(c, msg(c, stateKey, nil)).FontSize(13).TextColor(t.TextMuted)
 						})
 					default:
-						switch att.preview.State {
-						case clientui.TextPreviewEmpty,
-							clientui.TextPreviewBinary, clientui.TextPreviewTooLarge:
-							stateKey := "attachment.text.empty"
-							switch att.preview.State {
-							case clientui.TextPreviewBinary:
-								stateKey = "attachment.text.binary"
-							case clientui.TextPreviewTooLarge:
-								stateKey = "attachment.text.tooLarge"
-							}
-							ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, msg(c, stateKey, nil)).FontSize(13).TextColor(t.TextMuted)
-							})
-						default:
-							// The reference reads the text as the page's
-							// sans, wrapped and scrollable, with no cap —
-							// the upload bound already held it.
-							ui.Scroll(c.Key("att-dialog-text")).Grow(1).FillWidth().Children(func() {
-								ui.Text(c, att.preview.Text).FontSize(14).LineHeight(1.5).
-									TextColor(t.Text).Selectable()
-							})
-						}
+						// The reference reads the text as the page's
+						// sans, wrapped and scrollable, with no cap —
+						// the upload bound already held it.
+						ui.Scroll(c.Key("att-dialog-text")).Grow(1).FillWidth().Children(func() {
+							ui.Text(c, att.preview.Text).FontSize(14).LineHeight(1.5).
+								TextColor(t.Text).Selectable()
+						})
 					}
-				})
+				}
 			})
 		})
+		panel.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	})
 }
 

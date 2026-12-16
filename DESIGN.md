@@ -188,9 +188,12 @@ Artemis 不使用 Tailwind 的 `text-ui-*`。字号通过 MyGo 的 `FontSize` �
 | 场景 | 时长 | 曲线 |
 |---|---|---|
 | hover / press | 100–150 ms | ease-out |
-| 展开 / 折叠 / popover | 150–200 ms | ease-out |
-| sheet / 页面切换 | 200–250 ms | ease-out |
-| 退出 | 入场时长的 0.8 倍 | ease-in |
+| 对话框 / 菜单 / popover / lightbox | 100 ms | `cubic-bezier(0.25, 0.1, 0.25, 1)`（ZCode `duration-100` 与 tw-animate 默认 `ease`） |
+| 移动端 bottom sheet | 遮罩 150 ms，面板 200 ms | 同上（ZCode `bottom-sheet.tsx`） |
+| 展开 / 折叠 / 页面切换 | 200–250 ms | ease-out |
+| 退出 | 与同场景入场等长 | 同上（ZCode `animate-out` 与入场等长） |
+
+浮层入场与退场按 ZCode 的 Radix + tw-animate 规格：对话框的遮罩淡入淡出，面板淡入并从 95% 放大；菜单与 popover 从触发边滑入 8 DIP 并放大 95%（`AttachedOrigin` 决定缩放原点）；移动端 bottom sheet 的面板从底部按自身高度滑入。所有浮层都渲染并淡出退场副本（ghost），减少动态效果时只保留淡入淡出（MOT-03）。
 
 - **MOT-01（MUST）** 只动 `opacity`、`transform`、侧栏收展的宽度、终端面板的开合高度和 Side Pane 的开合宽度（参考的 200 ms flex-grow），不动其他布局尺寸。
 - **MOT-02（MUST NOT）** 禁止 bounce、elastic、弹簧回弹和大面积视差。

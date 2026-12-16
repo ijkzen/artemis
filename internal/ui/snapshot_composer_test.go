@@ -250,6 +250,7 @@ func TestSnapshotComposerTodoReview(t *testing.T) {
 		t.Fatalf("open the todo popover: %v", err)
 	}
 	tt.Frame()
+	overlaySettle(tt)
 	writeSnapshot(t, dir, "todo-popover-light.png", tt)
 	tt.SetDark(true)
 	tt.Frame()
@@ -262,6 +263,7 @@ func TestSnapshotComposerTodoReview(t *testing.T) {
 		t.Fatalf("open the todo popover: %v", err)
 	}
 	lt.Frame()
+	overlaySettle(lt)
 	writeSnapshot(t, dir, "todo-popover-long-light.png", lt)
 
 	// 200% text keeps the capsule readable.

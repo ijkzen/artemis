@@ -143,6 +143,7 @@ func TestSnapshotModelPickerMobile(t *testing.T) {
 	loadMobileModels(t, h)
 	clickModelChip(t, h.tt)
 	h.tt.Frame()
+	overlaySettle(h.tt)
 	writeMobileSnapshot(t, dir, "model-sheet-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()
@@ -154,6 +155,7 @@ func TestSnapshotModelPickerMobile(t *testing.T) {
 		t.Fatalf("open the provider drill-down: %v", err)
 	}
 	h.tt.Frame()
+	overlaySettle(h.tt)
 	writeMobileSnapshot(t, dir, "model-sheet-providers-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()

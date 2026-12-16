@@ -372,6 +372,7 @@ func (co *mobileComposer) slashOverlay(c *ui.Context, column ui.Element) {
 	ui.Overlay(c, func() {
 		panel := ui.Column(c.Key("slash-panel")).Width(co.slashWidth)
 		clientui.ComposerPanelSurface(t, panel, 16)
+		clientui.AnimateMenuAbovePanel(panel)
 		panel.Children(func() {
 			entries := co.slashEntries()
 			sections := []clientui.SlashSection{
@@ -753,60 +754,60 @@ func (co *mobileComposer) modelPickerSheet(c *ui.Context) {
 	t := c.Theme()
 	ui.Overlay(c, func() {
 		back := ui.Box(c.Key("model-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Center().Background(ui.RGBA(0, 0, 0, 0.4)).Modal()
+			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
 		if back.Clicked() {
 			co.modelOpen = false
 		}
-		back.Children(func() {
-			panel := ui.Column(c.Key("model-sheet")).FillWidth().MaxWidth(360).MaxHeight(560).
-				Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
-				Role(ui.RoleDialog).Label(msg(c, "composer.model.panel", nil))
-			// Clicks in the sheet stay in it; only the backdrop closes.
-			panel.Clicked()
-			panel.Children(func() {
-				ui.Row(c.Key("model-sheet-header")).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, msg(c, "composer.model.heading", nil)).Bold()
-					ui.Spacer(c)
-					if ui.Button(c, "").Label(msg(c, "mobile.model.close", nil)).Children(func() {
-						ui.Icon(c, icons.Close)
-					}).Clicked() {
-						co.modelOpen = false
+		panel := ui.Column(c.Key("model-sheet")).FillWidth().MaxWidth(360).MaxHeight(560).
+			Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
+			Role(ui.RoleDialog).Label(msg(c, "composer.model.panel", nil)).
+			Transition(clientui.DialogTransition())
+		// Clicks in the sheet stay in it; only the backdrop closes.
+		panel.Clicked()
+		panel.Children(func() {
+			ui.Row(c.Key("model-sheet-header")).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, msg(c, "composer.model.heading", nil)).Bold()
+				ui.Spacer(c)
+				if ui.Button(c, "").Label(msg(c, "mobile.model.close", nil)).Children(func() {
+					ui.Icon(c, icons.Close)
+				}).Clicked() {
+					co.modelOpen = false
+				}
+			})
+			clientui.ModelPickerBody(c, &co.modelPicker, clientui.ModelPickerOptions{
+				Models:  co.modelOptions,
+				Current: co.currentModel,
+				Apply: func(reference string) {
+					co.model = reference
+					if co.actions.ApplyModel != nil {
+						co.actions.ApplyModel(reference)
 					}
-				})
-				clientui.ModelPickerBody(c, &co.modelPicker, clientui.ModelPickerOptions{
-					Models:  co.modelOptions,
-					Current: co.currentModel,
-					Apply: func(reference string) {
-						co.model = reference
-						if co.actions.ApplyModel != nil {
-							co.actions.ApplyModel(reference)
-						}
-					},
-					RowHeight: clientui.ModelPickerTouchRowHeight,
-					// The slider's drag target is a touch target here.
-					SliderHeight: clientui.ModelPickerTouchRowHeight,
-					Row: func(model clientui.ModelOption, selected bool) bool {
-						if model.Unavailable {
-							clientui.ModelUnavailableRow(c, ui.Row(c), model,
-								clientui.ModelPickerTouchRowHeight)
-							return false
-						}
-						row := ui.ButtonBase(c).Padding(0, 8).Radius(6).Gap(8).
-							AlignItems(ui.Center).MinHeight(clientui.ModelPickerTouchRowHeight)
-						text := t.Text
-						switch {
-						case row.Pressed():
-							row.Background(t.SurfacePressed)
-						case row.Hovered():
-							row.Background(t.SurfaceHover)
-						}
-						clientui.ModelRow(c, row, model.Title, selected, text,
+				},
+				RowHeight: clientui.ModelPickerTouchRowHeight,
+				// The slider's drag target is a touch target here.
+				SliderHeight: clientui.ModelPickerTouchRowHeight,
+				Row: func(model clientui.ModelOption, selected bool) bool {
+					if model.Unavailable {
+						clientui.ModelUnavailableRow(c, ui.Row(c), model,
 							clientui.ModelPickerTouchRowHeight)
-						return row.Clicked()
-					},
-				})
+						return false
+					}
+					row := ui.ButtonBase(c).Padding(0, 8).Radius(6).Gap(8).
+						AlignItems(ui.Center).MinHeight(clientui.ModelPickerTouchRowHeight)
+					text := t.Text
+					switch {
+					case row.Pressed():
+						row.Background(t.SurfacePressed)
+					case row.Hovered():
+						row.Background(t.SurfaceHover)
+					}
+					clientui.ModelRow(c, row, model.Title, selected, text,
+						clientui.ModelPickerTouchRowHeight)
+					return row.Clicked()
+				},
 			})
 		})
+		panel.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	})
 }
 

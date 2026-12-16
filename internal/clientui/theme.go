@@ -186,12 +186,14 @@ func sidebarMenuColor(dark bool) ui.Color {
 func MenuPanel(t *ui.Theme, panel ui.Element) {
 	panel.Background(InputSurface(t)).BorderWidth(1).BorderColor(t.Border).
 		Radius(t.Radius).Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18))
+	AnimateMenuPanel(panel)
 }
 
 // SidebarMenuPanel gives a sidebar popover the shared menu surface: the
 // menu color, one hairline border, and the menu radius.
 func SidebarMenuPanel(t *ui.Theme, panel ui.Element) {
 	panel.Background(sidebarMenuColor(t.Dark)).BorderWidth(1).BorderColor(t.Border).Radius(t.Radius)
+	AnimateMenuPanel(panel)
 }
 
 // SidebarContextMenuOptions styles a desktop sidebar context menu.
@@ -300,6 +302,7 @@ func ComposerMenuOptions(t *ui.Theme, end bool, width float32) ui.PopoverMenuBut
 		Panel: func(panel ui.Element) {
 			panel.Background(sidebarMenuColor(t.Dark)).BorderWidth(1).BorderColor(t.Border).
 				Radius(8).Padding(4).MinWidth(width).NoShadow().Shadow(0, 16, 40, 0, shadow)
+			AnimateMenuAbovePanel(panel)
 		},
 		Item: func(item ui.Element) {
 			item.Padding(4, 8).Radius(6).FontSize(13).MinHeight(30)

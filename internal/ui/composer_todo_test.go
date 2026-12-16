@@ -268,6 +268,7 @@ func TestComposerTodoCapsuleDarkInks(t *testing.T) {
 	tt.Frame()
 	clickLabelled(t, tt, "Todos: ")
 	tt.Frame()
+	overlaySettle(tt)
 	pending, ok := tt.AccessByRole(ui.RoleListItem, "Write the changelog")
 	if !ok {
 		t.Fatalf("the pending row is missing: %q", tt.Texts())
@@ -291,6 +292,7 @@ func TestComposerTodoPopoverRowIcons(t *testing.T) {
 	tt.Frame()
 	clickLabelled(t, tt, "Todos: ")
 	tt.Frame()
+	overlaySettle(tt)
 	for text, want := range map[string]struct {
 		maxInk int
 		loInk  int
@@ -336,6 +338,7 @@ func TestComposerTodoPopoverGeometry(t *testing.T) {
 	tt.Frame()
 	clickLabelled(t, tt, "Todos: ")
 	tt.Frame()
+	overlaySettle(tt)
 	capsule, ok := labelledRect(tt, "Todos: ")
 	if !ok {
 		t.Fatalf("the capsule is missing: %q", tt.Texts())
@@ -373,6 +376,7 @@ func TestComposerTodoPopoverCompletedRowStrikes(t *testing.T) {
 	tt.Frame()
 	clickLabelled(t, tt, "Todos: ")
 	tt.Frame()
+	overlaySettle(tt)
 	completed, ok := tt.AccessByRole(ui.RoleListItem, "Audit the plan")
 	if !ok {
 		t.Fatalf("the completed row is missing: %q", tt.Texts())
@@ -417,6 +421,7 @@ func TestComposerTodoPopoverRowWrapsLongText(t *testing.T) {
 	tt.Frame()
 	clickLabelled(t, tt, "Todos: ")
 	tt.Frame()
+	overlaySettle(tt)
 	first, ok := tt.AccessByRole(ui.RoleListItem, "Audit the plan")
 	if !ok {
 		t.Fatalf("the first row is missing: %q", tt.Texts())
@@ -457,6 +462,7 @@ func TestComposerTodoPopoverRevealsTheActiveRow(t *testing.T) {
 	tt.Frame()
 	clickLabelled(t, tt, "Todos: ")
 	tt.Frame()
+	overlaySettle(tt)
 	active, ok := tt.AccessByRole(ui.RoleListItem, "Step 15")
 	if !ok {
 		t.Fatalf("the active row is missing after the reveal: %q", tt.Texts())
@@ -481,6 +487,7 @@ func TestComposerTodoPopoverCloses(t *testing.T) {
 	tt.Frame()
 	clickLabelled(t, tt, "Todos: ")
 	tt.Frame()
+	overlaySettle(tt)
 	if !tt.HasText("Audit the plan") {
 		t.Fatalf("the popover did not open: %q", tt.Texts())
 	}
@@ -494,6 +501,7 @@ func TestComposerTodoPopoverCloses(t *testing.T) {
 	}
 	clickLabelled(t, tt, "Todos: ")
 	tt.Frame()
+	overlaySettle(tt)
 	if !tt.HasText("Audit the plan") {
 		t.Fatal("the popover did not reopen")
 	}

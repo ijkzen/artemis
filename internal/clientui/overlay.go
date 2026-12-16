@@ -1,0 +1,202 @@
+package clientui
+
+import (
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// Overlay motion measured from ZCode's Radix components and tw-animate-css
+// classes: dialogs and popovers run 100ms (duration-100) with
+// fade-in-0/zoom-in-95 and the same animated out; a bottom sheet's backdrop
+// fades over 150ms and its panel slides over 200ms. None of those classes
+// sets an ease utility, so tw-animate's default `ease`
+// (cubic-bezier(.25,.1,.25,1)) applies (packages/ui/src/components/ui/*.tsx,
+// components/mobile-ui/bottom-sheet.tsx).
+// Transitions below set Shadows alone among the animated properties:
+// MyGo treats all-false as "animate everything", and left unset the enter
+// and exit transitions would also lag the panel's own layout and hover
+// color changes, which ZCode's popover/dialog classes do not transition.
+const (
+	overlayDuration       = 100 * time.Millisecond
+	sheetBackdropDuration = 150 * time.Millisecond
+	sheetDuration         = 200 * time.Millisecond
+)
+
+// overlayEase is CSS's `ease`, the timing function tw-animate-css uses when
+// a class sets no ease-* utility.
+var overlayEase = ui.CubicBezier(0.25, 0.1, 0.25, 1)
+
+// DialogTransition is a dialog panel's motion: fade-in-0 with zoom-in-95 in,
+// fade-out-0 with zoom-out-95 out, over 100ms around its center (ZCode
+// dialog.tsx and alert-dialog.tsx duration-100 data-open:zoom-in-95).
+func DialogTransition() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration: overlayDuration,
+		Ease:     overlayEase,
+		Shadows:  true,
+		Enter:    &ui.Motion{Scale: 0.95},
+		Exit:     &ui.Motion{Scale: 0.95},
+	}
+}
+
+// BackdropTransition is a dialog backdrop's fade: fade-in-0 and fade-out-0
+// over 100ms (ZCode dialog.tsx overlay duration-100).
+func BackdropTransition() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration: overlayDuration,
+		Ease:     overlayEase,
+		Shadows:  true,
+		Enter:    &ui.Motion{},
+		Exit:     &ui.Motion{},
+	}
+}
+
+// SheetBackdropTransition is a bottom sheet backdrop's fade over 150ms
+// (ZCode bottom-sheet.tsx overlay duration-150).
+func SheetBackdropTransition() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration: sheetBackdropDuration,
+		Ease:     overlayEase,
+		Shadows:  true,
+		Enter:    &ui.Motion{},
+		Exit:     &ui.Motion{},
+	}
+}
+
+// SheetTransition is a bottom sheet panel's slide: slide-in-from-bottom
+// and slide-out-to-bottom over its own height, 200ms, with no fade (ZCode
+// bottom-sheet.tsx content duration-200).
+func SheetTransition() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration: sheetDuration,
+		Ease:     overlayEase,
+		Shadows:  true,
+		Enter:    &ui.Motion{Opacity: 1, YPercent: 100},
+		Exit:     &ui.Motion{Opacity: 1, YPercent: 100},
+	}
+}
+
+// MenuTransition is the enter and exit of a popover, dropdown or menu panel
+// opening below its trigger: fade-in-0, zoom-in-95 and an 8-DIP slide from
+// the trigger side (ZCode popover/dropdown-menu/context-menu/select
+// duration-100, data-[side=bottom]:slide-in-from-top-2), with Flip mirroring
+// the slide when the layout opens the panel above or beside its trigger.
+func MenuTransition() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration: overlayDuration,
+		Ease:     overlayEase,
+		Shadows:  true,
+		Enter:    &ui.Motion{Scale: 0.95, Y: -8, Flip: true},
+		Exit:     &ui.Motion{Scale: 0.95, Y: -8, Flip: true},
+	}
+}
+
+// MenuAboveTransition is MenuTransition for a panel whose trigger sits below
+// it, as the composer's pickers do: the 8-DIP slide comes from below
+// (ZCode data-[side=top]:slide-in-from-bottom-2).
+func MenuAboveTransition() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration: overlayDuration,
+		Ease:     overlayEase,
+		Shadows:  true,
+		Enter:    &ui.Motion{Scale: 0.95, Y: 8, Flip: true},
+		Exit:     &ui.Motion{Scale: 0.95, Y: 8, Flip: true},
+	}
+}
+
+// SubmenuTransition is MenuTransition for a submenu opening to the right of
+// its item: the slide comes from the item's side (ZCode
+// data-[side=right]:slide-in-from-left-2).
+func SubmenuTransition() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration: overlayDuration,
+		Ease:     overlayEase,
+		Shadows:  true,
+		Enter:    &ui.Motion{Scale: 0.95, X: -8, Flip: true},
+		Exit:     &ui.Motion{Scale: 0.95, X: -8, Flip: true},
+	}
+}
+
+// HoverCardTransition is the turn navigator's hover preview card motion:
+// ZCode hover-card.tsx duration-100 fade-in-0 zoom-in-95 with
+// data-[side=right]:slide-in-from-left-2, the card riding right of its mark.
+func HoverCardTransition() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration: overlayDuration,
+		Ease:     overlayEase,
+		Shadows:  true,
+		Enter:    &ui.Motion{Scale: 0.95, X: -8, Flip: true},
+		Exit:     &ui.Motion{Scale: 0.95, X: -8, Flip: true},
+	}
+}
+
+// AnimateMenuPanel adds the menu transition and the trigger-side transform
+// origin to an attached panel in the window. The panel must be placed with
+// AttachTo (MyGo's MenuBase, SelectBase and drawn menus all place theirs so).
+func AnimateMenuPanel(panel ui.Element) ui.Element {
+	return panel.AttachedOrigin().Transition(MenuTransition())
+}
+
+// AnimateMenuAbovePanel animates a panel that opens above its trigger, as
+// the composer's command panels do.
+func AnimateMenuAbovePanel(panel ui.Element) ui.Element {
+	return panel.AttachedOrigin().Transition(MenuAboveTransition())
+}
+
+// AnimateSubmenuPanel animates a submenu flyout opening beside its item.
+func AnimateSubmenuPanel(panel ui.Element) ui.Element {
+	return panel.AttachedOrigin().Transition(SubmenuTransition())
+}
+
+// AnimateHoverCard animates a hover preview card beside its anchor.
+func AnimateHoverCard(panel ui.Element) ui.Element {
+	return panel.AttachedOrigin().Transition(HoverCardTransition())
+}
+
+// ModalResult is one frame of Modal: the dialog panel (nil while closed) and
+// whether this frame dismissed the dialog through its backdrop or Escape.
+type ModalResult struct {
+	Panel     ui.Element
+	Dismissed bool
+}
+
+// Modal shows build's dialog over the dimmed window while *open is true,
+// with ZCode's dialog motion: the backdrop fades and the panel fades and
+// zooms from 95% over 100ms, in and out. Clicking the backdrop or pressing
+// Escape dismisses it (sets *open to false and reports Dismissed), matching
+// ui.Modal's look and dismissal. The backdrop is Modal; the panel is its
+// attached popover, so focus stays in the dialog and assistive technology
+// sees the dialog alone.
+//
+// The backdrop and panel are built as siblings in the overlay layer, not a
+// panel nested inside the backdrop: MyGo's Enter and Exit transitions need
+// a parent that stays from frame to frame, and a nested panel would neither
+// animate in nor leave a copy to animate out.
+func Modal(c *ui.Context, key string, open *bool, build func()) ModalResult {
+	if !*open {
+		return ModalResult{}
+	}
+	t := c.Theme()
+	w, h := c.Size()
+	back := ui.Box(c.Key(key + "-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+		Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(BackdropTransition())
+	dismissed := back.Clicked() || back.OverlayShortcut(0, ui.KeyEscape)
+	if dismissed {
+		*open = false
+	}
+	panel := ui.Column(c.Key(key+"-panel")).Role(ui.RoleDialog).
+		Padding(t.Space(5)).Radius(t.Space(2.5)).
+		Background(t.Background).MaxWidth(w-t.Space(10)).MaxHeight(h-t.Space(10)).
+		Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.3)).
+		Transition(DialogTransition())
+	// Clicks in the panel stay in it.
+	panel.Clicked()
+	panel.Children(func() {
+		// One wrapper between the panel and build's children: MyGo's exit
+		// copy crashes when a Scroll is a direct child of the exiting element.
+		ui.Column(c).FillWidth().Gap(t.Space(3)).Children(build)
+	})
+	panel.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
+	return ModalResult{Panel: panel, Dismissed: dismissed}
+}

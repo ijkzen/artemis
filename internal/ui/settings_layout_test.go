@@ -205,6 +205,7 @@ func TestSettingsProviderProtocolMenuMatchesTheField(t *testing.T) {
 		t.Fatalf("open the protocol menu: %v", err)
 	}
 	tt.Frame()
+	overlaySettle(tt)
 	menu, ok := tt.AccessByRole(ui.RoleMenu, "")
 	if !ok {
 		t.Fatal("the protocol menu is missing")

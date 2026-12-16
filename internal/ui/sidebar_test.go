@@ -452,6 +452,7 @@ func TestSidebarFooterServerMenuMatchesTheSwitcher(t *testing.T) {
 		t.Fatalf("open the server switcher: %v", err)
 	}
 	tt.Frame()
+	overlaySettle(tt)
 	if !h.d.serverMenuOpen {
 		t.Fatalf("the switcher click left the popover closed: %q", tt.Texts())
 	}

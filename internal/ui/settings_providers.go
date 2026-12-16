@@ -646,7 +646,9 @@ func (d *Desktop) providerMenu(c *ui.Context, server *clientcore.ServerCore, doc
 			d.providerConfirmOpen = true
 			d.mu.Unlock()
 		}
-	})
+	}, ui.PopoverMenuButtonOptions{Panel: func(panel ui.Element) {
+		clientui.AnimateMenuPanel(panel)
+	}})
 }
 
 // providerFeedbackBar is the floating save feedback at the pane's bottom

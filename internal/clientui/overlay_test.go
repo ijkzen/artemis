@@ -1,0 +1,277 @@
+package clientui_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientui"
+)
+
+// pixel returns the RGB channels of the tester's image at x,y.
+func overlayPixel(tt *ui.Tester, x, y int) (uint8, uint8, uint8) {
+	r, g, b, _ := tt.Image().At(x, y).RGBA()
+	return uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)
+}
+
+// TestModalAnimatesInOut protects the shared modal motion: the backdrop and
+// panel fade in with the panel zooming from 95% over 100ms, Escape dismisses
+// and reports it, and the dialog's copy fades out before the overlay clears.
+func TestModalAnimatesInOut(t *testing.T) {
+	open := false
+	dismissed := false
+	outside := 0
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Box(c).Fill().Background(ui.RGB(255, 255, 255)).Children(func() {
+			if ui.ButtonBase(c.Key("outside")).Label("Outside").Children(func() {
+				ui.Text(c, "Outside")
+			}).Clicked() {
+				outside++
+			}
+		})
+		if !open {
+			return
+		}
+		res := clientui.Modal(c, "probe", &open, func() {
+			ui.Text(c, "Dialog title").Bold()
+			ui.ButtonBase(c.Key("a")).Label("A").Children(func() { ui.Text(c, "A") })
+			ui.ButtonBase(c.Key("b")).Label("B").Children(func() { ui.Text(c, "B") })
+		})
+		dismissed = res.Dismissed
+		res.Panel.Label("Dialog title")
+	}, 320, 320, ui.TesterOptions{Now: time.Unix(1_700_000_000, 0)})
+	tt.Frame()
+	bgR, bgG, bgB := overlayPixel(tt, 4, 4)
+
+	open = true
+	tt.Frame()
+	// At the first frame the enter motion starts invisible: the corner is
+	// still the page and the panel has not painted yet.
+	if r, g, b := overlayPixel(tt, 4, 4); r != bgR || g != bgG || b != bgB {
+		t.Fatalf("backdrop painted at once: %v %v %v", r, g, b)
+	}
+	tt.Advance(50 * time.Millisecond)
+	tt.Frame()
+	mid, _, _ := overlayPixel(tt, 4, 4)
+	if mid >= bgR-8 {
+		t.Fatalf("backdrop is not mid-fade 50ms in: %d vs %d", mid, bgR)
+	}
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	if r, _, _ := overlayPixel(tt, 4, 4); r >= bgR-60 || r > 190 {
+		t.Fatalf("backdrop did not settle: %d (page %d)", r, bgR)
+	}
+	// The panel sits centered over the backdrop and holds focus inside it.
+	panel, ok := tt.AccessByRole(ui.RoleDialog, "Dialog title")
+	if !ok || panel.Bounds.W <= 0 {
+		t.Fatalf("the dialog panel is missing: %q", tt.Texts())
+	}
+	centerR, _, _ := overlayPixel(tt, int(panel.Bounds.X+panel.Bounds.W/2), int(panel.Bounds.Y+panel.Bounds.H/2))
+	if centerR <= 200 {
+		t.Fatalf("panel did not paint over the backdrop: %d", centerR)
+	}
+	tt.Key(0, ui.KeyTab)
+	tt.Key(0, ui.KeyTab)
+	tt.Key(0, ui.KeyTab)
+	if tt.Focused("Outside") {
+		t.Fatal("Tab escaped the modal to the window behind it")
+	}
+
+	tt.Key(0, ui.KeyEscape)
+	if open || !dismissed {
+		t.Fatalf("Escape did not dismiss: open=%v dismissed=%v", open, dismissed)
+	}
+	if outside != 0 {
+		t.Fatalf("the modal key reached the window behind it")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleDialog, "Dialog title"); ok {
+		t.Fatal("the dismissed dialog is still in the access tree")
+	}
+	// The exit copy is still painted on its way out.
+	tt.Frame()
+	ghostR, _, _ := overlayPixel(tt, int(panel.Bounds.X+panel.Bounds.W/2), int(panel.Bounds.Y+panel.Bounds.H/2))
+	if ghostR <= 200 {
+		t.Fatalf("the dialog vanished without an exit copy: %d", ghostR)
+	}
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	if r, g, b := overlayPixel(tt, 4, 4); r != bgR || g != bgG || b != bgB {
+		t.Fatalf("the backdrop did not clear after the exit: %v %v %v", r, g, b)
+	}
+}
+
+// TestModalBackdropClickDismisses protects the modal's pointer dismissal:
+// a click outside the panel closes it, while a click in the panel stays in.
+func TestModalBackdropClickDismisses(t *testing.T) {
+	open := false
+	dismissed := false
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Box(c).Fill().Background(ui.RGB(255, 255, 255))
+		if !open {
+			return
+		}
+		res := clientui.Modal(c, "probe-click", &open, func() {
+			ui.Text(c, "Dialog body").Bold()
+		})
+		dismissed = res.Dismissed
+		res.Panel.Label("Dialog body")
+	}, 320, 320, ui.TesterOptions{Now: time.Unix(1_700_000_000, 0)})
+	tt.Frame()
+	open = true
+	tt.Frame()
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	panel, ok := tt.AccessByRole(ui.RoleDialog, "Dialog body")
+	if !ok {
+		t.Fatal("the dialog did not open")
+	}
+	tt.ClickAt(panel.Bounds.X+panel.Bounds.W/2, panel.Bounds.Y+panel.Bounds.H/2)
+	tt.Frame()
+	if !open || dismissed {
+		t.Fatalf("a click in the panel dismissed it: open=%v dismissed=%v", open, dismissed)
+	}
+	tt.ClickAt(4, 4)
+	tt.Frame()
+	if open || !dismissed {
+		t.Fatalf("a backdrop click did not dismiss: open=%v dismissed=%v", open, dismissed)
+	}
+}
+
+// TestModalReduceMotionFadesOnly protects MOT-03: with ReduceMotion the
+// panel holds its full size from the first frame and only fades.
+func TestModalReduceMotionFadesOnly(t *testing.T) {
+	open := false
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Box(c).Fill().Background(ui.RGB(255, 255, 255))
+		if !open {
+			return
+		}
+		res := clientui.Modal(c, "probe-reduce", &open, func() {
+			ui.Text(c, "Reduced dialog").Bold()
+		})
+		res.Panel.Label("Reduced dialog")
+	}, 320, 320, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+		Now:         time.Unix(1_700_000_000, 0),
+	})
+	tt.Frame()
+	open = true
+	tt.Frame()
+	start, ok := tt.AccessByRole(ui.RoleDialog, "Reduced dialog")
+	if !ok {
+		t.Fatal("the dialog did not open")
+	}
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	settled, ok := tt.AccessByRole(ui.RoleDialog, "Reduced dialog")
+	if !ok {
+		t.Fatal("the dialog disappeared")
+	}
+	if start.Bounds.W != settled.Bounds.W || start.Bounds.H != settled.Bounds.H {
+		t.Fatalf("the reduced-motion dialog shrank: %v -> %v", start.Bounds, settled.Bounds)
+	}
+	if start.Bounds.X != settled.Bounds.X || start.Bounds.Y != settled.Bounds.Y {
+		t.Fatalf("the reduced-motion dialog moved: %v -> %v", start.Bounds, settled.Bounds)
+	}
+}
+
+// TestMenuPanelAnimatesInOut protects the shared menu motion: a menu panel
+// slides and scales in from its trigger, then leaves a fading copy after it
+// closes.
+func TestMenuPanelAnimatesInOut(t *testing.T) {
+	open := false
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Box(c).Fill().Background(ui.RGB(255, 255, 255)).Padding(40).Children(func() {
+			menu := ui.MenuBase(c.Key("menu"), &open)
+			menu.Trigger.Width(80).Height(28).Label("Trigger").Children(func() { ui.Text(c, "Menu") })
+			menu.Popup(func(panel ui.Element) {
+				clientui.MenuPanel(c.Theme(), panel)
+				panel.Width(140).Height(60).Background(ui.RGB(255, 0, 0))
+				ui.Text(c, "Item")
+			})
+		})
+	}, 320, 320, ui.TesterOptions{Now: time.Unix(1_700_000_000, 0)})
+	tt.Frame()
+	open = true
+	tt.Frame()
+	start, ok := tt.AccessByRole(ui.RoleMenu, "")
+	if !ok {
+		t.Fatal("the menu did not open")
+	}
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	settled, ok := tt.AccessByRole(ui.RoleMenu, "")
+	if !ok {
+		t.Fatal("the menu disappeared")
+	}
+	if start.Bounds.W >= settled.Bounds.W {
+		t.Fatalf("the menu did not scale in: start %v settled %v", start.Bounds, settled.Bounds)
+	}
+	if start.Bounds.Y >= settled.Bounds.Y {
+		t.Fatalf("the menu did not slide from its trigger: start %v settled %v", start.Bounds, settled.Bounds)
+	}
+	cx, cy := int(settled.Bounds.X+settled.Bounds.W/2), int(settled.Bounds.Y+settled.Bounds.H/2)
+	if r, _, _ := overlayPixel(tt, cx, cy); r < 200 {
+		t.Fatalf("the menu panel is not painted: %d", r)
+	}
+
+	open = false
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleMenu, ""); ok {
+		t.Fatal("the closed menu is still in the access tree")
+	}
+	// The exit copy keeps painting through the 100ms transition.
+	if r, _, _ := overlayPixel(tt, cx, cy); r < 200 {
+		t.Fatalf("the menu vanished without an exit copy: %d", r)
+	}
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	if r, g, b := overlayPixel(tt, cx, cy); r != 255 || g != 255 || b != 255 {
+		t.Fatalf("the menu exit copy did not clear: %v %v %v", r, g, b)
+	}
+}
+
+// TestSheetTransitionSlidesFromBottom protects the mobile sheet motion: the
+// panel starts one full height below its rest and slides up over 200ms
+// while its backdrop fades over 150ms.
+func TestSheetTransitionSlidesFromBottom(t *testing.T) {
+	open := false
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		if !open {
+			return
+		}
+		ui.Overlay(c, func() {
+			back := ui.Box(c.Key("sheet-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+				Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.SheetBackdropTransition())
+			panel := ui.Box(c.Key("sheet-panel")).Children(func() {
+				ui.ButtonBase(c.Key("sheet-button")).Label("Sheet button").Children(func() {
+					ui.Text(c, "Sheet button")
+				})
+			}).
+				Padding(16).Width(200).Height(100).Background(ui.RGB(255, 0, 0)).
+				Transition(clientui.SheetTransition())
+			panel.AttachTo(back, ui.AnchorBottom, ui.AnchorBottom)
+		})
+	}, 320, 320, ui.TesterOptions{Now: time.Unix(1_700_000_000, 0)})
+	tt.Frame()
+	bgR, _, _ := overlayPixel(tt, 4, 4)
+	open = true
+	tt.Frame()
+	start, ok := tt.Access("Sheet button")
+	if !ok {
+		t.Fatalf("the sheet did not open: %q", tt.Texts())
+	}
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	rest, ok := tt.Access("Sheet button")
+	if !ok {
+		t.Fatal("the sheet disappeared")
+	}
+	if start.Bounds.Y <= rest.Bounds.Y {
+		t.Fatalf("the sheet did not slide from below: start %v rest %v", start.Bounds, rest.Bounds)
+	}
+	if r, _, _ := overlayPixel(tt, 4, 4); r >= bgR-8 {
+		t.Fatalf("the sheet backdrop did not fade in: %d vs page %d", r, bgR)
+	}
+}

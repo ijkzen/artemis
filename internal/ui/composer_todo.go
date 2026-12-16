@@ -160,14 +160,17 @@ func (co *composer) todoPopoverOverlay(c *ui.Context, capsule ui.Element) {
 		panel := ui.Column(c.Key("todo-popover")).Width(todoPopoverWidth).Padding(8).Radius(12).
 			Background(clientui.InputSurface(t)).BorderWidth(1).BorderColor(t.Border).
 			Shadow(0, 4, 20, 0, ui.RGBA(0, 0, 0, 0.08)) // --shadow-status-panel
+		clientui.AnimateMenuAbovePanel(panel)
 		panel.Children(func() {
 			// The reference's overflow-y-auto with its max-height cap,
 			// scaled with the text as the approval card's caps are.
-			list := ui.Scroll(c).MaxHeight(todoPopoverMaxHeight * clientui.TextScale(c))
-			list.Children(func() {
-				for _, item := range co.todos {
-					co.todoPopoverRow(c, t, item)
-				}
+			ui.Column(c).Children(func() {
+				list := ui.Scroll(c).MaxHeight(todoPopoverMaxHeight * clientui.TextScale(c))
+				list.Children(func() {
+					for _, item := range co.todos {
+						co.todoPopoverRow(c, t, item)
+					}
+				})
 			})
 		})
 		panel.AttachTo(capsule, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, 4, 0)

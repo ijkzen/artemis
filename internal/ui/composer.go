@@ -860,6 +860,7 @@ func (co *composer) slashOverlay(c *ui.Context, card ui.Element) {
 	ui.Overlay(c, func() {
 		panel := ui.Column(c.Key("slash-panel")).Width(co.slashWidth)
 		clientui.ComposerPanelSurface(t, panel, slashPanelRadius)
+		clientui.AnimateMenuAbovePanel(panel)
 		panel.Children(func() {
 			co.slashList(c)
 			if !co.slashQueried() {
@@ -1136,6 +1137,7 @@ func (co *composer) contextRing(c *ui.Context) {
 	})
 	panel := menu.Popup(func(panel ui.Element) {
 		clientui.ComposerPanelSurface(t, panel, slashPanelRadius)
+		clientui.AnimateMenuPanel(panel)
 		panel.Width(clientui.ContextCardPanelWidth)
 		co.contextCard(c, panel, usage, *menuTheme)
 	})
@@ -1466,6 +1468,7 @@ func (co *composer) modelPickerChip(c *ui.Context) {
 	})
 	panel := menu.Popup(func(panel ui.Element) {
 		clientui.ModelPickerPanel(menuTheme, panel, clientui.ModelPickerWidth)
+		clientui.AnimateMenuPanel(panel)
 		panel.Label(msg(c, "composer.model.panel", nil))
 		clientui.ModelPickerBody(c, &co.modelPicker, clientui.ModelPickerOptions{
 			Models:        co.modelOptions,
@@ -1520,6 +1523,7 @@ func (co *composer) modelPickerChip(c *ui.Context) {
 				})
 				menu.Submenu(row, func(flyout ui.Element) {
 					clientui.ModelPickerPanel(menuTheme, flyout, 0)
+					clientui.AnimateSubmenuPanel(flyout)
 					// The flyout's top rides the parent panel's top edge (the
 					// reference's align offset), a row's padding below the
 					// trigger row's own top.

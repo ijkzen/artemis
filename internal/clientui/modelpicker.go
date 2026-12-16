@@ -258,30 +258,32 @@ func ModelPickerBody(c *ui.Context, state *ModelPickerState, options ModelPicker
 				ui.Text(c, clienttext.Msg(c, "composer.model.empty", nil)).FontSize(12).TextColor(t.TextMuted)
 			})
 		} else {
-			ui.Scroll(c.Key("model-list")).MaxHeight(modelPickerListHeight).Children(func() {
-				ui.Column(c).Children(func() {
-					for _, model := range matched {
-						model := model
-						chosen := options.Row != nil && options.Row(model, model.Reference == base && !model.Unavailable)
-						if !chosen || model.Unavailable {
-							continue
+			ui.Column(c).Children(func() {
+				ui.Scroll(c.Key("model-list")).MaxHeight(modelPickerListHeight).Children(func() {
+					ui.Column(c).Children(func() {
+						for _, model := range matched {
+							model := model
+							chosen := options.Row != nil && options.Row(model, model.Reference == base && !model.Unavailable)
+							if !chosen || model.Unavailable {
+								continue
+							}
+							// Choosing a model starts at its default level: the
+							// effort slider below then applies the level the user
+							// raises it to. The section follows the new model in
+							// this same build, not the one the frame opened on,
+							// and the view comes back to its provider.
+							current = model.Reference
+							base = model.Reference
+							selected, hasSelection = model, true
+							browsing = false
+							state.stop = 0
+							state.stopRef = model.Reference
+							state.provider = model.ProviderID
+							if options.Apply != nil {
+								options.Apply(model.Reference)
+							}
 						}
-						// Choosing a model starts at its default level: the
-						// effort slider below then applies the level the user
-						// raises it to. The section follows the new model in
-						// this same build, not the one the frame opened on,
-						// and the view comes back to its provider.
-						current = model.Reference
-						base = model.Reference
-						selected, hasSelection = model, true
-						browsing = false
-						state.stop = 0
-						state.stopRef = model.Reference
-						state.provider = model.ProviderID
-						if options.Apply != nil {
-							options.Apply(model.Reference)
-						}
-					}
+					})
 				})
 			})
 		}
@@ -380,26 +382,28 @@ func (s *ModelPickerState) showProviders(c *ui.Context, options ModelPickerOptio
 		s.providersOpen = false
 	}
 	ui.Box(c).Height(Hairline).FillWidth().Margin(Space4, 0).Background(t.Border)
-	ui.Scroll(c.Key("provider-list")).MaxHeight(modelPickerListHeight).Children(func() {
-		ui.Column(c).Children(func() {
-			for _, provider := range providers {
-				provider := provider
-				active := provider.ID == viewed
-				row := ui.ButtonBase(c.Key("provider-"+provider.ID)).Padding(Space0, Space8).
-					Radius(6).Gap(Space8).AlignItems(ui.Center).MinHeight(options.RowHeight).FillWidth()
-				if row.Hovered() {
-					row.Background(t.SurfaceHover)
-				}
-				row.Children(func() {
-					ui.Text(c, provider.Title).FontSize(13).Grow(1).SingleLine()
-					if active {
-						ui.Icon(c, icons.Check).FontSize(14)
+	ui.Column(c).Children(func() {
+		ui.Scroll(c.Key("provider-list")).MaxHeight(modelPickerListHeight).Children(func() {
+			ui.Column(c).Children(func() {
+				for _, provider := range providers {
+					provider := provider
+					active := provider.ID == viewed
+					row := ui.ButtonBase(c.Key("provider-"+provider.ID)).Padding(Space0, Space8).
+						Radius(6).Gap(Space8).AlignItems(ui.Center).MinHeight(options.RowHeight).FillWidth()
+					if row.Hovered() {
+						row.Background(t.SurfaceHover)
 					}
-				})
-				if row.Clicked() {
-					pick(provider.ID)
+					row.Children(func() {
+						ui.Text(c, provider.Title).FontSize(13).Grow(1).SingleLine()
+						if active {
+							ui.Icon(c, icons.Check).FontSize(14)
+						}
+					})
+					if row.Clicked() {
+						pick(provider.ID)
+					}
 				}
-			}
+			})
 		})
 	})
 }
