@@ -75,7 +75,13 @@ func (h *Handler) ListWorkspaceFiles(ctx context.Context, params protocol.ListWo
 	if err != nil {
 		return nil, err
 	}
-	target, err := jail.Resolve(params.Path.Or("."))
+	// An absent path defaults to the root; an explicit empty value means
+	// the root as well rather than a rejected path.
+	path := params.Path.Or(".")
+	if path == "" {
+		path = "."
+	}
+	target, err := jail.Resolve(path)
 	if err != nil || !target.Exists || !target.IsDir || target.External {
 		return nil, filesPathError()
 	}

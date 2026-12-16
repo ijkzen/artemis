@@ -64,6 +64,23 @@ func TestWorkspaceFilesListPagesDirectories(t *testing.T) {
 		t.Errorf("a short listing carries no cursor: %v", list.NextCursor)
 	}
 
+	// An explicit empty path is the root too: a client that still sends
+	// path= asks for the root and must not be refused.
+	empty, err := env.api.ListWorkspaceFiles(ctx, protocol.ListWorkspaceFilesParams{
+		ID:   session.WorkspaceID,
+		Path: protocol.NewOptString(""),
+	})
+	if err != nil {
+		t.Fatalf("ListWorkspaceFiles empty path: %v", err)
+	}
+	var emptyNames []string
+	for _, entry := range empty.Items {
+		emptyNames = append(emptyNames, entry.Name+"("+string(entry.Kind)+")")
+	}
+	if got := strings.Join(emptyNames, " "); got != want {
+		t.Fatalf("empty path entries = %q, want %q", got, want)
+	}
+
 	// The directory entries are paged with the cursor convention.
 	page1, err := env.api.ListWorkspaceFiles(ctx, protocol.ListWorkspaceFilesParams{
 		ID:    session.WorkspaceID,

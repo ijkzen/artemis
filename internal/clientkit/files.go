@@ -18,7 +18,9 @@ import (
 // page; limit is the page size, 0 the server default.
 func (c *Connection) ListWorkspaceFiles(ctx context.Context, workspace protocol.ID, path, cursor string, limit int) (*protocol.WorkspaceFileList, error) {
 	query := url.Values{}
-	query.Set("path", path)
+	if path != "" {
+		query.Set("path", path)
+	}
 	if cursor != "" {
 		query.Set("cursor", cursor)
 	}

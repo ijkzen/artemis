@@ -50,13 +50,14 @@ func TestConnectionListWorkspaceFilesQueriesAndDecodes(t *testing.T) {
 		}
 	}
 
-	// An empty path and no cursor send only the root's default.
+	// An empty path and no cursor send no query at all: the server lists
+	// the root for an absent path, and an explicit empty path was refused.
 	if _, err := conn.ListWorkspaceFiles(context.Background(),
 		protocol.ID("ws_0192f3a0-7b1c-7d2e-8f3a-123456789abc"), "", "", 0); err != nil {
 		t.Fatalf("ListWorkspaceFiles root: %v", err)
 	}
-	if query := fake.lastQuery("/files"); contains(query, "cursor=") || contains(query, "limit=") {
-		t.Errorf("the root query carries paging: %q", query)
+	if query := fake.lastQuery("/files"); query != "" {
+		t.Errorf("the root query carries parameters: %q", query)
 	}
 }
 
