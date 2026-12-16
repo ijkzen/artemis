@@ -172,9 +172,12 @@ func TestFilesPaneGeometryMatchesTheReference(t *testing.T) {
 		t.Errorf("inner.go is marked selected")
 	}
 	img := tt.Image()
-	x := int(outer.Bounds.X + outer.Bounds.W/2)
-	selectedEdge := pixel(img.At(x, int(outer.Bounds.Y)).RGBA())
-	plainEdge := pixel(img.At(x, int(cmd.Bounds.Y)).RGBA())
+	// Sample the left border at the row's vertical middle: the row's X is on
+	// the fixed 12-DIP pane inset while its Y depends on platform text
+	// metrics, so a horizontal middle sample stays inside the 1-DIP border.
+	x := int(outer.Bounds.X)
+	selectedEdge := pixel(img.At(x, int(outer.Bounds.Y+outer.Bounds.H/2)).RGBA())
+	plainEdge := pixel(img.At(x, int(cmd.Bounds.Y+cmd.Bounds.H/2)).RGBA())
 	if selectedEdge == plainEdge {
 		t.Errorf("selected row edge %v equals the plain row edge %v", selectedEdge, plainEdge)
 	}

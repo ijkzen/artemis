@@ -362,7 +362,7 @@ func TestSubagentResultIsBoundedOnTheWire(t *testing.T) {
 	if !strings.Contains(got, "[showing lines 1-2000 of 2500; full output saved to ") {
 		t.Errorf("parent result is not bounded: %q", got[len(got)-200:])
 	}
-	if !strings.Contains(got, "tool-output/") {
+	if !strings.Contains(strings.ReplaceAll(got, "\\", "/"), "tool-output/") {
 		t.Errorf("bounded result names no tool-output file: %q", got[len(got)-200:])
 	}
 }

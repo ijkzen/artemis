@@ -364,8 +364,13 @@ func TestForkCopiesTheDurableHistoryUnderFreshIdentifiers(t *testing.T) {
 		t.Errorf("fork messages changed when the source was deleted: %d, want %d",
 			len(afterDelete.Messages), len(forkState.Messages))
 	}
-	if _, metadata, err := store.OpenAttachment(ctx, forkAttachment.ID); err != nil || metadata.SessionID != fork.ID {
+	if content, metadata, err := store.OpenAttachment(ctx, forkAttachment.ID); err != nil {
 		t.Errorf("fork attachment after deleting the source = %+v, %v", metadata, err)
+	} else {
+		_ = content.Close()
+		if metadata.SessionID != fork.ID {
+			t.Errorf("fork attachment after deleting the source = %+v, %v", metadata, err)
+		}
 	}
 	if snapshots, err := store.ListSnapshots(ctx, fork.ID); err != nil || len(snapshots) != 2 {
 		t.Errorf("fork snapshots after deleting the source = %d, %v; want 2", len(snapshots), err)
@@ -1111,16 +1116,23 @@ func TestForkRemapsToolResultMetadataAttachments(t *testing.T) {
 	if forkAttachment == "" {
 		t.Fatal("fork log has no tool result to check")
 	}
-	if _, metadata, err := store.OpenAttachment(ctx, forkAttachment); err != nil || metadata.SessionID != fork.ID {
+	if content, metadata, err := store.OpenAttachment(ctx, forkAttachment); err != nil {
 		t.Errorf("fork tool metadata attachment = %+v, %v; want a row owned by the fork", metadata, err)
+	} else {
+		_ = content.Close()
+		if metadata.SessionID != fork.ID {
+			t.Errorf("fork tool metadata attachment = %+v, %v; want a row owned by the fork", metadata, err)
+		}
 	}
 
 	// Deleting the source must not leave the fork naming a dangling ID.
 	if err := store.DeleteSession(ctx, session.ID); err != nil {
 		t.Fatalf("DeleteSession(source): %v", err)
 	}
-	if _, _, err := store.OpenAttachment(ctx, forkAttachment); err != nil {
+	if content, _, err := store.OpenAttachment(ctx, forkAttachment); err != nil {
 		t.Errorf("fork attachment after deleting the source: %v", err)
+	} else {
+		_ = content.Close()
 	}
 }
 

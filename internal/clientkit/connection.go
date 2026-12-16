@@ -886,10 +886,6 @@ func (c *Connection) attempt(ctx context.Context) attemptResult {
 		}
 		return feedFailure
 	}
-	// Everything the feed buffered before the lists is delivered first: a
-	// snapshot supersedes the events before it, never the other way around.
-	c.flushFeed()
-
 	c.set(StateSyncing, nil)
 	workspaces, err := c.fetchWorkspaces(ctx)
 	if ctx.Err() != nil {
@@ -898,7 +894,6 @@ func (c *Connection) attempt(ctx context.Context) attemptResult {
 	if err != nil {
 		return c.failure(err)
 	}
-	c.deliverWorkspaces(workspaces)
 
 	summaries, err := c.fetchSessions(ctx)
 	if ctx.Err() != nil {
@@ -907,6 +902,13 @@ func (c *Connection) attempt(ctx context.Context) attemptResult {
 	if err != nil {
 		return c.failure(err)
 	}
+
+	// Everything the feed buffered before the lists is delivered first: a
+	// snapshot supersedes the events before it, never the other way around.
+	// The feed stays buffered through both reads so an event arriving while
+	// the lists load still lands before them.
+	c.flushFeed()
+	c.deliverWorkspaces(workspaces)
 	c.deliverSummaries(summaries)
 
 	awaiting := make(map[protocol.ID]struct{}, len(c.focusList()))

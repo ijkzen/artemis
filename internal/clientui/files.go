@@ -404,7 +404,7 @@ func filesTreeTitleRow(c *ui.Context, t *ui.Theme, data FilesPaneData, opts File
 		title.Children(func() {
 			ui.Text(c, data.WorkspaceTitle).
 				FontSize(14 * textScale(c)).FontWeight(500).TextColor(TextSubtlest(t)).
-				SingleLine().Grow(1)
+				LineHeight(20.0 / 14.0).SingleLine().Grow(1)
 		})
 
 		actions := ui.Row(c.Key("files-tree-actions")).Shrink(0).AlignItems(ui.Center)

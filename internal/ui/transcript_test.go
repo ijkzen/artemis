@@ -667,7 +667,10 @@ func TestTranscriptStreamingThoughtBodyFollowsItsEnd(t *testing.T) {
 // stays above the call it introduced, so the summary rows around it never jump
 // while the turn moves on.
 func TestShellRunningStepKeepsItsRowsInPlace(t *testing.T) {
-	h := newDesktopHarnessFull(t, wireBusySessionSync(), "", "")
+	// A taller window keeps the transcript shorter than its viewport on every
+	// platform's text metrics, so following the end does not scroll the
+	// finished rows the assertion is about.
+	h := newDesktopHarnessFull(t, wireBusySessionSync(), "", "", 1280, 1100)
 	tt := h.tt
 	tt.Frame()
 	settle := func() {
