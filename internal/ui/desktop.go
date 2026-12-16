@@ -147,14 +147,14 @@ type Desktop struct {
 	shownSession  string
 	shownRevision uint64
 
-	// The sheet's state, all under mu: the shown ask's ID (empty when no
+	// The dock's state, all under mu: the shown ask's ID (empty when no
 	// ask waits), its memory-only input draft, the transient
 	// handled-elsewhere notice, and the asks this shell itself replied to —
 	// the marks that keep an own reply from reading as handled elsewhere.
-	// The draft is also touched by the sheet's own inputs, which run on the
+	// The draft is also touched by the dock's own inputs, which run on the
 	// UI thread alone.
 	sheetAsk    string
-	sheetDraft  *sheetDraft
+	sheetDraft  *clientui.QuestionDraft
 	sheetNotice string
 	sheetSent   map[string]bool
 
@@ -169,6 +169,13 @@ type Desktop struct {
 	approvalCommandOpen bool
 	approvalFileOpen    bool
 	sheetError          string
+
+	// The question dock's keyboard state, under mu like the rest: the
+	// marked row (an option index, or the options' count for the free-text
+	// row; zero marks nothing, as the reference starts unmarked) and the
+	// roving focus request.
+	questionCursor int
+	questionFocus  int
 
 	// The right panel's Files tab state, and the revert banner's in-flight
 	// mark: one tree per workspace, dropped on a session or server change.

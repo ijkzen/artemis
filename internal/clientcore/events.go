@@ -138,6 +138,12 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		sp.settleToolCall(payload.ToolCallID, func(call *protocol.ToolCall) {
 			call.Status = protocol.ToolCallStatusSuccess
 			call.Content = protocol.ToolContentFrom(payload.Content)
+			if len(payload.Metadata) > 0 {
+				var metadata protocol.ToolCallMetadata
+				if err := json.Unmarshal(payload.Metadata, &metadata); err == nil && metadata != nil {
+					call.Metadata = protocol.NewOptToolCallMetadata(metadata)
+				}
+			}
 			call.DurationMs = protocol.NewOptInt64(payload.DurationMs)
 		})
 	case *protocol.ToolFailedData:

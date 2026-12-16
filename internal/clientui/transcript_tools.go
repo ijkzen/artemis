@@ -19,6 +19,17 @@ func transcriptToolRow(c *ui.Context, row TranscriptRow, o TranscriptOptions) {
 	if card == nil {
 		return
 	}
+	// The reference's ask row cannot unfold while it waits: the ask is
+	// being asked in the dock, and the summary says so.
+	if card.Family == ToolQuestion && card.Running() {
+		t := c.Theme()
+		ui.Row(c.Key("tool-" + row.ID)).FillWidth().AlignItems(ui.Center).Gap(Space8).Children(func() {
+			ui.Icon(c, transcriptToolIcon(card)).FontSize(16).TextColor(t.TextMuted)
+			transcriptShimmerText(c, "tool-verb-"+row.ID, transcriptToolVerb(c, card),
+				14*textScale(c), t.Text, 0)
+		})
+		return
+	}
 	open := o.open("tool:"+row.ID, false)
 	label := transcriptToolLabel(c, card)
 	transcriptDisclosure(c, "tool-"+row.ID, label, open, o, func(hint ui.Color, hovered bool) {
@@ -62,7 +73,7 @@ func transcriptToolLabel(c *ui.Context, card *ToolCard) string {
 	case ToolSearch:
 		label += " " + card.Query
 	case ToolQuestion:
-		label += " " + card.Question
+		label += " " + transcriptQuestionSummaryText(c, card)
 	case ToolSkill, ToolSubagent:
 		if card.Name != "" {
 			label += " " + card.Name
@@ -92,7 +103,7 @@ func transcriptToolIcon(card *ToolCard) *ui.SVG {
 	case ToolTodo:
 		return icons.ListChecks
 	case ToolQuestion:
-		return icons.MessageCirclePlus
+		return icons.CircleHelp
 	case ToolSkill:
 		return icons.Sparkles
 	case ToolSubagent:
@@ -177,7 +188,10 @@ func transcriptToolSummary(c *ui.Context, card *ToolCard, hint ui.Color, hovered
 			text(itoa(card.TodoDone)+"/"+itoa(card.TodoTotal), hint)
 		}
 	case ToolQuestion:
-		text(card.Question, hint)
+		// The collapsed ask names its scope, not its first question: the
+		// prompt count once answers exist, the no-answer line when they do
+		// not.
+		text(transcriptQuestionSummaryText(c, card), hint)
 	case ToolSkill, ToolSubagent:
 		if card.Name != "" {
 			text(card.Name, t.Text)
@@ -273,8 +287,9 @@ func transcriptToolDetail(c *ui.Context, card *ToolCard) {
 			transcriptTodoCard(c, card)
 			transcriptOutputCard(c, card.Output, card.Running())
 		case ToolQuestion:
+			// The prompts and their answers are the result; the answered
+			// text would say the same thing twice.
 			transcriptQuestionCard(c, card)
-			transcriptOutputCard(c, card.Output, card.Running())
 		case ToolSearch, ToolSkill, ToolSubagent:
 			transcriptOutputCard(c, card.Output, card.Running())
 		default:
@@ -316,23 +331,50 @@ func transcriptTodoCard(c *ui.Context, card *ToolCard) {
 	})
 }
 
-// transcriptQuestionCard is an ask's question and its options.
+// transcriptQuestionSummaryText is a settled ask's collapsed scope: the
+// prompt count when any answer stands, else the no-answer line, as the
+// reference's ask card does.
+func transcriptQuestionSummaryText(c *ui.Context, card *ToolCard) string {
+	for _, answer := range card.QuestionAnswers {
+		if len(answer) > 0 {
+			return msg(c, "transcript.tool.questionCount",
+				map[string]any{"count": len(card.QuestionPrompts)})
+		}
+	}
+	return msg(c, "transcript.tool.noAnswer", nil)
+}
+
+// transcriptQuestionCard is an ask's prompts and their answers: one
+// question line and its answer per prompt, inside the reference's left
+// rail.
 func transcriptQuestionCard(c *ui.Context, card *ToolCard) {
-	if card.Question == "" {
+	if len(card.QuestionPrompts) == 0 {
 		return
 	}
 	t := c.Theme()
-	ui.Column(c).FillWidth().Gap(Space8).Padding(Space12, Space16).
-		Background(t.Surface).BorderWidth(1).BorderColor(t.Border).Radius(ToolDetailRadius).
-		Children(func() {
-			ui.Text(c, card.Question).FontSize(14 * textScale(c)).TextColor(t.Text).Selectable()
-			for _, option := range card.QuestionOptions {
-				ui.Row(c).Gap(Space8).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Width(8).Height(8).Radius(4).Background(t.TextMuted)
-					ui.Text(c, option).FontSize(13 * textScale(c)).TextColor(t.TextMuted)
+	scale := textScale(c)
+	ui.Row(c).FillWidth().AlignItems(ui.Start).Children(func() {
+		ui.Box(c.Key("question-rail")).Width(1).Background(t.Border)
+		ui.Column(c).Grow(1).Padding(0, 0, 0, Space16).Gap(Space8).Children(func() {
+			for i, prompt := range card.QuestionPrompts {
+				ui.Column(c).Gap(Space4).Children(func() {
+					ui.Text(c, prompt.Question).FontSize(14 * scale).FontWeight(500).
+						TextColor(t.Text).Selectable().Wrap()
+					ui.Text(c, transcriptQuestionAnswerText(c, card, i)).FontSize(14 * scale).
+						TextColor(TextSubtle(t)).Selectable().Wrap()
 				})
 			}
 		})
+	})
+}
+
+// transcriptQuestionAnswerText is one prompt's answer line: its answers
+// joined, or the no-answer line.
+func transcriptQuestionAnswerText(c *ui.Context, card *ToolCard, index int) string {
+	if index < len(card.QuestionAnswers) && len(card.QuestionAnswers[index]) > 0 {
+		return strings.Join(card.QuestionAnswers[index], ", ")
+	}
+	return msg(c, "transcript.tool.noAnswer", nil)
 }
 
 // transcriptCodeCard is a monochrome, copyable code block inside a tool

@@ -498,6 +498,12 @@ func toolCallsByMessage(exchanges []state.ToolExchange) map[string][]protocol.To
 			}
 		}
 		call.Content = protocol.ToolContentFrom(exchange.Content)
+		if len(exchange.Metadata) > 0 {
+			var metadata protocol.ToolCallMetadata
+			if err := json.Unmarshal(exchange.Metadata, &metadata); err == nil && metadata != nil {
+				call.Metadata = protocol.NewOptToolCallMetadata(metadata)
+			}
+		}
 		if exchange.Error != nil {
 			call.Error = protocol.NewOptToolCallError(protocol.ToolCallError{
 				Type: exchange.Error.Type, Message: exchange.Error.Message,

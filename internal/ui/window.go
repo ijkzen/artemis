@@ -126,16 +126,21 @@ func (d *Desktop) view(c *ui.Context) {
 									d.transcript.view(c, d.contentWidth, d.copyTranscript, d.openTranscriptAttachment)
 								}
 								d.sheetNoticeView(c)
-								// The approval dock takes the composer's slot while
-								// a permission waits, so the pending chip — whose
-								// count the dock itself is — and the composer hold
-								// back until it is answered.
-								approval := d.approvalDockView(c)
-								if !approval {
+								// The ask dock takes the composer's slot while
+								// the shown ask waits, so the pending chip —
+								// whose count the dock itself is — and the
+								// composer hold back until it is answered. The
+								// chip stays up when more asks queue behind:
+								// the dock cannot count what it does not show.
+								ask := d.approvalDockView(c)
+								ask = d.questionDockView(c) || ask
+								_, proj, ok := d.activeSession()
+								queued := ok && len(pendingAsks(&proj)) > 1
+								if !ask || queued {
 									d.pendingChip(c)
 								}
 								d.failureBanner(c)
-								if !approval {
+								if !ask {
 									d.composerView(c)
 								}
 							}
@@ -151,7 +156,6 @@ func (d *Desktop) view(c *ui.Context) {
 		}
 		d.splitPane(c, paneFraction, content)
 	})
-	d.sheetOverlay(c)
 	d.workspaceDialogView(c)
 	d.deleteDialogsView(c)
 	d.attachmentViewerView(c)

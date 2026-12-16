@@ -553,8 +553,9 @@ func TestShellSendFlow(t *testing.T) {
 	}
 }
 
-// An approval's pending indicator is the dock itself: the chip, whose
-// count the dock is, holds back while it shows. A question keeps the chip.
+// An ask's pending indicator is the dock itself: the chip, whose count the
+// dock is, holds back while it shows. When more asks queue behind the
+// dock's own, the chip stays up with the queue the dock cannot show.
 // The pending list rides the session's sync read, so the fake serves it
 // from the first connect.
 func TestShellPendingChip(t *testing.T) {
@@ -585,11 +586,36 @@ func TestShellPendingChip(t *testing.T) {
 	deadline = time.Now().Add(5 * time.Second)
 	for {
 		h.tt.Frame()
-		if h.tt.HasText("1 question pending") {
+		if h.tt.HasText("Ship to staging now?") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the question dock is missing: %q", h.tt.Texts())
+		}
+	}
+	if h.tt.HasText("1 question pending") {
+		t.Errorf("the pending chip shows beside the question dock: %q", h.tt.Texts())
+	}
+
+	// A question behind an approval brings the chip back: the approval
+	// dock cannot count it.
+	h = newDesktopHarnessFull(t, wireSessionSync(), fmt.Sprintf(
+		`{"requests":[{"id":"per_0192f3a0-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession+`",`+
+			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
+			`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":5}]}`), "")
+	h.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(
+		`{"question":{"id":"qst_0192f3a0-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession+`",`+
+			`"workspaceID":"`+wireWorkspace+`","callID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
+			`"messageID":"msg_0192f3a0-7b1c-7d2e-8f3a-123456789abc","createdAt":6,"questions":[`+
+			`{"header":"Deploy","question":"Ship to staging now?","options":[{"label":"Ship it"}],"multiple":false}]}}`)))
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		h.tt.Frame()
+		if h.tt.HasText("Confirm") && h.tt.HasText("1 approval · 1 question") {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the question's pending chip is missing: %q", h.tt.Texts())
+			t.Fatalf("the queued question's chip is missing: %q", h.tt.Texts())
 		}
 	}
 }

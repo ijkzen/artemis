@@ -42,7 +42,10 @@ type ToolExchange struct {
 	// DurationMs is the terminal fact's wall-clock duration.
 	DurationMs int64
 	Content    []protocol.ToolContentPart
-	Error      *protocol.ToolErrorData
+	// Metadata is the terminal fact's structured result metadata, when the
+	// tool recorded one.
+	Metadata json.RawMessage
+	Error    *protocol.ToolErrorData
 }
 
 // ToolExchanges returns the session's tool calls in call order, with their
@@ -91,6 +94,7 @@ func (s *Store) ToolExchanges(ctx context.Context, sessionID string) ([]ToolExch
 			exchanges[i].Status = "completed"
 			exchanges[i].Content = typed.Content
 			exchanges[i].DurationMs = typed.DurationMs
+			exchanges[i].Metadata = typed.Metadata
 			exchanges[i].Error = nil
 		case *protocol.ToolFailedData:
 			i, ok := index[typed.ToolCallID]

@@ -23,7 +23,7 @@ func (d *Desktop) approvalDockView(c *ui.Context) bool {
 	errText := d.sheetError
 	draft := d.sheetDraft
 	if draft == nil {
-		draft = &sheetDraft{}
+		draft = &clientui.QuestionDraft{}
 		d.sheetDraft = draft
 	}
 	d.mu.Unlock()
@@ -53,7 +53,7 @@ func (d *Desktop) approvalDockView(c *ui.Context) bool {
 				Density:     clientui.DensityCompact,
 				Selected:    &d.approvalSel,
 				Focus:       &d.approvalFocus,
-				Feedback:    &draft.note,
+				Feedback:    &draft.Note,
 				CommandOpen: &d.approvalCommandOpen,
 				FileOpen:    &d.approvalFileOpen,
 				Replying:    sheetReplying(&proj, request),

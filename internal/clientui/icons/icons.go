@@ -111,6 +111,8 @@ var (
 	CircleSlash = mustIcon("circle-slash.svg")
 	// CircleAlert marks a failed action, as a refused save.
 	CircleAlert = mustIcon("circle-alert.svg")
+	// CircleHelp marks the question tool's transcript row.
+	CircleHelp = mustIcon("circle-help.svg")
 	// PauseCircle marks a disabled provider.
 	PauseCircle = mustIcon("pause-circle.svg")
 	// Pencil is the edit action.

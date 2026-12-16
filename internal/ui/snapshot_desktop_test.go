@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -103,6 +104,69 @@ func TestSnapshotDesktopSurfacesReview(t *testing.T) {
 	edit.tt.SetDark(true)
 	edit.tt.Frame()
 	writeSnapshot(t, dir, "approval-edit-expanded-dark.png", edit.tt)
+}
+
+// TestSnapshotQuestionDockReview writes the question dock's state matrix:
+// the untouched single-select card, a multi-select with a chosen box, the
+// paged card's second prompt, each in both themes and at 200% text. It
+// writes nothing unless ARTEMIS_UI_SNAPSHOT names an output directory.
+func TestSnapshotQuestionDockReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	asked := `{"question":{"id":"` + wireQuestionID + `","sessionID":"` + wireSession + `",` +
+		`"workspaceID":"` + wireWorkspace + `","callID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",` +
+		`"messageID":"msg_0192f3a0-7b1c-7d2e-8f3a-123456789abc","createdAt":5,"questions":[%s]}}`
+
+	// The untouched single-select card: numbered rows, the free-text row,
+	// the note and the hint-and-actions footer.
+	dock := newDesktopHarness(t)
+	dock.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(asked,
+		`{"header":"Deploy","question":"Ship to staging now?","options":[`+
+			`{"label":"Ship it","description":"deploy now"},{"label":"Hold"}],"multiple":false}`)))
+	awaitSheetOrNotice(t, dock, func(tt *ui.Tester) bool { return tt.HasText("Ship to staging now?") },
+		"the question dock")
+	writeSnapshot(t, dir, "question-dock-light.png", dock.tt)
+	dock.tt.SetDark(true)
+	dock.tt.Frame()
+	writeSnapshot(t, dir, "question-dock-dark.png", dock.tt)
+	dock.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+	dock.tt.Frame()
+	writeSnapshot(t, dir, "question-dock-text-200.png", dock.tt)
+
+	// The multi-select with one box chosen, at 200% too.
+	multi := newDesktopHarness(t)
+	multi.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(asked,
+		`{"header":"Deploy","question":"What ships?","options":[`+
+			`{"label":"Pick A","description":"the safe one"},{"label":"Pick B"}],"multiple":true}`)))
+	awaitSheetOrNotice(t, multi, func(tt *ui.Tester) bool { return tt.HasText("What ships?") },
+		"the multi dock")
+	if err := multi.tt.Click("Pick A"); err != nil {
+		t.Fatalf("choose the option: %v", err)
+	}
+	multi.tt.Frame()
+	writeSnapshot(t, dir, "question-dock-multi-light.png", multi.tt)
+	multi.tt.SetDark(true)
+	multi.tt.Frame()
+	writeSnapshot(t, dir, "question-dock-multi-dark.png", multi.tt)
+
+	// The paged card's second prompt: the stepper on 2 / 2 and Submit.
+	paged := newDesktopHarness(t)
+	paged.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(asked,
+		`{"header":"Deploy","question":"Ship to staging now?","options":[{"label":"Ship it"}],"multiple":false},`+
+			`{"header":"Tag","question":"Name the release?","options":[{"label":"v1"}],"multiple":false}`)))
+	awaitSheetOrNotice(t, paged, func(tt *ui.Tester) bool { return tt.HasText("Ship to staging now?") },
+		"the paged dock")
+	if err := paged.tt.Click("Continue"); err != nil {
+		t.Fatalf("advance the page: %v", err)
+	}
+	awaitSheetOrNotice(t, paged, func(tt *ui.Tester) bool { return paged.tt.HasText("Name the release?") },
+		"the second prompt")
+	writeSnapshot(t, dir, "question-dock-page2-light.png", paged.tt)
+	paged.tt.SetDark(true)
+	paged.tt.Frame()
+	writeSnapshot(t, dir, "question-dock-page2-dark.png", paged.tt)
 }
 
 // TestSnapshotSettingsPageReview writes the Settings page as the shell's

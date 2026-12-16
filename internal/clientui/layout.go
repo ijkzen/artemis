@@ -323,6 +323,53 @@ const (
 	ApprovalDiffMaxHeight float32 = 240
 )
 
+// Question card metrics, measured from ZCode's ElicitationDialog: the card
+// pads 12 with a 12-DIP flow between its blocks, the header chip is a pill
+// with 8/2 insets capped at 160, option rows sit 4 apart with 12/8 insets
+// and a 20-DIP index column, the multi-select box is a 16-DIP rounded
+// square carrying a 12-DIP check, the page stepper is a 20-DIP target with
+// a 40-DIP counter, and the body scrolls within 672. The card radius keeps
+// DESIGN.md SHP-01's cap of 12 where the reference uses rounded-2xl.
+const (
+	// QuestionCardRadius is the dock card's corner (DESIGN cap; reference
+	// rounded-2xl), shared with the approval card's dock.
+	QuestionCardRadius float32 = ApprovalCardRadius
+	// QuestionCardPadding is the card's padding on every edge (p-3), and
+	// QuestionCardGap the flow between the card's blocks (gap-3).
+	QuestionCardPadding float32 = Space12
+	QuestionCardGap     float32 = Space12
+	// QuestionRowGap separates option rows (space-y-1).
+	QuestionRowGap float32 = Space4
+	// QuestionRowInsetX/Y are one option row's padding (px-3 py-2), and
+	// QuestionRowGapX separates a row's marker from its body (gap-3).
+	QuestionRowInsetX float32 = Space12
+	QuestionRowInsetY float32 = Space8
+	QuestionRowGapX   float32 = Space12
+	// QuestionIndexWidth is the numbered column (w-5).
+	QuestionIndexWidth float32 = Space20
+	// QuestionChipInsetX/Y are the header chip's padding (px-2 py-0.5), and
+	// QuestionChipMaxWidth the chip's cap (max-w-40).
+	QuestionChipInsetX   float32 = Space8
+	QuestionChipInsetY   float32 = Space2
+	QuestionChipMaxWidth float32 = 160
+	// QuestionCheckboxSize is the multi-select box (size-4),
+	// QuestionCheckboxRadius its corner (rounded-sm), and QuestionCheckSize
+	// the check inside it (size-3).
+	QuestionCheckboxSize   float32 = 16
+	QuestionCheckboxRadius float32 = Space4
+	QuestionCheckSize      float32 = 12
+	// QuestionPageButtonSize is one stepper's target (icon-xs),
+	// QuestionPageIconSize its chevron (size-3), and
+	// QuestionPageCounterWidth the page counter's floor (min-w-10).
+	QuestionPageButtonSize   float32 = 20
+	QuestionPageIconSize     float32 = 12
+	QuestionPageCounterWidth float32 = 40
+	// QuestionBodyMaxHeight bounds the card's scroll (min(72dvh, 42rem)),
+	// and QuestionButtonMinHeight the footer actions' height (Button lg).
+	QuestionBodyMaxHeight   float32 = 672
+	QuestionButtonMinHeight float32 = Space32
+)
+
 // SettingsField renders a label above its control, four DIPs apart, as
 // SET-02 requires. The label is visible as well as accessible.
 func SettingsField(c *ui.Context, label string, build func()) ui.Element {

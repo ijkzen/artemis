@@ -420,9 +420,10 @@ func TestShellApprovalDockAutoDismissesWithTheHandledElsewhereNotice(t *testing.
 	}
 }
 
-// A pending question shows the same frame with its prompts: options toggle,
-// free text replaces the choice, and answering replies the selections.
-func TestShellQuestionSheetAnswersOptionsAndFreeText(t *testing.T) {
+// A pending question shows the dock card: a single choice submits on the
+// spot, the free text answers alone, and Submit sends an empty answer —
+// the reference lets the user continue without choosing.
+func TestShellQuestionDockAnswersOptionsAndFreeText(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(
 		`{"question":{"id":%q,"sessionID":%q,"workspaceID":%q,"callID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
@@ -431,58 +432,214 @@ func TestShellQuestionSheetAnswersOptionsAndFreeText(t *testing.T) {
 			`{"label":"Ship it"},{"label":"Hold"}],"multiple":false}]}}`,
 		wireQuestionID, wireSession, wireWorkspace)))
 	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Ship to staging now?") },
-		"the question sheet to show")
+		"the question dock to show")
 
 	if !h.tt.HasText("Deploy") || !h.tt.HasText("Ship it") || !h.tt.HasText("Hold") {
-		t.Errorf("the question frame is missing its parts: %q", h.tt.Texts())
+		t.Errorf("the question card is missing its parts: %q", h.tt.Texts())
 	}
+	// A single choice commits without a confirm round-trip, as the
+	// reference's click does.
 	if err := h.tt.Click("Ship it"); err != nil {
 		t.Fatalf("choose the option: %v", err)
 	}
-	if err := h.tt.Click("Answer"); err != nil {
-		t.Fatalf("click Answer: %v", err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for h.fake.postHits("/reply") == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the answer never reached the server")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	awaitReplyPost(t, h, 1, "the reply to reach the server")
 	if body := h.fake.lastPost("/reply"); !strings.Contains(body, `"answers":[["Ship it"]]`) {
 		t.Errorf("the answer lost the choice: %s", body)
 	}
 
-	// A free-text answer replaces the option choice.
+	// The free-text row answers alone.
 	h.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(
 		`{"question":{"id":%q,"sessionID":%q,"workspaceID":%q,"callID":"call_0192f3a1-7b1c-7d2e-8f3a-123456789abc",`+
 			`"messageID":"msg_0192f3a1-7b1c-7d2e-8f3a-123456789abc","createdAt":6,"questions":[`+
 			`{"header":"Deploy","question":"Ship to staging now?","options":[{"label":"Ship it"}],"multiple":false}]}}`,
 		wireQuestionID, wireSession, wireWorkspace)))
 	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Ship to staging now?") },
-		"the next question sheet to show")
+		"the next question dock to show")
 	if err := h.tt.Click("Your own answer"); err != nil {
 		t.Fatalf("focus the free text: %v", err)
 	}
 	h.tt.Type("tomorrow, after the demo")
-	if err := h.tt.Click("Answer"); err != nil {
-		t.Fatalf("click Answer: %v", err)
+	if err := h.tt.Click("Submit"); err != nil {
+		t.Fatalf("click Submit: %v", err)
 	}
-	deadline = time.Now().Add(5 * time.Second)
-	for h.fake.postHits("/reply") < 2 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the free-text answer never reached the server")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	awaitReplyPost(t, h, 2, "the second reply to reach the server")
 	if body := h.fake.lastPost("/reply"); !strings.Contains(body, "tomorrow, after the demo") {
 		t.Errorf("the answer lost the free text: %s", body)
 	}
+
+	// Submit with nothing chosen sends an empty answer, the way the
+	// reference lets a card through without one.
+	h.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(
+		`{"question":{"id":%q,"sessionID":%q,"workspaceID":%q,"callID":"call_0192f3a2-7b1c-7d2e-8f3a-123456789abc",`+
+			`"messageID":"msg_0192f3a2-7b1c-7d2e-8f3a-123456789abc","createdAt":7,"questions":[`+
+			`{"header":"Deploy","question":"Ship to staging now?","options":[{"label":"Ship it"}],"multiple":false}]}}`,
+		wireQuestionID, wireSession, wireWorkspace)))
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Ship to staging now?") },
+		"the third question dock to show")
+	if err := h.tt.Click("Submit"); err != nil {
+		t.Fatalf("click Submit: %v", err)
+	}
+	awaitReplyPost(t, h, 3, "the third reply to reach the server")
+	if body := h.fake.lastPost("/reply"); !strings.Contains(body, `"answers":[[]]`) {
+		t.Errorf("the empty submit did not stay empty: %s", body)
+	}
 }
 
-// Skip is an explicit dismiss: the reply marks itself dismissed, with the
+// A multi-select waits for its confirm: a click or Space toggles only, and
+// Enter or Submit sends the toggled set.
+func TestShellQuestionDockMultiSelectConfirms(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(
+		`{"question":{"id":%q,"sessionID":%q,"workspaceID":%q,"callID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
+			`"messageID":"msg_0192f3a0-7b1c-7d2e-8f3a-123456789abc","createdAt":5,"questions":[`+
+			`{"header":"Deploy","question":"What ships?","options":[`+
+			`{"label":"Pick A"},{"label":"Pick B"}],"multiple":true}]}}`,
+		wireQuestionID, wireSession, wireWorkspace)))
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("What ships?") },
+		"the question dock to show")
+
+	if err := h.tt.Click("Pick A"); err != nil {
+		t.Fatalf("toggle the option: %v", err)
+	}
+	h.tt.Frame()
+	if h.fake.postHits("/reply") != 0 {
+		t.Fatalf("a multi-select click submitted on its own")
+	}
+	if err := h.tt.Click("Submit"); err != nil {
+		t.Fatalf("click Submit: %v", err)
+	}
+	awaitReplyPost(t, h, 1, "the reply to reach the server")
+	if body := h.fake.lastPost("/reply"); !strings.Contains(body, `"answers":[["Pick A"]]`) {
+		t.Errorf("the confirm lost the toggle: %s", body)
+	}
+
+	// Space toggles the marked row and Enter confirms it.
+	h.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(
+		`{"question":{"id":%q,"sessionID":%q,"workspaceID":%q,"callID":"call_0192f3a1-7b1c-7d2e-8f3a-123456789abc",`+
+			`"messageID":"msg_0192f3a1-7b1c-7d2e-8f3a-123456789abc","createdAt":6,"questions":[`+
+			`{"header":"Deploy","question":"What ships?","options":[`+
+			`{"label":"Pick A"},{"label":"Pick B"}],"multiple":true}]}}`,
+		wireQuestionID, wireSession, wireWorkspace)))
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("What ships?") },
+		"the next question dock to show")
+	h.tt.Key(0, ui.KeyDown)
+	h.tt.Frame()
+	h.tt.Key(0, ui.KeySpace)
+	h.tt.Frame()
+	h.tt.Key(0, ui.KeyEnter)
+	awaitReplyPost(t, h, 2, "the second reply to reach the server")
+	if body := h.fake.lastPost("/reply"); !strings.Contains(body, `"answers":[["Pick A"]]`) {
+		t.Errorf("the keyboard confirm lost the toggle: %s", body)
+	}
+}
+
+// The card's keyboard follows the reference's: arrows move the mark over
+// the rows, Space picks a single choice and submits it, and there are no
+// digit shortcuts.
+func TestShellQuestionDockKeyboard(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(
+		`{"question":{"id":%q,"sessionID":%q,"workspaceID":%q,"callID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
+			`"messageID":"msg_0192f3a0-7b1c-7d2e-8f3a-123456789abc","createdAt":5,"questions":[`+
+			`{"header":"Deploy","question":"Ship to staging now?","options":[`+
+			`{"label":"Ship it"},{"label":"Hold"}],"multiple":false}]}}`,
+		wireQuestionID, wireSession, wireWorkspace)))
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Ship to staging now?") },
+		"the question dock to show")
+
+	h.tt.Key(0, ui.KeyDown)
+	h.tt.Frame()
+	h.tt.Key(0, ui.KeySpace)
+	awaitReplyPost(t, h, 1, "the reply to reach the server")
+	if body := h.fake.lastPost("/reply"); !strings.Contains(body, `"answers":[["Ship it"]]`) {
+		t.Errorf("the space pick lost the first option: %s", body)
+	}
+
+	// A digit does nothing: the reference's desktop card has no number
+	// shortcuts.
+	h.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(
+		`{"question":{"id":%q,"sessionID":%q,"workspaceID":%q,"callID":"call_0192f3a1-7b1c-7d2e-8f3a-123456789abc",`+
+			`"messageID":"msg_0192f3a1-7b1c-7d2e-8f3a-123456789abc","createdAt":6,"questions":[`+
+			`{"header":"Deploy","question":"Ship to staging now?","options":[{"label":"Ship it"}],"multiple":false}]}}`,
+		wireQuestionID, wireSession, wireWorkspace)))
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Ship to staging now?") },
+		"the next question dock to show")
+	h.tt.Key(0, ui.Key1)
+	h.tt.Frame()
+	h.tt.Key(0, ui.Key2)
+	h.tt.Frame()
+	if h.fake.postHits("/reply") != 1 {
+		t.Fatalf("a digit key submitted the ask")
+	}
+
+	// Escape at the first prompt dismisses the ask.
+	h.tt.Key(0, ui.KeyEscape)
+	awaitReplyPost(t, h, 2, "the second reply to reach the server")
+	if body := h.fake.lastPost("/reply"); !strings.Contains(body, `"dismissed":true`) {
+		t.Errorf("the escape lost its dismissal: %s", body)
+	}
+}
+
+// More than one prompt paginates: the card shows one prompt at a time,
+// Continue advances, Submit on the last sends every prompt's answer
+// index-aligned, and Escape steps back before it dismisses.
+func TestShellQuestionDockPagesThePrompts(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(
+		`{"question":{"id":%q,"sessionID":%q,"workspaceID":%q,"callID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
+			`"messageID":"msg_0192f3a0-7b1c-7d2e-8f3a-123456789abc","createdAt":5,"questions":[`+
+			`{"header":"Deploy","question":"Ship to staging now?","options":[{"label":"Ship it"}],"multiple":false},`+
+			`{"header":"Tag","question":"Name the release?","options":[{"label":"v1"}],"multiple":false}]}}`,
+		wireQuestionID, wireSession, wireWorkspace)))
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Ship to staging now?") },
+		"the question dock to show")
+	if h.tt.HasText("Name the release?") {
+		t.Errorf("the second prompt shows before its turn: %q", h.tt.Texts())
+	}
+	if err := h.tt.Click("Continue"); err != nil {
+		t.Fatalf("advance the page: %v", err)
+	}
+	h.tt.Frame()
+	if !h.tt.HasText("Name the release?") {
+		t.Errorf("the second prompt never showed: %q", h.tt.Texts())
+	}
+	if err := h.tt.Click("v1"); err != nil {
+		t.Fatalf("choose the second page's option: %v", err)
+	}
+	awaitReplyPost(t, h, 1, "the reply to reach the server")
+	body := h.fake.lastPost("/reply")
+	if !strings.Contains(body, `"answers":[[],["v1"]]`) {
+		t.Errorf("the submit lost the page's split: %s", body)
+	}
+
+	// Escape steps back a prompt, then dismisses on the first.
+	h.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(
+		`{"question":{"id":%q,"sessionID":%q,"workspaceID":%q,"callID":"call_0192f3a1-7b1c-7d2e-8f3a-123456789abc",`+
+			`"messageID":"msg_0192f3a1-7b1c-7d2e-8f3a-123456789abc","createdAt":6,"questions":[`+
+			`{"header":"Deploy","question":"Ship to staging now?","options":[{"label":"Ship it"}],"multiple":false},`+
+			`{"header":"Tag","question":"Name the release?","options":[{"label":"v1"}],"multiple":false}]}}`,
+		wireQuestionID, wireSession, wireWorkspace)))
+	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Ship to staging now?") },
+		"the next question dock to show")
+	if err := h.tt.Click("Continue"); err != nil {
+		t.Fatalf("advance the page: %v", err)
+	}
+	h.tt.Frame()
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+	if !h.tt.HasText("Ship to staging now?") || h.tt.HasText("Name the release?") {
+		t.Errorf("the escape did not step back: %q", h.tt.Texts())
+	}
+	h.tt.Key(0, ui.KeyEscape)
+	awaitReplyPost(t, h, 2, "the second reply to reach the server")
+	if body := h.fake.lastPost("/reply"); !strings.Contains(body, `"dismissed":true`) {
+		t.Errorf("the second escape did not dismiss: %s", body)
+	}
+}
+
+// Dismiss is an explicit skip: the reply marks itself dismissed, with the
 // optional note.
-func TestShellQuestionSheetSkips(t *testing.T) {
+func TestShellQuestionDockSkipsWithTheNote(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(
 		`{"question":{"id":%q,"sessionID":%q,"workspaceID":%q,"callID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
@@ -490,20 +647,22 @@ func TestShellQuestionSheetSkips(t *testing.T) {
 			`{"header":"Deploy","question":"Ship to staging now?","options":[{"label":"Ship it"}],"multiple":false}]}}`,
 		wireQuestionID, wireSession, wireWorkspace)))
 	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool { return tt.HasText("Ship to staging now?") },
-		"the question sheet to show")
+		"the question dock to show")
 
-	if err := h.tt.Click("Skip"); err != nil {
-		t.Fatalf("click Skip: %v", err)
+	if err := h.tt.Click("Optional note for a skip"); err != nil {
+		t.Fatalf("focus the note: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for h.fake.postHits("/reply") == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the skip never reached the server")
-		}
-		time.Sleep(5 * time.Millisecond)
+	h.tt.Type("not while it deletes files")
+	if err := h.tt.Click("Dismiss"); err != nil {
+		t.Fatalf("click Dismiss: %v", err)
 	}
-	if body := h.fake.lastPost("/reply"); !strings.Contains(body, `"dismissed":true`) {
+	awaitReplyPost(t, h, 1, "the reply to reach the server")
+	body := h.fake.lastPost("/reply")
+	if !strings.Contains(body, `"dismissed":true`) {
 		t.Errorf("the skip lost its dismissal: %s", body)
+	}
+	if !strings.Contains(body, "not while it deletes files") {
+		t.Errorf("the skip lost the note: %s", body)
 	}
 }
 

@@ -536,8 +536,8 @@ Endpoints:
   non-string value returns `400 invalid_answers`.
 - `dismissed: true` is an explicit skip: the tool fails with `question_dismissed`, content
   `The user dismissed the question.` plus the optional message, and the model continues without
-  an answer. The UI's Esc key only hides the sheet (the request stays pending); the explicit
-  **Skip** action sends `dismissed`.
+  an answer. The dock card's Esc steps back a question; at the first question, or via the
+  Dismiss action, it sends `dismissed`.
 
 ### 6.4 Resolution
 
@@ -549,19 +549,28 @@ You can now continue with the user's answers in mind.
 ```
 
   Metadata `{answers}`. The answers are durable through the tool result; the events above are
-  transient.
+  transient. The read model carries the metadata on the wire `ToolCall` as `metadata`
+  (`{"answers": [["a"], []]}`, index-aligned with the input), through both the sync projection
+  and the real-time `session.tool.success` event, so every client can render each answer next
+  to its prompt.
 - Interrupt: the tool fails with `interrupted`; shutdown with `shutdown`; a crash marks it
   `server_restarted` (#9 §14, #8 §8). No answer is ever invented.
 
 ### 6.5 UI contract
 
-The question sheet (#15 §5, #16) renders, for each prompt: the header as a label, the question as
-markdown, single-select or multi-select option rows with label and description, a
-`(Recommended)` badge when present, and a free-text field. With more than one question the sheet
-shows a step/tab per question and a count. Submit returns the index-aligned answers; Skip sends
-`dismissed: true`; `409 already_replied` applies the winning answers with a "Handled on another
-device" toast. Answers appear in the transcript as a tool result. The pending chip counts
-questions separately from approvals (#15 §5).
+The ask renders as a bottom dock card in the conversation column — the same slot and composer
+hiding as the approval card, never a modal over the page. For each prompt the card shows the
+header as a chip, the question text, single-select options as numbered rows and multi-select
+options as checkbox rows (label with an inline description), and an always-present free-text
+row after the options. With more than one question the card paginates one prompt at a time
+with previous/next controls and a count. Keyboard: arrows/Tab move across the options and the
+free-text row, Space selects (single-select advances immediately, multi-select only toggles),
+Enter confirms, Esc steps back a question and then dismisses. The footer carries the skip
+note, a Dismiss button that sends `dismissed`, and a Continue/Submit button that returns the
+index-aligned answers; `409 already_replied` applies the winning answers with a "Handled on
+another device" notice. The transcript's tool row closes as "Asked" with the question count,
+and unfolds to each prompt with its answer; a dismissed or interrupted ask reads as
+unanswered. The pending chip counts questions separately from approvals.
 
 ## 7. File mutation model
 

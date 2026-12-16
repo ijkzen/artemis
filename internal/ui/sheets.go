@@ -3,40 +3,19 @@ package ui
 import (
 	"context"
 	"sort"
-	"strings"
-
-	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
 
-// The sheets are the desktop's question frames: one modal card over the
-// session content, carrying the ask's queue and the question's options and
-// free answers. Approvals render differently: the approval dock takes the
-// composer's slot in the page, as the reference's PermissionDialog does.
-// Both frames are non-dismissible: an ask leaves pending only through a
-// decision, the server's own resolution, or a withdrawal — and a
+// The ask dock's state lives here: the shown ask, its draft, the reply
+// paths, and the handled-elsewhere notice. Both ask kinds render as bottom
+// dock cards in the page — the approval card and the question card, the
+// reference's PermissionDialog and ElicitationDialog — never as a modal
+// over it. Both cards are non-dismissible: an ask leaves pending only
+// through a decision, the server's own resolution, or a withdrawal — and a
 // resolution this client did not make shows the handled-on-another-device
 // notice.
-
-// sheetWidth is the question sheet card's width, and sheetBodyHeight the
-// body's scroll cap.
-const (
-	sheetWidth      = 560
-	sheetBodyHeight = 420
-)
-
-// sheetDraft is the sheet's memory-only input state: the optional note a
-// question's skip or an approval's deny feedback carries, and the
-// question's selections and free texts. A session change or a new ask
-// drops it.
-type sheetDraft struct {
-	note string
-	// chosen marks one option per prompt index; free holds one free text
-	// per prompt index.
-	chosen map[int]map[int]bool
-	free   []string
-}
 
 // sheetEntry is one pending ask in the queue's order.
 type sheetEntry struct {
@@ -66,13 +45,17 @@ func (d *Desktop) syncSheet() {
 		delete(d.sheetSent, previous)
 		if ask != "" {
 			// A new decision point is a clean slate: the notice, the reply
-			// error, the previews, and the dock's selection — which starts
-			// on the first option with the focus requested there, the way
-			// the reference's selection does.
+			// error, the previews, and both docks' keyboard state. The
+			// approval's selection starts on the first option with the
+			// focus requested there, the way the reference's selection
+			// does; the question's starts on nothing, as the reference's
+			// card does.
 			d.sheetNotice = ""
 			d.sheetError = ""
 			d.approvalCommandOpen = false
 			d.approvalFileOpen = false
+			d.questionCursor = 0
+			d.questionFocus = clientui.QuestionFocusCard
 			if entries[0].permission {
 				d.approvalSel = 0
 				d.approvalFocus = 1
@@ -115,19 +98,15 @@ func pendingAsks(proj *clientcore.SessionProjection) []sheetEntry {
 	return entries
 }
 
-// newSheetDraft builds one ask's input state, nil when no question shows
-// (an approval carries only the shared note).
-func newSheetDraft(proj clientcore.SessionProjection, ask string) *sheetDraft {
-	draft := &sheetDraft{}
+// newSheetDraft builds one ask's input state: a question's prompt count
+// shapes it; an approval carries only the shared note.
+func newSheetDraft(proj clientcore.SessionProjection, ask string) *clientui.QuestionDraft {
+	draft := &clientui.QuestionDraft{}
 	for _, question := range proj.Questions {
 		if string(question.ID) != ask {
 			continue
 		}
-		draft.chosen = map[int]map[int]bool{}
-		draft.free = make([]string, len(question.Questions))
-		for i := range question.Questions {
-			draft.chosen[i] = map[int]bool{}
-		}
+		draft.Reset(len(question.Questions))
 	}
 	return draft
 }
@@ -162,146 +141,8 @@ func sheetActor(actor string) string {
 	return msgNow("sheet.by", map[string]any{"actor": actor})
 }
 
-// sheetOverlay renders the question sheet over the window while a question
-// shows. It runs inside the view build; approvals show as the dock instead.
-func (d *Desktop) sheetOverlay(c *ui.Context) {
-	d.mu.Lock()
-	ask := d.sheetAsk
-	d.mu.Unlock()
-	if ask == "" {
-		return
-	}
-	server, proj, ok := d.activeSession()
-	if !ok {
-		return
-	}
-	t := c.Theme()
-	if question, isQuestion := findSheetQuestion(&proj, ask); isQuestion {
-		d.questionSheet(c, t, server, &proj, question)
-	}
-}
-
-// sheetFrame is the card the two sheets share: a modal backdrop, the title
-// with the queue, and the actions at the bottom.
-func (d *Desktop) sheetFrame(c *ui.Context, t *ui.Theme, title, queue string, body, actions func()) {
-	ui.Overlay(c, func() {
-		back := ui.Box(c.Key("sheet-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Center().Background(ui.RGBA(0, 0, 0, 0.4)).Modal()
-		back.Children(func() {
-			ui.Column(c.Key("sheet-card")).Width(sheetWidth).MaxHeight(640).
-				Padding(16).Gap(12).Background(t.Background).Radius(10).
-				Role(ui.RoleAlertDialog).Label(title).
-				Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.3)).
-				Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, title).Bold().FontSize(15)
-						ui.Text(c, queue).TextColor(t.TextMuted).FontSize(12)
-					})
-					body()
-					actions()
-				})
-		})
-	})
-}
-
-// questionSheet builds one question's frame.
-func (d *Desktop) questionSheet(c *ui.Context, t *ui.Theme, server *clientcore.ServerCore,
-	proj *clientcore.SessionProjection, question clientcore.Question) {
-	d.mu.Lock()
-	draft := d.sheetDraft
-	if draft == nil {
-		draft = newSheetDraft(*proj, string(question.ID))
-		d.sheetDraft = draft
-	}
-	_, replying := proj.ReplyingRequests[question.ID]
-	d.mu.Unlock()
-
-	// note rides the draft: the skip's optional message.
-	note := &draft.note
-
-	d.sheetFrame(c, t, msg(c, "sheet.question", nil), sheetQueue(c, proj, question.ID), func() {
-		ui.Scroll(c.Key("question-body")).MaxHeight(sheetBodyHeight).Children(func() {
-			ui.Column(c).Gap(12).Children(func() {
-				for i, prompt := range question.Questions {
-					i, prompt := i, prompt
-					ui.Column(c.Key("prompt-row")).Gap(4).Children(func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, prompt.Header).Bold().FontSize(13)
-							ui.Text(c, prompt.Question).FontSize(13)
-						})
-						for j, option := range prompt.Options {
-							j, option := j, option
-							chosen := draft.chosen[i][j]
-							button := ui.Button(c.Key("opt-"+itoa(i)+"-"+itoa(j)), option.Label)
-							if chosen {
-								button.Background(t.Accent)
-							}
-							if button.Clicked() {
-								d.mu.Lock()
-								if prompt.Multiple {
-									draft.chosen[i][j] = !draft.chosen[i][j]
-								} else {
-									draft.chosen[i] = map[int]bool{j: true}
-								}
-								d.mu.Unlock()
-							}
-							if description := option.Description.Or(""); description != "" {
-								ui.Text(c, description).TextColor(t.TextMuted).FontSize(11)
-							}
-						}
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.TextInput(c.Key("free-"+itoa(i)), &draft.free[i]).Grow(1).
-								Label(msg(c, "sheet.ownAnswer", nil)).
-								Placeholder(msg(c, "sheet.ownAnswerHint", nil))
-						})
-					})
-				}
-			})
-		})
-	}, func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("skip-note"), note).Grow(1).Label(msg(c, "sheet.whyNot", nil)).
-				Placeholder(msg(c, "sheet.noteSkip", nil))
-		})
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c.Key("skip"), msg(c, "sheet.skip", nil)).Disabled(replying).Clicked() {
-				d.answerQuestion(server, proj, question, nil, true, strings.TrimSpace(*note))
-			}
-			ui.Spacer(c)
-			if ui.PrimaryButton(c.Key("answer"), msg(c, "sheet.answer", nil)).Disabled(replying).Clicked() {
-				d.answerQuestion(server, proj, question, draftAnswers(*proj, question, draft), false, "")
-			}
-		})
-	})
-}
-
-// draftAnswers assembles the reply's per-prompt answer arrays: the chosen
-// options, plus the free text — which replaces the choice on a
-// single-select prompt, the way the server refuses two values there.
-func draftAnswers(proj clientcore.SessionProjection, question clientcore.Question, draft *sheetDraft) [][]string {
-	answers := make([][]string, len(question.Questions))
-	for i, prompt := range question.Questions {
-		var values []string
-		for j, option := range prompt.Options {
-			if draft != nil && draft.chosen[i][j] {
-				values = append(values, option.Label)
-			}
-		}
-		if draft != nil && i < len(draft.free) {
-			if free := strings.TrimSpace(draft.free[i]); free != "" {
-				if !prompt.Multiple {
-					values = nil
-				}
-				values = append(values, free)
-			}
-		}
-		answers[i] = values
-	}
-	return answers
-}
-
 // replyApproval sends one approval reply through the core's overlay and
-// settles the sheet on the result. It runs off the UI thread; the result
+// settles the dock on the result. It runs off the UI thread; the result
 // lands on it.
 func (d *Desktop) replyApproval(server *clientcore.ServerCore, proj *clientcore.SessionProjection,
 	request clientcore.PermissionRequest, decision clientcore.Decision, note string) {
@@ -402,34 +243,6 @@ func findSheetQuestion(proj *clientcore.SessionProjection, id string) (clientcor
 		}
 	}
 	return clientcore.Question{}, false
-}
-
-// sheetQueue is the queue line: the shown ask's place, and what else waits.
-func sheetQueue(c *ui.Context, proj *clientcore.SessionProjection, shown clientcore.ID) string {
-	entries := pendingAsks(proj)
-	approvals, questions := 0, 0
-	for _, entry := range entries {
-		if entry.permission {
-			approvals++
-		} else {
-			questions++
-		}
-	}
-	place := 1
-	for i, entry := range entries {
-		if entry.id == string(shown) {
-			place = i + 1
-			break
-		}
-	}
-	parts := []string{msg(c, "sheet.queue", map[string]any{"place": place, "total": len(entries)})}
-	if approvals > 0 && questions > 0 {
-		parts = append(parts, msg(c, "sheet.queue.counts", map[string]any{
-			"approvals": msg(c, "shell.pending.approvals", map[string]any{"count": approvals}),
-			"questions": msg(c, "shell.pending.questions", map[string]any{"count": questions}),
-		}))
-	}
-	return strings.Join(parts, " · ")
 }
 
 // sheetReplying reports whether one of this shell's replies for the ask is

@@ -3883,6 +3883,15 @@ components:
           type: integer
           format: int64
           description: The call's wall-clock duration, when a terminal state recorded one.
+        metadata:
+          type: object
+          additionalProperties: true
+          description: |
+            The result's structured metadata, when the tool recorded one. A
+            question call carries `{"answers": [["a"], []]}`, index-aligned
+            with the call's input questions; the transcript renders each
+            answer next to its prompt. Absent for every other tool and for
+            calls written before the field existed.
     ToolContent:
       type: object
       required:

@@ -7964,6 +7964,52 @@ func (o OptToolCallInput) Or(d ToolCallInput) ToolCallInput {
 	return d
 }
 
+// NewOptToolCallMetadata returns new OptToolCallMetadata with value set to v.
+func NewOptToolCallMetadata(v ToolCallMetadata) OptToolCallMetadata {
+	return OptToolCallMetadata{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptToolCallMetadata is optional ToolCallMetadata.
+type OptToolCallMetadata struct {
+	Value ToolCallMetadata
+	Set   bool
+}
+
+// IsSet returns true if OptToolCallMetadata was set.
+func (o OptToolCallMetadata) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptToolCallMetadata) Reset() {
+	var v ToolCallMetadata
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptToolCallMetadata) SetTo(v ToolCallMetadata) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptToolCallMetadata) Get() (v ToolCallMetadata, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptToolCallMetadata) Or(d ToolCallMetadata) ToolCallMetadata {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptUsage returns new OptUsage with value set to v.
 func NewOptUsage(v Usage) OptUsage {
 	return OptUsage{
@@ -12735,7 +12781,12 @@ type ToolCall struct {
 	// The typed failure, present when the status is failed.
 	Error OptToolCallError `json:"error"`
 	// The call's wall-clock duration, when a terminal state recorded one.
-	DurationMs      OptInt64 `json:"durationMs"`
+	DurationMs OptInt64 `json:"durationMs"`
+	// The result's structured metadata, when the tool recorded one. A question call carries
+	// `{"answers": [["a"], []]}`, index-aligned with the call's input questions; the transcript renders
+	// each answer next to its prompt. Absent for every other tool and for calls written before the field
+	// existed.
+	Metadata        OptToolCallMetadata `json:"metadata"`
 	AdditionalProps ToolCallAdditional
 }
 
@@ -12777,6 +12828,11 @@ func (s *ToolCall) GetError() OptToolCallError {
 // GetDurationMs returns the value of DurationMs.
 func (s *ToolCall) GetDurationMs() OptInt64 {
 	return s.DurationMs
+}
+
+// GetMetadata returns the value of Metadata.
+func (s *ToolCall) GetMetadata() OptToolCallMetadata {
+	return s.Metadata
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -12822,6 +12878,11 @@ func (s *ToolCall) SetError(val OptToolCallError) {
 // SetDurationMs sets the value of DurationMs.
 func (s *ToolCall) SetDurationMs(val OptInt64) {
 	s.DurationMs = val
+}
+
+// SetMetadata sets the value of Metadata.
+func (s *ToolCall) SetMetadata(val OptToolCallMetadata) {
+	s.Metadata = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -12870,6 +12931,21 @@ func (s *ToolCallError) SetMessage(val string) {
 type ToolCallInput map[string]jx.Raw
 
 func (s *ToolCallInput) init() ToolCallInput {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The result's structured metadata, when the tool recorded one. A question call carries
+// `{"answers": [["a"], []]}`, index-aligned with the call's input questions; the transcript renders
+// each answer next to its prompt. Absent for every other tool and for calls written before the field
+// existed.
+type ToolCallMetadata map[string]jx.Raw
+
+func (s *ToolCallMetadata) init() ToolCallMetadata {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}

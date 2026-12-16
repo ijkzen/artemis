@@ -139,10 +139,21 @@ type ToolCard struct {
 	TodoDone, TodoTotal int
 	// TodoLines are a todo call's items in order.
 	TodoLines []TodoLine
-	// Question is the first question an ask carries.
+	// QuestionPrompts are an ask's prompts in order.
+	QuestionPrompts []QuestionPromptCard
+	// QuestionAnswers are the prompts' index-aligned answers, from the
+	// result's metadata or its text.
+	QuestionAnswers [][]string
+}
+
+// QuestionPromptCard is one prompt of a question tool call: the header
+// chip's text, the question, the option labels, and whether several may be
+// chosen.
+type QuestionPromptCard struct {
+	Header   string
 	Question string
-	// QuestionOptions are the first question's options.
-	QuestionOptions []string
+	Options  []string
+	Multiple bool
 }
 
 // TodoLine is one item of a todo list update.
@@ -607,8 +618,8 @@ func buildToolCard(call clientcore.ToolCall) *ToolCard {
 		card.TodoLines = todoLines(fields)
 	}
 	if card.Family == ToolQuestion {
-		card.Question = firstQuestion(fields)
-		card.QuestionOptions = firstQuestionOptions(fields)
+		card.QuestionPrompts = questionPrompts(fields)
+		card.QuestionAnswers = questionAnswers(call, card.Output, len(card.QuestionPrompts))
 	}
 	return card
 }
@@ -710,48 +721,121 @@ func todoCounts(fields map[string]any) (done, total int) {
 	return done, total
 }
 
-// firstQuestion reads the first question of an ask.
-func firstQuestion(fields map[string]any) string {
+// questionPrompts reads an ask's prompts in order: header, question,
+// option labels, and the multi-select flag.
+func questionPrompts(fields map[string]any) []QuestionPromptCard {
 	questions, _ := fields["questions"].([]any)
+	prompts := make([]QuestionPromptCard, 0, len(questions))
 	for _, item := range questions {
 		record, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		if question := stringField(record, "question"); question != "" {
-			return question
+		prompt := QuestionPromptCard{
+			Header:   stringField(record, "header"),
+			Question: stringField(record, "question"),
+			Multiple: boolField(record, "multiple"),
 		}
-		if header := stringField(record, "header"); header != "" {
-			return header
-		}
-	}
-	return ""
-}
-
-// firstQuestionOptions reads the first question's option labels.
-func firstQuestionOptions(fields map[string]any) []string {
-	questions, _ := fields["questions"].([]any)
-	for _, item := range questions {
-		record, ok := item.(map[string]any)
-		if !ok {
-			continue
+		if prompt.Question == "" {
+			prompt.Question = prompt.Header
 		}
 		options, _ := record["options"].([]any)
-		labels := make([]string, 0, len(options))
-		for _, option := range options {
-			choice, ok := option.(map[string]any)
+		for _, raw := range options {
+			choice, ok := raw.(map[string]any)
 			if !ok {
 				continue
 			}
 			if label := stringField(choice, "label"); label != "" {
-				labels = append(labels, label)
+				prompt.Options = append(prompt.Options, label)
 			}
 		}
-		if len(labels) > 0 {
-			return labels
+		prompts = append(prompts, prompt)
+	}
+	if len(prompts) == 0 {
+		return nil
+	}
+	return prompts
+}
+
+// questionAnswers recovers the prompts' answers: the result metadata's
+// index-aligned arrays when the call recorded them, else the answered text
+// the result carries, for calls that completed before the field existed.
+func questionAnswers(call clientcore.ToolCall, output string, prompts int) [][]string {
+	if metadata, ok := call.Metadata.Get(); ok {
+		if raw, ok := metadata["answers"]; ok {
+			var answers [][]string
+			if err := json.Unmarshal(raw, &answers); err == nil && answers != nil {
+				return answers
+			}
 		}
 	}
-	return nil
+	return answersFromOutput(output, prompts)
+}
+
+// answersFromOutput recovers the answers from a question result's text —
+// the `User has answered your questions: "q"="a", …` shape, its strings
+// quoted so an answer may hold the separators — for older results.
+func answersFromOutput(output string, prompts int) [][]string {
+	const prefix = "User has answered your questions: "
+	start := strings.Index(output, prefix)
+	if start < 0 {
+		return nil
+	}
+	rest := output[start+len(prefix):]
+	answers := make([][]string, 0, prompts)
+	for {
+		question, size, ok := scanQuoted(rest)
+		if !ok {
+			return nil
+		}
+		_ = question
+		rest = rest[size:]
+		if !strings.HasPrefix(rest, "=") {
+			return nil
+		}
+		rest = rest[len("="):]
+		answer, size, ok := scanQuoted(rest)
+		if !ok {
+			return nil
+		}
+		rest = rest[size:]
+		answers = append(answers, []string{answer})
+		if strings.HasPrefix(rest, ", ") {
+			rest = rest[len(", "):]
+			continue
+		}
+		break
+	}
+	if len(answers) == 0 {
+		return nil
+	}
+	return answers
+}
+
+// scanQuoted reads one quoted string at the front of s, escapes and all.
+func scanQuoted(s string) (string, int, bool) {
+	if !strings.HasPrefix(s, `"`) {
+		return "", 0, false
+	}
+	for i := 1; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '"':
+			value, err := strconv.Unquote(s[:i+1])
+			if err != nil {
+				return "", 0, false
+			}
+			return value, i + 1, true
+		}
+	}
+	return "", 0, false
+}
+
+// boolField reads one boolean field from a tool input.
+func boolField(fields map[string]any, key string) bool {
+	value, _ := fields[key].(bool)
+	return value
 }
 
 // todoLines reads a todo call's items in order.
