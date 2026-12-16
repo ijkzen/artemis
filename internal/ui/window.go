@@ -656,7 +656,6 @@ func (d *Desktop) sidebarPrimary(c *ui.Context, connected bool) {
 				ui.Text(c, sidebarNewSessionShortcut()).FontSize(12).TextColor(t.TextMuted)
 			}
 		}).Height(32).Disabled(!connected || d.sessionCreating)
-		clientui.Tooltip(c, row, msg(c, "sidebar.newSessionHint", nil))
 		if row.Clicked() {
 			d.createDefaultSession()
 		}
