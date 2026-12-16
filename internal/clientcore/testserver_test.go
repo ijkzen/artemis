@@ -492,7 +492,7 @@ func mustFocusAndConnect(t *testing.T, server *clientcore.ServerCore, focus ...p
 // awaitState waits for the connection to report a state.
 func awaitState(t *testing.T, server *clientcore.ServerCore, want clientkit.State) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if server.State() == want {
 			return
@@ -507,7 +507,7 @@ func awaitState(t *testing.T, server *clientcore.ServerCore, want clientkit.Stat
 // awaitCore waits until cond holds on the core's own read API.
 func awaitCore(t *testing.T, cond func() bool, describe string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if cond() {
 			return

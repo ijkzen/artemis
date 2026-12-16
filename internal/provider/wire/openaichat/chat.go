@@ -162,7 +162,24 @@ func (a *Adapter) request(req provider.Request) map[string]any {
 
 func (a *Adapter) messages(req provider.Request) []any {
 	out := make([]any, 0, len(req.Messages))
+	var pendingImages []provider.ContentPart
+	// Chat tool messages carry text only, so tool image parts follow the whole
+	// tool batch in one user message. Flushing only once a non-tool message
+	// arrives keeps every tool result adjacent to its tool_calls message.
+	flushImages := func() {
+		if len(pendingImages) == 0 {
+			return
+		}
+		out = append(out, map[string]any{
+			"role":    "user",
+			"content": userContent(provider.Message{Parts: pendingImages}),
+		})
+		pendingImages = nil
+	}
 	for _, message := range req.Messages {
+		if message.Role != provider.RoleTool {
+			flushImages()
+		}
 		switch message.Role {
 		case provider.RoleUser:
 			out = append(out, map[string]any{"role": "user", "content": userContent(message)})
@@ -181,13 +198,16 @@ func (a *Adapter) messages(req provider.Request) []any {
 				out = append(out, entry)
 			}
 		case provider.RoleTool:
+			content, images := toolContent(message)
 			out = append(out, map[string]any{
 				"role":         "tool",
 				"tool_call_id": message.ToolCallID,
-				"content":      toolContent(message),
+				"content":      content,
 			})
+			pendingImages = append(pendingImages, images...)
 		}
 	}
+	flushImages()
 	return out
 }
 
@@ -205,15 +225,20 @@ func userContent(message provider.Message) any {
 	return parts
 }
 
-func toolContent(message provider.Message) string {
+func toolContent(message provider.Message) (string, []provider.ContentPart) {
 	if len(message.Parts) == 0 {
-		return message.Text
+		return message.Text, nil
 	}
 	var builder strings.Builder
+	var images []provider.ContentPart
 	if message.Text != "" {
 		builder.WriteString(message.Text)
 	}
 	for _, part := range message.Parts {
+		if part.Kind == provider.ContentImage {
+			images = append(images, part)
+			continue
+		}
 		if builder.Len() > 0 {
 			builder.WriteString("\n")
 		}
@@ -228,7 +253,7 @@ func toolContent(message provider.Message) string {
 			builder.WriteString(lower.Placeholder(part))
 		}
 	}
-	return builder.String()
+	return builder.String(), images
 }
 
 func toolCalls(calls []provider.ToolCall) []any {

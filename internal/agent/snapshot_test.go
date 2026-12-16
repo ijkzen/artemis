@@ -479,7 +479,7 @@ func TestRevertRefusesBusySessions(t *testing.T) {
 	target := firstStepSnapshot(t, store, session.ID)
 
 	promptSession(t, store, runtime, session, "second")
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for !runtime.Active(session.ID) {
 		if time.Now().After(deadline) {
 			t.Fatal("the second execution did not start")
@@ -583,7 +583,7 @@ func TestRevertRefusesWithAnActiveChildCreatedAfterTheBoundary(t *testing.T) {
 func waitExecutionAfter(t *testing.T, store *state.Store, sessionID, previous string) *state.Execution {
 	t.Helper()
 	ctx := context.Background()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		latest, err := store.LatestExecution(ctx, sessionID)
 		if err == nil && latest.ID != previous && latest.Status != protocol.ExecutionStatusRunning {

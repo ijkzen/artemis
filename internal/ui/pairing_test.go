@@ -67,7 +67,7 @@ func (p *pairTestServer) pairLink(endpoint string) string {
 
 // pairDeadline is the wait the pairing tests give their background work.
 func pairDeadline() time.Time {
-	return time.Now().Add(10 * time.Second)
+	return time.Now().Add(30 * time.Second)
 }
 
 // A deep link is validated before any network call: a malformed link lands

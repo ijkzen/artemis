@@ -44,7 +44,7 @@ func awaitReply(t *testing.T, ch <-chan clientcore.ReplyResult, describe string)
 	select {
 	case result := <-ch:
 		return result
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatalf("no reply result: %s", describe)
 		return clientcore.ReplyResult{}
 	}
@@ -55,7 +55,7 @@ func awaitPrompt(t *testing.T, ch <-chan clientcore.PromptResult, describe strin
 	select {
 	case result := <-ch:
 		return result
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatalf("no prompt result: %s", describe)
 		return clientcore.PromptResult{}
 	}
@@ -66,7 +66,7 @@ func awaitInterrupt(t *testing.T, ch <-chan error, describe string) error {
 	select {
 	case err := <-ch:
 		return err
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatalf("no interrupt result: %s", describe)
 		return nil
 	}

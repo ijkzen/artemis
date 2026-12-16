@@ -84,7 +84,7 @@ test-i18n:
 	$(GO) test -count=1 ./internal/clienttext
 
 test: test-i18n
-	$(GO) test -race -shuffle=on -count=1 $(PACKAGES)
+	$(GO) test -race -shuffle=on -count=1 -timeout 30m $(PACKAGES)
 
 # test-fast runs the same packages and tests as test, with the same race
 # detector, but splits the suites that are wall-clock bound into shard

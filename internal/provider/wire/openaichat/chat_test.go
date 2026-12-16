@@ -212,6 +212,95 @@ func TestChatLowersTheRequestAndNormalizesTheStream(t *testing.T) {
 	}
 }
 
+// Chat tool messages carry text only: an image returned by a tool must still
+// reach the model, so it moves into a user message that follows the whole
+// tool batch, and the tool message keeps its text without a placeholder.
+func TestChatHoistsToolImagesIntoAFollowingUserMessage(t *testing.T) {
+	t.Parallel()
+
+	var captured map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decodeJSONBody(t, r, &captured)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+
+	adapter := newAdapter(t, server.URL, nil)
+	stream, err := adapter.Stream(context.Background(), provider.Request{
+		Model: "gpt-test",
+		Messages: []provider.Message{
+			{Role: provider.RoleUser, Text: "what is in these files?"},
+			{
+				Role: provider.RoleAssistant,
+				ToolCalls: []provider.ToolCall{
+					{ID: "call_1", Name: "read", Input: `{"path":"icon.png"}`},
+					{ID: "call_2", Name: "read", Input: `{"path":"doc.pdf"}`},
+				},
+			},
+			{
+				Role:       provider.RoleTool,
+				ToolCallID: "call_1",
+				Text:       "Image read successfully: icon.png",
+				Parts: []provider.ContentPart{{
+					Kind: provider.ContentImage, Filename: "icon.png",
+					MIME: "image/png", Data: []byte{1, 2, 3},
+				}},
+			},
+			{
+				Role:       provider.RoleTool,
+				ToolCallID: "call_2",
+				Text:       "PDF read successfully: doc.pdf",
+				Parts: []provider.ContentPart{{
+					Kind: provider.ContentPDF, Filename: "doc.pdf",
+					MIME: "application/pdf", Data: []byte{4, 5},
+				}},
+			},
+			{Role: provider.RoleAssistant, Text: "done"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	if _, err := collect(stream); err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+
+	messages, _ := captured["messages"].([]any)
+	if len(messages) != 6 {
+		t.Fatalf("messages = %d (%v), want user + assistant + 2 tool + user images + assistant",
+			len(messages), messages)
+	}
+	firstTool, _ := messages[2].(map[string]any)
+	if firstTool["role"] != "tool" || firstTool["tool_call_id"] != "call_1" ||
+		firstTool["content"] != "Image read successfully: icon.png" {
+		t.Errorf("first tool message = %v, want its text and no placeholder", firstTool)
+	}
+	secondTool, _ := messages[3].(map[string]any)
+	if secondTool["role"] != "tool" || secondTool["tool_call_id"] != "call_2" ||
+		!strings.Contains(secondTool["content"].(string), "PDF read successfully: doc.pdf") ||
+		!strings.Contains(secondTool["content"].(string), "content not available") {
+		t.Errorf("second tool message = %v, want its text and the PDF placeholder", secondTool)
+	}
+	imageMessage, _ := messages[4].(map[string]any)
+	if imageMessage["role"] != "user" {
+		t.Fatalf("image carrier = %v, want a user message", imageMessage)
+	}
+	parts, _ := imageMessage["content"].([]any)
+	if len(parts) != 1 {
+		t.Fatalf("image carrier parts = %v, want one image", imageMessage["content"])
+	}
+	imagePart, _ := parts[0].(map[string]any)
+	imageURL, _ := imagePart["image_url"].(map[string]any)
+	if imagePart["type"] != "image_url" || imageURL["url"] != "data:image/png;base64,AQID" {
+		t.Errorf("image part = %v, want the image data URL", imagePart)
+	}
+	last, _ := messages[5].(map[string]any)
+	if last["role"] != "assistant" || last["content"] != "done" {
+		t.Errorf("last message = %v, want the assistant reply after the image user message", last)
+	}
+}
+
 func TestChatReplaysReasoningOnlyForTheSameProviderAndModel(t *testing.T) {
 	t.Parallel()
 

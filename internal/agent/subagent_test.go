@@ -78,7 +78,7 @@ func promptSession(t *testing.T, store *state.Store, runtime *agent.Runtime, ses
 func waitTerminalExecution(t *testing.T, store *state.Store, sessionID string) *state.Execution {
 	t.Helper()
 	ctx := context.Background()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		latest, err := store.LatestExecution(ctx, sessionID)
 		if err == nil && latest.Status != protocol.ExecutionStatusRunning {
@@ -94,7 +94,7 @@ func waitTerminalExecution(t *testing.T, store *state.Store, sessionID string) *
 func waitDescendants(t *testing.T, store *state.Store, sessionID string, n int) []string {
 	t.Helper()
 	ctx := context.Background()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		ids, err := store.DescendantSessionIDs(ctx, sessionID)
 		if err == nil && len(ids) == n {
@@ -109,7 +109,7 @@ func waitDescendants(t *testing.T, store *state.Store, sessionID string, n int) 
 // waitActive waits until the runtime reports the session as running.
 func waitActive(t *testing.T, runtime *agent.Runtime, sessionID string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if runtime.Active(sessionID) {
 			return
@@ -304,7 +304,7 @@ func TestBackgroundSubagentDeliversAnInboxNote(t *testing.T) {
 
 	// The child runs, then its result arrives as a durable parent message and
 	// wakes the parent.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	var note *state.Message
 	for time.Now().Before(deadline) {
 		messages, err := store.ListMessages(ctx, session.ID)

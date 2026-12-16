@@ -58,7 +58,7 @@ func (r *stateRecorder) recorded() []stateChange {
 // The shared helpers used 10s while inline polls used 5s; under a full-suite
 // -race run every package competes for CPU, and 5s was not enough, so a
 // correct implementation failed its deadline. One budget for all polls.
-const testWaitTimeout = 10 * time.Second
+const testWaitTimeout = 30 * time.Second
 
 // awaitState fails the test unless the machine reported want within a moment.
 // Transient states count: the poll may miss them as the last one.

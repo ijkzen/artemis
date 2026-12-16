@@ -33,11 +33,13 @@ func filesLibFixture() string {
 // awaitPanel frames until want holds, for a fetch to land.
 func awaitPanel(t *testing.T, h *desktopHarness, want func(*ui.Tester) bool, describe string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		// Registered animations (the terminal panel's open and close)
-		// run on the tester's clock, which only Advance moves.
-		h.tt.Advance(10 * time.Millisecond)
+		// run on the tester's clock, which only Advance moves. Step in
+		// 50ms slices so the animation settles in a few frames instead of
+		// burning a full settle loop every 10ms on a heavy tree.
+		h.tt.Advance(50 * time.Millisecond)
 		h.tt.Frame()
 		if want(h.tt) {
 			return

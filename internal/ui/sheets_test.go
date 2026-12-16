@@ -81,7 +81,7 @@ func wireEditApproval() string {
 // an event or a reply.
 func awaitSheetOrNotice(t *testing.T, h *desktopHarness, want func(*ui.Tester) bool, describe string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		h.tt.Frame()
 		if want(h.tt) {

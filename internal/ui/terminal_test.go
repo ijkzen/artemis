@@ -74,6 +74,7 @@ func TestShellTerminalPanelAttachesAPTY(t *testing.T) {
 	if err := tt.Click("Close terminal"); err != nil {
 		t.Fatalf("close the panel: %v", err)
 	}
+	settleTerminalAnimation(tt)
 	awaitPanel(t, h, func(tt *ui.Tester) bool {
 		_, ok := tt.Access("Terminal panel")
 		return !ok

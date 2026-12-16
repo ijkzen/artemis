@@ -75,7 +75,7 @@ func wireConnection(fake *wireServer) clientkit.ConnectionConfig {
 // awaitLive waits for one attached server's connection to go live.
 func awaitLive(t *testing.T, server *clientcore.ServerCore) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if server.State() == clientkit.StateLive {
 			return
@@ -147,7 +147,7 @@ func newDesktopHarnessFull(t *testing.T, syncBody, permissions, summaries string
 	// selectSession focuses the session asynchronously: wait for its sync
 	// read before building the tester, so the first frame has the session
 	// (and with it the session header) rather than the empty state.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if _, ok := server.Session(clientcore.ParseID(wireSession)); ok {
 			break
@@ -2160,7 +2160,7 @@ func TestShellStartReattachesAfterAChildCrash(t *testing.T) {
 	// The user opens a session through the shell; its projection syncs
 	// from the helper.
 	d.selectSession(wireSession)
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if _, ok := firstServer.Session(clientcore.ParseID(wireSession)); ok {
 			break

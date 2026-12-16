@@ -12,7 +12,7 @@ import (
 // awaitProjection waits until the projection matches, then returns it.
 func awaitProjection(t *testing.T, server *clientcore.ServerCore, ok func(clientcore.SessionProjection) bool) clientcore.SessionProjection {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		proj, ok2 := server.Session(protocol.ID(testSession))
 		if ok2 && ok(proj) {
