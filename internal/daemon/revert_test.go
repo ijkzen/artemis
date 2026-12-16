@@ -114,7 +114,9 @@ func (e *revertEnv) runTurn(t *testing.T, text string) {
 		t.Fatalf("AdmitPrompt: %v", err)
 	}
 	e.runtime.Wake(ctx, e.session.ID, e.session.WorkspaceID)
-	deadline := time.Now().Add(10 * time.Second)
+	// Git snapshots and the race detector make a Windows CI turn slower than
+	// a local one; give the turn room to finish.
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		latest, err := e.store.LatestExecution(ctx, e.session.ID)
 		if err == nil && latest.ID != previous && latest.Status != protocol.ExecutionStatusRunning &&

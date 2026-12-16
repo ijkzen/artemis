@@ -58,6 +58,13 @@ func openPaneOn(t *testing.T, h *desktopHarness, kind string) {
 	h.d.paneOpen = true
 	h.d.mu.Unlock()
 	h.d.openPaneWith(kind)
+	// Start the open motion, run it out on the tester's clock in one step,
+	// and render the settled split. Spinning frame by frame on a heavy tree
+	// burns the real-time deadline before the animation finishes on a loaded
+	// CI runner.
+	h.tt.Frame()
+	h.tt.Advance(paneAnimation + 20*time.Millisecond)
+	h.tt.Frame()
 	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("Side pane") },
 		"the side pane to open")
 }
