@@ -210,7 +210,8 @@ func (co *composer) todoPopoverRow(c *ui.Context, t *ui.Theme, item clientcore.T
 			Margin(2, 0, 0, 0) // mt-0.5
 		text := ui.Text(c, item.Content).FontSize(font).
 			FixedLineHeight(20 * clientui.TextScale(c)).Grow(1).
-			TextColor(textColor).Tooltip(item.Content)
+			TextColor(textColor)
+		clientui.Tooltip(c, text, item.Content)
 		if status == "completed" {
 			text.Strikethrough().TextColor(clientui.TextSubtlest(t))
 		}

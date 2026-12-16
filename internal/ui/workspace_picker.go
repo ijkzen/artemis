@@ -88,7 +88,7 @@ func (d *Desktop) workspaceDialogView(c *ui.Context) {
 				}
 				path := ui.Text(c, selectedPath).Font("monospace").FontSize(12).
 					SingleLine().TruncateMiddle()
-				path.Tooltip(selectedPath)
+				clientui.Tooltip(c, path, selectedPath)
 			})
 			if ui.Button(c, msg(c, "settings.workspaces.cancel", nil)).Disabled(busy).Clicked() {
 				d.closeWorkspaceDialog()
@@ -198,7 +198,7 @@ func (d *Desktop) workspaceBrowser(c *ui.Context, o workspaceBrowserOptions) {
 				path := ui.Text(c, current).Font("monospace").FontSize(12).
 					TextColor(t.TextMuted).Grow(1).SingleLine().TruncateMiddle()
 				if current != "" {
-					path.Tooltip(current)
+					clientui.Tooltip(c, path, current)
 				}
 				d.workspaceBrowserHiddenToggle(c, o, showHidden)
 			})
@@ -337,7 +337,7 @@ func (d *Desktop) workspaceBrowserError(c *ui.Context, target, detail string) {
 		ui.Text(c, failed).FontSize(12).TextColor(t.Danger).
 			Role(ui.RoleAlert).Label(failed)
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, detail).FontSize(12).TextColor(t.TextMuted).Grow(1).SingleLine().Tooltip(detail)
+			clientui.Tooltip(c, ui.Text(c, detail).FontSize(12).TextColor(t.TextMuted).Grow(1).SingleLine(), detail)
 			if ui.Button(c, msg(c, "settings.workspaces.retry", nil)).Clicked() {
 				d.browseWorkspaceDirectories(target)
 			}

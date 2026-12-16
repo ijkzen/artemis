@@ -293,7 +293,8 @@ func (d *Desktop) providerModelRow(c *ui.Context, server *clientcore.ServerCore,
 	row.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
 			name := model.id
-			ui.Text(c, name).FontSize(12).Grow(1).SingleLine().TruncateMiddle().Tooltip(name)
+			modelName := ui.Text(c, name).FontSize(12).Grow(1).SingleLine().TruncateMiddle()
+			clientui.Tooltip(c, modelName, name)
 			if !readOnly {
 				if model.configured {
 					if clientui.QuietIcon(c, "model-edit-"+model.id,
@@ -325,9 +326,10 @@ func (d *Desktop) providerModelRow(c *ui.Context, server *clientcore.ServerCore,
 			}
 		})
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, formatTokens(model.context)).FontSize(11).TextColor(t.TextMuted).
-				Label(msg(c, "settings.providers.contextBadge", map[string]any{"value": model.context})).
-				Tooltip(msg(c, "settings.providers.contextBadge", map[string]any{"value": model.context}))
+			contextBadge := msg(c, "settings.providers.contextBadge", map[string]any{"value": model.context})
+			contextText := ui.Text(c, formatTokens(model.context)).FontSize(11).TextColor(t.TextMuted).
+				Label(contextBadge)
+			clientui.Tooltip(c, contextText, contextBadge)
 			modelCapabilityIcons(c, model)
 			if len(model.variants) > 0 {
 				levels := make([]string, 0, len(model.variants))
@@ -337,7 +339,7 @@ func (d *Desktop) providerModelRow(c *ui.Context, server *clientcore.ServerCore,
 				label := msg(c, "settings.providers.levelsBadge", map[string]any{
 					"count": len(model.variants), "levels": strings.Join(levels, ", "),
 				})
-				ui.Icon(c, icons.Layers).FontSize(14).TextColor(t.TextMuted).Label(label).Tooltip(label)
+				clientui.Tooltip(c, ui.Icon(c, icons.Layers).FontSize(14).TextColor(t.TextMuted).Label(label), label)
 				ui.Text(c, strconv.Itoa(len(model.variants))).FontSize(11).TextColor(t.TextMuted)
 			}
 			ui.Text(c, modelSourceText(c, model.source)).FontSize(11).TextColor(t.TextMuted)
@@ -348,8 +350,8 @@ func (d *Desktop) providerModelRow(c *ui.Context, server *clientcore.ServerCore,
 				} else {
 					reason = msg(c, "settings.providers.unavailable", map[string]any{"reason": ""})
 				}
-				ui.Icon(c, icons.CircleSlash).FontSize(14).TextColor(t.TextMuted).
-					Label(reason).Tooltip(reason)
+				clientui.Tooltip(c, ui.Icon(c, icons.CircleSlash).FontSize(14).TextColor(t.TextMuted).
+					Label(reason), reason)
 			}
 		})
 	})
@@ -359,7 +361,7 @@ func (d *Desktop) providerModelRow(c *ui.Context, server *clientcore.ServerCore,
 func modelCapabilityIcons(c *ui.Context, model providerModelRow) {
 	t := c.Theme()
 	add := func(icon *ui.SVG, label string) {
-		ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted).Label(label).Tooltip(label)
+		clientui.Tooltip(c, ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted).Label(label), label)
 	}
 	if model.tools {
 		add(icons.Wrench, msg(c, "settings.providers.capTools", nil))

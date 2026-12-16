@@ -131,7 +131,8 @@ func filesHeader(c *ui.Context, t *ui.Theme, data FilesPaneData, opts FilesPaneO
 		}
 		toggle := ui.ButtonBase(c.Key("files-nav-toggle")).
 			Size(FilesNavToggleSize, FilesNavToggleSize).Radius(FilesActionRadius).Center().
-			Label(label).Tooltip(label).Expanded(data.NavOpen)
+			Label(label).Expanded(data.NavOpen)
+		Tooltip(c, toggle, label)
 		switch {
 		case toggle.Pressed():
 			toggle.Background(t.SurfacePressed)
@@ -224,7 +225,8 @@ func filesViewMenu(c *ui.Context, t *ui.Theme, v *FileViewerData, opts FilesPane
 	menu := ui.MenuBase(c.Key("files-view-menu"), opts.ViewMenuOpen)
 	trigger := menu.Trigger
 	trigger.Size(FilesNavToggleSize, FilesNavToggleSize).Radius(FilesActionRadius).Center().
-		Label(msg(c, "files.viewOptions", nil)).Tooltip(msg(c, "files.viewOptions", nil))
+		Label(msg(c, "files.viewOptions", nil))
+	Tooltip(c, trigger, msg(c, "files.viewOptions", nil))
 	switch {
 	case opts.ViewMenuOpen != nil && *opts.ViewMenuOpen:
 		trigger.Background(t.SurfaceHover)
@@ -358,7 +360,8 @@ func filesSearchRow(c *ui.Context, t *ui.Theme, opts FilesPaneOptions) {
 					label := msg(c, "files.clearSearch", nil)
 					clear := ui.ButtonBase(c.Key("files-search-clear")).
 						Size(FilesSearchClearSize, FilesSearchClearSize).Radius(Space4).Center().
-						Label(label).Tooltip(label)
+						Label(label)
+					Tooltip(c, clear, label)
 					switch {
 					case clear.Pressed():
 						clear.Background(t.SurfacePressed)
@@ -412,7 +415,8 @@ func filesTreeTitleRow(c *ui.Context, t *ui.Theme, data FilesPaneData, opts File
 			menu := ui.MenuBase(c.Key("files-more-menu"), opts.MenuOpen)
 			trigger := menu.Trigger
 			trigger.Size(FilesActionSize, FilesActionSize).Radius(FilesActionRadius).Center().
-				Label(msg(c, "files.more", nil)).Tooltip(msg(c, "files.more", nil))
+				Label(msg(c, "files.more", nil))
+			Tooltip(c, trigger, msg(c, "files.more", nil))
 			switch {
 			case opts.MenuOpen != nil && *opts.MenuOpen:
 				trigger.Background(t.SurfaceHover)
@@ -448,8 +452,9 @@ func filesTreeTitleRow(c *ui.Context, t *ui.Theme, data FilesPaneData, opts File
 
 			refresh := ui.ButtonBase(c.Key("files-refresh")).
 				Size(FilesActionSize, FilesActionSize).Radius(FilesActionRadius).Center().
-				Label(msg(c, "files.refresh", nil)).Tooltip(msg(c, "files.refresh", nil)).
+				Label(msg(c, "files.refresh", nil)).
 				Disabled(data.Refreshing)
+			Tooltip(c, refresh, msg(c, "files.refresh", nil))
 			switch {
 			case refresh.Pressed():
 				refresh.Background(t.SurfacePressed)
@@ -485,7 +490,8 @@ func filesTreeRow(c *ui.Context, t *ui.Theme, row FileTreeRow, selected bool, op
 			AlignItems(ui.Center).Gap(FilesTreeRowGap).
 			Padding(0, FilesTreeRowPaddingRight, 0,
 				float32(row.Depth)*FilesTreeIndent+FilesTreeRowPaddingLeft).
-			Label(row.Path).Tooltip(row.Path)
+			Label(row.Path)
+		Tooltip(c, link, row.Path)
 		filesTreeGuides(link, row.Depth, t)
 		link.Children(func() {
 			ui.Icon(c, fileTreeIcon(row.Name)).FontSize(FilesTreeFileIconSize).
@@ -505,9 +511,10 @@ func filesTreeRow(c *ui.Context, t *ui.Theme, row FileTreeRow, selected bool, op
 		FillWidth().Height(FilesTreeRowHeight).
 		Radius(FilesTreeRowRadius).BorderWidth(Hairline).
 		AlignItems(ui.Center).Gap(FilesTreeRowGap).
-		Label(row.Path).Tooltip(row.Path).AccessSelected(selected).
+		Label(row.Path).AccessSelected(selected).
 		Padding(0, FilesTreeRowPaddingRight, 0,
 			float32(row.Depth)*FilesTreeIndent+FilesTreeRowPaddingLeft)
+	Tooltip(c, el, row.Path)
 	if selected {
 		el.BorderColor(InputBorderFocused(t))
 	} else {
@@ -539,7 +546,7 @@ func filesTreeRow(c *ui.Context, t *ui.Theme, row FileTreeRow, selected bool, op
 		} else if row.Error != "" {
 			mark := ui.Icon(c, icons.CircleAlert).FontSize(FilesTreeStatusSize).
 				TextColor(t.Warning).Shrink(0).MarginLeft(FilesTreeStatusMargin)
-			mark.Tooltip(row.Error)
+			Tooltip(c, mark, row.Error)
 		}
 	})
 	if el.Clicked() {

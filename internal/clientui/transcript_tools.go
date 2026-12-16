@@ -215,8 +215,9 @@ func transcriptFileSummary(c *ui.Context, path string, scale float32, color ui.C
 	}
 	ui.Row(c).Gap(Space4).AlignItems(ui.Center).Shrink(1).Children(func() {
 		ui.Icon(c, icons.FileText).FontSize(16).TextColor(color).Shrink(0)
-		ui.Text(c, pathLeaf(path)).FontSize(14 * scale).TextColor(color).
-			SingleLine().Shrink(1).Tooltip(path)
+		leaf := ui.Text(c, pathLeaf(path)).FontSize(14 * scale).TextColor(color).
+			SingleLine().Shrink(1)
+		Tooltip(c, leaf, path)
 	})
 }
 

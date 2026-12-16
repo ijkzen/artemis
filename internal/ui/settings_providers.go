@@ -224,7 +224,8 @@ func (d *Desktop) providerTitleRow(c *ui.Context, server *clientcore.ServerCore)
 			Role(ui.RoleHeading).Level(2).Grow(1)
 		add := ui.ButtonBase(c.Key("provider-add")).
 			Width(clientui.IconControlSize).Height(clientui.IconControlSize).Radius(6).Center().
-			Background(t.Accent).Label(label).Tooltip(label)
+			Background(t.Accent).Label(label)
+		clientui.Tooltip(c, add, label)
 		add.Children(func() { ui.Icon(c, icons.Plus).FontSize(14).TextColor(t.AccentText) })
 		if add.Clicked() {
 			d.requestProviderDraft(server)
@@ -278,7 +279,7 @@ func (d *Desktop) providerList(c *ui.Context, server *clientcore.ServerCore) {
 			if name == "" {
 				name = row.id
 			}
-			ui.Text(c, name).Grow(1).SingleLine().TruncateMiddle().Tooltip(name)
+			clientui.Tooltip(c, ui.Text(c, name).Grow(1).SingleLine().TruncateMiddle(), name)
 			if row.project {
 				ui.Text(c, msg(c, "settings.providers.project", nil)).
 					FontSize(11).TextColor(c.Theme().TextMuted)
@@ -311,7 +312,7 @@ func (d *Desktop) providerStatusIcon(c *ui.Context, row providerRow) {
 	case strings.Contains(row.reason, "disabled"):
 		icon = icons.PauseCircle
 	}
-	ui.Icon(c, icon).FontSize(14).TextColor(color).Label(text).Tooltip(text)
+	clientui.Tooltip(c, ui.Icon(c, icon).FontSize(14).TextColor(color).Label(text), text)
 }
 
 // providerStatusText is the localized status line.
@@ -591,7 +592,7 @@ func (d *Desktop) providerHeader(c *ui.Context, server *clientcore.ServerCore, d
 			if name == "" {
 				name = doc.id
 			}
-			ui.Text(c, name).Bold().FontSize(16).Grow(1).SingleLine().TruncateMiddle().Tooltip(name)
+			clientui.Tooltip(c, ui.Text(c, name).Bold().FontSize(16).Grow(1).SingleLine().TruncateMiddle(), name)
 			d.providerStatusIcon(c, row)
 			if !readOnly {
 				d.providerEnabledSwitch(c, server, doc)
@@ -614,7 +615,8 @@ func (d *Desktop) providerEnabledSwitch(c *ui.Context, server *clientcore.Server
 	if form.enabled {
 		label = msg(c, "settings.providers.disable", nil)
 	}
-	sw := ui.Switch(c, &form.enabled).Label(label).Tooltip(label)
+	sw := ui.Switch(c, &form.enabled).Label(label)
+	clientui.Tooltip(c, sw, label)
 	d.mu.Lock()
 	saving := d.providerSaving
 	d.mu.Unlock()
@@ -631,7 +633,8 @@ func (d *Desktop) providerMenu(c *ui.Context, server *clientcore.ServerCore, doc
 	label := msg(c, "settings.providers.more", nil)
 	button := ui.ButtonBase(c.Key("provider-more")).
 		Width(clientui.IconControlSize).Height(clientui.IconControlSize).Radius(6).
-		Center().Label(label).Tooltip(label)
+		Center().Label(label)
+	clientui.Tooltip(c, button, label)
 	switch {
 	case button.Pressed():
 		button.Background(t.SurfacePressed)

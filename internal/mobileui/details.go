@@ -108,7 +108,7 @@ func detailLine(c *ui.Context, label, value string) {
 	t := c.Theme()
 	ui.Row(c).Gap(clientui.Space8).Children(func() {
 		ui.Text(c, label).TextColor(t.TextMuted).FontSize(12).SingleLine().Shrink(0)
-		ui.Text(c, value).FontSize(12).Grow(1).SingleLine().TruncateMiddle().Tooltip(value)
+		clientui.Tooltip(c, ui.Text(c, value).FontSize(12).Grow(1).SingleLine().TruncateMiddle(), value)
 	})
 }
 

@@ -326,7 +326,8 @@ func (d *Desktop) attachmentPaneView(c *ui.Context, key string) {
 		ui.Text(c, tab.name).FontSize(12).Grow(1).SingleLine().TextColor(t.Text)
 		if tab.loaded && tab.preview.State == clientui.TextPreviewPartial {
 			partial := msg(c, "attachment.text.partial", nil)
-			ui.Text(c, partial).FontSize(12).SingleLine().TextColor(t.TextMuted).Tooltip(partial)
+			partialText := ui.Text(c, partial).FontSize(12).SingleLine().TextColor(t.TextMuted)
+			clientui.Tooltip(c, partialText, partial)
 		}
 	})
 	header.Role(ui.RoleGroup).Label(msg(c, "sidepane.attachment", nil))
