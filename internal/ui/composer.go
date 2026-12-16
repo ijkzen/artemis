@@ -974,7 +974,7 @@ func (co *composer) projectChipButton(c *ui.Context, t *ui.Theme, projectID, nam
 	chip := ui.ButtonBase(c.Key("composer-project")).Padding(4, 8).Radius(6).Gap(4).
 		AlignItems(ui.Center).MinHeight(28)
 	chip.Label(msg(c, "shell.project", map[string]any{"name": name}))
-	chip.Tooltip(msg(c, "shell.switchProject", nil))
+	clientui.Tooltip(c, chip, msg(c, "shell.switchProject", nil))
 	switch {
 	case chip.Pressed():
 		chip.Background(t.SurfacePressed)
@@ -1062,9 +1062,10 @@ func (co *composer) actionRow(c *ui.Context) {
 		// The run keeps going: the send becomes a queue message.
 		primary = msg(c, "composer.queueMessage", nil)
 	}
-	send := ui.PrimaryButton(c.Key("primary-send"), "").Label(primary).Tooltip(primary).
+	send := ui.PrimaryButton(c.Key("primary-send"), "").Label(primary).
 		Padding(4).Radius(12).MinHeight(28).MinWidth(28).
 		Disabled(co.sending || !co.canSend() || (!co.running && co.draftEmpty()))
+	clientui.Tooltip(c, send, primary)
 	send.Children(func() {
 		if co.sending {
 			ui.Spinner(c)

@@ -36,7 +36,16 @@ func TranscriptMarkdown(c *ui.Context) markdown.Options {
 		{Size: 1, Weight: 500, Top: 1, Bottom: 0.43},
 		{Size: 1, Weight: 400, Top: 1, Bottom: 0.43},
 	}
-	return markdown.Options{Theme: &th}
+	return markdown.Options{
+		Theme: &th,
+		// Link hints keep ZCode's tooltip look instead of MyGo's default.
+		Preview: func(c *ui.Context, dest string) func(ui.Element) {
+			if strings.HasPrefix(dest, "#") {
+				return nil
+			}
+			return func(tip ui.Element) { TooltipContent(c, tip, dest) }
+		},
+	}
 }
 
 // msg says one catalog message in the context's language.
@@ -241,7 +250,8 @@ func transcriptPromptToggle(c *ui.Context, rowID string, open *bool) {
 	button := ui.ButtonBase(c.Key("prompt-toggle-"+rowID)).Width(IconControlSize).Height(IconControlSize).
 		Center().Radius(IconControlSize/2).Background(t.Background).
 		BorderWidth(1).BorderColor(t.Border).Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.12)).
-		Label(label).Tooltip(hint)
+		Label(label)
+	Tooltip(c, button, hint)
 	button.Children(func() {
 		ui.Icon(c, icons.ChevronRight).FontSize(16).TextColor(t.TextMuted).Rotate(rotation)
 	})
@@ -958,7 +968,8 @@ func transcriptCopyAction(c *ui.Context, key, label, text string, o TranscriptOp
 		color = t.Success
 	}
 	button := ui.ButtonBase(c.Key(key)).Width(IconControlSize).Height(IconControlSize).
-		Center().Radius(6).Label(label).Tooltip(label)
+		Center().Radius(6).Label(label)
+	Tooltip(c, button, label)
 	if button.Hovered() {
 		button.Background(t.SurfaceHover)
 	}

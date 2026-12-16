@@ -702,3 +702,37 @@ func TestSnapshotAttachmentViewerReview(t *testing.T) {
 	tt2.Frame()
 	writeSnapshot(t, dir, "attachment-pane-dark.png", tt2)
 }
+
+// TestSnapshotTooltipReview writes the shared ZCode-style hover hint in
+// both appearances: the Zai light/dark fill, border, radius, padding and
+// 12px medium text, above its trigger.
+func TestSnapshotTooltipReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		c.SetTheme(clientui.ThemeFor(c.Theme().Dark))
+		ui.Column(c).Padding(48, 24).Children(func() {
+			b := ui.ButtonBase(c.Key("tip-anchor")).Width(96).Height(28).Label("Tooltip target")
+			clientui.Tooltip(c, b, "Open settings")
+		})
+	}, 480, 240, ui.TesterOptions{})
+	tt.Frame()
+	anchor, ok := tt.Access("Tooltip target")
+	if !ok {
+		t.Fatal("no tooltip anchor")
+	}
+	tt.Move(anchor.Bounds.X+anchor.Bounds.W/2, anchor.Bounds.Y+anchor.Bounds.H/2)
+	settle := func() {
+		for range 12 {
+			tt.Advance(20 * time.Millisecond)
+			tt.Frame()
+		}
+	}
+	settle()
+	writeSnapshot(t, dir, "tooltip-light.png", tt)
+	tt.SetDark(true)
+	settle()
+	writeSnapshot(t, dir, "tooltip-dark.png", tt)
+}

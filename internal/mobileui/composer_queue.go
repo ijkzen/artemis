@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
@@ -238,16 +239,20 @@ func (co *mobileComposer) queueRowView(c *ui.Context, entry QueueEntry) {
 				}).Clicked() && co.actions.Queue.RunNow != nil {
 				co.actions.Queue.RunNow(entry.ID)
 			}
-			if ui.Button(c.Key(key+"-edit"), "").Label(msg(c, "composer.queue.edit", nil)).Tooltip(msg(c, "composer.queue.edit", nil)).
-				Children(func() {
-					ui.Icon(c, icons.Pencil).FontSize(14)
-				}).Clicked() {
+			editLabel := msg(c, "composer.queue.edit", nil)
+			edit := ui.Button(c.Key(key+"-edit"), "").Label(editLabel)
+			clientui.Tooltip(c, edit, editLabel)
+			if edit.Children(func() {
+				ui.Icon(c, icons.Pencil).FontSize(14)
+			}).Clicked() {
 				co.beginQueueEdit(entry)
 			}
-			if ui.Button(c.Key(key+"-remove"), "").Label(msg(c, "composer.queue.remove", nil)).Tooltip(msg(c, "composer.queue.remove", nil)).
-				Children(func() {
-					ui.Icon(c, icons.Trash).FontSize(14)
-				}).Clicked() && co.actions.Queue.Withdraw != nil {
+			removeLabel := msg(c, "composer.queue.remove", nil)
+			remove := ui.Button(c.Key(key+"-remove"), "").Label(removeLabel)
+			clientui.Tooltip(c, remove, removeLabel)
+			if remove.Children(func() {
+				ui.Icon(c, icons.Trash).FontSize(14)
+			}).Clicked() && co.actions.Queue.Withdraw != nil {
 				co.actions.Queue.Withdraw(entry.ID)
 			}
 		}

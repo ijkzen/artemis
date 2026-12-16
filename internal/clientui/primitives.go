@@ -113,7 +113,8 @@ func QuietIcon(c *ui.Context, key, label, tooltip string, icon *ui.SVG, options 
 		size, iconSize, radius = 44, 20, 8
 	}
 	button := ui.ButtonBase(c.Key(key)).Width(size).Height(size).Radius(radius).Center().
-		Label(label).Tooltip(tooltip)
+		Label(label)
+	Tooltip(c, button, tooltip)
 	switch {
 	case button.Pressed():
 		button.Background(t.SurfacePressed)

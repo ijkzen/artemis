@@ -49,7 +49,7 @@ func ProjectRow(c *ui.Context, o ProjectRowOptions) ui.Element {
 			AlignItems(ui.Center).Gap(8).Height(height).Radius(8).
 			Padding(0, padding).Grow(1)
 		if o.Root != "" {
-			header.Tooltip(o.Root)
+			Tooltip(c, header, o.Root)
 		}
 		header.Children(func() {
 			ui.Icon(c, icons.Folder).FontSize(iconSize).TextColor(t.TextMuted)
@@ -122,7 +122,8 @@ func SessionRow(c *ui.Context, o SessionRowOptions) ui.Element {
 	row.Children(func() {
 		button := ui.ButtonBase(c.Key("ses-row-"+o.Key)).Justify(ui.Start).
 			AlignItems(ui.Center).Gap(8).Height(height).Radius(8).
-			Padding(0, horizontal, 0, horizontal+float32(o.Depth)*16).Grow(1).Tooltip(title)
+			Padding(0, horizontal, 0, horizontal+float32(o.Depth)*16).Grow(1)
+		Tooltip(c, button, title)
 		button.Children(func() {
 			ui.Box(c).Width(iconSize).Height(iconSize).Center().Children(func() {
 				switch o.Status {

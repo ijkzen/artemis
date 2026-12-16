@@ -56,6 +56,8 @@ func applyZCodePalette(t *ui.Theme) {
 		t.Danger = ui.Hex("#ff5c5c")
 		t.Warning = ui.Hex("#ff8a30")
 		t.Success = ui.Hex("#46bf72")
+		t.Inverse = TooltipSurface(t)
+		t.InverseText = TooltipForeground(t)
 		return
 	}
 	t.Background = ui.Hex("#f8f8f8")
@@ -72,6 +74,10 @@ func applyZCodePalette(t *ui.Theme) {
 	t.Danger = ui.Hex("#e03131")
 	t.Warning = ui.Hex("#e07b00")
 	t.Success = ui.Hex("#1e8a3e")
+	// MyGo draws its intrinsic tooltips and toasts with Inverse; keep them on
+	// ZCode's tooltip tokens.
+	t.Inverse = TooltipSurface(t)
+	t.InverseText = TooltipForeground(t)
 }
 
 // LightTheme returns the shared Artemis light theme.

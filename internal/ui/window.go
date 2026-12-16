@@ -1328,7 +1328,8 @@ func (d *Desktop) sessionDeleteDialog(c *ui.Context) {
 			}
 			confirm := ui.Button(c, msg(c, "common.delete", nil)).TextColor(t.Danger)
 			if session.Status == "busy" {
-				confirm = confirm.Disabled(true).Tooltip(msg(c, "sidebar.deleteBusy", nil))
+				confirm = confirm.Disabled(true)
+				clientui.Tooltip(c, confirm, msg(c, "sidebar.deleteBusy", nil))
 			}
 			if confirm.Clicked() {
 				d.deleteSession(session)
@@ -1523,7 +1524,8 @@ func (d *Desktop) header(c *ui.Context, sidebarWidth float32) {
 func headerAction(c *ui.Context, key, label string, icon *ui.SVG, selected bool, action func()) {
 	t := c.Theme()
 	button := ui.ButtonBase(c.Key(key)).Width(headerActionSize).Height(headerActionSize).
-		Radius(8).Center().Label(label).Tooltip(label)
+		Radius(8).Center().Label(label)
+	clientui.Tooltip(c, button, label)
 	switch {
 	case selected:
 		button.Background(t.SurfaceHover)

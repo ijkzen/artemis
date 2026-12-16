@@ -12,6 +12,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
 
 func (d *Desktop) quickAddWorkspace() {
@@ -174,7 +175,7 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 			ui.Text(c, workspace.Name).Bold()
 			root := ui.Text(c, workspace.Root).Font("monospace").FontSize(12).
 				TextColor(t.TextMuted).SingleLine().TruncateMiddle()
-			root.Tooltip(workspace.Root)
+			clientui.Tooltip(c, root, workspace.Root)
 			ui.Row(c).Gap(8).Children(func() {
 				if ui.Button(c.Key("workspace-view"), msg(c, "settings.workspaces.details", nil)).Clicked() {
 					d.selectWorkspaceOverview(workspace)
