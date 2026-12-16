@@ -523,7 +523,7 @@ func SearchField(c *ui.Context, o SearchFieldOptions) ui.Element {
 	return ui.SearchField(c.Key(o.Key), o.Query).
 		Role(ui.RoleSearch).Label(o.Label).Placeholder(o.Placeholder).
 		Padding(Space8, SearchFieldInset).Gap(SearchFieldGap).
-		MinHeight(SearchFieldHeight)
+		Height(SearchFieldHeight)
 }
 
 // SettingsSplitOptions describes a two-column settings split.

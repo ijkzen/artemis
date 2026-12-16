@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -45,11 +46,14 @@ func TestRelayInitPrintsStanzasAndPersistsTheRelayID(t *testing.T) {
 	}
 
 	// The identity persisted in the state directory is 0600: the token is a
-	// credential the operator reprints, never a world-readable file.
-	if info, err := os.Stat(filepath.Join(dir, "relay.json")); err != nil {
-		t.Fatalf("stat relay.json: %v", err)
-	} else if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("relay.json mode = %o, want 600", perm)
+	// credential the operator reprints, never a world-readable file. Windows
+	// reports mode bits without Unix permissions.
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(filepath.Join(dir, "relay.json")); err != nil {
+			t.Fatalf("stat relay.json: %v", err)
+		} else if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("relay.json mode = %o, want 600", perm)
+		}
 	}
 
 	code, output = captureStdout(t, func() int {

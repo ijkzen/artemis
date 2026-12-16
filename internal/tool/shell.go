@@ -244,29 +244,28 @@ func ResolveInteractiveShell(configured string) (ShellSpec, *Error) {
 	if configured != "" {
 		return ResolveShell(configured)
 	}
+	candidates := []string{os.Getenv("SHELL")}
 	if runtime.GOOS == "windows" {
-		candidates := []string{"pwsh", "powershell"}
+		candidates = append(candidates, "pwsh", "powershell")
 		if comspec := os.Getenv("ComSpec"); comspec != "" {
 			candidates = append(candidates, comspec)
 		}
 		candidates = append(candidates, "cmd")
-		for _, name := range candidates {
-			if spec, ok := executableShell(name); ok {
-				return spec, nil
-			}
-		}
-		return ShellSpec{}, &Error{
-			Type:    "spawn_failed",
-			Message: "Unable to start the shell: no usable Windows shell was found.",
-		}
+	} else {
+		candidates = append(candidates, "/bin/zsh", "/bin/bash", "/bin/sh")
 	}
-	candidates := []string{os.Getenv("SHELL"), "/bin/zsh", "/bin/bash", "/bin/sh"}
 	for _, name := range candidates {
 		if name == "" {
 			continue
 		}
 		if spec, ok := executableShell(name); ok {
 			return spec, nil
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return ShellSpec{}, &Error{
+			Type:    "spawn_failed",
+			Message: "Unable to start the shell: no usable Windows shell was found.",
 		}
 	}
 	return ShellSpec{}, &Error{

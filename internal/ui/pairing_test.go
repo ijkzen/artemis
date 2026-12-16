@@ -148,6 +148,7 @@ func TestDeepLinkConfirmProbesBeforeClaiming(t *testing.T) {
 		}
 		tt.Frame()
 	}
+	tt.Frame()
 	if claims := pair.fake.pairClaimCount(); claims != 0 {
 		t.Fatalf("the claim ran before the user confirmed: %d", claims)
 	}
@@ -203,6 +204,7 @@ func TestDeepLinkRefusesAMismatchedCertificate(t *testing.T) {
 		}
 		tt.Frame()
 	}
+	tt.Frame()
 	if !textsHas(tt, "does not match") {
 		t.Errorf("the mismatch notice is missing: %q", tt.Texts())
 	}

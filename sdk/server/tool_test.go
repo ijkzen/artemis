@@ -178,7 +178,7 @@ func TestPromptReadApprovalResultAndFinalText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Tool session"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -323,7 +323,7 @@ func TestAlwaysSavesAWorkspaceRule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Tool session"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -401,7 +401,7 @@ func TestUnknownToolAndInvalidInputAreFedBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Tool session"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -470,7 +470,7 @@ func TestPolicyDeniedSendsNoRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Tool session"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -518,7 +518,7 @@ func TestReplyToUnknownPermissionIsNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Tool session"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -552,7 +552,7 @@ func TestInterruptCancelsAPendingAskAndFailsTheTool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Tool session"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -588,6 +588,7 @@ func TestInterruptCancelsAPendingAskAndFailsTheTool(t *testing.T) {
 // server-wide configuration would have allowed the command.
 func TestPlanAgentAsksForEveryShellCall(t *testing.T) {
 	t.Parallel()
+	requireAnalyzableShell(t)
 
 	model := fake.New(
 		shellStep("call_plan_shell", "git status"),
@@ -601,7 +602,7 @@ func TestPlanAgentAsksForEveryShellCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Tool session"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}

@@ -34,14 +34,14 @@ func enrollSecondServer(cfg *Config) {
 }
 
 func TestConnectPerServerCap(t *testing.T) {
-	_, server := newTestService(t, func(cfg *Config) {
+	service, server := newTestService(t, func(cfg *Config) {
 		enrollSecondServer(cfg)
 		cfg.Limits.MaxStreamsPerServer = 2
 	})
-	legA := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{
+	legA := dialServerLeg(t, service, server.URL, testToken, []relayproto.Grant{
 		grantWith(deviceTicket, relayproto.PurposeDevice, 0, 16),
 	})
-	legB := dialServerLegFor(t, server.URL, testRelayID2, testToken2, []relayproto.Grant{
+	legB := dialServerLegFor(t, service, server.URL, testRelayID2, testToken2, []relayproto.Grant{
 		grantWith(deviceTicketB, relayproto.PurposeDevice, 0, 16),
 	})
 
@@ -83,7 +83,7 @@ func TestConnectPerServerCap(t *testing.T) {
 }
 
 func TestConnectGlobalCap(t *testing.T) {
-	_, server := newTestService(t, func(cfg *Config) {
+	service, server := newTestService(t, func(cfg *Config) {
 		enrollSecondServer(cfg)
 		// The validation keeps every limit at least as wide as the next
 		// tighter one, so the global cap carries both local caps with it.
@@ -91,11 +91,11 @@ func TestConnectGlobalCap(t *testing.T) {
 		cfg.Limits.MaxStreamsPerServer = 2
 		cfg.Limits.MaxStreamsPerGrant = 2
 	})
-	legA := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{
+	legA := dialServerLeg(t, service, server.URL, testToken, []relayproto.Grant{
 		grantWith(deviceTicket, relayproto.PurposeDevice, 0, 16),
 	})
 	_ = legA
-	dialServerLegFor(t, server.URL, testRelayID2, testToken2, []relayproto.Grant{
+	dialServerLegFor(t, service, server.URL, testRelayID2, testToken2, []relayproto.Grant{
 		grantWith(deviceTicketB, relayproto.PurposeDevice, 0, 16),
 	})
 
@@ -260,7 +260,7 @@ func TestNoProgressClose(t *testing.T) {
 	service, server := newTestService(t, func(cfg *Config) {
 		cfg.Limits.NoProgressTimeout = 200 * time.Millisecond
 	})
-	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{
+	leg := dialServerLeg(t, service, server.URL, testToken, []relayproto.Grant{
 		grantWith(deviceTicket, relayproto.PurposeDevice, 0, 16),
 	})
 

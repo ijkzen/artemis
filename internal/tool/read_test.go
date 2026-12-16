@@ -289,7 +289,7 @@ func TestReadRefusesBinaryAndUnsupportedEncoding(t *testing.T) {
 		content []byte
 		want    string
 	}{
-		{"nul.bin", []byte("hello\x00world"), "binary_file"},
+		{"nulls.bin", []byte("hello\x00world"), "binary_file"},
 		{"latin1.txt", []byte{'c', 'a', 'f', 0xe9, '\n'}, "binary_file"},
 		{"utf16.txt", []byte{0xff, 0xfe, 'h', 0, 'i', 0}, "unsupported_encoding"},
 		{"blob.dat", append([]byte{0x00, 0x01, 0x02, 0x03}, make([]byte, 16)...), "binary_file"},

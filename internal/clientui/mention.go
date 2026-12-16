@@ -3,6 +3,7 @@ package clientui
 import (
 	"embed"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -146,6 +147,11 @@ type promptGlyphKey struct {
 
 var promptGlyphBitmaps = map[promptGlyphKey]*ui.Bitmap{}
 
+// promptGlyphPaint serializes drawing the shared glyph bitmaps: MyGo's
+// Painter.Image builds a bitmap's downsampled level lazily on first use, so
+// two parallel testers painting the same glyph would race on the bitmap.
+var promptGlyphPaint sync.Mutex
+
 func init() {
 	for kind := range promptGlyphs {
 		for _, dark := range []bool{false, true} {
@@ -169,6 +175,8 @@ func PaintPromptGlyph(p *ui.Painter, x, y float32, kind PromptTokenKind, color u
 	if bitmap == nil {
 		return
 	}
+	promptGlyphPaint.Lock()
+	defer promptGlyphPaint.Unlock()
 	p.Image(bitmap, ui.Rect{X: x, Y: y, W: PromptGlyphSize, H: PromptGlyphSize}, ui.Contain)
 }
 

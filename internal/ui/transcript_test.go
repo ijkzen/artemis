@@ -671,14 +671,39 @@ func TestShellRunningStepKeepsItsRowsInPlace(t *testing.T) {
 	tt := h.tt
 	tt.Frame()
 	settle := func() {
-		for i := 0; i < 12; i++ {
+		for i := 0; i < 16; i++ {
 			tt.Advance(50 * time.Millisecond)
 			tt.Frame()
 		}
 	}
+	server, err := h.d.Core().Server("wire")
+	if err != nil {
+		t.Fatalf("server: %v", err)
+	}
+	await := func(what string, cond func(clientcore.SessionProjection) bool) {
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			if proj, ok := server.Session(wireSession); ok && cond(proj) {
+				settle()
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("never observed %s", what)
+			}
+			tt.Frame()
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 	h.fake.publish(wireEnvelope("message.created", wireSession,
 		`{"messageID":"msg_0192f3d0-7b1c-7d2e-8f3a-000000000000","role":"user","text":"请再核对一次"}`))
-	settle()
+	await("the second prompt", func(p clientcore.SessionProjection) bool {
+		for _, message := range p.Messages {
+			if message.Text == "请再核对一次" {
+				return true
+			}
+		}
+		return false
+	})
 
 	const m1 = "msg_0192f3d1-7b1c-7d2e-8f3a-000000000001"
 	const m2 = "msg_0192f3d1-7b1c-7d2e-8f3a-000000000002"
@@ -686,12 +711,21 @@ func TestShellRunningStepKeepsItsRowsInPlace(t *testing.T) {
 	h.fake.publish(wireEnvelope("message.started", wireSession, fmt.Sprintf(`{"messageID":%q,"step":2}`, m1)))
 	h.fake.publish(wireEnvelope("message.reasoning", wireSession, fmt.Sprintf(`{"messageID":%q,"text":"先看文件"}`, m1)))
 	h.fake.publish(wireEnvelope("message.delta", wireSession, fmt.Sprintf(`{"messageID":%q,"text":%q}`, m1, preamble)))
-	settle()
+	await("the preamble stream", func(p clientcore.SessionProjection) bool {
+		return p.Streaming != nil && p.Streaming.Text == preamble
+	})
 	h.fake.publish(wireEnvelope("message.completed", wireSession, fmt.Sprintf(
 		`{"messageID":%q,"text":%q,"reasoning":[{"text":"先看文件","durationMs":3000}]}`, m1, preamble)))
 	h.fake.publish(wireEnvelope("session.tool.called", wireSession, fmt.Sprintf(
 		`{"toolCallID":"call_1","tool":"read","title":"Read a.go","input":{"path":"a.go"},"messageID":%q}`, m1)))
-	settle()
+	await("the tool row", func(p clientcore.SessionProjection) bool {
+		for _, message := range p.Messages {
+			if string(message.ID) == m1 && len(message.ToolCalls) == 1 {
+				return true
+			}
+		}
+		return false
+	})
 
 	before, ok := tt.Find(preamble)
 	if !ok {
@@ -709,7 +743,10 @@ func TestShellRunningStepKeepsItsRowsInPlace(t *testing.T) {
 	h.fake.publish(wireEnvelope("message.started", wireSession, fmt.Sprintf(`{"messageID":%q,"step":3}`, m2)))
 	h.fake.publish(wireEnvelope("message.delta", wireSession,
 		fmt.Sprintf(`{"messageID":%q,"text":"核对完 types 口径，现在运行测试。"}`, m2)))
-	settle()
+	await("the next step's stream", func(p clientcore.SessionProjection) bool {
+		return p.Streaming != nil && string(p.Streaming.MessageID) == m2 &&
+			p.Streaming.Text == "核对完 types 口径，现在运行测试。"
+	})
 	after, ok := tt.Find(preamble)
 	if !ok {
 		t.Fatalf("the preamble vanished when the next step started: %q", tt.Texts())

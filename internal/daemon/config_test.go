@@ -162,7 +162,11 @@ func TestGetConfigReadsAWorkspace(t *testing.T) {
 		t.Fatalf("write project config: %v", err)
 	}
 
-	status, body := configRequest(t, http.MethodPost, ts.URL+"/api/v1/workspaces", `{"root":"`+root+`"}`)
+	rootBody, err := json.Marshal(map[string]any{"root": root})
+	if err != nil {
+		t.Fatalf("encode workspace: %v", err)
+	}
+	status, body := configRequest(t, http.MethodPost, ts.URL+"/api/v1/workspaces", string(rootBody))
 	if status != http.StatusCreated {
 		t.Fatalf("create workspace status = %d (%s)", status, body)
 	}
@@ -205,13 +209,18 @@ func TestPatchConfigAcceptsOnlyTheGlobalAllowlist(t *testing.T) {
 	t.Parallel()
 
 	ts, _, manager, configHome := configTestServer(t)
-
-	status, body := configRequest(t, http.MethodPatch, ts.URL+"/api/v1/config", `{
-		"model": "local/new",
-		"defaultAgent": "plan",
+	shellPath := filepath.Join(t.TempDir(), "zsh")
+	patch, err := json.Marshal(map[string]any{
+		"model":         "local/new",
+		"defaultAgent":  "plan",
 		"updateChannel": "beta",
-		"shell": {"path": "/bin/zsh"}
-	}`)
+		"shell":         map[string]any{"path": shellPath},
+	})
+	if err != nil {
+		t.Fatalf("encode patch: %v", err)
+	}
+
+	status, body := configRequest(t, http.MethodPatch, ts.URL+"/api/v1/config", string(patch))
 	if status != http.StatusOK {
 		t.Fatalf("PATCH /config status = %d, want 200 (%s)", status, body)
 	}
@@ -226,7 +235,7 @@ func TestPatchConfigAcceptsOnlyTheGlobalAllowlist(t *testing.T) {
 	}
 	var shell map[string]any
 	configValue(t, revision.Values, "shell", &shell)
-	if shell["path"] != "/bin/zsh" {
+	if shell["path"] != shellPath {
 		t.Errorf("values.shell = %v, want the patched path", shell)
 	}
 	if got := manager.Global().Settings.Model; got != "local/new" {
@@ -251,15 +260,21 @@ func TestPatchConfigAcceptsShellTimeouts(t *testing.T) {
 	t.Parallel()
 
 	ts, _, manager, _ := configTestServer(t)
+	shellPath := filepath.Join(t.TempDir(), "zsh")
 	// Each shell timeout is patchable, alone and together with the others.
-	for _, payload := range []string{
-		`{"shell": {"defaultTimeoutMs": 1000}}`,
-		`{"shell": {"maxTimeoutMs": 2000}}`,
-		`{"shell": {"path": "/bin/zsh", "defaultTimeoutMs": 1500, "maxTimeoutMs": 3000}}`,
-	} {
-		status, body := configRequest(t, http.MethodPatch, ts.URL+"/api/v1/config", payload)
+	payloads := []map[string]any{
+		{"shell": map[string]any{"defaultTimeoutMs": 1000}},
+		{"shell": map[string]any{"maxTimeoutMs": 2000}},
+		{"shell": map[string]any{"path": shellPath, "defaultTimeoutMs": 1500, "maxTimeoutMs": 3000}},
+	}
+	for _, patch := range payloads {
+		raw, err := json.Marshal(patch)
+		if err != nil {
+			t.Fatalf("encode patch: %v", err)
+		}
+		status, body := configRequest(t, http.MethodPatch, ts.URL+"/api/v1/config", string(raw))
 		if status != http.StatusOK {
-			t.Fatalf("PATCH %s status = %d, want 200 (%s)", payload, status, body)
+			t.Fatalf("PATCH %s status = %d, want 200 (%s)", raw, status, body)
 		}
 	}
 

@@ -173,6 +173,7 @@ func TestAnUnknownSlashTextIsAnOrdinaryPrompt(t *testing.T) {
 
 func TestSlashCommandShellBlockRunsThroughTheGate(t *testing.T) {
 	t.Parallel()
+	requireAnalyzableShell(t)
 
 	ctx := context.Background()
 	models := fake.New(fake.Step{Deltas: []string{"ok"}})
@@ -196,6 +197,7 @@ func TestSlashCommandShellBlockRunsThroughTheGate(t *testing.T) {
 
 func TestADeniedCommandShellBlockAdmitsNothing(t *testing.T) {
 	t.Parallel()
+	requireAnalyzableShell(t)
 
 	ctx := context.Background()
 	models := fake.New(fake.Step{Deltas: []string{"ok"}})
@@ -256,6 +258,7 @@ func waitPendingPermission(t *testing.T, client *sdk.Client, sessionID protocol.
 
 func TestACommandShellBlockAskIsListableAndApprovable(t *testing.T) {
 	t.Parallel()
+	requireAnalyzableShell(t)
 
 	ctx := context.Background()
 	models := fake.New(fake.Step{Deltas: []string{"ok"}})
@@ -297,6 +300,7 @@ func TestACommandShellBlockAskIsListableAndApprovable(t *testing.T) {
 
 func TestARejectedCommandShellBlockRejectsThePrompt(t *testing.T) {
 	t.Parallel()
+	requireAnalyzableShell(t)
 
 	ctx := context.Background()
 	models := fake.New(fake.Step{Deltas: []string{"ok"}})

@@ -131,8 +131,9 @@ func TestCreateWorktreeCopiesOnlyIncludesAndLocksItsBranch(t *testing.T) {
 	}
 
 	list := git(t, repo, "worktree", "list", "--porcelain")
-	if !strings.Contains(list, created.Path) {
-		t.Errorf("git worktree list does not name %q:\n%s", created.Path, list)
+	slashPath := filepath.ToSlash(created.Path)
+	if !strings.Contains(list, slashPath) {
+		t.Errorf("git worktree list does not name %q:\n%s", slashPath, list)
 	}
 	if !strings.Contains(list, "locked artemis:"+created.ID) {
 		t.Errorf("worktree is not locked for %s:\n%s", created.ID, list)

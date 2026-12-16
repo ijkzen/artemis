@@ -2,6 +2,7 @@ package clientcore_test
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -35,14 +36,18 @@ func TestWorkspaceEventsUpdateAndDeleteClientState(t *testing.T) {
 	t.Parallel()
 
 	fake := newFakeServer()
-	workspace := protocol.Workspace{ID: protocol.ID(testWorkspace), Root: "/repo", Name: "repo", Revision: 1, Created: 1}
+	repoRoot := filepath.FromSlash("/repo")
+	newRoot := filepath.FromSlash("/new-repo")
+	workspace := protocol.Workspace{ID: protocol.ID(testWorkspace), Root: repoRoot, Name: "repo", Revision: 1, Created: 1}
 	fake.workspaces = []protocol.Workspace{workspace}
-	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+	sync := emptySync(protocol.ID(testSession))
+	sync.Session.Directory = repoRoot
+	fake.setSync(protocol.ID(testSession), sync)
 	_, server := newCore(t, fake, nil)
 	mustFocusAndConnect(t, server, protocol.ID(testSession))
 
 	updated := workspace
-	updated.Root = "/new-repo"
+	updated.Root = newRoot
 	updated.Name = "new-repo"
 	updated.Revision = 2
 	envelope := controlEvent(protocol.EventWorkspaceUpdated, protocol.WorkspaceUpdatedData{Workspace: updated}, "")
@@ -51,7 +56,7 @@ func TestWorkspaceEventsUpdateAndDeleteClientState(t *testing.T) {
 	awaitCore(t, func() bool {
 		projection, ok := server.Session(protocol.ID(testSession))
 		workspaces := server.Workspaces()
-		return ok && projection.Session.Directory == "/new-repo" && len(workspaces) == 1 && workspaces[0].Revision == 2
+		return ok && projection.Session.Directory == newRoot && len(workspaces) == 1 && workspaces[0].Revision == 2
 	}, "the workspace update to arrive")
 
 	envelope = controlEvent(protocol.EventWorkspaceDeleted, protocol.WorkspaceDeletedData{WorkspaceID: testWorkspace}, "")
@@ -192,7 +197,10 @@ func TestCoreAppliesLedgerEvents(t *testing.T) {
 			len(projection.Messages) == 1 && projection.Messages[0].Text == "a prompt" &&
 			len(projection.Todos) == 1 && projection.Todos[0].Content == "first" &&
 			projection.Skill == "commit" &&
-			len(projection.Compactions) == 1
+			len(projection.Compactions) == 1 &&
+			projection.Execution != nil && projection.Execution.Status == protocol.ExecutionStatusSucceeded &&
+			projection.Session.Status == protocol.SessionStatusIdle &&
+			projection.Watermark == 7
 	}, "the reduced projection")
 
 	projection, _ := server.Session(protocol.ID(testSession))

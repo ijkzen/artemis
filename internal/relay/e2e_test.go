@@ -115,7 +115,7 @@ func TestEndToEndPairTunnelTLSHTTP(t *testing.T) {
 	// The server leg: control, hello with the pair grant, data tunnel, and
 	// the inner TLS HTTP/1.1 server over the accepted streams.
 	pair := grantWith(pairTicket, relayproto.PurposePair, 0, 8)
-	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{pair})
+	leg := dialServerLeg(t, service, server.URL, testToken, []relayproto.Grant{pair})
 
 	served := &http.ServeMux{}
 	served.HandleFunc(e2ePath, func(w http.ResponseWriter, r *http.Request) {

@@ -144,6 +144,19 @@ func newDesktopHarnessFull(t *testing.T, syncBody, permissions, summaries string
 	awaitLive(t, server)
 	d.selectServer("wire")
 	d.selectSession(wireSession)
+	// selectSession focuses the session asynchronously: wait for its sync
+	// read before building the tester, so the first frame has the session
+	// (and with it the session header) rather than the empty state.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, ok := server.Session(clientcore.ParseID(wireSession)); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the focused session never synced")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	tw, th := 1280, 820
 	if len(size) == 2 {
 		tw, th = size[0], size[1]

@@ -46,7 +46,7 @@ func TestInstallWritesPinnedBinaryAndLink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat pinned binary: %v", err)
 	}
-	if info.Mode().Perm() != 0o755 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o755 {
 		t.Fatalf("pinned binary mode = %v, want 0755", info.Mode().Perm())
 	}
 

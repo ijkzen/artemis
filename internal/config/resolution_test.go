@@ -44,6 +44,13 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
+// jsonString quotes s as a JSON string so a fixture can embed a path that
+// carries platform separators (Windows backslashes) without breaking JSON.
+func jsonString(s string) string {
+	raw, _ := json.Marshal(s)
+	return string(raw)
+}
+
 func newManager(t *testing.T, f fixture, opts config.Options) *config.Manager {
 	t.Helper()
 	opts.Home = f.home
@@ -354,7 +361,7 @@ func TestGlobalAndExplicitSubstitutions(t *testing.T) {
 		"shell": {"path": "${ARTEMIS_TEST_SHELL}"},
 		"providers": {
 			"remote": {"protocol": "openai", "baseURL": "https://api.example.com/v1",
-				"auth": {"type": "value", "value": "{file:`+secretFile+`}"}}
+				"auth": {"type": "value", "value": `+jsonString("{file:"+secretFile+"}")+`}}
 		}
 	}`)
 	explicit := filepath.Join(t.TempDir(), "override.jsonc")
@@ -399,7 +406,7 @@ func TestSelfReferentialSubstitutionTerminates(t *testing.T) {
 		"model": "${ARTEMIS_TEST_SELF}",
 		"agents": {
 			"envloop": {"description": "{env:ARTEMIS_TEST_SELF_ENV}"},
-			"fileloop": {"description": "{file:`+loopFile+`}"}
+			"fileloop": {"description": `+jsonString("{file:"+loopFile+"}")+`}
 		}
 	}`)
 

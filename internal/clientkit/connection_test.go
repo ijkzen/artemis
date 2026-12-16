@@ -206,8 +206,11 @@ type fakeConnServer struct {
 	times    map[string][]time.Time
 	feeds    map[chan string]struct{}
 	logs     map[chan string]struct{}
-	logSpy   chan string
-	logExit  chan string
+	// logAttaches counts session log streams that have attached, so a test
+	// can wait for a fresh attach after a resync before publishing.
+	logAttaches int
+	logSpy      chan string
+	logExit     chan string
 	// feedGreeting, when set, is the frame the feed pushes the moment it
 	// opens, the way a live server does.
 	feedGreeting string
@@ -291,6 +294,13 @@ func (f *fakeConnServer) streamCount() (feeds int, logs int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.feeds), len(f.logs)
+}
+
+// logAttachCount reports how many session log streams have attached.
+func (f *fakeConnServer) logAttachCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.logAttaches
 }
 
 // dropFeeds ends every attached global feed, the way a dropping connection
@@ -420,6 +430,7 @@ func (f *fakeConnServer) streamLog(w http.ResponseWriter, r *http.Request) {
 	events := make(chan string, 16)
 	f.mu.Lock()
 	f.logs[events] = struct{}{}
+	f.logAttaches++
 	watermark := f.watermark
 	f.mu.Unlock()
 	defer func() {
@@ -1039,8 +1050,14 @@ func TestConnectionFeedThatCannotReattachLeavesDegraded(t *testing.T) {
 	}
 	// The failed fast path now retries the whole connection, not just the feed.
 	awaitOccurrence(t, &hooks.states, clientkit.StateConnecting, 2)
-	if got := fake.hits("/meta"); got < 2 {
-		t.Errorf("/meta attempted %d times, want a full reconnect", got)
+	// The state moves before the attempt reads /meta, so wait for the read
+	// rather than sampling the counter the moment connecting is reported.
+	deadline := time.Now().Add(testWaitTimeout)
+	for fake.hits("/meta") < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("/meta attempted %d times, want a full reconnect", fake.hits("/meta"))
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -1052,6 +1069,7 @@ func TestConnectionGapForcesResync(t *testing.T) {
 	fake := newFakeConnServer()
 	conn, hooks, _ := newConn(t, fake, nil)
 	mustConnect(t, conn, hooks, watchSession)
+	attaches := fake.logAttachCount()
 
 	fake.publishLog(durable(1, 1))
 	// Sequence 2 never arrives over the stream: the ledger cannot be trusted.
@@ -1072,6 +1090,14 @@ func TestConnectionGapForcesResync(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("sync reads after the gap = %d, last watermark %d, want a resync at watermark 2", syncs, watermark)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// OnSync runs before the watcher reattaches the ledger; wait for the new
+	// stream so the event below lands on it rather than the closing one.
+	for fake.logAttachCount() <= attaches {
+		if time.Now().After(deadline) {
+			t.Fatal("the session did not reattach its ledger after the resync")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

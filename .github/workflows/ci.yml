@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
       - name: Verify models.dev snapshot digest
         run: make snapshot-check
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
       - name: Test with the race detector
         run: go test -race -shuffle=on -count=1 ./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...
@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
       - name: Build artemisd, artemis, and artemis-relay for every target
         shell: bash

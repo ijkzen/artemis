@@ -3,6 +3,7 @@ package logging_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -97,7 +98,7 @@ func TestOpenTightensLogPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat log: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm&0o077 != 0 {
 		t.Errorf("log permissions = %o, want private", perm)
 	}
 }

@@ -178,11 +178,12 @@ func TestPatchGlobalWritesAllowlistedValues(t *testing.T) {
 	}`)
 
 	manager := newManager(t, f, config.Options{})
+	shellPath := filepath.Join(t.TempDir(), "zsh")
 	resolved, err := manager.PatchGlobal(map[string]any{
 		"model":         "local/new",
 		"defaultAgent":  "plan",
 		"updateChannel": "beta",
-		"shell":         map[string]any{"path": "/bin/zsh"},
+		"shell":         map[string]any{"path": shellPath},
 	})
 	if err != nil {
 		t.Fatalf("PatchGlobal: %v", err)
@@ -196,7 +197,7 @@ func TestPatchGlobalWritesAllowlistedValues(t *testing.T) {
 	if got, want := resolved.Settings.UpdateChannel, "beta"; got != want {
 		t.Errorf("updateChannel = %q, want %q", got, want)
 	}
-	if got, want := resolved.Settings.Shell.Path, "/bin/zsh"; got != want {
+	if got, want := resolved.Settings.Shell.Path, shellPath; got != want {
 		t.Errorf("shell path = %q, want %q", got, want)
 	}
 	if len(resolved.Settings.Permissions) != 1 {

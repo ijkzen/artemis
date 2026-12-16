@@ -62,7 +62,7 @@ func TestQuestionAskReplyAndToolResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Question session"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestQuestionDismissedFailsTheCallAndContinues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Question session"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -232,7 +232,7 @@ func TestShutdownFailsAPendingQuestionWithoutAnsweringIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Question session"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -288,7 +288,7 @@ func TestInterruptCancelsAPendingQuestionWithoutAnsweringIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID})
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Question session"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}

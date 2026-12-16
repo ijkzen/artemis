@@ -12,7 +12,7 @@ import (
 // grantPTY unlocks a Linux master and returns the slave path.
 func grantPTY(master *os.File) (string, error) {
 	fd := int(master.Fd())
-	if err := unix.IoctlSetInt(fd, unix.TIOCSPTLCK, 0); err != nil {
+	if err := unix.IoctlSetPointerInt(fd, unix.TIOCSPTLCK, 0); err != nil {
 		return "", fmt.Errorf("pty: unlockpt: %w", err)
 	}
 	n, err := unix.IoctlGetInt(fd, unix.TIOCGPTN)

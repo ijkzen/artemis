@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -127,28 +128,31 @@ func TestRegistryWriteIsAtomic(t *testing.T) {
 	}
 
 	// Remove the owner's write bit so the temp file cannot be created; the
-	// previous registry must survive untouched.
-	readonly := filepath.Join(dir, "readonly")
-	if err := os.Mkdir(readonly, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(readonly, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(readonly, 0o700) })
-	other, err := clientcore.OpenRegistry(filepath.Join(readonly, "registry.json"))
-	if err != nil {
-		t.Fatalf("OpenRegistry readonly: %v", err)
-	}
-	if err := other.Put(entry(serverID, "https://192.0.2.10:7443")); err == nil {
-		t.Fatal("Put into an unwritable directory succeeded")
+	// previous registry must survive untouched. Windows has no such write-bit
+	// refusal for an administrator-owned directory.
+	if runtime.GOOS != "windows" {
+		readonly := filepath.Join(dir, "readonly")
+		if err := os.Mkdir(readonly, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(readonly, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(readonly, 0o700) })
+		other, err := clientcore.OpenRegistry(filepath.Join(readonly, "registry.json"))
+		if err != nil {
+			t.Fatalf("OpenRegistry readonly: %v", err)
+		}
+		if err := other.Put(entry(serverID, "https://192.0.2.10:7443")); err == nil {
+			t.Fatal("Put into an unwritable directory succeeded")
+		}
 	}
 
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	if mode := info.Mode().Perm(); mode != 0o600 {
+	if mode := info.Mode().Perm(); runtime.GOOS != "windows" && mode != 0o600 {
 		t.Errorf("registry file mode = %o, want 600", mode)
 	}
 	survived, err := clientcore.OpenRegistry(path)

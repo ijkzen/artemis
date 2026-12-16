@@ -48,6 +48,7 @@ func awaitSettings(t *testing.T, tt *ui.Tester, until func() bool, what string) 
 			t.Fatalf("%s never happened: %q", what, tt.Texts())
 		}
 		tt.Frame()
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

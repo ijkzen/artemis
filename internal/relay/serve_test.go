@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math/big"
@@ -27,7 +28,9 @@ func serveConfigFile(t *testing.T, listen, metrics string, tlsPair *testKeyPair)
 	t.Helper()
 	tlsLine := ""
 	if tlsPair != nil {
-		tlsLine = `  "tls": {"cert_file": "` + tlsPair.certPath + `", "key_file": "` + tlsPair.keyPath + `"},` + "\n"
+		cert, _ := json.Marshal(tlsPair.certPath)
+		key, _ := json.Marshal(tlsPair.keyPath)
+		tlsLine = fmt.Sprintf("  \"tls\": {\"cert_file\": %s, \"key_file\": %s},\n", cert, key)
 	}
 	body := `{
   "listen": "` + listen + `",

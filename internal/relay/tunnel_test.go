@@ -28,13 +28,14 @@ type serverLeg struct {
 }
 
 // dialServerLeg performs the control handshake and opens the data tunnel
-// with exactly the smux settings hello_ok dictated.
-func dialServerLeg(t *testing.T, serverURL string, token string, grants []relayproto.Grant) *serverLeg {
-	return dialServerLegFor(t, serverURL, testRelayID, token, grants)
+// with exactly the smux settings hello_ok dictated, returning once the relay
+// has registered the tunnel.
+func dialServerLeg(t *testing.T, service *Service, serverURL string, token string, grants []relayproto.Grant) *serverLeg {
+	return dialServerLegFor(t, service, serverURL, testRelayID, token, grants)
 }
 
 // dialServerLegFor is dialServerLeg for one named server.
-func dialServerLegFor(t *testing.T, serverURL, relayID, token string, grants []relayproto.Grant) *serverLeg {
+func dialServerLegFor(t *testing.T, service *Service, serverURL, relayID, token string, grants []relayproto.Grant) *serverLeg {
 	t.Helper()
 	ws, resp, err := dialWebSocket(t, serverURL, relayproto.PathServer, controlHeadersFor(relayID, token), true)
 	if err != nil {
@@ -65,6 +66,23 @@ func dialServerLegFor(t *testing.T, serverURL, relayID, token string, grants []r
 	if err != nil {
 		t.Fatalf("smux server: %v", err)
 	}
+	// The relay registers the tunnel after the WebSocket handshake replies
+	// 101. Wait for that registration before returning so a caller's connect
+	// cannot race the handler to a 503 tunnel-down refusal.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		service.mu.Lock()
+		state := service.registered[relayID]
+		registered := state != nil && state.tunnel != nil
+		service.mu.Unlock()
+		if registered {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the data tunnel never registered")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 	return &serverLeg{hello: message.HelloOK, ws: tunnelWS, sess: sess, controlWS: ws}
 }
 
@@ -88,8 +106,8 @@ func (l *serverLeg) acceptStream(timeout time.Duration) (*smux.Stream, error) {
 }
 
 func TestConnectCarriesStream(t *testing.T) {
-	_, server := newTestService(t, nil)
-	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{
+	service, server := newTestService(t, nil)
+	leg := dialServerLeg(t, service, server.URL, testToken, []relayproto.Grant{
 		grantWith(deviceTicket, relayproto.PurposeDevice, 0, 16),
 	})
 
@@ -172,8 +190,8 @@ func TestConnectServerOffline(t *testing.T) {
 }
 
 func TestConnectExpiredTicket(t *testing.T) {
-	_, server := newTestService(t, nil)
-	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{
+	service, server := newTestService(t, nil)
+	leg := dialServerLeg(t, service, server.URL, testToken, []relayproto.Grant{
 		grantWith(deviceTicket, relayproto.PurposeDevice, 1, 16), // expired long ago
 	})
 	_ = leg
@@ -186,9 +204,9 @@ func TestConnectExpiredTicket(t *testing.T) {
 }
 
 func TestConnectRevokedPairTicket(t *testing.T) {
-	_, server := newTestService(t, nil)
+	service, server := newTestService(t, nil)
 	grant := grantWith(pairTicket, relayproto.PurposePair, 0, 8)
-	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{grant})
+	leg := dialServerLeg(t, service, server.URL, testToken, []relayproto.Grant{grant})
 	_ = leg
 
 	// The server revokes the pair grant with closeStreams false, as the
@@ -206,8 +224,8 @@ func TestConnectRevokedPairTicket(t *testing.T) {
 }
 
 func TestConnectGrantCapacity(t *testing.T) {
-	_, server := newTestService(t, nil)
-	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{
+	service, server := newTestService(t, nil)
+	leg := dialServerLeg(t, service, server.URL, testToken, []relayproto.Grant{
 		grantWith(deviceTicket, relayproto.PurposeDevice, 0, 1),
 	})
 	_ = leg
@@ -275,8 +293,8 @@ func TestConnectOriginAndVersionRefused(t *testing.T) {
 }
 
 func TestTunnelDuplicateReplacesOld(t *testing.T) {
-	_, server := newTestService(t, nil)
-	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{
+	service, server := newTestService(t, nil)
+	leg := dialServerLeg(t, service, server.URL, testToken, []relayproto.Grant{
 		grantWith(deviceTicket, relayproto.PurposeDevice, 0, 16),
 	})
 
@@ -355,9 +373,9 @@ func TestTunnelDuplicateSendsCloseCode(t *testing.T) {
 }
 
 func TestGrantRevokeClosesStreams(t *testing.T) {
-	_, server := newTestService(t, nil)
+	service, server := newTestService(t, nil)
 	grant := grantWith(deviceTicket, relayproto.PurposeDevice, 0, 16)
-	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{grant})
+	leg := dialServerLeg(t, service, server.URL, testToken, []relayproto.Grant{grant})
 
 	ws, resp, err := dialWebSocket(t, server.URL, relayproto.PathConnect, connectHeaders(deviceTicket, testRelayID), true)
 	if err != nil {
@@ -368,6 +386,19 @@ func TestGrantRevokeClosesStreams(t *testing.T) {
 		t.Fatalf("stream: %v", err)
 	}
 	_ = stream
+	// The connect handler admits the stream after replying 101; wait until
+	// the relay tracks it so the revoke below has a stream to close.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, _, streams, _ := service.liveGauges()
+		if streams == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the connect stream never registered")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 
 	// Device deletion revokes with closeStreams: the stream dies.
 	revoke, _ := relayproto.Encode(&relayproto.GrantRevoke{GrantID: grant.ID, CloseStreams: true})
@@ -407,7 +438,7 @@ func TestMetrics(t *testing.T) {
 	// serves it.
 	metrics := httptest.NewServer(service.MetricsHandler())
 	t.Cleanup(metrics.Close)
-	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{
+	leg := dialServerLeg(t, service, server.URL, testToken, []relayproto.Grant{
 		grantWith(deviceTicket, relayproto.PurposeDevice, 0, 16),
 	})
 	ws, resp, err := dialWebSocket(t, server.URL, relayproto.PathConnect, connectHeaders(deviceTicket, testRelayID), true)
@@ -456,10 +487,10 @@ func TestMetrics(t *testing.T) {
 func TestConnectConfiguredGrantCap(t *testing.T) {
 	// The configured per-grant limit binds even when the server declares a
 	// bigger one: a forged or oversized maxStreams cannot widen authority.
-	_, server := newTestService(t, func(cfg *Config) {
+	service, server := newTestService(t, func(cfg *Config) {
 		cfg.Limits.MaxStreamsPerGrant = 2
 	})
-	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{
+	leg := dialServerLeg(t, service, server.URL, testToken, []relayproto.Grant{
 		grantWith(deviceTicket, relayproto.PurposeDevice, 0, 16),
 	})
 
@@ -488,7 +519,7 @@ func TestConnectConfiguredGrantCap(t *testing.T) {
 func TestGrantCountCarriesAcrossHello(t *testing.T) {
 	service, server := newTestService(t, nil)
 	grant := grantWith(deviceTicket, relayproto.PurposeDevice, 0, 1)
-	leg := dialServerLeg(t, server.URL, testToken, []relayproto.Grant{grant})
+	leg := dialServerLeg(t, service, server.URL, testToken, []relayproto.Grant{grant})
 
 	first, resp, err := dialWebSocket(t, server.URL, relayproto.PathConnect, connectHeaders(deviceTicket, testRelayID), true)
 	if err != nil {

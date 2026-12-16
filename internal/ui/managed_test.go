@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -211,7 +212,7 @@ func TestManagedSpawnAndStop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discovery file: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
+	if got := info.Mode().Perm(); runtime.GOOS != "windows" && got != 0o600 {
 		t.Errorf("discovery file mode = %o, want 600", got)
 	}
 

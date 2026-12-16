@@ -295,6 +295,7 @@ func TestSubagentDeniedByPermissionRule(t *testing.T) {
 
 func TestChildToolCallCannotExceedTheParentPermissionDecision(t *testing.T) {
 	t.Parallel()
+	requireAnalyzableShell(t)
 
 	ctx := context.Background()
 	model := fake.New(

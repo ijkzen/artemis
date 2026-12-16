@@ -337,14 +337,14 @@ func questionFooter(c *ui.Context, count, page int, prompts []clientcore.Questio
 		ui.Text(c, msg(c, "question.hint", nil)).FontSize(13 * textScale(c)).
 			TextColor(t.TextMuted).Wrap().Grow(1)
 		ui.Spacer(c)
-		dismiss := ui.Button(c, msg(c, "sheet.dismiss", nil)).MinHeight(QuestionButtonMinHeight)
+		dismiss := ui.Button(c, msg(c, "sheet.dismiss", nil)).Height(QuestionButtonMinHeight)
 		if o.Replying {
 			dismiss.Disabled(true)
 		}
 		if dismiss.Clicked() {
 			o.dismiss()
 		}
-		primary := ui.PrimaryButton(c, msg(c, footerActionKey(count, page), nil)).MinHeight(QuestionButtonMinHeight)
+		primary := ui.PrimaryButton(c, msg(c, footerActionKey(count, page), nil)).Height(QuestionButtonMinHeight)
 		if o.Replying {
 			primary.Disabled(true)
 		}

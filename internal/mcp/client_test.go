@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -436,17 +437,33 @@ func TestConnectRejectsANonPublicRemoteEndpoint(t *testing.T) {
 func TestStdioServerRunsFromATempCommandPath(t *testing.T) {
 	t.Parallel()
 
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("no POSIX shell")
-	}
 	dir := t.TempDir()
-	script := filepath.Join(dir, "server.sh")
-	body := "#!/bin/sh\nexec " + os.Args[0] + " -test.run=TestMCPStdioHelperProcess -test.v=false\n"
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-		t.Fatalf("write script: %v", err)
+	var command []string
+	if runtime.GOOS == "windows" {
+		// Windows cannot execute a shell script directly: copy the test
+		// binary into the temp directory and run it with the helper flags.
+		exe := filepath.Join(dir, "server.exe")
+		raw, err := os.ReadFile(os.Args[0])
+		if err != nil {
+			t.Fatalf("read test binary: %v", err)
+		}
+		if err := os.WriteFile(exe, raw, 0o700); err != nil {
+			t.Fatalf("write test binary: %v", err)
+		}
+		command = []string{exe, "-test.run=TestMCPStdioHelperProcess", "-test.v=false"}
+	} else {
+		if _, err := exec.LookPath("sh"); err != nil {
+			t.Skip("no POSIX shell")
+		}
+		script := filepath.Join(dir, "server.sh")
+		body := "#!/bin/sh\nexec " + os.Args[0] + " -test.run=TestMCPStdioHelperProcess -test.v=false\n"
+		if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+			t.Fatalf("write script: %v", err)
+		}
+		command = []string{script}
 	}
 	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
-		Name: "local", Type: artemismcp.TypeStdio, Command: []string{script},
+		Name: "local", Type: artemismcp.TypeStdio, Command: command,
 		Env: map[string]string{"ARTEMIS_MCP_HELPER": "1", "ARTEMIS_MCP_HELPER_MODE": "stdio", "GORACE": helperRaceExitSleep},
 	}, artemismcp.ConnectOptions{Timeout: 20 * time.Second})
 	if err != nil {
