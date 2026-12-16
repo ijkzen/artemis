@@ -52,6 +52,16 @@ func awaitSettings(t *testing.T, tt *ui.Tester, until func() bool, what string) 
 	}
 }
 
+// awaitEnabled waits for a button to leave its disabled state, as the
+// provider add form does after its revision read lands.
+func awaitEnabled(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	awaitSettings(t, tt, func() bool {
+		info, ok := tt.AccessByRole(ui.RoleButton, label)
+		return ok && !info.Disabled
+	}, "the "+label+" button to enable")
+}
+
 // The Settings page is the shell's second level, not a window: opening it
 // replaces the session view the way the reference's settings tab does, and
 // the back row returns to where the shell was.
@@ -442,6 +452,7 @@ func TestShellSettingsAddsAProviderAndModel(t *testing.T) {
 		tt.Type(field.value)
 	}
 	tt.Frame()
+	awaitEnabled(t, tt, "Create provider")
 	if err := tt.Click("Create provider"); err != nil {
 		t.Fatalf("Create provider is not clickable: %v", err)
 	}
@@ -525,6 +536,7 @@ func TestShellSettingsProviderCreateSuffixesATakenID(t *testing.T) {
 	clickField(t, tt, "Base URL")
 	tt.Type("https://api2.example.test/v1")
 	tt.Frame()
+	awaitEnabled(t, tt, "Create provider")
 	if err := tt.Click("Create provider"); err != nil {
 		t.Fatalf("Create provider is not clickable: %v", err)
 	}
@@ -574,6 +586,7 @@ func TestShellSettingsProviderCreateStoresTheKey(t *testing.T) {
 	clickField(t, tt, "API key")
 	tt.Type("sk-provider-canary")
 	tt.Frame()
+	awaitEnabled(t, tt, "Create provider")
 	if err := tt.Click("Create provider"); err != nil {
 		t.Fatalf("Create provider is not clickable: %v", err)
 	}

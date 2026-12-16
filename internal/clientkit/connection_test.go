@@ -927,6 +927,21 @@ func (t *trace) indexOf(entry string) int {
 	return -1
 }
 
+// slowPathTransport delays one request path so a test controls how long a
+// read stays in flight while another goroutine delivers events.
+type slowPathTransport struct {
+	base   http.RoundTripper
+	suffix string
+	delay  time.Duration
+}
+
+func (t slowPathTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, t.suffix) {
+		time.Sleep(t.delay)
+	}
+	return t.base.RoundTrip(req)
+}
+
 // TestConnectionBuffersTheFastPathUntilTheListsLand: events the global feed
 // carries during the initial sync are buffered and delivered before the
 // workspace and summary lists, so a snapshot always supersedes the events
@@ -966,10 +981,16 @@ func TestConnectionBuffersTheFastPathUntilTheListsLand(t *testing.T) {
 	}
 
 	cfg := clientkit.ConnectionConfig{
-		Endpoint:    "http://artemis.invalid",
-		Pin:         connPin,
-		Tokens:      clientkit.StaticToken("test-token"),
-		Transport:   clientkit.NewHandlerTransport(fake),
+		Endpoint: "http://artemis.invalid",
+		Pin:      connPin,
+		Tokens:   clientkit.StaticToken("test-token"),
+		// Hold the first list read open so the feed's greeting is read and
+		// buffered before the lists land, whatever the scheduler does.
+		Transport: slowPathTransport{
+			base:   clientkit.NewHandlerTransport(fake),
+			suffix: "/api/v1/workspaces",
+			delay:  100 * time.Millisecond,
+		},
 		BackoffBase: 20 * time.Millisecond,
 		BackoffMax:  100 * time.Millisecond,
 		Hooks:       base,
