@@ -11,12 +11,16 @@ import (
 // DESIGN.md §4.1 or from the reference the metrics were measured on.
 
 // Spacing is the only allowed spacing scale: base 4, rhythm 8, per DESIGN.md
-// SPC-01.
+// SPC-01. Space6 and Space10 are the reference's own half steps — its
+// gap-1.5, py-1.5 and pr-2.5 — measured on surfaces this client replicates
+// 1:1, so they join the scale instead of bending a replicated value.
 const (
 	Space0  float32 = 0
 	Space2  float32 = 2
 	Space4  float32 = 4
+	Space6  float32 = 6
 	Space8  float32 = 8
+	Space10 float32 = 10
 	Space12 float32 = 12
 	Space16 float32 = 16
 	Space20 float32 = 20

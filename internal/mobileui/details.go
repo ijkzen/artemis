@@ -115,7 +115,7 @@ func detailLine(c *ui.Context, label, value string) {
 // todoStatusColor maps a todo's status to its dot.
 func todoStatusColor(t *ui.Theme, status string) ui.Color {
 	switch status {
-	case "in-progress":
+	case "in_progress":
 		return t.Accent
 	case "completed":
 		return t.Success

@@ -27,6 +27,22 @@ func (d *Desktop) visibleFailure() (string, clientcore.ExecutionFailure, bool) {
 	return string(proj.Session.ID), failure, ok
 }
 
+// failureBannerVisible reports whether the banner shows, the composer's todo
+// capsule hides under the same gate, as the reference's status row hides
+// under visibleError (ConversationComposer.tsx:3094).
+func (d *Desktop) failureBannerVisible() bool {
+	sessionID, failure, ok := d.visibleFailure()
+	if !ok {
+		return false
+	}
+	key := clientui.FailureKey(sessionID, clientui.FailureOptions{
+		ExecutionID: failure.ExecutionID,
+		Code:        failure.Code,
+		Message:     failure.Message,
+	})
+	return !slices.Contains(d.failureDismissed, key)
+}
+
 // failureBanner shows why the open session's last execution failed, directly
 // above the composer as an independent surface. The banner is not part of
 // the transcript: a long history cannot scroll the reason away, and the

@@ -319,11 +319,20 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 			current.Running = true
 		}
 		for _, call := range message.ToolCalls {
+			card := buildToolCard(call)
+			// The todo tool's capsule above the composer is its only
+			// surface: the reference hides the stream's todo cards behind
+			// its messageStreamShowTodos setting, which this client does
+			// not carry (ToolCallBlocks.tsx:289-291), so the row never
+			// builds.
+			if card.Family == ToolTodo {
+				continue
+			}
 			current.Work = append(current.Work, TranscriptRow{
 				ID:      id + ":tool:" + call.ToolCallID,
 				Kind:    TranscriptTool,
 				Created: message.Created,
-				Card:    buildToolCard(call),
+				Card:    card,
 			})
 		}
 	}

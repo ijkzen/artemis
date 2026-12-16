@@ -201,8 +201,11 @@ func TestToolCardFields(t *testing.T) {
 	}}}
 	turn := clientui.BuildTranscript(&proj)[0].Turn
 	// The message's text opens the work, above the calls it introduced.
-	if len(turn.Work) != 7 || turn.Work[0].Kind != clientui.TranscriptAssistant {
-		t.Fatalf("work rows = %d (%+v), want the text and six calls", len(turn.Work), turn.Work)
+	// The todo call builds no row at all: the composer's capsule is the
+	// todo tool's only surface, as the reference hides its stream cards
+	// behind a setting this client does not carry.
+	if len(turn.Work) != 6 || turn.Work[0].Kind != clientui.TranscriptAssistant {
+		t.Fatalf("work rows = %d (%+v), want the text and five calls", len(turn.Work), turn.Work)
 	}
 	shell := turn.Work[1].Card
 	if shell.Family != clientui.ToolShell || shell.Command != "go test ./..." {
@@ -224,9 +227,10 @@ func TestToolCardFields(t *testing.T) {
 	if search.Family != clientui.ToolSearch || search.Query != "reconnect" {
 		t.Errorf("search = %+v", search)
 	}
-	todo := turn.Work[6].Card
-	if todo.Family != clientui.ToolTodo || todo.TodoDone != 1 || todo.TodoTotal != 2 {
-		t.Errorf("todo = %+v", todo)
+	for _, row := range turn.Work {
+		if row.Card != nil && row.Card.Family == clientui.ToolTodo {
+			t.Errorf("todo card = %+v, want every todo row omitted from the stream", row.Card)
+		}
 	}
 }
 

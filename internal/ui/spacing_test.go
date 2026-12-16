@@ -21,8 +21,9 @@ import (
 // its count, and a new file must start clean.
 
 var spacingScale = map[string]bool{
-	"0": true, "2": true, "4": true, "8": true, "12": true, "16": true,
-	"20": true, "24": true, "32": true, "40": true, "48": true, "64": true,
+	"0": true, "2": true, "4": true, "6": true, "8": true, "10": true,
+	"12": true, "16": true, "20": true, "24": true, "32": true, "40": true,
+	"48": true, "64": true,
 }
 
 // spacingRoots maps each scan directory (relative to internal/ui) to the

@@ -1,8 +1,10 @@
 // Package icons is the shared client's vendored Lucide icon set, rendered
 // with ui.Icon. Each file is Lucide v0.525.0, ISC licensed, except
 // panel-right-collapsed.svg, which follows ZCode's own collapsed-pane glyph
-// on the same frame; the license notice at the top of every file travels
-// with it.
+// on the same frame, and arrow-right.svg and circle.svg, whose path data
+// comes from the reference's own lucide-react v1.17.0 (the two primitives
+// are unchanged between the versions); the license notice at the top of
+// every file travels with it.
 package icons
 
 import (
@@ -47,6 +49,10 @@ var (
 	ArrowLeft = mustIcon("arrow-left.svg")
 	// ArrowUp is the parent-folder action.
 	ArrowUp = mustIcon("arrow-up.svg")
+	// ArrowRight is the todo row's in-progress marker.
+	ArrowRight = mustIcon("arrow-right.svg")
+	// Circle is the todo row's pending marker.
+	Circle = mustIcon("circle.svg")
 	// Folder is a collapsed project.
 	Folder = mustIcon("folder.svg")
 	// FolderOpen is an expanded project.
@@ -170,6 +176,10 @@ func Get(name string) (*ui.SVG, bool) {
 		return ArrowLeft, true
 	case "arrow-up":
 		return ArrowUp, true
+	case "arrow-right":
+		return ArrowRight, true
+	case "circle":
+		return Circle, true
 	case "folder":
 		return Folder, true
 	case "folder-open":

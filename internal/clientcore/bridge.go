@@ -63,6 +63,8 @@ type (
 	QuestionPrompt = protocol.QuestionPrompt
 	// TodoItem is one item of the session todo list.
 	TodoItem = protocol.TodoItem
+	// TodoStatus is one state of a session todo item.
+	TodoStatus = protocol.TodoStatus
 	// WorkspaceFileList is one page of a directory listing.
 	WorkspaceFileList = protocol.WorkspaceFileList
 	// WorkspaceFileContent is one page of a file's text.

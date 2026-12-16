@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -176,4 +177,96 @@ func TestSnapshotComposerReview(t *testing.T) {
 	token.tt.SetDark(true)
 	token.tt.Frame()
 	writeSnapshot(t, dir, "composer-token-command-dark.png", token.tt)
+}
+
+// TestSnapshotComposerTodoReview writes the todo capsule's three states and
+// its open popover — the reference's status row — in both themes, plus the
+// 200% capsule and a long list, so one pass covers the visual inspection.
+// It writes nothing unless ARTEMIS_UI_SNAPSHOT names an output directory.
+func TestSnapshotComposerTodoReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+
+	state := func(status string) string {
+		return strings.Replace(wireSessionSync(), `"todos": []`, `"todos":`+status, 1)
+	}
+	pending := `[{"id":"todo_1","content":"Audit the plan","status":"pending"},
+	  {"id":"todo_2","content":"Fix the failing test","status":"pending"}]`
+	running := `[{"id":"todo_1","content":"Audit the plan","status":"completed"},
+	  {"id":"todo_2","content":"Fix the failing test","status":"in_progress"},
+	  {"id":"todo_3","content":"Write the changelog","status":"pending"},
+	  {"id":"todo_4","content":"Cancelled item","status":"cancelled"}]`
+	done := `[{"id":"todo_1","content":"Audit the plan","status":"completed"},
+	  {"id":"todo_2","content":"Fix the failing test","status":"completed"}]`
+	many := make([]string, 0, 20)
+	for i := 1; i <= 20; i++ {
+		status := "pending"
+		if i == 15 {
+			status = "in_progress"
+		}
+		many = append(many, `{"id":"todo_`+itoa(i)+`","content":"Step `+itoa(i)+`","status":"`+status+`"}`)
+	}
+
+	states := map[string]string{
+		"todo-pending":   state(pending),
+		"todo-running":   state(running),
+		"todo-completed": state(done),
+	}
+	for name, sync := range states {
+		h := newDesktopHarnessFull(t, sync, "", "")
+		tt := h.tt
+		tt.Frame()
+		writeSnapshot(t, dir, name+"-light.png", tt)
+		tt.SetDark(true)
+		tt.Frame()
+		writeSnapshot(t, dir, name+"-dark.png", tt)
+		tt.SetDark(false)
+	}
+
+	// The hovered capsule: the fill steps to bg-input/50, the hairline to
+	// border-hover.
+	hovered := newDesktopHarnessFull(t, state(pending), "", "")
+	ht := hovered.tt
+	ht.Frame()
+	capsuleRect, ok := labelledRect(ht, "Todos: ")
+	if !ok {
+		t.Fatalf("the capsule is missing: %q", ht.Texts())
+	}
+	ht.Move(capsuleRect.X+capsuleRect.W/2, capsuleRect.Y+capsuleRect.H/2)
+	for range 15 {
+		ht.Advance(20 * time.Millisecond)
+		ht.Frame()
+	}
+	writeSnapshot(t, dir, "todo-capsule-hover-light.png", ht)
+
+	// The open popover: the three-state list above the capsule, then a
+	// long list at its scroll cap.
+	open := newDesktopHarnessFull(t, state(running), "", "")
+	tt := open.tt
+	tt.Frame()
+	if err := tt.Click("Todos: In progress"); err != nil {
+		t.Fatalf("open the todo popover: %v", err)
+	}
+	tt.Frame()
+	writeSnapshot(t, dir, "todo-popover-light.png", tt)
+	tt.SetDark(true)
+	tt.Frame()
+	writeSnapshot(t, dir, "todo-popover-dark.png", tt)
+
+	long := newDesktopHarnessFull(t, state("["+strings.Join(many, ",")+"]"), "", "")
+	lt := long.tt
+	lt.Frame()
+	if err := lt.Click("Todos: In progress"); err != nil {
+		t.Fatalf("open the todo popover: %v", err)
+	}
+	lt.Frame()
+	writeSnapshot(t, dir, "todo-popover-long-light.png", lt)
+
+	// 200% text keeps the capsule readable.
+	big := newDesktopHarnessFull(t, state(pending), "", "")
+	big.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+	big.tt.Frame()
+	writeSnapshot(t, dir, "todo-capsule-text-200.png", big.tt)
 }

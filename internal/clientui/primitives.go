@@ -25,6 +25,11 @@ func textScale(c *ui.Context) float32 {
 	return scale
 }
 
+// TextScale is the user's text scale, the multiplier a fixed-size surface
+// composes its fonts and scroll caps with (A11Y-06); icons and paddings
+// stay put, as the approval card's rows do.
+func TextScale(c *ui.Context) float32 { return textScale(c) }
+
 // runningRing draws the running state as a short arc turning on a quiet
 // track, the desktop session row's indicator. It shows the arc at rest
 // instead of turning it while the desktop asks for less motion, and it

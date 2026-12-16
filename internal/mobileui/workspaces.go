@@ -260,7 +260,7 @@ func filterVisible(needle, title string) bool {
 // todoStatusText is a todo's status in the user's words.
 func todoStatusText(c *ui.Context, status string) string {
 	switch status {
-	case "in-progress":
+	case "in_progress":
 		return msg(c, "shell.todo.inProgress", nil)
 	case "completed":
 		return msg(c, "shell.todo.completed", nil)

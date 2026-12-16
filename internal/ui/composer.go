@@ -259,6 +259,15 @@ type composer struct {
 	queueEdit   queueEditState
 	queueEditor string
 	queueList   ui.ListState
+
+	// todos is the open session's todo list the capsule summarizes, and
+	// todoOpen its popover's state. todoReveal scrolls the active row into
+	// view once on open, and todoSuppressed holds the failure banner's
+	// gate, both as the reference's status row does.
+	todos          []clientcore.TodoItem
+	todoOpen       bool
+	todoReveal     bool
+	todoSuppressed bool
 }
 
 // builtinAgents is the shell's list of the server's built-in profiles
@@ -302,6 +311,10 @@ func (co *composer) Reset() {
 	co.histSeen = ""
 	co.commaSeen = ""
 	co.notice = ""
+	co.todos = nil
+	co.todoOpen = false
+	co.todoReveal = false
+	co.todoSuppressed = false
 }
 
 // prompt is the draft's canonical text: each token's sigil back in place
@@ -606,6 +619,13 @@ func (co *composer) view(c *ui.Context, inset float32) {
 	if co.actions.Queue.Items != nil {
 		queueEntries = co.actions.Queue.Items()
 	}
+	if co.running || co.todoOpen {
+		// Esc closes the open todo popover first and stops the run
+		// wherever the focus is otherwise; overlays, dialogs, and the
+		// composer's own menu take the key first, so only a bare Esc
+		// reaches here.
+		c.OnWindowShortcut(0, ui.KeyEscape, co.escapeKey)
+	}
 	outer := ui.Column(c)
 	if !draftPage {
 		// The session page's inset tracks the transcript's rail-driven
@@ -613,6 +633,9 @@ func (co *composer) view(c *ui.Context, inset float32) {
 		outer.Padding(12, outer.Animate("composer-inset", inset, 150*time.Millisecond))
 	}
 	outer.Children(func() {
+		// The session's todo capsule rides above the card, the reference's
+		// ComposerStatusRow before the queue and the input.
+		todoCapsule, todoShown := co.todoCapsuleRow(c)
 		// The draft's context chip needs a card of its own; a session's
 		// composer is the input surface alone, as the reference layout has
 		// it. The card stays off the session so the input is not framed
@@ -696,6 +719,9 @@ func (co *composer) view(c *ui.Context, inset float32) {
 		if co.slashActive() {
 			co.slashWidth = card.Bounds().W
 			co.slashOverlay(c, card)
+		}
+		if todoShown && co.todoOpen {
+			co.todoPopoverOverlay(c, todoCapsule)
 		}
 		if co.focusPending {
 			co.input.Focus()
