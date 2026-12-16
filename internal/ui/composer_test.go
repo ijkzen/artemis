@@ -1199,6 +1199,7 @@ func TestShellSlashPanelFloatsOverTheComposer(t *testing.T) {
 	closed := composerEditor(t, tt).Bounds
 	tt.Type("/")
 	tt.Frame()
+	overlaySettle(tt)
 	open := composerEditor(t, tt).Bounds
 	if diff := open.Y - closed.Y; diff < -0.5 || diff > 0.5 {
 		t.Fatalf("the panel moved the editor %.1f DIP, want it floating in place", diff)

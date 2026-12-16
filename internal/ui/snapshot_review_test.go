@@ -406,11 +406,13 @@ func TestSnapshotReview(t *testing.T) {
 	h.tt.Frame()
 
 	rightClickSidebarRow(t, h.tt, "Project repo")
+	overlaySettle(h.tt)
 	writeSnapshot(t, dir, "project-menu-dark.png", h.tt)
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.SetDark(false)
 	h.tt.Frame()
 	rightClickSidebarRow(t, h.tt, "Session Fix the relay reconnect loop")
+	overlaySettle(h.tt)
 	writeSnapshot(t, dir, "session-menu-light.png", h.tt)
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.Frame()
@@ -421,6 +423,7 @@ func TestSnapshotReview(t *testing.T) {
 		t.Fatalf("open the server switcher: %v", err)
 	}
 	h.tt.Frame()
+	overlaySettle(h.tt)
 	writeSnapshot(t, dir, "server-menu-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()
@@ -440,6 +443,7 @@ func TestSnapshotReview(t *testing.T) {
 		t.Fatalf("open the server switcher with an offline server: %v", err)
 	}
 	h.tt.Frame()
+	overlaySettle(h.tt)
 	writeSnapshot(t, dir, "server-menu-offline-light.png", h.tt)
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.Frame()
@@ -451,6 +455,7 @@ func TestSnapshotReview(t *testing.T) {
 		t.Fatalf("open the project delete dialog: %v", err)
 	}
 	h.tt.Frame()
+	overlaySettle(h.tt)
 	writeSnapshot(t, dir, "project-delete-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()
@@ -464,6 +469,7 @@ func TestSnapshotReview(t *testing.T) {
 		t.Fatalf("open the session delete dialog: %v", err)
 	}
 	h.tt.Frame()
+	overlaySettle(h.tt)
 	writeSnapshot(t, dir, "session-delete-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()
@@ -536,6 +542,7 @@ func TestSnapshotReview(t *testing.T) {
 	h.d.quickAddWorkspace()
 	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("artemis") },
 		"the picker's folder list")
+	overlaySettle(h.tt)
 	writeSnapshot(t, dir, "picker-light.png", h.tt)
 	h.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
 	h.tt.Frame()
@@ -658,6 +665,7 @@ func TestSnapshotAttachmentViewerReview(t *testing.T) {
 		t.Fatalf("open the lightbox: %v", err)
 	}
 	tt.Frame()
+	overlaySettle(tt)
 	writeSnapshot(t, dir, "attachment-lightbox-light.png", tt)
 
 	// A zoomed picture: the zoom strip reads it and the picture pans.

@@ -119,6 +119,7 @@ func TestSnapshotSurfacesReview(t *testing.T) {
 	}
 	slash.tt.Type("/")
 	waitMobileText(t, slash.tt, "/review")
+	overlaySettle(slash.tt)
 	writeMobileSnapshot(t, dir, "mobile-slash-320-light.png", slash.tt)
 	slash.tt.SetDark(true)
 	slash.tt.Frame()
@@ -127,6 +128,7 @@ func TestSnapshotSurfacesReview(t *testing.T) {
 		t.Fatalf("open the details sheet: %v", err)
 	}
 	session.tt.Frame()
+	overlaySettle(session.tt)
 	writeMobileSnapshot(t, dir, "mobile-details-320-light.png", session.tt)
 	session.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
 	session.tt.Frame()
@@ -222,6 +224,7 @@ func TestSnapshotSurfacesReview(t *testing.T) {
 		t.Fatalf("open the workspace editor: %v", err)
 	}
 	editor.tt.Frame()
+	overlaySettle(editor.tt)
 	writeMobileSnapshot(t, dir, "mobile-workspace-editor-320-light.png", editor.tt)
 }
 
@@ -318,6 +321,7 @@ func TestSnapshotApprovalReview(t *testing.T) {
 	}
 	h := newMobileHarnessSync(t, wireSessionSync(), wirePermission())
 	waitMobileText(t, h.tt, "Confirm")
+	overlaySettle(h.tt)
 	for _, width := range []int{320, 768} {
 		for _, dark := range []bool{false, true} {
 			h.tt.SetSize(width, 844)
@@ -367,6 +371,7 @@ func TestSnapshotAttachmentDialogReview(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	overlaySettle(h.tt)
 	writeMobileSnapshot(t, dir, "mobile-attachment-dialog-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()

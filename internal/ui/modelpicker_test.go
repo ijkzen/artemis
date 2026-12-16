@@ -46,6 +46,8 @@ func openModelPicker(t *testing.T, h *desktopHarness) {
 	}
 	clickLabelled(t, h.tt, "Model: ")
 	h.tt.Frame()
+	overlaySettle(h.tt)
+	overlaySettle(h.tt)
 }
 
 // TestDesktopModelPickerAnchorsToChip protects the popover's placement: it
@@ -150,6 +152,7 @@ func TestDesktopProviderFlyoutChecksTheViewedProvider(t *testing.T) {
 		t.Fatalf("open the provider flyout: %v", err)
 	}
 	h.tt.Frame()
+	overlaySettle(h.tt)
 	panel, ok := h.tt.Find("Model picker")
 	if !ok {
 		t.Fatalf("the model panel did not open: %q", h.tt.Texts())
@@ -207,6 +210,7 @@ func TestSnapshotModelPicker(t *testing.T) {
 		t.Fatalf("open the provider flyout: %v", err)
 	}
 	h.tt.Frame()
+	overlaySettle(h.tt)
 	writeSnapshot(t, dir, "model-picker-flyout-light.png", h.tt)
 	h.tt.SetDark(true)
 	h.tt.Frame()
@@ -233,6 +237,7 @@ func TestSnapshotModelPicker(t *testing.T) {
 	h.tt.Frame()
 	clickLabelled(t, h.tt, "Model: ")
 	h.tt.Frame()
+	overlaySettle(h.tt)
 	writeSnapshot(t, dir, "model-picker-draft-light.png", h.tt)
 	// Nothing usable: the reason on each row and the provider-settings
 	// shortcut below them. The popover stays open, so only the catalog

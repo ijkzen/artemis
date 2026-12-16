@@ -847,6 +847,7 @@ func railMark(c *ui.Context, turn *TranscriptTurn, index int, width float32, col
 			Width(TranscriptHoverCardWidth).Padding(TranscriptHoverCardPadding).
 			Radius(TranscriptHoverCardRadius)
 		ComposerPanelSurface(t, tip, TranscriptHoverCardRadius)
+		AnimateHoverCard(tip)
 		tip.Gap(TranscriptHoverCardGap).Children(func() {
 			user := turn.UserPreview
 			if user == "" {

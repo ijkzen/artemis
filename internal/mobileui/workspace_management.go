@@ -11,6 +11,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
@@ -32,74 +33,75 @@ func (m *Mobile) workspaceManagementSheet(c *ui.Context) {
 	t := c.Theme()
 	ui.Overlay(c, func() {
 		back := ui.Box(c.Key("workspace-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Center().Background(ui.RGBA(0, 0, 0, 0.4)).Modal()
-		back.Children(func() {
-			ui.Column(c.Key("workspace-card")).MaxWidth(420).MaxHeight(560).
-				Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
-				Role(ui.RoleAlertDialog).Label(msg(c, "mobile.ws.title", nil)).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, msg(c, "mobile.ws.title", nil)).Bold()
-					ui.Spacer(c)
-					if ui.Button(c, "").Label(msg(c, "mobile.ws.close", nil)).Children(func() {
-						ui.Icon(c, icons.Close)
-					}).Clicked() {
-						m.workspaceMode = ""
-						m.workspaceBrowse = nil
-					}
-				})
-				if m.workspaceErr != "" {
-					ui.Text(c, m.workspaceErr).TextColor(t.Danger).Role(ui.RoleAlert)
-				}
-				switch m.workspaceMode {
-				case "register", "relocate":
-					label := msg(c, "shell.addProject", nil)
-					if m.workspaceMode == "relocate" {
-						label = msg(c, "mobile.ws.relocateTitle", nil)
-					}
-					ui.Text(c, label).Bold()
-					ui.TextInput(c.Key("mobile-workspace-root"), &m.workspaceRootDraft).Label(msg(c, "mobile.ws.folder", nil))
-					if ui.Button(c, msg(c, "mobile.ws.browse", nil)).Clicked() {
-						m.browseMobileWorkspaceDirectories("")
-					}
-					if ui.PrimaryButton(c.Key("mobile-workspace-submit"), label).Label(msg(c, "project.submit", nil)).
-						Disabled(m.workspaceBusy || strings.TrimSpace(m.workspaceRootDraft) == "").Clicked() {
-						if m.workspaceMode == "register" {
-							m.registerMobileWorkspace()
-						} else {
-							m.updateMobileWorkspace(true)
-						}
-					}
-				case "rename":
-					ui.Text(c, msg(c, "mobile.ws.rename", nil)).Bold()
-					ui.TextInput(c.Key("mobile-workspace-name"), &m.workspaceNameDraft).Label(msg(c, "mobile.ws.name", nil))
-					if ui.PrimaryButton(c.Key("mobile-workspace-submit"), msg(c, "mobile.ws.saveName", nil)).Disabled(m.workspaceBusy).Clicked() {
-						m.updateMobileWorkspace(false)
-					}
-				case "delete":
-					ui.Text(c, msg(c, "mobile.ws.deleteTitle", nil)).Bold()
-					ui.Text(c, msg(c, "mobile.ws.deleteBody", nil))
-					ui.Row(c).Gap(8).Children(func() {
-						if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
-							m.workspaceMode = "overview"
-						}
-						if ui.Button(c, msg(c, "mobile.ws.confirmDelete", nil)).Disabled(m.workspaceBusy).Clicked() {
-							m.deleteMobileWorkspace()
-						}
-					})
-				case "overview":
-					m.mobileWorkspaceOverviewView(c)
-				}
-				if m.workspaceBusy || m.workspaceBrowseBusy {
-					ui.Text(c, "…").TextColor(t.TextMuted)
-				}
-				if m.workspaceBrowseError != "" {
-					ui.Text(c, m.workspaceBrowseError).TextColor(t.Danger)
-				}
-				if m.workspaceBrowse != nil {
-					m.mobileWorkspaceBrowser(c, m.workspaceBrowse)
+			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
+		card := ui.Column(c.Key("workspace-card")).MaxWidth(420).MaxHeight(560).
+			Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
+			Role(ui.RoleAlertDialog).Label(msg(c, "mobile.ws.title", nil)).
+			Transition(clientui.DialogTransition())
+		card.Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, msg(c, "mobile.ws.title", nil)).Bold()
+				ui.Spacer(c)
+				if ui.Button(c, "").Label(msg(c, "mobile.ws.close", nil)).Children(func() {
+					ui.Icon(c, icons.Close)
+				}).Clicked() {
+					m.workspaceMode = ""
+					m.workspaceBrowse = nil
 				}
 			})
+			if m.workspaceErr != "" {
+				ui.Text(c, m.workspaceErr).TextColor(t.Danger).Role(ui.RoleAlert)
+			}
+			switch m.workspaceMode {
+			case "register", "relocate":
+				label := msg(c, "shell.addProject", nil)
+				if m.workspaceMode == "relocate" {
+					label = msg(c, "mobile.ws.relocateTitle", nil)
+				}
+				ui.Text(c, label).Bold()
+				ui.TextInput(c.Key("mobile-workspace-root"), &m.workspaceRootDraft).Label(msg(c, "mobile.ws.folder", nil))
+				if ui.Button(c, msg(c, "mobile.ws.browse", nil)).Clicked() {
+					m.browseMobileWorkspaceDirectories("")
+				}
+				if ui.PrimaryButton(c.Key("mobile-workspace-submit"), label).Label(msg(c, "project.submit", nil)).
+					Disabled(m.workspaceBusy || strings.TrimSpace(m.workspaceRootDraft) == "").Clicked() {
+					if m.workspaceMode == "register" {
+						m.registerMobileWorkspace()
+					} else {
+						m.updateMobileWorkspace(true)
+					}
+				}
+			case "rename":
+				ui.Text(c, msg(c, "mobile.ws.rename", nil)).Bold()
+				ui.TextInput(c.Key("mobile-workspace-name"), &m.workspaceNameDraft).Label(msg(c, "mobile.ws.name", nil))
+				if ui.PrimaryButton(c.Key("mobile-workspace-submit"), msg(c, "mobile.ws.saveName", nil)).Disabled(m.workspaceBusy).Clicked() {
+					m.updateMobileWorkspace(false)
+				}
+			case "delete":
+				ui.Text(c, msg(c, "mobile.ws.deleteTitle", nil)).Bold()
+				ui.Text(c, msg(c, "mobile.ws.deleteBody", nil))
+				ui.Row(c).Gap(8).Children(func() {
+					if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+						m.workspaceMode = "overview"
+					}
+					if ui.Button(c, msg(c, "mobile.ws.confirmDelete", nil)).Disabled(m.workspaceBusy).Clicked() {
+						m.deleteMobileWorkspace()
+					}
+				})
+			case "overview":
+				m.mobileWorkspaceOverviewView(c)
+			}
+			if m.workspaceBusy || m.workspaceBrowseBusy {
+				ui.Text(c, "…").TextColor(t.TextMuted)
+			}
+			if m.workspaceBrowseError != "" {
+				ui.Text(c, m.workspaceBrowseError).TextColor(t.Danger)
+			}
+			if m.workspaceBrowse != nil {
+				m.mobileWorkspaceBrowser(c, m.workspaceBrowse)
+			}
 		})
+		card.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	})
 }
 

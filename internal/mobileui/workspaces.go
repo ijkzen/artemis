@@ -8,6 +8,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
@@ -76,27 +77,27 @@ func (m *Mobile) switcherSheet(c *ui.Context) {
 	t := c.Theme()
 	ui.Overlay(c, func() {
 		back := ui.Box(c.Key("switcher-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Center().Background(ui.RGBA(0, 0, 0, 0.4)).Modal()
-		back.Children(func() {
-			ui.Column(c.Key("switcher-card")).MaxWidth(360).MaxHeight(480).
-				Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
-				Role(ui.RoleAlertDialog).Label(msg(c, "mobile.workspaces.switcher", nil)).
-				Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, msg(c, "mobile.workspaces.servers", nil)).Bold()
-						ui.Spacer(c)
-						if ui.Button(c, "").Label(msg(c, "mobile.workspaces.close", nil)).Children(func() {
-							ui.Icon(c, icons.Close)
-						}).Clicked() {
-							m.switcherOpen = false
-						}
-					})
-					for _, serverID := range m.core.Servers() {
-						serverID := serverID
-						m.switcherRow(c, serverID)
-					}
-				})
+			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
+		card := ui.Column(c.Key("switcher-card")).MaxWidth(360).MaxHeight(480).
+			Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
+			Role(ui.RoleAlertDialog).Label(msg(c, "mobile.workspaces.switcher", nil)).
+			Transition(clientui.DialogTransition())
+		card.Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, msg(c, "mobile.workspaces.servers", nil)).Bold()
+				ui.Spacer(c)
+				if ui.Button(c, "").Label(msg(c, "mobile.workspaces.close", nil)).Children(func() {
+					ui.Icon(c, icons.Close)
+				}).Clicked() {
+					m.switcherOpen = false
+				}
+			})
+			for _, serverID := range m.core.Servers() {
+				serverID := serverID
+				m.switcherRow(c, serverID)
+			}
 		})
+		card.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	})
 }
 

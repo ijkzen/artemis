@@ -242,7 +242,7 @@ func failureButton(c *ui.Context, o FailureOptions, key, label string) ui.Elemen
 // the same fact.
 func failureDetails(c *ui.Context, o FailureOptions, summary string) {
 	t := c.Theme()
-	dialog := ui.Modal(c, o.DetailsOpen, func() {
+	dialog := Modal(c, "failure-details", o.DetailsOpen, func() {
 		ui.Row(c).AlignItems(ui.Center).FillWidth().Children(func() {
 			ui.Text(c, summary).FontSize(15).FontWeight(500).Grow(1).SingleLine()
 			closeLabel := clienttext.Msg(c, "common.close", nil)
@@ -270,8 +270,8 @@ func failureDetails(c *ui.Context, o FailureOptions, summary string) {
 			})
 		})
 	})
-	dialog.Width(560).Label(summary)
-	if dialog.Dismissed() {
+	dialog.Panel.Width(560).Label(summary)
+	if dialog.Dismissed {
 		*o.DetailsOpen = false
 	}
 }

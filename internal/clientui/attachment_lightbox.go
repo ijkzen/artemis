@@ -149,7 +149,7 @@ func Lightbox(c *ui.Context, state *LightboxState, items []LightboxItem, index i
 		// primitive, and a translucent veil without it leaves the page
 		// sharp behind the viewer, so the backdrop reads opaque.
 		back := ui.Box(c.Key("lightbox-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Center().Background(t.Background).Modal()
+			Center().Background(t.Background).Modal().Transition(BackdropTransition())
 		if back.Clicked() || back.OverlayShortcut(0, ui.KeyEscape) {
 			opts.close()
 			return
@@ -276,7 +276,8 @@ func lightboxClose(c *ui.Context, opts LightboxOptions, t *ui.Theme) {
 	close := ui.ButtonBase(c.Key("lightbox-close")).Label(msg(c, "common.close", nil)).
 		Absolute().Top(top).Right(LightboxCloseInset).Size(LightboxButtonSize, LightboxButtonSize).
 		Radius(LightboxButtonSize / 2).Center().
-		BorderWidth(1).BorderColor(t.Border).Background(menuSurface(t))
+		BorderWidth(1).BorderColor(t.Border).Background(menuSurface(t)).
+		Transition(DialogTransition())
 	switch {
 	case close.Pressed():
 		close.Background(t.SurfacePressed)
@@ -299,7 +300,8 @@ func lightboxArrows(c *ui.Context, opts LightboxOptions, t *ui.Theme) {
 			Size(LightboxButtonSize, LightboxButtonSize).
 			Radius(LightboxButtonSize/2).Center().
 			BorderWidth(1).BorderColor(t.Border).Background(t.Background).
-			Shadow(0, 4, 6, 0, ui.RGBA(0, 0, 0, 0.1))
+			Shadow(0, 4, 6, 0, ui.RGBA(0, 0, 0, 0.1)).
+			Transition(DialogTransition())
 		if end {
 			button.Absolute().Bottom(LightboxCloseInset).Right(LightboxCloseInset)
 		} else {
@@ -332,7 +334,8 @@ func lightboxActions(c *ui.Context, state *LightboxState, t *ui.Theme, topInset 
 	bar := ui.Row(c.Key("lightbox-actions")).Absolute().Top(top).Right(LightboxActionsRight).
 		Gap(4).Padding(Space4).Radius(12).AlignItems(ui.Center).
 		Background(menuSurface(t)).BorderWidth(1).BorderColor(t.Border).
-		Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.05))
+		Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.05)).
+		Transition(DialogTransition())
 	bar.Children(func() {
 		zoom := func(key, label string, icon *ui.SVG, factor float32) {
 			button := ui.ButtonBase(c.Key(key)).Label(label).

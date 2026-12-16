@@ -26,6 +26,7 @@ func TestSnapshotProviderReview(t *testing.T) {
 	}
 	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Anthropic Messages") },
 		"the protocol menu in the dark theme")
+	overlaySettle(tt)
 	writeSnapshot(t, dir, "provider-protocol-menu-dark.png", tt)
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -49,6 +50,7 @@ func TestSnapshotProviderReview(t *testing.T) {
 	}
 	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Anthropic Messages") },
 		"the protocol menu")
+	overlaySettle(tt)
 	writeSnapshot(t, dir, "provider-protocol-menu-light.png", tt)
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -82,6 +84,7 @@ func TestSnapshotProviderReview(t *testing.T) {
 	}
 	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Model ID") },
 		"the model dialog")
+	overlaySettle(tt)
 	clickField(t, tt, "Model ID")
 	tt.Type("claude-sonnet-4-5")
 	awaitSettings(t, tt, func() bool {
@@ -101,6 +104,7 @@ func TestSnapshotProviderReview(t *testing.T) {
 	awaitSettings(t, tt, func() bool {
 		return textsContain(tt.Texts(), `Delete provider "Gateway"?`)
 	}, "the delete confirmation")
+	overlaySettle(tt)
 	writeSnapshot(t, dir, "provider-delete-dialog-light.png", tt)
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -117,6 +121,7 @@ func TestSnapshotProviderReview(t *testing.T) {
 	}
 	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Model ID") },
 		"the model dialog at 200% text")
+	overlaySettle(tt)
 	writeSnapshot(t, dir, "provider-model-dialog-text-200.png", tt)
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()

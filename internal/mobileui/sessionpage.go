@@ -337,42 +337,43 @@ func (m *Mobile) worktreeSheet(c *ui.Context) {
 	t := c.Theme()
 	ui.Overlay(c, func() {
 		back := ui.Box(c.Key("worktree-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Center().Background(ui.RGBA(0, 0, 0, 0.4)).Modal()
-		back.Children(func() {
-			ui.Column(c.Key("worktree-card")).MaxWidth(360).MaxHeight(460).
-				Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
-				Role(ui.RoleAlertDialog).Label(msg(c, "mobile.session.worktreeTitle", nil)).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, msg(c, "mobile.session.worktreeTitle", nil)).Bold()
-					ui.Spacer(c)
-					if ui.Button(c, "").Label(msg(c, "mobile.session.closeWorktrees", nil)).Children(func() {
-						ui.Icon(c, icons.Close)
-					}).Clicked() {
-						m.clearMenu()
-					}
-				})
-				if ui.Button(c, msg(c, "mobile.session.worktreeRoot", nil)).
-					Label(msg(c, "mobile.session.worktreeRootHint", nil)).
-					Justify(ui.Start).Clicked() {
-					m.moveSession("", "")
-				}
-				m.mu.Lock()
-				state := m.worktrees[workspace]
-				m.mu.Unlock()
-				if len(state.items) == 0 {
-					ui.Text(c, msg(c, "mobile.session.noWorktrees", nil)).TextColor(t.TextMuted)
-					return
-				}
-				for _, worktree := range state.items {
-					worktree := worktree
-					name := worktree.Name
-					if ui.Button(c, name).Label(msg(c, "mobile.session.moveTo",
-						map[string]any{"name": name})).Justify(ui.Start).Clicked() {
-						m.moveSession(workspace, string(worktree.ID))
-					}
+			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
+		card := ui.Column(c.Key("worktree-card")).MaxWidth(360).MaxHeight(460).
+			Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
+			Role(ui.RoleAlertDialog).Label(msg(c, "mobile.session.worktreeTitle", nil)).
+			Transition(clientui.DialogTransition())
+		card.Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, msg(c, "mobile.session.worktreeTitle", nil)).Bold()
+				ui.Spacer(c)
+				if ui.Button(c, "").Label(msg(c, "mobile.session.closeWorktrees", nil)).Children(func() {
+					ui.Icon(c, icons.Close)
+				}).Clicked() {
+					m.clearMenu()
 				}
 			})
+			if ui.Button(c, msg(c, "mobile.session.worktreeRoot", nil)).
+				Label(msg(c, "mobile.session.worktreeRootHint", nil)).
+				Justify(ui.Start).Clicked() {
+				m.moveSession("", "")
+			}
+			m.mu.Lock()
+			state := m.worktrees[workspace]
+			m.mu.Unlock()
+			if len(state.items) == 0 {
+				ui.Text(c, msg(c, "mobile.session.noWorktrees", nil)).TextColor(t.TextMuted)
+				return
+			}
+			for _, worktree := range state.items {
+				worktree := worktree
+				name := worktree.Name
+				if ui.Button(c, name).Label(msg(c, "mobile.session.moveTo",
+					map[string]any{"name": name})).Justify(ui.Start).Clicked() {
+					m.moveSession(workspace, string(worktree.ID))
+				}
+			}
 		})
+		card.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	})
 }
 

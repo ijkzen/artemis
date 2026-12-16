@@ -147,61 +147,65 @@ func SlashPanelBody(c *ui.Context, sections []SlashSection, selected int, maxHei
 	t := c.Theme()
 	menuTheme := ComposerMenuTheme(t)
 	headed := len(sections) > 1
-	list := ui.Scroll(c).Key("slash-list").MaxHeight(maxHeight).Padding(SlashListInset)
-	list.Children(func() {
-		flat := 0
-		for _, section := range sections {
-			if headed && section.Title != "" {
-				ui.Row(c.Key("slash-section-"+slashKindKey(section.Kind))).Padding(Space0, Space12).
-					AlignItems(ui.Center).MinHeight(SlashSectionHeight).Children(func() {
-					ui.Text(c, strings.ToUpper(section.Title)).FontSize(13).FontWeight(600).
-						LetterSpacing(SlashSectionTracking).SingleLine().TextColor(t.TextMuted)
-				})
-			}
-			switch {
-			case section.Loading && len(section.Entries) == 0:
-				slashStatusRow(c, "loading", section.Kind, section.LoadingText)
-			case len(section.Entries) == 0:
-				slashStatusRow(c, "empty", section.Kind, section.EmptyText)
-			default:
-				for _, entry := range section.Entries {
-					entry := entry
-					chosen := flat == selected
-					row := ui.ButtonBase(c.Key("slash-row-"+slashRowKey(entry))).Padding(Space0, Space12).
-						Gap(Space12).AlignItems(ui.Center).MinHeight(SlashRowHeight).Radius(12).
-						Justify(ui.Start)
-					// The accessible name is the row's token: a screen reader
-					// and the tests target the command or skill it fills the
-					// draft with, not its description.
-					row.Label(entry.Title)
-					switch {
-					case chosen:
-						row.Background(menuTheme.Accent)
-					case row.Pressed(), row.Hovered():
-						row.Background(menuTheme.AccentHover)
-					}
-					row.Children(func() {
-						text := menuTheme.Text
-						if chosen {
-							text = menuTheme.AccentText
-						}
-						ui.Text(c, entry.Title).FontSize(13).FontWeight(500).TextColor(text).
-							SingleLine().MaxWidthPercent(SlashTitlePercent)
-						if entry.Detail != "" {
-							ui.Text(c, entry.Detail).FontSize(13).TextColor(t.TextMuted).
-								SingleLine().Grow(1)
-						}
+	// The extra Column keeps the Scroll off the panel's direct child list:
+	// MyGo's exit copy panics on a direct-child Scroll of an exiting element.
+	ui.Column(c).Children(func() {
+		list := ui.Scroll(c).Key("slash-list").MaxHeight(maxHeight).Padding(SlashListInset)
+		list.Children(func() {
+			flat := 0
+			for _, section := range sections {
+				if headed && section.Title != "" {
+					ui.Row(c.Key("slash-section-"+slashKindKey(section.Kind))).Padding(Space0, Space12).
+						AlignItems(ui.Center).MinHeight(SlashSectionHeight).Children(func() {
+						ui.Text(c, strings.ToUpper(section.Title)).FontSize(13).FontWeight(600).
+							LetterSpacing(SlashSectionTracking).SingleLine().TextColor(t.TextMuted)
 					})
-					if row.Clicked() {
-						onChoose(entry)
+				}
+				switch {
+				case section.Loading && len(section.Entries) == 0:
+					slashStatusRow(c, "loading", section.Kind, section.LoadingText)
+				case len(section.Entries) == 0:
+					slashStatusRow(c, "empty", section.Kind, section.EmptyText)
+				default:
+					for _, entry := range section.Entries {
+						entry := entry
+						chosen := flat == selected
+						row := ui.ButtonBase(c.Key("slash-row-"+slashRowKey(entry))).Padding(Space0, Space12).
+							Gap(Space12).AlignItems(ui.Center).MinHeight(SlashRowHeight).Radius(12).
+							Justify(ui.Start)
+						// The accessible name is the row's token: a screen reader
+						// and the tests target the command or skill it fills the
+						// draft with, not its description.
+						row.Label(entry.Title)
+						switch {
+						case chosen:
+							row.Background(menuTheme.Accent)
+						case row.Pressed(), row.Hovered():
+							row.Background(menuTheme.AccentHover)
+						}
+						row.Children(func() {
+							text := menuTheme.Text
+							if chosen {
+								text = menuTheme.AccentText
+							}
+							ui.Text(c, entry.Title).FontSize(13).FontWeight(500).TextColor(text).
+								SingleLine().MaxWidthPercent(SlashTitlePercent)
+							if entry.Detail != "" {
+								ui.Text(c, entry.Detail).FontSize(13).TextColor(t.TextMuted).
+									SingleLine().Grow(1)
+							}
+						})
+						if row.Clicked() {
+							onChoose(entry)
+						}
+						if chosen && reveal {
+							row.ScrollIntoView()
+						}
+						flat++
 					}
-					if chosen && reveal {
-						row.ScrollIntoView()
-					}
-					flat++
 				}
 			}
-		}
+		})
 	})
 }
 

@@ -79,37 +79,41 @@ func (m *Mobile) approvalView(c *ui.Context) bool {
 	_, _, safeBottom, _ := c.SafeArea()
 	ui.Overlay(c, func() {
 		dim := ui.Box(c.Key("approval-backdrop")).Absolute().Left(0).Top(0).Right(0).
-			Bottom(tabBarHeight + safeBottom).Background(ui.RGBA(0, 0, 0, 0.4)).Modal()
-		dim.Children(func() {
-			// The card anchors to the bottom the way the reference's dock
-			// does, full width with the page's side insets.
-			sheet := ui.Column(c.Key("approval-sheet")).Fill().Justify(ui.End)
-			sheet.Children(func() {
-				holder := ui.Row(c).FillWidth().Justify(ui.Center).
-					Padding(0, clientui.Space12, clientui.Space24, clientui.Space12)
-				holder.Children(func() {
-					scroll := ui.Scroll(c).MaxWidth(480).MaxHeight(560)
-					scroll.Children(func() {
-						clientui.ApprovalCard(c, request, options, clientui.ApprovalCardOptions{
-							Density:     clientui.DensityComfortable,
-							Selected:    &m.approvalSel,
-							Feedback:    &m.approvalFeedback,
-							CommandOpen: &m.approvalCommandOpen,
-							FileOpen:    &m.approvalFileOpen,
-							Replying:    replying,
-							Err:         errText,
-							Width:       width,
-							OnSubmit: func(index int) {
-								m.replyApproval(server, proj, request, options[index].Decision, "")
-							},
-							OnSubmitFeedback: func(note string) {
-								m.replyApproval(server, proj, request, clientcore.DecisionReject, note)
-							},
-						})
+			Bottom(tabBarHeight + safeBottom).Background(ui.RGBA(0, 0, 0, 0.4)).Modal().
+			Transition(clientui.SheetBackdropTransition())
+		// The card anchors to the bottom the way the reference's dock does,
+		// full width with the page's side insets, sliding up from the window's
+		// bottom edge as the reference's mobile sheet does.
+		panel := ui.Row(c.Key("approval-sheet")).FillWidth().Justify(ui.Center).
+			Padding(0, clientui.Space12, clientui.Space24, clientui.Space12).
+			Transition(clientui.SheetTransition())
+		// Clicks in the card stay in it; navigation and the tab bar stay
+		// reachable while the ask waits.
+		panel.Clicked()
+		panel.Children(func() {
+			ui.Column(c).Children(func() {
+				scroll := ui.Scroll(c).MaxWidth(480).MaxHeight(560)
+				scroll.Children(func() {
+					clientui.ApprovalCard(c, request, options, clientui.ApprovalCardOptions{
+						Density:     clientui.DensityComfortable,
+						Selected:    &m.approvalSel,
+						Feedback:    &m.approvalFeedback,
+						CommandOpen: &m.approvalCommandOpen,
+						FileOpen:    &m.approvalFileOpen,
+						Replying:    replying,
+						Err:         errText,
+						Width:       width,
+						OnSubmit: func(index int) {
+							m.replyApproval(server, proj, request, options[index].Decision, "")
+						},
+						OnSubmitFeedback: func(note string) {
+							m.replyApproval(server, proj, request, clientcore.DecisionReject, note)
+						},
 					})
 				})
 			})
 		})
+		panel.AttachTo(dim, ui.AnchorBottom, ui.AnchorBottom)
 	})
 	return true
 }

@@ -85,6 +85,7 @@ func TestComposerImageChipOpensTheLightbox(t *testing.T) {
 		t.Fatalf("open the lightbox: %v", err)
 	}
 	tt.Frame()
+	overlaySettle(tt)
 
 	closeBtn, ok := tt.AccessByRole(ui.RoleButton, "Close")
 	if !ok {
@@ -168,6 +169,7 @@ func TestLightboxPansTheZoomedPicture(t *testing.T) {
 		t.Fatalf("open the lightbox: %v", err)
 	}
 	tt.Frame()
+	overlaySettle(tt)
 	at, ok := tt.Access("wide.png")
 	if !ok {
 		t.Fatalf("the picture is missing: %q", tt.Texts())
@@ -227,6 +229,7 @@ func TestLightboxGalleryWalksAndWraps(t *testing.T) {
 		t.Fatalf("open the lightbox: %v", err)
 	}
 	tt.Frame()
+	overlaySettle(tt)
 	if !tt.HasText("Next image") || !tt.HasText("Previous image") {
 		t.Fatalf("the gallery arrows are missing: %q", tt.Texts())
 	}
