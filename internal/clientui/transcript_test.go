@@ -3,12 +3,56 @@ package clientui_test
 import (
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/go-faster/jx"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/protocol"
 )
+
+// TestBuildTranscriptCarriesACommandBadge proves the transcript's user row
+// carries the command the server expanded the prompt from: the stored text
+// is the expansion, so the badge reads the projection's source map.
+func TestBuildTranscriptCarriesACommandBadge(t *testing.T) {
+	t.Parallel()
+	proj := transcriptProjection()
+	proj.CommandSources = map[protocol.ID]string{"u1": "review"}
+	entries := clientui.BuildTranscript(&proj)
+	turn := entries[0].Turn
+	if turn == nil || turn.User == nil || turn.User.Command != "review" {
+		t.Fatalf("first turn = %+v, want the command badge source", entries[0])
+	}
+	// A message the server did not expand carries none.
+	if turn := entries[2].Turn; turn == nil || turn.User == nil || turn.User.Command != "" {
+		t.Fatalf("second turn = %+v, want no badge source", entries[2])
+	}
+}
+
+// The prompt bubble renders its mention tokens: the skill's title-cased
+// label shows, and a plain prompt keeps its text alone.
+func TestTranscriptPromptRendersMentionTokens(t *testing.T) {
+	t.Parallel()
+	turn := &clientui.TranscriptTurn{
+		ID: "msg_1",
+		User: &clientui.TranscriptRow{
+			ID:   "msg_1",
+			Kind: clientui.TranscriptUser,
+			Text: "$go-review fix it",
+		},
+	}
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(clientui.ThemeFor(false))
+		clientui.TranscriptTurnView(c, turn, clientui.TranscriptOptions{})
+	}, 400, 200)
+	tt.Frame()
+	if !tt.HasText("Go Review") {
+		t.Fatalf("the skill token is missing its title: %q", tt.Texts())
+	}
+	if !tt.HasText("fix it") {
+		t.Fatalf("the text around the token is missing: %q", tt.Texts())
+	}
+}
 
 // transcriptProjection builds one projection with two turns: the first
 // carries reasoning, a read, and an earlier text that must fold; the second

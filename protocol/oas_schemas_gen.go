@@ -5384,6 +5384,10 @@ type Message struct {
 	Usage OptUsage `json:"usage"`
 	// Attachments this message carries, in part order. Bytes are fetched from `/attachments/{id}`.
 	Attachments []Attachment `json:"attachments"`
+	// The command whose expansion became this prompt, for a user message the server expanded from a
+	// `/command`. The stored text is the expansion, so this is the only record of what the user typed; the
+	// transcript's command badge reads it. Absent for an ordinary prompt.
+	Source OptString `json:"source"`
 	// Unix milliseconds.
 	Created         int64 `json:"created"`
 	AdditionalProps MessageAdditional
@@ -5432,6 +5436,11 @@ func (s *Message) GetUsage() OptUsage {
 // GetAttachments returns the value of Attachments.
 func (s *Message) GetAttachments() []Attachment {
 	return s.Attachments
+}
+
+// GetSource returns the value of Source.
+func (s *Message) GetSource() OptString {
+	return s.Source
 }
 
 // GetCreated returns the value of Created.
@@ -5487,6 +5496,11 @@ func (s *Message) SetUsage(val OptUsage) {
 // SetAttachments sets the value of Attachments.
 func (s *Message) SetAttachments(val []Attachment) {
 	s.Attachments = val
+}
+
+// SetSource sets the value of Source.
+func (s *Message) SetSource(val OptString) {
+	s.Source = val
 }
 
 // SetCreated sets the value of Created.

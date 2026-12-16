@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
@@ -106,7 +107,10 @@ const mobileSlashMaxHeight float32 = 180
 type mobileComposer struct {
 	actions ComposerActions
 
-	draft       string
+	// doc is the draft the editor edits: its tokens are the mention
+	// badges, its plain text is the prompt every non-display path reads
+	// through prompt.
+	doc         *richtext.Document
 	attachments []AttachedFile
 
 	// commaSeen is the draft the ideographic-comma rewrite last saw.
@@ -172,13 +176,15 @@ func builtinAgents() []AgentOption {
 
 // newMobileComposer returns a composer.
 func newMobileComposer() *mobileComposer {
-	return &mobileComposer{}
+	return &mobileComposer{
+		doc: richtext.NewDocument(richtext.NewText("")),
+	}
 }
 
 // Reset drops the memory-only state: a session change never carries a
 // draft, attachments, or picker choices over.
 func (co *mobileComposer) Reset() {
-	co.draft = ""
+	co.doc = richtext.NewDocument(richtext.NewText(""))
 	co.attachments = nil
 	co.sending = false
 	co.model = ""
@@ -206,7 +212,29 @@ func (co *mobileComposer) canSend() bool {
 
 // draftEmpty reports whether a send has nothing to carry.
 func (co *mobileComposer) draftEmpty() bool {
-	return strings.TrimSpace(co.draft) == "" && len(co.attachments) == 0
+	return strings.TrimSpace(co.prompt()) == "" && len(co.attachments) == 0
+}
+
+// prompt is the draft's canonical text: each token's sigil back in place
+// of its badge, the words as typed — the string the server admits.
+func (co *mobileComposer) prompt() string {
+	return clientui.CanonicalPrompt(co.doc.Text())
+}
+
+// setPrompt replaces the draft with a canonical prompt: the tokens it
+// names become their badges and the caret rests at the text's end.
+func (co *mobileComposer) setPrompt(text string) {
+	co.doc.SetText(clientui.PromptDocument(text))
+	n := co.doc.Text().Len()
+	co.doc.SetSelection(n, n)
+}
+
+// setPlainText replaces the draft with plain text, as the ideographic
+// comma rewrite does: no token parsing, the caret at the end.
+func (co *mobileComposer) setPlainText(text string) {
+	co.doc.SetText(richtext.NewText(text))
+	n := co.doc.Text().Len()
+	co.doc.SetSelection(n, n)
 }
 
 // acceptAttachments lands the picked files as chips. It runs on the UI
@@ -236,10 +264,10 @@ func (co *mobileComposer) send(delivery clientcore.InboxDelivery) bool {
 	if co.draftEmpty() || !co.canSend() || co.actions.Send == nil {
 		return false
 	}
-	text := strings.TrimSpace(co.draft)
+	text := strings.TrimSpace(co.prompt())
 	files := append([]AttachedFile(nil), co.attachments...)
 	co.actions.Send(text, delivery, files)
-	co.draft = ""
+	co.doc.SetText(richtext.NewText(""))
 	co.attachments = nil
 	co.sending = true
 	co.error = ""
@@ -250,14 +278,15 @@ func (co *mobileComposer) send(delivery clientcore.InboxDelivery) bool {
 // command word and a tap outside has not dismissed this word. A draft
 // change reopens a panel a tap closed.
 func (co *mobileComposer) slashActive() bool {
-	if !strings.HasPrefix(co.draft, "/") {
+	prompt := co.prompt()
+	if !strings.HasPrefix(prompt, "/") {
 		return false
 	}
-	if co.draft != co.slashSeen {
-		co.slashSeen = co.draft
+	if prompt != co.slashSeen {
+		co.slashSeen = prompt
 		co.slashDismissed = false
 	}
-	return !co.slashDismissed && !strings.ContainsAny(strings.TrimPrefix(co.draft, "/"), " \n")
+	return !co.slashDismissed && !strings.ContainsAny(strings.TrimPrefix(prompt, "/"), " \n")
 }
 
 // slashEntries is the panel's rows, grouped as the reference's: the
@@ -267,7 +296,7 @@ func (co *mobileComposer) slashEntries() []clientui.SlashEntry {
 	if !co.slashActive() {
 		return nil
 	}
-	prefix := strings.ToLower(strings.TrimPrefix(co.draft, "/"))
+	prefix := strings.ToLower(strings.TrimPrefix(co.prompt(), "/"))
 	var all []clientui.SlashEntry
 	if co.actions.Commands != nil {
 		for _, command := range co.actions.Commands() {
@@ -308,16 +337,30 @@ func (co *mobileComposer) slashEntries() []clientui.SlashEntry {
 func (co *mobileComposer) chooseSlash(entry clientui.SlashEntry) {
 	switch entry.Kind {
 	case clientui.SlashKindAgent:
-		co.draft = ""
+		co.doc.SetText(richtext.NewText(""))
 		if co.actions.ApplyAgent != nil {
 			co.actions.ApplyAgent(entry.ID)
 		}
 	case clientui.SlashKindSkill:
-		co.draft = "$" + entry.ID + " "
+		co.insertToken(clientui.PromptSkillToken, entry.ID)
 	default:
-		co.draft = "/" + entry.ID + " "
+		co.insertToken(clientui.PromptCommandToken, entry.ID)
 	}
 	co.input.Focus()
+}
+
+// insertToken fills the draft — the trigger word the panel showed for —
+// with the token: its glyph, its tagged label, and the space its
+// arguments follow, as the reference's insertion does.
+func (co *mobileComposer) insertToken(kind clientui.PromptTokenKind, id string) {
+	// The length reads before the edit: the document's lock is not
+	// re-entrant, and the edit holds it.
+	n := co.doc.Text().Len()
+	co.doc.Edit(func(e *richtext.Edit) {
+		e.Replace(0, n, clientui.PromptTokenDoc(kind, id))
+		caret := clientui.PromptTokenRunes(kind, id)
+		e.Select(caret, caret)
+	})
 }
 
 // slashOverlay floats the command panel above the composer, as the
@@ -353,7 +396,7 @@ func (co *mobileComposer) slashOverlay(c *ui.Context, column ui.Element) {
 				},
 			}
 			clientui.SlashPanelBody(c, sections, 0, mobileSlashMaxHeight, false, co.chooseSlash)
-			if strings.TrimPrefix(co.draft, "/") == "" {
+			if strings.TrimPrefix(co.prompt(), "/") == "" {
 				clientui.SlashHintRow(c, msg(c, "composer.slash.hint", nil))
 			}
 		})
@@ -385,10 +428,10 @@ func (m *Mobile) composerView(c *ui.Context) {
 	}
 	// The reference turns an ideographic comma typed into an empty draft
 	// into the slash trigger, so an IME's 、 opens the command menu.
-	if m.composer.commaSeen == "" && strings.HasPrefix(m.composer.draft, "、") {
-		m.composer.draft = "/" + m.composer.draft[len("、"):]
+	if prompt := m.composer.prompt(); m.composer.commaSeen == "" && strings.HasPrefix(prompt, "、") {
+		m.composer.setPlainText("/" + prompt[len("、"):])
 	}
-	m.composer.commaSeen = m.composer.draft
+	m.composer.commaSeen = m.composer.prompt()
 	m.composerBadge(c)
 	m.composer.view(c)
 }
@@ -550,9 +593,18 @@ func (co *mobileComposer) view(c *ui.Context) {
 					co.actions.Attach(co.acceptAttachments)
 				}
 			}
-			ui.TextArea(c.Key("composer-input"), &co.draft).Lines(1, 5).Grow(1).
-				Label(msg(c, "composer.inputLabel", nil)).
-				Placeholder(co.placeholder(c)).
+			richtext.EditorBase(c, co.doc, richtext.EditorOptions{
+				Label:       msg(c, "composer.inputLabel", nil),
+				Placeholder: co.placeholder(c),
+				Font:        ui.Font{Size: 14, LineHeight: 1.5},
+				NoMarkdown:  true,
+				TagStyle: func(tag string, s *ui.Span) {
+					if kind, _, ok := clientui.PromptTokenOfTag(tag); ok {
+						s.Color = clientui.PromptTokenColor(kind, c.Theme())
+						s.Weight = clientui.PromptTokenWeight
+					}
+				},
+			}).Grow(1).MinHeight(40).MaxHeight(120).
 				Bind(&co.input)
 			if co.running && co.draftEmpty() {
 				stop := ui.Button(c.Key("primary-stop"), "").Label(msg(c, "composer.stop", nil)).

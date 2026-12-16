@@ -1436,8 +1436,8 @@ func TestShellSlashMenuListsServerCommands(t *testing.T) {
 		t.Fatalf("the command is not clickable: %v", err)
 	}
 	tt.Frame()
-	if h.d.composer.draft != "/review " {
-		t.Fatalf("draft = %q, want the command filled in", h.d.composer.draft)
+	if h.d.composer.prompt() != "/review " {
+		t.Fatalf("draft = %q, want the command filled in", h.d.composer.prompt())
 	}
 }
 

@@ -77,6 +77,24 @@ func (d *Desktop) clipboardFiles() []string {
 	return files
 }
 
+// clipboardText reads the clipboard's plain text, empty when it holds
+// none. It is the paste seam's text: the rich editor's paste command
+// carries none of its own.
+func (d *Desktop) clipboardText() string {
+	if !d.clipboardReady {
+		return ""
+	}
+	data, err := mygo.Clipboard.Read(transfer.Text)
+	if err != nil {
+		return ""
+	}
+	text, err := data.Read(transfer.Text)
+	if err != nil {
+		return ""
+	}
+	return string(text)
+}
+
 // clipboardImage reads the clipboard's image bytes, nil when it holds none.
 func (d *Desktop) clipboardImage() []byte {
 	if d.cfg.ClipboardImage != nil {

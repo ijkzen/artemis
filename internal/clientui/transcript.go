@@ -58,6 +58,11 @@ type TranscriptRow struct {
 	DurationMS int64
 	// Attachments are the files a user message carried, in part order.
 	Attachments []TranscriptAttachment
+	// Command names the command the server expanded a user prompt from,
+	// empty for every other message. The stored text is the expansion, so
+	// this is the transcript's only record of the `/cmd` the user typed,
+	// and the prompt row's badge reads it.
+	Command string
 	// Card is the tool call's data when Kind is TranscriptTool.
 	Card *ToolCard
 }
@@ -237,6 +242,7 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 				Text:        message.Text,
 				Created:     message.Created,
 				Attachments: transcriptAttachments(message.Attachments),
+				Command:     proj.CommandSources[message.ID],
 			}
 			current.UserPreview = transcriptPreview(message.Text)
 			continue

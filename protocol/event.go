@@ -274,6 +274,10 @@ type MessageCreatedData struct {
 	Role        MessageRole             `json:"role"`
 	Text        string                  `json:"text"`
 	Attachments []MessageAttachmentData `json:"attachments,omitempty"`
+	// Source is the command whose expansion became the prompt, empty for
+	// an ordinary one: the transcript's authority for the message's
+	// command badge.
+	Source string `json:"source,omitempty"`
 }
 
 // MessageStartedData is the payload of message.started.

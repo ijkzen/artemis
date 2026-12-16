@@ -117,7 +117,7 @@ func TestMobileDraftRestoresAfterBack(t *testing.T) {
 		t.Fatalf("reopen the draft: %v", err)
 	}
 	h.tt.Frame()
-	if got := h.m.composer.draft; got != "keep this draft" {
+	if got := h.m.composer.prompt(); got != "keep this draft" {
 		t.Errorf("reopened draft = %q, want the earlier text", got)
 	}
 	if _, active := h.m.draftActive(); !active {
@@ -152,7 +152,7 @@ func TestMobileDraftSurvivesAFailedCreate(t *testing.T) {
 		return h.m.composer.error != ""
 	}, "the create failure")
 	h.m.viewMu.Lock()
-	draft := h.m.composer.draft
+	draft := h.m.composer.prompt()
 	h.m.viewMu.Unlock()
 	if draft != "keep this draft" {
 		t.Errorf("the failed send lost the draft: %q", draft)

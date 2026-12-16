@@ -52,9 +52,10 @@ func projectMessageCreated(ctx context.Context, tx *sql.Tx, e *Event) error {
 	}
 	created := data.(*protocol.MessageCreatedData)
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO messages (id, session_id, role, text, status, step, created_ms, updated_ms)
-		VALUES (?, ?, ?, ?, 'complete', 0, ?, ?)`,
-		created.MessageID, e.SessionID, created.Role, created.Text, e.CreatedMs, e.CreatedMs)
+		INSERT INTO messages (id, session_id, role, text, status, step, created_ms, updated_ms, source)
+		VALUES (?, ?, ?, ?, 'complete', 0, ?, ?, ?)`,
+		created.MessageID, e.SessionID, created.Role, created.Text, e.CreatedMs, e.CreatedMs,
+		created.Source)
 	if err != nil {
 		return fmt.Errorf("insert message: %w", err)
 	}

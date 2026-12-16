@@ -10710,6 +10710,12 @@ func (s *Message) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Source.Set {
+			e.FieldStart("source")
+			s.Source.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("created")
 		e.Int64(s.Created)
 	}
@@ -10722,17 +10728,18 @@ func (s *Message) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfMessage = [10]string{
-	0: "id",
-	1: "role",
-	2: "text",
-	3: "reasoning",
-	4: "toolCalls",
-	5: "status",
-	6: "step",
-	7: "usage",
-	8: "attachments",
-	9: "created",
+var jsonFieldsNameOfMessage = [11]string{
+	0:  "id",
+	1:  "role",
+	2:  "text",
+	3:  "reasoning",
+	4:  "toolCalls",
+	5:  "status",
+	6:  "step",
+	7:  "usage",
+	8:  "attachments",
+	9:  "source",
+	10: "created",
 }
 
 // Decode decodes Message from json.
@@ -10858,8 +10865,18 @@ func (s *Message) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"attachments\"")
 			}
+		case "source":
+			if err := func() error {
+				s.Source.Reset()
+				if err := s.Source.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"source\"")
+			}
 		case "created":
-			requiredBitSet[1] |= 1 << 1
+			requiredBitSet[1] |= 1 << 2
 			if err := func() error {
 				v, err := d.Int64()
 				s.Created = int64(v)
@@ -10892,7 +10909,7 @@ func (s *Message) Decode(d *jx.Decoder) error {
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
 		0b00100111,
-		0b00000010,
+		0b00000100,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

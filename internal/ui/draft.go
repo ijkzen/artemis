@@ -158,7 +158,7 @@ func (d *Desktop) stashDraft() {
 		draft = &draftConversation{}
 		d.drafts[d.draftWorkspace] = draft
 	}
-	draft.text = d.composer.draft
+	draft.text = d.composer.prompt()
 	draft.attachments = cloneAttachments(d.composer.attachments)
 	draft.model = d.composer.model
 	// The stash is the durable write too: leaving the draft's scope is
@@ -417,7 +417,7 @@ func (d *Desktop) restoreDraft(workspace, text string, files []AttachedFile, mod
 	if d.draftWorkspace != workspace || !restoreComposer {
 		return
 	}
-	d.composer.draft = text
+	d.composer.setPrompt(text)
 	d.composer.attachments = cloneAttachments(files)
 	d.composer.model = model
 	d.composer.sending = false

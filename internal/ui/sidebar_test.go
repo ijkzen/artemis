@@ -385,8 +385,8 @@ func TestShellDraftSurvivesAFailedCreate(t *testing.T) {
 	awaitPanel(t, h, func(_ *ui.Tester) bool {
 		return !h.d.sessionCreating && h.d.sidebarError != ""
 	}, "the create failure")
-	if h.d.composer.draft != "keep this draft" {
-		t.Errorf("the failed send lost the draft: %q", h.d.composer.draft)
+	if h.d.composer.prompt() != "keep this draft" {
+		t.Errorf("the failed send lost the draft: %q", h.d.composer.prompt())
 	}
 	if h.d.draftWorkspace != wireWorkspace {
 		t.Errorf("the draft view closed on failure: %q", h.d.draftWorkspace)

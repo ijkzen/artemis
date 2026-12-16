@@ -694,7 +694,7 @@ func TestComposerLoadsSlashCommands(t *testing.T) {
 		t.Fatalf("the skill row is not clickable: %v", err)
 	}
 	h.tt.Frame()
-	if got := h.m.composer.draft; got != "$go-review " {
+	if got := h.m.composer.prompt(); got != "$go-review " {
 		t.Fatalf("draft = %q, want the skill token filled in", got)
 	}
 }

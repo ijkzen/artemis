@@ -51,6 +51,9 @@ type Message struct {
 	Attachments []Attachment
 	CreatedMs   int64
 	UpdatedMs   int64
+	// Source is the command whose expansion became the prompt, empty for
+	// an ordinary one.
+	Source string
 }
 
 // InboxItem is one admitted prompt, projected from the log. ID and MessageID
@@ -241,6 +244,7 @@ func (s *Store) AdmitPrompt(ctx context.Context, sessionID string, prompt Prompt
 			Role:        protocol.MessageRoleUser,
 			Text:        prompt.Text,
 			Attachments: attachmentData(attachments),
+			Source:      prompt.Source.ID,
 		})
 		if err != nil {
 			return fmt.Errorf("state: encode message.created: %w", err)
@@ -581,7 +585,7 @@ const messageSelect = `
 	       input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens,
 	       usage_reported, total_tokens, non_cached_input_tokens, cost_usd, usage_source,
 	       provider_id, model_id, variant,
-	       reasoning_json, created_ms, updated_ms
+	       reasoning_json, created_ms, updated_ms, source
 	FROM messages`
 
 const inboxSelect = `
@@ -617,7 +621,7 @@ func scanMessage(row scanner) (*Message, error) {
 		&usage.CacheReadTokens, &usage.CacheWriteTokens, &usageReported,
 		&usage.TotalTokens, &usage.NonCachedInputTokens, &cost, &usage.Source,
 		&usage.ProviderID, &usage.ModelID, &usage.Variant,
-		&reasoning, &m.CreatedMs, &m.UpdatedMs)
+		&reasoning, &m.CreatedMs, &m.UpdatedMs, &m.Source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: message", ErrNotFound)
 	}

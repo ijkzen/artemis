@@ -54,7 +54,7 @@ func (m *Mobile) openDraft(workspace string) {
 		m.drafts[workspace] = draft
 	}
 	m.composer.Reset()
-	m.composer.draft = draft.text
+	m.composer.setPrompt(draft.text)
 	m.composer.attachments = cloneAttachments(draft.attachments)
 	m.composer.model = draft.model
 	m.composer.focus()
@@ -78,7 +78,7 @@ func (m *Mobile) stashDraft(workspace string) {
 		draft = &mobileDraft{}
 		m.drafts[workspace] = draft
 	}
-	draft.text = m.composer.draft
+	draft.text = m.composer.prompt()
 	draft.attachments = cloneAttachments(m.composer.attachments)
 	draft.model = m.composer.model
 }
@@ -93,7 +93,7 @@ func (m *Mobile) restoreDraft(workspace string) {
 		draft = &mobileDraft{}
 		m.drafts[workspace] = draft
 	}
-	m.composer.draft = draft.text
+	m.composer.setPrompt(draft.text)
 	m.composer.attachments = cloneAttachments(draft.attachments)
 	m.composer.model = draft.model
 	m.composer.sending = false
@@ -243,7 +243,7 @@ func (m *Mobile) restoreFailedDraft(workspace, text string, files []AttachedFile
 	if top, active := m.draftActive(); !active || string(top.workspace) != workspace {
 		return
 	}
-	m.composer.draft = text
+	m.composer.setPrompt(text)
 	m.composer.attachments = cloneAttachments(files)
 	m.composer.model = model
 	m.composer.sending = false

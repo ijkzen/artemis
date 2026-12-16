@@ -156,8 +156,7 @@ func transcriptPromptRow(c *ui.Context, row *TranscriptRow, o TranscriptOptions)
 				}
 				collapsible := transcriptPromptCollapses(c, row.Text, width, scale)
 				text := func() ui.Element {
-					return ui.Text(c, row.Text).FontSize(14 * scale).LineHeight(1.5).
-						TextColor(t.Text).Selectable()
+					return promptBubbleText(c, row, scale)
 				}
 				if !collapsible {
 					text()
@@ -196,6 +195,28 @@ func transcriptPromptRow(c *ui.Context, row *TranscriptRow, o TranscriptOptions)
 			transcriptCopyAction(c, "copy:"+row.ID, msg(c, "transcript.copy", nil), row.Text, o)
 		})
 	})
+}
+
+// promptBubbleText builds the prompt's body: a prompt with mention tokens
+// renders as one RichText whose tokens carry the reference's badge look,
+// and a plain prompt keeps the single text it always was.
+func promptBubbleText(c *ui.Context, row *TranscriptRow, scale float32) ui.Element {
+	t := c.Theme()
+	spans, glyphs := PromptBubbleSpans(t, row.Text, row.Command)
+	if len(glyphs) == 0 {
+		return ui.Text(c, row.Text).FontSize(14 * scale).LineHeight(1.5).
+			TextColor(t.Text).Selectable()
+	}
+	el := ui.RichText(c, spans...).FontSize(14 * scale).LineHeight(1.5).
+		TextColor(t.Text).Selectable()
+	el.DrawObjects(func(p *ui.Painter, at int, r ui.Rect) {
+		glyph, ok := glyphs[at]
+		if !ok {
+			return
+		}
+		PaintPromptGlyph(p, r.X+glyph.GlyphX, r.Y, glyph.Kind, glyph.Color)
+	})
+	return el
 }
 
 // transcriptPromptCollapses measures the wrapped text at its actual width,

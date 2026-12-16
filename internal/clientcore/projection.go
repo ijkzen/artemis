@@ -31,6 +31,14 @@ type SessionProjection struct {
 	Revert *protocol.Revert
 	// Skill is the newest activated skill ID.
 	Skill string
+	// CommandSources names the command each user message was admitted
+	// from, keyed by the message ID. The server expands a `/command`
+	// prompt before admitting it, so the stored text carries no `/cmd`
+	// token; the durable inbox.enqueued event that carried the source is
+	// the transcript's authority for the message's command badge. The
+	// map outlives the inbox items, which leave the projection once
+	// consumed.
+	CommandSources map[protocol.ID]string
 	// Stale reports that a durable event this build cannot interpret
 	// arrived. The projection's content is no longer trustworthy; the UI
 	// must say so instead of rendering it.

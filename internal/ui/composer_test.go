@@ -90,6 +90,38 @@ func (h *composerHarness) tester(t *testing.T) *ui.Tester {
 	return ui.NewTester(func(c *ui.Context) { h.c.view(c, 16) }, 760, 440)
 }
 
+// A Backspace beside a mention token deletes the token and the space it
+// inserted in one stroke, as the reference's tokens delete; the badge and
+// its colored label are one unit.
+func TestComposerBackspaceDeletesTheWholeToken(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	h.c.setPrompt("$go-review fix it")
+	// The caret rests right after the token's trailing space: the token is
+	// the glyph, its label `go-review`, and that space — 11 runes of
+	// "$go-review ".
+	h.c.doc.SetSelection(11, 11)
+	tt.Frame()
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if got := h.c.prompt(); got != "fix it" {
+		t.Fatalf("draft = %q, want the token and its space gone", got)
+	}
+	// A caret inside the args deletes one character, as ever.
+	h.c.setPrompt("$go-review fix it")
+	n := h.c.doc.Text().Len()
+	h.c.doc.SetSelection(n, n)
+	tt.Frame()
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if got := h.c.prompt(); got != "$go-review fix i" {
+		t.Fatalf("draft = %q, want one character of the args gone", got)
+	}
+}
+
 // Enter on an idle session queues the prompt; Send and Enter agree.
 func TestComposerSendsOnIdle(t *testing.T) {
 	h := newComposerHarness()
@@ -109,14 +141,14 @@ func TestComposerSendsOnIdle(t *testing.T) {
 		t.Errorf("delivery = %q, want queue while idle", h.sent[0].delivery)
 	}
 	// The draft leaves with the send.
-	if h.c.draft != "" {
-		t.Errorf("draft survived the send: %q", h.c.draft)
+	if h.c.prompt() != "" {
+		t.Errorf("draft survived the send: %q", h.c.prompt())
 	}
 }
 
 func TestComposerImmediateCompletionDoesNotLatchSending(t *testing.T) {
 	h := newComposerHarness()
-	h.c.draft = "ship the fix"
+	h.c.setPrompt("ship the fix")
 	h.c.actions.Send = func(string, clientcore.InboxDelivery, []AttachedFile) {
 		h.c.sending = false
 	}
@@ -278,8 +310,8 @@ func TestComposerSlashCommands(t *testing.T) {
 		t.Fatalf("the command is not clickable: %v", err)
 	}
 	tt.Frame()
-	if h.c.draft != "/review " {
-		t.Fatalf("draft = %q, want the command filled in", h.c.draft)
+	if h.c.prompt() != "/review " {
+		t.Fatalf("draft = %q, want the command filled in", h.c.prompt())
 	}
 	// The send goes out as the command text the server expands.
 	tt.Key(0, ui.KeyEnter)
@@ -455,7 +487,7 @@ func TestComposerNoTargetKeepsDraft(t *testing.T) {
 	if len(h.sent) != 0 {
 		t.Fatalf("a target-less send posted %+v", h.sent)
 	}
-	if got := h.c.draft; got != "a prompt for the next session" {
+	if got := h.c.prompt(); got != "a prompt for the next session" {
 		t.Fatalf("draft = %q, want it kept for the next session", got)
 	}
 	if send, ok := tt.AccessByRole(ui.RoleButton, "Send"); !ok || !send.Disabled {
@@ -477,8 +509,8 @@ func TestComposerResetDropsItsOwnState(t *testing.T) {
 	// The workspace changes; the composer resets.
 	h.c.Reset()
 	tt.Frame()
-	if h.c.draft != "" || len(h.c.attachments) != 0 {
-		t.Fatalf("reset left %q and %v", h.c.draft, h.c.attachments)
+	if h.c.prompt() != "" || len(h.c.attachments) != 0 {
+		t.Fatalf("reset left %q and %v", h.c.prompt(), h.c.attachments)
 	}
 }
 
@@ -524,7 +556,7 @@ func TestComposerEscapeClosesTheSlashMenu(t *testing.T) {
 	if tt.HasText("/review") {
 		t.Errorf("Esc did not close the slash panel: %q", tt.Texts())
 	}
-	if got := h.c.draft; got != "/" {
+	if got := h.c.prompt(); got != "/" {
 		t.Fatalf("draft = %q, want the command word kept", got)
 	}
 	// A draft change reopens the panel on the new word.
@@ -636,28 +668,28 @@ func TestComposerHistoryRecall(t *testing.T) {
 
 	tt.Key(0, ui.KeyUp)
 	tt.Frame()
-	if got := h.c.draft; got != "second prompt" {
+	if got := h.c.prompt(); got != "second prompt" {
 		t.Fatalf("draft = %q, want the newest prompt recalled", got)
 	}
 	tt.Key(0, ui.KeyUp)
 	tt.Frame()
-	if got := h.c.draft; got != "first prompt" {
+	if got := h.c.prompt(); got != "first prompt" {
 		t.Fatalf("draft = %q, want the older prompt", got)
 	}
 	// The oldest stays; the caret does not jump either.
 	tt.Key(0, ui.KeyUp)
 	tt.Frame()
-	if got := h.c.draft; got != "first prompt" {
+	if got := h.c.prompt(); got != "first prompt" {
 		t.Fatalf("draft = %q, want the walk held at the oldest", got)
 	}
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
-	if got := h.c.draft; got != "second prompt" {
+	if got := h.c.prompt(); got != "second prompt" {
 		t.Fatalf("draft = %q, want the walk back to the newest", got)
 	}
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
-	if got := h.c.draft; got != "" {
+	if got := h.c.prompt(); got != "" {
 		t.Fatalf("draft = %q, want the walk to end with the empty draft", got)
 	}
 
@@ -666,7 +698,7 @@ func TestComposerHistoryRecall(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyUp)
 	tt.Frame()
-	if got := h.c.draft; !strings.HasPrefix(got, "typed over the recall") {
+	if got := h.c.prompt(); !strings.HasPrefix(got, "typed over the recall") {
 		t.Fatalf("draft = %q, want the edit kept and no recall", got)
 	}
 	if h.c.histIndex != -1 {
@@ -690,12 +722,12 @@ func TestComposerHistoryRecallRestsTheCaretAtTheEnd(t *testing.T) {
 	// The first recall pulls the newest prompt in, and the caret follows.
 	tt.Key(0, ui.KeyUp)
 	tt.Frame()
-	if got := h.c.draft; got != "second prompt with more words" {
+	if got := h.c.prompt(); got != "second prompt with more words" {
 		t.Fatalf("draft = %q, want the newest prompt recalled", got)
 	}
 	tt.Type("x")
 	tt.Frame()
-	if got := h.c.draft; got != "second prompt with more wordsx" {
+	if got := h.c.prompt(); got != "second prompt with more wordsx" {
 		t.Fatalf("draft = %q, want the recalled prompt extended at its end", got)
 	}
 
@@ -707,22 +739,22 @@ func TestComposerHistoryRecallRestsTheCaretAtTheEnd(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyUp)
 	tt.Frame()
-	if got := h.c.draft; got != "second prompt with more words" {
+	if got := h.c.prompt(); got != "second prompt with more words" {
 		t.Fatalf("draft = %q, want the newest prompt recalled again", got)
 	}
 	tt.Key(0, ui.KeyUp)
 	tt.Frame()
-	if got := h.c.draft; got != "first prompt" {
+	if got := h.c.prompt(); got != "first prompt" {
 		t.Fatalf("draft = %q, want the oldest prompt", got)
 	}
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
-	if got := h.c.draft; got != "second prompt with more words" {
+	if got := h.c.prompt(); got != "second prompt with more words" {
 		t.Fatalf("draft = %q, want the walk back to the newest", got)
 	}
 	tt.Type("x")
 	tt.Frame()
-	if got := h.c.draft; got != "second prompt with more wordsx" {
+	if got := h.c.prompt(); got != "second prompt with more wordsx" {
 		t.Fatalf("draft = %q, want the recalled prompt extended at its end", got)
 	}
 }
@@ -745,12 +777,12 @@ func TestComposerSlashChoiceRestsTheCaretAtTheEnd(t *testing.T) {
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if got := h.c.draft; got != "/test " {
+	if got := h.c.prompt(); got != "/test " {
 		t.Fatalf("draft = %q, want the highlighted command chosen", got)
 	}
 	tt.Type("x")
 	tt.Frame()
-	if got := h.c.draft; got != "/test x" {
+	if got := h.c.prompt(); got != "/test x" {
 		t.Fatalf("draft = %q, want the choice extended after the command word", got)
 	}
 }
@@ -803,7 +835,7 @@ func TestComposerIdeographicCommaOpensTheSlashMenu(t *testing.T) {
 	if !tt.HasText("/review") {
 		t.Fatalf("the comma did not open the slash panel: %q", tt.Texts())
 	}
-	if got := h.c.draft; got != "/" {
+	if got := h.c.prompt(); got != "/" {
 		t.Fatalf("draft = %q, want the comma rewritten to the trigger", got)
 	}
 
@@ -819,7 +851,7 @@ func TestComposerIdeographicCommaOpensTheSlashMenu(t *testing.T) {
 	if tt.HasText("/review") {
 		t.Errorf("a mid-draft comma opened the slash panel")
 	}
-	if got := h.c.draft; got != "hi、you" {
+	if got := h.c.prompt(); got != "hi、you" {
 		t.Fatalf("draft = %q, want the comma kept as text", got)
 	}
 }
@@ -886,7 +918,7 @@ func TestComposerDraftCarriesAcrossSessionsInAWorkspace(t *testing.T) {
 
 	h.d.selectSession(second)
 	tt.Frame()
-	if got := h.d.composer.draft; got != "carried text" {
+	if got := h.d.composer.prompt(); got != "carried text" {
 		t.Fatalf("draft = %q, want it carried across the workspace's sessions", got)
 	}
 
@@ -894,7 +926,7 @@ func TestComposerDraftCarriesAcrossSessionsInAWorkspace(t *testing.T) {
 	h.d.startDraft(wireWorkspace)
 	tt.Frame()
 	// The draft page reopens the workspace's own draft: the same text.
-	if got := h.d.composer.draft; got != "carried text" {
+	if got := h.d.composer.prompt(); got != "carried text" {
 		t.Fatalf("draft page draft = %q, want the workspace's draft", got)
 	}
 }
@@ -912,7 +944,7 @@ func TestComposerDraftRestoresFromTheStore(t *testing.T) {
 
 	h.d.startDraft(wireWorkspace)
 	h.tt.Frame()
-	if got := h.d.composer.draft; got != "restored draft" {
+	if got := h.d.composer.prompt(); got != "restored draft" {
 		t.Fatalf("draft = %q, want the store's draft restored", got)
 	}
 	if got := h.d.composer.model; got != "anthropic/claude-test#high" {
@@ -921,7 +953,7 @@ func TestComposerDraftRestoresFromTheStore(t *testing.T) {
 	// The recall reads the store's history for the workspace.
 	h.d.composerStore.history[wireWorkspace] = []string{"recorded prompt"}
 	h.d.composer.model = ""
-	h.d.composer.draft = ""
+	h.d.composer.setPrompt("")
 	h.tt.Frame()
 	if got := h.d.composerHistory(); len(got) != 1 || got[0] != "recorded prompt" {
 		t.Fatalf("history = %v, want the store's recorded prompt", got)
@@ -947,7 +979,7 @@ func TestComposerSlashKeyboardSelection(t *testing.T) {
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if got := h.c.draft; got != "/test " {
+	if got := h.c.prompt(); got != "/test " {
 		t.Fatalf("draft = %q, want the highlighted command chosen", got)
 	}
 	// A fresh panel preselects again, and Up clamps at the top.
@@ -957,7 +989,7 @@ func TestComposerSlashKeyboardSelection(t *testing.T) {
 	tt.Key(0, ui.KeyUp)
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if got := h.c.draft; got != "/review " {
+	if got := h.c.prompt(); got != "/review " {
 		t.Fatalf("draft = %q, want the clamped first row chosen", got)
 	}
 	// Tab takes the highlighted row too.
@@ -967,7 +999,7 @@ func TestComposerSlashKeyboardSelection(t *testing.T) {
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyTab)
 	tt.Frame()
-	if got := h.c.draft; got != "/test " {
+	if got := h.c.prompt(); got != "/test " {
 		t.Fatalf("draft = %q, want Tab choosing the highlighted row", got)
 	}
 }
@@ -990,7 +1022,7 @@ func TestComposerSlashScoresTheFilter(t *testing.T) {
 	tt.Frame()
 	// "t" prefixes "test"'s ID but only sits inside the planner's title,
 	// so the test command is the preselected best match.
-	if got := h.c.draft; got != "/test " {
+	if got := h.c.prompt(); got != "/test " {
 		t.Fatalf("draft = %q, want the ID prefix match chosen", got)
 	}
 }
@@ -1017,7 +1049,7 @@ func TestComposerSlashChoosesAgents(t *testing.T) {
 	if len(h.agentSet) != 1 || h.agentSet[0] != "plan" {
 		t.Fatalf("agent applied = %v, want plan", h.agentSet)
 	}
-	if got := h.c.draft; got != "" {
+	if got := h.c.prompt(); got != "" {
 		t.Fatalf("draft = %q, want the typed word cleared", got)
 	}
 }
@@ -1060,7 +1092,7 @@ func TestComposerSlashLoadingState(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
-	if got := h.c.draft; got != "/" {
+	if got := h.c.prompt(); got != "/" {
 		t.Fatalf("draft = %q, want the caret held while the panel shows", got)
 	}
 }
@@ -1086,7 +1118,7 @@ func TestComposerSlashSkillsSection(t *testing.T) {
 		t.Fatalf("the skill row is not clickable: %v", err)
 	}
 	tt.Frame()
-	if got := h.c.draft; got != "$go-review " {
+	if got := h.c.prompt(); got != "$go-review " {
 		t.Fatalf("draft = %q, want the skill token filled in", got)
 	}
 }
@@ -1373,4 +1405,46 @@ func TestComposerToolbarShortcuts(t *testing.T) {
 	if body := h.fake.lastPost("/" + wireSession); !strings.Contains(body, `"model":"openai/gpt-test#low"`) {
 		t.Fatalf("Cmd+T applied %q", body)
 	}
+}
+
+// The composer's token paints its badge: the label's ink is the skill
+// token color and the glyph's ink stands left of it, so the display reads
+// the reference's colored mention and not plain text.
+func TestComposerTokenPaintsTheBadge(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	h.c.setPrompt("$go-review fix it")
+	tt.Frame()
+	editor, ok := tt.Access("Message the agent…")
+	if !ok {
+		t.Fatalf("the editor is missing: %q", tt.Texts())
+	}
+	box := editor.Bounds
+	skill := clientui.SkillTokenColor(false)
+	img := tt.Image()
+	ink, words := false, false
+	for y := int(box.Y); y < int(box.Y+box.H); y++ {
+		for x := int(box.X); x < int(box.X+box.W); x++ {
+			c := img.RGBAAt(x, y)
+			if near(c.R, skill.R, 30) && near(c.G, skill.G, 30) && near(c.B, skill.B, 30) {
+				ink = true
+			}
+			// The plain text ink: the near-black of the theme's text.
+			if c.R < 80 && c.G < 80 && c.B < 80 {
+				words = true
+			}
+		}
+	}
+	if !ink {
+		t.Fatal("no skill-colored ink in the editor: the badge did not paint")
+	}
+	if !words {
+		t.Fatal("no plain text ink in the editor")
+	}
+}
+
+// near reports whether two color channels are within slack.
+func near(a, b, slack uint8) bool {
+	d := int(a) - int(b)
+	return d >= -int(slack) && d <= int(slack)
 }

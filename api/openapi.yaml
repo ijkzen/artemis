@@ -3805,6 +3805,14 @@ components:
           description: Attachments this message carries, in part order. Bytes are fetched from `/attachments/{id}`.
           items:
             $ref: "#/components/schemas/Attachment"
+        source:
+          type: string
+          description: |
+            The command whose expansion became this prompt, for a user
+            message the server expanded from a `/command`. The stored text
+            is the expansion, so this is the only record of what the user
+            typed; the transcript's command badge reads it. Absent for an
+            ordinary prompt.
         created:
           type: integer
           format: int64

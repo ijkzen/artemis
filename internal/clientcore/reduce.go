@@ -514,6 +514,14 @@ func projectionFromSync(sync *protocol.SessionSync, limits Limits) SessionProjec
 		Compactions:       append([]protocol.Compaction(nil), sync.Compactions...),
 		AlwaysUnavailable: map[protocol.ID]struct{}{},
 	}
+	for _, message := range out.Messages {
+		if source := message.Source.Or(""); source != "" {
+			if out.CommandSources == nil {
+				out.CommandSources = map[protocol.ID]string{}
+			}
+			out.CommandSources[message.ID] = source
+		}
+	}
 	if execution, ok := sync.Execution.Get(); ok {
 		value := execution
 		out.Execution = &value

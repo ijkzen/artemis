@@ -1080,6 +1080,7 @@ func (d *Desktop) composerActions() ComposerActions {
 		CommandsLoading: d.commandsLoading,
 		SkillsLoading:   d.skillsLoading,
 		Paste:           d.pasteInto,
+		PasteText:       d.clipboardText,
 		OpenAttachment:  d.openComposerAttachment,
 		ContextUsage:    d.contextUsage,
 		ProviderTitle:   d.providerTitle,
@@ -1718,7 +1719,7 @@ func (d *Desktop) applyModel(reference string) {
 	if d.draftWorkspace != "" {
 		if draft := d.currentDraft(); draft != nil {
 			draft.model = reference
-			d.applyComposerDraftEntry(d.draftWorkspace, d.composer.draft, reference, draft.agent)
+			d.applyComposerDraftEntry(d.draftWorkspace, d.composer.prompt(), reference, draft.agent)
 		}
 		return
 	}
@@ -1744,7 +1745,7 @@ func (d *Desktop) applyAgent(agent string) {
 	if d.draftWorkspace != "" {
 		if draft := d.currentDraft(); draft != nil {
 			draft.agent = agent
-			d.applyComposerDraftEntry(d.draftWorkspace, d.composer.draft, draft.model, agent)
+			d.applyComposerDraftEntry(d.draftWorkspace, d.composer.prompt(), draft.model, agent)
 		}
 		return
 	}

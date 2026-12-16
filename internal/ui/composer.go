@@ -1,12 +1,13 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
@@ -121,6 +122,10 @@ type ComposerActions struct {
 	// become attachments, long text becomes a Pasted text one, and short
 	// text inserts. It returns whether the paste was consumed.
 	Paste func(text string) bool
+	// PasteText reads the clipboard's plain text for the paste seam: the
+	// rich editor's paste command carries no text of its own. Nil leaves
+	// the seam empty.
+	PasteText func() string
 	// OpenAttachment opens one attachment's viewer: a picture in the
 	// fullscreen lightbox, a text-like file in the side pane's attachment
 	// preview. Nil leaves the chips still.
@@ -171,7 +176,10 @@ const composerAttachmentLimit = 10
 type composer struct {
 	actions ComposerActions
 
-	draft       string
+	// doc is the draft the editor edits: its tokens are the mention
+	// badges, its plain text is the prompt every non-display path reads
+	// through prompt.
+	doc         *richtext.Document
 	attachments []AttachedFile
 
 	// notice is a one-shot toast the next build shows, as the attachment
@@ -217,11 +225,6 @@ type composer struct {
 	// or restoring a draft readies the keyboard without stealing focus on
 	// every rebuild.
 	focusPending bool
-	// caretEndPending asks the next view build to rest the caret at the
-	// draft's end: a recalled prompt or a chosen command completes ready
-	// to be extended, where the app-set text would leave the caret where
-	// the old draft held it.
-	caretEndPending bool
 
 	// slashDismissed keeps the command panel closed after Esc, until the
 	// draft changes: the dismissal sticks to the trigger word it was made
@@ -271,14 +274,17 @@ func builtinAgents() []AgentOption {
 
 // newComposer returns a composer.
 func newComposer() *composer {
-	return &composer{histIndex: -1}
+	return &composer{
+		histIndex: -1,
+		doc:       richtext.NewDocument(richtext.NewText("")),
+	}
 }
 
 // Reset drops the state a workspace change does not carry over: the
 // attachments, the pickers, and the recall walk. The draft text and model
 // pick travel with the workspace instead.
 func (co *composer) Reset() {
-	co.draft = ""
+	co.doc = richtext.NewDocument(richtext.NewText(""))
 	co.attachments = nil
 	co.sending = false
 	co.model = ""
@@ -289,7 +295,6 @@ func (co *composer) Reset() {
 	co.compactModel = false
 	co.compactAgent = false
 	co.focusPending = false
-	co.caretEndPending = false
 	co.history = false
 	co.slashDismissed = false
 	co.slashSeen = ""
@@ -297,6 +302,62 @@ func (co *composer) Reset() {
 	co.histSeen = ""
 	co.commaSeen = ""
 	co.notice = ""
+}
+
+// prompt is the draft's canonical text: each token's sigil back in place
+// of its badge, the words as typed — the string the server admits, the
+// store saves, and the recall walk compares.
+func (co *composer) prompt() string {
+	return clientui.CanonicalPrompt(co.doc.Text())
+}
+
+// setPrompt replaces the draft with a canonical prompt, as a recall, a
+// queue edit, a restore and a send's failure path do: the tokens it names
+// become their badges and the caret rests at the text's end, ready to be
+// extended.
+func (co *composer) setPrompt(text string) {
+	co.doc.SetText(clientui.PromptDocument(text))
+	n := co.doc.Text().Len()
+	co.doc.SetSelection(n, n)
+}
+
+// setPlainText replaces the draft with plain text, as the ideographic
+// comma rewrite does: no token parsing, the caret at the end.
+func (co *composer) setPlainText(text string) {
+	co.doc.SetText(richtext.NewText(text))
+	n := co.doc.Text().Len()
+	co.doc.SetSelection(n, n)
+}
+
+// DraftDocument is the draft's serialized structure for the store's exact
+// restore: the tokens it carries, not just the canonical text names. An
+// empty draft serializes to nothing worth storing.
+func (co *composer) DraftDocument() json.RawMessage {
+	text := co.doc.Text()
+	if text.Len() == 0 {
+		return nil
+	}
+	data, err := text.MarshalJSON()
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+// RestoreDraft puts a saved draft back: its document when it carries one —
+// the exact structure it left with, its draw closures re-bound — its
+// canonical text parsed otherwise, and the caret at the end either way.
+func (co *composer) RestoreDraft(text string, document json.RawMessage) {
+	if len(document) > 0 {
+		var restored richtext.Text
+		if err := json.Unmarshal(document, &restored); err == nil {
+			co.doc.SetText(clientui.ReattachPromptTokens(restored))
+			n := co.doc.Text().Len()
+			co.doc.SetSelection(n, n)
+			return
+		}
+	}
+	co.setPrompt(text)
 }
 
 // focus asks the next view build to focus the input.
@@ -311,7 +372,7 @@ func (co *composer) canSend() bool {
 
 // draftEmpty reports whether a send has nothing to carry.
 func (co *composer) draftEmpty() bool {
-	return strings.TrimSpace(co.draft) == "" && len(co.attachments) == 0
+	return strings.TrimSpace(co.prompt()) == "" && len(co.attachments) == 0
 }
 
 // acceptAttachments lands the picked files as chips, within the
@@ -361,9 +422,9 @@ func (co *composer) send(delivery clientcore.InboxDelivery) bool {
 		// session that opens next, and nothing is dropped silently.
 		return false
 	}
-	text := strings.TrimSpace(co.draft)
+	text := strings.TrimSpace(co.prompt())
 	files := append([]AttachedFile(nil), co.attachments...)
-	co.draft = ""
+	co.doc.SetText(richtext.NewText(""))
 	co.attachments = nil
 	co.sending = true
 	co.actions.Send(text, delivery, files)
@@ -374,17 +435,18 @@ func (co *composer) send(delivery clientcore.InboxDelivery) bool {
 // bare command word and Esc has not dismissed this word. A draft change
 // reopens a panel Esc closed and puts the highlight back on the best match.
 func (co *composer) slashActive() bool {
-	if !strings.HasPrefix(co.draft, "/") {
+	prompt := co.prompt()
+	if !strings.HasPrefix(prompt, "/") {
 		return false
 	}
-	if co.draft != co.slashSeen {
-		co.slashSeen = co.draft
+	if prompt != co.slashSeen {
+		co.slashSeen = prompt
 		co.slashDismissed = false
 		co.slashIndex = 0
 		co.slashReset = true
 		co.slashReveal = true
 	}
-	return !co.slashDismissed && !strings.ContainsAny(strings.TrimPrefix(co.draft, "/"), " \n")
+	return !co.slashDismissed && !strings.ContainsAny(strings.TrimPrefix(prompt, "/"), " \n")
 }
 
 // slashEntries is the panel's rows, grouped as the reference's: the
@@ -394,7 +456,7 @@ func (co *composer) slashEntries() []clientui.SlashEntry {
 	if !co.slashActive() {
 		return nil
 	}
-	prefix := strings.ToLower(strings.TrimPrefix(co.draft, "/"))
+	prefix := strings.ToLower(strings.TrimPrefix(co.prompt(), "/"))
 	var all []clientui.SlashEntry
 	if co.actions.Commands != nil {
 		for _, command := range co.actions.Commands() {
@@ -465,24 +527,31 @@ func (co *composer) slashMove(step int) bool {
 func (co *composer) chooseSlash(entry clientui.SlashEntry) {
 	switch entry.Kind {
 	case clientui.SlashKindAgent:
-		co.draft = ""
+		co.doc.SetText(richtext.NewText(""))
 		if co.actions.ApplyAgent != nil {
 			co.actions.ApplyAgent(entry.ID)
 		}
 	case clientui.SlashKindSkill:
-		co.draft = "$" + entry.ID + " "
-		// The token completes with the caret after it, ready for its
-		// arguments: the app-set value would leave the caret where the
-		// filter word held it.
-		co.caretEndPending = true
+		co.insertToken(clientui.PromptSkillToken, entry.ID)
 	default:
-		co.draft = "/" + entry.ID + " "
-		// The token completes with the caret after it, ready for its
-		// arguments: the app-set value would leave the caret where the
-		// filter word held it.
-		co.caretEndPending = true
+		co.insertToken(clientui.PromptCommandToken, entry.ID)
 	}
 	co.input.Focus()
+}
+
+// insertToken fills the draft — the trigger word the panel showed for —
+// with the token: its glyph, its tagged label, and the space its
+// arguments follow, the caret resting after them, as the reference's
+// insertion does (SlashCommandPlugin.tsx:320-323).
+func (co *composer) insertToken(kind clientui.PromptTokenKind, id string) {
+	// The length reads before the edit: the document's lock is not
+	// re-entrant, and the edit holds it.
+	n := co.doc.Text().Len()
+	co.doc.Edit(func(e *richtext.Edit) {
+		e.Replace(0, n, clientui.PromptTokenDoc(kind, id))
+		caret := clientui.PromptTokenRunes(kind, id)
+		e.Select(caret, caret)
+	})
 }
 
 // slashLoading reports whether the panel's command catalog is still
@@ -516,17 +585,17 @@ func (co *composer) view(c *ui.Context, inset float32) {
 	}
 	// A draft change by any other means ends a history walk: the recalled
 	// text marks itself, so only an edit or a send lands here.
-	if co.draft != co.histSeen {
+	if prompt := co.prompt(); prompt != co.histSeen {
 		co.histIndex = -1
-		co.histSeen = co.draft
+		co.histSeen = prompt
 	}
 	// The reference turns an ideographic comma typed into an empty draft
 	// into the slash trigger, so an IME's 、 opens the command menu the
 	// same frame.
-	if co.commaSeen == "" && strings.HasPrefix(co.draft, "、") {
-		co.draft = "/" + co.draft[len("、"):]
+	if prompt := co.prompt(); co.commaSeen == "" && strings.HasPrefix(prompt, "、") {
+		co.setPlainText("/" + prompt[len("、"):])
 	}
-	co.commaSeen = co.draft
+	co.commaSeen = co.prompt()
 	// An edit whose item left the queue — delivered by the agent or removed
 	// elsewhere — becomes an ordinary draft; the edit bar is gone.
 	if co.queueEdit.item != "" && co.queueEdit.lockWait == "" &&
@@ -585,20 +654,25 @@ func (co *composer) view(c *ui.Context, inset float32) {
 				if len(co.attachments) > 0 {
 					co.attachmentChips(c)
 				}
-				editor = ui.TextAreaBase(c.Key("composer-input"), &co.draft).Lines(2, 8).Grow(1).
-					MinHeight(40).FontSize(14).
-					Label(msg(c, "composer.inputLabel", nil)).
-					Placeholder(co.placeholder(c)).
-					Bind(&co.input).
-					OnTextKey(co.onTextKey).
-					OnPaste(co.onPaste)
-				// The recalled prompt or chosen command rests the caret at
-				// the draft's end: the editor keeps the caret where the old
-				// draft held it. MaxInt is kept within the text.
-				if co.caretEndPending {
-					co.caretEndPending = false
-					editor.SetTextSelection(math.MaxInt, math.MaxInt)
-				}
+				editor = richtext.EditorBase(c, co.doc, richtext.EditorOptions{
+					Label:       msg(c, "composer.inputLabel", nil),
+					Placeholder: co.placeholder(c),
+					Font:        ui.Font{Size: 14, LineHeight: 1.5},
+					// A chat prompt takes no word-processor Markdown
+					// shortcuts.
+					NoMarkdown: true,
+					// The token labels are the mention badges: the
+					// reference's colored medium text, no background.
+					TagStyle: func(tag string, s *ui.Span) {
+						if kind, _, ok := clientui.PromptTokenOfTag(tag); ok {
+							s.Color = clientui.PromptTokenColor(kind, t)
+							s.Weight = clientui.PromptTokenWeight
+						}
+					},
+					OnKey:     co.onKey,
+					OnCommand: co.onCommand,
+				}).Grow(1).MinHeight(40).MaxHeight(160).
+					Bind(&co.input)
 				ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
 					co.actionRow(c)
 				})
@@ -776,7 +850,7 @@ func (co *composer) slashOverlay(c *ui.Context, card ui.Element) {
 // slashQueried reports whether the trigger word carries a filter, which
 // hides the panel's footer hint.
 func (co *composer) slashQueried() bool {
-	return strings.TrimPrefix(co.draft, "/") != ""
+	return strings.TrimPrefix(co.prompt(), "/") != ""
 }
 
 // slashList builds the panel's sections: the workspace's commands, its
@@ -1115,53 +1189,76 @@ func (co *composer) contextRow(c *ui.Context, menuTheme ui.Theme, label string, 
 	})
 }
 
-// onTextKey is the composer's key seam: the command panel takes Esc, the
-// arrows, Tab, and Enter first; then the delivery keys — Enter sends,
-// Shift+Enter is a newline, and Cmd/Ctrl+Enter is the reverse delivery —
-// and an empty draft walks the workspace's prompt history. Enter during an
-// input-method composition is consumed by the input before this runs, so
-// composition never sends (the spike proved it; ui.TextKey carries it).
-func (co *composer) onTextKey(k ui.TextKey) bool {
+// onKey is the composer's key seam, the editor's OnKey: the command panel
+// takes Esc, the arrows, Tab, and Enter first; then the delivery keys —
+// Enter sends, Shift+Enter is a newline, and Cmd/Ctrl+Enter is the reverse
+// delivery — and an empty draft walks the workspace's prompt history. A
+// Backspace beside a token deletes the token and the space it inserted in
+// one stroke, as the reference's tokens delete. An input method's
+// composition reaches the editor through its own path, so composition
+// never sends.
+func (co *composer) onKey(key ui.Key, mods ui.Modifiers) bool {
 	switch {
-	case k.Key == ui.KeyEscape:
+	case key == ui.KeyBackspace && mods == 0:
+		anchor, caret := co.doc.Selection()
+		a, z := min(anchor, caret), max(anchor, caret)
+		if a, z, ok := clientui.PromptDeletionRange(co.doc.Text(), a, z); ok {
+			co.doc.Edit(func(e *richtext.Edit) {
+				e.Replace(a, z, richtext.Text{})
+				e.Select(a, a)
+			})
+			return true
+		}
+		return false
+	case key == ui.KeyEscape:
 		if co.slashActive() {
 			// The draft keeps its command word; only the panel closes.
 			co.slashDismissed = true
 			return true
 		}
 		return false
-	case k.Key == ui.KeyUp && k.Mods == 0:
+	case key == ui.KeyUp && mods == 0:
 		if co.slashActive() {
 			return co.slashMove(-1)
 		}
-		return co.recallHistory(k, -1)
-	case k.Key == ui.KeyDown && k.Mods == 0:
+		return co.recallHistory(-1)
+	case key == ui.KeyDown && mods == 0:
 		if co.slashActive() {
 			return co.slashMove(1)
 		}
-		return co.recallHistory(k, 1)
-	case k.Key == ui.KeyTab && k.Mods == 0:
+		return co.recallHistory(1)
+	case key == ui.KeyTab && mods == 0:
 		if entries := co.slashEntries(); len(entries) > 0 {
 			co.chooseSlash(entries[co.slashSelection(entries)])
 			return true
 		}
 		return false
-	case k.Key == ui.KeyEnter && k.Mods == 0:
+	case key == ui.KeyEnter && mods == 0:
 		// A candidate takes Enter; with none — the empty or loading panel,
 		// or the panel closed — the draft goes out as it stands.
 		if entries := co.slashEntries(); co.slashActive() && len(entries) > 0 {
 			co.chooseSlash(entries[co.slashSelection(entries)])
 			return true
 		}
-		if co.send(co.enterDelivery()) {
-			k.SetText("")
-		}
+		co.send(co.enterDelivery())
 		return true
-	case k.Key == ui.KeyEnter && k.Mods&(ui.Cmd|ui.Ctrl) != 0:
-		if co.send(co.modifiedDelivery()) {
-			k.SetText("")
-		}
+	case key == ui.KeyEnter && mods&(ui.Cmd|ui.Ctrl) != 0:
+		co.send(co.modifiedDelivery())
 		return true
+	}
+	return false
+}
+
+// onCommand is the edit command the editor's menus ask before it acts: the
+// paste seam reads the clipboard for the shell, whose answer keeps the
+// editor from pasting what it turned into attachments.
+func (co *composer) onCommand(name string) bool {
+	if name == "paste" && co.actions.Paste != nil {
+		text := ""
+		if co.actions.PasteText != nil {
+			text = co.actions.PasteText()
+		}
+		return co.actions.Paste(text)
 	}
 	return false
 }
@@ -1186,8 +1283,8 @@ func (co *composer) modifiedDelivery() clientcore.InboxDelivery {
 // one into an empty draft, Down returns toward it, and Down past the newest
 // gives the draft back. The walk ends the moment the draft changes any
 // other way; Up at the oldest stays put, so the caret never jumps.
-func (co *composer) recallHistory(k ui.TextKey, step int) bool {
-	if k.Text() != "" && co.histIndex < 0 {
+func (co *composer) recallHistory(step int) bool {
+	if co.prompt() != "" && co.histIndex < 0 {
 		return false // a non-empty draft moves its caret
 	}
 	entries := co.historyEntries()
@@ -1206,7 +1303,7 @@ func (co *composer) recallHistory(k ui.TextKey, step int) bool {
 			return true
 		case next >= len(entries):
 			co.histIndex, co.histSeen = -1, ""
-			k.SetText("")
+			co.setPlainText("")
 			return true
 		default:
 			co.histIndex = next
@@ -1214,11 +1311,7 @@ func (co *composer) recallHistory(k ui.TextKey, step int) bool {
 	}
 	entry := entries[co.histIndex]
 	co.histSeen = entry
-	k.SetText(entry)
-	// The recalled prompt rests the caret at its end: the walk starts from
-	// an empty draft, whose caret would stay at 0, and the next walk step
-	// would leave it where the previous prompt ended.
-	co.caretEndPending = true
+	co.setPrompt(entry)
 	return true
 }
 

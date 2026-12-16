@@ -37,9 +37,13 @@ const (
 // session's model and agent live on the server, so its entry's values are
 // the picks the next draft reopens with.
 type composerDraftEntry struct {
-	Text  string `json:"text,omitempty"`
-	Model string `json:"model,omitempty"`
-	Agent string `json:"agent,omitempty"`
+	Text string `json:"text,omitempty"`
+	// Document is the draft's exact structure — its mention tokens — as
+	// the reference's drafts keep their editor state. A draft without one
+	// restores from Text.
+	Document json.RawMessage `json:"document,omitempty"`
+	Model    string          `json:"model,omitempty"`
+	Agent    string          `json:"agent,omitempty"`
 }
 
 // composerStoreDocument is the store's on-disk shape.
@@ -257,7 +261,7 @@ func (d *Desktop) syncComposerScope() {
 	}
 	if old := d.composerScope; old != "" && !d.composer.sending {
 		entry := d.composerStore.drafts[old]
-		d.applyComposerDraftEntry(old, d.composer.draft, entry.Model, entry.Agent)
+		d.applyComposerDraftEntry(old, d.composer.prompt(), entry.Model, entry.Agent)
 	}
 	d.composerScope = scope
 	d.composer.Reset()
@@ -265,7 +269,7 @@ func (d *Desktop) syncComposerScope() {
 		return
 	}
 	if saved, ok := d.composerStore.drafts[scope]; ok {
-		d.composer.draft = saved.Text
+		d.composer.RestoreDraft(saved.Text, saved.Document)
 		if scope == d.draftWorkspace {
 			// The draft page's picks are the composer's own pending choices;
 			// a session's model comes from the server.
@@ -282,9 +286,9 @@ func (d *Desktop) composerDraftDirty() bool {
 	}
 	saved, ok := d.composerStore.drafts[workspace]
 	if !ok {
-		return d.composer.draft != ""
+		return d.composer.prompt() != ""
 	}
-	if saved.Text != d.composer.draft {
+	if saved.Text != d.composer.prompt() {
 		return true
 	}
 	if d.draftWorkspace == workspace {
@@ -311,8 +315,8 @@ func (d *Desktop) flushComposerDraft() {
 		}
 	}
 	if saved, ok := d.composerStore.drafts[workspace]; ok &&
-		saved.Text == d.composer.draft && saved.Model == model && saved.Agent == agent {
+		saved.Text == d.composer.prompt() && saved.Model == model && saved.Agent == agent {
 		return
 	}
-	d.applyComposerDraftEntry(workspace, d.composer.draft, model, agent)
+	d.applyComposerDraftEntry(workspace, d.composer.prompt(), model, agent)
 }

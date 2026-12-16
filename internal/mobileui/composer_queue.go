@@ -87,10 +87,10 @@ func (co *mobileComposer) beginQueueEdit(entry QueueEntry) {
 		}
 		co.queueEdit = queueEditState{
 			item:  entry.ID,
-			stash: co.draft,
+			stash: co.prompt(),
 			files: append([]AttachedFile(nil), co.attachments...),
 		}
-		co.draft = text
+		co.setPrompt(text)
 		co.attachments = nil
 		for i, name := range names {
 			id := ""
@@ -113,7 +113,7 @@ func (co *mobileComposer) submitQueueEdit() {
 	if q.SubmitEdit == nil || co.queueEdit.item == "" {
 		return
 	}
-	text := strings.TrimSpace(co.draft)
+	text := strings.TrimSpace(co.prompt())
 	refs := make([]clientcore.AttachmentRef, 0, len(co.attachments))
 	for _, file := range co.attachments {
 		if file.Ref.AttachmentID != "" {
@@ -137,7 +137,7 @@ func (co *mobileComposer) cancelQueueEdit() {
 
 // endQueueEdit leaves edit mode and brings the stash back.
 func (co *mobileComposer) endQueueEdit() {
-	co.draft = co.queueEdit.stash
+	co.setPrompt(co.queueEdit.stash)
 	co.attachments = co.queueEdit.files
 	co.queueEdit = queueEditState{}
 }

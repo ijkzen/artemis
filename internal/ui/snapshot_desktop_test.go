@@ -2,6 +2,7 @@ package ui
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -136,4 +137,30 @@ func TestSnapshotSettingsPageReview(t *testing.T) {
 	if !settings.tt.HasText("New session") {
 		t.Fatalf("the back row did not return to the session view: %q", settings.tt.Texts())
 	}
+}
+
+// TestSnapshotTranscriptBadgesReview writes the transcript badge states: a
+// turn whose prompt carries a skill token, and one the server expanded from
+// a command, in both themes. It writes nothing unless ARTEMIS_UI_SNAPSHOT
+// names an output directory.
+func TestSnapshotTranscriptBadgesReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	sync := strings.Replace(wireSessionSync(),
+		`{"id":"`+wireUserMsg+`","role":"user","text":"fix the failing test","status":"complete","created":5}`,
+		`{"id":"`+wireUserMsg+`","role":"user","text":"$code-review fix the failing test","status":"complete","created":5,"source":"review"}`, 1)
+	h := newDesktopHarnessFull(t, sync, "", "")
+	h.tt.Frame()
+	if !h.tt.HasText("Code Review") {
+		t.Fatalf("the skill badge is missing: %q", h.tt.Texts())
+	}
+	if !h.tt.HasText("Review") {
+		t.Fatalf("the command badge is missing: %q", h.tt.Texts())
+	}
+	writeSnapshot(t, dir, "transcript-badges-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	writeSnapshot(t, dir, "transcript-badges-dark.png", h.tt)
 }

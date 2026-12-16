@@ -162,6 +162,58 @@ func TestSnapshotSurfacesReview(t *testing.T) {
 	waitMobileText(t, jobs.tt, "job output ready")
 	writeMobileSnapshot(t, dir, "mobile-job-output-320-light.png", jobs.tt)
 
+	// The mention tokens: a draft whose leading token carries its badge —
+	// glyph and colored label, no sigil — in both themes.
+	token := newMobileHarness(t)
+	token.tt.SetSize(320, 844)
+	token.openWorkspacesPage()
+	if err := token.tt.Click("Workspace repo"); err != nil {
+		t.Fatalf("open the session list: %v", err)
+	}
+	token.tt.Frame()
+	if err := token.tt.Click("New session"); err != nil {
+		t.Fatalf("open a draft: %v", err)
+	}
+	token.m.composer.setPrompt("$go-review fix the failing test")
+	token.m.composer.focus()
+	token.tt.Frame()
+	writeMobileSnapshot(t, dir, "mobile-composer-token-light.png", token.tt)
+	token.tt.SetDark(true)
+	token.tt.Frame()
+	writeMobileSnapshot(t, dir, "mobile-composer-token-dark.png", token.tt)
+
+	// A transcript turn whose prompt carries a skill token, and one the
+	// server expanded from a command: the badges ride the bubbles.
+	badges := newMobileHarnessSync(t, func() string {
+		now := time.Now().UnixMilli()
+		return fmt.Sprintf(`{
+		  "session": {"id":"%s","workspaceID":"%s","directory":"/repo",
+		    "title":"Wire test","status":"idle","agentID":"build","model":"openai/gpt-test","depth":0,"created":%d,"updated":%d},
+		  "watermark": 10,
+		  "messages": [
+		    {"id":"msg_mobile_u2","role":"user","text":"$code-review fix the failing test","status":"complete","created":%d},
+		    {"id":"msg_mobile_a2","role":"assistant","status":"complete","created":%d,
+		     "text":"The failing test is the reconnect backoff; fixed in the connection loop."},
+		    {"id":"msg_mobile_u3","role":"user","text":"check the build","status":"complete","created":%d,"source":"review"},
+		    {"id":"msg_mobile_a3","role":"assistant","status":"complete","created":%d,
+		     "text":"Build is green."}
+		  ],
+		  "inbox": [], "questions": [], "todos": [], "compactions": []
+		}`, wireSession, wireWorkspace, now-60000, now-50000, now-40000, now-30000, now-20000, now-10000)
+	}(), "")
+	badges.tt.SetSize(320, 844)
+	badges.tt.Frame()
+	if !badges.tt.HasText("Code Review") {
+		t.Fatalf("the skill badge is missing: %q", badges.tt.Texts())
+	}
+	if !badges.tt.HasText("Review") {
+		t.Fatalf("the command badge is missing: %q", badges.tt.Texts())
+	}
+	writeMobileSnapshot(t, dir, "mobile-transcript-badges-320-light.png", badges.tt)
+	badges.tt.SetDark(true)
+	badges.tt.Frame()
+	writeMobileSnapshot(t, dir, "mobile-transcript-badges-320-dark.png", badges.tt)
+
 	// The workspace editor.
 	editor := newMobileHarness(t)
 	editor.tt.SetSize(320, 844)

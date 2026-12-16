@@ -65,6 +65,15 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 			Attachments: wireAttachments(payload.Attachments),
 			Created:     envelope.Created,
 		}
+		if payload.Source != "" {
+			// The command the server expanded the prompt from: the
+			// transcript's authority for the message's command badge.
+			message.Source = protocol.NewOptString(payload.Source)
+			if sp.CommandSources == nil {
+				sp.CommandSources = map[protocol.ID]string{}
+			}
+			sp.CommandSources[message.ID] = payload.Source
+		}
 		sp.upsertMessage(message)
 		// The optimistic prompt overlay reconciles exactly once: whichever
 		// of the reply and the event lands first replaces it, and the

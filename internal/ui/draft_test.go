@@ -92,7 +92,7 @@ func TestShellDraftRestoresAfterSwitchingSessions(t *testing.T) {
 		t.Fatalf("reopen the draft: %v", err)
 	}
 	h.tt.Frame()
-	if got := h.d.composer.draft; got != "keep this draft" {
+	if got := h.d.composer.prompt(); got != "keep this draft" {
 		t.Errorf("reopened draft = %q, want the earlier text", got)
 	}
 	if h.d.draftWorkspace != wireWorkspace {

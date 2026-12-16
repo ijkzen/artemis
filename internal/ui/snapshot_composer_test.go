@@ -157,4 +157,23 @@ func TestSnapshotComposerReview(t *testing.T) {
 	card.tt.SetDark(true)
 	card.tt.Frame()
 	writeSnapshot(t, dir, "composer-context-dark.png", card.tt)
+
+	// The mention tokens: a draft whose leading token carries its badge —
+	// glyph and colored label, no sigil — for a skill and for a command,
+	// in both themes.
+	token := newDesktopHarness(t)
+	token.d.composer.setPrompt("$go-review fix the failing test")
+	token.d.composer.focus()
+	token.tt.Frame()
+	writeSnapshot(t, dir, "composer-token-skill-light.png", token.tt)
+	token.tt.SetDark(true)
+	token.tt.Frame()
+	writeSnapshot(t, dir, "composer-token-skill-dark.png", token.tt)
+	token.tt.SetDark(false)
+	token.d.composer.setPrompt("/review check the build")
+	token.tt.Frame()
+	writeSnapshot(t, dir, "composer-token-command-light.png", token.tt)
+	token.tt.SetDark(true)
+	token.tt.Frame()
+	writeSnapshot(t, dir, "composer-token-command-dark.png", token.tt)
 }

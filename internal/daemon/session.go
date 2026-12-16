@@ -418,6 +418,9 @@ func toMessage(m *state.Message, calls []protocol.ToolCall) *protocol.Message {
 		Attachments: toMessageAttachments(m.Attachments),
 		Created:     m.CreatedMs,
 	}
+	if m.Source != "" {
+		message.Source = protocol.NewOptString(m.Source)
+	}
 	if len(m.Reasoning) > 0 {
 		// Display data only: the provider-owned replay artifacts stay
 		// durable server-side and never reach the wire.
