@@ -53,7 +53,7 @@ func (d *Desktop) workspaceDialogView(c *ui.Context) {
 	d.mu.Unlock()
 
 	title := msg(c, "settings.workspaces.chooseTitle", nil)
-	dialog := clientui.Modal(c, "workspace-picker", &d.workspaceDialog, func() {
+	dialog, dismissed := clientui.Modal(c, "workspace-picker", &d.workspaceDialog, func() {
 		ui.Column(c).Gap(2).Children(func() {
 			ui.Text(c, title).Bold().FontSize(15)
 			if ok {
@@ -106,8 +106,8 @@ func (d *Desktop) workspaceDialogView(c *ui.Context) {
 			}
 		})
 	})
-	dialog.Panel.Width(workspaceDialogWidth).Label(title)
-	if dialog.Dismissed {
+	dialog.Width(workspaceDialogWidth).Label(title)
+	if dismissed {
 		if busy {
 			// The add is in flight; closing now would hide its outcome.
 			d.workspaceDialog = true

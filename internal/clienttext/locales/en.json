@@ -350,7 +350,7 @@
   "transcript.tool.using": "Using",
   "transcript.tool.used": "Used",
   "transcript.tool.failedStatus": "Failed",
-  "transcript.tool.questionCount": "{count, plural, =1 {# question} other {# questions}}",
+  "transcript.tool.questionCount": "{count, plural, one {# question} other {# questions}}",
   "transcript.tool.noAnswer": "No answer given",
   "transcript.tool.noOutput": "No output.",
   "transcript.tool.command": "Command",

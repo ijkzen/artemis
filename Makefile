@@ -22,7 +22,7 @@ GO_FILES := $(shell find . -name '*.go' \
 # waiting on.
 announce = @printf '== %s ==\n' '$@'
 
-.PHONY: all gen gen-check fmt fmt-check vet lint test test-fast test-i18n test-ui-layout ui-review ui-shot snapshot-check check check-deps build app run licenses vulncheck clean
+.PHONY: all gen gen-check fmt fmt-check vet lint test test-fast test-e2e test-i18n mygo-i18n-check test-ui-layout ui-review ui-shot snapshot-check check check-deps build app run licenses vulncheck clean
 
 all: check
 
@@ -66,9 +66,12 @@ fmt-check:
 		exit 1; \
 	fi
 
+# vet runs go vet and MyGo's native UI lifetime analysis through the CLI the
+# module pins as a tool (go.mod's tool directive), so every machine checks
+# with the same MyGo version.
 vet:
 	$(announce)
-	$(GO) vet $(PACKAGES)
+	$(GO) tool mygo vet
 
 lint: vet
 	$(announce)
@@ -77,11 +80,27 @@ lint: vet
 # test-i18n is the UI text guard (DESIGN.md §10.4): every
 # user-visible literal in the desktop and mobile shells must go through the
 # shared catalog, every msg key must exist, and the locales must stay in
-# sync. It runs inside test as well; it is its own target so a UI change can
-# run just it.
+# sync. It also runs MyGo's catalog checker over the flattened catalogs. It
+# runs inside test as well; it is its own target so a UI change can run just
+# it.
 test-i18n:
 	$(announce)
 	$(GO) test -count=1 ./internal/clienttext
+	@$(MAKE) --no-print-directory mygo-i18n-check
+
+# mygo-i18n-check runs MyGo's catalog checker (ICU syntax, placeholder
+# parity, plural categories) over a flattened copy of the client catalogs;
+# scripts/checki18n explains why the keys are flattened.
+mygo-i18n-check:
+	$(announce)
+	$(GO) run ./scripts/checki18n
+
+# test-e2e builds the desktop client with MyGo's Automation plugin and drives
+# the running window over the socket MYGO_AUTOMATION names. It needs a desktop
+# session, so it stays out of check and CI.
+test-e2e:
+	$(announce)
+	CGO_ENABLED=0 $(GO) test -tags e2e -count=1 -run '^TestDesktopSmoke$$' ./e2e
 
 test: test-i18n
 	$(GO) test -race -shuffle=on -count=1 -timeout 30m $(PACKAGES)

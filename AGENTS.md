@@ -30,7 +30,8 @@ Server–Client 模式的代码 Agent：常驻 Server（agent-runtime、工作�
 make check        # local gate (also builds); parallel, sharded, cache-aware
 make test         # fresh full suite: i18n guard + go test -race -shuffle=on -count=1
 make test-fast    # the gate check runs: same tests, sharded + test cache
-make test-i18n    # UI text catalog guard only
+make test-i18n    # UI text catalog guard + MyGo catalog checker
+make test-e2e     # real-window desktop smoke via MyGo Automation (needs a desktop session)
 make test-ui-layout # client UI spacing + provider page geometry guard
 make ui-review    # render desktop + mobile review PNGs to dist/ui-review/
 make ui-shot TEST=TestSnapshotModelPicker  # one snapshot test's PNGs (tight loop)

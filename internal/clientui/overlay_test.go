@@ -33,13 +33,13 @@ func TestModalAnimatesInOut(t *testing.T) {
 		if !open {
 			return
 		}
-		res := clientui.Modal(c, "probe", &open, func() {
+		panel, nowDismissed := clientui.Modal(c, "probe", &open, func() {
 			ui.Text(c, "Dialog title").Bold()
 			ui.ButtonBase(c.Key("a")).Label("A").Children(func() { ui.Text(c, "A") })
 			ui.ButtonBase(c.Key("b")).Label("B").Children(func() { ui.Text(c, "B") })
 		})
-		dismissed = res.Dismissed
-		res.Panel.Label("Dialog title")
+		dismissed = nowDismissed
+		panel.Label("Dialog title")
 	}, 320, 320, ui.TesterOptions{Now: time.Unix(1_700_000_000, 0)})
 	tt.Frame()
 	bgR, bgG, bgB := overlayPixel(tt, 4, 4)
@@ -111,11 +111,11 @@ func TestModalBackdropClickDismisses(t *testing.T) {
 		if !open {
 			return
 		}
-		res := clientui.Modal(c, "probe-click", &open, func() {
+		panel, nowDismissed := clientui.Modal(c, "probe-click", &open, func() {
 			ui.Text(c, "Dialog body").Bold()
 		})
-		dismissed = res.Dismissed
-		res.Panel.Label("Dialog body")
+		dismissed = nowDismissed
+		panel.Label("Dialog body")
 	}, 320, 320, ui.TesterOptions{Now: time.Unix(1_700_000_000, 0)})
 	tt.Frame()
 	open = true
@@ -147,10 +147,10 @@ func TestModalReduceMotionFadesOnly(t *testing.T) {
 		if !open {
 			return
 		}
-		res := clientui.Modal(c, "probe-reduce", &open, func() {
+		panel, _ := clientui.Modal(c, "probe-reduce", &open, func() {
 			ui.Text(c, "Reduced dialog").Bold()
 		})
-		res.Panel.Label("Reduced dialog")
+		panel.Label("Reduced dialog")
 	}, 320, 320, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 		Now:         time.Unix(1_700_000_000, 0),

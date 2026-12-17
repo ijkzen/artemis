@@ -31,6 +31,8 @@ jobs:
         run: make fmt-check
       - name: Vet
         run: make vet
+      - name: Verify UI text catalogs
+        run: make test-i18n
       - name: Verify linked-module license allowlist
         run: make licenses
       - name: Verify known vulnerabilities

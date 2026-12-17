@@ -448,7 +448,7 @@ func (d *Desktop) modelDialogView(c *ui.Context, server *clientcore.ServerCore) 
 	if !dialog.creating {
 		title = msg(c, "settings.providers.editModel", nil)
 	}
-	modal := clientui.Modal(c, "model-dialog", &d.modelOpen, func() {
+	modal, dismissed := clientui.Modal(c, "model-dialog", &d.modelOpen, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Text(c, title).FontSize(15).FontWeight(500).Grow(1)
 			if clientui.QuietIcon(c, "model-dialog-close",
@@ -520,8 +520,8 @@ func (d *Desktop) modelDialogView(c *ui.Context, server *clientcore.ServerCore) 
 			}
 		})
 	})
-	modal.Panel.Width(providerDialogWidth).Label(title)
-	if modal.Dismissed {
+	modal.Width(providerDialogWidth).Label(title)
+	if dismissed {
 		d.modelOpen = false
 	}
 }
@@ -1007,7 +1007,7 @@ func (d *Desktop) providerDiscardDialog(c *ui.Context, server *clientcore.Server
 		return
 	}
 	title := msg(c, "settings.providers.discardTitle", nil)
-	modal := clientui.Modal(c, "provider-discard", &d.providerDraftDiscardOpen, func() {
+	modal, dismissed := clientui.Modal(c, "provider-discard", &d.providerDraftDiscardOpen, func() {
 		ui.Text(c, title).Bold().FontSize(15)
 		ui.Text(c, msg(c, "settings.providers.discardBody", nil)).
 			FontSize(13).TextColor(c.Theme().TextMuted)
@@ -1025,8 +1025,8 @@ func (d *Desktop) providerDiscardDialog(c *ui.Context, server *clientcore.Server
 			}
 		})
 	})
-	modal.Panel.Width(420).Label(title)
-	if modal.Dismissed {
+	modal.Width(420).Label(title)
+	if dismissed {
 		d.providerDraftDiscardOpen = false
 	}
 }
@@ -1052,7 +1052,7 @@ func (d *Desktop) providerConfirmDialog(c *ui.Context, server *clientcore.Server
 	title := msg(c, "settings.providers.deleteTitle", map[string]any{"name": name})
 	body := msg(c, "settings.providers.deleteBody", map[string]any{"name": name, "id": confirm.id})
 	action := msg(c, "settings.providers.deleteConfirmAction", nil)
-	modal := clientui.Modal(c, "provider-confirm", &d.providerConfirmOpen, func() {
+	modal, dismissed := clientui.Modal(c, "provider-confirm", &d.providerConfirmOpen, func() {
 		ui.Text(c, title).Bold().FontSize(15)
 		ui.Text(c, body).FontSize(13).TextColor(c.Theme().TextMuted)
 		ui.Row(c).Gap(clientui.Space8).Wrap().Justify(ui.End).Children(func() {
@@ -1069,8 +1069,8 @@ func (d *Desktop) providerConfirmDialog(c *ui.Context, server *clientcore.Server
 			}
 		})
 	})
-	modal.Panel.Width(420).Label(title)
-	if modal.Dismissed {
+	modal.Width(420).Label(title)
+	if dismissed {
 		d.providerConfirmOpen = false
 		d.providerConfirm = nil
 	}
@@ -1083,7 +1083,7 @@ func (d *Desktop) modelConfirmDialog(c *ui.Context, server *clientcore.ServerCor
 	}
 	confirm := *d.modelConfirm
 	title := msg(c, "settings.providers.modelRemoveTitle", map[string]any{"id": confirm.modelID})
-	modal := clientui.Modal(c, "model-confirm", &d.modelConfirmOpen, func() {
+	modal, dismissed := clientui.Modal(c, "model-confirm", &d.modelConfirmOpen, func() {
 		ui.Text(c, title).Bold().FontSize(15)
 		ui.Text(c, msg(c, "settings.providers.modelRemoveBody", map[string]any{"id": confirm.modelID})).
 			FontSize(13).TextColor(c.Theme().TextMuted)
@@ -1102,8 +1102,8 @@ func (d *Desktop) modelConfirmDialog(c *ui.Context, server *clientcore.ServerCor
 			}
 		})
 	})
-	modal.Panel.Width(420).Label(title)
-	if modal.Dismissed {
+	modal.Width(420).Label(title)
+	if dismissed {
 		d.modelConfirmOpen = false
 		d.modelConfirm = nil
 	}
