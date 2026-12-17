@@ -205,6 +205,8 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		first = false
 
 		execution.itemID = item.ID
+		execution.automationTurn = item.SourceType == state.InboxSourceAutomation
+		execution.automationID = automationIDFromSource(item.SourceType, item.SourceID)
 		turnContext, contextErr := r.resolveTurnContext(ctx, TurnRequest{
 			SessionID:   sessionID,
 			WorkspaceID: workspaceID,
@@ -405,8 +407,7 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 		// A step with tool calls runs another step once every call is
 		// terminal. A failed call is fed back as its tool result; it never
 		// fails its siblings or the turn.
-		if _, err := r.runTools(ctx, sessionID, workspaceID, step.messageID, step.calls,
-			execution.skills, execution.profile, execution.agentRules); err != nil {
+		if _, err := r.runTools(ctx, sessionID, workspaceID, step.messageID, step.calls, execution); err != nil {
 			r.endStep(ctx, sessionID, execution)
 			return err
 		}
@@ -517,7 +518,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			WorkspaceID:     workspaceID,
 			System:          execution.system,
 			Messages:        attempt,
-			Tools:           r.toolDefinitionsFor(execution.profile, workspaceID),
+			Tools:           r.toolDefinitionsFor(execution.profile, workspaceID, execution.automationTurn, execution.automationID),
 			MaxOutputTokens: r.outputBudget(execution, attempt),
 		}
 		r.applySessionContextHook(sessionID, execution, &outgoing)

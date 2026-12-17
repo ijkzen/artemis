@@ -352,3 +352,237 @@ func int64Equal(a, b *int64) bool {
 	}
 	return *a == *b
 }
+
+// Relative delays and interval carriers are normalized by the domain service
+// against its clock, never a model-computed calendar time.
+func TestServiceNormalizesRelativeDelayAndIntervalCarrier(t *testing.T) {
+	t.Parallel()
+	service, _, _, clk, workspaceID := newServiceHarness(t)
+	ctx := context.Background()
+	delay := int64(5)
+	created, err := service.Create(ctx, automation.CreateInput{
+		WorkspaceID: workspaceID, Title: "In 5 minutes", Prompt: "Remind me",
+		RelativeDelayMinutes: &delay,
+	})
+	if err != nil {
+		t.Fatalf("relative Create: %v", err)
+	}
+	wantNext := clk.Now().Add(5 * time.Minute).UnixMilli()
+	if created.Recurring || created.MaxRuns != nil || created.NextRunAt == nil || *created.NextRunAt != wantNext {
+		t.Errorf("relative task = %+v, want one-shot at %v", created, wantNext)
+	}
+	if created.CronExpr != "5 10 17 12 *" {
+		t.Errorf("relative cron = %q, want the anchored local target", created.CronExpr)
+	}
+	rule, err := automation.ParseRule(created.ScheduleRuleJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rule == nil || rule.Unit != "minute" || rule.Interval != 5 || rule.AnchorAt != clk.Now().UnixMilli() {
+		t.Errorf("relative rule = %+v", rule)
+	}
+
+	for _, input := range []automation.CreateInput{
+		{WorkspaceID: workspaceID, Title: "Both", Prompt: "p", CronExpr: "0 9 * * *", RelativeDelayMinutes: &delay, Recurring: false},
+		{WorkspaceID: workspaceID, Title: "Recurring", Prompt: "p", RelativeDelayMinutes: &delay, Recurring: true},
+		{WorkspaceID: workspaceID, Title: "Max", Prompt: "p", RelativeDelayMinutes: &delay, MaxRuns: ptrInt64(2)},
+		{WorkspaceID: workspaceID, Title: "Zero", Prompt: "p", RelativeDelayMinutes: ptrInt64(0)},
+	} {
+		if _, err := service.Create(ctx, input); !errors.Is(err, automation.ErrInvalidInput) {
+			t.Errorf("Create(%+v) err = %v, want ErrInvalidInput", input, err)
+		}
+	}
+
+	interval := 31
+	carrier, err := service.Create(ctx, automation.CreateInput{
+		WorkspaceID: workspaceID, Title: "Every 31 hours", Prompt: "Ping",
+		CronExpr: "49 * * * *", Recurring: true, IntervalUnit: "hourly", Interval: &interval,
+	})
+	if err != nil {
+		t.Fatalf("carrier Create: %v", err)
+	}
+	rule, err = automation.ParseRule(carrier.ScheduleRuleJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rule == nil || rule.Unit != "hourly" || rule.Interval != 31 || rule.Minute != 49 ||
+		rule.AnchorAt != clk.Now().UnixMilli() {
+		t.Errorf("carrier rule = %+v", rule)
+	}
+	if !carrier.Recurring || carrier.MaxRuns != nil || carrier.NextRunAt == nil || *carrier.NextRunAt <= clk.Now().UnixMilli() {
+		t.Errorf("carrier task = %+v", carrier)
+	}
+	if _, err := service.Create(ctx, automation.CreateInput{
+		WorkspaceID: workspaceID, Title: "Bad pair", Prompt: "p",
+		CronExpr: "49 * * * *", Recurring: true, IntervalUnit: "hourly",
+	}); !errors.Is(err, automation.ErrInvalidInput) {
+		t.Errorf("unpaired carrier err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := service.Create(ctx, automation.CreateInput{
+		WorkspaceID: workspaceID, Title: "Finite carrier", Prompt: "p",
+		CronExpr: "49 * * * *", Recurring: false, IntervalUnit: "hourly", Interval: &interval,
+	}); !errors.Is(err, automation.ErrInvalidInput) {
+		t.Errorf("finite carrier err = %v, want ErrInvalidInput", err)
+	}
+}
+
+// A custom rule keeps its anchor across a same-definition update, while an
+// interval carrier re-anchors at the update time.
+func TestServiceUpdatePreservesOrReanchorsRule(t *testing.T) {
+	t.Parallel()
+	service, _, _, clk, workspaceID := newServiceHarness(t)
+	ctx := context.Background()
+	created, err := service.Create(ctx, automation.CreateInput{
+		WorkspaceID: workspaceID, Title: "Every 10", Prompt: "Ping",
+		CronExpr: "*/10 * * * *", Recurring: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialRule, err := automation.ParseRule(created.ScheduleRuleJSON)
+	if err != nil || initialRule == nil {
+		t.Fatalf("initial rule = %+v, %v", initialRule, err)
+	}
+	clk.Advance(3 * time.Minute)
+	kept, err := service.Update(ctx, created.ID, automation.UpdateInput{
+		Title: "Renamed", Prompt: "Ping", CronExpr: "*/10 * * * *", Recurring: true,
+		ScheduleRule: initialRule,
+	})
+	if err != nil {
+		t.Fatalf("same-definition Update: %v", err)
+	}
+	keptRule, err := automation.ParseRule(kept.ScheduleRuleJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keptRule.AnchorAt != initialRule.AnchorAt || !int64Equal(kept.NextRunAt, created.NextRunAt) {
+		t.Errorf("same-definition update moved anchor: before=%+v after=%+v", created, kept)
+	}
+
+	interval := 10
+	reanchored, err := service.Update(ctx, created.ID, automation.UpdateInput{
+		Title: "Every 10 again", Prompt: "Ping", CronExpr: "*/10 * * * *",
+		Recurring: true, IntervalUnit: "minute", Interval: &interval,
+	})
+	if err != nil {
+		t.Fatalf("carrier Update: %v", err)
+	}
+	reRule, err := automation.ParseRule(reanchored.ScheduleRuleJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reRule == nil || reRule.AnchorAt != clk.Now().UnixMilli() {
+		t.Errorf("carrier rule = %+v, want anchor %d", reRule, clk.Now().UnixMilli())
+	}
+	if reanchored.NextRunAt == nil || *reanchored.NextRunAt != clk.Now().Add(10*time.Minute).UnixMilli() {
+		t.Errorf("reanchored next = %v, want ten minutes after the update", reanchored.NextRunAt)
+	}
+}
+
+// Binding to a session requires a session in the same workspace and freezes
+// its title; Pause only pauses active tasks and reports inactive or missing
+// tasks as false without error.
+func TestServiceTargetSessionBindingAndPause(t *testing.T) {
+	t.Parallel()
+	service, store, _, _, workspaceID := newServiceHarness(t)
+	ctx := context.Background()
+	session, err := store.CreateSession(ctx, workspaceID, "Original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := service.Create(ctx, automation.CreateInput{
+		WorkspaceID: workspaceID, TargetSessionID: session.ID,
+		Title: "Bound task", Prompt: "Run", CronExpr: "0 9 * * *", Recurring: true,
+	})
+	if err != nil {
+		t.Fatalf("bound Create: %v", err)
+	}
+	if bound.TargetSessionID != session.ID {
+		t.Errorf("target session = %q, want %q", bound.TargetSessionID, session.ID)
+	}
+	renamed, err := store.GetSession(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renamed.Title != "Bound task" {
+		t.Errorf("session title = %q, want the automation title", renamed.Title)
+	}
+	if _, err := service.Create(ctx, automation.CreateInput{
+		WorkspaceID: workspaceID, TargetSessionID: "ses_missing", Title: "Bad", Prompt: "Run",
+		CronExpr: "0 9 * * *", Recurring: true,
+	}); !errors.Is(err, automation.ErrInvalidInput) {
+		t.Errorf("missing target session err = %v, want ErrInvalidInput", err)
+	}
+	otherWorkspace, err := store.RegisterWorkspace(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Create(ctx, automation.CreateInput{
+		WorkspaceID: otherWorkspace.ID, TargetSessionID: session.ID, Title: "Cross", Prompt: "Run",
+		CronExpr: "0 9 * * *", Recurring: true,
+	}); !errors.Is(err, automation.ErrInvalidInput) {
+		t.Errorf("cross-workspace target session err = %v, want ErrInvalidInput", err)
+	}
+
+	paused, err := service.Pause(ctx, bound.ID)
+	if err != nil || !paused {
+		t.Fatalf("Pause active = %v, %v; want true", paused, err)
+	}
+	got, err := service.Get(ctx, bound.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LifecycleStatus != state.AutomationPaused || got.Enabled || got.NextRunAt != nil {
+		t.Errorf("paused task = %+v", got)
+	}
+	paused, err = service.Pause(ctx, bound.ID)
+	if err != nil || paused {
+		t.Errorf("Pause already-paused = %v, %v; want false in place", paused, err)
+	}
+	paused, err = service.Pause(ctx, "aut_missing")
+	if err != nil || paused {
+		t.Errorf("Pause missing = %v, %v; want false in place", paused, err)
+	}
+}
+
+func ptrInt64(value int64) *int64 { return &value }
+
+// Relative delays use the full advertised 1-525600 minute range: only monthly
+// rules cap their interval, so a long one-shot anchored by the host clock
+// still creates and schedules.
+func TestServiceRelativeDelayFullRange(t *testing.T) {
+	t.Parallel()
+	service, _, _, clk, workspaceID := newServiceHarness(t)
+	ctx := context.Background()
+	for _, minutes := range []int64{2880, 525_600} {
+		delay := minutes
+		created, err := service.Create(ctx, automation.CreateInput{
+			WorkspaceID: workspaceID, Title: "Long delay", Prompt: "Remind me",
+			RelativeDelayMinutes: &delay,
+		})
+		if err != nil {
+			t.Fatalf("relative Create(%d): %v", minutes, err)
+		}
+		wantNext := clk.Now().Add(time.Duration(minutes) * time.Minute).UnixMilli()
+		if created.NextRunAt == nil || *created.NextRunAt != wantNext || created.Recurring {
+			t.Errorf("relative task(%d) = %+v, want one-shot at %v", minutes, created, wantNext)
+		}
+		rule, err := automation.ParseRule(created.ScheduleRuleJSON)
+		if err != nil {
+			t.Fatalf("ParseRule(%d): %v", minutes, err)
+		}
+		if rule == nil || rule.Unit != "minute" || int64(rule.Interval) != minutes {
+			t.Errorf("relative rule(%d) = %+v", minutes, rule)
+		}
+	}
+	if _, err := service.Create(ctx, automation.CreateInput{
+		WorkspaceID: workspaceID, Title: "Monthly", Prompt: "Ping",
+		CronExpr: "0 9 1 * *", Recurring: true,
+		ScheduleRule: &automation.ScheduleRule{
+			Unit: "monthly", Interval: 1201, Hour: 9, Minute: 0,
+			MonthDays: []int{1}, MonthlyMode: "date",
+		},
+	}); !errors.Is(err, automation.ErrInvalidSchedule) {
+		t.Errorf("monthly 1201 err = %v, want ErrInvalidSchedule", err)
+	}
+}

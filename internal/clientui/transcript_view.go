@@ -140,6 +140,14 @@ func transcriptPromptRow(c *ui.Context, row *TranscriptRow, o TranscriptOptions)
 	hovered := prompt.Hovered() || prompt.FocusWithin() || o.ActionsAlways
 	prompt.Children(func() {
 		hasText := strings.TrimSpace(row.Text) != ""
+		if row.Automation {
+			origin := ui.Row(c.Key("user-origin-"+row.ID)).Gap(Space4).AlignItems(ui.Center).
+				Padding(0, 0, Space4, 0)
+			origin.Children(func() {
+				ui.Icon(c, icons.Clock).FontSize(14 * scale).TextColor(t.TextMuted)
+				ui.Text(c, msg(c, "chat.message.sentByScheduledTask", nil)).FontSize(12 * scale).TextColor(t.TextMuted)
+			})
+		}
 		if len(row.Attachments) > 0 {
 			attachments := ui.Row(c).Gap(UserBubbleGap).Justify(ui.End).Wrap().MaxWidth(UserBubbleMaxWidth)
 			if hasText {

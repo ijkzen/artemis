@@ -49,6 +49,9 @@ type SubagentRequest struct {
 	// Model is an optional provider/model#variant override for the child. It
 	// outranks the inherited agent profile for every child turn.
 	Model string
+	// AutomationTurn marks a child spawned during a scheduled automation run:
+	// it inherits the mutation-tool restriction without a run identity.
+	AutomationTurn bool
 }
 
 // SubagentOutcome is one child's reported result.
@@ -166,6 +169,7 @@ func (*Subagent) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 				Prompt:          payload.Prompt,
 				Background:      payload.Background,
 				Model:           payload.Model,
+				AutomationTurn:  env.AutomationTurn || strings.TrimSpace(env.AutomationID) != "",
 			})
 			if err != nil {
 				return nil, err

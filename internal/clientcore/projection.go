@@ -2,6 +2,10 @@ package clientcore
 
 import "github.com/ijkzen/artemis/protocol"
 
+// AutomationSourcePrefix marks a user message source that names a scheduled
+// automation run rather than a slash command.
+const AutomationSourcePrefix = protocol.AutomationMessageSourcePrefix
+
 // SessionProjection is the client-side, memory-only projection of one
 // focused session, rebuilt from sync reads and reduced from events. It is
 // never a source of truth: a fresh sync read replaces it wholesale. The

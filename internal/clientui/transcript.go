@@ -63,6 +63,9 @@ type TranscriptRow struct {
 	// this is the transcript's only record of the `/cmd` the user typed,
 	// and the prompt row's badge reads it.
 	Command string
+	// Automation marks a prompt the scheduler admitted for a scheduled run;
+	// the prompt row shows the scheduled-task origin above the bubble.
+	Automation bool
 	// Card is the tool call's data when Kind is TranscriptTool.
 	Card *ToolCard
 }
@@ -250,13 +253,21 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 			current = &TranscriptTurn{ID: id}
 			entries = append(entries, TranscriptEntry{ID: id, Turn: current})
 			byMessage[id] = len(entries) - 1
+			source := proj.CommandSources[message.ID]
+			command := source
+			automation := false
+			if strings.HasPrefix(source, clientcore.AutomationSourcePrefix) {
+				command = ""
+				automation = true
+			}
 			current.User = &TranscriptRow{
 				ID:          id,
 				Kind:        TranscriptUser,
 				Text:        message.Text,
 				Created:     message.Created,
 				Attachments: transcriptAttachments(message.Attachments),
-				Command:     proj.CommandSources[message.ID],
+				Command:     command,
+				Automation:  automation,
 			}
 			current.UserPreview = transcriptPreview(message.Text)
 			continue

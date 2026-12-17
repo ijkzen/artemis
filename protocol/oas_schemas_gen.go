@@ -1064,7 +1064,7 @@ func (s *AutomationRunTrigger) UnmarshalText(data []byte) error {
 type AutomationScheduleRule struct {
 	// The repetition unit.
 	Unit AutomationScheduleRuleUnit `json:"unit"`
-	// The number of units between runs.
+	// The number of units between runs; monthly rules allow at most 1200.
 	Interval int `json:"interval"`
 	// Local hour of the run.
 	Hour int `json:"hour"`
@@ -4885,7 +4885,7 @@ func (s *InboxReorderRequestAdditional) init() InboxReorderRequestAdditional {
 
 // Ref: #/components/schemas/InboxSource
 type InboxSource struct {
-	// The server-authored origin, for example `job`, `subagent`, or `command`.
+	// The server-authored origin, for example `job`, `subagent`, `command`, or `automation`.
 	Type       string `json:"type"`
 	JobID      OptID  `json:"jobID"`
 	SubagentID OptID  `json:"subagentID"`
@@ -6514,9 +6514,12 @@ type Message struct {
 	Usage OptUsage `json:"usage"`
 	// Attachments this message carries, in part order. Bytes are fetched from `/attachments/{id}`.
 	Attachments []Attachment `json:"attachments"`
-	// The command whose expansion became this prompt, for a user message the server expanded from a
-	// `/command`. The stored text is the expansion, so this is the only record of what the user typed; the
-	// transcript's command badge reads it. Absent for an ordinary prompt.
+	// The server-authored origin of a user message that was not typed directly: a `/command` expansion
+	// stores the command's path-derived ID, and a scheduled-automation prompt stores `automation:<runID>`
+	// (the run ID is `<automationID>:<scheduledAt>` or `<automationID>:manual:<runID>`). The stored text
+	// is the expansion or prompt, so this field is the only record of the origin; the transcript's command
+	// or scheduled-task badge reads it. Absent for an ordinary prompt and for a child subagent that only
+	// inherits the automation mutation restriction.
 	Source OptString `json:"source"`
 	// Unix milliseconds.
 	Created         int64 `json:"created"`

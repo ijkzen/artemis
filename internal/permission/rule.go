@@ -46,6 +46,14 @@ const (
 	ActionSkill             = "skill"
 	ActionQuestion          = "question"
 	ActionTodo              = "todo"
+	// Automation tool actions. Create, update, and delete ask by default;
+	// list and pause-self stay on the base allow. CronPauseSelf only pauses
+	// the automation whose run the model is in.
+	ActionAutomationRead   = "automation.read"
+	ActionAutomationCreate = "automation.create"
+	ActionAutomationUpdate = "automation.update"
+	ActionAutomationDelete = "automation.delete"
+	ActionAutomationPause  = "automation.pause"
 	// ActionMCPListResources names the built-in tool that lists the resources
 	// of every ready MCP server.
 	ActionMCPListResources = "mcp_list_resources"
@@ -151,6 +159,9 @@ func DefaultRules() []Rule {
 	rules := []Rule{
 		{Action: ActionAll, Resource: "*", Effect: Allow, Layer: LayerBase},
 		{Action: ActionExternalDirectory, Resource: "*", Effect: Ask, Layer: LayerBase},
+		{Action: ActionAutomationCreate, Resource: "*", Effect: Ask, Layer: LayerBase},
+		{Action: ActionAutomationUpdate, Resource: "*", Effect: Ask, Layer: LayerBase},
+		{Action: ActionAutomationDelete, Resource: "*", Effect: Ask, Layer: LayerBase},
 	}
 	rules = append(rules, envRules()...)
 	rules = append(rules, sensitiveRules()...)

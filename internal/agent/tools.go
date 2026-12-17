@@ -61,14 +61,19 @@ func (p toolProfile) allows(name string) bool {
 	return false
 }
 
-// toolDefinitionsFor filters the advertised tools for one agent profile.
-func (r *Runtime) toolDefinitionsFor(profile toolProfile, workspaceID string) []provider.ToolDefinition {
+// toolDefinitionsFor filters the advertised tools for one agent profile. An
+// automation turn also hides the mutation tools: a scheduled run may read its
+// own task and pause itself, but must not create, change, or delete one.
+func (r *Runtime) toolDefinitionsFor(profile toolProfile, workspaceID string, automationTurn bool, automationID string) []provider.ToolDefinition {
 	definitions := r.toolDefinitionsIn(workspaceID)
-	if profile.allow == nil && len(profile.deny) == 0 {
-		return definitions
-	}
 	out := make([]provider.ToolDefinition, 0, len(definitions))
 	for _, definition := range definitions {
+		if automationTurn && tool.IsAutomationMutationTool(definition.Name) {
+			continue
+		}
+		if strings.TrimSpace(automationID) == "" && definition.Name == tool.CronPauseSelfName {
+			continue
+		}
 		if profile.allows(definition.Name) {
 			out = append(out, definition)
 		}
@@ -76,12 +81,28 @@ func (r *Runtime) toolDefinitionsFor(profile toolProfile, workspaceID string) []
 	return out
 }
 
+// automationIDFromSource extracts the owning automation ID from a scheduled
+// run's inbox source: the run ID starts with "<automationID>:".
+func automationIDFromSource(sourceType, sourceID string) string {
+	if sourceType != state.InboxSourceAutomation {
+		return ""
+	}
+	id, ok := protocol.AutomationIDFromRunID(strings.TrimSpace(sourceID))
+	if !ok {
+		return ""
+	}
+	return id
+}
+
 // runTools runs the tool calls of one step. Every call is recorded as called
 // before any runs, so an interrupt cannot leave a call without a durable
 // fact. A failed call is fed back to the model as its tool result and never
 // fails its siblings or the turn.
 func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageID string, calls []provider.ToolCall,
-	skills tool.SkillStore, profile toolProfile, agentRules []permission.Rule) ([]toolOutput, error) {
+	execution *activeExecution) ([]toolOutput, error) {
+	skills := execution.skills
+	profile := execution.profile
+	agentRules := execution.agentRules
 	outputs := make([]toolOutput, len(calls))
 	callIDs := make([]string, len(calls))
 	for i := range calls {
@@ -100,6 +121,9 @@ func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageI
 			return nil, &turnFailure{code: "internal_error", message: "cannot prepare the session tools"}
 		}
 		env.MessageID = messageID
+		env.Model = execution.model
+		env.AutomationID = execution.automationID
+		env.AutomationTurn = execution.automationTurn
 	}
 
 	inputs := make([]state.EventInput, len(calls))

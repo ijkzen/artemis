@@ -58,15 +58,22 @@ func MarshalRule(rule *ScheduleRule) (string, error) {
 	return string(data), nil
 }
 
+// ValidIntervalUnit reports whether unit is a supported repeat unit.
+func ValidIntervalUnit(unit string) bool {
+	switch unit {
+	case "minute", "hourly", "daily", "weekly", "monthly", "yearly":
+		return true
+	}
+	return false
+}
+
 // ValidateRule checks the rule's field ranges.
 func ValidateRule(rule *ScheduleRule) error {
-	switch rule.Unit {
-	case "minute", "hourly", "daily", "weekly", "monthly", "yearly":
-	default:
+	if !ValidIntervalUnit(rule.Unit) {
 		return fmt.Errorf("%w: unit %q is not supported", ErrInvalidSchedule, rule.Unit)
 	}
-	if rule.Interval < 1 || rule.Interval > 1200 {
-		return fmt.Errorf("%w: interval must be 1-1200", ErrInvalidSchedule)
+	if rule.Interval < 1 {
+		return fmt.Errorf("%w: interval must be a positive integer", ErrInvalidSchedule)
 	}
 	if rule.Unit == "monthly" && rule.Interval > 1200 {
 		return fmt.Errorf("%w: monthly interval must be at most 1200", ErrInvalidSchedule)
@@ -531,4 +538,82 @@ func InferMinuteIntervalRule(cronExpr string, anchorAt int64) *ScheduleRule {
 		Unit: "minute", Interval: interval, Hour: anchor.Hour(), Minute: anchor.Minute(),
 		AnchorAt: anchorAt,
 	}
+}
+
+// BuildIntervalScheduleRule builds the authoritative schedule rule for an
+// "every N minutes/hours/days/weeks/months/years" carrier. The compatible
+// cron's time and day fields supply the rule's display slots; the interval
+// itself is carried by the rule rather than a cron step.
+func BuildIntervalScheduleRule(unit string, interval int, cronExpr string, anchorAt int64) (*ScheduleRule, error) {
+	if err := ValidateCron(cronExpr); err != nil {
+		return nil, err
+	}
+	if interval < 1 || interval > 200 {
+		return nil, fmt.Errorf("%w: interval must be 1-200", ErrInvalidSchedule)
+	}
+	anchor := localTime(anchorAt)
+	parts := strings.Fields(strings.TrimSpace(cronExpr))
+	minute := anchor.Minute()
+	hour := anchor.Hour()
+	monthDays := []int{anchor.Day()}
+	months := []int{int(anchor.Month())}
+	weekdays := []int{1}
+	if len(parts) == 5 {
+		if values := parseCronNumberList(parts[0], 0, 59); len(values) > 0 {
+			minute = values[0]
+		}
+		if values := parseCronNumberList(parts[1], 0, 23); len(values) > 0 {
+			hour = values[0]
+		}
+		if values := parseCronNumberList(parts[2], 1, 31); len(values) > 0 {
+			monthDays = values
+		}
+		if values := parseCronNumberList(parts[3], 1, 12); len(values) > 0 {
+			months = values
+		}
+		if values := parseCronNumberList(parts[4], 0, 7); len(values) > 0 {
+			for i, value := range values {
+				if value == 7 {
+					values[i] = 0
+				}
+			}
+			weekdays = values
+		}
+	}
+	var rule *ScheduleRule
+	switch unit {
+	case "minute":
+		rule = &ScheduleRule{Unit: "minute", Interval: interval, Hour: anchor.Hour(), Minute: anchor.Minute(), AnchorAt: anchorAt}
+	case "hourly":
+		rule = &ScheduleRule{Unit: "hourly", Interval: interval, Hour: 0, Minute: minute, AnchorAt: anchorAt}
+	case "daily":
+		rule = &ScheduleRule{Unit: "daily", Interval: interval, Hour: hour, Minute: minute, AnchorAt: anchorAt}
+	case "weekly":
+		rule = &ScheduleRule{Unit: "weekly", Interval: interval, Hour: hour, Minute: minute, Weekdays: weekdays, AnchorAt: anchorAt}
+	case "monthly":
+		rule = &ScheduleRule{Unit: "monthly", Interval: interval, Hour: hour, Minute: minute, MonthDays: monthDays, MonthlyMode: "date", AnchorAt: anchorAt}
+	case "yearly":
+		rule = &ScheduleRule{Unit: "yearly", Interval: interval, Hour: hour, Minute: minute, Months: months, MonthDays: monthDays, AnchorAt: anchorAt}
+	default:
+		return nil, fmt.Errorf("%w: unit %q is not supported", ErrInvalidSchedule, unit)
+	}
+	if err := ValidateRule(rule); err != nil {
+		return nil, err
+	}
+	return rule, nil
+}
+
+func parseCronNumberList(token string, min, max int) []int {
+	if token == "*" || token == "?" || strings.Contains(token, "/") || strings.Contains(token, "#") {
+		return nil
+	}
+	var values []int
+	for _, piece := range strings.Split(token, ",") {
+		value, err := strconv.Atoi(strings.TrimSpace(piece))
+		if err != nil || value < min || value > max {
+			continue
+		}
+		values = append(values, value)
+	}
+	return values
 }

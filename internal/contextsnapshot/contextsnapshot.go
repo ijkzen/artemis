@@ -371,14 +371,19 @@ func rules(configured []config.Rule) []permission.Rule {
 
 // toolActions maps a built-in tool to the permission action it consults.
 var toolActions = map[string]string{
-	"read":     permission.ActionRead,
-	"write":    permission.ActionEdit,
-	"edit":     permission.ActionEdit,
-	"shell":    permission.ActionShell,
-	"question": permission.ActionQuestion,
-	"todo":     permission.ActionTodo,
-	"subagent": permission.ActionSubagent,
-	"skill":    permission.ActionSkill,
+	"read":          permission.ActionRead,
+	"write":         permission.ActionEdit,
+	"edit":          permission.ActionEdit,
+	"shell":         permission.ActionShell,
+	"question":      permission.ActionQuestion,
+	"todo":          permission.ActionTodo,
+	"subagent":      permission.ActionSubagent,
+	"skill":         permission.ActionSkill,
+	"CronCreate":    permission.ActionAutomationCreate,
+	"CronUpdate":    permission.ActionAutomationUpdate,
+	"CronList":      permission.ActionAutomationRead,
+	"CronDelete":    permission.ActionAutomationDelete,
+	"CronPauseSelf": permission.ActionAutomationPause,
 }
 
 // deniedTools returns the profile's deny list plus every tool whose action is

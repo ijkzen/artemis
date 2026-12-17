@@ -544,6 +544,8 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			}
 		},
 	})
+	automationDispatcher := &automationDispatcher{store: store, logger: logger}
+	automationService := automation.New(store, automationDispatcher, automation.Options{Logger: logger})
 	tools := tool.NewRuntime(tool.Options{
 		Gate:         gate,
 		Logger:       logger,
@@ -552,6 +554,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		Jobs:         jobsManager,
 		Questions:    questions,
 		Todos:        store,
+		Automations:  automationService,
 		Hooks:        hooks,
 		Dynamic:      mcpTools{manager: mcpManager, credentials: credentials},
 	})
@@ -672,8 +675,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	}
 	agentOpts.Snapshots = snapshots
 	runtime = agent.New(store, agentOpts)
-	automationService := automation.New(store, automationDispatcher{store: store, runtime: runtime, logger: logger},
-		automation.Options{Logger: logger})
+	automationDispatcher.runtime = runtime
 
 	// Retention runs once before the listener serves and then on a bounded
 	// timer: stale staging files, expired tool output, unreferenced

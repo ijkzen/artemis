@@ -137,6 +137,11 @@ func TestDefaultRulesAllowShellAndAskForSensitiveFilesAndExternalDirectories(t *
 		{permission.ActionEdit, []string{"certs/server.pem"}, permission.Ask, permission.ReasonSensitiveFile},
 		{permission.ActionExternalDirectory, []string{"/other/*"}, permission.Ask, permission.ReasonDefault},
 		{permission.ActionRead, []string{"notes.txt"}, permission.Allow, permission.ReasonDefault},
+		{permission.ActionAutomationRead, []string{"*"}, permission.Allow, permission.ReasonDefault},
+		{permission.ActionAutomationPause, []string{"aut_1"}, permission.Allow, permission.ReasonDefault},
+		{permission.ActionAutomationCreate, []string{"*"}, permission.Ask, permission.ReasonDefault},
+		{permission.ActionAutomationUpdate, []string{"aut_1"}, permission.Ask, permission.ReasonDefault},
+		{permission.ActionAutomationDelete, []string{"aut_1"}, permission.Ask, permission.ReasonDefault},
 	}
 	for _, tc := range cases {
 		got := evaluator.Evaluate(tc.action, tc.candidates, false)

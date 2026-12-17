@@ -88,10 +88,17 @@ func (r *Runtime) spawnChild(ctx context.Context, parent *state.Session, req too
 		}
 		child = updated
 	}
-	if _, _, err := r.store.AdmitPrompt(ctx, child.ID, state.Prompt{
+	prompt := state.Prompt{
 		Text:     req.Prompt,
 		Delivery: protocol.InboxDeliveryQueue,
-	}, r.opts.InboxLimit); err != nil {
+	}
+	if req.AutomationTurn {
+		// A child of a scheduled automation run inherits the mutation-tool
+		// restriction only; it gets no automation identity and no run source
+		// marker in its transcript.
+		prompt.Source = state.InboxSource{Type: state.InboxSourceAutomation}
+	}
+	if _, _, err := r.store.AdmitPrompt(ctx, child.ID, prompt, r.opts.InboxLimit); err != nil {
 		r.discardChild(child.ID)
 		return nil, fmt.Errorf("agent: admit subagent prompt: %w", err)
 	}

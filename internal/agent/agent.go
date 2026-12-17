@@ -324,6 +324,13 @@ type activeExecution struct {
 	skills        tool.SkillStore
 	profile       toolProfile
 	agentRules    []permission.Rule
+	// automationID is the scheduled automation whose run this turn executes.
+	// Empty for ordinary turns; it authorizes CronPauseSelf for the task itself.
+	automationID string
+	// automationTurn marks every turn whose inbox item came from a scheduled
+	// run, including a malformed source without a usable automation ID, so
+	// mutation tools stay hidden and rejected.
+	automationTurn bool
 }
 
 func (e *activeExecution) setReason(reason protocol.InterruptReason) {

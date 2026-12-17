@@ -33,6 +33,11 @@ const (
 	PrefixAutomationRun = "run_"
 )
 
+// AutomationMessageSourcePrefix marks the Source field of a user message the
+// scheduler admitted; the run ID follows the colon. It keeps automation
+// prompts distinguishable from slash-command expansions on the wire.
+const AutomationMessageSourcePrefix = "automation:"
+
 // idPrefixes is the single list of known prefixes; the validation pattern is
 // derived from it so the constants and the regex cannot drift.
 var idPrefixes = []string{

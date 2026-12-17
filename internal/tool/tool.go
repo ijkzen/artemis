@@ -150,6 +150,18 @@ type Env struct {
 	// permission request so the plan profile's `shell * ask` gates a plan
 	// session. Nil keeps the server-wide configuration's agent layer alone.
 	AgentRules []permission.Rule
+	// Model is the session's selected model ID, which a scheduled task created
+	// from the session inherits.
+	Model string
+	// AutomationID is the scheduled automation whose run this turn is
+	// executing. It is empty for ordinary turns; CronPauseSelf requires it.
+	AutomationID string
+	// AutomationTurn marks the turn as a scheduled run even when its source
+	// carries no usable automation ID; mutation tools reject it.
+	AutomationTurn bool
+	// Automations is the scheduled-task service the Cron tools call. Nil makes
+	// those tools fail closed.
+	Automations AutomationService
 	// Hooks receives tool and shell hook events. Nil runs no hooks; the
 	// runtime fills it from Options.Hooks.
 	Hooks *hook.Registry
@@ -236,6 +248,9 @@ type Options struct {
 	Questions QuestionAsker
 	// Todos owns the session todo list. Nil makes a todo call fail closed.
 	Todos TodoStore
+	// Automations is the scheduled-task service the Cron tools call. Nil makes
+	// those tools fail closed.
+	Automations AutomationService
 	// Hooks receives tool execute hooks and shell create hooks. Nil runs no
 	// hooks.
 	Hooks *hook.Registry
@@ -258,6 +273,7 @@ type Runtime struct {
 	jobs        JobStarter
 	questions   QuestionAsker
 	todos       TodoStore
+	automations AutomationService
 	hooks       *hook.Registry
 }
 
@@ -281,6 +297,7 @@ func NewRuntime(opts Options) *Runtime {
 		jobs:        opts.Jobs,
 		questions:   opts.Questions,
 		todos:       opts.Todos,
+		automations: opts.Automations,
 		hooks:       opts.Hooks,
 		dynamic:     opts.Dynamic,
 	}
@@ -312,7 +329,10 @@ func definitionsOf(tools map[string]Tool) []provider.ToolDefinition {
 
 // Builtins returns the built-in tool set.
 func Builtins() []Tool {
-	return []Tool{&Read{}, &Write{}, &Edit{}, &Shell{}, &Question{}, &Todo{}, &Subagent{}, &Skill{}}
+	return []Tool{
+		&Read{}, &Write{}, &Edit{}, &Shell{}, &Question{}, &Todo{}, &Subagent{}, &Skill{},
+		&CronCreate{}, &CronUpdate{}, &CronList{}, &CronDelete{}, &CronPauseSelf{},
+	}
 }
 
 // Definitions returns the advertised static tool definitions, sorted by name.
@@ -413,6 +433,9 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	}
 	if filled.Todos == nil {
 		filled.Todos = r.todos
+	}
+	if filled.Automations == nil {
+		filled.Automations = r.automations
 	}
 	if filled.Hooks == nil {
 		filled.Hooks = r.hooks

@@ -488,8 +488,8 @@ func (s *AutomationScheduleRule) Validate() error {
 		if err := (validate.Int{
 			MinSet:        true,
 			Min:           1,
-			MaxSet:        true,
-			Max:           1200,
+			MaxSet:        false,
+			Max:           0,
 			MinExclusive:  false,
 			MaxExclusive:  false,
 			MultipleOfSet: false,
