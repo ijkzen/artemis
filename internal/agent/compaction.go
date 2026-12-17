@@ -69,7 +69,12 @@ func (r *Runtime) CompactSession(ctx context.Context, sessionID string) (*state.
 	if err != nil {
 		return nil, err
 	}
-	target := compactionTarget{workspaceID: session.WorkspaceID, window: r.opts.ContextWindow}
+	target := compactionTarget{
+		workspaceID: session.WorkspaceID,
+		window:      r.opts.ContextWindow,
+		sessionID:   sessionID,
+		agent:       session.AgentID,
+	}
 	if r.opts.ModelForSession != nil {
 		target.model = r.opts.ModelForSession(ctx, sessionID)
 	}
@@ -90,6 +95,10 @@ type compactionTarget struct {
 	// window is the selected model's context window. Zero uses the runtime
 	// default.
 	window int64
+	// sessionID and agent identify the session and profile a compaction hook
+	// event carries.
+	sessionID string
+	agent     string
 }
 
 // compact summarizes the conversation before a user boundary and records the
@@ -98,6 +107,12 @@ type compactionTarget struct {
 func (r *Runtime) compact(ctx context.Context, sessionID string, target compactionTarget, trigger protocol.CompactionTrigger) (*state.Compaction, error) {
 	r.compactMu.Lock()
 	defer r.compactMu.Unlock()
+	if target.sessionID == "" {
+		target.sessionID = sessionID
+	}
+	if target.agent == "" {
+		target.agent = protocol.DefaultAgentID
+	}
 
 	snapshot, err := r.loadConversation(ctx, sessionID)
 	if err != nil {
@@ -179,8 +194,10 @@ func (r *Runtime) publishCompacting(sessionID, workspaceID string, active bool, 
 // compactAndRebuild records one compaction and returns the request rebuilt
 // from the durable projection, so a compaction that lands mid-turn applies to
 // every later step and turn.
-func (r *Runtime) compactAndRebuild(ctx context.Context, sessionID, workspaceID, model string, window int64, trigger protocol.CompactionTrigger) ([]provider.Message, error) {
-	if _, err := r.compact(ctx, sessionID, compactionTarget{workspaceID: workspaceID, model: model, window: window}, trigger); err != nil {
+func (r *Runtime) compactAndRebuild(ctx context.Context, sessionID, workspaceID, model string, window int64, agent string, trigger protocol.CompactionTrigger) ([]provider.Message, error) {
+	if _, err := r.compact(ctx, sessionID, compactionTarget{
+		workspaceID: workspaceID, model: model, window: window, sessionID: sessionID, agent: agent,
+	}, trigger); err != nil {
 		return nil, err
 	}
 	request, _, err := r.providerRequest(ctx, sessionID)

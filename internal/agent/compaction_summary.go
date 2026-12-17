@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
@@ -308,11 +309,30 @@ func (r *Runtime) summaryRequest(ctx context.Context, messages []provider.Messag
 	if model == "" {
 		model = r.opts.Model
 	}
-	stream, err := r.opts.Provider.Stream(ctx, provider.Request{
+	request := provider.Request{
 		Model:       model,
 		WorkspaceID: target.workspaceID,
 		Messages:    messages,
-	})
+	}
+	if r.opts.Hooks != nil {
+		ref := modelRef(model)
+		if r.opts.Hooks.Has(hook.DomainSession, hook.HookCompaction, ref.ProviderID) {
+			event := &hook.SessionCompaction{
+				SessionContext: hook.SessionContext{
+					SessionRequest: newSessionRequestEvent(target.sessionID, model, request),
+					Agent:          target.agent,
+					Tools:          map[string]*hook.SessionToolDefinition{},
+				},
+			}
+			r.opts.Hooks.TriggerSessionCompaction(event)
+			if event.Result != nil {
+				return strings.TrimSpace(event.Result.Summary), nil
+			}
+			applySessionContext(&event.SessionContext, &request, map[*hook.SessionToolDefinition]provider.ToolDefinition{})
+		}
+	}
+	r.applyModelRequestHook(target.sessionID, target.agent, hook.RequestKindCompaction, &request)
+	stream, err := r.opts.Provider.Stream(ctx, request)
 	if err != nil {
 		return "", err
 	}

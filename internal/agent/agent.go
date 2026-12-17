@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/snapshot"
@@ -122,6 +123,9 @@ type Options struct {
 	// TitleContext resolves the title agent for an untitled root session after
 	// its first successful execution. Nil disables automatic session naming.
 	TitleContext func(ctx context.Context, sessionID, workspaceID string) (*TurnContext, error)
+	// Hooks receives session context, compaction, title, and retry hook
+	// events. Nil runs no hooks.
+	Hooks *hook.Registry
 }
 
 // TurnRequest names the inbox item a turn is about to deliver. It lets the
@@ -313,6 +317,7 @@ type activeExecution struct {
 	// turn boundary. Every step of the turn reuses them, so an edit applies
 	// to the next turn only.
 	system        string
+	agentID       string
 	model         string
 	contextWindow int64
 	outputLimit   int64

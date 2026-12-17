@@ -150,15 +150,20 @@ func (sh *Shell) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	analysis := shellscan.Scan(in.Command, shell.Language, workdir.Canonical)
+	invocation, hookErr := prepareShellInvocation(env, shell, workdir, in)
+	if hookErr != nil {
+		return nil, hookErr
+	}
+	in = invocation.in
+	analysis := shellscan.Scan(in.Command, invocation.shell.Language, invocation.workdir.Canonical)
 	if analysis.Unanalyzable {
 		return nil, &Error{
 			Type:    "invalid_command",
 			Message: "The shell command could not be analyzed: " + analysis.Reason + ".",
 		}
 	}
-	externalChecks, commandChecks := shellChecks(env, workdir, analysis)
-	metadata, err := shellApprovalMetadata(in.Command, workdir.Canonical, shell.Path)
+	externalChecks, commandChecks := shellChecks(env, invocation.workdir, analysis)
+	metadata, err := shellApprovalMetadata(in.Command, invocation.workdir.Canonical, invocation.shell.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -174,9 +179,9 @@ func (sh *Shell) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 		Stages: stages,
 		Run: func(ctx context.Context) (*Result, error) {
 			if in.Background {
-				return startBackground(ctx, env, shell, workdir, in)
+				return startBackground(ctx, env, invocation)
 			}
-			return runShell(ctx, env, shell, workdir, in)
+			return runShell(ctx, env, invocation)
 		},
 	}, nil
 }
@@ -459,7 +464,8 @@ func shellApprovalMetadata(command, workdir, shell string) (json.RawMessage, *Er
 
 // startBackground launches the command as a session job and returns at once.
 // The job outlives the tool call; its completion arrives in the session inbox.
-func startBackground(ctx context.Context, env *Env, shell ShellSpec, workdir *pathjail.Target, in shellInput) (*Result, error) {
+func startBackground(ctx context.Context, env *Env, invocation shellInvocation) (*Result, error) {
+	shell, workdir, in := invocation.shell, invocation.workdir, invocation.in
 	if err := ctx.Err(); err != nil {
 		return nil, &Error{Type: "aborted", Message: "The shell command was cancelled."}
 	}
@@ -476,10 +482,6 @@ func startBackground(ctx context.Context, env *Env, shell ShellSpec, workdir *pa
 		}
 	}
 
-	timeoutMs := int64(0)
-	if in.Timeout != nil {
-		timeoutMs = *in.Timeout
-	}
 	job, err := env.Jobs.Start(jobs.StartRequest{
 		SessionID:   env.SessionID,
 		WorkspaceID: env.WorkspaceID,
@@ -488,8 +490,8 @@ func startBackground(ctx context.Context, env *Env, shell ShellSpec, workdir *pa
 		ShellPath:   shell.Path,
 		ShellArgs:   shell.Args,
 		Workdir:     workdir.Canonical,
-		Env:         shellChildEnv(env),
-		TimeoutMs:   timeoutMs,
+		Env:         invocation.childEnv,
+		TimeoutMs:   invocation.timeoutMs,
 	})
 	if err != nil {
 		switch {
@@ -533,7 +535,9 @@ func shellChildEnv(env *Env) []string {
 }
 
 // runShell executes one command after every check allowed it.
-func runShell(ctx context.Context, env *Env, shell ShellSpec, workdir *pathjail.Target, in shellInput) (*Result, error) {
+func runShell(ctx context.Context, env *Env, invocation shellInvocation) (*Result, error) {
+	shell, workdir, in := invocation.shell, invocation.workdir, invocation.in
+	timeoutMs := invocation.timeoutMs
 	if err := ctx.Err(); err != nil {
 		return nil, &Error{Type: "aborted", Message: "The shell command was cancelled."}
 	}
@@ -547,14 +551,9 @@ func runShell(ctx context.Context, env *Env, shell ShellSpec, workdir *pathjail.
 		}
 	}
 
-	timeoutMs := int64(shellDefaultTimeout)
-	if in.Timeout != nil {
-		timeoutMs = *in.Timeout
-	}
-
 	command := exec.Command(shell.Path, append(append([]string(nil), shell.Args...), in.Command)...)
 	command.Dir = workdir.Canonical
-	command.Env = shellChildEnv(env)
+	command.Env = invocation.childEnv
 	procgroup.Configure(command)
 
 	readEnd, writeEnd, pipeErr := os.Pipe()

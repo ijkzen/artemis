@@ -112,7 +112,14 @@ func New(cfg Config) (*Client, error) {
 				if len(via) > MaxRedirects {
 					return ErrTooManyRedirects
 				}
-				if !sameOrigin(endpoint, req.URL) {
+				// A request may override its endpoint (a model.request hook
+				// sets provider.Request.BaseURL); keep every redirect on the
+				// origin of the request that was actually sent.
+				origin := endpoint
+				if len(via) > 0 {
+					origin = via[0].URL
+				}
+				if !sameOrigin(origin, req.URL) {
 					return ErrCrossOriginRedirect
 				}
 				return nil
@@ -200,10 +207,31 @@ func sameOrigin(base, target *url.URL) bool {
 // Endpoint joins the base URL path and the protocol path, preserving a base
 // query string used by API-version deployments.
 func (c *Client) Endpoint(path string) (string, error) {
-	joined := strings.TrimSuffix(c.endpoint.Path, "/") + "/" + strings.TrimPrefix(path, "/")
-	target := *c.endpoint
+	return joinEndpoint(c.endpoint, path), nil
+}
+
+// endpointFor resolves the target for a request whose BaseURL may override
+// the configured endpoint. An override must satisfy provider.ValidBaseURL so
+// a hook cannot redirect a request to a non-HTTPS public host.
+func (c *Client) endpointFor(baseURL, path string) (string, error) {
+	if baseURL == "" {
+		return c.Endpoint(path)
+	}
+	if !provider.ValidBaseURL(baseURL) {
+		return "", fmt.Errorf("provider: invalid base URL override")
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Host == "" {
+		return "", fmt.Errorf("provider: invalid base URL override")
+	}
+	return joinEndpoint(parsed, path), nil
+}
+
+func joinEndpoint(base *url.URL, path string) string {
+	joined := strings.TrimSuffix(base.Path, "/") + "/" + strings.TrimPrefix(path, "/")
+	target := *base
 	target.Path = joined
-	return target.String(), nil
+	return target.String()
 }
 
 // Transport returns the HTTP transport for tests and diagnostics.
@@ -228,7 +256,14 @@ func (c *Client) Post(ctx context.Context, path string, payload any) (*http.Resp
 // configured headers but never the auth header. It is how a model or variant
 // adds provider-specific headers without rebuilding the adapter.
 func (c *Client) PostWith(ctx context.Context, path string, payload any, headers map[string]string) (*http.Response, error) {
-	endpoint, err := c.Endpoint(path)
+	return c.PostWithBase(ctx, "", path, payload, headers)
+}
+
+// PostWithBase is PostWith with an optional per-request base URL override. An
+// empty baseURL uses the configured endpoint; an override must pass the same
+// public-endpoint shape configuration requires.
+func (c *Client) PostWithBase(ctx context.Context, baseURL, path string, payload any, headers map[string]string) (*http.Response, error) {
+	endpoint, err := c.endpointFor(baseURL, path)
 	if err != nil {
 		return nil, &provider.Error{Code: provider.CodeInvalidRequest, Message: "invalid provider endpoint"}
 	}

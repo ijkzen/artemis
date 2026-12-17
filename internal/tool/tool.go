@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"reflect"
 	"sort"
 
+	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
@@ -148,6 +150,9 @@ type Env struct {
 	// permission request so the plan profile's `shell * ask` gates a plan
 	// session. Nil keeps the server-wide configuration's agent layer alone.
 	AgentRules []permission.Rule
+	// Hooks receives tool and shell hook events. Nil runs no hooks; the
+	// runtime fills it from Options.Hooks.
+	Hooks *hook.Registry
 }
 
 // Attachment reference owners.
@@ -231,6 +236,9 @@ type Options struct {
 	Questions QuestionAsker
 	// Todos owns the session todo list. Nil makes a todo call fail closed.
 	Todos TodoStore
+	// Hooks receives tool execute hooks and shell create hooks. Nil runs no
+	// hooks.
+	Hooks *hook.Registry
 }
 
 // Runtime executes tool calls.
@@ -250,6 +258,7 @@ type Runtime struct {
 	jobs        JobStarter
 	questions   QuestionAsker
 	todos       TodoStore
+	hooks       *hook.Registry
 }
 
 // NewRuntime returns a runtime with the configured tools.
@@ -272,6 +281,7 @@ func NewRuntime(opts Options) *Runtime {
 		jobs:        opts.Jobs,
 		questions:   opts.Questions,
 		todos:       opts.Todos,
+		hooks:       opts.Hooks,
 		dynamic:     opts.Dynamic,
 	}
 	for _, tool := range opts.Tools {
@@ -377,10 +387,6 @@ func (r *Runtime) Tracker() *Tracker {
 // A nil failure means the call succeeded. Execute never panics on bad model
 // input.
 func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *Failure) {
-	tool := r.resolve(env.WorkspaceID, call.Name)
-	if tool == nil {
-		return nil, newFailure("unknown_tool", fmt.Sprintf("Unknown tool: %s", call.Name))
-	}
 	// Fill defaults on a copy: a caller may share one Env across concurrent
 	// calls.
 	filled := *env
@@ -408,16 +414,58 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	if filled.Todos == nil {
 		filled.Todos = r.todos
 	}
+	if filled.Hooks == nil {
+		filled.Hooks = r.hooks
+	}
 	env = &filled
+	callID := call.ID
 	// The call ID is tool-visible so a produced attachment can name its
 	// owner. It is copied, never mutated on a shared Env.
 	withCall := *env
 	withCall.CallID = call.ID
 	env = &withCall
 
+	// Decode twice so an in-place mutation of event.Input (a map or slice
+	// edited by the hook) is distinguishable from the model's original input.
+	originalInput := decodeHookValue(call.Input)
+	inputValue := decodeHookValue(call.Input)
+	if env.Hooks != nil && env.Hooks.Has(hook.DomainTool, hook.HookExecuteBefore, "") {
+		event := &hook.ToolExecuteBefore{
+			Tool:      call.Name,
+			SessionID: env.SessionID,
+			Agent:     hookAgentID(env.AgentID),
+			MessageID: env.MessageID,
+			ID:        callID,
+			Input:     inputValue,
+		}
+		if err := env.Hooks.TriggerToolExecuteBefore(event); err != nil {
+			return nil, failureFromHookError(err)
+		}
+		if event.Tool != call.Name {
+			call.Name = event.Tool
+		}
+		if !reflect.DeepEqual(originalInput, event.Input) {
+			raw, marshalErr := json.Marshal(event.Input)
+			if marshalErr != nil {
+				return nil, newFailure("tool_error", "The tool input hook produced input that is not valid JSON.")
+			}
+			call.Input = raw
+		}
+		inputValue = event.Input
+	}
+	afterFailure := func(failure *Failure) (*Result, *Failure) {
+		return applyToolExecuteAfter(env, call.Name, callID, inputValue, nil, failure)
+	}
+
+	// Tool resolution follows execute.before, as in OpenCode, so a hook may
+	// repair a renamed or unknown tool before the call is resolved.
+	tool := r.resolve(env.WorkspaceID, call.Name)
+	if tool == nil {
+		return afterFailure(newFailure("unknown_tool", fmt.Sprintf("Unknown tool: %s", call.Name)))
+	}
 	plan, err := tool.Prepare(call.Input, env)
 	if err != nil {
-		return nil, failureOf(err, r.log)
+		return afterFailure(failureOf(err, r.log))
 	}
 
 	if r.gate == nil {
@@ -442,19 +490,21 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 			Metadata:    stage.Metadata,
 			IncludeAll:  stage.IncludeAll,
 			AgentRules:  env.AgentRules,
+			AgentID:     env.AgentID,
+			MessageID:   env.MessageID,
 		}); err != nil {
-			return nil, authorizationFailure(err)
+			return afterFailure(authorizationFailure(err))
 		}
 	}
 
 	result, err := plan.Run(ctx)
 	if err != nil {
-		return nil, failureOf(err, r.log)
+		return afterFailure(failureOf(err, r.log))
 	}
 	if result == nil {
 		result = &Result{}
 	}
-	return result, nil
+	return applyToolExecuteAfter(env, call.Name, callID, inputValue, result, nil)
 }
 
 // failureOf converts a tool error into the model-facing failure.
@@ -484,6 +534,14 @@ func authorizationFailure(err error) *Failure {
 	case errors.Is(err, permission.ErrCancelled):
 		failureType, message = "aborted", "The tool call was cancelled."
 	default:
+		var hookDenied *permission.HookDeniedError
+		if errors.As(err, &hookDenied) {
+			failureType, message = "permission_denied", hookDenied.Message
+			if message == "" {
+				message = "Blocked by a permission hook."
+			}
+			break
+		}
 		var rejected *permission.RejectedError
 		if errors.As(err, &rejected) {
 			failureType, message = "permission_rejected", rejected.Message

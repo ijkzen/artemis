@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"runtime/debug"
 	"strings"
 	"time"
 
+	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/todo"
@@ -216,6 +218,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 			turnErr = contextErr
 		} else {
 			execution.system = turnContext.System
+			execution.agentID = turnContext.AgentID
 			execution.model = turnContext.Model
 			execution.contextWindow = turnContext.ContextWindow
 			execution.outputLimit = turnContext.OutputLimit
@@ -418,6 +421,10 @@ type stepResult struct {
 	calls     []provider.ToolCall
 }
 
+// maxHookDelayMs is the largest millisecond delay representable as a positive
+// time.Duration; a larger retry-hook delay falls back to the computed delay.
+const maxHookDelayMs = float64(9_223_372_036_854)
+
 // runStep performs one model request and records its durable message
 // boundaries. It returns the assistant message and the tool calls the model
 // emitted; the caller ends the step once those calls are terminal.
@@ -480,7 +487,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		if !autoCompactionTried && text.Len() == 0 && len(calls) == 0 && reasoning.length() == 0 &&
 			r.estimateRequestTokens(attempt, workspaceID) >= r.contextCeiling(execution.contextWindow) {
 			autoCompactionTried = true
-			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, execution.contextWindow, protocol.CompactionTriggerAuto)
+			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, execution.contextWindow, execution.agentID, protocol.CompactionTriggerAuto)
 			if ctx.Err() != nil {
 				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
 				return nil, errInterrupted
@@ -505,14 +512,17 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		if model == "" {
 			model = r.opts.Model
 		}
-		stream, err := r.opts.Provider.Stream(ctx, provider.Request{
+		outgoing := provider.Request{
 			Model:           model,
 			WorkspaceID:     workspaceID,
 			System:          execution.system,
 			Messages:        attempt,
 			Tools:           r.toolDefinitionsFor(execution.profile, workspaceID),
 			MaxOutputTokens: r.outputBudget(execution, attempt),
-		})
+		}
+		r.applySessionContextHook(sessionID, execution, &outgoing)
+		r.applyModelRequestHook(sessionID, executionAgentID(execution), hook.RequestKindPrimary, &outgoing)
+		stream, err := r.opts.Provider.Stream(ctx, outgoing)
 		if err == nil {
 			err = r.readStream(ctx, sessionID, workspaceID, messageID, stream, &text, &rawUsage, &calls, &reasoning)
 		}
@@ -530,7 +540,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		if kind == failureTerminal && code == provider.CodeContextOverflow &&
 			text.Len() == 0 && len(calls) == 0 && reasoning.length() == 0 && !overflowCompacted {
 			overflowCompacted = true
-			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, execution.contextWindow, protocol.CompactionTriggerOverflow)
+			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, execution.contextWindow, execution.agentID, protocol.CompactionTriggerOverflow)
 			if ctx.Err() != nil {
 				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
 				return nil, errInterrupted
@@ -556,9 +566,40 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			// fails the turn instead of looping.
 		}
 
-		if kind == retry && attempts < r.opts.MaxRetries {
+		canRetry := attempts < r.opts.MaxRetries
+		proposedRetry := kind == retry && canRetry
+		delay := r.retryDelay(attempts+1, err)
+		decisionRetry := proposedRetry
+		hookApplies := canRetry && kind != failureInterrupted && kind != failureInactivity &&
+			code != provider.CodeContextOverflow
+		if hookApplies && r.opts.Hooks != nil {
+			ref := modelRef(model)
+			if r.opts.Hooks.Has(hook.DomainSession, hook.HookRetry, ref.ProviderID) {
+				proposed := hook.SessionRetryDecision{Retry: proposedRetry}
+				if proposedRetry {
+					ms := float64(delay.Milliseconds())
+					proposed.Delay = &ms
+				}
+				event := &hook.SessionRetry{
+					SessionID: sessionID,
+					Agent:     executionAgentID(execution),
+					Model:     ref,
+					Error:     hookSessionError(err, code, message),
+					Attempt:   attempts + 2,
+					Decision:  proposed,
+				}
+				r.opts.Hooks.TriggerSessionRetry(event)
+				decisionRetry = event.Decision.Retry
+				if decisionRetry && event.Decision.Delay != nil {
+					value := *event.Decision.Delay
+					if !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && value <= maxHookDelayMs {
+						delay = time.Duration(math.Ceil(value)) * time.Millisecond
+					}
+				}
+			}
+		}
+		if decisionRetry {
 			attempts++
-			delay := r.retryDelay(attempts, err)
 			if !sleep(ctx, delay) {
 				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
 				return nil, errInterrupted

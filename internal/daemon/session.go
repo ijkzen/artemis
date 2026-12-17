@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/catalog"
+	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/todo"
 	"github.com/ijkzen/artemis/protocol"
@@ -218,6 +220,30 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 		text = expanded
 		source = state.InboxSource{Type: state.InboxSourceCommand, ID: commandID}
 	}
+	if h.hooks != nil && h.hooks.Has(hook.DomainSession, hook.HookPrompt, "") {
+		alreadyAdmitted := false
+		if clientID != "" {
+			if existing, getErr := h.store.GetMessage(ctx, clientID); getErr == nil && existing.SessionID == sessionID {
+				alreadyAdmitted = true
+			}
+		}
+		if !alreadyAdmitted {
+			prepared, prepareErr := h.preparePrompt(ctx, sessionID, clientID, preparedPrompt{
+				text: text, delivery: delivery, attachmentIDs: attachmentIDs,
+			})
+			if prepareErr != nil {
+				return nil, prepareErr
+			}
+			text, delivery, attachmentIDs = prepared.text, prepared.delivery, prepared.attachmentIDs
+			if clientID == "" {
+				clientID = prepared.messageID
+			}
+			if text == "" && len(attachmentIDs) == 0 {
+				return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+					"empty_prompt", "a prompt needs text or at least one attachment")
+			}
+		}
+	}
 	message, item, err := h.store.AdmitPrompt(ctx, sessionID, state.Prompt{
 		ClientID:      clientID,
 		Text:          text,
@@ -227,6 +253,11 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 	}, limit)
 	switch {
 	case err == nil:
+		if clientID != "" && h.hooks != nil {
+			h.promptHookMu.Lock()
+			delete(h.promptHookCache, sessionID+"\x00"+clientID)
+			h.promptHookMu.Unlock()
+		}
 	case errors.Is(err, state.ErrIDConflict):
 		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
 			"id_conflict", "the supplied ID already names a different item")
@@ -252,6 +283,120 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 		h.runtime.Wake(ctx, sessionID, session.WorkspaceID)
 	}
 	return &protocol.Prompt{Message: *toMessage(message, nil), Inbox: *toInboxItem(item, "")}, nil
+}
+
+// hookDelivery maps the protocol delivery to the hook schema's union.
+func hookDelivery(delivery protocol.InboxDelivery) hook.Delivery {
+	if delivery == protocol.InboxDeliverySteer {
+		return hook.DeliverySteer
+	}
+	return hook.DeliveryQueue
+}
+
+// preparedPrompt is one prompt after its session.prompt hook ran. The retry
+// cache keeps failed or in-flight admissions' prepared value so a repeated
+// client message ID never reruns the hook.
+type preparedPrompt struct {
+	messageID     string
+	text          string
+	delivery      protocol.InboxDelivery
+	attachmentIDs []string
+}
+
+type promptHookOutcome struct {
+	prepared preparedPrompt
+	err      error
+}
+
+// preparePrompt runs the prompt hook once per client message ID. A supplied
+// ID shares one prepared outcome across retries and concurrent submissions;
+// an admission that already exists skips the hook entirely. PromptInput.Files
+// round-trips the prompt's stored attachments as attachment:// URIs;
+// Agents, Skills, and event.Metadata stay schema-only because Artemis has no
+// prompt-level storage for them.
+func (h *Handler) preparePrompt(ctx context.Context, sessionID, clientID string, current preparedPrompt) (preparedPrompt, error) {
+	messageID := clientID
+	generated := false
+	if messageID == "" {
+		messageID = protocol.NewID(protocol.PrefixMessage)
+		generated = true
+	}
+	current.messageID = messageID
+	if generated {
+		return h.triggerPromptHook(ctx, sessionID, current)
+	}
+	key := sessionID + "\x00" + clientID
+	h.promptHookMu.Lock()
+	defer h.promptHookMu.Unlock()
+	if cached, ok := h.promptHookCache[key]; ok {
+		return cached.prepared, cached.err
+	}
+	if existing, err := h.store.GetMessage(ctx, clientID); err == nil && existing.SessionID == sessionID {
+		return current, nil
+	}
+	prepared, err := h.triggerPromptHook(ctx, sessionID, current)
+	if h.promptHookCache == nil || len(h.promptHookCache) >= 1024 {
+		h.promptHookCache = map[string]promptHookOutcome{}
+	}
+	h.promptHookCache[key] = promptHookOutcome{prepared: prepared, err: err}
+	return prepared, err
+}
+
+func (h *Handler) triggerPromptHook(ctx context.Context, sessionID string, current preparedPrompt) (preparedPrompt, error) {
+	var files []hook.PromptInputFileAttachment
+	if len(current.attachmentIDs) > 0 {
+		files = make([]hook.PromptInputFileAttachment, 0, len(current.attachmentIDs))
+		for _, id := range current.attachmentIDs {
+			file := hook.PromptInputFileAttachment{URI: "attachment://" + id}
+			if attachment, err := h.store.GetAttachment(ctx, id); err == nil && attachment != nil {
+				file.Name = attachment.Filename
+			}
+			files = append(files, file)
+		}
+	}
+	event := &hook.SessionPrompt{
+		SessionID: sessionID,
+		MessageID: current.messageID,
+		Prompt:    hook.PromptInput{Text: current.text, Files: files},
+		Delivery:  hookDelivery(current.delivery),
+	}
+	h.hooks.TriggerSessionPrompt(event)
+	prepared := preparedPrompt{
+		messageID: current.messageID,
+		text:      event.Prompt.Text,
+		delivery:  current.delivery,
+	}
+	switch event.Delivery {
+	case hook.DeliverySteer:
+		prepared.delivery = protocol.InboxDeliverySteer
+	case hook.DeliveryQueue:
+		prepared.delivery = protocol.InboxDeliveryQueue
+	}
+	if event.Prompt.Files != nil {
+		ids, err := hookPromptAttachmentIDs(event.Prompt.Files)
+		if err != nil {
+			return preparedPrompt{}, err
+		}
+		prepared.attachmentIDs = ids
+	}
+	return prepared, nil
+}
+
+func hookPromptAttachmentIDs(files []hook.PromptInputFileAttachment) ([]string, error) {
+	ids := make([]string, 0, len(files))
+	for _, file := range files {
+		if !strings.HasPrefix(file.URI, "attachment://") {
+			return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+				"invalid_attachment", "a prompt hook file must use an attachment:// URI")
+		}
+		id := strings.TrimPrefix(file.URI, "attachment://")
+		if id == "" {
+			return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+				"invalid_attachment", "a prompt hook file must name a stored attachment")
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 // CompactSession implements POST /api/v1/sessions/{id}/compact. Generation is
