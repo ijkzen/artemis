@@ -431,6 +431,106 @@ func TestCoreDeduplicatesDurableEventsAcrossFeedAndLedger(t *testing.T) {
 	}
 }
 
+// TestCoreDeduplicatesTransientEventsAcrossFeedAndLedger proves a transient
+// delta delivered through both the global feed and the session ledger applies
+// once: the same chunk is not appended twice and strewn through the reply.
+func TestCoreDeduplicatesTransientEventsAcrossFeedAndLedger(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	delta := controlEvent(protocol.EventMessageDelta,
+		protocol.MessageDeltaData{MessageID: testMessage, Text: "once"}, protocol.ID(testSession))
+	fake.publish(delta)
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Streaming != nil && projection.Streaming.Text == "once"
+	}, "the feed delta to arrive")
+
+	// The ledger carries the same event, followed by the next chunk. Only the
+	// next chunk may be appended: a duplicate turns the text into
+	// "onceoncetwice" and never reaches "oncetwice".
+	fake.publishLog(protocol.ID(testSession), delta)
+	next := controlEvent(protocol.EventMessageDelta,
+		protocol.MessageDeltaData{MessageID: testMessage, Text: "twice"}, protocol.ID(testSession))
+	fake.publishLog(protocol.ID(testSession), next)
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Streaming != nil && projection.Streaming.Text == "oncetwice"
+	}, "the next chunk without the duplicated delta")
+
+	// Reasoning deltas accumulate the same way and dedupe by the same ID.
+	reasoning := controlEvent(protocol.EventMessageReasoning,
+		protocol.MessageReasoningDeltaData{MessageID: testMessage, Text: "think"}, protocol.ID(testSession))
+	fake.publish(reasoning)
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Streaming != nil && projection.Streaming.Reasoning.Or("") == "think"
+	}, "the feed reasoning delta to arrive")
+	fake.publishLog(protocol.ID(testSession), reasoning)
+	nextReasoning := controlEvent(protocol.EventMessageReasoning,
+		protocol.MessageReasoningDeltaData{MessageID: testMessage, Text: " again"}, protocol.ID(testSession))
+	fake.publishLog(protocol.ID(testSession), nextReasoning)
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Streaming != nil && projection.Streaming.Reasoning.Or("") == "think again"
+	}, "the next reasoning chunk without the duplicate")
+}
+
+// TestCoreIgnoresLateTransientDeltaAfterCompletion proves a delta duplicate
+// that arrives after the message completed does not reopen the streaming view
+// and overwrite the completed reply with a fragment.
+func TestCoreIgnoresLateTransientDeltaAfterCompletion(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventMessageStarted,
+		protocol.MessageStartedData{MessageID: testMessage, Step: 1}, protocol.ID(testSession), 1, protocol.EventVersion1))
+	delta := controlEvent(protocol.EventMessageDelta,
+		protocol.MessageDeltaData{MessageID: testMessage, Text: "half"}, protocol.ID(testSession))
+	fake.publishBoth(protocol.ID(testSession), delta)
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Streaming != nil && projection.Streaming.Text == "half"
+	}, "the streaming delta to arrive")
+
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventMessageCompleted,
+		protocol.MessageCompletedData{MessageID: testMessage, Text: "the full reply"},
+		protocol.ID(testSession), 2, protocol.EventVersion1))
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Streaming == nil && len(projection.Messages) == 1 &&
+			projection.Messages[0].Text == "the full reply"
+	}, "the completed message to replace the streaming view")
+
+	// The duplicate delta follows on the log. A later durable event on the
+	// same stream lets the test wait until it has been processed.
+	fake.publishLog(protocol.ID(testSession), delta)
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventSessionRenamed,
+		protocol.SessionRenamedData{Title: "settled"}, protocol.ID(testSession), 3, protocol.EventVersion1))
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Session.Title == "settled"
+	}, "the late duplicate delta to be processed")
+
+	projection, _ := server.Session(protocol.ID(testSession))
+	if projection.Streaming != nil {
+		t.Errorf("streaming = %+v, want nil after the message completed", projection.Streaming)
+	}
+	if len(projection.Messages) != 1 || projection.Messages[0].Text != "the full reply" {
+		t.Errorf("messages = %+v, want the completed reply intact", projection.Messages)
+	}
+}
+
 // TestCoreUnknownVersionMarksTheSessionStale proves a known event type at an
 // unknown version makes the session stale instead of crashing or guessing.
 func TestCoreUnknownVersionMarksTheSessionStale(t *testing.T) {

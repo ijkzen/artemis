@@ -45,11 +45,46 @@ type ServerCore struct {
 	selfResolved map[string]struct{}
 }
 
-// sessionState pairs a projection with the apply cursor the durable event
-// dedupe needs.
+// sessionState pairs a projection with the apply cursors its dedupe needs.
 type sessionState struct {
 	projection SessionProjection
 	appliedSeq int64
+	// transientSeen remembers the newest transient event IDs applied to the
+	// session. A focused session receives its transient events from both the
+	// global feed and its own log stream, so the same delta can arrive
+	// twice; the ID dedupes it exactly as appliedSeq dedupes durable events
+	// by sequence. transientOrder bounds the memory.
+	transientSeen  map[protocol.ID]struct{}
+	transientOrder []protocol.ID
+}
+
+// recentTransientLimit is how many transient event IDs one session remembers
+// for dedupe. The two streams deliver a duplicate within milliseconds, so a
+// bounded window only has to cover a burst of deltas; older IDs fall out and
+// a very late duplicate is lost, as a transient event may be.
+const recentTransientLimit = 1024
+
+// firstTransient reports whether id is new to the session, remembering it
+// within the bounded recent window. An event without an ID is never treated
+// as a duplicate.
+func (st *sessionState) firstTransient(id protocol.ID) bool {
+	if id == "" {
+		return true
+	}
+	if st.transientSeen == nil {
+		st.transientSeen = map[protocol.ID]struct{}{}
+	}
+	if _, seen := st.transientSeen[id]; seen {
+		return false
+	}
+	st.transientSeen[id] = struct{}{}
+	st.transientOrder = append(st.transientOrder, id)
+	if len(st.transientOrder) > recentTransientLimit {
+		oldest := st.transientOrder[0]
+		st.transientOrder = st.transientOrder[1:]
+		delete(st.transientSeen, oldest)
+	}
+	return true
 }
 
 // newServerCore builds an unattached server handle.

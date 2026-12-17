@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -413,11 +414,15 @@ func sseFrame(envelope protocol.EventEnvelope) string {
 	return "data: " + string(e.Bytes()) + "\n\n"
 }
 
+// testEventSeq makes each fixture event's ID unique, as the server's
+// NewTransientEvent does for every transient event it publishes.
+var testEventSeq atomic.Uint64
+
 // controlEvent builds a stream-local envelope that is not in the durable log.
 func controlEvent(eventType string, data any, session protocol.ID) protocol.EventEnvelope {
 	raw, _ := json.Marshal(data)
 	return protocol.EventEnvelope{
-		ID:        protocol.ID(testEvent),
+		ID:        protocol.ID(fmt.Sprintf("evt_test_%d", testEventSeq.Add(1))),
 		Created:   1,
 		Type:      eventType,
 		Data:      raw,

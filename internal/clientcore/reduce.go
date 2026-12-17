@@ -269,6 +269,10 @@ func (s *ServerCore) applyDeliveredEvent(envelope protocol.EventEnvelope) {
 			state.projection.Watermark = state.appliedSeq
 		}
 	} else {
+		if !state.firstTransient(envelope.ID) {
+			s.mu.Unlock()
+			return // already applied through the other stream
+		}
 		deleted = s.applyEventLocked(state, envelope, protocol.EventVersion1)
 	}
 	if !deleted {

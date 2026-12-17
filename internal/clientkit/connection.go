@@ -83,9 +83,10 @@ const maxFeedReattachFailures = 3
 // component. Every field is optional.
 //
 // The global feed is the fast path and the per-session durable log is the
-// ledger, so a durable event can arrive through both OnEvent and
-// OnSessionEvent; consumers apply durable events idempotently by session and
-// sequence. A snapshot supersedes everything delivered before it, and every
+// ledger, so an event can arrive through both OnEvent and OnSessionEvent:
+// durable events apply idempotently by session and sequence, and transient
+// events (which live delivery also carries on the log) idempotently by
+// envelope ID. A snapshot supersedes everything delivered before it, and every
 // delivery order the connection produces keeps that direction: the buffered
 // fast path flushes before the workspace and summary lists are delivered, and
 // each session's sync read precedes the ledger events that follow its
