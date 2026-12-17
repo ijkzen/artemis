@@ -468,7 +468,7 @@ func automationRadioButton(c *ui.Context, key, label string, selected bool, body
 		button.Background(t.SurfaceHover)
 	}
 	button.Children(func() {
-		circle := ui.Box(c).Width(16).Height(16).Radius(8).BorderWidth(1.33).BorderColor(t.Border)
+		circle := ui.Box(c).Width(16).Height(16).Radius(8).BorderWidth(1.33).BorderColor(t.Border).Center()
 		if selected {
 			circle.BorderColor(t.Accent).Background(t.Accent)
 		}

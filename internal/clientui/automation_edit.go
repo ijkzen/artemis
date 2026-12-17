@@ -195,6 +195,7 @@ func automationSettingsForm(c *ui.Context, ctrl *AutomationsController, snap aut
 	f := &ctrl.form
 	body := automationBodyFont(c, o.Density)
 	small := automationSmallFont(c)
+	formWidth := automationFormWidth(c, o)
 
 	form := ui.Column(c.Key("automation-form")).FillWidth().Gap(automationFieldGap)
 	form.Children(func() {
@@ -238,7 +239,7 @@ func automationSettingsForm(c *ui.Context, ctrl *AutomationsController, snap aut
 		// Schedule.
 		automationField(c, message(c, "automations.form.schedule.label", nil), func() {
 			if f.Removed {
-				automationAddScheduleButton(c, ctrl)
+				automationAddScheduleButton(c, ctrl, formWidth)
 				return
 			}
 			automationScheduleRow(c, ctrl)
@@ -309,7 +310,7 @@ func automationSettingsForm(c *ui.Context, ctrl *AutomationsController, snap aut
 	})
 }
 
-func automationAddScheduleButton(c *ui.Context, ctrl *AutomationsController) {
+func automationAddScheduleButton(c *ui.Context, ctrl *AutomationsController, menuWidth float32) {
 	t := c.Theme()
 	f := &ctrl.form
 	label := message(c, "scheduledPreview.addSchedule", nil)
@@ -339,7 +340,7 @@ func automationAddScheduleButton(c *ui.Context, ctrl *AutomationsController) {
 				chooseFrequency(c, ctrl, frequency)
 			}
 		}
-	}, automationMenuButtonOptions(t, 148))
+	}, automationFieldMenuOptions(t, menuWidth))
 }
 
 func chooseFrequency(c *ui.Context, ctrl *AutomationsController, frequency string) {

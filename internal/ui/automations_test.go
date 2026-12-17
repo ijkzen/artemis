@@ -104,6 +104,23 @@ func TestDesktopAutomationsListAndEdit(t *testing.T) {
 	if card.Bounds.W != 440 {
 		t.Errorf("card width = %.1f, want 440 on a 1280 window", card.Bounds.W)
 	}
+	// The bottom row keeps the card's 12-DIP bottom padding and the prompt
+	// keeps its 36-DIP box: the status row sits inside the padding instead
+	// of squeezing the card's content past it.
+	run, ok := tt.Find("Ran 3 times")
+	if !ok {
+		t.Fatalf("run count badge missing: %q", tt.Texts())
+	}
+	if gap := card.Bounds.Y + card.Bounds.H - (run.Y + run.H); gap < clientui.Space12 {
+		t.Errorf("card bottom gap = %.1f, want at least 12", gap)
+	}
+	prompt, ok := tt.Find("Summarize the changes")
+	if !ok {
+		t.Fatalf("prompt summary missing: %q", tt.Texts())
+	}
+	if prompt.H != 36 {
+		t.Errorf("prompt box height = %.1f, want 36 (content squeezed)", prompt.H)
+	}
 
 	// The card menu carries the reference's actions.
 	if err := tt.Click("More actions"); err != nil {
@@ -167,6 +184,35 @@ func TestDesktopAutomationsCreateFlow(t *testing.T) {
 		t.Fatalf("open frequency menu: %v", err)
 	}
 	tt.Frame()
+	overlaySettle(tt)
+	// The full-width schedule field opens a menu as wide as the field,
+	// flush with its start edge, with the reference's 32-DIP item rows.
+	trigger, ok := tt.AccessByRole(ui.RoleMenuButton, "Add schedule")
+	if !ok {
+		t.Fatalf("schedule add trigger missing: %q", tt.Texts())
+	}
+	var menu ui.AccessInfo
+	foundMenu := false
+	for _, node := range tt.AccessAll() {
+		if node.Role == ui.RoleMenu && node.Name == "" {
+			menu, foundMenu = node, true
+		}
+	}
+	if !foundMenu {
+		t.Fatalf("schedule menu missing: %q", tt.Texts())
+	}
+	if menu.Bounds.X != trigger.Bounds.X {
+		t.Errorf("menu X = %.1f, want trigger start %.1f", menu.Bounds.X, trigger.Bounds.X)
+	}
+	if menu.Bounds.W != trigger.Bounds.W {
+		t.Errorf("menu width = %.1f, want trigger width %.1f", menu.Bounds.W, trigger.Bounds.W)
+	}
+	if gap := menu.Bounds.Y - (trigger.Bounds.Y + trigger.Bounds.H); gap != clientui.Space4 {
+		t.Errorf("menu gap below trigger = %.1f, want 4", gap)
+	}
+	if item, ok := tt.AccessByRole(ui.RoleMenuItem, "Hourly"); !ok || item.Bounds.H < 32 {
+		t.Errorf("frequency menu item = %+v ok=%v, want height at least 32", item.Bounds, ok)
+	}
 	for _, want := range []string{"Hourly", "Daily", "Weekdays", "Weekly", "Monthly", "Custom"} {
 		found := false
 		for _, item := range tt.Menu() {
@@ -474,6 +520,27 @@ func TestDesktopAutomationsCustomRepeatCreate(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Custom repeat") {
 		t.Fatalf("custom repeat dialog did not open: %q", tt.Texts())
+	}
+	overlaySettle(tt)
+	// The selected "Never ends" radio centers its 6-DIP dot inside the
+	// 16-DIP circle: the circle's center is the dot's fill and points 4
+	// DIPs away on every side are the accent fill.
+	never, ok := tt.AccessByRole(ui.RoleButton, "Never ends")
+	if !ok {
+		t.Fatalf("Never ends radio missing: %q", tt.Texts())
+	}
+	cx := int(never.Bounds.X) + 8 + 8
+	cy := int(never.Bounds.Y) + int(never.Bounds.H)/2
+	img := tt.Image()
+	dot := img.At(cx, cy)
+	ring := img.At(cx+4, cy)
+	if dot == ring {
+		t.Fatalf("radio center %v matches its ring %v, want the dot over the accent fill", dot, ring)
+	}
+	for _, offset := range [][2]int{{-4, 0}, {0, -4}, {0, 4}} {
+		if got := img.At(cx+offset[0], cy+offset[1]); got != ring {
+			t.Errorf("radio pixel at offset %v = %v, want accent %v (dot off-center)", offset, got, ring)
+		}
 	}
 	if err := tt.Click("Confirm"); err != nil {
 		t.Fatalf("confirm custom repeat: %v", err)

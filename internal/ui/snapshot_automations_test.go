@@ -72,12 +72,24 @@ func TestSnapshotAutomationsReview(t *testing.T) {
 		t.Fatalf("open schedule menu: %v", err)
 	}
 	ct.Frame()
+	overlaySettle(ct)
+	writeSnapshot(t, dir, "automations-schedule-menu-light.png", ct)
+	ct.SetDark(true)
+	ct.Frame()
+	writeSnapshot(t, dir, "automations-schedule-menu-dark.png", ct)
+	ct.SetDark(false)
+	ct.Frame()
 	if err := ct.ChooseMenuItem("Custom"); err != nil {
 		t.Fatalf("open custom repeat: %v", err)
 	}
 	ct.Frame()
 	overlaySettle(ct)
 	writeSnapshot(t, dir, "automations-custom-repeat-light.png", ct)
+	ct.SetDark(true)
+	ct.Frame()
+	writeSnapshot(t, dir, "automations-custom-repeat-dark.png", ct)
+	ct.SetDark(false)
+	ct.Frame()
 	_, _ = h, create
 	_ = ui.RoleButton
 }

@@ -169,6 +169,22 @@ func automationItalicMenuPanel(t *ui.Theme, panel ui.Element) {
 	panel.Padding(Space4)
 }
 
+// automationFormWidth returns the inner content width the edit page's
+// full-width form controls span, which a full-width picker menu matches.
+func automationFormWidth(c *ui.Context, o AutomationsPageOptions) float32 {
+	inset := automationPageInsetX
+	if o.Density == DensityComfortable {
+		inset = automationPageInsetXSmall
+	}
+	width := automationPageWidth(c, o) - 2*inset
+	if width < 0 {
+		return 0
+	}
+	return width
+}
+
+// automationMenuButtonOptions styles the compact picker menus: the panel is
+// narrow enough for a pill and rows are 28 high at 13.
 func automationMenuButtonOptions(t *ui.Theme, width float32) ui.PopoverMenuButtonOptions {
 	return ui.PopoverMenuButtonOptions{
 		At:   ui.AnchorBottomEnd,
@@ -181,6 +197,28 @@ func automationMenuButtonOptions(t *ui.Theme, width float32) ui.PopoverMenuButto
 		},
 		Item: func(item ui.Element) {
 			item.Padding(4, 8).Radius(6).FontSize(13).MinHeight(28)
+		},
+	}
+}
+
+// automationFieldMenuOptions styles a menu that drops from a full-width
+// field: it opens below the field's start edge, matches the field's width,
+// and uses the reference's 32-DIP rows at 14 with 6-DIP panel padding
+// (ZCode's DropdownMenuContent w-[148px] p-1.5 and min-h-8 px-2 py-2 items,
+// widened to the trigger).
+func automationFieldMenuOptions(t *ui.Theme, width float32) ui.PopoverMenuButtonOptions {
+	return ui.PopoverMenuButtonOptions{
+		At:   ui.AnchorBottomStart,
+		Self: ui.AnchorTopStart,
+		Panel: func(panel ui.Element) {
+			MenuPanel(t, panel)
+			panel.Padding(Space6)
+			if width > 0 {
+				panel.MinWidth(width).Width(width)
+			}
+		},
+		Item: func(item ui.Element) {
+			item.Padding(8, 8).Radius(6).FontSize(14).MinHeight(32)
 		},
 	}
 }

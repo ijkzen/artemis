@@ -244,62 +244,65 @@ func automationCard(c *ui.Context, ctrl *AutomationsController, task clientcore.
 		card.Background(t.SurfaceHover)
 	}
 	card.Children(func() {
-		ui.Column(c).FillWidth().FillHeight().Gap(Space12).Children(func() {
-			// Header: title + overflow menu, 24 high.
-			ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Gap(Space8).Children(func() {
-				title := ui.Text(c, task.Title).FontSize(body).TextColor(t.Text).
-					SingleLine().Grow(1).TruncateMiddle()
-				_ = title
-				if busy {
-					ui.Spinner(c).Label(message(c, "common.loading", nil))
-				}
-				menuLabel := message(c, "automations.moreActions", nil)
-				menuButton := ui.ButtonBase(c.Key("automation-card-menu-" + id)).
-					Width(24).Height(24).Radius(6).Center().Label(menuLabel).Disabled(busy)
-				if menuButton.Hovered() {
-					menuButton.Background(t.SurfaceHover)
-				}
-				menuButton.Children(func() {
-					ui.Icon(c, icons.Ellipsis).FontSize(16).TextColor(TextSubtle(t))
+		ui.Column(c).FillWidth().FillHeight().Justify(ui.SpaceBetween).Children(func() {
+			// Top group: title row and prompt summary, 12 apart.
+			ui.Column(c).FillWidth().Gap(Space12).Children(func() {
+				// Header: title + overflow menu, 24 high.
+				ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Gap(Space8).Children(func() {
+					title := ui.Text(c, task.Title).FontSize(body).TextColor(t.Text).
+						SingleLine().Grow(1).TruncateMiddle()
+					_ = title
+					if busy {
+						ui.Spinner(c).Label(message(c, "common.loading", nil))
+					}
+					menuLabel := message(c, "automations.moreActions", nil)
+					menuButton := ui.ButtonBase(c.Key("automation-card-menu-" + id)).
+						Width(24).Height(24).Radius(6).Center().Label(menuLabel).Disabled(busy)
+					if menuButton.Hovered() {
+						menuButton.Background(t.SurfaceHover)
+					}
+					menuButton.Children(func() {
+						ui.Icon(c, icons.Ellipsis).FontSize(16).TextColor(TextSubtle(t))
+					})
+					menuButton.PopoverMenuButton(func(m *ui.Menu) {
+						if m.Item(message(c, "automations.runNow", nil)).Icon(icons.MenuPlay()).
+							ID("run-now-" + id).Disabled(busy).Chosen() {
+							ctrl.RunNow(task)
+						}
+						if AutomationCanRestart(lifecycle) {
+							if m.Item(message(c, "automations.restart", nil)).Icon(icons.MenuRotateCcw()).
+								ID("restart-" + id).Disabled(busy).Chosen() {
+								ctrl.Restart(task)
+							}
+						}
+						if AutomationCanToggle(lifecycle) {
+							label := message(c, "automations.pause", nil)
+							icon := icons.CircleStop
+							if !task.Enabled {
+								label = message(c, "automations.resume", nil)
+								icon = icons.CirclePlay
+							}
+							if m.Item(label).Icon(menuIconFor(icon)).ID("toggle-" + id).Disabled(busy).Chosen() {
+								ctrl.Toggle(task)
+							}
+						}
+						if m.Item(message(c, "automations.form.editTitle", nil)).Icon(icons.MenuPencil()).
+							ID("edit-" + id).Disabled(busy).Chosen() {
+							ctrl.OpenEdit(task)
+						}
+						m.Separator()
+						if m.Item(message(c, "automations.delete", nil)).Icon(icons.MenuTrash()).
+							ID("delete-" + id).Disabled(busy).Danger().Chosen() {
+							ctrl.RequestDelete(task)
+						}
+					}, automationMenuButtonOptions(t, 190))
 				})
-				menuButton.PopoverMenuButton(func(m *ui.Menu) {
-					if m.Item(message(c, "automations.runNow", nil)).Icon(icons.MenuPlay()).
-						ID("run-now-" + id).Disabled(busy).Chosen() {
-						ctrl.RunNow(task)
-					}
-					if AutomationCanRestart(lifecycle) {
-						if m.Item(message(c, "automations.restart", nil)).Icon(icons.MenuRotateCcw()).
-							ID("restart-" + id).Disabled(busy).Chosen() {
-							ctrl.Restart(task)
-						}
-					}
-					if AutomationCanToggle(lifecycle) {
-						label := message(c, "automations.pause", nil)
-						icon := icons.CircleStop
-						if !task.Enabled {
-							label = message(c, "automations.resume", nil)
-							icon = icons.CirclePlay
-						}
-						if m.Item(label).Icon(menuIconFor(icon)).ID("toggle-" + id).Disabled(busy).Chosen() {
-							ctrl.Toggle(task)
-						}
-					}
-					if m.Item(message(c, "automations.form.editTitle", nil)).Icon(icons.MenuPencil()).
-						ID("edit-" + id).Disabled(busy).Chosen() {
-						ctrl.OpenEdit(task)
-					}
-					m.Separator()
-					if m.Item(message(c, "automations.delete", nil)).Icon(icons.MenuTrash()).
-						ID("delete-" + id).Disabled(busy).Danger().Chosen() {
-						ctrl.RequestDelete(task)
-					}
-				}, automationMenuButtonOptions(t, 190))
+				// Prompt summary: two lines.
+				ui.Text(c, trimmedPrompt(task.Prompt)).FontSize(body).TextColor(TextSubtle(t)).
+					MaxLines(2).Height(36 * scale / 1).Grow(0)
 			})
-			// Prompt summary: two lines.
-			ui.Text(c, trimmedPrompt(task.Prompt)).FontSize(body).TextColor(TextSubtle(t)).
-				MaxLines(2).Height(36 * scale / 1).Grow(0)
-			ui.Spacer(c)
-			// Bottom row: status, schedule badge, run count.
+			// Bottom row: status, schedule badge, run count; pushed to the
+			// card's bottom padding without squeezing the card's content.
 			ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Gap(Space8).Children(func() {
 				ui.Row(c).Grow(1).Clip().AlignItems(ui.Center).Gap(Space8).Children(func() {
 					scheduleText := DescribeAutomationCardSchedule(c, task.CronExpr, automationRuleOf(task),
