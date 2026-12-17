@@ -299,6 +299,7 @@
   "transcript.runningAssistant": "助手仍在工作",
   "transcript.railLabel": "对话问题导航",
   "transcript.promptLabel": "你的消息",
+  "chat.message.sentByScheduledTask": "由定时任务发送",
   "transcript.copy": "复制",
   "transcript.copied": "已复制",
   "transcript.copyInput": "复制输入",

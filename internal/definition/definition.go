@@ -324,6 +324,9 @@ func builtinAgents() map[string]Agent {
 	readOnlyRules := []permission.Rule{
 		{Action: permission.ActionEdit, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
 		{Action: permission.ActionShell, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+		{Action: permission.ActionAutomationCreate, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+		{Action: permission.ActionAutomationUpdate, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+		{Action: permission.ActionAutomationDelete, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
 	}
 	for _, rule := range permission.ReadOnlyShellRules() {
 		rule.Layer = permission.LayerAgent
@@ -335,6 +338,9 @@ func builtinAgents() map[string]Agent {
 		// The base layer allows shell like OpenCode V2; plan keeps an explicit
 		// ask because its job is to inspect and propose, not to execute.
 		{Action: permission.ActionShell, Resource: "*", Effect: permission.Ask, Layer: permission.LayerAgent},
+		{Action: permission.ActionAutomationCreate, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+		{Action: permission.ActionAutomationUpdate, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+		{Action: permission.ActionAutomationDelete, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
 	}
 	return map[string]Agent{
 		"build": {

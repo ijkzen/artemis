@@ -20,7 +20,11 @@ Related: [ADR-0006 read-before-write](../adr/0006-read-before-write.md),
 
 - **Tool definition**: `{name, description, inputSchema}`. Definitions are static per server
   version, sorted by name, and only advertised when the agent's effective permissions can ever
-  allow the tool; a wholly denied tool is omitted (#9 §2).
+  allow the tool; a wholly denied tool is omitted (#9 §2). The scheduled-task tools add one
+  turn-level boundary on top of effective permissions: `CronCreate`, `CronUpdate`, and
+  `CronDelete` are omitted during a scheduled automation run (including child sessions spawned
+  from it), while `CronPauseSelf` is omitted outside that run. The tool runtime still rejects
+  direct calls to a tool omitted for the turn.
 - **Tool call**: one model-emitted invocation, identified by a server-assigned `call_` UUIDv7.
   The provider's own call ID is stored as `providerCallID` for replay but is never the public ID.
 - **Tool result**: the bounded content array and metadata returned to the model. Oversized text
@@ -39,7 +43,9 @@ Related: [ADR-0006 read-before-write](../adr/0006-read-before-write.md),
   under [#11](https://github.com/ijkzen/artemis/issues/11)'s 2 MiB cap because §1.5 bounds each
   input.
 - Tool names are lowercase ASCII: `read`, `write`, `edit`, `shell`, `question` (plus `todo`,
-  `skill`, `subagent`, and MCP names from other tickets).
+  `skill`, `subagent`, and MCP names from other tickets). The scheduled-task tools are the one
+  documented exception: they keep ZCode's CamelCase names `CronCreate`, `CronUpdate`, `CronList`,
+  `CronDelete`, and `CronPauseSelf` so reference-trained models call the same names.
 
 ### 1.3 Lifecycle events
 

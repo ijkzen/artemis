@@ -299,6 +299,7 @@
   "transcript.runningAssistant": "Assistant is still working",
   "transcript.railLabel": "Conversation query map",
   "transcript.promptLabel": "Your message",
+  "chat.message.sentByScheduledTask": "Sent by scheduled task",
   "transcript.copy": "Copy",
   "transcript.copied": "Copied",
   "transcript.copyInput": "Copy input",

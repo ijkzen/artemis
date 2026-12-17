@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,47 +22,99 @@ func WithAutomations(service *automation.Service) HandlerOption {
 	return func(h *Handler) { h.automations = service }
 }
 
-// automationDispatcher admits a scheduled task's prompt as a fresh session in
-// the task's workspace and wakes the runtime.
+// automationDispatcher admits a scheduled task's prompt into its bound
+// session, or a fresh session when the task is unbound, and wakes the runtime.
 type automationDispatcher struct {
 	store   *state.Store
 	runtime *agent.Runtime
 	logger  *slog.Logger
 }
 
-// DispatchAutomation creates the run's session, pins its model, admits the
-// task prompt, and wakes the runtime.
-func (d automationDispatcher) DispatchAutomation(ctx context.Context, task state.Automation, _ state.AutomationRun) (string, error) {
+// DispatchAutomation resolves the run's session — its bound session, the
+// session an earlier unbound attempt already created for this run, or a fresh
+// unbound session — admits the task prompt with the run's source marker, and
+// wakes the runtime. Only a fresh session pins the task model; a bound
+// conversation keeps the user's current model selection.
+func (d *automationDispatcher) DispatchAutomation(ctx context.Context, task state.Automation, run state.AutomationRun) (string, error) {
 	if d.runtime != nil && !d.runtime.Accepting() {
 		return "", errors.New("the server is shutting down")
 	}
-	session, err := d.store.CreateSession(ctx, task.WorkspaceID, task.Title)
-	if err != nil {
-		return "", fmt.Errorf("create session: %w", err)
-	}
-	if task.Model != "" {
-		if _, err := d.store.SetSessionModel(ctx, session.ID, task.Model); err != nil {
-			return "", fmt.Errorf("set session model: %w", err)
+	messageID := automationMessageID(run.RunID)
+	boundSessionID := strings.TrimSpace(task.TargetSessionID)
+	sessionID := ""
+	createdSession := false
+	if boundSessionID != "" {
+		session, err := d.store.GetSession(ctx, boundSessionID)
+		if err != nil {
+			return "", fmt.Errorf("load target session: %w", err)
+		}
+		if session.WorkspaceID != task.WorkspaceID {
+			return "", errors.New("target session belongs to another workspace")
+		}
+		sessionID = session.ID
+	} else {
+		// A crash after admitting the prompt leaves the run record without a
+		// session ID. The deterministic message ID names that earlier session,
+		// so a retry resumes it instead of opening a second conversation.
+		existing, lookupErr := d.store.GetMessage(ctx, messageID)
+		switch {
+		case lookupErr == nil:
+			session, err := d.store.GetSession(ctx, existing.SessionID)
+			if err != nil {
+				return "", fmt.Errorf("load automation run session: %w", err)
+			}
+			if session.WorkspaceID != task.WorkspaceID {
+				return "", errors.New("automation run session belongs to another workspace")
+			}
+			sessionID = session.ID
+		case errors.Is(lookupErr, state.ErrNotFound):
+			session, err := d.store.CreateSession(ctx, task.WorkspaceID, task.Title)
+			if err != nil {
+				return "", fmt.Errorf("create session: %w", err)
+			}
+			sessionID = session.ID
+			createdSession = true
+			if task.Model != "" {
+				if _, err := d.store.SetSessionModel(ctx, sessionID, task.Model); err != nil {
+					_ = d.store.DeleteSession(ctx, sessionID)
+					return "", fmt.Errorf("set session model: %w", err)
+				}
+			}
+		default:
+			return "", fmt.Errorf("look up automation run message: %w", lookupErr)
 		}
 	}
 	limit := state.DefaultInboxLimit
 	if d.runtime != nil {
 		limit = d.runtime.InboxLimit()
 	}
-	if _, _, err := d.store.AdmitPrompt(ctx, session.ID, state.Prompt{
-		ClientID: protocol.NewID(protocol.PrefixMessage),
+	if _, _, err := d.store.AdmitPrompt(ctx, sessionID, state.Prompt{
+		ClientID: messageID,
 		Text:     task.Prompt,
 		Delivery: protocol.InboxDeliveryQueue,
+		Source:   state.InboxSource{Type: state.InboxSourceAutomation, ID: run.RunID},
 	}, limit); err != nil {
-		// Best effort cleanup: the run failed, so no empty session should
-		// linger in the sidebar.
-		_ = d.store.DeleteSession(ctx, session.ID)
+		if createdSession {
+			// Best effort cleanup: the run failed, so no empty session should
+			// linger in the sidebar.
+			_ = d.store.DeleteSession(ctx, sessionID)
+		}
 		return "", fmt.Errorf("admit prompt: %w", err)
 	}
 	if d.runtime != nil {
-		d.runtime.Wake(ctx, session.ID, task.WorkspaceID)
+		d.runtime.Wake(ctx, sessionID, task.WorkspaceID)
 	}
-	return session.ID, nil
+	return sessionID, nil
+}
+
+// automationMessageID derives a deterministic, valid msg_ UUIDv7-shaped ID
+// from the run ID so a dispatch retry is idempotent at the inbox.
+func automationMessageID(runID string) string {
+	sum := sha256.Sum256([]byte("automation:" + runID))
+	b := sum[:16]
+	b[6] = (b[6] & 0x0f) | 0x70
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%s%x-%x-%x-%x-%x", protocol.PrefixMessage, b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 // toAutomation maps one stored task to the wire schema.

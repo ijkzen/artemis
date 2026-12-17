@@ -51,16 +51,19 @@ type Message struct {
 	Attachments []Attachment
 	CreatedMs   int64
 	UpdatedMs   int64
-	// Source is the command whose expansion became the prompt, empty for
-	// an ordinary one.
+	// Source is the server-authored origin: a slash-command ID, or
+	// "automation:<runID>" for a scheduled automation prompt. Empty for an
+	// ordinary prompt and for a child that only inherits the automation
+	// mutation restriction.
 	Source string
 }
 
 // InboxItem is one admitted prompt, projected from the log. ID and MessageID
 // are the same msg_ identifier: the item is the user message it admitted.
-// SourceType names a server-produced origin: a job or subagent completion, or
-// the command whose expansion became the prompt. An ordinary user prompt has
-// none.
+// SourceType names a server-produced origin: a job or subagent completion,
+// the command whose expansion became the prompt, or an automation run (and a
+// child turn that inherits its mutation restriction). An ordinary user prompt
+// has none.
 type InboxItem struct {
 	ID          string
 	SessionID   string
@@ -87,6 +90,12 @@ type InboxSource struct {
 // InboxSourceCommand names an inbox item whose text the server produced by
 // expanding a command template. Its ID is the command's path-derived ID.
 const InboxSourceCommand = "command"
+
+// InboxSourceAutomation names an inbox item admitted for a scheduled
+// automation run, or a child session spawned during one. For a run prompt the
+// ID is the protocol automation run ID; for a child only inheriting the
+// mutation restriction the ID is empty.
+const InboxSourceAutomation = "automation"
 
 // Inbox source types the fork cannot carry an origin ID for. A job is
 // memory-only and a child session does not follow a fork, so its ID names no
@@ -239,12 +248,16 @@ func (s *Store) AdmitPrompt(ctx context.Context, sessionID string, prompt Prompt
 		if id == "" {
 			id = protocol.NewID(protocol.PrefixMessage)
 		}
+		messageSource := prompt.Source.ID
+		if prompt.Source.Type == InboxSourceAutomation && prompt.Source.ID != "" {
+			messageSource = protocol.AutomationMessageSourcePrefix + prompt.Source.ID
+		}
 		created, err := json.Marshal(protocol.MessageCreatedData{
 			MessageID:   id,
 			Role:        protocol.MessageRoleUser,
 			Text:        prompt.Text,
 			Attachments: attachmentData(attachments),
-			Source:      prompt.Source.ID,
+			Source:      messageSource,
 		})
 		if err != nil {
 			return fmt.Errorf("state: encode message.created: %w", err)

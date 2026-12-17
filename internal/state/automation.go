@@ -42,6 +42,7 @@ var ErrAutomationLimit = errors.New("state: automation limit reached")
 type Automation struct {
 	ID               string
 	WorkspaceID      string
+	TargetSessionID  string
 	Title            string
 	Prompt           string
 	CronExpr         string
@@ -80,7 +81,7 @@ type AutomationRun struct {
 }
 
 const automationSelect = `
-	SELECT id, workspace_id, title, prompt, cron_expr,
+	SELECT id, workspace_id, COALESCE(target_session_id, ''), title, prompt, cron_expr,
 	       COALESCE(schedule_rule_json, ''), model, recurring, max_runs, end_at,
 	       enabled, lifecycle_status, run_count, next_run_at, last_run_at,
 	       dispatch_status, dispatch_attempts, retry_at, last_error,
@@ -123,12 +124,12 @@ func (s *Store) CreateAutomation(ctx context.Context, a Automation) (*Automation
 		}
 		_, err = w.tx.ExecContext(ctx, `
 			INSERT INTO automations
-				(id, workspace_id, title, prompt, cron_expr, schedule_rule_json, model,
+				(id, workspace_id, target_session_id, title, prompt, cron_expr, schedule_rule_json, model,
 				 recurring, max_runs, end_at, enabled, lifecycle_status, run_count,
 				 next_run_at, last_run_at, dispatch_status, dispatch_attempts, retry_at,
 				 last_error, created_ms, updated_ms)
-			VALUES (?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			a.ID, a.WorkspaceID, a.Title, a.Prompt, a.CronExpr, a.ScheduleRuleJSON, a.Model,
+			VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			a.ID, a.WorkspaceID, a.TargetSessionID, a.Title, a.Prompt, a.CronExpr, a.ScheduleRuleJSON, a.Model,
 			boolInt(a.Recurring), nullInt64(a.MaxRuns), nullInt64(a.EndAt), boolInt(a.Enabled),
 			a.LifecycleStatus, a.RunCount, nullInt64(a.NextRunAt), nullInt64(a.LastRunAt),
 			a.DispatchStatus, a.DispatchAttempts, nullInt64(a.RetryAt), a.LastError,
@@ -209,13 +210,13 @@ func (s *Store) UpdateAutomation(ctx context.Context, a *Automation) (*Automatio
 	a.UpdatedMs = nowMs()
 	result, err := s.DB.ExecContext(ctx, `
 		UPDATE automations SET
-			title = ?, prompt = ?, cron_expr = ?, schedule_rule_json = NULLIF(?, ''),
+			target_session_id = NULLIF(?, ''), title = ?, prompt = ?, cron_expr = ?, schedule_rule_json = NULLIF(?, ''),
 			model = ?, recurring = ?, max_runs = ?, end_at = ?, enabled = ?,
 			lifecycle_status = ?, run_count = ?, next_run_at = ?, last_run_at = ?,
 			dispatch_status = ?, dispatch_attempts = ?, retry_at = ?, last_error = ?,
 			updated_ms = ?
 		WHERE id = ?`,
-		a.Title, a.Prompt, a.CronExpr, a.ScheduleRuleJSON, a.Model, boolInt(a.Recurring),
+		a.TargetSessionID, a.Title, a.Prompt, a.CronExpr, a.ScheduleRuleJSON, a.Model, boolInt(a.Recurring),
 		nullInt64(a.MaxRuns), nullInt64(a.EndAt), boolInt(a.Enabled), a.LifecycleStatus,
 		a.RunCount, nullInt64(a.NextRunAt), nullInt64(a.LastRunAt), a.DispatchStatus,
 		a.DispatchAttempts, nullInt64(a.RetryAt), a.LastError, a.UpdatedMs, a.ID)
@@ -343,7 +344,7 @@ func scanAutomation(row rowScanner) (*Automation, error) {
 	var scheduleRule, lastError sql.NullString
 	var recurring, enabled int
 	var maxRuns, endAt, nextRunAt, lastRunAt, retryAt sql.NullInt64
-	err := row.Scan(&a.ID, &a.WorkspaceID, &a.Title, &a.Prompt, &a.CronExpr,
+	err := row.Scan(&a.ID, &a.WorkspaceID, &a.TargetSessionID, &a.Title, &a.Prompt, &a.CronExpr,
 		&scheduleRule, &a.Model, &recurring, &maxRuns, &endAt,
 		&enabled, &a.LifecycleStatus, &a.RunCount, &nextRunAt, &lastRunAt,
 		&a.DispatchStatus, &a.DispatchAttempts, &retryAt, &lastError,

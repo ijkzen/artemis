@@ -29,6 +29,46 @@ func TestBuildTranscriptCarriesACommandBadge(t *testing.T) {
 	}
 }
 
+// An automation prompt source marks the row as scheduled rather than a slash
+// command, and the prompt row renders the scheduled-task origin above the text.
+func TestBuildTranscriptMarksAutomationSourceAndRendersOrigin(t *testing.T) {
+	t.Parallel()
+	proj := transcriptProjection()
+	proj.CommandSources = map[protocol.ID]string{
+		"u1": clientcore.AutomationSourcePrefix + "aut_1:1700000000000",
+	}
+	entries := clientui.BuildTranscript(&proj)
+	turn := entries[0].Turn
+	if turn == nil || turn.User == nil || !turn.User.Automation || turn.User.Command != "" {
+		t.Fatalf("first turn = %+v, want an automation source without a command badge", entries[0])
+	}
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(clientui.ThemeFor(false))
+		clientui.TranscriptTurnView(c, &clientui.TranscriptTurn{
+			ID: "msg_auto",
+			User: &clientui.TranscriptRow{
+				ID: "msg_auto", Kind: clientui.TranscriptUser, Text: "Scheduled prompt",
+				Automation: true,
+			},
+		}, clientui.TranscriptOptions{})
+	}, 400, 200)
+	tt.Frame()
+	if !tt.HasText("Sent by scheduled task") {
+		t.Fatalf("automation origin badge missing: %q", tt.Texts())
+	}
+	origin, ok := tt.Access("Sent by scheduled task")
+	if !ok {
+		t.Fatalf("automation origin is not accessible: %q", tt.Texts())
+	}
+	prompt, ok := tt.Access("Scheduled prompt")
+	if !ok {
+		t.Fatalf("prompt bubble missing: %q", tt.Texts())
+	}
+	if origin.Bounds.Y >= prompt.Bounds.Y {
+		t.Errorf("origin %+v is not above the prompt bubble %+v", origin.Bounds, prompt.Bounds)
+	}
+}
+
 // The prompt bubble renders its mention tokens: the skill's title-cased
 // label shows, and a plain prompt keeps its text alone.
 func TestTranscriptPromptRendersMentionTokens(t *testing.T) {
