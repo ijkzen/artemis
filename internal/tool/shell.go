@@ -480,6 +480,10 @@ func startBackground(ctx context.Context, env *Env, shell ShellSpec, workdir *pa
 	if in.Timeout != nil {
 		timeoutMs = *in.Timeout
 	}
+	shell, workdir, in, timeoutMs, childEnv, hookErr := applyShellCreateHook(env, shell, workdir, in, timeoutMs)
+	if hookErr != nil {
+		return nil, hookErr
+	}
 	job, err := env.Jobs.Start(jobs.StartRequest{
 		SessionID:   env.SessionID,
 		WorkspaceID: env.WorkspaceID,
@@ -488,7 +492,7 @@ func startBackground(ctx context.Context, env *Env, shell ShellSpec, workdir *pa
 		ShellPath:   shell.Path,
 		ShellArgs:   shell.Args,
 		Workdir:     workdir.Canonical,
-		Env:         shellChildEnv(env),
+		Env:         childEnv,
 		TimeoutMs:   timeoutMs,
 	})
 	if err != nil {
@@ -551,10 +555,14 @@ func runShell(ctx context.Context, env *Env, shell ShellSpec, workdir *pathjail.
 	if in.Timeout != nil {
 		timeoutMs = *in.Timeout
 	}
+	shell, workdir, in, timeoutMs, childEnv, hookErr := applyShellCreateHook(env, shell, workdir, in, timeoutMs)
+	if hookErr != nil {
+		return nil, hookErr
+	}
 
 	command := exec.Command(shell.Path, append(append([]string(nil), shell.Args...), in.Command)...)
 	command.Dir = workdir.Canonical
-	command.Env = shellChildEnv(env)
+	command.Env = childEnv
 	procgroup.Configure(command)
 
 	readEnd, writeEnd, pipeErr := os.Pipe()

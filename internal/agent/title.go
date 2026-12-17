@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
 )
@@ -69,13 +70,33 @@ func (r *Runtime) generateTitle(ctx context.Context, sessionID, workspaceID stri
 	if model == "" {
 		model = r.opts.Model
 	}
-	stream, err := r.opts.Provider.Stream(ctx, provider.Request{
+	request := provider.Request{
 		Model:           model,
 		WorkspaceID:     workspaceID,
 		System:          resolved.System,
 		Messages:        messages,
 		MaxOutputTokens: titleOutputLimit,
-	})
+	}
+	if r.opts.Hooks != nil {
+		ref := modelRef(model)
+		if r.opts.Hooks.Has(hook.DomainSession, hook.HookTitle, ref.ProviderID) {
+			event := &hook.SessionTitle{
+				SessionRequest: hook.SessionRequest{
+					SessionID: sessionID,
+					Model:     ref,
+					System:    systemParts(request.System),
+					Messages:  providerMessagesToHook(request.Messages),
+					Options:   hookRequestOptions(request),
+				},
+			}
+			r.opts.Hooks.TriggerSessionTitle(event)
+			if event.Result != nil {
+				return r.setSessionTitle(ctx, sessionID, normalizeTitle(*event.Result))
+			}
+			applySessionRequest(&event.SessionRequest, &request)
+		}
+	}
+	stream, err := r.opts.Provider.Stream(ctx, request)
 	if err != nil {
 		return err
 	}
@@ -106,21 +127,26 @@ func (r *Runtime) generateTitle(ctx context.Context, sessionID, workspaceID stri
 				return fmt.Errorf("agent: session title exceeds %d bytes", maxTitleBytes)
 			}
 		case *provider.Finish:
-			title := normalizeTitle(text.String())
-			if title == "" {
-				return nil
-			}
-			session, err := r.store.GetSession(ctx, sessionID)
-			if err != nil {
-				return err
-			}
-			if session.Title != "" {
-				return nil
-			}
-			_, err = r.store.RenameSession(ctx, sessionID, title)
-			return err
+			return r.setSessionTitle(ctx, sessionID, normalizeTitle(text.String()))
 		}
 	}
+}
+
+// setSessionTitle renames an untitled session to title. An empty title or a
+// session that already has one is left alone.
+func (r *Runtime) setSessionTitle(ctx context.Context, sessionID, title string) error {
+	if title == "" {
+		return nil
+	}
+	session, err := r.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if session.Title != "" {
+		return nil
+	}
+	_, err = r.store.RenameSession(ctx, sessionID, title)
+	return err
 }
 
 func normalizeTitle(text string) string {

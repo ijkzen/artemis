@@ -22,6 +22,7 @@ import (
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/credential"
+	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/inboxlock"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/mcp"
@@ -477,10 +478,14 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			return workspace.Root, nil
 		},
 	})
+	// One hook registry is shared by prompt admission, the permission gate,
+	// the tool runtime, and the agent runtime.
+	hooks := hook.NewRegistry()
 	gate := permission.NewGate(permission.Options{
 		Config:  opts.Permissions,
 		Logger:  logger,
 		Publish: publish,
+		Hooks:   hooks,
 		ListRules: func(ctx context.Context, workspaceID string) ([]permission.SavedRule, error) {
 			rules, err := store.ListSavedRules(ctx, workspaceID)
 			if err != nil {
@@ -546,12 +551,14 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		Jobs:         jobsManager,
 		Questions:    questions,
 		Todos:        store,
+		Hooks:        hooks,
 		Dynamic:      mcpTools{manager: mcpManager, credentials: credentials},
 	})
 
 	agentOpts := opts.Agent
 	agentOpts.Logger = logger
 	agentOpts.Tools = tools
+	agentOpts.Hooks = hooks
 	if agentOpts.Provider == nil {
 		agentOpts.Provider = providers
 	}
@@ -782,7 +789,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		WithCredentials(credentials), WithConfig(configManager),
 		WithProviders(providers), WithModels(catalogService), WithCommands(CommandOptions{Contexts: turnContexts}),
 		WithMCP(mcpManager), WithPairing(pairingService), WithEndpoint(endpoint), WithPublisher(publish),
-		WithRelayLink(relayLink))
+		WithRelayLink(relayLink), WithHooks(hooks))
 	generated, err := protocol.NewServer(handlerInstance)
 	if err != nil {
 		cancel()

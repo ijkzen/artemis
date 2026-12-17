@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -103,6 +104,12 @@ type Request struct {
 	// project layer for this request alone. The plan profile's `shell * ask`
 	// rides here; nil keeps the server-wide configuration's agent layer.
 	AgentRules []Rule
+	// AgentID is the running agent profile. It is optional and rides the
+	// permission.evaluate hook event.
+	AgentID string
+	// MessageID is the assistant message that emitted the tool call. It is
+	// optional and becomes the hook event's source.messageID.
+	MessageID string
 }
 
 // SavedRule is a durable allow rule loaded from storage.
@@ -141,6 +148,9 @@ type Options struct {
 	// written. The MCP client uses it to re-pin a tool definition the user
 	// just approved; a nil hook does nothing.
 	OnAlways func(ctx context.Context, workspaceID string, checks []Check)
+	// Hooks receives permission.evaluate events after rule evaluation. Nil
+	// runs no hook.
+	Hooks *hook.Registry
 	// Now supplies timestamps. Nil uses time.Now.
 	Now func() time.Time
 }
@@ -150,6 +160,7 @@ type ask struct {
 	check    Check
 	reason   Reason
 	patterns []string
+	message  string
 }
 
 // Gate evaluates checks, holds pending asks in memory, and resolves the first
@@ -249,11 +260,11 @@ func (g *Gate) decide(ctx context.Context, req Request) ([]ask, error) {
 	}
 
 	var touched []string
-	var asks []ask
 	// The session profile's agent rules ride the request; with them the
 	// checks evaluate over one extra layer, so plan's `shell * ask` gates a
 	// plan session even though the server-wide configuration allows shell.
 	eval := g.eval.WithAgentRules(req.AgentRules)
+	decisions := make([]hookDecision, 0, len(req.Checks))
 	for _, check := range req.Checks {
 		if g.eval.PolicyDenies(check.Action, check.Resource, check.FoldCase) {
 			g.log.Info("security event",
@@ -299,9 +310,6 @@ func (g *Gate) decide(ctx context.Context, req Request) ([]ask, error) {
 		if savedRule != "" {
 			touched = append(touched, savedRule)
 		}
-		if effect != Ask {
-			continue
-		}
 		switch check.ReasonHint {
 		case ReasonExternalDirectory:
 			reason = ReasonExternalDirectory
@@ -319,7 +327,23 @@ func (g *Gate) decide(ctx context.Context, req Request) ([]ask, error) {
 		if !req.Required {
 			patterns = savedPatterns(check)
 		}
-		asks = append(asks, ask{check: check, reason: reason, patterns: patterns})
+		decisions = append(decisions, hookDecision{
+			check: check, effect: effect, reason: reason, patterns: patterns,
+		})
+	}
+
+	decisions, err := g.applyEvaluateHooks(req, decisions)
+	if err != nil {
+		return nil, err
+	}
+	asks := make([]ask, 0, len(decisions))
+	for _, planned := range decisions {
+		if planned.effect != Ask {
+			continue
+		}
+		asks = append(asks, ask{
+			check: planned.check, reason: planned.reason, patterns: planned.patterns, message: planned.message,
+		})
 	}
 
 	if len(touched) > 0 && g.opts.TouchRules != nil {
@@ -368,6 +392,13 @@ func (g *Gate) addPending(req Request, asks []ask) *pending {
 		}
 	}
 	now := g.opts.Now().UnixMilli()
+	message := req.Message
+	for _, planned := range asks {
+		if planned.message != "" {
+			message = planned.message
+			break
+		}
+	}
 	request := protocol.PermissionRequestData{
 		ID:          protocol.NewID(protocol.PrefixPermission),
 		SessionID:   req.SessionID,
@@ -378,7 +409,7 @@ func (g *Gate) addPending(req Request, asks []ask) *pending {
 		Resources:   resources,
 		Required:    req.Required,
 		Reason:      string(reason),
-		Message:     req.Message,
+		Message:     message,
 		Metadata:    req.Metadata,
 		CreatedAt:   now,
 	}

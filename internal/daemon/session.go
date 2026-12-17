@@ -9,6 +9,7 @@ import (
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/catalog"
+	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/todo"
 	"github.com/ijkzen/artemis/protocol"
@@ -218,6 +219,43 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 		text = expanded
 		source = state.InboxSource{Type: state.InboxSourceCommand, ID: commandID}
 	}
+	if h.hooks != nil && h.hooks.Has(hook.DomainSession, hook.HookPrompt, "") {
+		alreadyAdmitted := false
+		if clientID != "" {
+			if existing, getErr := h.store.GetMessage(ctx, clientID); getErr == nil && existing.SessionID == sessionID {
+				alreadyAdmitted = true
+			}
+		}
+		if !alreadyAdmitted {
+			messageID := clientID
+			if messageID == "" {
+				messageID = protocol.NewID(protocol.PrefixMessage)
+			}
+			event := &hook.SessionPrompt{
+				SessionID: sessionID,
+				MessageID: messageID,
+				Prompt:    hook.PromptInput{Text: text},
+				Delivery:  hookDelivery(delivery),
+			}
+			h.hooks.TriggerSessionPrompt(event)
+			text = event.Prompt.Text
+			if text == "" && len(attachmentIDs) == 0 {
+				return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+					"empty_prompt", "a prompt needs text or at least one attachment")
+			}
+			switch event.Delivery {
+			case hook.DeliverySteer:
+				delivery = protocol.InboxDeliverySteer
+			case hook.DeliveryQueue:
+				delivery = protocol.InboxDeliveryQueue
+			}
+			if clientID == "" {
+				clientID = messageID
+			}
+			// PromptInput.Files, Agents, Skills, and event.Metadata have no
+			// Artemis prompt storage; this path lowers Text and Delivery only.
+		}
+	}
 	message, item, err := h.store.AdmitPrompt(ctx, sessionID, state.Prompt{
 		ClientID:      clientID,
 		Text:          text,
@@ -252,6 +290,14 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 		h.runtime.Wake(ctx, sessionID, session.WorkspaceID)
 	}
 	return &protocol.Prompt{Message: *toMessage(message, nil), Inbox: *toInboxItem(item, "")}, nil
+}
+
+// hookDelivery maps the protocol delivery to the hook schema's union.
+func hookDelivery(delivery protocol.InboxDelivery) hook.Delivery {
+	if delivery == protocol.InboxDeliverySteer {
+		return hook.DeliverySteer
+	}
+	return hook.DeliveryQueue
 }
 
 // CompactSession implements POST /api/v1/sessions/{id}/compact. Generation is

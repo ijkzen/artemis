@@ -18,6 +18,7 @@ import (
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/credential"
+	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/inboxlock"
 	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/mcp"
@@ -97,6 +98,8 @@ type Handler struct {
 	// publish emits transient events. It is the same publisher the gate and
 	// question broker use.
 	publish func(eventType, sessionID, workspaceID string, data protocol.EventData)
+	// hooks receives prompt hook events at admission. Nil runs no hook.
+	hooks *hook.Registry
 	// draining reports a shutdown in progress. A draining server still answers
 	// requests while it finishes its work, but it is no longer an instance a
 	// client may attach to: health fails and the discovery file is already
@@ -110,6 +113,11 @@ type HandlerOption func(*Handler)
 // WithJobs attaches the background job manager.
 func WithJobs(manager *jobs.Manager) HandlerOption {
 	return func(h *Handler) { h.jobs = manager }
+}
+
+// WithHooks attaches the hook registry the prompt admission path consults.
+func WithHooks(hooks *hook.Registry) HandlerOption {
+	return func(h *Handler) { h.hooks = hooks }
 }
 
 // PTYOptions names the PTY manager and the shell settings new terminals use.
