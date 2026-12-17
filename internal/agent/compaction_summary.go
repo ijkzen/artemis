@@ -319,15 +319,9 @@ func (r *Runtime) summaryRequest(ctx context.Context, messages []provider.Messag
 		if r.opts.Hooks.Has(hook.DomainSession, hook.HookCompaction, ref.ProviderID) {
 			event := &hook.SessionCompaction{
 				SessionContext: hook.SessionContext{
-					SessionRequest: hook.SessionRequest{
-						SessionID: target.sessionID,
-						Model:     ref,
-						System:    []hook.SystemPart{},
-						Messages:  providerMessagesToHook(messages),
-						Options:   hookRequestOptions(request),
-					},
-					Agent: target.agent,
-					Tools: map[string]*hook.SessionToolDefinition{},
+					SessionRequest: newSessionRequestEvent(target.sessionID, model, request),
+					Agent:          target.agent,
+					Tools:          map[string]*hook.SessionToolDefinition{},
 				},
 			}
 			r.opts.Hooks.TriggerSessionCompaction(event)
@@ -337,6 +331,7 @@ func (r *Runtime) summaryRequest(ctx context.Context, messages []provider.Messag
 			applySessionContext(&event.SessionContext, &request, map[*hook.SessionToolDefinition]provider.ToolDefinition{})
 		}
 	}
+	r.applyModelRequestHook(target.sessionID, target.agent, hook.RequestKindCompaction, &request)
 	stream, err := r.opts.Provider.Stream(ctx, request)
 	if err != nil {
 		return "", err

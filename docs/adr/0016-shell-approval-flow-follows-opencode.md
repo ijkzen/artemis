@@ -1,6 +1,6 @@
 # Shell approval flow follows OpenCode
 
-**Status:** accepted (2026-12-14). Owner decision: the bash command approval path matches OpenCode V2 exactly; Artemis keeps no scanner or permission check that OpenCode does not have.
+**Status:** accepted (2026-12-14); amended by [ADR-0017](0017-hook-events-follow-opencode.md) (2026-12-17) for the internal `permission.evaluate` hook. Owner decision: the bash command approval path matches OpenCode V2 exactly; Artemis keeps no scanner or permission check that OpenCode does not have.
 
 Earlier decisions kept Artemis's shell path deliberately stricter than OpenCode: read-path inference, wrapper unwrapping and nested `-c` parsing, whole-command asks for unanalyzable programs, exact patterns for compound commands, literal rule actions, and per-resource `always` saves. Together they made routine commands ask, made "always" behave differently, and still let the same commands through under different rules. This ADR removes those differences.
 

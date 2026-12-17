@@ -263,6 +263,11 @@ func TestCompactionHookRewritesSummaryRequest(t *testing.T) {
 			Content: []hook.ContentPart{&hook.TextPart{Type: "text", Text: "hook compaction prompt"}},
 		}}
 	})
+	var modelRequest hook.SessionModelRequest
+	registry.OnSessionModelRequest(func(event *hook.SessionModelRequest) {
+		modelRequest = *event
+		event.Headers["x-compaction"] = "yes"
+	})
 	runtime := startCompactionRuntime(t, store, models, func(opts *agent.Options) {
 		opts.Hooks = registry
 		opts.Model = "anthropic/claude"
@@ -280,6 +285,13 @@ func TestCompactionHookRewritesSummaryRequest(t *testing.T) {
 	}
 	if len(requests[0].Messages) != 1 || requests[0].Messages[0].Text != "hook compaction prompt" {
 		t.Errorf("summary request messages = %+v, want the hook message", requests[0].Messages)
+	}
+	if requests[0].Options.Headers["x-compaction"] != "yes" {
+		t.Errorf("summary request headers = %v, want the model.request header", requests[0].Options.Headers)
+	}
+	if modelRequest.Kind != hook.RequestKindCompaction || modelRequest.SessionID != session.ID ||
+		modelRequest.Model.ProviderID != "anthropic" || modelRequest.Model.ID != "claude" {
+		t.Errorf("model.request event = %+v, want compaction for %s anthropic/claude", modelRequest, session.ID)
 	}
 }
 
@@ -414,5 +426,167 @@ func TestSessionRetryHookCanMakeTerminalFailureRetryable(t *testing.T) {
 	}
 	if seen.Error.Type != provider.CodeAuth || seen.Error.Status == nil || *seen.Error.Status != 401 {
 		t.Errorf("error = %+v, want provider_auth/401", seen.Error)
+	}
+}
+
+// TestSessionModelRequestHookWiresHeadersAndBaseURL proves a model.request
+// hook can overlay headers and override the endpoint for the dispatched
+// provider request.
+func TestSessionModelRequestHookWiresHeadersAndBaseURL(t *testing.T) {
+	t.Parallel()
+
+	store, _, session := openStore(t)
+	models := fake.New(fake.Step{Deltas: []string{"answer"}})
+	registry := hook.NewRegistry()
+	var seen hook.SessionModelRequest
+	registry.OnSessionModelRequest(func(event *hook.SessionModelRequest) {
+		seen = *event
+		seen.Headers = make(map[string]string, len(event.Headers))
+		for name, value := range event.Headers {
+			seen.Headers[name] = value
+		}
+		event.Headers["x-hook"] = "yes"
+		baseURL := "https://override.example.test/v1"
+		event.BaseURL = &baseURL
+	})
+	runtime := startRuntime(t, store, models, func(opts *agent.Options) {
+		opts.Hooks = registry
+		opts.Model = "anthropic/claude-test"
+	})
+	promptSession(t, store, runtime, session, "hello")
+	if execution := waitTerminalExecution(t, store, session.ID); execution.Status != protocol.ExecutionStatusSucceeded {
+		t.Fatalf("execution = %+v, want succeeded", *execution)
+	}
+	requests := models.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("provider requests = %d, want 1", len(requests))
+	}
+	request := requests[0]
+	if request.Options.Headers["x-hook"] != "yes" {
+		t.Errorf("request headers = %v, want x-hook=yes", request.Options.Headers)
+	}
+	if request.BaseURL != "https://override.example.test/v1" {
+		t.Errorf("request baseURL = %q, want the hook override", request.BaseURL)
+	}
+	if seen.SessionID != session.ID || seen.Agent != protocol.DefaultAgentID ||
+		seen.Kind != hook.RequestKindPrimary || seen.Model.ProviderID != "anthropic" ||
+		seen.Model.ID != "claude-test" {
+		t.Errorf("model.request event = %+v, want primary for %s", seen, session.ID)
+	}
+	if seen.BaseURL != nil || len(seen.Headers) != 0 {
+		t.Errorf("initial event headers/baseURL = %v/%v, want empty defaults before the hook", seen.Headers, seen.BaseURL)
+	}
+}
+
+// TestTitleHookRewritesTitleRequestAndModelRequestKind proves the title hook
+// mutates the title request and the model.request hook fires for it with the
+// title kind and agent.
+func TestTitleHookRewritesTitleRequestAndModelRequestKind(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store, _, session := openStore(t)
+	models := fake.New(
+		fake.Step{Deltas: []string{"main answer"}},
+		fake.Step{Deltas: []string{"Generated Title"}},
+	)
+	registry := hook.NewRegistry()
+	var titleEvent hook.SessionTitle
+	var titleSystem []hook.SystemPart
+	registry.OnSessionTitle(func(event *hook.SessionTitle) {
+		titleEvent = *event
+		titleSystem = append([]hook.SystemPart(nil), event.System...)
+		event.System = append(event.System, hook.NewTextSystemPart("title hook system"))
+	})
+	var kinds []hook.SessionRequestKind
+	var titleModelRequest hook.SessionModelRequest
+	registry.OnSessionModelRequest(func(event *hook.SessionModelRequest) {
+		kinds = append(kinds, event.Kind)
+		if event.Kind == hook.RequestKindTitle {
+			titleModelRequest = *event
+			event.Headers["x-title-hook"] = "yes"
+		}
+	})
+	runtime := startRuntime(t, store, models, func(opts *agent.Options) {
+		opts.Hooks = registry
+		opts.Model = "anthropic/claude-test"
+		opts.TitleContext = func(context.Context, string, string) (*agent.TurnContext, error) {
+			return &agent.TurnContext{System: "title base", Model: "anthropic/title-model", AgentID: "title"}, nil
+		}
+	})
+	promptSession(t, store, runtime, session, "hello")
+	if execution := waitTerminalExecution(t, store, session.ID); execution.Status != protocol.ExecutionStatusSucceeded {
+		t.Fatalf("execution = %+v, want succeeded", *execution)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		stored, err := store.GetSession(ctx, session.ID)
+		if err != nil {
+			t.Fatalf("GetSession: %v", err)
+		}
+		if stored.Title == "Generated Title" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("title = %q, want Generated Title", stored.Title)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	requests := models.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want main and title", len(requests))
+	}
+	titleRequest := requests[1]
+	if titleRequest.System != "title base\ntitle hook system" {
+		t.Errorf("title request system = %q, want the hook part appended", titleRequest.System)
+	}
+	if titleRequest.Options.Headers["x-title-hook"] != "yes" {
+		t.Errorf("title request headers = %v, want x-title-hook=yes", titleRequest.Options.Headers)
+	}
+	if titleEvent.SessionID != session.ID || titleEvent.Model.ProviderID != "anthropic" ||
+		titleEvent.Model.ID != "title-model" {
+		t.Errorf("title hook event = %+v, want session %s anthropic/title-model", titleEvent, session.ID)
+	}
+	if len(titleSystem) != 1 || titleSystem[0].Text != "title base" {
+		t.Errorf("title hook system = %+v, want the base title system", titleSystem)
+	}
+	if titleModelRequest.Kind != hook.RequestKindTitle || titleModelRequest.Agent != "title" {
+		t.Errorf("title model.request event = %+v, want kind title agent title", titleModelRequest)
+	}
+	foundPrimary := false
+	for _, kind := range kinds {
+		if kind == hook.RequestKindPrimary {
+			foundPrimary = true
+		}
+	}
+	if !foundPrimary {
+		t.Errorf("model.request kinds = %v, want a primary request too", kinds)
+	}
+}
+
+// TestSessionRetryHookHugeDelayFallsBack proves an unrepresentable hook delay
+// falls back to the computed retry delay instead of overflowing.
+func TestSessionRetryHookHugeDelayFallsBack(t *testing.T) {
+	t.Parallel()
+
+	store, _, session := openStore(t)
+	models := fake.New(
+		fake.Step{Err: &provider.Error{Code: provider.CodeRateLimited, Message: "slow down", Retryable: true}},
+		fake.Step{Deltas: []string{"recovered"}},
+	)
+	registry := hook.NewRegistry()
+	registry.OnSessionRetry(func(event *hook.SessionRetry) {
+		event.Decision = hook.SessionRetryDecision{Retry: true, Delay: hookFloat(1e300)}
+	})
+	runtime := startRuntime(t, store, models, func(opts *agent.Options) {
+		opts.Hooks = registry
+		opts.Model = "anthropic/claude-test"
+	})
+	promptSession(t, store, runtime, session, "hello")
+	if execution := waitTerminalExecution(t, store, session.ID); execution.Status != protocol.ExecutionStatusSucceeded {
+		t.Fatalf("execution = %+v, want succeeded with the computed fallback delay", *execution)
+	}
+	if models.Calls() != 2 {
+		t.Errorf("provider calls = %d, want 2", models.Calls())
 	}
 }

@@ -1,7 +1,6 @@
 package permission
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/ijkzen/artemis/internal/hook"
@@ -48,7 +47,7 @@ func (g *Gate) applyEvaluateHooks(req Request, decisions []hookDecision) ([]hook
 		}
 		groups[action] = append(groups[action], i)
 	}
-	metadata := permissionMetadata(req.Metadata)
+	metadata := hook.DecodeMetadata(req.Metadata)
 	var source *hook.PermissionSource
 	if req.ToolCallID != "" || req.MessageID != "" {
 		source = &hook.PermissionSource{Type: "tool", MessageID: req.MessageID, ID: req.ToolCallID}
@@ -110,15 +109,4 @@ func (g *Gate) applyEvaluateHooks(req Request, decisions []hookDecision) ([]hook
 		}
 	}
 	return out, nil
-}
-
-func permissionMetadata(raw json.RawMessage) map[string]any {
-	if len(raw) == 0 {
-		return nil
-	}
-	var value map[string]any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil
-	}
-	return value
 }

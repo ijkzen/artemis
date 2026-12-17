@@ -63,7 +63,7 @@ func (a *Adapter) Stream(ctx context.Context, req provider.Request) (provider.St
 	if err != nil {
 		return nil, &provider.Error{Code: provider.CodeInvalidRequest, Message: "request could not be encoded"}
 	}
-	resp, err := a.client.PostWith(ctx, "/messages", raw, req.Options.Headers)
+	resp, err := a.client.PostWithBase(ctx, req.BaseURL, "/messages", raw, req.Options.Headers)
 	if err != nil {
 		return nil, mapTransport(err)
 	}

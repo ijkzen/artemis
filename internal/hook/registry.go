@@ -91,7 +91,11 @@ func registerEvent[E any](r *Registry, key hookKey, callback func(*E), options [
 	if r == nil || callback == nil {
 		return &Registration{}
 	}
-	item := &entry{providerID: providerFrom(options), callback: callback}
+	return registerCallback(r, key, callback, providerFrom(options))
+}
+
+func registerCallback(r *Registry, key hookKey, callback any, providerID string) *Registration {
+	item := &entry{providerID: providerID, callback: callback}
 	r.mu.Lock()
 	if r.entries == nil {
 		r.entries = map[hookKey][]*entry{}
@@ -263,15 +267,7 @@ func (r *Registry) OnToolExecuteBefore(callback func(*ToolExecuteBefore) error) 
 	if r == nil || callback == nil {
 		return &Registration{}
 	}
-	item := &entry{callback: callback}
-	key := hookKey{DomainTool, HookExecuteBefore}
-	r.mu.Lock()
-	if r.entries == nil {
-		r.entries = map[hookKey][]*entry{}
-	}
-	r.entries[key] = append(r.entries[key], item)
-	r.mu.Unlock()
-	return &Registration{registry: r, key: key, target: item}
+	return registerCallback(r, hookKey{DomainTool, HookExecuteBefore}, callback, "")
 }
 
 // OnToolExecuteAfter registers a tool.execute.after hook.

@@ -81,13 +81,7 @@ func (r *Runtime) generateTitle(ctx context.Context, sessionID, workspaceID stri
 		ref := modelRef(model)
 		if r.opts.Hooks.Has(hook.DomainSession, hook.HookTitle, ref.ProviderID) {
 			event := &hook.SessionTitle{
-				SessionRequest: hook.SessionRequest{
-					SessionID: sessionID,
-					Model:     ref,
-					System:    systemParts(request.System),
-					Messages:  providerMessagesToHook(request.Messages),
-					Options:   hookRequestOptions(request),
-				},
+				SessionRequest: newSessionRequestEvent(sessionID, model, request),
 			}
 			r.opts.Hooks.TriggerSessionTitle(event)
 			if event.Result != nil {
@@ -96,6 +90,7 @@ func (r *Runtime) generateTitle(ctx context.Context, sessionID, workspaceID stri
 			applySessionRequest(&event.SessionRequest, &request)
 		}
 	}
+	r.applyModelRequestHook(sessionID, resolved.AgentID, hook.RequestKindTitle, &request)
 	stream, err := r.opts.Provider.Stream(ctx, request)
 	if err != nil {
 		return err

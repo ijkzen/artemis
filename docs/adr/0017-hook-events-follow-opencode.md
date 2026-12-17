@@ -1,0 +1,20 @@
+# Hook events follow OpenCode V2
+
+**Status:** accepted (2026-12-17)
+
+Artemis has an internal hook layer whose typed event payloads mirror OpenCode V2's plugin hook events. The schemas in `internal/hook` copy OpenCode's `packages/plugin/src/effect/{session,permission,shell,tool,aisdk}.ts` and the shared schema types they reference: the same JSON property names, optionality, tagged unions, and payload shapes. Hooks are currently in-process Go callbacks only; there is no external plugin loading or protocol surface yet.
+
+The registry follows OpenCode's `PluginHooks`: callbacks run in registration order so later callbacks see earlier mutations, model-scoped registrations can be limited to one provider, disposal is idempotent, and only `tool.execute.before` can fail (with a `ToolError` that rejects the call before the tool runs). `session.prompt` is retry-safe for a client-supplied message ID: its prepared text, delivery, and attachment list are cached across failed or concurrent admission attempts, and an already-admitted ID skips the hook.
+
+Wiring covers the execution points Artemis has:
+
+- `session.prompt` runs after command expansion and before durable inbox admission, lowering `prompt.text`, `delivery`, and the attachment list (`prompt.files` as `attachment://` URIs). `prompt.agents`, `prompt.skills`, and `metadata` stay schema-only because Artemis stores no prompt-level agent, skill, or metadata attachment.
+- `session.context`, `session.compaction`, and `session.title` run immediately before their model requests and lower system parts, messages, tools, and request options back to the provider request. Compaction and title `result` skip the provider call. `session.retry` sees classified provider failures, can veto or change a retry delay, and can make a terminal failure retryable while the configured maximum attempts stays a hard limit; unrepresentable or invalid delays fall back to the computed delay.
+- `session.model.request` runs after the request-shaping hooks and before dispatch for primary, compaction, and title requests. Headers overlay the selected model and variant headers; a hook-supplied `baseURL` overrides the adapter endpoint for that request and is validated with the same public-endpoint HTTPS rule as provider configuration, with redirects required to stay on the actually-sent origin.
+- `tool.execute.before` runs before tool resolution and `Prepare`, so a hook can repair a tool name or input (including in-place map edits). `tool.execute.after` covers completed, validation, permission, execution, and unknown-tool failures after `execute.before`; edits to result content, metadata, error message, or an output-only result reach the runtime. A `Tool.Result.Output` with no `Content` becomes text content, matching OpenCode's `normalizeContent`.
+- `shell.create.before` runs during `Prepare`, before command scanning and permission checks are built, so the scanned command, approval metadata, authorized working directory, shell, timeout, and child environment are the invocation that executes. A hook-selected external directory goes through the ordinary `external_directory` check.
+- `permission.evaluate` runs once per action group after configured rules, saved rules, and required-ask rules, and may change the effect among `allow`, `ask`, and `deny`; explicit rule denies and hard-deny policies are final and skip the hook. An unrecognized effect fails closed.
+
+Hooks with no Artemis execution point yet (`session.generate`, `http.request`, `http.response`, `experimental.ws.handshake/send/receive`, `aisdk.sdk/language`) retain their full schema and registration methods for parity.
+
+This supersedes the sentence in ADR-0016 stating that Artemis has no plugin `permission.evaluate` hook; the remaining implementation boundaries in ADR-0016 stand. In-process hooks are trusted code with the server's authority. If an external plugin boundary is added later, it needs its own trust model consistent with ADR-0001 (the permission gate is not a sandbox) and ADR-0002 (project configuration only tightens security).

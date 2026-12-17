@@ -181,6 +181,11 @@ type Request struct {
 	// MaxOutputTokens is the fitted output budget. Zero lets the adapter use
 	// its protocol default.
 	MaxOutputTokens int64
+	// BaseURL overrides the adapter's configured endpoint for this request.
+	// Empty uses the configured base URL. A model.request hook may set it;
+	// adapters validate it with the same public-endpoint HTTPS rule as
+	// configuration.
+	BaseURL string
 	// Options is the selected model and variant overlay. It is applied after
 	// the provider's configured body and headers.
 	Options RequestOptions

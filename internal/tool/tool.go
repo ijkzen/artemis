@@ -419,17 +419,16 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	}
 	env = &filled
 	callID := call.ID
-	if callID == "" {
-		callID = env.CallID
-	}
 	// The call ID is tool-visible so a produced attachment can name its
 	// owner. It is copied, never mutated on a shared Env.
 	withCall := *env
 	withCall.CallID = call.ID
 	env = &withCall
 
+	// Decode twice so an in-place mutation of event.Input (a map or slice
+	// edited by the hook) is distinguishable from the model's original input.
+	originalInput := decodeHookValue(call.Input)
 	inputValue := decodeHookValue(call.Input)
-	originalInput := inputValue
 	if env.Hooks != nil && env.Hooks.Has(hook.DomainTool, hook.HookExecuteBefore, "") {
 		event := &hook.ToolExecuteBefore{
 			Tool:      call.Name,
@@ -454,15 +453,19 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 		}
 		inputValue = event.Input
 	}
+	afterFailure := func(failure *Failure) (*Result, *Failure) {
+		return applyToolExecuteAfter(env, call.Name, callID, inputValue, nil, failure)
+	}
 
+	// Tool resolution follows execute.before, as in OpenCode, so a hook may
+	// repair a renamed or unknown tool before the call is resolved.
 	tool := r.resolve(env.WorkspaceID, call.Name)
 	if tool == nil {
-		return nil, newFailure("unknown_tool", fmt.Sprintf("Unknown tool: %s", call.Name))
+		return afterFailure(newFailure("unknown_tool", fmt.Sprintf("Unknown tool: %s", call.Name)))
 	}
 	plan, err := tool.Prepare(call.Input, env)
 	if err != nil {
-		failure := failureOf(err, r.log)
-		return applyToolExecuteAfter(env, call.Name, callID, inputValue, nil, failure)
+		return afterFailure(failureOf(err, r.log))
 	}
 
 	if r.gate == nil {
@@ -479,7 +482,7 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 		if err := r.gate.Authorize(ctx, permission.Request{
 			SessionID:   env.SessionID,
 			WorkspaceID: env.WorkspaceID,
-			ToolCallID:  callID,
+			ToolCallID:  call.ID,
 			Tool:        call.Name,
 			Checks:      stage.Checks,
 			Required:    stage.Required,
@@ -490,15 +493,13 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 			AgentID:     env.AgentID,
 			MessageID:   env.MessageID,
 		}); err != nil {
-			failure := authorizationFailure(err)
-			return applyToolExecuteAfter(env, call.Name, callID, inputValue, nil, failure)
+			return afterFailure(authorizationFailure(err))
 		}
 	}
 
 	result, err := plan.Run(ctx)
 	if err != nil {
-		failure := failureOf(err, r.log)
-		return applyToolExecuteAfter(env, call.Name, callID, inputValue, nil, failure)
+		return afterFailure(failureOf(err, r.log))
 	}
 	if result == nil {
 		result = &Result{}

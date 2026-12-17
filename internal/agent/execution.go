@@ -421,6 +421,10 @@ type stepResult struct {
 	calls     []provider.ToolCall
 }
 
+// maxHookDelayMs is the largest millisecond delay representable as a positive
+// time.Duration; a larger retry-hook delay falls back to the computed delay.
+const maxHookDelayMs = float64(9_223_372_036_854)
+
 // runStep performs one model request and records its durable message
 // boundaries. It returns the assistant message and the tool calls the model
 // emitted; the caller ends the step once those calls are terminal.
@@ -517,6 +521,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			MaxOutputTokens: r.outputBudget(execution, attempt),
 		}
 		r.applySessionContextHook(sessionID, execution, &outgoing)
+		r.applyModelRequestHook(sessionID, executionAgentID(execution), hook.RequestKindPrimary, &outgoing)
 		stream, err := r.opts.Provider.Stream(ctx, outgoing)
 		if err == nil {
 			err = r.readStream(ctx, sessionID, workspaceID, messageID, stream, &text, &rawUsage, &calls, &reasoning)
@@ -587,7 +592,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 				decisionRetry = event.Decision.Retry
 				if decisionRetry && event.Decision.Delay != nil {
 					value := *event.Decision.Delay
-					if !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 {
+					if !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && value <= maxHookDelayMs {
 						delay = time.Duration(math.Ceil(value)) * time.Millisecond
 					}
 				}

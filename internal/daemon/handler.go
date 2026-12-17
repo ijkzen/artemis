@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -100,6 +101,10 @@ type Handler struct {
 	publish func(eventType, sessionID, workspaceID string, data protocol.EventData)
 	// hooks receives prompt hook events at admission. Nil runs no hook.
 	hooks *hook.Registry
+	// promptHookMu serializes prompt hook preparation and guards the retry
+	// cache so a repeated client message ID never reruns its hooks.
+	promptHookMu    sync.Mutex
+	promptHookCache map[string]promptHookOutcome
 	// draining reports a shutdown in progress. A draining server still answers
 	// requests while it finishes its work, but it is no longer an instance a
 	// client may attach to: health fails and the discovery file is already

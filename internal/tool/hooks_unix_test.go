@@ -11,6 +11,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/jobs"
+	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/tool"
 )
 
@@ -59,24 +60,39 @@ func TestShellCreateBeforeRewritesInvocation(t *testing.T) {
 	}
 }
 
-// TestShellCreateBeforeRejectsExternalCwd proves a hook cannot move the
-// working directory outside the session's trusted roots after the gate ran.
-func TestShellCreateBeforeRejectsExternalCwd(t *testing.T) {
+// TestShellCreateBeforeExternalCwdIsAuthorized proves a hook-selected working
+// directory outside the session's trusted roots is scanned and authorized
+// like any other external directory before the shell runs there.
+func TestShellCreateBeforeExternalCwdIsAuthorized(t *testing.T) {
 	t.Parallel()
 
 	env, _, gate := shellEnv(t)
-	outside := t.TempDir()
+	outside := canonicalPath(t, t.TempDir())
 	registry := hook.NewRegistry()
 	registry.OnShellCreateBefore(func(event *hook.ShellCreateBefore) {
 		event.Cwd = outside
 	})
 	runtime := tool.NewRuntime(tool.Options{Gate: gate, Hooks: registry})
-	_, failure := runtime.Execute(t.Context(), env, tool.Call{
+	result, failure := runtime.Execute(t.Context(), env, tool.Call{
 		ID: "call_shell", Name: "shell",
-		Input: json.RawMessage(`{"command":"printf should-not-run"}`),
+		Input: json.RawMessage(`{"command":"pwd"}`),
 	})
-	if failure == nil || failure.Type != "invalid_workdir" {
-		t.Fatalf("failure = %+v, want invalid_workdir for an external hook cwd", failure)
+	if failure != nil {
+		t.Fatalf("shell failed: %+v", failure)
+	}
+	if got := strings.TrimSpace(resultText(t, result)); got != outside {
+		t.Errorf("pwd = %q, want the hook cwd %s", got, outside)
+	}
+	found := false
+	for _, req := range gate.requests {
+		for _, check := range req.Checks {
+			if check.Action == permission.ActionExternalDirectory && check.Resource == outside+"/*" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("gate requests = %+v, want an external_directory check for %s", gate.requests, outside)
 	}
 }
 

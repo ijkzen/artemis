@@ -56,72 +56,72 @@ func hookToolResult(content []protocol.ToolContentPart, metadata json.RawMessage
 		}
 		result.Content = hook.NewToolResultParts(parts)
 	}
-	result.Metadata = decodeMetadata(metadata)
+	result.Metadata = hook.DecodeMetadata(metadata)
 	return result
 }
 
-func decodeMetadata(raw json.RawMessage) map[string]any {
-	if len(raw) == 0 {
+// mergeHookMetadata lowers a hook's metadata mutation. An untouched map keeps
+// the original raw bytes; clearing it yields nil; an edited map is encoded.
+func mergeHookMetadata(originalRaw json.RawMessage, originalMap, updated map[string]any) json.RawMessage {
+	switch {
+	case updated == nil:
 		return nil
+	case reflect.DeepEqual(originalMap, updated):
+		return originalRaw
+	default:
+		if raw, err := json.Marshal(updated); err == nil {
+			return raw
+		}
+		return originalRaw
 	}
-	var value map[string]any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil
-	}
-	return value
 }
 
-func cloneMetadata(value map[string]any) map[string]any {
-	if value == nil {
-		return nil
+// hookOutputText renders a Tool.Result.Output as model-facing text when a
+// hook supplies output without content, matching OpenCode's normalizeContent.
+func hookOutputText(output any) string {
+	if text, ok := output.(string); ok {
+		return text
 	}
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return nil
+	if raw, err := json.Marshal(output); err == nil {
+		return string(raw)
 	}
-	return decodeMetadata(raw)
+	return fmt.Sprint(output)
 }
 
 // applyHookToolResult lowers an execute.after result mutation back to the
-// protocol shape. A nil Result leaves the original untouched.
+// protocol shape. A nil Result leaves the original untouched. When the hook
+// omits Content and supplies Output, the output becomes the text content.
 func applyHookToolResult(event *hook.ToolExecuteAfter, originalContent []protocol.ToolContentPart,
 	originalMetadata json.RawMessage, originalMap map[string]any) ([]protocol.ToolContentPart, json.RawMessage) {
 	if event.Result == nil {
 		return originalContent, originalMetadata
 	}
 	var content []protocol.ToolContentPart
-	if event.Result.Content != nil {
+	switch {
+	case event.Result.Content != nil:
 		if event.Result.Content.Text != nil {
 			content = []protocol.ToolContentPart{{Type: "text", Text: *event.Result.Content.Text}}
-		} else {
-			content = make([]protocol.ToolContentPart, 0, len(event.Result.Content.Parts))
-			for _, item := range event.Result.Content.Parts {
-				switch part := item.(type) {
-				case *hook.ToolTextContent:
-					content = append(content, protocol.ToolContentPart{Type: "text", Text: part.Text})
-				case *hook.ToolFileContent:
-					attachmentID := ""
-					if strings.HasPrefix(part.URI, "attachment://") {
-						attachmentID = strings.TrimPrefix(part.URI, "attachment://")
-					}
-					content = append(content, protocol.ToolContentPart{
-						Type: "file", AttachmentID: attachmentID, MIME: part.MIME, Name: part.Name,
-					})
+			break
+		}
+		content = make([]protocol.ToolContentPart, 0, len(event.Result.Content.Parts))
+		for _, item := range event.Result.Content.Parts {
+			switch part := item.(type) {
+			case *hook.ToolTextContent:
+				content = append(content, protocol.ToolContentPart{Type: "text", Text: part.Text})
+			case *hook.ToolFileContent:
+				attachmentID := ""
+				if strings.HasPrefix(part.URI, "attachment://") {
+					attachmentID = strings.TrimPrefix(part.URI, "attachment://")
 				}
+				content = append(content, protocol.ToolContentPart{
+					Type: "file", AttachmentID: attachmentID, MIME: part.MIME, Name: part.Name,
+				})
 			}
 		}
+	case event.Result.Output != nil:
+		content = []protocol.ToolContentPart{{Type: "text", Text: hookOutputText(event.Result.Output)}}
 	}
-	metadata := originalMetadata
-	switch {
-	case event.Result.Metadata == nil:
-		metadata = nil
-	case reflect.DeepEqual(originalMap, event.Result.Metadata):
-		metadata = originalMetadata
-	default:
-		if raw, err := json.Marshal(event.Result.Metadata); err == nil {
-			metadata = raw
-		}
-	}
+	metadata := mergeHookMetadata(originalMetadata, originalMap, event.Result.Metadata)
 	return content, metadata
 }
 
@@ -142,12 +142,12 @@ func applyToolExecuteAfter(env *Env, toolName, callID string, input any,
 		Input:     input,
 	}
 	if failure != nil {
-		originalMap := decodeMetadata(failure.Metadata)
+		originalMap := hook.DecodeMetadata(failure.Metadata)
 		base.Status = hook.ToolStatusError
 		base.Error = &hook.ToolError{
 			Tag:      "Tool.Error",
 			Message:  failure.Message,
-			Metadata: cloneMetadata(originalMap),
+			Metadata: hook.CloneMetadata(originalMap),
 		}
 		env.Hooks.TriggerToolExecuteAfter(&base)
 		updated := *failure
@@ -156,22 +156,13 @@ func applyToolExecuteAfter(env *Env, toolName, callID string, input any,
 				updated.Message = base.Error.Message
 				updated.Content = []protocol.ToolContentPart{{Type: "text", Text: updated.Message}}
 			}
-			switch {
-			case base.Error.Metadata == nil:
-				updated.Metadata = nil
-			case reflect.DeepEqual(originalMap, base.Error.Metadata):
-				updated.Metadata = failure.Metadata
-			default:
-				if raw, err := json.Marshal(base.Error.Metadata); err == nil {
-					updated.Metadata = raw
-				}
-			}
+			updated.Metadata = mergeHookMetadata(failure.Metadata, originalMap, base.Error.Metadata)
 		}
 		return nil, &updated
 	}
 	originalContent := result.Content
 	originalMetadata := result.Metadata
-	originalMap := decodeMetadata(originalMetadata)
+	originalMap := hook.DecodeMetadata(originalMetadata)
 	base.Status = hook.ToolStatusCompleted
 	base.Result = hookToolResult(originalContent, originalMetadata)
 	env.Hooks.TriggerToolExecuteAfter(&base)
@@ -202,81 +193,95 @@ func failureFromHookError(err error) *Failure {
 	return failure
 }
 
-// applyShellCreateHook runs shell.create.before and lowers its edits back to
-// the invocation. The hook may change the command, working directory,
-// timeout, shell, and child environment. A working-directory change must stay
-// inside the session's trusted roots so a hook cannot bypass the permission
-// check the gate already made.
-func applyShellCreateHook(env *Env, shell ShellSpec, workdir *pathjail.Target, in shellInput,
-	timeoutMs int64) (ShellSpec, *pathjail.Target, shellInput, int64, []string, *Error) {
-	childEnv := shellChildEnv(env)
-	if env.Hooks == nil || !env.Hooks.Has(hook.DomainShell, hook.HookCreateBefore, "") {
-		return shell, workdir, in, timeoutMs, childEnv, nil
+// shellInvocation is one shell call after shell.create.before has run. It
+// carries every value the scan, permission checks, approval metadata, and
+// execution share, so the approved invocation is exactly the executed one.
+type shellInvocation struct {
+	shell     ShellSpec
+	workdir   *pathjail.Target
+	in        shellInput
+	timeoutMs int64
+	childEnv  []string
+}
+
+// prepareShellInvocation resolves the invocation and runs shell.create.before
+// during Prepare, before the command is scanned and permission checks are
+// built. The hook may change the command, working directory, timeout, shell,
+// and child environment; an external working directory it selects is
+// authorized by the ordinary external_directory check.
+func prepareShellInvocation(env *Env, shell ShellSpec, workdir *pathjail.Target, in shellInput) (shellInvocation, *Error) {
+	timeoutMs := int64(0)
+	if !in.Background {
+		timeoutMs = shellDefaultTimeout
 	}
-	envMap := envSliceToMap(childEnv)
+	if in.Timeout != nil {
+		timeoutMs = *in.Timeout
+	}
+	invocation := shellInvocation{
+		shell: shell, workdir: workdir, in: in, timeoutMs: timeoutMs, childEnv: shellChildEnv(env),
+	}
+	if env.Hooks == nil || !env.Hooks.Has(hook.DomainShell, hook.HookCreateBefore, "") {
+		return invocation, nil
+	}
+	envMap := envSliceToMap(invocation.childEnv)
 	originalEnv := cloneStringMap(envMap)
 	event := &hook.ShellCreateBefore{
-		Command: in.Command,
-		Cwd:     workdir.Canonical,
-		Timeout: float64(timeoutMs),
-		Shell:   shell.Path,
+		Command: invocation.in.Command,
+		Cwd:     invocation.workdir.Canonical,
+		Timeout: float64(invocation.timeoutMs),
+		Shell:   invocation.shell.Path,
 		Env:     envMap,
 	}
 	env.Hooks.TriggerShellCreateBefore(event)
 
-	if event.Command != in.Command {
+	if event.Command != invocation.in.Command {
 		if err := validateHookCommand(event.Command); err != nil {
-			return shell, workdir, in, timeoutMs, childEnv, err
+			return shellInvocation{}, err
 		}
-		in.Command = event.Command
+		invocation.in.Command = event.Command
 	}
-	if event.Shell != shell.Path {
+	if event.Shell != invocation.shell.Path {
 		if event.Shell == "" || !filepath.IsAbs(event.Shell) {
-			return shell, workdir, in, timeoutMs, childEnv, &Error{
+			return shellInvocation{}, &Error{
 				Type:    "spawn_failed",
 				Message: fmt.Sprintf("Unable to start the shell: %s is not an absolute path.", event.Shell),
 			}
 		}
-		spec := newShellSpec(filepath.Clean(event.Shell))
-		shell = spec
+		invocation.shell = newShellSpec(filepath.Clean(event.Shell))
 	}
-	if event.Cwd != workdir.Canonical {
+	if event.Cwd != invocation.workdir.Canonical {
 		if env.Jail == nil {
-			return shell, workdir, in, timeoutMs, childEnv, &Error{
+			return shellInvocation{}, &Error{
 				Type: "internal_error", Message: "The shell tool has no session context.",
 			}
 		}
 		target, err := env.Jail.Resolve(event.Cwd)
-		if err != nil || target.External {
-			return shell, workdir, in, timeoutMs, childEnv, &Error{
-				Type:    "invalid_workdir",
-				Message: fmt.Sprintf("Working directory is outside the session's trusted roots: %s", event.Cwd),
-			}
+		if err != nil {
+			return shellInvocation{}, invalidWorkdirError(event.Cwd, err)
 		}
 		info, infoErr := target.Info()
 		if infoErr != nil || !info.IsDir() {
-			return shell, workdir, in, timeoutMs, childEnv, &Error{
+			return shellInvocation{}, &Error{
 				Type:    "invalid_workdir",
 				Message: fmt.Sprintf("Working directory is no longer a directory: %s", event.Cwd),
 			}
 		}
-		workdir = target
+		invocation.workdir = target
 	}
-	changedTimeout := event.Timeout != float64(timeoutMs)
-	if changedTimeout {
+	if event.Timeout != float64(invocation.timeoutMs) {
 		if math.IsNaN(event.Timeout) || math.IsInf(event.Timeout, 0) || event.Timeout < 0 ||
 			event.Timeout > shellMaxTimeout {
-			return shell, workdir, in, timeoutMs, childEnv, &Error{
+			return shellInvocation{}, &Error{
 				Type:    "invalid_tool_input",
 				Message: fmt.Sprintf("Invalid input for tool shell: timeout must be between 0 and %d ms.", shellMaxTimeout),
 			}
 		}
-		timeoutMs = int64(math.Ceil(event.Timeout))
+		invocation.timeoutMs = int64(math.Ceil(event.Timeout))
 	}
 	if !reflect.DeepEqual(originalEnv, event.Env) {
-		childEnv = envMapToSlice(event.Env)
+		invocation.childEnv = envMapToSlice(event.Env)
 	}
-	return shell, workdir, in, timeoutMs, childEnv, nil
+	return invocation, nil
 }
 
 func validateHookCommand(command string) *Error {

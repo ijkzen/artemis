@@ -54,10 +54,13 @@ func TestToolExecuteBeforeRewritesToolAndInput(t *testing.T) {
 
 	registry := hook.NewRegistry()
 	var seen hook.ToolExecuteBefore
+	var originalPath string
 	registry.OnToolExecuteBefore(func(event *hook.ToolExecuteBefore) error {
 		seen = *event
+		input := event.Input.(map[string]any)
+		originalPath, _ = input["path"].(string)
+		input["path"] = "note.txt"
 		event.Tool = "read"
-		event.Input = map[string]any{"path": "note.txt"}
 		return nil
 	})
 	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}, Hooks: registry})
@@ -74,9 +77,8 @@ func TestToolExecuteBeforeRewritesToolAndInput(t *testing.T) {
 		seen.MessageID != "msg_1" || seen.ID != "call_1" {
 		t.Errorf("before event = %+v, want the call identity before repair", seen)
 	}
-	input, ok := seen.Input.(map[string]any)
-	if !ok || input["path"] != "missing.txt" {
-		t.Errorf("before event input = %#v, want the model's original input", seen.Input)
+	if originalPath != "missing.txt" {
+		t.Errorf("before event input path = %q, want the model's original input", originalPath)
 	}
 }
 
@@ -213,17 +215,44 @@ func TestToolExecuteAfterMutatesResultAndError(t *testing.T) {
 			t.Errorf("failure message = %q, want the after hook's rewrite", failure.Message)
 		}
 	})
+
+	t.Run("output only", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newEnv(t)
+		toolImpl := &echoTool{}
+		registry := hook.NewRegistry()
+		registry.OnToolExecuteAfter(func(event *hook.ToolExecuteAfter) {
+			event.Result.Content = nil
+			event.Result.Output = map[string]any{"answer": "structured"}
+		})
+		runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}, Tools: []tool.Tool{toolImpl}, Hooks: registry})
+		result, failure := runtime.Execute(context.Background(), env, tool.Call{
+			ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`),
+		})
+		if failure != nil {
+			t.Fatalf("echo failed: %+v", failure)
+		}
+		if got := resultText(t, result); got != `{"answer":"structured"}` {
+			t.Errorf("result content = %q, want the lowered output JSON", got)
+		}
+	})
 }
 
-// TestToolExecuteAfterSkipsUnknownTool protects OpenCode's boundary: a call
-// that never resolved a tool has no execute.after event.
-func TestToolExecuteAfterSkipsUnknownTool(t *testing.T) {
+// TestToolExecuteAfterCoversUnknownTool proves execute.after observes the
+// unknown-tool failure after execute.before and can rewrite it.
+func TestToolExecuteAfterCoversUnknownTool(t *testing.T) {
 	t.Parallel()
 
 	env, _ := newEnv(t)
 	registry := hook.NewRegistry()
 	calls := 0
-	registry.OnToolExecuteAfter(func(*hook.ToolExecuteAfter) { calls++ })
+	var seen hook.ToolExecuteAfter
+	registry.OnToolExecuteAfter(func(event *hook.ToolExecuteAfter) {
+		calls++
+		seen = *event
+		seen.Error = &hook.ToolError{Message: event.Error.Message}
+		event.Error.Message = "hooked unknown tool"
+	})
 	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}, Hooks: registry})
 	_, failure := runtime.Execute(context.Background(), env, tool.Call{
 		ID: "call_1", Name: "does_not_exist", Input: json.RawMessage(`{}`),
@@ -231,8 +260,14 @@ func TestToolExecuteAfterSkipsUnknownTool(t *testing.T) {
 	if failure == nil || failure.Type != "unknown_tool" {
 		t.Fatalf("failure = %+v, want unknown_tool", failure)
 	}
-	if calls != 0 {
-		t.Errorf("after hook calls = %d, want 0 for an unknown tool", calls)
+	if calls != 1 {
+		t.Fatalf("after hook calls = %d, want 1", calls)
+	}
+	if seen.Status != hook.ToolStatusError || seen.Error == nil || seen.Error.Message == "" {
+		t.Errorf("after event = %+v, want the unknown-tool error", seen)
+	}
+	if failure.Message != "hooked unknown tool" {
+		t.Errorf("failure message = %q, want the after hook rewrite", failure.Message)
 	}
 }
 

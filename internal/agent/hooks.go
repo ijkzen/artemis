@@ -591,6 +591,18 @@ func executionAgentID(execution *activeExecution) string {
 	return protocol.DefaultAgentID
 }
 
+// newSessionRequestEvent builds the shared SessionRequest payload for the
+// session request hooks.
+func newSessionRequestEvent(sessionID, model string, request provider.Request) hook.SessionRequest {
+	return hook.SessionRequest{
+		SessionID: sessionID,
+		Model:     modelRef(model),
+		System:    systemParts(request.System),
+		Messages:  providerMessagesToHook(request.Messages),
+		Options:   hookRequestOptions(request),
+	}
+}
+
 // applySessionRequest lowers the mutable request fields of a session hook
 // event back to the provider request. Model is readonly in OpenCode and stays
 // as sent.
@@ -622,16 +634,59 @@ func (r *Runtime) applySessionContextHook(sessionID string, execution *activeExe
 	}
 	tools, originals := toolDefinitionsToHook(request.Tools)
 	event := &hook.SessionContext{
-		SessionRequest: hook.SessionRequest{
-			SessionID: sessionID,
-			Model:     ref,
-			System:    systemParts(request.System),
-			Messages:  providerMessagesToHook(request.Messages),
-			Options:   hookRequestOptions(*request),
-		},
-		Agent: executionAgentID(execution),
-		Tools: tools,
+		SessionRequest: newSessionRequestEvent(sessionID, request.Model, *request),
+		Agent:          executionAgentID(execution),
+		Tools:          tools,
 	}
 	r.opts.Hooks.TriggerSessionContext(event)
 	applySessionContext(event, request, originals)
+}
+
+// applyModelRequestHook runs session.model.request immediately before a model
+// request is dispatched. Headers overlay the selected model and variant
+// headers; BaseURL overrides the adapter's configured endpoint for this
+// request. An empty hook BaseURL falls back to the configured endpoint.
+func (r *Runtime) applyModelRequestHook(sessionID, agentID string, kind hook.SessionRequestKind, request *provider.Request) {
+	if r.opts.Hooks == nil {
+		return
+	}
+	ref := modelRef(request.Model)
+	if !r.opts.Hooks.Has(hook.DomainSession, hook.HookModelRequest, ref.ProviderID) {
+		return
+	}
+	if agentID == "" {
+		agentID = protocol.DefaultAgentID
+	}
+	headers := make(map[string]string, len(request.Options.Headers))
+	for name, value := range request.Options.Headers {
+		headers[name] = value
+	}
+	var baseURL *string
+	if request.BaseURL != "" {
+		value := request.BaseURL
+		baseURL = &value
+	}
+	event := &hook.SessionModelRequest{
+		SessionID: sessionID,
+		Agent:     agentID,
+		Model:     ref,
+		Kind:      kind,
+		BaseURL:   baseURL,
+		Headers:   headers,
+	}
+	r.opts.Hooks.TriggerSessionModelRequest(event)
+	if len(event.Headers) == 0 {
+		request.Options.Headers = nil
+	} else {
+		applied := make(map[string]string, len(event.Headers))
+		for name, value := range event.Headers {
+			applied[name] = value
+		}
+		request.Options.Headers = applied
+	}
+	if event.BaseURL == nil {
+		request.BaseURL = ""
+	} else {
+		request.BaseURL = *event.BaseURL
+	}
 }
