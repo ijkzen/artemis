@@ -275,3 +275,72 @@ func TestListSessionsPagesNewestActivityFirst(t *testing.T) {
 		t.Errorf("paged order = %v, want %v", walked, wantOrder)
 	}
 }
+
+// TestLooseWorkspaceIsManagedAndHiddenFromListings protects the loose-task
+// contract: the reserved workspace exists for session creation, never
+// appears as a project, and refuses user edits or deletion.
+func TestLooseWorkspaceIsManagedAndHiddenFromListings(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newStore(t)
+	project := registerDir(t, store)
+	root := filepath.Join(t.TempDir(), "tasks")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	loose, err := store.EnsureLooseWorkspace(ctx, root)
+	if err != nil {
+		t.Fatalf("EnsureLooseWorkspace: %v", err)
+	}
+	if loose.ID != protocol.LooseWorkspaceID {
+		t.Fatalf("loose workspace ID = %q, want %q", loose.ID, protocol.LooseWorkspaceID)
+	}
+	again, err := store.EnsureLooseWorkspace(ctx, root)
+	if err != nil || again.ID != loose.ID || again.Root != loose.Root || again.Revision != loose.Revision {
+		t.Fatalf("EnsureLooseWorkspace again = %+v, %v; want the same row", again, err)
+	}
+	// Moving the state directory relocates the managed root.
+	movedRoot := filepath.Join(t.TempDir(), "tasks")
+	if err := os.MkdirAll(movedRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := store.EnsureLooseWorkspace(ctx, movedRoot)
+	if err != nil || moved.Root == loose.Root {
+		t.Fatalf("EnsureLooseWorkspace after move = %+v, %v; want the new root", moved, err)
+	}
+	loose = moved
+
+	listed, _, err := store.ListWorkspaces(ctx, "", 50)
+	if err != nil {
+		t.Fatalf("ListWorkspaces: %v", err)
+	}
+	if len(listed) != 1 || listed[0].ID != project.ID {
+		t.Errorf("ListWorkspaces = %+v, want only the project workspace", listed)
+	}
+
+	got, err := store.GetWorkspace(ctx, protocol.LooseWorkspaceID)
+	if err != nil || got.Root != loose.Root {
+		t.Fatalf("GetWorkspace(loose) = %+v, %v", got, err)
+	}
+
+	session, err := store.CreateSession(ctx, protocol.LooseWorkspaceID, "loose task")
+	if err != nil {
+		t.Fatalf("CreateSession in loose workspace: %v", err)
+	}
+	if session.Directory != loose.Root {
+		t.Errorf("loose session directory = %q, want %q", session.Directory, loose.Root)
+	}
+
+	name := "Renamed"
+	if _, _, err := store.UpdateWorkspace(ctx, protocol.LooseWorkspaceID,
+		state.WorkspaceUpdate{BaseRevision: loose.Revision, Name: &name}); !errors.Is(err, state.ErrWorkspaceManaged) {
+		t.Errorf("UpdateWorkspace(loose) = %v, want ErrWorkspaceManaged", err)
+	}
+	if err := store.DeleteWorkspace(ctx, protocol.LooseWorkspaceID); !errors.Is(err, state.ErrWorkspaceManaged) {
+		t.Errorf("DeleteWorkspace(loose) = %v, want ErrWorkspaceManaged", err)
+	}
+	if _, err := store.GetSession(ctx, session.ID); err != nil {
+		t.Errorf("loose session disappeared after refused delete: %v", err)
+	}
+}

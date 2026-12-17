@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/ijkzen/artemis/protocol"
 )
 
 // ErrInvalidCursor reports a list cursor this server did not issue.
@@ -22,13 +24,15 @@ var ErrInvalidCursor = errors.New("state: invalid list cursor")
 const (
 	// Workspaces are listed in registration order. Ties on created_ms are
 	// broken by ID, which is that order inside one millisecond because
-	// protocol.NewID is monotonic.
+	// protocol.NewID is monotonic. The server-managed loose-task workspace
+	// is never a project row, so it stays out of the listing.
 	workspacesFirst = `
 		SELECT id, root, name, name_custom, revision, created_ms FROM workspaces
+		WHERE id <> ?
 		ORDER BY created_ms, id LIMIT ?`
 	workspacesAfter = `
 		SELECT id, root, name, name_custom, revision, created_ms FROM workspaces
-		WHERE (created_ms, id) > (?, ?)
+		WHERE id <> ? AND (created_ms, id) > (?, ?)
 		ORDER BY created_ms, id LIMIT ?`
 
 	sessionsSelect = `
@@ -53,9 +57,9 @@ func (s *Store) ListWorkspaces(ctx context.Context, cursor string, limit int) ([
 		return nil, "", err
 	}
 	// One row past the page tells whether another page follows.
-	query, args := workspacesFirst, []any{limit + 1}
+	query, args := workspacesFirst, []any{protocol.LooseWorkspaceID, limit + 1}
 	if cursor != "" {
-		query, args = workspacesAfter, []any{after.key, after.id, limit + 1}
+		query, args = workspacesAfter, []any{protocol.LooseWorkspaceID, after.key, after.id, limit + 1}
 	}
 	rows, err := s.Read.QueryContext(ctx, query, args...)
 	if err != nil {

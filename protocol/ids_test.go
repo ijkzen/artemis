@@ -77,3 +77,19 @@ func TestNewIDsSortInCreationOrder(t *testing.T) {
 		previous = id
 	}
 }
+
+// The loose-task workspace ID is a reserved constant clients and the server
+// share, so it must pass the same wire validation as any minted ID.
+func TestLooseWorkspaceIDIsAValidWireID(t *testing.T) {
+	t.Parallel()
+
+	if !protocol.ValidID(protocol.LooseWorkspaceID) {
+		t.Errorf("LooseWorkspaceID = %q is not a valid prefixed UUIDv7", protocol.LooseWorkspaceID)
+	}
+	if !protocol.IsLooseWorkspace(protocol.LooseWorkspaceID) {
+		t.Error("IsLooseWorkspace rejected the reserved ID")
+	}
+	if protocol.IsLooseWorkspace(protocol.NewID(protocol.PrefixWorkspace)) {
+		t.Error("IsLooseWorkspace matched a fresh workspace ID")
+	}
+}

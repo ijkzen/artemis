@@ -116,6 +116,15 @@ func ParseID(raw string) protocol.ID { return protocol.ID(raw) }
 // through clientcore.
 type ID = protocol.ID
 
+// LooseWorkspaceID is the reserved workspace that holds loose tasks, the
+// sessions the user starts without binding them to a project. The server
+// keeps it out of the workspace listing, so shells show its sessions in a
+// separate Tasks section.
+const LooseWorkspaceID ID = protocol.LooseWorkspaceID
+
+// IsLooseWorkspace reports whether id names the loose-task workspace.
+func IsLooseWorkspace(id ID) bool { return protocol.IsLooseWorkspace(string(id)) }
+
 // UpdateWorkspaceName builds an optimistic display-name update.
 func UpdateWorkspaceName(baseRevision int64, name string) protocol.UpdateWorkspaceRequest {
 	return protocol.UpdateWorkspaceRequest{BaseRevision: baseRevision, Name: protocol.NewOptString(name)}

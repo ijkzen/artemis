@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
 )
@@ -903,4 +904,96 @@ func serverMenuDiffers(tt *ui.Tester, x0, y0, x1, y1 float32, bgR, bgG, bgB uint
 		}
 	}
 	return false
+}
+
+// TestShellTasksSectionOpensLooseDraftAndListsLooseTasks protects the loose
+// task flow: the Tasks section exists without projects, its own action opens
+// a projectless draft whose first prompt creates the session in the reserved
+// loose workspace, and its rows live under Tasks rather than Projects.
+func TestShellTasksSectionOpensLooseDraftAndListsLooseTasks(t *testing.T) {
+	t.Parallel()
+	h := newDesktopHarness(t)
+	const draftSession = "ses_0192f3a1-7b1c-7d2e-8f3a-1234567890ab"
+	looseID := string(clientcore.LooseWorkspaceID)
+	h.fake.setRoute(http.MethodPost, "/api/v1/sessions", http.StatusCreated, fmt.Sprintf(
+		`{"id":%q,"workspaceID":%q,"directory":"/tasks","title":"","status":"idle","created":10,"updated":10}`,
+		draftSession, looseID))
+	h.fake.setSync(draftSession, fmt.Sprintf(`{
+	  "session": {"id":%q,"workspaceID":%q,"directory":"/tasks","title":"Loose errand","status":"idle","depth":0,"created":10,"updated":10},
+	  "watermark": 3,
+	  "messages": [{"id":"msg_0192f3a1-7b1c-7d2e-8f3a-1234567890ac","role":"user","text":"loose errand","status":"complete","created":10}],
+	  "inbox": [], "questions": [], "todos": [], "compactions": []
+	}`, draftSession, looseID))
+	h.tt.Frame()
+
+	if !h.tt.HasText("Tasks") {
+		t.Fatalf("the sidebar has no Tasks section: %q", h.tt.Texts())
+	}
+	if !h.tt.HasText("No tasks yet") {
+		t.Errorf("the empty Tasks section has no hint: %q", h.tt.Texts())
+	}
+	if err := h.tt.Click("New task"); err != nil {
+		t.Fatalf("start a loose task: %v", err)
+	}
+	h.tt.Frame()
+	if h.d.draftWorkspace != looseID {
+		t.Fatalf("draft workspace = %q, want %q", h.d.draftWorkspace, looseID)
+	}
+	if _, ok := h.tt.Access("Project: repo"); ok {
+		t.Error("a loose task draft showed a project chip")
+	}
+	before := h.fake.postHits("/sessions")
+	if err := h.tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the loose draft composer: %v", err)
+	}
+	h.tt.Type("loose errand")
+	h.tt.Key(0, ui.KeyEnter)
+	awaitPanel(t, h, func(_ *ui.Tester) bool {
+		return h.fake.postHits("/sessions") == before+1
+	}, "the loose draft to create its session")
+	if body := h.fake.lastPost("/sessions"); !strings.Contains(body, `"workspaceID":"`+looseID+`"`) {
+		t.Errorf("the loose task created a session outside the loose workspace: %s", body)
+	}
+
+	const projectSession = "ses_0192f3a1-7b1c-7d2e-8f3a-1234567890ad"
+	h.fake.setSummaries(fmt.Sprintf(`{"items":[
+	  {"id":%q,"workspaceID":%q,"directory":"/repo","title":"Project errand","status":"idle","depth":0,"created":5,"updated":20},
+	  {"id":%q,"workspaceID":%q,"directory":"/tasks","title":"Loose errand","status":"idle","depth":0,"created":6,"updated":30}
+	]}`, projectSession, wireWorkspace, draftSession, looseID))
+	refreshSidebar(t, h)
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		_, ok := tt.Access("Session Loose errand")
+		return ok
+	}, "the loose task row")
+	tasks, ok := h.tt.Find("Tasks")
+	if !ok {
+		t.Fatalf("the Tasks header is missing: %q", h.tt.Texts())
+	}
+	looseRow, ok := h.tt.Access("Session Loose errand")
+	if !ok || looseRow.Bounds.Y <= tasks.Y {
+		t.Errorf("the loose session row is not under Tasks: row=%+v header=%+v", looseRow.Bounds, tasks)
+	}
+	projectRow, ok := h.tt.Access("Session Project errand")
+	if !ok || projectRow.Bounds.Y >= tasks.Y {
+		t.Errorf("the project session row is not above Tasks: row=%+v header=%+v", projectRow.Bounds, tasks)
+	}
+
+	// A title filter keeps a matching loose task and hides unrelated project
+	// rows without reporting an empty project match.
+	h.d.filter = "Loose"
+	h.tt.Frame()
+	if _, ok := h.tt.Access("Session Loose errand"); !ok {
+		t.Errorf("the loose task vanished under a matching filter: %q", h.tt.Texts())
+	}
+	if _, ok := h.tt.Access("Session Project errand"); ok {
+		t.Errorf("an unrelated project session survived the filter: %q", h.tt.Texts())
+	}
+	if h.tt.HasText("No projects or sessions match") {
+		t.Errorf("the sidebar reported no matches while a loose task matched: %q", h.tt.Texts())
+	}
+	h.d.filter = "nothing-matches"
+	h.tt.Frame()
+	if !h.tt.HasText("No projects or sessions match") {
+		t.Errorf("the sidebar lost its empty filter state: %q", h.tt.Texts())
+	}
 }

@@ -292,6 +292,60 @@ func (m *Mobile) workspaceGroups(c *ui.Context, server *clientcore.ServerCore) {
 			}
 		})
 	}
+	m.tasksGroup(c, server, members)
+}
+
+// tasksGroup is the tablet sidebar's loose-task section: sessions started
+// without a project workspace, with its own new-task action. The section is
+// hidden only while a filter matches none of its rows.
+func (m *Mobile) tasksGroup(c *ui.Context, server *clientcore.ServerCore, members []groupSession) {
+	t := c.Theme()
+	id := string(clientcore.LooseWorkspaceID)
+	var tasks, visible []groupSession
+	for _, session := range members {
+		if session.workspace != id {
+			continue
+		}
+		tasks = append(tasks, session)
+		if filterVisible(m.filter, session.Title) {
+			visible = append(visible, session)
+		}
+	}
+	filtering := strings.TrimSpace(m.filter) != ""
+	if filtering && len(visible) == 0 {
+		return
+	}
+	ui.Column(c.Key("tasks-group")).Gap(4).Children(func() {
+		collapsed := m.wsCollapsed[id] && !filtering
+		ui.Row(c.Key("tasks-header")).Gap(8).AlignItems(ui.Center).Children(func() {
+			toggle := ui.ButtonBase(c.Key("tasks-toggle")).Justify(ui.Start).AlignItems(ui.Center).
+				Gap(6).Grow(1).Height(44).Padding(0, 12)
+			toggle.Label(msg(c, "sidebar.tasks", nil))
+			toggle.Children(func() {
+				ui.Text(c, msg(c, "sidebar.tasks", nil)).TextColor(t.TextMuted).FontSize(13)
+			})
+			if toggle.Clicked() {
+				if m.wsCollapsed == nil {
+					m.wsCollapsed = map[string]bool{}
+				}
+				m.wsCollapsed[id] = !m.wsCollapsed[id]
+			}
+			newLabel := msg(c, "sidebar.newTask", nil)
+			if clientui.QuietIcon(c, "tasks-new", newLabel, newLabel, icons.MessageCirclePlus,
+				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
+				m.openDraft(id)
+			}
+		})
+		if collapsed {
+			return
+		}
+		if len(tasks) == 0 {
+			ui.Text(c, msg(c, "sidebar.noTasks", nil)).TextColor(t.TextMuted).FontSize(13).
+				Padding(4, 16)
+			return
+		}
+		m.sessionTreeFlat(c, server, visible, rootSessions(visible), 0)
+	})
 }
 
 // sessionTreeFlat builds the sidebar's session rows: the roots first, each

@@ -277,6 +277,7 @@ type Desktop struct {
 	sessionDeleteOpen  bool
 	wsLimit            map[string]int
 	projectsCollapsed  bool
+	tasksCollapsed     bool
 	sessionCreating    bool
 	serverMenuOpen     bool
 	sidebarError       string
@@ -1253,8 +1254,9 @@ func (d *Desktop) providerTitle(id string) string {
 }
 
 // composerProject reports the open draft's project for the composer chip.
+// A loose task is not bound to a project, so it shows no project chip.
 func (d *Desktop) composerProject() (id, name string, ok bool) {
-	if d.draftWorkspace == "" {
+	if d.draftWorkspace == "" || clientcore.IsLooseWorkspace(clientcore.ParseID(d.draftWorkspace)) {
 		return "", "", false
 	}
 	name = d.draftWorkspace

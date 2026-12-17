@@ -664,6 +664,7 @@ func (d *Desktop) sidebar(c *ui.Context, width float32) {
 							workspaces := server.Workspaces()
 							rows := d.sidebarSessions(server.Summaries())
 							d.projectsSection(c, server, workspaces, rows)
+							d.tasksSection(c, rows)
 						})
 					})
 					d.sidebarFeedback(c)
@@ -847,7 +848,7 @@ func (d *Desktop) projectsSection(c *ui.Context, server *clientcore.ServerCore, 
 		shown++
 		d.projectGroup(c, server, workspace, members)
 	}
-	if shown == 0 {
+	if shown == 0 && len(filterSessionRows(workspaceSessions(rows, string(clientcore.LooseWorkspaceID)), d.filter)) == 0 {
 		ui.Column(c).Gap(4).Padding(4, 16).Children(func() {
 			ui.Text(c, msg(c, "sidebar.noMatches", nil)).FontSize(12).TextColor(t.TextMuted)
 			if clientui.QuietRow(c, "clear-session-filter", false, func() {
@@ -857,6 +858,81 @@ func (d *Desktop) projectsSection(c *ui.Context, server *clientcore.ServerCore, 
 			}
 		})
 	}
+}
+
+// tasksSection renders the loose tasks: sessions started without a project
+// workspace. It mirrors the Projects section's header and row budget, with
+// its own new-task action.
+func (d *Desktop) tasksSection(c *ui.Context, rows []groupSession) {
+	t := c.Theme()
+	looseID := string(clientcore.LooseWorkspaceID)
+	needle := strings.ToLower(strings.TrimSpace(d.filter))
+	members := workspaceSessions(rows, looseID)
+	visible := filterSessionRows(members, needle)
+	if needle != "" && len(visible) == 0 {
+		return
+	}
+	collapsed := d.tasksCollapsed && needle == ""
+	section := ui.Row(c.Key("tasks-section")).Height(28).Gap(4).AlignItems(ui.Center)
+	actionsVisible := section.Hovered() || section.FocusWithin()
+	section.Children(func() {
+		header := ui.ButtonBase(c.Key("tasks-toggle")).Height(28).Grow(1).
+			Justify(ui.Start).AlignItems(ui.Center).Gap(4).Padding(0, 8)
+		header.Children(func() {
+			ui.Text(c, msg(c, "sidebar.tasks", nil)).TextColor(t.TextMuted).SingleLine()
+			if actionsVisible {
+				icon := icons.ChevronDown
+				if collapsed {
+					icon = icons.ChevronRight
+				}
+				ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted)
+			}
+		})
+		if header.Clicked() {
+			d.tasksCollapsed = !d.tasksCollapsed
+		}
+		if actionsVisible || len(members) == 0 {
+			label := msg(c, "sidebar.newTask", nil)
+			if clientui.QuietIcon(c, "tasks-new", label, label, icons.MessageCirclePlus).
+				MarginRight(8).Disabled(d.sessionCreating).Clicked() {
+				d.startDraft(looseID)
+			}
+		}
+	})
+	if collapsed {
+		return
+	}
+	if len(members) == 0 {
+		ui.Column(c).Gap(4).Padding(4, 16).Children(func() {
+			ui.Text(c, msg(c, "sidebar.noTasks", nil)).TextColor(t.TextMuted).FontSize(12)
+		})
+		return
+	}
+	roots := rootSessions(visible)
+	limit := d.wsLimit[looseID]
+	if limit == 0 {
+		limit = 5
+	}
+	if needle != "" {
+		limit = len(roots)
+	}
+	shown := roots
+	if len(shown) > limit {
+		shown = shown[:limit]
+	}
+	ui.Column(c.Key("tasks-list")).Gap(2).Padding(0, 8).Children(func() {
+		d.sessionTree(c, visible, shown, 0)
+		if len(roots) > limit {
+			if clientui.QuietRow(c, "tasks-more", false, func() {
+				ui.Text(c, msg(c, "sidebar.showMore", nil)).FontSize(12).TextColor(t.TextMuted)
+			}).Clicked() {
+				if d.wsLimit == nil {
+					d.wsLimit = map[string]int{}
+				}
+				d.wsLimit[looseID] = limit + 5
+			}
+		}
+	})
 }
 
 func (d *Desktop) sidebarFeedback(c *ui.Context) {
@@ -943,6 +1019,18 @@ func (d *Desktop) visibleWorkspaceSessions(workspace clientcore.Workspace, membe
 	if needle == "" || strings.Contains(strings.ToLower(workspace.Name), needle) {
 		return members, true
 	}
+	visible := filterSessionRows(members, needle)
+	return visible, len(visible) > 0
+}
+
+// filterSessionRows narrows one workspace's rows by the sidebar filter. A
+// row stays when its own title matches or when a descendant matches, so the
+// ancestor chain of a matching child remains visible.
+func filterSessionRows(members []groupSession, filter string) []groupSession {
+	needle := strings.ToLower(strings.TrimSpace(filter))
+	if needle == "" {
+		return members
+	}
 	byID := make(map[string]groupSession, len(members))
 	for _, session := range members {
 		byID[session.ID] = session
@@ -970,7 +1058,7 @@ func (d *Desktop) visibleWorkspaceSessions(workspace clientcore.Workspace, membe
 			visible = append(visible, session)
 		}
 	}
-	return visible, len(visible) > 0
+	return visible
 }
 
 func (d *Desktop) anyProjectExpanded(workspaces []clientcore.Workspace) bool {

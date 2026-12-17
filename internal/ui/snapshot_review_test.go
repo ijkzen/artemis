@@ -320,9 +320,6 @@ func TestSnapshotReview(t *testing.T) {
 			now.Add(-time.Duration(7-i)*24*time.Hour).UnixMilli(),
 			now.Add(-time.Duration(i)*time.Minute-time.Duration(i)*time.Hour).UnixMilli()))
 	}
-	items = append(items, fmt.Sprintf(
-		`{"id":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789abc","workspaceID":"%s","parentID":"%s","directory":"/repo","title":"Child: reproduce the flake","status":"idle","depth":1,"created":%d,"updated":%d}`,
-		wireWorkspace, wireSession, now.Add(-6*time.Hour).UnixMilli(), now.Add(-5*time.Minute).UnixMilli()))
 	h.fake.setSummaries(`{"items":[` + strings.Join(items, ",") + `]}`)
 	syncBody := strings.Replace(wireSessionSync(), `"title":"Wire test"`, `"title":"Fix the relay reconnect loop"`, 1)
 	syncBody = strings.Replace(syncBody, `"updated":9`, fmt.Sprintf(`"updated":%d`, now.UnixMilli()), 1)
@@ -336,11 +333,11 @@ func TestSnapshotReview(t *testing.T) {
 	awaitLive(t, server)
 	for range 20 {
 		h.tt.Frame()
-		if h.tt.HasText("Child: reproduce the flake") {
+		if h.tt.HasText("Update the mobile composer") {
 			break
 		}
 	}
-	if !h.tt.HasText("Child: reproduce the flake") {
+	if !h.tt.HasText("Update the mobile composer") {
 		t.Fatalf("the fixture sessions never rendered: %q", h.tt.Texts())
 	}
 	h.tt.SetSize(1200, 800)

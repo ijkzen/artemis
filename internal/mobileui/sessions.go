@@ -67,8 +67,12 @@ func (m *Mobile) sessionsView(c *ui.Context) {
 }
 
 // workspaceName is a workspace's display name, the ID when the list has not
-// synced yet.
+// synced yet. The loose-task workspace is shown with its localized section
+// name, since it is not one of the user's projects.
 func (m *Mobile) workspaceName(c *ui.Context, server *clientcore.ServerCore, workspace clientcore.ID) string {
+	if clientcore.IsLooseWorkspace(workspace) {
+		return msg(c, "sidebar.tasks", nil)
+	}
 	if server != nil {
 		for _, item := range server.Workspaces() {
 			if item.ID == workspace {

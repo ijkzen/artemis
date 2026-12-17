@@ -75,6 +75,9 @@ func (h *Handler) GetWorkspace(ctx context.Context, params protocol.GetWorkspace
 // UpdateWorkspace implements PATCH /api/v1/workspaces/{id}.
 func (h *Handler) UpdateWorkspace(ctx context.Context, req *protocol.UpdateWorkspaceRequest, params protocol.UpdateWorkspaceParams) (*protocol.Workspace, error) {
 	workspaceID := string(params.ID)
+	if protocol.IsLooseWorkspace(workspaceID) {
+		return nil, managedWorkspaceError()
+	}
 	update := state.WorkspaceUpdate{BaseRevision: req.BaseRevision}
 	if value, ok := req.Name.Get(); ok {
 		update.Name = &value
@@ -99,6 +102,8 @@ func (h *Handler) UpdateWorkspace(ctx context.Context, req *protocol.UpdateWorks
 	case errors.Is(err, state.ErrRootInvalid):
 		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
 			"invalid_root", "root must be an existing directory")
+	case errors.Is(err, state.ErrWorkspaceManaged):
+		return nil, managedWorkspaceError()
 	case err != nil:
 		return nil, err
 	}
@@ -170,6 +175,9 @@ func (h *Handler) workspaceActiveCount(ctx context.Context, workspaceID string) 
 // decision requires.
 func (h *Handler) DeleteWorkspace(ctx context.Context, params protocol.DeleteWorkspaceParams) error {
 	workspaceID := string(params.ID)
+	if protocol.IsLooseWorkspace(workspaceID) {
+		return managedWorkspaceError()
+	}
 	if h.runtime != nil {
 		h.runtime.InterruptWorkspace(workspaceID)
 	}
@@ -192,10 +200,20 @@ func (h *Handler) DeleteWorkspace(ctx context.Context, params protocol.DeleteWor
 		}
 	}
 	if err := h.store.DeleteWorkspace(ctx, workspaceID); err != nil {
+		if errors.Is(err, state.ErrWorkspaceManaged) {
+			return managedWorkspaceError()
+		}
 		return notFound(err, "workspace_not_found", "workspace not found")
 	}
 	h.publishWorkspace(protocol.EventWorkspaceDeleted, "", workspaceID, &protocol.WorkspaceDeletedData{WorkspaceID: workspaceID})
 	return nil
+}
+
+// managedWorkspaceError is the refusal for mutating the server-managed
+// loose-task workspace, which is not one of the user's projects.
+func managedWorkspaceError() error {
+	return apierr.New(http.StatusConflict, apierr.TypeConflict,
+		"workspace_managed", "the built-in tasks workspace cannot be changed or deleted")
 }
 
 func (h *Handler) publishWorkspace(eventType, sessionID, workspaceID string, data protocol.EventData) {

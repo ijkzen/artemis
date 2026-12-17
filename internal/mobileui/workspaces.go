@@ -32,12 +32,12 @@ func (m *Mobile) workspacesView(c *ui.Context) {
 				workspaces := server.Workspaces()
 				if len(workspaces) == 0 {
 					ui.Text(c, msg(c, "mobile.workspaces.none", nil)).TextColor(t.TextMuted)
-					return
 				}
 				for _, workspace := range workspaces {
 					workspace := workspace
 					m.workspaceCard(c, server, counts, workspace)
 				}
+				m.tasksCard(c, server, counts)
 			})
 		})
 		m.switcherSheet(c)
@@ -185,13 +185,59 @@ func (m *Mobile) workspaceCard(c *ui.Context, server *clientcore.ServerCore, cou
 	})
 }
 
+// tasksCard is the loose-task entry on the workspaces page: a projectless
+// card that opens the loose-task session list. It has no management action,
+// because the workspace belongs to the server.
+func (m *Mobile) tasksCard(c *ui.Context, server *clientcore.ServerCore, counts map[string]int) {
+	t := c.Theme()
+	looseID := clientcore.LooseWorkspaceID
+	running, pending, activity := workspaceStatsFor(server, counts, looseID, 0)
+	name := msg(c, "sidebar.tasks", nil)
+	ui.Column(c.Key("tasks-card")).FillWidth().Background(t.Surface).Children(func() {
+		button := ui.Button(c, "").Label(name).
+			FillWidth().Padding(12, 16)
+		button.Children(func() {
+			ui.Column(c).Gap(8).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, name).Bold()
+					ui.Spacer(c)
+					if running > 0 {
+						ui.Text(c, msg(c, "mobile.workspaces.running",
+							map[string]any{"count": int(running)})).TextColor(t.Warning).FontSize(12)
+					}
+					if pending > 0 {
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 8).Background(t.SurfacePressed).Radius(10).
+							Role(ui.RoleStatus).Label(msg(c, "mobile.pending", map[string]any{"count": int(pending)})).Children(func() {
+							ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Warning)
+							ui.Text(c, itoa(int(pending))).FontSize(12)
+						})
+					}
+				})
+				ui.Text(c, msg(c, "mobile.tasks.hint", nil)).TextColor(t.TextMuted).FontSize(12)
+				if activity > 0 {
+					ui.Text(c, msg(c, "mobile.workspaces.lastActivity",
+						map[string]any{"time": relativeTime(c, activity)})).TextColor(t.TextMuted).FontSize(12)
+				}
+			})
+		})
+		if button.Clicked() {
+			m.pushRoute(route{kind: routeSessions, workspace: looseID})
+		}
+	})
+}
+
 // workspaceStats is one workspace card's numbers: its running sessions, its
 // pending asks, and its newest activity (the newest session update, the
 // workspace's creation when it has none).
 func workspaceStats(server *clientcore.ServerCore, counts map[string]int, workspace clientcore.Workspace) (running, pending, activity int64) {
-	activity = workspace.Created
+	return workspaceStatsFor(server, counts, workspace.ID, workspace.Created)
+}
+
+// workspaceStatsFor computes one workspace's card numbers by its ID.
+func workspaceStatsFor(server *clientcore.ServerCore, counts map[string]int, workspaceID clientcore.ID, created int64) (running, pending, activity int64) {
+	activity = created
 	for _, summary := range server.Summaries() {
-		if summary.WorkspaceID != workspace.ID {
+		if summary.WorkspaceID != workspaceID {
 			continue
 		}
 		if summary.Status == "busy" {

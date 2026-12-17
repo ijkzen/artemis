@@ -24,7 +24,14 @@ var (
 	ErrWorkspaceConflict = errors.New("state: workspace revision conflict")
 	// ErrNotFound reports that no row has the requested ID.
 	ErrNotFound = errors.New("state: not found")
+	// ErrWorkspaceManaged reports an update or delete aimed at the
+	// server-managed loose-task workspace, which the client does not own.
+	ErrWorkspaceManaged = errors.New("state: built-in workspace is managed by the server")
 )
+
+// looseWorkspaceName is the display name stored for the server-managed
+// loose-task workspace. Clients localize the section title themselves.
+const looseWorkspaceName = "Tasks"
 
 // Workspace is one registered root directory with a stable ID.
 type Workspace struct {
@@ -85,6 +92,68 @@ func (s *Store) RegisterWorkspace(ctx context.Context, root string) (*Workspace,
 	return workspace, nil
 }
 
+// EnsureLooseWorkspace creates or refreshes the server-managed workspace that
+// holds loose tasks at root. Its ID is reserved (protocol.LooseWorkspaceID),
+// so it is never listed among the user's projects, and its root follows the
+// state directory when it moves. root must already exist.
+func (s *Store) EnsureLooseWorkspace(ctx context.Context, root string) (*Workspace, error) {
+	canonical, err := canonicalRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	err = s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		existing, err := s.readWorkspace(ctx, w.tx, protocol.LooseWorkspaceID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if err == nil {
+			if existing.Root == canonical && existing.Name == looseWorkspaceName {
+				return nil
+			}
+			var exists int
+			err := w.tx.QueryRowContext(ctx,
+				`SELECT 1 FROM workspaces WHERE root = ? AND id <> ?`, canonical, protocol.LooseWorkspaceID,
+			).Scan(&exists)
+			switch {
+			case err == nil:
+				return fmt.Errorf("%w: %s", ErrWorkspaceExists, canonical)
+			case !errors.Is(err, sql.ErrNoRows):
+				return fmt.Errorf("state: look up workspace root: %w", err)
+			}
+			_, err = w.tx.ExecContext(ctx,
+				`UPDATE workspaces SET root = ?, name = ?, name_custom = 0, revision = revision + 1 WHERE id = ?`,
+				canonical, looseWorkspaceName, protocol.LooseWorkspaceID,
+			)
+			if err != nil {
+				return fmt.Errorf("state: update loose workspace: %w", err)
+			}
+			return nil
+		}
+		var exists int
+		err = w.tx.QueryRowContext(ctx,
+			`SELECT 1 FROM workspaces WHERE root = ?`, canonical,
+		).Scan(&exists)
+		switch {
+		case err == nil:
+			return fmt.Errorf("%w: %s", ErrWorkspaceExists, canonical)
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("state: look up workspace root: %w", err)
+		}
+		_, err = w.tx.ExecContext(ctx,
+			`INSERT INTO workspaces (id, root, name, created_ms) VALUES (?, ?, ?, ?)`,
+			protocol.LooseWorkspaceID, canonical, looseWorkspaceName, nowMs(),
+		)
+		if err != nil {
+			return fmt.Errorf("state: create loose workspace: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetWorkspace(ctx, protocol.LooseWorkspaceID)
+}
+
 // GetWorkspace returns the workspace with the given ID, or an error wrapping
 // ErrNotFound.
 func (s *Store) GetWorkspace(ctx context.Context, id string) (*Workspace, error) {
@@ -135,6 +204,9 @@ func (s *Store) readWorkspace(ctx context.Context, q queryRower, id string) (*Wo
 // UpdateWorkspace applies an optimistic name or root update. Root relocation
 // appends session.moved events for directories beneath the old root.
 func (s *Store) UpdateWorkspace(ctx context.Context, id string, update WorkspaceUpdate) (previous, current *Workspace, err error) {
+	if protocol.IsLooseWorkspace(id) {
+		return nil, nil, fmt.Errorf("%w: workspace %s", ErrWorkspaceManaged, id)
+	}
 	err = s.write(ctx, func(ctx context.Context, w *writeTx) error {
 		before, err := s.readWorkspace(ctx, w.tx, id)
 		if err != nil {
@@ -238,6 +310,9 @@ func relocateSessionDirectory(directory, oldRoot, newRoot string) (string, bool)
 // never touches the registered root directory or the user's files in it. Each
 // session's deletion is published as its final durable event.
 func (s *Store) DeleteWorkspace(ctx context.Context, workspaceID string) error {
+	if protocol.IsLooseWorkspace(workspaceID) {
+		return fmt.Errorf("%w: workspace %s", ErrWorkspaceManaged, workspaceID)
+	}
 	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
 		var exists int
 		err := w.tx.QueryRowContext(ctx,

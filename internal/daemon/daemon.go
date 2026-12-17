@@ -236,6 +236,18 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			return nil, err
 		}
 	}
+	// Loose tasks run in a dedicated directory under the state directory,
+	// owned by a reserved workspace that is never listed as a project.
+	tasksDir := filepath.Join(dir, "tasks")
+	if err := os.MkdirAll(tasksDir, state.DirMode); err != nil {
+		return nil, fmt.Errorf("daemon: create %s: %w", tasksDir, err)
+	}
+	if err := state.SecureDir(tasksDir); err != nil {
+		return nil, err
+	}
+	if _, err := store.EnsureLooseWorkspace(ctx, tasksDir); err != nil {
+		return nil, fmt.Errorf("daemon: ensure loose-task workspace: %w", err)
+	}
 
 	// Worktrees live beside the database. Git is required: without it the
 	// capability is absent and the endpoints report it as unavailable. Startup
