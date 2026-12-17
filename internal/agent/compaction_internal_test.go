@@ -34,9 +34,10 @@ func TestSelectCompactionBoundaryStartsAtAUserMessage(t *testing.T) {
 		Status: "completed", Content: []protocol.ToolContentPart{{Type: "text", Text: "package a"}},
 	}}
 
-	// Everything fits: the kept window starts at the first user message.
-	if got := selectCompactionBoundary(messages, exchanges, 0, 1_000); got != 0 {
-		t.Errorf("boundary with a large budget = %d, want 0", got)
+	// Everything fits: keep only the newest exchange so an earlier part
+	// remains for manual /compact to summarize.
+	if got := selectCompactionBoundary(messages, exchanges, 0, 1_000); got != 2 {
+		t.Errorf("boundary with a large budget = %d, want the newest user message 2", got)
 	}
 	if boundary := selectCompactionBoundary(messages, exchanges, 0, 1); boundary != 2 {
 		t.Errorf("boundary with a tiny budget = %d, want the newest user message 2", boundary)
@@ -55,18 +56,21 @@ func TestSelectCompactionBoundaryStartsAtAUserMessage(t *testing.T) {
 func TestSelectCompactionBoundaryIgnoresStreamingContent(t *testing.T) {
 	t.Parallel()
 
-	streaming := assistantMessage("msg_4", strings.Repeat("x", 40_000))
+	streaming := assistantMessage("msg_6", strings.Repeat("x", 40_000))
 	streaming.Status = protocol.MessageStatusStreaming
 	messages := []state.Message{
-		userMessage("msg_1", "one"),
+		userMessage("msg_1", strings.Repeat("x", 40_000)),
 		assistantMessage("msg_2", "answer"),
 		userMessage("msg_3", "two"),
+		assistantMessage("msg_4", "answer two"),
+		userMessage("msg_5", "three"),
 		streaming,
 	}
 	// The streaming message is not in the request, so it must not consume the
-	// keep budget and force an earlier boundary.
-	if got := selectCompactionBoundary(messages, nil, 0, 100); got != 0 {
-		t.Errorf("boundary = %d, want 0: a streaming message must not count", got)
+	// keep budget and push the boundary from the second user turn to the
+	// newest one.
+	if got := selectCompactionBoundary(messages, nil, 0, 100); got != 2 {
+		t.Errorf("boundary = %d, want 2: a streaming message must not count", got)
 	}
 }
 

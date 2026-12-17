@@ -21,6 +21,7 @@ type composerHarness struct {
 	stopped  int
 	attached []func([]AttachedFile)
 	commands []SlashCommand
+	actions  []SlashCommand
 	skills   []SkillOption
 	agents   []AgentOption
 	models   []ModelOption
@@ -72,15 +73,16 @@ func newComposerHarness() *composerHarness {
 		Attach: func(deliver func([]AttachedFile)) {
 			h.attached = append(h.attached, deliver)
 		},
-		Commands:   func() []SlashCommand { return h.commands },
-		Skills:     func() []SkillOption { return h.skills },
-		Agents:     func() []AgentOption { return h.agents },
-		Models:     func() []ModelOption { return h.models },
-		ApplyModel: func(reference string) { h.modelSet = append(h.modelSet, reference) },
-		ApplyAgent: func(agent string) { h.agentSet = append(h.agentSet, agent) },
-		Agent:      func() string { return h.liveAgent },
-		Model:      func() string { return h.liveModel },
-		CanSend:    func() bool { return h.canSend },
+		Commands:       func() []SlashCommand { return h.commands },
+		ActionCommands: func() []SlashCommand { return h.actions },
+		Skills:         func() []SkillOption { return h.skills },
+		Agents:         func() []AgentOption { return h.agents },
+		Models:         func() []ModelOption { return h.models },
+		ApplyModel:     func(reference string) { h.modelSet = append(h.modelSet, reference) },
+		ApplyAgent:     func(agent string) { h.agentSet = append(h.agentSet, agent) },
+		Agent:          func() string { return h.liveAgent },
+		Model:          func() string { return h.liveModel },
+		CanSend:        func() bool { return h.canSend },
 	}
 	return h
 }
@@ -318,6 +320,70 @@ func TestComposerSlashCommands(t *testing.T) {
 	tt.Frame()
 	if len(h.sent) != 1 || h.sent[0].text != "/review" {
 		t.Fatalf("sent = %+v, want the command prompt", h.sent)
+	}
+}
+
+// A client-local action row sits in the Commands section; choosing it runs
+// the action and clears the draft without inserting a token or sending.
+func TestComposerSlashActionRunsWithoutFillingTheDraft(t *testing.T) {
+	h := newComposerHarness()
+	ran := 0
+	h.actions = []SlashCommand{{
+		ID: "compact", Title: "compact", Description: "Compact the conversation",
+		Run: func() { ran++ },
+	}}
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/comp")
+	tt.Frame()
+	if !tt.HasText("Compact the conversation") {
+		t.Fatalf("the action row is missing: %q", tt.Texts())
+	}
+	if err := tt.Click("/compact"); err != nil {
+		t.Fatalf("the action row is not clickable: %v", err)
+	}
+	tt.Frame()
+	if ran != 1 {
+		t.Fatalf("action ran %d times, want once", ran)
+	}
+	if got := h.c.prompt(); got != "" {
+		t.Errorf("draft = %q, want the action's trigger word cleared", got)
+	}
+	if len(h.sent) != 0 {
+		t.Errorf("sent = %+v, want no prompt sent by a local action", h.sent)
+	}
+}
+
+// A server command claims its ID before a local action: the server row shows
+// and choosing it fills the draft as a prompt command.
+func TestComposerSlashServerCommandWinsOverAction(t *testing.T) {
+	h := newComposerHarness()
+	h.commands = []SlashCommand{{ID: "compact", Title: "Server compact", Description: "Server-side command"}}
+	ran := false
+	h.actions = []SlashCommand{{
+		ID: "compact", Title: "compact", Description: "Local action",
+		Run: func() { ran = true },
+	}}
+	tt := h.tester(t)
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/comp")
+	tt.Frame()
+	if !tt.HasText("Server-side command") || tt.HasText("Local action") {
+		t.Fatalf("the server command did not win the row: %q", tt.Texts())
+	}
+	if err := tt.Click("/compact"); err != nil {
+		t.Fatalf("the server command row is not clickable: %v", err)
+	}
+	tt.Frame()
+	if ran {
+		t.Error("the local action ran despite a same-name server command")
+	}
+	if got := h.c.prompt(); got != "/compact " {
+		t.Errorf("draft = %q, want the server command filled in", got)
 	}
 }
 

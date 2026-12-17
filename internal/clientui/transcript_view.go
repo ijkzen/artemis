@@ -737,11 +737,19 @@ func TranscriptNoticeView(c *ui.Context, notice *TranscriptNotice, o TranscriptO
 	ui.Row(c.Key("notice-"+notice.ID)).FillWidth().AlignItems(ui.Center).Gap(Space12).
 		Padding(Space8, Space16).Children(func() {
 		ui.Box(c).Height(1).Grow(1).Background(t.Border.Alpha(0.5))
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icons.Archive).FontSize(14).TextColor(t.TextMuted)
-			ui.Text(c, text).FontSize(14 * textScale(c)).TextColor(t.TextMuted).
-				Role(ui.RoleStatus).Label(text)
-		})
+		if notice.Running {
+			label := ui.Row(c).Gap(4).AlignItems(ui.Center).Role(ui.RoleStatus).Label(text)
+			label.Children(func() {
+				transcriptShimmerTextWeighted(c, "notice-"+notice.ID, text,
+					14*textScale(c), t.Text, 500, 1)
+			})
+		} else {
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icons.Archive).FontSize(14).TextColor(t.TextMuted)
+				ui.Text(c, text).FontSize(14 * textScale(c)).TextColor(t.TextMuted).
+					Role(ui.RoleStatus).Label(text)
+			})
+		}
 		ui.Box(c).Height(1).Grow(1).Background(t.Border.Alpha(0.5))
 	})
 }

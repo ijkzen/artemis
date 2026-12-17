@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ijkzen/artemis/internal/daemon"
@@ -12,7 +13,8 @@ import (
 )
 
 // The command listing is the slash menu's data source: the workspace's
-// command definitions, by ID, the same catalog a prompt expands through.
+// command definitions plus the server's built-in init command, by ID, the
+// same catalog a prompt expands through.
 func TestListWorkspaceCommands(t *testing.T) {
 	env := newAgentEnv(t)
 	dir := filepath.Join(env.workspace.Root, ".artemis", "commands")
@@ -29,15 +31,42 @@ func TestListWorkspaceCommands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListWorkspaceCommands: %v", err)
 	}
-	if len(list.Items) != 1 {
-		t.Fatalf("items = %+v, want the one command", list.Items)
+	if len(list.Items) != 2 {
+		t.Fatalf("items = %+v, want the built-in init and the review command", list.Items)
 	}
-	command := list.Items[0]
+	builtin := list.Items[0]
+	if builtin.ID != "init" {
+		t.Errorf("first ID = %q, want the built-in init command", builtin.ID)
+	}
+	if !builtin.Description.Set || !strings.Contains(builtin.Description.Value, "AGENTS.md") {
+		t.Errorf("built-in description = %+v, want the AGENTS.md guidance", builtin.Description)
+	}
+	command := list.Items[1]
 	if command.ID != "review" {
 		t.Errorf("ID = %q, want review", command.ID)
 	}
 	if !command.Description.Set || command.Description.Value != "Review the diff" {
 		t.Errorf("description = %+v, want Review the diff", command.Description)
+	}
+}
+
+// The built-in /init command expands server-side like any other prompt
+// command: the stored message carries the AGENTS.md guidance and the user's
+// notes while the message source stays init for the transcript badge.
+func TestInitCommandExpandsServerSide(t *testing.T) {
+	env := newAgentEnv(t)
+	prompt, err := env.handler.CreatePrompt(context.Background(), &protocol.PromptRequest{
+		Text: protocol.NewOptString("/init focus on the test commands"),
+	}, protocol.CreatePromptParams{ID: protocol.ID(env.session.ID)})
+	if err != nil {
+		t.Fatalf("CreatePrompt: %v", err)
+	}
+	if got := prompt.Message.Text; !strings.Contains(got, "AGENTS.md") ||
+		!strings.Contains(got, "focus on the test commands") {
+		t.Errorf("expanded prompt = %q, want the AGENTS.md guidance and the user notes", got)
+	}
+	if got := prompt.Message.Source.Or(""); got != "init" {
+		t.Errorf("message source = %q, want init", got)
 	}
 }
 

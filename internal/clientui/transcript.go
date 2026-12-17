@@ -207,6 +207,9 @@ type TranscriptNotice struct {
 	Fallback string
 	// Label names the marker's kind, as the navigator and tests read it.
 	Label string
+	// Running marks a live in-progress notice, which renders the scanning
+	// shimmer without the completed icon (the reference's compacting divider).
+	Running bool
 }
 
 // TranscriptEntry is one row of the transcript: a turn or a notice.
@@ -402,8 +405,11 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 		}
 	}
 
-	// Compaction markers anchor to the turn that holds the message the
-	// summary replaced, so a folded turn keeps its marker right after it.
+	// A compaction marker sits where the compaction ran: before the first
+	// turn whose newest message is at or after the compaction record's
+	// created time, or after the last turn when it ran after every exchange.
+	// A record without a usable timestamp falls back to the summarized
+	// boundary so older fixtures and logs still render.
 	type insertion struct {
 		index  int
 		after  bool
@@ -420,6 +426,24 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 				Fallback: "Context compressed",
 				Label:    "Compaction",
 			},
+		}
+		if compaction.Created > 0 {
+			position := len(entries)
+			for i := range entries {
+				if entries[i].Turn != nil && turnEndCreated(entries[i].Turn) >= compaction.Created {
+					position = i
+					break
+				}
+			}
+			switch {
+			case len(entries) == 0:
+				front = append(front, notice)
+			case position >= len(entries):
+				insertions = append(insertions, insertion{index: len(entries) - 1, after: true, notice: notice})
+			default:
+				insertions = append(insertions, insertion{index: position, notice: notice})
+			}
+			continue
 		}
 		if index, ok := byMessage[string(compaction.SummarizedThroughMessageID)]; ok {
 			insertions = append(insertions, insertion{index: index, after: true, notice: notice})
@@ -458,7 +482,40 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 			},
 		})
 	}
+	if proj.Compacting != nil {
+		entries = append(entries, TranscriptEntry{
+			ID: "cmp:active",
+			Notice: &TranscriptNotice{
+				ID:       "cmp:active",
+				Key:      "transcript.compacting",
+				Fallback: "Compressing context",
+				Label:    "Compaction",
+				Running:  true,
+			},
+		})
+	}
 	return entries
+}
+
+// turnEndCreated is the newest message timestamp the turn carries, used to
+// place a compaction marker at the point in time it ran.
+func turnEndCreated(turn *TranscriptTurn) int64 {
+	if turn == nil {
+		return 0
+	}
+	end := int64(0)
+	if turn.User != nil && turn.User.Created > end {
+		end = turn.User.Created
+	}
+	for _, row := range turn.Work {
+		if row.Created > end {
+			end = row.Created
+		}
+	}
+	if turn.Text != nil && turn.Text.Created > end {
+		end = turn.Text.Created
+	}
+	return end
 }
 
 // executionDuration is one execution's wall-clock time, zero while open.

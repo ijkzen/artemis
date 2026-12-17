@@ -156,6 +156,9 @@ type Mobile struct {
 	modelsTried map[string]bool
 	commands    map[string][]SlashCommand
 	skills      map[string][]SkillOption
+	// compacting names the sessions with a manual compaction request in
+	// flight, so a second /compact tap does not race the first.
+	compacting map[string]bool
 	// recent is the models the user picked, most recent first, this
 	// process's memory of them: the touch shell keeps no preference file.
 	recent        []string

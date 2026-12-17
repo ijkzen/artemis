@@ -578,3 +578,30 @@ Work anywhere.
 		t.Errorf("diagnostics = %+v, want no %s for agents.local", set.Diagnostics, config.CodeRemoteProvider)
 	}
 }
+
+// The built-in init command is present in every catalog and reserves its
+// name: a custom definition or inline command with the same ID is replaced.
+func TestBuiltinInitCommandIsAvailableAndReserved(t *testing.T) {
+	t.Parallel()
+
+	set := definition.Load(context.Background(), definition.Options{
+		Settings: config.Settings{Commands: map[string]config.Command{
+			"init": {Description: "Custom init", Template: "CUSTOM INIT"},
+		}},
+	})
+	command, ok := set.Commands[definition.InitCommandID]
+	if !ok {
+		t.Fatalf("commands = %+v, want the built-in init command", set.Commands)
+	}
+	if !command.Builtin {
+		t.Errorf("init command = %+v, want Builtin true", command)
+	}
+	if strings.Contains(command.Template, "CUSTOM INIT") {
+		t.Error("the custom init command replaced the built-in one")
+	}
+	for _, want := range []string{"AGENTS.md", "$ARGUMENTS", "workspace root"} {
+		if !strings.Contains(command.Template, want) {
+			t.Errorf("init template is missing %q", want)
+		}
+	}
+}

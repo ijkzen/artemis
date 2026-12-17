@@ -29,20 +29,32 @@ const (
 // as the reference's background-position does. The stack is clipped to its
 // own box, so a shrunk single line keeps the base copy's measurement.
 func transcriptShimmerText(c *ui.Context, key, text string, size float32, strong ui.Color, shrink float32) {
+	transcriptShimmerTextWeighted(c, key, text, size, strong, 0, shrink)
+}
+
+// transcriptShimmerTextWeighted is transcriptShimmerText with an explicit
+// font weight, for the reference's medium-weight compacting marker.
+func transcriptShimmerTextWeighted(c *ui.Context, key, text string, size float32, strong ui.Color, weight int, shrink float32) {
 	if text == "" {
 		return
 	}
+	style := func(el ui.Element) ui.Element {
+		if weight > 0 {
+			return el.FontWeight(weight)
+		}
+		return el
+	}
 	if c.Preferences().ReduceMotion {
-		ui.Text(c, text).FontSize(size).TextColor(strong).SingleLine().Shrink(shrink)
+		style(ui.Text(c, text).FontSize(size).TextColor(strong).SingleLine()).Shrink(shrink)
 		return
 	}
 	stack := ui.Row(c.Key("shimmer-"+key)).Shrink(shrink).ClipInset(0, 0, 0, 0, 0)
 	phase := stack.Loop("shimmer-"+key, shimmerPeriod, ui.Linear)
 	soft := strong.Alpha(shimmerSoft)
 	stack.Children(func() {
-		ui.Text(c, text).FontSize(size).TextColor(soft).SingleLine().AccessHidden(true)
-		overlay := ui.Text(c, text).FontSize(size).TextColor(strong).SingleLine().
-			Absolute().Left(0).Top(0)
+		style(ui.Text(c, text).FontSize(size).TextColor(soft).SingleLine().AccessHidden(true))
+		overlay := style(ui.Text(c, text).FontSize(size).TextColor(strong).SingleLine().
+			Absolute().Left(0).Top(0))
 		if stops := shimmerStops(phase); len(stops) > 0 {
 			overlay.MaskLinearGradient(ui.LinearGradient{Angle: 90, Stops: stops})
 		}

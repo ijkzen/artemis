@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -73,6 +74,37 @@ func (c *Connection) UpdateSession(ctx context.Context, id protocol.ID, req *pro
 	var out protocol.Session
 	path := "/api/v1/sessions/" + url.PathEscape(string(id))
 	if err := c.sendJSON(ctx, http.MethodPatch, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// compactRequestTimeout bounds one manual compaction request. The endpoint is
+// blocking while the model generates the summary, which can take far longer
+// than the default non-stream request timeout.
+const compactRequestTimeout = 10 * time.Minute
+
+// CompactSession asks the server to compact an idle session into a durable
+// summary. A busy session, one with nothing to compact, or a failed summary
+// comes back as the typed *APIError.
+func (c *Connection) CompactSession(ctx context.Context, id protocol.ID) (*protocol.Compaction, error) {
+	var out protocol.Compaction
+	path := "/api/v1/sessions/" + url.PathEscape(string(id)) + "/compact"
+	if err := c.sendJSONWithTimeout(ctx, http.MethodPost, path, nil, &out, compactRequestTimeout); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReloadConfig forces configuration re-resolution for one workspace. An empty
+// workspaceID reloads the global configuration and every watched workspace.
+func (c *Connection) ReloadConfig(ctx context.Context, workspace protocol.ID) (*protocol.ConfigRevision, error) {
+	var out protocol.ConfigRevision
+	path := "/api/v1/config/reload"
+	if workspace != "" {
+		path += "?workspaceID=" + url.QueryEscape(string(workspace))
+	}
+	if err := c.postJSON(ctx, path, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -256,7 +288,13 @@ func (c *Connection) postJSON(ctx context.Context, path string, body any, into a
 // decodes a JSON response when into is not nil. A non-success status becomes
 // the typed *APIError from the server's Error envelope.
 func (c *Connection) sendJSON(ctx context.Context, method, path string, body any, into any) error {
-	reqCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	return c.sendJSONWithTimeout(ctx, method, path, body, into, c.requestTimeout)
+}
+
+// sendJSONWithTimeout is sendJSON with an explicit request timeout, for
+// endpoints whose blocking work can outlive the connection's default bound.
+func (c *Connection) sendJSONWithTimeout(ctx context.Context, method, path string, body any, into any, timeout time.Duration) error {
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var reader io.Reader
 	if body != nil {

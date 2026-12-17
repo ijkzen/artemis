@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/ijkzen/artemis/internal/clienttext"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
@@ -62,8 +63,21 @@ type SlashEntry struct {
 	Title string
 	// Detail is the row's second line, localized by the shell.
 	Detail string
+	// Run, when non-nil, marks a client-local action row: choosing it
+	// runs Run immediately instead of inserting a `/<ID> ` token.
+	Run func()
 	// Score is the match the typed filter earned, from SlashMatch.
 	Score int
+}
+
+// BuiltinSlashCommandDetail localizes the detail line of a server built-in
+// command by ID, falling back to the server's description for everything
+// else.
+func BuiltinSlashCommandDetail(id, fallback string) string {
+	if id == "init" {
+		return clienttext.MsgNow("composer.slash.command.init.description", nil)
+	}
+	return fallback
 }
 
 // SlashMatch scores one candidate against the typed filter, or -1 when it

@@ -83,6 +83,72 @@ func transcriptProjection() clientcore.SessionProjection {
 	}
 }
 
+// While a compaction runs the transcript appends the running marker the
+// reference renders as a divider with a shimmering "Compressing context"
+// label (no completed icon).
+func TestBuildTranscriptShowsRunningCompactionNotice(t *testing.T) {
+	t.Parallel()
+
+	proj := clientcore.SessionProjection{
+		Messages: []protocol.Message{
+			{ID: "u1", Role: "user", Text: "compact me", Status: "complete", Created: 1000},
+			{ID: "a1", Role: "assistant", Text: "done", Status: "complete", Created: 1500},
+		},
+		Compacting: &clientcore.ActiveCompaction{Trigger: protocol.CompactionTriggerManual, Started: 2000},
+	}
+	entries := clientui.BuildTranscript(&proj)
+	if len(entries) != 2 {
+		t.Fatalf("entries = %d, want the turn and the running notice", len(entries))
+	}
+	notice := entries[1].Notice
+	if notice == nil || !notice.Running || notice.Key != "transcript.compacting" || notice.ID != "cmp:active" {
+		t.Fatalf("running notice = %+v, want the compacting notice", notice)
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(clientui.ThemeFor(false))
+		clientui.TranscriptNoticeView(c, notice, clientui.TranscriptOptions{})
+	}, 480, 120)
+	tt.Frame()
+	if !tt.HasText("Compressing context") {
+		t.Fatalf("the running notice text is missing: %q", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleStatus, "Compressing context"); !ok {
+		t.Errorf("the running notice is not a status named Compressing context: %+v", tt.AccessAll())
+	}
+}
+
+// A manual compaction that runs after the latest exchange renders its
+// completed marker at the end of the transcript, where the running marker
+// was, rather than back at the summarized boundary off screen.
+func TestBuildTranscriptPlacesCompletedCompactionAtTriggerTime(t *testing.T) {
+	t.Parallel()
+
+	proj := clientcore.SessionProjection{
+		Messages: []protocol.Message{
+			{ID: "u1", Role: "user", Text: "first", Status: "complete", Created: 1000},
+			{ID: "a1", Role: "assistant", Text: "first answer", Status: "complete", Created: 1500},
+			{ID: "u2", Role: "user", Text: "second", Status: "complete", Created: 2000},
+			{ID: "a2", Role: "assistant", Text: "second answer", Status: "complete", Created: 2500},
+		},
+		Compactions: []protocol.Compaction{{
+			ID:                         "cmp_manual",
+			Trigger:                    protocol.CompactionTriggerManual,
+			FirstKeptMessageID:         "u2",
+			SummarizedThroughMessageID: "a1",
+			Created:                    3000,
+		}},
+	}
+	entries := clientui.BuildTranscript(&proj)
+	if len(entries) != 3 {
+		t.Fatalf("entries = %d, want two turns and the completed marker", len(entries))
+	}
+	last := entries[2]
+	if last.ID != "cmp:cmp_manual" || last.Notice == nil || last.Notice.Key != "transcript.compacted" {
+		t.Fatalf("last entry = %+v, want the completed compaction marker at the trigger point", last)
+	}
+}
+
 // A turn folds its earlier assistant text, reasoning, and tool calls into
 // the work, keeps only the latest text outside it, and places the
 // compaction marker after the turn that holds its anchor.

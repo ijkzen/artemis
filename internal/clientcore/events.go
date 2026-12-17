@@ -307,7 +307,14 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		sp.Todos = todos
 	case *protocol.SessionSkillActivatedData:
 		sp.Skill = payload.SkillID
+	case *protocol.SessionCompactingData:
+		if payload.Active {
+			sp.Compacting = &ActiveCompaction{Trigger: payload.Trigger, Started: envelope.Created}
+		} else {
+			sp.Compacting = nil
+		}
 	case *protocol.SessionCompactedData:
+		sp.Compacting = nil
 		record := protocol.Compaction{
 			ID:                         protocol.ID(payload.CompactionID),
 			Agent:                      payload.Agent,

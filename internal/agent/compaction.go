@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -123,6 +124,8 @@ func (r *Runtime) compact(ctx context.Context, sessionID string, target compacti
 	if snapshot.latest != nil {
 		carry = snapshot.latest.Summary
 	}
+	r.publishCompacting(sessionID, target.workspaceID, true, trigger)
+	defer r.publishCompacting(sessionID, target.workspaceID, false, trigger)
 	summary, err := r.summarize(ctx, carry, compactionTranscript(snapshot.messages[start:boundary], snapshot.exchanges), target)
 	if err != nil {
 		return nil, err
@@ -155,6 +158,22 @@ func (r *Runtime) compact(ctx context.Context, sessionID string, target compacti
 		"first_kept", firstKept.ID,
 	)
 	return record, nil
+}
+
+// publishCompacting emits the transient live status clients render as the
+// "compressing context" timeline marker. The durable session.compacted or
+// execution event remains the persisted record.
+func (r *Runtime) publishCompacting(sessionID, workspaceID string, active bool, trigger protocol.CompactionTrigger) {
+	if r.store == nil {
+		return
+	}
+	data, err := json.Marshal(protocol.SessionCompactingData{Active: active, Trigger: trigger})
+	if err != nil {
+		r.log.Warn("agent: encode compaction status", "session", sessionID, "error", err)
+		return
+	}
+	r.store.PublishTransient(state.NewTransientEvent(
+		protocol.EventSessionCompacting, sessionID, workspaceID, protocol.EventVersion1, data))
 }
 
 // compactAndRebuild records one compaction and returns the request rebuilt
@@ -295,6 +314,13 @@ func selectCompactionBoundary(messages []state.Message, exchanges []state.ToolEx
 		}
 		// The newest turn alone is over budget; keep it anyway rather than
 		// drop the prompt the model is answering.
+	}
+	// Everything fits the keep budget: keeping the whole remainder would
+	// leave nothing older to summarize, so manual /compact would report
+	// nothing to compact. Keep only the newest exchange, as OpenCode's
+	// splitConversation does, leaving the earlier conversation to replace.
+	if chosen == start && lastUser > start {
+		return lastUser
 	}
 	return chosen
 }

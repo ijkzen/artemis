@@ -21,6 +21,9 @@ type SlashCommand struct {
 	ID          string
 	Title       string
 	Description string
+	// Run, when non-nil, marks a client-local action: choosing it runs Run
+	// immediately and clears the draft instead of filling a `/<ID>` token.
+	Run func()
 }
 
 // SkillOption is one skill the slash panel's skills section offers. A
@@ -88,6 +91,9 @@ type ComposerActions struct {
 	Attach func(deliver func(files []AttachedFile))
 	// Commands lists the slash commands.
 	Commands func() []SlashCommand
+	// ActionCommands lists client-local slash commands appended to the
+	// Commands section. A server command with the same ID wins.
+	ActionCommands func() []SlashCommand
 	// Agents lists the agent profiles.
 	Agents func() []AgentOption
 	// Models lists the catalog models.
@@ -471,14 +477,29 @@ func (co *composer) slashEntries() []clientui.SlashEntry {
 	}
 	prefix := strings.ToLower(strings.TrimPrefix(co.prompt(), "/"))
 	var all []clientui.SlashEntry
+	seen := map[string]bool{}
 	if co.actions.Commands != nil {
 		for _, command := range co.actions.Commands() {
+			seen[strings.ToLower(command.ID)] = true
 			all = append(all, clientui.SlashEntry{
 				Kind: clientui.SlashKindCommand, ID: command.ID,
 				// A command row shows the token the choice fills the draft
 				// with, as the reference's `/value` rows do.
-				Title: "/" + command.ID, Detail: command.Description,
-				Score: clientui.SlashMatch(prefix, command.ID, command.Title, command.Description),
+				Title:  "/" + command.ID,
+				Detail: clientui.BuiltinSlashCommandDetail(command.ID, command.Description),
+				Score:  clientui.SlashMatch(prefix, command.ID, command.Title, command.Description),
+			})
+		}
+	}
+	if co.actions.ActionCommands != nil {
+		for _, action := range co.actions.ActionCommands() {
+			if action.Run == nil || seen[strings.ToLower(action.ID)] {
+				continue
+			}
+			all = append(all, clientui.SlashEntry{
+				Kind: clientui.SlashKindCommand, ID: action.ID,
+				Title: "/" + action.ID, Detail: action.Description, Run: action.Run,
+				Score: clientui.SlashMatch(prefix, action.ID, action.Title, action.Description),
 			})
 		}
 	}
@@ -547,6 +568,11 @@ func (co *composer) chooseSlash(entry clientui.SlashEntry) {
 	case clientui.SlashKindSkill:
 		co.insertToken(clientui.PromptSkillToken, entry.ID)
 	default:
+		if entry.Run != nil {
+			co.doc.SetText(richtext.NewText(""))
+			entry.Run()
+			break
+		}
 		co.insertToken(clientui.PromptCommandToken, entry.ID)
 	}
 	co.input.Focus()

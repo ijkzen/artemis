@@ -348,6 +348,54 @@ func TestCoreAccumulatesStreamedReasoning(t *testing.T) {
 	}, "the streamed reasoning and text")
 }
 
+// The transient session.compacting event drives the projection's active
+// compaction status, and the durable session.compacted record clears it even
+// when the stop event is missed.
+func TestCoreTracksActiveCompaction(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	fake.publish(controlEvent(protocol.EventSessionCompacting,
+		protocol.SessionCompactingData{Active: true, Trigger: protocol.CompactionTriggerManual},
+		protocol.ID(testSession)))
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Compacting != nil &&
+			projection.Compacting.Trigger == protocol.CompactionTriggerManual
+	}, "the active compaction status to arrive")
+
+	fake.publish(controlEvent(protocol.EventSessionCompacting,
+		protocol.SessionCompactingData{Active: false}, protocol.ID(testSession)))
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Compacting == nil
+	}, "the active compaction status to clear")
+
+	fake.publish(controlEvent(protocol.EventSessionCompacting,
+		protocol.SessionCompactingData{Active: true, Trigger: protocol.CompactionTriggerAuto},
+		protocol.ID(testSession)))
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Compacting != nil
+	}, "a second active compaction status to arrive")
+
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventSessionCompacted,
+		protocol.SessionCompactedData{
+			CompactionID: "cmp_0192f3a0-7b1c-7d2e-8f3a-123456789abc", Agent: "compaction",
+			Trigger: protocol.CompactionTriggerManual, Summary: "the summary",
+			FirstKeptMessageID: testMessage, SummarizedThroughMessageID: testMessage,
+			BeforeTokens: 100, AfterTokens: 50,
+		}, protocol.ID(testSession), 1, protocol.EventVersion1))
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Compacting == nil && len(projection.Compactions) == 1
+	}, "the durable compaction to clear the active status")
+}
+
 // TestCoreDeduplicatesDurableEventsAcrossFeedAndLedger proves a durable event
 // delivered through both the global feed and the session ledger applies once:
 // the message is not doubled and the sequence does not regress.

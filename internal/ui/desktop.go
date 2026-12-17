@@ -315,6 +315,9 @@ type Desktop struct {
 	// injection wins when present.
 	commands      map[string][]SlashCommand
 	commandsTried map[string]bool
+	// compacting names the sessions with a manual compaction request in
+	// flight, so a second /compact click does not race the first.
+	compacting map[string]bool
 
 	// skills are the slash panel's skills section per workspace, fetched
 	// over the skills endpoint beside the commands, and skillsTried marks
@@ -1078,6 +1081,7 @@ func (d *Desktop) composerActions() ComposerActions {
 		Stop:            d.interrupt,
 		Attach:          d.attachFiles,
 		Commands:        d.commandsSource,
+		ActionCommands:  d.slashActions,
 		Agents:          d.agentsSource,
 		Skills:          d.skillsSource,
 		Models:          d.modelsSource,

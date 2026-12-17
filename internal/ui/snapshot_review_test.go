@@ -774,3 +774,39 @@ func TestSnapshotTooltipReview(t *testing.T) {
 	settle()
 	writeSnapshot(t, dir, "tooltip-dark.png", tt)
 }
+
+// TestSnapshotCompactingReview writes the in-progress compaction divider in
+// both themes, as the session shows it while session.compacting is active.
+func TestSnapshotCompactingReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	h := newDesktopHarness(t)
+	tt := h.tt
+	tt.SetSize(1280, 900)
+	if runtime.GOOS == "darwin" {
+		tt.SetTitleBar(macTrafficLights())
+	}
+	h.fake.publish(`{"id":"evt_0192f3a0-7b1c-7d2e-8f3a-123456789abc","created":9,` +
+		`"type":"session.compacting","data":{"active":true,"trigger":"manual"},"sessionID":"` + wireSession + `"}`)
+	deadline := time.Now().Add(5 * time.Second)
+	for !tt.HasText("Compressing context") {
+		tt.Frame()
+		if time.Now().After(deadline) {
+			t.Fatalf("the compacting marker never appeared: %q", tt.Texts())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for range 12 {
+		tt.Advance(20 * time.Millisecond)
+		tt.Frame()
+	}
+	writeSnapshot(t, dir, "transcript-compacting-light.png", tt)
+	tt.SetDark(true)
+	for range 12 {
+		tt.Advance(20 * time.Millisecond)
+		tt.Frame()
+	}
+	writeSnapshot(t, dir, "transcript-compacting-dark.png", tt)
+}

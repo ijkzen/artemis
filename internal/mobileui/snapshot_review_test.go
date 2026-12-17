@@ -377,3 +377,28 @@ func TestSnapshotAttachmentDialogReview(t *testing.T) {
 	h.tt.Frame()
 	writeMobileSnapshot(t, dir, "mobile-attachment-dialog-dark.png", h.tt)
 }
+
+// TestSnapshotCompactingReview writes the phone's in-progress compaction
+// divider in both themes.
+func TestSnapshotCompactingReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	h := newMobileHarness(t)
+	h.tt.SetSize(320, 844)
+	h.fake.publish(`{"id":"evt_0192f3a0-7b1c-7d2e-8f3a-123456789abc","created":9,` +
+		`"type":"session.compacting","data":{"active":true,"trigger":"manual"},"sessionID":"` + wireSession + `"}`)
+	waitMobileText(t, h.tt, "Compressing context")
+	for range 12 {
+		h.tt.Advance(20 * time.Millisecond)
+		h.tt.Frame()
+	}
+	writeMobileSnapshot(t, dir, "mobile-transcript-compacting-light.png", h.tt)
+	h.tt.SetDark(true)
+	for range 12 {
+		h.tt.Advance(20 * time.Millisecond)
+		h.tt.Frame()
+	}
+	writeMobileSnapshot(t, dir, "mobile-transcript-compacting-dark.png", h.tt)
+}

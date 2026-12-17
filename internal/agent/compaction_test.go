@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -185,6 +186,79 @@ func TestManualCompactionKeepsAUserBoundaryAndFeedsTheNextRequest(t *testing.T) 
 		if strings.Contains(message.Text, "first question") || strings.Contains(message.Text, "first answer") {
 			t.Errorf("request still carries replaced text: %q", message.Text)
 		}
+	}
+}
+
+// A short conversation that fits the keep budget still compacts manually:
+// the newest exchange is kept and everything older is summarized.
+func TestManualCompactionWorksWhenConversationFitsTheKeepBudget(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store, session := newCompactionSession(t)
+	_, firstAnswer := seedCompactionTurn(t, store, session.ID, "first question", "first answer")
+	secondUser, _ := seedCompactionTurn(t, store, session.ID, "second question", "second answer")
+
+	summary := summaryWithHeadings("Keep the parser deterministic.")
+	models := fake.New(fake.Step{Deltas: []string{summary}})
+	runtime := startCompactionRuntime(t, store, models, nil)
+
+	record, err := runtime.CompactSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("CompactSession: %v", err)
+	}
+	if record.FirstKeptMessageID != secondUser || record.SummarizedThroughMessageID != firstAnswer {
+		t.Errorf("boundary = %s..%s, want the newest exchange kept after the first answer",
+			record.SummarizedThroughMessageID, record.FirstKeptMessageID)
+	}
+	if record.Summary != strings.TrimSpace(summary) {
+		t.Errorf("summary = %q, want the generated summary", record.Summary)
+	}
+}
+
+// Manual compaction announces its running state through the transient
+// session.compacting event and clears it when the summary finishes, so every
+// client can render the in-progress divider.
+func TestManualCompactionPublishesTransientRunningStatus(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store, session := newCompactionSession(t)
+	seedCompactionTurn(t, store, session.ID, "first question", "first answer")
+	seedCompactionTurn(t, store, session.ID, "second question", "second answer")
+	models := fake.New(fake.Step{Deltas: []string{summaryWithHeadings("Running status.")}})
+	runtime := startCompactionRuntime(t, store, models, nil)
+
+	sub := store.SubscribeSession(session.ID)
+	t.Cleanup(sub.Close)
+	if _, err := runtime.CompactSession(ctx, session.ID); err != nil {
+		t.Fatalf("CompactSession: %v", err)
+	}
+
+	var active []bool
+	var triggers []protocol.CompactionTrigger
+	deadline := time.After(2 * time.Second)
+	for len(active) < 2 {
+		select {
+		case event := <-sub.Events():
+			if event.Type != protocol.EventSessionCompacting {
+				continue
+			}
+			var payload protocol.SessionCompactingData
+			if err := json.Unmarshal(event.Data, &payload); err != nil {
+				t.Fatalf("decode session.compacting: %v", err)
+			}
+			active = append(active, payload.Active)
+			triggers = append(triggers, payload.Trigger)
+		case <-deadline:
+			t.Fatalf("compacting statuses = %v, want start and stop", active)
+		}
+	}
+	if !active[0] || active[1] {
+		t.Errorf("active sequence = %v, want [true false]", active)
+	}
+	if triggers[0] != protocol.CompactionTriggerManual {
+		t.Errorf("trigger = %s, want manual", triggers[0])
 	}
 }
 

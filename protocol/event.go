@@ -127,6 +127,10 @@ const (
 	// history; the projection names the summary and the message the kept
 	// window starts at.
 	EventSessionCompacted = "session.compacted"
+	// EventSessionCompacting reports a compaction currently in progress. It is
+	// transient and live-only: the durable session.compacted event records the
+	// outcome, and Active=false clears the status after a failure or cancel.
+	EventSessionCompacting = "session.compacting"
 
 	// EventSessionRevertCommitted finalizes a staged revert: the projection
 	// truncates messages, inbox items, todos, and active skills at the
@@ -670,6 +674,14 @@ type SessionCompactedData struct {
 	AfterTokens  int64 `json:"afterTokens"`
 }
 
+// SessionCompactingData is the payload of the transient session.compacting
+// event. Active true marks a compaction running; false clears it when the
+// summary finishes, fails, or is cancelled. Trigger names what caused it.
+type SessionCompactingData struct {
+	Active  bool              `json:"active"`
+	Trigger CompactionTrigger `json:"trigger,omitempty"`
+}
+
 // PermissionResourceData is one resource a pending permission request asks
 // about.
 type PermissionResourceData struct {
@@ -844,6 +856,7 @@ func (*QuestionCancelledData) eventData()      {}
 func (*TodoUpdatedData) eventData()            {}
 func (*SessionSkillActivatedData) eventData()  {}
 func (*SessionCompactedData) eventData()       {}
+func (*SessionCompactingData) eventData()      {}
 func (*SessionRevertCommittedData) eventData() {}
 func (*SessionRevertClearedData) eventData()   {}
 func (*PermissionAskedData) eventData()        {}
@@ -911,6 +924,7 @@ var latestVersions = map[string]int64{
 	EventTodoUpdated:            EventVersion1,
 	EventSessionSkillActivated:  EventVersion1,
 	EventSessionCompacted:       EventVersion1,
+	EventSessionCompacting:      EventVersion1,
 	EventSessionRevertCommitted: EventVersion1,
 	EventSessionRevertCleared:   EventVersion1,
 	EventPermissionAsked:        EventVersion1,
@@ -1024,6 +1038,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &SessionSkillActivatedData{}
 	case EventSessionCompacted:
 		target = &SessionCompactedData{}
+	case EventSessionCompacting:
+		target = &SessionCompactingData{}
 	case EventSessionRevertCommitted:
 		target = &SessionRevertCommittedData{}
 	case EventSessionRevertCleared:

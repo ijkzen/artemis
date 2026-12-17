@@ -974,9 +974,9 @@ func wireCompactedTrimmedSync() string {
 	}`
 }
 
-// The compaction markers sit where the summary replaced the conversation:
-// after the summarized-through message's rows, before the first kept one —
-// not in one block at the bottom of the transcript.
+// The compaction markers sit where their timestamps place them: in this
+// fixture each one ran between two turns, so each renders after the turn it
+// summarized and before the first kept one — not in one block at the bottom.
 func TestTranscriptRowsPlaceCompactionMarkers(t *testing.T) {
 	fake := newWireServer()
 	fake.setSync(wireSession, wireCompactedSync())

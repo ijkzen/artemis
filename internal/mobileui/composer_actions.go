@@ -18,6 +18,7 @@ func (m *Mobile) composerActions() ComposerActions {
 		Stop:           m.interrupt,
 		Attach:         m.attachFiles,
 		Commands:       m.commandsSource,
+		ActionCommands: m.slashActions,
 		Skills:         m.skillsSource,
 		SkillsLoading:  m.skillsLoading,
 		Agents:         m.agentsSource,

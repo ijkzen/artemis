@@ -264,6 +264,16 @@ func TestDecodeEventDataConversationEvents(t *testing.T) {
 			},
 		},
 		{
+			eventType: protocol.EventSessionCompacting,
+			data:      `{"active":true,"trigger":"manual"}`,
+			want:      &protocol.SessionCompactingData{Active: true, Trigger: protocol.CompactionTriggerManual},
+		},
+		{
+			eventType: protocol.EventSessionCompacting,
+			data:      `{"active":false}`,
+			want:      &protocol.SessionCompactingData{},
+		},
+		{
 			eventType: protocol.EventServerRestarted,
 			data:      `{}`,
 			want:      &protocol.ServerRestartedData{},

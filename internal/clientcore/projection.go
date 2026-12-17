@@ -27,6 +27,9 @@ type SessionProjection struct {
 	Permissions []protocol.PermissionRequest
 	Todos       []protocol.TodoItem
 	Compactions []protocol.Compaction
+	// Compacting is the compaction currently running for this session, from
+	// the transient session.compacting event; nil when none is running.
+	Compacting *ActiveCompaction
 	// Revert is the staged revert, nil when none is staged.
 	Revert *protocol.Revert
 	// Skill is the newest activated skill ID.
@@ -64,6 +67,12 @@ type SessionProjection struct {
 	// this client itself posted never records here: its own result carries
 	// the winner. Memory-only like the asks it follows.
 	Resolved map[protocol.ID]ResolvedAsk
+}
+
+// ActiveCompaction is one compaction currently in progress.
+type ActiveCompaction struct {
+	Trigger protocol.CompactionTrigger
+	Started int64
 }
 
 // InboxPreview is a pending queue item's display payload: its prompt text and
@@ -180,6 +189,10 @@ func copyProjection(in *SessionProjection) SessionProjection {
 	if in.Streaming != nil {
 		streaming := *in.Streaming
 		out.Streaming = &streaming
+	}
+	if in.Compacting != nil {
+		compacting := *in.Compacting
+		out.Compacting = &compacting
 	}
 	if in.Revert != nil {
 		revert := *in.Revert

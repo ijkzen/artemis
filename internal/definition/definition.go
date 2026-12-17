@@ -76,6 +76,7 @@ type Command struct {
 	Path        string
 	BaseDir     string
 	Scope       config.Scope
+	Builtin     bool
 }
 
 // Skill is one resolved skill.
@@ -184,6 +185,11 @@ func Load(ctx context.Context, opts Options) *Set {
 			ID: id, Description: command.Description, Agent: command.Agent,
 			Model: command.Model, Template: command.Template, Scope: config.ScopeGlobal,
 		}
+	}
+	// Built-in commands reserve their names: a user or plugin definition
+	// with the same ID cannot replace them.
+	for id, command := range builtinCommands() {
+		set.Commands[id] = command
 	}
 	for _, item := range opts.Settings.Skills {
 		set.loadConfiguredSkill(ctx, item, opts)

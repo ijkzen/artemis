@@ -275,7 +275,7 @@ func (h *Handler) CompactSession(ctx context.Context, params protocol.CompactSes
 	case err == nil:
 	case errors.Is(err, agent.ErrSessionBusy):
 		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
-			"busy", "session has an active execution; interrupt it first")
+			"busy", "session is busy; wait for the current execution or compaction to finish")
 	case errors.Is(err, agent.ErrNothingToCompact):
 		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
 			"nothing_to_compact", "there is no earlier exchange to replace")

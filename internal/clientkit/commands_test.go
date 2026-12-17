@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-faster/jx"
 
@@ -31,6 +32,7 @@ type cmdServer struct {
 	posts        map[string][]string
 	contentTypes map[string][]string
 	queries      map[string][]string
+	delays       map[string]time.Duration
 }
 
 func newCmdServer() *cmdServer {
@@ -40,7 +42,15 @@ func newCmdServer() *cmdServer {
 		posts:        map[string][]string{},
 		contentTypes: map[string][]string{},
 		queries:      map[string][]string{},
+		delays:       map[string]time.Duration{},
 	}
+}
+
+// delay makes responses for a path suffix wait before they are written.
+func (f *cmdServer) delay(suffix string, d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.delays[suffix] = d
 }
 
 // answer scripts the status and body for requests whose path ends in suffix.
@@ -98,7 +108,11 @@ func (f *cmdServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.queries[suffix] = append(f.queries[suffix], r.URL.RawQuery)
 	status, ok := f.status[suffix]
 	body := f.body[suffix]
+	delay := f.delays[suffix]
 	f.mu.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -239,6 +253,115 @@ func TestConnectionReplyQuestionPostsTheAnswers(t *testing.T) {
 	}
 	if reply.QuestionID != protocol.ID(question) || len(reply.Answers) != 1 || reply.Answers[0][0] != "a" {
 		t.Fatalf("reply = %+v, want the decoded answers", reply)
+	}
+}
+
+// TestConnectionCompactSessionPostsAndDecodesTheCompaction proves the compact
+// command posts to the session compact endpoint with no body and decodes the
+// stored compaction record.
+func TestConnectionCompactSessionPostsAndDecodesTheCompaction(t *testing.T) {
+	t.Parallel()
+
+	fake := newCmdServer()
+	fake.answer("/compact", http.StatusOK,
+		`{"id":"cmp_0192f3a0-7b1c-7d2e-8f3a-123456789abc","agent":"compaction","trigger":"manual",`+
+			`"summary":"Objective: test","firstKeptMessageID":"`+promptMessage+`",`+
+			`"summarizedThroughMessageID":"`+promptMessage+`","beforeTokens":100,"afterTokens":20,"created":5}`)
+	conn := newCmdConn(t, fake)
+
+	record, err := conn.CompactSession(context.Background(), protocol.ID(watchSession))
+	if err != nil {
+		t.Fatalf("CompactSession: %v", err)
+	}
+	if record.ID != protocol.ID("cmp_0192f3a0-7b1c-7d2e-8f3a-123456789abc") || record.Trigger != protocol.CompactionTriggerManual {
+		t.Fatalf("record = %+v, want the decoded manual compaction", record)
+	}
+	if got := fake.hits("/compact"); got != 1 {
+		t.Fatalf("compact posted %d times, want 1", got)
+	}
+	if body := fake.lastPost("/compact"); body != "" {
+		t.Errorf("compact body = %q, want empty", body)
+	}
+}
+
+// TestConnectionCompactSessionOutlivesTheDefaultRequestTimeout proves manual
+// compaction waits on the blocking summary generation instead of being cut at
+// the connection's short non-stream timeout.
+func TestConnectionCompactSessionOutlivesTheDefaultRequestTimeout(t *testing.T) {
+	t.Parallel()
+
+	fake := newCmdServer()
+	fake.answer("/compact", http.StatusOK,
+		`{"id":"cmp_0192f3a0-7b1c-7d2e-8f3a-123456789abc","agent":"compaction","trigger":"manual",`+
+			`"summary":"Objective: slow","firstKeptMessageID":"`+promptMessage+`",`+
+			`"summarizedThroughMessageID":"`+promptMessage+`","beforeTokens":100,"afterTokens":20,"created":5}`)
+	fake.delay("/compact", 80*time.Millisecond)
+	conn, err := clientkit.NewConnection(clientkit.ConnectionConfig{
+		Endpoint:       "http://artemis.invalid",
+		Pin:            connPin,
+		Tokens:         clientkit.StaticToken("test-token"),
+		Transport:      clientkit.NewHandlerTransport(fake),
+		RequestTimeout: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewConnection: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	record, err := conn.CompactSession(ctx, protocol.ID(watchSession))
+	if err != nil {
+		t.Fatalf("CompactSession: %v", err)
+	}
+	if record.ID != protocol.ID("cmp_0192f3a0-7b1c-7d2e-8f3a-123456789abc") {
+		t.Errorf("record = %+v, want the decoded compaction", record)
+	}
+}
+
+// TestConnectionReloadConfigPostsTheWorkspaceAndDecodesTheRevision proves the
+// reload command posts with the workspace query and decodes the revision.
+func TestConnectionReloadConfigPostsTheWorkspaceAndDecodesTheRevision(t *testing.T) {
+	t.Parallel()
+
+	fake := newCmdServer()
+	fake.answer("/reload", http.StatusOK,
+		`{"revision":"cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"project",`+
+			`"workspaceID":"`+watchWorkspace+`","sources":[],"diagnostics":[],"values":{},"updated":7}`)
+	conn := newCmdConn(t, fake)
+
+	revision, err := conn.ReloadConfig(context.Background(), protocol.ID(watchWorkspace))
+	if err != nil {
+		t.Fatalf("ReloadConfig: %v", err)
+	}
+	if revision.Scope != protocol.ConfigRevisionScopeProject || revision.Revision != "cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Fatalf("revision = %+v, want the decoded project revision", revision)
+	}
+	if got := fake.hits("/reload"); got != 1 {
+		t.Fatalf("reload posted %d times, want 1", got)
+	}
+	queries := fake.queryHits("/reload")
+	if len(queries) != 1 || queries[0] != "workspaceID="+watchWorkspace {
+		t.Errorf("reload queries = %v, want workspaceID=%s", queries, watchWorkspace)
+	}
+}
+
+// TestConnectionReloadConfigWithoutAWorkspaceOmitsTheQuery proves the empty
+// workspace case reloads globally with no filter.
+func TestConnectionReloadConfigWithoutAWorkspaceOmitsTheQuery(t *testing.T) {
+	t.Parallel()
+
+	fake := newCmdServer()
+	fake.answer("/reload", http.StatusOK,
+		`{"revision":"cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","scope":"global",`+
+			`"sources":[],"diagnostics":[],"values":{},"updated":7}`)
+	conn := newCmdConn(t, fake)
+
+	if _, err := conn.ReloadConfig(context.Background(), ""); err != nil {
+		t.Fatalf("ReloadConfig: %v", err)
+	}
+	if queries := fake.queryHits("/reload"); len(queries) != 1 || queries[0] != "" {
+		t.Errorf("reload queries = %v, want one empty query", queries)
 	}
 }
 
