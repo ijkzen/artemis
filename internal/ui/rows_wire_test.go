@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -674,17 +675,25 @@ func sseFrame(envelope string) string {
 	return "data: " + envelope + "\n\n"
 }
 
+// wireEventSeq gives every fixture event a fresh ID, as the server does for
+// each event it publishes.
+var wireEventSeq atomic.Uint64
+
+func wireEventID() string {
+	return fmt.Sprintf("evt_wire_%d", wireEventSeq.Add(1))
+}
+
 // wireEnvelope builds one event envelope for the feed, transient (no
 // durable meta) so the core reduces it as it comes.
 func wireEnvelope(eventType, session, data string) string {
-	return fmt.Sprintf(`{"id":"evt_0192f3a0-7b1c-7d2e-8f3a-123456789abc","created":11,`+
-		`"type":%q,"data":%s,"sessionID":%q}`, eventType, data, session)
+	return fmt.Sprintf(`{"id":%q,"created":11,`+
+		`"type":%q,"data":%s,"sessionID":%q}`, wireEventID(), eventType, data, session)
 }
 
 // wireLogSynced is the log.synced control event a replay ends with.
 func wireLogSynced(session string, watermark int64) string {
-	return fmt.Sprintf(`{"id":"evt_0192f3a0-7b1c-7d2e-8f3a-123456789abc","created":1,`+
-		`"type":"log.synced","data":{"watermark":%d},"sessionID":%q}`, watermark, session)
+	return fmt.Sprintf(`{"id":%q,"created":1,`+
+		`"type":"log.synced","data":{"watermark":%d},"sessionID":%q}`, wireEventID(), watermark, session)
 }
 
 // newWireCore attaches one server to a fresh core over the wire server and
