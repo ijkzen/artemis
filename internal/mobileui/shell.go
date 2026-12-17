@@ -61,11 +61,12 @@ type MobileConfig struct {
 // managed child, no interactive terminal. It never resumes work, never
 // persists a draft, and treats the server as the only source of truth.
 type Mobile struct {
-	cfg       MobileConfig
-	core      *clientcore.Core
-	registry  *clientcore.Registry
-	saveState *clientcore.SaveStateFile
-	composer  *mobileComposer
+	cfg         MobileConfig
+	core        *clientcore.Core
+	registry    *clientcore.Registry
+	saveState   *clientcore.SaveStateFile
+	composer    *mobileComposer
+	automations *clientui.AutomationsController
 
 	win *mygo.Window
 
@@ -229,6 +230,12 @@ func NewMobile(cfg MobileConfig) (*Mobile, error) {
 		composer:  newMobileComposer(),
 	}
 	m.core = clientcore.NewCore(clientcore.CoreConfig{Limits: clientcore.MobileLimits()})
+	m.automations = clientui.NewAutomationsController(func() {
+		if m.win != nil {
+			go m.onMain(func() {})
+		}
+	})
+	m.automations.SetCallbacks(m.openAutomationSession, m.closeAutomationsRoute)
 	m.editorID = queueEditorToken()
 	m.composer.actions = m.composerActions()
 	m.composer.queueEditor = m.editorID

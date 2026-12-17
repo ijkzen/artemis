@@ -121,6 +121,20 @@ func encodeCreateAttachmentListingRequest(
 	return nil
 }
 
+func encodeCreateAutomationRequest(
+	req *CreateAutomationRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeCreateMCPServerRequest(
 	req *MCPServerWriteRequest,
 	r *http.Request,
@@ -445,8 +459,36 @@ func encodeRunProjectionMaintenanceRequest(
 	return nil
 }
 
+func encodeSetAutomationEnabledRequest(
+	req *SetAutomationEnabledRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeStageRevertRequest(
 	req *RevertRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeUpdateAutomationRequest(
+	req *UpdateAutomationRequest,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"

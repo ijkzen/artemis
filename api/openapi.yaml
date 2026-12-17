@@ -12,7 +12,7 @@ info:
     - Timestamps are Unix milliseconds in a signed 64-bit integer.
     - Identifiers are prefixed UUIDv7 strings (`ws_`, `ses_`, `msg_`, `evt_`,
       `per_`, `call_`, `qst_`, `job_`, `pty_`, `att_`, `dev_`, `rule_`,
-      `todo_`, `cmp_`). Identifiers are not secrets.
+      `todo_`, `cmp_`, `aut_`, `run_`). Identifiers are not secrets.
     - `GET /health` and `GET /meta` are the only routes outside `/api/v1`, and
       `GET /health`, `GET /meta`, and `POST /api/v1/pair/claim` are the only
       unauthenticated routes.
@@ -1531,6 +1531,193 @@ paths:
           description: The cancellation was accepted.
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/automations:
+    get:
+      operationId: listAutomations
+      summary: List scheduled tasks
+      description: |
+        Returns every scheduled task across all workspaces, newest first.
+      responses:
+        "200":
+          description: The scheduled tasks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AutomationList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createAutomation
+      summary: Create a scheduled task
+      description: |
+        Creates a scheduled task in one workspace and computes its first run.
+        Errors: `400 invalid_request` for an invalid title, prompt, schedule,
+        or model; `404 workspace_not_found`; `409 automation_limit_reached`
+        when the workspace already holds 20 tasks.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAutomationRequest"
+      responses:
+        "201":
+          description: The created scheduled task.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Automation"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/automations/{id}:
+    parameters:
+      - $ref: "#/components/parameters/AutomationID"
+    get:
+      operationId: getAutomation
+      summary: Get a scheduled task
+      description: |
+        Errors: `404 automation_not_found`.
+      responses:
+        "200":
+          description: The scheduled task.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Automation"
+        default:
+          $ref: "#/components/responses/Error"
+    patch:
+      operationId: updateAutomation
+      summary: Update a scheduled task
+      description: |
+        Replaces the task definition. All form fields are provided on every
+        save; schedule changes recompute the next run. Errors: `400
+        invalid_request`, `404 automation_not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAutomationRequest"
+      responses:
+        "200":
+          description: The updated scheduled task.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Automation"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteAutomation
+      summary: Delete a scheduled task
+      description: |
+        Deletes the task and its run history. Sessions created by its runs
+        remain. Errors: `404 automation_not_found`.
+      responses:
+        "204":
+          description: The scheduled task is deleted.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/automations/{id}/enabled:
+    parameters:
+      - $ref: "#/components/parameters/AutomationID"
+    post:
+      operationId: setAutomationEnabled
+      summary: Pause or resume a scheduled task
+      description: |
+        Pauses an active task or resumes a paused one. Errors: `404
+        automation_not_found`, `409 invalid_state` for a terminal task.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetAutomationEnabledRequest"
+      responses:
+        "200":
+          description: The updated scheduled task.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Automation"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/automations/{id}/restart:
+    parameters:
+      - $ref: "#/components/parameters/AutomationID"
+    post:
+      operationId: restartAutomation
+      summary: Restart a failed scheduled task
+      description: |
+        Reschedules a failed task and returns it to active. Errors: `404
+        automation_not_found`, `409 invalid_state` when the task is not failed.
+      responses:
+        "200":
+          description: The restarted scheduled task.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Automation"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/automations/{id}/run:
+    parameters:
+      - $ref: "#/components/parameters/AutomationID"
+    post:
+      operationId: runAutomationNow
+      summary: Run a scheduled task immediately
+      description: |
+        Dispatches an independent manual run without changing the task's
+        schedule, run count, or lifecycle. The reply distinguishes a queued
+        run from a duplicate request while a previous run is active. Errors:
+        `404 automation_not_found`, `502 dispatch_failed`.
+      responses:
+        "200":
+          description: The run was queued or rejected as a duplicate.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunAutomationResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/automations/{id}/runs:
+    parameters:
+      - $ref: "#/components/parameters/AutomationID"
+    get:
+      operationId: listAutomationRuns
+      summary: List a scheduled task's run history
+      description: |
+        Returns the task's runs, newest first. Errors: `404
+        automation_not_found`.
+      responses:
+        "200":
+          description: The task's runs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AutomationRunList"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/automations/{id}/runs/{runID}:
+    parameters:
+      - $ref: "#/components/parameters/AutomationID"
+      - name: runID
+        in: path
+        required: true
+        description: The run identifier.
+        schema:
+          type: string
+    delete:
+      operationId: deleteAutomationRun
+      summary: Delete one run history record
+      description: |
+        Errors: `404 automation_not_found`, `404 run_not_found`.
+      responses:
+        "204":
+          description: The run record is deleted.
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/workspaces/{id}/commands:
     parameters:
       - $ref: "#/components/parameters/WorkspaceID"
@@ -2391,6 +2578,13 @@ components:
       description: The `job_` job ID.
       schema:
         $ref: "#/components/schemas/ID"
+    AutomationID:
+      name: id
+      in: path
+      required: true
+      description: The `aut_` scheduled task ID.
+      schema:
+        $ref: "#/components/schemas/ID"
     PTYID:
       name: ptyID
       in: path
@@ -2477,7 +2671,7 @@ components:
       description: |
         Prefixed UUIDv7 identifier. The prefix names the aggregate; the UUID
         carries a 48-bit Unix millisecond timestamp and version 7.
-      pattern: "^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo|cmp|snp|wt)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      pattern: "^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo|cmp|snp|wt|aut|run)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     ErrorBody:
       type: object
       additionalProperties: true
@@ -5471,6 +5665,303 @@ components:
             token hash; the client keeps the value in the platform secret
             store. It authorizes transport only: API access still requires
             the device token inside the end-to-end TLS.
+    AutomationScheduleRule:
+      type: object
+      additionalProperties: true
+      required:
+        - unit
+        - interval
+        - hour
+        - minute
+        - anchorAt
+      properties:
+        unit:
+          type: string
+          enum:
+            - minute
+            - hourly
+            - daily
+            - weekly
+            - monthly
+            - yearly
+          description: The repetition unit.
+        interval:
+          type: integer
+          minimum: 1
+          maximum: 1200
+          description: The number of units between runs.
+        hour:
+          type: integer
+          minimum: 0
+          maximum: 23
+          description: Local hour of the run.
+        minute:
+          type: integer
+          minimum: 0
+          maximum: 59
+          description: Local minute of the run.
+        anchorAt:
+          type: integer
+          format: int64
+          description: Unix milliseconds the interval sequence is anchored to.
+        weekdays:
+          type: array
+          items:
+            type: integer
+          description: Weekdays (0 Sunday through 6 Saturday) for weekly rules.
+        monthDays:
+          type: array
+          items:
+            type: integer
+          description: Days of the month for monthly date and yearly rules.
+        months:
+          type: array
+          items:
+            type: integer
+          description: Months (1-12) for yearly rules.
+        monthlyMode:
+          type: string
+          enum:
+            - date
+            - weekday
+          description: Monthly repetition mode.
+    Automation:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - workspaceID
+        - title
+        - prompt
+        - cronExpr
+        - model
+        - recurring
+        - enabled
+        - lifecycleStatus
+        - runCount
+        - dispatchStatus
+        - dispatchAttempts
+        - created
+        - updated
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        title:
+          type: string
+        prompt:
+          type: string
+        cronExpr:
+          type: string
+          description: Five-field cron expression in local time.
+        scheduleRule:
+          $ref: "#/components/schemas/AutomationScheduleRule"
+        model:
+          type: string
+          description: The durable `provider/model#variant` selection, empty for the workspace default.
+        recurring:
+          type: boolean
+        maxRuns:
+          type: integer
+          format: int64
+        endAt:
+          type: integer
+          format: int64
+          description: Unix milliseconds after which the task stops.
+        enabled:
+          type: boolean
+        lifecycleStatus:
+          type: string
+          enum:
+            - active
+            - paused
+            - completed
+            - failed
+        runCount:
+          type: integer
+          format: int64
+        nextRunAt:
+          type: integer
+          format: int64
+        lastRunAt:
+          type: integer
+          format: int64
+        dispatchStatus:
+          type: string
+          enum:
+            - idle
+            - claimed
+            - dispatched
+            - failed_to_dispatch
+        dispatchAttempts:
+          type: integer
+          format: int64
+        retryAt:
+          type: integer
+          format: int64
+        lastError:
+          type: string
+        created:
+          type: integer
+          format: int64
+        updated:
+          type: integer
+          format: int64
+    AutomationList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Automation"
+    CreateAutomationRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - workspaceID
+        - title
+        - prompt
+        - cronExpr
+        - recurring
+      properties:
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        title:
+          type: string
+        prompt:
+          type: string
+        cronExpr:
+          type: string
+        recurring:
+          type: boolean
+        model:
+          type: string
+        maxRuns:
+          type: integer
+          format: int64
+          minimum: 1
+        endAt:
+          type: integer
+          format: int64
+        scheduleRule:
+          $ref: "#/components/schemas/AutomationScheduleRule"
+    UpdateAutomationRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - title
+        - prompt
+        - cronExpr
+        - recurring
+      properties:
+        title:
+          type: string
+        prompt:
+          type: string
+        cronExpr:
+          type: string
+        recurring:
+          type: boolean
+        model:
+          type: string
+        maxRuns:
+          type: integer
+          format: int64
+          minimum: 1
+        endAt:
+          type: integer
+          format: int64
+        scheduleRule:
+          $ref: "#/components/schemas/AutomationScheduleRule"
+    SetAutomationEnabledRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - enabled
+      properties:
+        enabled:
+          type: boolean
+    AutomationRun:
+      type: object
+      additionalProperties: true
+      required:
+        - runID
+        - automationID
+        - workspaceID
+        - trigger
+        - dispatchStatus
+        - attempts
+        - created
+        - updated
+      properties:
+        runID:
+          type: string
+        automationID:
+          $ref: "#/components/schemas/ID"
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        trigger:
+          type: string
+          enum:
+            - schedule
+            - manual
+        scheduledAt:
+          type: integer
+          format: int64
+        dispatchStatus:
+          type: string
+          enum:
+            - claimed
+            - dispatched
+            - failed_to_dispatch
+            - skipped
+        outcome:
+          type: string
+          enum:
+            - running
+            - succeeded
+            - failed
+            - stopped
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        error:
+          type: string
+        attempts:
+          type: integer
+          format: int64
+        created:
+          type: integer
+          format: int64
+        updated:
+          type: integer
+          format: int64
+    AutomationRunList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AutomationRun"
+    RunAutomationResponse:
+      type: object
+      additionalProperties: true
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - queued
+            - duplicate
+        run:
+          $ref: "#/components/schemas/AutomationRun"
     ServerIdentity:
       type: object
       additionalProperties: true

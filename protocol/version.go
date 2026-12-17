@@ -57,4 +57,5 @@ const (
 	CapabilityModels         = "models"
 	CapabilityMultiWorkspace = "multiWorkspace"
 	CapabilityRelay          = "relay"
+	CapabilityAutomations    = "automations"
 )

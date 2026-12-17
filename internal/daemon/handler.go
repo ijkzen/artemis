@@ -15,6 +15,7 @@ import (
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/auth"
+	"github.com/ijkzen/artemis/internal/automation"
 	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/contextsnapshot"
@@ -105,6 +106,9 @@ type Handler struct {
 	// cache so a repeated client message ID never reruns its hooks.
 	promptHookMu    sync.Mutex
 	promptHookCache map[string]promptHookOutcome
+	// automations owns scheduled tasks and their run history. Nil reports
+	// the automation endpoints as unavailable.
+	automations *automation.Service
 	// draining reports a shutdown in progress. A draining server still answers
 	// requests while it finishes its work, but it is no longer an instance a
 	// client may attach to: health fails and the discovery file is already

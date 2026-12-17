@@ -307,6 +307,1005 @@ func (s *AttachmentRefAdditional) init() AttachmentRefAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/Automation
+type Automation struct {
+	ID          ID     `json:"id"`
+	WorkspaceID ID     `json:"workspaceID"`
+	Title       string `json:"title"`
+	Prompt      string `json:"prompt"`
+	// Five-field cron expression in local time.
+	CronExpr     string                    `json:"cronExpr"`
+	ScheduleRule OptAutomationScheduleRule `json:"scheduleRule"`
+	// The durable `provider/model#variant` selection, empty for the workspace default.
+	Model     string   `json:"model"`
+	Recurring bool     `json:"recurring"`
+	MaxRuns   OptInt64 `json:"maxRuns"`
+	// Unix milliseconds after which the task stops.
+	EndAt            OptInt64                  `json:"endAt"`
+	Enabled          bool                      `json:"enabled"`
+	LifecycleStatus  AutomationLifecycleStatus `json:"lifecycleStatus"`
+	RunCount         int64                     `json:"runCount"`
+	NextRunAt        OptInt64                  `json:"nextRunAt"`
+	LastRunAt        OptInt64                  `json:"lastRunAt"`
+	DispatchStatus   AutomationDispatchStatus  `json:"dispatchStatus"`
+	DispatchAttempts int64                     `json:"dispatchAttempts"`
+	RetryAt          OptInt64                  `json:"retryAt"`
+	LastError        OptString                 `json:"lastError"`
+	Created          int64                     `json:"created"`
+	Updated          int64                     `json:"updated"`
+	AdditionalProps  AutomationAdditional
+}
+
+// GetID returns the value of ID.
+func (s *Automation) GetID() ID {
+	return s.ID
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *Automation) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetTitle returns the value of Title.
+func (s *Automation) GetTitle() string {
+	return s.Title
+}
+
+// GetPrompt returns the value of Prompt.
+func (s *Automation) GetPrompt() string {
+	return s.Prompt
+}
+
+// GetCronExpr returns the value of CronExpr.
+func (s *Automation) GetCronExpr() string {
+	return s.CronExpr
+}
+
+// GetScheduleRule returns the value of ScheduleRule.
+func (s *Automation) GetScheduleRule() OptAutomationScheduleRule {
+	return s.ScheduleRule
+}
+
+// GetModel returns the value of Model.
+func (s *Automation) GetModel() string {
+	return s.Model
+}
+
+// GetRecurring returns the value of Recurring.
+func (s *Automation) GetRecurring() bool {
+	return s.Recurring
+}
+
+// GetMaxRuns returns the value of MaxRuns.
+func (s *Automation) GetMaxRuns() OptInt64 {
+	return s.MaxRuns
+}
+
+// GetEndAt returns the value of EndAt.
+func (s *Automation) GetEndAt() OptInt64 {
+	return s.EndAt
+}
+
+// GetEnabled returns the value of Enabled.
+func (s *Automation) GetEnabled() bool {
+	return s.Enabled
+}
+
+// GetLifecycleStatus returns the value of LifecycleStatus.
+func (s *Automation) GetLifecycleStatus() AutomationLifecycleStatus {
+	return s.LifecycleStatus
+}
+
+// GetRunCount returns the value of RunCount.
+func (s *Automation) GetRunCount() int64 {
+	return s.RunCount
+}
+
+// GetNextRunAt returns the value of NextRunAt.
+func (s *Automation) GetNextRunAt() OptInt64 {
+	return s.NextRunAt
+}
+
+// GetLastRunAt returns the value of LastRunAt.
+func (s *Automation) GetLastRunAt() OptInt64 {
+	return s.LastRunAt
+}
+
+// GetDispatchStatus returns the value of DispatchStatus.
+func (s *Automation) GetDispatchStatus() AutomationDispatchStatus {
+	return s.DispatchStatus
+}
+
+// GetDispatchAttempts returns the value of DispatchAttempts.
+func (s *Automation) GetDispatchAttempts() int64 {
+	return s.DispatchAttempts
+}
+
+// GetRetryAt returns the value of RetryAt.
+func (s *Automation) GetRetryAt() OptInt64 {
+	return s.RetryAt
+}
+
+// GetLastError returns the value of LastError.
+func (s *Automation) GetLastError() OptString {
+	return s.LastError
+}
+
+// GetCreated returns the value of Created.
+func (s *Automation) GetCreated() int64 {
+	return s.Created
+}
+
+// GetUpdated returns the value of Updated.
+func (s *Automation) GetUpdated() int64 {
+	return s.Updated
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Automation) GetAdditionalProps() AutomationAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *Automation) SetID(val ID) {
+	s.ID = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *Automation) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetTitle sets the value of Title.
+func (s *Automation) SetTitle(val string) {
+	s.Title = val
+}
+
+// SetPrompt sets the value of Prompt.
+func (s *Automation) SetPrompt(val string) {
+	s.Prompt = val
+}
+
+// SetCronExpr sets the value of CronExpr.
+func (s *Automation) SetCronExpr(val string) {
+	s.CronExpr = val
+}
+
+// SetScheduleRule sets the value of ScheduleRule.
+func (s *Automation) SetScheduleRule(val OptAutomationScheduleRule) {
+	s.ScheduleRule = val
+}
+
+// SetModel sets the value of Model.
+func (s *Automation) SetModel(val string) {
+	s.Model = val
+}
+
+// SetRecurring sets the value of Recurring.
+func (s *Automation) SetRecurring(val bool) {
+	s.Recurring = val
+}
+
+// SetMaxRuns sets the value of MaxRuns.
+func (s *Automation) SetMaxRuns(val OptInt64) {
+	s.MaxRuns = val
+}
+
+// SetEndAt sets the value of EndAt.
+func (s *Automation) SetEndAt(val OptInt64) {
+	s.EndAt = val
+}
+
+// SetEnabled sets the value of Enabled.
+func (s *Automation) SetEnabled(val bool) {
+	s.Enabled = val
+}
+
+// SetLifecycleStatus sets the value of LifecycleStatus.
+func (s *Automation) SetLifecycleStatus(val AutomationLifecycleStatus) {
+	s.LifecycleStatus = val
+}
+
+// SetRunCount sets the value of RunCount.
+func (s *Automation) SetRunCount(val int64) {
+	s.RunCount = val
+}
+
+// SetNextRunAt sets the value of NextRunAt.
+func (s *Automation) SetNextRunAt(val OptInt64) {
+	s.NextRunAt = val
+}
+
+// SetLastRunAt sets the value of LastRunAt.
+func (s *Automation) SetLastRunAt(val OptInt64) {
+	s.LastRunAt = val
+}
+
+// SetDispatchStatus sets the value of DispatchStatus.
+func (s *Automation) SetDispatchStatus(val AutomationDispatchStatus) {
+	s.DispatchStatus = val
+}
+
+// SetDispatchAttempts sets the value of DispatchAttempts.
+func (s *Automation) SetDispatchAttempts(val int64) {
+	s.DispatchAttempts = val
+}
+
+// SetRetryAt sets the value of RetryAt.
+func (s *Automation) SetRetryAt(val OptInt64) {
+	s.RetryAt = val
+}
+
+// SetLastError sets the value of LastError.
+func (s *Automation) SetLastError(val OptString) {
+	s.LastError = val
+}
+
+// SetCreated sets the value of Created.
+func (s *Automation) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetUpdated sets the value of Updated.
+func (s *Automation) SetUpdated(val int64) {
+	s.Updated = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Automation) SetAdditionalProps(val AutomationAdditional) {
+	s.AdditionalProps = val
+}
+
+type AutomationAdditional map[string]jx.Raw
+
+func (s *AutomationAdditional) init() AutomationAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type AutomationDispatchStatus string
+
+const (
+	AutomationDispatchStatusIdle             AutomationDispatchStatus = "idle"
+	AutomationDispatchStatusClaimed          AutomationDispatchStatus = "claimed"
+	AutomationDispatchStatusDispatched       AutomationDispatchStatus = "dispatched"
+	AutomationDispatchStatusFailedToDispatch AutomationDispatchStatus = "failed_to_dispatch"
+)
+
+// AllValues returns all AutomationDispatchStatus values.
+func (AutomationDispatchStatus) AllValues() []AutomationDispatchStatus {
+	return []AutomationDispatchStatus{
+		AutomationDispatchStatusIdle,
+		AutomationDispatchStatusClaimed,
+		AutomationDispatchStatusDispatched,
+		AutomationDispatchStatusFailedToDispatch,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AutomationDispatchStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case AutomationDispatchStatusIdle:
+		return []byte(s), nil
+	case AutomationDispatchStatusClaimed:
+		return []byte(s), nil
+	case AutomationDispatchStatusDispatched:
+		return []byte(s), nil
+	case AutomationDispatchStatusFailedToDispatch:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AutomationDispatchStatus) UnmarshalText(data []byte) error {
+	switch AutomationDispatchStatus(data) {
+	case AutomationDispatchStatusIdle:
+		*s = AutomationDispatchStatusIdle
+		return nil
+	case AutomationDispatchStatusClaimed:
+		*s = AutomationDispatchStatusClaimed
+		return nil
+	case AutomationDispatchStatusDispatched:
+		*s = AutomationDispatchStatusDispatched
+		return nil
+	case AutomationDispatchStatusFailedToDispatch:
+		*s = AutomationDispatchStatusFailedToDispatch
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type AutomationLifecycleStatus string
+
+const (
+	AutomationLifecycleStatusActive    AutomationLifecycleStatus = "active"
+	AutomationLifecycleStatusPaused    AutomationLifecycleStatus = "paused"
+	AutomationLifecycleStatusCompleted AutomationLifecycleStatus = "completed"
+	AutomationLifecycleStatusFailed    AutomationLifecycleStatus = "failed"
+)
+
+// AllValues returns all AutomationLifecycleStatus values.
+func (AutomationLifecycleStatus) AllValues() []AutomationLifecycleStatus {
+	return []AutomationLifecycleStatus{
+		AutomationLifecycleStatusActive,
+		AutomationLifecycleStatusPaused,
+		AutomationLifecycleStatusCompleted,
+		AutomationLifecycleStatusFailed,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AutomationLifecycleStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case AutomationLifecycleStatusActive:
+		return []byte(s), nil
+	case AutomationLifecycleStatusPaused:
+		return []byte(s), nil
+	case AutomationLifecycleStatusCompleted:
+		return []byte(s), nil
+	case AutomationLifecycleStatusFailed:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AutomationLifecycleStatus) UnmarshalText(data []byte) error {
+	switch AutomationLifecycleStatus(data) {
+	case AutomationLifecycleStatusActive:
+		*s = AutomationLifecycleStatusActive
+		return nil
+	case AutomationLifecycleStatusPaused:
+		*s = AutomationLifecycleStatusPaused
+		return nil
+	case AutomationLifecycleStatusCompleted:
+		*s = AutomationLifecycleStatusCompleted
+		return nil
+	case AutomationLifecycleStatusFailed:
+		*s = AutomationLifecycleStatusFailed
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/AutomationList
+type AutomationList struct {
+	Items           []Automation `json:"items"`
+	AdditionalProps AutomationListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *AutomationList) GetItems() []Automation {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *AutomationList) GetAdditionalProps() AutomationListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *AutomationList) SetItems(val []Automation) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *AutomationList) SetAdditionalProps(val AutomationListAdditional) {
+	s.AdditionalProps = val
+}
+
+type AutomationListAdditional map[string]jx.Raw
+
+func (s *AutomationListAdditional) init() AutomationListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/AutomationRun
+type AutomationRun struct {
+	RunID           string                      `json:"runID"`
+	AutomationID    ID                          `json:"automationID"`
+	WorkspaceID     ID                          `json:"workspaceID"`
+	Trigger         AutomationRunTrigger        `json:"trigger"`
+	ScheduledAt     OptInt64                    `json:"scheduledAt"`
+	DispatchStatus  AutomationRunDispatchStatus `json:"dispatchStatus"`
+	Outcome         OptAutomationRunOutcome     `json:"outcome"`
+	SessionID       OptID                       `json:"sessionID"`
+	Error           OptString                   `json:"error"`
+	Attempts        int64                       `json:"attempts"`
+	Created         int64                       `json:"created"`
+	Updated         int64                       `json:"updated"`
+	AdditionalProps AutomationRunAdditional
+}
+
+// GetRunID returns the value of RunID.
+func (s *AutomationRun) GetRunID() string {
+	return s.RunID
+}
+
+// GetAutomationID returns the value of AutomationID.
+func (s *AutomationRun) GetAutomationID() ID {
+	return s.AutomationID
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *AutomationRun) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetTrigger returns the value of Trigger.
+func (s *AutomationRun) GetTrigger() AutomationRunTrigger {
+	return s.Trigger
+}
+
+// GetScheduledAt returns the value of ScheduledAt.
+func (s *AutomationRun) GetScheduledAt() OptInt64 {
+	return s.ScheduledAt
+}
+
+// GetDispatchStatus returns the value of DispatchStatus.
+func (s *AutomationRun) GetDispatchStatus() AutomationRunDispatchStatus {
+	return s.DispatchStatus
+}
+
+// GetOutcome returns the value of Outcome.
+func (s *AutomationRun) GetOutcome() OptAutomationRunOutcome {
+	return s.Outcome
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *AutomationRun) GetSessionID() OptID {
+	return s.SessionID
+}
+
+// GetError returns the value of Error.
+func (s *AutomationRun) GetError() OptString {
+	return s.Error
+}
+
+// GetAttempts returns the value of Attempts.
+func (s *AutomationRun) GetAttempts() int64 {
+	return s.Attempts
+}
+
+// GetCreated returns the value of Created.
+func (s *AutomationRun) GetCreated() int64 {
+	return s.Created
+}
+
+// GetUpdated returns the value of Updated.
+func (s *AutomationRun) GetUpdated() int64 {
+	return s.Updated
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *AutomationRun) GetAdditionalProps() AutomationRunAdditional {
+	return s.AdditionalProps
+}
+
+// SetRunID sets the value of RunID.
+func (s *AutomationRun) SetRunID(val string) {
+	s.RunID = val
+}
+
+// SetAutomationID sets the value of AutomationID.
+func (s *AutomationRun) SetAutomationID(val ID) {
+	s.AutomationID = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *AutomationRun) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetTrigger sets the value of Trigger.
+func (s *AutomationRun) SetTrigger(val AutomationRunTrigger) {
+	s.Trigger = val
+}
+
+// SetScheduledAt sets the value of ScheduledAt.
+func (s *AutomationRun) SetScheduledAt(val OptInt64) {
+	s.ScheduledAt = val
+}
+
+// SetDispatchStatus sets the value of DispatchStatus.
+func (s *AutomationRun) SetDispatchStatus(val AutomationRunDispatchStatus) {
+	s.DispatchStatus = val
+}
+
+// SetOutcome sets the value of Outcome.
+func (s *AutomationRun) SetOutcome(val OptAutomationRunOutcome) {
+	s.Outcome = val
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *AutomationRun) SetSessionID(val OptID) {
+	s.SessionID = val
+}
+
+// SetError sets the value of Error.
+func (s *AutomationRun) SetError(val OptString) {
+	s.Error = val
+}
+
+// SetAttempts sets the value of Attempts.
+func (s *AutomationRun) SetAttempts(val int64) {
+	s.Attempts = val
+}
+
+// SetCreated sets the value of Created.
+func (s *AutomationRun) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetUpdated sets the value of Updated.
+func (s *AutomationRun) SetUpdated(val int64) {
+	s.Updated = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *AutomationRun) SetAdditionalProps(val AutomationRunAdditional) {
+	s.AdditionalProps = val
+}
+
+type AutomationRunAdditional map[string]jx.Raw
+
+func (s *AutomationRunAdditional) init() AutomationRunAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type AutomationRunDispatchStatus string
+
+const (
+	AutomationRunDispatchStatusClaimed          AutomationRunDispatchStatus = "claimed"
+	AutomationRunDispatchStatusDispatched       AutomationRunDispatchStatus = "dispatched"
+	AutomationRunDispatchStatusFailedToDispatch AutomationRunDispatchStatus = "failed_to_dispatch"
+	AutomationRunDispatchStatusSkipped          AutomationRunDispatchStatus = "skipped"
+)
+
+// AllValues returns all AutomationRunDispatchStatus values.
+func (AutomationRunDispatchStatus) AllValues() []AutomationRunDispatchStatus {
+	return []AutomationRunDispatchStatus{
+		AutomationRunDispatchStatusClaimed,
+		AutomationRunDispatchStatusDispatched,
+		AutomationRunDispatchStatusFailedToDispatch,
+		AutomationRunDispatchStatusSkipped,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AutomationRunDispatchStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case AutomationRunDispatchStatusClaimed:
+		return []byte(s), nil
+	case AutomationRunDispatchStatusDispatched:
+		return []byte(s), nil
+	case AutomationRunDispatchStatusFailedToDispatch:
+		return []byte(s), nil
+	case AutomationRunDispatchStatusSkipped:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AutomationRunDispatchStatus) UnmarshalText(data []byte) error {
+	switch AutomationRunDispatchStatus(data) {
+	case AutomationRunDispatchStatusClaimed:
+		*s = AutomationRunDispatchStatusClaimed
+		return nil
+	case AutomationRunDispatchStatusDispatched:
+		*s = AutomationRunDispatchStatusDispatched
+		return nil
+	case AutomationRunDispatchStatusFailedToDispatch:
+		*s = AutomationRunDispatchStatusFailedToDispatch
+		return nil
+	case AutomationRunDispatchStatusSkipped:
+		*s = AutomationRunDispatchStatusSkipped
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/AutomationRunList
+type AutomationRunList struct {
+	Items           []AutomationRun `json:"items"`
+	AdditionalProps AutomationRunListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *AutomationRunList) GetItems() []AutomationRun {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *AutomationRunList) GetAdditionalProps() AutomationRunListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *AutomationRunList) SetItems(val []AutomationRun) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *AutomationRunList) SetAdditionalProps(val AutomationRunListAdditional) {
+	s.AdditionalProps = val
+}
+
+type AutomationRunListAdditional map[string]jx.Raw
+
+func (s *AutomationRunListAdditional) init() AutomationRunListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type AutomationRunOutcome string
+
+const (
+	AutomationRunOutcomeRunning   AutomationRunOutcome = "running"
+	AutomationRunOutcomeSucceeded AutomationRunOutcome = "succeeded"
+	AutomationRunOutcomeFailed    AutomationRunOutcome = "failed"
+	AutomationRunOutcomeStopped   AutomationRunOutcome = "stopped"
+)
+
+// AllValues returns all AutomationRunOutcome values.
+func (AutomationRunOutcome) AllValues() []AutomationRunOutcome {
+	return []AutomationRunOutcome{
+		AutomationRunOutcomeRunning,
+		AutomationRunOutcomeSucceeded,
+		AutomationRunOutcomeFailed,
+		AutomationRunOutcomeStopped,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AutomationRunOutcome) MarshalText() ([]byte, error) {
+	switch s {
+	case AutomationRunOutcomeRunning:
+		return []byte(s), nil
+	case AutomationRunOutcomeSucceeded:
+		return []byte(s), nil
+	case AutomationRunOutcomeFailed:
+		return []byte(s), nil
+	case AutomationRunOutcomeStopped:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AutomationRunOutcome) UnmarshalText(data []byte) error {
+	switch AutomationRunOutcome(data) {
+	case AutomationRunOutcomeRunning:
+		*s = AutomationRunOutcomeRunning
+		return nil
+	case AutomationRunOutcomeSucceeded:
+		*s = AutomationRunOutcomeSucceeded
+		return nil
+	case AutomationRunOutcomeFailed:
+		*s = AutomationRunOutcomeFailed
+		return nil
+	case AutomationRunOutcomeStopped:
+		*s = AutomationRunOutcomeStopped
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type AutomationRunTrigger string
+
+const (
+	AutomationRunTriggerSchedule AutomationRunTrigger = "schedule"
+	AutomationRunTriggerManual   AutomationRunTrigger = "manual"
+)
+
+// AllValues returns all AutomationRunTrigger values.
+func (AutomationRunTrigger) AllValues() []AutomationRunTrigger {
+	return []AutomationRunTrigger{
+		AutomationRunTriggerSchedule,
+		AutomationRunTriggerManual,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AutomationRunTrigger) MarshalText() ([]byte, error) {
+	switch s {
+	case AutomationRunTriggerSchedule:
+		return []byte(s), nil
+	case AutomationRunTriggerManual:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AutomationRunTrigger) UnmarshalText(data []byte) error {
+	switch AutomationRunTrigger(data) {
+	case AutomationRunTriggerSchedule:
+		*s = AutomationRunTriggerSchedule
+		return nil
+	case AutomationRunTriggerManual:
+		*s = AutomationRunTriggerManual
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/AutomationScheduleRule
+type AutomationScheduleRule struct {
+	// The repetition unit.
+	Unit AutomationScheduleRuleUnit `json:"unit"`
+	// The number of units between runs.
+	Interval int `json:"interval"`
+	// Local hour of the run.
+	Hour int `json:"hour"`
+	// Local minute of the run.
+	Minute int `json:"minute"`
+	// Unix milliseconds the interval sequence is anchored to.
+	AnchorAt int64 `json:"anchorAt"`
+	// Weekdays (0 Sunday through 6 Saturday) for weekly rules.
+	Weekdays []int `json:"weekdays"`
+	// Days of the month for monthly date and yearly rules.
+	MonthDays []int `json:"monthDays"`
+	// Months (1-12) for yearly rules.
+	Months []int `json:"months"`
+	// Monthly repetition mode.
+	MonthlyMode     OptAutomationScheduleRuleMonthlyMode `json:"monthlyMode"`
+	AdditionalProps AutomationScheduleRuleAdditional
+}
+
+// GetUnit returns the value of Unit.
+func (s *AutomationScheduleRule) GetUnit() AutomationScheduleRuleUnit {
+	return s.Unit
+}
+
+// GetInterval returns the value of Interval.
+func (s *AutomationScheduleRule) GetInterval() int {
+	return s.Interval
+}
+
+// GetHour returns the value of Hour.
+func (s *AutomationScheduleRule) GetHour() int {
+	return s.Hour
+}
+
+// GetMinute returns the value of Minute.
+func (s *AutomationScheduleRule) GetMinute() int {
+	return s.Minute
+}
+
+// GetAnchorAt returns the value of AnchorAt.
+func (s *AutomationScheduleRule) GetAnchorAt() int64 {
+	return s.AnchorAt
+}
+
+// GetWeekdays returns the value of Weekdays.
+func (s *AutomationScheduleRule) GetWeekdays() []int {
+	return s.Weekdays
+}
+
+// GetMonthDays returns the value of MonthDays.
+func (s *AutomationScheduleRule) GetMonthDays() []int {
+	return s.MonthDays
+}
+
+// GetMonths returns the value of Months.
+func (s *AutomationScheduleRule) GetMonths() []int {
+	return s.Months
+}
+
+// GetMonthlyMode returns the value of MonthlyMode.
+func (s *AutomationScheduleRule) GetMonthlyMode() OptAutomationScheduleRuleMonthlyMode {
+	return s.MonthlyMode
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *AutomationScheduleRule) GetAdditionalProps() AutomationScheduleRuleAdditional {
+	return s.AdditionalProps
+}
+
+// SetUnit sets the value of Unit.
+func (s *AutomationScheduleRule) SetUnit(val AutomationScheduleRuleUnit) {
+	s.Unit = val
+}
+
+// SetInterval sets the value of Interval.
+func (s *AutomationScheduleRule) SetInterval(val int) {
+	s.Interval = val
+}
+
+// SetHour sets the value of Hour.
+func (s *AutomationScheduleRule) SetHour(val int) {
+	s.Hour = val
+}
+
+// SetMinute sets the value of Minute.
+func (s *AutomationScheduleRule) SetMinute(val int) {
+	s.Minute = val
+}
+
+// SetAnchorAt sets the value of AnchorAt.
+func (s *AutomationScheduleRule) SetAnchorAt(val int64) {
+	s.AnchorAt = val
+}
+
+// SetWeekdays sets the value of Weekdays.
+func (s *AutomationScheduleRule) SetWeekdays(val []int) {
+	s.Weekdays = val
+}
+
+// SetMonthDays sets the value of MonthDays.
+func (s *AutomationScheduleRule) SetMonthDays(val []int) {
+	s.MonthDays = val
+}
+
+// SetMonths sets the value of Months.
+func (s *AutomationScheduleRule) SetMonths(val []int) {
+	s.Months = val
+}
+
+// SetMonthlyMode sets the value of MonthlyMode.
+func (s *AutomationScheduleRule) SetMonthlyMode(val OptAutomationScheduleRuleMonthlyMode) {
+	s.MonthlyMode = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *AutomationScheduleRule) SetAdditionalProps(val AutomationScheduleRuleAdditional) {
+	s.AdditionalProps = val
+}
+
+type AutomationScheduleRuleAdditional map[string]jx.Raw
+
+func (s *AutomationScheduleRuleAdditional) init() AutomationScheduleRuleAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Monthly repetition mode.
+type AutomationScheduleRuleMonthlyMode string
+
+const (
+	AutomationScheduleRuleMonthlyModeDate    AutomationScheduleRuleMonthlyMode = "date"
+	AutomationScheduleRuleMonthlyModeWeekday AutomationScheduleRuleMonthlyMode = "weekday"
+)
+
+// AllValues returns all AutomationScheduleRuleMonthlyMode values.
+func (AutomationScheduleRuleMonthlyMode) AllValues() []AutomationScheduleRuleMonthlyMode {
+	return []AutomationScheduleRuleMonthlyMode{
+		AutomationScheduleRuleMonthlyModeDate,
+		AutomationScheduleRuleMonthlyModeWeekday,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AutomationScheduleRuleMonthlyMode) MarshalText() ([]byte, error) {
+	switch s {
+	case AutomationScheduleRuleMonthlyModeDate:
+		return []byte(s), nil
+	case AutomationScheduleRuleMonthlyModeWeekday:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AutomationScheduleRuleMonthlyMode) UnmarshalText(data []byte) error {
+	switch AutomationScheduleRuleMonthlyMode(data) {
+	case AutomationScheduleRuleMonthlyModeDate:
+		*s = AutomationScheduleRuleMonthlyModeDate
+		return nil
+	case AutomationScheduleRuleMonthlyModeWeekday:
+		*s = AutomationScheduleRuleMonthlyModeWeekday
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The repetition unit.
+type AutomationScheduleRuleUnit string
+
+const (
+	AutomationScheduleRuleUnitMinute  AutomationScheduleRuleUnit = "minute"
+	AutomationScheduleRuleUnitHourly  AutomationScheduleRuleUnit = "hourly"
+	AutomationScheduleRuleUnitDaily   AutomationScheduleRuleUnit = "daily"
+	AutomationScheduleRuleUnitWeekly  AutomationScheduleRuleUnit = "weekly"
+	AutomationScheduleRuleUnitMonthly AutomationScheduleRuleUnit = "monthly"
+	AutomationScheduleRuleUnitYearly  AutomationScheduleRuleUnit = "yearly"
+)
+
+// AllValues returns all AutomationScheduleRuleUnit values.
+func (AutomationScheduleRuleUnit) AllValues() []AutomationScheduleRuleUnit {
+	return []AutomationScheduleRuleUnit{
+		AutomationScheduleRuleUnitMinute,
+		AutomationScheduleRuleUnitHourly,
+		AutomationScheduleRuleUnitDaily,
+		AutomationScheduleRuleUnitWeekly,
+		AutomationScheduleRuleUnitMonthly,
+		AutomationScheduleRuleUnitYearly,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AutomationScheduleRuleUnit) MarshalText() ([]byte, error) {
+	switch s {
+	case AutomationScheduleRuleUnitMinute:
+		return []byte(s), nil
+	case AutomationScheduleRuleUnitHourly:
+		return []byte(s), nil
+	case AutomationScheduleRuleUnitDaily:
+		return []byte(s), nil
+	case AutomationScheduleRuleUnitWeekly:
+		return []byte(s), nil
+	case AutomationScheduleRuleUnitMonthly:
+		return []byte(s), nil
+	case AutomationScheduleRuleUnitYearly:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AutomationScheduleRuleUnit) UnmarshalText(data []byte) error {
+	switch AutomationScheduleRuleUnit(data) {
+	case AutomationScheduleRuleUnitMinute:
+		*s = AutomationScheduleRuleUnitMinute
+		return nil
+	case AutomationScheduleRuleUnitHourly:
+		*s = AutomationScheduleRuleUnitHourly
+		return nil
+	case AutomationScheduleRuleUnitDaily:
+		*s = AutomationScheduleRuleUnitDaily
+		return nil
+	case AutomationScheduleRuleUnitWeekly:
+		*s = AutomationScheduleRuleUnitWeekly
+		return nil
+	case AutomationScheduleRuleUnitMonthly:
+		*s = AutomationScheduleRuleUnitMonthly
+		return nil
+	case AutomationScheduleRuleUnitYearly:
+		*s = AutomationScheduleRuleUnitYearly
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // CancelJobAccepted is response for CancelJob operation.
 type CancelJobAccepted struct{}
 
@@ -1318,6 +2317,131 @@ func (s *CreateAttachmentReq) SetSessionID(val ID) {
 	s.SessionID = val
 }
 
+// Ref: #/components/schemas/CreateAutomationRequest
+type CreateAutomationRequest struct {
+	WorkspaceID     ID                        `json:"workspaceID"`
+	Title           string                    `json:"title"`
+	Prompt          string                    `json:"prompt"`
+	CronExpr        string                    `json:"cronExpr"`
+	Recurring       bool                      `json:"recurring"`
+	Model           OptString                 `json:"model"`
+	MaxRuns         OptInt64                  `json:"maxRuns"`
+	EndAt           OptInt64                  `json:"endAt"`
+	ScheduleRule    OptAutomationScheduleRule `json:"scheduleRule"`
+	AdditionalProps CreateAutomationRequestAdditional
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *CreateAutomationRequest) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetTitle returns the value of Title.
+func (s *CreateAutomationRequest) GetTitle() string {
+	return s.Title
+}
+
+// GetPrompt returns the value of Prompt.
+func (s *CreateAutomationRequest) GetPrompt() string {
+	return s.Prompt
+}
+
+// GetCronExpr returns the value of CronExpr.
+func (s *CreateAutomationRequest) GetCronExpr() string {
+	return s.CronExpr
+}
+
+// GetRecurring returns the value of Recurring.
+func (s *CreateAutomationRequest) GetRecurring() bool {
+	return s.Recurring
+}
+
+// GetModel returns the value of Model.
+func (s *CreateAutomationRequest) GetModel() OptString {
+	return s.Model
+}
+
+// GetMaxRuns returns the value of MaxRuns.
+func (s *CreateAutomationRequest) GetMaxRuns() OptInt64 {
+	return s.MaxRuns
+}
+
+// GetEndAt returns the value of EndAt.
+func (s *CreateAutomationRequest) GetEndAt() OptInt64 {
+	return s.EndAt
+}
+
+// GetScheduleRule returns the value of ScheduleRule.
+func (s *CreateAutomationRequest) GetScheduleRule() OptAutomationScheduleRule {
+	return s.ScheduleRule
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CreateAutomationRequest) GetAdditionalProps() CreateAutomationRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *CreateAutomationRequest) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetTitle sets the value of Title.
+func (s *CreateAutomationRequest) SetTitle(val string) {
+	s.Title = val
+}
+
+// SetPrompt sets the value of Prompt.
+func (s *CreateAutomationRequest) SetPrompt(val string) {
+	s.Prompt = val
+}
+
+// SetCronExpr sets the value of CronExpr.
+func (s *CreateAutomationRequest) SetCronExpr(val string) {
+	s.CronExpr = val
+}
+
+// SetRecurring sets the value of Recurring.
+func (s *CreateAutomationRequest) SetRecurring(val bool) {
+	s.Recurring = val
+}
+
+// SetModel sets the value of Model.
+func (s *CreateAutomationRequest) SetModel(val OptString) {
+	s.Model = val
+}
+
+// SetMaxRuns sets the value of MaxRuns.
+func (s *CreateAutomationRequest) SetMaxRuns(val OptInt64) {
+	s.MaxRuns = val
+}
+
+// SetEndAt sets the value of EndAt.
+func (s *CreateAutomationRequest) SetEndAt(val OptInt64) {
+	s.EndAt = val
+}
+
+// SetScheduleRule sets the value of ScheduleRule.
+func (s *CreateAutomationRequest) SetScheduleRule(val OptAutomationScheduleRule) {
+	s.ScheduleRule = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CreateAutomationRequest) SetAdditionalProps(val CreateAutomationRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type CreateAutomationRequestAdditional map[string]jx.Raw
+
+func (s *CreateAutomationRequestAdditional) init() CreateAutomationRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/CreatePTYRequest
 type CreatePTYRequest struct {
 	SessionID OptID     `json:"sessionID"`
@@ -1586,6 +2710,12 @@ func (s *CredentialWriteRequest) SetValue(val string) {
 
 // DeleteAttachmentNoContent is response for DeleteAttachment operation.
 type DeleteAttachmentNoContent struct{}
+
+// DeleteAutomationNoContent is response for DeleteAutomation operation.
+type DeleteAutomationNoContent struct{}
+
+// DeleteAutomationRunNoContent is response for DeleteAutomationRun operation.
+type DeleteAutomationRunNoContent struct{}
 
 // DeleteCredentialNoContent is response for DeleteCredential operation.
 type DeleteCredentialNoContent struct{}
@@ -6584,6 +7714,190 @@ func (o OptActiveMessage) Or(d ActiveMessage) ActiveMessage {
 	return d
 }
 
+// NewOptAutomationRun returns new OptAutomationRun with value set to v.
+func NewOptAutomationRun(v AutomationRun) OptAutomationRun {
+	return OptAutomationRun{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAutomationRun is optional AutomationRun.
+type OptAutomationRun struct {
+	Value AutomationRun
+	Set   bool
+}
+
+// IsSet returns true if OptAutomationRun was set.
+func (o OptAutomationRun) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAutomationRun) Reset() {
+	var v AutomationRun
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAutomationRun) SetTo(v AutomationRun) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAutomationRun) Get() (v AutomationRun, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAutomationRun) Or(d AutomationRun) AutomationRun {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptAutomationRunOutcome returns new OptAutomationRunOutcome with value set to v.
+func NewOptAutomationRunOutcome(v AutomationRunOutcome) OptAutomationRunOutcome {
+	return OptAutomationRunOutcome{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAutomationRunOutcome is optional AutomationRunOutcome.
+type OptAutomationRunOutcome struct {
+	Value AutomationRunOutcome
+	Set   bool
+}
+
+// IsSet returns true if OptAutomationRunOutcome was set.
+func (o OptAutomationRunOutcome) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAutomationRunOutcome) Reset() {
+	var v AutomationRunOutcome
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAutomationRunOutcome) SetTo(v AutomationRunOutcome) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAutomationRunOutcome) Get() (v AutomationRunOutcome, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAutomationRunOutcome) Or(d AutomationRunOutcome) AutomationRunOutcome {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptAutomationScheduleRule returns new OptAutomationScheduleRule with value set to v.
+func NewOptAutomationScheduleRule(v AutomationScheduleRule) OptAutomationScheduleRule {
+	return OptAutomationScheduleRule{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAutomationScheduleRule is optional AutomationScheduleRule.
+type OptAutomationScheduleRule struct {
+	Value AutomationScheduleRule
+	Set   bool
+}
+
+// IsSet returns true if OptAutomationScheduleRule was set.
+func (o OptAutomationScheduleRule) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAutomationScheduleRule) Reset() {
+	var v AutomationScheduleRule
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAutomationScheduleRule) SetTo(v AutomationScheduleRule) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAutomationScheduleRule) Get() (v AutomationScheduleRule, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAutomationScheduleRule) Or(d AutomationScheduleRule) AutomationScheduleRule {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptAutomationScheduleRuleMonthlyMode returns new OptAutomationScheduleRuleMonthlyMode with value set to v.
+func NewOptAutomationScheduleRuleMonthlyMode(v AutomationScheduleRuleMonthlyMode) OptAutomationScheduleRuleMonthlyMode {
+	return OptAutomationScheduleRuleMonthlyMode{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAutomationScheduleRuleMonthlyMode is optional AutomationScheduleRuleMonthlyMode.
+type OptAutomationScheduleRuleMonthlyMode struct {
+	Value AutomationScheduleRuleMonthlyMode
+	Set   bool
+}
+
+// IsSet returns true if OptAutomationScheduleRuleMonthlyMode was set.
+func (o OptAutomationScheduleRuleMonthlyMode) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAutomationScheduleRuleMonthlyMode) Reset() {
+	var v AutomationScheduleRuleMonthlyMode
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAutomationScheduleRuleMonthlyMode) SetTo(v AutomationScheduleRuleMonthlyMode) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAutomationScheduleRuleMonthlyMode) Get() (v AutomationScheduleRuleMonthlyMode, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAutomationScheduleRuleMonthlyMode) Or(d AutomationScheduleRuleMonthlyMode) AutomationScheduleRuleMonthlyMode {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptBool returns new OptBool with value set to v.
 func NewOptBool(v bool) OptBool {
 	return OptBool{
@@ -11374,6 +12688,95 @@ func (s *RevertRequestAdditional) init() RevertRequestAdditional {
 // RevokeDeviceNoContent is response for RevokeDevice operation.
 type RevokeDeviceNoContent struct{}
 
+// Ref: #/components/schemas/RunAutomationResponse
+type RunAutomationResponse struct {
+	Status          RunAutomationResponseStatus `json:"status"`
+	Run             OptAutomationRun            `json:"run"`
+	AdditionalProps RunAutomationResponseAdditional
+}
+
+// GetStatus returns the value of Status.
+func (s *RunAutomationResponse) GetStatus() RunAutomationResponseStatus {
+	return s.Status
+}
+
+// GetRun returns the value of Run.
+func (s *RunAutomationResponse) GetRun() OptAutomationRun {
+	return s.Run
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *RunAutomationResponse) GetAdditionalProps() RunAutomationResponseAdditional {
+	return s.AdditionalProps
+}
+
+// SetStatus sets the value of Status.
+func (s *RunAutomationResponse) SetStatus(val RunAutomationResponseStatus) {
+	s.Status = val
+}
+
+// SetRun sets the value of Run.
+func (s *RunAutomationResponse) SetRun(val OptAutomationRun) {
+	s.Run = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *RunAutomationResponse) SetAdditionalProps(val RunAutomationResponseAdditional) {
+	s.AdditionalProps = val
+}
+
+type RunAutomationResponseAdditional map[string]jx.Raw
+
+func (s *RunAutomationResponseAdditional) init() RunAutomationResponseAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type RunAutomationResponseStatus string
+
+const (
+	RunAutomationResponseStatusQueued    RunAutomationResponseStatus = "queued"
+	RunAutomationResponseStatusDuplicate RunAutomationResponseStatus = "duplicate"
+)
+
+// AllValues returns all RunAutomationResponseStatus values.
+func (RunAutomationResponseStatus) AllValues() []RunAutomationResponseStatus {
+	return []RunAutomationResponseStatus{
+		RunAutomationResponseStatusQueued,
+		RunAutomationResponseStatusDuplicate,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s RunAutomationResponseStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case RunAutomationResponseStatusQueued:
+		return []byte(s), nil
+	case RunAutomationResponseStatusDuplicate:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *RunAutomationResponseStatus) UnmarshalText(data []byte) error {
+	switch RunAutomationResponseStatus(data) {
+	case RunAutomationResponseStatusQueued:
+		*s = RunAutomationResponseStatusQueued
+		return nil
+	case RunAutomationResponseStatusDuplicate:
+		*s = RunAutomationResponseStatusDuplicate
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/SavedRule
 type SavedRule struct {
 	ID          ID              `json:"id"`
@@ -12577,6 +13980,43 @@ func (s *SessionSyncAdditional) init() SessionSyncAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/SetAutomationEnabledRequest
+type SetAutomationEnabledRequest struct {
+	Enabled         bool `json:"enabled"`
+	AdditionalProps SetAutomationEnabledRequestAdditional
+}
+
+// GetEnabled returns the value of Enabled.
+func (s *SetAutomationEnabledRequest) GetEnabled() bool {
+	return s.Enabled
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SetAutomationEnabledRequest) GetAdditionalProps() SetAutomationEnabledRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetEnabled sets the value of Enabled.
+func (s *SetAutomationEnabledRequest) SetEnabled(val bool) {
+	s.Enabled = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SetAutomationEnabledRequest) SetAdditionalProps(val SetAutomationEnabledRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type SetAutomationEnabledRequestAdditional map[string]jx.Raw
+
+func (s *SetAutomationEnabledRequestAdditional) init() SetAutomationEnabledRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/SkillList
 type SkillList struct {
 	Items           []SkillSummary `json:"items"`
@@ -13233,6 +14673,120 @@ func (s *ToolContent) SetMime(val OptString) {
 // SetName sets the value of Name.
 func (s *ToolContent) SetName(val OptString) {
 	s.Name = val
+}
+
+// Ref: #/components/schemas/UpdateAutomationRequest
+type UpdateAutomationRequest struct {
+	Title           string                    `json:"title"`
+	Prompt          string                    `json:"prompt"`
+	CronExpr        string                    `json:"cronExpr"`
+	Recurring       bool                      `json:"recurring"`
+	Model           OptString                 `json:"model"`
+	MaxRuns         OptInt64                  `json:"maxRuns"`
+	EndAt           OptInt64                  `json:"endAt"`
+	ScheduleRule    OptAutomationScheduleRule `json:"scheduleRule"`
+	AdditionalProps UpdateAutomationRequestAdditional
+}
+
+// GetTitle returns the value of Title.
+func (s *UpdateAutomationRequest) GetTitle() string {
+	return s.Title
+}
+
+// GetPrompt returns the value of Prompt.
+func (s *UpdateAutomationRequest) GetPrompt() string {
+	return s.Prompt
+}
+
+// GetCronExpr returns the value of CronExpr.
+func (s *UpdateAutomationRequest) GetCronExpr() string {
+	return s.CronExpr
+}
+
+// GetRecurring returns the value of Recurring.
+func (s *UpdateAutomationRequest) GetRecurring() bool {
+	return s.Recurring
+}
+
+// GetModel returns the value of Model.
+func (s *UpdateAutomationRequest) GetModel() OptString {
+	return s.Model
+}
+
+// GetMaxRuns returns the value of MaxRuns.
+func (s *UpdateAutomationRequest) GetMaxRuns() OptInt64 {
+	return s.MaxRuns
+}
+
+// GetEndAt returns the value of EndAt.
+func (s *UpdateAutomationRequest) GetEndAt() OptInt64 {
+	return s.EndAt
+}
+
+// GetScheduleRule returns the value of ScheduleRule.
+func (s *UpdateAutomationRequest) GetScheduleRule() OptAutomationScheduleRule {
+	return s.ScheduleRule
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *UpdateAutomationRequest) GetAdditionalProps() UpdateAutomationRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetTitle sets the value of Title.
+func (s *UpdateAutomationRequest) SetTitle(val string) {
+	s.Title = val
+}
+
+// SetPrompt sets the value of Prompt.
+func (s *UpdateAutomationRequest) SetPrompt(val string) {
+	s.Prompt = val
+}
+
+// SetCronExpr sets the value of CronExpr.
+func (s *UpdateAutomationRequest) SetCronExpr(val string) {
+	s.CronExpr = val
+}
+
+// SetRecurring sets the value of Recurring.
+func (s *UpdateAutomationRequest) SetRecurring(val bool) {
+	s.Recurring = val
+}
+
+// SetModel sets the value of Model.
+func (s *UpdateAutomationRequest) SetModel(val OptString) {
+	s.Model = val
+}
+
+// SetMaxRuns sets the value of MaxRuns.
+func (s *UpdateAutomationRequest) SetMaxRuns(val OptInt64) {
+	s.MaxRuns = val
+}
+
+// SetEndAt sets the value of EndAt.
+func (s *UpdateAutomationRequest) SetEndAt(val OptInt64) {
+	s.EndAt = val
+}
+
+// SetScheduleRule sets the value of ScheduleRule.
+func (s *UpdateAutomationRequest) SetScheduleRule(val OptAutomationScheduleRule) {
+	s.ScheduleRule = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *UpdateAutomationRequest) SetAdditionalProps(val UpdateAutomationRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type UpdateAutomationRequestAdditional map[string]jx.Raw
+
+func (s *UpdateAutomationRequestAdditional) init() UpdateAutomationRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
 }
 
 // Ref: #/components/schemas/UpdateSavedRuleRequest

@@ -282,6 +282,14 @@ type Invoker interface {
 	//
 	// POST /api/v1/attachments/listing
 	CreateAttachmentListing(ctx context.Context, request *CreateAttachmentListingRequest) (*Attachment, error)
+	// CreateAutomation invokes createAutomation operation.
+	//
+	// Creates a scheduled task in one workspace and computes its first run. Errors: `400 invalid_request`
+	// for an invalid title, prompt, schedule, or model; `404 workspace_not_found`;
+	// `409 automation_limit_reached` when the workspace already holds 20 tasks.
+	//
+	// POST /api/v1/automations
+	CreateAutomation(ctx context.Context, request *CreateAutomationRequest) (*Automation, error)
 	// CreateMCPServer invokes createMCPServer operation.
 	//
 	// Writes one global server declaration atomically and hot-reloads it. A project-declared entry of the
@@ -387,6 +395,19 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/attachments/{id}
 	DeleteAttachment(ctx context.Context, params DeleteAttachmentParams) error
+	// DeleteAutomation invokes deleteAutomation operation.
+	//
+	// Deletes the task and its run history. Sessions created by its runs remain. Errors:
+	// `404 automation_not_found`.
+	//
+	// DELETE /api/v1/automations/{id}
+	DeleteAutomation(ctx context.Context, params DeleteAutomationParams) error
+	// DeleteAutomationRun invokes deleteAutomationRun operation.
+	//
+	// Errors: `404 automation_not_found`, `404 run_not_found`.
+	//
+	// DELETE /api/v1/automations/{id}/runs/{runID}
+	DeleteAutomationRun(ctx context.Context, params DeleteAutomationRunParams) error
 	// DeleteCredential invokes deleteCredential operation.
 	//
 	// Errors: `404 credential_not_found`, `503 secret_store_unavailable`.
@@ -524,6 +545,12 @@ type Invoker interface {
 	//
 	// GET /api/v1/attachments/{id}
 	GetAttachment(ctx context.Context, params GetAttachmentParams) (GetAttachmentRes, error)
+	// GetAutomation invokes getAutomation operation.
+	//
+	// Errors: `404 automation_not_found`.
+	//
+	// GET /api/v1/automations/{id}
+	GetAutomation(ctx context.Context, params GetAutomationParams) (*Automation, error)
 	// GetConfig invokes getConfig operation.
 	//
 	// Returns the redacted resolved revision for the server or one workspace, its source summary, and its
@@ -655,6 +682,18 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/interrupt
 	InterruptSession(ctx context.Context, params InterruptSessionParams) error
+	// ListAutomationRuns invokes listAutomationRuns operation.
+	//
+	// Returns the task's runs, newest first. Errors: `404 automation_not_found`.
+	//
+	// GET /api/v1/automations/{id}/runs
+	ListAutomationRuns(ctx context.Context, params ListAutomationRunsParams) (*AutomationRunList, error)
+	// ListAutomations invokes listAutomations operation.
+	//
+	// Returns every scheduled task across all workspaces, newest first.
+	//
+	// GET /api/v1/automations
+	ListAutomations(ctx context.Context) (*AutomationList, error)
 	// ListDevices invokes listDevices operation.
 	//
 	// Returns every paired device, active and revoked, in creation order.
@@ -979,6 +1018,13 @@ type Invoker interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
 	ResizePTY(ctx context.Context, request *ResizePTYRequest, params ResizePTYParams) error
+	// RestartAutomation invokes restartAutomation operation.
+	//
+	// Reschedules a failed task and returns it to active. Errors: `404 automation_not_found`,
+	// `409 invalid_state` when the task is not failed.
+	//
+	// POST /api/v1/automations/{id}/restart
+	RestartAutomation(ctx context.Context, params RestartAutomationParams) (*Automation, error)
 	// ResumeInbox invokes resumeInbox operation.
 	//
 	// Clears the session's queue pause and appends `inbox.resumed`; the scheduler then delivers pending
@@ -996,6 +1042,14 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/devices/{id}
 	RevokeDevice(ctx context.Context, params RevokeDeviceParams) error
+	// RunAutomationNow invokes runAutomationNow operation.
+	//
+	// Dispatches an independent manual run without changing the task's schedule, run count, or lifecycle.
+	// The reply distinguishes a queued run from a duplicate request while a previous run is active.
+	// Errors: `404 automation_not_found`, `502 dispatch_failed`.
+	//
+	// POST /api/v1/automations/{id}/run
+	RunAutomationNow(ctx context.Context, params RunAutomationNowParams) (*RunAutomationResponse, error)
 	// RunProjectionMaintenance invokes runProjectionMaintenance operation.
 	//
 	// Local operator maintenance. A `check` replays each selected session's durable log into a shadow
@@ -1007,6 +1061,13 @@ type Invoker interface {
 	//
 	// POST /api/v1/maintenance/projections
 	RunProjectionMaintenance(ctx context.Context, request *ProjectionMaintenanceRequest) (*ProjectionMaintenanceReport, error)
+	// SetAutomationEnabled invokes setAutomationEnabled operation.
+	//
+	// Pauses an active task or resumes a paused one. Errors: `404 automation_not_found`,
+	// `409 invalid_state` for a terminal task.
+	//
+	// POST /api/v1/automations/{id}/enabled
+	SetAutomationEnabled(ctx context.Context, request *SetAutomationEnabledRequest, params SetAutomationEnabledParams) (*Automation, error)
 	// StageRevert invokes stageRevert operation.
 	//
 	// Captures the current files, computes the diff from the target step snapshot, records the plan, and
@@ -1019,6 +1080,13 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/revert/stage
 	StageRevert(ctx context.Context, request *RevertRequest, params StageRevertParams) (*Revert, error)
+	// UpdateAutomation invokes updateAutomation operation.
+	//
+	// Replaces the task definition. All form fields are provided on every save; schedule changes recompute
+	// the next run. Errors: `400 invalid_request`, `404 automation_not_found`.
+	//
+	// PATCH /api/v1/automations/{id}
+	UpdateAutomation(ctx context.Context, request *UpdateAutomationRequest, params UpdateAutomationParams) (*Automation, error)
 	// UpdateSavedRule invokes updateSavedRule operation.
 	//
 	// Replaces the rule's resource. The workspace, action, and allow effect are immutable. Errors:
@@ -2052,6 +2120,91 @@ func (c *Client) sendCreateAttachmentListing(ctx context.Context, request *Creat
 	return result, nil
 }
 
+// CreateAutomation invokes createAutomation operation.
+//
+// Creates a scheduled task in one workspace and computes its first run. Errors: `400 invalid_request`
+// for an invalid title, prompt, schedule, or model; `404 workspace_not_found`;
+// `409 automation_limit_reached` when the workspace already holds 20 tasks.
+//
+// POST /api/v1/automations
+func (c *Client) CreateAutomation(ctx context.Context, request *CreateAutomationRequest) (*Automation, error) {
+	res, err := c.sendCreateAutomation(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendCreateAutomation(ctx context.Context, request *CreateAutomationRequest) (res *Automation, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("createAutomation"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/automations"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CreateAutomationOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/automations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateAutomationRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCreateAutomationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // CreateMCPServer invokes createMCPServer operation.
 //
 // Writes one global server declaration atomically and hot-reloads it. A project-declared entry of the
@@ -2945,6 +3098,228 @@ func (c *Client) sendDeleteAttachment(ctx context.Context, params DeleteAttachme
 
 	stage = "DecodeResponse"
 	result, err := decodeDeleteAttachmentResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// DeleteAutomation invokes deleteAutomation operation.
+//
+// Deletes the task and its run history. Sessions created by its runs remain. Errors:
+// `404 automation_not_found`.
+//
+// DELETE /api/v1/automations/{id}
+func (c *Client) DeleteAutomation(ctx context.Context, params DeleteAutomationParams) error {
+	_, err := c.sendDeleteAutomation(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteAutomation(ctx context.Context, params DeleteAutomationParams) (res *DeleteAutomationNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deleteAutomation"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/automations/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeleteAutomationOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/api/v1/automations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeleteAutomationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// DeleteAutomationRun invokes deleteAutomationRun operation.
+//
+// Errors: `404 automation_not_found`, `404 run_not_found`.
+//
+// DELETE /api/v1/automations/{id}/runs/{runID}
+func (c *Client) DeleteAutomationRun(ctx context.Context, params DeleteAutomationRunParams) error {
+	_, err := c.sendDeleteAutomationRun(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteAutomationRun(ctx context.Context, params DeleteAutomationRunParams) (res *DeleteAutomationRunNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deleteAutomationRun"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/automations/{id}/runs/{runID}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeleteAutomationRunOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/automations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/runs/"
+	{
+		// Encode "runID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "runID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.RunID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeleteAutomationRunResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -4617,6 +4992,107 @@ func (c *Client) sendGetAttachment(ctx context.Context, params GetAttachmentPara
 
 	stage = "DecodeResponse"
 	result, err := decodeGetAttachmentResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetAutomation invokes getAutomation operation.
+//
+// Errors: `404 automation_not_found`.
+//
+// GET /api/v1/automations/{id}
+func (c *Client) GetAutomation(ctx context.Context, params GetAutomationParams) (*Automation, error) {
+	res, err := c.sendGetAutomation(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetAutomation(ctx context.Context, params GetAutomationParams) (res *Automation, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getAutomation"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/automations/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetAutomationOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/api/v1/automations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetAutomationResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -6460,6 +6936,188 @@ func (c *Client) sendInterruptSession(ctx context.Context, params InterruptSessi
 
 	stage = "DecodeResponse"
 	result, err := decodeInterruptSessionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListAutomationRuns invokes listAutomationRuns operation.
+//
+// Returns the task's runs, newest first. Errors: `404 automation_not_found`.
+//
+// GET /api/v1/automations/{id}/runs
+func (c *Client) ListAutomationRuns(ctx context.Context, params ListAutomationRunsParams) (*AutomationRunList, error) {
+	res, err := c.sendListAutomationRuns(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListAutomationRuns(ctx context.Context, params ListAutomationRunsParams) (res *AutomationRunList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listAutomationRuns"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/automations/{id}/runs"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListAutomationRunsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/automations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/runs"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListAutomationRunsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListAutomations invokes listAutomations operation.
+//
+// Returns every scheduled task across all workspaces, newest first.
+//
+// GET /api/v1/automations
+func (c *Client) ListAutomations(ctx context.Context) (*AutomationList, error) {
+	res, err := c.sendListAutomations(ctx)
+	return res, err
+}
+
+func (c *Client) sendListAutomations(ctx context.Context) (res *AutomationList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listAutomations"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/automations"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListAutomationsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/automations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListAutomationsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -10634,6 +11292,109 @@ func (c *Client) sendResizePTY(ctx context.Context, request *ResizePTYRequest, p
 	return result, nil
 }
 
+// RestartAutomation invokes restartAutomation operation.
+//
+// Reschedules a failed task and returns it to active. Errors: `404 automation_not_found`,
+// `409 invalid_state` when the task is not failed.
+//
+// POST /api/v1/automations/{id}/restart
+func (c *Client) RestartAutomation(ctx context.Context, params RestartAutomationParams) (*Automation, error) {
+	res, err := c.sendRestartAutomation(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendRestartAutomation(ctx context.Context, params RestartAutomationParams) (res *Automation, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("restartAutomation"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/automations/{id}/restart"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, RestartAutomationOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/automations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/restart"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeRestartAutomationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ResumeInbox invokes resumeInbox operation.
 //
 // Clears the session's queue pause and appends `inbox.resumed`; the scheduler then delivers pending
@@ -10842,6 +11603,110 @@ func (c *Client) sendRevokeDevice(ctx context.Context, params RevokeDeviceParams
 	return result, nil
 }
 
+// RunAutomationNow invokes runAutomationNow operation.
+//
+// Dispatches an independent manual run without changing the task's schedule, run count, or lifecycle.
+// The reply distinguishes a queued run from a duplicate request while a previous run is active.
+// Errors: `404 automation_not_found`, `502 dispatch_failed`.
+//
+// POST /api/v1/automations/{id}/run
+func (c *Client) RunAutomationNow(ctx context.Context, params RunAutomationNowParams) (*RunAutomationResponse, error) {
+	res, err := c.sendRunAutomationNow(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendRunAutomationNow(ctx context.Context, params RunAutomationNowParams) (res *RunAutomationResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("runAutomationNow"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/automations/{id}/run"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, RunAutomationNowOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/automations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/run"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeRunAutomationNowResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // RunProjectionMaintenance invokes runProjectionMaintenance operation.
 //
 // Local operator maintenance. A `check` replays each selected session's durable log into a shadow
@@ -10923,6 +11788,112 @@ func (c *Client) sendRunProjectionMaintenance(ctx context.Context, request *Proj
 
 	stage = "DecodeResponse"
 	result, err := decodeRunProjectionMaintenanceResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// SetAutomationEnabled invokes setAutomationEnabled operation.
+//
+// Pauses an active task or resumes a paused one. Errors: `404 automation_not_found`,
+// `409 invalid_state` for a terminal task.
+//
+// POST /api/v1/automations/{id}/enabled
+func (c *Client) SetAutomationEnabled(ctx context.Context, request *SetAutomationEnabledRequest, params SetAutomationEnabledParams) (*Automation, error) {
+	res, err := c.sendSetAutomationEnabled(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendSetAutomationEnabled(ctx context.Context, request *SetAutomationEnabledRequest, params SetAutomationEnabledParams) (res *Automation, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("setAutomationEnabled"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/automations/{id}/enabled"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, SetAutomationEnabledOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/automations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/enabled"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeSetAutomationEnabledRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeSetAutomationEnabledResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -11034,6 +12005,111 @@ func (c *Client) sendStageRevert(ctx context.Context, request *RevertRequest, pa
 
 	stage = "DecodeResponse"
 	result, err := decodeStageRevertResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// UpdateAutomation invokes updateAutomation operation.
+//
+// Replaces the task definition. All form fields are provided on every save; schedule changes recompute
+// the next run. Errors: `400 invalid_request`, `404 automation_not_found`.
+//
+// PATCH /api/v1/automations/{id}
+func (c *Client) UpdateAutomation(ctx context.Context, request *UpdateAutomationRequest, params UpdateAutomationParams) (*Automation, error) {
+	res, err := c.sendUpdateAutomation(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendUpdateAutomation(ctx context.Context, request *UpdateAutomationRequest, params UpdateAutomationParams) (res *Automation, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("updateAutomation"),
+		semconv.HTTPRequestMethodKey.String("PATCH"),
+		semconv.URLTemplateKey.String("/api/v1/automations/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, UpdateAutomationOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/api/v1/automations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdateAutomationRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeUpdateAutomationResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

@@ -44,6 +44,7 @@ func (d *Desktop) startDraft(workspace string) {
 	if !ok || workspace == "" || d.sessionCreating {
 		return
 	}
+	d.closeAutomationsView()
 	if d.draftWorkspace == workspace {
 		d.composer.focus()
 		return

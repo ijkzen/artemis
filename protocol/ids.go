@@ -13,22 +13,24 @@ import (
 // ID prefixes. A prefixed ID is a stable, non-secret identifier; the prefix
 // names the aggregate and the suffix is a UUIDv7.
 const (
-	PrefixWorkspace  = "ws_"
-	PrefixSession    = "ses_"
-	PrefixMessage    = "msg_"
-	PrefixEvent      = "evt_"
-	PrefixPermission = "per_"
-	PrefixToolCall   = "call_"
-	PrefixQuestion   = "qst_"
-	PrefixJob        = "job_"
-	PrefixPTY        = "pty_"
-	PrefixAttachment = "att_"
-	PrefixDevice     = "dev_"
-	PrefixRule       = "rule_"
-	PrefixTodo       = "todo_"
-	PrefixCompaction = "cmp_"
-	PrefixSnapshot   = "snp_"
-	PrefixWorktree   = "wt_"
+	PrefixWorkspace     = "ws_"
+	PrefixSession       = "ses_"
+	PrefixMessage       = "msg_"
+	PrefixEvent         = "evt_"
+	PrefixPermission    = "per_"
+	PrefixToolCall      = "call_"
+	PrefixQuestion      = "qst_"
+	PrefixJob           = "job_"
+	PrefixPTY           = "pty_"
+	PrefixAttachment    = "att_"
+	PrefixDevice        = "dev_"
+	PrefixRule          = "rule_"
+	PrefixTodo          = "todo_"
+	PrefixCompaction    = "cmp_"
+	PrefixSnapshot      = "snp_"
+	PrefixWorktree      = "wt_"
+	PrefixAutomation    = "aut_"
+	PrefixAutomationRun = "run_"
 )
 
 // idPrefixes is the single list of known prefixes; the validation pattern is
@@ -50,6 +52,8 @@ var idPrefixes = []string{
 	PrefixCompaction,
 	PrefixSnapshot,
 	PrefixWorktree,
+	PrefixAutomation,
+	PrefixAutomationRun,
 }
 
 // prefixedIDPattern mirrors api/openapi.yaml#/components/schemas/ID. Keep the

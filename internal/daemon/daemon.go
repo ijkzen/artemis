@@ -18,6 +18,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/auth"
+	"github.com/ijkzen/artemis/internal/automation"
 	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/contextsnapshot"
@@ -671,6 +672,8 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	}
 	agentOpts.Snapshots = snapshots
 	runtime = agent.New(store, agentOpts)
+	automationService := automation.New(store, automationDispatcher{store: store, runtime: runtime, logger: logger},
+		automation.Options{Logger: logger})
 
 	// Retention runs once before the listener serves and then on a bounded
 	// timer: stale staging files, expired tool output, unreferenced
@@ -703,6 +706,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		protocol.CapabilitySessionExport,
 		protocol.CapabilitySessionImport,
 		protocol.CapabilityPairing,
+		protocol.CapabilityAutomations,
 	}
 	if snapshots != nil {
 		capabilities = append(capabilities, protocol.CapabilitySnapshots, protocol.CapabilityRevert)
@@ -789,7 +793,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		WithCredentials(credentials), WithConfig(configManager),
 		WithProviders(providers), WithModels(catalogService), WithCommands(CommandOptions{Contexts: turnContexts}),
 		WithMCP(mcpManager), WithPairing(pairingService), WithEndpoint(endpoint), WithPublisher(publish),
-		WithRelayLink(relayLink), WithHooks(hooks))
+		WithRelayLink(relayLink), WithHooks(hooks), WithAutomations(automationService))
 	generated, err := protocol.NewServer(handlerInstance)
 	if err != nil {
 		cancel()
@@ -870,6 +874,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	// gap must never find a runtime that is not running. Listener setup has
 	// already succeeded, so a failed start here cannot leave an actor behind.
 	runtime.Start(rootCtx)
+	automationService.Start(rootCtx)
 	// The startup sweep already ran; the timer repeats it. A crashed write
 	// can leave a temp file behind in a workspace root; remove stale ones
 	// without delaying the listener.
