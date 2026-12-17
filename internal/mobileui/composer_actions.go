@@ -29,6 +29,12 @@ func (m *Mobile) composerActions() ComposerActions {
 		Agent:          m.liveAgent,
 		CanSend:        m.canSend,
 		OpenAttachment: m.openComposerAttachment,
+		Activity: clientui.ActivityActions{
+			OnCancelJob:      m.cancelActivityJob,
+			OnOpenJob:        m.openActivityJob,
+			OnCancelSubagent: m.cancelActivitySubagent,
+			OnOpenSubagent:   m.openActivitySubagent,
+		},
 		Queue: QueuePanel{
 			Items:      m.queueEntries,
 			Paused:     m.queuePaused,

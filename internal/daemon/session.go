@@ -352,6 +352,28 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 	for i, item := range current.Todos {
 		sync.Todos[i] = toTodo(item)
 	}
+	if h.jobs != nil {
+		for _, snapshot := range h.jobs.List(sessionID) {
+			sync.Jobs = append(sync.Jobs, toJobSummary(snapshot))
+		}
+	}
+	subagents, err := h.store.SubagentActivity(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	sync.Subagents = make([]protocol.SubagentActivity, 0, len(subagents))
+	for _, item := range subagents {
+		entry := protocol.SubagentActivity{
+			ChildSessionID: protocol.ID(item.ChildSessionID),
+			Title:          item.Title,
+			Status:         protocol.SubagentActivityStatus(item.Status),
+			StartedAt:      item.StartedMs,
+		}
+		if item.EndedMs > 0 {
+			entry.EndedAt = protocol.NewOptInt64(item.EndedMs)
+		}
+		sync.Subagents = append(sync.Subagents, entry)
+	}
 	for i := range current.Compactions {
 		sync.Compactions[i] = *toCompaction(&current.Compactions[i])
 	}

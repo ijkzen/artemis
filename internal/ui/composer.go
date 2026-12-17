@@ -155,6 +155,8 @@ type ComposerActions struct {
 	// Queue is the queue panel's data and effects. Items nil hides the
 	// panel.
 	Queue QueuePanel
+	// Activity wires the activity capsule's rows to the shell's effects.
+	Activity clientui.ActivityActions
 }
 
 // AttachedFile is one file the composer attaches: the name its chip shows,
@@ -274,6 +276,14 @@ type composer struct {
 	todoOpen       bool
 	todoReveal     bool
 	todoSuppressed bool
+
+	// activity is the open session's activity batch the capsule summarizes,
+	// activityOpen its popover's state, and the two pending maps hold rows
+	// whose stop request is in flight until the projection settles them.
+	activity                 clientcore.SessionActivity
+	activityOpen             bool
+	activityPendingJobs      map[string]bool
+	activityPendingSubagents map[string]bool
 }
 
 // builtinAgents is the shell's list of the server's built-in profiles
@@ -321,6 +331,10 @@ func (co *composer) Reset() {
 	co.todoOpen = false
 	co.todoReveal = false
 	co.todoSuppressed = false
+	co.activity = clientcore.SessionActivity{}
+	co.activityOpen = false
+	co.activityPendingJobs = nil
+	co.activityPendingSubagents = nil
 }
 
 // prompt is the draft's canonical text: each token's sigil back in place
@@ -645,8 +659,8 @@ func (co *composer) view(c *ui.Context, inset float32) {
 	if co.actions.Queue.Items != nil {
 		queueEntries = co.actions.Queue.Items()
 	}
-	if co.running || co.todoOpen {
-		// Esc closes the open todo popover first and stops the run
+	if co.running || co.todoOpen || co.activityOpen {
+		// Esc closes the open status popover first and stops the run
 		// wherever the focus is otherwise; overlays, dialogs, and the
 		// composer's own menu take the key first, so only a bare Esc
 		// reaches here.
@@ -659,9 +673,44 @@ func (co *composer) view(c *ui.Context, inset float32) {
 		outer.Padding(12, outer.Animate("composer-inset", inset, 150*time.Millisecond))
 	}
 	outer.Children(func() {
-		// The session's todo capsule rides above the card, the reference's
+		// The session's status capsules ride above the card, the reference's
 		// ComposerStatusRow before the queue and the input.
-		todoCapsule, todoShown := co.todoCapsuleRow(c)
+		var todoCapsule, activityCapsule ui.Element
+		todoShown := !co.todoSuppressed && len(co.todos) > 0
+		activityShown := !co.todoSuppressed && clientui.DeriveActivity(co.activity).HasVisibleActivity
+		if !todoShown {
+			co.todoOpen = false
+		}
+		if !activityShown {
+			co.activityOpen = false
+		}
+		if todoShown || activityShown {
+			clientui.ComposerStatusRow(c, func() {
+				if todoShown {
+					todoCapsule, _ = clientui.TodoCapsule(c, clientui.TodoCapsuleOptions{
+						Todos: co.todos, Open: co.todoOpen,
+						OnToggle: func() {
+							co.todoOpen = !co.todoOpen
+							if co.todoOpen {
+								co.activityOpen = false
+								co.todoReveal = true
+							}
+						},
+					})
+				}
+				if activityShown {
+					activityCapsule, _ = clientui.ActivityCapsule(c, clientui.ActivityCapsuleOptions{
+						Activity: co.activity, Open: co.activityOpen,
+						OnToggle: func() {
+							co.activityOpen = !co.activityOpen
+							if co.activityOpen {
+								co.todoOpen = false
+							}
+						},
+					})
+				}
+			})
+		}
 		// The draft's context chip needs a card of its own; a session's
 		// composer is the input surface alone, as the reference layout has
 		// it. The card stays off the session so the input is not framed
@@ -748,6 +797,9 @@ func (co *composer) view(c *ui.Context, inset float32) {
 		}
 		if todoShown && co.todoOpen {
 			co.todoPopoverOverlay(c, todoCapsule)
+		}
+		if activityShown && co.activityOpen {
+			co.activityPopoverOverlay(c, activityCapsule)
 		}
 		if co.focusPending {
 			co.input.Focus()

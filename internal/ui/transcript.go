@@ -60,7 +60,14 @@ type transcript struct {
 	// the reference's rail-driven 48 while the query map shows. The
 	// composer shares it, as the reference's --conversation-inset does.
 	inset float32
+	// keyPrefix distinguishes a side pane subagent transcript's stateful
+	// keys from the main transcript's in the same window.
+	keyPrefix string
 }
+
+// viewKey names one stateful transcript element, prefixed for a secondary
+// transcript such as a subagent side tab.
+func (tr *transcript) viewKey(name string) string { return tr.keyPrefix + name }
 
 // newTranscript returns a transcript pinned to the bottom.
 func newTranscript() *transcript {
@@ -237,7 +244,7 @@ func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, 
 		content.Children(func() {
 			ui.Column(c).Grow(1).FillHeight().Children(func() {
 				tr.list.Key = func(i int) any { return tr.entries[i].ID }
-				list := ui.List(c.Key("transcript-list"), &tr.list, len(tr.entries), func(i int) {
+				list := ui.List(c.Key(tr.viewKey("transcript-list")), &tr.list, len(tr.entries), func(i int) {
 					entry := tr.entries[i]
 					if entry.Turn != nil {
 						clientui.TranscriptTurnView(c, entry.Turn, opts)
@@ -269,7 +276,7 @@ func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, 
 						if c.Theme().Dark {
 							shadow = ui.RGBA(0, 0, 0, 0.45)
 						}
-						button := ui.ButtonBase(c.Key("jump-latest")).
+						button := ui.ButtonBase(c.Key(tr.viewKey("jump-latest"))).
 							Width(clientui.ControlHeight).Height(clientui.ControlHeight).
 							Radius(clientui.ControlHeight/2).Center().
 							BorderWidth(1).BorderColor(c.Theme().Border).

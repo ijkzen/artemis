@@ -235,29 +235,32 @@ func TestShellDeletingTheOpenSessionReturnsToItsDraft(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 }
 
-func TestShellSidebarFilterKeepsMatchingChildAncestry(t *testing.T) {
+func TestShellSidebarFilterHidesChildSessions(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setSummaries(`{"items":[` +
 		`{"id":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789001","workspaceID":"` + wireWorkspace + `","directory":"/repo","title":"Parent","status":"idle","depth":0,"created":5,"updated":9},` +
 		`{"id":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789002","workspaceID":"` + wireWorkspace + `","parentID":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789001","directory":"/repo","title":"Child needle","status":"idle","depth":1,"created":6,"updated":8},` +
 		`{"id":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789003","workspaceID":"` + wireWorkspace + `","directory":"/repo","title":"Unrelated","status":"idle","depth":0,"created":7,"updated":7}]}`)
 	refreshSidebar(t, h)
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("Child needle") }, "the child fixture to show")
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("Parent") }, "the parent fixture to show")
+	if h.tt.HasText("Child needle") {
+		t.Fatalf("a child session shows in the sidebar: %q", h.tt.Texts())
+	}
 	if err := h.tt.Click("Search sessions"); err != nil {
 		t.Fatalf("open the filter: %v", err)
 	}
 	h.tt.Type("needle")
 	h.tt.Frame()
-	if !h.tt.HasText("Child needle") || !h.tt.HasText("Parent") {
-		t.Errorf("the match or its parent disappeared: %q", h.tt.Texts())
+	if h.tt.HasText("Child needle") || h.tt.HasText("Parent") {
+		t.Errorf("a hidden child matched the filter: %q", h.tt.Texts())
 	}
-	if h.tt.HasText("Unrelated") {
-		t.Errorf("an unrelated session survived the filter: %q", h.tt.Texts())
-	}
-	h.d.filter = "no such session"
-	h.tt.Frame()
 	if !h.tt.HasText("No projects or sessions match") {
 		t.Errorf("the filter has no empty result state: %q", h.tt.Texts())
+	}
+	h.d.filter = "Unrelated"
+	h.tt.Frame()
+	if !h.tt.HasText("Unrelated") || h.tt.HasText("Parent") {
+		t.Errorf("the root session filter did not keep only the match: %q", h.tt.Texts())
 	}
 }
 

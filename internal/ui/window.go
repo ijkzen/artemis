@@ -63,6 +63,9 @@ func (d *Desktop) view(c *ui.Context) {
 	d.syncSessionView()
 	d.syncSheet()
 	d.syncPane()
+	if server, _, ok := d.activeServer(); ok {
+		d.pruneSubagentPaneTabs(server)
+	}
 	d.syncPanel()
 	d.syncTerminals()
 	d.mu.Lock()
@@ -164,6 +167,7 @@ func (d *Desktop) view(c *ui.Context) {
 	})
 	d.workspaceDialogView(c)
 	d.deleteDialogsView(c)
+	d.jobOutputDialogView(c)
 	d.attachmentViewerView(c)
 }
 
@@ -756,6 +760,11 @@ func (d *Desktop) sidebarSessions(summaries []clientcore.Session) []groupSession
 		parent := ""
 		if value, ok := summary.ParentID.Get(); ok {
 			parent = string(value)
+		}
+		if parent != "" {
+			// Subagent child sessions live in the right side pane as
+			// read-only tabs, never as rows in the left session tree.
+			continue
 		}
 		depth := 0
 		if value, ok := summary.Depth.Get(); ok {
@@ -1654,13 +1663,17 @@ func (d *Desktop) composerView(c *ui.Context) {
 			string(proj.Execution.Status) == "running"
 		d.composer.history = len(proj.Messages) > 0
 		d.composer.todos = proj.Todos
+		d.composer.activity = proj.Activity
+		d.composer.pruneActivityPending()
 	} else {
 		// Nothing open: the composer still renders, sends to nothing.
 		d.composer.running = false
 		d.composer.history = false
 		d.composer.todos = nil
+		d.composer.activity = clientcore.SessionActivity{}
+		d.composer.pruneActivityPending()
 	}
-	// The todo capsule hides under the failure banner, the reference's
+	// Both status capsules hide under the failure banner, the reference's
 	// !visibleError gate.
 	d.composer.todoSuppressed = d.failureBannerVisible()
 	d.syncComposerScope()

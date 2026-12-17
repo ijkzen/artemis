@@ -154,7 +154,11 @@ func (s *ServerCore) hookSync(ctx context.Context, sync *protocol.SessionSync) {
 		s.mu.Lock()
 		id := sync.Session.ID
 		state := s.sessionStateLocked(id)
+		previous, had := s.activity[id]
 		state.projection = projectionFromSync(sync, s.core.limits)
+		state.projection.Activity = mergeSyncedActivity(previous, had, sync.Jobs,
+			sync.Subagents, sync.Subagents != nil, s.summaries.items, id)
+		s.activity[id] = copyActivity(state.projection.Activity)
 		state.appliedSeq = sync.Watermark
 		delete(s.interrupting, id) // the snapshot is authoritative
 		s.reconcileApprovalIntentLocked(id)
@@ -227,8 +231,21 @@ func (s *ServerCore) applyDeliveredEvent(envelope protocol.EventEnvelope) {
 	s.mu.Lock()
 	if !s.isFocused(session) {
 		// Unfocused sessions keep summaries only; transient asks and
-		// terminal executions always feed attention.
+		// terminal executions always feed attention. Child-session execution
+		// events also advance the focused parent's activity capsule, and a
+		// session's retained batch keeps up while it is unfocused.
 		s.applySummaryLevelEventLocked(session, envelope)
+		s.applyChildActivityLocked(session, envelope)
+		if envelope.Type == protocol.EventJobUpdated {
+			if data, err := protocol.DecodeEventData(envelope.Type, protocol.EventVersion1, envelope.Data); err == nil {
+				if payload, ok := data.(*protocol.JobUpdatedData); ok {
+					if stored, ok := s.activity[session]; ok {
+						stored.upsertJob(activityJobFromEvent(payload), true)
+						s.activity[session] = stored
+					}
+				}
+			}
+		}
 		s.mu.Unlock()
 		s.core.changed()
 		return
@@ -257,6 +274,9 @@ func (s *ServerCore) applyDeliveredEvent(envelope protocol.EventEnvelope) {
 	if !deleted {
 		// The focused session's summary row keeps up with its events.
 		s.summaries.refresh(state.projection.Session, s.core.limits.SummariesPerServer)
+		s.activity[session] = copyActivity(state.projection.Activity)
+	} else {
+		delete(s.activity, session)
 	}
 	s.mu.Unlock()
 	s.core.changed()
@@ -320,6 +340,28 @@ func (s *ServerCore) applyWorkspaceEventLocked(envelope protocol.EventEnvelope) 
 				delete(s.sessions, id)
 			}
 		}
+		for id := range s.activity {
+			known := false
+			for _, state := range s.sessions {
+				if state.projection.Session.ID == id {
+					known = true
+					break
+				}
+			}
+			if !known {
+				// Only sessions in this workspace were dropped above; keep
+				// other workspaces' retained batches.
+				for _, summary := range s.summaries.items {
+					if summary.ID == id {
+						known = true
+						break
+					}
+				}
+			}
+			if !known {
+				delete(s.activity, id)
+			}
+		}
 	}
 }
 
@@ -361,6 +403,7 @@ func (s *ServerCore) applySummaryLevelEventLocked(session protocol.ID, envelope 
 	case protocol.EventSessionDeleted:
 		s.summaries.remove(session)
 		delete(s.sessions, session)
+		delete(s.activity, session)
 	case protocol.EventExecutionStarted:
 		setSummaryStatus(session, s, protocol.SessionStatusBusy, envelope)
 	case protocol.EventExecutionSucceeded, protocol.EventExecutionFailed, protocol.EventExecutionInterrupted:

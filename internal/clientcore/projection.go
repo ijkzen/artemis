@@ -26,6 +26,10 @@ type SessionProjection struct {
 	Questions   []protocol.Question
 	Permissions []protocol.PermissionRequest
 	Todos       []protocol.TodoItem
+	// Activity is the composer's activity batch: background jobs and direct
+	// subagent child sessions, running and ended. It is memory-only client
+	// projection state seeded from sync reads and reduced from events.
+	Activity    SessionActivity
 	Compactions []protocol.Compaction
 	// Compacting is the compaction currently running for this session, from
 	// the transient session.compacting event; nil when none is running.
@@ -181,6 +185,8 @@ func copyProjection(in *SessionProjection) SessionProjection {
 	out.Questions = append([]protocol.Question(nil), in.Questions...)
 	out.Permissions = append([]protocol.PermissionRequest(nil), in.Permissions...)
 	out.Todos = append([]protocol.TodoItem(nil), in.Todos...)
+	out.Activity.Jobs = append([]ActivityJob(nil), in.Activity.Jobs...)
+	out.Activity.Subagents = append([]ActivitySubagent(nil), in.Activity.Subagents...)
 	out.Compactions = append([]protocol.Compaction(nil), in.Compactions...)
 	if in.Execution != nil {
 		execution := *in.Execution

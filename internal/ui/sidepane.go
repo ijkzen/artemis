@@ -59,8 +59,8 @@ type reviewState struct {
 func (d *Desktop) syncPane() {
 	workspace := d.paneWorkspaceID()
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.paneWorkspace == workspace {
+		d.mu.Unlock()
 		return
 	}
 	if d.paneWorkspace != "" {
@@ -73,6 +73,9 @@ func (d *Desktop) syncPane() {
 	if d.paneActive >= len(d.paneTabs) {
 		d.paneActive = 0
 	}
+	d.mu.Unlock()
+	// The active subagent tab's child follows the workspace swap.
+	d.updateSessionFocus()
 }
 
 // paneWorkspaceID resolves the pane's workspace the Files tab's state
@@ -125,6 +128,7 @@ func (d *Desktop) togglePane() {
 		d.paneActive = 0
 	}
 	d.mu.Unlock()
+	d.updateSessionFocus()
 }
 
 // openPaneWith opens the pane on one tab kind, adding the tab when the
@@ -140,16 +144,22 @@ func (d *Desktop) openPaneWith(kind string) {
 		}
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.paneOpen = true
+	found := -1
 	for i, tab := range d.paneTabs {
 		if tab == kind {
-			d.paneActive = i
-			return
+			found = i
+			break
 		}
 	}
-	d.paneTabs = append(d.paneTabs, kind)
-	d.paneActive = len(d.paneTabs) - 1
+	if found >= 0 {
+		d.paneActive = found
+	} else {
+		d.paneTabs = append(d.paneTabs, kind)
+		d.paneActive = len(d.paneTabs) - 1
+	}
+	d.mu.Unlock()
+	d.updateSessionFocus()
 }
 
 // openPaneFiles opens the pane on the Files tab: the project sidebar's
@@ -167,11 +177,13 @@ func (d *Desktop) openPaneFiles(workspace string) {
 // activatePaneTab selects the tab at an index.
 func (d *Desktop) activatePaneTab(index int) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if index < 0 || index >= len(d.paneTabs) {
+		d.mu.Unlock()
 		return
 	}
 	d.paneActive = index
+	d.mu.Unlock()
+	d.updateSessionFocus()
 }
 
 // closePaneTab removes the tab at an index and keeps a sensible active:
@@ -180,11 +192,12 @@ func (d *Desktop) activatePaneTab(index int) {
 // preview's fetch state goes with its tab.
 func (d *Desktop) closePaneTab(index int) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if index < 0 || index >= len(d.paneTabs) {
+		d.mu.Unlock()
 		return
 	}
 	kind := d.paneTabs[index]
+	closedChild, closedSubagent := paneTabSubagentChild(kind)
 	if key, ok := paneTabAttachmentKey(kind); ok {
 		d.closeTextPane(key)
 	}
@@ -194,6 +207,8 @@ func (d *Desktop) closePaneTab(index int) {
 		if kind == paneTabLauncher {
 			// Even the launcher is gone: the pane closes.
 			d.paneOpen = false
+			d.mu.Unlock()
+			d.updateSessionFocus()
 			return
 		}
 		d.paneTabs = []string{paneTabLauncher}
@@ -205,6 +220,34 @@ func (d *Desktop) closePaneTab(index int) {
 			d.paneActive = len(d.paneTabs) - 1
 		}
 	}
+	d.mu.Unlock()
+	if closedSubagent && closedChild != "" && d.paneTranscripts != nil {
+		if _, stillOpen := d.subagentTabOpen(closedChild); !stillOpen {
+			delete(d.paneTranscripts, closedChild)
+		}
+	}
+	d.updateSessionFocus()
+}
+
+// subagentTabOpen reports whether another workspace's pane still carries a
+// subagent tab for childID.
+func (d *Desktop) subagentTabOpen(childID string) (string, bool) {
+	kind := paneSubagentTabKind(childID)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, tab := range d.paneTabs {
+		if tab == kind {
+			return childID, true
+		}
+	}
+	for _, tabs := range d.paneTabsByWS {
+		for _, tab := range tabs {
+			if tab == kind {
+				return childID, true
+			}
+		}
+	}
+	return childID, false
 }
 
 // paneTabAttachmentKey reports whether a pane tab kind is an attachment
@@ -313,6 +356,10 @@ func (d *Desktop) paneInner(c *ui.Context, width float32) {
 		d.filesPane(c, width)
 		return
 	}
+	if childID, ok := paneTabSubagentChild(kind); ok {
+		d.subagentSessionPane(c, childID, width)
+		return
+	}
 	body := ui.Column(c.Key("pane-body")).Grow(1).FillWidth().Padding(8, 12).Gap(8)
 	body.Children(func() {
 		if key, ok := paneTabAttachmentKey(kind); ok {
@@ -345,6 +392,15 @@ func (d *Desktop) paneTabViews(c *ui.Context) []clientui.PaneTab {
 				Key:   key,
 				Icon:  icons.FileText,
 				Title: title,
+			})
+			continue
+		}
+		if childID, ok := paneTabSubagentChild(kind); ok {
+			server, _, _ := d.activeServer()
+			tabs = append(tabs, clientui.PaneTab{
+				Key:   kind,
+				Icon:  icons.Bot,
+				Title: d.subagentPaneTitle(c, server, childID),
 			})
 			continue
 		}

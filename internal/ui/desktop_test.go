@@ -1089,15 +1089,15 @@ func TestShellSubscribeWithoutManagedChild(t *testing.T) {
 	h.tt.Frame()
 }
 
-// The sidebar renders a child session exactly once, nested under its
-// parent.
-func TestShellSidebarChildRendersOnce(t *testing.T) {
+// The sidebar hides child sessions: subagent sessions open in a read-only
+// right side pane tab instead of appearing as rows in the session tree.
+func TestShellSidebarHidesChildSessions(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setSummaries(fmt.Sprintf(
 		`{"items":[`+
-			`{"id":"%s","workspaceID":"%s","directory":"/repo","title":"Root session","status":"idle","depth":0,"created":5,"updated":9},`+
-			`{"id":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789abc","workspaceID":"%s","parentID":"%s","directory":"/repo","title":"Child session","status":"idle","depth":1,"created":6,"updated":8}]}`,
-		wireSession, wireWorkspace, wireWorkspace, wireSession))
+			`{"id":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789000","workspaceID":"%s","directory":"/repo","title":"Root session","status":"idle","depth":0,"created":5,"updated":9},`+
+			`{"id":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789abc","workspaceID":"%s","parentID":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789000","directory":"/repo","title":"Child session","status":"idle","depth":1,"created":6,"updated":8}]}`,
+		wireWorkspace, wireWorkspace))
 	server, _ := h.d.Core().Server("wire")
 	server.Connection().Suspend()
 	server.Connection().Resume()
@@ -1106,19 +1106,16 @@ func TestShellSidebarChildRendersOnce(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		h.tt.Frame()
-		texts := h.tt.Texts()
-		occurrences := 0
-		for _, text := range texts {
-			if text == "Child session" {
-				occurrences++
+		if h.tt.HasText("Root session") {
+			if h.tt.HasText("Child session") {
+				t.Fatalf("the child session appeared in the sidebar: %q", h.tt.Texts())
 			}
-		}
-		if occurrences == 1 {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the child session rendered %d times, want once: %q", occurrences, texts)
+			t.Fatalf("the root session never appeared: %q", h.tt.Texts())
 		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -1932,9 +1929,18 @@ func TestShellDraftResolvesTheConfiguredDefaults(t *testing.T) {
 	loadModelCatalog(t, h, modelPickerCatalog)
 	h.d.wireComposerSources()
 	deadline := time.Now().Add(5 * time.Second)
-	for h.d.configDefaultModel == "" || h.d.configDefaultAgent == "" {
+	for {
+		// The config fetch lands through onMain, which holds viewMu in a
+		// windowless tester; read under the same lock so the poll observes
+		// the write instead of racing it.
+		h.d.viewMu.Lock()
+		model, agent := h.d.configDefaultModel, h.d.configDefaultAgent
+		h.d.viewMu.Unlock()
+		if model != "" && agent != "" {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the config values never landed: %q %q", h.d.configDefaultModel, h.d.configDefaultAgent)
+			t.Fatalf("the config values never landed: %q %q", model, agent)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

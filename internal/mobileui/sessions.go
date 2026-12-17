@@ -99,6 +99,11 @@ func (m *Mobile) workspaceSessionRows(server *clientcore.ServerCore, workspace s
 		if string(summary.WorkspaceID) != workspace {
 			continue
 		}
+		if parent, ok := summary.ParentID.Get(); ok && parent != "" {
+			// Subagent child sessions are not rows in the session list; they
+			// open from the activity capsule, as on the desktop shell.
+			continue
+		}
 		depth := 0
 		if v, ok := summary.Depth.Get(); ok {
 			depth = int(v)

@@ -1225,13 +1225,15 @@ paths:
       summary: Read a session's state and watermark
       description: |
         The sync read: one consistent read of the session, its messages, its
-        pending inbox, its latest execution, its compaction records, its
-        staged revert, and the watermark its state is valid to, the sequence
-        of its last durable event. Attach to the session's log after the watermark to continue
+        pending inbox, its latest execution, its background jobs, its durable
+        subagent activity, its compaction records, its staged revert, and the
+        watermark its state is valid to, the sequence of its last durable
+        event. Attach to the session's log after the watermark to continue
         without a gap. While the model is streaming, `streaming` carries the
         assistant message text accumulated so far; it is memory-only and a
         reconnecting client uses it to replace its buffer instead of appending
-        the same tokens again. Errors: `404 session_not_found`.
+        the same tokens again. The jobs list is memory-only too, like the job
+        endpoints. Errors: `404 session_not_found`.
       parameters:
         - $ref: "#/components/parameters/SessionID"
       responses:
@@ -4166,6 +4168,23 @@ components:
           description: The session's ordered todo list. Cancelled items remain present.
           items:
             $ref: "#/components/schemas/TodoItem"
+        jobs:
+          type: array
+          description: |
+            The session's background jobs, oldest first, including completed
+            ones. Jobs are memory-only: a restart drops them, so an absent or
+            empty list is also the state after a server restart.
+          items:
+            $ref: "#/components/schemas/JobSummary"
+        subagents:
+          type: array
+          description: |
+            The session's direct child sessions in the current activity
+            batch: every running child and every child whose latest execution
+            ended after the session's newest real user prompt. Durable, so a
+            restarted client restores the activity capsule's subagent rows.
+          items:
+            $ref: "#/components/schemas/SubagentActivity"
         compactions:
           type: array
           description: |
@@ -4965,6 +4984,37 @@ components:
             The secret value. It is stored in the server's credential store
             and never echoed, logged, written to events or exports, or
             returned by a later read.
+    SubagentActivityStatus:
+      type: string
+      enum:
+        - running
+        - completed
+        - failed
+        - stopped
+    SubagentActivity:
+      type: object
+      additionalProperties: true
+      required:
+        - childSessionID
+        - title
+        - status
+        - startedAt
+      properties:
+        childSessionID:
+          $ref: "#/components/schemas/ID"
+        title:
+          type: string
+          description: The child session's display title.
+        status:
+          $ref: "#/components/schemas/SubagentActivityStatus"
+        startedAt:
+          type: integer
+          format: int64
+          description: Unix milliseconds when the child's current or last execution started.
+        endedAt:
+          type: integer
+          format: int64
+          description: Unix milliseconds; absent while the child is running.
     JobStatus:
       type: string
       description: |

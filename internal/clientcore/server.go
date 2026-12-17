@@ -25,10 +25,14 @@ type ServerCore struct {
 
 	// mu guards the store. Mutations happen only on the owner goroutine;
 	// reads come from any goroutine.
-	mu           sync.Mutex
-	focus        []protocol.ID
-	sessions     map[protocol.ID]*sessionState
-	summaries    summaryList
+	mu        sync.Mutex
+	focus     []protocol.ID
+	sessions  map[protocol.ID]*sessionState
+	summaries summaryList
+	// activity keeps each session's activity batch across focus changes and
+	// sync reads, so a dismissed or ended batch survives switching away and
+	// back. Entries drop with their session or workspace.
+	activity     map[protocol.ID]SessionActivity
 	workspaces   []protocol.Workspace
 	replyLocks   map[string]struct{}
 	interrupting map[protocol.ID]struct{}
@@ -58,6 +62,7 @@ func newServerCore(core *Core, id string) *ServerCore {
 		stopped: make(chan struct{}),
 
 		sessions:     map[protocol.ID]*sessionState{},
+		activity:     map[protocol.ID]SessionActivity{},
 		replyLocks:   map[string]struct{}{},
 		interrupting: map[protocol.ID]struct{}{},
 		promptFlight: map[protocol.ID]struct{}{},

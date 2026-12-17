@@ -56,6 +56,7 @@ func (m *Mobile) phoneView(c *ui.Context) {
 		})
 		m.tabBar(c)
 	})
+	m.jobOutputDialogView(c)
 	m.attachmentViewerView(c)
 }
 
@@ -76,6 +77,7 @@ func (m *Mobile) tabletView(c *ui.Context) {
 			m.rightPanel(c)
 		}
 	})
+	m.jobOutputDialogView(c)
 	m.attachmentViewerView(c)
 }
 
@@ -231,6 +233,10 @@ func (m *Mobile) workspaceGroups(c *ui.Context, server *clientcore.ServerCore) {
 		parent := ""
 		if v, ok := summary.ParentID.Get(); ok {
 			parent = string(v)
+		}
+		if parent != "" {
+			// Subagent child sessions stay out of the sidebar session rows.
+			continue
 		}
 		depth := 0
 		if v, ok := summary.Depth.Get(); ok {

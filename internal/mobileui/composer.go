@@ -89,6 +89,8 @@ type ComposerActions struct {
 	// Queue is the queue panel's data and effects. Items nil hides the
 	// panel.
 	Queue QueuePanel
+	// Activity wires the activity capsule's rows to the shell's effects.
+	Activity clientui.ActivityActions
 }
 
 // AttachedFile is one file the composer attaches: the name its chip shows,
@@ -167,6 +169,18 @@ type mobileComposer struct {
 	// slashWidth is the composer column's laid-out width, which the
 	// floating panel spans.
 	slashWidth float32
+
+	// todos and activity drive the shared status capsules above the input;
+	// the popovers share one open identity, and the pending maps hold rows
+	// whose stop request is in flight.
+	todos                    []clientcore.TodoItem
+	todoOpen                 bool
+	todoReveal               bool
+	todoSuppressed           bool
+	activity                 clientcore.SessionActivity
+	activityOpen             bool
+	activityPendingJobs      map[string]bool
+	activityPendingSubagents map[string]bool
 }
 
 // builtinAgents is the shell's list of the server's built-in profiles
@@ -204,6 +218,14 @@ func (co *mobileComposer) Reset() {
 	co.commaSeen = ""
 	co.slashDismissed = false
 	co.slashSeen = ""
+	co.todos = nil
+	co.todoOpen = false
+	co.todoReveal = false
+	co.todoSuppressed = false
+	co.activity = clientcore.SessionActivity{}
+	co.activityOpen = false
+	co.activityPendingJobs = nil
+	co.activityPendingSubagents = nil
 }
 
 // focus asks the next view build to focus the input.
@@ -450,9 +472,17 @@ func (m *Mobile) composerView(c *ui.Context) {
 	if _, proj, ok := m.activeSession(); ok {
 		m.composer.running = proj.Execution != nil &&
 			string(proj.Execution.Status) == "running"
+		m.composer.todos = proj.Todos
+		m.composer.activity = proj.Activity
 	} else {
 		m.composer.running = false
+		m.composer.todos = nil
+		m.composer.activity = clientcore.SessionActivity{}
 	}
+	m.composer.pruneActivityPending()
+	// Both status capsules hide under the failure banner, the reference's
+	// !visibleError gate.
+	m.composer.todoSuppressed = m.failureBannerVisible()
 	// The reference turns an ideographic comma typed into an empty draft
 	// into the slash trigger, so an IME's 、 opens the command menu.
 	if prompt := m.composer.prompt(); m.composer.commaSeen == "" && strings.HasPrefix(prompt, "、") {
@@ -511,7 +541,43 @@ func (co *mobileComposer) view(c *ui.Context) {
 		queueEntries = co.actions.Queue.Items()
 	}
 	column := ui.Column(c).Padding(8, 12).Gap(8).BorderWidth(1, 0, 0, 0).BorderColor(t.Border)
+	var todoCapsule, activityCapsule ui.Element
+	todoShown := !co.todoSuppressed && len(co.todos) > 0
+	activityShown := !co.todoSuppressed && clientui.DeriveActivity(co.activity).HasVisibleActivity
+	if !todoShown {
+		co.todoOpen = false
+	}
+	if !activityShown {
+		co.activityOpen = false
+	}
 	column.Children(func() {
+		if todoShown || activityShown {
+			clientui.ComposerStatusRow(c, func() {
+				if todoShown {
+					todoCapsule, _ = clientui.TodoCapsule(c, clientui.TodoCapsuleOptions{
+						Todos: co.todos, Open: co.todoOpen,
+						OnToggle: func() {
+							co.todoOpen = !co.todoOpen
+							if co.todoOpen {
+								co.activityOpen = false
+								co.todoReveal = true
+							}
+						},
+					})
+				}
+				if activityShown {
+					activityCapsule, _ = clientui.ActivityCapsule(c, clientui.ActivityCapsuleOptions{
+						Activity: co.activity, Open: co.activityOpen,
+						OnToggle: func() {
+							co.activityOpen = !co.activityOpen
+							if co.activityOpen {
+								co.todoOpen = false
+							}
+						},
+					})
+				}
+			})
+		}
 		if co.notice != "" {
 			ui.Text(c, msg(c, co.notice, nil)).TextColor(t.Danger).FontSize(12)
 			co.notice = ""
@@ -668,6 +734,12 @@ func (co *mobileComposer) view(c *ui.Context) {
 	if co.slashActive() {
 		co.slashWidth = column.Bounds().W
 		co.slashOverlay(c, column)
+	}
+	if todoShown && co.todoOpen {
+		co.todoPopoverOverlay(c, todoCapsule)
+	}
+	if activityShown && co.activityOpen {
+		co.activityPopoverOverlay(c, activityCapsule)
 	}
 	co.modelPickerSheet(c)
 }
@@ -869,4 +941,13 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(digits)
+}
+
+// todoPopoverOverlay floats the shared todo detail panel above the capsule.
+func (co *mobileComposer) todoPopoverOverlay(c *ui.Context, capsule ui.Element) {
+	clientui.TodoPopoverOverlay(c, capsule, clientui.TodoPopoverOptions{
+		Todos: co.todos, RevealActive: co.todoReveal,
+		OnDismiss: func() { co.todoOpen = false },
+	})
+	co.todoReveal = false
 }

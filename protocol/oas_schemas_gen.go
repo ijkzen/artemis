@@ -12422,6 +12422,13 @@ type SessionSync struct {
 	Questions []Question `json:"questions"`
 	// The session's ordered todo list. Cancelled items remain present.
 	Todos []TodoItem `json:"todos"`
+	// The session's background jobs, oldest first, including completed ones. Jobs are memory-only: a
+	// restart drops them, so an absent or empty list is also the state after a server restart.
+	Jobs []JobSummary `json:"jobs"`
+	// The session's direct child sessions in the current activity batch: every running child and every
+	// child whose latest execution ended after the session's newest real user prompt. Durable, so a
+	// restarted client restores the activity capsule's subagent rows.
+	Subagents []SubagentActivity `json:"subagents"`
 	// Compaction records, oldest first. Each later model request starts from the newest record's summary
 	// plus the messages from its `firstKeptMessageID` onward.
 	Compactions     []Compaction `json:"compactions"`
@@ -12467,6 +12474,16 @@ func (s *SessionSync) GetQuestions() []Question {
 // GetTodos returns the value of Todos.
 func (s *SessionSync) GetTodos() []TodoItem {
 	return s.Todos
+}
+
+// GetJobs returns the value of Jobs.
+func (s *SessionSync) GetJobs() []JobSummary {
+	return s.Jobs
+}
+
+// GetSubagents returns the value of Subagents.
+func (s *SessionSync) GetSubagents() []SubagentActivity {
+	return s.Subagents
 }
 
 // GetCompactions returns the value of Compactions.
@@ -12522,6 +12539,16 @@ func (s *SessionSync) SetQuestions(val []Question) {
 // SetTodos sets the value of Todos.
 func (s *SessionSync) SetTodos(val []TodoItem) {
 	s.Todos = val
+}
+
+// SetJobs sets the value of Jobs.
+func (s *SessionSync) SetJobs(val []JobSummary) {
+	s.Jobs = val
+}
+
+// SetSubagents sets the value of Subagents.
+func (s *SessionSync) SetSubagents(val []SubagentActivity) {
+	s.Subagents = val
 }
 
 // SetCompactions sets the value of Compactions.
@@ -12647,6 +12674,146 @@ func (s *SkillSummaryAdditional) init() SkillSummaryAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/SubagentActivity
+type SubagentActivity struct {
+	ChildSessionID ID `json:"childSessionID"`
+	// The child session's display title.
+	Title  string                 `json:"title"`
+	Status SubagentActivityStatus `json:"status"`
+	// Unix milliseconds when the child's current or last execution started.
+	StartedAt int64 `json:"startedAt"`
+	// Unix milliseconds; absent while the child is running.
+	EndedAt         OptInt64 `json:"endedAt"`
+	AdditionalProps SubagentActivityAdditional
+}
+
+// GetChildSessionID returns the value of ChildSessionID.
+func (s *SubagentActivity) GetChildSessionID() ID {
+	return s.ChildSessionID
+}
+
+// GetTitle returns the value of Title.
+func (s *SubagentActivity) GetTitle() string {
+	return s.Title
+}
+
+// GetStatus returns the value of Status.
+func (s *SubagentActivity) GetStatus() SubagentActivityStatus {
+	return s.Status
+}
+
+// GetStartedAt returns the value of StartedAt.
+func (s *SubagentActivity) GetStartedAt() int64 {
+	return s.StartedAt
+}
+
+// GetEndedAt returns the value of EndedAt.
+func (s *SubagentActivity) GetEndedAt() OptInt64 {
+	return s.EndedAt
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SubagentActivity) GetAdditionalProps() SubagentActivityAdditional {
+	return s.AdditionalProps
+}
+
+// SetChildSessionID sets the value of ChildSessionID.
+func (s *SubagentActivity) SetChildSessionID(val ID) {
+	s.ChildSessionID = val
+}
+
+// SetTitle sets the value of Title.
+func (s *SubagentActivity) SetTitle(val string) {
+	s.Title = val
+}
+
+// SetStatus sets the value of Status.
+func (s *SubagentActivity) SetStatus(val SubagentActivityStatus) {
+	s.Status = val
+}
+
+// SetStartedAt sets the value of StartedAt.
+func (s *SubagentActivity) SetStartedAt(val int64) {
+	s.StartedAt = val
+}
+
+// SetEndedAt sets the value of EndedAt.
+func (s *SubagentActivity) SetEndedAt(val OptInt64) {
+	s.EndedAt = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SubagentActivity) SetAdditionalProps(val SubagentActivityAdditional) {
+	s.AdditionalProps = val
+}
+
+type SubagentActivityAdditional map[string]jx.Raw
+
+func (s *SubagentActivityAdditional) init() SubagentActivityAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/SubagentActivityStatus
+type SubagentActivityStatus string
+
+const (
+	SubagentActivityStatusRunning   SubagentActivityStatus = "running"
+	SubagentActivityStatusCompleted SubagentActivityStatus = "completed"
+	SubagentActivityStatusFailed    SubagentActivityStatus = "failed"
+	SubagentActivityStatusStopped   SubagentActivityStatus = "stopped"
+)
+
+// AllValues returns all SubagentActivityStatus values.
+func (SubagentActivityStatus) AllValues() []SubagentActivityStatus {
+	return []SubagentActivityStatus{
+		SubagentActivityStatusRunning,
+		SubagentActivityStatusCompleted,
+		SubagentActivityStatusFailed,
+		SubagentActivityStatusStopped,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SubagentActivityStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case SubagentActivityStatusRunning:
+		return []byte(s), nil
+	case SubagentActivityStatusCompleted:
+		return []byte(s), nil
+	case SubagentActivityStatusFailed:
+		return []byte(s), nil
+	case SubagentActivityStatusStopped:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SubagentActivityStatus) UnmarshalText(data []byte) error {
+	switch SubagentActivityStatus(data) {
+	case SubagentActivityStatusRunning:
+		*s = SubagentActivityStatusRunning
+		return nil
+	case SubagentActivityStatusCompleted:
+		*s = SubagentActivityStatusCompleted
+		return nil
+	case SubagentActivityStatusFailed:
+		*s = SubagentActivityStatusFailed
+		return nil
+	case SubagentActivityStatusStopped:
+		*s = SubagentActivityStatusStopped
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/TodoItem

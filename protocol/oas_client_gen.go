@@ -604,11 +604,12 @@ type Invoker interface {
 	// GetSessionSync invokes getSessionSync operation.
 	//
 	// The sync read: one consistent read of the session, its messages, its pending inbox, its latest
-	// execution, its compaction records, its staged revert, and the watermark its state is valid to, the
-	// sequence of its last durable event. Attach to the session's log after the watermark to continue
-	// without a gap. While the model is streaming, `streaming` carries the assistant message text
-	// accumulated so far; it is memory-only and a reconnecting client uses it to replace its buffer
-	// instead of appending the same tokens again. Errors: `404 session_not_found`.
+	// execution, its background jobs, its durable subagent activity, its compaction records, its staged
+	// revert, and the watermark its state is valid to, the sequence of its last durable event. Attach to
+	// the session's log after the watermark to continue without a gap. While the model is streaming,
+	// `streaming` carries the assistant message text accumulated so far; it is memory-only and a
+	// reconnecting client uses it to replace its buffer instead of appending the same tokens again. The
+	// jobs list is memory-only too, like the job endpoints. Errors: `404 session_not_found`.
 	//
 	// GET /api/v1/sessions/{id}/sync
 	GetSessionSync(ctx context.Context, params GetSessionSyncParams) (*SessionSync, error)
@@ -5807,11 +5808,12 @@ func (c *Client) sendGetSessionLog(ctx context.Context, params GetSessionLogPara
 // GetSessionSync invokes getSessionSync operation.
 //
 // The sync read: one consistent read of the session, its messages, its pending inbox, its latest
-// execution, its compaction records, its staged revert, and the watermark its state is valid to, the
-// sequence of its last durable event. Attach to the session's log after the watermark to continue
-// without a gap. While the model is streaming, `streaming` carries the assistant message text
-// accumulated so far; it is memory-only and a reconnecting client uses it to replace its buffer
-// instead of appending the same tokens again. Errors: `404 session_not_found`.
+// execution, its background jobs, its durable subagent activity, its compaction records, its staged
+// revert, and the watermark its state is valid to, the sequence of its last durable event. Attach to
+// the session's log after the watermark to continue without a gap. While the model is streaming,
+// `streaming` carries the assistant message text accumulated so far; it is memory-only and a
+// reconnecting client uses it to replace its buffer instead of appending the same tokens again. The
+// jobs list is memory-only too, like the job endpoints. Errors: `404 session_not_found`.
 //
 // GET /api/v1/sessions/{id}/sync
 func (c *Client) GetSessionSync(ctx context.Context, params GetSessionSyncParams) (*SessionSync, error) {

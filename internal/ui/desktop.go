@@ -253,6 +253,15 @@ type Desktop struct {
 	failureCopied    bool
 	failureCopySeq   uint64
 
+	// The job-output dialog opened from an activity row: its state is
+	// UI-thread only like the failure banner's.
+	jobOutput desktopJobOutput
+
+	// Subagent side pane tabs: paneSubagentTitles lives under mu with the
+	// pane tab sets; paneTranscripts is UI-thread only like the terminal tabs.
+	paneSubagentTitles map[string]string
+	paneTranscripts    map[string]*paneSubagentState
+
 	// The sidebar's row state, UI-thread only: collapsed projects, stable
 	// per-row menu state, inline editors, delete confirmation dialogs and
 	// action feedback.
@@ -1102,6 +1111,12 @@ func (d *Desktop) composerActions() ComposerActions {
 		Projects:        d.composerProjects,
 		SelectProject:   d.startDraft,
 		AddProject:      d.quickAddWorkspace,
+		Activity: clientui.ActivityActions{
+			OnCancelJob:      d.cancelActivityJob,
+			OnOpenJob:        d.openActivityJob,
+			OnCancelSubagent: d.cancelActivitySubagent,
+			OnOpenSubagent:   d.openActivitySubagent,
+		},
 		Queue: QueuePanel{
 			Items:      d.queueEntries,
 			Paused:     d.queuePaused,
@@ -1802,15 +1817,16 @@ func (d *Desktop) createDefaultSession() {
 // workspace, so the scope swap carries it; the per-session UI state stays
 // memory-only.
 func (d *Desktop) selectSession(sessionID string) {
-	server, _, ok := d.activeServer()
-	if !ok {
+	if _, _, ok := d.activeServer(); !ok {
 		return
 	}
 	d.leaveDraft()
 	d.mu.Lock()
 	d.activeSessionID = sessionID
 	d.mu.Unlock()
-	_ = server.SetFocus(clientcore.IDs(clientcore.ParseID(sessionID)))
+	d.updateSessionFocus()
+	d.jobOutput.open = false
+	d.jobOutput = desktopJobOutput{}
 	d.syncComposerScope()
 	d.transcript = newTranscript()
 	d.clearSheet()

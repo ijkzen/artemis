@@ -162,11 +162,18 @@ func ModelPickerBody(c *ui.Context, state *ModelPickerState, options ModelPicker
 	// The shell's selection wins over a pending slider stop: a level applied
 	// by another surface, or a refused patch, moves the thumb back. The view
 	// follows the selection again too, as the reference's browse state does.
-	if current != state.stopRef {
-		state.stopRef = current
-		model, _ := modelFor(models, base)
-		state.stop = float64(modelLevelIndex(model, current))
-		state.provider = ""
+	// Wait for the catalog before recording the selection as synced: an
+	// empty catalog cannot place the variant, and a stop left at the default
+	// would re-apply the bare model the moment the catalog arrives.
+	if model, ok := modelFor(models, base); ok {
+		if current != state.stopRef {
+			state.stopRef = current
+			state.stop = float64(modelLevelIndex(model, current))
+			state.provider = ""
+		}
+	} else if current != state.stopRef {
+		state.stopRef = ""
+		state.stop = 0
 	}
 	groups := groupCatalogModels(models, options.ProviderTitle)
 	providers := make([]ProviderGroup, 0, len(groups))

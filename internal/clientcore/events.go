@@ -180,6 +180,11 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		sp.upsertInbox(item)
 		stashInboxPreview(sp, protocol.ID(payload.ItemID), protocol.ID(payload.MessageID))
 		delete(sp.PendingInbox, protocol.ID(payload.ItemID))
+		// A real user prompt closes the previous activity batch's detail
+		// list; completion notes from jobs and subagents are system input.
+		if payload.SourceType != "job" && payload.SourceType != inboxSourceSubagent {
+			sp.Activity.SummaryDismissedAt = envelope.Created
+		}
 		if payload.SourceType == inboxSourceSubagent {
 			s.core.fireAttention(s, session, AttentionSubagentReturned, "")
 		}
@@ -244,6 +249,8 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		if item := findInbox(sp.Inbox, protocol.ID(payload.ItemID)); item != nil {
 			item.EditLock = protocol.OptInboxItemEditLock{}
 		}
+	case *protocol.JobUpdatedData:
+		sp.applyActivityEvent(payload, envelope.Created)
 	case *protocol.ExecutionStartedData:
 		// The started event's ID names the execution.
 		sp.Execution = &protocol.ExecutionState{

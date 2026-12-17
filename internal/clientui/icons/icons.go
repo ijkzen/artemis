@@ -1,8 +1,8 @@
 // Package icons is the shared client's vendored Lucide icon set, rendered
 // with ui.Icon. Each file is Lucide v0.525.0, ISC licensed, except
-// panel-right-collapsed.svg, which follows ZCode's own collapsed-pane glyph
-// on the same frame, and arrow-right.svg, circle.svg, folders.svg and
-// files.svg, whose path data comes from the reference's own lucide-react
+// panel-right-collapsed.svg and monitor-activity.svg, which follow ZCode's
+// own glyphs on the same frame, and arrow-right.svg, circle.svg, folders.svg
+// and files.svg, whose path data comes from the reference's own lucide-react
 // v1.17.0 (these primitives are unchanged between the versions); the
 // license notice at the top of every file travels with it.
 package icons
@@ -141,6 +141,10 @@ var (
 	ZoomOut = mustIcon("zoom-out.svg")
 	// TriangleAlert marks the text preview's partial-read banner.
 	TriangleAlert = mustIcon("triangle-alert.svg")
+	// CircleStop is the activity capsule's stop action.
+	CircleStop = mustIcon("circle-stop.svg")
+	// MonitorActivity is the activity capsule's fallback icon.
+	MonitorActivity = mustIcon("monitor-activity.svg")
 )
 
 // mustIcon parses one embedded Lucide file; a broken icon is a build bug.
@@ -252,6 +256,10 @@ func Get(name string) (*ui.SVG, bool) {
 		return ZoomOut, true
 	case "triangle-alert":
 		return TriangleAlert, true
+	case "circle-stop":
+		return CircleStop, true
+	case "monitor-activity":
+		return MonitorActivity, true
 	}
 	return nil, false
 }

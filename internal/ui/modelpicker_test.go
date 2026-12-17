@@ -2,6 +2,7 @@ package ui
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -368,5 +369,27 @@ func TestDesktopModelCatalogRefreshesAfterAProviderWrite(t *testing.T) {
 				h.fake.getHits("/api/v1/models"), models)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Opening the model picker before the catalog lands must not re-apply the
+// bare model: the effort slider cannot place the stored level against an
+// empty catalog, so recording the selection as synced with stop 0 would drop
+// the thinking level as soon as the catalog arrived.
+func TestDesktopModelPickerKeepsStoredLevelBeforeCatalogLoads(t *testing.T) {
+	sync := strings.Replace(wireSessionSync(), `"model":"openai/gpt-test"`,
+		`"model":"openai/gpt-test#high"`, 1)
+	h := newDesktopHarnessWith(t, sync)
+	clickLabelled(t, h.tt, "Model: ")
+	h.tt.Frame()
+	overlaySettle(h.tt)
+	loadModelCatalog(t, h, modelPickerCatalog)
+	h.tt.Frame()
+	overlaySettle(h.tt)
+	if got := h.d.composer.model; got != "" {
+		t.Fatalf("the late catalog applied model %q, dropping the stored level", got)
+	}
+	if !hasLabelled(h.tt, "Model: GPT Test · High") {
+		t.Fatalf("chip lost the stored level: %q", h.tt.Texts())
 	}
 }

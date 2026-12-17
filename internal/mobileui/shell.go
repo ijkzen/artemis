@@ -174,6 +174,9 @@ type Mobile struct {
 	failureCopied    bool
 	failureCopySeq   uint64
 
+	// The job-output dialog opened from an activity row, UI-thread only.
+	jobDialog mobileJobOutput
+
 	// The details sheet's state, the action menu's open target, and the
 	// two-tap delete confirm, all under mu.
 	detailsOpen bool

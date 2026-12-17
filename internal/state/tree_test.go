@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
@@ -151,5 +152,89 @@ func TestDeleteWorkspaceDeletesChildSessionsBeforeParents(t *testing.T) {
 	}
 	if _, err := store.GetWorkspace(ctx, workspace.ID); !errors.Is(err, state.ErrNotFound) {
 		t.Errorf("GetWorkspace = %v, want ErrNotFound", err)
+	}
+}
+
+// TestSubagentActivityIsDurableAcrossRestart protects the persisted side of
+// the activity capsule: direct children and their latest executions come back
+// from the store after a restart, a real user prompt hides ended children
+// from the previous batch, and a child ending after the prompt stays visible.
+func TestSubagentActivityIsDurableAcrossRestart(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dir := t.TempDir()
+	store := openStore(t, dir)
+	workspace := registerDir(t, store)
+	root := createSession(t, store, workspace.ID, "root")
+
+	ended, err := store.CreateChildSession(ctx, root.ID, "ended child", "")
+	if err != nil {
+		t.Fatalf("CreateChildSession ended: %v", err)
+	}
+	if _, err := store.AppendBatch(ctx, ended.ID,
+		eventInput(t, protocol.EventExecutionStarted, &protocol.ExecutionStartedData{Model: "fake"}),
+		eventInput(t, protocol.EventExecutionSucceeded, &protocol.ExecutionSucceededData{}),
+	); err != nil {
+		t.Fatalf("append ended child execution: %v", err)
+	}
+	running, err := store.CreateChildSession(ctx, root.ID, "running child", "")
+	if err != nil {
+		t.Fatalf("CreateChildSession running: %v", err)
+	}
+	if _, err := store.AppendBatch(ctx, running.ID,
+		eventInput(t, protocol.EventExecutionStarted, &protocol.ExecutionStartedData{Model: "fake"}),
+	); err != nil {
+		t.Fatalf("append running child execution: %v", err)
+	}
+
+	rows, err := store.SubagentActivity(ctx, root.ID)
+	if err != nil {
+		t.Fatalf("SubagentActivity: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v, want the running and ended children", rows)
+	}
+	byID := map[string]state.SubagentActivity{}
+	for _, row := range rows {
+		byID[row.ChildSessionID] = row
+	}
+	if row := byID[running.ID]; row.Status != "running" || row.Title != "running child" || row.EndedMs != 0 {
+		t.Errorf("running row = %+v", row)
+	}
+	if row := byID[ended.ID]; row.Status != "completed" || row.Title != "ended child" || row.EndedMs == 0 {
+		t.Errorf("ended row = %+v", row)
+	}
+
+	// A real user prompt closes the ended child's batch; the running child
+	// stays. The prompt's timestamp must land after the ended execution.
+	time.Sleep(3 * time.Millisecond)
+	admitPrompt(t, store, root.ID, "", "next task", protocol.InboxDeliveryQueue)
+	rows, err = store.SubagentActivity(ctx, root.ID)
+	if err != nil {
+		t.Fatalf("SubagentActivity after prompt: %v", err)
+	}
+	if len(rows) != 1 || rows[0].ChildSessionID != running.ID || rows[0].Status != "running" {
+		t.Fatalf("rows after prompt = %+v, want only the running child", rows)
+	}
+
+	// The running child finishes after the prompt: its result joins the new
+	// batch, and the old ended child stays hidden after a store restart.
+	time.Sleep(3 * time.Millisecond)
+	if _, err := store.AppendBatch(ctx, running.ID,
+		eventInput(t, protocol.EventExecutionFailed, &protocol.ExecutionFailedData{Code: "boom", Message: "failed"}),
+	); err != nil {
+		t.Fatalf("append child failure: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	restarted := openStore(t, dir)
+	rows, err = restarted.SubagentActivity(ctx, root.ID)
+	if err != nil {
+		t.Fatalf("SubagentActivity after restart: %v", err)
+	}
+	if len(rows) != 1 || rows[0].ChildSessionID != running.ID || rows[0].Status != "failed" || rows[0].EndedMs == 0 {
+		t.Fatalf("rows after restart = %+v, want the failed child of the new batch", rows)
 	}
 }

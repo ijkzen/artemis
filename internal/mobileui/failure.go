@@ -57,6 +57,26 @@ func (m *Mobile) failureBanner(c *ui.Context) {
 		})
 }
 
+// failureBannerVisible reports whether the failure banner shows, the
+// composer's status capsules hide under the same gate.
+func (m *Mobile) failureBannerVisible() bool {
+	_, proj, ok := m.activeSession()
+	if !ok || proj.Stale {
+		return false
+	}
+	failure, ok := proj.LastFailure()
+	if !ok {
+		return false
+	}
+	key := clientui.FailureKey(string(proj.Session.ID), clientui.FailureOptions{
+		ExecutionID: failure.ExecutionID,
+		Code:        failure.Code,
+		Message:     failure.Message,
+		Density:     clientui.DensityComfortable,
+	})
+	return !slices.Contains(m.failureDismissed, key)
+}
+
 // copyFailure writes one failure's full text and confirms it in the banner's
 // copy label. The clipboard callback runs off the UI thread, so the state
 // change hops back to the main one.

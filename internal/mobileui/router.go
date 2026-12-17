@@ -146,6 +146,8 @@ func (m *Mobile) selectSession(workspace, sessionID string) {
 		m.refreshSkills(clientcore.ParseID(workspace))
 	}
 	m.composer.Reset()
+	m.jobDialog.open = false
+	m.jobDialog = mobileJobOutput{}
 }
 
 // activeServer returns the active attached server.
