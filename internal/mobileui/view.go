@@ -58,6 +58,9 @@ func (m *Mobile) phoneView(c *ui.Context) {
 	})
 	m.jobOutputDialogView(c)
 	m.attachmentViewerView(c)
+	if m.topRoute().kind == routeAutomations {
+		clientui.AutomationsDialogs(c, m.automationController())
+	}
 }
 
 // tabletView is the tablet shell: the server rail, the sessions sidebar, the
@@ -79,6 +82,9 @@ func (m *Mobile) tabletView(c *ui.Context) {
 	})
 	m.jobOutputDialogView(c)
 	m.attachmentViewerView(c)
+	if m.topRoute().kind == routeAutomations {
+		clientui.AutomationsDialogs(c, m.automationController())
+	}
 }
 
 // tabPage renders the active tab's page: the Sessions router or Settings.
@@ -104,6 +110,8 @@ func (m *Mobile) sessionsRouter(c *ui.Context) {
 		m.sessionPageView(c)
 	case routeJobs:
 		m.jobsView(c)
+	case routeAutomations:
+		m.automationsView(c)
 	default:
 		m.workspacesView(c)
 	}
@@ -209,6 +217,14 @@ func (m *Mobile) sidebar(c *ui.Context) {
 					ui.Text(c, "Artemis").Bold()
 					ui.Spacer(c)
 				})
+				scheduledLabel := msg(c, "shell.automations", nil)
+				scheduled := clientui.QuietRow(c, "tablet-automations-entry", m.topRoute().kind == routeAutomations, func() {
+					ui.Icon(c, icons.CalendarClock).FontSize(20).TextColor(t.Text)
+					ui.Text(c, scheduledLabel).FontSize(16 * clientui.TextScale(c)).Grow(1).SingleLine()
+				}, clientui.QuietRowOptions{Density: clientui.DensityComfortable}).Label(scheduledLabel)
+				if scheduled.Clicked() {
+					m.openAutomationsRoute(route{})
+				}
 				ui.TextInput(c.Key("tablet-filter"), &m.filter).Placeholder(msg(c, "shell.searchSessions", nil)).
 					Label(msg(c, "shell.filterSessions", nil))
 				ui.Scroll(c).Grow(1).Children(func() {

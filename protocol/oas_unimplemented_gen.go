@@ -134,6 +134,17 @@ func (UnimplementedHandler) CreateAttachmentListing(ctx context.Context, req *Cr
 	return r, ht.ErrNotImplemented
 }
 
+// CreateAutomation implements createAutomation operation.
+//
+// Creates a scheduled task in one workspace and computes its first run. Errors: `400 invalid_request`
+// for an invalid title, prompt, schedule, or model; `404 workspace_not_found`;
+// `409 automation_limit_reached` when the workspace already holds 20 tasks.
+//
+// POST /api/v1/automations
+func (UnimplementedHandler) CreateAutomation(ctx context.Context, req *CreateAutomationRequest) (r *Automation, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // CreateMCPServer implements createMCPServer operation.
 //
 // Writes one global server declaration atomically and hot-reloads it. A project-declared entry of the
@@ -263,6 +274,25 @@ func (UnimplementedHandler) CreateWorktree(ctx context.Context, req *CreateWorkt
 //
 // DELETE /api/v1/attachments/{id}
 func (UnimplementedHandler) DeleteAttachment(ctx context.Context, params DeleteAttachmentParams) error {
+	return ht.ErrNotImplemented
+}
+
+// DeleteAutomation implements deleteAutomation operation.
+//
+// Deletes the task and its run history. Sessions created by its runs remain. Errors:
+// `404 automation_not_found`.
+//
+// DELETE /api/v1/automations/{id}
+func (UnimplementedHandler) DeleteAutomation(ctx context.Context, params DeleteAutomationParams) error {
+	return ht.ErrNotImplemented
+}
+
+// DeleteAutomationRun implements deleteAutomationRun operation.
+//
+// Errors: `404 automation_not_found`, `404 run_not_found`.
+//
+// DELETE /api/v1/automations/{id}/runs/{runID}
+func (UnimplementedHandler) DeleteAutomationRun(ctx context.Context, params DeleteAutomationRunParams) error {
 	return ht.ErrNotImplemented
 }
 
@@ -445,6 +475,15 @@ func (UnimplementedHandler) GetAttachment(ctx context.Context, params GetAttachm
 	return r, ht.ErrNotImplemented
 }
 
+// GetAutomation implements getAutomation operation.
+//
+// Errors: `404 automation_not_found`.
+//
+// GET /api/v1/automations/{id}
+func (UnimplementedHandler) GetAutomation(ctx context.Context, params GetAutomationParams) (r *Automation, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // GetConfig implements getConfig operation.
 //
 // Returns the redacted resolved revision for the server or one workspace, its source summary, and its
@@ -622,6 +661,24 @@ func (UnimplementedHandler) ImportSessions(ctx context.Context, req *ImportSessi
 // POST /api/v1/sessions/{id}/interrupt
 func (UnimplementedHandler) InterruptSession(ctx context.Context, params InterruptSessionParams) error {
 	return ht.ErrNotImplemented
+}
+
+// ListAutomationRuns implements listAutomationRuns operation.
+//
+// Returns the task's runs, newest first. Errors: `404 automation_not_found`.
+//
+// GET /api/v1/automations/{id}/runs
+func (UnimplementedHandler) ListAutomationRuns(ctx context.Context, params ListAutomationRunsParams) (r *AutomationRunList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// ListAutomations implements listAutomations operation.
+//
+// Returns every scheduled task across all workspaces, newest first.
+//
+// GET /api/v1/automations
+func (UnimplementedHandler) ListAutomations(ctx context.Context) (r *AutomationList, _ error) {
+	return r, ht.ErrNotImplemented
 }
 
 // ListDevices implements listDevices operation.
@@ -1056,6 +1113,16 @@ func (UnimplementedHandler) ResizePTY(ctx context.Context, req *ResizePTYRequest
 	return ht.ErrNotImplemented
 }
 
+// RestartAutomation implements restartAutomation operation.
+//
+// Reschedules a failed task and returns it to active. Errors: `404 automation_not_found`,
+// `409 invalid_state` when the task is not failed.
+//
+// POST /api/v1/automations/{id}/restart
+func (UnimplementedHandler) RestartAutomation(ctx context.Context, params RestartAutomationParams) (r *Automation, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ResumeInbox implements resumeInbox operation.
 //
 // Clears the session's queue pause and appends `inbox.resumed`; the scheduler then delivers pending
@@ -1079,6 +1146,17 @@ func (UnimplementedHandler) RevokeDevice(ctx context.Context, params RevokeDevic
 	return ht.ErrNotImplemented
 }
 
+// RunAutomationNow implements runAutomationNow operation.
+//
+// Dispatches an independent manual run without changing the task's schedule, run count, or lifecycle.
+// The reply distinguishes a queued run from a duplicate request while a previous run is active.
+// Errors: `404 automation_not_found`, `502 dispatch_failed`.
+//
+// POST /api/v1/automations/{id}/run
+func (UnimplementedHandler) RunAutomationNow(ctx context.Context, params RunAutomationNowParams) (r *RunAutomationResponse, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // RunProjectionMaintenance implements runProjectionMaintenance operation.
 //
 // Local operator maintenance. A `check` replays each selected session's durable log into a shadow
@@ -1090,6 +1168,16 @@ func (UnimplementedHandler) RevokeDevice(ctx context.Context, params RevokeDevic
 //
 // POST /api/v1/maintenance/projections
 func (UnimplementedHandler) RunProjectionMaintenance(ctx context.Context, req *ProjectionMaintenanceRequest) (r *ProjectionMaintenanceReport, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// SetAutomationEnabled implements setAutomationEnabled operation.
+//
+// Pauses an active task or resumes a paused one. Errors: `404 automation_not_found`,
+// `409 invalid_state` for a terminal task.
+//
+// POST /api/v1/automations/{id}/enabled
+func (UnimplementedHandler) SetAutomationEnabled(ctx context.Context, req *SetAutomationEnabledRequest, params SetAutomationEnabledParams) (r *Automation, _ error) {
 	return r, ht.ErrNotImplemented
 }
 
@@ -1105,6 +1193,16 @@ func (UnimplementedHandler) RunProjectionMaintenance(ctx context.Context, req *P
 //
 // POST /api/v1/sessions/{id}/revert/stage
 func (UnimplementedHandler) StageRevert(ctx context.Context, req *RevertRequest, params StageRevertParams) (r *Revert, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// UpdateAutomation implements updateAutomation operation.
+//
+// Replaces the task definition. All form fields are provided on every save; schedule changes recompute
+// the next run. Errors: `400 invalid_request`, `404 automation_not_found`.
+//
+// PATCH /api/v1/automations/{id}
+func (UnimplementedHandler) UpdateAutomation(ctx context.Context, req *UpdateAutomationRequest, params UpdateAutomationParams) (r *Automation, _ error) {
 	return r, ht.ErrNotImplemented
 }
 

@@ -102,6 +102,14 @@ type Handler interface {
 	//
 	// POST /api/v1/attachments/listing
 	CreateAttachmentListing(ctx context.Context, req *CreateAttachmentListingRequest) (*Attachment, error)
+	// CreateAutomation implements createAutomation operation.
+	//
+	// Creates a scheduled task in one workspace and computes its first run. Errors: `400 invalid_request`
+	// for an invalid title, prompt, schedule, or model; `404 workspace_not_found`;
+	// `409 automation_limit_reached` when the workspace already holds 20 tasks.
+	//
+	// POST /api/v1/automations
+	CreateAutomation(ctx context.Context, req *CreateAutomationRequest) (*Automation, error)
 	// CreateMCPServer implements createMCPServer operation.
 	//
 	// Writes one global server declaration atomically and hot-reloads it. A project-declared entry of the
@@ -207,6 +215,19 @@ type Handler interface {
 	//
 	// DELETE /api/v1/attachments/{id}
 	DeleteAttachment(ctx context.Context, params DeleteAttachmentParams) error
+	// DeleteAutomation implements deleteAutomation operation.
+	//
+	// Deletes the task and its run history. Sessions created by its runs remain. Errors:
+	// `404 automation_not_found`.
+	//
+	// DELETE /api/v1/automations/{id}
+	DeleteAutomation(ctx context.Context, params DeleteAutomationParams) error
+	// DeleteAutomationRun implements deleteAutomationRun operation.
+	//
+	// Errors: `404 automation_not_found`, `404 run_not_found`.
+	//
+	// DELETE /api/v1/automations/{id}/runs/{runID}
+	DeleteAutomationRun(ctx context.Context, params DeleteAutomationRunParams) error
 	// DeleteCredential implements deleteCredential operation.
 	//
 	// Errors: `404 credential_not_found`, `503 secret_store_unavailable`.
@@ -344,6 +365,12 @@ type Handler interface {
 	//
 	// GET /api/v1/attachments/{id}
 	GetAttachment(ctx context.Context, params GetAttachmentParams) (GetAttachmentRes, error)
+	// GetAutomation implements getAutomation operation.
+	//
+	// Errors: `404 automation_not_found`.
+	//
+	// GET /api/v1/automations/{id}
+	GetAutomation(ctx context.Context, params GetAutomationParams) (*Automation, error)
 	// GetConfig implements getConfig operation.
 	//
 	// Returns the redacted resolved revision for the server or one workspace, its source summary, and its
@@ -475,6 +502,18 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/interrupt
 	InterruptSession(ctx context.Context, params InterruptSessionParams) error
+	// ListAutomationRuns implements listAutomationRuns operation.
+	//
+	// Returns the task's runs, newest first. Errors: `404 automation_not_found`.
+	//
+	// GET /api/v1/automations/{id}/runs
+	ListAutomationRuns(ctx context.Context, params ListAutomationRunsParams) (*AutomationRunList, error)
+	// ListAutomations implements listAutomations operation.
+	//
+	// Returns every scheduled task across all workspaces, newest first.
+	//
+	// GET /api/v1/automations
+	ListAutomations(ctx context.Context) (*AutomationList, error)
 	// ListDevices implements listDevices operation.
 	//
 	// Returns every paired device, active and revoked, in creation order.
@@ -799,6 +838,13 @@ type Handler interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/resize
 	ResizePTY(ctx context.Context, req *ResizePTYRequest, params ResizePTYParams) error
+	// RestartAutomation implements restartAutomation operation.
+	//
+	// Reschedules a failed task and returns it to active. Errors: `404 automation_not_found`,
+	// `409 invalid_state` when the task is not failed.
+	//
+	// POST /api/v1/automations/{id}/restart
+	RestartAutomation(ctx context.Context, params RestartAutomationParams) (*Automation, error)
 	// ResumeInbox implements resumeInbox operation.
 	//
 	// Clears the session's queue pause and appends `inbox.resumed`; the scheduler then delivers pending
@@ -816,6 +862,14 @@ type Handler interface {
 	//
 	// DELETE /api/v1/devices/{id}
 	RevokeDevice(ctx context.Context, params RevokeDeviceParams) error
+	// RunAutomationNow implements runAutomationNow operation.
+	//
+	// Dispatches an independent manual run without changing the task's schedule, run count, or lifecycle.
+	// The reply distinguishes a queued run from a duplicate request while a previous run is active.
+	// Errors: `404 automation_not_found`, `502 dispatch_failed`.
+	//
+	// POST /api/v1/automations/{id}/run
+	RunAutomationNow(ctx context.Context, params RunAutomationNowParams) (*RunAutomationResponse, error)
 	// RunProjectionMaintenance implements runProjectionMaintenance operation.
 	//
 	// Local operator maintenance. A `check` replays each selected session's durable log into a shadow
@@ -827,6 +881,13 @@ type Handler interface {
 	//
 	// POST /api/v1/maintenance/projections
 	RunProjectionMaintenance(ctx context.Context, req *ProjectionMaintenanceRequest) (*ProjectionMaintenanceReport, error)
+	// SetAutomationEnabled implements setAutomationEnabled operation.
+	//
+	// Pauses an active task or resumes a paused one. Errors: `404 automation_not_found`,
+	// `409 invalid_state` for a terminal task.
+	//
+	// POST /api/v1/automations/{id}/enabled
+	SetAutomationEnabled(ctx context.Context, req *SetAutomationEnabledRequest, params SetAutomationEnabledParams) (*Automation, error)
 	// StageRevert implements stageRevert operation.
 	//
 	// Captures the current files, computes the diff from the target step snapshot, records the plan, and
@@ -839,6 +900,13 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/revert/stage
 	StageRevert(ctx context.Context, req *RevertRequest, params StageRevertParams) (*Revert, error)
+	// UpdateAutomation implements updateAutomation operation.
+	//
+	// Replaces the task definition. All form fields are provided on every save; schedule changes recompute
+	// the next run. Errors: `400 invalid_request`, `404 automation_not_found`.
+	//
+	// PATCH /api/v1/automations/{id}
+	UpdateAutomation(ctx context.Context, req *UpdateAutomationRequest, params UpdateAutomationParams) (*Automation, error)
 	// UpdateSavedRule implements updateSavedRule operation.
 	//
 	// Replaces the rule's resource. The workspace, action, and allow effect are immutable. Errors:

@@ -1,0 +1,713 @@
+package automation
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// Service errors.
+var (
+	// ErrInvalidInput reports a malformed create or update body.
+	ErrInvalidInput = errors.New("automation: invalid input")
+	// ErrInvalidState reports an operation the task's lifecycle forbids.
+	ErrInvalidState = errors.New("automation: invalid state")
+	// ErrDispatchFailed reports that a manual dispatch could not create or
+	// admit its run.
+	ErrDispatchFailed = errors.New("automation: dispatch failed")
+)
+
+// RunNowResult distinguishes a queued run from a duplicate request.
+type RunNowResult struct {
+	Status string
+	Run    *state.AutomationRun
+}
+
+// Dispatcher creates the session and prompt for one due or manual run.
+type Dispatcher interface {
+	DispatchAutomation(ctx context.Context, task state.Automation, run state.AutomationRun) (sessionID string, err error)
+}
+
+// Options configures a service.
+type Options struct {
+	Now                 func() time.Time
+	TickInterval        time.Duration
+	MaxDispatchAttempts int
+	Logger              *slog.Logger
+}
+
+// Service owns scheduled-task CRUD, lifecycle transitions, and the scheduler
+// loop. One service per daemon serializes all writes.
+type Service struct {
+	store       *state.Store
+	dispatcher  Dispatcher
+	now         func() time.Time
+	log         *slog.Logger
+	tickEvery   time.Duration
+	maxAttempts int
+
+	mu sync.Mutex
+}
+
+// New returns a service over store. dispatcher receives due and manual runs.
+func New(store *state.Store, dispatcher Dispatcher, opts Options) *Service {
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	tickEvery := opts.TickInterval
+	if tickEvery <= 0 {
+		tickEvery = time.Second
+	}
+	maxAttempts := opts.MaxDispatchAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 5
+	}
+	return &Service{store: store, dispatcher: dispatcher, now: now, log: logger,
+		tickEvery: tickEvery, maxAttempts: maxAttempts}
+}
+
+// Start runs the scheduler loop until ctx ends.
+func (s *Service) Start(ctx context.Context) {
+	go func() {
+		s.Tick(ctx)
+		ticker := time.NewTicker(s.tickEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.Tick(ctx)
+			}
+		}
+	}()
+}
+
+// CreateInput is one create request's domain fields.
+type CreateInput struct {
+	WorkspaceID  string
+	Title        string
+	Prompt       string
+	CronExpr     string
+	Model        string
+	Recurring    bool
+	MaxRuns      *int64
+	EndAt        *int64
+	ScheduleRule *ScheduleRule
+}
+
+// UpdateInput is one full-replacement update request.
+type UpdateInput struct {
+	Title        string
+	Prompt       string
+	CronExpr     string
+	Model        string
+	Recurring    bool
+	MaxRuns      *int64
+	EndAt        *int64
+	ScheduleRule *ScheduleRule
+}
+
+func cleanDefinition(title, prompt, cronExpr string, recurring bool, maxRuns, endAt *int64, rule *ScheduleRule) (string, string, error) {
+	title = strings.TrimSpace(title)
+	prompt = strings.TrimSpace(prompt)
+	cronExpr = strings.ReplaceAll(strings.TrimSpace(cronExpr), "\t", " ")
+	if title == "" {
+		return "", "", fmt.Errorf("%w: title is required", ErrInvalidInput)
+	}
+	if len([]rune(title)) > 200 {
+		return "", "", fmt.Errorf("%w: title is too long", ErrInvalidInput)
+	}
+	if prompt == "" {
+		return "", "", fmt.Errorf("%w: prompt is required", ErrInvalidInput)
+	}
+	if err := ValidateCron(cronExpr); err != nil {
+		return "", "", err
+	}
+	if rule != nil {
+		if err := ValidateRule(rule); err != nil {
+			return "", "", err
+		}
+	}
+	if recurring && maxRuns != nil {
+		return "", "", fmt.Errorf("%w: a repeating task cannot have maxRuns", ErrInvalidInput)
+	}
+	if maxRuns != nil && *maxRuns < 1 {
+		return "", "", fmt.Errorf("%w: maxRuns must be at least 1", ErrInvalidInput)
+	}
+	if endAt != nil && *endAt <= 0 {
+		return "", "", fmt.Errorf("%w: endAt must be a positive timestamp", ErrInvalidInput)
+	}
+	return title, prompt, nil
+}
+
+func finiteLimit(recurring bool, maxRuns *int64) (int64, bool) {
+	if recurring {
+		return 0, false
+	}
+	if maxRuns != nil {
+		return *maxRuns, true
+	}
+	return 1, true
+}
+
+// Create stores one scheduled task and computes its first run.
+func (s *Service) Create(ctx context.Context, in CreateInput) (*state.Automation, error) {
+	title, prompt, err := cleanDefinition(in.Title, in.Prompt, in.CronExpr, in.Recurring, in.MaxRuns, in.EndAt, in.ScheduleRule)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now().UnixMilli()
+	rule := cloneRule(in.ScheduleRule)
+	if rule != nil {
+		rule.AnchorAt = now
+	} else {
+		rule = InferMinuteIntervalRule(in.CronExpr, now)
+	}
+	ruleJSON, err := MarshalRule(rule)
+	if err != nil {
+		return nil, err
+	}
+	next, ok := NextSchedule(rule, in.CronExpr, now)
+	a := state.Automation{
+		WorkspaceID: in.WorkspaceID, Title: title, Prompt: prompt,
+		CronExpr: strings.TrimSpace(in.CronExpr), ScheduleRuleJSON: ruleJSON,
+		Model: strings.TrimSpace(in.Model), Recurring: in.Recurring,
+		MaxRuns: in.MaxRuns, EndAt: in.EndAt, Enabled: true,
+		LifecycleStatus: state.AutomationActive, DispatchStatus: state.AutomationDispatchIdle,
+	}
+	if ok && (in.EndAt == nil || next <= *in.EndAt) {
+		a.NextRunAt = &next
+	} else {
+		a.Enabled = false
+		a.LifecycleStatus = state.AutomationCompleted
+	}
+	created, err := s.store.CreateAutomation(ctx, a)
+	if errors.Is(err, state.ErrAutomationLimit) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+// List returns every scheduled task, newest first.
+func (s *Service) List(ctx context.Context) ([]state.Automation, error) {
+	list, err := s.store.ListAutomations(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Reconcile run outcomes so a task card's latest status is current.
+	_ = s.reconcile(ctx)
+	return list, nil
+}
+
+// Get returns one scheduled task.
+func (s *Service) Get(ctx context.Context, id string) (*state.Automation, error) {
+	return s.store.GetAutomation(ctx, id)
+}
+
+// Update applies a full-replacement edit and recomputes the schedule when it
+// changed.
+func (s *Service) Update(ctx context.Context, id string, in UpdateInput) (*state.Automation, error) {
+	title, prompt, err := cleanDefinition(in.Title, in.Prompt, in.CronExpr, in.Recurring, in.MaxRuns, in.EndAt, in.ScheduleRule)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, err := s.store.GetAutomation(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now().UnixMilli()
+	oldRule, err := ParseRule(existing.ScheduleRuleJSON)
+	if err != nil {
+		// A corrupted stored rule must not make the task uneditable; treat it
+		// as changed so the submitted definition replaces it.
+		oldRule = nil
+	}
+	cronExpr := strings.TrimSpace(in.CronExpr)
+	rule := cloneRule(in.ScheduleRule)
+	if rule != nil {
+		if oldRule != nil && RuleDefinition(oldRule) == RuleDefinition(rule) &&
+			existing.CronExpr == cronExpr {
+			rule.AnchorAt = oldRule.AnchorAt
+		} else {
+			rule.AnchorAt = now
+		}
+	} else if cronExpr != existing.CronExpr {
+		rule = InferMinuteIntervalRule(cronExpr, now)
+	}
+	ruleJSON, err := MarshalRule(rule)
+	if err != nil {
+		return nil, err
+	}
+	scheduleChanged := cronExpr != existing.CronExpr || RuleDefinition(oldRule) != RuleDefinition(rule)
+	// Only an end-date edit counts as a scheduling change when the end changed.
+	endChanged := !int64PtrEqual(existing.EndAt, in.EndAt)
+	effectiveScheduleChanged := scheduleChanged || endChanged
+	limitsChanged := existing.Recurring != in.Recurring || !int64PtrEqual(existing.MaxRuns, in.MaxRuns)
+
+	next := existing.NextRunAt
+	status := existing.LifecycleStatus
+	enabled := existing.Enabled
+	dispatchStatus := existing.DispatchStatus
+	attempts := existing.DispatchAttempts
+	lastError := existing.LastError
+	var retryAt *int64
+
+	if effectiveScheduleChanged {
+		if computed, ok := NextSchedule(rule, cronExpr, now); ok && (in.EndAt == nil || computed <= *in.EndAt) {
+			next = &computed
+		} else {
+			next = nil
+		}
+		dispatchStatus = state.AutomationDispatchIdle
+		attempts = 0
+		lastError = ""
+	}
+	terminal := status == state.AutomationCompleted || status == state.AutomationFailed
+	if terminal {
+		if effectiveScheduleChanged || limitsChanged {
+			if next == nil {
+				if computed, ok := NextSchedule(rule, cronExpr, now); ok && (in.EndAt == nil || computed <= *in.EndAt) {
+					next = &computed
+				}
+			}
+			limit, finite := finiteLimit(in.Recurring, in.MaxRuns)
+			if next == nil || (finite && existing.RunCount >= limit) {
+				status = state.AutomationCompleted
+				enabled = false
+				next = nil
+			} else {
+				status = state.AutomationActive
+				enabled = true
+			}
+			retryAt = nil
+		}
+	} else {
+		limit, finite := finiteLimit(in.Recurring, in.MaxRuns)
+		if finite && existing.RunCount >= limit {
+			status = state.AutomationCompleted
+			enabled = false
+			next = nil
+		} else if effectiveScheduleChanged {
+			if next == nil {
+				status = state.AutomationCompleted
+				enabled = false
+			} else if enabled {
+				status = state.AutomationActive
+			} else {
+				status = state.AutomationPaused
+			}
+		}
+	}
+	updated := *existing
+	updated.Title = title
+	updated.Prompt = prompt
+	updated.CronExpr = cronExpr
+	updated.ScheduleRuleJSON = ruleJSON
+	updated.Model = strings.TrimSpace(in.Model)
+	updated.Recurring = in.Recurring
+	updated.MaxRuns = in.MaxRuns
+	updated.EndAt = in.EndAt
+	updated.Enabled = enabled
+	updated.LifecycleStatus = status
+	updated.NextRunAt = next
+	updated.DispatchStatus = dispatchStatus
+	updated.DispatchAttempts = attempts
+	updated.RetryAt = retryAt
+	updated.LastError = lastError
+	return s.store.UpdateAutomation(ctx, &updated)
+}
+
+// SetEnabled pauses or resumes a task.
+func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) (*state.Automation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, err := s.store.GetAutomation(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if existing.LifecycleStatus == state.AutomationCompleted || existing.LifecycleStatus == state.AutomationFailed {
+		return nil, fmt.Errorf("%w: a terminal task cannot be paused or resumed", ErrInvalidState)
+	}
+	updated := *existing
+	updated.Enabled = enabled
+	updated.DispatchStatus = state.AutomationDispatchIdle
+	updated.DispatchAttempts = 0
+	updated.LastError = ""
+	updated.RetryAt = nil
+	if enabled {
+		now := s.now().UnixMilli()
+		rule, _ := ParseRule(existing.ScheduleRuleJSON)
+		next, ok := NextSchedule(rule, existing.CronExpr, now)
+		if ok && (existing.EndAt == nil || next <= *existing.EndAt) {
+			updated.LifecycleStatus = state.AutomationActive
+			updated.NextRunAt = &next
+		} else {
+			updated.LifecycleStatus = state.AutomationCompleted
+			updated.Enabled = false
+			updated.NextRunAt = nil
+		}
+	} else {
+		updated.LifecycleStatus = state.AutomationPaused
+		updated.NextRunAt = nil
+	}
+	return s.store.UpdateAutomation(ctx, &updated)
+}
+
+// Restart returns a failed task to active and recomputes its next run.
+func (s *Service) Restart(ctx context.Context, id string) (*state.Automation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, err := s.store.GetAutomation(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if existing.LifecycleStatus != state.AutomationFailed {
+		return nil, fmt.Errorf("%w: only a failed task can be restarted", ErrInvalidState)
+	}
+	now := s.now().UnixMilli()
+	rule, _ := ParseRule(existing.ScheduleRuleJSON)
+	next, ok := NextSchedule(rule, existing.CronExpr, now)
+	updated := *existing
+	updated.Enabled = true
+	updated.LifecycleStatus = state.AutomationActive
+	updated.DispatchStatus = state.AutomationDispatchIdle
+	updated.DispatchAttempts = 0
+	updated.LastError = ""
+	updated.RetryAt = nil
+	if ok && (existing.EndAt == nil || next <= *existing.EndAt) {
+		updated.NextRunAt = &next
+	} else {
+		updated.Enabled = false
+		updated.LifecycleStatus = state.AutomationCompleted
+		updated.NextRunAt = nil
+	}
+	return s.store.UpdateAutomation(ctx, &updated)
+}
+
+// Delete removes one task and its run history.
+func (s *Service) Delete(ctx context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.store.DeleteAutomation(ctx, id)
+}
+
+// RunNow dispatches an independent manual run. It never changes the task's
+// schedule, run count, enabled flag, or lifecycle.
+func (s *Service) RunNow(ctx context.Context, id string) (RunNowResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	task, err := s.store.GetAutomation(ctx, id)
+	if err != nil {
+		return RunNowResult{}, err
+	}
+	running, err := s.store.HasRunningAutomationRun(ctx, id)
+	if err != nil {
+		return RunNowResult{}, err
+	}
+	if running {
+		return RunNowResult{Status: "duplicate"}, nil
+	}
+	now := s.now().UnixMilli()
+	runID := task.ID + ":manual:" + protocol.NewID(protocol.PrefixAutomationRun)
+	run := state.AutomationRun{
+		RunID: runID, AutomationID: task.ID, WorkspaceID: task.WorkspaceID,
+		Trigger: state.AutomationRunTriggerManual, DispatchStatus: state.AutomationDispatchClaimed,
+		Outcome: state.AutomationRunOutcomeRunning, Attempts: 1, CreatedMs: now, UpdatedMs: now,
+	}
+	stored, err := s.store.InsertAutomationRun(ctx, run)
+	if err != nil {
+		return RunNowResult{}, err
+	}
+	sessionID, dispatchErr := s.dispatch(ctx, *task, *stored)
+	if dispatchErr != nil {
+		stored.DispatchStatus = state.AutomationDispatchFailedToDispatch
+		stored.Outcome = ""
+		stored.Error = dispatchErr.Error()
+		_, _ = s.store.UpdateAutomationRun(ctx, stored)
+		return RunNowResult{}, fmt.Errorf("%w: %v", ErrDispatchFailed, dispatchErr)
+	}
+	stored.SessionID = &sessionID
+	stored.DispatchStatus = state.AutomationDispatchDispatched
+	stored.UpdatedMs = now
+	stored, err = s.store.UpdateAutomationRun(ctx, stored)
+	if err != nil {
+		return RunNowResult{}, err
+	}
+	// Manual runs only refresh lastRunAt; the cron schedule and counters are
+	// untouched.
+	update := *task
+	update.LastRunAt = &now
+	_, _ = s.store.UpdateAutomation(ctx, &update)
+	return RunNowResult{Status: "queued", Run: stored}, nil
+}
+
+// ListRuns returns one task's run history, reconciling open runs first.
+func (s *Service) ListRuns(ctx context.Context, id string) ([]state.AutomationRun, error) {
+	if _, err := s.store.GetAutomation(ctx, id); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	_ = s.reconcileLocked(ctx)
+	s.mu.Unlock()
+	return s.store.ListAutomationRuns(ctx, id)
+}
+
+// DeleteRun deletes one history row from a task.
+func (s *Service) DeleteRun(ctx context.Context, automationID, runID string) error {
+	if _, err := s.store.GetAutomation(ctx, automationID); err != nil {
+		return err
+	}
+	return s.store.DeleteAutomationRun(ctx, automationID, runID)
+}
+
+// Tick claims due tasks, dispatches them, and reconciles open runs.
+func (s *Service) Tick(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tickLocked(ctx)
+}
+
+func (s *Service) tickLocked(ctx context.Context) {
+	now := s.now().UnixMilli()
+	_ = s.reconcileLocked(ctx)
+	due, err := s.store.ListDueAutomations(ctx, now)
+	if err != nil {
+		s.log.Warn("automation: list due tasks", "error", err)
+		return
+	}
+	for i := range due {
+		if ctx.Err() != nil {
+			return
+		}
+		s.dispatchDueLocked(ctx, due[i], now)
+	}
+}
+
+func (s *Service) dispatchDueLocked(ctx context.Context, task state.Automation, now int64) {
+	if task.NextRunAt == nil {
+		return
+	}
+	scheduledAt := *task.NextRunAt
+	runID := fmt.Sprintf("%s:%d", task.ID, scheduledAt)
+
+	// Claim the automation before dispatching so a concurrent tick cannot
+	// claim the same occurrence twice.
+	task.DispatchStatus = state.AutomationDispatchClaimed
+	task.DispatchAttempts++
+	task.RetryAt = nil
+	task.UpdatedMs = now
+	claimed, err := s.store.UpdateAutomation(ctx, &task)
+	if err != nil {
+		s.log.Warn("automation: claim task", "automation", task.ID, "error", err)
+		return
+	}
+
+	run, err := s.store.GetAutomationRun(ctx, runID)
+	if err != nil {
+		insert := state.AutomationRun{
+			RunID: runID, AutomationID: task.ID, WorkspaceID: task.WorkspaceID,
+			Trigger: state.AutomationRunTriggerSchedule, ScheduledAt: &scheduledAt,
+			DispatchStatus: state.AutomationDispatchClaimed,
+			Outcome:        state.AutomationRunOutcomeRunning, Attempts: claimed.DispatchAttempts,
+			CreatedMs: now, UpdatedMs: now,
+		}
+		run, err = s.store.InsertAutomationRun(ctx, insert)
+		if err != nil {
+			s.log.Warn("automation: create run record", "automation", task.ID, "error", err)
+			return
+		}
+	} else {
+		run.DispatchStatus = state.AutomationDispatchClaimed
+		run.Outcome = state.AutomationRunOutcomeRunning
+		run.Error = ""
+		run.Attempts = claimed.DispatchAttempts
+		run.UpdatedMs = now
+		run, err = s.store.UpdateAutomationRun(ctx, run)
+		if err != nil {
+			s.log.Warn("automation: reclaim run record", "automation", task.ID, "error", err)
+			return
+		}
+	}
+
+	sessionID, dispatchErr := s.dispatch(ctx, *claimed, *run)
+	if dispatchErr != nil {
+		s.failScheduledLocked(ctx, claimed, run, dispatchErr, now)
+		return
+	}
+	run.SessionID = &sessionID
+	run.DispatchStatus = state.AutomationDispatchDispatched
+	run.Attempts = claimed.DispatchAttempts
+	if _, err := s.store.UpdateAutomationRun(ctx, run); err != nil {
+		s.log.Warn("automation: complete run record", "automation", task.ID, "error", err)
+	}
+
+	next := *claimed
+	next.RunCount++
+	next.LastRunAt = &now
+	next.DispatchStatus = state.AutomationDispatchDispatched
+	next.DispatchAttempts = 0
+	next.LastError = ""
+	next.RetryAt = nil
+	limit, finite := finiteLimit(claimed.Recurring, claimed.MaxRuns)
+	rule, _ := ParseRule(claimed.ScheduleRuleJSON)
+	nextAt, ok := NextSchedule(rule, claimed.CronExpr, now)
+	switch {
+	case finite && next.RunCount >= limit:
+		next.LifecycleStatus = state.AutomationCompleted
+		next.Enabled = false
+		next.NextRunAt = nil
+	case !ok || (claimed.EndAt != nil && nextAt > *claimed.EndAt):
+		next.LifecycleStatus = state.AutomationCompleted
+		next.Enabled = false
+		next.NextRunAt = nil
+	default:
+		next.NextRunAt = &nextAt
+	}
+	if _, err := s.store.UpdateAutomation(ctx, &next); err != nil {
+		s.log.Warn("automation: advance schedule", "automation", task.ID, "error", err)
+	}
+}
+
+func (s *Service) failScheduledLocked(ctx context.Context, task *state.Automation, run *state.AutomationRun, dispatchErr error, now int64) {
+	run.DispatchStatus = state.AutomationDispatchFailedToDispatch
+	run.Outcome = ""
+	run.Error = dispatchErr.Error()
+	run.Attempts = task.DispatchAttempts
+	if _, err := s.store.UpdateAutomationRun(ctx, run); err != nil {
+		s.log.Warn("automation: record failed run", "automation", task.ID, "error", err)
+	}
+	task.LastError = dispatchErr.Error()
+	task.DispatchStatus = state.AutomationDispatchFailedToDispatch
+	if task.DispatchAttempts >= int64(s.maxAttempts) {
+		task.LifecycleStatus = state.AutomationFailed
+		task.Enabled = false
+		task.NextRunAt = nil
+		task.RetryAt = nil
+	} else {
+		retry := now + int64(time.Duration(1<<uint(min(int(task.DispatchAttempts)-1, 5)))*5*time.Second/time.Millisecond)
+		task.RetryAt = &retry
+	}
+	if _, err := s.store.UpdateAutomation(ctx, task); err != nil {
+		s.log.Warn("automation: record dispatch failure", "automation", task.ID, "error", err)
+	}
+}
+
+func (s *Service) dispatch(ctx context.Context, task state.Automation, run state.AutomationRun) (string, error) {
+	if s.dispatcher == nil {
+		return "", errors.New("no automation dispatcher is configured")
+	}
+	return s.dispatcher.DispatchAutomation(ctx, task, run)
+}
+
+// reconcile updates the outcomes of runs whose session execution finished.
+// It is safe to call repeatedly; finished runs are not rewritten.
+func (s *Service) reconcile(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reconcileLocked(ctx)
+}
+
+func (s *Service) reconcileLocked(ctx context.Context) error {
+	open, err := s.store.ListOpenAutomationRuns(ctx)
+	if err != nil {
+		return err
+	}
+	now := s.now().UnixMilli()
+	for i := range open {
+		run := open[i]
+		if run.SessionID == nil || *run.SessionID == "" {
+			// A run claimed whose dispatch crashed never got a session. Give
+			// dispatch a moment, then retire it as a failed dispatch and
+			// release the task's claim so the scheduler can retry it.
+			if run.DispatchStatus == state.AutomationDispatchClaimed && now-run.UpdatedMs >= 2*60*1000 {
+				run.DispatchStatus = state.AutomationDispatchFailedToDispatch
+				run.Outcome = ""
+				run.Error = "dispatch interrupted"
+				_, _ = s.store.UpdateAutomationRun(ctx, &run)
+				if task, err := s.store.GetAutomation(ctx, run.AutomationID); err == nil &&
+					task.DispatchStatus == state.AutomationDispatchClaimed {
+					if run.Trigger == state.AutomationRunTriggerSchedule {
+						s.failScheduledLocked(ctx, task, &run, errors.New("dispatch interrupted"), now)
+					} else {
+						task.DispatchStatus = state.AutomationDispatchIdle
+						_, _ = s.store.UpdateAutomation(ctx, task)
+					}
+				}
+			}
+			continue
+		}
+		snapshot, err := s.store.SessionState(ctx, *run.SessionID)
+		if err != nil {
+			if errors.Is(err, state.ErrNotFound) {
+				run.Outcome = state.AutomationRunOutcomeStopped
+				_, _ = s.store.UpdateAutomationRun(ctx, &run)
+			}
+			continue
+		}
+		if snapshot.Execution == nil {
+			continue
+		}
+		switch snapshot.Execution.Status {
+		case protocol.ExecutionStatusSucceeded:
+			run.Outcome = state.AutomationRunOutcomeSucceeded
+		case protocol.ExecutionStatusFailed:
+			run.Outcome = state.AutomationRunOutcomeFailed
+			message := snapshot.Execution.Message
+			if code := snapshot.Execution.Code; code != "" {
+				if message != "" {
+					message = code + ": " + message
+				} else {
+					message = code
+				}
+			}
+			run.Error = message
+		case protocol.ExecutionStatusInterrupted:
+			run.Outcome = state.AutomationRunOutcomeStopped
+		default:
+			continue
+		}
+		_, _ = s.store.UpdateAutomationRun(ctx, &run)
+	}
+	return nil
+}
+
+func cloneRule(rule *ScheduleRule) *ScheduleRule {
+	if rule == nil {
+		return nil
+	}
+	out := *rule
+	out.Weekdays = append([]int(nil), rule.Weekdays...)
+	out.MonthDays = append([]int(nil), rule.MonthDays...)
+	out.Months = append([]int(nil), rule.Months...)
+	return &out
+}
+
+func int64PtrEqual(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}

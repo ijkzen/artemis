@@ -39,6 +39,16 @@ func (m *Mobile) sessionsView(c *ui.Context) {
 					m.openDraft(string(top.workspace))
 				}
 			})
+		scheduledLabel := msg(c, "shell.automations", nil)
+		ui.Column(c).Padding(4, 12).FillWidth().Children(func() {
+			scheduled := clientui.QuietRow(c, "mobile-automations-entry", false, func() {
+				ui.Icon(c, icons.CalendarClock).FontSize(20).TextColor(t.Text)
+				ui.Text(c, scheduledLabel).FontSize(16 * clientui.TextScale(c)).Grow(1).SingleLine()
+			}, clientui.QuietRowOptions{Density: clientui.DensityComfortable}).Label(scheduledLabel)
+			if scheduled.Clicked() {
+				m.openAutomationsRoute(route{workspace: top.workspace})
+			}
+		})
 		ui.Row(c).Padding(8, 12).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.TextInput(c.Key("session-filter"), &m.filter).Grow(1).
 				Placeholder(msg(c, "shell.searchSessions", nil)).Label(msg(c, "shell.filterSessions", nil))

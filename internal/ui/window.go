@@ -70,6 +70,7 @@ func (d *Desktop) view(c *ui.Context) {
 	d.syncTerminals()
 	d.mu.Lock()
 	settingsOpen := d.settingsOpen
+	automationsOpen := d.automationsOpen
 	d.mu.Unlock()
 	if settingsOpen {
 		// The Settings page is the shell's second level: it replaces the
@@ -98,7 +99,7 @@ func (d *Desktop) view(c *ui.Context) {
 		// without moving with the content: it floats there on its own. It
 		// is built first so Tab reaches it before the content, and painted
 		// over the flow by its z-index.
-		if c.TitleBar().Height > 0 || d.draftWorkspace != "" {
+		if c.TitleBar().Height > 0 || d.draftWorkspace != "" || automationsOpen {
 			// The draft page has no header band, so its sidebar action is
 			// always the floating one; the session pages keep it in the
 			// header when the platform has no title bar band for it.
@@ -106,6 +107,10 @@ func (d *Desktop) view(c *ui.Context) {
 		}
 		if sidebarNow > 0 {
 			d.sidebar(c, sidebarNow)
+		}
+		if automationsOpen {
+			d.automationsPageContent(c, sidebarNow)
+			return
 		}
 		content := func() {
 			ui.Column(c).Grow(1).FillHeight().Children(func() {
@@ -169,6 +174,9 @@ func (d *Desktop) view(c *ui.Context) {
 	d.deleteDialogsView(c)
 	d.jobOutputDialogView(c)
 	d.attachmentViewerView(c)
+	if automationsOpen {
+		clientui.AutomationsDialogs(c, d.automationController())
+	}
 }
 
 // syncSessionView mirrors the open session's projection into the
@@ -676,7 +684,10 @@ func (d *Desktop) sidebar(c *ui.Context, width float32) {
 
 func (d *Desktop) sidebarPrimary(c *ui.Context, connected bool) {
 	t := c.Theme()
-	ui.Column(c).Padding(12, 8).Children(func() {
+	d.mu.Lock()
+	automationsOpen := d.automationsOpen
+	d.mu.Unlock()
+	ui.Column(c).Padding(12, 8).Gap(4).Children(func() {
 		label := msg(c, "shell.newSession", nil)
 		if d.sessionCreating {
 			label = msg(c, "sidebar.creatingSession", nil)
@@ -692,8 +703,18 @@ func (d *Desktop) sidebarPrimary(c *ui.Context, connected bool) {
 				ui.Text(c, sidebarNewSessionShortcut()).FontSize(12).TextColor(t.TextMuted)
 			}
 		}).Height(32).Disabled(!connected || d.sessionCreating)
+		row.Label(label)
 		if row.Clicked() {
 			d.createDefaultSession()
+		}
+		scheduledLabel := msg(c, "shell.automations", nil)
+		scheduled := clientui.QuietRow(c, "automations-entry", automationsOpen, func() {
+			ui.Icon(c, icons.CalendarClock).FontSize(16).TextColor(t.Text)
+			ui.Text(c, scheduledLabel).Grow(1).SingleLine()
+		}).Height(32).Disabled(!connected)
+		scheduled.Label(scheduledLabel)
+		if scheduled.Clicked() && connected {
+			d.openAutomations()
 		}
 	})
 }
@@ -1788,6 +1809,7 @@ func (d *Desktop) composerView(c *ui.Context) {
 
 // selectServer makes a footer menu choice the active server.
 func (d *Desktop) selectServer(serverID string) {
+	d.closeAutomationsView()
 	d.leaveDraft()
 	d.mu.Lock()
 	d.activeServerID = serverID

@@ -19,6 +19,7 @@ const (
 	routeSessions                     // one workspace's session list
 	routeSessionPage                  // one session's page
 	routeJobs                         // one session's jobs page
+	routeAutomations                  // scheduled tasks list/create/edit
 )
 
 // route is one page of the Sessions router stack.
@@ -206,7 +207,7 @@ func (m *Mobile) saveNavigation() {
 	state.Session = ""
 	if len(m.stack) > 0 {
 		top := m.stack[len(m.stack)-1]
-		if top.kind == routeSessions || top.kind == routeSessionPage || top.kind == routeJobs {
+		if top.kind == routeSessions || top.kind == routeSessionPage || top.kind == routeJobs || top.kind == routeAutomations {
 			state.Workspace = top.workspace
 		}
 		if top.kind == routeSessionPage || top.kind == routeJobs {

@@ -73,6 +73,8 @@ var (
 	ChevronLeft = mustIcon("chevron-left.svg")
 	// ChevronDown is an expanded section.
 	ChevronDown = mustIcon("chevron-down.svg")
+	// ChevronUp steps a numeric value up.
+	ChevronUp = mustIcon("chevron-up.svg")
 	// Close is a dismiss action.
 	Close = mustIcon("x.svg")
 	// Server is a registry server.
@@ -145,6 +147,19 @@ var (
 	CircleStop = mustIcon("circle-stop.svg")
 	// MonitorActivity is the activity capsule's fallback icon.
 	MonitorActivity = mustIcon("monitor-activity.svg")
+
+	// CalendarClock opens scheduled tasks.
+	CalendarClock = mustIcon("calendar-clock.svg")
+	// Play runs one scheduled task now.
+	Play = mustIcon("play.svg")
+	// CirclePlay resumes a paused scheduled task.
+	CirclePlay = mustIcon("circle-play.svg")
+	// RotateCcw restarts a failed scheduled task.
+	RotateCcw = mustIcon("rotate-ccw.svg")
+	// Clock marks one scheduled run and its task badge.
+	Clock = mustIcon("clock.svg")
+	// ExternalLink opens the session a run produced.
+	ExternalLink = mustIcon("external-link.svg")
 )
 
 // mustIcon parses one embedded Lucide file; a broken icon is a build bug.
@@ -204,6 +219,8 @@ func Get(name string) (*ui.SVG, bool) {
 		return ChevronRight, true
 	case "chevron-down":
 		return ChevronDown, true
+	case "chevron-up":
+		return ChevronUp, true
 	case "x":
 		return Close, true
 	case "server":
@@ -256,10 +273,22 @@ func Get(name string) (*ui.SVG, bool) {
 		return ZoomOut, true
 	case "triangle-alert":
 		return TriangleAlert, true
-	case "circle-stop":
-		return CircleStop, true
 	case "monitor-activity":
 		return MonitorActivity, true
+	case "calendar-clock":
+		return CalendarClock, true
+	case "play":
+		return Play, true
+	case "circle-play":
+		return CirclePlay, true
+	case "circle-stop":
+		return CircleStop, true
+	case "rotate-ccw":
+		return RotateCcw, true
+	case "clock":
+		return Clock, true
+	case "external-link":
+		return ExternalLink, true
 	}
 	return nil, false
 }

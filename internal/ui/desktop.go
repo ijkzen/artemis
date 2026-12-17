@@ -351,11 +351,16 @@ type Desktop struct {
 	// through the secret store. The form's fields are owned by the UI thread
 	// — the text inputs write through their pointers — so the add worker
 	// only leaves a note here for the view to apply on its next build.
-	settingsOpen  bool
-	settingsNav   int
-	addServer     addServerForm
-	addServerDone bool
-	addServerErr  string
+	settingsOpen bool
+	settingsNav  int
+	// automationsOpen shows the scheduled-task page in the main content
+	// area; automations owns its state and runs through the shared clientui
+	// controller.
+	automationsOpen bool
+	automations     *clientui.AutomationsController
+	addServer       addServerForm
+	addServerDone   bool
+	addServerErr    string
 
 	// prefs are the desktop's own presentation preferences: the appearance
 	// and whether attention intents post notifications. They are read once
@@ -561,6 +566,12 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 	d.composerStorePath = filepath.Join(filepath.Dir(d.cfg.RegistryPath), composerStoreFile)
 	d.composerStore = loadComposerStore(d.composerStorePath)
 	d.core = clientcore.NewCore(clientcore.CoreConfig{})
+	d.automations = clientui.NewAutomationsController(func() {
+		if d.win != nil {
+			go d.onMain(func() {})
+		}
+	})
+	d.automations.SetCallbacks(d.openAutomationSession, d.closeAutomationsView)
 	d.composer.actions = d.composerActions()
 	d.composer.queueEditor = d.editorID
 	return d, nil
@@ -1794,6 +1805,7 @@ func (d *Desktop) applyAgent(agent string) {
 // open draft, the current session's workspace, or the server's first
 // workspace. The session itself is created by the draft's first prompt.
 func (d *Desktop) createDefaultSession() {
+	d.closeAutomationsView()
 	server, _, ok := d.activeServer()
 	if !ok {
 		return
@@ -1822,6 +1834,7 @@ func (d *Desktop) selectSession(sessionID string) {
 	if _, _, ok := d.activeServer(); !ok {
 		return
 	}
+	d.closeAutomationsView()
 	d.leaveDraft()
 	d.mu.Lock()
 	d.activeSessionID = sessionID
