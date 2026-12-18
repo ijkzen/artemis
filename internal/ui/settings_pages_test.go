@@ -211,7 +211,7 @@ func msgAt(category string) string {
 	case "config":
 		return "Config"
 	case "mcp":
-		return "MCP"
+		return "MCP servers"
 	case "about":
 		return "About & Updates"
 	}
@@ -956,49 +956,4 @@ func TestShellSettingsConfigAppliesTheAllowlist(t *testing.T) {
 	}, "the config patch")
 }
 
-// The MCP page lists the workspace's servers and manages them.
-func TestShellSettingsMCPManagesServers(t *testing.T) {
-	h := newDesktopHarness(t)
-	fake := h.fake
-	fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/mcp", 200, `{"servers":[
-		{"name":"context7","source":"project","state":"needs_approval","toolCount":0,"tools":[],
-		 "targetHash":"hash-1","command":["npx","-y","context7-mcp"]},
-		{"name":"docs-http","source":"project","state":"needs_approval","toolCount":0,"tools":[],
-		 "targetHash":"hash-2","url":"https://mcp.example.test/sse"},
-		{"name":"filesystem","source":"global","state":"connected","toolCount":2,"tools":[]}]}`)
-	fake.setRoute("POST", "/api/v1/workspaces/"+wireWorkspace+"/mcp/context7/connect", 200, `{"servers":[]}`)
-	fake.setRoute("DELETE", "/api/v1/workspaces/"+wireWorkspace+"/mcp/filesystem", 204, "")
-	tt := settingsTester(t, h)
-	tt.Frame()
-
-	if err := tt.Click("MCP"); err != nil {
-		t.Fatalf("the MCP category is not clickable: %v", err)
-	}
-	awaitSettings(t, tt, func() bool {
-		return textsContain(tt.Texts(), "context7") && textsContain(tt.Texts(), "filesystem")
-	}, "the MCP servers")
-
-	// The exact command and URL the user is approving show, element by
-	// element, before any enable.
-	if !textsContain(tt.Texts(), "npx") || !textsContain(tt.Texts(), "context7-mcp") {
-		t.Errorf("the stdio argv is missing: %q", tt.Texts())
-	}
-	if !textsContain(tt.Texts(), "https://mcp.example.test/sse") {
-		t.Errorf("the HTTP endpoint is missing: %q", tt.Texts())
-	}
-
-	// The project server enables with its target hash; the global one
-	// deletes.
-	if err := tt.Click("Enable"); err != nil {
-		t.Fatalf("Enable is not clickable: %v", err)
-	}
-	awaitSettings(t, tt, func() bool {
-		return strings.Contains(fake.lastPost("/connect"), `"targetHash":"hash-1"`)
-	}, "the enable")
-	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("Delete is not clickable: %v", err)
-	}
-	awaitSettings(t, tt, func() bool {
-		return fake.postHits("/filesystem") > 0
-	}, "the MCP delete")
-}
+// The MCP page's tests live in settings_mcp_test.go.

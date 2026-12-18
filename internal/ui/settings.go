@@ -287,7 +287,9 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 						category := settingsCategories[d.settingsNav]
 						ui.Column(c).FillWidth().Gap(clientui.SettingsTitleToIntro).Children(func() {
 							clientui.SettingsTitle(c, msg(c, settingsCategoryKey(category), nil))
-							if intro := msg(c, "settings.intro."+category, nil); intro != "" {
+							// The MCP page carries no intro line, as the
+							// reference's does not.
+							if intro := msg(c, "settings.intro."+category, nil); intro != "" && category != "mcp" {
 								clientui.SettingsIntro(c, intro)
 							}
 						})
@@ -323,6 +325,7 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 		d.agentsDialogs(c)
 		d.commandsDialogs(c)
 		d.skillsDialogs(c)
+		d.mcpDialogs(c)
 		if d.settingsNav == settingsPage("servers") {
 			d.serversDialogs(c)
 		}

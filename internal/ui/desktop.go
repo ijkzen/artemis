@@ -363,8 +363,26 @@ type Desktop struct {
 	settingsThemeSelectOpen   bool
 	settingsLocaleSelectOpen  bool
 	settingsChannelSelectOpen bool
-	mcpKindSelectOpen         bool
 	settingsFocus             string
+	// The MCP page's owned state, all UI thread: the search query, the
+	// refresh spinner, the per-row failure popovers, the form view — the
+	// fields, its kind select, the JSON mode, the disclosure, and the
+	// delete confirmation.
+	mcpQuery          string
+	mcpRefreshing     bool
+	mcpFailureOpen    map[string]*bool
+	mcpFormSelectOpen bool
+	mcpForm           mcpFormState
+	mcpFormJSONText   string
+	mcpFormOpen       bool
+	mcpFormEdit       string
+	mcpFormJSON       bool
+	mcpFormAdvanced   bool
+	mcpFormBusy       bool
+	mcpFormErr        string
+	mcpDeleteOpen     bool
+	mcpDeleteName     string
+	mcpDeleteBusy     bool
 	// automationsOpen shows the scheduled-task page in the main content
 	// area; automations owns its state and runs through the shared clientui
 	// controller.
@@ -487,8 +505,6 @@ type Desktop struct {
 	configNote        string
 	configReset       bool
 	configForm        configForm
-	mcpForm           mcpAddForm
-	mcpReset          bool
 
 	// The config values the composer's pickers resolve through: the default
 	// model, the default agent, and each agent's own model. Fetched once
