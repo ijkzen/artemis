@@ -463,11 +463,26 @@ func TestMetrics(t *testing.T) {
 	}
 	_ = readCtx
 
-	resp2, err := metrics.Client().Get(metrics.URL + relayproto.PathMetrics)
-	if err != nil {
-		t.Fatalf("metrics: %v", err)
+	// The byte counter lands just after the relay's forwarding write
+	// returns, which can trail the server leg's read: poll the exposition
+	// until the copied bytes are counted, then assert the full snapshot.
+	copied := `relay_bytes_total{direction="client_to_server"} ` + strconv.Itoa(len(payload))
+	deadline := time.Now().Add(5 * time.Second)
+	var body string
+	for {
+		resp2, err := metrics.Client().Get(metrics.URL + relayproto.PathMetrics)
+		if err != nil {
+			t.Fatalf("metrics: %v", err)
+		}
+		body = errorText(resp2, err)
+		if strings.Contains(body, copied) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("metrics never counted the %d copied bytes in:\n%s", len(payload), body)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	body := errorText(resp2, err)
 	for _, want := range []string{
 		"relay_connected_servers 1",
 		"relay_data_tunnels_up 1",
