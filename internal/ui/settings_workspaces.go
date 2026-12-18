@@ -77,7 +77,6 @@ func (d *Desktop) cancelWorkspaceEdit() {
 
 func (d *Desktop) workspacesSettings(c *ui.Context) {
 	t := c.Theme()
-	settingsHeading(c, "settings.cat.workspaces")
 	server, _, ok := d.activeServer()
 	if !ok {
 		settingsNote(c, "settings.servers.none", nil)
@@ -166,30 +165,32 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 	if len(workspaces) == 0 {
 		settingsNote(c, "settings.workspaces.none", nil)
 	} else {
-		ui.Text(c, msg(c, "settings.workspaces.list", nil)).Bold()
-	}
-	for _, workspace := range workspaces {
-		workspace := workspace
-		ui.Column(c.Key("workspace-"+string(workspace.ID))).Gap(4).Padding(8, 12).
-			Background(t.Surface).Radius(8).Children(func() {
-			ui.Text(c, workspace.Name).Bold()
-			root := ui.Text(c, workspace.Root).Font("monospace").FontSize(12).
-				TextColor(t.TextMuted).SingleLine().TruncateMiddle()
-			clientui.Tooltip(c, root, workspace.Root)
-			ui.Row(c).Gap(8).Children(func() {
-				if ui.Button(c.Key("workspace-view"), msg(c, "settings.workspaces.details", nil)).Clicked() {
-					d.selectWorkspaceOverview(workspace)
-				}
-				if ui.Button(c.Key("workspace-rename"), msg(c, "settings.workspaces.rename", nil)).Clicked() {
-					d.editWorkspaceName(workspace)
-				}
-				if ui.Button(c.Key("workspace-relocate"), msg(c, "settings.workspaces.relocate", nil)).Clicked() {
-					d.editWorkspaceRoot(workspace)
-				}
-				if ui.Button(c.Key("workspace-delete"), msg(c, "settings.workspaces.delete", nil)).Disabled(busy).Clicked() {
-					d.deleteWorkspace(workspace)
-				}
-			})
+		clientui.SettingsListCard(c, func() {
+			for i, workspace := range workspaces {
+				workspace, i := workspace, i
+				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
+					ui.Column(c.Key("workspace-" + string(workspace.ID))).Gap(4).Children(func() {
+						ui.Text(c, workspace.Name).FontSize(clientui.SettingsIntroSize)
+						root := ui.Text(c, workspace.Root).Font("monospace").FontSize(12).
+							TextColor(t.TextMuted).SingleLine().TruncateMiddle()
+						clientui.Tooltip(c, root, workspace.Root)
+						ui.Row(c).Gap(8).Children(func() {
+							if ui.Button(c.Key("workspace-view"), msg(c, "settings.workspaces.details", nil)).Clicked() {
+								d.selectWorkspaceOverview(workspace)
+							}
+							if ui.Button(c.Key("workspace-rename"), msg(c, "settings.workspaces.rename", nil)).Clicked() {
+								d.editWorkspaceName(workspace)
+							}
+							if ui.Button(c.Key("workspace-relocate"), msg(c, "settings.workspaces.relocate", nil)).Clicked() {
+								d.editWorkspaceRoot(workspace)
+							}
+							if ui.Button(c.Key("workspace-delete"), msg(c, "settings.workspaces.delete", nil)).Disabled(busy).Clicked() {
+								d.deleteWorkspace(workspace)
+							}
+						})
+					})
+				})
+			}
 		})
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
 
 // The read-only definition pages — Agents, Commands, and Skills — and the
@@ -69,18 +70,10 @@ func (d *Desktop) settingsWorkspace(server *clientcore.ServerCore) (clientcore.I
 	return workspaces[0].ID, true
 }
 
-// readonlySettings renders one read-only page: Agents, Commands, or Skills.
+// readonlySettings renders one read-only page's list: Agents, Commands, or
+// Skills.
 func (d *Desktop) readonlySettings(c *ui.Context, kind int) {
 	t := c.Theme()
-	switch kind {
-	case readonlyAgents:
-		settingsHeading(c, "settings.cat.agents")
-	case readonlyCommands:
-		settingsHeading(c, "settings.cat.commands")
-	case readonlySkills:
-		settingsHeading(c, "settings.cat.skills")
-	}
-	settingsNote(c, "settings.readonly", nil)
 	server, _, ok := d.activeServer()
 	if !ok {
 		settingsNote(c, "settings.servers.none", nil)
@@ -101,26 +94,34 @@ func (d *Desktop) readonlySettings(c *ui.Context, kind int) {
 		ui.Text(c, "…").TextColor(t.TextMuted)
 		return
 	}
+	settingsNote(c, "settings.readonly", nil)
 
 	// The agents the resolution carries: their IDs, models, and state.
 	if kind == readonlyAgents {
 		d.mu.Lock()
 		agents := configAgents(doc)
 		d.mu.Unlock()
-		if len(agents) == 0 {
-			ui.Text(c, msg(c, "settings.agents.none", nil)).TextColor(t.TextMuted)
-		}
-		for _, agent := range agents {
-			ui.Row(c.Key("agent-" + agent.id)).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, agent.id).Grow(1)
-				if agent.model != "" {
-					ui.Text(c, agent.model).TextColor(t.TextMuted).FontSize(12)
-				}
-				if agent.disabled {
-					ui.Text(c, msg(c, "settings.providers.disabled", nil)).TextColor(t.TextMuted).FontSize(12)
-				}
-			})
-		}
+		clientui.SettingsListCard(c, func() {
+			if len(agents) == 0 {
+				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
+					ui.Text(c, msg(c, "settings.agents.none", nil)).TextColor(t.TextMuted).FontSize(12)
+				})
+			}
+			for i, agent := range agents {
+				agent, i := agent, i
+				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, agent.id).Grow(1).FontSize(clientui.SettingsIntroSize)
+						if agent.model != "" {
+							ui.Text(c, agent.model).TextColor(t.TextMuted).FontSize(12)
+						}
+						if agent.disabled {
+							ui.Text(c, msg(c, "settings.providers.disabled", nil)).TextColor(t.TextMuted).FontSize(12)
+						}
+					})
+				})
+			}
+		})
 	}
 
 	// The skills the resolution enables.
@@ -128,14 +129,19 @@ func (d *Desktop) readonlySettings(c *ui.Context, kind int) {
 		d.mu.Lock()
 		skills := configSkills(doc)
 		d.mu.Unlock()
-		if len(skills) == 0 {
-			ui.Text(c, msg(c, "settings.skills.none", nil)).TextColor(t.TextMuted)
-		}
-		for i, skill := range skills {
-			i, skill := i, skill
-			ui.Text(c, skill).FontSize(12)
-			_ = i
-		}
+		clientui.SettingsListCard(c, func() {
+			if len(skills) == 0 {
+				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
+					ui.Text(c, msg(c, "settings.skills.none", nil)).TextColor(t.TextMuted).FontSize(12)
+				})
+			}
+			for i, skill := range skills {
+				skill, i := skill, i
+				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
+					ui.Text(c, skill).FontSize(clientui.SettingsIntroSize)
+				})
+			}
+		})
 	}
 
 	// The commands of the workspace the shell is showing.
@@ -147,12 +153,22 @@ func (d *Desktop) readonlySettings(c *ui.Context, kind int) {
 			commands = d.commands[string(workspace)]
 		}
 		d.mu.Unlock()
-		if len(commands) == 0 {
-			ui.Text(c, msg(c, "settings.commands.none", nil)).TextColor(t.TextMuted)
-		}
-		for _, command := range commands {
-			ui.Text(c, "/"+command.ID+" — "+command.Description).FontSize(12)
-		}
+		clientui.SettingsListCard(c, func() {
+			if len(commands) == 0 {
+				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
+					ui.Text(c, msg(c, "settings.commands.none", nil)).TextColor(t.TextMuted).FontSize(12)
+				})
+			}
+			for i, command := range commands {
+				command, i := command, i
+				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "/"+command.ID).FontSize(clientui.SettingsIntroSize)
+						ui.Text(c, command.Description).TextColor(t.TextMuted).FontSize(12).Grow(1).SingleLine()
+					})
+				})
+			}
+		})
 	}
 }
 
@@ -177,11 +193,10 @@ func configSkills(doc *configViewState) []string {
 	return doc.skills
 }
 
-// permissionsSettings is the Permissions page: the workspace's saved rules
-// with their deletion — deleting a saved rule is how it is revoked.
+// permissionsSettings is the Permissions page's list: the workspace's saved
+// rules with their deletion — deleting a saved rule is how it is revoked.
 func (d *Desktop) permissionsSettings(c *ui.Context) {
 	t := c.Theme()
-	settingsHeading(c, "settings.cat.permissions")
 	server, _, ok := d.activeServer()
 	if !ok {
 		settingsNote(c, "settings.servers.none", nil)
@@ -200,21 +215,29 @@ func (d *Desktop) permissionsSettings(c *ui.Context) {
 		settingsNote(c, "settings.servers.none", nil)
 		return
 	}
-	ui.Text(c, msg(c, "settings.permissions.count", map[string]any{"count": len(rules)})).
-		TextColor(t.TextMuted).FontSize(12)
-	if len(rules) == 0 && err == "" {
-		ui.Text(c, msg(c, "settings.permissions.none", nil)).TextColor(t.TextMuted)
-	}
-	for _, rule := range rules {
-		rule := rule
-		ui.Row(c.Key("rule-" + string(rule.id))).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, rule.action).FontSize(12)
-			ui.Text(c, rule.resource).Grow(1).FontSize(12)
-			if ui.Button(c, msg(c, "settings.permissions.delete", nil)).Clicked() {
-				d.deleteSavedRule(server, workspace, string(rule.id))
-			}
+	clientui.SettingsListCard(c, func() {
+		clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
+			ui.Text(c, msg(c, "settings.permissions.count", map[string]any{"count": len(rules)})).
+				TextColor(t.TextMuted).FontSize(12)
 		})
-	}
+		for _, rule := range rules {
+			rule := rule
+			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: true}, func() {
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, rule.action).FontSize(clientui.SettingsIntroSize)
+					ui.Text(c, rule.resource).Grow(1).FontSize(12).TextColor(t.TextMuted).SingleLine()
+					if ui.Button(c, msg(c, "settings.permissions.delete", nil)).Clicked() {
+						d.deleteSavedRule(server, workspace, string(rule.id))
+					}
+				})
+			})
+		}
+		if len(rules) == 0 && err == "" {
+			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: true}, func() {
+				ui.Text(c, msg(c, "settings.permissions.none", nil)).TextColor(t.TextMuted).FontSize(12)
+			})
+		}
+	})
 	if !tried {
 		d.refreshRules(server, workspace)
 	}
@@ -272,12 +295,10 @@ func (d *Desktop) deleteSavedRule(server *clientcore.ServerCore, workspace, rule
 	}()
 }
 
-// mcpSettings is the MCP page: the workspace's servers with their state,
-// the enable for a project server that waits for one, the disconnect and
-// the delete, and the form that adds a global server.
+// mcpSettings is the MCP page's blocks: the workspace's servers with their
+// state and actions, and the form that adds a global server.
 func (d *Desktop) mcpSettings(c *ui.Context) {
 	t := c.Theme()
-	settingsHeading(c, "settings.cat.mcp")
 	server, _, ok := d.activeServer()
 	if !ok {
 		settingsNote(c, "settings.servers.none", nil)
@@ -301,81 +322,108 @@ func (d *Desktop) mcpSettings(c *ui.Context) {
 		settingsNote(c, "settings.servers.none", nil)
 		return
 	}
-	ui.Text(c, msg(c, "settings.mcp.title2", nil)).Bold().Role(ui.RoleHeading).Level(3)
-	if len(list) == 0 && err == "" {
-		ui.Text(c, msg(c, "settings.mcp.none", nil)).TextColor(t.TextMuted)
-	}
-	for _, entry := range list {
-		entry := entry
-		ui.Row(c.Key("mcp-" + entry.name)).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, entry.name).Grow(1)
-			if entry.source == "project" {
-				ui.Text(c, msg(c, "settings.providers.project", nil)).TextColor(t.TextMuted).FontSize(12)
-			}
-			ui.Text(c, entry.state).TextColor(t.TextMuted).FontSize(12)
-			if ui.Button(c, msg(c, "settings.mcp.enable", nil)).Clicked() {
-				d.enableMCPServer(server, workspace, entry)
-			}
-			if ui.Button(c, msg(c, "settings.mcp.disable", nil)).Clicked() {
-				d.disableMCPServer(server, workspace, entry.name)
-			}
-			if entry.source != "project" {
-				if ui.Button(c, msg(c, "settings.mcp.delete", nil)).Clicked() {
-					d.deleteMCPServer(server, workspace, entry.name)
-				}
-			}
-		})
-		// The exact command or URL the server runs, element by element: the
-		// enable's decision is about exactly this, never a summary.
-		if len(entry.command) > 0 {
-			ui.Row(c.Key("mcp-command-" + entry.name)).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, msg(c, "settings.mcp.argv", nil)).TextColor(t.TextMuted).FontSize(12)
-				for i, part := range entry.command {
-					i, part := i, part
-					ui.Text(c, part).FontSize(12)
-					_ = i
-				}
+
+	clientui.SettingsListCard(c, func() {
+		if len(list) == 0 && err == "" {
+			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
+				ui.Text(c, msg(c, "settings.mcp.none", nil)).TextColor(t.TextMuted).FontSize(12)
 			})
 		}
-		if entry.url != "" {
-			ui.Row(c.Key("mcp-url-" + entry.name)).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, msg(c, "settings.mcp.url2", nil)).TextColor(t.TextMuted).FontSize(12)
-				ui.Text(c, entry.url).FontSize(12)
+		for i, entry := range list {
+			entry, i := entry, i
+			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, entry.name).Grow(1).FontSize(clientui.SettingsIntroSize)
+						if entry.source == "project" {
+							ui.Text(c, msg(c, "settings.providers.project", nil)).TextColor(t.TextMuted).FontSize(12)
+						}
+						ui.Text(c, entry.state).TextColor(t.TextMuted).FontSize(12)
+						if ui.Button(c, msg(c, "settings.mcp.enable", nil)).Clicked() {
+							d.enableMCPServer(server, workspace, entry)
+						}
+						if ui.Button(c, msg(c, "settings.mcp.disable", nil)).Clicked() {
+							d.disableMCPServer(server, workspace, entry.name)
+						}
+						if entry.source != "project" {
+							if ui.Button(c, msg(c, "settings.mcp.delete", nil)).Clicked() {
+								d.deleteMCPServer(server, workspace, entry.name)
+							}
+						}
+					})
+					// The exact command or URL the server runs, element by
+					// element: the enable's decision is about exactly this,
+					// never a summary.
+					if len(entry.command) > 0 {
+						ui.Row(c.Key("mcp-command-" + entry.name)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, msg(c, "settings.mcp.argv", nil)).TextColor(t.TextMuted).FontSize(12)
+							ui.Text(c, strings.Join(entry.command, " ")).FontSize(12).Grow(1).SingleLine()
+						})
+					}
+					if entry.url != "" {
+						ui.Row(c.Key("mcp-url-" + entry.name)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, msg(c, "settings.mcp.url2", nil)).TextColor(t.TextMuted).FontSize(12)
+							ui.Text(c, entry.url).FontSize(12).Grow(1).SingleLine()
+						})
+					}
+					if entry.targetHash != "" && entry.source == "project" {
+						ui.Text(c, msg(c, "settings.mcp.needsApproval", nil)+" — "+entry.targetHash).
+							TextColor(t.Warning).FontSize(12)
+					}
+				})
 			})
 		}
-		if entry.targetHash != "" && entry.source == "project" {
-			ui.Text(c, msg(c, "settings.mcp.needsApproval", nil)+" — "+entry.targetHash).
-				TextColor(t.Warning).FontSize(12)
-		}
-	}
+	})
 	if !tried {
 		d.refreshMCPSettings(server, workspace)
 	}
 
-	ui.Text(c, msg(c, "settings.mcp.add", nil)).Bold().Role(ui.RoleHeading).Level(3)
-	addForm := &form
-	ui.TextInput(c.Key("mcp-name"), &addForm.name).Label(msg(c, "settings.mcp.name", nil))
-	kind := addForm.kind
-	ui.RadioGroup(c, func() {
-		ui.Row(c).Gap(12).Children(func() {
-			ui.Radio(c, &kind, "stdio", "stdio")
-			ui.Radio(c, &kind, "http", "http")
+	// The add form: a draft card whose kind is the shared select.
+	clientui.SettingsCard(c, func() {
+		clientui.SettingsRow(c, msg(c, "settings.mcp.name", nil), clientui.SettingsRowOptions{
+			Control: func() {
+				ui.TextInput(c.Key("mcp-name"), &form.name).
+					Label(msg(c, "settings.mcp.name", nil)).FillWidth()
+			},
 		})
+		clientui.SettingsRow(c, msg(c, "settings.mcp.kind", nil), clientui.SettingsRowOptions{
+			TopDivider: true,
+			Control: func() {
+				kindItems := []clientui.SettingsSelectItem{
+					{Value: "stdio", Label: "stdio"},
+					{Value: "http", Label: "http"},
+				}
+				clientui.SettingsSelect(c, "mcp-kind", &d.mcpKindSelectOpen,
+					clientui.SettingsSelectWidth, form.kind, kindItems, func(choice string) {
+						form.kind = choice
+					})
+			},
+		})
+		if form.kind == "http" {
+			clientui.SettingsRow(c, msg(c, "settings.mcp.url", nil), clientui.SettingsRowOptions{
+				TopDivider: true,
+				Control: func() {
+					ui.TextInput(c.Key("mcp-url"), &form.url).
+						Label(msg(c, "settings.mcp.url", nil)).FillWidth()
+				},
+			})
+		} else {
+			clientui.SettingsRow(c, msg(c, "settings.mcp.command", nil), clientui.SettingsRowOptions{
+				TopDivider: true,
+				Control: func() {
+					ui.TextInput(c.Key("mcp-command"), &form.command).
+						Label(msg(c, "settings.mcp.command", nil)).Placeholder("npx\n-y\nserver").FillWidth()
+				},
+			})
+		}
+		if ui.PrimaryButton(c, msg(c, "settings.mcp.addServer", nil)).
+			Disabled(strings.TrimSpace(form.name) == "" ||
+				(form.kind == "http" && strings.TrimSpace(form.url) == "") ||
+				(form.kind != "http" && strings.TrimSpace(form.command) == "")).Clicked() {
+			d.addMCPServer(server, workspace, form)
+		}
 	})
-	addForm.kind = kind
-	if kind == "http" {
-		ui.TextInput(c.Key("mcp-url"), &addForm.url).Label(msg(c, "settings.mcp.url", nil))
-	} else {
-		ui.TextInput(c.Key("mcp-command"), &addForm.command).
-			Label(msg(c, "settings.mcp.command", nil)).Placeholder("npx\n-y\nserver")
-	}
 	d.mcpForm = form
-	if ui.PrimaryButton(c, msg(c, "settings.mcp.addServer", nil)).
-		Disabled(strings.TrimSpace(form.name) == "" ||
-			(form.kind == "http" && strings.TrimSpace(form.url) == "") ||
-			(form.kind != "http" && strings.TrimSpace(form.command) == "")).Clicked() {
-		d.addMCPServer(server, workspace, form)
-	}
 }
 
 // mcpAddForm are the MCP page's add-form fields, owned by the UI thread.

@@ -187,50 +187,63 @@ func (d *Desktop) providersPage(c *ui.Context) {
 		d.loadProviderModels(server, open)
 	}
 
-	ui.Column(c).Grow(1).FillWidth().Gap(clientui.Space16).Children(func() {
-		d.providerTitleRow(c, server)
-		clientui.SettingsSplit(c, clientui.SettingsSplitOptions{
-			NavWidth:    clientui.ProviderNavWidth,
-			NavInset:    clientui.ProviderNavInset,
-			DetailInset: clientui.ProviderDetailInset,
-			Nav: func() {
-				ui.Column(c).Grow(1).FillHeight().Gap(clientui.ProviderNavRowGap).Children(func() {
-					d.providerSearchRow(c)
-					ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-						ui.Column(c).Gap(clientui.ProviderNavRowGap).FillWidth().
-							Padding(0, clientui.ScrollbarGutter, 0, 0).Children(func() {
-							d.providerList(c, server)
-						})
+	clientui.SettingsSplit(c, clientui.SettingsSplitOptions{
+		NavWidth:    clientui.ProviderNavWidth,
+		NavInset:    clientui.ProviderNavInset,
+		DetailInset: clientui.ProviderDetailInset,
+		Nav: func() {
+			ui.Column(c).Grow(1).FillHeight().Gap(clientui.ProviderNavRowGap).Children(func() {
+				d.providerSearchRow(c)
+				ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
+					ui.Column(c).Gap(clientui.ProviderNavRowGap).FillWidth().
+						Padding(0, clientui.ScrollbarGutter, 0, 0).Children(func() {
+						d.providerList(c, server)
 					})
 				})
-			},
-			Detail: func() {
-				if creating {
-					d.providerAddForm(c, server)
-					return
-				}
-				d.providerDetail(c, server)
-			},
-		})
+			})
+		},
+		Detail: func() {
+			if creating {
+				d.providerAddForm(c, server)
+				return
+			}
+			d.providerDetail(c, server)
+		},
 	})
 }
 
-// providerTitleRow is the page title and the add-provider icon.
-func (d *Desktop) providerTitleRow(c *ui.Context, server *clientcore.ServerCore) {
+// providersBar fills the panel's top bar: the section as the parent crumb,
+// the open provider's name as the current one, and the add action at the
+// trailing edge (the reference's header actions).
+func (d *Desktop) providersBar(c *ui.Context) {
 	t := c.Theme()
-	label := msg(c, "settings.providers.add", nil)
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-		ui.Text(c, msg(c, "settings.cat.providers", nil)).Bold().
-			Role(ui.RoleHeading).Level(2).Grow(1)
-		add := ui.ButtonBase(c.Key("provider-add")).
-			Width(clientui.IconControlSize).Height(clientui.IconControlSize).Radius(6).Center().
-			Background(t.Accent).Label(label)
-		clientui.Tooltip(c, add, label)
-		add.Children(func() { ui.Icon(c, icons.Plus).FontSize(14).TextColor(t.AccentText) })
-		if add.Clicked() {
+	d.mu.Lock()
+	name := ""
+	if doc := d.providerDoc; doc != nil {
+		name = doc.form.name
+	}
+	creating := d.providerCreating
+	d.mu.Unlock()
+	crumbs := []clientui.SettingsCrumb{
+		{Label: msg(c, "settings.cat.providers", nil)},
+	}
+	if creating {
+		crumbs = append(crumbs, clientui.SettingsCrumb{Label: msg(c, "settings.providers.newProvider", nil)})
+	} else if name != "" {
+		crumbs = append(crumbs, clientui.SettingsCrumb{Label: name})
+	}
+	ui.Column(c).Grow(1).Children(func() {
+		clientui.SettingsBreadcrumb(c, crumbs)
+	})
+	add := ui.ButtonBase(c.Key("provider-add")).
+		Width(clientui.IconControlSize).Height(clientui.IconControlSize).Radius(6).Center().
+		Background(t.Accent).Label(msg(c, "settings.providers.add", nil))
+	add.Children(func() { ui.Icon(c, icons.Plus).FontSize(14).TextColor(t.AccentText) })
+	if add.Clicked() {
+		if server, _, ok := d.activeServer(); ok {
 			d.requestProviderDraft(server)
 		}
-	})
+	}
 }
 
 // providerSearchRow filters the configured provider list. The field is one
@@ -349,7 +362,7 @@ func (d *Desktop) selectProvider(server *clientcore.ServerCore, id string) {
 	d.providerModelsExpanded = false
 	d.providersNote = ""
 	d.providersErr = ""
-	d.providerFocus = ""
+	d.settingsFocus = ""
 	d.providerFeedback = nil
 	d.providerCredentialVisible = false
 	d.providerIdleToken++
@@ -463,7 +476,7 @@ func (d *Desktop) beginProviderDraft(server *clientcore.ServerCore) {
 	d.providerSearch = ""
 	d.providersNote = ""
 	d.providersErr = ""
-	d.providerFocus = ""
+	d.settingsFocus = ""
 	d.providerFeedback = nil
 	d.providerCredentialVisible = false
 	d.mu.Unlock()
@@ -865,7 +878,7 @@ func (d *Desktop) providerTextCommit(field ui.Element, key string, server *clien
 	if field.Changed() {
 		d.scheduleProviderSave(server, doc)
 	}
-	lost := d.providerFieldLostFocus(key, field.Focused())
+	lost := d.settingsFieldLostFocus(key, field.Focused())
 	if field.Submitted() || lost {
 		d.requestProviderSave(server, doc)
 	}
@@ -890,18 +903,18 @@ func (d *Desktop) scheduleProviderSave(server *clientcore.ServerCore, doc *provi
 	})
 }
 
-// providerFieldLostFocus reports whether the field key lost the focus it
+// settingsFieldLostFocus reports whether the field key lost the focus it
 // held last frame. MyGo reports focus, not its loss, so the editor tracks
 // the one text field that held it.
-func (d *Desktop) providerFieldLostFocus(key string, focused bool) bool {
+func (d *Desktop) settingsFieldLostFocus(key string, focused bool) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if focused {
-		d.providerFocus = key
+		d.settingsFocus = key
 		return false
 	}
-	if d.providerFocus == key {
-		d.providerFocus = ""
+	if d.settingsFocus == key {
+		d.settingsFocus = ""
 		return true
 	}
 	return false
@@ -968,7 +981,7 @@ func (d *Desktop) providerCredentialField(c *ui.Context, server *clientcore.Serv
 		case box.Hovered():
 			box.BorderColor(t.Border.Mix(t.Text, 0.25))
 		}
-		lost := d.providerFieldLostFocus("credential", input.Focused())
+		lost := d.settingsFieldLostFocus("credential", input.Focused())
 		if (input.Submitted() || lost) && strings.TrimSpace(form.credential) != "" {
 			d.storeProviderCredential(server, doc, strings.TrimSpace(form.credential))
 		}

@@ -10,10 +10,11 @@ import (
 )
 
 // The provider settings page's geometry is measured against the ZCode
-// reference: settings margin 24, provider navigation 224 with an 8-DIP inset
-// and 8-DIP row gaps, detail inset 24 on every edge, label-to-control 4, and
-// fields 12 apart. These tests make a margin regression fail before the page
-// reaches a screenshot review.
+// reference: the settings navigation 268 with 8-DIP rows, the provider
+// navigation 224 with an 8-DIP inset and 8-DIP row gaps, detail inset 24 on
+// every edge inside the framed panel, label-to-control 4, and fields 12
+// apart. These tests make a margin regression fail before the page reaches
+// a screenshot review.
 
 const providerLayoutWindowWidth = 840
 
@@ -90,22 +91,24 @@ func TestSettingsProviderLayoutFollowsMeasuredSpec(t *testing.T) {
 		tt.SetSize(width, 1000)
 		tt.Frame()
 		windowWidth := float32(width)
-		contentLeft := clientui.SettingsNavWidth + clientui.SettingsPageInset
-		rowX := contentLeft + clientui.ProviderNavInset
+		// The panel starts at the nav's edge, its own border the first DIP
+		// inside; the pane's pr-1 pb-1 and the detail's 24 inset own the
+		// content edges.
+		panelLeft := clientui.SettingsNavWidth + clientui.Hairline
+		panelRight := windowWidth - clientui.SettingsPanelInset - clientui.Hairline
+		navLeft := panelLeft + clientui.ProviderNavInset
 		rowWidth := clientui.ProviderNavWidth - 2*clientui.ProviderNavInset - clientui.ScrollbarGutter
-		detailLeft := contentLeft + clientui.ProviderNavWidth + clientui.Hairline + clientui.ProviderDetailInset
-		detailRight := windowWidth - clientui.SettingsPageInset - clientui.ProviderDetailInset
+		detailLeft := panelLeft + clientui.ProviderNavWidth + clientui.Hairline + clientui.ProviderDetailInset
+		detailRight := panelRight - clientui.ProviderDetailInset
 
-		// The page margin is 24 on both edges (SPC-03); the settings
-		// navigation starts at the same gutter.
-		title := layoutRect(t, tt, ui.RoleHeading, "Providers & Models")
-		requireNear(t, "page title left", title.X, contentLeft)
+		// The settings navigation keeps the reference's rows at the nav's
+		// 8-DIP gutter, 252 wide.
 		navTab := layoutRect(t, tt, ui.RoleTab, "General")
-		requireNear(t, "settings navigation left", navTab.X, clientui.SettingsPageInset)
+		requireNear(t, "settings navigation left", navTab.X, clientui.Space8)
 		requireNear(t, "settings navigation width", navTab.W,
-			clientui.SettingsNavWidth-2*clientui.SettingsPageInset-clientui.Hairline)
+			clientui.SettingsNavWidth-2*clientui.Space8)
 		add := layoutRect(t, tt, ui.RoleButton, "Add provider")
-		requireNear(t, "add-provider right", add.X+add.W, windowWidth-clientui.SettingsPageInset)
+		requireNear(t, "add-provider right", add.X+add.W, panelRight-clientui.Space8)
 		requireNear(t, "add-provider size", add.W, clientui.IconControlSize)
 		requireNear(t, "add-provider height", add.H, clientui.IconControlSize)
 
@@ -113,7 +116,7 @@ func TestSettingsProviderLayoutFollowsMeasuredSpec(t *testing.T) {
 		// row gaps, so row targets keep the documented 8-DIP separation.
 		gateway := layoutRect(t, tt, ui.RoleButton, "Gateway Available")
 		openai := layoutRect(t, tt, ui.RoleButton, "OpenAI Available")
-		requireNear(t, "provider row left", gateway.X, rowX)
+		requireNear(t, "provider row left", gateway.X, navLeft)
 		requireNear(t, "provider row width", gateway.W, rowWidth)
 		requireNear(t, "provider row height", gateway.H, clientui.ControlHeight)
 		requireGap(t, "provider row gap", gateway, openai, clientui.ProviderNavRowGap)
@@ -123,7 +126,7 @@ func TestSettingsProviderLayoutFollowsMeasuredSpec(t *testing.T) {
 		// height. Its magnifier sits inside the box, so the text input
 		// starts after the leading inset instead of at the box's edge.
 		search := layoutRect(t, tt, ui.RoleSearch, "Search providers")
-		requireNear(t, "search field left", search.X, rowX)
+		requireNear(t, "search field left", search.X, navLeft)
 		requireNear(t, "search field width", search.W, rowWidth)
 		requireNear(t, "search field height", search.H, clientui.SearchFieldHeight)
 		searchInput := layoutRect(t, tt, ui.RoleTextField, "Search providers")
@@ -140,8 +143,6 @@ func TestSettingsProviderLayoutFollowsMeasuredSpec(t *testing.T) {
 		// The detail column owns a 24-DIP inset on every edge. The header
 		// carries the enable switch and the actions menu at its trailing
 		// edge, and the model list's add action ends on the content edge.
-		name := layoutRect(t, tt, ui.RoleText, "Gateway")
-		requireNear(t, "detail title left", name.X, detailLeft)
 		connection := layoutRect(t, tt, ui.RoleHeading, "Connection")
 		requireNear(t, "detail section left", connection.X, detailLeft)
 		menu := layoutRect(t, tt, ui.RoleMenuButton, "More")
@@ -166,7 +167,7 @@ func TestSettingsProviderLayoutFollowsMeasuredSpec(t *testing.T) {
 		requireGap(t, "field to field", input, protocol, clientui.Space12)
 
 		// Every control in the detail stays inside the window.
-		for _, rect := range []ui.Rect{gateway, openai, search, name, connection, menu, toggle, addModel, label, input, protocol} {
+		for _, rect := range []ui.Rect{gateway, openai, search, connection, menu, toggle, addModel, label, input, protocol} {
 			if rect.X < 0 || rect.Y < 0 || rect.X+rect.W > windowWidth || rect.Y+rect.H > 1000 {
 				t.Errorf("element at %+v leaves the %d×1000 window", rect, width)
 			}
@@ -174,9 +175,9 @@ func TestSettingsProviderLayoutFollowsMeasuredSpec(t *testing.T) {
 	}
 }
 
-// The back row leads the navigation as the reference's aside does: it is
-// one 32-DIP row at the nav's gutter, and the reference spaces it from the
-// title with 12 — the column's 4 gap plus the row's 8 bottom margin.
+// The nav leads with the back row and the search entry the reference's
+// aside stacks: both 32-DIP rows at the nav's 12-DIP edge, sixteen apart,
+// with the first group's title and rows following.
 func TestShellSettingsBackButtonLeadsTheNav(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := h.tt
@@ -186,14 +187,18 @@ func TestShellSettingsBackButtonLeadsTheNav(t *testing.T) {
 	}
 	tt.Frame()
 	back := layoutRect(t, tt, ui.RoleButton, "Close settings")
-	requireNear(t, "back row left", back.X, clientui.SettingsPageInset)
-	requireNear(t, "back row width", back.W,
-		clientui.SettingsNavWidth-2*clientui.SettingsPageInset-clientui.Hairline)
+	requireNear(t, "back row left", back.X, 12)
+	requireNear(t, "back row width", back.W, clientui.SettingsNavWidth-24)
 	requireNear(t, "back row height", back.H, 32)
-	title := layoutRect(t, tt, ui.RoleText, "Settings")
-	requireGap(t, "back row to title", back, title, 12)
+	search := layoutRect(t, tt, ui.RoleButton, "Search settings")
+	requireNear(t, "search entry left", search.X, 12)
+	requireNear(t, "search entry width", search.W, clientui.SettingsNavWidth-24)
+	requireGap(t, "back row to search entry", back, search, clientui.SettingsNavRowToRow)
 	general := layoutRect(t, tt, ui.RoleTab, "General")
-	requireGap(t, "title to first category", title, general, clientui.Space4)
+	if general.Y <= search.Y+search.H {
+		t.Errorf("the General row sits at %.1f, above the search entry's bottom %.1f",
+			general.Y, search.Y+search.H)
+	}
 }
 
 // The protocol menu takes the field's width, as the reference's select does,

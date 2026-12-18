@@ -38,11 +38,9 @@ const (
 // navigation inset 8 with 12-DIP groups and 8-DIP rows, detail inset 24 on
 // every edge.
 const (
-	// SettingsPageInset is the desktop page margin: 24 DIP on every edge
-	// (SPC-03).
-	SettingsPageInset float32 = Space24
-	// SettingsNavWidth is the settings category column (SET-01: 180–220).
-	SettingsNavWidth float32 = 200
+	// SettingsNavWidth is the settings category column (ZCode's 268px
+	// sidebar, SettingsPage.tsx:1548).
+	SettingsNavWidth float32 = 268
 
 	// ProviderNavWidth is the provider list column inside the split.
 	ProviderNavWidth float32 = 224

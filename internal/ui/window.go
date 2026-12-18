@@ -502,7 +502,7 @@ func (d *Desktop) serverMenu(c *ui.Context, m ui.MenuParts) {
 		})
 		if add.Clicked() {
 			d.mu.Lock()
-			d.settingsNav = 2
+			d.settingsNav = settingsPage("servers")
 			d.mu.Unlock()
 			d.openSettings()
 		}
@@ -1208,7 +1208,7 @@ func (d *Desktop) projectManagementMenu(c *ui.Context, m *ui.Menu, server *clien
 	}
 	if m.Item(msg(c, "sidebar.changeFolder", nil)).ID("folder-" + id).Chosen() {
 		d.mu.Lock()
-		d.settingsNav = 3
+		d.settingsNav = settingsPage("workspaces")
 		d.mu.Unlock()
 		d.editWorkspaceRoot(workspace)
 		d.openSettings()
@@ -1218,7 +1218,7 @@ func (d *Desktop) projectManagementMenu(c *ui.Context, m *ui.Menu, server *clien
 	}
 	if m.Item(msg(c, "sidebar.manageProjects", nil)).ID("manage-" + id).Chosen() {
 		d.mu.Lock()
-		d.settingsNav = 3
+		d.settingsNav = settingsPage("workspaces")
 		d.mu.Unlock()
 		d.openSettings()
 	}
@@ -1601,7 +1601,7 @@ func (d *Desktop) sessionEmptyState(c *ui.Context) {
 				ui.Text(c, msg(c, "shell.connect.hint", nil)).TextColor(t.TextMuted)
 				if ui.PrimaryButton(c, msg(c, "shell.addServer", nil)).Clicked() {
 					d.mu.Lock()
-					d.settingsNav = 2
+					d.settingsNav = settingsPage("servers")
 					d.mu.Unlock()
 					d.openSettings()
 				}

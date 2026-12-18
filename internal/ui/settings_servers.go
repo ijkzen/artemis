@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
 
 // The Servers page: the registry's entries with their attached state and
@@ -60,10 +61,10 @@ func (d *Desktop) refreshDevices(server *clientcore.ServerCore) {
 	}()
 }
 
-// serversSettings is the Servers page.
+// serversSettings is the Servers page's blocks: the registry's entries, the
+// active server's pairing and devices, and the add form.
 func (d *Desktop) serversSettings(c *ui.Context) {
 	t := c.Theme()
-	settingsHeading(c, "settings.cat.servers")
 
 	// Apply a completed add before the fields are bound: a success clears
 	// the form, a failure shows beside it. The worker recorded the outcome
@@ -76,23 +77,34 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 	err := d.addServerErr
 	d.mu.Unlock()
 
-	// The registry's entries.
+	// The registry's entries, one list card with a remove on each row.
 	entries := d.registry.Servers()
 	if len(entries) == 0 {
-		ui.Text(c, msg(c, "settings.servers.none", nil)).TextColor(t.TextMuted)
+		clientui.SettingsCard(c, func() {
+			clientui.SettingsRow(c, msg(c, "settings.servers.none", nil), clientui.SettingsRowOptions{})
+		})
 	}
-	for _, entry := range entries {
-		entry := entry
-		state := "—"
-		if server, err := d.core.Server(entry.ID); err == nil {
-			state = string(server.State())
-		}
-		ui.Row(c.Key("registry-" + entry.ID)).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, entry.Name).Grow(1)
-			ui.Text(c, shortID(entry.Endpoint)).TextColor(t.TextMuted).FontSize(12)
-			ui.Text(c, state).TextColor(t.TextMuted).FontSize(12)
-			if ui.Button(c, msg(c, "settings.servers.remove", nil)).Clicked() {
-				d.RemoveServer(entry.ID)
+	if len(entries) > 0 {
+		clientui.SettingsListCard(c, func() {
+			for i, entry := range entries {
+				entry := entry
+				state := "—"
+				if server, err := d.core.Server(entry.ID); err == nil {
+					state = string(server.State())
+				}
+				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
+					ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+						ui.Column(c).Gap(2).Children(func() {
+							ui.Text(c, entry.Name).FontSize(clientui.SettingsIntroSize)
+							ui.Text(c, shortID(entry.Endpoint)).TextColor(t.TextMuted).FontSize(12)
+						})
+						ui.Spacer(c)
+						ui.Text(c, state).TextColor(t.TextMuted).FontSize(12)
+						if ui.Button(c, msg(c, "settings.servers.remove", nil)).Clicked() {
+							d.RemoveServer(entry.ID)
+						}
+					})
+				})
 			}
 		})
 	}
@@ -109,72 +121,108 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 		tried := d.devicesTried[server.ID()]
 		d.mu.Unlock()
 
-		ui.Text(c, msg(c, "settings.servers.pair", nil)).Bold().Role(ui.RoleHeading).Level(3)
-		settingsNote(c, "settings.servers.pairHint", nil)
-		if pairErr != "" {
-			settingsError(c, pairErr)
-		}
-		if link != "" {
-			ui.Text(c, msg(c, "settings.servers.pairing", nil)).TextColor(t.TextMuted).FontSize(12)
-			ui.Text(c, link).FontSize(12)
-			if ui.PrimaryButton(c, msg(c, "settings.servers.copy", nil)).Clicked() {
-				copyPairLink(link)
-				d.mu.Lock()
-				d.pairErr = ""
-				d.mu.Unlock()
-			}
-		}
-		if ui.Button(c, msg(c, "settings.servers.pairButton", nil)).Disabled(pairBusy).Clicked() {
-			d.mintPairing(server)
-		}
-
-		ui.Text(c, msg(c, "settings.servers.devices", nil)).Bold().Role(ui.RoleHeading).Level(3)
-		ui.Text(c, msg(c, "settings.devices.count", map[string]any{"count": len(devices)})).
-			TextColor(t.TextMuted).FontSize(12)
-		if devicesErr != "" {
-			settingsError(c, devicesErr)
-		}
-		if len(devices) == 0 && devicesErr == "" {
-			ui.Text(c, msg(c, "settings.devices.none", nil)).TextColor(t.TextMuted)
-		}
-		for _, device := range devices {
-			device := device
-			ui.Row(c.Key("device-" + string(device.id))).Gap(8).AlignItems(ui.Center).Children(func() {
-				name := device.name
-				if name == "" {
-					name = string(device.id)
-				}
-				ui.Text(c, name).Grow(1)
-				if device.revoked != 0 {
-					ui.Text(c, msg(c, "settings.devices.revokedShort", nil)).TextColor(t.TextMuted).FontSize(12)
-				} else if ui.Button(c, msg(c, "settings.devices.revoke", nil)).Clicked() {
-					d.revokeDevice(server, string(device.id))
-				}
+		clientui.SettingsCard(c, func() {
+			clientui.SettingsRow(c, msg(c, "settings.servers.pair", nil), clientui.SettingsRowOptions{
+				Description: msg(c, "settings.servers.pairHint", nil),
+				Control: func() {
+					if ui.Button(c, msg(c, "settings.servers.pairButton", nil)).Disabled(pairBusy).Clicked() {
+						d.mintPairing(server)
+					}
+				},
+				Detail: func() {
+					if pairErr != "" {
+						settingsError(c, pairErr)
+						return
+					}
+					if link == "" {
+						return
+					}
+					ui.Column(c).FillWidth().Gap(4).Children(func() {
+						ui.Text(c, msg(c, "settings.servers.pairing", nil)).TextColor(t.TextMuted).FontSize(12)
+						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, link).FontSize(12).Grow(1).SingleLine()
+							if ui.PrimaryButton(c, msg(c, "settings.servers.copy", nil)).Clicked() {
+								copyPairLink(link)
+								d.mu.Lock()
+								d.pairErr = ""
+								d.mu.Unlock()
+							}
+						})
+					})
+				},
 			})
-		}
+		})
+
+		clientui.SettingsListCard(c, func() {
+			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, msg(c, "settings.servers.devices", nil)).FontSize(clientui.SettingsIntroSize).Grow(1)
+					ui.Text(c, msg(c, "settings.devices.count", map[string]any{"count": len(devices)})).
+						TextColor(t.TextMuted).FontSize(12)
+				})
+			})
+			if devicesErr != "" {
+				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: true}, func() {
+					settingsError(c, devicesErr)
+				})
+			}
+			for _, device := range devices {
+				device := device
+				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: true}, func() {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						name := device.name
+						if name == "" {
+							name = string(device.id)
+						}
+						ui.Text(c, name).Grow(1).FontSize(clientui.SettingsIntroSize)
+						if device.revoked != 0 {
+							ui.Text(c, msg(c, "settings.devices.revokedShort", nil)).TextColor(t.TextMuted).FontSize(12)
+						} else if ui.Button(c, msg(c, "settings.devices.revoke", nil)).Clicked() {
+							d.revokeDevice(server, string(device.id))
+						}
+					})
+				})
+			}
+			if len(devices) == 0 && devicesErr == "" {
+				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: true}, func() {
+					ui.Text(c, msg(c, "settings.devices.none", nil)).TextColor(t.TextMuted).FontSize(12)
+				})
+			}
+		})
 		if !tried {
 			d.refreshDevices(server)
 		}
 	}
 
-	// The add form.
-	ui.Text(c, msg(c, "settings.servers.add", nil)).Bold().Role(ui.RoleHeading).Level(3)
-	settingsNote(c, "settings.servers.addHint", nil)
-	if err != "" {
-		settingsError(c, err)
-	}
-	form := &d.addServer
-	ui.TextInput(c.Key("add-name"), &form.name).Label(msg(c, "settings.servers.fieldName", nil)).
-		Placeholder(msg(c, "settings.servers.nameExample", nil))
-	ui.TextInput(c.Key("add-endpoint"), &form.endpoint).Label(msg(c, "settings.servers.fieldEndpoint", nil)).
-		Placeholder(msg(c, "settings.servers.endpointExample", nil))
-	ui.TextInput(c.Key("add-pin"), &form.pin).Label(msg(c, "settings.servers.fieldPin", nil)).
-		Placeholder(msg(c, "settings.servers.pinExample", nil))
-	ui.TextInput(c.Key("add-token"), &form.token).Label(msg(c, "settings.servers.fieldToken", nil)).
-		Placeholder(msg(c, "settings.servers.tokenExample", nil))
-	if ui.PrimaryButton(c, msg(c, "settings.servers.addServer", nil)).Disabled(!d.addServer.complete()).Clicked() {
-		d.submitAddServer()
-	}
+	// The add form: a draft card with its own save, the only button the
+	// page carries.
+	clientui.SettingsCard(c, func() {
+		clientui.SettingsRow(c, msg(c, "settings.servers.add", nil), clientui.SettingsRowOptions{
+			Description: msg(c, "settings.servers.addHint", nil),
+		})
+		addRow := func(label string, key string, binding *string, placeholder string, top bool) {
+			clientui.SettingsRow(c, label, clientui.SettingsRowOptions{
+				TopDivider: top, ControlWidth: clientui.SettingsRowControlWide,
+				Control: func() {
+					ui.TextInput(c.Key(key), binding).Label(label).Placeholder(placeholder).FillWidth()
+				},
+			})
+		}
+		addRow(msg(c, "settings.servers.fieldName", nil), "add-name", &d.addServer.name,
+			msg(c, "settings.servers.nameExample", nil), false)
+		addRow(msg(c, "settings.servers.fieldEndpoint", nil), "add-endpoint", &d.addServer.endpoint,
+			msg(c, "settings.servers.endpointExample", nil), true)
+		addRow(msg(c, "settings.servers.fieldPin", nil), "add-pin", &d.addServer.pin,
+			msg(c, "settings.servers.pinExample", nil), true)
+		addRow(msg(c, "settings.servers.fieldToken", nil), "add-token", &d.addServer.token,
+			msg(c, "settings.servers.tokenExample", nil), true)
+		if err != "" {
+			settingsError(c, err)
+		}
+		if ui.PrimaryButton(c, msg(c, "settings.servers.addServer", nil)).Disabled(!d.addServer.complete()).Clicked() {
+			d.submitAddServer()
+		}
+	})
 }
 
 // mintPairing mints one pairing code and its artemis://pair link. It runs

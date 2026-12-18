@@ -179,8 +179,6 @@ func msgAt(category string) string {
 	switch category {
 	case "general":
 		return "General"
-	case "notifications":
-		return "Notifications"
 	case "servers":
 		return "Servers"
 	case "workspaces":
@@ -885,24 +883,22 @@ func TestShellSettingsConfigAppliesTheAllowlist(t *testing.T) {
 		return textsContain(tt.Texts(), "review")
 	}, "the skills page")
 
-	// The allowlist applies: the model changes through the PATCH endpoint.
+	// The allowlist applies: leaving the model field writes the PATCH, the
+	// commit gesture the reference gives its draft rows — no Apply button
+	// stands between.
 	if err := tt.Click("Config"); err != nil {
 		t.Fatalf("the Config category is not clickable: %v", err)
 	}
 	awaitSettings(t, tt, func() bool {
 		return textsContain(tt.Texts(), "Default model")
 	}, "the config form")
-	if err := tt.Click("Default model"); err != nil {
-		t.Fatalf("focus the model field: %v", err)
-	}
+	clickField(t, tt, "Default model")
 	// The field carries the current model: clear it, then type the new one.
 	for i := 0; i < len("openai/gpt-5"); i++ {
 		tt.Key(0, ui.KeyBackspace)
 	}
 	tt.Type("openai/gpt-6")
-	if err := tt.Click("Apply"); err != nil {
-		t.Fatalf("Apply is not clickable: %v", err)
-	}
+	clickField(t, tt, "Default agent")
 	awaitSettings(t, tt, func() bool {
 		return strings.Contains(fake.lastPost("/config"), `"model":"openai/gpt-6"`)
 	}, "the config patch")

@@ -24,10 +24,60 @@ import (
 // and Skills are read-only; the data pages fetch once per server or
 // workspace and repaint when the workers land.
 
-// settingsCategories is the Settings page's category list, in the
+// settingsGroups is the Settings page's nav, three titled groups the way the
+// reference's settingsPageConfig stacks basics, agentCapabilities and
+// dataAndStats. The flat settingsCategories order and every page index
+// derive from it.
+var settingsGroups = []struct {
+	id, titleKey string
+	categories   []string
+}{
+	{"basics", "settings.group.basics", []string{"general", "servers", "about"}},
+	{"agentCapabilities", "settings.group.agentCapabilities", []string{"providers", "agents", "commands", "skills", "permissions", "mcp"}},
+	{"dataAndStats", "settings.group.dataAndStats", []string{"workspaces", "config"}},
+}
+
+// settingsCategories is the Settings page's category list, in the groups'
 // documented order. The nav says each one in the language the app shows.
-var settingsCategories = []string{"general", "notifications", "servers", "workspaces", "providers", "agents",
-	"commands", "skills", "permissions", "config", "mcp", "about"}
+var settingsCategories = flattenCategories()
+
+func flattenCategories() []string {
+	var flat []string
+	for _, group := range settingsGroups {
+		flat = append(flat, group.categories...)
+	}
+	return flat
+}
+
+// settingsIcon maps a category to its nav glyph, the reference's lucide set
+// (settingsPageConfig.ts:65-230).
+func settingsIcon(category string) *ui.SVG {
+	switch category {
+	case "general":
+		return icons.Settings2
+	case "servers":
+		return icons.Server
+	case "workspaces":
+		return icons.Folders
+	case "providers":
+		return icons.Package
+	case "agents":
+		return icons.Bot
+	case "commands":
+		return icons.TerminalCommand
+	case "skills":
+		return icons.WandSparkles
+	case "permissions":
+		return icons.Shield
+	case "config":
+		return icons.SlidersHorizontal
+	case "mcp":
+		return icons.Cable
+	case "about":
+		return icons.Info
+	}
+	return nil
+}
 
 // settingsCategoryKey is a category's message key.
 func settingsCategoryKey(category string) string {
@@ -131,90 +181,199 @@ func (d *Desktop) settingsView(c *ui.Context) {
 
 // settingsPage builds the Settings page's content, with the app's theme,
 // its appearance preference, and the desktop's accessibility preferences.
-// It runs under viewMu, which the caller holds.
+// The frame follows the reference's: a 268-DIP nav on the page wash, the
+// detail pane framed in a 12px-cornered panel of its own, and the reading
+// column capped at 896 inside it. It runs under viewMu, which the caller
+// holds.
 func (d *Desktop) settingsPage(c *ui.Context) {
 	c.SetTheme(d.themeFor(c))
 	t := c.Theme()
-	ui.Row(c).Fill().Background(t.Background).Children(func() {
-		// The navigation column keeps the category list's shape; the back
-		// row leads it, as the reference's aside opens with the back
-		// button before its search and groups.
+	ui.Row(c).Fill().Background(clientui.SettingsBackdrop(t)).Children(func() {
+		// The navigation column keeps the reference aside's stack: the
+		// back row, the search entry, then the category groups.
 		ui.Column(c.Key("settings-nav")).Width(clientui.SettingsNavWidth).FillHeight().
 			Role(ui.RoleList).Label(msg(c, "settings.title", nil)).
-			BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
+			Gap(clientui.SettingsNavRowToRow).Children(func() {
 			// A hidden title bar leaves the traffic lights over the
 			// navigation's top edge, so the band that keeps the sidebar's
 			// first row clear of them keeps the page's too.
 			if c.TitleBar().Height > 0 {
 				ui.Row(c).Height(headerHeight).FillWidth().DragWindow()
 			}
-			ui.Column(c).Padding(clientui.SettingsPageInset).Gap(clientui.Space4).Children(func() {
-				back := clientui.QuietRow(c, "settings-back", false, func() {
-					ui.Icon(c, icons.ArrowLeft).FontSize(16).TextColor(t.Text)
-					ui.Text(c, msg(c, "settings.back", nil)).Grow(1).SingleLine()
-				}).Height(32).Role(ui.RoleButton)
-				// The reference spaces the back button from what follows
-				// with 12: the column's 4 gap plus the row's 8 bottom
-				// margin reaches it.
-				back.Margin(0, 0, 8, 0)
+			// The wrap's bottom edge is open: the nav column's 16-DIP gap is
+			// the whole back-to-search distance (the reference's pb-3 plus
+			// the button's m-1).
+			ui.Column(c).Padding(12, 12, 0, 12).Children(func() {
+				back := clientui.SettingsBackRow(c, "settings-back", msg(c, "settings.back", nil))
 				if back.Clicked() {
 					d.closeSettings()
 				}
-				ui.Text(c, msg(c, "settings.title", nil)).Bold()
-				for i, category := range settingsCategories {
-					i, category := i, category
-					row := clientui.QuietRow(c, "settings-nav-"+category, d.settingsNav == i, func() {
-						ui.Text(c, msg(c, settingsCategoryKey(category), nil)).Grow(1).SingleLine()
-					}).Height(32).Role(ui.RoleTab)
-					if row.Clicked() {
-						d.settingsNav = i
-						// A page re-entry refetches its data: the marks go off,
-						// so the next build starts the workers again. A failed
-						// fetch keeps its error until then, and no page refetches
-						// itself every frame.
-						d.refetchSettingsPage(i)
-					}
+			})
+			ui.Row(c).Padding(0, 12, 12, 12).Children(func() {
+				search := clientui.SettingsSearchEntry(c, "settings-search", msg(c, "settings.search", nil))
+				if search.Clicked() {
+					d.mu.Lock()
+					d.settingsSearchOpen = true
+					d.settingsSearchFocus = true
+					d.mu.Unlock()
 				}
 			})
-		})
-		ui.Column(c).Grow(1).FillHeight().
-			Padding(clientui.SettingsPageInset).Gap(clientui.Space12).
-			Justify(ui.Start).Children(func() {
-			if d.settingsNav == settingsPage("providers") {
-				d.providersPage(c)
-				return
-			}
-			ui.Scroll(c).Grow(1).Children(func() {
-				ui.Column(c).Gap(12).Justify(ui.Start).Children(func() {
-					switch d.settingsNav {
-					case 0:
-						d.generalSettings(c)
-					case 1:
-						d.notificationsSettings(c)
-					case 2:
-						d.serversSettings(c)
-					case 3:
-						d.workspacesSettings(c)
-					case 5:
-						d.readonlySettings(c, readonlyAgents)
-					case 6:
-						d.readonlySettings(c, readonlyCommands)
-					case 7:
-						d.readonlySettings(c, readonlySkills)
-					case 8:
-						d.permissionsSettings(c)
-					case 9:
-						d.configSettings(c)
-					case 10:
-						d.mcpSettings(c)
-					case 11:
-						d.aboutSettings(c)
+			ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
+				ui.Column(c).Padding(0, 8, 12, 8).Gap(clientui.SettingsNavGroupGap).Children(func() {
+					for _, group := range settingsGroups {
+						group := group
+						clientui.SettingsNavGroup(c, msg(c, group.titleKey, nil), func() {
+							for _, category := range group.categories {
+								category, i := category, settingsPage(category)
+								row := clientui.SettingsNavItem(c, "settings-nav-"+category,
+									msg(c, settingsCategoryKey(category), nil),
+									d.settingsNav == i, settingsIcon(category))
+								if row.Clicked() {
+									d.settingsNav = i
+									// A page re-entry refetches its data: the marks go
+									// off, so the next build starts the workers again. A
+									// failed fetch keeps its error until then, and no
+									// page refetches itself every frame.
+									d.refetchSettingsPage(i)
+								}
+							}
+						})
 					}
 				})
 			})
 		})
+		// The pane sits framed on the wash, one inset away from the window's
+		// trailing edges, its top bar the 48-DIP drag band a second-level
+		// page fills with its breadcrumb.
+		ui.Column(c).Grow(1).FillHeight().
+			Padding(clientui.SettingsPanelInset, clientui.SettingsPanelInset,
+				clientui.SettingsPanelInset, 0).Children(func() {
+			panel := ui.Column(c).Grow(1).FillHeight().Radius(clientui.SettingsPanelRadius).
+				BorderWidth(1).BorderColor(t.Border).Background(t.Background)
+			panel.Children(func() {
+				ui.Row(c).Height(clientui.SettingsSectionBarHeight).FillWidth().DragWindow().
+					Padding(0, 8).AlignItems(ui.Center).Children(func() {
+					if d.settingsNav == settingsPage("providers") {
+						d.providersBar(c)
+					}
+				})
+				if d.settingsNav == settingsPage("providers") {
+					d.providersPage(c)
+					return
+				}
+				ui.Scroll(c).Grow(1).Children(func() {
+					// The reading column runs centered, capped at 896, its
+					// blocks 32 apart under the 32 gap the header leaves.
+					ui.Column(c).FillWidth().MaxWidth(clientui.SettingsContentMaxWidth).
+						AlignSelf(ui.Center).Padding(0, clientui.SettingsContentInsetX,
+						clientui.SettingsContentInsetY, clientui.SettingsContentInsetX).
+						Gap(clientui.SettingsBlockGap).Justify(ui.Start).Children(func() {
+						category := settingsCategories[d.settingsNav]
+						ui.Column(c).FillWidth().Gap(clientui.SettingsTitleToIntro).Children(func() {
+							clientui.SettingsTitle(c, msg(c, settingsCategoryKey(category), nil))
+							if intro := msg(c, "settings.intro."+category, nil); intro != "" {
+								clientui.SettingsIntro(c, intro)
+							}
+						})
+						ui.Column(c).FillWidth().Gap(clientui.SettingsCardGap).Children(func() {
+							switch category {
+							case "general":
+								d.generalSettings(c)
+							case "servers":
+								d.serversSettings(c)
+							case "workspaces":
+								d.workspacesSettings(c)
+							case "agents":
+								d.readonlySettings(c, readonlyAgents)
+							case "commands":
+								d.readonlySettings(c, readonlyCommands)
+							case "skills":
+								d.readonlySettings(c, readonlySkills)
+							case "permissions":
+								d.permissionsSettings(c)
+							case "config":
+								d.configSettings(c)
+							case "mcp":
+								d.mcpSettings(c)
+							case "about":
+								d.aboutSettings(c)
+							}
+						})
+					})
+				})
+			})
+		})
 		d.providerDialogs(c)
+		d.settingsSearchDialog(c)
 	})
+}
+
+// settingsSearchDialog renders the settings search overlay while it is open:
+// one 576-DIP dialog with a query field and the category entries the query
+// matches. The reference scrolls to the very setting and highlights it for
+// two seconds; this build jumps to the category, so the results are the
+// categories themselves. Picking one lands on its page and closes the
+// dialog.
+func (d *Desktop) settingsSearchDialog(c *ui.Context) {
+	if !d.settingsSearchOpen {
+		return
+	}
+	clientui.Modal(c, "settings-search", &d.settingsSearchOpen, func() {
+		t := c.Theme()
+		_, height := c.Size()
+		ui.Column(c).Width(clientui.SettingsSearchDialogWidth).Padding(clientui.Space8).
+			Gap(clientui.Space8).Children(func() {
+			field := clientui.SearchField(c, clientui.SearchFieldOptions{
+				Key:   "settings-search-query",
+				Query: &d.settingsSearchQuery,
+				Label: msg(c, "settings.search", nil),
+			})
+			if d.settingsSearchFocus {
+				field.AutoFocus()
+				d.settingsSearchFocus = false
+			}
+			results := d.settingsSearchMatches(c)
+			ui.Scroll(c).MaxHeight(height * 55 / 100).Children(func() {
+				ui.Column(c).FillWidth().Gap(clientui.SettingsNavRowGap).Children(func() {
+					if len(results) == 0 {
+						ui.Text(c, msg(c, "settings.search.empty", nil)).
+							FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted).
+							Padding(32, 16)
+						return
+					}
+					for _, hit := range results {
+						hit := hit
+						row := clientui.SettingsNavItem(c, "settings-search-"+hit,
+							msg(c, settingsCategoryKey(hit), nil), false, settingsIcon(hit))
+						if row.Clicked() {
+							i := settingsPage(hit)
+							d.settingsNav = i
+							d.refetchSettingsPage(i)
+							d.settingsSearchOpen = false
+							d.settingsSearchQuery = ""
+						}
+					}
+				})
+			})
+		})
+	})
+}
+
+// settingsSearchMatches filters the categories by the query against the
+// label the app shows and the category's own name, case-folded.
+func (d *Desktop) settingsSearchMatches(c *ui.Context) []string {
+	query := strings.ToLower(strings.TrimSpace(d.settingsSearchQuery))
+	if query == "" {
+		return settingsCategories
+	}
+	var hits []string
+	for _, category := range settingsCategories {
+		label := strings.ToLower(msg(c, settingsCategoryKey(category), nil))
+		if strings.Contains(label, query) || strings.Contains(category, query) {
+			hits = append(hits, category)
+		}
+	}
+	return hits
 }
 
 // refetchSettingsPage clears a page's fetched-once marks, so the next build
@@ -252,11 +411,6 @@ func (d *Desktop) refetchSettingsPage(nav int) {
 	}
 }
 
-// settingsHeading is a page's title.
-func settingsHeading(c *ui.Context, key string) {
-	ui.Text(c, msg(c, key, nil)).Bold().Role(ui.RoleHeading).Level(2)
-}
-
 // settingsNote is a page's muted hint line.
 func settingsNote(c *ui.Context, key string, args map[string]any) {
 	ui.Text(c, msg(c, key, args)).TextColor(c.Theme().TextMuted).FontSize(12)
@@ -274,23 +428,16 @@ func settingsSuccess(c *ui.Context, text string) {
 		Role(ui.RoleStatus).Label(text)
 }
 
-// generalSettings is the General page: the appearance and the language the
-// app owns, the accessibility preferences it follows, and the managed
-// server's live identity.
-func (d *Desktop) generalSettings(c *ui.Context) {
-	t := c.Theme()
-	settingsHeading(c, "settings.cat.general")
-	serverID, endpoint, state := d.managedSnapshot()
-	ui.Column(c).Gap(2).Children(func() {
-		ui.Text(c, msg(c, "settings.general.server", nil)).TextColor(t.TextMuted).FontSize(12)
-		ui.Text(c, msg(c, "settings.general.identity", map[string]any{"id": shortID(serverID)}))
-		ui.Text(c, msg(c, "settings.general.endpoint", map[string]any{"endpoint": endpoint}))
-		ui.Text(c, msg(c, "settings.general.connection", map[string]any{"state": string(state)}))
-		ui.Text(c, msg(c, "settings.general.version", map[string]any{"version": version.Version})).
-			TextColor(t.TextMuted).FontSize(12)
-	})
+// settingsValueText is a row's read-only value in the control column.
+func settingsValueText(c *ui.Context, text string) {
+	ui.Text(c, text).FontSize(clientui.SettingsIntroSize).SingleLine()
+}
 
-	ui.Text(c, msg(c, "settings.appearance", nil)).Bold().Role(ui.RoleHeading).Level(3)
+// generalSettings is the General page's blocks: the appearance and language
+// picks, then the notification switch. The managed server's identity lives
+// on the Servers page, and the accessibility note stays a system concern —
+// neither is a setting here.
+func (d *Desktop) generalSettings(c *ui.Context) {
 	d.mu.Lock()
 	appearance := d.prefs.Appearance
 	d.mu.Unlock()
@@ -299,69 +446,78 @@ func (d *Desktop) generalSettings(c *ui.Context) {
 	if d.settingsTheme == nil {
 		d.settingsTheme = &appearance
 	}
-	ui.RadioGroup(c, func() {
-		ui.Row(c).Gap(12).Children(func() {
-			ui.Radio(c, d.settingsTheme, appearanceSystem, msg(c, "settings.appearance.system", nil))
-			ui.Radio(c, d.settingsTheme, appearanceLight, msg(c, "settings.appearance.light", nil))
-			ui.Radio(c, d.settingsTheme, appearanceDark, msg(c, "settings.appearance.dark", nil))
+	clientui.SettingsCard(c, func() {
+		clientui.SettingsRow(c, msg(c, "settings.appearance", nil), clientui.SettingsRowOptions{
+			Description:  msg(c, "settings.appearance.hint", nil),
+			ControlWidth: clientui.SettingsRowControlWide,
+			Control: func() {
+				themeItems := []clientui.SettingsSelectItem{
+					{Value: appearanceSystem, Label: msg(c, "settings.appearance.system", nil), Icon: icons.Monitor},
+					{Value: appearanceLight, Label: msg(c, "settings.appearance.light", nil), Icon: icons.Sun},
+					{Value: appearanceDark, Label: msg(c, "settings.appearance.dark", nil), Icon: icons.Moon},
+				}
+				clientui.SettingsSelect(c, "settings-theme-select", &d.settingsThemeSelectOpen,
+					clientui.SettingsSelectWidth, *d.settingsTheme, themeItems, func(choice string) {
+						*d.settingsTheme = choice
+					})
+			},
+		})
+		clientui.SettingsRow(c, msg(c, "settings.language", nil), clientui.SettingsRowOptions{
+			TopDivider:   true,
+			Description:  msg(c, "settings.language.restart", nil),
+			ControlWidth: clientui.SettingsRowControlWide,
+			Control: func() {
+				d.mu.Lock()
+				chosen := ""
+				if d.win != nil {
+					// ChosenLocale waits for the main thread when called off it;
+					// the view runs on it once the app is up.
+					chosen = mygo.App.ChosenLocale()
+				}
+				d.mu.Unlock()
+				if d.settingsLocale == nil {
+					d.settingsLocale = &chosen
+				}
+				localeItems := []clientui.SettingsSelectItem{
+					{Value: "", Label: msg(c, "settings.language.system", nil)},
+					{Value: "en", Label: "English"},
+					{Value: "zh-Hans", Label: "简体中文"},
+				}
+				clientui.SettingsSelect(c, "settings-locale-select", &d.settingsLocaleSelectOpen,
+					clientui.SettingsSelectWidth, *d.settingsLocale, localeItems, func(choice string) {
+						*d.settingsLocale = choice
+					})
+			},
 		})
 	})
 	if *d.settingsTheme != appearance {
 		d.setAppearance(*d.settingsTheme)
 	}
-
-	ui.Text(c, msg(c, "settings.language", nil)).Bold().Role(ui.RoleHeading).Level(3)
-	d.mu.Lock()
-	chosen := ""
-	if d.win != nil {
-		// ChosenLocale waits for the main thread when called off it; the
-		// view runs on it once the app is up.
-		chosen = mygo.App.ChosenLocale()
-	}
-	d.mu.Unlock()
-	if d.settingsLocale == nil {
-		d.settingsLocale = &chosen
-	}
-	ui.RadioGroup(c, func() {
-		ui.Row(c).Gap(12).Children(func() {
-			ui.Radio(c, d.settingsLocale, "", msg(c, "settings.language.system", nil))
-			ui.Radio(c, d.settingsLocale, "en", "English")
-			ui.Radio(c, d.settingsLocale, "zh-Hans", "简体中文")
-		})
-	})
-	if *d.settingsLocale != chosen {
+	if d.settingsLocale != nil && d.win != nil && *d.settingsLocale != mygo.App.ChosenLocale() {
 		mygo.App.SetLocale(*d.settingsLocale)
 	}
-	settingsNote(c, "settings.language.restart", nil)
-
-	ui.Text(c, msg(c, "settings.a11y", nil)).Bold().Role(ui.RoleHeading).Level(3)
-	prefs := c.Preferences()
-	settingsNote(c, "settings.a11y.follows", map[string]any{"scale": prefs.TextScale})
-}
-
-// notificationsSettings is the Notifications page: the click-only behavior,
-// the enable switch, and what the tray mirrors.
-func (d *Desktop) notificationsSettings(c *ui.Context) {
-	settingsHeading(c, "settings.cat.notifications")
 	d.mu.Lock()
 	enabled := d.prefs.Notifications
 	d.mu.Unlock()
-	on := &enabled
-	ui.Switch(c, on).Label(msg(c, "settings.notifications.enable", nil))
-	if *on != enabled {
-		d.setNotifications(*on)
-	}
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, msg(c, "settings.notifications.enable", nil))
+	clientui.SettingsCard(c, func() {
+		clientui.SettingsRow(c, msg(c, "settings.notifications.enable", nil), clientui.SettingsRowOptions{
+			Description: msg(c, "settings.notifications.tray", nil),
+			Control: func() {
+				on := enabled
+				ui.Switch(c, &on)
+				if on != enabled {
+					d.setNotifications(on)
+				}
+			},
+		})
 	})
-	settingsNote(c, "settings.notifications.clickonly", nil)
-	settingsNote(c, "settings.notifications.tray", nil)
 }
 
-// configSettings is the Config page: the redacted resolution's diagnostics
-// and sources, and the narrow global allowlist the PATCH endpoint accepts.
+// configSettings is the Config page's blocks: the redacted resolution's
+// diagnostics and sources, and the narrow global allowlist. Every editable
+// field saves itself — Enter or leaving the field patches the value, the
+// reference's two commit gestures; the page carries no Apply button.
 func (d *Desktop) configSettings(c *ui.Context) {
-	settingsHeading(c, "settings.cat.config")
 	server, _, ok := d.activeServer()
 	if !ok {
 		settingsNote(c, "settings.servers.none", nil)
@@ -388,62 +544,117 @@ func (d *Desktop) configSettings(c *ui.Context) {
 		ui.Text(c, "…").TextColor(c.Theme().TextMuted)
 		return
 	}
-
-	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, msg(c, "settings.config.revision", nil)).TextColor(c.Theme().TextMuted)
-		ui.Text(c, doc.revision).FontSize(12)
-		ui.Text(c, msg(c, "settings.config.scope", nil)).TextColor(c.Theme().TextMuted)
-		ui.Text(c, doc.scope).FontSize(12)
-		ui.Text(c, msg(c, "settings.config.sources", map[string]any{"count": doc.sources})).
-			TextColor(c.Theme().TextMuted).FontSize(12)
-	})
-	t := c.Theme()
-	ui.Text(c, msg(c, "settings.config.diagnostics", nil)).Bold().Role(ui.RoleHeading).Level(3)
-	if len(doc.diagnostics) == 0 {
-		ui.Text(c, msg(c, "settings.config.diagnosticsNone", nil)).TextColor(t.TextMuted)
-	}
-	for i, diagnostic := range doc.diagnostics {
-		i, diagnostic := i, diagnostic
-		ui.Row(c.Key("diag-" + itoa(i))).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, diagnostic.severity).FontSize(12).TextColor(diagnosticColor(t, diagnostic.severity))
-			ui.Text(c, diagnostic.code).FontSize(12)
-			ui.Text(c, diagnostic.message).FontSize(12).TextColor(t.TextMuted)
-		})
-	}
-
-	ui.Text(c, msg(c, "settings.config.editable", nil)).Bold().Role(ui.RoleHeading).Level(3)
-	settingsNote(c, "settings.config.allowlist", nil)
 	d.mu.Lock()
-	if d.configReset {
-		d.configReset = false
-		d.mu.Unlock()
+	reset := d.configReset
+	d.configReset = false
+	d.mu.Unlock()
+	if reset {
 		d.resetConfigForm()
-	} else {
-		d.mu.Unlock()
 	}
-	form := &d.configForm
-	ui.TextInput(c.Key("cfg-model"), &form.model).Label(msg(c, "settings.config.model", nil)).
-		Placeholder(doc.model)
-	ui.TextInput(c.Key("cfg-agent"), &form.defaultAgent).Label(msg(c, "settings.config.defaultAgent", nil)).
-		Placeholder(doc.defaultAgent)
-	channel := form.channel
-	ui.RadioGroup(c, func() {
-		ui.Row(c).Gap(12).Children(func() {
-			ui.Radio(c, &channel, "stable", msg(c, "settings.config.channelStable", nil))
-			ui.Radio(c, &channel, "beta", msg(c, "settings.config.channelBeta", nil))
+
+	clientui.SettingsCard(c, func() {
+		clientui.SettingsRow(c, msg(c, "settings.config.revision", nil),
+			clientui.SettingsRowOptions{Control: func() { settingsValueText(c, doc.revision) }})
+		clientui.SettingsRow(c, msg(c, "settings.config.scope", nil),
+			clientui.SettingsRowOptions{TopDivider: true, Control: func() { settingsValueText(c, doc.scope) }})
+		clientui.SettingsRow(c, msg(c, "settings.config.sourcesLabel", nil),
+			clientui.SettingsRowOptions{TopDivider: true, Control: func() { settingsValueText(c, itoa(doc.sources)) }})
+	})
+
+	if len(doc.diagnostics) == 0 {
+		clientui.SettingsCard(c, func() {
+			clientui.SettingsRow(c, msg(c, "settings.config.diagnostics", nil), clientui.SettingsRowOptions{
+				Description: msg(c, "settings.config.diagnosticsNone", nil),
+			})
+		})
+	} else {
+		clientui.SettingsCard(c, func() {
+			clientui.SettingsRow(c, msg(c, "settings.config.diagnostics", nil), clientui.SettingsRowOptions{
+				Detail: func() {
+					t := c.Theme()
+					ui.Column(c).FillWidth().Gap(clientui.Space8).Children(func() {
+						for i, diagnostic := range doc.diagnostics {
+							i, diagnostic := i, diagnostic
+							ui.Row(c.Key("diag-" + itoa(i))).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, diagnostic.severity).FontSize(12).TextColor(diagnosticColor(t, diagnostic.severity))
+								ui.Text(c, diagnostic.code).FontSize(12)
+								ui.Text(c, diagnostic.message).FontSize(12).TextColor(t.TextMuted)
+							})
+						}
+					})
+				},
+			})
+		})
+	}
+
+	clientui.SettingsCard(c, func() {
+		clientui.SettingsRow(c, msg(c, "settings.config.model", nil), clientui.SettingsRowOptions{
+			Detail: func() { settingsNote(c, "settings.config.allowlist", nil) },
+			Control: func() {
+				input := ui.TextInput(c.Key("cfg-model"), &d.configForm.model).
+					Label(msg(c, "settings.config.model", nil)).Placeholder(doc.model).FillWidth()
+				lost := d.settingsFieldLostFocus("cfg-model", input.Focused())
+				if input.Submitted() || lost {
+					d.patchConfigField(server, doc, func(text string) clientkit.ConfigPatchValues {
+						return clientkit.ConfigPatchValues{Model: &text}
+					}, strings.TrimSpace(d.configForm.model), doc.model)
+				}
+			},
+		})
+		clientui.SettingsRow(c, msg(c, "settings.config.defaultAgent", nil), clientui.SettingsRowOptions{
+			TopDivider: true,
+			Control: func() {
+				input := ui.TextInput(c.Key("cfg-agent"), &d.configForm.defaultAgent).
+					Label(msg(c, "settings.config.defaultAgent", nil)).Placeholder(doc.defaultAgent).FillWidth()
+				lost := d.settingsFieldLostFocus("cfg-agent", input.Focused())
+				if input.Submitted() || lost {
+					d.patchConfigField(server, doc, func(text string) clientkit.ConfigPatchValues {
+						return clientkit.ConfigPatchValues{DefaultAgent: &text}
+					}, strings.TrimSpace(d.configForm.defaultAgent), doc.defaultAgent)
+				}
+			},
+		})
+		clientui.SettingsRow(c, msg(c, "settings.config.updateChannel", nil), clientui.SettingsRowOptions{
+			TopDivider:   true,
+			ControlWidth: clientui.SettingsRowControlWide,
+			Control: func() {
+				channelItems := []clientui.SettingsSelectItem{
+					{Value: "stable", Label: msg(c, "settings.config.channelStable", nil)},
+					{Value: "beta", Label: msg(c, "settings.config.channelBeta", nil)},
+				}
+				clientui.SettingsSelect(c, "cfg-channel", &d.settingsChannelSelectOpen,
+					clientui.SettingsSelectWidth, d.configForm.channel, channelItems, func(choice string) {
+						d.configForm.channel = choice
+						if doc != nil && choice != doc.channel {
+							d.patchConfigValues(server, clientkit.ConfigPatchValues{UpdateChannel: &choice})
+						}
+					})
+			},
+		})
+		clientui.SettingsRow(c, msg(c, "settings.config.defaultTimeout", nil), clientui.SettingsRowOptions{
+			TopDivider:  true,
+			Description: msg(c, "settings.config.shellTimeouts", nil),
+			Control: func() {
+				input := ui.TextInput(c.Key("cfg-timeout-default"), &d.configForm.defaultTimeoutMs).
+					Label(msg(c, "settings.config.defaultTimeout", nil)).FillWidth()
+				lost := d.settingsFieldLostFocus("cfg-timeout-default", input.Focused())
+				if input.Submitted() || lost {
+					d.patchConfigTimeout(server, doc, true, d.configForm.defaultTimeoutMs, doc.defaultTimeoutMs)
+				}
+			},
+		})
+		clientui.SettingsRow(c, msg(c, "settings.config.maxTimeout", nil), clientui.SettingsRowOptions{
+			TopDivider: true,
+			Control: func() {
+				input := ui.TextInput(c.Key("cfg-timeout-max"), &d.configForm.maxTimeoutMs).
+					Label(msg(c, "settings.config.maxTimeout", nil)).FillWidth()
+				lost := d.settingsFieldLostFocus("cfg-timeout-max", input.Focused())
+				if input.Submitted() || lost {
+					d.patchConfigTimeout(server, doc, false, d.configForm.maxTimeoutMs, doc.maxTimeoutMs)
+				}
+			},
 		})
 	})
-	form.channel = channel
-	ui.Text(c, msg(c, "settings.config.shellTimeouts", nil)).Bold().Role(ui.RoleHeading).Level(3)
-	ui.Row(c).Gap(8).Children(func() {
-		ui.TextInput(c.Key("cfg-timeout-default"), &form.defaultTimeoutMs).
-			Label(msg(c, "settings.config.defaultTimeout", nil)).Width(140)
-		ui.TextInput(c.Key("cfg-timeout-max"), &form.maxTimeoutMs).
-			Label(msg(c, "settings.config.maxTimeout", nil)).Width(140)
-	})
-	if ui.PrimaryButton(c, msg(c, "settings.config.apply", nil)).Clicked() {
-		d.applyConfig(server)
-	}
 }
 
 // configForm are the Config page's editable fields, owned by the UI thread.
@@ -641,42 +852,9 @@ func shellTimeouts(shell any) (defaultMs, maxMs int64) {
 	return defaultMs, maxMs
 }
 
-// applyConfig patches the global allowlist with the form's changed values.
-// It runs off the UI thread; the result lands under the shell's lock.
-func (d *Desktop) applyConfig(server *clientcore.ServerCore) {
-	d.mu.Lock()
-	form := d.configForm
-	doc := d.configDoc
-	d.mu.Unlock()
-	if doc == nil {
-		return
-	}
-	values := clientkit.ConfigPatchValues{}
-	if text := strings.TrimSpace(form.model); text != "" && text != doc.model {
-		values.Model = &text
-	}
-	if text := strings.TrimSpace(form.defaultAgent); text != "" && text != doc.defaultAgent {
-		values.DefaultAgent = &text
-	}
-	if form.channel != "" && form.channel != doc.channel {
-		values.UpdateChannel = &form.channel
-	}
-	if form.defaultTimeoutMs != "" {
-		if value, err := strconv.ParseInt(strings.TrimSpace(form.defaultTimeoutMs), 10, 64); err == nil &&
-			value != doc.defaultTimeoutMs {
-			values.DefaultTimeoutMs = &value
-		}
-	}
-	if form.maxTimeoutMs != "" {
-		if value, err := strconv.ParseInt(strings.TrimSpace(form.maxTimeoutMs), 10, 64); err == nil &&
-			value != doc.maxTimeoutMs {
-			values.MaxTimeoutMs = &value
-		}
-	}
-	if values.Model == nil && values.DefaultAgent == nil && values.UpdateChannel == nil &&
-		values.DefaultTimeoutMs == nil && values.MaxTimeoutMs == nil {
-		return
-	}
+// patchConfigValues patches the global allowlist off-thread; the result
+// lands under the shell's lock as the page's note or error.
+func (d *Desktop) patchConfigValues(server *clientcore.ServerCore, values clientkit.ConfigPatchValues) {
 	go func() {
 		_, err := server.Connection().PatchConfigValues(context.Background(), values)
 		d.onMain(func() {
@@ -694,19 +872,49 @@ func (d *Desktop) applyConfig(server *clientcore.ServerCore) {
 	}()
 }
 
-// aboutSettings is the About & Updates page: the versions this build
-// carries, and the release channel the global config follows.
-func (d *Desktop) aboutSettings(c *ui.Context) {
-	t := c.Theme()
-	settingsHeading(c, "settings.cat.about")
-	ui.Text(c, msg(c, "settings.about.version", map[string]any{"version": version.Version}))
-	if server, _, ok := d.activeServer(); ok {
-		meta := server.Connection().Meta()
-		ui.Text(c, msg(c, "settings.about.server", map[string]any{
-			"server": meta.ServerVersion, "protocol": meta.ProtocolVersion,
-		})).TextColor(t.TextMuted).FontSize(12)
+// patchConfigField patches one allowlist text value when the field commits:
+// a changed, non-empty value only, the reference's draft-row rule.
+func (d *Desktop) patchConfigField(server *clientcore.ServerCore, doc *configViewState,
+	values func(string) clientkit.ConfigPatchValues, text, current string) {
+	if text == "" || text == current || doc == nil {
+		return
 	}
-	ui.Text(c, msg(c, "settings.about.channel", nil)).Bold().Role(ui.RoleHeading).Level(3)
+	d.patchConfigValues(server, values(text))
+}
+
+// patchConfigTimeout patches one shell timeout when its field commits; a
+// value that does not parse never leaves the field.
+func (d *Desktop) patchConfigTimeout(server *clientcore.ServerCore, doc *configViewState, defaultOne bool, text string, current int64) {
+	if doc == nil {
+		return
+	}
+	value, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+	if err != nil || value == current {
+		return
+	}
+	values := clientkit.ConfigPatchValues{}
+	if defaultOne {
+		values.DefaultTimeoutMs = &value
+	} else {
+		values.MaxTimeoutMs = &value
+	}
+	d.patchConfigValues(server, values)
+}
+
+// aboutSettings is the About & Updates page's blocks: the versions this
+// build carries, and the release channel the global config follows.
+func (d *Desktop) aboutSettings(c *ui.Context) {
+	clientui.SettingsCard(c, func() {
+		clientui.SettingsRow(c, msg(c, "settings.about.versionLabel", nil),
+			clientui.SettingsRowOptions{Control: func() { settingsValueText(c, version.Version) }})
+		if server, _, ok := d.activeServer(); ok {
+			meta := server.Connection().Meta()
+			clientui.SettingsRow(c, msg(c, "settings.about.serverLabel", nil), clientui.SettingsRowOptions{
+				TopDivider: true, Control: func() { settingsValueText(c, meta.ServerVersion) }})
+			clientui.SettingsRow(c, msg(c, "settings.about.protocolLabel", nil), clientui.SettingsRowOptions{
+				TopDivider: true, Control: func() { settingsValueText(c, meta.ProtocolVersion) }})
+		}
+	})
 	d.mu.Lock()
 	chosen := ""
 	busy := d.configChannelBusy
@@ -714,15 +922,25 @@ func (d *Desktop) aboutSettings(c *ui.Context) {
 		chosen = d.configDoc.channel
 	}
 	d.mu.Unlock()
-	// The selection persists across frames, and a write waits out the one
-	// in flight, so a radio click patches once.
-	if d.settingsChannel == nil {
-		d.settingsChannel = &chosen
-	}
-	ui.RadioGroup(c, func() {
-		ui.Row(c).Gap(12).Children(func() {
-			ui.Radio(c, d.settingsChannel, "stable", msg(c, "settings.config.channelStable", nil))
-			ui.Radio(c, d.settingsChannel, "beta", msg(c, "settings.config.channelBeta", nil))
+	clientui.SettingsCard(c, func() {
+		clientui.SettingsRow(c, msg(c, "settings.about.channel", nil), clientui.SettingsRowOptions{
+			Description:  msg(c, "settings.about.updates", nil),
+			ControlWidth: clientui.SettingsRowControlWide,
+			Control: func() {
+				// The selection persists across frames, and a write waits out
+				// the one in flight, so a pick patches once.
+				if d.settingsChannel == nil {
+					d.settingsChannel = &chosen
+				}
+				channelItems := []clientui.SettingsSelectItem{
+					{Value: "stable", Label: msg(c, "settings.config.channelStable", nil)},
+					{Value: "beta", Label: msg(c, "settings.config.channelBeta", nil)},
+				}
+				clientui.SettingsSelect(c, "about-channel", &d.settingsChannelSelectOpen,
+					clientui.SettingsSelectWidth, *d.settingsChannel, channelItems, func(choice string) {
+						*d.settingsChannel = choice
+					})
+			},
 		})
 	})
 	if *d.settingsChannel != chosen && *d.settingsChannel != "" && !busy {
@@ -730,7 +948,6 @@ func (d *Desktop) aboutSettings(c *ui.Context) {
 			d.applyChannel(server, *d.settingsChannel)
 		}
 	}
-	settingsNote(c, "settings.about.updates", nil)
 }
 
 // applyChannel patches the update channel. It runs off the UI thread.

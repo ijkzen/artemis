@@ -26,11 +26,16 @@ func TestAppearanceRadioRethemesAndPersists(t *testing.T) {
 		t.Fatalf("the fresh desktop starts with %q, want system", appearance)
 	}
 
-	// The General page's radio writes the choice through and saves it.
+	// The General page's theme select writes the choice through and saves
+	// it: open the select, then pick Light from its menu.
 	tt := ui.NewTester(func(c *ui.Context) { d.settingsView(c) }, 760, 560)
 	tt.Frame()
+	if err := tt.Click("System"); err != nil {
+		t.Fatalf("the theme select is not clickable: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Light"); err != nil {
-		t.Fatalf("the Light radio is not clickable: %v", err)
+		t.Fatalf("the Light option is not clickable: %v", err)
 	}
 	d.mu.Lock()
 	appearance = d.prefs.Appearance

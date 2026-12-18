@@ -1742,9 +1742,9 @@ func TestShellSettingsServersAddsAServer(t *testing.T) {
 		{"Certificate fingerprint", "sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021"},
 		{"Device token", "dev_token_1"},
 	} {
-		if err := tt.Click(field.label); err != nil {
-			t.Fatalf("focus %s: %v", field.label, err)
-		}
+		// The row's label sits beside the field; the field itself takes the
+		// click through its role.
+		clickField(t, tt, field.label)
 		tt.Type(field.value)
 	}
 	tt.Frame()

@@ -353,6 +353,18 @@ type Desktop struct {
 	// only leaves a note here for the view to apply on its next build.
 	settingsOpen bool
 	settingsNav  int
+	// settingsSearchOpen holds the settings search dialog, and the
+	// settings…SelectOpen fields the three shared selects' popups; all are
+	// owned by the UI thread. settingsFocus tracks the one text field that
+	// holds the focus, so a settings field can save on losing it.
+	settingsSearchOpen        bool
+	settingsSearchQuery       string
+	settingsSearchFocus       bool
+	settingsThemeSelectOpen   bool
+	settingsLocaleSelectOpen  bool
+	settingsChannelSelectOpen bool
+	mcpKindSelectOpen         bool
+	settingsFocus             string
 	// automationsOpen shows the scheduled-task page in the main content
 	// area; automations owns its state and runs through the shared clientui
 	// controller.
@@ -415,7 +427,6 @@ type Desktop struct {
 	providerSaving            bool
 	providerSaveQueued        bool
 	providerSent              providerForm
-	providerFocus             string
 	providerFeedback          *providerFeedback
 	providerFeedbackToken     int
 	providerIdleToken         int
@@ -1061,15 +1072,6 @@ func (d *Desktop) finishRemoveServer(serverID string) {
 	d.clearPanel()
 	d.clearTerminals()
 	go d.saveNavigation()
-}
-
-// managedSnapshot copies the managed child's identity for the settings
-// page. The local token never appears here.
-func (d *Desktop) managedSnapshot() (serverID, endpoint string, state clientkit.State) {
-	if d.managed == nil {
-		return "", "", clientkit.StateDisconnected
-	}
-	return d.managed.Fingerprint(), d.managed.Endpoint(), clientkit.State(d.managed.State())
 }
 
 // restoreNavigation reopens where the user was: the saved server and

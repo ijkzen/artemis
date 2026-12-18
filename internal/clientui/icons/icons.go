@@ -1,10 +1,11 @@
 // Package icons is the shared client's vendored Lucide icon set, rendered
 // with ui.Icon. Each file is Lucide v0.525.0, ISC licensed, except
 // panel-right-collapsed.svg and monitor-activity.svg, which follow ZCode's
-// own glyphs on the same frame, and arrow-right.svg, circle.svg, folders.svg
-// and files.svg, whose path data comes from the reference's own lucide-react
-// v1.17.0 (these primitives are unchanged between the versions); the
-// license notice at the top of every file travels with it.
+// own glyphs on the same frame, and arrow-right.svg, circle.svg, folders.svg,
+// files.svg and the settings nav's ten glyphs, whose path data comes from the
+// reference's own lucide-react v1.17.0 (these primitives are unchanged
+// between the versions); the license notice at the top of every file travels
+// with it.
 package icons
 
 import (
@@ -160,6 +161,29 @@ var (
 	Clock = mustIcon("clock.svg")
 	// ExternalLink opens the session a run produced.
 	ExternalLink = mustIcon("external-link.svg")
+
+	// Settings2 is the settings nav's General row (ZCode Settings2).
+	Settings2 = mustIcon("settings-2.svg")
+	// Package is the settings nav's Providers & Models row (ZCode Package).
+	Package = mustIcon("package.svg")
+	// TerminalCommand is the settings nav's Commands row (ZCode Terminal;
+	// SquareTerminal stays the terminal drawer's own glyph).
+	TerminalCommand = mustIcon("terminal.svg")
+	// WandSparkles is the settings nav's Skills row (ZCode WandSparkles).
+	WandSparkles = mustIcon("wand-sparkles.svg")
+	// Shield is the settings nav's Permissions row (ZCode Shield).
+	Shield = mustIcon("shield.svg")
+	// SlidersHorizontal is the settings nav's Config row (ZCode
+	// SlidersHorizontal, the agentBehavior glyph).
+	SlidersHorizontal = mustIcon("sliders-horizontal.svg")
+	// Cable is the settings nav's MCP row (ZCode Cable).
+	Cable = mustIcon("cable.svg")
+	// Monitor is the theme select's system option (ZCode Monitor).
+	Monitor = mustIcon("monitor.svg")
+	// Moon is the theme select's dark option (ZCode Moon).
+	Moon = mustIcon("moon.svg")
+	// Sun is the theme select's light option (ZCode Sun).
+	Sun = mustIcon("sun.svg")
 )
 
 // mustIcon parses one embedded Lucide file; a broken icon is a build bug.
