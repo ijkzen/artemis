@@ -816,6 +816,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		WithQuestions(questions), WithInboxLocks(locks), WithWorktrees(worktrees),
 		WithCredentials(credentials), WithConfig(configManager),
 		WithAgentFiles(configManager.AgentsDir()),
+		WithCommandFiles(configManager.CommandsDir()),
 		WithProviders(providers), WithModels(catalogService), WithCommands(CommandOptions{Contexts: turnContexts}),
 		WithMCP(mcpManager), WithPairing(pairingService), WithEndpoint(endpoint), WithPublisher(publish),
 		WithRelayLink(relayLink), WithHooks(hooks), WithAutomations(automationService))

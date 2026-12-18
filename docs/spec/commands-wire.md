@@ -1,0 +1,69 @@
+# Commands wire
+
+The Commands settings page reads the workspace's command definitions and
+manages the user command files. The wire contract lives in `api/openapi.yaml`
+under `/api/v1/workspaces/{id}/command-definitions`; this note records the
+semantics the schema cannot. The composer's slash menu keeps its own catalog:
+`GET /api/v1/workspaces/{id}/commands` is the resolved set, built-ins
+included, and stays untouched.
+
+## The listing
+
+`GET /api/v1/workspaces/{id}/command-definitions` returns the workspace's
+command definitions for the settings page: the definition files and the
+inline configuration commands merged by ID, with the built-in commands
+excluded — the built-ins stay in the composer's menu, never on the page. Each
+entry carries its `scope` (`global` / `project`), `source` (`file` /
+`config`), `path` for file commands, `prompt` (the template), and `enabled`.
+
+- A command the global configuration's `disabled` list removes is still
+  listed with `enabled: false` when it is a discovered file: the listing
+  re-reads it directly, because the disabled list removes files before the
+  merge.
+- An inline configuration command the disabled list removes leaves the
+  resolution entirely, so it is not listed at all — the same vanish the
+  disabled inline agents live under.
+- A definition file that fails to load is dropped with a diagnostic.
+
+## The writable surface
+
+Only a **Markdown definition file** is writable — global
+(`<ConfigHome>/commands`) or project (`<workspace root>/.artemis/commands`).
+A JSON or JSONC file, an inline configuration command, or a built-in ID is
+refused with `409 config_conflict`; an unknown ID is `404 command_not_found`.
+Every write resolves the ID through the config resolution and uses the file
+path it discovered — no path is ever built from request input beyond the
+validated name.
+
+- `POST /command-definitions` validates the name (`[A-Za-z0-9_-]{1,50}`, the
+  built-in IDs reserved), refuses an ID a discovered file or an inline
+  command already owns, renders and parses back the file
+  (`definition.RenderCommandMarkdown` + `ValidateDefinition`), then writes it
+  atomically into the scope the request picks.
+- `PUT /command-definitions/{command}` rewrites the file. The name may not
+  change — the composer's slash token and the file name are the same string —
+  so a request renaming the command is `409`. The file's `agent` and `model`
+  frontmatter are carried over, since the page does not edit them.
+- `PATCH /command-definitions/{command}` splices the global configuration's
+  `disabled` array (`config.Manager.SetAgentDisabled`). Every entry the page
+  lists may toggle — a file in either scope, or an inline configuration
+  command. The list is monotonic across layers: a project-disabled command
+  cannot be lifted from here.
+- `DELETE /command-definitions/{command}` removes the Markdown file — global
+  or project — and its `disabled` entry.
+
+A nested command ID (`fix/bug`, the file's relative path without its
+extension) is a legal disabled entry and routes through its escaped form on
+the item path; `SetAgentDisabled` accepts slash-separated IDs but no other
+path escape (`..`, backslashes, empty segments).
+
+## The file format
+
+A user command file is the loader's command Markdown: YAML frontmatter with
+`description`, `argument-hint`, `agent`, and `model` (all optional), with the
+template as the body. A file without frontmatter is the bare template. The
+file name and ID are the name as written — commands are case-sensitive, and
+the renderer writes a frontmatter-less command as the bare body.
+
+After any write, the config manager republishes `config.updated`, and the
+next turn pins the new revision.

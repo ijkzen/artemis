@@ -120,6 +120,17 @@ type Handler interface {
 	//
 	// POST /api/v1/automations
 	CreateAutomation(ctx context.Context, req *CreateAutomationRequest) (*Automation, error)
+	// CreateCommandDefinition implements createCommandDefinition operation.
+	//
+	// Writes a new command definition file — global scope writes `<ConfigHome>/commands/<name>.md`,
+	// project scope writes the workspace's `.artemis/commands/<name>.md`. The name matches
+	// `[A-Za-z0-9_-]{1,50}` and may not collide with an existing command or a built-in command ID. The
+	// file is parsed back before it is written, so a serializer regression cannot persist an unparseable
+	// command. Errors: `404 workspace_not_found`, `400 invalid_body`, `409 config_conflict`,
+	// `503 commands_unavailable`.
+	//
+	// POST /api/v1/workspaces/{id}/command-definitions
+	CreateCommandDefinition(ctx context.Context, req *CommandDefinitionWriteRequest, params CreateCommandDefinitionParams) (*CommandDefinition, error)
 	// CreateMCPServer implements createMCPServer operation.
 	//
 	// Writes one global server declaration atomically and hot-reloads it. A project-declared entry of the
@@ -249,6 +260,15 @@ type Handler interface {
 	//
 	// DELETE /api/v1/automations/{id}/runs/{runID}
 	DeleteAutomationRun(ctx context.Context, params DeleteAutomationRunParams) error
+	// DeleteCommandDefinition implements deleteCommandDefinition operation.
+	//
+	// Removes the command's Markdown definition file — global or project scope — and its `disabled`
+	// entry. An inline configuration command, a JSON or JSONC definition file, or anything else the page
+	// cannot rewrite is refused with `409 config_conflict`. Errors: `404 workspace_not_found`,
+	// `404 command_not_found`, `409 config_conflict`, `503 commands_unavailable`.
+	//
+	// DELETE /api/v1/workspaces/{id}/command-definitions/{command}
+	DeleteCommandDefinition(ctx context.Context, params DeleteCommandDefinitionParams) error
 	// DeleteCredential implements deleteCredential operation.
 	//
 	// Errors: `404 credential_not_found`, `503 secret_store_unavailable`.
@@ -545,6 +565,17 @@ type Handler interface {
 	//
 	// GET /api/v1/automations
 	ListAutomations(ctx context.Context) (*AutomationList, error)
+	// ListCommandDefinitions implements listCommandDefinitions operation.
+	//
+	// Returns the workspace's command definitions for the settings page — the built-in commands
+	// excluded, the discovered definition files and the inline configuration commands merged by ID, and
+	// the disabled file definitions loaded directly so the page keeps seeing an entry the `disabled` list
+	// removed. The slash menu's `GET /commands` catalog is the resolved set instead and includes the
+	// built-ins. A command is editable only when it is a Markdown definition file; the write endpoints
+	// refuse everything else. Errors: `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/command-definitions
+	ListCommandDefinitions(ctx context.Context, params ListCommandDefinitionsParams) (*CommandDefinitionList, error)
 	// ListDevices implements listDevices operation.
 	//
 	// Returns every paired device, active and revoked, in creation order.
@@ -740,6 +771,15 @@ type Handler interface {
 	//
 	// PATCH /api/v1/workspaces/{id}/agents/{agent}
 	PatchAgentDefinition(ctx context.Context, req *AgentDefinitionPatch, params PatchAgentDefinitionParams) (*AgentDefinition, error)
+	// PatchCommandDefinition implements patchCommandDefinition operation.
+	//
+	// Splices the global configuration's `disabled` array, the monotonic list that removes definitions
+	// before they resolve. Any entry the page lists may toggle — a global or project definition file, or
+	// an inline configuration command. Errors: `404 workspace_not_found`, `404 command_not_found`,
+	// `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+	//
+	// PATCH /api/v1/workspaces/{id}/command-definitions/{command}
+	PatchCommandDefinition(ctx context.Context, req *CommandDefinitionPatch, params PatchCommandDefinitionParams) (*CommandDefinition, error)
 	// PatchConfig implements patchConfig operation.
 	//
 	// Applies values from the narrow global allowlist: `model`, `defaultAgent`, `shell`, and
@@ -957,6 +997,15 @@ type Handler interface {
 	//
 	// PATCH /api/v1/automations/{id}
 	UpdateAutomation(ctx context.Context, req *UpdateAutomationRequest, params UpdateAutomationParams) (*Automation, error)
+	// UpdateCommandDefinition implements updateCommandDefinition operation.
+	//
+	// Rewrites the command's Markdown definition file. The name may not change — a request renaming the
+	// command is refused with `409 config_conflict` — and the file's `agent` and `model` frontmatter are
+	// carried over, since the page does not edit them. Errors: `404 workspace_not_found`,
+	// `404 command_not_found`, `400 invalid_body`, `409 config_conflict`, `503 commands_unavailable`.
+	//
+	// PUT /api/v1/workspaces/{id}/command-definitions/{command}
+	UpdateCommandDefinition(ctx context.Context, req *CommandDefinitionWriteRequest, params UpdateCommandDefinitionParams) (*CommandDefinition, error)
 	// UpdateDevice implements updateDevice operation.
 	//
 	// Renames one device, or refreshes device metadata. Any paired device may rename any device, matching

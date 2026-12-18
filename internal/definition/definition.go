@@ -73,13 +73,15 @@ type Agent struct {
 type Command struct {
 	ID          string
 	Description string
-	Agent       string
-	Model       string
-	Template    string
-	Path        string
-	BaseDir     string
-	Scope       config.Scope
-	Builtin     bool
+	// ArgumentHint is the frontmatter hint shown after the ID in a picker.
+	ArgumentHint string
+	Agent        string
+	Model        string
+	Template     string
+	Path         string
+	BaseDir      string
+	Scope        config.Scope
+	Builtin      bool
 }
 
 // Skill is one resolved skill.

@@ -1915,6 +1915,126 @@ paths:
           description: The agent is deleted.
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/command-definitions:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: listCommandDefinitions
+      summary: List a workspace's command definitions
+      description: |
+        Returns the workspace's command definitions for the settings page —
+        the built-in commands excluded, the discovered definition files and
+        the inline configuration commands merged by ID, and the disabled file
+        definitions loaded directly so the page keeps seeing an entry the
+        `disabled` list removed. The slash menu's `GET /commands` catalog is
+        the resolved set instead and includes the built-ins. A command is
+        editable only when it is a Markdown definition file; the write
+        endpoints refuse everything else. Errors: `404 workspace_not_found`.
+      responses:
+        "200":
+          description: The workspace's command definitions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandDefinitionList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createCommandDefinition
+      summary: Create a command definition
+      description: |
+        Writes a new command definition file — global scope writes
+        `<ConfigHome>/commands/<name>.md`, project scope writes the
+        workspace's `.artemis/commands/<name>.md`. The name matches
+        `[A-Za-z0-9_-]{1,50}` and may not collide with an existing command or
+        a built-in command ID. The file is parsed back before it is written,
+        so a serializer regression cannot persist an unparseable command.
+        Errors: `404 workspace_not_found`, `400 invalid_body`, `409
+        config_conflict`, `503 commands_unavailable`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommandDefinitionWriteRequest"
+      responses:
+        "201":
+          description: The new command.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandDefinition"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/command-definitions/{command}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/CommandDefinitionID"
+    put:
+      operationId: updateCommandDefinition
+      summary: Update a command definition
+      description: |
+        Rewrites the command's Markdown definition file. The name may not
+        change — a request renaming the command is refused with `409
+        config_conflict` — and the file's `agent` and `model` frontmatter are
+        carried over, since the page does not edit them. Errors: `404
+        workspace_not_found`, `404 command_not_found`, `400 invalid_body`,
+        `409 config_conflict`, `503 commands_unavailable`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommandDefinitionWriteRequest"
+      responses:
+        "200":
+          description: The updated command.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandDefinition"
+        default:
+          $ref: "#/components/responses/Error"
+    patch:
+      operationId: patchCommandDefinition
+      summary: Enable or disable a command
+      description: |
+        Splices the global configuration's `disabled` array, the monotonic
+        list that removes definitions before they resolve. Any entry the page
+        lists may toggle — a global or project definition file, or an inline
+        configuration command. Errors: `404 workspace_not_found`, `404
+        command_not_found`, `400 invalid_body`, `409 config_conflict`, `503
+        config_unavailable`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommandDefinitionPatch"
+      responses:
+        "200":
+          description: The command after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandDefinition"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteCommandDefinition
+      summary: Delete a command definition file
+      description: |
+        Removes the command's Markdown definition file — global or project
+        scope — and its `disabled` entry. An inline configuration command, a
+        JSON or JSONC definition file, or anything else the page cannot
+        rewrite is refused with `409 config_conflict`. Errors: `404
+        workspace_not_found`, `404 command_not_found`, `409
+        config_conflict`, `503 commands_unavailable`.
+      responses:
+        "204":
+          description: The command is deleted.
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/workspaces/{id}/ptys:
     parameters:
       - $ref: "#/components/parameters/WorkspaceID"
@@ -2745,6 +2865,14 @@ components:
       schema:
         type: string
         pattern: "^[A-Za-z0-9][A-Za-z0-9-]{0,63}$"
+    CommandDefinitionID:
+      name: command
+      in: path
+      required: true
+      description: The command definition ID, a definition file's path without its extension.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9][A-Za-z0-9_./-]{0,127}$"
     SessionID:
       name: id
       in: path
@@ -3637,6 +3765,9 @@ components:
         description:
           type: string
           description: The command's frontmatter description. Optional.
+        argumentHint:
+          type: string
+          description: The command's frontmatter argument hint, shown after the ID in the picker. Optional.
     SkillList:
       type: object
       additionalProperties: true
@@ -3788,6 +3919,88 @@ components:
         thoughtLevel:
           type: string
           description: The profile's default reasoning effort, empty to follow the session's choice. Same scope rule as `model`.
+    CommandDefinitionList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CommandDefinition"
+    CommandDefinition:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - prompt
+        - scope
+        - source
+        - enabled
+      properties:
+        id:
+          type: string
+          description: The command's ID, the `/<ID>` token a prompt names.
+        description:
+          type: string
+          description: The command's frontmatter description. Optional.
+        argumentHint:
+          type: string
+          description: The command's frontmatter argument hint, shown after the ID. Optional.
+        prompt:
+          type: string
+          description: The command's template, a Markdown file's body.
+        scope:
+          type: string
+          enum:
+            - global
+            - project
+          description: The command's config authority.
+        source:
+          type: string
+          enum:
+            - file
+            - config
+          description: Where the command comes from — a definition file or inline configuration.
+        path:
+          type: string
+          description: The definition file's absolute path, for file-sourced commands.
+        enabled:
+          type: boolean
+          description: False when the global configuration's `disabled` list removes the command.
+    CommandDefinitionWriteRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - prompt
+        - scope
+      properties:
+        name:
+          type: string
+          description: The command's name, 1 to 50 letters, digits, hyphens, or underscores. The file is `<name>.md`.
+        description:
+          type: string
+        argumentHint:
+          type: string
+          description: Shown after the ID in the command picker. Optional.
+        prompt:
+          type: string
+        scope:
+          type: string
+          enum:
+            - global
+            - project
+          description: Where the file is written — the global commands directory or the workspace's `.artemis/commands`.
+    CommandDefinitionPatch:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+      properties:
+        enabled:
+          type: boolean
     CreateWorktreeRequest:
       type: object
       required:

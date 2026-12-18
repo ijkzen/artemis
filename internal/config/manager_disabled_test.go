@@ -103,13 +103,17 @@ func TestSetAgentDisabledLeavesLowerLayersAlone(t *testing.T) {
 	}
 }
 
-// The disabled entry must be a bare definition ID.
+// The disabled entry must be a bare definition ID. Command IDs are
+// path-like, so a slash is a segment separator; every other path escape is
+// still refused, and a refused ID writes no document.
 func TestSetAgentDisabledRefusesPathLikes(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
 	manager := newManager(t, f, config.Options{})
-	for _, id := range []string{"", "ops/deploy", "..", "a\nb"} {
+	for _, id := range []string{
+		"", "..", "\\ops", "ops\\deploy", "a\nb", "/ops", "ops/", "ops//deploy", "a/../b",
+	} {
 		if err := manager.SetAgentDisabled(id, true); err == nil {
 			t.Errorf("SetAgentDisabled(%q) = nil, want an error", id)
 		}
@@ -117,6 +121,28 @@ func TestSetAgentDisabledRefusesPathLikes(t *testing.T) {
 	tree, err := os.ReadFile(filepath.Join(f.configHome, "artemis.jsonc"))
 	if err == nil && len(tree) > 0 {
 		t.Errorf("a refused ID wrote a document: %s", tree)
+	}
+}
+
+// A nested command ID is a legal disabled entry: the file discovery names
+// commands by their relative path without the extension.
+func TestSetAgentDisabledAcceptsNestedCommandID(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	manager := newManager(t, f, config.Options{})
+	if err := manager.SetAgentDisabled("ops/deploy", true); err != nil {
+		t.Fatalf("SetAgentDisabled(ops/deploy) = %v, want nil", err)
+	}
+	resolved := manager.Resolve("")
+	if !disabledListContains(resolved.Settings, "ops/deploy") {
+		t.Errorf("the resolution lost the nested entry: %v", resolved.Settings.Disabled)
+	}
+	if err := manager.SetAgentDisabled("ops/deploy", false); err != nil {
+		t.Fatalf("SetAgentDisabled(ops/deploy, false) = %v, want nil", err)
+	}
+	if resolved := manager.Resolve(""); disabledListContains(resolved.Settings, "ops/deploy") {
+		t.Errorf("the resolution kept the removed entry: %v", resolved.Settings.Disabled)
 	}
 }
 

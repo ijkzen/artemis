@@ -29,6 +29,7 @@ func loadCommand(def config.Definition) (Command, *defFailure) {
 			return Command{}, invalid("command definition is not valid JSONC")
 		}
 		command.Description = strings.TrimSpace(scalarString(tree["description"]))
+		command.ArgumentHint = strings.TrimSpace(scalarString(tree["argumentHint"]))
 		command.Agent = strings.TrimSpace(scalarString(tree["agent"]))
 		command.Model = strings.TrimSpace(scalarString(tree["model"]))
 		command.Template = scalarString(tree["template"])
@@ -38,6 +39,7 @@ func loadCommand(def config.Definition) (Command, *defFailure) {
 			return Command{}, invalid("command frontmatter is invalid")
 		}
 		command.Description = strings.TrimSpace(scalarString(meta["description"]))
+		command.ArgumentHint = strings.TrimSpace(scalarString(meta["argument-hint"]))
 		command.Agent = strings.TrimSpace(scalarString(meta["agent"]))
 		command.Model = strings.TrimSpace(scalarString(meta["model"]))
 		command.Template = body

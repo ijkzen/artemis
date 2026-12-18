@@ -617,15 +617,28 @@ func (m *Manager) SetAgentOverride(id, model, thoughtLevel string) error {
 	return nil
 }
 
+// CommandsDir returns the global definition directory user commands are
+// written to, the same directory the resolver scans. The directory may not
+// exist yet; the writers create it.
+func (m *Manager) CommandsDir() string {
+	return filepath.Join(m.opts.ConfigHome, "commands")
+}
+
 // SetAgentDisabled adds or removes one ID from the global configuration's
 // disabled list, the monotonic switch that removes definitions before they
-// resolve. A lower layer's entry cannot be lifted this way — the list only
-// grows across layers — so a profile a project disables stays disabled.
-// Adding an ID that is already listed and removing one that is not change
-// nothing, and a changeless call writes no document.
+// resolve. Every definition kind keys the list by ID, so the settings pages'
+// command endpoints splice it through this call too. A lower layer's entry
+// cannot be lifted this way — the list only grows across layers — so a
+// profile a project disables stays disabled. Adding an ID that is already
+// listed and removing one that is not change nothing, and a changeless call
+// writes no document.
 func (m *Manager) SetAgentDisabled(id string, disabled bool) error {
 	id = strings.TrimSpace(id)
-	if id == "" || len(id) > 128 || strings.ContainsAny(id, "/\\") || strings.Contains(id, "..") ||
+	// A disabled entry is a bare definition ID. Command IDs are path-like —
+	// a file's relative path without its extension, such as "fix/bug" — so a
+	// slash is a segment separator; every other path escape stays out.
+	if id == "" || len(id) > 128 || strings.ContainsAny(id, "\\.") ||
+		strings.HasPrefix(id, "/") || strings.HasSuffix(id, "/") || strings.Contains(id, "//") ||
 		strings.ContainsFunc(id, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 		return &InvalidPatchError{Message: "a disabled entry must be a bare definition ID"}
 	}

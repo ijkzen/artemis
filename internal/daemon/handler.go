@@ -78,6 +78,10 @@ type Handler struct {
 	// endpoints write into. Empty reports the agent endpoints as
 	// unavailable.
 	agentFiles string
+	// commandFiles is the global commands definition directory the command
+	// definition endpoints write into. Empty reports those endpoints as
+	// unavailable.
+	commandFiles string
 	// contexts resolves the command catalog a prompt's slash command expands
 	// through. Nil disables server-side command expansion.
 	contexts *contextsnapshot.Manager

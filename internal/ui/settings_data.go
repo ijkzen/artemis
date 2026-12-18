@@ -11,15 +11,8 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui"
 )
 
-// The read-only definition pages — Commands and Skills — and the
-// Permissions page that deletes saved rules, and the MCP page that manages
-// the workspace's servers.
-
-// The read-only pages' kinds.
-const (
-	readonlyCommands = iota
-	readonlySkills
-)
+// The read-only definition page — Skills — and the Permissions page that
+// deletes saved rules, and the MCP page that manages the workspace's servers.
 
 // ruleRow is one saved rule for the Permissions page.
 type ruleRow struct {
@@ -62,9 +55,9 @@ func (d *Desktop) settingsWorkspace(server *clientcore.ServerCore) (clientcore.I
 	return workspaces[0].ID, true
 }
 
-// readonlySettings renders one read-only page's list: Agents, Commands, or
-// Skills.
-func (d *Desktop) readonlySettings(c *ui.Context, kind int) {
+// readonlySettings renders the Skills page's list, the one read-only
+// definition page left.
+func (d *Desktop) readonlySettings(c *ui.Context) {
 	t := c.Theme()
 	server, _, ok := d.activeServer()
 	if !ok {
@@ -89,51 +82,22 @@ func (d *Desktop) readonlySettings(c *ui.Context, kind int) {
 	settingsNote(c, "settings.readonly", nil)
 
 	// The skills the resolution enables.
-	if kind == readonlySkills {
-		d.mu.Lock()
-		skills := configSkills(doc)
-		d.mu.Unlock()
-		clientui.SettingsListCard(c, func() {
-			if len(skills) == 0 {
-				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
-					ui.Text(c, msg(c, "settings.skills.none", nil)).TextColor(t.TextMuted).FontSize(12)
-				})
-			}
-			for i, skill := range skills {
-				skill, i := skill, i
-				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
-					ui.Text(c, skill).FontSize(clientui.SettingsIntroSize)
-				})
-			}
-		})
-	}
-
-	// The commands of the workspace the shell is showing.
-	if kind == readonlyCommands {
-		workspace, hasWorkspace := d.settingsWorkspace(server)
-		d.mu.Lock()
-		var commands []SlashCommand
-		if hasWorkspace {
-			commands = d.commands[string(workspace)]
+	d.mu.Lock()
+	skills := configSkills(doc)
+	d.mu.Unlock()
+	clientui.SettingsListCard(c, func() {
+		if len(skills) == 0 {
+			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
+				ui.Text(c, msg(c, "settings.skills.none", nil)).TextColor(t.TextMuted).FontSize(12)
+			})
 		}
-		d.mu.Unlock()
-		clientui.SettingsListCard(c, func() {
-			if len(commands) == 0 {
-				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
-					ui.Text(c, msg(c, "settings.commands.none", nil)).TextColor(t.TextMuted).FontSize(12)
-				})
-			}
-			for i, command := range commands {
-				command, i := command, i
-				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "/"+command.ID).FontSize(clientui.SettingsIntroSize)
-						ui.Text(c, command.Description).TextColor(t.TextMuted).FontSize(12).Grow(1).SingleLine()
-					})
-				})
-			}
-		})
-	}
+		for i, skill := range skills {
+			skill, i := skill, i
+			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
+				ui.Text(c, skill).FontSize(clientui.SettingsIntroSize)
+			})
+		}
+	})
 }
 
 // configSkills reads the resolution's skill IDs.

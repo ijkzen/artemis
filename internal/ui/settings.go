@@ -20,9 +20,9 @@ import (
 // its own: opening it replaces the shell with the page, and its back row
 // returns. Twelve categories, each with its documented actions:
 // General, Notifications, Servers, Workspaces, Providers & Models, Agents, Commands,
-// Skills, Permissions, Config, MCP, and About & Updates. Agents, Commands,
-// and Skills are read-only; the data pages fetch once per server or
-// workspace and repaint when the workers land.
+// Skills, Permissions, Config, MCP, and About & Updates. Agents and Commands
+// edit the user's definition files; Skills is read-only. The data pages
+// fetch once per server or workspace and repaint when the workers land.
 
 // settingsGroups is the Settings page's nav, three titled groups the way the
 // reference's settingsPageConfig stacks basics, agentCapabilities and
@@ -302,9 +302,9 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 							case "agents":
 								d.agentsSettings(c)
 							case "commands":
-								d.readonlySettings(c, readonlyCommands)
+								d.commandsSettings(c)
 							case "skills":
-								d.readonlySettings(c, readonlySkills)
+								d.readonlySettings(c)
 							case "permissions":
 								d.permissionsSettings(c)
 							case "config":
@@ -321,6 +321,7 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 		})
 		d.providerDialogs(c)
 		d.agentsDialogs(c)
+		d.commandsDialogs(c)
 		if d.settingsNav == settingsPage("servers") {
 			d.serversDialogs(c)
 		}
@@ -421,7 +422,12 @@ func (d *Desktop) refetchSettingsPage(nav int) {
 		d.agentTried = nil
 		d.agentErr = ""
 		d.mu.Unlock()
-	case "commands", "skills", "config", "about":
+	case "commands":
+		d.mu.Lock()
+		d.commandTried = nil
+		d.commandErr = ""
+		d.mu.Unlock()
+	case "skills", "config", "about":
 		d.mu.Lock()
 		d.configTried = nil
 		d.mu.Unlock()

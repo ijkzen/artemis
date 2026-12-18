@@ -149,6 +149,20 @@ func encodeCreateAutomationRequest(
 	return nil
 }
 
+func encodeCreateCommandDefinitionRequest(
+	req *CommandDefinitionWriteRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeCreateMCPServerRequest(
 	req *MCPServerWriteRequest,
 	r *http.Request,
@@ -367,6 +381,20 @@ func encodePatchAgentDefinitionRequest(
 	return nil
 }
 
+func encodePatchCommandDefinitionRequest(
+	req *CommandDefinitionPatch,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodePatchConfigRequest(
 	req *ConfigPatch,
 	r *http.Request,
@@ -551,6 +579,20 @@ func encodeUpdateAgentDefinitionRequest(
 
 func encodeUpdateAutomationRequest(
 	req *UpdateAutomationRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeUpdateCommandDefinitionRequest(
+	req *CommandDefinitionWriteRequest,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"

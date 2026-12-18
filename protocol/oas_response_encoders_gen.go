@@ -174,6 +174,19 @@ func encodeCreateAutomationResponse(response *Automation, w http.ResponseWriter,
 	return nil
 }
 
+func encodeCreateCommandDefinitionResponse(response *CommandDefinition, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(201)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodeCreateMCPServerResponse(response *MCPServerList, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
@@ -297,6 +310,12 @@ func encodeDeleteAutomationResponse(response *DeleteAutomationNoContent, w http.
 }
 
 func encodeDeleteAutomationRunResponse(response *DeleteAutomationRunNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
+func encodeDeleteCommandDefinitionResponse(response *DeleteCommandDefinitionNoContent, w http.ResponseWriter, span trace.Span) error {
 	w.WriteHeader(204)
 
 	return nil
@@ -1130,6 +1149,19 @@ func encodeListAutomationsResponse(response *AutomationList, w http.ResponseWrit
 	return nil
 }
 
+func encodeListCommandDefinitionsResponse(response *CommandDefinitionList, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodeListDevicesResponse(response *DeviceList, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
@@ -1422,6 +1454,19 @@ func encodePatchAgentDefinitionResponse(response *AgentDefinition, w http.Respon
 	return nil
 }
 
+func encodePatchCommandDefinitionResponse(response *CommandDefinition, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodePatchConfigResponse(response *ConfigRevision, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
@@ -1653,6 +1698,19 @@ func encodeUpdateAgentDefinitionResponse(response *AgentDefinition, w http.Respo
 }
 
 func encodeUpdateAutomationResponse(response *Automation, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeUpdateCommandDefinitionResponse(response *CommandDefinition, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
 

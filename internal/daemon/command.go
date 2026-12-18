@@ -58,6 +58,9 @@ func (h *Handler) ListWorkspaceCommands(ctx context.Context, params protocol.Lis
 		if command.Description != "" {
 			item.Description = protocol.NewOptString(command.Description)
 		}
+		if command.ArgumentHint != "" {
+			item.ArgumentHint = protocol.NewOptString(command.ArgumentHint)
+		}
 		list.Items = append(list.Items, item)
 	}
 	return list, nil

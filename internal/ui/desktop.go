@@ -526,6 +526,24 @@ type Desktop struct {
 	agentDeleteID   string
 	agentDeleteBusy bool
 
+	// The Commands page's resolved definitions, fetched once per workspace,
+	// and its form and dialogs, owned by the UI thread like the agents'.
+	commandList           map[string][]commandView
+	commandTried          map[string]bool
+	commandErr            string
+	commandScope          string
+	commandSearch         string
+	commandSelectOpen     bool
+	commandForm           commandEditForm
+	commandFormOpen       bool
+	commandFormEdit       string
+	commandFormBusy       bool
+	commandFormErr        string
+	commandFormSelectOpen bool
+	commandDeleteOpen     bool
+	commandDeleteID       string
+	commandDeleteBusy     bool
+
 	workspaceMode          string
 	workspaceSelected      string
 	workspaceRoot          string

@@ -755,6 +755,96 @@ func (c *Connection) DeleteAgentDefinition(ctx context.Context, workspace, agent
 	return c.sendJSON(ctx, http.MethodDelete, agentDefinitionPath(workspace, agent), nil, nil)
 }
 
+// CommandDefinitions reads one workspace's command definitions for the
+// settings page — the built-ins excluded, the disabled file definitions
+// included so the page can re-enable them:
+// GET /api/v1/workspaces/{id}/command-definitions.
+func (c *Connection) CommandDefinitions(ctx context.Context, workspace string) (*protocol.CommandDefinitionList, error) {
+	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/command-definitions"
+	var out protocol.CommandDefinitionList
+	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CommandInput is one user command definition, in the client's own shape. An
+// empty Description or ArgumentHint stays off the wire, and the Scope picks
+// where the file lands: the global commands directory or the workspace's
+// .artemis/commands.
+type CommandInput struct {
+	Name         string
+	Description  string
+	ArgumentHint string
+	Prompt       string
+	Scope        string
+}
+
+// commandInput converts the client's shape onto the wire request.
+func commandInput(in CommandInput) *protocol.CommandDefinitionWriteRequest {
+	req := &protocol.CommandDefinitionWriteRequest{
+		Name:   in.Name,
+		Prompt: in.Prompt,
+	}
+	if in.Description != "" {
+		req.Description = protocol.NewOptString(in.Description)
+	}
+	if in.ArgumentHint != "" {
+		req.ArgumentHint = protocol.NewOptString(in.ArgumentHint)
+	}
+	if in.Scope == "project" {
+		req.Scope = protocol.CommandDefinitionWriteRequestScopeProject
+	} else {
+		req.Scope = protocol.CommandDefinitionWriteRequestScopeGlobal
+	}
+	return req
+}
+
+// CreateCommandDefinition writes a new command definition file:
+// POST /api/v1/workspaces/{id}/command-definitions.
+func (c *Connection) CreateCommandDefinition(ctx context.Context, workspace string, in CommandInput) (*protocol.CommandDefinition, error) {
+	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/command-definitions"
+	var out protocol.CommandDefinition
+	if err := c.sendJSON(ctx, http.MethodPost, path, commandInput(in), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// commandDefinitionPath is one workspace command's base path.
+func commandDefinitionPath(workspace, command string) string {
+	return "/api/v1/workspaces/" + url.PathEscape(workspace) +
+		"/command-definitions/" + url.PathEscape(command)
+}
+
+// UpdateCommandDefinition rewrites a command's Markdown definition file:
+// PUT /api/v1/workspaces/{id}/command-definitions/{command}.
+func (c *Connection) UpdateCommandDefinition(ctx context.Context, workspace, command string, in CommandInput) (*protocol.CommandDefinition, error) {
+	var out protocol.CommandDefinition
+	if err := c.sendJSON(ctx, http.MethodPut, commandDefinitionPath(workspace, command), commandInput(in), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SetCommandEnabled enables or disables a command by splicing the global
+// configuration's disabled list:
+// PATCH /api/v1/workspaces/{id}/command-definitions/{command}.
+func (c *Connection) SetCommandEnabled(ctx context.Context, workspace, command string, enabled bool) (*protocol.CommandDefinition, error) {
+	req := &protocol.CommandDefinitionPatch{Enabled: enabled}
+	var out protocol.CommandDefinition
+	if err := c.sendJSON(ctx, http.MethodPatch, commandDefinitionPath(workspace, command), req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteCommandDefinition removes a command definition file:
+// DELETE /api/v1/workspaces/{id}/command-definitions/{command}.
+func (c *Connection) DeleteCommandDefinition(ctx context.Context, workspace, command string) error {
+	return c.sendJSON(ctx, http.MethodDelete, commandDefinitionPath(workspace, command), nil, nil)
+}
+
 // TrimEndpoint normalizes an endpoint the way every caller does: the
 // trailing slashes and the surrounding space go.
 func TrimEndpoint(endpoint string) string {

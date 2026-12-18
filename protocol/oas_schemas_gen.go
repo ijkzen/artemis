@@ -1930,6 +1930,368 @@ func (s *ClaimPairingRequestAdditional) init() ClaimPairingRequestAdditional {
 // ClearRevertNoContent is response for ClearRevert operation.
 type ClearRevertNoContent struct{}
 
+// Ref: #/components/schemas/CommandDefinition
+type CommandDefinition struct {
+	// The command's ID, the `/<ID>` token a prompt names.
+	ID string `json:"id"`
+	// The command's frontmatter description. Optional.
+	Description OptString `json:"description"`
+	// The command's frontmatter argument hint, shown after the ID. Optional.
+	ArgumentHint OptString `json:"argumentHint"`
+	// The command's template, a Markdown file's body.
+	Prompt string `json:"prompt"`
+	// The command's config authority.
+	Scope CommandDefinitionScope `json:"scope"`
+	// Where the command comes from — a definition file or inline configuration.
+	Source CommandDefinitionSource `json:"source"`
+	// The definition file's absolute path, for file-sourced commands.
+	Path OptString `json:"path"`
+	// False when the global configuration's `disabled` list removes the command.
+	Enabled         bool `json:"enabled"`
+	AdditionalProps CommandDefinitionAdditional
+}
+
+// GetID returns the value of ID.
+func (s *CommandDefinition) GetID() string {
+	return s.ID
+}
+
+// GetDescription returns the value of Description.
+func (s *CommandDefinition) GetDescription() OptString {
+	return s.Description
+}
+
+// GetArgumentHint returns the value of ArgumentHint.
+func (s *CommandDefinition) GetArgumentHint() OptString {
+	return s.ArgumentHint
+}
+
+// GetPrompt returns the value of Prompt.
+func (s *CommandDefinition) GetPrompt() string {
+	return s.Prompt
+}
+
+// GetScope returns the value of Scope.
+func (s *CommandDefinition) GetScope() CommandDefinitionScope {
+	return s.Scope
+}
+
+// GetSource returns the value of Source.
+func (s *CommandDefinition) GetSource() CommandDefinitionSource {
+	return s.Source
+}
+
+// GetPath returns the value of Path.
+func (s *CommandDefinition) GetPath() OptString {
+	return s.Path
+}
+
+// GetEnabled returns the value of Enabled.
+func (s *CommandDefinition) GetEnabled() bool {
+	return s.Enabled
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CommandDefinition) GetAdditionalProps() CommandDefinitionAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *CommandDefinition) SetID(val string) {
+	s.ID = val
+}
+
+// SetDescription sets the value of Description.
+func (s *CommandDefinition) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetArgumentHint sets the value of ArgumentHint.
+func (s *CommandDefinition) SetArgumentHint(val OptString) {
+	s.ArgumentHint = val
+}
+
+// SetPrompt sets the value of Prompt.
+func (s *CommandDefinition) SetPrompt(val string) {
+	s.Prompt = val
+}
+
+// SetScope sets the value of Scope.
+func (s *CommandDefinition) SetScope(val CommandDefinitionScope) {
+	s.Scope = val
+}
+
+// SetSource sets the value of Source.
+func (s *CommandDefinition) SetSource(val CommandDefinitionSource) {
+	s.Source = val
+}
+
+// SetPath sets the value of Path.
+func (s *CommandDefinition) SetPath(val OptString) {
+	s.Path = val
+}
+
+// SetEnabled sets the value of Enabled.
+func (s *CommandDefinition) SetEnabled(val bool) {
+	s.Enabled = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CommandDefinition) SetAdditionalProps(val CommandDefinitionAdditional) {
+	s.AdditionalProps = val
+}
+
+type CommandDefinitionAdditional map[string]jx.Raw
+
+func (s *CommandDefinitionAdditional) init() CommandDefinitionAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/CommandDefinitionList
+type CommandDefinitionList struct {
+	Items           []CommandDefinition `json:"items"`
+	AdditionalProps CommandDefinitionListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *CommandDefinitionList) GetItems() []CommandDefinition {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CommandDefinitionList) GetAdditionalProps() CommandDefinitionListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *CommandDefinitionList) SetItems(val []CommandDefinition) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CommandDefinitionList) SetAdditionalProps(val CommandDefinitionListAdditional) {
+	s.AdditionalProps = val
+}
+
+type CommandDefinitionListAdditional map[string]jx.Raw
+
+func (s *CommandDefinitionListAdditional) init() CommandDefinitionListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/CommandDefinitionPatch
+type CommandDefinitionPatch struct {
+	Enabled bool `json:"enabled"`
+}
+
+// GetEnabled returns the value of Enabled.
+func (s *CommandDefinitionPatch) GetEnabled() bool {
+	return s.Enabled
+}
+
+// SetEnabled sets the value of Enabled.
+func (s *CommandDefinitionPatch) SetEnabled(val bool) {
+	s.Enabled = val
+}
+
+// The command's config authority.
+type CommandDefinitionScope string
+
+const (
+	CommandDefinitionScopeGlobal  CommandDefinitionScope = "global"
+	CommandDefinitionScopeProject CommandDefinitionScope = "project"
+)
+
+// AllValues returns all CommandDefinitionScope values.
+func (CommandDefinitionScope) AllValues() []CommandDefinitionScope {
+	return []CommandDefinitionScope{
+		CommandDefinitionScopeGlobal,
+		CommandDefinitionScopeProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CommandDefinitionScope) MarshalText() ([]byte, error) {
+	switch s {
+	case CommandDefinitionScopeGlobal:
+		return []byte(s), nil
+	case CommandDefinitionScopeProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CommandDefinitionScope) UnmarshalText(data []byte) error {
+	switch CommandDefinitionScope(data) {
+	case CommandDefinitionScopeGlobal:
+		*s = CommandDefinitionScopeGlobal
+		return nil
+	case CommandDefinitionScopeProject:
+		*s = CommandDefinitionScopeProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Where the command comes from — a definition file or inline configuration.
+type CommandDefinitionSource string
+
+const (
+	CommandDefinitionSourceFile   CommandDefinitionSource = "file"
+	CommandDefinitionSourceConfig CommandDefinitionSource = "config"
+)
+
+// AllValues returns all CommandDefinitionSource values.
+func (CommandDefinitionSource) AllValues() []CommandDefinitionSource {
+	return []CommandDefinitionSource{
+		CommandDefinitionSourceFile,
+		CommandDefinitionSourceConfig,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CommandDefinitionSource) MarshalText() ([]byte, error) {
+	switch s {
+	case CommandDefinitionSourceFile:
+		return []byte(s), nil
+	case CommandDefinitionSourceConfig:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CommandDefinitionSource) UnmarshalText(data []byte) error {
+	switch CommandDefinitionSource(data) {
+	case CommandDefinitionSourceFile:
+		*s = CommandDefinitionSourceFile
+		return nil
+	case CommandDefinitionSourceConfig:
+		*s = CommandDefinitionSourceConfig
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/CommandDefinitionWriteRequest
+type CommandDefinitionWriteRequest struct {
+	// The command's name, 1 to 50 letters, digits, hyphens, or underscores. The file is `<name>.md`.
+	Name        string    `json:"name"`
+	Description OptString `json:"description"`
+	// Shown after the ID in the command picker. Optional.
+	ArgumentHint OptString `json:"argumentHint"`
+	Prompt       string    `json:"prompt"`
+	// Where the file is written — the global commands directory or the workspace's `.artemis/commands`.
+	Scope CommandDefinitionWriteRequestScope `json:"scope"`
+}
+
+// GetName returns the value of Name.
+func (s *CommandDefinitionWriteRequest) GetName() string {
+	return s.Name
+}
+
+// GetDescription returns the value of Description.
+func (s *CommandDefinitionWriteRequest) GetDescription() OptString {
+	return s.Description
+}
+
+// GetArgumentHint returns the value of ArgumentHint.
+func (s *CommandDefinitionWriteRequest) GetArgumentHint() OptString {
+	return s.ArgumentHint
+}
+
+// GetPrompt returns the value of Prompt.
+func (s *CommandDefinitionWriteRequest) GetPrompt() string {
+	return s.Prompt
+}
+
+// GetScope returns the value of Scope.
+func (s *CommandDefinitionWriteRequest) GetScope() CommandDefinitionWriteRequestScope {
+	return s.Scope
+}
+
+// SetName sets the value of Name.
+func (s *CommandDefinitionWriteRequest) SetName(val string) {
+	s.Name = val
+}
+
+// SetDescription sets the value of Description.
+func (s *CommandDefinitionWriteRequest) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetArgumentHint sets the value of ArgumentHint.
+func (s *CommandDefinitionWriteRequest) SetArgumentHint(val OptString) {
+	s.ArgumentHint = val
+}
+
+// SetPrompt sets the value of Prompt.
+func (s *CommandDefinitionWriteRequest) SetPrompt(val string) {
+	s.Prompt = val
+}
+
+// SetScope sets the value of Scope.
+func (s *CommandDefinitionWriteRequest) SetScope(val CommandDefinitionWriteRequestScope) {
+	s.Scope = val
+}
+
+// Where the file is written — the global commands directory or the workspace's `.artemis/commands`.
+type CommandDefinitionWriteRequestScope string
+
+const (
+	CommandDefinitionWriteRequestScopeGlobal  CommandDefinitionWriteRequestScope = "global"
+	CommandDefinitionWriteRequestScopeProject CommandDefinitionWriteRequestScope = "project"
+)
+
+// AllValues returns all CommandDefinitionWriteRequestScope values.
+func (CommandDefinitionWriteRequestScope) AllValues() []CommandDefinitionWriteRequestScope {
+	return []CommandDefinitionWriteRequestScope{
+		CommandDefinitionWriteRequestScopeGlobal,
+		CommandDefinitionWriteRequestScopeProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CommandDefinitionWriteRequestScope) MarshalText() ([]byte, error) {
+	switch s {
+	case CommandDefinitionWriteRequestScopeGlobal:
+		return []byte(s), nil
+	case CommandDefinitionWriteRequestScopeProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CommandDefinitionWriteRequestScope) UnmarshalText(data []byte) error {
+	switch CommandDefinitionWriteRequestScope(data) {
+	case CommandDefinitionWriteRequestScopeGlobal:
+		*s = CommandDefinitionWriteRequestScopeGlobal
+		return nil
+	case CommandDefinitionWriteRequestScopeProject:
+		*s = CommandDefinitionWriteRequestScopeProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/CommandList
 type CommandList struct {
 	Items           []CommandSummary `json:"items"`
@@ -1972,7 +2334,9 @@ type CommandSummary struct {
 	// The command's ID, the `/<ID>` token a prompt names.
 	ID string `json:"id"`
 	// The command's frontmatter description. Optional.
-	Description     OptString `json:"description"`
+	Description OptString `json:"description"`
+	// The command's frontmatter argument hint, shown after the ID in the picker. Optional.
+	ArgumentHint    OptString `json:"argumentHint"`
 	AdditionalProps CommandSummaryAdditional
 }
 
@@ -1984,6 +2348,11 @@ func (s *CommandSummary) GetID() string {
 // GetDescription returns the value of Description.
 func (s *CommandSummary) GetDescription() OptString {
 	return s.Description
+}
+
+// GetArgumentHint returns the value of ArgumentHint.
+func (s *CommandSummary) GetArgumentHint() OptString {
+	return s.ArgumentHint
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -1999,6 +2368,11 @@ func (s *CommandSummary) SetID(val string) {
 // SetDescription sets the value of Description.
 func (s *CommandSummary) SetDescription(val OptString) {
 	s.Description = val
+}
+
+// SetArgumentHint sets the value of ArgumentHint.
+func (s *CommandSummary) SetArgumentHint(val OptString) {
+	s.ArgumentHint = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -3371,6 +3745,9 @@ type DeleteAutomationNoContent struct{}
 
 // DeleteAutomationRunNoContent is response for DeleteAutomationRun operation.
 type DeleteAutomationRunNoContent struct{}
+
+// DeleteCommandDefinitionNoContent is response for DeleteCommandDefinition operation.
+type DeleteCommandDefinitionNoContent struct{}
 
 // DeleteCredentialNoContent is response for DeleteCredential operation.
 type DeleteCredentialNoContent struct{}

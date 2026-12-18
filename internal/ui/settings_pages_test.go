@@ -163,16 +163,21 @@ func TestShellSettingsRendersEveryCategory(t *testing.T) {
 			t.Fatalf("the %s page never opened: %q", category, tt.Texts())
 		}
 	}
-	// Commands and Skills are read-only; Agents is the editable full-set
-	// page, whose listing carries the count and the groups.
-	for _, category := range []string{"commands", "skills"} {
-		if err := tt.Click(msgAt(category)); err != nil {
-			t.Fatalf("the %s category is not clickable: %v", category, err)
-		}
-		tt.Frame()
-		if !textsContain(tt.Texts(), "read-only") {
-			t.Errorf("the %s page does not say it is read-only: %q", category, tt.Texts())
-		}
+	// Skills is the read-only page left; Commands lists its definitions with
+	// an empty state, and Agents is the editable full-set page, whose listing
+	// carries the count and the groups.
+	if err := tt.Click(msgAt("commands")); err != nil {
+		t.Fatalf("the commands category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "No commands installed")
+	}, "the commands page's empty state")
+	if err := tt.Click(msgAt("skills")); err != nil {
+		t.Fatalf("the skills category is not clickable: %v", err)
+	}
+	tt.Frame()
+	if !textsContain(tt.Texts(), "read-only") {
+		t.Errorf("the skills page does not say it is read-only: %q", tt.Texts())
 	}
 	h.fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/agents", http.StatusOK,
 		`{"items":[{"id":"build","name":"Build","description":"The default coding agent with every tool.","prompt":"You are Artemis.","builtin":true,"scope":"global","source":"builtin","enabled":true}]}`)
@@ -225,8 +230,7 @@ func textsContain(texts []string, needle string) bool {
 
 func TestShellSettingsCommandsPageDoesNotDeadlock(t *testing.T) {
 	h := newDesktopHarness(t)
-	h.fake.setRoute("GET", "/api/v1/config", 200, `{"revision":"cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		"scope":"global","sources":[],"diagnostics":[],"values":{},"updated":5}`)
+	h.fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/command-definitions", 200, `{"items":[]}`)
 	tt := settingsTester(t, h)
 	tt.Frame()
 
@@ -234,8 +238,8 @@ func TestShellSettingsCommandsPageDoesNotDeadlock(t *testing.T) {
 		t.Fatalf("the Commands category is not clickable: %v", err)
 	}
 	awaitSettings(t, tt, func() bool {
-		return textsContain(tt.Texts(), "No commands in this workspace")
-	}, "the commands page")
+		return textsContain(tt.Texts(), "No commands installed")
+	}, "the commands page's empty state")
 }
 
 func TestWorkspaceRegistrationUsesTheServerDirectoryBrowser(t *testing.T) {

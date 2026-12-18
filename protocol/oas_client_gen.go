@@ -300,6 +300,17 @@ type Invoker interface {
 	//
 	// POST /api/v1/automations
 	CreateAutomation(ctx context.Context, request *CreateAutomationRequest) (*Automation, error)
+	// CreateCommandDefinition invokes createCommandDefinition operation.
+	//
+	// Writes a new command definition file — global scope writes `<ConfigHome>/commands/<name>.md`,
+	// project scope writes the workspace's `.artemis/commands/<name>.md`. The name matches
+	// `[A-Za-z0-9_-]{1,50}` and may not collide with an existing command or a built-in command ID. The
+	// file is parsed back before it is written, so a serializer regression cannot persist an unparseable
+	// command. Errors: `404 workspace_not_found`, `400 invalid_body`, `409 config_conflict`,
+	// `503 commands_unavailable`.
+	//
+	// POST /api/v1/workspaces/{id}/command-definitions
+	CreateCommandDefinition(ctx context.Context, request *CommandDefinitionWriteRequest, params CreateCommandDefinitionParams) (*CommandDefinition, error)
 	// CreateMCPServer invokes createMCPServer operation.
 	//
 	// Writes one global server declaration atomically and hot-reloads it. A project-declared entry of the
@@ -429,6 +440,15 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/automations/{id}/runs/{runID}
 	DeleteAutomationRun(ctx context.Context, params DeleteAutomationRunParams) error
+	// DeleteCommandDefinition invokes deleteCommandDefinition operation.
+	//
+	// Removes the command's Markdown definition file — global or project scope — and its `disabled`
+	// entry. An inline configuration command, a JSON or JSONC definition file, or anything else the page
+	// cannot rewrite is refused with `409 config_conflict`. Errors: `404 workspace_not_found`,
+	// `404 command_not_found`, `409 config_conflict`, `503 commands_unavailable`.
+	//
+	// DELETE /api/v1/workspaces/{id}/command-definitions/{command}
+	DeleteCommandDefinition(ctx context.Context, params DeleteCommandDefinitionParams) error
 	// DeleteCredential invokes deleteCredential operation.
 	//
 	// Errors: `404 credential_not_found`, `503 secret_store_unavailable`.
@@ -725,6 +745,17 @@ type Invoker interface {
 	//
 	// GET /api/v1/automations
 	ListAutomations(ctx context.Context) (*AutomationList, error)
+	// ListCommandDefinitions invokes listCommandDefinitions operation.
+	//
+	// Returns the workspace's command definitions for the settings page — the built-in commands
+	// excluded, the discovered definition files and the inline configuration commands merged by ID, and
+	// the disabled file definitions loaded directly so the page keeps seeing an entry the `disabled` list
+	// removed. The slash menu's `GET /commands` catalog is the resolved set instead and includes the
+	// built-ins. A command is editable only when it is a Markdown definition file; the write endpoints
+	// refuse everything else. Errors: `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/command-definitions
+	ListCommandDefinitions(ctx context.Context, params ListCommandDefinitionsParams) (*CommandDefinitionList, error)
 	// ListDevices invokes listDevices operation.
 	//
 	// Returns every paired device, active and revoked, in creation order.
@@ -920,6 +951,15 @@ type Invoker interface {
 	//
 	// PATCH /api/v1/workspaces/{id}/agents/{agent}
 	PatchAgentDefinition(ctx context.Context, request *AgentDefinitionPatch, params PatchAgentDefinitionParams) (*AgentDefinition, error)
+	// PatchCommandDefinition invokes patchCommandDefinition operation.
+	//
+	// Splices the global configuration's `disabled` array, the monotonic list that removes definitions
+	// before they resolve. Any entry the page lists may toggle — a global or project definition file, or
+	// an inline configuration command. Errors: `404 workspace_not_found`, `404 command_not_found`,
+	// `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+	//
+	// PATCH /api/v1/workspaces/{id}/command-definitions/{command}
+	PatchCommandDefinition(ctx context.Context, request *CommandDefinitionPatch, params PatchCommandDefinitionParams) (*CommandDefinition, error)
 	// PatchConfig invokes patchConfig operation.
 	//
 	// Applies values from the narrow global allowlist: `model`, `defaultAgent`, `shell`, and
@@ -1137,6 +1177,15 @@ type Invoker interface {
 	//
 	// PATCH /api/v1/automations/{id}
 	UpdateAutomation(ctx context.Context, request *UpdateAutomationRequest, params UpdateAutomationParams) (*Automation, error)
+	// UpdateCommandDefinition invokes updateCommandDefinition operation.
+	//
+	// Rewrites the command's Markdown definition file. The name may not change — a request renaming the
+	// command is refused with `409 config_conflict` — and the file's `agent` and `model` frontmatter are
+	// carried over, since the page does not edit them. Errors: `404 workspace_not_found`,
+	// `404 command_not_found`, `400 invalid_body`, `409 config_conflict`, `503 commands_unavailable`.
+	//
+	// PUT /api/v1/workspaces/{id}/command-definitions/{command}
+	UpdateCommandDefinition(ctx context.Context, request *CommandDefinitionWriteRequest, params UpdateCommandDefinitionParams) (*CommandDefinition, error)
 	// UpdateDevice invokes updateDevice operation.
 	//
 	// Renames one device, or refreshes device metadata. Any paired device may rename any device, matching
@@ -2388,6 +2437,116 @@ func (c *Client) sendCreateAutomation(ctx context.Context, request *CreateAutoma
 	return result, nil
 }
 
+// CreateCommandDefinition invokes createCommandDefinition operation.
+//
+// Writes a new command definition file — global scope writes `<ConfigHome>/commands/<name>.md`,
+// project scope writes the workspace's `.artemis/commands/<name>.md`. The name matches
+// `[A-Za-z0-9_-]{1,50}` and may not collide with an existing command or a built-in command ID. The
+// file is parsed back before it is written, so a serializer regression cannot persist an unparseable
+// command. Errors: `404 workspace_not_found`, `400 invalid_body`, `409 config_conflict`,
+// `503 commands_unavailable`.
+//
+// POST /api/v1/workspaces/{id}/command-definitions
+func (c *Client) CreateCommandDefinition(ctx context.Context, request *CommandDefinitionWriteRequest, params CreateCommandDefinitionParams) (*CommandDefinition, error) {
+	res, err := c.sendCreateCommandDefinition(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateCommandDefinition(ctx context.Context, request *CommandDefinitionWriteRequest, params CreateCommandDefinitionParams) (res *CommandDefinition, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("createCommandDefinition"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/command-definitions"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CreateCommandDefinitionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/command-definitions"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateCommandDefinitionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCreateCommandDefinitionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // CreateMCPServer invokes createMCPServer operation.
 //
 // Writes one global server declaration atomically and hot-reloads it. A project-declared entry of the
@@ -3631,6 +3790,129 @@ func (c *Client) sendDeleteAutomationRun(ctx context.Context, params DeleteAutom
 
 	stage = "DecodeResponse"
 	result, err := decodeDeleteAutomationRunResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// DeleteCommandDefinition invokes deleteCommandDefinition operation.
+//
+// Removes the command's Markdown definition file — global or project scope — and its `disabled`
+// entry. An inline configuration command, a JSON or JSONC definition file, or anything else the page
+// cannot rewrite is refused with `409 config_conflict`. Errors: `404 workspace_not_found`,
+// `404 command_not_found`, `409 config_conflict`, `503 commands_unavailable`.
+//
+// DELETE /api/v1/workspaces/{id}/command-definitions/{command}
+func (c *Client) DeleteCommandDefinition(ctx context.Context, params DeleteCommandDefinitionParams) error {
+	_, err := c.sendDeleteCommandDefinition(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteCommandDefinition(ctx context.Context, params DeleteCommandDefinitionParams) (res *DeleteCommandDefinitionNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deleteCommandDefinition"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/command-definitions/{command}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeleteCommandDefinitionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/command-definitions/"
+	{
+		// Encode "command" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "command",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Command))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeleteCommandDefinitionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -7542,6 +7824,113 @@ func (c *Client) sendListAutomations(ctx context.Context) (res *AutomationList, 
 	return result, nil
 }
 
+// ListCommandDefinitions invokes listCommandDefinitions operation.
+//
+// Returns the workspace's command definitions for the settings page — the built-in commands
+// excluded, the discovered definition files and the inline configuration commands merged by ID, and
+// the disabled file definitions loaded directly so the page keeps seeing an entry the `disabled` list
+// removed. The slash menu's `GET /commands` catalog is the resolved set instead and includes the
+// built-ins. A command is editable only when it is a Markdown definition file; the write endpoints
+// refuse everything else. Errors: `404 workspace_not_found`.
+//
+// GET /api/v1/workspaces/{id}/command-definitions
+func (c *Client) ListCommandDefinitions(ctx context.Context, params ListCommandDefinitionsParams) (*CommandDefinitionList, error) {
+	res, err := c.sendListCommandDefinitions(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListCommandDefinitions(ctx context.Context, params ListCommandDefinitionsParams) (res *CommandDefinitionList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listCommandDefinitions"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/command-definitions"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListCommandDefinitionsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/command-definitions"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListCommandDefinitionsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListDevices invokes listDevices operation.
 //
 // Returns every paired device, active and revoked, in creation order.
@@ -10151,6 +10540,132 @@ func (c *Client) sendPatchAgentDefinition(ctx context.Context, request *AgentDef
 
 	stage = "DecodeResponse"
 	result, err := decodePatchAgentDefinitionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// PatchCommandDefinition invokes patchCommandDefinition operation.
+//
+// Splices the global configuration's `disabled` array, the monotonic list that removes definitions
+// before they resolve. Any entry the page lists may toggle — a global or project definition file, or
+// an inline configuration command. Errors: `404 workspace_not_found`, `404 command_not_found`,
+// `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+//
+// PATCH /api/v1/workspaces/{id}/command-definitions/{command}
+func (c *Client) PatchCommandDefinition(ctx context.Context, request *CommandDefinitionPatch, params PatchCommandDefinitionParams) (*CommandDefinition, error) {
+	res, err := c.sendPatchCommandDefinition(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendPatchCommandDefinition(ctx context.Context, request *CommandDefinitionPatch, params PatchCommandDefinitionParams) (res *CommandDefinition, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("patchCommandDefinition"),
+		semconv.HTTPRequestMethodKey.String("PATCH"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/command-definitions/{command}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, PatchCommandDefinitionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/command-definitions/"
+	{
+		// Encode "command" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "command",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Command))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodePatchCommandDefinitionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodePatchCommandDefinitionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -12780,6 +13295,132 @@ func (c *Client) sendUpdateAutomation(ctx context.Context, request *UpdateAutoma
 
 	stage = "DecodeResponse"
 	result, err := decodeUpdateAutomationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// UpdateCommandDefinition invokes updateCommandDefinition operation.
+//
+// Rewrites the command's Markdown definition file. The name may not change — a request renaming the
+// command is refused with `409 config_conflict` — and the file's `agent` and `model` frontmatter are
+// carried over, since the page does not edit them. Errors: `404 workspace_not_found`,
+// `404 command_not_found`, `400 invalid_body`, `409 config_conflict`, `503 commands_unavailable`.
+//
+// PUT /api/v1/workspaces/{id}/command-definitions/{command}
+func (c *Client) UpdateCommandDefinition(ctx context.Context, request *CommandDefinitionWriteRequest, params UpdateCommandDefinitionParams) (*CommandDefinition, error) {
+	res, err := c.sendUpdateCommandDefinition(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendUpdateCommandDefinition(ctx context.Context, request *CommandDefinitionWriteRequest, params UpdateCommandDefinitionParams) (res *CommandDefinition, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("updateCommandDefinition"),
+		semconv.HTTPRequestMethodKey.String("PUT"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/command-definitions/{command}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, UpdateCommandDefinitionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/command-definitions/"
+	{
+		// Encode "command" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "command",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Command))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PUT", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdateCommandDefinitionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeUpdateCommandDefinitionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
