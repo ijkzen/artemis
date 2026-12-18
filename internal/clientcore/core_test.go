@@ -483,7 +483,9 @@ func TestCoreDeduplicatesTransientEventsAcrossFeedAndLedger(t *testing.T) {
 
 // TestCoreIgnoresLateTransientDeltaAfterCompletion proves a delta duplicate
 // that arrives after the message completed does not reopen the streaming view
-// and overwrite the completed reply with a fragment.
+// and overwrite the completed reply with a fragment, and proves the started
+// event a mid-stream join's ledger replays after its feed delta keeps the
+// text the client already streamed instead of wiping it.
 func TestCoreIgnoresLateTransientDeltaAfterCompletion(t *testing.T) {
 	t.Parallel()
 
@@ -493,15 +495,23 @@ func TestCoreIgnoresLateTransientDeltaAfterCompletion(t *testing.T) {
 	_, server := newCore(t, fake, nil)
 	mustFocusAndConnect(t, server, protocol.ID(testSession))
 
-	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventMessageStarted,
-		protocol.MessageStartedData{MessageID: testMessage, Step: 1}, protocol.ID(testSession), 1, protocol.EventVersion1))
+	// The client joins mid-stream: the feed carries the delta before the
+	// session's log stream has replayed the message's started event.
 	delta := controlEvent(protocol.EventMessageDelta,
 		protocol.MessageDeltaData{MessageID: testMessage, Text: "half"}, protocol.ID(testSession))
-	fake.publishBoth(protocol.ID(testSession), delta)
+	fake.publish(delta)
 	awaitCore(t, func() bool {
 		projection, ok := server.Session(protocol.ID(testSession))
 		return ok && projection.Streaming != nil && projection.Streaming.Text == "half"
 	}, "the streaming delta to arrive")
+
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventMessageStarted,
+		protocol.MessageStartedData{MessageID: testMessage, Step: 1}, protocol.ID(testSession), 1, protocol.EventVersion1))
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Streaming != nil && projection.Streaming.Text == "half" &&
+			len(projection.Messages) == 1 && projection.Messages[0].ID == protocol.ID(testMessage)
+	}, "the late started event to leave the streamed text in place")
 
 	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventMessageCompleted,
 		protocol.MessageCompletedData{MessageID: testMessage, Text: "the full reply"},

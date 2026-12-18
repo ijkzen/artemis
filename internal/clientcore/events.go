@@ -89,7 +89,14 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 			Step:    protocol.NewOptInt64(payload.Step),
 			Created: envelope.Created,
 		})
-		sp.Streaming = &protocol.ActiveMessage{MessageID: protocol.ID(payload.MessageID)}
+		// The feed and the ledger deliver independently, so a delta can be
+		// applied before this session's log stream replays the started event
+		// of the same message. That started event must not reopen the view:
+		// wiping the text a mid-stream join already accumulated would leave
+		// the reply blank until the next delta.
+		if existing := sp.Streaming; existing == nil || existing.MessageID != protocol.ID(payload.MessageID) {
+			sp.Streaming = &protocol.ActiveMessage{MessageID: protocol.ID(payload.MessageID)}
+		}
 	case *protocol.MessageDeltaData:
 		// A delta whose started event went unseen opens the streaming view,
 		// so a client that joined mid-stream still shows the text.
