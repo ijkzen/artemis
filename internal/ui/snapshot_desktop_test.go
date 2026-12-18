@@ -298,7 +298,8 @@ func TestSnapshotServersSettingsReview(t *testing.T) {
 	overlaySettle(h.tt)
 	writeSnapshot(t, dir, "servers-settings-invite-light.png", h.tt)
 
-	// The managed child's fixed tile, synthesized beside the saved ones.
+	// The managed child's fixed tile, synthesized beside the saved ones —
+	// attached, live, and selected, the state a running app actually shows.
 	if err := h.tt.Click("Close"); err != nil {
 		t.Fatalf("the invite dialog's close is not clickable: %v", err)
 	}
@@ -307,6 +308,28 @@ func TestSnapshotServersSettingsReview(t *testing.T) {
 	h.d.managed.fingerprint = "sha256:0405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223"
 	h.d.managed.endpoint = "https://127.0.0.1:5201"
 	h.d.managed.mu.Unlock()
+	h.fake.setRoute("GET", "/api/v1/devices", 200, `{"items":[]}`)
+	cfg := wireConnection(h.fake)
+	cfg.Tokens = clientcore.StaticTokenSource("managed-token")
+	cfg.Link = clientcore.LinkManaged
+	managed, err := h.d.Core().Attach(h.d.managed.Fingerprint(), cfg)
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	if err := managed.Connection().Connect(); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	awaitLive(t, managed)
+	h.d.mu.Lock()
+	h.d.activeServerID = h.d.managed.Fingerprint()
+	h.d.mu.Unlock()
+	awaitSettings(t, h.tt, func() bool {
+		return textsContain(h.tt.Texts(), "Connected") || textsContain(h.tt.Texts(), "connected")
+	}, "the managed tile's live state")
 	h.tt.Frame()
 	writeSnapshot(t, dir, "servers-settings-managed-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	writeSnapshot(t, dir, "servers-settings-managed-dark.png", h.tt)
+	h.tt.SetDark(false)
 }

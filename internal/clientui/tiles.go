@@ -94,11 +94,17 @@ func SettingsTile(c *ui.Context, key, title string, o SettingsTileOptions, meta 
 
 // SettingsTileRow lays tiles in one horizontally scrolling line: the row
 // keeps its content width, so tiles past the reading column scroll into
-// view rather than wrap or squeeze.
+// view rather than wrap or squeeze. The row carries the card family's
+// inset (px-4 py-3) on its content, so the resting tiles align with the
+// card's rows while a scrolled row still runs to the card's edge, and it
+// stretches its tiles to one height, so a two-line tile sits level with
+// its three-line neighbours instead of floating mid-line (the row's
+// default alignment centers).
 func SettingsTileRow(c *ui.Context, build func()) ui.Element {
 	scroll := ui.Scroll(c).FillWidth()
 	scroll.Children(func() {
-		ui.Row(c).Gap(SettingsTileGap).Children(build)
+		ui.Row(c).Gap(SettingsTileGap).Padding(SettingsRowInsetY, SettingsRowInsetX).
+			AlignItems(ui.Stretch).Children(build)
 	})
 	return scroll
 }

@@ -90,6 +90,15 @@ func TestSettingsServersLayoutFollowsMeasuredSpec(t *testing.T) {
 		requireNear(t, "the tiles' gap", second.X-(first.X+first.W), clientui.SettingsTileGap)
 		requireNear(t, "the tiles' shared row", second.Y, first.Y)
 
+		// The tile row keeps the card's inset: the tiles align with the
+		// header row's text, one px-4 in from the card's edge, and sit the
+		// shared py-3 rhythm below the header's 28-DIP trigger — the flush
+		// row the first build shipped is the regression this catches.
+		title := layoutRect(t, tt, ui.RoleText, "Saved servers")
+		requireNear(t, "the tile row's left inset", first.X-title.X, 0)
+		requireNear(t, "the tile row's top inset", first.Y-(add.Y+add.H),
+			2*clientui.SettingsRowInsetY)
+
 		device := layoutRect(t, tt, ui.RoleButton, "Phone")
 		requireNear(t, "a device tile's width", device.W, clientui.SettingsTileWidth)
 		if device.Y <= first.Y+first.H {
@@ -176,6 +185,28 @@ func TestSettingsServersShowsTheManagedChild(t *testing.T) {
 		defer h.d.mu.Unlock()
 		return h.d.activeServerID == managedFinger
 	}, "the managed child's activation")
+
+	// A shorter synthesized tile sits level with its taller neighbours:
+	// the row stretches its tiles to one height instead of the default
+	// centering, which floats a two-line tile mid-line beside a three-line
+	// one.
+	second := "sha256:0405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223"
+	if err := h.d.registry.Put(clientcore.ServerEntry{
+		ID: second, Name: "Second box", Endpoint: "https://second.example.test",
+		Pin: second, Link: clientcore.LinkDirect,
+	}); err != nil {
+		t.Fatalf("registry.Put: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Second box")
+	}, "the saved neighbour tile")
+	tt.Frame()
+	short := layoutRect(t, tt, ui.RoleButton, "Local server")
+	tall := layoutRect(t, tt, ui.RoleButton, "Second box")
+	if short.Y != tall.Y || short.H != tall.H {
+		t.Errorf("the tiles do not share the row's height: local %.1f..%.1f vs second %.1f..%.1f",
+			short.Y, short.Y+short.H, tall.Y, tall.Y+tall.H)
+	}
 
 	// An entry saved under the same identity replaces the synthesized tile.
 	if err := h.d.registry.Put(clientcore.ServerEntry{
