@@ -24,6 +24,7 @@ func (m *Mobile) settingsView(c *ui.Context) {
 			ui.Text(c, msg(c, "shell.rail.settings", nil)).Bold().FontSize(17)
 			m.serversCard(c)
 			m.clientsCard(c)
+			m.mcpCard(c)
 			ui.Column(c).Gap(4).Children(func() {
 				ui.Text(c, "Artemis").Bold()
 				ui.Text(c, msg(c, "mobile.settings.version", map[string]any{"version": version.Version})).
@@ -34,6 +35,7 @@ func (m *Mobile) settingsView(c *ui.Context) {
 		})
 	})
 	m.serversSheets(c)
+	m.mcpSheets(c)
 }
 
 // serversCard is card one: the saved servers, a horizontal tile list with

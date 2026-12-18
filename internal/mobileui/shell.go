@@ -189,6 +189,20 @@ type Mobile struct {
 	pairBusy      bool
 	pairErr       string
 
+	// The MCP card's state, mirroring the desktop's page: the workspace's
+	// servers and the fetch outcome under mu; the add sheet's bindings,
+	// the removal confirmation, and the add's done flag under mu beside
+	// them, like the servers card's sheets.
+	mcpList       map[string][]mobileMCPServer
+	mcpTried      map[string]bool
+	mcpErr        string
+	mcpAddOpen    bool
+	mcpAdd        mobileMCPServerForm
+	mcpAddErr     string
+	mcpAddDone    bool
+	mcpRemoveOpen bool
+	mcpRemoveName string
+
 	// The approval card's state, view-thread only: the shown ask's ID, the
 	// selected row, the previews' open flags, the deny-note draft, and the
 	// reply error the card shows until the next attempt.
