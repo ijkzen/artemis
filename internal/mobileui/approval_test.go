@@ -66,14 +66,10 @@ func TestMobileApprovalCardReplies(t *testing.T) {
 	h = newMobileHarnessSync(t, wireSessionSync(), wirePermission())
 	awaitApproval(t, h, func(tt *ui.Tester) bool { return tt.HasText("Confirm") },
 		"the second card to show")
-	if err := h.tt.Click("Optional feedback for the model when denying"); err != nil {
-		t.Fatalf("select the feedback row: %v", err)
-	}
+	tapVisible(t, h, "Optional feedback for the model when denying", "the feedback row")
 	h.tt.Frame()
 	h.tt.Type("not while it deletes files")
-	if err := h.tt.Click("Confirm"); err != nil {
-		t.Fatalf("tap Confirm: %v", err)
-	}
+	tapVisible(t, h, "Confirm", "the confirm row")
 	body = awaitReply(t, h, 1, "the deny reply to reach the server")
 	if !strings.Contains(body, `"decision":"reject"`) || !strings.Contains(body, "not while it deletes files") {
 		t.Errorf("the deny reply lost its decision or feedback: %s", body)
@@ -108,4 +104,21 @@ func awaitReply(t *testing.T, h *mobileHarness, want int, describe string) strin
 		time.Sleep(5 * time.Millisecond)
 	}
 	return h.fake.lastPost("/reply")
+}
+
+// tapVisible taps a card control a taller platform font can push below the
+// fold: it scrolls the view down until the tap lands.
+func tapVisible(t *testing.T, h *mobileHarness, label, describe string) {
+	t.Helper()
+	for attempt := 0; ; attempt++ {
+		err := h.tt.Click(label)
+		if err == nil {
+			return
+		}
+		if attempt == 20 {
+			t.Fatalf("%s never came into reach: %v (%q)", describe, err, h.tt.Texts())
+		}
+		h.tt.Scroll(195, 420, 0, 120)
+		h.tt.Frame()
+	}
 }
