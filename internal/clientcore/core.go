@@ -44,6 +44,16 @@ var (
 	ErrInterruptInFlight = errors.New("clientcore: an interrupt is already in flight")
 )
 
+// DeviceIdentity names the paired device this client is on one server and
+// the facts it reports about itself: the ID the server enrolled at the
+// pairing and the metadata the device list shows. The zero value pairs no
+// device — the managed local server and a manually added entry — and
+// reports nothing.
+type DeviceIdentity struct {
+	ID   string
+	Info func() clientkit.DeviceInfo
+}
+
 // CoreConfig configures the core.
 type CoreConfig struct {
 	// Limits are the documented bounds. Zero fields fall back to the
@@ -97,13 +107,30 @@ func NewCore(cfg CoreConfig) *Core {
 }
 
 // Attach wires one server connection into the core. The core replaces the
-// configuration's hooks with its own delivery wiring, builds the connection,
-// and returns the handle that exposes the projections, the overlays, and the
-// connection itself. The caller drives the connection's lifecycle: Connect,
-// Suspend, Resume, and Close are the app's calls.
+// Attach attaches one server with no device identity: the managed local
+// server and a manually added entry report nothing about themselves. The
+// caller drives the connection's lifecycle: Connect, Suspend, Resume, and
+// Close are the app's calls.
 //
 // The live-server bound applies: attaching past it fails with ErrServerBound.
 func (c *Core) Attach(serverID string, cfg clientkit.ConnectionConfig) (*ServerCore, error) {
+	return c.attach(serverID, cfg, DeviceIdentity{})
+}
+
+// AttachDevice attaches one server and pairs it with the device identity
+// its registry entry carries. The identity rides the attach, not a later
+// setter: the connection can go live the moment Connect is called, and the
+// live transition is what reports the device's facts.
+func (c *Core) AttachDevice(serverID string, cfg clientkit.ConnectionConfig, device DeviceIdentity) (*ServerCore, error) {
+	return c.attach(serverID, cfg, device)
+}
+
+// attach is the shared attach path. It wires the hooks with its own
+// delivery wiring, builds the connection, and returns the handle that
+// exposes the projections, the overlays, and the connection itself.
+//
+// The live-server bound applies: attaching past it fails with ErrServerBound.
+func (c *Core) attach(serverID string, cfg clientkit.ConnectionConfig, device DeviceIdentity) (*ServerCore, error) {
 	if serverID == "" {
 		return nil, fmt.Errorf("clientcore: the server ID is required")
 	}
@@ -117,6 +144,7 @@ func (c *Core) Attach(serverID string, cfg clientkit.ConnectionConfig) (*ServerC
 		return nil, ErrServerBound
 	}
 	server := newServerCore(c, serverID)
+	server.device = device
 	c.servers[serverID] = server
 	c.mu.Unlock()
 

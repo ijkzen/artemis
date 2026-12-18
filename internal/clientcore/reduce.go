@@ -101,7 +101,27 @@ func (s *ServerCore) applyStateChange(from, to clientkit.State) {
 		}
 		s.core.fireAttention(s, "", kind, "")
 	}
+	if to == clientkit.StateLive && s.device.ID != "" && s.device.Info != nil {
+		// A live connection is the moment the device's facts refresh: every
+		// connect, and every recovery, reports them once more. The report
+		// leaves the owner goroutine — hooks must not block on the network.
+		s.reportDeviceInfo()
+	}
 	s.core.changed()
+}
+
+// reportDeviceInfo pushes the device's facts to the server. Best effort:
+// a failure waits for the next live transition, which every reconnect
+// produces, and a detached server's closed connection just refuses.
+func (s *ServerCore) reportDeviceInfo() {
+	device := s.device
+	go func() {
+		info := device.Info()
+		if info == (clientkit.DeviceInfo{}) {
+			return
+		}
+		_, _ = s.Connection().ReportDevice(context.Background(), device.ID, info)
+	}()
 }
 
 // isLostState reports whether the state means a working connection stopped

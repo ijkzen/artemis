@@ -195,3 +195,34 @@ func ParsePin(fingerprint string) ([32]byte, error) {
 func StaticTokenSource(token string) clientkit.TokenSource {
 	return clientkit.StaticToken(token)
 }
+
+// DeviceMetadata is one paired device's reported facts, the shape the
+// device list carries. The zero value reports nothing.
+type DeviceMetadata struct {
+	Os         string
+	OsVersion  string
+	Arch       string
+	Hostname   string
+	AppVersion string
+	ClientKind string
+}
+
+// DeviceMetadataFromWire lowers the device list's optional metadata. An
+// unset object reports nothing.
+func DeviceMetadataFromWire(value protocol.OptDeviceMetadata) DeviceMetadata {
+	metadata := value.Or(protocol.DeviceMetadata{})
+	return DeviceMetadata{
+		Os:         metadata.Os.Or(""),
+		OsVersion:  metadata.OsVersion.Or(""),
+		Arch:       metadata.Arch.Or(""),
+		Hostname:   metadata.Hostname.Or(""),
+		AppVersion: metadata.AppVersion.Or(""),
+		ClientKind: string(metadata.ClientKind.Or("")),
+	}
+}
+
+// ParseDeviceID builds the entry's device ID from its string form, so the
+// shells never hold the wire package's types.
+func ParseDeviceID(value string) protocol.ID {
+	return protocol.ID(value)
+}

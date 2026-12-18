@@ -16,6 +16,9 @@ type ServerCore struct {
 	core *Core
 	id   string
 	conn *clientkit.Connection
+	// device is the paired device this client is on the server, set at
+	// attach. The zero value pairs no device and reports nothing.
+	device DeviceIdentity
 
 	// owner serializes deliveries and command executions. done ends it;
 	// stopped confirms its exit.
