@@ -621,6 +621,18 @@ type MCPServerInput struct {
 	Kind    string
 	Command []string
 	URL     string
+	// TimeoutMs bounds the server's calls; zero leaves the field unset.
+	TimeoutMs int64
+	// Env and Headers write the declaration's environment and static header
+	// objects; a nil map leaves the field unset.
+	Env     map[string]string
+	Headers map[string]string
+	// Replace overwrites an existing declaration of the same name instead of
+	// conflicting, which is how the edit form saves.
+	Replace bool
+	// Disabled writes the durable off switch; otherwise the field stays unset
+	// and the server starts enabled.
+	Disabled bool
 }
 
 // CreateMCPServer writes one global server declaration:
@@ -635,7 +647,22 @@ func (c *Connection) CreateMCPServer(ctx context.Context, workspace string, in M
 		req.Type = protocol.MCPServerWriteRequestTypeStdio
 		req.Command = in.Command
 	}
+	if in.TimeoutMs > 0 {
+		req.TimeoutMs = protocol.NewOptInt64(in.TimeoutMs)
+	}
+	if len(in.Env) > 0 {
+		req.Env = protocol.NewOptMCPServerWriteRequestEnv(protocol.MCPServerWriteRequestEnv(in.Env))
+	}
+	if len(in.Headers) > 0 {
+		req.Headers = protocol.NewOptMCPServerWriteRequestHeaders(protocol.MCPServerWriteRequestHeaders(in.Headers))
+	}
+	if in.Disabled {
+		req.Enabled = protocol.NewOptBool(false)
+	}
 	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/mcp"
+	if in.Replace {
+		path += "?replace=true"
+	}
 	return c.sendJSON(ctx, http.MethodPost, path, req, nil)
 }
 

@@ -295,3 +295,61 @@ func TestConnectionSetSkillEnabledPatchesAndDeletesTheSkill(t *testing.T) {
 		t.Fatalf("DeleteSkillDefinition: %v", err)
 	}
 }
+
+func TestConnectionCreateMCPServerWritesTheWholeDeclaration(t *testing.T) {
+	fake := newCmdServer()
+	fake.answer("/mcp", http.StatusOK, `{"servers":[]}`)
+	conn := newCmdConn(t, fake)
+	workspace := protocol.ID("ws_0192f3a0-7b1c-7d2e-8f3a-123456789abc")
+
+	// A create sends no replace query and leaves the enabled field unset.
+	if err := conn.CreateMCPServer(context.Background(), string(workspace), clientkit.MCPServerInput{
+		Name: "memory", Kind: "stdio", Command: []string{"npx", "-y", "mem"},
+	}); err != nil {
+		t.Fatalf("CreateMCPServer: %v", err)
+	}
+	body := fake.lastPost("/mcp")
+	for _, want := range []string{`"name":"memory"`, `"type":"stdio"`, `"command":["npx","-y","mem"]`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the create body lost %q: %s", want, body)
+		}
+	}
+	if strings.Contains(body, `"enabled"`) {
+		t.Errorf("a create wrote the enabled field: %s", body)
+	}
+	for _, query := range fake.queriesOf("/mcp") {
+		if strings.Contains(query, "replace") {
+			t.Errorf("a create carried a replace query: %q", query)
+		}
+	}
+
+	// An edit carries replace=true, the off switch, the timeout, and the
+	// env and headers objects.
+	if err := conn.CreateMCPServer(context.Background(), string(workspace), clientkit.MCPServerInput{
+		Name: "memory", Kind: "http", URL: "https://mcp.example.test/mcp",
+		TimeoutMs: 30000,
+		Env:       map[string]string{"KEY": "value"},
+		Headers:   map[string]string{"Authorization": "Bearer x"},
+		Replace:   true, Disabled: true,
+	}); err != nil {
+		t.Fatalf("CreateMCPServer: %v", err)
+	}
+	body = fake.lastPost("/mcp")
+	for _, want := range []string{
+		`"type":"http"`, `"url":"https://mcp.example.test/mcp"`, `"timeoutMs":30000`,
+		`"env":{"KEY":"value"}`, `"headers":{"Authorization":"Bearer x"}`, `"enabled":false`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the replace body lost %q: %s", want, body)
+		}
+	}
+	replaced := false
+	for _, query := range fake.queriesOf("/mcp") {
+		if strings.Contains(query, "replace=true") {
+			replaced = true
+		}
+	}
+	if !replaced {
+		t.Errorf("the edit carried no replace query: %q", fake.queriesOf("/mcp"))
+	}
+}
