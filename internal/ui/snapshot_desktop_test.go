@@ -297,4 +297,16 @@ func TestSnapshotServersSettingsReview(t *testing.T) {
 	}, "the invite dialog")
 	overlaySettle(h.tt)
 	writeSnapshot(t, dir, "servers-settings-invite-light.png", h.tt)
+
+	// The managed child's fixed tile, synthesized beside the saved ones.
+	if err := h.tt.Click("Close"); err != nil {
+		t.Fatalf("the invite dialog's close is not clickable: %v", err)
+	}
+	h.d.managed = &ManagedServer{}
+	h.d.managed.mu.Lock()
+	h.d.managed.fingerprint = "sha256:0405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223"
+	h.d.managed.endpoint = "https://127.0.0.1:5201"
+	h.d.managed.mu.Unlock()
+	h.tt.Frame()
+	writeSnapshot(t, dir, "servers-settings-managed-light.png", h.tt)
 }

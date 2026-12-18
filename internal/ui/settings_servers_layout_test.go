@@ -124,6 +124,71 @@ func TestSettingsServersLayoutHoldsAtTwoTimesText(t *testing.T) {
 	}
 }
 
+// TestSettingsServersShowsTheManagedChild proves card one lists the app's
+// own server even though it never enters the registry: a selectable fixed
+// tile without a menu, dropped again once its identity is among the saved
+// entries.
+func TestSettingsServersShowsTheManagedChild(t *testing.T) {
+	h := newDesktopHarness(t)
+	managedFinger := "sha256:030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122"
+	h.d.managed = &ManagedServer{}
+	h.d.managed.mu.Lock()
+	h.d.managed.fingerprint = managedFinger
+	h.d.managed.endpoint = "https://127.0.0.1:5201"
+	h.d.managed.mu.Unlock()
+	h.fake.setRoute("GET", "/api/v1/devices", 200, `{"items":[]}`)
+
+	// Attach the child the way attachManaged does: the discovered pin, the
+	// state directory's local token, the managed link.
+	cfg := wireConnection(h.fake)
+	cfg.Tokens = clientcore.StaticTokenSource("managed-token")
+	cfg.Link = clientcore.LinkManaged
+	server, err := h.d.Core().Attach(managedFinger, cfg)
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	if err := server.Connection().Connect(); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	awaitLive(t, server)
+
+	tt := settingsTester(t, h)
+	tt.Frame()
+	if err := tt.Click("Servers"); err != nil {
+		t.Fatalf("open the Servers page: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Local server")
+	}, "the managed child's tile")
+	if textsContain(tt.Texts(), "No servers yet") {
+		t.Errorf("the empty hint shows beside the managed child's tile")
+	}
+	if err := tt.Click("Manage Local server"); err == nil {
+		t.Errorf("the managed child's tile offers a menu")
+	}
+
+	// The tile activates the child, the way a saved server's tile does.
+	if err := tt.Click("Local server"); err != nil {
+		t.Fatalf("the managed child's tile is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		h.d.mu.Lock()
+		defer h.d.mu.Unlock()
+		return h.d.activeServerID == managedFinger
+	}, "the managed child's activation")
+
+	// An entry saved under the same identity replaces the synthesized tile.
+	if err := h.d.registry.Put(clientcore.ServerEntry{
+		ID: managedFinger, Name: "Saved local", Endpoint: "https://local.example.test",
+		Pin: managedFinger, Link: clientcore.LinkDirect,
+	}); err != nil {
+		t.Fatalf("registry.Put: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Saved local") && !textsContain(tt.Texts(), "Local server")
+	}, "the saved entry in the synthesized tile's place")
+}
+
 // TestShellSettingsServersRenamesAndRemoves proves the tile menus: a
 // server rename lands on the registry and the shell's display name, a
 // device rename reaches the device route, and a server's removal revokes

@@ -133,9 +133,24 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 	addErr := d.addServerErr
 	d.mu.Unlock()
 
-	// Card one: the saved servers, a horizontal tile list with its add
-	// menu. A tile activates its server; its menu renames or removes it.
+	// Card one: the servers this client reaches, a horizontal tile list
+	// with its add menu. A tile activates its server; its menu renames or
+	// removes it. The managed child is one of them even though it never
+	// enters the registry — it is this app's own server, attached with the
+	// state directory's local token — so its fixed tile is synthesized
+	// here: selectable, with no menu to rename or remove it.
 	entries := d.registry.Servers()
+	managedID := ""
+	if d.managed != nil {
+		managedID = d.managed.Fingerprint()
+	}
+	showManaged := managedID != ""
+	for _, entry := range entries {
+		if entry.ID == managedID {
+			showManaged = false
+			break
+		}
+	}
 	clientui.SettingsCard(c, func() {
 		ui.Row(c).FillWidth().Padding(clientui.SettingsRowInsetY, clientui.SettingsRowInsetX).
 			Gap(clientui.Space8).AlignItems(ui.Center).Children(func() {
@@ -158,13 +173,16 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 				}
 			})
 		})
-		if len(entries) == 0 {
+		if len(entries) == 0 && !showManaged {
 			clientui.SettingsRow(c, msg(c, "settings.servers.none", nil), clientui.SettingsRowOptions{
 				Description: msg(c, "settings.servers.addHint", nil),
 			})
 			return
 		}
 		clientui.SettingsTileRow(c, func() {
+			if showManaged {
+				d.managedTile(c, managedID)
+			}
 			for _, entry := range entries {
 				entry := entry
 				state := clientkit.StateDisconnected
@@ -311,6 +329,31 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 	// A failed add keeps its error until the modal reopens or succeeds.
 	if addErr != "" && !d.addServerOpen {
 		settingsError(c, addErr)
+	}
+}
+
+// managedTile is the managed child's fixed tile in the servers list. The
+// child never enters the registry — it is this app's own server, and its
+// identity comes from the discovery handshake — so the tile carries no
+// menu: there is no saved entry here to rename or remove.
+func (d *Desktop) managedTile(c *ui.Context, serverID string) {
+	state := clientkit.StateDisconnected
+	if server, err := d.core.Server(serverID); err == nil {
+		state = server.State()
+	}
+	d.mu.Lock()
+	selected := d.activeServerID == serverID
+	d.mu.Unlock()
+	clicked := clientui.SettingsTile(c, "server-tile-"+serverID,
+		msg(c, "settings.servers.managed", nil),
+		clientui.SettingsTileOptions{
+			Selected: selected,
+			StateDot: func() { serverStateDot(c, state) },
+		}, func() {
+			clientui.SettingsTileMeta(c, serverConnectionText(c, state))
+		})
+	if clicked {
+		d.selectServer(serverID)
 	}
 }
 
