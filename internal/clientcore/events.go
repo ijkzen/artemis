@@ -89,7 +89,14 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 			Step:    protocol.NewOptInt64(payload.Step),
 			Created: envelope.Created,
 		})
-		sp.Streaming = &protocol.ActiveMessage{MessageID: protocol.ID(payload.MessageID)}
+		// The feed may have streamed this message's deltas before the ledger
+		// delivered the started event: the streaming view they built must
+		// survive the durable event, or its deduped ledger copy can never
+		// rebuild it. A started event for another message takes the view
+		// over, as before.
+		if sp.Streaming == nil || sp.Streaming.MessageID != protocol.ID(payload.MessageID) {
+			sp.Streaming = &protocol.ActiveMessage{MessageID: protocol.ID(payload.MessageID)}
+		}
 	case *protocol.MessageDeltaData:
 		// A delta whose started event went unseen opens the streaming view,
 		// so a client that joined mid-stream still shows the text.

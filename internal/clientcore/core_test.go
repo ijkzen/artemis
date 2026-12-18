@@ -720,3 +720,41 @@ func TestCoreServersListInAttachOrder(t *testing.T) {
 		t.Fatalf("Servers() after a refused attach = %v, want %v", got, want)
 	}
 }
+
+// TestCoreKeepsFeedStreamedTextAcrossTheLedgerStartedEvent proves a delta
+// the feed delivered before the ledger's durable started event survives it:
+// the durable event may not reset the streaming view whose ledger copy the
+// transient dedupe can never replay.
+func TestCoreKeepsFeedStreamedTextAcrossTheLedgerStartedEvent(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	// The feed's delta lands first: the streaming view opens with the text.
+	delta := controlEvent(protocol.EventMessageDelta,
+		protocol.MessageDeltaData{MessageID: testMessage, Text: "half"}, protocol.ID(testSession))
+	fake.publish(delta)
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Streaming != nil && projection.Streaming.Text == "half"
+	}, "the feed delta to arrive")
+
+	// The ledger's durable started event follows. It applies — the message
+	// record goes streaming — and the text the feed already carried stays.
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventMessageStarted,
+		protocol.MessageStartedData{MessageID: testMessage, Step: 1}, protocol.ID(testSession), 1, protocol.EventVersion1))
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && len(projection.Messages) == 1 &&
+			projection.Messages[0].Status == protocol.MessageStatusStreaming
+	}, "the started event to apply")
+
+	projection, _ := server.Session(protocol.ID(testSession))
+	if projection.Streaming == nil || projection.Streaming.Text != "half" {
+		t.Errorf("streaming = %+v, want the feed's text kept", projection.Streaming)
+	}
+}
