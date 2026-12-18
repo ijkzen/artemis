@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -162,8 +163,9 @@ func TestShellSettingsRendersEveryCategory(t *testing.T) {
 			t.Fatalf("the %s page never opened: %q", category, tt.Texts())
 		}
 	}
-	// Agents, Commands, and Skills are read-only.
-	for _, category := range []string{"agents", "commands", "skills"} {
+	// Commands and Skills are read-only; Agents is the editable full-set
+	// page, whose listing carries the count and the groups.
+	for _, category := range []string{"commands", "skills"} {
 		if err := tt.Click(msgAt(category)); err != nil {
 			t.Fatalf("the %s category is not clickable: %v", category, err)
 		}
@@ -172,6 +174,14 @@ func TestShellSettingsRendersEveryCategory(t *testing.T) {
 			t.Errorf("the %s page does not say it is read-only: %q", category, tt.Texts())
 		}
 	}
+	h.fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/agents", http.StatusOK,
+		`{"items":[{"id":"build","name":"Build","description":"The default coding agent with every tool.","prompt":"You are Artemis.","builtin":true,"scope":"global","source":"builtin","enabled":true}]}`)
+	if err := tt.Click(msgAt("agents")); err != nil {
+		t.Fatalf("the agents category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Built-in")
+	}, "the agents page to show its groups")
 }
 
 // msgAt names one settings category in the default locale.
@@ -901,12 +911,14 @@ func TestShellSettingsConfigAppliesTheAllowlist(t *testing.T) {
 		t.Errorf("the diagnostics are missing: %q", tt.Texts())
 	}
 
-	// The Agents and Skills read-only pages read the same resolution.
+	// The Agents page reads its own resolved listing, not the config values.
+	fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/agents", 200,
+		`{"items":[{"id":"build","name":"Build","description":"The default coding agent with every tool.","prompt":"You are Artemis.","builtin":true,"scope":"global","source":"builtin","enabled":true}]}`)
 	if err := tt.Click("Agents"); err != nil {
 		t.Fatalf("the Agents category is not clickable: %v", err)
 	}
 	awaitSettings(t, tt, func() bool {
-		return textsContain(tt.Texts(), "build")
+		return textsContain(tt.Texts(), "The default coding agent with every tool.")
 	}, "the agents page")
 	if err := tt.Click("Skills"); err != nil {
 		t.Fatalf("the Skills category is not clickable: %v", err)

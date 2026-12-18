@@ -63,6 +63,20 @@ func encodeConnectMCPServerRequest(
 	return nil
 }
 
+func encodeCreateAgentDefinitionRequest(
+	req *AgentDefinitionWriteRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeCreateAttachmentRequest(
 	req *CreateAttachmentReq,
 	r *http.Request,
@@ -339,6 +353,20 @@ func encodeMoveSessionRequest(
 	return nil
 }
 
+func encodePatchAgentDefinitionRequest(
+	req *AgentDefinitionPatch,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodePatchConfigRequest(
 	req *ConfigPatch,
 	r *http.Request,
@@ -495,6 +523,20 @@ func encodeSetAutomationEnabledRequest(
 
 func encodeStageRevertRequest(
 	req *RevertRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeUpdateAgentDefinitionRequest(
+	req *AgentDefinitionWriteRequest,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"

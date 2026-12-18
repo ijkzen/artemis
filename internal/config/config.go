@@ -380,6 +380,10 @@ type Resolved struct {
 	WorkspaceRoot string `json:"-"`
 	// Settings is the merged configuration.
 	Settings Settings `json:"-"`
+	// Discovered is every definition the sources scanned, before the
+	// disabled list removed any. The settings pages list a disabled profile
+	// from it, so the entry stays visible and can be re-enabled.
+	Discovered []Definition `json:"-"`
 	// Sources are the inputs that exist, in precedence order.
 	Sources []Source `json:"sources"`
 	// Diagnostics are the findings of the resolution.

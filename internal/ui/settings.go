@@ -300,7 +300,7 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 							case "workspaces":
 								d.workspacesSettings(c)
 							case "agents":
-								d.readonlySettings(c, readonlyAgents)
+								d.agentsSettings(c)
 							case "commands":
 								d.readonlySettings(c, readonlyCommands)
 							case "skills":
@@ -320,6 +320,7 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 			})
 		})
 		d.providerDialogs(c)
+		d.agentsDialogs(c)
 		if d.settingsNav == settingsPage("servers") {
 			d.serversDialogs(c)
 		}
@@ -415,7 +416,12 @@ func (d *Desktop) refetchSettingsPage(nav int) {
 		d.mu.Lock()
 		d.providersTried = nil
 		d.mu.Unlock()
-	case "agents", "commands", "skills", "config", "about":
+	case "agents":
+		d.mu.Lock()
+		d.agentTried = nil
+		d.agentErr = ""
+		d.mu.Unlock()
+	case "commands", "skills", "config", "about":
 		d.mu.Lock()
 		d.configTried = nil
 		d.mu.Unlock()
@@ -700,14 +706,7 @@ type configViewState struct {
 	maxTimeoutMs        int64
 	sources             int
 	diagnostics         []configDiagnosticRow
-	agents              map[string]agentValue
 	skills              []string
-}
-
-// agentValue is one resolved agent profile's read-only summary.
-type agentValue struct {
-	model    string
-	disabled bool
 }
 
 // diagnosticColor maps a severity to its color.
@@ -773,12 +772,6 @@ func (d *Desktop) refreshConfig(server *clientcore.ServerCore) {
 					view.defaultTimeoutMs, view.maxTimeoutMs = shellTimeouts(shell)
 				}
 			}
-			if raw, ok := revision.Values["agents"]; ok {
-				var agents any
-				if err := json.Unmarshal(raw, &agents); err == nil {
-					view.agents = configAgentsOf(agents)
-				}
-			}
 			if raw, ok := revision.Values["skills"]; ok {
 				var skills any
 				if err := json.Unmarshal(raw, &skills); err == nil {
@@ -790,30 +783,6 @@ func (d *Desktop) refreshConfig(server *clientcore.ServerCore) {
 			d.mu.Unlock()
 		})
 	}()
-}
-
-// configAgentsOf decodes the redacted agents map for the read-only page.
-func configAgentsOf(raw any) map[string]agentValue {
-	object, ok := raw.(map[string]any)
-	if !ok {
-		return nil
-	}
-	out := make(map[string]agentValue, len(object))
-	for id, entry := range object {
-		agent, ok := entry.(map[string]any)
-		if !ok {
-			continue
-		}
-		value := agentValue{}
-		if model, ok := agent["model"].(string); ok {
-			value.model = model
-		}
-		if disabled, ok := agent["disabled"].(bool); ok {
-			value.disabled = disabled
-		}
-		out[id] = value
-	}
-	return out
 }
 
 // configSkillsOf decodes the redacted skills list for the read-only page.

@@ -509,6 +509,21 @@ type Desktop struct {
 	mcpTried        map[string]bool
 	mcpErr          string
 
+	// The Agents page's resolved profiles, fetched once per workspace, and
+	// its form and dialogs, owned by the UI thread like the servers' forms.
+	agentList       map[string][]agentView
+	agentTried      map[string]bool
+	agentErr        string
+	agentForm       agentEditForm
+	agentFormOpen   bool
+	agentFormEdit   string
+	agentFormBusy   bool
+	agentFormErr    string
+	agentSelectOpen bool
+	agentDeleteOpen bool
+	agentDeleteID   string
+	agentDeleteBusy bool
+
 	workspaceMode          string
 	workspaceSelected      string
 	workspaceRoot          string

@@ -93,6 +93,7 @@ func (m *Manager) resolve(scope Scope, root string) *Resolved {
 		Scope:         scope,
 		WorkspaceRoot: root,
 		Settings:      settings,
+		Discovered:    definitions,
 		Sources:       sources,
 		Diagnostics:   diags,
 		Degraded:      degraded,

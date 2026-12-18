@@ -20,6 +20,7 @@ import (
 var regexMap = map[string]ogenregex.Regexp{
 	"^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo|cmp|snp|wt|aut|run)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$": ogenregex.MustCompile("^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo|cmp|snp|wt|aut|run)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
 	"^[0-9a-f]{64}$":                    ogenregex.MustCompile("^[0-9a-f]{64}$"),
+	"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$":   ogenregex.MustCompile("^[A-Za-z0-9][A-Za-z0-9-]{0,63}$"),
 	"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$": ogenregex.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"),
 	"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$":  ogenregex.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"),
 	"^cfg_[0-9a-f]{32}$":                ogenregex.MustCompile("^cfg_[0-9a-f]{32}$"),

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -531,6 +532,104 @@ func (m *Manager) DeleteMCPServer(name string) error {
 	}
 	_, err := m.writeGlobalMCPLocked(name, nil, true)
 	return err
+}
+
+// AgentsDir returns the global definition directory user agents are written
+// to. The directory may not exist yet; the writers create it.
+func (m *Manager) AgentsDir() string {
+	return filepath.Join(m.opts.ConfigHome, "agents")
+}
+
+// SetAgentDisabled adds or removes one ID from the global configuration's
+// disabled list, the monotonic switch that removes definitions before they
+// resolve. A lower layer's entry cannot be lifted this way — the list only
+// grows across layers — so a profile a project disables stays disabled.
+// Adding an ID that is already listed and removing one that is not change
+// nothing, and a changeless call writes no document.
+func (m *Manager) SetAgentDisabled(id string, disabled bool) error {
+	id = strings.TrimSpace(id)
+	if id == "" || len(id) > 128 || strings.ContainsAny(id, "/\\") || strings.Contains(id, "..") ||
+		strings.ContainsFunc(id, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return &InvalidPatchError{Message: "a disabled entry must be a bare definition ID"}
+	}
+
+	m.patchMu.Lock()
+	defer m.patchMu.Unlock()
+
+	if err := os.MkdirAll(m.opts.ConfigHome, 0o700); err != nil {
+		return fmt.Errorf("config: create config directory: %w", err)
+	}
+	target := filepath.Join(m.opts.ConfigHome, "artemis.jsonc")
+	tree := map[string]any{}
+	if data, err := os.ReadFile(target); err == nil {
+		parsed, parseErr := parseDocument(data)
+		if parseErr != nil {
+			return ErrInvalidGlobal
+		}
+		tree = parsed
+	}
+	set := make(map[string]bool)
+	for _, entry := range disabledEntries(tree["disabled"]) {
+		set[entry] = true
+	}
+	if set[id] == disabled {
+		return nil
+	}
+	if disabled {
+		set[id] = true
+	} else {
+		delete(set, id)
+	}
+	list := make([]string, 0, len(set))
+	for entry := range set {
+		list = append(list, entry)
+	}
+	sort.Strings(list)
+	if len(list) == 0 {
+		delete(tree, "disabled")
+	} else {
+		tree["disabled"] = list
+	}
+	data, err := json.MarshalIndent(tree, "", "  ")
+	if err != nil {
+		return fmt.Errorf("config: encode global configuration: %w", err)
+	}
+	data = append(data, '\n')
+	if err := writeFileAtomic(target, data, 0o600); err != nil {
+		return err
+	}
+	m.refresh("", ScopeGlobal, "", true)
+	for _, root := range m.WatchedRoots() {
+		m.refresh(root, ScopeProject, root, false)
+	}
+	m.resetFingerprint("")
+	for _, root := range m.WatchedRoots() {
+		m.resetFingerprint(root)
+	}
+	return nil
+}
+
+// disabledEntries reads the disabled list as it may appear in a hand-written
+// document: an array of strings, a bare string, or anything else, which is
+// treated as empty.
+func disabledEntries(value any) []string {
+	switch typed := value.(type) {
+	case []string:
+		return typed
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, entry := range typed {
+			if text, ok := entry.(string); ok {
+				out = append(out, text)
+			}
+		}
+		return out
+	case string:
+		if text := strings.TrimSpace(typed); text != "" {
+			return []string{text}
+		}
+	}
+	return nil
 }
 
 // writeGlobalMCPLocked writes one server entry into the highest-precedence

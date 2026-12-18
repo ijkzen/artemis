@@ -260,6 +260,16 @@ type Invoker interface {
 	//
 	// POST /api/v1/workspaces/{id}/mcp/{server}/connect
 	ConnectMCPServer(ctx context.Context, request OptMCPConnectRequest, params ConnectMCPServerParams) (*MCPServer, error)
+	// CreateAgentDefinition invokes createAgentDefinition operation.
+	//
+	// Writes a new global agent definition file, `<ConfigHome>/agents/<name lowercased>.md`. The name may
+	// not collide with an existing file, a built-in profile, or a built-in command name. The file is
+	// parsed back before it is written, so a serializer regression cannot persist an unparseable profile.
+	// Errors: `404 workspace_not_found`, `400 invalid_body`, `409 config_conflict`,
+	// `503 config_unavailable`.
+	//
+	// POST /api/v1/workspaces/{id}/agents
+	CreateAgentDefinition(ctx context.Context, request *AgentDefinitionWriteRequest, params CreateAgentDefinitionParams) (*AgentDefinition, error)
 	// CreateAttachment invokes createAttachment operation.
 	//
 	// A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
@@ -391,6 +401,14 @@ type Invoker interface {
 	//
 	// POST /api/v1/worktrees
 	CreateWorktree(ctx context.Context, request *CreateWorktreeRequest) (*Worktree, error)
+	// DeleteAgentDefinition invokes deleteAgentDefinition operation.
+	//
+	// Removes the agent's global definition file and its `disabled` entry. A built-in, project, or inline
+	// configuration profile is refused with `409 config_conflict`. Errors: `404 workspace_not_found`, `404
+	// agent_not_found`, `409 config_conflict`, `503 config_unavailable`.
+	//
+	// DELETE /api/v1/workspaces/{id}/agents/{agent}
+	DeleteAgentDefinition(ctx context.Context, params DeleteAgentDefinitionParams) error
 	// DeleteAttachment invokes deleteAttachment operation.
 	//
 	// Deletes an unreferenced attachment's metadata. An attachment a message or tool result still
@@ -685,6 +703,16 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/interrupt
 	InterruptSession(ctx context.Context, params InterruptSessionParams) error
+	// ListAgentDefinitions invokes listAgentDefinitions operation.
+	//
+	// Returns the workspace's resolved agent profiles — the built-in profiles, discovered definition
+	// files, and inline configuration agents merged by ID, the same set a turn's context snapshot resolves
+	// through. Hidden maintenance profiles are never listed. A profile is editable only when it is a
+	// global definition file; the write endpoints refuse everything else. Errors:
+	// `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/agents
+	ListAgentDefinitions(ctx context.Context, params ListAgentDefinitionsParams) (*AgentDefinitionList, error)
 	// ListAutomationRuns invokes listAutomationRuns operation.
 	//
 	// Returns the task's runs, newest first. Errors: `404 automation_not_found`.
@@ -882,6 +910,15 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/move
 	MoveSession(ctx context.Context, request *MoveSessionRequest, params MoveSessionParams) (*Session, error)
+	// PatchAgentDefinition invokes patchAgentDefinition operation.
+	//
+	// Splices the global configuration's `disabled` array, the monotonic list that removes definitions
+	// before they resolve. Only user agent files may toggle; built-in, project, and inline configuration
+	// profiles are refused with `409 config_conflict`. Errors: `404 workspace_not_found`,
+	// `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+	//
+	// PATCH /api/v1/workspaces/{id}/agents/{agent}
+	PatchAgentDefinition(ctx context.Context, request *AgentDefinitionPatch, params PatchAgentDefinitionParams) (*AgentDefinition, error)
 	// PatchConfig invokes patchConfig operation.
 	//
 	// Applies values from the narrow global allowlist: `model`, `defaultAgent`, `shell`, and
@@ -1083,6 +1120,15 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/revert/stage
 	StageRevert(ctx context.Context, request *RevertRequest, params StageRevertParams) (*Revert, error)
+	// UpdateAgentDefinition invokes updateAgentDefinition operation.
+	//
+	// Rewrites the agent's global definition file. Fields the request does not edit — permission rules,
+	// steps, hidden, denied tools — are carried over from the file, never dropped silently. A rename
+	// moves the file and migrates the profile's disabled entry. Errors: `404 workspace_not_found`,
+	// `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+	//
+	// PUT /api/v1/workspaces/{id}/agents/{agent}
+	UpdateAgentDefinition(ctx context.Context, request *AgentDefinitionWriteRequest, params UpdateAgentDefinitionParams) (*AgentDefinition, error)
 	// UpdateAutomation invokes updateAutomation operation.
 	//
 	// Replaces the task definition. All form fields are provided on every save; schedule changes recompute
@@ -1964,6 +2010,115 @@ func (c *Client) sendConnectMCPServer(ctx context.Context, request OptMCPConnect
 
 	stage = "DecodeResponse"
 	result, err := decodeConnectMCPServerResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreateAgentDefinition invokes createAgentDefinition operation.
+//
+// Writes a new global agent definition file, `<ConfigHome>/agents/<name lowercased>.md`. The name may
+// not collide with an existing file, a built-in profile, or a built-in command name. The file is
+// parsed back before it is written, so a serializer regression cannot persist an unparseable profile.
+// Errors: `404 workspace_not_found`, `400 invalid_body`, `409 config_conflict`,
+// `503 config_unavailable`.
+//
+// POST /api/v1/workspaces/{id}/agents
+func (c *Client) CreateAgentDefinition(ctx context.Context, request *AgentDefinitionWriteRequest, params CreateAgentDefinitionParams) (*AgentDefinition, error) {
+	res, err := c.sendCreateAgentDefinition(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateAgentDefinition(ctx context.Context, request *AgentDefinitionWriteRequest, params CreateAgentDefinitionParams) (res *AgentDefinition, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("createAgentDefinition"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/agents"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CreateAgentDefinitionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/agents"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateAgentDefinitionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCreateAgentDefinitionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -3029,6 +3184,128 @@ func (c *Client) sendCreateWorktree(ctx context.Context, request *CreateWorktree
 
 	stage = "DecodeResponse"
 	result, err := decodeCreateWorktreeResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// DeleteAgentDefinition invokes deleteAgentDefinition operation.
+//
+// Removes the agent's global definition file and its `disabled` entry. A built-in, project, or inline
+// configuration profile is refused with `409 config_conflict`. Errors: `404 workspace_not_found`, `404
+// agent_not_found`, `409 config_conflict`, `503 config_unavailable`.
+//
+// DELETE /api/v1/workspaces/{id}/agents/{agent}
+func (c *Client) DeleteAgentDefinition(ctx context.Context, params DeleteAgentDefinitionParams) error {
+	_, err := c.sendDeleteAgentDefinition(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteAgentDefinition(ctx context.Context, params DeleteAgentDefinitionParams) (res *DeleteAgentDefinitionNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deleteAgentDefinition"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/agents/{agent}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeleteAgentDefinitionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/agents/"
+	{
+		// Encode "agent" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "agent",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Agent))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeleteAgentDefinitionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -6976,6 +7253,112 @@ func (c *Client) sendInterruptSession(ctx context.Context, params InterruptSessi
 	return result, nil
 }
 
+// ListAgentDefinitions invokes listAgentDefinitions operation.
+//
+// Returns the workspace's resolved agent profiles — the built-in profiles, discovered definition
+// files, and inline configuration agents merged by ID, the same set a turn's context snapshot resolves
+// through. Hidden maintenance profiles are never listed. A profile is editable only when it is a
+// global definition file; the write endpoints refuse everything else. Errors:
+// `404 workspace_not_found`.
+//
+// GET /api/v1/workspaces/{id}/agents
+func (c *Client) ListAgentDefinitions(ctx context.Context, params ListAgentDefinitionsParams) (*AgentDefinitionList, error) {
+	res, err := c.sendListAgentDefinitions(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListAgentDefinitions(ctx context.Context, params ListAgentDefinitionsParams) (res *AgentDefinitionList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listAgentDefinitions"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/agents"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListAgentDefinitionsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/agents"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListAgentDefinitionsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListAutomationRuns invokes listAutomationRuns operation.
 //
 // Returns the task's runs, newest first. Errors: `404 automation_not_found`.
@@ -9647,6 +10030,132 @@ func (c *Client) sendMoveSession(ctx context.Context, request *MoveSessionReques
 	return result, nil
 }
 
+// PatchAgentDefinition invokes patchAgentDefinition operation.
+//
+// Splices the global configuration's `disabled` array, the monotonic list that removes definitions
+// before they resolve. Only user agent files may toggle; built-in, project, and inline configuration
+// profiles are refused with `409 config_conflict`. Errors: `404 workspace_not_found`,
+// `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+//
+// PATCH /api/v1/workspaces/{id}/agents/{agent}
+func (c *Client) PatchAgentDefinition(ctx context.Context, request *AgentDefinitionPatch, params PatchAgentDefinitionParams) (*AgentDefinition, error) {
+	res, err := c.sendPatchAgentDefinition(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendPatchAgentDefinition(ctx context.Context, request *AgentDefinitionPatch, params PatchAgentDefinitionParams) (res *AgentDefinition, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("patchAgentDefinition"),
+		semconv.HTTPRequestMethodKey.String("PATCH"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/agents/{agent}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, PatchAgentDefinitionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/agents/"
+	{
+		// Encode "agent" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "agent",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Agent))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodePatchAgentDefinitionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodePatchAgentDefinitionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // PatchConfig invokes patchConfig operation.
 //
 // Applies values from the narrow global allowlist: `model`, `defaultAgent`, `shell`, and
@@ -12038,6 +12547,132 @@ func (c *Client) sendStageRevert(ctx context.Context, request *RevertRequest, pa
 
 	stage = "DecodeResponse"
 	result, err := decodeStageRevertResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// UpdateAgentDefinition invokes updateAgentDefinition operation.
+//
+// Rewrites the agent's global definition file. Fields the request does not edit — permission rules,
+// steps, hidden, denied tools — are carried over from the file, never dropped silently. A rename
+// moves the file and migrates the profile's disabled entry. Errors: `404 workspace_not_found`,
+// `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+//
+// PUT /api/v1/workspaces/{id}/agents/{agent}
+func (c *Client) UpdateAgentDefinition(ctx context.Context, request *AgentDefinitionWriteRequest, params UpdateAgentDefinitionParams) (*AgentDefinition, error) {
+	res, err := c.sendUpdateAgentDefinition(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendUpdateAgentDefinition(ctx context.Context, request *AgentDefinitionWriteRequest, params UpdateAgentDefinitionParams) (res *AgentDefinition, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("updateAgentDefinition"),
+		semconv.HTTPRequestMethodKey.String("PUT"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/agents/{agent}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, UpdateAgentDefinitionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/agents/"
+	{
+		// Encode "agent" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "agent",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Agent))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PUT", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdateAgentDefinitionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeUpdateAgentDefinitionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

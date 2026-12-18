@@ -645,6 +645,98 @@ func mcpServerPath(workspace, server string) string {
 		"/mcp/" + url.PathEscape(server)
 }
 
+// AgentDefinitions reads one workspace's resolved agent profiles — the
+// built-ins, the definition files, and the inline configuration agents
+// merged by ID: GET /api/v1/workspaces/{id}/agents.
+func (c *Connection) AgentDefinitions(ctx context.Context, workspace string) (*protocol.AgentDefinitionList, error) {
+	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/agents"
+	var out protocol.AgentDefinitionList
+	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AgentInput is one user agent definition, in the client's own shape. An
+// empty Model inherits the session's choice, an empty Mode is the all mode,
+// and a nil Tools is every tool.
+type AgentInput struct {
+	Name        string
+	Description string
+	Model       string
+	Mode        string
+	Tools       []string
+	Prompt      string
+}
+
+// agentInput converts the client's shape onto the wire request. A nil Tools
+// stays nil: the wire's absent tools is the every-tool allowlist, an empty
+// one is none.
+func agentInput(in AgentInput) *protocol.AgentDefinitionWriteRequest {
+	req := &protocol.AgentDefinitionWriteRequest{
+		Name:        in.Name,
+		Description: in.Description,
+		Prompt:      in.Prompt,
+	}
+	if in.Model != "" {
+		req.Model = protocol.NewOptString(in.Model)
+	}
+	switch in.Mode {
+	case "primary":
+		req.Mode = protocol.NewOptAgentDefinitionWriteRequestMode(protocol.AgentDefinitionWriteRequestModePrimary)
+	case "subagent":
+		req.Mode = protocol.NewOptAgentDefinitionWriteRequestMode(protocol.AgentDefinitionWriteRequestModeSubagent)
+	}
+	if in.Tools != nil {
+		req.Tools = in.Tools
+	}
+	return req
+}
+
+// CreateAgentDefinition writes a new user agent definition file:
+// POST /api/v1/workspaces/{id}/agents.
+func (c *Connection) CreateAgentDefinition(ctx context.Context, workspace string, in AgentInput) (*protocol.AgentDefinition, error) {
+	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/agents"
+	var out protocol.AgentDefinition
+	if err := c.sendJSON(ctx, http.MethodPost, path, agentInput(in), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// agentDefinitionPath is one workspace agent's base path.
+func agentDefinitionPath(workspace, agent string) string {
+	return "/api/v1/workspaces/" + url.PathEscape(workspace) +
+		"/agents/" + url.PathEscape(agent)
+}
+
+// UpdateAgentDefinition rewrites a user agent definition file, renaming it
+// when the name changed: PUT /api/v1/workspaces/{id}/agents/{agent}.
+func (c *Connection) UpdateAgentDefinition(ctx context.Context, workspace, agent string, in AgentInput) (*protocol.AgentDefinition, error) {
+	var out protocol.AgentDefinition
+	if err := c.sendJSON(ctx, http.MethodPut, agentDefinitionPath(workspace, agent), agentInput(in), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SetAgentEnabled enables or disables a user agent by splicing the global
+// configuration's disabled list: PATCH /api/v1/workspaces/{id}/agents/{agent}.
+func (c *Connection) SetAgentEnabled(ctx context.Context, workspace, agent string, enabled bool) (*protocol.AgentDefinition, error) {
+	req := &protocol.AgentDefinitionPatch{Enabled: enabled}
+	var out protocol.AgentDefinition
+	if err := c.sendJSON(ctx, http.MethodPatch, agentDefinitionPath(workspace, agent), req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteAgentDefinition removes a user agent definition file:
+// DELETE /api/v1/workspaces/{id}/agents/{agent}.
+func (c *Connection) DeleteAgentDefinition(ctx context.Context, workspace, agent string) error {
+	return c.sendJSON(ctx, http.MethodDelete, agentDefinitionPath(workspace, agent), nil, nil)
+}
+
 // TrimEndpoint normalizes an endpoint the way every caller does: the
 // trailing slashes and the surrounding space go.
 func TrimEndpoint(endpoint string) string {

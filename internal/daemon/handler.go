@@ -74,6 +74,10 @@ type Handler struct {
 	// config resolves and watches configuration. Nil reports the built-in
 	// layer and refuses patches.
 	config *config.Manager
+	// agentFiles is the global agents definition directory the agent
+	// endpoints write into. Empty reports the agent endpoints as
+	// unavailable.
+	agentFiles string
 	// contexts resolves the command catalog a prompt's slash command expands
 	// through. Nil disables server-side command expansion.
 	contexts *contextsnapshot.Manager

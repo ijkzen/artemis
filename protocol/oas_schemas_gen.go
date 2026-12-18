@@ -85,6 +85,513 @@ func (s *ActiveMessageAdditional) init() ActiveMessageAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/AgentDefinition
+type AgentDefinition struct {
+	// The agent's ID, the value a session's `agent` field names.
+	ID string `json:"id"`
+	// The agent's display name. Defaults to the ID.
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// The agent's model override. Empty inherits the session's choice.
+	Model OptString `json:"model"`
+	// Which sessions may select the profile. Empty behaves as `all`.
+	Mode OptAgentDefinitionMode `json:"mode"`
+	// The agent's system prompt, a file's body or the `prompt` field.
+	Prompt string `json:"prompt"`
+	// The tool allowlist. Absent means every tool.
+	Tools []string `json:"tools"`
+	// Tools removed regardless of the allowlist. `*` denies all.
+	DenyTools []string `json:"denyTools"`
+	Hidden    OptBool  `json:"hidden"`
+	// True for the server's built-in profiles.
+	Builtin bool `json:"builtin"`
+	// The profile's config authority.
+	Scope AgentDefinitionScope `json:"scope"`
+	// Where the profile comes from — a built-in, a definition file, or inline configuration.
+	Source AgentDefinitionSource `json:"source"`
+	// The definition file's absolute path, for file-sourced profiles.
+	Path OptString `json:"path"`
+	// False when the global configuration's `disabled` list removes the profile.
+	Enabled         bool `json:"enabled"`
+	AdditionalProps AgentDefinitionAdditional
+}
+
+// GetID returns the value of ID.
+func (s *AgentDefinition) GetID() string {
+	return s.ID
+}
+
+// GetName returns the value of Name.
+func (s *AgentDefinition) GetName() string {
+	return s.Name
+}
+
+// GetDescription returns the value of Description.
+func (s *AgentDefinition) GetDescription() string {
+	return s.Description
+}
+
+// GetModel returns the value of Model.
+func (s *AgentDefinition) GetModel() OptString {
+	return s.Model
+}
+
+// GetMode returns the value of Mode.
+func (s *AgentDefinition) GetMode() OptAgentDefinitionMode {
+	return s.Mode
+}
+
+// GetPrompt returns the value of Prompt.
+func (s *AgentDefinition) GetPrompt() string {
+	return s.Prompt
+}
+
+// GetTools returns the value of Tools.
+func (s *AgentDefinition) GetTools() []string {
+	return s.Tools
+}
+
+// GetDenyTools returns the value of DenyTools.
+func (s *AgentDefinition) GetDenyTools() []string {
+	return s.DenyTools
+}
+
+// GetHidden returns the value of Hidden.
+func (s *AgentDefinition) GetHidden() OptBool {
+	return s.Hidden
+}
+
+// GetBuiltin returns the value of Builtin.
+func (s *AgentDefinition) GetBuiltin() bool {
+	return s.Builtin
+}
+
+// GetScope returns the value of Scope.
+func (s *AgentDefinition) GetScope() AgentDefinitionScope {
+	return s.Scope
+}
+
+// GetSource returns the value of Source.
+func (s *AgentDefinition) GetSource() AgentDefinitionSource {
+	return s.Source
+}
+
+// GetPath returns the value of Path.
+func (s *AgentDefinition) GetPath() OptString {
+	return s.Path
+}
+
+// GetEnabled returns the value of Enabled.
+func (s *AgentDefinition) GetEnabled() bool {
+	return s.Enabled
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *AgentDefinition) GetAdditionalProps() AgentDefinitionAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *AgentDefinition) SetID(val string) {
+	s.ID = val
+}
+
+// SetName sets the value of Name.
+func (s *AgentDefinition) SetName(val string) {
+	s.Name = val
+}
+
+// SetDescription sets the value of Description.
+func (s *AgentDefinition) SetDescription(val string) {
+	s.Description = val
+}
+
+// SetModel sets the value of Model.
+func (s *AgentDefinition) SetModel(val OptString) {
+	s.Model = val
+}
+
+// SetMode sets the value of Mode.
+func (s *AgentDefinition) SetMode(val OptAgentDefinitionMode) {
+	s.Mode = val
+}
+
+// SetPrompt sets the value of Prompt.
+func (s *AgentDefinition) SetPrompt(val string) {
+	s.Prompt = val
+}
+
+// SetTools sets the value of Tools.
+func (s *AgentDefinition) SetTools(val []string) {
+	s.Tools = val
+}
+
+// SetDenyTools sets the value of DenyTools.
+func (s *AgentDefinition) SetDenyTools(val []string) {
+	s.DenyTools = val
+}
+
+// SetHidden sets the value of Hidden.
+func (s *AgentDefinition) SetHidden(val OptBool) {
+	s.Hidden = val
+}
+
+// SetBuiltin sets the value of Builtin.
+func (s *AgentDefinition) SetBuiltin(val bool) {
+	s.Builtin = val
+}
+
+// SetScope sets the value of Scope.
+func (s *AgentDefinition) SetScope(val AgentDefinitionScope) {
+	s.Scope = val
+}
+
+// SetSource sets the value of Source.
+func (s *AgentDefinition) SetSource(val AgentDefinitionSource) {
+	s.Source = val
+}
+
+// SetPath sets the value of Path.
+func (s *AgentDefinition) SetPath(val OptString) {
+	s.Path = val
+}
+
+// SetEnabled sets the value of Enabled.
+func (s *AgentDefinition) SetEnabled(val bool) {
+	s.Enabled = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *AgentDefinition) SetAdditionalProps(val AgentDefinitionAdditional) {
+	s.AdditionalProps = val
+}
+
+type AgentDefinitionAdditional map[string]jx.Raw
+
+func (s *AgentDefinitionAdditional) init() AgentDefinitionAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/AgentDefinitionList
+type AgentDefinitionList struct {
+	Items           []AgentDefinition `json:"items"`
+	AdditionalProps AgentDefinitionListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *AgentDefinitionList) GetItems() []AgentDefinition {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *AgentDefinitionList) GetAdditionalProps() AgentDefinitionListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *AgentDefinitionList) SetItems(val []AgentDefinition) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *AgentDefinitionList) SetAdditionalProps(val AgentDefinitionListAdditional) {
+	s.AdditionalProps = val
+}
+
+type AgentDefinitionListAdditional map[string]jx.Raw
+
+func (s *AgentDefinitionListAdditional) init() AgentDefinitionListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Which sessions may select the profile. Empty behaves as `all`.
+type AgentDefinitionMode string
+
+const (
+	AgentDefinitionModePrimary  AgentDefinitionMode = "primary"
+	AgentDefinitionModeSubagent AgentDefinitionMode = "subagent"
+	AgentDefinitionModeAll      AgentDefinitionMode = "all"
+)
+
+// AllValues returns all AgentDefinitionMode values.
+func (AgentDefinitionMode) AllValues() []AgentDefinitionMode {
+	return []AgentDefinitionMode{
+		AgentDefinitionModePrimary,
+		AgentDefinitionModeSubagent,
+		AgentDefinitionModeAll,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AgentDefinitionMode) MarshalText() ([]byte, error) {
+	switch s {
+	case AgentDefinitionModePrimary:
+		return []byte(s), nil
+	case AgentDefinitionModeSubagent:
+		return []byte(s), nil
+	case AgentDefinitionModeAll:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AgentDefinitionMode) UnmarshalText(data []byte) error {
+	switch AgentDefinitionMode(data) {
+	case AgentDefinitionModePrimary:
+		*s = AgentDefinitionModePrimary
+		return nil
+	case AgentDefinitionModeSubagent:
+		*s = AgentDefinitionModeSubagent
+		return nil
+	case AgentDefinitionModeAll:
+		*s = AgentDefinitionModeAll
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/AgentDefinitionPatch
+type AgentDefinitionPatch struct {
+	Enabled bool `json:"enabled"`
+}
+
+// GetEnabled returns the value of Enabled.
+func (s *AgentDefinitionPatch) GetEnabled() bool {
+	return s.Enabled
+}
+
+// SetEnabled sets the value of Enabled.
+func (s *AgentDefinitionPatch) SetEnabled(val bool) {
+	s.Enabled = val
+}
+
+// The profile's config authority.
+type AgentDefinitionScope string
+
+const (
+	AgentDefinitionScopeGlobal  AgentDefinitionScope = "global"
+	AgentDefinitionScopeProject AgentDefinitionScope = "project"
+)
+
+// AllValues returns all AgentDefinitionScope values.
+func (AgentDefinitionScope) AllValues() []AgentDefinitionScope {
+	return []AgentDefinitionScope{
+		AgentDefinitionScopeGlobal,
+		AgentDefinitionScopeProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AgentDefinitionScope) MarshalText() ([]byte, error) {
+	switch s {
+	case AgentDefinitionScopeGlobal:
+		return []byte(s), nil
+	case AgentDefinitionScopeProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AgentDefinitionScope) UnmarshalText(data []byte) error {
+	switch AgentDefinitionScope(data) {
+	case AgentDefinitionScopeGlobal:
+		*s = AgentDefinitionScopeGlobal
+		return nil
+	case AgentDefinitionScopeProject:
+		*s = AgentDefinitionScopeProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Where the profile comes from — a built-in, a definition file, or inline configuration.
+type AgentDefinitionSource string
+
+const (
+	AgentDefinitionSourceBuiltin AgentDefinitionSource = "builtin"
+	AgentDefinitionSourceFile    AgentDefinitionSource = "file"
+	AgentDefinitionSourceConfig  AgentDefinitionSource = "config"
+)
+
+// AllValues returns all AgentDefinitionSource values.
+func (AgentDefinitionSource) AllValues() []AgentDefinitionSource {
+	return []AgentDefinitionSource{
+		AgentDefinitionSourceBuiltin,
+		AgentDefinitionSourceFile,
+		AgentDefinitionSourceConfig,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AgentDefinitionSource) MarshalText() ([]byte, error) {
+	switch s {
+	case AgentDefinitionSourceBuiltin:
+		return []byte(s), nil
+	case AgentDefinitionSourceFile:
+		return []byte(s), nil
+	case AgentDefinitionSourceConfig:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AgentDefinitionSource) UnmarshalText(data []byte) error {
+	switch AgentDefinitionSource(data) {
+	case AgentDefinitionSourceBuiltin:
+		*s = AgentDefinitionSourceBuiltin
+		return nil
+	case AgentDefinitionSourceFile:
+		*s = AgentDefinitionSourceFile
+		return nil
+	case AgentDefinitionSourceConfig:
+		*s = AgentDefinitionSourceConfig
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/AgentDefinitionWriteRequest
+type AgentDefinitionWriteRequest struct {
+	// The agent's name, 3 to 50 letters, digits, or hyphens. The file name and ID lowercase it.
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// The model override. Empty inherits the session's choice.
+	Model OptString `json:"model"`
+	// Empty behaves as `all`.
+	Mode OptAgentDefinitionWriteRequestMode `json:"mode"`
+	// The tool allowlist. Absent means every tool.
+	Tools  []string `json:"tools"`
+	Prompt string   `json:"prompt"`
+}
+
+// GetName returns the value of Name.
+func (s *AgentDefinitionWriteRequest) GetName() string {
+	return s.Name
+}
+
+// GetDescription returns the value of Description.
+func (s *AgentDefinitionWriteRequest) GetDescription() string {
+	return s.Description
+}
+
+// GetModel returns the value of Model.
+func (s *AgentDefinitionWriteRequest) GetModel() OptString {
+	return s.Model
+}
+
+// GetMode returns the value of Mode.
+func (s *AgentDefinitionWriteRequest) GetMode() OptAgentDefinitionWriteRequestMode {
+	return s.Mode
+}
+
+// GetTools returns the value of Tools.
+func (s *AgentDefinitionWriteRequest) GetTools() []string {
+	return s.Tools
+}
+
+// GetPrompt returns the value of Prompt.
+func (s *AgentDefinitionWriteRequest) GetPrompt() string {
+	return s.Prompt
+}
+
+// SetName sets the value of Name.
+func (s *AgentDefinitionWriteRequest) SetName(val string) {
+	s.Name = val
+}
+
+// SetDescription sets the value of Description.
+func (s *AgentDefinitionWriteRequest) SetDescription(val string) {
+	s.Description = val
+}
+
+// SetModel sets the value of Model.
+func (s *AgentDefinitionWriteRequest) SetModel(val OptString) {
+	s.Model = val
+}
+
+// SetMode sets the value of Mode.
+func (s *AgentDefinitionWriteRequest) SetMode(val OptAgentDefinitionWriteRequestMode) {
+	s.Mode = val
+}
+
+// SetTools sets the value of Tools.
+func (s *AgentDefinitionWriteRequest) SetTools(val []string) {
+	s.Tools = val
+}
+
+// SetPrompt sets the value of Prompt.
+func (s *AgentDefinitionWriteRequest) SetPrompt(val string) {
+	s.Prompt = val
+}
+
+// Empty behaves as `all`.
+type AgentDefinitionWriteRequestMode string
+
+const (
+	AgentDefinitionWriteRequestModePrimary  AgentDefinitionWriteRequestMode = "primary"
+	AgentDefinitionWriteRequestModeSubagent AgentDefinitionWriteRequestMode = "subagent"
+	AgentDefinitionWriteRequestModeAll      AgentDefinitionWriteRequestMode = "all"
+)
+
+// AllValues returns all AgentDefinitionWriteRequestMode values.
+func (AgentDefinitionWriteRequestMode) AllValues() []AgentDefinitionWriteRequestMode {
+	return []AgentDefinitionWriteRequestMode{
+		AgentDefinitionWriteRequestModePrimary,
+		AgentDefinitionWriteRequestModeSubagent,
+		AgentDefinitionWriteRequestModeAll,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AgentDefinitionWriteRequestMode) MarshalText() ([]byte, error) {
+	switch s {
+	case AgentDefinitionWriteRequestModePrimary:
+		return []byte(s), nil
+	case AgentDefinitionWriteRequestModeSubagent:
+		return []byte(s), nil
+	case AgentDefinitionWriteRequestModeAll:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AgentDefinitionWriteRequestMode) UnmarshalText(data []byte) error {
+	switch AgentDefinitionWriteRequestMode(data) {
+	case AgentDefinitionWriteRequestModePrimary:
+		*s = AgentDefinitionWriteRequestModePrimary
+		return nil
+	case AgentDefinitionWriteRequestModeSubagent:
+		*s = AgentDefinitionWriteRequestModeSubagent
+		return nil
+	case AgentDefinitionWriteRequestModeAll:
+		*s = AgentDefinitionWriteRequestModeAll
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/Attachment
 type Attachment struct {
 	ID ID `json:"id"`
@@ -2802,6 +3309,9 @@ func (s *CredentialWriteRequest) GetValue() string {
 func (s *CredentialWriteRequest) SetValue(val string) {
 	s.Value = val
 }
+
+// DeleteAgentDefinitionNoContent is response for DeleteAgentDefinition operation.
+type DeleteAgentDefinitionNoContent struct{}
 
 // DeleteAttachmentNoContent is response for DeleteAttachment operation.
 type DeleteAttachmentNoContent struct{}
@@ -7966,6 +8476,98 @@ func (o OptActiveMessage) Get() (v ActiveMessage, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptActiveMessage) Or(d ActiveMessage) ActiveMessage {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptAgentDefinitionMode returns new OptAgentDefinitionMode with value set to v.
+func NewOptAgentDefinitionMode(v AgentDefinitionMode) OptAgentDefinitionMode {
+	return OptAgentDefinitionMode{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAgentDefinitionMode is optional AgentDefinitionMode.
+type OptAgentDefinitionMode struct {
+	Value AgentDefinitionMode
+	Set   bool
+}
+
+// IsSet returns true if OptAgentDefinitionMode was set.
+func (o OptAgentDefinitionMode) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAgentDefinitionMode) Reset() {
+	var v AgentDefinitionMode
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAgentDefinitionMode) SetTo(v AgentDefinitionMode) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAgentDefinitionMode) Get() (v AgentDefinitionMode, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAgentDefinitionMode) Or(d AgentDefinitionMode) AgentDefinitionMode {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptAgentDefinitionWriteRequestMode returns new OptAgentDefinitionWriteRequestMode with value set to v.
+func NewOptAgentDefinitionWriteRequestMode(v AgentDefinitionWriteRequestMode) OptAgentDefinitionWriteRequestMode {
+	return OptAgentDefinitionWriteRequestMode{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAgentDefinitionWriteRequestMode is optional AgentDefinitionWriteRequestMode.
+type OptAgentDefinitionWriteRequestMode struct {
+	Value AgentDefinitionWriteRequestMode
+	Set   bool
+}
+
+// IsSet returns true if OptAgentDefinitionWriteRequestMode was set.
+func (o OptAgentDefinitionWriteRequestMode) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAgentDefinitionWriteRequestMode) Reset() {
+	var v AgentDefinitionWriteRequestMode
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAgentDefinitionWriteRequestMode) SetTo(v AgentDefinitionWriteRequestMode) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAgentDefinitionWriteRequestMode) Get() (v AgentDefinitionWriteRequestMode, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAgentDefinitionWriteRequestMode) Or(d AgentDefinitionWriteRequestMode) AgentDefinitionWriteRequestMode {
 	if v, ok := o.Get(); ok {
 		return v
 	}

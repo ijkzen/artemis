@@ -11,23 +11,15 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui"
 )
 
-// The read-only definition pages — Agents, Commands, and Skills — and the
+// The read-only definition pages — Commands and Skills — and the
 // Permissions page that deletes saved rules, and the MCP page that manages
 // the workspace's servers.
 
 // The read-only pages' kinds.
 const (
-	readonlyAgents = iota
-	readonlyCommands
+	readonlyCommands = iota
 	readonlySkills
 )
-
-// agentRow is one agent profile for the read-only page.
-type agentRow struct {
-	id       string
-	model    string
-	disabled bool
-}
 
 // ruleRow is one saved rule for the Permissions page.
 type ruleRow struct {
@@ -96,34 +88,6 @@ func (d *Desktop) readonlySettings(c *ui.Context, kind int) {
 	}
 	settingsNote(c, "settings.readonly", nil)
 
-	// The agents the resolution carries: their IDs, models, and state.
-	if kind == readonlyAgents {
-		d.mu.Lock()
-		agents := configAgents(doc)
-		d.mu.Unlock()
-		clientui.SettingsListCard(c, func() {
-			if len(agents) == 0 {
-				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
-					ui.Text(c, msg(c, "settings.agents.none", nil)).TextColor(t.TextMuted).FontSize(12)
-				})
-			}
-			for i, agent := range agents {
-				agent, i := agent, i
-				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, agent.id).Grow(1).FontSize(clientui.SettingsIntroSize)
-						if agent.model != "" {
-							ui.Text(c, agent.model).TextColor(t.TextMuted).FontSize(12)
-						}
-						if agent.disabled {
-							ui.Text(c, msg(c, "settings.providers.disabled", nil)).TextColor(t.TextMuted).FontSize(12)
-						}
-					})
-				})
-			}
-		})
-	}
-
 	// The skills the resolution enables.
 	if kind == readonlySkills {
 		d.mu.Lock()
@@ -170,22 +134,6 @@ func (d *Desktop) readonlySettings(c *ui.Context, kind int) {
 			}
 		})
 	}
-}
-
-// configAgents reads the resolution's agents for the read-only page.
-func configAgents(doc *configViewState) []agentRow {
-	if len(doc.agents) == 0 {
-		return nil
-	}
-	rows := make([]agentRow, 0, len(doc.agents))
-	for id, agent := range doc.agents {
-		rows = append(rows, agentRow{
-			id:       id,
-			model:    agent.model,
-			disabled: agent.disabled,
-		})
-	}
-	return rows
 }
 
 // configSkills reads the resolution's skill IDs.

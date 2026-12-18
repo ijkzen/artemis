@@ -80,6 +80,16 @@ type Handler interface {
 	//
 	// POST /api/v1/workspaces/{id}/mcp/{server}/connect
 	ConnectMCPServer(ctx context.Context, req OptMCPConnectRequest, params ConnectMCPServerParams) (*MCPServer, error)
+	// CreateAgentDefinition implements createAgentDefinition operation.
+	//
+	// Writes a new global agent definition file, `<ConfigHome>/agents/<name lowercased>.md`. The name may
+	// not collide with an existing file, a built-in profile, or a built-in command name. The file is
+	// parsed back before it is written, so a serializer regression cannot persist an unparseable profile.
+	// Errors: `404 workspace_not_found`, `400 invalid_body`, `409 config_conflict`,
+	// `503 config_unavailable`.
+	//
+	// POST /api/v1/workspaces/{id}/agents
+	CreateAgentDefinition(ctx context.Context, req *AgentDefinitionWriteRequest, params CreateAgentDefinitionParams) (*AgentDefinition, error)
 	// CreateAttachment implements createAttachment operation.
 	//
 	// A multipart upload with exactly one `file` part and a `sessionID` field. The server classifies the
@@ -211,6 +221,14 @@ type Handler interface {
 	//
 	// POST /api/v1/worktrees
 	CreateWorktree(ctx context.Context, req *CreateWorktreeRequest) (*Worktree, error)
+	// DeleteAgentDefinition implements deleteAgentDefinition operation.
+	//
+	// Removes the agent's global definition file and its `disabled` entry. A built-in, project, or inline
+	// configuration profile is refused with `409 config_conflict`. Errors: `404 workspace_not_found`, `404
+	// agent_not_found`, `409 config_conflict`, `503 config_unavailable`.
+	//
+	// DELETE /api/v1/workspaces/{id}/agents/{agent}
+	DeleteAgentDefinition(ctx context.Context, params DeleteAgentDefinitionParams) error
 	// DeleteAttachment implements deleteAttachment operation.
 	//
 	// Deletes an unreferenced attachment's metadata. An attachment a message or tool result still
@@ -505,6 +523,16 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/interrupt
 	InterruptSession(ctx context.Context, params InterruptSessionParams) error
+	// ListAgentDefinitions implements listAgentDefinitions operation.
+	//
+	// Returns the workspace's resolved agent profiles — the built-in profiles, discovered definition
+	// files, and inline configuration agents merged by ID, the same set a turn's context snapshot resolves
+	// through. Hidden maintenance profiles are never listed. A profile is editable only when it is a
+	// global definition file; the write endpoints refuse everything else. Errors:
+	// `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/agents
+	ListAgentDefinitions(ctx context.Context, params ListAgentDefinitionsParams) (*AgentDefinitionList, error)
 	// ListAutomationRuns implements listAutomationRuns operation.
 	//
 	// Returns the task's runs, newest first. Errors: `404 automation_not_found`.
@@ -702,6 +730,15 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/move
 	MoveSession(ctx context.Context, req *MoveSessionRequest, params MoveSessionParams) (*Session, error)
+	// PatchAgentDefinition implements patchAgentDefinition operation.
+	//
+	// Splices the global configuration's `disabled` array, the monotonic list that removes definitions
+	// before they resolve. Only user agent files may toggle; built-in, project, and inline configuration
+	// profiles are refused with `409 config_conflict`. Errors: `404 workspace_not_found`,
+	// `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+	//
+	// PATCH /api/v1/workspaces/{id}/agents/{agent}
+	PatchAgentDefinition(ctx context.Context, req *AgentDefinitionPatch, params PatchAgentDefinitionParams) (*AgentDefinition, error)
 	// PatchConfig implements patchConfig operation.
 	//
 	// Applies values from the narrow global allowlist: `model`, `defaultAgent`, `shell`, and
@@ -903,6 +940,15 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/revert/stage
 	StageRevert(ctx context.Context, req *RevertRequest, params StageRevertParams) (*Revert, error)
+	// UpdateAgentDefinition implements updateAgentDefinition operation.
+	//
+	// Rewrites the agent's global definition file. Fields the request does not edit — permission rules,
+	// steps, hidden, denied tools — are carried over from the file, never dropped silently. A rename
+	// moves the file and migrates the profile's disabled entry. Errors: `404 workspace_not_found`,
+	// `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+	//
+	// PUT /api/v1/workspaces/{id}/agents/{agent}
+	UpdateAgentDefinition(ctx context.Context, req *AgentDefinitionWriteRequest, params UpdateAgentDefinitionParams) (*AgentDefinition, error)
 	// UpdateAutomation implements updateAutomation operation.
 	//
 	// Replaces the task definition. All form fields are provided on every save; schedule changes recompute
