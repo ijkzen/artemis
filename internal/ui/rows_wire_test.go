@@ -83,6 +83,9 @@ type wireServer struct {
 	pairClaim    string
 	pairClaims   int
 	routes       map[string]routeAnswer
+	// holds parks a scripted route's answer until its gate is released, so a
+	// test controls when the shell sees the response.
+	holds map[string]chan *routeAnswer
 }
 
 // routeAnswer is one scripted response for a method and path.
@@ -273,6 +276,29 @@ func (f *wireServer) setRoute(method, path string, status int, body string) {
 	f.routes[method+" "+path] = routeAnswer{status: status, body: body}
 }
 
+// holdRoute parks the route's requests until the returned release scripts
+// the answer and lets it through. A request still parked when its connection
+// ends is dropped with it, so the harness's close cleans up.
+func (f *wireServer) holdRoute(method, path string) (release func(status int, body string)) {
+	f.mu.Lock()
+	if f.holds == nil {
+		f.holds = map[string]chan *routeAnswer{}
+	}
+	gate := make(chan *routeAnswer, 1)
+	f.holds[method+" "+path] = gate
+	f.mu.Unlock()
+	var once sync.Once
+	return func(status int, body string) {
+		once.Do(func() {
+			f.mu.Lock()
+			delete(f.holds, method+" "+path)
+			f.mu.Unlock()
+			gate <- &routeAnswer{status: status, body: body}
+			close(gate)
+		})
+	}
+}
+
 // setMeta scripts the /meta response, for the pairing probe.
 func (f *wireServer) setMeta(body string) {
 	f.mu.Lock()
@@ -372,7 +398,18 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	answer, routed := f.routes[r.Method+" "+r.URL.Path]
+	gate := f.holds[r.Method+" "+r.URL.Path]
 	f.mu.Unlock()
+	if gate != nil {
+		select {
+		case held := <-gate:
+			if held != nil {
+				writeRawJSON(w, held.status, held.body)
+			}
+		case <-r.Context().Done():
+		}
+		return
+	}
 	if routed {
 		writeRawJSON(w, answer.status, answer.body)
 		return

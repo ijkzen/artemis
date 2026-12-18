@@ -509,6 +509,11 @@ func (d *Desktop) refreshConfig(server *clientcore.ServerCore) {
 			d.mu.Lock()
 			if err != nil {
 				d.configErr = err.Error()
+				// Leaving the config page resets the marks; the late answer
+				// rebuilds the map instead of writing into the nil one.
+				if d.configTried == nil {
+					d.configTried = map[string]bool{}
+				}
 				d.configTried[serverID] = false
 				d.mu.Unlock()
 				return
