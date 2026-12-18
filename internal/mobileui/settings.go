@@ -301,32 +301,89 @@ func (m *Mobile) addSheet(c *ui.Context) {
 	})
 }
 
-// pasteSheet adds a server from a minted artemis://pair link.
+// pasteSheet adds a server from a minted artemis://pair link: the draft
+// validates locally, the probe verifies the server's identity, and the
+// claim stores the server. The stages render in the sheet, the way the
+// desktop's confirmation window does.
 func (m *Mobile) pasteSheet(c *ui.Context) {
+	t := c.Theme()
+	m.mu.Lock()
+	stage := m.pasteStage
+	probe := m.pasteProbe
+	payload := m.pastePayload
+	claimed := m.pasteClaimed
+	pasteErr := m.pasteErr
+	m.mu.Unlock()
+
 	m.settingsSheet(c, "servers-paste", &m.pasteOpen, msg(c, "settings.servers.pasteTitle", nil), func() {
-		ui.TextInput(c.Key("paste-link"), &m.pasteLink).
-			Label(msg(c, "settings.servers.pasteTitle", nil)).
-			Placeholder(msg(c, "settings.servers.pastePlaceholder", nil)).FillWidth()
-		if m.pasteErr != "" {
-			ui.Text(c, m.pasteErr).Role(ui.RoleAlert)
+		switch stage {
+		case "probing":
+			ui.Text(c, msg(c, "pair.probing", nil)).TextColor(t.TextMuted)
+		case "claiming":
+			ui.Text(c, msg(c, "pair.claiming", nil)).TextColor(t.TextMuted)
+		case "ready":
+			ui.Text(c, msg(c, "pair.identity", map[string]any{
+				"server": probe.ServerVersion, "protocol": probe.ProtocolVersion,
+			}))
+			ui.Text(c, payload.Fingerprint).TextColor(t.TextMuted).FontSize(12).SingleLine()
+		case "done":
+			ui.Text(c, msg(c, "pair.done", map[string]any{"name": claimed}))
+		default:
+			ui.Text(c, msg(c, "settings.servers.pasteHint", nil)).
+				TextColor(t.TextMuted).FontSize(12)
+			ui.TextInput(c.Key("paste-link"), &m.pasteLink).
+				Label(msg(c, "settings.servers.pasteTitle", nil)).
+				Placeholder(msg(c, "settings.servers.pastePlaceholder", nil)).FillWidth()
+		}
+		if pasteErr != "" && stage != "done" {
+			ui.Text(c, pasteErr).Role(ui.RoleAlert)
 		}
 		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c, msg(c, "settings.servers.pasteConnect", nil)).Clicked() {
-				link := strings.TrimSpace(m.pasteLink)
-				if _, err := clientkit.ParsePairLink(link); err != nil {
-					m.pasteErr = msg(c, "settings.servers.pasteInvalid", nil)
-					return
+			switch stage {
+			case "probing", "claiming":
+				// The workers own the sheet until they land.
+			case "ready":
+				if ui.Button(c, msg(c, "pair.confirm", nil)).Clicked() {
+					m.claimPaste()
 				}
-				m.pasteOpen = false
-				m.pasteErr = ""
-			}
-			if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
-				m.pasteOpen = false
-				m.pasteErr = ""
+				if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+					m.resetPaste()
+				}
+			case "done":
+				if ui.Button(c, msg(c, "common.close", nil)).Clicked() {
+					m.resetPaste()
+				}
+			default:
+				if ui.Button(c, msg(c, "settings.servers.pasteConnect", nil)).Clicked() {
+					link := strings.TrimSpace(m.pasteLink)
+					payload, err := clientkit.ParsePairLink(link)
+					if err != nil {
+						m.pasteErr = msg(c, "settings.servers.pasteInvalid", nil)
+						return
+					}
+					m.pasteErr = ""
+					m.probePaste(payload)
+				}
+				if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+					m.resetPaste()
+				}
 			}
 			ui.Spacer(c)
 		})
 	})
+}
+
+// resetPaste drops the paste sheet's join: nothing was claimed, nothing
+// stored.
+func (m *Mobile) resetPaste() {
+	m.mu.Lock()
+	m.pasteOpen = false
+	m.pasteErr = ""
+	m.pasteStage = ""
+	m.pastePayload = clientkit.PairingPayload{}
+	m.pasteProbe = clientkit.PairProbe{}
+	m.pasteClaimed = ""
+	m.mu.Unlock()
 }
 
 // inviteSheet shows the minted pairing: the link and the code beside it.

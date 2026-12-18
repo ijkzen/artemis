@@ -70,7 +70,7 @@ func TestRemoveServerDropsTheEntryAndTheToken(t *testing.T) {
 	pin := "sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021"
 	serverID := pin
 	if err := d.registry.Put(clientcore.ServerEntry{
-		ID: serverID, Name: "Box", Endpoint: "http://artemis.invalid",
+		ID: serverID, Name: "Box", Endpoint: "https://artemis.invalid:7443",
 		Pin: serverID, Link: clientcore.LinkDirect,
 	}); err != nil {
 		t.Fatalf("registry.Put: %v", err)

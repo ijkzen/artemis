@@ -31,7 +31,7 @@ func TestFormatPairLink(t *testing.T) {
 	if got := strings.Count(link, "&") + 1; got != 5 {
 		t.Errorf("link carries %d fields, want 5: %q", got, link)
 	}
-	for _, field := range []string{"version=1", "endpoint=https%3A%2F%2F127.0.0.1%3A8443", "code=" + testCode, "fingerprint=sha256%3A" + strings.Repeat("ab", 32), "protocol=1"} {
+	for _, field := range []string{"version=2", "endpoint=https%3A%2F%2F127.0.0.1%3A8443", "code=" + testCode, "fingerprint=sha256%3A" + strings.Repeat("ab", 32), "protocol=1"} {
 		if !strings.Contains(link, field) {
 			t.Errorf("link %q misses %q", link, field)
 		}
@@ -52,10 +52,20 @@ func TestFormatPairLinkRejectsInvalid(t *testing.T) {
 		"bad code":        func(p *PairingPayload) { p.Code = "short" },
 		"bad fingerprint": func(p *PairingPayload) { p.Fingerprint = "md5:deadbeef" },
 		"bad major":       func(p *PairingPayload) { p.ProtocolMajor = 0 },
-		"bad version":     func(p *PairingPayload) { p.Version = 2 },
-		"http remote":     func(p *PairingPayload) { p.Endpoint = "http://example.com:8443" },
-		"no endpoint":     func(p *PairingPayload) { p.Endpoint = "" },
-		"query endpoint":  func(p *PairingPayload) { p.Endpoint = "https://a.b/?x=1" },
+		"bad version":     func(p *PairingPayload) { p.Version = 3 },
+		"v1 with relay": func(p *PairingPayload) {
+			p.Version = 1
+			p.RelayURL = "wss://relay.example.com"
+			p.RelayID = "rly_ABCDEFGHIJKLMNOPQRSTUV"
+		},
+		"bad relay ID": func(p *PairingPayload) { p.RelayURL = "wss://relay.example.com"; p.RelayID = "not-a-relay-id" },
+		"http relay": func(p *PairingPayload) {
+			p.RelayURL = "https://relay.example.com"
+			p.RelayID = "rly_ABCDEFGHIJKLMNOPQRSTUV"
+		},
+		"http remote":    func(p *PairingPayload) { p.Endpoint = "http://example.com:8443" },
+		"no endpoint":    func(p *PairingPayload) { p.Endpoint = "" },
+		"query endpoint": func(p *PairingPayload) { p.Endpoint = "https://a.b/?x=1" },
 	} {
 		payload := valid
 		mutate(&payload)
@@ -82,8 +92,11 @@ func TestParsePairLink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParsePairLink: %v", err)
 	}
-	if payload.Version != 1 || payload.Code != testCode || payload.ProtocolMajor != 1 {
+	if payload.Version != PairLinkVersion || payload.Code != testCode || payload.ProtocolMajor != 1 {
 		t.Errorf("payload = %+v", payload)
+	}
+	if payload.OverRelay() {
+		t.Errorf("a direct payload reports relay: %+v", payload)
 	}
 	if payload.Endpoint != "https://192.168.1.10:8443" {
 		t.Errorf("Endpoint = %q", payload.Endpoint)
@@ -167,5 +180,89 @@ func TestParsePairLinkRejectsInvalid(t *testing.T) {
 	}
 	if payload.ProtocolMajor <= 0 {
 		t.Error("test payload lost its protocol major")
+	}
+}
+
+// TestPairLinkVersion1StillParses proves a version 1 payload — what every
+// client before the relay minted — still pairs direct, exactly as it did.
+func TestPairLinkVersion1StillParses(t *testing.T) {
+	t.Parallel()
+
+	link := "artemis://pair?version=1&endpoint=" + url.QueryEscape("https://127.0.0.1:8443") +
+		"&code=" + testCode + "&fingerprint=sha256%3A" + strings.Repeat("ab", 32) + "&protocol=1"
+	payload, err := ParsePairLink(link)
+	if err != nil {
+		t.Fatalf("ParsePairLink: %v", err)
+	}
+	if payload.Version != 1 || payload.OverRelay() {
+		t.Errorf("payload = %+v, want a v1 direct pairing", payload)
+	}
+}
+
+// TestPairLinkRelayRoundTrip proves a relay pairing's payload carries the
+// relay's connection path through format, parse, and back.
+func TestPairLinkRelayRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	payload := PairingPayload{
+		Version:       PairLinkVersion,
+		Endpoint:      "https://192.168.1.10:8443",
+		Code:          testCode,
+		Fingerprint:   "sha256:" + strings.Repeat("cd", 32),
+		ProtocolMajor: 1,
+		RelayURL:      "wss://relay.example.com",
+		RelayID:       "rly_ABCDEFGHIJKLMNOPQRSTUV",
+	}
+	link, err := FormatPairLink(payload)
+	if err != nil {
+		t.Fatalf("FormatPairLink: %v", err)
+	}
+	if got := strings.Count(link, "&") + 1; got != 8 {
+		t.Errorf("relay link carries %d fields, want 8: %q", got, link)
+	}
+	for _, field := range []string{"relay=1", "relayURL=wss%3A%2F%2Frelay.example.com", "relayID=rly_ABCDEFGHIJKLMNOPQRSTUV"} {
+		if !strings.Contains(link, field) {
+			t.Errorf("relay link %q misses %q", link, field)
+		}
+	}
+	parsed, err := ParsePairLink(link)
+	if err != nil {
+		t.Fatalf("ParsePairLink: %v", err)
+	}
+	if parsed != payload {
+		t.Errorf("round trip = %+v, want %+v", parsed, payload)
+	}
+}
+
+// TestParsePairLinkRejectsBrokenRelay proves a relay payload's extra fields
+// stand together: a missing ID, a missing URL, or a relay flag on a version
+// 1 payload all fail before any network call.
+func TestParsePairLinkRejectsBrokenRelay(t *testing.T) {
+	t.Parallel()
+
+	relay, err := FormatPairLink(PairingPayload{
+		Version:       PairLinkVersion,
+		Endpoint:      "https://127.0.0.1:8443",
+		Code:          testCode,
+		Fingerprint:   "sha256:" + strings.Repeat("ab", 32),
+		ProtocolMajor: 1,
+		RelayURL:      "wss://relay.example.com",
+		RelayID:       "rly_ABCDEFGHIJKLMNOPQRSTUV",
+	})
+	if err != nil {
+		t.Fatalf("FormatPairLink: %v", err)
+	}
+	broken := map[string]string{
+		"missing ID":   strings.Replace(relay, "&relayID=rly_ABCDEFGHIJKLMNOPQRSTUV", "", 1),
+		"missing URL":  strings.Replace(relay, "&relayURL=wss%3A%2F%2Frelay.example.com", "", 1),
+		"missing flag": strings.Replace(relay, "relay=1&", "", 1),
+		"plain http":   strings.Replace(relay, "wss%3A%2F%2Frelay.example.com", url.QueryEscape("http://relay.example.com:7000"), 1),
+		"relay on v1":  strings.Replace(relay, "version=2", "version=1", 1),
+		"partial six":  strings.Replace(relay, "&protocol=1", "&protocol=1&extra=1", 1),
+	}
+	for name, link := range broken {
+		if _, err := ParsePairLink(link); err == nil {
+			t.Errorf("%s: ParsePairLink accepted %q", name, link)
+		}
 	}
 }

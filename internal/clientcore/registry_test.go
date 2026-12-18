@@ -44,9 +44,9 @@ func TestRegistryRoundTripsEntries(t *testing.T) {
 	if err := registry.Put(first); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	second := entry(protocol.FormatFingerprint([32]byte{0x22}), "https://192.0.2.20:7443")
+	second := entry(protocol.FormatFingerprint([32]byte{0x22}), "wss://relay.example.com")
 	second.Link = protocol.ServerLinkKindRelay
-	second.RelayID = "rel_1"
+	second.RelayID = "rly_ABCDEFGHIJKLMNOPQRSTUV"
 	second.LastWorkspace = protocol.ID("ws_0192f3a0-7b1c-7d2e-8f3a-123456789abc")
 	second.LastSession = protocol.ID("ses_0192f3a0-7b1c-7d2e-8f3a-123456789abc")
 	if err := registry.Put(second); err != nil {

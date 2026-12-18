@@ -144,13 +144,20 @@ type Mobile struct {
 	// shape: the add form, the paste-link draft, the invite, the rename
 	// target, and the two removal confirmations. The fetched data is under
 	// mu; the dialogs' fields are view-thread owned.
-	addServer        mobileAddServerForm
-	addServerDone    bool
-	addServerErr     string
-	addOpen          bool
-	pasteOpen        bool
-	pasteLink        string
-	pasteErr         string
+	addServer     mobileAddServerForm
+	addServerDone bool
+	addServerErr  string
+	addOpen       bool
+	pasteOpen     bool
+	pasteLink     string
+	pasteErr      string
+	// The paste sheet's join, mirroring the desktop's confirmation screen:
+	// the parsed payload, its probe, and the claim, under mu with the
+	// workers recording their outcomes.
+	pastePayload     clientkit.PairingPayload
+	pasteStage       string // "", "probing", "ready", "claiming", "done"
+	pasteProbe       clientkit.PairProbe
+	pasteClaimed     string
 	inviteOpen       bool
 	renameOpen       bool
 	renameErr        string

@@ -110,8 +110,12 @@ func TestRelayPairingOffersTheRelayLink(t *testing.T) {
 	if !strings.Contains(endpoint, "relay.example.com") {
 		t.Errorf("link.endpoint = %q, want the relay URL", endpoint)
 	}
-	if _, has := grant["pairLink"]; has {
-		t.Errorf("pairLink = %v, want absent: the payload cannot carry a relay address", grant["pairLink"])
+	// The version 2 payload carries the relay's connection path, so the
+	// joining device dials the relay with the code as its ticket.
+	payload, _ := grant["pairLink"].(string)
+	if !strings.Contains(payload, "relay=1") || !strings.Contains(payload, "relayID=rly_ABCDEFGHIJKLMNOPQRSTUV") ||
+		!strings.Contains(payload, "relayURL=wss%3A%2F%2Frelay.example.com") {
+		t.Errorf("pairLink = %q, want the relay fields", payload)
 	}
 	published := sink.publishedIDs()
 	if len(published) != 1 || !strings.HasPrefix(published[0], "grt_") {
@@ -188,16 +192,20 @@ func TestRelayPairingFlavorIsTheMintBody(t *testing.T) {
 
 	ts, sink := newRelayPairingServer(t, true)
 
-	// The default keeps the relay link, with the code shared out of band.
+	// The default keeps the relay link, and its version 2 payload carries
+	// the relay's connection path.
 	status, grant := callPairing(t, ts, "POST", "/api/v1/pair", "")
 	if status != http.StatusCreated {
 		t.Fatalf("default mint status = %d (%v), want 201", status, grant)
 	}
-	if link, _ := grant["link"].(map[string]any); link["kind"] != "relay" {
+	link, _ := grant["link"].(map[string]any)
+	if link["kind"] != "relay" {
 		t.Errorf("default link = %v, want relay", link)
 	}
-	if _, has := grant["pairLink"]; has {
-		t.Errorf("default mint carries a pairLink over relay: %v", grant["pairLink"])
+	payload, _ := grant["pairLink"].(string)
+	if !strings.Contains(payload, "relay=1") || !strings.Contains(payload, "relayID=rly_ABCDEFGHIJKLMNOPQRSTUV") ||
+		!strings.Contains(payload, "relayURL=wss%3A%2F%2Frelay.example.com") {
+		t.Errorf("relay payload = %q, want the relay fields", payload)
 	}
 
 	// The direct flavor forces the direct link and payload.
@@ -205,21 +213,24 @@ func TestRelayPairingFlavorIsTheMintBody(t *testing.T) {
 	if status != http.StatusCreated {
 		t.Fatalf("direct mint status = %d (%v), want 201", status, grant)
 	}
-	link, _ := grant["link"].(map[string]any)
-	if link["kind"] != "direct" {
-		t.Errorf("direct flavor link = %v, want direct", link)
+	directLink, _ := grant["link"].(map[string]any)
+	if directLink["kind"] != "direct" {
+		t.Errorf("direct flavor link = %v, want direct", directLink)
 	}
-	if _, has := grant["pairLink"]; !has {
-		t.Error("the direct flavor carries no pairLink")
+	if payload, _ := grant["pairLink"].(string); strings.Contains(payload, "relay=1") {
+		t.Errorf("the direct flavor's payload = %q, want the direct fields", payload)
 	}
 
-	// The relay flavor keeps the relay shape.
+	// The relay flavor keeps the relay shape and its payload.
 	status, grant = callPairing(t, ts, "POST", "/api/v1/pair", `{"link":"relay"}`)
 	if status != http.StatusCreated {
 		t.Fatalf("relay mint status = %d (%v), want 201", status, grant)
 	}
 	if link, _ := grant["link"].(map[string]any); link["kind"] != "relay" {
 		t.Errorf("relay flavor link = %v, want relay", link)
+	}
+	if payload, _ := grant["pairLink"].(string); !strings.Contains(payload, "relay=1") {
+		t.Errorf("relay flavor payload = %q, want the relay fields", payload)
 	}
 	if len(sink.published) == 0 {
 		t.Error("the relay flavors drove no pair grants")

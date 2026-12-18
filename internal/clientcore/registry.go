@@ -12,6 +12,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/protocol"
+	relayproto "github.com/ijkzen/artemis/protocol/relay"
 )
 
 // ErrRegistryEntryInvalid reports an entry the registry refuses to store.
@@ -153,7 +154,10 @@ func (r *Registry) Remove(id string) error {
 }
 
 // validateEntry refuses entries that could not have come from a pairing: no
-// identity, a non-canonical pin, or an unknown link kind.
+// identity, a non-canonical pin, an unknown link kind, or a link whose
+// endpoint and relay ID disagree with its kind. A direct link points at the
+// server's own https listener; a relay link points at the relay's public
+// ws:// or wss:// URL and names the server at it.
 func validateEntry(entry ServerEntry) error {
 	if entry.ID == "" || !protocol.ValidFingerprint(entry.ID) {
 		return fmt.Errorf("%w: the server ID must be a canonical certificate fingerprint", ErrRegistryEntryInvalid)
@@ -162,15 +166,33 @@ func validateEntry(entry ServerEntry) error {
 		return fmt.Errorf("%w: the pin must be a canonical certificate fingerprint", ErrRegistryEntryInvalid)
 	}
 	switch entry.Link {
-	case protocol.ServerLinkKindManaged, protocol.ServerLinkKindDirect, protocol.ServerLinkKindRelay:
+	case protocol.ServerLinkKindManaged, "":
+		if entry.RelayID != "" {
+			return fmt.Errorf("%w: a managed entry names no relay", ErrRegistryEntryInvalid)
+		}
+	case protocol.ServerLinkKindDirect:
+		if entry.RelayID != "" {
+			return fmt.Errorf("%w: a direct entry names no relay", ErrRegistryEntryInvalid)
+		}
+		if entry.Endpoint != "" {
+			parsed, err := url.Parse(entry.Endpoint)
+			if err != nil || parsed.Hostname() == "" || parsed.Scheme != "https" {
+				return fmt.Errorf("%w: a direct entry's endpoint must be an https base URL", ErrRegistryEntryInvalid)
+			}
+		}
+	case protocol.ServerLinkKindRelay:
+		if !relayproto.ValidRelayID(entry.RelayID) {
+			return fmt.Errorf("%w: a relay entry names its server at the relay", ErrRegistryEntryInvalid)
+		}
+		parsed, err := url.Parse(entry.Endpoint)
+		if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "ws" && parsed.Scheme != "wss") {
+			return fmt.Errorf("%w: a relay entry's endpoint must be a ws:// or wss:// relay URL", ErrRegistryEntryInvalid)
+		}
 	default:
 		return fmt.Errorf("%w: the link kind must be managed, direct, or relay", ErrRegistryEntryInvalid)
 	}
-	if entry.Endpoint != "" {
-		parsed, err := url.Parse(entry.Endpoint)
-		if err != nil || parsed.Hostname() == "" {
-			return fmt.Errorf("%w: the endpoint is not a usable URL", ErrRegistryEntryInvalid)
-		}
+	if entry.Endpoint == "" && entry.Link != protocol.ServerLinkKindRelay {
+		return fmt.Errorf("%w: the endpoint is required", ErrRegistryEntryInvalid)
 	}
 	return nil
 }

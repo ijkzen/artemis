@@ -1019,15 +1019,17 @@ func deviceIdentityFor(entry clientcore.ServerEntry, kind string) clientcore.Dev
 	}
 }
 
-// AddServerSpec is one server the user adds: a named direct link to an
-// endpoint, pinned to its certificate fingerprint, authorized by a device
-// token. The pairing flow that issues the token is the settings ticket's
-// scope; the pasted form is how the shell attaches to an existing server
-// meanwhile.
+// AddServerSpec is one server the user adds: a named link to an endpoint,
+// pinned to its certificate fingerprint, authorized by a device token. A
+// direct link names the server's own endpoint; a relay link names the
+// relay's public URL with the relay ID naming the server at it, and its
+// long-lived relay ticket rides to the secret store beside the token.
 type AddServerSpec struct {
 	// Name is the user-visible label.
 	Name string
-	// Endpoint is the server's HTTPS base URL.
+	// Endpoint is the base URL the link kind connects to: the server's
+	// HTTPS base for a direct link, the relay's ws:// or wss:// URL for a
+	// relay link.
 	Endpoint string
 	// Pin is the canonical `sha256:…` certificate fingerprint. The
 	// connection refuses a direct link without one.
@@ -1038,6 +1040,13 @@ type AddServerSpec struct {
 	// facts the client reports on every live connection. Empty pairs no
 	// device.
 	DeviceID string
+	// Link is the connection path the pairing fixed. Empty pairs direct.
+	Link clientcore.ServerLinkKind
+	// RelayID names the server at the relay, required for a relay link.
+	RelayID string
+	// RelayTicket is the long-lived relay credential a relay pairing
+	// minted, stored beside the device token.
+	RelayTicket string
 }
 
 // AddServer adds a server to the registry and attaches to it. The entry's
@@ -1051,29 +1060,37 @@ func (d *Desktop) AddServer(spec AddServerSpec) (string, error) {
 	if _, err := clientcore.ParsePin(spec.Pin); err != nil {
 		return "", fmt.Errorf("ui: %w", err)
 	}
+	link := spec.Link
+	if link == "" {
+		link = clientcore.LinkDirect
+	}
 	// ParsePin is strict about the canonical form, so the pin is the
 	// canonical fingerprint the registry keys on.
 	fingerprint := spec.Pin
-	if err := d.registry.Put(clientcore.ServerEntry{
+	entry := clientcore.ServerEntry{
 		ID:       fingerprint,
 		Name:     spec.Name,
 		Endpoint: spec.Endpoint,
 		Pin:      fingerprint,
 		DeviceID: clientcore.ParseDeviceID(spec.DeviceID),
-		Link:     clientcore.LinkDirect,
-	}); err != nil {
+		Link:     link,
+		RelayID:  spec.RelayID,
+	}
+	if err := d.registry.Put(entry); err != nil {
 		return "", err
 	}
 	if err := d.secrets().Put(fingerprint, spec.Token); err != nil {
 		return "", fmt.Errorf("ui: store the device token: %w", err)
 	}
+	if spec.RelayTicket != "" {
+		if err := clientcore.StoreRelayTicket(d.secrets(), fingerprint, spec.RelayTicket); err != nil {
+			return "", fmt.Errorf("ui: store the relay ticket: %w", err)
+		}
+	}
 	if _, err := d.core.Server(fingerprint); err == nil {
 		d.core.Detach(fingerprint)
 	}
-	if _, err := d.attachEntry(clientcore.ServerEntry{
-		ID: fingerprint, Name: spec.Name, Endpoint: spec.Endpoint,
-		Pin: fingerprint, DeviceID: clientcore.ParseDeviceID(spec.DeviceID), Link: clientcore.LinkDirect,
-	}); err != nil {
+	if _, err := d.attachEntry(entry); err != nil {
 		return "", err
 	}
 	d.setServerName(fingerprint, spec.Name)

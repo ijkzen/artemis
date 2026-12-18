@@ -10275,8 +10275,10 @@ type PairingGrant struct {
 	Server    ServerIdentity `json:"server"`
 	Link      ServerLink     `json:"link"`
 	// The `artemis://pair` deep-link and QR payload built from the code, endpoint, fingerprint, and
-	// protocol major. Clients validate it before any network call. Absent when the server has no endpoint
-	// or pairs over the relay: the five-field payload cannot carry the relay address.
+	// protocol major. Clients validate it before any network call. A relay pairing's version 2 payload
+	// carries the relay's public URL and the relay ID naming the server, so the joining device dials the
+	// relay with the code as its ticket. Absent when the server has no endpoint or reports no endpoint for
+	// the minted flavor.
 	PairLink        OptString `json:"pairLink"`
 	AdditionalProps PairingGrantAdditional
 }

@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 )
 
@@ -170,16 +171,11 @@ func (d *Desktop) confirmPair() {
 			d.onMain(func() {})
 			return
 		}
-		// The pairing is real: store it. The endpoint is the payload's, the
-		// pin its fingerprint — the certificate the probe verified. The
-		// claim's mark lands only once the token is in the store and the
-		// registry entry is durable.
-		_, addErr := d.AddServer(AddServerSpec{
-			Name:     claim.DeviceName,
-			Endpoint: clientkit.TrimEndpoint(payload.Endpoint),
-			Pin:      payload.Fingerprint,
-			Token:    claim.Token,
-		})
+		// The pairing is real: store it. The pin is the payload's
+		// fingerprint — the certificate the probe verified — and the link
+		// kind is what the claim fixed. The claim's mark lands only once
+		// the token is in the store and the registry entry is durable.
+		_, addErr := d.AddServer(pairedSpec(payload, claim))
 		d.mu.Lock()
 		if confirm := d.pairConfirm; confirm != nil && confirm.payload != nil && *confirm.payload == payload {
 			confirm.claiming = false
@@ -220,8 +216,14 @@ func (d *Desktop) pairConfirmView(c *ui.Context) {
 		Children(func() {
 			ui.Text(c, msg(c, "pair.title", nil)).Bold().Role(ui.RoleHeading).Level(2)
 			ui.Row(c).Gap(8).Children(func() {
-				ui.Text(c, msg(c, "pair.endpoint", nil)).TextColor(t.TextMuted)
-				ui.Text(c, confirm.payload.Endpoint)
+				// A relay payload pairs through the relay: the screen names
+				// the connection path it will dial.
+				label, endpoint := msg(c, "pair.endpoint", nil), confirm.payload.Endpoint
+				if confirm.payload.OverRelay() {
+					label, endpoint = msg(c, "pair.relay", nil), confirm.payload.RelayURL
+				}
+				ui.Text(c, label).TextColor(t.TextMuted)
+				ui.Text(c, endpoint)
 			})
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, msg(c, "pair.fingerprint", nil)).TextColor(t.TextMuted)
@@ -285,4 +287,28 @@ func (d *Desktop) pairConfirmView(c *ui.Context) {
 				}
 			})
 		})
+}
+
+// pairedSpec shapes one claimed pairing into the server the shell stores:
+// the pin is the payload's fingerprint, and the link kind is what the
+// claim fixed — a direct payload stores the server's endpoint, a relay
+// payload the relay's connection path with the relay ticket beside the
+// device token.
+func pairedSpec(payload clientkit.PairingPayload, claim clientkit.PairClaim) AddServerSpec {
+	spec := AddServerSpec{
+		Name:     claim.DeviceName,
+		Pin:      payload.Fingerprint,
+		Token:    claim.Token,
+		DeviceID: claim.DeviceID,
+	}
+	if payload.OverRelay() {
+		spec.Endpoint = clientkit.TrimEndpoint(payload.RelayURL)
+		spec.Link = clientcore.LinkRelay
+		spec.RelayID = payload.RelayID
+		spec.RelayTicket = claim.RelayTicket
+		return spec
+	}
+	spec.Endpoint = clientkit.TrimEndpoint(payload.Endpoint)
+	spec.Link = clientcore.LinkDirect
+	return spec
 }

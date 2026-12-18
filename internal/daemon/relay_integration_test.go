@@ -119,8 +119,12 @@ func TestDaemonRelayPairingEndToEnd(t *testing.T) {
 	if grant.Link.Kind != "relay" || grant.Link.RelayID != integrationRelayID {
 		t.Fatalf("mint link = %+v, want the relay link", grant.Link)
 	}
-	if grant.PairLink != "" {
-		t.Errorf("pairLink = %q, want absent for a relay pairing", grant.PairLink)
+	// The version 2 payload carries the relay's connection path, so the
+	// joining device dials the relay with the code as its ticket.
+	for _, field := range []string{"relay=1", "relayID=" + integrationRelayID} {
+		if !strings.Contains(grant.PairLink, field) {
+			t.Errorf("pairLink = %q, misses %q", grant.PairLink, field)
+		}
 	}
 
 	// The claiming device presents the code as its relay ticket: one inner

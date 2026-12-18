@@ -142,29 +142,54 @@ func (m *Mobile) refreshDevices(server *clientcore.ServerCore) {
 	}()
 }
 
+// mobileAddSpec is one server the user adds, the desktop's spec shape: a
+// named link to an endpoint, pinned, authorized by a device token, with the
+// relay link's connection path when the pairing rode the relay.
+type mobileAddSpec struct {
+	Name        string
+	Endpoint    string
+	Pin         string
+	Token       string
+	DeviceID    string
+	Link        clientcore.ServerLinkKind
+	RelayID     string
+	RelayTicket string
+}
+
 // AddServer adds a server to the registry and attaches to it, the
 // desktop's path: the stable ID is the pin, the token reaches the secret
 // store alone, and the entry's device ID feeds the facts this client
 // reports.
-func (m *Mobile) AddServer(spec clientcore.ServerEntry, token, deviceID string) (string, error) {
-	if token == "" {
+func (m *Mobile) AddServer(spec mobileAddSpec) (string, error) {
+	if spec.Token == "" {
 		return "", errors.New("mobileui: a device token is required")
 	}
-	entry := spec
-	entry.Pin = strings.TrimSpace(entry.Pin)
-	if _, err := clientcore.ParsePin(entry.Pin); err != nil {
+	if _, err := clientcore.ParsePin(spec.Pin); err != nil {
 		return "", err
 	}
-	entry.ID = entry.Pin
-	entry.DeviceID = clientcore.ParseDeviceID(deviceID)
-	if entry.Link == "" {
-		entry.Link = clientcore.LinkDirect
+	link := spec.Link
+	if link == "" {
+		link = clientcore.LinkDirect
+	}
+	entry := clientcore.ServerEntry{
+		ID:       spec.Pin,
+		Name:     spec.Name,
+		Endpoint: spec.Endpoint,
+		Pin:      spec.Pin,
+		DeviceID: clientcore.ParseDeviceID(spec.DeviceID),
+		Link:     link,
+		RelayID:  spec.RelayID,
 	}
 	if err := m.registry.Put(entry); err != nil {
 		return "", err
 	}
-	if err := m.secrets().Put(entry.ID, token); err != nil {
+	if err := m.secrets().Put(entry.ID, spec.Token); err != nil {
 		return "", fmt.Errorf("mobileui: store the device token: %w", err)
+	}
+	if spec.RelayTicket != "" {
+		if err := clientcore.StoreRelayTicket(m.secrets(), entry.ID, spec.RelayTicket); err != nil {
+			return "", fmt.Errorf("mobileui: store the relay ticket: %w", err)
+		}
 	}
 	if _, err := m.core.Server(entry.ID); err == nil {
 		m.core.Detach(entry.ID)
@@ -226,11 +251,12 @@ func (m *Mobile) submitAddServer() {
 	m.addServerErr = ""
 	m.mu.Unlock()
 	go func() {
-		entry := clientcore.ServerEntry{
+		spec := mobileAddSpec{
 			Name:     strings.TrimSpace(form.name),
 			Endpoint: strings.TrimSpace(form.endpoint),
+			Token:    strings.TrimSpace(form.token),
 		}
-		_, err := m.AddServer(entry, strings.TrimSpace(form.token), "")
+		_, err := m.AddServer(spec)
 		m.mu.Lock()
 		if err != nil {
 			m.addServerErr = err.Error()
@@ -353,6 +379,90 @@ func (m *Mobile) revokeDevice(server *clientcore.ServerCore, device string) {
 			m.mu.Unlock()
 			if server, err := m.core.Server(serverID); err == nil {
 				m.refreshDevices(server)
+			}
+		})
+	}()
+}
+
+// probePaste checks a pasted pairing link's server before anything is
+// stored: the probe runs off the UI thread, and the sheet shows the
+// identity it verified.
+func (m *Mobile) probePaste(payload clientkit.PairingPayload) {
+	m.mu.Lock()
+	m.pastePayload = payload
+	m.pasteStage = "probing"
+	m.pasteErr = ""
+	m.mu.Unlock()
+	m.onMain(func() {})
+	go func() {
+		probe, err := clientkit.ProbePairIdentity(payload)
+		m.onMain(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			switch {
+			case err != nil:
+				m.pasteStage = ""
+				m.pasteErr = err.Error()
+			default:
+				m.pasteStage = "ready"
+				m.pasteProbe = probe
+			}
+		})
+	}()
+}
+
+// claimPaste redeems the probed payload and stores the server: a direct
+// payload pairs direct, a relay payload stores the relay's connection path
+// with the relay ticket beside the device token.
+func (m *Mobile) claimPaste() {
+	m.mu.Lock()
+	payload := m.pastePayload
+	if m.pasteStage != "ready" {
+		m.mu.Unlock()
+		return
+	}
+	m.pasteStage = "claiming"
+	m.mu.Unlock()
+	m.onMain(func() {})
+	go func() {
+		claim, err := clientkit.ClaimPair(payload, clientkit.LocalDeviceInfo(clientkit.KindMobile))
+		if err != nil {
+			m.onMain(func() {
+				m.mu.Lock()
+				m.pasteStage = "ready"
+				m.pasteErr = err.Error()
+				m.mu.Unlock()
+			})
+			return
+		}
+		spec := mobileAddSpec{
+			Name:     claim.DeviceName,
+			Pin:      payload.Fingerprint,
+			Token:    claim.Token,
+			DeviceID: claim.DeviceID,
+		}
+		if payload.OverRelay() {
+			spec.Endpoint = clientkit.TrimEndpoint(payload.RelayURL)
+			spec.Link = clientcore.LinkRelay
+			spec.RelayID = payload.RelayID
+			spec.RelayTicket = claim.RelayTicket
+		} else {
+			spec.Endpoint = clientkit.TrimEndpoint(payload.Endpoint)
+			spec.Link = clientcore.LinkDirect
+		}
+		_, addErr := m.AddServer(spec)
+		m.onMain(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			switch {
+			case addErr != nil:
+				log.Printf("mobileui: store the paired server: %v", addErr)
+				m.pasteStage = "ready"
+				m.pasteErr = addErr.Error()
+			default:
+				m.pasteStage = "done"
+				m.pasteClaimed = claim.DeviceName
+				m.pasteErr = ""
 			}
 		})
 	}()

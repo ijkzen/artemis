@@ -8,11 +8,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	relayproto "github.com/ijkzen/artemis/protocol/relay"
 )
 
 // PairLinkVersion is the current version of the artemis://pair payload. A
-// client refuses a payload whose version it does not understand.
-const PairLinkVersion = 1
+// client refuses a payload whose version it does not understand; version 1
+// links stay parseable and pair direct, the way every client before the
+// relay payload minted them.
+const PairLinkVersion = 2
 
 // PairLinkScheme and PairLinkHost form the fixed head of the payload:
 // "artemis://pair?…".
@@ -27,14 +31,18 @@ var pairingCodePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
 // PairingPayload is the QR and deep-link document one device hands to another
 // so it can pair: the endpoint to reach, the code to redeem there, the
-// certificate fingerprint to pin, and the protocol major to require. A client
-// validates the payload before any network call.
+// certificate fingerprint to pin, and the protocol major to require. A
+// version 2 payload may carry a relay pairing's connection path: the relay's
+// public URL and the ID naming the server at it, with the claim riding the
+// relay and the code as its ticket.
 type PairingPayload struct {
 	// Version is the payload format version.
 	Version int
 	// Endpoint is the HTTPS base URL of the server. There is no plain-HTTP
 	// endpoint: the server always speaks TLS, so the pinned fingerprint the
-	// payload carries can only refer to an https listener.
+	// payload carries can only refer to an https listener. A relay pairing
+	// still names the server here — its identity, and the direct fallback —
+	// while the connection itself rides RelayURL.
 	Endpoint string
 	// Code is the single-use pairing code.
 	Code string
@@ -42,13 +50,23 @@ type PairingPayload struct {
 	Fingerprint string
 	// ProtocolMajor is the wire protocol major the server must speak.
 	ProtocolMajor int
+	// RelayURL is the relay's public ws:// or wss:// URL, present when the
+	// payload pairs over the relay.
+	RelayURL string
+	// RelayID names the server at the relay, present beside RelayURL.
+	RelayID string
+}
+
+// OverRelay reports whether the payload pairs through a relay.
+func (p PairingPayload) OverRelay() bool {
+	return p.RelayURL != ""
 }
 
 // FormatPairLink renders the payload as its canonical artemis://pair URL. It
 // fails on a payload a client would reject, so a server never advertises a
 // link that cannot pair.
 func FormatPairLink(payload PairingPayload) (string, error) {
-	if payload.Version != PairLinkVersion {
+	if payload.Version != PairLinkVersion && payload.Version != 1 {
 		return "", fmt.Errorf("protocol: unsupported pair-link version %d", payload.Version)
 	}
 	if payload.ProtocolMajor <= 0 {
@@ -64,6 +82,20 @@ func FormatPairLink(payload PairingPayload) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	overRelay := payload.Version == PairLinkVersion && payload.OverRelay()
+	if payload.OverRelay() && payload.Version != PairLinkVersion {
+		return "", fmt.Errorf("protocol: pair-link version %d cannot carry the relay", payload.Version)
+	}
+	var relayID string
+	if overRelay {
+		if !relayproto.ValidRelayID(payload.RelayID) {
+			return "", fmt.Errorf("protocol: pair-link relay ID is not a rly_ identity")
+		}
+		if _, err := parseRelayEndpoint(payload.RelayURL); err != nil {
+			return "", err
+		}
+		relayID = payload.RelayID
+	}
 
 	values := url.Values{}
 	values.Set("version", strconv.Itoa(payload.Version))
@@ -71,6 +103,11 @@ func FormatPairLink(payload PairingPayload) (string, error) {
 	values.Set("code", payload.Code)
 	values.Set("fingerprint", payload.Fingerprint)
 	values.Set("protocol", strconv.Itoa(payload.ProtocolMajor))
+	if overRelay {
+		values.Set("relay", "1")
+		values.Set("relayURL", payload.RelayURL)
+		values.Set("relayID", relayID)
+	}
 	return (&url.URL{
 		Scheme:   PairLinkScheme,
 		Host:     PairLinkHost,
@@ -83,9 +120,11 @@ func FormatPairLink(payload PairingPayload) (string, error) {
 var ErrPairLinkInvalid = errors.New("protocol: invalid artemis://pair link")
 
 // ParsePairLink parses and validates an artemis://pair link strictly: the
-// fixed head, exactly the five documented fields in canonical form, an
-// HTTPS-only endpoint with an explicit port, a canonical sha256:
-// fingerprint, a 32-byte code, and a positive protocol major. Anything else
+// fixed head, exactly the documented fields in canonical form — five for a
+// direct pairing, eight for a relay pairing — an HTTPS-only endpoint with an
+// explicit port, a canonical sha256: fingerprint, a 32-byte code, a positive
+// protocol major, and a version 1 or 2 this build understands. A relay
+// payload carries its ws:// or wss:// URL and its rly_ ID; anything else
 // fails before the caller touches the network.
 func ParsePairLink(link string) (PairingPayload, error) {
 	var payload PairingPayload
@@ -109,8 +148,8 @@ func ParsePairLink(link string) (PairingPayload, error) {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	if len(keys) != 5 {
-		return payload, fmt.Errorf("%w: expected 5 fields, found %d", ErrPairLinkInvalid, len(keys))
+	if len(keys) != 5 && len(keys) != 8 {
+		return payload, fmt.Errorf("%w: expected 5 or 8 fields, found %d", ErrPairLinkInvalid, len(keys))
 	}
 	// A duplicate field survives Query() as a two-element slice; reject it.
 	for _, key := range keys {
@@ -120,7 +159,7 @@ func ParsePairLink(link string) (PairingPayload, error) {
 	}
 
 	version, err := strconv.Atoi(values.Get("version"))
-	if err != nil || version != PairLinkVersion {
+	if err != nil || (version != 1 && version != PairLinkVersion) {
 		return payload, fmt.Errorf("%w: unsupported payload version", ErrPairLinkInvalid)
 	}
 	payload.Version = version
@@ -141,6 +180,27 @@ func ParsePairLink(link string) (PairingPayload, error) {
 	}
 	payload.Endpoint = values.Get("endpoint")
 	if _, err := parsePairEndpoint(payload.Endpoint); err != nil {
+		return payload, err
+	}
+
+	if _, relay := values["relay"]; !relay {
+		if len(keys) != 5 {
+			return payload, fmt.Errorf("%w: a direct payload carries five fields", ErrPairLinkInvalid)
+		}
+		return payload, nil
+	}
+	if version != PairLinkVersion {
+		return payload, fmt.Errorf("%w: a version %d payload cannot carry the relay", ErrPairLinkInvalid, version)
+	}
+	if values.Get("relay") != "1" || len(keys) != 8 {
+		return payload, fmt.Errorf("%w: the relay fields are malformed", ErrPairLinkInvalid)
+	}
+	payload.RelayID = values.Get("relayID")
+	if !relayproto.ValidRelayID(payload.RelayID) {
+		return payload, fmt.Errorf("%w: relay ID is not a rly_ identity", ErrPairLinkInvalid)
+	}
+	payload.RelayURL = values.Get("relayURL")
+	if _, err := parseRelayEndpoint(payload.RelayURL); err != nil {
 		return payload, err
 	}
 	return payload, nil
@@ -170,6 +230,28 @@ func parsePairEndpoint(raw string) (string, error) {
 	}
 	if parsed.Port() == "" {
 		return "", fmt.Errorf("%w: endpoint has no port", ErrPairLinkInvalid)
+	}
+	return raw, nil
+}
+
+// parseRelayEndpoint validates the payload's relay URL: ws:// or wss://, a
+// host, and no extras — the connection path a joining client dials.
+func parseRelayEndpoint(raw string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid relay URL: %v", ErrPairLinkInvalid, err)
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" {
+		return "", fmt.Errorf("%w: relay URL must be a bare base URL", ErrPairLinkInvalid)
+	}
+	if parsed.Path != "" && parsed.Path != "/" {
+		return "", fmt.Errorf("%w: relay URL must not carry a path", ErrPairLinkInvalid)
+	}
+	if parsed.Hostname() == "" {
+		return "", fmt.Errorf("%w: relay URL has no host", ErrPairLinkInvalid)
+	}
+	if parsed.Scheme != "ws" && parsed.Scheme != "wss" {
+		return "", fmt.Errorf("%w: relay URL scheme must be ws or wss", ErrPairLinkInvalid)
 	}
 	return raw, nil
 }

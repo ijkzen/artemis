@@ -116,24 +116,67 @@ type PairProbe struct {
 	ProtocolVersion string
 }
 
+// PairRide builds the transport a pairing payload's probe and claim ride,
+// with the base URL they build their paths on. A direct payload rides the
+// pinned TLS client to the payload's endpoint; a relay payload rides the
+// relay transport — the pairing code is its ticket — to the relay's https
+// base, and the server's identity travels inside the pinned TLS.
+func PairRide(payload PairingPayload, pin [32]byte) (http.RoundTripper, string, error) {
+	if !payload.OverRelay() {
+		return nil, trimEndpoint(payload.Endpoint), nil
+	}
+	transport, err := NewRelayTransport(RelayTransportConfig{
+		URL:     payload.RelayURL,
+		RelayID: payload.RelayID,
+		Tickets: StaticToken(payload.Code),
+		Pin:     pin,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	base, err := RelayBase(payload.RelayURL)
+	if err != nil {
+		return nil, "", err
+	}
+	return transport, base, nil
+}
+
+// pairClient is the client a payload's probe and claim ride on.
+func pairClient(payload PairingPayload, pin [32]byte) (*http.Client, string, error) {
+	transport, base, err := PairRide(payload, pin)
+	if err != nil {
+		return nil, "", err
+	}
+	if transport == nil {
+		return PinnedHTTPClient(pin), base, nil
+	}
+	return &http.Client{Transport: transport}, base, nil
+}
+
 // ProbePairIdentity performs the pinned GET /meta the confirmation screen
-// shows, and checks the protocol major the payload requires.
+// shows, and checks the protocol major the payload requires. A relay
+// payload probes through its relay; the server's answers travel inside the
+// pinned TLS.
 func ProbePairIdentity(payload PairingPayload) (PairProbe, error) {
 	pin, err := protocol.ParseFingerprint(payload.Fingerprint)
 	if err != nil {
 		return PairProbe{}, fmt.Errorf("clientkit: the link's fingerprint is not canonical: %w", err)
 	}
+	client, base, err := pairClient(payload, pin)
+	if err != nil {
+		return PairProbe{}, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		trimEndpoint(payload.Endpoint)+"/meta", nil)
+		trimEndpoint(base)+"/meta", nil)
 	if err != nil {
 		return PairProbe{}, fmt.Errorf("clientkit: build the pairing probe: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "artemis-desktop/"+version.Version)
 
-	resp, err := PinnedHTTPClient(pin).Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return PairProbe{}, fmt.Errorf("clientkit: reach the server: %w", err)
 	}
@@ -173,12 +216,18 @@ type PairClaim struct {
 // ClaimPair posts the payload's code to the endpoint's claim route over the
 // pinned TLS client, with the device's own facts: the hostname is the
 // default device name and the facts ride along as the device metadata the
-// server keeps for its device list. The token it returns is carried once,
-// to the secret store; it is never logged.
+// server keeps for its device list. A relay payload claims through its
+// relay — the code is the ticket — and the claim's long-lived relay ticket
+// comes back beside the token. The token it returns is carried once, to
+// the secret store; it is never logged.
 func ClaimPair(payload PairingPayload, info DeviceInfo) (PairClaim, error) {
 	pin, err := protocol.ParseFingerprint(payload.Fingerprint)
 	if err != nil {
 		return PairClaim{}, fmt.Errorf("clientkit: the link's fingerprint is not canonical: %w", err)
+	}
+	client, base, err := pairClient(payload, pin)
+	if err != nil {
+		return PairClaim{}, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -194,7 +243,7 @@ func ClaimPair(payload PairingPayload, info DeviceInfo) (PairClaim, error) {
 		return PairClaim{}, err
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		trimEndpoint(payload.Endpoint)+"/api/v1/pair/claim", bytes.NewReader(body))
+		trimEndpoint(base)+"/api/v1/pair/claim", bytes.NewReader(body))
 	if err != nil {
 		return PairClaim{}, fmt.Errorf("clientkit: build the pairing claim: %w", err)
 	}
@@ -202,7 +251,7 @@ func ClaimPair(payload PairingPayload, info DeviceInfo) (PairClaim, error) {
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "artemis-desktop/"+version.Version)
 
-	resp, err := PinnedHTTPClient(pin).Do(request)
+	resp, err := client.Do(request)
 	if err != nil {
 		return PairClaim{}, fmt.Errorf("clientkit: reach the server: %w", err)
 	}

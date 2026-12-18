@@ -226,6 +226,7 @@
   "settings.about.updates": "Updates arrive through the signed release manifest; the channel is set above.",
   "pair.title": "Pair a server",
   "pair.endpoint": "Endpoint",
+  "pair.relay": "Relay",
   "pair.fingerprint": "Certificate fingerprint",
   "pair.code": "Pairing code",
   "pair.probing": "Checking the server…",

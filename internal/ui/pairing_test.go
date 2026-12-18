@@ -80,7 +80,7 @@ func TestDeepLinkRefusesGarbageBeforeAnyNetwork(t *testing.T) {
 		"artemis://pair",
 		"artemis://other?version=1",
 		"https://example.com/pair",
-		"artemis://pair?version=2&endpoint=https%3A%2F%2Fa.test%3A443&code=" + strings.Repeat("A", 43) +
+		"artemis://pair?version=9&endpoint=https%3A%2F%2Fa.test%3A443&code=" + strings.Repeat("A", 43) +
 			"&fingerprint=sha256%3A0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20&protocol=1",
 	} {
 		h.d.handleDeepLink(link)

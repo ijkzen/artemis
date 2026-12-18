@@ -71,14 +71,15 @@ func (h *Handler) CreatePairing(ctx context.Context, req protocol.OptCreatePairi
 		Server:    h.serverIdentity(),
 		Link:      h.serverLink(flavor),
 	}
-	if flavor != pairingFlavorRelay {
-		if link, err := h.pairLink(issued.Code, flavor); err != nil {
-			// A server that reports no endpoint has no network pairing; the
-			// mint still answers, without the payload.
-			h.logger.WarnContext(ctx, "daemon: build pairing payload", "error", err)
-		} else if link != "" {
-			grant.PairLink = protocol.NewOptString(link)
-		}
+	// Every flavor that answers carries its payload: the direct flavors the
+	// server's own link, the relay flavors the version 2 relay payload with
+	// the relay's connection path.
+	if link, err := h.pairLink(issued.Code, flavor); err != nil {
+		// A server that reports no endpoint has no network pairing; the
+		// mint still answers, without the payload.
+		h.logger.WarnContext(ctx, "daemon: build pairing payload", "error", err)
+	} else if link != "" {
+		grant.PairLink = protocol.NewOptString(link)
 	}
 	h.security("pairing.code_issued", "device", minterLabel(minter))
 	return grant, nil
@@ -340,18 +341,30 @@ func (h *Handler) serverLink(flavor string) protocol.ServerLink {
 
 // pairLink renders the artemis://pair QR and deep-link payload from the
 // minted code. An empty endpoint yields no payload: a server without a
-// listener has no network pairing. A relay pairing yields none either: the
-// payload's five fields cannot carry the relay address, so a relay pairing
-// shares the code and the typed link out of band. A mint that explicitly
-// asked for the direct flavor carries the payload even on a
-// relay-configured server.
+// listener has no network pairing. A relay-configured server pairs through
+// its relay by default, and the version 2 payload carries the relay's
+// public URL and the relay ID naming this server, so the joining device
+// dials the relay with the code as its ticket instead of sharing the pair
+// out of band. A mint that explicitly asked for the direct flavor carries
+// the direct payload even on a relay-configured server.
 func (h *Handler) pairLink(code, flavor string) (string, error) {
-	if h.endpoint == "" || (flavor != pairingFlavorDirect && h.relayLink != nil) {
+	if h.endpoint == "" {
 		return "", nil
 	}
 	major, ok := protocol.MajorVersion(h.meta.ProtocolVersion)
 	if !ok {
 		return "", errors.New("daemon: meta carries no protocol major")
+	}
+	if h.relayLink != nil && flavor != pairingFlavorDirect {
+		return protocol.FormatPairLink(protocol.PairingPayload{
+			Version:       protocol.PairLinkVersion,
+			Endpoint:      h.endpoint,
+			Code:          code,
+			Fingerprint:   h.meta.Fingerprint,
+			ProtocolMajor: major,
+			RelayURL:      h.relayLink.Endpoint.String(),
+			RelayID:       h.relayLink.RelayId.Or(""),
+		})
 	}
 	return protocol.FormatPairLink(protocol.PairingPayload{
 		Version:       protocol.PairLinkVersion,

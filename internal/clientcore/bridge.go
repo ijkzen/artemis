@@ -20,6 +20,11 @@ const (
 	LinkRelay   = protocol.ServerLinkKindRelay
 )
 
+// ServerLinkKind is the typed connection path a registry entry stores,
+// re-exported so the shells hold links without holding the wire package's
+// types.
+type ServerLinkKind = protocol.ServerLinkKind
+
 // InboxDelivery is the protocol's inbox delivery kind, re-exported so the
 // UI layers name it through clientcore.
 type InboxDelivery = protocol.InboxDelivery

@@ -226,6 +226,7 @@
   "settings.about.updates": "更新通过签名发布清单送达；通道在上面的设置中选择。",
   "pair.title": "配对服务器",
   "pair.endpoint": "端点",
+  "pair.relay": "Relay",
   "pair.fingerprint": "证书指纹",
   "pair.code": "配对码",
   "pair.probing": "正在检查服务器…",

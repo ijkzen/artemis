@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -180,4 +181,16 @@ func retryAfter(raw string) time.Duration {
 // trimBase removes one trailing slash from a base URL.
 func trimBase(raw string) string {
 	return strings.TrimSuffix(raw, "/")
+}
+
+// RelayBase converts a relay's ws:// or wss:// URL into the https base a
+// request URL builds on: the transport ignores the host, and a well-formed
+// base keeps every request path intact.
+func RelayBase(relayURL string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(relayURL))
+	if err != nil || parsed.Hostname() == "" ||
+		(parsed.Scheme != "ws" && parsed.Scheme != "wss") {
+		return "", fmt.Errorf("clientkit: %q is not a ws:// or wss:// relay URL", relayURL)
+	}
+	return "https://" + parsed.Host, nil
 }
