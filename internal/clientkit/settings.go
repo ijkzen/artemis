@@ -154,36 +154,55 @@ func ProbePairIdentity(payload PairingPayload) (PairProbe, error) {
 }
 
 // PairClaim is what a successful pairing claim carries: the device the
-// server enrolled and the token it issued, carried once.
+// server enrolled, the token it issued, and the typed link the client
+// stores. The token is carried once, to the secret store; it is never
+// logged. LinkKind, LinkEndpoint, and LinkRelayID mirror the claim's typed
+// server link: the server's own base URL for a direct link, the relay's
+// public URL plus relay ID for a relay link. RelayTicket is the long-lived
+// relay ticket, present only for a relay pairing.
 type PairClaim struct {
-	DeviceName string
-	Token      string
+	DeviceName   string
+	DeviceID     string
+	Token        string
+	LinkKind     string
+	LinkEndpoint string
+	LinkRelayID  string
+	RelayTicket  string
 }
 
 // ClaimPair posts the payload's code to the endpoint's claim route over the
-// pinned TLS client. The token it returns is carried once, to the secret
-// store; it is never logged.
-func ClaimPair(payload PairingPayload) (PairClaim, error) {
+// pinned TLS client, with the device's own facts: the hostname is the
+// default device name and the facts ride along as the device metadata the
+// server keeps for its device list. The token it returns is carried once,
+// to the secret store; it is never logged.
+func ClaimPair(payload PairingPayload, info DeviceInfo) (PairClaim, error) {
 	pin, err := protocol.ParseFingerprint(payload.Fingerprint)
 	if err != nil {
 		return PairClaim{}, fmt.Errorf("clientkit: the link's fingerprint is not canonical: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	body, err := json.Marshal(&protocol.ClaimPairingRequest{Code: payload.Code})
+	req := &protocol.ClaimPairingRequest{Code: payload.Code}
+	if info.Hostname != "" {
+		req.Name = protocol.NewOptString(info.Hostname)
+	}
+	if info != (DeviceInfo{}) {
+		req.Device = protocol.NewOptDeviceMetadata(info.wire())
+	}
+	body, err := json.Marshal(req)
 	if err != nil {
 		return PairClaim{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		trimEndpoint(payload.Endpoint)+"/api/v1/pair/claim", bytes.NewReader(body))
 	if err != nil {
 		return PairClaim{}, fmt.Errorf("clientkit: build the pairing claim: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "artemis-desktop/"+version.Version)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", "artemis-desktop/"+version.Version)
 
-	resp, err := PinnedHTTPClient(pin).Do(req)
+	resp, err := PinnedHTTPClient(pin).Do(request)
 	if err != nil {
 		return PairClaim{}, fmt.Errorf("clientkit: reach the server: %w", err)
 	}
@@ -198,7 +217,15 @@ func ClaimPair(payload PairingPayload) (PairClaim, error) {
 	if claim.Token == "" {
 		return PairClaim{}, fmt.Errorf("clientkit: the server answered no pairing token")
 	}
-	return PairClaim{DeviceName: claim.Device.Name, Token: claim.Token}, nil
+	return PairClaim{
+		DeviceName:   claim.Device.Name,
+		DeviceID:     string(claim.Device.ID),
+		Token:        claim.Token,
+		LinkKind:     string(claim.Link.Kind),
+		LinkEndpoint: claim.Link.Endpoint.String(),
+		LinkRelayID:  claim.Link.RelayId.Or(""),
+		RelayTicket:  claim.RelayTicket.Or(""),
+	}, nil
 }
 
 // ConfigPatchValues are the global allowlist values a client may patch, in
@@ -414,11 +441,55 @@ func (c *Connection) RevokeDevice(ctx context.Context, device string) error {
 	return c.sendJSON(ctx, http.MethodDelete, path, nil, nil)
 }
 
+// RenameDevice sets one paired device's display name:
+// PATCH /api/v1/devices/{id}.
+func (c *Connection) RenameDevice(ctx context.Context, device, name string) (*protocol.Device, error) {
+	return c.updateDevice(ctx, device, &protocol.UpdateDeviceRequest{
+		Name: protocol.NewOptString(name),
+	})
+}
+
+// ReportDevice refreshes one device's self-reported facts:
+// PATCH /api/v1/devices/{id}. A device reports its own; the server refuses
+// anyone else's with device_metadata_forbidden.
+func (c *Connection) ReportDevice(ctx context.Context, device string, info DeviceInfo) (*protocol.Device, error) {
+	return c.updateDevice(ctx, device, &protocol.UpdateDeviceRequest{
+		Device: protocol.NewOptDeviceMetadata(info.wire()),
+	})
+}
+
+// updateDevice is the device update route both callers share.
+func (c *Connection) updateDevice(ctx context.Context, device string, req *protocol.UpdateDeviceRequest) (*protocol.Device, error) {
+	var out protocol.Device
+	path := "/api/v1/devices/" + url.PathEscape(device)
+	if err := c.sendJSON(ctx, http.MethodPatch, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Pair mints one single-use pairing code with the server identity and the
-// ready-made artemis://pair payload: POST /api/v1/pair.
+// ready-made artemis://pair payload: POST /api/v1/pair. The server's
+// configured pair_link picks the flavor.
 func (c *Connection) Pair(ctx context.Context) (*protocol.PairingGrant, error) {
 	var out protocol.PairingGrant
 	if err := c.sendJSON(ctx, http.MethodPost, "/api/v1/pair", emptyBody(), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PairWithKind mints one single-use pairing code of an explicit flavor:
+// POST /api/v1/pair. A direct flavor forces the direct payload even on a
+// relay-configured server; a relay flavor requires the server's relay
+// stanza. An empty kind keeps the server's configured default.
+func (c *Connection) PairWithKind(ctx context.Context, kind string) (*protocol.PairingGrant, error) {
+	req := &protocol.CreatePairingRequest{}
+	if kind != "" {
+		req.Link = protocol.NewOptCreatePairingRequestLink(protocol.CreatePairingRequestLink(kind))
+	}
+	var out protocol.PairingGrant
+	if err := c.sendJSON(ctx, http.MethodPost, "/api/v1/pair", req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

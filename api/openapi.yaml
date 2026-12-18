@@ -97,11 +97,22 @@ paths:
         minutes after minting and is claimed at `POST /api/v1/pair/claim`
         exactly once.
 
-        Minting requires a paired device or local access. Errors: `409
+        Minting requires a paired device or local access. The optional body
+        chooses the pairing flavor: `direct` forces the direct
+        `artemis://pair` payload even on a relay-configured server, `relay`
+        mints a relay pairing and requires the server to have a relay stanza
+        (`409 relay_not_configured` otherwise). Without a body the server's
+        configured `pair_link` decides. Errors: `409
         device_limit` when the device cap is reached, `429
         pairing_code_limit` when the caller already holds too many
         outstanding codes, `503 pairing_unavailable` when pairing is not
         available in this build.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePairingRequest"
       responses:
         "201":
           description: The minted pairing code with the pairing payload.
@@ -159,6 +170,37 @@ paths:
         default:
           $ref: "#/components/responses/Error"
   /api/v1/devices/{id}:
+    patch:
+      operationId: updateDevice
+      summary: Rename a device or refresh its metadata
+      description: |
+        Renames one device, or refreshes device metadata. Any paired device
+        may rename any device, matching the revoke trust model; the local
+        token may rename any device. Device metadata is accepted only for
+        the calling device itself and refused for any other with `403
+        device_metadata_forbidden`, because a device reports its own facts.
+        Absent fields keep their values; a device field replaces the whole
+        stored metadata. Errors: `400 device_name_invalid` when the name is
+        empty or over the length cap, `403 device_metadata_forbidden`, `404
+        device_not_found`, `503 pairing_unavailable` when pairing is not
+        available in this build.
+      parameters:
+        - $ref: "#/components/parameters/DeviceID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateDeviceRequest"
+      responses:
+        "200":
+          description: The updated device.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Device"
+        default:
+          $ref: "#/components/responses/Error"
     delete:
       operationId: revokeDevice
       summary: Revoke a device
@@ -5638,6 +5680,34 @@ components:
           description: |
             Optional device name shown in the device list. Defaults to
             `Device`.
+        device:
+          $ref: "#/components/schemas/DeviceMetadata"
+    CreatePairingRequest:
+      type: object
+      additionalProperties: true
+      properties:
+        link:
+          type: string
+          enum:
+            - direct
+            - relay
+          description: |
+            The pairing flavor to mint. `direct` forces the direct
+            `artemis://pair` payload even on a relay-configured server;
+            `relay` mints a relay pairing and requires the server to have a
+            relay stanza. Absent keeps the server's configured `pair_link`.
+    UpdateDeviceRequest:
+      type: object
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+          description: |
+            The new device name. Any paired device may rename any device,
+            matching the revoke trust model; the local token may rename any
+            device.
+        device:
+          $ref: "#/components/schemas/DeviceMetadata"
     PairingClaim:
       type: object
       additionalProperties: true
@@ -6033,6 +6103,43 @@ components:
           type: integer
           format: int64
           description: Unix milliseconds of the revocation, when the device is revoked.
+        metadata:
+          $ref: "#/components/schemas/DeviceMetadata"
+    DeviceMetadata:
+      type: object
+      additionalProperties: true
+      description: |
+        The device facts a client reports when it pairs and refreshes on
+        every reconnect. The server stores them trimmed and length-capped;
+        they are display facts, never authority.
+      properties:
+        os:
+          type: string
+          maxLength: 32
+          description: The operating system family, for example `darwin`.
+        osVersion:
+          type: string
+          maxLength: 32
+          description: The OS version, when the platform reports one.
+        arch:
+          type: string
+          maxLength: 16
+          description: The CPU architecture, for example `arm64`.
+        hostname:
+          type: string
+          maxLength: 255
+          description: The device hostname.
+        appVersion:
+          type: string
+          maxLength: 64
+          description: The client build version.
+        clientKind:
+          type: string
+          enum:
+            - desktop
+            - mobile
+            - sdk
+          description: Which kind of client reported the metadata.
     DeviceList:
       type: object
       additionalProperties: true

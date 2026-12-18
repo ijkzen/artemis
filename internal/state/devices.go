@@ -38,10 +38,26 @@ type Device struct {
 	RelayTicketHash string
 	CreatedMs       int64
 	RevokedMs       int64 // 0 when active
+	// Metadata is the display-only facts the client reported about itself.
+	// The zero value means the device has not reported any yet.
+	Metadata DeviceMetadata
+}
+
+// DeviceMetadata is what a client reports about itself: once at pairing and
+// refreshed on every reconnect. The store keeps the values trimmed and
+// length-capped; they are display facts and never carry authority.
+type DeviceMetadata struct {
+	Os         string
+	OsVersion  string
+	Arch       string
+	Hostname   string
+	AppVersion string
+	ClientKind string
 }
 
 const deviceSelect = `
-	SELECT id, name, token_hash, relay_ticket_hash, created_ms, COALESCE(revoked_ms, 0)
+	SELECT id, name, token_hash, relay_ticket_hash, created_ms, COALESCE(revoked_ms, 0),
+		os, os_version, arch, hostname, app_version, client_kind
 	FROM devices`
 
 // CreateDevice enrolls one device with the hash of its token. The caller
@@ -147,6 +163,12 @@ func (s *Store) DeviceByTokenHash(ctx context.Context, tokenHash string) (*Devic
 	return device, nil
 }
 
+// DeviceByID reads one device by its ID, active or revoked.
+func (s *Store) DeviceByID(ctx context.Context, id string) (*Device, error) {
+	return scanDevice(s.Read.QueryRowContext(ctx,
+		deviceSelect+` WHERE id = ?`, id))
+}
+
 // InsertPairingCode records one minted code by its hash and sweeps consumed
 // and expired rows older than an hour, so the table stays bounded without a
 // sweeper.
@@ -195,7 +217,7 @@ func (s *Store) CountOutstandingCodes(ctx context.Context, mintedBy string, now 
 // used_ms and fails; the device is enrolled exactly once or not at all. An
 // empty relayTicketHash is the direct-pairing shape: the device carries no
 // relay ticket.
-func (s *Store) ClaimPairing(ctx context.Context, codeHash, name, tokenHash, relayTicketHash string, now int64) (*Device, error) {
+func (s *Store) ClaimPairing(ctx context.Context, codeHash, name, tokenHash, relayTicketHash string, metadata DeviceMetadata, now int64) (*Device, error) {
 	var device *Device
 	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
 		var expiresMs, usedMs sql.NullInt64
@@ -224,11 +246,15 @@ func (s *Store) ClaimPairing(ctx context.Context, codeHash, name, tokenHash, rel
 			TokenHash:       tokenHash,
 			RelayTicketHash: relayTicketHash,
 			CreatedMs:       now,
+			Metadata:        metadata,
 		}
 		if _, err := w.tx.ExecContext(ctx, `
-			INSERT INTO devices (id, name, token_hash, relay_ticket_hash, created_ms)
-			VALUES (?, ?, ?, ?, ?)`,
-			device.ID, device.Name, device.TokenHash, device.RelayTicketHash, device.CreatedMs); err != nil {
+			INSERT INTO devices (id, name, token_hash, relay_ticket_hash, created_ms,
+				os, os_version, arch, hostname, app_version, client_kind)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			device.ID, device.Name, device.TokenHash, device.RelayTicketHash, device.CreatedMs,
+			device.Metadata.Os, device.Metadata.OsVersion, device.Metadata.Arch,
+			device.Metadata.Hostname, device.Metadata.AppVersion, device.Metadata.ClientKind); err != nil {
 			return fmt.Errorf("state: enroll device: %w", err)
 		}
 		return nil
@@ -239,10 +265,64 @@ func (s *Store) ClaimPairing(ctx context.Context, codeHash, name, tokenHash, rel
 	return device, nil
 }
 
+// RenameDevice sets one device's display name. It reports whether the device
+// existed; renaming a revoked device still succeeds, so its list row reads
+// the new name.
+func (s *Store) RenameDevice(ctx context.Context, id, name string) (bool, error) {
+	found := false
+	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		result, err := w.tx.ExecContext(ctx, `UPDATE devices SET name = ? WHERE id = ?`, name, id)
+		if err != nil {
+			return fmt.Errorf("state: rename device: %w", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("state: rename device: %w", err)
+		}
+		found = affected > 0
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return found, nil
+}
+
+// UpdateDeviceMetadata replaces one device's stored metadata wholesale: a
+// device reports its own facts, so the caller sends the complete set and
+// absent strings mean this build reports no value. It reports whether the
+// device existed.
+func (s *Store) UpdateDeviceMetadata(ctx context.Context, id string, metadata DeviceMetadata) (bool, error) {
+	found := false
+	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		result, err := w.tx.ExecContext(ctx, `
+			UPDATE devices
+			SET os = ?, os_version = ?, arch = ?, hostname = ?, app_version = ?, client_kind = ?
+			WHERE id = ?`,
+			metadata.Os, metadata.OsVersion, metadata.Arch,
+			metadata.Hostname, metadata.AppVersion, metadata.ClientKind, id)
+		if err != nil {
+			return fmt.Errorf("state: update device metadata: %w", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("state: update device metadata: %w", err)
+		}
+		found = affected > 0
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return found, nil
+}
+
 func scanDevice(row scanner) (*Device, error) {
 	var device Device
 	err := row.Scan(&device.ID, &device.Name, &device.TokenHash, &device.RelayTicketHash,
-		&device.CreatedMs, &device.RevokedMs)
+		&device.CreatedMs, &device.RevokedMs,
+		&device.Metadata.Os, &device.Metadata.OsVersion, &device.Metadata.Arch,
+		&device.Metadata.Hostname, &device.Metadata.AppVersion, &device.Metadata.ClientKind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: device", ErrNotFound)
 	}

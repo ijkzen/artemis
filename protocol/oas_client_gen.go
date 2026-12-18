@@ -316,12 +316,15 @@ type Invoker interface {
 	// ready-made `artemis://pair` QR and deep-link payload. The code expires five minutes after minting
 	// and is claimed at `POST /api/v1/pair/claim` exactly once.
 	//
-	// Minting requires a paired device or local access. Errors: `409 device_limit` when the device cap is
-	// reached, `429 pairing_code_limit` when the caller already holds too many outstanding codes,
-	// `503 pairing_unavailable` when pairing is not available in this build.
+	// Minting requires a paired device or local access. The optional body chooses the pairing flavor:
+	// `direct` forces the direct `artemis://pair` payload even on a relay-configured server, `relay` mints
+	// a relay pairing and requires the server to have a relay stanza (`409 relay_not_configured`
+	// otherwise). Without a body the server's configured `pair_link` decides. Errors: `409 device_limit`
+	// when the device cap is reached, `429 pairing_code_limit` when the caller already holds too many
+	// outstanding codes, `503 pairing_unavailable` when pairing is not available in this build.
 	//
 	// POST /api/v1/pair
-	CreatePairing(ctx context.Context) (*PairingGrant, error)
+	CreatePairing(ctx context.Context, request OptCreatePairingRequest) (*PairingGrant, error)
 	// CreatePrompt invokes createPrompt operation.
 	//
 	// Admits a user prompt as a durable inbox item. `delivery: steer` is consumed at the next step
@@ -1087,6 +1090,18 @@ type Invoker interface {
 	//
 	// PATCH /api/v1/automations/{id}
 	UpdateAutomation(ctx context.Context, request *UpdateAutomationRequest, params UpdateAutomationParams) (*Automation, error)
+	// UpdateDevice invokes updateDevice operation.
+	//
+	// Renames one device, or refreshes device metadata. Any paired device may rename any device, matching
+	// the revoke trust model; the local token may rename any device. Device metadata is accepted only for
+	// the calling device itself and refused for any other with `403 device_metadata_forbidden`, because a
+	// device reports its own facts. Absent fields keep their values; a device field replaces the whole
+	// stored metadata. Errors: `400 device_name_invalid` when the name is empty or over the length cap,
+	// `403 device_metadata_forbidden`, `404 device_not_found`, `503 pairing_unavailable` when pairing is
+	// not available in this build.
+	//
+	// PATCH /api/v1/devices/{id}
+	UpdateDevice(ctx context.Context, request *UpdateDeviceRequest, params UpdateDeviceParams) (*Device, error)
 	// UpdateSavedRule invokes updateSavedRule operation.
 	//
 	// Replaces the rule's resource. The workspace, action, and allow effect are immutable. Errors:
@@ -2450,17 +2465,20 @@ func (c *Client) sendCreatePTY(ctx context.Context, request *CreatePTYRequest, p
 // ready-made `artemis://pair` QR and deep-link payload. The code expires five minutes after minting
 // and is claimed at `POST /api/v1/pair/claim` exactly once.
 //
-// Minting requires a paired device or local access. Errors: `409 device_limit` when the device cap is
-// reached, `429 pairing_code_limit` when the caller already holds too many outstanding codes,
-// `503 pairing_unavailable` when pairing is not available in this build.
+// Minting requires a paired device or local access. The optional body chooses the pairing flavor:
+// `direct` forces the direct `artemis://pair` payload even on a relay-configured server, `relay` mints
+// a relay pairing and requires the server to have a relay stanza (`409 relay_not_configured`
+// otherwise). Without a body the server's configured `pair_link` decides. Errors: `409 device_limit`
+// when the device cap is reached, `429 pairing_code_limit` when the caller already holds too many
+// outstanding codes, `503 pairing_unavailable` when pairing is not available in this build.
 //
 // POST /api/v1/pair
-func (c *Client) CreatePairing(ctx context.Context) (*PairingGrant, error) {
-	res, err := c.sendCreatePairing(ctx)
+func (c *Client) CreatePairing(ctx context.Context, request OptCreatePairingRequest) (*PairingGrant, error) {
+	res, err := c.sendCreatePairing(ctx, request)
 	return res, err
 }
 
-func (c *Client) sendCreatePairing(ctx context.Context) (res *PairingGrant, err error) {
+func (c *Client) sendCreatePairing(ctx context.Context, request OptCreatePairingRequest) (res *PairingGrant, err error) {
 	otelAttrs := []attribute.KeyValue{
 		otelogen.OperationID("createPairing"),
 		semconv.HTTPRequestMethodKey.String("POST"),
@@ -2505,6 +2523,9 @@ func (c *Client) sendCreatePairing(ctx context.Context) (res *PairingGrant, err 
 	r, err := ht.NewRequest(ctx, "POST", u)
 	if err != nil {
 		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreatePairingRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
 	}
 
 	stage = "SendRequest"
@@ -12110,6 +12131,116 @@ func (c *Client) sendUpdateAutomation(ctx context.Context, request *UpdateAutoma
 
 	stage = "DecodeResponse"
 	result, err := decodeUpdateAutomationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// UpdateDevice invokes updateDevice operation.
+//
+// Renames one device, or refreshes device metadata. Any paired device may rename any device, matching
+// the revoke trust model; the local token may rename any device. Device metadata is accepted only for
+// the calling device itself and refused for any other with `403 device_metadata_forbidden`, because a
+// device reports its own facts. Absent fields keep their values; a device field replaces the whole
+// stored metadata. Errors: `400 device_name_invalid` when the name is empty or over the length cap,
+// `403 device_metadata_forbidden`, `404 device_not_found`, `503 pairing_unavailable` when pairing is
+// not available in this build.
+//
+// PATCH /api/v1/devices/{id}
+func (c *Client) UpdateDevice(ctx context.Context, request *UpdateDeviceRequest, params UpdateDeviceParams) (*Device, error) {
+	res, err := c.sendUpdateDevice(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendUpdateDevice(ctx context.Context, request *UpdateDeviceRequest, params UpdateDeviceParams) (res *Device, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("updateDevice"),
+		semconv.HTTPRequestMethodKey.String("PATCH"),
+		semconv.URLTemplateKey.String("/api/v1/devices/{id}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, UpdateDeviceOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/api/v1/devices/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdateDeviceRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeUpdateDeviceResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

@@ -317,7 +317,7 @@ type Claimed struct {
 // none. The token is returned exactly once. Over the relay, the claim also
 // mints the device's long-lived relay ticket, stores only its hash, spends
 // the pair grant (streams kept), and registers the device grant.
-func (s *Service) Claim(ctx context.Context, code, name string) (*Claimed, error) {
+func (s *Service) Claim(ctx context.Context, code, name string, metadata state.DeviceMetadata) (*Claimed, error) {
 	raw, err := decodeSecret(code)
 	if err != nil {
 		return nil, ErrCodeInvalid
@@ -326,6 +326,7 @@ func (s *Service) Claim(ctx context.Context, code, name string) (*Claimed, error
 	if err != nil {
 		return nil, err
 	}
+	metadata = normalizeMetadata(metadata)
 
 	token, tokenRaw, err := newSecret()
 	if err != nil {
@@ -353,7 +354,7 @@ func (s *Service) Claim(ctx context.Context, code, name string) (*Claimed, error
 			return nil, ErrRelayUnavailable
 		}
 	}
-	device, err := s.store.ClaimPairing(ctx, hashHex(raw), deviceName, hashHex(tokenRaw), relayHash, s.nowMs())
+	device, err := s.store.ClaimPairing(ctx, hashHex(raw), deviceName, hashHex(tokenRaw), relayHash, metadata, s.nowMs())
 	switch {
 	case err == nil:
 	case errors.Is(err, state.ErrPairingCodeUnknown):
@@ -424,6 +425,11 @@ func (s *Service) Devices(ctx context.Context) ([]state.Device, error) {
 	return s.store.ListDevices(ctx)
 }
 
+// Device reads one device by its ID, active or revoked.
+func (s *Service) Device(ctx context.Context, id string) (*state.Device, error) {
+	return s.store.DeviceByID(ctx, id)
+}
+
 // Revoke revokes one device and discards its token and relay ticket hashes.
 // It reports whether the device existed; revoking an already-revoked device
 // is a no-op that still reports it. A device that carried a relay ticket has
@@ -454,6 +460,36 @@ func (s *Service) Revoke(ctx context.Context, id string) (bool, error) {
 	return found, nil
 }
 
+// RenameDevice sets one device's display name. It reports whether the device
+// existed. Renaming is the one device-list mutation any paired device may
+// perform, matching the revoke trust model; the daemon decides who may call
+// it. A revoked device still takes the name, so its list row reads it.
+func (s *Service) RenameDevice(ctx context.Context, id, name string) (bool, error) {
+	deviceName, err := normalizeName(name, s.limits.NameLimit)
+	if err != nil {
+		return false, err
+	}
+	found, err := s.store.RenameDevice(ctx, id, deviceName)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		s.log(ctx, "device.renamed", "device", id)
+	}
+	return found, nil
+}
+
+// UpdateDeviceInfo replaces one device's reported metadata. A device reports
+// its own facts: the daemon refuses a metadata update that names another
+// device. It reports whether the device existed.
+func (s *Service) UpdateDeviceInfo(ctx context.Context, id string, metadata state.DeviceMetadata) (bool, error) {
+	found, err := s.store.UpdateDeviceMetadata(ctx, id, normalizeMetadata(metadata))
+	if err != nil {
+		return false, err
+	}
+	return found, nil
+}
+
 // normalizeName trims a claimed device name and applies the default and the
 // rune limit.
 func normalizeName(name string, limit int) (string, error) {
@@ -465,6 +501,49 @@ func normalizeName(name string, limit int) (string, error) {
 		return "", fmt.Errorf("%w: %d runes", ErrNameTooLong, utf8.RuneCountInString(name))
 	}
 	return name, nil
+}
+
+// metadataCaps bound each reported fact in runes, matching the openapi
+// maxLengths. The wire layer refuses longer values on a typed field, so the
+// caps here are the defense of the untyped path.
+const (
+	metadataOsCap      = 32
+	metadataVersionCap = 32
+	metadataArchCap    = 16
+	metadataHostCap    = 255
+	metadataAppCap     = 64
+)
+
+// knownClientKinds are the client kinds the protocol names. A fact that is
+// display-only must not break enrollment, so an unknown kind stores plain.
+var knownClientKinds = map[string]bool{"desktop": true, "mobile": true, "sdk": true}
+
+// normalizeMetadata trims and caps each reported fact. Metadata is display
+// only, so nothing here fails: an unusable value becomes empty, and an
+// unknown client kind stores plain.
+func normalizeMetadata(metadata state.DeviceMetadata) state.DeviceMetadata {
+	metadata.Os = capField(metadata.Os, metadataOsCap)
+	metadata.OsVersion = capField(metadata.OsVersion, metadataVersionCap)
+	metadata.Arch = capField(metadata.Arch, metadataArchCap)
+	metadata.Hostname = capField(metadata.Hostname, metadataHostCap)
+	metadata.AppVersion = capField(metadata.AppVersion, metadataAppCap)
+	if !knownClientKinds[metadata.ClientKind] {
+		metadata.ClientKind = ""
+	}
+	return metadata
+}
+
+// capField trims one reported fact to its rune cap.
+func capField(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	runes := []rune(value)
+	if len(runes) > limit {
+		return string(runes[:limit])
+	}
+	return value
 }
 
 // newSecret returns 32 random bytes and their base64url form without padding.

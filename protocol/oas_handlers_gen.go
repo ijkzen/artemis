@@ -2077,9 +2077,12 @@ func (s *Server) handleCreatePTYRequest(args [1]string, argsEscaped bool, w http
 // ready-made `artemis://pair` QR and deep-link payload. The code expires five minutes after minting
 // and is claimed at `POST /api/v1/pair/claim` exactly once.
 //
-// Minting requires a paired device or local access. Errors: `409 device_limit` when the device cap is
-// reached, `429 pairing_code_limit` when the caller already holds too many outstanding codes,
-// `503 pairing_unavailable` when pairing is not available in this build.
+// Minting requires a paired device or local access. The optional body chooses the pairing flavor:
+// `direct` forces the direct `artemis://pair` payload even on a relay-configured server, `relay` mints
+// a relay pairing and requires the server to have a relay stanza (`409 relay_not_configured`
+// otherwise). Without a body the server's configured `pair_link` decides. Errors: `409 device_limit`
+// when the device cap is reached, `429 pairing_code_limit` when the caller already holds too many
+// outstanding codes, `503 pairing_unavailable` when pairing is not available in this build.
 //
 // POST /api/v1/pair
 func (s *Server) handleCreatePairingRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
@@ -2150,10 +2153,30 @@ func (s *Server) handleCreatePairingRequest(args [0]string, argsEscaped bool, w 
 
 			s.errors.Add(ctx, 1, metric.WithAttributes(attrs...))
 		}
-		err error
+		err          error
+		opErrContext = ogenerrors.OperationContext{
+			Name: CreatePairingOperation,
+			ID:   "createPairing",
+		}
 	)
 
 	var rawBody []byte
+	request, rawBody, close, err := s.decodeCreatePairingRequest(r)
+	if err != nil {
+		err = &ogenerrors.DecodeRequestError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
+			defer recordError("DecodeRequest", err)
+		}
+		return
+	}
+	defer func() {
+		if err := close(); err != nil {
+			recordError("CloseRequest", err)
+		}
+	}()
 
 	var response *PairingGrant
 	if m := s.cfg.Middleware; m != nil {
@@ -2162,7 +2185,7 @@ func (s *Server) handleCreatePairingRequest(args [0]string, argsEscaped bool, w 
 			OperationName:    CreatePairingOperation,
 			OperationSummary: "Mint a pairing code",
 			OperationID:      "createPairing",
-			Body:             nil,
+			Body:             request,
 			RawBody:          rawBody,
 			Params:           middleware.Parameters{},
 			ParamsStruct:     nil,
@@ -2170,7 +2193,7 @@ func (s *Server) handleCreatePairingRequest(args [0]string, argsEscaped bool, w 
 		}
 
 		type (
-			Request  = struct{}
+			Request  = OptCreatePairingRequest
 			Params   = struct{}
 			Response = *PairingGrant
 		)
@@ -2183,12 +2206,12 @@ func (s *Server) handleCreatePairingRequest(args [0]string, argsEscaped bool, w 
 			mreq,
 			nil,
 			func(ctx context.Context, request Request, params Params) (response Response, err error) {
-				response, err = s.h.CreatePairing(ctx)
+				response, err = s.h.CreatePairing(ctx, request)
 				return response, err
 			},
 		)
 	} else {
-		response, err = s.h.CreatePairing(ctx)
+		response, err = s.h.CreatePairing(ctx, request)
 	}
 	if err != nil {
 		if errRes, ok := errors.Into[*ErrorStatusCode](err); ok {
@@ -16282,6 +16305,187 @@ func (s *Server) handleUpdateAutomationRequest(args [1]string, argsEscaped bool,
 	}
 
 	if err := encodeUpdateAutomationResponse(response, w, span); err != nil {
+		defer recordError("EncodeResponse", err)
+		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+		}
+		return
+	}
+}
+
+// handleUpdateDeviceRequest handles updateDevice operation.
+//
+// Renames one device, or refreshes device metadata. Any paired device may rename any device, matching
+// the revoke trust model; the local token may rename any device. Device metadata is accepted only for
+// the calling device itself and refused for any other with `403 device_metadata_forbidden`, because a
+// device reports its own facts. Absent fields keep their values; a device field replaces the whole
+// stored metadata. Errors: `400 device_name_invalid` when the name is empty or over the length cap,
+// `403 device_metadata_forbidden`, `404 device_not_found`, `503 pairing_unavailable` when pairing is
+// not available in this build.
+//
+// PATCH /api/v1/devices/{id}
+func (s *Server) handleUpdateDeviceRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/api/v1/devices/{id}"
+	statusWriter := &codeRecorder{ResponseWriter: w}
+	w = statusWriter
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("updateDevice"),
+		semconv.HTTPRequestMethodKey.String("PATCH"),
+		semconv.HTTPRouteKey.String("/api/v1/devices/{id}"),
+	}
+	// Add attributes from config.
+	otelAttrs = append(otelAttrs, s.cfg.Attributes...)
+
+	// Start a span for this request.
+	ctx, span := s.cfg.Tracer.Start(r.Context(), UpdateDeviceOperation,
+		trace.WithAttributes(otelAttrs...),
+		serverSpanKind,
+	)
+	defer span.End()
+
+	// Add Labeler to context.
+	labeler := &Labeler{attrs: otelAttrs}
+	ctx = contextWithLabeler(ctx, labeler)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		elapsedDuration := time.Since(startTime)
+
+		attrSet := labeler.AttributeSet()
+		attrs := attrSet.ToSlice()
+		code := statusWriter.status
+		if code != 0 {
+			codeAttr := semconv.HTTPResponseStatusCode(code)
+			attrs = append(attrs, codeAttr)
+			span.SetAttributes(attrs...)
+		}
+		attrOpt := metric.WithAttributes(attrs...)
+
+		// Increment request counter.
+		s.requests.Add(ctx, 1, attrOpt)
+
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		s.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), attrOpt)
+	}()
+
+	var (
+		recordError = func(stage string, err error) {
+			span.RecordError(err)
+
+			// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status
+			// Span Status MUST be left unset if HTTP status code was in the 1xx, 2xx or 3xx ranges,
+			// unless there was another error (e.g., network error receiving the response body; or 3xx codes with
+			// max redirects exceeded), in which case status MUST be set to Error.
+			code := statusWriter.status
+			if code < 100 || code >= 500 {
+				span.SetStatus(codes.Error, stage)
+			}
+
+			attrSet := labeler.AttributeSet()
+			attrs := attrSet.ToSlice()
+			if code != 0 {
+				attrs = append(attrs, semconv.HTTPResponseStatusCode(code))
+			}
+
+			s.errors.Add(ctx, 1, metric.WithAttributes(attrs...))
+		}
+		err          error
+		opErrContext = ogenerrors.OperationContext{
+			Name: UpdateDeviceOperation,
+			ID:   "updateDevice",
+		}
+	)
+	params, err := decodeUpdateDeviceParams(args, argsEscaped, r)
+	if err != nil {
+		err = &ogenerrors.DecodeParamsError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
+			defer recordError("DecodeParams", err)
+		}
+		return
+	}
+
+	var rawBody []byte
+	request, rawBody, close, err := s.decodeUpdateDeviceRequest(r)
+	if err != nil {
+		err = &ogenerrors.DecodeRequestError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
+			defer recordError("DecodeRequest", err)
+		}
+		return
+	}
+	defer func() {
+		if err := close(); err != nil {
+			recordError("CloseRequest", err)
+		}
+	}()
+
+	var response *Device
+	if m := s.cfg.Middleware; m != nil {
+		mreq := middleware.Request{
+			Context:          ctx,
+			OperationName:    UpdateDeviceOperation,
+			OperationSummary: "Rename a device or refresh its metadata",
+			OperationID:      "updateDevice",
+			Body:             request,
+			RawBody:          rawBody,
+			Params: middleware.Parameters{
+				{
+					Name: "id",
+					In:   "path",
+				}: params.ID,
+			},
+			ParamsStruct: params,
+			Raw:          r,
+		}
+
+		type (
+			Request  = *UpdateDeviceRequest
+			Params   = UpdateDeviceParams
+			Response = *Device
+		)
+		response, err = middleware.HookMiddleware[
+			Request,
+			Params,
+			Response,
+		](
+			m,
+			mreq,
+			unpackUpdateDeviceParams,
+			func(ctx context.Context, request Request, params Params) (response Response, err error) {
+				response, err = s.h.UpdateDevice(ctx, request, params)
+				return response, err
+			},
+		)
+	} else {
+		response, err = s.h.UpdateDevice(ctx, request, params)
+	}
+	if err != nil {
+		if errRes, ok := errors.Into[*ErrorStatusCode](err); ok {
+			if err := encodeErrorResponse(errRes, w, span); err != nil {
+				defer recordError("Internal", err)
+			}
+			return
+		}
+		if errors.Is(err, ht.ErrNotImplemented) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+			return
+		}
+		if err := encodeErrorResponse(s.h.NewError(ctx, err), w, span); err != nil {
+			defer recordError("Internal", err)
+		}
+		return
+	}
+
+	if err := encodeUpdateDeviceResponse(response, w, span); err != nil {
 		defer recordError("EncodeResponse", err)
 		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
 			s.cfg.ErrorHandler(ctx, w, r, err)

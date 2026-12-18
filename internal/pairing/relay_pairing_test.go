@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ijkzen/artemis/internal/pairing"
+	"github.com/ijkzen/artemis/internal/state"
 	relayproto "github.com/ijkzen/artemis/protocol/relay"
 )
 
@@ -114,7 +115,7 @@ func TestRelayPairingClaimReturnsDeviceTicket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
-	claimed, err := service.Claim(ctx, issued.Code, "Phone")
+	claimed, err := service.Claim(ctx, issued.Code, "Phone", state.DeviceMetadata{})
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
@@ -168,7 +169,7 @@ func TestRelayPairingRevokeRevokesDeviceGrant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
-	claimed, err := service.Claim(ctx, issued.Code, "Phone")
+	claimed, err := service.Claim(ctx, issued.Code, "Phone", state.DeviceMetadata{})
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
@@ -197,7 +198,7 @@ func TestDirectPairingPublishesNothing(t *testing.T) {
 	if issued.Code == "" {
 		t.Fatal("Issue returned no code")
 	}
-	claimed, err := service.Claim(ctx, issued.Code, "Phone")
+	claimed, err := service.Claim(ctx, issued.Code, "Phone", state.DeviceMetadata{})
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
@@ -305,12 +306,12 @@ func TestRelayPairingClaimFailsCleanlyWhenTheRelayIsFull(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
-	if _, err := service.Claim(ctx, issued.Code, "Phone"); !errors.Is(err, pairing.ErrRelayUnavailable) {
+	if _, err := service.Claim(ctx, issued.Code, "Phone", state.DeviceMetadata{}); !errors.Is(err, pairing.ErrRelayUnavailable) {
 		t.Fatalf("claim with a full relay = %v, want ErrRelayUnavailable", err)
 	}
 	// The code was not consumed: a claim that gets through later still works.
 	sink.refuseAfter = 1000
-	claimed, err := service.Claim(ctx, issued.Code, "Phone")
+	claimed, err := service.Claim(ctx, issued.Code, "Phone", state.DeviceMetadata{})
 	if err != nil {
 		t.Fatalf("claim after room opened: %v", err)
 	}
@@ -342,7 +343,7 @@ func TestRelayPairingRevokesTheDeviceGrantWhenTheClaimFails(t *testing.T) {
 	// Past the code's expiry the store claim fails after the device grant
 	// was published.
 	clk.Set(clk.t.Add(5*time.Minute + time.Millisecond))
-	if _, err := service.Claim(ctx, issued.Code, "Phone"); !errors.Is(err, pairing.ErrCodeExpired) {
+	if _, err := service.Claim(ctx, issued.Code, "Phone", state.DeviceMetadata{}); !errors.Is(err, pairing.ErrCodeExpired) {
 		t.Fatalf("expired claim = %v, want ErrCodeExpired", err)
 	}
 	if len(sink.revoked) != 1 {

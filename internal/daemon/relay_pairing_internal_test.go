@@ -178,3 +178,50 @@ func TestDirectPairingKeepsDirectLink(t *testing.T) {
 		t.Errorf("a direct pairing drove grants: %+v", sink)
 	}
 }
+
+// TestRelayPairingFlavorIsTheMintBody proves the mint's flavor choice: the
+// explicit direct flavor forces the direct link with its payload even on a
+// relay-configured server, the explicit relay flavor keeps the relay link
+// without a payload, and the default keeps the configured relay pairing.
+func TestRelayPairingFlavorIsTheMintBody(t *testing.T) {
+	t.Parallel()
+
+	ts, sink := newRelayPairingServer(t, true)
+
+	// The default keeps the relay link, with the code shared out of band.
+	status, grant := callPairing(t, ts, "POST", "/api/v1/pair", "")
+	if status != http.StatusCreated {
+		t.Fatalf("default mint status = %d (%v), want 201", status, grant)
+	}
+	if link, _ := grant["link"].(map[string]any); link["kind"] != "relay" {
+		t.Errorf("default link = %v, want relay", link)
+	}
+	if _, has := grant["pairLink"]; has {
+		t.Errorf("default mint carries a pairLink over relay: %v", grant["pairLink"])
+	}
+
+	// The direct flavor forces the direct link and payload.
+	status, grant = callPairing(t, ts, "POST", "/api/v1/pair", `{"link":"direct"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("direct mint status = %d (%v), want 201", status, grant)
+	}
+	link, _ := grant["link"].(map[string]any)
+	if link["kind"] != "direct" {
+		t.Errorf("direct flavor link = %v, want direct", link)
+	}
+	if _, has := grant["pairLink"]; !has {
+		t.Error("the direct flavor carries no pairLink")
+	}
+
+	// The relay flavor keeps the relay shape.
+	status, grant = callPairing(t, ts, "POST", "/api/v1/pair", `{"link":"relay"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("relay mint status = %d (%v), want 201", status, grant)
+	}
+	if link, _ := grant["link"].(map[string]any); link["kind"] != "relay" {
+		t.Errorf("relay flavor link = %v, want relay", link)
+	}
+	if len(sink.published) == 0 {
+		t.Error("the relay flavors drove no pair grants")
+	}
+}

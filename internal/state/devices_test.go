@@ -81,7 +81,7 @@ func TestPairingCodeLifecycle(t *testing.T) {
 	// The claim is atomic: the code is consumed and the device enrolled in one
 	// transaction. A relay pairing carries the long-lived device ticket's
 	// hash with it; a direct pairing leaves the hash empty.
-	device, err := store.ClaimPairing(ctx, hashOf("code"), "Phone", hashOf("phone-token"), hashOf("phone-ticket"), now)
+	device, err := store.ClaimPairing(ctx, hashOf("code"), "Phone", hashOf("phone-token"), hashOf("phone-ticket"), state.DeviceMetadata{}, now)
 	if err != nil {
 		t.Fatalf("ClaimPairing: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestPairingCodeLifecycle(t *testing.T) {
 	}
 
 	// Reuse is rejected: the second claim of the same code never enrolls.
-	if _, err := store.ClaimPairing(ctx, hashOf("code"), "Again", hashOf("again"), hashOf("again-ticket"), now); !errors.Is(err, state.ErrPairingCodeUsed) {
+	if _, err := store.ClaimPairing(ctx, hashOf("code"), "Again", hashOf("again"), hashOf("again-ticket"), state.DeviceMetadata{}, now); !errors.Is(err, state.ErrPairingCodeUsed) {
 		t.Errorf("second claim error = %v, want ErrPairingCodeUsed", err)
 	}
 	if devices, err := store.ListDevices(ctx); err != nil || len(devices) != 1 {
@@ -104,12 +104,12 @@ func TestPairingCodeLifecycle(t *testing.T) {
 	if err := store.InsertPairingCode(ctx, hashOf("late"), "", now, now-1); err != nil {
 		t.Fatalf("InsertPairingCode expired: %v", err)
 	}
-	if _, err := store.ClaimPairing(ctx, hashOf("late"), "Late", hashOf("late-token"), hashOf("late-ticket"), now); !errors.Is(err, state.ErrPairingCodeExpired) {
+	if _, err := store.ClaimPairing(ctx, hashOf("late"), "Late", hashOf("late-token"), hashOf("late-ticket"), state.DeviceMetadata{}, now); !errors.Is(err, state.ErrPairingCodeExpired) {
 		t.Errorf("expired claim error = %v, want ErrPairingCodeExpired", err)
 	}
 
 	// An unknown hash is never a claim.
-	if _, err := store.ClaimPairing(ctx, hashOf("never"), "Never", hashOf("never-token"), hashOf("never-ticket"), now); !errors.Is(err, state.ErrPairingCodeUnknown) {
+	if _, err := store.ClaimPairing(ctx, hashOf("never"), "Never", hashOf("never-token"), hashOf("never-ticket"), state.DeviceMetadata{}, now); !errors.Is(err, state.ErrPairingCodeUnknown) {
 		t.Errorf("unknown claim error = %v, want ErrPairingCodeUnknown", err)
 	}
 }
@@ -126,7 +126,7 @@ func TestDeviceWithoutRelayTicket(t *testing.T) {
 	if err := store.InsertPairingCode(ctx, hashOf("code"), "", now, now+5*60*1000); err != nil {
 		t.Fatalf("InsertPairingCode: %v", err)
 	}
-	device, err := store.ClaimPairing(ctx, hashOf("code"), "Desktop", hashOf("desktop-token"), "", now)
+	device, err := store.ClaimPairing(ctx, hashOf("code"), "Desktop", hashOf("desktop-token"), "", state.DeviceMetadata{}, now)
 	if err != nil {
 		t.Fatalf("ClaimPairing: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestRelayTicketHashRevokesWithTheDevice(t *testing.T) {
 	if err := store.InsertPairingCode(ctx, hashOf("code"), "", now, now+5*60*1000); err != nil {
 		t.Fatalf("InsertPairingCode: %v", err)
 	}
-	device, err := store.ClaimPairing(ctx, hashOf("code"), "Phone", hashOf("phone-token"), hashOf("phone-ticket"), now)
+	device, err := store.ClaimPairing(ctx, hashOf("code"), "Phone", hashOf("phone-token"), hashOf("phone-ticket"), state.DeviceMetadata{}, now)
 	if err != nil {
 		t.Fatalf("ClaimPairing: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestPairingCodeOutstandingLimit(t *testing.T) {
 	}
 	// A consumed code no longer counts as outstanding.
 	used := hashOf(string(rune('a')))
-	if _, err := store.ClaimPairing(ctx, used, "Phone", hashOf("phone-token"), "", now); err != nil {
+	if _, err := store.ClaimPairing(ctx, used, "Phone", hashOf("phone-token"), "", state.DeviceMetadata{}, now); err != nil {
 		t.Fatalf("ClaimPairing: %v", err)
 	}
 
@@ -230,7 +230,7 @@ func TestInsertPairingCodeSweepsStale(t *testing.T) {
 	if err := store.InsertPairingCode(ctx, hashOf("old-used"), "dev_minter", now-long, now-long+1); err != nil {
 		t.Fatalf("InsertPairingCode: %v", err)
 	}
-	if _, err := store.ClaimPairing(ctx, hashOf("old-used"), "Phone", hashOf("t"), "", now-long); err != nil {
+	if _, err := store.ClaimPairing(ctx, hashOf("old-used"), "Phone", hashOf("t"), "", state.DeviceMetadata{}, now-long); err != nil {
 		t.Fatalf("ClaimPairing old-used: %v", err)
 	}
 	if err := store.InsertPairingCode(ctx, hashOf("fresh"), "dev_minter", now, now+5*60*1000); err != nil {
@@ -238,11 +238,11 @@ func TestInsertPairingCodeSweepsStale(t *testing.T) {
 	}
 
 	for _, hash := range []string{hashOf("old-expired"), hashOf("old-used")} {
-		if _, err := store.ClaimPairing(ctx, hash, "Late", hashOf("t"), "", now); !errors.Is(err, state.ErrPairingCodeUnknown) {
+		if _, err := store.ClaimPairing(ctx, hash, "Late", hashOf("t"), "", state.DeviceMetadata{}, now); !errors.Is(err, state.ErrPairingCodeUnknown) {
 			t.Errorf("stale row %s claim error = %v, want ErrPairingCodeUnknown", hash, err)
 		}
 	}
-	if _, err := store.ClaimPairing(ctx, hashOf("fresh"), "Late", hashOf("t"), "", now); err != nil {
+	if _, err := store.ClaimPairing(ctx, hashOf("fresh"), "Late", hashOf("t"), "", state.DeviceMetadata{}, now); err != nil {
 		t.Errorf("fresh row claim error = %v, want success", err)
 	}
 }
@@ -305,7 +305,7 @@ func TestSecretsStoredHashedOnly(t *testing.T) {
 	if err := store.InsertPairingCode(ctx, hashOf("code"), "", now, now+5*60*1000); err != nil {
 		t.Fatalf("InsertPairingCode: %v", err)
 	}
-	if _, err := store.ClaimPairing(ctx, hashOf("code"), "Phone", hashOf(token), "", now); err != nil {
+	if _, err := store.ClaimPairing(ctx, hashOf("code"), "Phone", hashOf(token), "", state.DeviceMetadata{}, now); err != nil {
 		t.Fatalf("ClaimPairing: %v", err)
 	}
 	for _, probe := range []struct{ table, column, value string }{
@@ -321,5 +321,117 @@ func TestSecretsStoredHashedOnly(t *testing.T) {
 		if hits != 0 {
 			t.Errorf("raw %q found in %s.%s", probe.value, probe.table, probe.column)
 		}
+	}
+}
+
+// TestClaimPairingStoresTheReportedMetadata proves the claim's metadata
+// lands on the device row the list and the ID lookup both read.
+func TestClaimPairingStoresTheReportedMetadata(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openDevicesTestStore(t)
+	now := time.Now().UnixMilli()
+	if err := store.InsertPairingCode(ctx, hashOf("code"), "", now, now+5*60*1000); err != nil {
+		t.Fatalf("InsertPairingCode: %v", err)
+	}
+	metadata := state.DeviceMetadata{
+		Os: "darwin", OsVersion: "15.2", Arch: "arm64",
+		Hostname: "studio.local", AppVersion: "0.0.0-dev", ClientKind: "desktop",
+	}
+	device, err := store.ClaimPairing(ctx, hashOf("code"), "Phone", hashOf("phone-token"), "", metadata, now)
+	if err != nil {
+		t.Fatalf("ClaimPairing: %v", err)
+	}
+	for _, probe := range []struct {
+		name string
+		read func() (*state.Device, error)
+	}{
+		{"list", func() (*state.Device, error) {
+			devices, err := store.ListDevices(ctx)
+			if err != nil || len(devices) != 1 {
+				return nil, err
+			}
+			return &devices[0], nil
+		}},
+		{"by id", func() (*state.Device, error) { return store.DeviceByID(ctx, device.ID) }},
+	} {
+		read, err := probe.read()
+		if err != nil {
+			t.Fatalf("%s: %v", probe.name, err)
+		}
+		if read.Metadata != metadata {
+			t.Errorf("%s metadata = %+v, want the reported facts", probe.name, read.Metadata)
+		}
+	}
+}
+
+// TestRenameDeviceChangesTheListedName proves a rename lands on the row,
+// a rename of an unknown device reports not-found, and a revoked device
+// still takes its name for the list.
+func TestRenameDeviceChangesTheListedName(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openDevicesTestStore(t)
+	device := createTestDevice(t, ctx, store, "Phone")
+
+	if _, err := store.RenameDevice(ctx, "dev_missing", "Ghost"); err != nil {
+		t.Fatalf("rename unknown: %v", err)
+	}
+	found, err := store.RenameDevice(ctx, device.ID, "Studio Mac")
+	if err != nil || !found {
+		t.Fatalf("RenameDevice = %v, %v; want found", found, err)
+	}
+	read, err := store.DeviceByID(ctx, device.ID)
+	if err != nil {
+		t.Fatalf("DeviceByID: %v", err)
+	}
+	if read.Name != "Studio Mac" {
+		t.Errorf("name = %q, want Studio Mac", read.Name)
+	}
+
+	if _, err := store.RevokeDevice(ctx, device.ID); err != nil {
+		t.Fatalf("RevokeDevice: %v", err)
+	}
+	if _, err := store.RenameDevice(ctx, device.ID, "Revoked Mac"); err != nil {
+		t.Fatalf("rename revoked: %v", err)
+	}
+	read, err = store.DeviceByID(ctx, device.ID)
+	if err != nil {
+		t.Fatalf("DeviceByID: %v", err)
+	}
+	if read.Name != "Revoked Mac" {
+		t.Errorf("revoked name = %q, want Revoked Mac", read.Name)
+	}
+}
+
+// TestUpdateDeviceMetadataReplacesWholesale proves an update replaces the
+// whole stored set — clearing facts the caller no longer reports — and an
+// unknown device reports not-found.
+func TestUpdateDeviceMetadataReplacesWholesale(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openDevicesTestStore(t)
+	device := createTestDevice(t, ctx, store, "Phone")
+
+	first := state.DeviceMetadata{Os: "darwin", Arch: "arm64", Hostname: "one.local", ClientKind: "desktop"}
+	if found, err := store.UpdateDeviceMetadata(ctx, device.ID, first); err != nil || !found {
+		t.Fatalf("UpdateDeviceMetadata = %v, %v; want found", found, err)
+	}
+	second := state.DeviceMetadata{Os: "linux", Hostname: "two.local", ClientKind: "sdk"}
+	if found, err := store.UpdateDeviceMetadata(ctx, device.ID, second); err != nil || !found {
+		t.Fatalf("UpdateDeviceMetadata = %v, %v; want found", found, err)
+	}
+	read, err := store.DeviceByID(ctx, device.ID)
+	if err != nil {
+		t.Fatalf("DeviceByID: %v", err)
+	}
+	if read.Metadata != second {
+		t.Errorf("metadata = %+v, want the replacement set", read.Metadata)
+	}
+	if _, err := store.UpdateDeviceMetadata(ctx, "dev_missing", first); err != nil {
+		t.Fatalf("update unknown: %v", err)
 	}
 }

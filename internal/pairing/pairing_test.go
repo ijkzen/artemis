@@ -69,7 +69,7 @@ func TestIssueAndClaimRoundTrip(t *testing.T) {
 		t.Errorf("code TTL = %d ms, want five minutes", got)
 	}
 
-	claimed, err := service.Claim(ctx, issued.Code, "Phone")
+	claimed, err := service.Claim(ctx, issued.Code, "Phone", state.DeviceMetadata{})
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestIssueAndClaimRoundTrip(t *testing.T) {
 	}
 
 	// The code is spent: the second claim never enrolls.
-	if _, err := service.Claim(ctx, issued.Code, "Again"); !errors.Is(err, pairing.ErrCodeUsed) {
+	if _, err := service.Claim(ctx, issued.Code, "Again", state.DeviceMetadata{}); !errors.Is(err, pairing.ErrCodeUsed) {
 		t.Errorf("reused claim error = %v, want ErrCodeUsed", err)
 	}
 	if id, err := service.VerifyToken(ctx, issued.Code); err != nil || id != "" {
@@ -120,14 +120,14 @@ func TestClaimRejectsExpiredAndUnknown(t *testing.T) {
 		{"malformed padding", issued.Code + "=", pairing.ErrCodeInvalid},
 	}
 	for _, tc := range cases {
-		if _, err := service.Claim(ctx, tc.code, "Device"); !errors.Is(err, tc.want) {
+		if _, err := service.Claim(ctx, tc.code, "Device", state.DeviceMetadata{}); !errors.Is(err, tc.want) {
 			t.Errorf("%s: error = %v, want %v", tc.name, err, tc.want)
 		}
 	}
 
 	// After the five minutes the minted code is dead, not unknown.
 	clk.Set(clk.t.Add(5*time.Minute + time.Millisecond))
-	if _, err := service.Claim(ctx, issued.Code, "Late"); !errors.Is(err, pairing.ErrCodeExpired) {
+	if _, err := service.Claim(ctx, issued.Code, "Late", state.DeviceMetadata{}); !errors.Is(err, pairing.ErrCodeExpired) {
 		t.Errorf("expired claim error = %v, want ErrCodeExpired", err)
 	}
 }
@@ -144,7 +144,7 @@ func TestClaimHonoursFiveMinutes(t *testing.T) {
 	}
 	// One millisecond before expiry the code still works.
 	clk.Set(clk.t.Add(5*time.Minute - time.Millisecond))
-	if _, err := service.Claim(ctx, issued.Code, "InTime"); err != nil {
+	if _, err := service.Claim(ctx, issued.Code, "InTime", state.DeviceMetadata{}); err != nil {
 		t.Fatalf("claim just before expiry: %v", err)
 	}
 }
@@ -190,7 +190,7 @@ func TestDeviceLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
-	if _, err := service.Claim(ctx, issued.Code, "First"); err != nil {
+	if _, err := service.Claim(ctx, issued.Code, "First", state.DeviceMetadata{}); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
 	// The device cap is reached: minting stops, and the outstanding-code
@@ -211,7 +211,7 @@ func TestDeviceNameNormalization(t *testing.T) {
 		t.Fatalf("Issue: %v", err)
 	}
 	// An empty name defaults to Device.
-	claimed, err := service.Claim(ctx, issued.Code, "  ")
+	claimed, err := service.Claim(ctx, issued.Code, "  ", state.DeviceMetadata{})
 	if err != nil {
 		t.Fatalf("Claim with empty name: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestDeviceNameNormalization(t *testing.T) {
 		t.Fatalf("Issue: %v", err)
 	}
 	long := strings.Repeat("名", 9)
-	if _, err := service.Claim(ctx, second.Code, long); !errors.Is(err, pairing.ErrNameTooLong) {
+	if _, err := service.Claim(ctx, second.Code, long, state.DeviceMetadata{}); !errors.Is(err, pairing.ErrNameTooLong) {
 		t.Errorf("long name error = %v, want ErrNameTooLong", err)
 	}
 }
@@ -240,7 +240,7 @@ func TestVerifyTokenAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
-	claimed, err := service.Claim(ctx, issued.Code, "Phone")
+	claimed, err := service.Claim(ctx, issued.Code, "Phone", state.DeviceMetadata{})
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestDevicesListIncludesRevoked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
-	claimed, err := service.Claim(ctx, issued.Code, "Phone")
+	claimed, err := service.Claim(ctx, issued.Code, "Phone", state.DeviceMetadata{})
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
@@ -308,5 +308,120 @@ func TestDevicesListIncludesRevoked(t *testing.T) {
 	}
 	if len(devices) != 1 || devices[0].ID != claimed.Device.ID || devices[0].RevokedMs == 0 {
 		t.Errorf("Devices = %+v, want the revoked device", devices)
+	}
+}
+
+// TestClaimTrimsAndCapsTheReportedMetadata proves metadata is a display
+// fact: padding goes, overlong fields are capped, an unknown client kind
+// stores plain, and nothing fails the enrollment.
+func TestClaimTrimsAndCapsTheReportedMetadata(t *testing.T) {
+	t.Parallel()
+
+	service, _ := newTestService(t, nil)
+	ctx := context.Background()
+	issued, err := service.Issue(ctx, "")
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	reported := state.DeviceMetadata{
+		Os:         "  darwin  ",
+		OsVersion:  strings.Repeat("15", 32),
+		Arch:       "arm64",
+		Hostname:   strings.Repeat("h", 300),
+		AppVersion: "0.0.0-dev",
+		ClientKind: "mainframe",
+	}
+	claimed, err := service.Claim(ctx, issued.Code, "Phone", reported)
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	metadata := claimed.Device.Metadata
+	if metadata.Os != "darwin" {
+		t.Errorf("os = %q, want trimmed", metadata.Os)
+	}
+	if got, want := metadata.OsVersion, strings.Repeat("15", 16); got != want {
+		t.Errorf("os version capped to %d runes, want %d", len([]rune(got)), len([]rune(want)))
+	}
+	if got, want := metadata.Hostname, strings.Repeat("h", 255); got != want {
+		t.Errorf("hostname capped to %d runes, want %d", len([]rune(got)), len([]rune(want)))
+	}
+	if metadata.ClientKind != "" {
+		t.Errorf("client kind = %q, want plain for an unknown kind", metadata.ClientKind)
+	}
+}
+
+// TestRenameDeviceNormalizesTheName proves the rename applies the same name
+// discipline as the claim: trimmed, defaulted, and rune-capped.
+func TestRenameDeviceNormalizesTheName(t *testing.T) {
+	t.Parallel()
+
+	service, _ := newTestService(t, nil)
+	ctx := context.Background()
+	issued, err := service.Issue(ctx, "")
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	claimed, err := service.Claim(ctx, issued.Code, "Phone", state.DeviceMetadata{})
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+
+	if found, err := service.RenameDevice(ctx, claimed.Device.ID, "  Studio Mac  "); err != nil || !found {
+		t.Fatalf("RenameDevice = %v, %v; want found", found, err)
+	}
+	device, err := service.Device(ctx, claimed.Device.ID)
+	if err != nil {
+		t.Fatalf("Device: %v", err)
+	}
+	if device.Name != "Studio Mac" {
+		t.Errorf("name = %q, want trimmed", device.Name)
+	}
+
+	if found, err := service.RenameDevice(ctx, claimed.Device.ID, "   "); err != nil || !found {
+		t.Fatalf("empty rename = %v, %v; want found with the default", found, err)
+	}
+	device, err = service.Device(ctx, claimed.Device.ID)
+	if err != nil {
+		t.Fatalf("Device: %v", err)
+	}
+	if device.Name != pairing.DefaultDeviceName {
+		t.Errorf("name = %q, want the default", device.Name)
+	}
+
+	if _, err := service.RenameDevice(ctx, claimed.Device.ID, strings.Repeat("x", 65)); !errors.Is(err, pairing.ErrNameTooLong) {
+		t.Errorf("overlong rename err = %v, want ErrNameTooLong", err)
+	}
+}
+
+// TestUpdateDeviceInfoReplacesTheMetadata proves the self-report replaces
+// the stored set wholesale and an unknown device reports not-found.
+func TestUpdateDeviceInfoReplacesTheMetadata(t *testing.T) {
+	t.Parallel()
+
+	service, _ := newTestService(t, nil)
+	ctx := context.Background()
+	issued, err := service.Issue(ctx, "")
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	claimed, err := service.Claim(ctx, issued.Code, "Phone", state.DeviceMetadata{Os: "darwin", ClientKind: "desktop"})
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+
+	fresh := state.DeviceMetadata{Os: "linux", Hostname: "two.local", ClientKind: "sdk"}
+	if found, err := service.UpdateDeviceInfo(ctx, claimed.Device.ID, fresh); err != nil || !found {
+		t.Fatalf("UpdateDeviceInfo = %v, %v; want found", found, err)
+	}
+	device, err := service.Device(ctx, claimed.Device.ID)
+	if err != nil {
+		t.Fatalf("Device: %v", err)
+	}
+	if device.Metadata != fresh {
+		t.Errorf("metadata = %+v, want the replacement", device.Metadata)
+	}
+
+	if _, err := service.UpdateDeviceInfo(ctx, "dev_missing", fresh); err != nil {
+		t.Fatalf("update unknown: %v", err)
 	}
 }

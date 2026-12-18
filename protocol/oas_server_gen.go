@@ -136,12 +136,15 @@ type Handler interface {
 	// ready-made `artemis://pair` QR and deep-link payload. The code expires five minutes after minting
 	// and is claimed at `POST /api/v1/pair/claim` exactly once.
 	//
-	// Minting requires a paired device or local access. Errors: `409 device_limit` when the device cap is
-	// reached, `429 pairing_code_limit` when the caller already holds too many outstanding codes,
-	// `503 pairing_unavailable` when pairing is not available in this build.
+	// Minting requires a paired device or local access. The optional body chooses the pairing flavor:
+	// `direct` forces the direct `artemis://pair` payload even on a relay-configured server, `relay` mints
+	// a relay pairing and requires the server to have a relay stanza (`409 relay_not_configured`
+	// otherwise). Without a body the server's configured `pair_link` decides. Errors: `409 device_limit`
+	// when the device cap is reached, `429 pairing_code_limit` when the caller already holds too many
+	// outstanding codes, `503 pairing_unavailable` when pairing is not available in this build.
 	//
 	// POST /api/v1/pair
-	CreatePairing(ctx context.Context) (*PairingGrant, error)
+	CreatePairing(ctx context.Context, req OptCreatePairingRequest) (*PairingGrant, error)
 	// CreatePrompt implements createPrompt operation.
 	//
 	// Admits a user prompt as a durable inbox item. `delivery: steer` is consumed at the next step
@@ -907,6 +910,18 @@ type Handler interface {
 	//
 	// PATCH /api/v1/automations/{id}
 	UpdateAutomation(ctx context.Context, req *UpdateAutomationRequest, params UpdateAutomationParams) (*Automation, error)
+	// UpdateDevice implements updateDevice operation.
+	//
+	// Renames one device, or refreshes device metadata. Any paired device may rename any device, matching
+	// the revoke trust model; the local token may rename any device. Device metadata is accepted only for
+	// the calling device itself and refused for any other with `403 device_metadata_forbidden`, because a
+	// device reports its own facts. Absent fields keep their values; a device field replaces the whole
+	// stored metadata. Errors: `400 device_name_invalid` when the name is empty or over the length cap,
+	// `403 device_metadata_forbidden`, `404 device_not_found`, `503 pairing_unavailable` when pairing is
+	// not available in this build.
+	//
+	// PATCH /api/v1/devices/{id}
+	UpdateDevice(ctx context.Context, req *UpdateDeviceRequest, params UpdateDeviceParams) (*Device, error)
 	// UpdateSavedRule implements updateSavedRule operation.
 	//
 	// Replaces the rule's resource. The workspace, action, and allow effect are immutable. Errors:

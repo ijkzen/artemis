@@ -159,7 +159,7 @@ func (d *Desktop) confirmPair() {
 	d.onMain(func() {})
 
 	go func() {
-		claim, err := clientkit.ClaimPair(payload)
+		claim, err := clientkit.ClaimPair(payload, clientkit.LocalDeviceInfo(clientkit.KindDesktop))
 		if err != nil {
 			d.mu.Lock()
 			if confirm := d.pairConfirm; confirm != nil && confirm.payload != nil && *confirm.payload == payload {

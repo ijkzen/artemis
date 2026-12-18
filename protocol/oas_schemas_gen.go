@@ -1314,7 +1314,8 @@ type ClaimPairingRequest struct {
 	// The pairing code to redeem.
 	Code string `json:"code"`
 	// Optional device name shown in the device list. Defaults to `Device`.
-	Name            OptString `json:"name"`
+	Name            OptString         `json:"name"`
+	Device          OptDeviceMetadata `json:"device"`
 	AdditionalProps ClaimPairingRequestAdditional
 }
 
@@ -1326,6 +1327,11 @@ func (s *ClaimPairingRequest) GetCode() string {
 // GetName returns the value of Name.
 func (s *ClaimPairingRequest) GetName() OptString {
 	return s.Name
+}
+
+// GetDevice returns the value of Device.
+func (s *ClaimPairingRequest) GetDevice() OptDeviceMetadata {
+	return s.Device
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -1341,6 +1347,11 @@ func (s *ClaimPairingRequest) SetCode(val string) {
 // SetName sets the value of Name.
 func (s *ClaimPairingRequest) SetName(val OptString) {
 	s.Name = val
+}
+
+// SetDevice sets the value of Device.
+func (s *ClaimPairingRequest) SetDevice(val OptDeviceMetadata) {
+	s.Device = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -2503,6 +2514,90 @@ func (s *CreatePTYRequest) SetRows(val OptInt32) {
 	s.Rows = val
 }
 
+// Ref: #/components/schemas/CreatePairingRequest
+type CreatePairingRequest struct {
+	// The pairing flavor to mint. `direct` forces the direct `artemis://pair` payload even on a
+	// relay-configured server; `relay` mints a relay pairing and requires the server to have a relay
+	// stanza. Absent keeps the server's configured `pair_link`.
+	Link            OptCreatePairingRequestLink `json:"link"`
+	AdditionalProps CreatePairingRequestAdditional
+}
+
+// GetLink returns the value of Link.
+func (s *CreatePairingRequest) GetLink() OptCreatePairingRequestLink {
+	return s.Link
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CreatePairingRequest) GetAdditionalProps() CreatePairingRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetLink sets the value of Link.
+func (s *CreatePairingRequest) SetLink(val OptCreatePairingRequestLink) {
+	s.Link = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CreatePairingRequest) SetAdditionalProps(val CreatePairingRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type CreatePairingRequestAdditional map[string]jx.Raw
+
+func (s *CreatePairingRequestAdditional) init() CreatePairingRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The pairing flavor to mint. `direct` forces the direct `artemis://pair` payload even on a
+// relay-configured server; `relay` mints a relay pairing and requires the server to have a relay
+// stanza. Absent keeps the server's configured `pair_link`.
+type CreatePairingRequestLink string
+
+const (
+	CreatePairingRequestLinkDirect CreatePairingRequestLink = "direct"
+	CreatePairingRequestLinkRelay  CreatePairingRequestLink = "relay"
+)
+
+// AllValues returns all CreatePairingRequestLink values.
+func (CreatePairingRequestLink) AllValues() []CreatePairingRequestLink {
+	return []CreatePairingRequestLink{
+		CreatePairingRequestLinkDirect,
+		CreatePairingRequestLinkRelay,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CreatePairingRequestLink) MarshalText() ([]byte, error) {
+	switch s {
+	case CreatePairingRequestLinkDirect:
+		return []byte(s), nil
+	case CreatePairingRequestLinkRelay:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CreatePairingRequestLink) UnmarshalText(data []byte) error {
+	switch CreatePairingRequestLink(data) {
+	case CreatePairingRequestLinkDirect:
+		*s = CreatePairingRequestLinkDirect
+		return nil
+	case CreatePairingRequestLinkRelay:
+		*s = CreatePairingRequestLinkRelay
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/CreateSessionRequest
 type CreateSessionRequest struct {
 	WorkspaceID ID `json:"workspaceID"`
@@ -2752,7 +2847,8 @@ type Device struct {
 	// Unix milliseconds of the pairing.
 	CreatedAt int64 `json:"createdAt"`
 	// Unix milliseconds of the revocation, when the device is revoked.
-	RevokedAt       OptInt64 `json:"revokedAt"`
+	RevokedAt       OptInt64          `json:"revokedAt"`
+	Metadata        OptDeviceMetadata `json:"metadata"`
 	AdditionalProps DeviceAdditional
 }
 
@@ -2774,6 +2870,11 @@ func (s *Device) GetCreatedAt() int64 {
 // GetRevokedAt returns the value of RevokedAt.
 func (s *Device) GetRevokedAt() OptInt64 {
 	return s.RevokedAt
+}
+
+// GetMetadata returns the value of Metadata.
+func (s *Device) GetMetadata() OptDeviceMetadata {
+	return s.Metadata
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -2799,6 +2900,11 @@ func (s *Device) SetCreatedAt(val int64) {
 // SetRevokedAt sets the value of RevokedAt.
 func (s *Device) SetRevokedAt(val OptInt64) {
 	s.RevokedAt = val
+}
+
+// SetMetadata sets the value of Metadata.
+func (s *Device) SetMetadata(val OptDeviceMetadata) {
+	s.Metadata = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -2852,6 +2958,155 @@ func (s *DeviceListAdditional) init() DeviceListAdditional {
 		*s = m
 	}
 	return m
+}
+
+// The device facts a client reports when it pairs and refreshes on every reconnect. The server stores
+// them trimmed and length-capped; they are display facts, never authority.
+// Ref: #/components/schemas/DeviceMetadata
+type DeviceMetadata struct {
+	// The operating system family, for example `darwin`.
+	Os OptString `json:"os"`
+	// The OS version, when the platform reports one.
+	OsVersion OptString `json:"osVersion"`
+	// The CPU architecture, for example `arm64`.
+	Arch OptString `json:"arch"`
+	// The device hostname.
+	Hostname OptString `json:"hostname"`
+	// The client build version.
+	AppVersion OptString `json:"appVersion"`
+	// Which kind of client reported the metadata.
+	ClientKind      OptDeviceMetadataClientKind `json:"clientKind"`
+	AdditionalProps DeviceMetadataAdditional
+}
+
+// GetOs returns the value of Os.
+func (s *DeviceMetadata) GetOs() OptString {
+	return s.Os
+}
+
+// GetOsVersion returns the value of OsVersion.
+func (s *DeviceMetadata) GetOsVersion() OptString {
+	return s.OsVersion
+}
+
+// GetArch returns the value of Arch.
+func (s *DeviceMetadata) GetArch() OptString {
+	return s.Arch
+}
+
+// GetHostname returns the value of Hostname.
+func (s *DeviceMetadata) GetHostname() OptString {
+	return s.Hostname
+}
+
+// GetAppVersion returns the value of AppVersion.
+func (s *DeviceMetadata) GetAppVersion() OptString {
+	return s.AppVersion
+}
+
+// GetClientKind returns the value of ClientKind.
+func (s *DeviceMetadata) GetClientKind() OptDeviceMetadataClientKind {
+	return s.ClientKind
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *DeviceMetadata) GetAdditionalProps() DeviceMetadataAdditional {
+	return s.AdditionalProps
+}
+
+// SetOs sets the value of Os.
+func (s *DeviceMetadata) SetOs(val OptString) {
+	s.Os = val
+}
+
+// SetOsVersion sets the value of OsVersion.
+func (s *DeviceMetadata) SetOsVersion(val OptString) {
+	s.OsVersion = val
+}
+
+// SetArch sets the value of Arch.
+func (s *DeviceMetadata) SetArch(val OptString) {
+	s.Arch = val
+}
+
+// SetHostname sets the value of Hostname.
+func (s *DeviceMetadata) SetHostname(val OptString) {
+	s.Hostname = val
+}
+
+// SetAppVersion sets the value of AppVersion.
+func (s *DeviceMetadata) SetAppVersion(val OptString) {
+	s.AppVersion = val
+}
+
+// SetClientKind sets the value of ClientKind.
+func (s *DeviceMetadata) SetClientKind(val OptDeviceMetadataClientKind) {
+	s.ClientKind = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *DeviceMetadata) SetAdditionalProps(val DeviceMetadataAdditional) {
+	s.AdditionalProps = val
+}
+
+type DeviceMetadataAdditional map[string]jx.Raw
+
+func (s *DeviceMetadataAdditional) init() DeviceMetadataAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Which kind of client reported the metadata.
+type DeviceMetadataClientKind string
+
+const (
+	DeviceMetadataClientKindDesktop DeviceMetadataClientKind = "desktop"
+	DeviceMetadataClientKindMobile  DeviceMetadataClientKind = "mobile"
+	DeviceMetadataClientKindSdk     DeviceMetadataClientKind = "sdk"
+)
+
+// AllValues returns all DeviceMetadataClientKind values.
+func (DeviceMetadataClientKind) AllValues() []DeviceMetadataClientKind {
+	return []DeviceMetadataClientKind{
+		DeviceMetadataClientKindDesktop,
+		DeviceMetadataClientKindMobile,
+		DeviceMetadataClientKindSdk,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s DeviceMetadataClientKind) MarshalText() ([]byte, error) {
+	switch s {
+	case DeviceMetadataClientKindDesktop:
+		return []byte(s), nil
+	case DeviceMetadataClientKindMobile:
+		return []byte(s), nil
+	case DeviceMetadataClientKindSdk:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *DeviceMetadataClientKind) UnmarshalText(data []byte) error {
+	switch DeviceMetadataClientKind(data) {
+	case DeviceMetadataClientKindDesktop:
+		*s = DeviceMetadataClientKindDesktop
+		return nil
+	case DeviceMetadataClientKindMobile:
+		*s = DeviceMetadataClientKindMobile
+		return nil
+	case DeviceMetadataClientKindSdk:
+		*s = DeviceMetadataClientKindSdk
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // DisconnectMCPServerNoContent is response for DisconnectMCPServer operation.
@@ -8033,6 +8288,190 @@ func (o OptConfigPatchUpdateChannel) Get() (v ConfigPatchUpdateChannel, ok bool)
 
 // Or returns value if set, or given parameter if does not.
 func (o OptConfigPatchUpdateChannel) Or(d ConfigPatchUpdateChannel) ConfigPatchUpdateChannel {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptCreatePairingRequest returns new OptCreatePairingRequest with value set to v.
+func NewOptCreatePairingRequest(v CreatePairingRequest) OptCreatePairingRequest {
+	return OptCreatePairingRequest{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCreatePairingRequest is optional CreatePairingRequest.
+type OptCreatePairingRequest struct {
+	Value CreatePairingRequest
+	Set   bool
+}
+
+// IsSet returns true if OptCreatePairingRequest was set.
+func (o OptCreatePairingRequest) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCreatePairingRequest) Reset() {
+	var v CreatePairingRequest
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCreatePairingRequest) SetTo(v CreatePairingRequest) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCreatePairingRequest) Get() (v CreatePairingRequest, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCreatePairingRequest) Or(d CreatePairingRequest) CreatePairingRequest {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptCreatePairingRequestLink returns new OptCreatePairingRequestLink with value set to v.
+func NewOptCreatePairingRequestLink(v CreatePairingRequestLink) OptCreatePairingRequestLink {
+	return OptCreatePairingRequestLink{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCreatePairingRequestLink is optional CreatePairingRequestLink.
+type OptCreatePairingRequestLink struct {
+	Value CreatePairingRequestLink
+	Set   bool
+}
+
+// IsSet returns true if OptCreatePairingRequestLink was set.
+func (o OptCreatePairingRequestLink) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCreatePairingRequestLink) Reset() {
+	var v CreatePairingRequestLink
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCreatePairingRequestLink) SetTo(v CreatePairingRequestLink) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCreatePairingRequestLink) Get() (v CreatePairingRequestLink, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCreatePairingRequestLink) Or(d CreatePairingRequestLink) CreatePairingRequestLink {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptDeviceMetadata returns new OptDeviceMetadata with value set to v.
+func NewOptDeviceMetadata(v DeviceMetadata) OptDeviceMetadata {
+	return OptDeviceMetadata{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptDeviceMetadata is optional DeviceMetadata.
+type OptDeviceMetadata struct {
+	Value DeviceMetadata
+	Set   bool
+}
+
+// IsSet returns true if OptDeviceMetadata was set.
+func (o OptDeviceMetadata) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptDeviceMetadata) Reset() {
+	var v DeviceMetadata
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptDeviceMetadata) SetTo(v DeviceMetadata) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptDeviceMetadata) Get() (v DeviceMetadata, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptDeviceMetadata) Or(d DeviceMetadata) DeviceMetadata {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptDeviceMetadataClientKind returns new OptDeviceMetadataClientKind with value set to v.
+func NewOptDeviceMetadataClientKind(v DeviceMetadataClientKind) OptDeviceMetadataClientKind {
+	return OptDeviceMetadataClientKind{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptDeviceMetadataClientKind is optional DeviceMetadataClientKind.
+type OptDeviceMetadataClientKind struct {
+	Value DeviceMetadataClientKind
+	Set   bool
+}
+
+// IsSet returns true if OptDeviceMetadataClientKind was set.
+func (o OptDeviceMetadataClientKind) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptDeviceMetadataClientKind) Reset() {
+	var v DeviceMetadataClientKind
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptDeviceMetadataClientKind) SetTo(v DeviceMetadataClientKind) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptDeviceMetadataClientKind) Get() (v DeviceMetadataClientKind, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptDeviceMetadataClientKind) Or(d DeviceMetadataClientKind) DeviceMetadataClientKind {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -14784,6 +15223,56 @@ func (s *UpdateAutomationRequest) SetAdditionalProps(val UpdateAutomationRequest
 type UpdateAutomationRequestAdditional map[string]jx.Raw
 
 func (s *UpdateAutomationRequestAdditional) init() UpdateAutomationRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/UpdateDeviceRequest
+type UpdateDeviceRequest struct {
+	// The new device name. Any paired device may rename any device, matching the revoke trust model; the
+	// local token may rename any device.
+	Name            OptString         `json:"name"`
+	Device          OptDeviceMetadata `json:"device"`
+	AdditionalProps UpdateDeviceRequestAdditional
+}
+
+// GetName returns the value of Name.
+func (s *UpdateDeviceRequest) GetName() OptString {
+	return s.Name
+}
+
+// GetDevice returns the value of Device.
+func (s *UpdateDeviceRequest) GetDevice() OptDeviceMetadata {
+	return s.Device
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *UpdateDeviceRequest) GetAdditionalProps() UpdateDeviceRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetName sets the value of Name.
+func (s *UpdateDeviceRequest) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetDevice sets the value of Device.
+func (s *UpdateDeviceRequest) SetDevice(val OptDeviceMetadata) {
+	s.Device = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *UpdateDeviceRequest) SetAdditionalProps(val UpdateDeviceRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type UpdateDeviceRequestAdditional map[string]jx.Raw
+
+func (s *UpdateDeviceRequestAdditional) init() UpdateDeviceRequestAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}

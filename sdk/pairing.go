@@ -64,6 +64,9 @@ type PairOptions struct {
 	// Name is the device name the server lists. Empty names the device
 	// server-side.
 	Name string
+	// Device is the device metadata the claim reports: the server keeps it
+	// for its device list. Nil reports nothing.
+	Device *protocol.DeviceMetadata
 	// UserAgent is sent with the claim request when non-empty.
 	UserAgent string
 	// Transport, when set, carries the claim request: a relay pairing rides
@@ -132,6 +135,9 @@ func Pair(ctx context.Context, endpoint string, pin [32]byte, code string, opts 
 	body := protocol.ClaimPairingRequest{Code: code}
 	if opts.Name != "" {
 		body.Name = protocol.NewOptString(opts.Name)
+	}
+	if opts.Device != nil {
+		body.Device = protocol.NewOptDeviceMetadata(*opts.Device)
 	}
 	encoder := new(jx.Encoder)
 	body.Encode(encoder)

@@ -35,7 +35,13 @@ var (
 	rn44AllowedHeaders = map[string]string{
 		"PUT": "Content-Type",
 	}
+	rn110AllowedHeaders = map[string]string{
+		"PATCH": "Content-Type",
+	}
 	rn113AllowedHeaders = map[string]string{
+		"POST": "Content-Type",
+	}
+	rn27AllowedHeaders = map[string]string{
 		"POST": "Content-Type",
 	}
 	rn12AllowedHeaders = map[string]string{
@@ -722,12 +728,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 								s.handleRevokeDeviceRequest([1]string{
 									args[0],
 								}, elemIsEscaped, w, r)
+							case "PATCH":
+								s.handleUpdateDeviceRequest([1]string{
+									args[0],
+								}, elemIsEscaped, w, r)
 							default:
 								s.notAllowed(w, r, notAllowedParams{
-									allowedMethods: "DELETE",
-									allowedHeaders: nil,
+									allowedMethods: "DELETE,PATCH",
+									allowedHeaders: rn110AllowedHeaders,
 									acceptPost:     "",
-									acceptPatch:    "",
+									acceptPatch:    "application/json",
 								})
 							}
 
@@ -878,8 +888,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 							default:
 								s.notAllowed(w, r, notAllowedParams{
 									allowedMethods: "POST",
-									allowedHeaders: nil,
-									acceptPost:     "",
+									allowedHeaders: rn27AllowedHeaders,
+									acceptPost:     "application/json",
 									acceptPatch:    "",
 								})
 							}
@@ -3493,6 +3503,15 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 								r.name = RevokeDeviceOperation
 								r.summary = "Revoke a device"
 								r.operationID = "revokeDevice"
+								r.operationGroup = ""
+								r.pathPattern = "/api/v1/devices/{id}"
+								r.args = args
+								r.count = 1
+								return r, true
+							case "PATCH":
+								r.name = UpdateDeviceOperation
+								r.summary = "Rename a device or refresh its metadata"
+								r.operationID = "updateDevice"
 								r.operationGroup = ""
 								r.pathPattern = "/api/v1/devices/{id}"
 								r.args = args
