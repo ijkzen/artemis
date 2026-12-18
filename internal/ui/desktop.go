@@ -373,6 +373,25 @@ type Desktop struct {
 	addServer       addServerForm
 	addServerDone   bool
 	addServerErr    string
+	// The Servers page's dialogs and drafts, all UI-thread owned: the add
+	// modal, the paste-link draft, the invite dialog, the rename target,
+	// and the two removal confirmations. Workers record their outcomes
+	// under mu; the modals render at the settings page's root.
+	addServerOpen    bool
+	pastePairOpen    bool
+	pastePairLink    string
+	pastePairErr     string
+	inviteOpen       bool
+	renameOpen       bool
+	renameErr        string
+	renameValue      string
+	renameServerID   string
+	renameDeviceID   string
+	removeServerOpen bool
+	removeServerID   string
+	removeDeviceOpen bool
+	removeDeviceID   string
+	removeDeviceName string
 
 	// prefs are the desktop's own presentation preferences: the appearance
 	// and whether attention intents post notifications. They are read once
@@ -391,11 +410,13 @@ type Desktop struct {
 	// The Settings pages' fetched data and in-flight marks, under mu; the
 	// pages' forms are owned by the UI thread.
 	//
-	// servers: the paired devices and the minted pairing link, per server.
+	// servers: the paired devices and the minted pairing link with its
+	// code, per server.
 	serverDevices map[string][]deviceRow
 	devicesTried  map[string]bool
 	devicesErr    string
 	pairLinks     map[string]string
+	pairCodes     map[string]string
 	pairBusy      bool
 	pairErr       string
 
@@ -841,7 +862,7 @@ func (d *Desktop) attachManagedLocked() (*clientcore.ServerCore, error) {
 	if d.serverNames == nil {
 		d.serverNames = map[string]string{}
 	}
-	d.serverNames[fingerprint] = "Local server"
+	d.serverNames[fingerprint] = msgNow("settings.servers.managed", nil)
 	// The managed server is where the user was, until anything else is:
 	// the saved navigation restores over it when it names another server.
 	nothingActive := d.activeServerID == ""
@@ -973,7 +994,7 @@ func (d *Desktop) attachEntry(entry clientcore.ServerEntry) (*clientcore.ServerC
 		// well-formed.
 		cfg.Endpoint = base
 	}
-	server, err := d.core.Attach(entry.ID, cfg)
+	server, err := d.core.AttachDevice(entry.ID, cfg, deviceIdentityFor(entry, clientkit.KindDesktop))
 	if err != nil {
 		return nil, err
 	}
@@ -982,6 +1003,20 @@ func (d *Desktop) attachEntry(entry clientcore.ServerEntry) (*clientcore.ServerC
 		return nil, err
 	}
 	return server, nil
+}
+
+// deviceIdentityFor pairs a registry entry with the device the pairing
+// enrolled: the client reports its own facts on every live connection. An
+// entry that carries no device ID — a manual add, the managed child —
+// reports nothing.
+func deviceIdentityFor(entry clientcore.ServerEntry, kind string) clientcore.DeviceIdentity {
+	if entry.DeviceID == "" {
+		return clientcore.DeviceIdentity{}
+	}
+	return clientcore.DeviceIdentity{
+		ID:   string(entry.DeviceID),
+		Info: func() clientkit.DeviceInfo { return clientkit.LocalDeviceInfo(kind) },
+	}
 }
 
 // AddServerSpec is one server the user adds: a named direct link to an
@@ -999,6 +1034,10 @@ type AddServerSpec struct {
 	Pin string
 	// Token is the device token the server issued the client.
 	Token string
+	// DeviceID is the device the pairing enrolled on the server, whose
+	// facts the client reports on every live connection. Empty pairs no
+	// device.
+	DeviceID string
 }
 
 // AddServer adds a server to the registry and attaches to it. The entry's
@@ -1020,6 +1059,7 @@ func (d *Desktop) AddServer(spec AddServerSpec) (string, error) {
 		Name:     spec.Name,
 		Endpoint: spec.Endpoint,
 		Pin:      fingerprint,
+		DeviceID: clientcore.ParseDeviceID(spec.DeviceID),
 		Link:     clientcore.LinkDirect,
 	}); err != nil {
 		return "", err
@@ -1032,7 +1072,7 @@ func (d *Desktop) AddServer(spec AddServerSpec) (string, error) {
 	}
 	if _, err := d.attachEntry(clientcore.ServerEntry{
 		ID: fingerprint, Name: spec.Name, Endpoint: spec.Endpoint,
-		Pin: fingerprint, Link: clientcore.LinkDirect,
+		Pin: fingerprint, DeviceID: clientcore.ParseDeviceID(spec.DeviceID), Link: clientcore.LinkDirect,
 	}); err != nil {
 		return "", err
 	}
@@ -1040,21 +1080,61 @@ func (d *Desktop) AddServer(spec AddServerSpec) (string, error) {
 	return fingerprint, nil
 }
 
-// RemoveServer removes one registry entry: the attach drops, the entry and
-// its device token go with it, and the shell moves off the server when it
-// was the one showing. The blocking work — the connection stop, the
-// registry file write, the platform secret store — runs off the main
-// thread; a UI callback never waits on it.
+// RenameServer renames one registry entry: the stable ID stays, the display
+// name changes everywhere the shell shows it. The device's own name on the
+// server is the device list's business, not the entry's.
+func (d *Desktop) RenameServer(serverID, name string) error {
+	entry, ok := d.registry.Get(serverID)
+	if !ok {
+		return fmt.Errorf("ui: unknown server %s", shortID(serverID))
+	}
+	entry.Name = name
+	if err := d.registry.Put(entry); err != nil {
+		return err
+	}
+	d.setServerName(serverID, name)
+	return nil
+}
+
+// RemoveServer removes one registry entry: the device leaves the server
+// while its token still works, then the attach drops, the entry goes, and
+// its device token and relay ticket go with it. The shell moves off the
+// server when it was the one showing. The blocking work — the revoke, the
+// connection stop, the registry file write, the platform secret store —
+// runs off the main thread; a UI callback never waits on it. The revoke is
+// best effort: an unreachable server keeps its enrollment, and the local
+// entry still goes.
 func (d *Desktop) RemoveServer(serverID string) {
 	go func() {
+		revokeErr := d.revokeOwnDevice(serverID)
 		d.core.Detach(serverID)
 		removeErr := d.registry.Remove(serverID)
 		secretErr := d.secrets().Delete(serverID)
-		if removeErr != nil || secretErr != nil {
-			log.Printf("ui: remove the server %s: %v / %v", shortID(serverID), removeErr, secretErr)
+		ticketErr := clientcore.DeleteRelayTicket(d.secrets(), serverID)
+		if revokeErr != nil || removeErr != nil || secretErr != nil || ticketErr != nil {
+			log.Printf("ui: remove the server %s: %v / %v / %v / %v",
+				shortID(serverID), revokeErr, removeErr, secretErr, ticketErr)
 		}
 		d.onMain(func() { d.finishRemoveServer(serverID) })
 	}()
+}
+
+// revokeOwnDevice revokes the device this client paired with on one server,
+// before the attach drops. A server that was never paired, or one that is
+// unreachable, is left as it is.
+func (d *Desktop) revokeOwnDevice(serverID string) error {
+	entry, ok := d.registry.Get(serverID)
+	if !ok || entry.DeviceID == "" {
+		return nil
+	}
+	server, err := d.core.Server(serverID)
+	if err != nil {
+		return nil // not attached: nothing to revoke through
+	}
+	if server.State() != clientkit.StateLive && server.State() != clientkit.StateDegraded {
+		return nil // unreachable: the local entry still goes
+	}
+	return server.Connection().RevokeDevice(context.Background(), string(entry.DeviceID))
 }
 
 // finishRemoveServer is the removal's UI half. It runs on the main thread,

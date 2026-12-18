@@ -140,6 +140,39 @@ type Mobile struct {
 	workspaceBrowseBusy  bool
 	workspaceBrowseError string
 
+	// The Servers settings' dialogs and drafts, mirroring the desktop's
+	// shape: the add form, the paste-link draft, the invite, the rename
+	// target, and the two removal confirmations. The fetched data is under
+	// mu; the dialogs' fields are view-thread owned.
+	addServer        mobileAddServerForm
+	addServerDone    bool
+	addServerErr     string
+	addOpen          bool
+	pasteOpen        bool
+	pasteLink        string
+	pasteErr         string
+	inviteOpen       bool
+	renameOpen       bool
+	renameErr        string
+	renameValue      string
+	renameServerID   string
+	renameDeviceID   string
+	removeServerOpen bool
+	removeServerID   string
+	removeDeviceOpen bool
+	removeDeviceID   string
+	removeDeviceName string
+
+	// The active server's paired devices and the minted pairing, per
+	// server, under mu; the invites refetch the devices on the outcome.
+	serverDevices map[string][]serverDeviceRow
+	devicesTried  map[string]bool
+	devicesErr    string
+	pairLinks     map[string]string
+	pairCodes     map[string]string
+	pairBusy      bool
+	pairErr       string
+
 	// The approval card's state, view-thread only: the shown ask's ID, the
 	// selected row, the previews' open flags, the deny-note draft, and the
 	// reply error the card shows until the next attempt.
@@ -398,7 +431,7 @@ func (m *Mobile) attachEntry(entry clientcore.ServerEntry) (*clientcore.ServerCo
 		// well-formed.
 		cfg.Endpoint = base
 	}
-	server, err := m.core.Attach(entry.ID, cfg)
+	server, err := m.core.AttachDevice(entry.ID, cfg, deviceIdentityFor(entry, clientkit.KindMobile))
 	if err != nil {
 		return nil, err
 	}
@@ -409,20 +442,17 @@ func (m *Mobile) attachEntry(entry clientcore.ServerEntry) (*clientcore.ServerCo
 	return server, nil
 }
 
-// RemoveServer removes one registry entry: the attach drops, the entry and
-// its device token go with it, and the shell moves off the server when it
-// was the one showing. The blocking work — the connection stop, the registry
-// file write, the platform secret store — runs off the main thread.
-func (m *Mobile) RemoveServer(serverID string) {
-	go func() {
-		m.core.Detach(serverID)
-		removeErr := m.registry.Remove(serverID)
-		secretErr := m.secrets().Delete(serverID)
-		if removeErr != nil || secretErr != nil {
-			log.Printf("mobileui: remove the server %s: %v / %v", shortID(serverID), removeErr, secretErr)
-		}
-		m.onMain(func() { m.finishRemoveServer(serverID) })
-	}()
+// deviceIdentityFor pairs a registry entry with the device the pairing
+// enrolled: the client reports its own facts on every live connection. An
+// entry that carries no device ID reports nothing.
+func deviceIdentityFor(entry clientcore.ServerEntry, kind string) clientcore.DeviceIdentity {
+	if entry.DeviceID == "" {
+		return clientcore.DeviceIdentity{}
+	}
+	return clientcore.DeviceIdentity{
+		ID:   string(entry.DeviceID),
+		Info: func() clientkit.DeviceInfo { return clientkit.LocalDeviceInfo(kind) },
+	}
 }
 
 // finishRemoveServer is the removal's UI half. It runs on the main thread,

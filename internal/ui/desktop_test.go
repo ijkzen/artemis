@@ -1719,8 +1719,6 @@ func TestShellStartAttachesTheRegistry(t *testing.T) {
 // store alone.
 func TestShellSettingsServersAddsAServer(t *testing.T) {
 	h := newDesktopHarness(t)
-	// The Servers page is taller than the 600-high window; the tester needs
-	// the extra height to reach the add form without a scroll helper.
 	tt := ui.NewTester(func(c *ui.Context) { h.d.settingsView(c) }, 840, 1200)
 	tt.Frame()
 
@@ -1728,14 +1726,23 @@ func TestShellSettingsServersAddsAServer(t *testing.T) {
 		t.Fatalf("the Servers category is not clickable: %v", err)
 	}
 	awaitSettings(t, tt, func() bool {
-		return textsContain(tt.Texts(), "Paired devices")
-	}, "the servers page's device section")
-	if !tt.HasText("Add a server") {
-		t.Fatalf("the Servers page never showed its add form: %q", tt.Texts())
+		return textsContain(tt.Texts(), "Connected clients")
+	}, "the servers page's client section")
+	if !tt.HasText("Saved servers") {
+		t.Fatalf("the Servers page never showed its saved servers: %q", tt.Texts())
 	}
-	if add, ok := tt.AccessByRole(ui.RoleButton, "Add server"); !ok || !add.Disabled {
-		t.Errorf("an incomplete form's Add is not disabled: %+v (found %v)", add, ok)
+	// The add form is a dialog the card's plus opens.
+	if err := tt.Click("Add a server"); err != nil {
+		t.Fatalf("the add trigger is not clickable: %v", err)
 	}
+	tt.Frame()
+	if err := tt.Click("Enter manually"); err != nil {
+		t.Fatalf("the add menu's manual entry is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		add, ok := tt.AccessByRole(ui.RoleButton, "Add server")
+		return ok && add.Disabled
+	}, "the add dialog's disabled save")
 	for _, field := range []struct{ label, value string }{
 		{"Name", "Remote box"},
 		{"Endpoint", "https://remote.example.com"},

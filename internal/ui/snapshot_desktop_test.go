@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
 )
 
 // wireReviewChanges is the review tab's changes read: two changed files,
@@ -227,4 +229,72 @@ func TestSnapshotTranscriptBadgesReview(t *testing.T) {
 	h.tt.SetDark(true)
 	h.tt.Frame()
 	writeSnapshot(t, dir, "transcript-badges-dark.png", h.tt)
+}
+
+// TestSnapshotServersSettingsReview writes the rebuilt Servers settings
+// page: the two tile cards, in both themes and at 200% text, with the
+// invite dialog's open state.
+func TestSnapshotServersSettingsReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+
+	h := newDesktopHarness(t)
+	h.fake.setRoute("GET", "/api/v1/devices", 200, `{"items":[
+		{"id":"dev_0192f3a0-7b1c-7d2e-8f3a-123456789abc","name":"Phone","createdAt":5,
+		 "metadata":{"os":"darwin","osVersion":"15.2","hostname":"phone.local","appVersion":"1.0","clientKind":"desktop"}},
+		{"id":"dev_0192f3a0-7b1c-7d2e-8f3a-123456789abd","name":"Tablet","createdAt":6,
+		 "metadata":{"os":"android","osVersion":"15","hostname":"tablet.local","appVersion":"1.0","clientKind":"mobile"}}]}`)
+	h.fake.setRoute("POST", "/api/v1/pair", 200, `{"code":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		"expiresAt":10,"server":{"endpoint":"https://artemis.example.test","protocolVersion":"1.0.0",
+		"serverVersion":"1","fingerprint":"sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"},
+		"link":{"kind":"direct","endpoint":"https://artemis.example.test"},
+		"pairLink":"artemis://pair?version=1&endpoint=https%3A%2F%2Fartemis.example.test%3A443&code=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&fingerprint=sha256%3A0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20&protocol=1"}`)
+	for _, entry := range []struct{ id, name, endpoint string }{
+		{"sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", "Build box", "https://build.example.test"},
+		{"sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021", "Relay box", "https://relay.example.test"},
+		{"sha256:030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122", "Laptop", "https://laptop.example.test"},
+	} {
+		if err := h.d.registry.Put(clientcore.ServerEntry{
+			ID: entry.id, Name: entry.name, Endpoint: entry.endpoint, Pin: entry.id,
+			Link: clientcore.LinkDirect,
+		}); err != nil {
+			t.Fatalf("registry.Put: %v", err)
+		}
+	}
+	h.tt.Frame()
+	if err := h.tt.Click("Settings"); err != nil {
+		t.Fatalf("open the Settings page: %v", err)
+	}
+	if err := h.tt.Click("Servers"); err != nil {
+		t.Fatalf("open the Servers category: %v", err)
+	}
+	awaitSettings(t, h.tt, func() bool {
+		return textsContain(h.tt.Texts(), "Saved servers")
+	}, "the Servers page")
+	h.tt.Frame()
+	writeSnapshot(t, dir, "servers-settings-light.png", h.tt)
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	writeSnapshot(t, dir, "servers-settings-dark.png", h.tt)
+	h.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+	h.tt.Frame()
+	writeSnapshot(t, dir, "servers-settings-text-200.png", h.tt)
+	h.tt.SetPreferences(ui.Preferences{})
+	h.tt.SetDark(false)
+	h.tt.Frame()
+	// The invite dialog's open state: the minted link and code.
+	if err := h.tt.Click("Invite a device"); err != nil {
+		t.Fatalf("the invite trigger is not clickable: %v", err)
+	}
+	h.tt.Frame()
+	if err := h.tt.Click("Direct"); err != nil {
+		t.Fatalf("the invite menu's direct flavor is not clickable: %v", err)
+	}
+	awaitSettings(t, h.tt, func() bool {
+		return textsContain(h.tt.Texts(), "Pairing code")
+	}, "the invite dialog")
+	overlaySettle(h.tt)
+	writeSnapshot(t, dir, "servers-settings-invite-light.png", h.tt)
 }

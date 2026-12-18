@@ -218,9 +218,10 @@ func notifyBodyKey(kind clientcore.AttentionKind) string {
 	return ""
 }
 
-// copyPairLink puts the pairing link on the clipboard.
-func copyPairLink(link string) {
+// copyText puts one value on the clipboard: a pairing link, or the code
+// beside it.
+func copyText(text string) {
 	_ = mygo.Clipboard.Write(transfer.New(transfer.NewItem(
-		transfer.Bytes(transfer.Text, []byte(link)),
+		transfer.Bytes(transfer.Text, []byte(text)),
 	)))
 }

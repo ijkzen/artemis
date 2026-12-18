@@ -1,0 +1,143 @@
+package clientui
+
+import (
+	"github.com/ijkzen/artemis/internal/clientui/icons"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// The settings pages' horizontal tile list: compact bordered tiles in a
+// horizontally scrolling row, one per resource — a saved server, or a
+// paired device. The reference settings have no such list; the tile keeps
+// the card family's discipline (SHP-01/§2.3): a bordered input surface, no
+// shadow, the hover fill as its one state step, and its actions in a menu
+// (§5.2), never as stacked icons.
+
+const (
+	// SettingsTileWidth is a tile's fixed width; the row scrolls past it.
+	SettingsTileWidth float32 = 216
+	// SettingsTileRadius rounds a tile, one step under the card's 12
+	// (§4.3 radii: 8–10 for list items).
+	SettingsTileRadius float32 = 10
+	// SettingsTileInsetX/Y pad a tile's content, and SettingsTileGap
+	// separates adjacent tiles (A11Y-03: 8).
+	SettingsTileInsetX float32 = Space12
+	SettingsTileInsetY float32 = Space10
+	SettingsTileGap    float32 = Space8
+	// SettingsTileLineGap spaces a tile's meta lines, and
+	// SettingsTileMoreSize is its overflow trigger's 24-DIP target.
+	SettingsTileLineGap  float32 = Space4
+	SettingsTileMoreSize float32 = Space24
+)
+
+// SettingsTileOptions adjusts one tile. Selected marks the tile the page
+// currently shows; Muted dims one that no longer participates. StateDot,
+// when set, draws the state mark before the title; Menu, when set with its
+// label, draws the tile's overflow trigger and opens the menu.
+type SettingsTileOptions struct {
+	Selected bool
+	Muted    bool
+	StateDot func()
+	Menu     func(m *ui.Menu)
+	MenuKey  string
+	MenuHint string
+}
+
+// SettingsTile builds one tile: the title line, then the muted meta lines
+// the caller adds. It returns whether the tile itself was activated. The
+// tile is a fixed-width column, so the row around it scrolls horizontally
+// past the reading column.
+func SettingsTile(c *ui.Context, key, title string, o SettingsTileOptions, meta func()) bool {
+	t := c.Theme()
+	tile := ui.ButtonBase(c.Key(key)).Width(SettingsTileWidth).Shrink(0).
+		Radius(SettingsTileRadius).Padding(SettingsTileInsetY, SettingsTileInsetX).
+		BorderWidth(1).BorderColor(t.Border).Background(InputSurface(t)).
+		AlignItems(ui.Start).Justify(ui.Start).Label(title)
+	if o.Selected {
+		tile.Background(t.SurfaceHover)
+	} else if tile.Hovered() {
+		tile.Background(t.SurfaceHover)
+	}
+	if o.Muted {
+		tile.Opacity(0.6)
+	}
+	tile.Children(func() {
+		ui.Column(c).FillWidth().Gap(SettingsTileLineGap).Children(func() {
+			ui.Row(c).FillWidth().Gap(Space8).AlignItems(ui.Center).Children(func() {
+				if o.StateDot != nil {
+					o.StateDot()
+				}
+				ui.Text(c, title).FontSize(SettingsIntroSize).Bold().Grow(1).Shrink(1).SingleLine()
+				if o.Menu != nil {
+					more := ui.ButtonBase(c.Key(key + "-" + o.MenuKey)).
+						Width(SettingsTileMoreSize).Height(SettingsTileMoreSize).Radius(6).
+						Center().Label(o.MenuHint)
+					Tooltip(c, more, o.MenuHint)
+					if more.Hovered() {
+						more.Background(t.SurfaceHover)
+					}
+					more.Children(func() {
+						ui.Icon(c, icons.Ellipsis).FontSize(16).TextColor(TextSubtle(t))
+					})
+					more.PopoverMenuButton(o.Menu, ui.PopoverMenuButtonOptions{Panel: func(panel ui.Element) {
+						AnimateMenuPanel(panel)
+					}})
+				}
+			})
+			if meta != nil {
+				meta()
+			}
+		})
+	})
+	return tile.Clicked()
+}
+
+// SettingsTileRow lays tiles in one horizontally scrolling line: the row
+// keeps its content width, so tiles past the reading column scroll into
+// view rather than wrap or squeeze.
+func SettingsTileRow(c *ui.Context, build func()) ui.Element {
+	scroll := ui.Scroll(c).FillWidth()
+	scroll.Children(func() {
+		ui.Row(c).Gap(SettingsTileGap).Children(build)
+	})
+	return scroll
+}
+
+// SettingsTileMeta is one muted meta line inside a tile.
+func SettingsTileMeta(c *ui.Context, text string) {
+	ui.Text(c, text).FontSize(12).TextColor(c.Theme().TextMuted).SingleLine()
+}
+
+// DevicePlatformLine renders the platform facts a device reported: the
+// platform family as the platform names it, with its version, then the
+// hostname. Both shells show it on a device tile; a device that has
+// reported nothing renders empty.
+func DevicePlatformLine(os, osVersion, hostname string) string {
+	switch os {
+	case "darwin":
+		os = "macOS"
+	case "windows":
+		os = "Windows"
+	case "linux":
+		os = "Linux"
+	case "android":
+		os = "Android"
+	case "ios":
+		os = "iOS"
+	}
+	if osVersion != "" {
+		if os == "" {
+			os = osVersion
+		} else {
+			os += " " + osVersion
+		}
+	}
+	switch {
+	case hostname == "":
+		return os
+	case os == "":
+		return hostname
+	default:
+		return os + " · " + hostname
+	}
+}

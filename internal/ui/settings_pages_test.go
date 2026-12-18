@@ -269,20 +269,22 @@ func TestShellSettingsRegistersAWorkspace(t *testing.T) {
 	}, "the workspace registration")
 }
 
-// The Servers page shows the registry, pairs through the minted link, lists
-// the paired devices, and revokes one.
+// The Servers page pairs a new device through the invite's direct flavor,
+// lists the active server's paired devices with their reported facts, and
+// revokes one through its tile menu's confirmation.
 func TestShellSettingsServersPairsAndRevokes(t *testing.T) {
 	h := newDesktopHarness(t)
 	fake := h.fake
 	fake.setRoute("GET", "/api/v1/devices", 200, `{"items":[
-		{"id":"dev_0192f3a0-7b1c-7d2e-8f3a-123456789abc","name":"Phone","createdAt":5}]}`)
+		{"id":"dev_0192f3a0-7b1c-7d2e-8f3a-123456789abc","name":"Phone","createdAt":5,
+		 "metadata":{"os":"darwin","osVersion":"15.2","hostname":"phone.local","appVersion":"1.0","clientKind":"desktop"}}]}`)
 	fake.setRoute("POST", "/api/v1/pair", 200, `{"code":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
 		"expiresAt":10,"server":{"endpoint":"https://artemis.example.test","protocolVersion":"1.0.0",
 		"serverVersion":"1","fingerprint":"sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"},
 		"link":{"kind":"direct","endpoint":"https://artemis.example.test"},
 		"pairLink":"artemis://pair?version=1&endpoint=https%3A%2F%2Fartemis.example.test%3A443&code=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&fingerprint=sha256%3A0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20&protocol=1"}`)
 	// The Servers page is taller than the 600-high window; the tester needs
-	// the extra height to reach the device row without a scroll helper.
+	// the extra height to reach the device tiles without a scroll helper.
 	tt := ui.NewTester(func(c *ui.Context) { h.d.settingsView(c) }, 840, 1200)
 	tt.Frame()
 
@@ -293,20 +295,50 @@ func TestShellSettingsServersPairsAndRevokes(t *testing.T) {
 		return textsContain(tt.Texts(), "Phone")
 	}, "the device list")
 
-	// Pairing mints the link the page shows.
-	if err := tt.Click("Mint a pairing link"); err != nil {
-		t.Fatalf("Mint a pairing link is not clickable: %v", err)
+	// The device's tile carries the facts it reported.
+	if !textsContain(tt.Texts(), "macOS 15.2 · phone.local") {
+		t.Errorf("the device tile lost the reported platform: %q", tt.Texts())
+	}
+	if !textsContain(tt.Texts(), "Desktop · artemis 1.0") {
+		t.Errorf("the device tile lost the reported client: %q", tt.Texts())
+	}
+
+	// The invite mints the pairing through its menu: the card's plus opens
+	// it, the direct flavor mints, and the dialog shows the link and code.
+	if err := tt.Click("Invite a device"); err != nil {
+		t.Fatalf("the invite trigger is not clickable: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Direct"); err != nil {
+		t.Fatalf("the invite menu's direct flavor is not clickable: %v", err)
 	}
 	awaitSettings(t, tt, func() bool {
 		return fake.postHits("/pair") > 0
 	}, "the pairing mint")
 	awaitSettings(t, tt, func() bool {
-		return textsContain(tt.Texts(), "Pairing link")
-	}, "the pairing link")
+		return textsContain(tt.Texts(), "Pairing code")
+	}, "the minted pairing code")
+	tt.Frame()
+	if err := tt.Click("Close"); err != nil {
+		t.Fatalf("the invite dialog's close is not clickable: %v", err)
+	}
 
-	// The devices row carries its revoke, and revoking reaches the endpoint.
+	// The device tile's menu revokes through its confirmation, and the
+	// revoke reaches the endpoint.
+	tt.Frame()
+	if err := tt.Click("Manage Phone"); err != nil {
+		t.Fatalf("the device tile's menu is not clickable: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Revoke"); err != nil {
-		t.Fatalf("Revoke is not clickable: %v", err)
+		t.Fatalf("the device menu's revoke is not clickable: %v", err)
+	}
+	tt.Frame()
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Revokes Phone")
+	}, "the revoke confirmation")
+	if err := tt.Click("Revoke"); err != nil {
+		t.Fatalf("the confirmation's revoke is not clickable: %v", err)
 	}
 	tt.Frame()
 	awaitSettings(t, tt, func() bool {

@@ -304,6 +304,9 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 			})
 		})
 		d.providerDialogs(c)
+		if d.settingsNav == settingsPage("servers") {
+			d.serversDialogs(c)
+		}
 		d.settingsSearchDialog(c)
 	})
 }

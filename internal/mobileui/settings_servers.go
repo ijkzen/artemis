@@ -1,0 +1,359 @@
+package mobileui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
+)
+
+// mobileServerStateDot draws one tile's state dot: filled while the server
+// is live and a hollow ring while it is not, so the state reads by shape
+// as well as by color.
+func mobileServerStateDot(c *ui.Context, state clientkit.State) {
+	t := c.Theme()
+	dot := ui.Box(c).Width(6).Height(6).Radius(3)
+	if state == clientkit.StateLive {
+		dot.Background(stateDotColor(t, state))
+		return
+	}
+	dot.BorderWidth(1).BorderColor(stateDotColor(t, state))
+}
+
+// mobileServerConnectionText names a connection state for the tile's meta
+// line, with the same keys the switcher uses.
+func mobileServerConnectionText(c *ui.Context, state clientkit.State) string {
+	switch state {
+	case clientkit.StateLive:
+		return msg(c, "sidebar.connection.live", nil)
+	case clientkit.StateConnecting, clientkit.StateAuthenticating, clientkit.StateSyncing:
+		return msg(c, "sidebar.connection.connecting", nil)
+	case clientkit.StateDegraded:
+		return msg(c, "sidebar.connection.degraded", nil)
+	case clientkit.StateUnreachable, clientkit.StateServerOffline:
+		return msg(c, "sidebar.connection.offline", nil)
+	case clientkit.StateUnauthorized, clientkit.StateIncompatible, clientkit.StateTLSMismatch:
+		return msg(c, "sidebar.connection.attention", nil)
+	default:
+		return msg(c, "sidebar.connection.disconnected", nil)
+	}
+}
+
+// copyText puts one value on the clipboard: a pairing link, or the code
+// beside it.
+func copyText(text string) {
+	_ = mygo.Clipboard.Write(transfer.New(transfer.NewItem(
+		transfer.Bytes(transfer.Text, []byte(text)),
+	)))
+}
+
+// The Servers settings' working half: the saved servers and the active
+// server's paired devices, each a horizontal tile list with its menu, and
+// the sheets behind them — the manual add, the paste-link draft, the
+// invite, the rename, and the two removal confirmations. The view shapes
+// the tiles; the workers here run off the UI thread like the shell's other
+// calls.
+
+// mobileAddServerForm is the manual add's draft. Memory-only: the token
+// reaches only the secret store, through AddServer.
+type mobileAddServerForm struct {
+	name     string
+	endpoint string
+	pin      string
+	token    string
+}
+
+// complete reports whether the form has everything AddServer asks for.
+func (f *mobileAddServerForm) complete() bool {
+	return strings.TrimSpace(f.name) != "" &&
+		strings.TrimSpace(f.endpoint) != "" &&
+		strings.TrimSpace(f.pin) != "" &&
+		strings.TrimSpace(f.token) != ""
+}
+
+// serverDeviceRow is one paired device for the clients card.
+type serverDeviceRow struct {
+	id         clientcore.ID
+	name       string
+	revoked    int64
+	os         string
+	osVersion  string
+	hostname   string
+	appVersion string
+	clientKind string
+}
+
+// platformLine renders the platform facts a device reported, the way the
+// desktop's tiles do. The client line is built in the view, where the kind
+// label reads in the page's language.
+func (r serverDeviceRow) platformLine() string {
+	return clientui.DevicePlatformLine(r.os, r.osVersion, r.hostname)
+}
+
+// refreshDevices fetches the active server's paired devices once per
+// server, with the desktop's tried-mark discipline.
+func (m *Mobile) refreshDevices(server *clientcore.ServerCore) {
+	serverID := server.ID()
+	m.mu.Lock()
+	if m.devicesTried == nil {
+		m.devicesTried = map[string]bool{}
+	}
+	m.devicesTried[serverID] = true
+	m.mu.Unlock()
+	go func() {
+		list, err := server.Connection().Devices(context.Background())
+		m.onMain(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if err != nil {
+				m.devicesErr = err.Error()
+				delete(m.devicesTried, serverID)
+				return
+			}
+			m.devicesErr = ""
+			if m.serverDevices == nil {
+				m.serverDevices = map[string][]serverDeviceRow{}
+			}
+			rows := make([]serverDeviceRow, 0, len(list.Items))
+			for _, device := range list.Items {
+				metadata := clientcore.DeviceMetadataFromWire(device.Metadata)
+				rows = append(rows, serverDeviceRow{
+					id:         device.ID,
+					name:       device.Name,
+					revoked:    device.RevokedAt.Or(0),
+					os:         metadata.Os,
+					osVersion:  metadata.OsVersion,
+					hostname:   metadata.Hostname,
+					appVersion: metadata.AppVersion,
+					clientKind: metadata.ClientKind,
+				})
+			}
+			m.serverDevices[serverID] = rows
+		})
+	}()
+}
+
+// AddServer adds a server to the registry and attaches to it, the
+// desktop's path: the stable ID is the pin, the token reaches the secret
+// store alone, and the entry's device ID feeds the facts this client
+// reports.
+func (m *Mobile) AddServer(spec clientcore.ServerEntry, token, deviceID string) (string, error) {
+	if token == "" {
+		return "", errors.New("mobileui: a device token is required")
+	}
+	entry := spec
+	entry.Pin = strings.TrimSpace(entry.Pin)
+	if _, err := clientcore.ParsePin(entry.Pin); err != nil {
+		return "", err
+	}
+	entry.ID = entry.Pin
+	entry.DeviceID = clientcore.ParseDeviceID(deviceID)
+	if entry.Link == "" {
+		entry.Link = clientcore.LinkDirect
+	}
+	if err := m.registry.Put(entry); err != nil {
+		return "", err
+	}
+	if err := m.secrets().Put(entry.ID, token); err != nil {
+		return "", fmt.Errorf("mobileui: store the device token: %w", err)
+	}
+	if _, err := m.core.Server(entry.ID); err == nil {
+		m.core.Detach(entry.ID)
+	}
+	if _, err := m.attachEntry(entry); err != nil {
+		return "", err
+	}
+	m.setServerName(entry.ID, entry.Name)
+	return entry.ID, nil
+}
+
+// RenameServer renames one registry entry: the stable ID stays, the
+// display name changes everywhere the shell shows it.
+func (m *Mobile) RenameServer(serverID, name string) error {
+	entry, ok := m.registry.Get(serverID)
+	if !ok {
+		return fmt.Errorf("mobileui: unknown server %s", shortID(serverID))
+	}
+	entry.Name = name
+	if err := m.registry.Put(entry); err != nil {
+		return err
+	}
+	m.setServerName(serverID, name)
+	return nil
+}
+
+// RemoveServer removes one registry entry: the device leaves the server
+// while its token still works, then the attach drops, the entry goes, and
+// its device token and relay ticket go with it. The revoke is best
+// effort, like the desktop's.
+func (m *Mobile) RemoveServer(serverID string) {
+	go func() {
+		if entry, ok := m.registry.Get(serverID); ok && entry.DeviceID != "" {
+			if server, err := m.core.Server(serverID); err == nil {
+				state := server.State()
+				if state == clientkit.StateLive || state == clientkit.StateDegraded {
+					_ = server.Connection().RevokeDevice(context.Background(), string(entry.DeviceID))
+				}
+			}
+		}
+		m.core.Detach(serverID)
+		removeErr := m.registry.Remove(serverID)
+		secretErr := m.secrets().Delete(serverID)
+		ticketErr := clientcore.DeleteRelayTicket(m.secrets(), serverID)
+		if removeErr != nil || secretErr != nil || ticketErr != nil {
+			log.Printf("mobileui: remove the server %s: %v / %v / %v", shortID(serverID), removeErr, secretErr, ticketErr)
+		}
+		m.onMain(func() { m.finishRemoveServer(serverID) })
+	}()
+}
+
+// submitAddServer adds the add sheet's server off the UI thread. The
+// worker records its outcome under mu; the view applies it on the next
+// build.
+func (m *Mobile) submitAddServer() {
+	m.mu.Lock()
+	form := m.addServer
+	m.addServerDone = false
+	m.addServerErr = ""
+	m.mu.Unlock()
+	go func() {
+		entry := clientcore.ServerEntry{
+			Name:     strings.TrimSpace(form.name),
+			Endpoint: strings.TrimSpace(form.endpoint),
+		}
+		_, err := m.AddServer(entry, strings.TrimSpace(form.token), "")
+		m.mu.Lock()
+		if err != nil {
+			m.addServerErr = err.Error()
+			m.mu.Unlock()
+			m.onMain(func() {})
+			return
+		}
+		m.addServerDone = true
+		m.mu.Unlock()
+		m.onMain(func() {})
+	}()
+}
+
+// openRename targets one rename: a server entry, or a device on a server.
+func (m *Mobile) openRename(current, serverID, deviceID string) {
+	m.mu.Lock()
+	m.renameOpen = true
+	m.renameErr = ""
+	m.renameValue = current
+	m.renameServerID = serverID
+	m.renameDeviceID = deviceID
+	m.mu.Unlock()
+}
+
+// submitRename applies the rename off the UI thread and refetches the
+// devices on a device rename.
+func (m *Mobile) submitRename() {
+	m.mu.Lock()
+	name := strings.TrimSpace(m.renameValue)
+	serverID := m.renameServerID
+	deviceID := m.renameDeviceID
+	m.mu.Unlock()
+	go func() {
+		var err error
+		switch {
+		case deviceID != "":
+			server, serverErr := m.core.Server(serverID)
+			if serverErr != nil {
+				err = serverErr
+				break
+			}
+			_, err = server.Connection().RenameDevice(context.Background(), deviceID, name)
+			if err == nil {
+				m.onMain(func() {
+					if server, serverErr := m.core.Server(serverID); serverErr == nil {
+						m.mu.Lock()
+						delete(m.serverDevices, server.ID())
+						delete(m.devicesTried, server.ID())
+						m.mu.Unlock()
+						m.refreshDevices(server)
+					}
+				})
+			}
+		default:
+			err = m.RenameServer(serverID, name)
+		}
+		m.mu.Lock()
+		if err != nil {
+			m.renameErr = err.Error()
+			m.mu.Unlock()
+			m.onMain(func() {})
+			return
+		}
+		m.renameOpen = false
+		m.renameErr = ""
+		m.mu.Unlock()
+		m.onMain(func() {})
+	}()
+}
+
+// mintPairing mints one direct pairing code and its link, then opens the
+// invite sheet.
+func (m *Mobile) mintPairing(server *clientcore.ServerCore, kind string) {
+	serverID := server.ID()
+	m.mu.Lock()
+	m.pairBusy = true
+	m.pairErr = ""
+	m.inviteOpen = true
+	m.mu.Unlock()
+	go func() {
+		grant, err := server.Connection().PairWithKind(context.Background(), kind)
+		m.onMain(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.pairBusy = false
+			if err != nil {
+				m.pairErr = err.Error()
+				return
+			}
+			if m.pairLinks == nil {
+				m.pairLinks = map[string]string{}
+			}
+			if m.pairCodes == nil {
+				m.pairCodes = map[string]string{}
+			}
+			m.pairLinks[serverID] = grant.PairLink.Or("")
+			m.pairCodes[serverID] = grant.Code
+			if grant.PairLink.Or("") == "" {
+				m.pairErr = msgNow("settings.servers.noLink", nil)
+			}
+		})
+	}()
+}
+
+// revokeDevice revokes one paired device and refetches the list.
+func (m *Mobile) revokeDevice(server *clientcore.ServerCore, device string) {
+	serverID := server.ID()
+	go func() {
+		err := server.Connection().RevokeDevice(context.Background(), device)
+		m.onMain(func() {
+			m.mu.Lock()
+			if err != nil {
+				m.devicesErr = err.Error()
+				m.mu.Unlock()
+				return
+			}
+			m.devicesErr = ""
+			delete(m.serverDevices, serverID)
+			delete(m.devicesTried, serverID)
+			m.mu.Unlock()
+			if server, err := m.core.Server(serverID); err == nil {
+				m.refreshDevices(server)
+			}
+		})
+	}()
+}
