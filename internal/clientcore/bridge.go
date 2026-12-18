@@ -231,3 +231,7 @@ func DeviceMetadataFromWire(value protocol.OptDeviceMetadata) DeviceMetadata {
 func ParseDeviceID(value string) protocol.ID {
 	return protocol.ID(value)
 }
+
+// CapabilityRelay is the /meta capability a relay-configured server
+// advertises: the gates the invite menu checks.
+const CapabilityRelay = protocol.CapabilityRelay

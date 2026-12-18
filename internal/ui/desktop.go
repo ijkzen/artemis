@@ -392,6 +392,14 @@ type Desktop struct {
 	removeDeviceOpen bool
 	removeDeviceID   string
 	removeDeviceName string
+	// The relay dialog: the stanza the user writes back to the server,
+	// with the outcome the worker records. The form's fields are
+	// UI-thread owned; busy, error, and note go under mu.
+	relayOpen bool
+	relayForm relayForm
+	relayBusy bool
+	relayErr  string
+	relayNote string
 
 	// prefs are the desktop's own presentation preferences: the appearance
 	// and whether attention intents post notifications. They are read once

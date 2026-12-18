@@ -1966,6 +1966,36 @@ paths:
                 $ref: "#/components/schemas/EventEnvelope"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/relay:
+    patch:
+      operationId: updateRelay
+      summary: Set the server's relay stanza
+      description: |
+        Writes the server's relay stanza into the global configuration and
+        swaps the server's relay leg so it applies at once: the running leg
+        stops, a fresh one dials the relay, and a later pairing offers the
+        relay link with its version 2 payload. An empty stanza removes the
+        configured one, and the server pairs direct. The stanza's token is
+        a credential: it is never echoed, logged, or carried in the answer.
+        A leg that cannot start fails the patch with `503 relay_unavailable`
+        while the server pairs direct meanwhile. Errors: `400
+        config_invalid` when the stanza breaks the documented rules, `503
+        config_unavailable` when the configuration manager is unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RelayConfigUpdate"
+      responses:
+        "200":
+          description: The stanza is written and the leg is swapped.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelayConfigStatus"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/config:
     get:
       operationId: getConfig
@@ -6060,6 +6090,62 @@ components:
           type: string
           description: SHA-256 fingerprint of the server TLS certificate.
           pattern: "^sha256:[0-9a-f]{64}$"
+    RelayConfigUpdate:
+      type: object
+      additionalProperties: true
+      required:
+        - url
+        - relayId
+        - token
+      properties:
+        url:
+          type: string
+          description: The relay's public ws:// or wss:// URL.
+        relayId:
+          type: string
+          description: The relay ID naming this server at the relay.
+        token:
+          type: string
+          description: |
+            The server's relay token: 32 base64url bytes the leg
+            authenticates with. It is a credential — write-only, never
+            echoed.
+        name:
+          type: string
+          description: The display name the server carries at the relay.
+        pairLink:
+          type: string
+          enum:
+            - auto
+            - relay
+            - direct
+          description: |
+            The pairing flavor the server offers. Absent keeps `auto`: the
+            server pairs over the relay when the stanza is complete and
+            direct otherwise.
+    RelayConfigStatus:
+      type: object
+      additionalProperties: true
+      required:
+        - configured
+      properties:
+        configured:
+          type: boolean
+          description: Whether a stanza is now in force.
+        url:
+          type: string
+          description: The stanza's relay URL, when configured.
+        relayId:
+          type: string
+          description: The stanza's relay ID, when configured.
+        pairLink:
+          type: string
+          description: The stanza's pairing selection, when configured.
+        capabilities:
+          type: array
+          items:
+            type: string
+          description: The capabilities the server now advertises in /meta.
     ServerLink:
       type: object
       additionalProperties: true

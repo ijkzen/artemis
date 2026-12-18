@@ -1102,6 +1102,18 @@ type Invoker interface {
 	//
 	// PATCH /api/v1/devices/{id}
 	UpdateDevice(ctx context.Context, request *UpdateDeviceRequest, params UpdateDeviceParams) (*Device, error)
+	// UpdateRelay invokes updateRelay operation.
+	//
+	// Writes the server's relay stanza into the global configuration and swaps the server's relay leg so
+	// it applies at once: the running leg stops, a fresh one dials the relay, and a later pairing offers
+	// the relay link with its version 2 payload. An empty stanza removes the configured one, and the
+	// server pairs direct. The stanza's token is a credential: it is never echoed, logged, or carried in
+	// the answer. A leg that cannot start fails the patch with `503 relay_unavailable` while the server
+	// pairs direct meanwhile. Errors: `400 config_invalid` when the stanza breaks the documented rules,
+	// `503 config_unavailable` when the configuration manager is unavailable.
+	//
+	// PATCH /api/v1/relay
+	UpdateRelay(ctx context.Context, request *RelayConfigUpdate) (*RelayConfigStatus, error)
 	// UpdateSavedRule invokes updateSavedRule operation.
 	//
 	// Replaces the rule's resource. The workspace, action, and allow effect are immutable. Errors:
@@ -12241,6 +12253,95 @@ func (c *Client) sendUpdateDevice(ctx context.Context, request *UpdateDeviceRequ
 
 	stage = "DecodeResponse"
 	result, err := decodeUpdateDeviceResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// UpdateRelay invokes updateRelay operation.
+//
+// Writes the server's relay stanza into the global configuration and swaps the server's relay leg so
+// it applies at once: the running leg stops, a fresh one dials the relay, and a later pairing offers
+// the relay link with its version 2 payload. An empty stanza removes the configured one, and the
+// server pairs direct. The stanza's token is a credential: it is never echoed, logged, or carried in
+// the answer. A leg that cannot start fails the patch with `503 relay_unavailable` while the server
+// pairs direct meanwhile. Errors: `400 config_invalid` when the stanza breaks the documented rules,
+// `503 config_unavailable` when the configuration manager is unavailable.
+//
+// PATCH /api/v1/relay
+func (c *Client) UpdateRelay(ctx context.Context, request *RelayConfigUpdate) (*RelayConfigStatus, error) {
+	res, err := c.sendUpdateRelay(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendUpdateRelay(ctx context.Context, request *RelayConfigUpdate) (res *RelayConfigStatus, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("updateRelay"),
+		semconv.HTTPRequestMethodKey.String("PATCH"),
+		semconv.URLTemplateKey.String("/api/v1/relay"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, UpdateRelayOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/relay"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdateRelayRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeUpdateRelayResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

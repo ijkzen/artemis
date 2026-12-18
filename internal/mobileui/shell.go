@@ -151,6 +151,15 @@ type Mobile struct {
 	pasteOpen     bool
 	pasteLink     string
 	pasteErr      string
+	// The relay sheet: the stanza the user writes back to the server. The
+	// form's fields are view-thread owned; busy, error, and note go under
+	// mu.
+	relayOpen bool
+	relayForm mobileRelayForm
+	relayBusy bool
+	relayErr  string
+	relayNote string
+
 	// The paste sheet's join, mirroring the desktop's confirmation screen:
 	// the parsed payload, its probe, and the claim, under mu with the
 	// workers recording their outcomes.

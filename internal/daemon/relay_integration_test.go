@@ -326,3 +326,85 @@ func newRelayHeader(ticket string) http.Header {
 	header.Set(relayproto.HeaderVersion, "1")
 	return header
 }
+
+// TestDaemonRelayPatchSwapsTheLeg is the patch's acceptance path: a server
+// without a stanza pairs direct, the relay patch writes the stanza and the
+// leg registers at once — /meta gains the capability, a mint offers the
+// relay link with its version 2 payload, and a claim through the relay
+// enrolls with its long-lived ticket.
+func TestDaemonRelayPatchSwapsTheLeg(t *testing.T) {
+	rh := newRelayHarness(t)
+	srv := startTestServer(t, daemon.Options{
+		StateDir:   t.TempDir(),
+		ConfigHome: t.TempDir(),
+		Listen:     "127.0.0.1:0",
+		Logger:     slog.New(slog.NewTextHandler(os.Stderr, nil)),
+	})
+
+	// Direct meanwhile: /meta names no relay, and the patch endpoint is
+	// the only writer.
+	local := testClient(t)
+	resp, body := doJSON(t, local, http.MethodGet, srv.Endpoint()+"/meta", srv.LocalToken())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("meta status = %d (%s)", resp.StatusCode, body)
+	}
+	if strings.Contains(string(body), `"relay"`) {
+		t.Fatalf("a server without a stanza advertises the relay: %s", body)
+	}
+
+	stanzaURL := strings.Replace(rh.http.URL, "http://", "ws://", 1)
+	patch := map[string]any{
+		"url": stanzaURL, "relayId": integrationRelayID, "token": integrationToken,
+	}
+	resp, body = doJSONBody(t, local, http.MethodPatch, srv.Endpoint()+"/api/v1/relay", srv.LocalToken(), patch)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("relay patch = %d (%s)", resp.StatusCode, body)
+	}
+	if !strings.Contains(string(body), `"url"`) || strings.Contains(string(body), integrationToken) {
+		t.Errorf("relay patch answer = %s, want the stanza without its token", body)
+	}
+
+	// The leg registers control plus tunnel at the relay, and the meta's
+	// capabilities follow.
+	waitRelayTunnels(t, rh, 1)
+	resp, body = doJSON(t, local, http.MethodGet, srv.Endpoint()+"/meta", srv.LocalToken())
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"relay"`) {
+		t.Fatalf("meta after the patch = %d (%s), want the relay capability", resp.StatusCode, body)
+	}
+
+	resp, body = doJSON(t, local, http.MethodPost, srv.Endpoint()+"/api/v1/pair", srv.LocalToken())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("mint status = %d (%s)", resp.StatusCode, body)
+	}
+	var grant struct {
+		Code string `json:"code"`
+		Link struct {
+			Kind string `json:"kind"`
+		} `json:"link"`
+		PairLink string `json:"pairLink"`
+	}
+	if err := json.Unmarshal(body, &grant); err != nil {
+		t.Fatalf("decode grant: %v (%s)", err, body)
+	}
+	if grant.Link.Kind != "relay" || !strings.Contains(grant.PairLink, "relay=1") {
+		t.Fatalf("mint = %+v payload %q, want the relay link and payload", grant.Link, grant.PairLink)
+	}
+
+	pin, err := protocol.ParseFingerprint(srv.Fingerprint())
+	if err != nil {
+		t.Fatalf("pin: %v", err)
+	}
+	claim := claimThroughRelay(t, rh, pin, grant.Code)
+	if claim.Token == "" || claim.RelayTicket == "" {
+		t.Fatalf("claim = %+v, want a device token and a relay ticket", claim)
+	}
+
+	// The configuration survives: the stanza is in the global document the
+	// server reads, and a restart would come up over the relay.
+	if resp, body = doJSON(t, local, http.MethodGet, srv.Endpoint()+"/api/v1/config", srv.LocalToken()); resp.StatusCode != http.StatusOK {
+		t.Fatalf("config after the patch = %d", resp.StatusCode)
+	}
+	if !strings.Contains(string(body), `"relay"`) {
+		t.Errorf("the patched stanza never reached the configuration: %s", body)
+	}
+}

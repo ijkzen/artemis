@@ -229,6 +229,25 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 						ID("invite-direct").Chosen() {
 						d.mintPairing(server, "direct")
 					}
+					// The relay invite exists only while the server carries
+					// a relay: its capability the /meta read advertises.
+					if server.Connection().Has(clientcore.CapabilityRelay) {
+						if m.Item(msg(c, "settings.servers.inviteRelay", nil)).Icon(icons.MenuExternalLink()).
+							ID("invite-relay").Chosen() {
+							d.mintPairing(server, "relay")
+						}
+					}
+				})
+				d.iconMenuButton(c, "servers-more", msg(c, "settings.servers.more", nil), icons.Ellipsis, func(m *ui.Menu) {
+					if m.Item(msg(c, "settings.servers.relayTitle", nil)).
+						ID("servers-relay-url").Chosen() {
+						d.mu.Lock()
+						d.relayOpen = true
+						d.relayErr = ""
+						d.relayNote = ""
+						d.relayForm = relayForm{}
+						d.mu.Unlock()
+					}
 				})
 			})
 			switch {
@@ -327,6 +346,7 @@ func (d *Desktop) serversDialogs(c *ui.Context) {
 	d.renameDialog(c)
 	d.removeServerDialog(c)
 	d.removeDeviceDialog(c)
+	d.relayDialog(c)
 }
 
 // settingsDialogFrame is one dialog's inner column: the width the settings
@@ -749,4 +769,99 @@ func shortID(id string) string {
 		return id[:16] + "…"
 	}
 	return id
+}
+
+// relayDialog is the more menu's relay setting: the stanza's three
+// credentials, written back to the server and applied at once. The note
+// reports the success until the dialog closes.
+func (d *Desktop) relayDialog(c *ui.Context) {
+	if !d.relayOpen {
+		return
+	}
+	server, _, ok := d.activeServer()
+	if !ok {
+		d.relayOpen = false
+		return
+	}
+	d.mu.Lock()
+	busy := d.relayBusy
+	relayErr := d.relayErr
+	note := d.relayNote
+	d.mu.Unlock()
+	t := c.Theme()
+
+	panel, _ := clientui.Modal(c, "servers-relay", &d.relayOpen, func() {
+		settingsDialogFrame(c, 480, func() {
+			ui.Text(c, msg(c, "settings.servers.relayTitle", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
+			ui.Text(c, msg(c, "settings.servers.relayHint", nil)).
+				FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted).LineHeight(24.0 / 14.0)
+			relayRow := func(key string, binding *string, label, placeholder string, top bool) {
+				ui.TextInput(c.Key(key), binding).Label(label).Placeholder(placeholder).FillWidth()
+			}
+			relayRow("relay-url", &d.relayForm.url,
+				msg(c, "settings.servers.relayFieldURL", nil), "wss://relay.example.com", false)
+			relayRow("relay-id", &d.relayForm.relayID,
+				msg(c, "settings.servers.relayFieldID", nil), "rly_…", true)
+			relayRow("relay-token", &d.relayForm.token,
+				msg(c, "settings.servers.relayFieldToken", nil), "", true)
+			if relayErr != "" {
+				settingsError(c, relayErr)
+			}
+			if note != "" {
+				settingsSuccess(c, note)
+			}
+			ui.Row(c).Gap(clientui.Space8).Children(func() {
+				if ui.PrimaryButton(c, msg(c, "settings.servers.relaySet", nil)).
+					Disabled(!d.relayForm.complete() || busy).Clicked() {
+					d.submitRelay(server)
+				}
+				if ui.Button(c, msg(c, "common.close", nil)).Clicked() {
+					d.mu.Lock()
+					d.relayOpen = false
+					d.relayErr = ""
+					d.relayNote = ""
+					d.mu.Unlock()
+				}
+				ui.Spacer(c)
+			})
+		})
+	})
+	panel.Width(480).Label(msg(c, "settings.servers.relayTitle", nil))
+}
+
+// submitRelay writes the stanza back to the server off the UI thread: the
+// patch applies it at once, and the connection re-reads the server's
+// /meta on a reconnect so the relay invite follows the new capability.
+func (d *Desktop) submitRelay(server *clientcore.ServerCore) {
+	d.mu.Lock()
+	in := clientkit.RelayUpdateInput{
+		URL:     strings.TrimSpace(d.relayForm.url),
+		RelayID: strings.TrimSpace(d.relayForm.relayID),
+		Token:   strings.TrimSpace(d.relayForm.token),
+	}
+	d.relayBusy = true
+	d.relayErr = ""
+	d.relayNote = ""
+	d.mu.Unlock()
+	go func() {
+		_, err := server.Connection().SetRelayConfig(context.Background(), in)
+		// The capability gate refreshes with the server's next /meta read:
+		// a suspend-and-connect is the one reliable way to force it.
+		if err == nil {
+			server.Connection().Suspend()
+			// The reconnect is best effort: a refusal waits for the
+			// connection's own retry schedule.
+			_ = server.Connection().Connect()
+		}
+		d.onMain(func() {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			d.relayBusy = false
+			if err != nil {
+				d.relayErr = err.Error()
+				return
+			}
+			d.relayNote = msgNow("settings.servers.relayDone", nil)
+		})
+	}()
 }

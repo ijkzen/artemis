@@ -5,6 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
@@ -124,6 +125,23 @@ func (m *Mobile) clientsCard(c *ui.Context) {
 				if menu.Item(msg(c, "settings.servers.inviteDirect", nil)).ID("invite-direct").Chosen() {
 					m.mintPairing(server, "direct")
 				}
+				// The relay invite exists only while the server carries a
+				// relay: its capability the /meta read advertises.
+				if server.Connection().Has(clientcore.CapabilityRelay) {
+					if menu.Item(msg(c, "settings.servers.inviteRelay", nil)).
+						ID("invite-relay").Chosen() {
+						m.mintPairing(server, "relay")
+					}
+				}
+			})
+			m.settingsMenuButton(c, "servers-more", msg(c, "settings.servers.more", nil), func(menu *ui.Menu) {
+				if menu.Item(msg(c, "settings.servers.relayTitle", nil)).
+					ID("servers-relay-url").Chosen() {
+					m.relayOpen = true
+					m.relayErr = ""
+					m.relayNote = ""
+					m.relayForm = mobileRelayForm{}
+				}
 			})
 		})
 		switch {
@@ -225,6 +243,7 @@ func (m *Mobile) serversSheets(c *ui.Context) {
 	m.renameSheet(c)
 	m.removeServerSheet(c)
 	m.removeDeviceSheet(c)
+	m.relaySheet(c)
 }
 
 // settingsSheet frames one sheet over the page, the workspace sheet's

@@ -94,9 +94,16 @@ type Handler struct {
 	// endpoint is the HTTPS base URL this server answers on, when it has a
 	// listener. Pairing payloads carry it.
 	endpoint string
-	// relayLink is the typed server link a pairing offers when the server
-	// pairs over its relay. Nil pairs direct.
+	// relayMu guards the relay state the pairing and the meta serve: the
+	// typed link a pairing offers, the meta's capabilities, and the relay
+	// swap the patch endpoint drives. The daemon's relay leg swap rewrites
+	// all three while requests are in flight.
+	relayMu   sync.Mutex
 	relayLink *protocol.ServerLink
+	// relaySwap applies one validated stanza to the server's relay leg and
+	// rewrites the relay state; the daemon's Server installs it at start.
+	// Nil answers the patch endpoint with a uniform unavailable.
+	relaySwap func(*config.RelaySettings) error
 	// publish emits transient events. It is the same publisher the gate and
 	// question broker use.
 	publish func(eventType, sessionID, workspaceID string, data protocol.EventData)
@@ -210,6 +217,33 @@ func WithRelayLink(link *protocol.ServerLink) HandlerOption {
 	return func(h *Handler) { h.relayLink = link }
 }
 
+// setRelayState rewrites the pairing's relay link and the meta's
+// capabilities for a relay leg swap, and reports the capabilities the meta
+// now advertises.
+func (h *Handler) setRelayState(link *protocol.ServerLink, capabilities []string) {
+	h.relayMu.Lock()
+	h.relayLink = link
+	meta := h.meta
+	h.relayMu.Unlock()
+	meta.Capabilities = capabilities
+	h.relayMu.Lock()
+	h.meta = meta
+	h.relayMu.Unlock()
+}
+
+// relayState copies the pairing's link and the meta it serves.
+func (h *Handler) relayState() (*protocol.ServerLink, protocol.Meta) {
+	h.relayMu.Lock()
+	defer h.relayMu.Unlock()
+	return h.relayLink, h.meta
+}
+
+// relayStateMeta is the meta the relay state serves, read under its lock.
+func (h *Handler) relayStateMeta() protocol.Meta {
+	_, meta := h.relayState()
+	return meta
+}
+
 // NewHandler returns the API handler serving meta from GET /meta, sessions
 // and events from store, prompt admission and interrupts through runtime, and
 // pending permissions through gate.
@@ -249,7 +283,7 @@ func (h *Handler) GetHealth(context.Context) (*protocol.Health, error) {
 
 // GetMeta implements GET /meta.
 func (h *Handler) GetMeta(context.Context) (*protocol.Meta, error) {
-	meta := h.meta
+	_, meta := h.relayState()
 	if meta.Capabilities == nil {
 		meta.Capabilities = []string{}
 	}

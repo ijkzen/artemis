@@ -44,7 +44,8 @@ func (h *Handler) CreatePairing(ctx context.Context, req protocol.OptCreatePairi
 		return nil, errPairingUnavailable()
 	}
 	flavor := pairingFlavor(req)
-	if flavor == pairingFlavorRelay && h.relayLink == nil {
+	relayLink, _ := h.relayState()
+	if flavor == pairingFlavorRelay && relayLink == nil {
 		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
 			"relay_not_configured", "the server has no relay stanza")
 	}
@@ -315,11 +316,12 @@ func toDevice(device *state.Device) protocol.Device {
 // client can build the QR payload and the claiming client can confirm the
 // fingerprint before it stores the token.
 func (h *Handler) serverIdentity() protocol.ServerIdentity {
+	_, meta := h.relayState()
 	return protocol.ServerIdentity{
 		Endpoint:        parseURL(h.endpoint),
-		ProtocolVersion: h.meta.ProtocolVersion,
-		ServerVersion:   h.meta.ServerVersion,
-		Fingerprint:     h.meta.Fingerprint,
+		ProtocolVersion: meta.ProtocolVersion,
+		ServerVersion:   meta.ServerVersion,
+		Fingerprint:     meta.Fingerprint,
 	}
 }
 
@@ -330,13 +332,14 @@ func (h *Handler) serverIdentity() protocol.ServerIdentity {
 // direct over its own endpoint. A mint that explicitly asked for the direct
 // flavor always gets the direct link, even on a relay-configured server.
 func (h *Handler) serverLink(flavor string) protocol.ServerLink {
-	if flavor != pairingFlavorRelay && (flavor == pairingFlavorDirect || h.relayLink == nil) {
+	relayLink, _ := h.relayState()
+	if flavor != pairingFlavorRelay && (flavor == pairingFlavorDirect || relayLink == nil) {
 		return protocol.ServerLink{
 			Kind:     protocol.ServerLinkKindDirect,
 			Endpoint: parseURL(h.endpoint),
 		}
 	}
-	return *h.relayLink
+	return *relayLink
 }
 
 // pairLink renders the artemis://pair QR and deep-link payload from the
@@ -355,22 +358,23 @@ func (h *Handler) pairLink(code, flavor string) (string, error) {
 	if !ok {
 		return "", errors.New("daemon: meta carries no protocol major")
 	}
-	if h.relayLink != nil && flavor != pairingFlavorDirect {
+	relayLink, meta := h.relayState()
+	if relayLink != nil && flavor != pairingFlavorDirect {
 		return protocol.FormatPairLink(protocol.PairingPayload{
 			Version:       protocol.PairLinkVersion,
 			Endpoint:      h.endpoint,
 			Code:          code,
-			Fingerprint:   h.meta.Fingerprint,
+			Fingerprint:   meta.Fingerprint,
 			ProtocolMajor: major,
-			RelayURL:      h.relayLink.Endpoint.String(),
-			RelayID:       h.relayLink.RelayId.Or(""),
+			RelayURL:      relayLink.Endpoint.String(),
+			RelayID:       relayLink.RelayId.Or(""),
 		})
 	}
 	return protocol.FormatPairLink(protocol.PairingPayload{
 		Version:       protocol.PairLinkVersion,
 		Endpoint:      h.endpoint,
 		Code:          code,
-		Fingerprint:   h.meta.Fingerprint,
+		Fingerprint:   h.relayStateMeta().Fingerprint,
 		ProtocolMajor: major,
 	})
 }

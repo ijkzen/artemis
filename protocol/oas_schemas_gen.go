@@ -9490,6 +9490,52 @@ func (o OptProviderSummarySource) Or(d ProviderSummarySource) ProviderSummarySou
 	return d
 }
 
+// NewOptRelayConfigUpdatePairLink returns new OptRelayConfigUpdatePairLink with value set to v.
+func NewOptRelayConfigUpdatePairLink(v RelayConfigUpdatePairLink) OptRelayConfigUpdatePairLink {
+	return OptRelayConfigUpdatePairLink{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptRelayConfigUpdatePairLink is optional RelayConfigUpdatePairLink.
+type OptRelayConfigUpdatePairLink struct {
+	Value RelayConfigUpdatePairLink
+	Set   bool
+}
+
+// IsSet returns true if OptRelayConfigUpdatePairLink was set.
+func (o OptRelayConfigUpdatePairLink) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptRelayConfigUpdatePairLink) Reset() {
+	var v RelayConfigUpdatePairLink
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptRelayConfigUpdatePairLink) SetTo(v RelayConfigUpdatePairLink) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptRelayConfigUpdatePairLink) Get() (v RelayConfigUpdatePairLink, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptRelayConfigUpdatePairLink) Or(d RelayConfigUpdatePairLink) RelayConfigUpdatePairLink {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptRevert returns new OptRevert with value set to v.
 func NewOptRevert(v Revert) OptRevert {
 	return OptRevert{
@@ -12825,6 +12871,230 @@ func (s *QuestionReplyRequestAdditional) init() QuestionReplyRequestAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/RelayConfigStatus
+type RelayConfigStatus struct {
+	// Whether a stanza is now in force.
+	Configured bool `json:"configured"`
+	// The stanza's relay URL, when configured.
+	URL OptString `json:"url"`
+	// The stanza's relay ID, when configured.
+	RelayId OptString `json:"relayId"`
+	// The stanza's pairing selection, when configured.
+	PairLink OptString `json:"pairLink"`
+	// The capabilities the server now advertises in /meta.
+	Capabilities    []string `json:"capabilities"`
+	AdditionalProps RelayConfigStatusAdditional
+}
+
+// GetConfigured returns the value of Configured.
+func (s *RelayConfigStatus) GetConfigured() bool {
+	return s.Configured
+}
+
+// GetURL returns the value of URL.
+func (s *RelayConfigStatus) GetURL() OptString {
+	return s.URL
+}
+
+// GetRelayId returns the value of RelayId.
+func (s *RelayConfigStatus) GetRelayId() OptString {
+	return s.RelayId
+}
+
+// GetPairLink returns the value of PairLink.
+func (s *RelayConfigStatus) GetPairLink() OptString {
+	return s.PairLink
+}
+
+// GetCapabilities returns the value of Capabilities.
+func (s *RelayConfigStatus) GetCapabilities() []string {
+	return s.Capabilities
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *RelayConfigStatus) GetAdditionalProps() RelayConfigStatusAdditional {
+	return s.AdditionalProps
+}
+
+// SetConfigured sets the value of Configured.
+func (s *RelayConfigStatus) SetConfigured(val bool) {
+	s.Configured = val
+}
+
+// SetURL sets the value of URL.
+func (s *RelayConfigStatus) SetURL(val OptString) {
+	s.URL = val
+}
+
+// SetRelayId sets the value of RelayId.
+func (s *RelayConfigStatus) SetRelayId(val OptString) {
+	s.RelayId = val
+}
+
+// SetPairLink sets the value of PairLink.
+func (s *RelayConfigStatus) SetPairLink(val OptString) {
+	s.PairLink = val
+}
+
+// SetCapabilities sets the value of Capabilities.
+func (s *RelayConfigStatus) SetCapabilities(val []string) {
+	s.Capabilities = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *RelayConfigStatus) SetAdditionalProps(val RelayConfigStatusAdditional) {
+	s.AdditionalProps = val
+}
+
+type RelayConfigStatusAdditional map[string]jx.Raw
+
+func (s *RelayConfigStatusAdditional) init() RelayConfigStatusAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/RelayConfigUpdate
+type RelayConfigUpdate struct {
+	// The relay's public ws:// or wss:// URL.
+	URL string `json:"url"`
+	// The relay ID naming this server at the relay.
+	RelayId string `json:"relayId"`
+	// The server's relay token: 32 base64url bytes the leg authenticates with. It is a credential —
+	// write-only, never echoed.
+	Token string `json:"token"`
+	// The display name the server carries at the relay.
+	Name OptString `json:"name"`
+	// The pairing flavor the server offers. Absent keeps `auto`: the server pairs over the relay when the
+	// stanza is complete and direct otherwise.
+	PairLink        OptRelayConfigUpdatePairLink `json:"pairLink"`
+	AdditionalProps RelayConfigUpdateAdditional
+}
+
+// GetURL returns the value of URL.
+func (s *RelayConfigUpdate) GetURL() string {
+	return s.URL
+}
+
+// GetRelayId returns the value of RelayId.
+func (s *RelayConfigUpdate) GetRelayId() string {
+	return s.RelayId
+}
+
+// GetToken returns the value of Token.
+func (s *RelayConfigUpdate) GetToken() string {
+	return s.Token
+}
+
+// GetName returns the value of Name.
+func (s *RelayConfigUpdate) GetName() OptString {
+	return s.Name
+}
+
+// GetPairLink returns the value of PairLink.
+func (s *RelayConfigUpdate) GetPairLink() OptRelayConfigUpdatePairLink {
+	return s.PairLink
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *RelayConfigUpdate) GetAdditionalProps() RelayConfigUpdateAdditional {
+	return s.AdditionalProps
+}
+
+// SetURL sets the value of URL.
+func (s *RelayConfigUpdate) SetURL(val string) {
+	s.URL = val
+}
+
+// SetRelayId sets the value of RelayId.
+func (s *RelayConfigUpdate) SetRelayId(val string) {
+	s.RelayId = val
+}
+
+// SetToken sets the value of Token.
+func (s *RelayConfigUpdate) SetToken(val string) {
+	s.Token = val
+}
+
+// SetName sets the value of Name.
+func (s *RelayConfigUpdate) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetPairLink sets the value of PairLink.
+func (s *RelayConfigUpdate) SetPairLink(val OptRelayConfigUpdatePairLink) {
+	s.PairLink = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *RelayConfigUpdate) SetAdditionalProps(val RelayConfigUpdateAdditional) {
+	s.AdditionalProps = val
+}
+
+type RelayConfigUpdateAdditional map[string]jx.Raw
+
+func (s *RelayConfigUpdateAdditional) init() RelayConfigUpdateAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The pairing flavor the server offers. Absent keeps `auto`: the server pairs over the relay when the
+// stanza is complete and direct otherwise.
+type RelayConfigUpdatePairLink string
+
+const (
+	RelayConfigUpdatePairLinkAuto   RelayConfigUpdatePairLink = "auto"
+	RelayConfigUpdatePairLinkRelay  RelayConfigUpdatePairLink = "relay"
+	RelayConfigUpdatePairLinkDirect RelayConfigUpdatePairLink = "direct"
+)
+
+// AllValues returns all RelayConfigUpdatePairLink values.
+func (RelayConfigUpdatePairLink) AllValues() []RelayConfigUpdatePairLink {
+	return []RelayConfigUpdatePairLink{
+		RelayConfigUpdatePairLinkAuto,
+		RelayConfigUpdatePairLinkRelay,
+		RelayConfigUpdatePairLinkDirect,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s RelayConfigUpdatePairLink) MarshalText() ([]byte, error) {
+	switch s {
+	case RelayConfigUpdatePairLinkAuto:
+		return []byte(s), nil
+	case RelayConfigUpdatePairLinkRelay:
+		return []byte(s), nil
+	case RelayConfigUpdatePairLinkDirect:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *RelayConfigUpdatePairLink) UnmarshalText(data []byte) error {
+	switch RelayConfigUpdatePairLink(data) {
+	case RelayConfigUpdatePairLinkAuto:
+		*s = RelayConfigUpdatePairLinkAuto
+		return nil
+	case RelayConfigUpdatePairLinkRelay:
+		*s = RelayConfigUpdatePairLinkRelay
+		return nil
+	case RelayConfigUpdatePairLinkDirect:
+		*s = RelayConfigUpdatePairLinkDirect
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // ReleaseInboxItemEditNoContent is response for ReleaseInboxItemEdit operation.

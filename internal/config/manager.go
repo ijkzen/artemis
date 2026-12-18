@@ -720,3 +720,78 @@ func (m *Manager) logStartup() {
 			"code", diagnostic.Code, "source", diagnostic.Source, "message", diagnostic.Message)
 	}
 }
+
+// ValidateRelaySettings checks one relay stanza against the same rules the
+// document decoder applies: the URL must be a ws:// or wss:// base with a
+// host, the relay ID must be an rly_ ID, the token must be 32 base64url
+// bytes, the three credential fields arrive together, and the pair-link
+// selection must name a documented value.
+func ValidateRelaySettings(relay RelaySettings) error {
+	return validateRelay(relay)
+}
+
+// SetRelay writes the server's relay stanza into the highest-precedence
+// global document, replacing whatever stanza was there, and re-resolves. A
+// nil stanza removes the configured one. The stanza's token is a credential:
+// it lives in the file the server reads, and the config API never echoes it.
+func (m *Manager) SetRelay(stanza *RelaySettings) (*Resolved, error) {
+	m.patchMu.Lock()
+	defer m.patchMu.Unlock()
+
+	var value map[string]any
+	if stanza != nil {
+		if err := validateRelay(*stanza); err != nil {
+			return nil, &InvalidPatchError{Message: err.Error()}
+		}
+		value = map[string]any{}
+		if stanza.URL != "" {
+			value["url"] = stanza.URL
+		}
+		if stanza.RelayID != "" {
+			value["relay_id"] = stanza.RelayID
+		}
+		if stanza.Token != "" {
+			value["token"] = stanza.Token
+		}
+		if stanza.Name != "" {
+			value["name"] = stanza.Name
+		}
+		if stanza.PairLink != "" {
+			value["pair_link"] = stanza.PairLink
+		}
+	}
+	if err := os.MkdirAll(m.opts.ConfigHome, 0o700); err != nil {
+		return nil, fmt.Errorf("config: create config directory: %w", err)
+	}
+	target := filepath.Join(m.opts.ConfigHome, "artemis.jsonc")
+	tree := map[string]any{}
+	if data, err := os.ReadFile(target); err == nil {
+		parsed, parseErr := parseDocument(data)
+		if parseErr != nil {
+			return nil, ErrInvalidGlobal
+		}
+		tree = parsed
+	}
+	if value == nil {
+		delete(tree, "relay")
+	} else {
+		tree["relay"] = value
+	}
+	data, err := json.MarshalIndent(tree, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("config: encode global configuration: %w", err)
+	}
+	data = append(data, '\n')
+	if err := writeFileAtomic(target, data, 0o600); err != nil {
+		return nil, err
+	}
+	resolved := m.refresh("", ScopeGlobal, "", true)
+	for _, root := range m.WatchedRoots() {
+		m.refresh(root, ScopeProject, root, false)
+	}
+	m.resetFingerprint("")
+	for _, root := range m.WatchedRoots() {
+		m.resetFingerprint(root)
+	}
+	return resolved, nil
+}

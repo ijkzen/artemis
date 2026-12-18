@@ -657,3 +657,36 @@ func IsPinMismatch(err error) bool {
 	var mismatch *PinMismatchError
 	return errors.As(err, &mismatch)
 }
+
+// RelayUpdateInput is one relay stanza the client writes back to the
+// server: the relay's public URL, the relay ID naming the server at it,
+// and the server's relay token. The token is a credential — write-only,
+// never echoed.
+type RelayUpdateInput struct {
+	URL     string
+	RelayID string
+	Token   string
+	Name    string
+	// PairLink is auto, relay, or direct; empty keeps auto.
+	PairLink string
+}
+
+// SetRelayConfig writes the server's relay stanza and swaps its relay leg:
+// PATCH /api/v1/relay. The answer carries the capabilities the server now
+// advertises, so the caller can refresh what it gates on the capability.
+func (c *Connection) SetRelayConfig(ctx context.Context, in RelayUpdateInput) (*protocol.RelayConfigStatus, error) {
+	req := &protocol.RelayConfigUpdate{
+		URL:     in.URL,
+		RelayId: in.RelayID,
+		Token:   in.Token,
+		Name:    protocol.NewOptString(in.Name),
+	}
+	if in.PairLink != "" {
+		req.PairLink = protocol.NewOptRelayConfigUpdatePairLink(protocol.RelayConfigUpdatePairLink(in.PairLink))
+	}
+	var out protocol.RelayConfigStatus
+	if err := c.sendJSON(ctx, http.MethodPatch, "/api/v1/relay", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

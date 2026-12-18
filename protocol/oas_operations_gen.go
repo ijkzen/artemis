@@ -105,6 +105,7 @@ const (
 	StageRevertOperation              OperationName = "StageRevert"
 	UpdateAutomationOperation         OperationName = "UpdateAutomation"
 	UpdateDeviceOperation             OperationName = "UpdateDevice"
+	UpdateRelayOperation              OperationName = "UpdateRelay"
 	UpdateSavedRuleOperation          OperationName = "UpdateSavedRule"
 	UpdateSessionOperation            OperationName = "UpdateSession"
 	UpdateWorkspaceOperation          OperationName = "UpdateWorkspace"

@@ -63,6 +63,22 @@ func copyText(text string) {
 // the tiles; the workers here run off the UI thread like the shell's other
 // calls.
 
+// mobileRelayForm is the relay sheet's draft: the stanza's three
+// credentials. Memory-only; the token reaches the server's configuration
+// write and nowhere else.
+type mobileRelayForm struct {
+	url     string
+	relayID string
+	token   string
+}
+
+// complete reports whether the stanza has everything the write needs.
+func (f *mobileRelayForm) complete() bool {
+	return strings.TrimSpace(f.url) != "" &&
+		strings.TrimSpace(f.relayID) != "" &&
+		strings.TrimSpace(f.token) != ""
+}
+
 // mobileAddServerForm is the manual add's draft. Memory-only: the token
 // reaches only the secret store, through AddServer.
 type mobileAddServerForm struct {
@@ -464,6 +480,95 @@ func (m *Mobile) claimPaste() {
 				m.pasteClaimed = claim.DeviceName
 				m.pasteErr = ""
 			}
+		})
+	}()
+}
+
+// relaySheet is the relay setting, the touch shape of the desktop's
+// dialog: the stanza's three credentials, written back to the server and
+// applied at once.
+func (m *Mobile) relaySheet(c *ui.Context) {
+	if !m.relayOpen {
+		return
+	}
+	server, _, ok := m.activeServer()
+	if !ok {
+		m.relayOpen = false
+		return
+	}
+	t := c.Theme()
+	m.mu.Lock()
+	busy := m.relayBusy
+	relayErr := m.relayErr
+	note := m.relayNote
+	m.mu.Unlock()
+
+	m.settingsSheet(c, "servers-relay", &m.relayOpen, msg(c, "settings.servers.relayTitle", nil), func() {
+		ui.Text(c, msg(c, "settings.servers.relayHint", nil)).
+			TextColor(t.TextMuted).FontSize(12)
+		relayRow := func(key string, binding *string, label, placeholder string) {
+			ui.TextInput(c.Key(key), binding).Label(label).Placeholder(placeholder).FillWidth()
+		}
+		relayRow("relay-url", &m.relayForm.url,
+			msg(c, "settings.servers.relayFieldURL", nil), "wss://relay.example.com")
+		relayRow("relay-id", &m.relayForm.relayID,
+			msg(c, "settings.servers.relayFieldID", nil), "rly_…")
+		relayRow("relay-token", &m.relayForm.token,
+			msg(c, "settings.servers.relayFieldToken", nil), "")
+		if relayErr != "" {
+			ui.Text(c, relayErr).Role(ui.RoleAlert)
+		}
+		if note != "" {
+			ui.Text(c, note).TextColor(t.TextMuted).FontSize(12)
+		}
+		ui.Row(c).Gap(8).Children(func() {
+			if ui.Button(c, msg(c, "settings.servers.relaySet", nil)).
+				Disabled(!m.relayForm.complete() || busy).Clicked() {
+				m.submitRelay(server)
+			}
+			if ui.Button(c, msg(c, "common.close", nil)).Clicked() {
+				m.mu.Lock()
+				m.relayOpen = false
+				m.relayErr = ""
+				m.relayNote = ""
+				m.mu.Unlock()
+			}
+			ui.Spacer(c)
+		})
+	})
+}
+
+// submitRelay writes the stanza back to the server off the UI thread, and
+// the connection re-reads the server's /meta on a reconnect so the relay
+// invite follows the new capability.
+func (m *Mobile) submitRelay(server *clientcore.ServerCore) {
+	m.mu.Lock()
+	in := clientkit.RelayUpdateInput{
+		URL:     strings.TrimSpace(m.relayForm.url),
+		RelayID: strings.TrimSpace(m.relayForm.relayID),
+		Token:   strings.TrimSpace(m.relayForm.token),
+	}
+	m.relayBusy = true
+	m.relayErr = ""
+	m.relayNote = ""
+	m.mu.Unlock()
+	go func() {
+		_, err := server.Connection().SetRelayConfig(context.Background(), in)
+		if err == nil {
+			server.Connection().Suspend()
+			// The reconnect is best effort: a refusal waits for the
+			// connection's own retry schedule.
+			_ = server.Connection().Connect()
+		}
+		m.onMain(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.relayBusy = false
+			if err != nil {
+				m.relayErr = err.Error()
+				return
+			}
+			m.relayNote = msgNow("settings.servers.relayDone", nil)
 		})
 	}()
 }

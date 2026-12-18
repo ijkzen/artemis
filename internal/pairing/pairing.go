@@ -114,6 +114,22 @@ type Options struct {
 	Grants GrantSink
 }
 
+// SetGrants swaps the relay grant lifecycle the pairing drives. The
+// daemon's relay leg swap installs a fresh leg's sink and a removal drops
+// it to nil; a nil sink pairs direct.
+func (s *Service) SetGrants(sink GrantSink) {
+	s.grantsMu.Lock()
+	s.relayGrants = sink
+	s.grantsMu.Unlock()
+}
+
+// grants reads the relay grant sink under its lock.
+func (s *Service) grants() GrantSink {
+	s.grantsMu.Lock()
+	defer s.grantsMu.Unlock()
+	return s.relayGrants
+}
+
 // GrantSink is the relay grant lifecycle a relay pairing drives. The pair
 // grant is published when a code is minted; a successful claim revokes it
 // (streams kept: the claim rode one) and publishes the long-lived device
@@ -136,10 +152,15 @@ const (
 // Service issues pairing codes, claims them into devices, verifies device
 // tokens, and revokes devices.
 type Service struct {
-	store       *state.Store
-	logger      *slog.Logger
-	limits      Limits
-	now         func() time.Time
+	store  *state.Store
+	logger *slog.Logger
+	limits Limits
+	now    func() time.Time
+
+	// grantsMu guards relayGrants: the daemon's relay leg swap installs a
+	// fresh sink while the service is in flight, and a mint or claim must
+	// not race the swap.
+	grantsMu    sync.Mutex
 	relayGrants GrantSink
 
 	// pairMu guards the live pair-grant accounting: the grants this service
@@ -219,7 +240,7 @@ func (s *Service) Issue(ctx context.Context, minter string) (*Issued, error) {
 	// claim's stream budget. The grant registers before the code exists, so
 	// a relay at its grant cap fails the mint cleanly: no grant, no code,
 	// and the caller retries with the documented code-limit signal.
-	if s.relayGrants != nil {
+	if sink := s.grants(); sink != nil {
 		if err := s.reservePairGrant(ctx, now); err != nil {
 			return nil, err
 		}
@@ -230,7 +251,7 @@ func (s *Service) Issue(ctx context.Context, minter string) (*Issued, error) {
 			ExpiresAtMS: expiresAt,
 			MaxStreams:  PairGrantStreams,
 		}
-		if !s.relayGrants.Publish(grant) {
+		if !sink.Publish(grant) {
 			s.releasePairGrant(grant.ID)
 			return nil, ErrRelayUnavailable
 		}
@@ -298,7 +319,9 @@ func (s *Service) releasePairGrant(grantID string) {
 // the grant is revoked at the relay and the accounting drops it.
 func (s *Service) relinquishPairGrant(grantID string) {
 	s.releasePairGrant(grantID)
-	s.relayGrants.Revoke(grantID, false)
+	if sink := s.grants(); sink != nil {
+		sink.Revoke(grantID, false)
+	}
 }
 
 // Claimed is one enrolled device with the credentials that authenticate it.
@@ -333,7 +356,8 @@ func (s *Service) Claim(ctx context.Context, code, name string, metadata state.D
 		return nil, err
 	}
 	relayTicket, relayHash, relayGrant := "", "", relayproto.Grant{}
-	if s.relayGrants != nil {
+	sink := s.grants()
+	if sink != nil {
 		relayTicket, _, err = newSecret()
 		if err != nil {
 			return nil, err
@@ -350,7 +374,7 @@ func (s *Service) Claim(ctx context.Context, code, name string, metadata state.D
 		// its grant cap fails the claim cleanly, with the code left
 		// redeemable, instead of enrolling a device whose ticket can never
 		// reach the relay.
-		if !s.relayGrants.Publish(relayGrant) {
+		if !sink.Publish(relayGrant) {
 			return nil, ErrRelayUnavailable
 		}
 	}
@@ -366,11 +390,11 @@ func (s *Service) Claim(ctx context.Context, code, name string, metadata state.D
 	default:
 		return nil, abandonClaim(s, relayGrant.ID, err)
 	}
-	if s.relayGrants != nil {
+	if sink := s.grants(); sink != nil {
 		// The pair grant is spent: the claim rode one of its streams, so the
 		// revocation keeps the streams open until the connection ends.
 		pairID := grantIDForTicket(code)
-		s.relayGrants.Revoke(pairID, false)
+		sink.Revoke(pairID, false)
 		s.releasePairGrant(pairID)
 	}
 	s.log(ctx, "pairing.claimed", "device", device.ID, "name", device.Name)
@@ -382,8 +406,8 @@ func (s *Service) Claim(ctx context.Context, code, name string, metadata state.D
 // grant would be an orphan the next hello keeps alive. A nil grant ID means
 // the claim never published one.
 func abandonClaim(s *Service, relayGrantID string, err error) error {
-	if s.relayGrants != nil && relayGrantID != "" {
-		s.relayGrants.Revoke(relayGrantID, false)
+	if sink := s.grants(); sink != nil && relayGrantID != "" {
+		sink.Revoke(relayGrantID, false)
 	}
 	return err
 }
@@ -452,8 +476,8 @@ func (s *Service) Revoke(ctx context.Context, id string) (bool, error) {
 		return false, err
 	}
 	if found {
-		if relayGrantID != "" {
-			s.relayGrants.Revoke(relayGrantID, true)
+		if sink := s.grants(); sink != nil && relayGrantID != "" {
+			sink.Revoke(relayGrantID, true)
 		}
 		s.log(ctx, "device.revoked", "device", id)
 	}

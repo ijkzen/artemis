@@ -59,6 +59,9 @@ var (
 	rn47AllowedHeaders = map[string]string{
 		"PUT": "Content-Type",
 	}
+	rn118AllowedHeaders = map[string]string{
+		"PATCH": "Content-Type",
+	}
 	rn31AllowedHeaders = map[string]string{
 		"POST": "Content-Type",
 	}
@@ -1126,6 +1129,31 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 						}
 
+					}
+
+				case 'r': // Prefix: "relay"
+
+					if l := len("relay"); len(elem) >= l && elem[0:l] == "relay" {
+						elem = elem[l:]
+					} else {
+						break
+					}
+
+					if len(elem) == 0 {
+						// Leaf node.
+						switch r.Method {
+						case "PATCH":
+							s.handleUpdateRelayRequest([0]string{}, elemIsEscaped, w, r)
+						default:
+							s.notAllowed(w, r, notAllowedParams{
+								allowedMethods: "PATCH",
+								allowedHeaders: rn118AllowedHeaders,
+								acceptPost:     "",
+								acceptPatch:    "application/json",
+							})
+						}
+
+						return
 					}
 
 				case 's': // Prefix: "se"
@@ -3928,6 +3956,31 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 
 						}
 
+					}
+
+				case 'r': // Prefix: "relay"
+
+					if l := len("relay"); len(elem) >= l && elem[0:l] == "relay" {
+						elem = elem[l:]
+					} else {
+						break
+					}
+
+					if len(elem) == 0 {
+						// Leaf node.
+						switch method {
+						case "PATCH":
+							r.name = UpdateRelayOperation
+							r.summary = "Set the server's relay stanza"
+							r.operationID = "updateRelay"
+							r.operationGroup = ""
+							r.pathPattern = "/api/v1/relay"
+							r.args = args
+							r.count = 0
+							return r, true
+						default:
+							return
+						}
 					}
 
 				case 's': // Prefix: "se"

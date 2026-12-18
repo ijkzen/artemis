@@ -105,6 +105,22 @@ type addServerForm struct {
 	token    string
 }
 
+// relayForm is the relay dialog's draft: the stanza's three credentials.
+// Memory-only; the token reaches the server's configuration write and
+// nowhere else.
+type relayForm struct {
+	url     string
+	relayID string
+	token   string
+}
+
+// complete reports whether the stanza has everything the write needs.
+func (f *relayForm) complete() bool {
+	return strings.TrimSpace(f.url) != "" &&
+		strings.TrimSpace(f.relayID) != "" &&
+		strings.TrimSpace(f.token) != ""
+}
+
 // complete reports whether the form has everything AddServer asks for.
 func (f *addServerForm) complete() bool {
 	return strings.TrimSpace(f.name) != "" &&

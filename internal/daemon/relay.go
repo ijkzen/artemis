@@ -3,13 +3,17 @@ package daemon
 import (
 	"context"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
+	"net/http"
 
+	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/pairing"
 	"github.com/ijkzen/artemis/internal/serverrelay"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/version"
+	"github.com/ijkzen/artemis/protocol"
 	relayproto "github.com/ijkzen/artemis/protocol/relay"
 )
 
@@ -70,4 +74,117 @@ func deviceRelayGrants(ctx context.Context, store *state.Store) ([]relayproto.Gr
 		})
 	}
 	return grants, nil
+}
+
+// swapRelay applies one relay stanza while the server serves: the running
+// leg stops, a fresh one starts for it, and the handler's pairing link,
+// capabilities, and grant sink follow. A nil or incomplete stanza removes
+// the leg — the server pairs direct. A leg that cannot start fails the
+// swap: the server pairs direct meanwhile, and the patch answers with the
+// error.
+func (s *Server) swapRelay(stanza *config.RelaySettings) error {
+	s.legMu.Lock()
+	defer s.legMu.Unlock()
+
+	if s.relayLeg != nil {
+		_ = s.relayLeg.Close()
+		s.relayLeg = nil
+	}
+	if s.api != nil && s.api.pairing != nil {
+		s.api.pairing.SetGrants(nil)
+	}
+
+	relayLink := (*protocol.ServerLink)(nil)
+	capabilities := append([]string(nil), s.baseCapabilities...)
+	if stanza != nil && stanza.URL != "" && stanza.RelayID != "" && stanza.Token != "" &&
+		s.listener != nil && s.identity != nil && s.rootCtx.Err() == nil {
+		started, err := startRelayLeg(s.rootCtx, relayLegOptions{
+			Stanza:      *stanza,
+			Listen:      s.listener.Addr().String(),
+			Fingerprint: s.identity.Fingerprint(),
+			Store:       s.store,
+			Logger:      s.logger,
+		})
+		if err != nil {
+			s.logger.Warn("daemon: relay leg unavailable", "error", err)
+			if s.api != nil {
+				if s.api.pairing != nil {
+					s.api.pairing.SetGrants(nil)
+				}
+				s.api.setRelayState(nil, capabilities)
+			}
+			return fmt.Errorf("daemon: relay leg unavailable: %w", err)
+		}
+		s.relayLeg = started
+		// Pairing over the relay is the configured default; the direct
+		// selection opts out and offers the server's own endpoint.
+		if stanza.PairLink != config.PairLinkDirect {
+			relayLink = &protocol.ServerLink{
+				Kind:     protocol.ServerLinkKindRelay,
+				Endpoint: parseURL(stanza.URL),
+				RelayId:  protocol.NewOptString(stanza.RelayID),
+			}
+		}
+		capabilities = append(capabilities, protocol.CapabilityRelay)
+	}
+	if s.api != nil {
+		if s.api.pairing != nil {
+			s.api.pairing.SetGrants(s.relayLeg)
+		}
+		s.api.setRelayState(relayLink, capabilities)
+	}
+	s.logger.Info("daemon: relay leg swapped", "relay", s.relayLeg != nil)
+	return nil
+}
+
+// UpdateRelay implements PATCH /api/v1/relay: it validates the stanza,
+// writes it into the global configuration, and swaps the server's relay
+// leg so it applies at once — a later pairing offers the relay link, a
+// client's next /meta sees the capability. The stanza's token is a
+// credential: it is never echoed, logged, or carried in the answer.
+func (h *Handler) UpdateRelay(ctx context.Context, req *protocol.RelayConfigUpdate) (*protocol.RelayConfigStatus, error) {
+	if h.config == nil || h.relaySwap == nil {
+		return nil, apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
+			"relay_unavailable", "the relay patch endpoint is not wired in this build")
+	}
+	if req == nil || req.URL == "" || req.RelayId == "" || req.Token == "" {
+		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"config_invalid", "the relay stanza needs its url, relay id, and token together")
+	}
+	stanza := &config.RelaySettings{
+		URL:     req.URL,
+		RelayID: req.RelayId,
+		Token:   req.Token,
+		Name:    req.Name.Or(""),
+		PairLink: func() string {
+			if req.PairLink.Set {
+				return string(req.PairLink.Value)
+			}
+			return config.PairLinkAuto
+		}(),
+	}
+	if err := config.ValidateRelaySettings(*stanza); err != nil {
+		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"config_invalid", err.Error())
+	}
+	// The swap runs before the write: a leg that cannot start fails the
+	// patch with the old stanza still in force, rather than a configuration
+	// that promises a relay the server cannot speak to.
+	if err := h.relaySwap(stanza); err != nil {
+		return nil, apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
+			"relay_unavailable", "the relay leg could not start: "+err.Error())
+	}
+	if _, err := h.config.SetRelay(stanza); err != nil {
+		return nil, configError(err)
+	}
+	_, meta := h.relayState()
+	status := &protocol.RelayConfigStatus{
+		Configured:   true,
+		URL:          protocol.NewOptString(stanza.URL),
+		RelayId:      protocol.NewOptString(stanza.RelayID),
+		PairLink:     protocol.NewOptString(stanza.PairLink),
+		Capabilities: meta.Capabilities,
+	}
+	h.security("relay.configured", "relay_id", stanza.RelayID, "actor", h.actorFor(ctx))
+	return status, nil
 }

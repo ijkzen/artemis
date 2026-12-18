@@ -157,6 +157,12 @@ type Server struct {
 	logger   *slog.Logger
 	relayLeg *serverrelay.Leg
 
+	// legMu guards the relay leg the swap closes and restarts while the
+	// server serves; baseCapabilities is the capability list without the
+	// relay one, which the stanza decides.
+	legMu            sync.Mutex
+	baseCapabilities []string
+
 	discoveryPath string
 	rootCtx       context.Context
 	cancel        context.CancelFunc
@@ -735,6 +741,9 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	if mcpManager != nil {
 		capabilities = append(capabilities, protocol.CapabilityMCP)
 	}
+	// The relay stanza's swap re-adds the relay capability as the stanza
+	// changes; the base list is everything but it.
+	baseCapabilities := append([]string(nil), capabilities...)
 
 	rootCtx, cancel := context.WithCancel(context.Background())
 	if catalogService != nil {
@@ -838,23 +847,27 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	// automatically while a project server waits for an enable.
 	go connectMCPWorkspaces(rootCtx, store, handlerInstance, logger)
 	srv := &Server{
-		store:    store,
-		runtime:  runtime,
-		config:   configManager,
-		catalog:  catalogService,
-		jobs:     jobsManager,
-		ptys:     ptyManager,
-		mcp:      mcpManager,
-		token:    token,
-		identity: identity,
-		handler:  handler,
-		api:      handlerInstance,
-		dir:      dir,
-		logger:   logger,
-		relayLeg: relayLeg,
-		rootCtx:  rootCtx,
-		cancel:   cancel,
+		store:            store,
+		runtime:          runtime,
+		config:           configManager,
+		catalog:          catalogService,
+		jobs:             jobsManager,
+		ptys:             ptyManager,
+		mcp:              mcpManager,
+		token:            token,
+		identity:         identity,
+		handler:          handler,
+		api:              handlerInstance,
+		dir:              dir,
+		logger:           logger,
+		relayLeg:         relayLeg,
+		baseCapabilities: baseCapabilities,
+		rootCtx:          rootCtx,
+		cancel:           cancel,
 	}
+	// The relay patch endpoint swaps the leg through the server: the
+	// handler holds the callback, the server holds the leg.
+	handlerInstance.relaySwap = srv.swapRelay
 
 	if rawListener != nil {
 		srv.listener = tls.NewListener(rawListener, identity.ServerConfig())

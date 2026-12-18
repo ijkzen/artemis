@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -63,14 +64,21 @@ func TestSettingsServersLayoutFollowsMeasuredSpec(t *testing.T) {
 		tt.SetSize(width, 1000)
 		tt.Frame()
 
-		// The two triggers are menu buttons: the popover trigger's role.
+		// The two cards' triggers are menu buttons: the popover trigger's
+		// role. The clients card carries its more trigger beside the
+		// invite, so its trailing edge carries the more button and the
+		// invite sits one 28-DIP trigger plus the 8-DIP gap to its left.
 		add := layoutRect(t, tt, ui.RoleMenuButton, "Add a server")
 		invite := layoutRect(t, tt, ui.RoleMenuButton, "Invite a device")
+		more := layoutRect(t, tt, ui.RoleMenuButton, "More actions")
 		requireNear(t, "the add trigger's width", add.W, clientui.IconControlSize)
 		requireNear(t, "the add trigger's height", add.H, clientui.IconControlSize)
 		requireNear(t, "the invite trigger's width", invite.W, clientui.IconControlSize)
 		requireNear(t, "the invite trigger's height", invite.H, clientui.IconControlSize)
-		requireNear(t, "the two headers' trailing edge", invite.X+invite.W, add.X+add.W)
+		requireNear(t, "the two cards' trailing edge", more.X+more.W, add.X+add.W)
+		requireNear(t, "the invite beside the more trigger", more.X-(invite.X+invite.W),
+			clientui.Space8)
+		requireNear(t, "the two triggers share the row", more.Y, invite.Y)
 		if invite.Y <= add.Y {
 			t.Errorf("the clients card's trigger sits above the servers card's: %.1f vs %.1f", invite.Y, add.Y)
 		}
@@ -231,4 +239,50 @@ func TestShellSettingsServersRenamesAndRemoves(t *testing.T) {
 	if _, ok := h.secrets.Get(serversTestFingerA); ok {
 		t.Errorf("the removed server's token is still in the secret store")
 	}
+}
+
+// TestShellSettingsServersRelayDialogWritesTheStanza proves the more
+// menu's relay setting: the dialog's patch reaches the relay route with
+// the stanza's body, the note reports the success, and the token never
+// rides back out of the server's answer.
+func TestShellSettingsServersRelayDialogWritesTheStanza(t *testing.T) {
+	h, tt := serversLayoutHarness(t)
+	h.fake.setRoute("PATCH", "/api/v1/relay", 200,
+		`{"configured":true,"url":"wss://relay.example.com","relayId":"rly_ABCDEFGHIJKLMNOPQRSTUV","pairLink":"auto",
+		  "capabilities":["attachments","jobs","pty","compaction","commands","session-fork","session-export","session-import","pairing","automations","config","providers","models","relay"]}`)
+
+	// The clients card's more menu carries the relay setting.
+	if err := tt.Click("More actions"); err != nil {
+		t.Fatalf("the more trigger is not clickable: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Set the relay URL"); err != nil {
+		t.Fatalf("the relay item is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Relay URL")
+	}, "the relay dialog")
+	for _, field := range []struct{ label, value string }{
+		{"Relay URL", "wss://relay.example.com"},
+		{"Relay ID", "rly_ABCDEFGHIJKLMNOPQRSTUV"},
+		{"Relay token", "relay-token-value"},
+	} {
+		clickField(t, tt, field.label)
+		tt.Type(field.value)
+	}
+	tt.Frame()
+	if err := tt.Click("Apply"); err != nil {
+		t.Fatalf("the relay's apply is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return h.fake.postHits("/relay") > 0
+	}, "the relay patch")
+	if body := h.fake.lastPost("/relay"); !strings.Contains(body, `"url":"wss://relay.example.com"`) ||
+		!strings.Contains(body, `"relayId":"rly_ABCDEFGHIJKLMNOPQRSTUV"`) ||
+		!strings.Contains(body, `"token":"relay-token-value"`) {
+		t.Errorf("the relay patch body = %s", body)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "The relay applies at once")
+	}, "the relay note")
 }
