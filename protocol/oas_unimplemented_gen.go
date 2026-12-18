@@ -269,6 +269,18 @@ func (UnimplementedHandler) CreateSession(ctx context.Context, req *CreateSessio
 	return r, ht.ErrNotImplemented
 }
 
+// CreateSkillDefinition implements createSkillDefinition operation.
+//
+// Writes a new user skill, `<ConfigHome>/skills/<name lowercased>/SKILL.md`. The name may not collide
+// with an existing skill file or directory. The file is parsed back before it is written, so a
+// serializer regression cannot persist an unparseable skill. Errors: `404 workspace_not_found`,
+// `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+//
+// POST /api/v1/workspaces/{id}/skill-definitions
+func (UnimplementedHandler) CreateSkillDefinition(ctx context.Context, req *SkillDefinitionWriteRequest, params CreateSkillDefinitionParams) (r *SkillDefinition, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // CreateWorkspace implements createWorkspace operation.
 //
 // Registers an existing directory as a workspace. Symlinks are resolved; the canonical absolute path
@@ -423,6 +435,18 @@ func (UnimplementedHandler) DeleteSavedRule(ctx context.Context, params DeleteSa
 //
 // DELETE /api/v1/sessions/{id}
 func (UnimplementedHandler) DeleteSession(ctx context.Context, params DeleteSessionParams) error {
+	return ht.ErrNotImplemented
+}
+
+// DeleteSkillDefinition implements deleteSkillDefinition operation.
+//
+// Removes the skill's definition file, or its directory when the skill is a `SKILL.md` directory, and
+// its `disabled` entry. Only `file` skills may be deleted; a `compat` or `config` skill is refused
+// with `409 config_conflict`. Errors: `404 workspace_not_found`, `404 skill_not_found`,
+// `409 config_conflict`, `503 config_unavailable`.
+//
+// DELETE /api/v1/workspaces/{id}/skill-definitions/{skill}
+func (UnimplementedHandler) DeleteSkillDefinition(ctx context.Context, params DeleteSkillDefinitionParams) error {
 	return ht.ErrNotImplemented
 }
 
@@ -931,6 +955,20 @@ func (UnimplementedHandler) ListSessions(ctx context.Context, params ListSession
 	return r, ht.ErrNotImplemented
 }
 
+// ListSkillDefinitions implements listSkillDefinitions operation.
+//
+// Returns the workspace's skills — the same catalog the skill tool activates through — plus the
+// disabled entries the global configuration's `disabled` list removed, so the page can show them and
+// offer to re-enable. Each entry carries its `scope` (`global` / `project`), `source` (`file` /
+// `compat` / `config`), and `path` for file-sourced skills. `compat` and `config` skills are read in
+// place or owned by configuration, so only `file` skills are writable. Errors:
+// `404 workspace_not_found`.
+//
+// GET /api/v1/workspaces/{id}/skill-definitions
+func (UnimplementedHandler) ListSkillDefinitions(ctx context.Context, params ListSkillDefinitionsParams) (r *SkillDefinitionList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ListWorkspaceCommands implements listWorkspaceCommands operation.
 //
 // Returns the workspace's command definitions — the same catalog a prompt's `/<command ID>` expands
@@ -1047,6 +1085,18 @@ func (UnimplementedHandler) PatchCommandDefinition(ctx context.Context, req *Com
 //
 // PATCH /api/v1/config
 func (UnimplementedHandler) PatchConfig(ctx context.Context, req *ConfigPatch) (r *ConfigRevision, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// PatchSkillDefinition implements patchSkillDefinition operation.
+//
+// Splices the global configuration's `disabled` array, the monotonic list that removes definitions
+// before they resolve. Only `file` skills may toggle; a `compat` or `config` skill is refused with
+// `409 config_conflict`. Errors: `404 workspace_not_found`, `404 skill_not_found`, `400 invalid_body`,
+// `409 config_conflict`, `503 config_unavailable`.
+//
+// PATCH /api/v1/workspaces/{id}/skill-definitions/{skill}
+func (UnimplementedHandler) PatchSkillDefinition(ctx context.Context, req *SkillDefinitionPatch, params PatchSkillDefinitionParams) (r *SkillDefinition, _ error) {
 	return r, ht.ErrNotImplemented
 }
 

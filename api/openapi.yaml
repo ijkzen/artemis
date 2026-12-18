@@ -1800,6 +1800,98 @@ paths:
                 $ref: "#/components/schemas/SkillList"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/skill-definitions:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: listSkillDefinitions
+      summary: List a workspace's skills for its settings page
+      description: |
+        Returns the workspace's skills — the same catalog the skill tool
+        activates through — plus the disabled entries the global
+        configuration's `disabled` list removed, so the page can show them
+        and offer to re-enable. Each entry carries its `scope` (`global` /
+        `project`), `source` (`file` / `compat` / `config`), and `path` for
+        file-sourced skills. `compat` and `config` skills are read in place
+        or owned by configuration, so only `file` skills are writable.
+        Errors: `404 workspace_not_found`.
+      responses:
+        "200":
+          description: The workspace's skills.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillDefinitionList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createSkillDefinition
+      summary: Create a user skill
+      description: |
+        Writes a new user skill, `<ConfigHome>/skills/<name lowercased>/SKILL.md`.
+        The name may not collide with an existing skill file or directory. The
+        file is parsed back before it is written, so a serializer regression
+        cannot persist an unparseable skill. Errors: `404
+        workspace_not_found`, `400 invalid_body`, `409 config_conflict`, `503
+        config_unavailable`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillDefinitionWriteRequest"
+      responses:
+        "201":
+          description: The new skill.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillDefinition"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/skill-definitions/{skill}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/SkillDefinitionID"
+    patch:
+      operationId: patchSkillDefinition
+      summary: Enable or disable a workspace skill
+      description: |
+        Splices the global configuration's `disabled` array, the monotonic
+        list that removes definitions before they resolve. Only `file` skills
+        may toggle; a `compat` or `config` skill is refused with `409
+        config_conflict`. Errors: `404 workspace_not_found`, `404
+        skill_not_found`, `400 invalid_body`, `409 config_conflict`, `503
+        config_unavailable`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillDefinitionPatch"
+      responses:
+        "200":
+          description: The skill after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillDefinition"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteSkillDefinition
+      summary: Delete a workspace skill
+      description: |
+        Removes the skill's definition file, or its directory when the skill
+        is a `SKILL.md` directory, and its `disabled` entry. Only `file`
+        skills may be deleted; a `compat` or `config` skill is refused with
+        `409 config_conflict`. Errors: `404 workspace_not_found`, `404
+        skill_not_found`, `409 config_conflict`, `503 config_unavailable`.
+      responses:
+        "204":
+          description: The skill is deleted.
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/workspaces/{id}/agents:
     parameters:
       - $ref: "#/components/parameters/WorkspaceID"
@@ -2873,6 +2965,14 @@ components:
       schema:
         type: string
         pattern: "^[A-Za-z0-9][A-Za-z0-9_./-]{0,127}$"
+    SkillDefinitionID:
+      name: skill
+      in: path
+      required: true
+      description: The skill definition ID, a top-level skill directory or file name.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
     SessionID:
       name: id
       in: path
@@ -3793,6 +3893,87 @@ components:
         description:
           type: string
           description: The skill's frontmatter description. Optional.
+    SkillDefinitionList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SkillDefinition"
+        diagnostics:
+          type: array
+          description: The skill findings the resolution or the loader reported.
+          items:
+            $ref: "#/components/schemas/ConfigDiagnostic"
+    SkillDefinition:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - name
+        - description
+        - scope
+        - source
+        - enabled
+      properties:
+        id:
+          type: string
+          description: The skill's ID, the `$<ID>` token a prompt names.
+        name:
+          type: string
+          description: The skill's display name. Defaults to the ID.
+        description:
+          type: string
+          description: The skill's frontmatter description, or its body's first line.
+        scope:
+          type: string
+          enum:
+            - global
+            - project
+          description: The skill's config authority.
+        source:
+          type: string
+          enum:
+            - file
+            - compat
+            - config
+          description: |
+            Where the skill comes from — a definition file the server owns, a
+            compatibility directory read in place, or the configuration's
+            `skills` list. Only `file` skills are writable.
+        path:
+          type: string
+          description: The skill file's absolute path, for file- and compat-sourced skills.
+        enabled:
+          type: boolean
+          description: False when the global configuration's `disabled` list removes the skill.
+    SkillDefinitionWriteRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - description
+        - body
+      properties:
+        name:
+          type: string
+          description: The skill's name, 3 to 50 letters, digits, or hyphens. The directory name and ID lowercase it.
+        description:
+          type: string
+        body:
+          type: string
+          description: The skill's instructions, the Markdown after the frontmatter.
+    SkillDefinitionPatch:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+      properties:
+        enabled:
+          type: boolean
     AgentDefinitionList:
       type: object
       additionalProperties: true

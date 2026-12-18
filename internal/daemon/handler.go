@@ -82,6 +82,10 @@ type Handler struct {
 	// definition endpoints write into. Empty reports those endpoints as
 	// unavailable.
 	commandFiles string
+	// skillFiles is the global skills definition directory the skill
+	// endpoints write into. Empty reports the skill endpoints as
+	// unavailable.
+	skillFiles string
 	// contexts resolves the command catalog a prompt's slash command expands
 	// through. Nil disables server-side command expansion.
 	contexts *contextsnapshot.Manager

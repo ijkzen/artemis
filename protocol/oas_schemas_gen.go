@@ -3770,6 +3770,9 @@ type DeleteSavedRuleNoContent struct{}
 // DeleteSessionNoContent is response for DeleteSession operation.
 type DeleteSessionNoContent struct{}
 
+// DeleteSkillDefinitionNoContent is response for DeleteSkillDefinition operation.
+type DeleteSkillDefinitionNoContent struct{}
+
 // DeleteWorkspaceNoContent is response for DeleteWorkspace operation.
 type DeleteWorkspaceNoContent struct{}
 
@@ -15758,6 +15761,312 @@ func (s *SetAutomationEnabledRequestAdditional) init() SetAutomationEnabledReque
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/SkillDefinition
+type SkillDefinition struct {
+	// The skill's ID, the `$<ID>` token a prompt names.
+	ID string `json:"id"`
+	// The skill's display name. Defaults to the ID.
+	Name string `json:"name"`
+	// The skill's frontmatter description, or its body's first line.
+	Description string `json:"description"`
+	// The skill's config authority.
+	Scope SkillDefinitionScope `json:"scope"`
+	// Where the skill comes from — a definition file the server owns, a compatibility directory read in
+	// place, or the configuration's `skills` list. Only `file` skills are writable.
+	Source SkillDefinitionSource `json:"source"`
+	// The skill file's absolute path, for file- and compat-sourced skills.
+	Path OptString `json:"path"`
+	// False when the global configuration's `disabled` list removes the skill.
+	Enabled         bool `json:"enabled"`
+	AdditionalProps SkillDefinitionAdditional
+}
+
+// GetID returns the value of ID.
+func (s *SkillDefinition) GetID() string {
+	return s.ID
+}
+
+// GetName returns the value of Name.
+func (s *SkillDefinition) GetName() string {
+	return s.Name
+}
+
+// GetDescription returns the value of Description.
+func (s *SkillDefinition) GetDescription() string {
+	return s.Description
+}
+
+// GetScope returns the value of Scope.
+func (s *SkillDefinition) GetScope() SkillDefinitionScope {
+	return s.Scope
+}
+
+// GetSource returns the value of Source.
+func (s *SkillDefinition) GetSource() SkillDefinitionSource {
+	return s.Source
+}
+
+// GetPath returns the value of Path.
+func (s *SkillDefinition) GetPath() OptString {
+	return s.Path
+}
+
+// GetEnabled returns the value of Enabled.
+func (s *SkillDefinition) GetEnabled() bool {
+	return s.Enabled
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SkillDefinition) GetAdditionalProps() SkillDefinitionAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *SkillDefinition) SetID(val string) {
+	s.ID = val
+}
+
+// SetName sets the value of Name.
+func (s *SkillDefinition) SetName(val string) {
+	s.Name = val
+}
+
+// SetDescription sets the value of Description.
+func (s *SkillDefinition) SetDescription(val string) {
+	s.Description = val
+}
+
+// SetScope sets the value of Scope.
+func (s *SkillDefinition) SetScope(val SkillDefinitionScope) {
+	s.Scope = val
+}
+
+// SetSource sets the value of Source.
+func (s *SkillDefinition) SetSource(val SkillDefinitionSource) {
+	s.Source = val
+}
+
+// SetPath sets the value of Path.
+func (s *SkillDefinition) SetPath(val OptString) {
+	s.Path = val
+}
+
+// SetEnabled sets the value of Enabled.
+func (s *SkillDefinition) SetEnabled(val bool) {
+	s.Enabled = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SkillDefinition) SetAdditionalProps(val SkillDefinitionAdditional) {
+	s.AdditionalProps = val
+}
+
+type SkillDefinitionAdditional map[string]jx.Raw
+
+func (s *SkillDefinitionAdditional) init() SkillDefinitionAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/SkillDefinitionList
+type SkillDefinitionList struct {
+	Items []SkillDefinition `json:"items"`
+	// The skill findings the resolution or the loader reported.
+	Diagnostics     []ConfigDiagnostic `json:"diagnostics"`
+	AdditionalProps SkillDefinitionListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *SkillDefinitionList) GetItems() []SkillDefinition {
+	return s.Items
+}
+
+// GetDiagnostics returns the value of Diagnostics.
+func (s *SkillDefinitionList) GetDiagnostics() []ConfigDiagnostic {
+	return s.Diagnostics
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SkillDefinitionList) GetAdditionalProps() SkillDefinitionListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *SkillDefinitionList) SetItems(val []SkillDefinition) {
+	s.Items = val
+}
+
+// SetDiagnostics sets the value of Diagnostics.
+func (s *SkillDefinitionList) SetDiagnostics(val []ConfigDiagnostic) {
+	s.Diagnostics = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SkillDefinitionList) SetAdditionalProps(val SkillDefinitionListAdditional) {
+	s.AdditionalProps = val
+}
+
+type SkillDefinitionListAdditional map[string]jx.Raw
+
+func (s *SkillDefinitionListAdditional) init() SkillDefinitionListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/SkillDefinitionPatch
+type SkillDefinitionPatch struct {
+	Enabled bool `json:"enabled"`
+}
+
+// GetEnabled returns the value of Enabled.
+func (s *SkillDefinitionPatch) GetEnabled() bool {
+	return s.Enabled
+}
+
+// SetEnabled sets the value of Enabled.
+func (s *SkillDefinitionPatch) SetEnabled(val bool) {
+	s.Enabled = val
+}
+
+// The skill's config authority.
+type SkillDefinitionScope string
+
+const (
+	SkillDefinitionScopeGlobal  SkillDefinitionScope = "global"
+	SkillDefinitionScopeProject SkillDefinitionScope = "project"
+)
+
+// AllValues returns all SkillDefinitionScope values.
+func (SkillDefinitionScope) AllValues() []SkillDefinitionScope {
+	return []SkillDefinitionScope{
+		SkillDefinitionScopeGlobal,
+		SkillDefinitionScopeProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SkillDefinitionScope) MarshalText() ([]byte, error) {
+	switch s {
+	case SkillDefinitionScopeGlobal:
+		return []byte(s), nil
+	case SkillDefinitionScopeProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SkillDefinitionScope) UnmarshalText(data []byte) error {
+	switch SkillDefinitionScope(data) {
+	case SkillDefinitionScopeGlobal:
+		*s = SkillDefinitionScopeGlobal
+		return nil
+	case SkillDefinitionScopeProject:
+		*s = SkillDefinitionScopeProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Where the skill comes from — a definition file the server owns, a compatibility directory read in
+// place, or the configuration's `skills` list. Only `file` skills are writable.
+type SkillDefinitionSource string
+
+const (
+	SkillDefinitionSourceFile   SkillDefinitionSource = "file"
+	SkillDefinitionSourceCompat SkillDefinitionSource = "compat"
+	SkillDefinitionSourceConfig SkillDefinitionSource = "config"
+)
+
+// AllValues returns all SkillDefinitionSource values.
+func (SkillDefinitionSource) AllValues() []SkillDefinitionSource {
+	return []SkillDefinitionSource{
+		SkillDefinitionSourceFile,
+		SkillDefinitionSourceCompat,
+		SkillDefinitionSourceConfig,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SkillDefinitionSource) MarshalText() ([]byte, error) {
+	switch s {
+	case SkillDefinitionSourceFile:
+		return []byte(s), nil
+	case SkillDefinitionSourceCompat:
+		return []byte(s), nil
+	case SkillDefinitionSourceConfig:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SkillDefinitionSource) UnmarshalText(data []byte) error {
+	switch SkillDefinitionSource(data) {
+	case SkillDefinitionSourceFile:
+		*s = SkillDefinitionSourceFile
+		return nil
+	case SkillDefinitionSourceCompat:
+		*s = SkillDefinitionSourceCompat
+		return nil
+	case SkillDefinitionSourceConfig:
+		*s = SkillDefinitionSourceConfig
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/SkillDefinitionWriteRequest
+type SkillDefinitionWriteRequest struct {
+	// The skill's name, 3 to 50 letters, digits, or hyphens. The directory name and ID lowercase it.
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// The skill's instructions, the Markdown after the frontmatter.
+	Body string `json:"body"`
+}
+
+// GetName returns the value of Name.
+func (s *SkillDefinitionWriteRequest) GetName() string {
+	return s.Name
+}
+
+// GetDescription returns the value of Description.
+func (s *SkillDefinitionWriteRequest) GetDescription() string {
+	return s.Description
+}
+
+// GetBody returns the value of Body.
+func (s *SkillDefinitionWriteRequest) GetBody() string {
+	return s.Body
+}
+
+// SetName sets the value of Name.
+func (s *SkillDefinitionWriteRequest) SetName(val string) {
+	s.Name = val
+}
+
+// SetDescription sets the value of Description.
+func (s *SkillDefinitionWriteRequest) SetDescription(val string) {
+	s.Description = val
+}
+
+// SetBody sets the value of Body.
+func (s *SkillDefinitionWriteRequest) SetBody(val string) {
+	s.Body = val
 }
 
 // Ref: #/components/schemas/SkillList

@@ -304,7 +304,7 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 							case "commands":
 								d.commandsSettings(c)
 							case "skills":
-								d.readonlySettings(c)
+								d.skillsSettings(c)
 							case "permissions":
 								d.permissionsSettings(c)
 							case "config":
@@ -322,6 +322,7 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 		d.providerDialogs(c)
 		d.agentsDialogs(c)
 		d.commandsDialogs(c)
+		d.skillsDialogs(c)
 		if d.settingsNav == settingsPage("servers") {
 			d.serversDialogs(c)
 		}
@@ -427,9 +428,14 @@ func (d *Desktop) refetchSettingsPage(nav int) {
 		d.commandTried = nil
 		d.commandErr = ""
 		d.mu.Unlock()
-	case "skills", "config", "about":
+	case "config", "about":
 		d.mu.Lock()
 		d.configTried = nil
+		d.mu.Unlock()
+	case "skills":
+		d.mu.Lock()
+		d.skillTried = nil
+		d.skillErr = ""
 		d.mu.Unlock()
 	case "permissions":
 		d.mu.Lock()
@@ -712,7 +718,6 @@ type configViewState struct {
 	maxTimeoutMs        int64
 	sources             int
 	diagnostics         []configDiagnosticRow
-	skills              []string
 }
 
 // diagnosticColor maps a severity to its color.
@@ -778,32 +783,11 @@ func (d *Desktop) refreshConfig(server *clientcore.ServerCore) {
 					view.defaultTimeoutMs, view.maxTimeoutMs = shellTimeouts(shell)
 				}
 			}
-			if raw, ok := revision.Values["skills"]; ok {
-				var skills any
-				if err := json.Unmarshal(raw, &skills); err == nil {
-					view.skills = configSkillsOf(skills)
-				}
-			}
 			d.configDoc = view
 			d.configReset = true
 			d.mu.Unlock()
 		})
 	}()
-}
-
-// configSkillsOf decodes the redacted skills list for the read-only page.
-func configSkillsOf(raw any) []string {
-	array, ok := raw.([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(array))
-	for _, entry := range array {
-		if text, ok := entry.(string); ok {
-			out = append(out, text)
-		}
-	}
-	return out
 }
 
 // resetConfigForm rebinds the Config page's form from the fetched

@@ -11,9 +11,6 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui"
 )
 
-// The read-only definition page — Skills — and the Permissions page that
-// deletes saved rules, and the MCP page that manages the workspace's servers.
-
 // ruleRow is one saved rule for the Permissions page.
 type ruleRow struct {
 	id       clientcore.ID
@@ -53,56 +50,6 @@ func (d *Desktop) settingsWorkspace(server *clientcore.ServerCore) (clientcore.I
 		return "", false
 	}
 	return workspaces[0].ID, true
-}
-
-// readonlySettings renders the Skills page's list, the one read-only
-// definition page left.
-func (d *Desktop) readonlySettings(c *ui.Context) {
-	t := c.Theme()
-	server, _, ok := d.activeServer()
-	if !ok {
-		settingsNote(c, "settings.servers.none", nil)
-		return
-	}
-	d.mu.Lock()
-	doc := d.configDoc
-	err := d.configErr
-	tried := d.configTried[server.ID()]
-	d.mu.Unlock()
-	if err != "" {
-		settingsError(c, err)
-	}
-	if !tried {
-		d.refreshConfig(server)
-	}
-	if doc == nil {
-		ui.Text(c, "…").TextColor(t.TextMuted)
-		return
-	}
-	settingsNote(c, "settings.readonly", nil)
-
-	// The skills the resolution enables.
-	d.mu.Lock()
-	skills := configSkills(doc)
-	d.mu.Unlock()
-	clientui.SettingsListCard(c, func() {
-		if len(skills) == 0 {
-			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
-				ui.Text(c, msg(c, "settings.skills.none", nil)).TextColor(t.TextMuted).FontSize(12)
-			})
-		}
-		for i, skill := range skills {
-			skill, i := skill, i
-			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
-				ui.Text(c, skill).FontSize(clientui.SettingsIntroSize)
-			})
-		}
-	})
-}
-
-// configSkills reads the resolution's skill IDs.
-func configSkills(doc *configViewState) []string {
-	return doc.skills
 }
 
 // permissionsSettings is the Permissions page's list: the workspace's saved

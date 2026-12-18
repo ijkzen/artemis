@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -222,4 +223,75 @@ func (f *cmdServer) queriesOf(suffix string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.queries[suffix]...)
+}
+
+func TestConnectionSkillDefinitionsReadTheCatalog(t *testing.T) {
+	fake := newCmdServer()
+	fake.answer("/skill-definitions", http.StatusOK, `{"items":[
+		{"id":"deploy","name":"deploy","description":"Ship it","scope":"global","source":"file",
+		 "path":"/home/user/.artemis/skills/deploy/SKILL.md","enabled":true},
+		{"id":"foreign","name":"foreign","description":"Foreign","scope":"global","source":"compat",
+		 "path":"/home/user/.claude/skills/foreign/SKILL.md","enabled":false}],
+		"diagnostics":[{"severity":"error","code":"config_skill_unavailable",
+		 "path":"skills.broken","source":"/x","message":"skill definition could not be read"}]}`)
+	conn := newCmdConn(t, fake)
+
+	list, err := conn.SkillDefinitions(context.Background(), "ws-1")
+	if err != nil {
+		t.Fatalf("SkillDefinitions: %v", err)
+	}
+	if len(list.Items) != 2 || list.Items[0].ID != "deploy" || !list.Items[0].Enabled {
+		t.Errorf("items = %+v, want deploy and foreign", list.Items)
+	}
+	if list.Items[1].Source != protocol.SkillDefinitionSourceCompat {
+		t.Errorf("foreign source = %q, want compat", list.Items[1].Source)
+	}
+	if len(list.Diagnostics) != 1 || list.Diagnostics[0].Code != "config_skill_unavailable" {
+		t.Errorf("diagnostics = %+v, want the unavailable finding", list.Diagnostics)
+	}
+}
+
+func TestConnectionCreateSkillDefinitionPostsTheBody(t *testing.T) {
+	fake := newCmdServer()
+	fake.answer("/skill-definitions", http.StatusCreated, `{"id":"release-notes","name":"release-notes",
+		"description":"Write release notes","scope":"global","source":"file",
+		"path":"/home/user/.artemis/skills/release-notes/SKILL.md","enabled":true}`)
+	conn := newCmdConn(t, fake)
+
+	item, err := conn.CreateSkillDefinition(context.Background(), "ws-1", clientkit.SkillInput{
+		Name: "Release-Notes", Description: "Write release notes", Body: "Follow the checklist.",
+	})
+	if err != nil {
+		t.Fatalf("CreateSkillDefinition: %v", err)
+	}
+	if item.ID != "release-notes" || item.Source != protocol.SkillDefinitionSourceFile {
+		t.Errorf("created = %+v, want the release-notes file skill", item)
+	}
+	body := fake.lastPost("/skill-definitions")
+	if !strings.Contains(body, `"name":"Release-Notes"`) ||
+		!strings.Contains(body, `"body":"Follow the checklist."`) {
+		t.Errorf("the create body lost fields: %s", body)
+	}
+}
+
+func TestConnectionSetSkillEnabledPatchesAndDeletesTheSkill(t *testing.T) {
+	fake := newCmdServer()
+	fake.answer("/deploy", http.StatusOK, `{"id":"deploy","name":"deploy",
+		"description":"Ship it","scope":"global","source":"file",
+		"path":"/home/user/.artemis/skills/deploy/SKILL.md","enabled":false}`)
+	conn := newCmdConn(t, fake)
+
+	item, err := conn.SetSkillEnabled(context.Background(), "ws-1", "deploy", false)
+	if err != nil {
+		t.Fatalf("SetSkillEnabled: %v", err)
+	}
+	if item.Enabled {
+		t.Errorf("the patched skill reports enabled")
+	}
+	if body := fake.lastPost("/deploy"); !strings.Contains(body, `"enabled":false`) {
+		t.Errorf("the patch body lost the flag: %s", body)
+	}
+	if err := conn.DeleteSkillDefinition(context.Background(), "ws-1", "deploy"); err != nil {
+		t.Fatalf("DeleteSkillDefinition: %v", err)
+	}
 }

@@ -253,6 +253,20 @@ func encodeCreateSessionRequest(
 	return nil
 }
 
+func encodeCreateSkillDefinitionRequest(
+	req *SkillDefinitionWriteRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeCreateWorkspaceRequest(
 	req *CreateWorkspaceRequest,
 	r *http.Request,
@@ -397,6 +411,20 @@ func encodePatchCommandDefinitionRequest(
 
 func encodePatchConfigRequest(
 	req *ConfigPatch,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodePatchSkillDefinitionRequest(
+	req *SkillDefinitionPatch,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"

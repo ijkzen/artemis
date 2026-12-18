@@ -210,6 +210,15 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions
 	CreateSession(ctx context.Context, req *CreateSessionRequest) (*Session, error)
+	// CreateSkillDefinition implements createSkillDefinition operation.
+	//
+	// Writes a new user skill, `<ConfigHome>/skills/<name lowercased>/SKILL.md`. The name may not collide
+	// with an existing skill file or directory. The file is parsed back before it is written, so a
+	// serializer regression cannot persist an unparseable skill. Errors: `404 workspace_not_found`,
+	// `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+	//
+	// POST /api/v1/workspaces/{id}/skill-definitions
+	CreateSkillDefinition(ctx context.Context, req *SkillDefinitionWriteRequest, params CreateSkillDefinitionParams) (*SkillDefinition, error)
 	// CreateWorkspace implements createWorkspace operation.
 	//
 	// Registers an existing directory as a workspace. Symlinks are resolved; the canonical absolute path
@@ -325,6 +334,15 @@ type Handler interface {
 	//
 	// DELETE /api/v1/sessions/{id}
 	DeleteSession(ctx context.Context, params DeleteSessionParams) error
+	// DeleteSkillDefinition implements deleteSkillDefinition operation.
+	//
+	// Removes the skill's definition file, or its directory when the skill is a `SKILL.md` directory, and
+	// its `disabled` entry. Only `file` skills may be deleted; a `compat` or `config` skill is refused
+	// with `409 config_conflict`. Errors: `404 workspace_not_found`, `404 skill_not_found`,
+	// `409 config_conflict`, `503 config_unavailable`.
+	//
+	// DELETE /api/v1/workspaces/{id}/skill-definitions/{skill}
+	DeleteSkillDefinition(ctx context.Context, params DeleteSkillDefinitionParams) error
 	// DeleteWorkspace implements deleteWorkspace operation.
 	//
 	// Deletes the workspace with everything Artemis manages for it: every session, its event log, and its
@@ -701,6 +719,17 @@ type Handler interface {
 	//
 	// GET /api/v1/sessions
 	ListSessions(ctx context.Context, params ListSessionsParams) (*SessionList, error)
+	// ListSkillDefinitions implements listSkillDefinitions operation.
+	//
+	// Returns the workspace's skills — the same catalog the skill tool activates through — plus the
+	// disabled entries the global configuration's `disabled` list removed, so the page can show them and
+	// offer to re-enable. Each entry carries its `scope` (`global` / `project`), `source` (`file` /
+	// `compat` / `config`), and `path` for file-sourced skills. `compat` and `config` skills are read in
+	// place or owned by configuration, so only `file` skills are writable. Errors:
+	// `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/skill-definitions
+	ListSkillDefinitions(ctx context.Context, params ListSkillDefinitionsParams) (*SkillDefinitionList, error)
 	// ListWorkspaceCommands implements listWorkspaceCommands operation.
 	//
 	// Returns the workspace's command definitions — the same catalog a prompt's `/<command ID>` expands
@@ -790,6 +819,15 @@ type Handler interface {
 	//
 	// PATCH /api/v1/config
 	PatchConfig(ctx context.Context, req *ConfigPatch) (*ConfigRevision, error)
+	// PatchSkillDefinition implements patchSkillDefinition operation.
+	//
+	// Splices the global configuration's `disabled` array, the monotonic list that removes definitions
+	// before they resolve. Only `file` skills may toggle; a `compat` or `config` skill is refused with
+	// `409 config_conflict`. Errors: `404 workspace_not_found`, `404 skill_not_found`, `400 invalid_body`,
+	// `409 config_conflict`, `503 config_unavailable`.
+	//
+	// PATCH /api/v1/workspaces/{id}/skill-definitions/{skill}
+	PatchSkillDefinition(ctx context.Context, req *SkillDefinitionPatch, params PatchSkillDefinitionParams) (*SkillDefinition, error)
 	// PromoteInboxItem implements promoteInboxItem operation.
 	//
 	// Makes the pending item the next one the session delivers: it appends `inbox.promoted`, interrupts a

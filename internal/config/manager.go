@@ -540,6 +540,12 @@ func (m *Manager) AgentsDir() string {
 	return filepath.Join(m.opts.ConfigHome, "agents")
 }
 
+// SkillsDir returns the global definition directory user skills are written
+// to. The directory may not exist yet; the writers create it.
+func (m *Manager) SkillsDir() string {
+	return filepath.Join(m.opts.ConfigHome, "skills")
+}
+
 // SetAgentOverride writes one profile's model and thought-level override into
 // the global configuration's inline agents map, merging over any entry the
 // user hand-wrote there. An empty value removes that key; an entry with no

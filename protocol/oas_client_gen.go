@@ -390,6 +390,15 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions
 	CreateSession(ctx context.Context, request *CreateSessionRequest) (*Session, error)
+	// CreateSkillDefinition invokes createSkillDefinition operation.
+	//
+	// Writes a new user skill, `<ConfigHome>/skills/<name lowercased>/SKILL.md`. The name may not collide
+	// with an existing skill file or directory. The file is parsed back before it is written, so a
+	// serializer regression cannot persist an unparseable skill. Errors: `404 workspace_not_found`,
+	// `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+	//
+	// POST /api/v1/workspaces/{id}/skill-definitions
+	CreateSkillDefinition(ctx context.Context, request *SkillDefinitionWriteRequest, params CreateSkillDefinitionParams) (*SkillDefinition, error)
 	// CreateWorkspace invokes createWorkspace operation.
 	//
 	// Registers an existing directory as a workspace. Symlinks are resolved; the canonical absolute path
@@ -505,6 +514,15 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/sessions/{id}
 	DeleteSession(ctx context.Context, params DeleteSessionParams) error
+	// DeleteSkillDefinition invokes deleteSkillDefinition operation.
+	//
+	// Removes the skill's definition file, or its directory when the skill is a `SKILL.md` directory, and
+	// its `disabled` entry. Only `file` skills may be deleted; a `compat` or `config` skill is refused
+	// with `409 config_conflict`. Errors: `404 workspace_not_found`, `404 skill_not_found`,
+	// `409 config_conflict`, `503 config_unavailable`.
+	//
+	// DELETE /api/v1/workspaces/{id}/skill-definitions/{skill}
+	DeleteSkillDefinition(ctx context.Context, params DeleteSkillDefinitionParams) error
 	// DeleteWorkspace invokes deleteWorkspace operation.
 	//
 	// Deletes the workspace with everything Artemis manages for it: every session, its event log, and its
@@ -881,6 +899,17 @@ type Invoker interface {
 	//
 	// GET /api/v1/sessions
 	ListSessions(ctx context.Context, params ListSessionsParams) (*SessionList, error)
+	// ListSkillDefinitions invokes listSkillDefinitions operation.
+	//
+	// Returns the workspace's skills — the same catalog the skill tool activates through — plus the
+	// disabled entries the global configuration's `disabled` list removed, so the page can show them and
+	// offer to re-enable. Each entry carries its `scope` (`global` / `project`), `source` (`file` /
+	// `compat` / `config`), and `path` for file-sourced skills. `compat` and `config` skills are read in
+	// place or owned by configuration, so only `file` skills are writable. Errors:
+	// `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/skill-definitions
+	ListSkillDefinitions(ctx context.Context, params ListSkillDefinitionsParams) (*SkillDefinitionList, error)
 	// ListWorkspaceCommands invokes listWorkspaceCommands operation.
 	//
 	// Returns the workspace's command definitions — the same catalog a prompt's `/<command ID>` expands
@@ -970,6 +999,15 @@ type Invoker interface {
 	//
 	// PATCH /api/v1/config
 	PatchConfig(ctx context.Context, request *ConfigPatch) (*ConfigRevision, error)
+	// PatchSkillDefinition invokes patchSkillDefinition operation.
+	//
+	// Splices the global configuration's `disabled` array, the monotonic list that removes definitions
+	// before they resolve. Only `file` skills may toggle; a `compat` or `config` skill is refused with
+	// `409 config_conflict`. Errors: `404 workspace_not_found`, `404 skill_not_found`, `400 invalid_body`,
+	// `409 config_conflict`, `503 config_unavailable`.
+	//
+	// PATCH /api/v1/workspaces/{id}/skill-definitions/{skill}
+	PatchSkillDefinition(ctx context.Context, request *SkillDefinitionPatch, params PatchSkillDefinitionParams) (*SkillDefinition, error)
 	// PromoteInboxItem invokes promoteInboxItem operation.
 	//
 	// Makes the pending item the next one the session delivers: it appends `inbox.promoted`, interrupts a
@@ -3175,6 +3213,114 @@ func (c *Client) sendCreateSession(ctx context.Context, request *CreateSessionRe
 	return result, nil
 }
 
+// CreateSkillDefinition invokes createSkillDefinition operation.
+//
+// Writes a new user skill, `<ConfigHome>/skills/<name lowercased>/SKILL.md`. The name may not collide
+// with an existing skill file or directory. The file is parsed back before it is written, so a
+// serializer regression cannot persist an unparseable skill. Errors: `404 workspace_not_found`,
+// `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+//
+// POST /api/v1/workspaces/{id}/skill-definitions
+func (c *Client) CreateSkillDefinition(ctx context.Context, request *SkillDefinitionWriteRequest, params CreateSkillDefinitionParams) (*SkillDefinition, error) {
+	res, err := c.sendCreateSkillDefinition(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateSkillDefinition(ctx context.Context, request *SkillDefinitionWriteRequest, params CreateSkillDefinitionParams) (res *SkillDefinition, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("createSkillDefinition"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/skill-definitions"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CreateSkillDefinitionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/skill-definitions"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateSkillDefinitionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCreateSkillDefinitionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // CreateWorkspace invokes createWorkspace operation.
 //
 // Registers an existing directory as a workspace. Symlinks are resolved; the canonical absolute path
@@ -4736,6 +4882,129 @@ func (c *Client) sendDeleteSession(ctx context.Context, params DeleteSessionPara
 
 	stage = "DecodeResponse"
 	result, err := decodeDeleteSessionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// DeleteSkillDefinition invokes deleteSkillDefinition operation.
+//
+// Removes the skill's definition file, or its directory when the skill is a `SKILL.md` directory, and
+// its `disabled` entry. Only `file` skills may be deleted; a `compat` or `config` skill is refused
+// with `409 config_conflict`. Errors: `404 workspace_not_found`, `404 skill_not_found`,
+// `409 config_conflict`, `503 config_unavailable`.
+//
+// DELETE /api/v1/workspaces/{id}/skill-definitions/{skill}
+func (c *Client) DeleteSkillDefinition(ctx context.Context, params DeleteSkillDefinitionParams) error {
+	_, err := c.sendDeleteSkillDefinition(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteSkillDefinition(ctx context.Context, params DeleteSkillDefinitionParams) (res *DeleteSkillDefinitionNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deleteSkillDefinition"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/skill-definitions/{skill}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeleteSkillDefinitionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/skill-definitions/"
+	{
+		// Encode "skill" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "skill",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Skill))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeleteSkillDefinitionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -9587,6 +9856,113 @@ func (c *Client) sendListSessions(ctx context.Context, params ListSessionsParams
 	return result, nil
 }
 
+// ListSkillDefinitions invokes listSkillDefinitions operation.
+//
+// Returns the workspace's skills — the same catalog the skill tool activates through — plus the
+// disabled entries the global configuration's `disabled` list removed, so the page can show them and
+// offer to re-enable. Each entry carries its `scope` (`global` / `project`), `source` (`file` /
+// `compat` / `config`), and `path` for file-sourced skills. `compat` and `config` skills are read in
+// place or owned by configuration, so only `file` skills are writable. Errors:
+// `404 workspace_not_found`.
+//
+// GET /api/v1/workspaces/{id}/skill-definitions
+func (c *Client) ListSkillDefinitions(ctx context.Context, params ListSkillDefinitionsParams) (*SkillDefinitionList, error) {
+	res, err := c.sendListSkillDefinitions(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListSkillDefinitions(ctx context.Context, params ListSkillDefinitionsParams) (res *SkillDefinitionList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listSkillDefinitions"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/skill-definitions"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListSkillDefinitionsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/skill-definitions"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListSkillDefinitionsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListWorkspaceCommands invokes listWorkspaceCommands operation.
 //
 // Returns the workspace's command definitions — the same catalog a prompt's `/<command ID>` expands
@@ -10753,6 +11129,132 @@ func (c *Client) sendPatchConfig(ctx context.Context, request *ConfigPatch) (res
 
 	stage = "DecodeResponse"
 	result, err := decodePatchConfigResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// PatchSkillDefinition invokes patchSkillDefinition operation.
+//
+// Splices the global configuration's `disabled` array, the monotonic list that removes definitions
+// before they resolve. Only `file` skills may toggle; a `compat` or `config` skill is refused with
+// `409 config_conflict`. Errors: `404 workspace_not_found`, `404 skill_not_found`, `400 invalid_body`,
+// `409 config_conflict`, `503 config_unavailable`.
+//
+// PATCH /api/v1/workspaces/{id}/skill-definitions/{skill}
+func (c *Client) PatchSkillDefinition(ctx context.Context, request *SkillDefinitionPatch, params PatchSkillDefinitionParams) (*SkillDefinition, error) {
+	res, err := c.sendPatchSkillDefinition(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendPatchSkillDefinition(ctx context.Context, request *SkillDefinitionPatch, params PatchSkillDefinitionParams) (res *SkillDefinition, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("patchSkillDefinition"),
+		semconv.HTTPRequestMethodKey.String("PATCH"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/skill-definitions/{skill}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, PatchSkillDefinitionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/skill-definitions/"
+	{
+		// Encode "skill" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "skill",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Skill))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodePatchSkillDefinitionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodePatchSkillDefinitionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

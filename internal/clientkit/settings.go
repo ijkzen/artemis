@@ -768,6 +768,18 @@ func (c *Connection) CommandDefinitions(ctx context.Context, workspace string) (
 	return &out, nil
 }
 
+// SkillDefinitions reads one workspace's skill catalog for the settings
+// page — the resolved skills, the disabled entries, and the findings:
+// GET /api/v1/workspaces/{id}/skill-definitions.
+func (c *Connection) SkillDefinitions(ctx context.Context, workspace string) (*protocol.SkillDefinitionList, error) {
+	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/skill-definitions"
+	var out protocol.SkillDefinitionList
+	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // CommandInput is one user command definition, in the client's own shape. An
 // empty Description or ArgumentHint stays off the wire, and the Scope picks
 // where the file lands: the global commands directory or the workspace's
@@ -811,6 +823,25 @@ func (c *Connection) CreateCommandDefinition(ctx context.Context, workspace stri
 	return &out, nil
 }
 
+// SkillInput is one user skill definition, in the client's own shape.
+type SkillInput struct {
+	Name        string
+	Description string
+	Body        string
+}
+
+// CreateSkillDefinition writes a new user skill, <name>/SKILL.md under the
+// server's skills directory: POST /api/v1/workspaces/{id}/skill-definitions.
+func (c *Connection) CreateSkillDefinition(ctx context.Context, workspace string, in SkillInput) (*protocol.SkillDefinition, error) {
+	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/skill-definitions"
+	req := &protocol.SkillDefinitionWriteRequest{Name: in.Name, Description: in.Description, Body: in.Body}
+	var out protocol.SkillDefinition
+	if err := c.sendJSON(ctx, http.MethodPost, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // commandDefinitionPath is one workspace command's base path.
 func commandDefinitionPath(workspace, command string) string {
 	return "/api/v1/workspaces/" + url.PathEscape(workspace) +
@@ -822,6 +853,24 @@ func commandDefinitionPath(workspace, command string) string {
 func (c *Connection) UpdateCommandDefinition(ctx context.Context, workspace, command string, in CommandInput) (*protocol.CommandDefinition, error) {
 	var out protocol.CommandDefinition
 	if err := c.sendJSON(ctx, http.MethodPut, commandDefinitionPath(workspace, command), commandInput(in), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// skillDefinitionPath is one workspace skill's base path.
+func skillDefinitionPath(workspace, skill string) string {
+	return "/api/v1/workspaces/" + url.PathEscape(workspace) +
+		"/skill-definitions/" + url.PathEscape(skill)
+}
+
+// SetSkillEnabled enables or disables a workspace skill by splicing the
+// global configuration's disabled list:
+// PATCH /api/v1/workspaces/{id}/skill-definitions/{skill}.
+func (c *Connection) SetSkillEnabled(ctx context.Context, workspace, skill string, enabled bool) (*protocol.SkillDefinition, error) {
+	req := &protocol.SkillDefinitionPatch{Enabled: enabled}
+	var out protocol.SkillDefinition
+	if err := c.sendJSON(ctx, http.MethodPatch, skillDefinitionPath(workspace, skill), req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -843,6 +892,12 @@ func (c *Connection) SetCommandEnabled(ctx context.Context, workspace, command s
 // DELETE /api/v1/workspaces/{id}/command-definitions/{command}.
 func (c *Connection) DeleteCommandDefinition(ctx context.Context, workspace, command string) error {
 	return c.sendJSON(ctx, http.MethodDelete, commandDefinitionPath(workspace, command), nil, nil)
+}
+
+// DeleteSkillDefinition removes a workspace skill's definition file:
+// DELETE /api/v1/workspaces/{id}/skill-definitions/{skill}.
+func (c *Connection) DeleteSkillDefinition(ctx context.Context, workspace, skill string) error {
+	return c.sendJSON(ctx, http.MethodDelete, skillDefinitionPath(workspace, skill), nil, nil)
 }
 
 // TrimEndpoint normalizes an endpoint the way every caller does: the

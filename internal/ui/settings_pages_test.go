@@ -924,11 +924,15 @@ func TestShellSettingsConfigAppliesTheAllowlist(t *testing.T) {
 	awaitSettings(t, tt, func() bool {
 		return textsContain(tt.Texts(), "The default coding agent with every tool.")
 	}, "the agents page")
+	// The Skills page reads its own listing, not the config values.
+	fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/skill-definitions", 200,
+		`{"items":[{"id":"review","name":"review","description":"Review the tree",
+		 "scope":"global","source":"file","path":"/skills/review/SKILL.md","enabled":true}]}`)
 	if err := tt.Click("Skills"); err != nil {
 		t.Fatalf("the Skills category is not clickable: %v", err)
 	}
 	awaitSettings(t, tt, func() bool {
-		return textsContain(tt.Texts(), "review")
+		return textsContain(tt.Texts(), "Review the tree")
 	}, "the skills page")
 
 	// The allowlist applies: leaving the model field writes the PATCH, the

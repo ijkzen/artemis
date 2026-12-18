@@ -265,6 +265,19 @@ func encodeCreateSessionResponse(response *Session, w http.ResponseWriter, span 
 	return nil
 }
 
+func encodeCreateSkillDefinitionResponse(response *SkillDefinition, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(201)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodeCreateWorkspaceResponse(response *Workspace, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(201)
@@ -358,6 +371,12 @@ func encodeDeleteSavedRuleResponse(response *DeleteSavedRuleNoContent, w http.Re
 }
 
 func encodeDeleteSessionResponse(response *DeleteSessionNoContent, w http.ResponseWriter, span trace.Span) error {
+	w.WriteHeader(204)
+
+	return nil
+}
+
+func encodeDeleteSkillDefinitionResponse(response *DeleteSkillDefinitionNoContent, w http.ResponseWriter, span trace.Span) error {
 	w.WriteHeader(204)
 
 	return nil
@@ -1357,6 +1376,19 @@ func encodeListSessionsResponse(response *SessionList, w http.ResponseWriter, sp
 	return nil
 }
 
+func encodeListSkillDefinitionsResponse(response *SkillDefinitionList, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodeListWorkspaceCommandsResponse(response *CommandList, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
@@ -1468,6 +1500,19 @@ func encodePatchCommandDefinitionResponse(response *CommandDefinition, w http.Re
 }
 
 func encodePatchConfigResponse(response *ConfigRevision, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodePatchSkillDefinitionResponse(response *SkillDefinition, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
 
