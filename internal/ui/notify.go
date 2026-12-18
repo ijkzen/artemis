@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"fmt"
+	"log/slog"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
@@ -110,6 +114,13 @@ func (d *Desktop) routeNotification(intent clientcore.AttentionIntent) {
 	d.selectSession(string(intent.Session))
 }
 
+// windowFocusChanged reports the window's focus to the core and, when the
+// window gains it, drops the open session's waiting intents: the user is
+// here, and the session on screen is the one they are looking at.
+func (d *Desktop) windowFocusChanged(focused bool) {
+	d.core.SetForeground(focused)
+}
+
 // notifier is the notification hook: the injected one, or the platform's.
 func (d *Desktop) notifier() Notifier {
 	if d.cfg.Notify != nil {
@@ -142,9 +153,30 @@ func intentOfID(id string) (clientcore.AttentionIntent, bool) {
 	}, true
 }
 
+// notifyLogPath holds the notification failures' log file, set once at
+// start. Empty means stderr alone carries it (the tests' case).
+var notifyLogPath string
+
+// logNotificationFailure records a Show that did not deliver: slog puts it
+// on stderr, and the file beside the prefs keeps it for a bundled run,
+// whose stderr nobody sees.
+func logNotificationFailure(id string, err error) {
+	slog.Error("the notification was not shown", "id", id, "err", err)
+	if notifyLogPath == "" {
+		return
+	}
+	line := fmt.Sprintf("%s id=%s err=%v\n", time.Now().Format(time.RFC3339), id, err)
+	if file, err := os.OpenFile(notifyLogPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		_, _ = file.WriteString(line)
+		_ = file.Close()
+	}
+}
+
 // platformNotifier posts one notification. The click routes through the
 // app's OnNotificationClick registration, which carries the ID; Show runs
 // off the UI thread, so a main-thread callback never waits on the system.
+// Its failure is logged, never swallowed: a denied or unsupported center
+// would otherwise lose every banner without a trace.
 var platformNotifier Notifier = func(id, title, body string, click func()) {
 	_ = click
 	notification := mygo.NewNotification(mygo.NotificationOptions{
@@ -153,7 +185,9 @@ var platformNotifier Notifier = func(id, title, body string, click func()) {
 		Body:  body,
 	})
 	go func() {
-		_ = notification.Show()
+		if err := notification.Show(); err != nil {
+			logNotificationFailure(id, err)
+		}
 	}()
 }
 

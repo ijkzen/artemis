@@ -103,6 +103,14 @@ func (d *Desktop) startApp() {
 	})
 	// The app's main loop is up: the native clipboard reads answer now.
 	d.clipboardReady = true
+	// The window's focus is the core's foreground: a focused foreground
+	// session never fires an attention intent, per NOT-01 — notifications
+	// wait for the window to lose focus. The hide-to-tray path counts as
+	// leaving the foreground even where hiding does not blur, because the
+	// tray is exactly where notifications must reach the user.
+	d.win.OnFocus(func() { d.windowFocusChanged(true) })
+	d.win.OnBlur(func() { d.windowFocusChanged(false) })
+	d.win.OnHide(func() { d.windowFocusChanged(false) })
 	// Closing hides to tray; quitting is the tray and menu's job.
 	d.win.OnClose(func(e *mygo.CloseEvent) {
 		d.mu.Lock()

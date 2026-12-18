@@ -191,6 +191,10 @@ build: snapshot-check
 # app assembles the macOS bundle from the built binaries: the client in
 # Contents/MacOS, the managed server and app icon in Contents/Resources, and
 # the Info.plist that names them. Run it with the platform's layout, APP_DIR.
+# The bundle is signed with a real ad-hoc signature: the Go linker's own
+# `adhoc,linker-signed` mark is one UNUserNotificationCenter refuses, so an
+# unsigned bundle's notifications fail as UNErrorDomain 1 without ever
+# prompting or reaching System Settings.
 APP_DIR ?= dist/$(shell $(GO) env GOOS)-$(shell $(GO) env GOARCH)
 
 app: snapshot-check
@@ -206,6 +210,9 @@ app: snapshot-check
 	@cp "$(APP_DIR)/artemisd" "$(APP_DIR)/Artemis.app/Contents/Resources/artemisd"
 	@cp scripts/darwin/Info.plist "$(APP_DIR)/Artemis.app/Contents/Info.plist"
 	@cp resources/icon.icns "$(APP_DIR)/Artemis.app/Contents/Resources/Artemis.icns"
+	@if [ "$$(uname)" = "Darwin" ]; then \
+		codesign --force --sign - "$(APP_DIR)/Artemis.app" || exit 1; \
+	fi
 
 # run opens the assembled app, so it launches as a bundled macOS application
 # (dock icon, URL scheme, managed child beside it) rather than as a bare

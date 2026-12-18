@@ -380,6 +380,8 @@ type Desktop struct {
 	prefs desktopPrefs
 	// prefsPath is the preference file's location.
 	prefsPath string
+	// notifyLogPath is the notification failures' log beside the prefs.
+	notifyLogPath string
 
 	// pairConfirm is the deep link's pending pairing confirmation, and
 	// pairWin its singleton window. The confirm's fields are guarded by mu;
@@ -553,6 +555,12 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 	}
 	d.prefsPath = prefsPath(d.cfg.RegistryPath)
 	d.prefs = loadPrefs(d.prefsPath)
+	// The notification center's failures (a denied authorization, a bare
+	// binary outside a bundle) are otherwise invisible in a bundled run,
+	// whose stderr nobody sees; they land in a small log beside the prefs.
+	d.notifyLogPath = filepath.Join(filepath.Dir(d.prefsPath), "logs", "notifications.log")
+	_ = os.MkdirAll(filepath.Dir(d.notifyLogPath), 0o700)
+	notifyLogPath = d.notifyLogPath
 	d.terminalPercent = d.prefs.TerminalPercent
 	d.terminalPercentShown = d.terminalPercent
 	d.panePercent = d.prefs.PanePercent
@@ -1840,7 +1848,13 @@ func (d *Desktop) selectSession(sessionID string) {
 	d.leaveDraft()
 	d.mu.Lock()
 	d.activeSessionID = sessionID
+	server := d.activeServerID
 	d.mu.Unlock()
+	// Opening the session is seeing it: its waiting intents drop, so the
+	// tray stops counting what is on screen.
+	if sessionID != "" {
+		d.core.MarkAttentionSeen(server, clientcore.ID(sessionID))
+	}
 	d.updateSessionFocus()
 	d.jobOutput.open = false
 	d.jobOutput = desktopJobOutput{}

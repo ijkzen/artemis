@@ -207,6 +207,13 @@ func (c *Core) SetForeground(foreground bool) {
 	c.changed()
 }
 
+// Foreground reports the last foreground flag the shell set.
+func (c *Core) Foreground() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.foreground
+}
+
 // Attention copies the live intents, oldest first.
 func (c *Core) Attention() []AttentionIntent {
 	c.mu.Lock()
