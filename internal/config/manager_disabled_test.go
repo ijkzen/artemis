@@ -158,3 +158,62 @@ func modTime(t *testing.T, path string) time.Time {
 	}
 	return info.ModTime()
 }
+
+// SetAgentOverride splices the global document's inline agents map: an
+// override merges over a hand-written entry, an emptied entry disappears,
+// and an emptied map takes the key with it.
+func TestSetAgentOverrideSplicesTheInlineAgents(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.jsonc"),
+		`{"agents": {"solo": {"description": "Works alone", "prompt": "Work alone."}}}`)
+	manager := newManager(t, f, config.Options{})
+	if manager.Global() == nil {
+		t.Fatal("Global failed")
+	}
+
+	if err := manager.SetAgentOverride("build", "local/main", "high"); err != nil {
+		t.Fatalf("override build: %v", err)
+	}
+	tree := readJSONC(t, filepath.Join(f.configHome, "artemis.jsonc"))
+	agents, _ := tree["agents"].(map[string]any)
+	build, _ := agents["build"].(map[string]any)
+	if build == nil || build["model"] != "local/main" || build["thoughtLevel"] != "high" {
+		t.Errorf("the builtin override entry = %v, want model and thoughtLevel", build)
+	}
+
+	if err := manager.SetAgentOverride("solo", "local/small", ""); err != nil {
+		t.Fatalf("override solo: %v", err)
+	}
+	tree = readJSONC(t, filepath.Join(f.configHome, "artemis.jsonc"))
+	agents, _ = tree["agents"].(map[string]any)
+	solo, _ := agents["solo"].(map[string]any)
+	if solo == nil || solo["description"] != "Works alone" || solo["prompt"] != "Work alone." ||
+		solo["model"] != "local/small" {
+		t.Errorf("the inline override merged = %v, want the fields kept and the model added", solo)
+	}
+
+	if err := manager.SetAgentOverride("solo", "", ""); err != nil {
+		t.Fatalf("clear solo: %v", err)
+	}
+	tree = readJSONC(t, filepath.Join(f.configHome, "artemis.jsonc"))
+	agents, _ = tree["agents"].(map[string]any)
+	solo, _ = agents["solo"].(map[string]any)
+	if solo == nil || solo["model"] != nil {
+		t.Errorf("the cleared model key survived: %v", solo)
+	}
+}
+
+// An override must name a bare profile ID.
+func TestSetAgentOverrideRefusesPathLikes(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	manager := newManager(t, f, config.Options{})
+	for _, id := range []string{"", "ops/deploy", ".."} {
+		if err := manager.SetAgentOverride(id, "m", ""); err == nil {
+			t.Errorf("SetAgentOverride(%q) = nil, want an error", id)
+		}
+	}
+}

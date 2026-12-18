@@ -82,7 +82,7 @@ func TestConnectionCreateAndUpdateAgentDefinitions(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpdateAgentDefinition: %v", err)
 	}
-	body = fake.lastPost("/reviewer")
+	body = fake.lastPost("/build")
 	if strings.Contains(body, `"tools"`) {
 		t.Errorf("a nil tools list became a field: %s", body)
 	}
@@ -110,5 +110,36 @@ func TestConnectionSetAgentEnabledAndDelete(t *testing.T) {
 	}
 	if err := conn.DeleteAgentDefinition(context.Background(), "ws_1", "reviewer"); err != nil {
 		t.Fatalf("DeleteAgentDefinition: %v", err)
+	}
+}
+
+// The override patch carries only the fields it sets, and an empty value
+// marshals as an explicit empty string — the wire's clear signal.
+func TestConnectionSetAgentOverride(t *testing.T) {
+	fake := newCmdServer()
+	fake.answer("/build", http.StatusOK, `{"id":"build","name":"build","description":"D","prompt":"P.",
+		"builtin":true,"scope":"global","source":"builtin","enabled":true,
+		"model":"local/main","thoughtLevel":"high"}`)
+	conn := newCmdConn(t, fake)
+
+	item, err := conn.SetAgentOverride(context.Background(), "ws_1", "build", "local/main", "high")
+	if err != nil {
+		t.Fatalf("SetAgentOverride: %v", err)
+	}
+	if item.Model.Or("") != "local/main" || item.ThoughtLevel.Or("") != "high" {
+		t.Errorf("item = %+v, want the merged override", item)
+	}
+	body := fake.lastPost("/build")
+	for _, want := range []string{`"model":"local/main"`, `"thoughtLevel":"high"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the override body lost %s: %s", want, body)
+		}
+	}
+	if _, err := conn.SetAgentOverride(context.Background(), "ws_1", "build", "", ""); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	body = fake.lastPost("/build")
+	if !strings.Contains(body, `"model":""`) || !strings.Contains(body, `"thoughtLevel":""`) {
+		t.Errorf("the clear body lost the empty fields: %s", body)
 	}
 }

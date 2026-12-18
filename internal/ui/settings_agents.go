@@ -16,30 +16,53 @@ import (
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
 // agentView is one resolved agent profile's listing state, the wire entry the
 // page groups and renders.
 type agentView struct {
-	id          string
-	name        string
-	description string
-	model       string
-	mode        string
-	prompt      string
-	tools       []string
-	denyTools   []string
-	builtin     bool
-	scope       string
-	source      string
-	path        string
-	enabled     bool
+	id           string
+	name         string
+	description  string
+	model        string
+	mode         string
+	thoughtLevel string
+	prompt       string
+	tools        []string
+	denyTools    []string
+	builtin      bool
+	scope        string
+	source       string
+	path         string
+	enabled      bool
 }
 
 // editable reports whether the profile is a global agent definition file the
 // page may edit, toggle, or delete.
 func (a agentView) editable() bool {
 	return a.source == "file" && a.scope == "global"
+}
+
+// overrideable reports whether the profile's model and thought level are
+// overridden in place: a built-in or inline configuration profile, whose
+// values live in the global configuration rather than a file.
+func (a agentView) overrideable() bool {
+	return !a.editable() && a.scope == "global" &&
+		(a.source == "builtin" || a.source == "config")
+}
+
+// matches reports whether the profile answers the search query, by the same
+// fields the reference's haystack carries.
+func (a agentView) matches(query string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(query))
+	if normalized == "" {
+		return true
+	}
+	parts := []string{a.name, a.description, a.model, a.thoughtLevel, a.scope, a.source, a.path}
+	parts = append(parts, a.tools...)
+	parts = append(parts, a.denyTools...)
+	return strings.Contains(strings.ToLower(strings.Join(parts, " ")), normalized)
 }
 
 // agentGroups is the page's three groups, in their fixed order.
@@ -52,9 +75,12 @@ type agentGroups struct {
 // groupAgents splits the listing into the three groups. The user group holds
 // the global agent files plus the inline configuration agents, both authored
 // by the user; only the files are editable.
-func groupAgents(items []agentView) agentGroups {
+func groupAgents(items []agentView, query string) agentGroups {
 	var groups agentGroups
 	for _, agent := range items {
+		if !agent.matches(query) {
+			continue
+		}
 		switch {
 		case agent.source == "builtin":
 			groups.builtin = append(groups.builtin, agent)
@@ -67,19 +93,63 @@ func groupAgents(items []agentView) agentGroups {
 	return groups
 }
 
+// agentBadgeLabel renders one badge pill's text, the row's quiet chips: a
+// rounded surface pill with a hairline ring (the reference's AgentBadge).
+func agentBadge(c *ui.Context, text string) ui.Element {
+	t := c.Theme()
+	pill := ui.Box(c).AlignItems(ui.Center).Radius(6).
+		Background(t.Surface).BorderWidth(1).BorderColor(t.Border).
+		Padding(0, 6).Height(20)
+	pill.Children(func() {
+		ui.Text(c, text).FontSize(12).TextColor(t.TextMuted)
+	})
+	return pill
+}
+
 // agentNamePattern is the name the server accepts, checked locally so an
 // invalid draft never leaves the dialog.
 var agentNamePattern = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
-// agentEditForm is the edit dialog's fields, owned by the UI thread.
+// boolRef is one addressable boolean, the per-row menu and checkbox state the
+// build rebinds through.
+type boolRef struct{ v bool }
+
+// agentToolOptions is the checkbox grid's rows, the server's core tool set
+// pinned from internal/tool. Risky marks the tools that change the workspace
+// (the reference's red dot).
+var agentToolOptions = []struct {
+	name  string
+	risky bool
+}{
+	{"read", false},
+	{"edit", true},
+	{"write", true},
+	{"shell", true},
+	{"skill", false},
+	{"subagent", false},
+	{"todo", false},
+	{"question", false},
+	{"CronCreate", false},
+	{"CronUpdate", false},
+	{"CronList", false},
+	{"CronDelete", false},
+	{"CronPauseSelf", false},
+}
+
+// agentEditForm is the form view's fields, owned by the UI thread. The tools
+// section is the reference's mode switch: all of them, or the grid's checks
+// plus the names the file carried that the grid does not list.
 type agentEditForm struct {
-	name        string
-	description string
-	mode        string
-	model       string
-	tools       string
-	prompt      string
-	tried       bool
+	name           string
+	description    string
+	mode           string
+	model          string
+	thoughtLevel   string
+	toolsAll       bool
+	toolRefs       []*boolRef
+	preservedTools []string
+	prompt         string
+	tried          bool
 }
 
 // valid reports whether the draft may leave the dialog, by the server's name
@@ -87,6 +157,33 @@ type agentEditForm struct {
 func (f agentEditForm) valid() bool {
 	return len(f.name) >= 3 && len(f.name) <= 50 && agentNamePattern.MatchString(f.name) &&
 		strings.TrimSpace(f.description) != "" && strings.TrimSpace(f.prompt) != ""
+}
+
+// toolsOf renders the draft's tools field: nil in the all-tools mode, and
+// otherwise the checked grid names plus the preserved ones.
+func (f agentEditForm) toolsOf() []string {
+	if f.toolsAll {
+		return nil
+	}
+	var tools []string
+	for i, option := range agentToolOptions {
+		if f.toolRefs[i].v {
+			tools = append(tools, option.name)
+		}
+	}
+	for _, name := range f.preservedTools {
+		known := false
+		for _, option := range agentToolOptions {
+			if option.name == name {
+				known = true
+				break
+			}
+		}
+		if !known {
+			tools = append(tools, name)
+		}
+	}
+	return tools
 }
 
 // agentsSettings is the Agents page: the create and edit views replace the
@@ -116,52 +213,81 @@ func (d *Desktop) agentsSettings(c *ui.Context) {
 	if err != "" {
 		settingsError(c, err)
 	}
-	groups := groupAgents(list)
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+	// The header keeps the reference's line: the count, then the search the
+	// listing filters by.
+	groups := groupAgents(list, d.agentQuery)
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
 		ui.Text(c, msg(c, "settings.agents.count", map[string]any{"count": len(list)})).
 			FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted)
 		ui.Spacer(c)
-		if ui.PrimaryButton(c, msg(c, "settings.agents.new", nil)).Clicked() {
-			d.openAgentForm("")
-		}
+		clientui.SearchField(c, clientui.SearchFieldOptions{
+			Key:   "agents-search",
+			Query: &d.agentQuery,
+			Label: msg(c, "settings.agents.search", nil),
+		}).Width(256)
 	})
 	// An empty built-in or project group renders nothing, as the reference's
 	// sections do; the user group always does, so its empty state can offer
 	// the create action.
 	if len(groups.builtin) > 0 {
-		d.agentGroupCard(c, msg(c, "settings.agents.groupBuiltin", nil), groups.builtin)
+		d.agentGroupCard(c, msg(c, "settings.agents.groupBuiltin", nil), groups.builtin, false)
 	}
 	if len(groups.project) > 0 {
-		d.agentGroupCard(c, msg(c, "settings.agents.groupProject", nil), groups.project)
+		d.agentGroupCard(c, msg(c, "settings.agents.groupProject", nil), groups.project, false)
 	}
-	d.agentGroupCard(c, msg(c, "settings.agents.groupUser", nil), groups.user)
+	d.agentGroupCard(c, msg(c, "settings.agents.groupUser", nil), groups.user, true)
 	if !tried {
 		d.refreshAgents(server, workspace)
 	}
 }
 
-// agentGroupCard renders one group's titled card. The user group's empty
-// state carries the create action, as the reference's empty state does.
-func (d *Desktop) agentGroupCard(c *ui.Context, title string, items []agentView) {
+// agentGroupCard renders one group's titled card. The user group's header
+// carries the reference's refresh and create actions, and its empty state is
+// the dashed centered box.
+func (d *Desktop) agentGroupCard(c *ui.Context, title string, items []agentView, user bool) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
 		ui.Text(c, title).Bold().FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, itoa(len(items))).FontSize(12).TextColor(t.TextMuted)
-	})
-	clientui.SettingsListCard(c, func() {
-		if len(items) == 0 {
-			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
-				ui.Column(c).FillWidth().Gap(8).Children(func() {
-					ui.Text(c, msg(c, "settings.agents.emptyUser", nil)).TextColor(t.TextMuted).FontSize(12)
-					ui.Row(c).Children(func() {
-						if ui.PrimaryButton(c, msg(c, "settings.agents.create", nil)).Clicked() {
-							d.openAgentForm("")
-						}
-					})
-				})
-			})
-			return
+		ui.Text(c, msg(c, "settings.agents.itemsCount", map[string]any{"count": len(items)})).
+			FontSize(12).TextColor(t.TextMuted)
+		if user {
+			ui.Spacer(c)
+			refresh := ui.ButtonBase(c.Key("agents-refresh")).
+				Width(clientui.IconControlSize).Height(clientui.IconControlSize).Radius(6).Center().
+				Label(msg(c, "settings.agents.refresh", nil))
+			refresh.Children(func() { ui.Icon(c, icons.RefreshCw).FontSize(14).TextColor(t.TextMuted) })
+			if refresh.Clicked() {
+				if server, _, ok := d.activeServer(); ok {
+					if workspace, has := d.settingsWorkspaceString(server); has {
+						d.mu.Lock()
+						delete(d.agentTried, workspace)
+						d.mu.Unlock()
+					}
+				}
+			}
+			if ui.PrimaryButton(c, msg(c, "settings.agents.new", nil)).Clicked() {
+				d.openAgentForm("")
+			}
 		}
+	})
+	if len(items) == 0 {
+		// The reference's empty state: a dashed bordered box, centered title,
+		// description, and create action.
+		empty := ui.Column(c.Key("agents-empty")).FillWidth().Radius(clientui.SettingsCardRadius).
+			BorderWidth(1).BorderColor(t.Border).BorderStyle(ui.BorderDashed).
+			Padding(32, 16).AlignItems(ui.Center).Gap(8)
+		empty.Children(func() {
+			ui.Text(c, msg(c, "settings.agents.emptyUser", nil)).FontSize(clientui.SettingsIntroSize).
+				TextColor(t.TextMuted)
+			if strings.TrimSpace(d.agentQuery) == "" {
+				if ui.PrimaryButton(c, msg(c, "settings.agents.create", nil)).Clicked() {
+					d.openAgentForm("")
+				}
+			}
+		})
+		return
+	}
+	clientui.SettingsListCard(c, func() {
 		for i, agent := range items {
 			agent := agent
 			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
@@ -173,7 +299,8 @@ func (d *Desktop) agentGroupCard(c *ui.Context, title string, items []agentView)
 
 // agentRow renders one profile: the name with its badges, the description,
 // and, for an editable user file, the enable switch and the edit and delete
-// actions.
+// actions; for a built-in or inline profile, the model and thought-level
+// override selects.
 func (d *Desktop) agentRow(c *ui.Context, agent agentView) {
 	t := c.Theme()
 	server, _, ok := d.activeServer()
@@ -186,15 +313,29 @@ func (d *Desktop) agentRow(c *ui.Context, agent agentView) {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, agent.name).Grow(1).FontSize(clientui.SettingsIntroSize)
 			if !agent.enabled {
-				ui.Text(c, msg(c, "settings.providers.disabled", nil)).TextColor(t.TextMuted).FontSize(12)
+				agentBadge(c, msg(c, "settings.providers.disabled", nil))
 			}
 			if agent.source == "config" {
-				ui.Text(c, msg(c, "settings.agents.sourceConfig", nil)).TextColor(t.TextMuted).FontSize(12)
+				agentBadge(c, msg(c, "settings.agents.sourceConfig", nil))
 			}
-			if agent.model != "" {
-				ui.Text(c, agent.model).TextColor(t.TextMuted).FontSize(12).SingleLine()
+			agentBadge(c, d.agentToolsLabel(c, agent))
+			if editable && agent.model != "" {
+				// A file profile has no override control: its model reads
+				// from the badge, as the reference's non-overridden rows do.
+				agentBadge(c, agent.model)
 			}
-			ui.Text(c, d.agentToolsLabel(c, agent)).TextColor(t.TextMuted).FontSize(12)
+			if !editable && agent.overrideable() && ok && hasWorkspace {
+				model := agent.model
+				thought := agent.thoughtLevel
+				modelChanged := d.agentModelSelect(c, "agents-ovm-"+agent.id, &model, 180)
+				thoughtChanged := false
+				if agent.model != "" {
+					thoughtChanged = d.agentThoughtSelect(c, "agents-ovt-"+agent.id, &model, &thought, 110)
+				}
+				if modelChanged || thoughtChanged {
+					d.setAgentOverride(workspace, agent, model, thought)
+				}
+			}
 			if editable {
 				enabled := agent.enabled
 				ui.Switch(c, &enabled).Label(msg(c, "settings.agents.enable", nil))
@@ -232,7 +373,7 @@ func (d *Desktop) agentToolsLabel(c *ui.Context, agent agentView) string {
 // openAgentForm opens the edit dialog: blank for a create, prefilled from the
 // listing for an edit. It runs on the UI thread.
 func (d *Desktop) openAgentForm(id string) {
-	form := agentEditForm{}
+	form := agentEditForm{toolsAll: true}
 	if id != "" {
 		server, _, ok := d.activeServer()
 		if ok {
@@ -241,15 +382,17 @@ func (d *Desktop) openAgentForm(id string) {
 				for _, agent := range d.agentList[workspace] {
 					if agent.id == id {
 						form = agentEditForm{
-							name:        agent.name,
-							description: agent.description,
-							mode:        agent.mode,
-							model:       agent.model,
-							prompt:      agent.prompt,
+							name:         agent.name,
+							description:  agent.description,
+							mode:         agent.mode,
+							model:        agent.model,
+							thoughtLevel: agent.thoughtLevel,
+							prompt:       agent.prompt,
+							toolsAll:     agent.tools == nil,
+							preservedTools: preservedToolNames(agent.tools,
+								append([]string(nil), agent.denyTools...)),
 						}
-						if len(agent.tools) > 0 {
-							form.tools = strings.Join(agent.tools, ", ")
-						}
+						form.toolRefs = agentToolRefs(form.toolsAll, agent.tools)
 						break
 					}
 				}
@@ -257,12 +400,53 @@ func (d *Desktop) openAgentForm(id string) {
 			}
 		}
 	}
+	if form.toolRefs == nil {
+		form.toolRefs = agentToolRefs(form.toolsAll, nil)
+	}
 	d.agentForm = form
 	d.agentFormEdit = id
 	d.agentFormOpen = true
 	d.mu.Lock()
 	d.agentFormErr = ""
 	d.mu.Unlock()
+}
+
+// agentToolRefs allocates the grid's check state, the known names checked
+// when the tools are custom.
+func agentToolRefs(all bool, tools []string) []*boolRef {
+	refs := make([]*boolRef, len(agentToolOptions))
+	checked := map[string]bool{}
+	for _, tool := range tools {
+		checked[tool] = true
+	}
+	for i, option := range agentToolOptions {
+		refs[i] = &boolRef{v: !all && checked[option.name]}
+	}
+	return refs
+}
+
+// preservedToolNames lists the loaded tools the grid does not name, so a
+// save carries them (the reference's preservedTools). Denied names are not
+// tools of the allowlist; the daemon carries the file's deny entries itself.
+func preservedToolNames(tools, deny []string) []string {
+	if tools == nil {
+		return nil
+	}
+	known := map[string]bool{}
+	for _, option := range agentToolOptions {
+		known[option.name] = true
+	}
+	denied := map[string]bool{}
+	for _, tool := range deny {
+		denied[tool] = true
+	}
+	var preserved []string
+	for _, tool := range tools {
+		if !known[tool] && !denied[tool] {
+			preserved = append(preserved, tool)
+		}
+	}
+	return preserved
 }
 
 // agentsDialogs renders the page's dialogs while the Agents page is showing.
@@ -309,72 +493,242 @@ func (d *Desktop) agentFormPage(c *ui.Context) {
 		clientui.SettingsTitle(c, title)
 		clientui.SettingsIntro(c, msg(c, hintKey, nil))
 	})
-	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		clientui.SettingsField(c, msg(c, "settings.agents.fieldName", nil), func() {
-			ui.TextInput(c.Key("agent-name"), &d.agentForm.name).
-				Label(msg(c, "settings.agents.fieldName", nil)).
-				Placeholder(msg(c, "settings.agents.namePlaceholder", nil)).FillWidth()
-		})
-		clientui.SettingsField(c, msg(c, "settings.agents.fieldDescription", nil), func() {
-			ui.TextInput(c.Key("agent-description"), &d.agentForm.description).
-				Label(msg(c, "settings.agents.fieldDescription", nil)).FillWidth()
-		})
-		ui.Row(c).FillWidth().Gap(8).Children(func() {
-			clientui.SettingsField(c, msg(c, "settings.agents.fieldMode", nil), func() {
+	// The form is one bordered card, the reference's rounded p-4 block, its
+	// required fields marked.
+	clientui.SettingsCard(c, func() {
+		ui.Column(c).FillWidth().Padding(clientui.SettingsRowInsetY+4, 16).
+			Gap(12).Children(func() {
+			d.agentField(c, msg(c, "settings.agents.fieldName", nil), true, func() {
+				ui.TextInput(c.Key("agent-name"), &d.agentForm.name).
+					Label(msg(c, "settings.agents.fieldName", nil)).
+					Placeholder(msg(c, "settings.agents.namePlaceholder", nil)).FillWidth()
+			})
+			d.agentField(c, msg(c, "settings.agents.fieldDescription", nil), true, func() {
+				ui.TextInput(c.Key("agent-description"), &d.agentForm.description).
+					Label(msg(c, "settings.agents.fieldDescription", nil)).
+					Placeholder(msg(c, "settings.agents.descriptionPlaceholder", nil)).FillWidth()
+			})
+			ui.Row(c).FillWidth().Gap(12).Children(func() {
+				d.agentField(c, msg(c, "settings.agents.fieldModel", nil), false, func() {
+					if d.agentModelSelect(c, "agent-form-model", &d.agentForm.model, 220) &&
+						!modelOffersLevel(d.agentModelOptions(), d.agentForm.model, d.agentForm.thoughtLevel) {
+						// A model change drops a level it does not offer, as
+						// the reference's selection does.
+						d.agentForm.thoughtLevel = ""
+					}
+				})
+				d.agentField(c, msg(c, "settings.agents.fieldThought", nil), false, func() {
+					d.agentThoughtSelect(c, "agent-form-thought", &d.agentForm.model,
+						&d.agentForm.thoughtLevel, 140)
+				})
+			})
+			d.agentField(c, msg(c, "settings.agents.fieldMode", nil), false, func() {
 				clientui.SettingsSelect(c, "agent-mode", &d.agentSelectOpen,
-					200, d.agentForm.mode, d.agentModeItems(c), func(choice string) {
+					220, d.agentForm.mode, d.agentModeItems(c), func(choice string) {
 						d.agentForm.mode = choice
 					})
 			})
-			clientui.SettingsField(c, msg(c, "settings.agents.fieldModel", nil), func() {
-				ui.TextInput(c.Key("agent-model"), &d.agentForm.model).
-					Label(msg(c, "settings.agents.fieldModel", nil)).FillWidth()
-			})
-		})
-		clientui.SettingsField(c, msg(c, "settings.agents.fieldTools", nil), func() {
-			ui.TextInput(c.Key("agent-tools"), &d.agentForm.tools).
-				Label(msg(c, "settings.agents.fieldTools", nil)).
-				Placeholder(msg(c, "settings.agents.toolsPlaceholder", nil)).FillWidth()
-		})
-		clientui.SettingsField(c, msg(c, "settings.agents.fieldPrompt", nil), func() {
-			prompt := ui.TextAreaBase(c.Key("agent-prompt"), &d.agentForm.prompt).
-				Height(200).FillWidth().Radius(8).
-				BorderWidth(1).BorderColor(t.Border).Background(t.Background).
-				FontSize(clientui.SettingsIntroSize).
-				Label(msg(c, "settings.agents.fieldPrompt", nil))
-			if d.agentForm.tried && strings.TrimSpace(d.agentForm.prompt) == "" {
-				prompt.BorderColor(t.Danger)
-			}
-		})
-		if err != "" {
-			settingsError(c, err)
-		}
-		ui.Row(c).FillWidth().Gap(clientui.Space8).Children(func() {
-			if editing != "" {
-				deleting := ui.Button(c, msg(c, "common.delete", nil))
-				deleting.TextColor(t.Danger)
-				if deleting.Clicked() {
-					d.mu.Lock()
-					d.agentDeleteOpen = true
-					d.agentDeleteID = editing
-					d.mu.Unlock()
+			d.agentToolsSection(c)
+			d.agentField(c, msg(c, "settings.agents.fieldPrompt", nil), true, func() {
+				prompt := ui.TextAreaBase(c.Key("agent-prompt"), &d.agentForm.prompt).
+					Height(200).FillWidth().Radius(8).
+					BorderWidth(1).BorderColor(t.Border).Background(t.Background).
+					FontSize(clientui.SettingsIntroSize).
+					Label(msg(c, "settings.agents.fieldPrompt", nil))
+				if d.agentForm.tried && strings.TrimSpace(d.agentForm.prompt) == "" {
+					prompt.BorderColor(t.Danger)
 				}
+			})
+			if err != "" {
+				settingsError(c, err)
 			}
-			ui.Spacer(c)
-			if ui.PrimaryButton(c, msg(c, "common.save", nil)).
-				Disabled(busy || !d.agentForm.valid()).Clicked() {
-				d.agentForm.tried = true
-				if server, _, ok := d.activeServer(); ok {
-					if workspace, has := d.settingsWorkspaceString(server); has {
-						d.submitAgentForm(server, workspace, editing)
+			ui.Row(c).FillWidth().Gap(clientui.Space8).Children(func() {
+				if editing != "" {
+					deleting := ui.Button(c, msg(c, "common.delete", nil))
+					deleting.TextColor(t.Danger)
+					if deleting.Clicked() {
+						d.mu.Lock()
+						d.agentDeleteOpen = true
+						d.agentDeleteID = editing
+						d.mu.Unlock()
 					}
 				}
-			}
-			if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
-				d.agentFormOpen = false
-			}
+				ui.Spacer(c)
+				if ui.PrimaryButton(c, msg(c, "common.save", nil)).
+					Disabled(busy || !d.agentForm.valid()).Clicked() {
+					d.agentForm.tried = true
+					if server, _, ok := d.activeServer(); ok {
+						if workspace, has := d.settingsWorkspaceString(server); has {
+							d.submitAgentForm(server, workspace, editing)
+						}
+					}
+				}
+				if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+					d.agentFormOpen = false
+				}
+			})
 		})
 	})
+}
+
+// agentField renders a form field: its label, a red star when required, and
+// the control four DIPs under it.
+func (d *Desktop) agentField(c *ui.Context, label string, required bool, build func()) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().Gap(clientui.Space4).Children(func() {
+		ui.Row(c).FillWidth().Gap(2).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, label).FontSize(12).TextColor(t.TextMuted)
+			if required {
+				ui.Text(c, "*").FontSize(12).TextColor(t.Danger).Label(label + " *")
+			}
+		})
+		build()
+	})
+}
+
+// agentModelSelect is the model catalog's select, with the default as its
+// empty choice, as the reference's model fields read. It reports a changed
+// choice for the row's at-once patching.
+func (d *Desktop) agentModelSelect(c *ui.Context, key string, model *string, width float32) bool {
+	items := []clientui.SettingsSelectItem{{
+		Value: "", Label: msg(c, "settings.agents.modelInherit", nil),
+	}}
+	for _, option := range d.agentModelOptions() {
+		if option.Unavailable {
+			continue
+		}
+		items = append(items, clientui.SettingsSelectItem{Value: option.Reference, Label: option.Title})
+	}
+	ref := d.agentMenuRef(key)
+	changed := false
+	clientui.SettingsSelect(c, key, &ref.v, width, *model, items, func(choice string) {
+		*model = choice
+		changed = true
+	})
+	return changed
+}
+
+// agentThoughtSelect is the thought-level select over the chosen model's
+// reasoning variants, the default its empty choice. No model, no control:
+// the level follows the session's own choice. It reports a changed choice.
+func (d *Desktop) agentThoughtSelect(c *ui.Context, key string, model *string, thought *string, width float32) bool {
+	if strings.TrimSpace(*model) == "" {
+		ui.Text(c, msg(c, "settings.agents.thoughtFollows", nil)).FontSize(12).TextColor(c.Theme().TextMuted)
+		return false
+	}
+	items := []clientui.SettingsSelectItem{{
+		Value: "", Label: msg(c, "settings.agents.thoughtDefault", nil),
+	}}
+	for _, option := range d.agentModelOptions() {
+		if option.Reference != *model {
+			continue
+		}
+		for _, level := range option.Levels {
+			items = append(items, clientui.SettingsSelectItem{Value: level, Label: level})
+		}
+	}
+	ref := d.agentMenuRef(key)
+	changed := false
+	clientui.SettingsSelect(c, key, &ref.v, width, *thought, items, func(choice string) {
+		*thought = choice
+		changed = true
+	})
+	return changed
+}
+
+// modelOffersLevel reports whether the catalog entry offers the level.
+func modelOffersLevel(options []clientui.ModelOption, model, level string) bool {
+	if level == "" {
+		return true
+	}
+	for _, option := range options {
+		if option.Reference != model {
+			continue
+		}
+		for _, offered := range option.Levels {
+			if offered == level {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// agentToolsSection is the tools section: the all-or-custom mode and, in the
+// custom mode, the grid of the server's core tools with the risky ones
+// marked.
+func (d *Desktop) agentToolsSection(c *ui.Context) {
+	t := c.Theme()
+	modeItems := []clientui.SettingsSelectItem{
+		{Value: "all", Label: msg(c, "settings.agents.toolsModeAll", nil)},
+		{Value: "custom", Label: msg(c, "settings.agents.toolsModeCustom", nil)},
+	}
+	mode := "all"
+	if !d.agentForm.toolsAll {
+		mode = "custom"
+	}
+	ref := d.agentMenuRef("agent-tools-mode")
+	clientui.SettingsSelect(c, "agent-tools-mode", &ref.v, 220, mode, modeItems,
+		func(choice string) {
+			d.agentForm.toolsAll = choice == "all"
+			if !d.agentForm.toolsAll {
+				for _, check := range d.agentForm.toolRefs {
+					check.v = true
+				}
+			}
+		})
+	ui.Row(c).FillWidth().Children(func() {
+		ui.Text(c, msg(c, "settings.agents.toolsHint", nil)).FontSize(12).TextColor(t.TextMuted)
+	})
+	if d.agentForm.toolsAll {
+		return
+	}
+	grid := ui.Column(c).FillWidth().Radius(8).BorderWidth(1).
+		BorderColor(t.Border).Background(t.Surface).Padding(4)
+	grid.Children(func() {
+		for row := 0; row*3 < len(agentToolOptions); row++ {
+			start := row * 3
+			ui.Row(c.Key("agents-tool-row-" + itoa(row))).FillWidth().Children(func() {
+				for i := start; i < start+3 && i < len(agentToolOptions); i++ {
+					option := agentToolOptions[i]
+					check := d.agentForm.toolRefs[i]
+					ui.Column(c.Key("agents-tool-" + option.name)).Width(160).Children(func() {
+						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 8).Children(func() {
+							ui.Checkbox(c, &check.v, option.name)
+							if option.risky {
+								// The risky dot rides the cell's trailing
+								// edge, as the reference's ml-auto dot does.
+								ui.Spacer(c)
+								ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Danger)
+							}
+						})
+					})
+				}
+			})
+		}
+	})
+}
+
+// agentMenuRef returns one addressable open flag per row control, so a menu
+// stays open across frames.
+func (d *Desktop) agentMenuRef(key string) *boolRef {
+	if d.agentRowMenus == nil {
+		d.agentRowMenus = map[string]*boolRef{}
+	}
+	ref := d.agentRowMenus[key]
+	if ref == nil {
+		ref = &boolRef{}
+		d.agentRowMenus[key] = ref
+	}
+	return ref
+}
+
+// agentModelOptions is the model catalog the selects read, the composer
+// picker's own list.
+func (d *Desktop) agentModelOptions() []clientui.ModelOption {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]clientui.ModelOption(nil), d.models...)
 }
 
 // agentModeItems is the mode select's three entries.
@@ -452,17 +806,18 @@ func (d *Desktop) refreshAgents(server *clientcore.ServerCore, workspace string)
 			views := make([]agentView, 0, len(list.Items))
 			for _, item := range list.Items {
 				view := agentView{
-					id:          item.ID,
-					name:        item.Name,
-					description: item.Description,
-					model:       item.Model.Or(""),
-					mode:        string(item.Mode.Or("")),
-					prompt:      item.Prompt,
-					builtin:     item.Builtin,
-					scope:       string(item.Scope),
-					source:      string(item.Source),
-					path:        item.Path.Or(""),
-					enabled:     item.Enabled,
+					id:           item.ID,
+					name:         item.Name,
+					description:  item.Description,
+					model:        item.Model.Or(""),
+					mode:         string(item.Mode.Or("")),
+					thoughtLevel: item.ThoughtLevel.Or(""),
+					prompt:       item.Prompt,
+					builtin:      item.Builtin,
+					scope:        string(item.Scope),
+					source:       string(item.Source),
+					path:         item.Path.Or(""),
+					enabled:      item.Enabled,
 				}
 				if len(item.Tools) > 0 {
 					view.tools = append([]string(nil), item.Tools...)
@@ -509,6 +864,36 @@ func (d *Desktop) setAgentEnabled(workspace string, agent agentView, enabled boo
 	}()
 }
 
+// setAgentOverride writes a built-in or inline profile's model and
+// thought-level override at once, the row's optimistic flip, and lets the
+// refetch carry the server's truth.
+func (d *Desktop) setAgentOverride(workspace string, agent agentView, model, thought string) {
+	d.mu.Lock()
+	for i, listed := range d.agentList[workspace] {
+		if listed.id == agent.id {
+			d.agentList[workspace][i].model = model
+			d.agentList[workspace][i].thoughtLevel = thought
+			break
+		}
+	}
+	d.mu.Unlock()
+	server, _, ok := d.activeServer()
+	if !ok {
+		return
+	}
+	go func() {
+		_, err := server.Connection().SetAgentOverride(context.Background(), workspace, agent.id, model, thought)
+		d.onMain(func() {
+			d.mu.Lock()
+			if err != nil {
+				d.agentErr = err.Error()
+			}
+			delete(d.agentTried, workspace)
+			d.mu.Unlock()
+		})
+	}()
+}
+
 // submitAgentForm creates or updates the profile. It runs off the UI thread.
 func (d *Desktop) submitAgentForm(server *clientcore.ServerCore, workspace, editing string) {
 	d.mu.Lock()
@@ -518,22 +903,13 @@ func (d *Desktop) submitAgentForm(server *clientcore.ServerCore, workspace, edit
 		return
 	}
 	input := clientkit.AgentInput{
-		Name:        strings.TrimSpace(d.agentForm.name),
-		Description: strings.TrimSpace(d.agentForm.description),
-		Mode:        d.agentForm.mode,
-		Model:       strings.TrimSpace(d.agentForm.model),
-		Prompt:      strings.TrimSpace(d.agentForm.prompt),
-	}
-	if tools := strings.TrimSpace(d.agentForm.tools); tools != "" {
-		input.Tools = []string{}
-		for _, tool := range strings.Split(tools, ",") {
-			if tool = strings.TrimSpace(tool); tool != "" {
-				input.Tools = append(input.Tools, tool)
-			}
-		}
-		if len(input.Tools) == 0 {
-			input.Tools = nil
-		}
+		Name:         strings.TrimSpace(d.agentForm.name),
+		Description:  strings.TrimSpace(d.agentForm.description),
+		Mode:         d.agentForm.mode,
+		Model:        strings.TrimSpace(d.agentForm.model),
+		ThoughtLevel: strings.TrimSpace(d.agentForm.thoughtLevel),
+		Prompt:       strings.TrimSpace(d.agentForm.prompt),
+		Tools:        d.agentForm.toolsOf(),
 	}
 	d.mu.Lock()
 	d.agentFormBusy = true

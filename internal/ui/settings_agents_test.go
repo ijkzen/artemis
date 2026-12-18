@@ -107,6 +107,24 @@ func TestAgentsSettingsShowsTheThreeGroups(t *testing.T) {
 
 // The edit view replaces the listing in place, prefilled from it; a save
 // issues the update, closes the view, and refetches.
+// scrollSaveIntoView wheels the settings scroll down until the form's Save
+// button is visible, as the form reads below the fold at the tester's
+// height.
+func scrollSaveIntoView(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	for i := 0; i < 12; i++ {
+		if info, ok := tt.AccessByRole(ui.RoleButton, "Save"); ok && info.Bounds.H >= 20 {
+
+			return
+		}
+		tt.Scroll(400, 600, 0, 400)
+		tt.Frame()
+	}
+	if info, ok := tt.AccessByRole(ui.RoleButton, "Save"); !ok || info.Bounds.H == 0 {
+		t.Fatalf("the Save button never scrolled into view")
+	}
+}
+
 func TestAgentsSettingsEditsAUserAgent(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := openAgentsSettings(t, h)
@@ -120,13 +138,13 @@ func TestAgentsSettingsEditsAUserAgent(t *testing.T) {
 	awaitSettings(t, tt, func() bool {
 		return tt.HasText("Edit agent")
 	}, "the edit view")
-	// The draft is prefilled from the listing: the fields carry the values,
-	// and the view carries the delete action the reference's form does.
+	// The draft is prefilled from the listing: the text fields carry their
+	// values, the model and thought are selects whose triggers read the
+	// choice, the tools section is the custom grid, and the view carries the
+	// delete action the reference's form does.
 	for _, check := range []struct{ field, want string }{
 		{"Name", "reviewer"},
 		{"Description", "Reviews the working tree"},
-		{"Model", "local/main"},
-		{"Tools", "read, edit"},
 	} {
 		info, ok := tt.AccessByRole(ui.RoleTextField, check.field)
 		if !ok {
@@ -136,6 +154,17 @@ func TestAgentsSettingsEditsAUserAgent(t *testing.T) {
 			t.Errorf("the %s field = %q, want %q", check.field, info.Value, check.want)
 		}
 	}
+	for _, check := range []struct{ selectName, want string }{
+		{"local/main", "the model select"},
+		{"Default", "the thought select"},
+	} {
+		if _, ok := tt.AccessByRole(ui.RoleMenuButton, check.selectName); !ok {
+			t.Errorf("%s is missing: %q", check.want, tt.Texts())
+		}
+	}
+	if !textsContain(tt.Texts(), "Custom tools") || !textsContain(tt.Texts(), "CronPauseSelf") {
+		t.Errorf("the tools grid is missing: %q", tt.Texts())
+	}
 	if prompt, ok := tt.AccessByRole(ui.RoleTextField, "System prompt"); !ok || prompt.Value != "Inspect first." {
 		t.Errorf("the prompt field = %q (%v), want the file's prompt", prompt.Value, ok)
 	}
@@ -143,6 +172,7 @@ func TestAgentsSettingsEditsAUserAgent(t *testing.T) {
 		t.Errorf("the edit view has no delete action: %q", tt.Texts())
 	}
 	before := agentRequests(h, "PUT", agentsItemPath("reviewer"))
+	scrollSaveIntoView(t, tt)
 	if err := tt.Click("Save"); err != nil {
 		t.Fatalf("Save is not clickable: %v", err)
 	}
@@ -192,6 +222,7 @@ func TestAgentsSettingsRefusesAnInvalidDraft(t *testing.T) {
 	before := agentRequests(h, "POST", agentsPath())
 	// A disabled save refuses the click; either way an empty draft must not
 	// fire.
+	scrollSaveIntoView(t, tt)
 	_ = tt.Click("Save")
 	settleFrames(tt, 8)
 	if got := agentRequests(h, "POST", agentsPath()); got != before {

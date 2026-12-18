@@ -222,6 +222,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 			execution.system = turnContext.System
 			execution.agentID = turnContext.AgentID
 			execution.model = turnContext.Model
+			execution.thoughtLevel = turnContext.ThoughtLevel
 			execution.contextWindow = turnContext.ContextWindow
 			execution.outputLimit = turnContext.OutputLimit
 			execution.skills = turnContext.Skills
@@ -520,6 +521,10 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			Messages:        attempt,
 			Tools:           r.toolDefinitionsFor(execution.profile, workspaceID, execution.automationTurn, execution.automationID),
 			MaxOutputTokens: r.outputBudget(execution, attempt),
+			// The profile's default reasoning effort: the request hooks see it
+			// in the options they lower back, so a pass-through hook keeps it
+			// and a hook may override it.
+			Options: provider.RequestOptions{ReasoningEffort: execution.thoughtLevel},
 		}
 		r.applySessionContextHook(sessionID, execution, &outgoing)
 		r.applyModelRequestHook(sessionID, executionAgentID(execution), hook.RequestKindPrimary, &outgoing)

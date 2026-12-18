@@ -51,7 +51,16 @@ func TestSnapshotAgentsSettingsReview(t *testing.T) {
 	}, "the edit view")
 	writeSnapshot(t, dir, "agents-settings-edit-light.png", h.tt)
 
-	// The form's delete action opens the confirmation.
+	// The form's delete action opens the confirmation; the action sits
+	// below the fold, so wheel it into view first.
+	for i := 0; i < 12; i++ {
+		info, ok := h.tt.AccessByRole(ui.RoleButton, "Delete")
+		if ok && info.Bounds.H >= 20 && info.Bounds.Y+info.Bounds.H < 940 {
+			break
+		}
+		h.tt.Scroll(400, 600, 0, 400)
+		h.tt.Frame()
+	}
 	if err := h.tt.Click("Delete"); err != nil {
 		t.Fatalf("the delete trigger is not clickable: %v", err)
 	}

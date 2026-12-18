@@ -255,6 +255,12 @@ func (s *AgentDefinition) encodeFields(e *jx.Encoder) {
 		e.Str(s.Prompt)
 	}
 	{
+		if s.ThoughtLevel.Set {
+			e.FieldStart("thoughtLevel")
+			s.ThoughtLevel.Encode(e)
+		}
+	}
+	{
 		if s.Tools != nil {
 			e.FieldStart("tools")
 			e.ArrStart()
@@ -311,21 +317,22 @@ func (s *AgentDefinition) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfAgentDefinition = [14]string{
+var jsonFieldsNameOfAgentDefinition = [15]string{
 	0:  "id",
 	1:  "name",
 	2:  "description",
 	3:  "model",
 	4:  "mode",
 	5:  "prompt",
-	6:  "tools",
-	7:  "denyTools",
-	8:  "hidden",
-	9:  "builtin",
-	10: "scope",
-	11: "source",
-	12: "path",
-	13: "enabled",
+	6:  "thoughtLevel",
+	7:  "tools",
+	8:  "denyTools",
+	9:  "hidden",
+	10: "builtin",
+	11: "scope",
+	12: "source",
+	13: "path",
+	14: "enabled",
 }
 
 // Decode decodes AgentDefinition from json.
@@ -406,6 +413,16 @@ func (s *AgentDefinition) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"prompt\"")
 			}
+		case "thoughtLevel":
+			if err := func() error {
+				s.ThoughtLevel.Reset()
+				if err := s.ThoughtLevel.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"thoughtLevel\"")
+			}
 		case "tools":
 			if err := func() error {
 				s.Tools = make([]string, 0)
@@ -455,7 +472,7 @@ func (s *AgentDefinition) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"hidden\"")
 			}
 		case "builtin":
-			requiredBitSet[1] |= 1 << 1
+			requiredBitSet[1] |= 1 << 2
 			if err := func() error {
 				v, err := d.Bool()
 				s.Builtin = bool(v)
@@ -467,7 +484,7 @@ func (s *AgentDefinition) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"builtin\"")
 			}
 		case "scope":
-			requiredBitSet[1] |= 1 << 2
+			requiredBitSet[1] |= 1 << 3
 			if err := func() error {
 				if err := s.Scope.Decode(d); err != nil {
 					return err
@@ -477,7 +494,7 @@ func (s *AgentDefinition) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"scope\"")
 			}
 		case "source":
-			requiredBitSet[1] |= 1 << 3
+			requiredBitSet[1] |= 1 << 4
 			if err := func() error {
 				if err := s.Source.Decode(d); err != nil {
 					return err
@@ -497,7 +514,7 @@ func (s *AgentDefinition) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"path\"")
 			}
 		case "enabled":
-			requiredBitSet[1] |= 1 << 5
+			requiredBitSet[1] |= 1 << 6
 			if err := func() error {
 				v, err := d.Bool()
 				s.Enabled = bool(v)
@@ -530,7 +547,7 @@ func (s *AgentDefinition) Decode(d *jx.Decoder) error {
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
 		0b00100111,
-		0b00101110,
+		0b01011100,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -869,13 +886,29 @@ func (s *AgentDefinitionPatch) Encode(e *jx.Encoder) {
 // encodeFields encodes fields.
 func (s *AgentDefinitionPatch) encodeFields(e *jx.Encoder) {
 	{
-		e.FieldStart("enabled")
-		e.Bool(s.Enabled)
+		if s.Enabled.Set {
+			e.FieldStart("enabled")
+			s.Enabled.Encode(e)
+		}
+	}
+	{
+		if s.Model.Set {
+			e.FieldStart("model")
+			s.Model.Encode(e)
+		}
+	}
+	{
+		if s.ThoughtLevel.Set {
+			e.FieldStart("thoughtLevel")
+			s.ThoughtLevel.Encode(e)
+		}
 	}
 }
 
-var jsonFieldsNameOfAgentDefinitionPatch = [1]string{
+var jsonFieldsNameOfAgentDefinitionPatch = [3]string{
 	0: "enabled",
+	1: "model",
+	2: "thoughtLevel",
 }
 
 // Decode decodes AgentDefinitionPatch from json.
@@ -883,21 +916,38 @@ func (s *AgentDefinitionPatch) Decode(d *jx.Decoder) error {
 	if s == nil {
 		return errors.New("invalid: unable to decode AgentDefinitionPatch to nil")
 	}
-	var requiredBitSet [1]uint8
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
 		case "enabled":
-			requiredBitSet[0] |= 1 << 0
 			if err := func() error {
-				v, err := d.Bool()
-				s.Enabled = bool(v)
-				if err != nil {
+				s.Enabled.Reset()
+				if err := s.Enabled.Decode(d); err != nil {
 					return err
 				}
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"enabled\"")
+			}
+		case "model":
+			if err := func() error {
+				s.Model.Reset()
+				if err := s.Model.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"model\"")
+			}
+		case "thoughtLevel":
+			if err := func() error {
+				s.ThoughtLevel.Reset()
+				if err := s.ThoughtLevel.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"thoughtLevel\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
@@ -905,38 +955,6 @@ func (s *AgentDefinitionPatch) Decode(d *jx.Decoder) error {
 		return nil
 	}); err != nil {
 		return errors.Wrap(err, "decode AgentDefinitionPatch")
-	}
-	// Validate required fields.
-	var failures []validate.FieldError
-	for i, mask := range [1]uint8{
-		0b00000001,
-	} {
-		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
-			// Mask only required fields and check equality to mask using XOR.
-			//
-			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
-			// Bits of fields which would be set are actually bits of missed fields.
-			missed := bits.OnesCount8(result)
-			for bitN := 0; bitN < missed; bitN++ {
-				bitIdx := bits.TrailingZeros8(result)
-				fieldIdx := i*8 + bitIdx
-				var name string
-				if fieldIdx < len(jsonFieldsNameOfAgentDefinitionPatch) {
-					name = jsonFieldsNameOfAgentDefinitionPatch[fieldIdx]
-				} else {
-					name = strconv.Itoa(fieldIdx)
-				}
-				failures = append(failures, validate.FieldError{
-					Name:  name,
-					Error: validate.ErrFieldRequired,
-				})
-				// Reset bit.
-				result &^= 1 << bitIdx
-			}
-		}
-	}
-	if len(failures) > 0 {
-		return &validate.Error{Fields: failures}
 	}
 
 	return nil
@@ -1061,6 +1079,12 @@ func (s *AgentDefinitionWriteRequest) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ThoughtLevel.Set {
+			e.FieldStart("thoughtLevel")
+			s.ThoughtLevel.Encode(e)
+		}
+	}
+	{
 		if s.Mode.Set {
 			e.FieldStart("mode")
 			s.Mode.Encode(e)
@@ -1082,13 +1106,14 @@ func (s *AgentDefinitionWriteRequest) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfAgentDefinitionWriteRequest = [6]string{
+var jsonFieldsNameOfAgentDefinitionWriteRequest = [7]string{
 	0: "name",
 	1: "description",
 	2: "model",
-	3: "mode",
-	4: "tools",
-	5: "prompt",
+	3: "thoughtLevel",
+	4: "mode",
+	5: "tools",
+	6: "prompt",
 }
 
 // Decode decodes AgentDefinitionWriteRequest from json.
@@ -1134,6 +1159,16 @@ func (s *AgentDefinitionWriteRequest) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"model\"")
 			}
+		case "thoughtLevel":
+			if err := func() error {
+				s.ThoughtLevel.Reset()
+				if err := s.ThoughtLevel.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"thoughtLevel\"")
+			}
 		case "mode":
 			if err := func() error {
 				s.Mode.Reset()
@@ -1164,7 +1199,7 @@ func (s *AgentDefinitionWriteRequest) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"tools\"")
 			}
 		case "prompt":
-			requiredBitSet[0] |= 1 << 5
+			requiredBitSet[0] |= 1 << 6
 			if err := func() error {
 				v, err := d.Str()
 				s.Prompt = string(v)
@@ -1185,7 +1220,7 @@ func (s *AgentDefinitionWriteRequest) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00100011,
+		0b01000011,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

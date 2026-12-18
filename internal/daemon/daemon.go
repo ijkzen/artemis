@@ -656,6 +656,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			Skills:        snapshot.ToolSkills(),
 			Tools:         snapshot.Agent.Tools,
 			DenyTools:     snapshot.DenyTools,
+			ThoughtLevel:  snapshot.Agent.ThoughtLevel,
 			AgentRules:    snapshot.Agent.Rules,
 		}, nil
 	}

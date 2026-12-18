@@ -661,12 +661,13 @@ func (c *Connection) AgentDefinitions(ctx context.Context, workspace string) (*p
 // empty Model inherits the session's choice, an empty Mode is the all mode,
 // and a nil Tools is every tool.
 type AgentInput struct {
-	Name        string
-	Description string
-	Model       string
-	Mode        string
-	Tools       []string
-	Prompt      string
+	Name         string
+	Description  string
+	Model        string
+	Mode         string
+	ThoughtLevel string
+	Tools        []string
+	Prompt       string
 }
 
 // agentInput converts the client's shape onto the wire request. A nil Tools
@@ -680,6 +681,9 @@ func agentInput(in AgentInput) *protocol.AgentDefinitionWriteRequest {
 	}
 	if in.Model != "" {
 		req.Model = protocol.NewOptString(in.Model)
+	}
+	if in.ThoughtLevel != "" {
+		req.ThoughtLevel = protocol.NewOptString(in.ThoughtLevel)
 	}
 	switch in.Mode {
 	case "primary":
@@ -723,7 +727,21 @@ func (c *Connection) UpdateAgentDefinition(ctx context.Context, workspace, agent
 // SetAgentEnabled enables or disables a user agent by splicing the global
 // configuration's disabled list: PATCH /api/v1/workspaces/{id}/agents/{agent}.
 func (c *Connection) SetAgentEnabled(ctx context.Context, workspace, agent string, enabled bool) (*protocol.AgentDefinition, error) {
-	req := &protocol.AgentDefinitionPatch{Enabled: enabled}
+	req := &protocol.AgentDefinitionPatch{Enabled: protocol.NewOptBool(enabled)}
+	var out protocol.AgentDefinition
+	if err := c.sendJSON(ctx, http.MethodPatch, agentDefinitionPath(workspace, agent), req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SetAgentOverride writes a built-in or inline configuration profile's model
+// and thought-level override; an empty value follows the default.
+func (c *Connection) SetAgentOverride(ctx context.Context, workspace, agent, model, thoughtLevel string) (*protocol.AgentDefinition, error) {
+	req := &protocol.AgentDefinitionPatch{
+		Model:        protocol.NewOptString(model),
+		ThoughtLevel: protocol.NewOptString(thoughtLevel),
+	}
 	var out protocol.AgentDefinition
 	if err := c.sendJSON(ctx, http.MethodPatch, agentDefinitionPath(workspace, agent), req, &out); err != nil {
 		return nil, err

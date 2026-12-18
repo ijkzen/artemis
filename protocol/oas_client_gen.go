@@ -912,9 +912,10 @@ type Invoker interface {
 	MoveSession(ctx context.Context, request *MoveSessionRequest, params MoveSessionParams) (*Session, error)
 	// PatchAgentDefinition invokes patchAgentDefinition operation.
 	//
-	// Splices the global configuration's `disabled` array, the monotonic list that removes definitions
-	// before they resolve. Only user agent files may toggle; built-in, project, and inline configuration
-	// profiles are refused with `409 config_conflict`. Errors: `404 workspace_not_found`,
+	// Splices the global configuration: `enabled` joins or lifts the profile's `disabled` entry, and
+	// `model` / `thoughtLevel` write the profile's inline override. Only a built-in or inline
+	// configuration profile accepts the overrides — a definition file's values are edited through its
+	// write request — and only a user agent file may toggle. Errors: `404 workspace_not_found`,
 	// `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
 	//
 	// PATCH /api/v1/workspaces/{id}/agents/{agent}
@@ -10032,9 +10033,10 @@ func (c *Client) sendMoveSession(ctx context.Context, request *MoveSessionReques
 
 // PatchAgentDefinition invokes patchAgentDefinition operation.
 //
-// Splices the global configuration's `disabled` array, the monotonic list that removes definitions
-// before they resolve. Only user agent files may toggle; built-in, project, and inline configuration
-// profiles are refused with `409 config_conflict`. Errors: `404 workspace_not_found`,
+// Splices the global configuration: `enabled` joins or lifts the profile's `disabled` entry, and
+// `model` / `thoughtLevel` write the profile's inline override. Only a built-in or inline
+// configuration profile accepts the overrides — a definition file's values are edited through its
+// write request — and only a user agent file may toggle. Errors: `404 workspace_not_found`,
 // `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
 //
 // PATCH /api/v1/workspaces/{id}/agents/{agent}

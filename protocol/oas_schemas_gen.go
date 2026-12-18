@@ -98,6 +98,8 @@ type AgentDefinition struct {
 	Mode OptAgentDefinitionMode `json:"mode"`
 	// The agent's system prompt, a file's body or the `prompt` field.
 	Prompt string `json:"prompt"`
+	// The profile's default reasoning effort. Empty follows the session's choice.
+	ThoughtLevel OptString `json:"thoughtLevel"`
 	// The tool allowlist. Absent means every tool.
 	Tools []string `json:"tools"`
 	// Tools removed regardless of the allowlist. `*` denies all.
@@ -144,6 +146,11 @@ func (s *AgentDefinition) GetMode() OptAgentDefinitionMode {
 // GetPrompt returns the value of Prompt.
 func (s *AgentDefinition) GetPrompt() string {
 	return s.Prompt
+}
+
+// GetThoughtLevel returns the value of ThoughtLevel.
+func (s *AgentDefinition) GetThoughtLevel() OptString {
+	return s.ThoughtLevel
 }
 
 // GetTools returns the value of Tools.
@@ -219,6 +226,11 @@ func (s *AgentDefinition) SetMode(val OptAgentDefinitionMode) {
 // SetPrompt sets the value of Prompt.
 func (s *AgentDefinition) SetPrompt(val string) {
 	s.Prompt = val
+}
+
+// SetThoughtLevel sets the value of ThoughtLevel.
+func (s *AgentDefinition) SetThoughtLevel(val OptString) {
+	s.ThoughtLevel = val
 }
 
 // SetTools sets the value of Tools.
@@ -365,17 +377,43 @@ func (s *AgentDefinitionMode) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/AgentDefinitionPatch
 type AgentDefinitionPatch struct {
-	Enabled bool `json:"enabled"`
+	Enabled OptBool `json:"enabled"`
+	// The profile's model override, empty to follow the default. Built-in and inline configuration
+	// profiles only; a file profile's model is edited through its write request.
+	Model OptString `json:"model"`
+	// The profile's default reasoning effort, empty to follow the session's choice. Same scope rule as
+	// `model`.
+	ThoughtLevel OptString `json:"thoughtLevel"`
 }
 
 // GetEnabled returns the value of Enabled.
-func (s *AgentDefinitionPatch) GetEnabled() bool {
+func (s *AgentDefinitionPatch) GetEnabled() OptBool {
 	return s.Enabled
 }
 
+// GetModel returns the value of Model.
+func (s *AgentDefinitionPatch) GetModel() OptString {
+	return s.Model
+}
+
+// GetThoughtLevel returns the value of ThoughtLevel.
+func (s *AgentDefinitionPatch) GetThoughtLevel() OptString {
+	return s.ThoughtLevel
+}
+
 // SetEnabled sets the value of Enabled.
-func (s *AgentDefinitionPatch) SetEnabled(val bool) {
+func (s *AgentDefinitionPatch) SetEnabled(val OptBool) {
 	s.Enabled = val
+}
+
+// SetModel sets the value of Model.
+func (s *AgentDefinitionPatch) SetModel(val OptString) {
+	s.Model = val
+}
+
+// SetThoughtLevel sets the value of ThoughtLevel.
+func (s *AgentDefinitionPatch) SetThoughtLevel(val OptString) {
+	s.ThoughtLevel = val
 }
 
 // The profile's config authority.
@@ -476,6 +514,8 @@ type AgentDefinitionWriteRequest struct {
 	Description string `json:"description"`
 	// The model override. Empty inherits the session's choice.
 	Model OptString `json:"model"`
+	// The profile's default reasoning effort. Empty follows the session's choice.
+	ThoughtLevel OptString `json:"thoughtLevel"`
 	// Empty behaves as `all`.
 	Mode OptAgentDefinitionWriteRequestMode `json:"mode"`
 	// The tool allowlist. Absent means every tool.
@@ -496,6 +536,11 @@ func (s *AgentDefinitionWriteRequest) GetDescription() string {
 // GetModel returns the value of Model.
 func (s *AgentDefinitionWriteRequest) GetModel() OptString {
 	return s.Model
+}
+
+// GetThoughtLevel returns the value of ThoughtLevel.
+func (s *AgentDefinitionWriteRequest) GetThoughtLevel() OptString {
+	return s.ThoughtLevel
 }
 
 // GetMode returns the value of Mode.
@@ -526,6 +571,11 @@ func (s *AgentDefinitionWriteRequest) SetDescription(val string) {
 // SetModel sets the value of Model.
 func (s *AgentDefinitionWriteRequest) SetModel(val OptString) {
 	s.Model = val
+}
+
+// SetThoughtLevel sets the value of ThoughtLevel.
+func (s *AgentDefinitionWriteRequest) SetThoughtLevel(val OptString) {
+	s.ThoughtLevel = val
 }
 
 // SetMode sets the value of Mode.

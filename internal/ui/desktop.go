@@ -514,12 +514,14 @@ type Desktop struct {
 	agentList       map[string][]agentView
 	agentTried      map[string]bool
 	agentErr        string
+	agentQuery      string
 	agentForm       agentEditForm
 	agentFormOpen   bool
 	agentFormEdit   string
 	agentFormBusy   bool
 	agentFormErr    string
 	agentSelectOpen bool
+	agentRowMenus   map[string]*boolRef
 	agentDeleteOpen bool
 	agentDeleteID   string
 	agentDeleteBusy bool

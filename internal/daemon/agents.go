@@ -138,6 +138,9 @@ func toAgentDefinition(agent definition.Agent, enabled bool) protocol.AgentDefin
 	if agent.Model != "" {
 		item.Model = protocol.NewOptString(agent.Model)
 	}
+	if agent.ThoughtLevel != "" {
+		item.ThoughtLevel = protocol.NewOptString(agent.ThoughtLevel)
+	}
 	if agent.Mode != "" {
 		item.Mode = protocol.NewOptAgentDefinitionMode(protocol.AgentDefinitionMode(agent.Mode))
 	}
@@ -269,8 +272,10 @@ func (h *Handler) UpdateAgentDefinition(ctx context.Context, req *protocol.Agent
 }
 
 // PatchAgentDefinition implements PATCH /api/v1/workspaces/{id}/agents/{agent}.
-// It splices the global configuration's disabled list; only a user agent file
-// may toggle.
+// It splices the global configuration: the enabled flag joins or lifts the
+// profile's disabled entry, and the model and thought level write the
+// profile's inline override. A definition file's values are edited through
+// its write request, not here.
 func (h *Handler) PatchAgentDefinition(ctx context.Context, req *protocol.AgentDefinitionPatch, params protocol.PatchAgentDefinitionParams) (*protocol.AgentDefinition, error) {
 	workspace, err := h.store.GetWorkspace(ctx, string(params.ID))
 	if err != nil {
@@ -286,24 +291,119 @@ func (h *Handler) PatchAgentDefinition(ctx context.Context, req *protocol.AgentD
 		return nil, agentInvalid("a request body is required")
 	}
 	resolved := h.resolveConfig(workspace.Root)
-	def, err := h.userAgentFile(resolved, params.Agent)
-	if err != nil {
-		return nil, err
-	}
-	agent, err := definition.LoadAgent(def)
-	if err != nil {
+	pre := resolved
+	id := params.Agent
+	kind := agentKind(resolved, id)
+	switch kind {
+	case agentKindProject:
+		return nil, agentConflict("only a user agent file may be toggled")
+	case agentKindMissing:
 		return nil, agentNotFound()
 	}
-	if err := h.config.SetAgentDisabled(def.ID, !req.Enabled); err != nil {
-		return nil, configError(err)
+	file := kind == agentKindFile
+	if file && (req.Model.Set || req.ThoughtLevel.Set) {
+		return nil, agentConflict("a definition file's model and thought level are edited through its write request")
 	}
-	if req.Enabled {
-		h.security("agent.enabled", "agent", def.ID, "workspace", workspace.ID)
-	} else {
-		h.security("agent.disabled", "agent", def.ID, "workspace", workspace.ID)
+	if req.Enabled.Set && kind == agentKindBuiltin {
+		return nil, agentConflict("a built-in agent cannot be disabled")
 	}
-	item := toAgentDefinition(agent, req.Enabled)
+	if req.Enabled.Set && (file || kind == agentKindInline) {
+		if err := h.config.SetAgentDisabled(id, !req.Enabled.Value); err != nil {
+			return nil, configError(err)
+		}
+		if req.Enabled.Value {
+			h.security("agent.enabled", "agent", id, "workspace", workspace.ID)
+		} else {
+			h.security("agent.disabled", "agent", id, "workspace", workspace.ID)
+		}
+	}
+	if (req.Model.Set || req.ThoughtLevel.Set) && !file {
+		if err := h.config.SetAgentOverride(id, req.Model.Or(""), req.ThoughtLevel.Or("")); err != nil {
+			return nil, configError(err)
+		}
+		if req.Model.Set {
+			h.security("agent.model_overridden", "agent", id, "workspace", workspace.ID)
+		}
+		if req.ThoughtLevel.Set {
+			h.security("agent.thought_overridden", "agent", id, "workspace", workspace.ID)
+		}
+	}
+	// The response carries the post-change merged profile, re-resolved. A
+	// profile the change disabled may have left every view of the values — a
+	// disabled file keeps its discovered definition, a disabled inline agent
+	// leaves none — so the pre-change resolution supplies the shape.
+	resolved = h.resolveConfig(workspace.Root)
+	disabled := disabledSet(resolved)
+	agent, ok := mergedAgent(resolved, workspace.Root, id)
+	if !ok {
+		inline, has := pre.Settings.Agents[id]
+		if !has {
+			return nil, agentNotFound()
+		}
+		agent = definition.AgentFromConfig(inline)
+	}
+	item := toAgentDefinition(agent, !disabled[id])
 	return &item, nil
+}
+
+// mergedAgent resolves one profile from the workspace's merged set, falling
+// back to a disabled definition file the merge dropped.
+func mergedAgent(resolved *config.Resolved, root, id string) (definition.Agent, bool) {
+	set := definition.LoadAgents(definition.Options{
+		Root:        root,
+		Settings:    resolved.Settings,
+		Definitions: resolved.Settings.Definitions,
+	})
+	if agent, ok := set.Agents[id]; ok {
+		return agent, true
+	}
+	for _, def := range resolved.Discovered {
+		if def.Kind != config.DefinitionAgent || def.Scope != config.ScopeGlobal || def.ID != id {
+			continue
+		}
+		agent, err := definition.LoadAgent(def)
+		if err != nil {
+			return definition.Agent{}, false
+		}
+		return agent, true
+	}
+	return definition.Agent{}, false
+}
+
+// The kinds of profile a patch may name.
+const (
+	agentKindFile = iota
+	agentKindBuiltin
+	agentKindInline
+	agentKindProject
+	agentKindMissing
+)
+
+// agentKind classifies an ID against the resolution: a global definition
+// file, a built-in profile, an inline configuration agent, a project file,
+// or nothing.
+func agentKind(resolved *config.Resolved, id string) int {
+	for _, def := range resolved.Discovered {
+		if def.Kind != config.DefinitionAgent || !strings.EqualFold(def.ID, id) {
+			continue
+		}
+		if def.Scope == config.ScopeGlobal {
+			if def.ID == id {
+				return agentKindFile
+			}
+			// A case-insensitive match of a different spelling: the file's
+			// ID keeps its own case, so this spelling names nothing yet.
+			continue
+		}
+		return agentKindProject
+	}
+	if definition.IsBuiltinAgentID(id) {
+		return agentKindBuiltin
+	}
+	if _, ok := resolved.Settings.Agents[id]; ok {
+		return agentKindInline
+	}
+	return agentKindMissing
 }
 
 // DeleteAgentDefinition implements DELETE /api/v1/workspaces/{id}/agents/{agent}.
@@ -397,10 +497,11 @@ func (h *Handler) agentWriteSpec(req *protocol.AgentDefinitionWriteRequest) (def
 		return definition.AgentFileSpec{}, agentInvalid("a request body is required")
 	}
 	spec := definition.AgentFileSpec{
-		Name:        strings.TrimSpace(req.Name),
-		Description: strings.TrimSpace(req.Description),
-		Prompt:      strings.TrimSpace(req.Prompt),
-		Model:       strings.TrimSpace(req.Model.Or("")),
+		Name:         strings.TrimSpace(req.Name),
+		Description:  strings.TrimSpace(req.Description),
+		Prompt:       strings.TrimSpace(req.Prompt),
+		Model:        strings.TrimSpace(req.Model.Or("")),
+		ThoughtLevel: strings.TrimSpace(req.ThoughtLevel.Or("")),
 	}
 	if req.Mode.Set {
 		spec.Mode = string(req.Mode.Value)
@@ -461,19 +562,20 @@ func agentDefinitionItem(spec definition.AgentFileSpec, id, path string, enabled
 		mode = definition.ModeAll
 	}
 	agent := definition.Agent{
-		ID:          id,
-		Name:        spec.Name,
-		Description: spec.Description,
-		Model:       spec.Model,
-		Mode:        mode,
-		Prompt:      spec.Prompt,
-		Tools:       spec.Tools,
-		DenyTools:   spec.DenyTools,
-		Steps:       spec.Steps,
-		Hidden:      spec.Hidden,
-		Rules:       spec.Rules,
-		Path:        path,
-		Scope:       config.ScopeGlobal,
+		ID:           id,
+		Name:         spec.Name,
+		Description:  spec.Description,
+		Model:        spec.Model,
+		ThoughtLevel: spec.ThoughtLevel,
+		Mode:         mode,
+		Prompt:       spec.Prompt,
+		Tools:        spec.Tools,
+		DenyTools:    spec.DenyTools,
+		Steps:        spec.Steps,
+		Hidden:       spec.Hidden,
+		Rules:        spec.Rules,
+		Path:         path,
+		Scope:        config.ScopeGlobal,
 	}
 	return toAgentDefinition(agent, enabled)
 }

@@ -252,11 +252,12 @@ type Provider struct {
 
 // Agent is one agent profile definition from config.
 type Agent struct {
-	ID          string `json:"-"`
-	Model       string `json:"model,omitempty"`
-	Prompt      string `json:"prompt,omitempty"`
-	Description string `json:"description,omitempty"`
-	Disabled    bool   `json:"disabled,omitempty"`
+	ID           string `json:"-"`
+	Model        string `json:"model,omitempty"`
+	ThoughtLevel string `json:"thoughtLevel,omitempty"`
+	Prompt       string `json:"prompt,omitempty"`
+	Description  string `json:"description,omitempty"`
+	Disabled     bool   `json:"disabled,omitempty"`
 }
 
 // Command is one command definition from config.

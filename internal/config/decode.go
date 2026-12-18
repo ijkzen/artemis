@@ -233,6 +233,7 @@ func decodeAgents(value any, ctx *diagnosticContext) map[string]Agent {
 		}
 		agent := Agent{ID: id}
 		agent.Model, _ = asString(entry["model"])
+		agent.ThoughtLevel, _ = asString(entry["thoughtLevel"])
 		agent.Prompt, _ = asString(entry["prompt"])
 		agent.Description, _ = asString(entry["description"])
 		agent.Disabled = decodeDisabled(entry, joinPath("agents", id), ctx)

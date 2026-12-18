@@ -540,6 +540,83 @@ func (m *Manager) AgentsDir() string {
 	return filepath.Join(m.opts.ConfigHome, "agents")
 }
 
+// SetAgentOverride writes one profile's model and thought-level override into
+// the global configuration's inline agents map, merging over any entry the
+// user hand-wrote there. An empty value removes that key; an entry with no
+// keys left disappears. Built-in profiles have no inline entry, so the write
+// creates one — the resolution merges it over the built-in layer by ID. The
+// override is a bare ID: path separators would name a file, not a profile.
+func (m *Manager) SetAgentOverride(id, model, thoughtLevel string) error {
+	id = strings.TrimSpace(id)
+	if id == "" || len(id) > 128 || strings.ContainsAny(id, "/\\") || strings.Contains(id, "..") ||
+		strings.ContainsFunc(id, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return &InvalidPatchError{Message: "an agent override must name a bare profile ID"}
+	}
+	model = strings.TrimSpace(model)
+	thoughtLevel = strings.TrimSpace(thoughtLevel)
+
+	m.patchMu.Lock()
+	defer m.patchMu.Unlock()
+
+	if err := os.MkdirAll(m.opts.ConfigHome, 0o700); err != nil {
+		return fmt.Errorf("config: create config directory: %w", err)
+	}
+	target := filepath.Join(m.opts.ConfigHome, "artemis.jsonc")
+	tree := map[string]any{}
+	if data, err := os.ReadFile(target); err == nil {
+		parsed, parseErr := parseDocument(data)
+		if parseErr != nil {
+			return ErrInvalidGlobal
+		}
+		tree = parsed
+	}
+	agents, _ := asMap(tree["agents"])
+	if agents == nil {
+		agents = map[string]any{}
+	}
+	entry, _ := asMap(agents[id])
+	if entry == nil {
+		entry = map[string]any{}
+	}
+	if model != "" {
+		entry["model"] = model
+	} else {
+		delete(entry, "model")
+	}
+	if thoughtLevel != "" {
+		entry["thoughtLevel"] = thoughtLevel
+	} else {
+		delete(entry, "thoughtLevel")
+	}
+	if len(entry) == 0 {
+		delete(agents, id)
+	} else {
+		agents[id] = entry
+	}
+	if len(agents) == 0 {
+		delete(tree, "agents")
+	} else {
+		tree["agents"] = agents
+	}
+	data, err := json.MarshalIndent(tree, "", "  ")
+	if err != nil {
+		return fmt.Errorf("config: encode global configuration: %w", err)
+	}
+	data = append(data, '\n')
+	if err := writeFileAtomic(target, data, 0o600); err != nil {
+		return err
+	}
+	m.refresh("", ScopeGlobal, "", true)
+	for _, root := range m.WatchedRoots() {
+		m.refresh(root, ScopeProject, root, false)
+	}
+	m.resetFingerprint("")
+	for _, root := range m.WatchedRoots() {
+		m.resetFingerprint(root)
+	}
+	return nil
+}
+
 // SetAgentDisabled adds or removes one ID from the global configuration's
 // disabled list, the monotonic switch that removes definitions before they
 // resolve. A lower layer's entry cannot be lifted this way — the list only

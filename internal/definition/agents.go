@@ -164,15 +164,16 @@ func parseJSONAgent(def config.Definition, data []byte) (Agent, bool) {
 // buildAgent validates the shared agent fields.
 func buildAgent(def config.Definition, meta map[string]any, prompt, baseDir string) (Agent, bool) {
 	agent := Agent{
-		ID:          def.ID,
-		Name:        scalarString(meta["name"]),
-		Description: strings.TrimSpace(scalarString(meta["description"])),
-		Model:       strings.TrimSpace(scalarString(meta["model"])),
-		Mode:        strings.ToLower(strings.TrimSpace(scalarString(meta["mode"]))),
-		Prompt:      strings.TrimSpace(prompt),
-		Path:        def.Path,
-		BaseDir:     baseDir,
-		Scope:       def.Scope,
+		ID:           def.ID,
+		Name:         scalarString(meta["name"]),
+		Description:  strings.TrimSpace(scalarString(meta["description"])),
+		Model:        strings.TrimSpace(scalarString(meta["model"])),
+		Mode:         strings.ToLower(strings.TrimSpace(scalarString(meta["mode"]))),
+		ThoughtLevel: strings.TrimSpace(scalarString(meta["thoughtLevel"])),
+		Prompt:       strings.TrimSpace(prompt),
+		Path:         def.Path,
+		BaseDir:      baseDir,
+		Scope:        def.Scope,
 	}
 	if agent.Name == "" {
 		agent.Name = def.ID

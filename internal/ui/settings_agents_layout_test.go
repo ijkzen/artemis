@@ -13,9 +13,10 @@ import (
 // card's inset, and the controls sit at the trailing edge.
 
 // TestSettingsAgentsLayoutFollowsTheSharedInsets proves the page's numbers:
-// the new-agent action and the rows' actions share the content column's
-// trailing edge, the row text sits the list row's inset inside the card, and
-// the header's count shares the action row's center line.
+// the header's count and search share one center line, the user group's
+// create action and the rows' actions land on the content column's trailing
+// edge (the rows one list-row inset inside it), and the row text sits the
+// list row's inset inside the card.
 func TestSettingsAgentsLayoutFollowsTheSharedInsets(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := openAgentsSettings(t, h)
@@ -23,16 +24,20 @@ func TestSettingsAgentsLayoutFollowsTheSharedInsets(t *testing.T) {
 		tt.SetSize(width, 1000)
 		tt.Frame()
 
-		// The count and the new action share the header row's center line;
-		// the new action's trailing edge is the content column's trailing
-		// edge, and the rows' last control lands one list-row inset inside
-		// it.
+		// The count and the search field share the header row's center line.
 		count := layoutRect(t, tt, ui.RoleText, "5 agents")
+		search, ok := tt.AccessByRole(ui.RoleSearch, "Search agents")
+		if !ok {
+			t.Fatalf("the agents search field is missing")
+		}
+		requireNear(t, "the header row's shared center line",
+			count.Y+count.H/2, search.Bounds.Y+search.Bounds.H/2)
+
+		// The user group's create action and the rows' last control land on
+		// the column's trailing edge, the rows one list-row inset inside it.
 		create := layoutRect(t, tt, ui.RoleButton, "New agent")
 		deleteAction := layoutRect(t, tt, ui.RoleButton, "Delete")
-		requireNear(t, "the header row's shared center line",
-			count.Y+count.H/2, create.Y+create.H/2)
-		requireNear(t, "the row actions' trailing inset",
+		requireNear(t, "the trailing edges",
 			(create.X+create.W)-(deleteAction.X+deleteAction.W), clientui.SettingsRowInsetX)
 
 		// The reviewer row's name sits one list-row inset inside the card,

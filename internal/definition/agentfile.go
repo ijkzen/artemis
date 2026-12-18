@@ -76,6 +76,14 @@ func IsReservedAgentName(name string) bool {
 	return false
 }
 
+// IsBuiltinAgentID reports whether the ID is exactly a built-in profile's ID.
+// Overrides key the profile by its exact ID: a different spelling would be a
+// separate inline entry, not the built-in's.
+func IsBuiltinAgentID(id string) bool {
+	_, ok := builtinAgents()[id]
+	return ok
+}
+
 // LoadAgent reads one agent definition file for the settings pages. The error
 // carries the loader's rejection reason.
 func LoadAgent(def config.Definition) (Agent, error) {
@@ -111,7 +119,7 @@ func LoadAgents(opts Options) *Set {
 	// Inline configuration agents are the user's explicit layer; they apply
 	// after the files that share their ID.
 	for _, id := range sortedKeys(opts.Settings.Agents) {
-		inline := agentFromConfig(opts.Settings.Agents[id])
+		inline := AgentFromConfig(opts.Settings.Agents[id])
 		base, builtin := set.Agents[id]
 		if !builtin && (inline.Description == "" || inline.Prompt == "") {
 			set.invalid("agents."+id, "config", "agent has no description or prompt")
@@ -129,6 +137,9 @@ type AgentFileSpec struct {
 	Description string
 	Model       string
 	Mode        string
+	// ThoughtLevel is the profile's default reasoning effort. Empty follows
+	// the session's own choice.
+	ThoughtLevel string
 	// Tools is the allowlist. Nil means every tool; an empty non-nil slice
 	// means none.
 	Tools     []string
@@ -172,6 +183,9 @@ func RenderAgentMarkdown(spec AgentFileSpec) (string, error) {
 	}
 	if model := strings.TrimSpace(spec.Model); model != "" {
 		lines = append(lines, "model: "+yamlScalar(model))
+	}
+	if thought := strings.TrimSpace(spec.ThoughtLevel); thought != "" {
+		lines = append(lines, "thoughtLevel: "+yamlScalar(thought))
 	}
 	if mode != ModeAll {
 		lines = append(lines, "mode: "+yamlScalar(mode))

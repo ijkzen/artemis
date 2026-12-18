@@ -47,11 +47,14 @@ type Agent struct {
 	Description string
 	Model       string
 	Mode        string
-	Prompt      string
-	Steps       int64
-	Hidden      bool
-	Builtin     bool
-	AllowSkills bool
+	// ThoughtLevel is the profile's default reasoning effort. Empty follows
+	// the session's own choice.
+	ThoughtLevel string
+	Prompt       string
+	Steps        int64
+	Hidden       bool
+	Builtin      bool
+	AllowSkills  bool
 	// Tools is an explicit allowlist. Nil means every tool; an empty
 	// non-nil slice means none.
 	Tools []string
@@ -167,7 +170,7 @@ func Load(ctx context.Context, opts Options) *Set {
 	// Inline configuration agents and commands are the user's explicit layer;
 	// they apply after the files that share their ID.
 	for _, id := range sortedKeys(opts.Settings.Agents) {
-		inline := agentFromConfig(opts.Settings.Agents[id])
+		inline := AgentFromConfig(opts.Settings.Agents[id])
 		base, builtin := set.Agents[id]
 		if !builtin && (inline.Description == "" || inline.Prompt == "") {
 			set.invalid("agents."+id, "config", "agent has no description or prompt")
@@ -248,15 +251,16 @@ func (s *Set) addFailure(path, source string, failure *defFailure) {
 	})
 }
 
-// agentFromConfig converts one inline configuration agent.
-func agentFromConfig(agent config.Agent) Agent {
+// AgentFromConfig converts one inline configuration agent.
+func AgentFromConfig(agent config.Agent) Agent {
 	return Agent{
-		ID:          agent.ID,
-		Description: agent.Description,
-		Model:       agent.Model,
-		Prompt:      agent.Prompt,
-		Mode:        ModeAll,
-		AllowSkills: true,
+		ID:           agent.ID,
+		Description:  agent.Description,
+		Model:        agent.Model,
+		ThoughtLevel: agent.ThoughtLevel,
+		Prompt:       agent.Prompt,
+		Mode:         ModeAll,
+		AllowSkills:  true,
 	}
 }
 
@@ -278,6 +282,9 @@ func mergeAgent(base, override Agent) Agent {
 	}
 	if override.Model != "" {
 		merged.Model = override.Model
+	}
+	if override.ThoughtLevel != "" {
+		merged.ThoughtLevel = override.ThoughtLevel
 	}
 	if override.Mode != "" && override.Mode != ModeAll {
 		merged.Mode = override.Mode

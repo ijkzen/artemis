@@ -377,15 +377,97 @@ func TestPatchAgentDefinitionToggles(t *testing.T) {
 		t.Errorf("disabled = %v, want [reviewer]", disabled)
 	}
 
-	for _, id := range []string{"build", "solo", "projected"} {
+	for _, id := range []string{"build", "projected"} {
 		status, _ = configRequest(t, http.MethodPatch, base+"/"+id, `{"enabled": false}`)
 		if status != http.StatusConflict {
 			t.Errorf("toggle of %s = %d, want 409", id, status)
 		}
 	}
+	// An inline configuration agent toggles like a file: the disabled list
+	// removes it from the resolution.
+	status, body = configRequest(t, http.MethodPatch, base+"/solo", `{"enabled": false}`)
+	if status != http.StatusOK {
+		t.Fatalf("inline toggle status = %d (%s)", status, body)
+	}
+	if err := json.Unmarshal([]byte(body), &patched); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if patched.Enabled {
+		t.Errorf("inline patched = %+v, want enabled false", patched)
+	}
+	tree = readJSONFile(t, filepath.Join(configHome, "artemis.jsonc"))
+	disabled, _ = tree["disabled"].([]any)
+	if len(disabled) != 2 {
+		t.Errorf("disabled = %v, want the inline agent added", disabled)
+	}
 	status, _ = configRequest(t, http.MethodPatch, base+"/nowhere", `{"enabled": false}`)
 	if status != http.StatusNotFound {
 		t.Errorf("toggle of an unknown ID = %d, want 404", status)
+	}
+}
+
+// A model or thought-level override splices the global configuration's
+// inline agents map for a built-in or inline profile, merges over a
+// hand-written entry, and clears with an empty value.
+func TestPatchAgentDefinitionOverrides(t *testing.T) {
+	t.Parallel()
+
+	ts, _, agentsDir, configHome := agentsTestServer(t)
+	workspace := agentsWorkspace(t, ts)
+	base := ts.URL + "/api/v1/workspaces/" + workspace + "/agents"
+	writeFile(t, filepath.Join(configHome, "artemis.jsonc"),
+		`{"agents": {"solo": {"description": "Works alone", "prompt": "Work alone."}}}`)
+
+	// A built-in's override creates its inline entry.
+	status, body := configRequest(t, http.MethodPatch, base+"/build",
+		`{"model":"local/main","thoughtLevel":"high"}`)
+	if status != http.StatusOK {
+		t.Fatalf("builtin override status = %d (%s)", status, body)
+	}
+	var patched protocol.AgentDefinition
+	if err := json.Unmarshal([]byte(body), &patched); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if patched.Model.Or("") != "local/main" || patched.ThoughtLevel.Or("") != "high" {
+		t.Errorf("patched = %+v, want the merged override", patched)
+	}
+	tree := readJSONFile(t, filepath.Join(configHome, "artemis.jsonc"))
+	build, _ := tree["agents"].(map[string]any)["build"].(map[string]any)
+	if build == nil || build["model"] != "local/main" || build["thoughtLevel"] != "high" {
+		t.Errorf("the builtin override entry = %v, want model and thoughtLevel", build)
+	}
+
+	// An inline agent's override merges into its hand-written entry.
+	status, _ = configRequest(t, http.MethodPatch, base+"/solo", `{"model":"local/small"}`)
+	if status != http.StatusOK {
+		t.Fatalf("inline override status = %d", status)
+	}
+	tree = readJSONFile(t, filepath.Join(configHome, "artemis.jsonc"))
+	solo, _ := tree["agents"].(map[string]any)["solo"].(map[string]any)
+	if solo == nil || solo["description"] != "Works alone" || solo["prompt"] != "Work alone." || solo["model"] != "local/small" {
+		t.Errorf("the inline override merged = %v, want the fields kept and the model added", solo)
+	}
+
+	// An empty value clears the key; a cleared entry disappears.
+	status, _ = configRequest(t, http.MethodPatch, base+"/solo", `{"model":""}`)
+	if status != http.StatusOK {
+		t.Fatalf("clear status = %d", status)
+	}
+	tree = readJSONFile(t, filepath.Join(configHome, "artemis.jsonc"))
+	solo, _ = tree["agents"].(map[string]any)["solo"].(map[string]any)
+	if solo == nil || solo["model"] != nil {
+		t.Errorf("the cleared model key survived: %v", solo)
+	}
+	// A file agent refuses the override: its values ride the write request.
+	writeAgentFile(t, agentsDir, "reviewer.md",
+		"---\nname: reviewer\ndescription: Reviews changes\n---\n\nInspect first.\n")
+	status, _ = configRequest(t, http.MethodPatch, base+"/reviewer", `{"model":"local/main"}`)
+	if status != http.StatusConflict {
+		t.Errorf("override of a file agent = %d, want 409", status)
+	}
+	status, _ = configRequest(t, http.MethodPatch, base+"/nowhere", `{"model":"local/main"}`)
+	if status != http.StatusNotFound {
+		t.Errorf("override of an unknown ID = %d, want 404", status)
 	}
 }
 
