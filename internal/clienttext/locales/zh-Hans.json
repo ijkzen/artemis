@@ -204,6 +204,8 @@
   "settings.agents.edit": "编辑",
   "settings.agents.newTitle": "新建智能体",
   "settings.agents.editTitle": "编辑智能体",
+  "settings.agents.addHint": "将创建全局定义文件 <ConfigHome>/agents/<名称>.md，会话即可选择它。",
+  "settings.agents.editHint": "保存写回该智能体的定义文件，未编辑的字段原样保留。",
   "settings.agents.fieldName": "名称",
   "settings.agents.fieldDescription": "描述",
   "settings.agents.fieldMode": "适用范围",

@@ -204,6 +204,8 @@
   "settings.agents.edit": "Edit",
   "settings.agents.newTitle": "New agent",
   "settings.agents.editTitle": "Edit agent",
+  "settings.agents.addHint": "This creates the global definition file <ConfigHome>/agents/<name>.md, which sessions may then select.",
+  "settings.agents.editHint": "Saving writes back to the agent's definition file; the fields you do not edit are kept.",
   "settings.agents.fieldName": "Name",
   "settings.agents.fieldDescription": "Description",
   "settings.agents.fieldMode": "Mode",

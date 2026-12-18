@@ -105,8 +105,8 @@ func TestAgentsSettingsShowsTheThreeGroups(t *testing.T) {
 	}
 }
 
-// The edit dialog opens prefilled from the listing, and a save issues the
-// update and refetches.
+// The edit view replaces the listing in place, prefilled from it; a save
+// issues the update, closes the view, and refetches.
 func TestAgentsSettingsEditsAUserAgent(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := openAgentsSettings(t, h)
@@ -119,10 +119,28 @@ func TestAgentsSettingsEditsAUserAgent(t *testing.T) {
 	}
 	awaitSettings(t, tt, func() bool {
 		return tt.HasText("Edit agent")
-	}, "the edit dialog")
-	// The draft is prefilled from the listing.
-	if !tt.HasText("Reviews the working tree") {
-		t.Fatalf("the dialog is not prefilled: %q", tt.Texts())
+	}, "the edit view")
+	// The draft is prefilled from the listing: the fields carry the values,
+	// and the view carries the delete action the reference's form does.
+	for _, check := range []struct{ field, want string }{
+		{"Name", "reviewer"},
+		{"Description", "Reviews the working tree"},
+		{"Model", "local/main"},
+		{"Tools", "read, edit"},
+	} {
+		info, ok := tt.AccessByRole(ui.RoleTextField, check.field)
+		if !ok {
+			t.Fatalf("the %s field is missing: %q", check.field, tt.Texts())
+		}
+		if info.Value != check.want {
+			t.Errorf("the %s field = %q, want %q", check.field, info.Value, check.want)
+		}
+	}
+	if prompt, ok := tt.AccessByRole(ui.RoleTextField, "System prompt"); !ok || prompt.Value != "Inspect first." {
+		t.Errorf("the prompt field = %q (%v), want the file's prompt", prompt.Value, ok)
+	}
+	if !tt.HasText("Delete") {
+		t.Errorf("the edit view has no delete action: %q", tt.Texts())
 	}
 	before := agentRequests(h, "PUT", agentsItemPath("reviewer"))
 	if err := tt.Click("Save"); err != nil {
@@ -133,11 +151,31 @@ func TestAgentsSettingsEditsAUserAgent(t *testing.T) {
 	}, "the update")
 	awaitSettings(t, tt, func() bool {
 		return !tt.HasText("Edit agent")
-	}, "the dialog to close")
+	}, "the view to close")
 	// The save refetches the listing.
 	awaitSettings(t, tt, func() bool {
 		return agentRequests(h, "GET", agentsPath()) >= 2
 	}, "the refetch")
+}
+
+// The breadcrumb's list crumb returns to the listing, as the reference's
+// breadcrumb navigates back.
+func TestAgentsSettingsBreadcrumbReturnsToTheListing(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := openAgentsSettings(t, h)
+	if err := tt.Click("New agent"); err != nil {
+		t.Fatalf("New agent is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return tt.HasText("System prompt") }, "the create view")
+	// The nav item is a tab; the breadcrumb's list crumb is the button.
+	info, ok := tt.AccessByRole(ui.RoleButton, "Agents")
+	if !ok {
+		t.Fatalf("the breadcrumb's list crumb is missing: %q", tt.Texts())
+	}
+	tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	awaitSettings(t, tt, func() bool {
+		return tt.HasText("New agent") && tt.HasText("All tools")
+	}, "the listing to return")
 }
 
 // The create dialog starts blank, and an invalid draft keeps the save from

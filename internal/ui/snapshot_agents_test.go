@@ -42,19 +42,16 @@ func TestSnapshotAgentsSettingsReview(t *testing.T) {
 	h.tt.SetDark(false)
 	h.tt.Frame()
 
-	// The edit dialog's open state, prefilled from the listing.
+	// The edit view replaces the listing in place, prefilled from it.
 	if err := h.tt.Click("Edit"); err != nil {
 		t.Fatalf("the edit trigger is not clickable: %v", err)
 	}
 	awaitSettings(t, h.tt, func() bool {
 		return h.tt.HasText("Edit agent")
-	}, "the edit dialog")
-	overlaySettle(h.tt)
+	}, "the edit view")
 	writeSnapshot(t, dir, "agents-settings-edit-light.png", h.tt)
-	h.tt.Key(0, ui.KeyEscape)
-	h.tt.Frame()
 
-	// The delete confirmation.
+	// The form's delete action opens the confirmation.
 	if err := h.tt.Click("Delete"); err != nil {
 		t.Fatalf("the delete trigger is not clickable: %v", err)
 	}
