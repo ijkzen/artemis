@@ -359,9 +359,12 @@ func (d *Desktop) agentRow(c *ui.Context, agent agentView) {
 	})
 }
 
-// agentToolsLabel is the row's tools summary: all of them, a count, or none.
+// agentToolsLabel is the row's tools summary, by the reference's semantics:
+// the badge reads the allowlist alone — nil (or a `*` deny) is all of them,
+// an empty allowlist is none, and the rest counts. A denied tool does not
+// make the profile tool-less.
 func (d *Desktop) agentToolsLabel(c *ui.Context, agent agentView) string {
-	if len(agent.tools) == 0 && len(agent.denyTools) == 0 {
+	if agent.tools == nil {
 		return msg(c, "settings.agents.toolsAll", nil)
 	}
 	if len(agent.tools) == 0 {
@@ -533,6 +536,7 @@ func (d *Desktop) agentFormPage(c *ui.Context) {
 				prompt := ui.TextAreaBase(c.Key("agent-prompt"), &d.agentForm.prompt).
 					Height(200).FillWidth().Radius(8).
 					BorderWidth(1).BorderColor(t.Border).Background(t.Background).
+					Padding(10, 12).
 					FontSize(clientui.SettingsIntroSize).
 					Label(msg(c, "settings.agents.fieldPrompt", nil))
 				if d.agentForm.tried && strings.TrimSpace(d.agentForm.prompt) == "" {
@@ -660,7 +664,7 @@ func modelOffersLevel(options []clientui.ModelOption, model, level string) bool 
 func (d *Desktop) agentToolsSection(c *ui.Context) {
 	t := c.Theme()
 	modeItems := []clientui.SettingsSelectItem{
-		{Value: "all", Label: msg(c, "settings.agents.toolsModeAll", nil)},
+		{Value: "all", Label: msg(c, "settings.agents.toolsAll", nil)},
 		{Value: "custom", Label: msg(c, "settings.agents.toolsModeCustom", nil)},
 	}
 	mode := "all"

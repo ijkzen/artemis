@@ -177,8 +177,10 @@ func TestListAgentDefinitionsShowsTheMergedSet(t *testing.T) {
 
 	items := agentsList(t, ts, string(workspace.ID))
 	if item := agentItem(t, items, "build"); !item.Builtin || !item.Enabled ||
-		string(item.Source) != "builtin" {
-		t.Errorf("build = %+v, want an enabled built-in", item)
+		string(item.Source) != "builtin" || string(item.Scope) != "global" {
+		// The scope is what lets the settings page attach the override
+		// controls to a built-in row; an empty scope hides them.
+		t.Errorf("build = %+v, want an enabled global built-in", item)
 	}
 	if item := agentItem(t, items, "reviewer"); string(item.Source) != "file" ||
 		string(item.Scope) != "global" || item.Path.Or("") == "" {
