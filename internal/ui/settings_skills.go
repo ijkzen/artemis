@@ -86,25 +86,6 @@ type skillDiagnostic struct {
 	path     string
 }
 
-// skillGroups is the page's two groups, in their fixed order.
-type skillGroups struct {
-	user    []skillView
-	project []skillView
-}
-
-// groupSkills splits the listing into the two groups.
-func groupSkills(items []skillView) skillGroups {
-	var groups skillGroups
-	for _, skill := range items {
-		if skill.scope == "project" {
-			groups.project = append(groups.project, skill)
-		} else {
-			groups.user = append(groups.user, skill)
-		}
-	}
-	return groups
-}
-
 // skillCreateForm is the create form's fields, owned by the UI thread.
 type skillCreateForm struct {
 	name        string
@@ -120,14 +101,17 @@ func (f skillCreateForm) valid() bool {
 		strings.TrimSpace(f.description) != "" && strings.TrimSpace(f.body) != ""
 }
 
-// skillsSettings is the Skills page: the two groups' lists, the diagnostics
-// banner, and the create form that replaces the listing in place, as the
-// agents' form does.
+// skillsSettings is the Skills page: one scope at a time behind the header's
+// scope select — the user scope or the workspace's, whose choice carries the
+// workspace's name — the diagnostics banner, and the create form that
+// replaces the listing in place, as the reference's scope menu and the
+// commands page do.
 func (d *Desktop) skillsSettings(c *ui.Context) {
 	if d.skillFormOpen {
 		d.skillFormPage(c)
 		return
 	}
+	t := c.Theme()
 	server, _, ok := d.activeServer()
 	if !ok {
 		settingsNote(c, "settings.servers.none", nil)
@@ -138,28 +122,134 @@ func (d *Desktop) skillsSettings(c *ui.Context) {
 		settingsNote(c, "settings.servers.none", nil)
 		return
 	}
+	if d.skillScope == "" {
+		d.skillScope = "user"
+	}
 	d.mu.Lock()
 	tried := d.skillTried[workspace]
 	list := d.skillList[workspace]
 	diagnostics := d.skillDiagnostics
 	err := d.skillErr
+	scope := d.skillScope
+	search := strings.ToLower(strings.TrimSpace(d.skillSearch))
 	d.mu.Unlock()
 	if err != "" {
 		d.skillsErrorBanner(c, err)
 	}
-	groups := groupSkills(list)
+	filtered := make([]skillView, 0, len(list))
+	for _, skill := range list {
+		if scope == "user" && skill.scope != "global" {
+			continue
+		}
+		if scope == "project" && skill.scope != "project" {
+			continue
+		}
+		if search != "" &&
+			!strings.Contains(strings.ToLower(skill.name), search) &&
+			!strings.Contains(strings.ToLower(skill.description), search) {
+			continue
+		}
+		filtered = append(filtered, skill)
+	}
 	if len(diagnostics) > 0 {
 		d.skillsDiagnosticsBanner(c, diagnostics)
 	}
-	// An empty project group renders nothing, as the reference's sections
-	// do; the user group always does, so its empty state can offer the
-	// create action.
-	d.skillsSection(c, msg(c, "settings.skills.groupUser", nil), groups.user, true)
-	if len(groups.project) > 0 {
-		d.skillsSection(c, msg(c, "settings.skills.groupProject", nil), groups.project, false)
+
+	// The header row: the scope select — the workspace choice reads the
+	// workspace's name, so the page always names the project it shows — the
+	// filtered count, and the search field.
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
+		clientui.SettingsSelect(c, "skill-scope", &d.skillSelectOpen, 200,
+			d.skillScopeLabel(c, server, workspace, scope), d.skillScopeItems(c, server, workspace), func(choice string) {
+				d.mu.Lock()
+				d.skillScope = choice
+				d.mu.Unlock()
+			})
+		ui.Text(c, msg(c, "settings.skills.count", map[string]any{"count": len(filtered)})).
+			FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted)
+		ui.Spacer(c)
+		clientui.SearchField(c, clientui.SearchFieldOptions{
+			Key:         "skill-search",
+			Query:       &d.skillSearch,
+			Label:       msg(c, "settings.skills.searchPlaceholder", nil),
+			Placeholder: msg(c, "settings.skills.searchPlaceholder", nil),
+		}).Width(256)
+	})
+
+	switch {
+	case search != "" && len(filtered) == 0:
+		d.skillsDashedState(c, func() {
+			ui.Text(c, msg(c, "settings.skills.searchEmpty", nil)).
+				FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted)
+		})
+	case len(filtered) == 0:
+		d.skillsDashedState(c, func() {
+			ui.Column(c).AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
+				ui.Text(c, msg(c, "settings.skills.emptyTitle", nil)).Bold().
+					FontSize(clientui.SettingsIntroSize)
+				ui.Text(c, msg(c, "settings.skills.emptyDescription", nil)).
+					FontSize(12).TextColor(t.TextMuted)
+				if ui.PrimaryButton(c, msg(c, "settings.skills.emptyCreate", nil)).Clicked() {
+					d.openSkillForm()
+				}
+			})
+		})
+	default:
+		// The group header carries the title, the count, and the refresh and
+		// create actions, as the reference's installed header does.
+		ui.Row(c).FillWidth().Height(skillHeaderHeight).AlignItems(ui.Center).
+			Gap(skillHeaderGap).Children(func() {
+			ui.Text(c, msg(c, "settings.skills.installed", nil)).
+				FontSize(clientui.SettingsIntroSize).FontWeight(500)
+			ui.Text(c, itoa(len(filtered))).FontSize(skillDescSize).TextColor(t.TextMuted)
+			ui.Spacer(c)
+			ui.Row(c).AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
+				d.skillsRefreshButton(c)
+				if ui.PrimaryButton(c, msg(c, "settings.skills.new", nil)).Height(skillHeaderHeight).Clicked() {
+					d.openSkillForm()
+				}
+			})
+		})
+		clientui.SettingsListCard(c, func() {
+			for i, skill := range filtered {
+				skill := skill
+				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
+					d.skillRow(c, skill)
+				})
+			}
+		})
 	}
 	if !tried {
 		d.refreshSkillDefinitions(server, workspace)
+	}
+}
+
+// skillWorkspaceName names the workspace the page reads, the label the
+// scope select shows for the project choice and the detail dialog shows for
+// a project skill's scope.
+func (d *Desktop) skillWorkspaceName(c *ui.Context, server *clientcore.ServerCore, workspace string) string {
+	for _, entry := range server.Workspaces() {
+		if string(entry.ID) == workspace && entry.Name != "" {
+			return entry.Name
+		}
+	}
+	return msg(c, "settings.skills.scopeProject", nil)
+}
+
+// skillScopeLabel names a scope choice the way the scope select shows it.
+func (d *Desktop) skillScopeLabel(c *ui.Context, server *clientcore.ServerCore, workspace, scope string) string {
+	if scope == "project" {
+		return d.skillWorkspaceName(c, server, workspace)
+	}
+	return msg(c, "settings.skills.scopeUser", nil)
+}
+
+// skillScopeItems is the scope select's two entries; the project choice
+// reads the workspace's name.
+func (d *Desktop) skillScopeItems(c *ui.Context, server *clientcore.ServerCore, workspace string) []clientui.SettingsSelectItem {
+	return []clientui.SettingsSelectItem{
+		{Value: "user", Label: msg(c, "settings.skills.scopeUser", nil)},
+		{Value: "project", Label: d.skillWorkspaceName(c, server, workspace)},
 	}
 }
 
@@ -243,44 +333,6 @@ func (d *Desktop) skillsDiagnosticsBanner(c *ui.Context, diagnostics []skillDiag
 	}
 }
 
-// skillsSection renders one group: its 28-DIP header — the user group's
-// carries the refresh and create actions — and the list card, the dashed
-// empty state when the user group is empty.
-func (d *Desktop) skillsSection(c *ui.Context, title string, items []skillView, withActions bool) {
-	t := c.Theme()
-	header := ui.Row(c).FillWidth().Height(skillHeaderHeight).AlignItems(ui.Center).
-		Gap(skillHeaderGap).Children(func() {
-		ui.Text(c, title).FontSize(clientui.SettingsIntroSize).FontWeight(500)
-		ui.Text(c, itoa(len(items))).FontSize(skillDescSize).TextColor(t.TextMuted)
-		if withActions {
-			ui.Spacer(c)
-			// The actions carry their own 8 gap, as the reference's action
-			// group does.
-			ui.Row(c).AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
-				d.skillsRefreshButton(c)
-				if ui.PrimaryButton(c, msg(c, "settings.skills.new", nil)).Height(skillHeaderHeight).Clicked() {
-					d.openSkillForm()
-				}
-			})
-		}
-	})
-	header.Label(title)
-	if len(items) == 0 {
-		if withActions {
-			d.skillsEmptyState(c)
-		}
-		return
-	}
-	clientui.SettingsListCard(c, func() {
-		for i, skill := range items {
-			skill := skill
-			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
-				d.skillRow(c, skill)
-			})
-		}
-	})
-}
-
 // skillsRefreshButton is the header's 28-DIP outline refresh trigger, the
 // reference's icon-md button.
 func (d *Desktop) skillsRefreshButton(c *ui.Context) {
@@ -308,22 +360,14 @@ func (d *Desktop) skillsRefreshButton(c *ui.Context) {
 	}
 }
 
-// skillsEmptyState is the dashed install empty state: title, hint, and the
-// create action, centered.
-func (d *Desktop) skillsEmptyState(c *ui.Context) {
+// skillsDashedState is the dashed rounded-xl state box: centered content on
+// the reference's 40px vertical inset.
+func (d *Desktop) skillsDashedState(c *ui.Context, build func()) {
 	t := c.Theme()
 	box := ui.Column(c).FillWidth().Radius(clientui.SettingsCardRadius).
 		BorderWidth(1).BorderStyle(ui.BorderDashed).BorderColor(t.Border).
 		Padding(skillEmptyInsetY, 16).AlignItems(ui.Center).Gap(12)
-	box.Children(func() {
-		ui.Text(c, msg(c, "settings.skills.emptyTitle", nil)).
-			FontSize(clientui.SettingsIntroSize).FontWeight(500)
-		ui.Text(c, msg(c, "settings.skills.emptyDescription", nil)).
-			FontSize(skillDescSize).TextColor(t.TextMuted)
-		if ui.PrimaryButton(c, msg(c, "settings.skills.emptyCreate", nil)).Clicked() {
-			d.openSkillForm()
-		}
-	})
+	box.Children(build)
 	box.Label(msg(c, "settings.skills.emptyTitle", nil))
 }
 
@@ -462,7 +506,7 @@ func (d *Desktop) skillDetailDialog(c *ui.Context) {
 	if !ok {
 		return
 	}
-	_, skill, known := d.skillDetail(server)
+	workspaceID, skill, known := d.skillDetail(server)
 	if !known {
 		d.skillDetailOpen = false
 		return
@@ -486,9 +530,9 @@ func (d *Desktop) skillDetailDialog(c *ui.Context) {
 				ui.Row(c).FillWidth().Gap(skillDetailGapX).Children(func() {
 					ui.Column(c).Width(0.5).Grow(1).Gap(skillDetailGapY).Children(func() {
 						d.skillDetailLabel(c, msg(c, "settings.skills.detail.scope", nil))
-						scope := msg(c, "settings.skills.groupUser", nil)
+						scope := msg(c, "settings.skills.scopeUser", nil)
 						if skill.scope == "project" {
-							scope = msg(c, "settings.skills.groupProject", nil)
+							scope = d.skillWorkspaceName(c, server, workspaceID)
 						}
 						d.skillDetailValue(c, scope, false)
 					})

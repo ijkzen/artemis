@@ -260,7 +260,6 @@
   "settings.commands.deleteTitle": "Delete command",
   "settings.commands.deleteBody": "Are you sure you want to delete the command \"{name}\"? This action cannot be undone.",
   "settings.commands.deleting": "Deleting…",
-
   "settings.permissions.none": "No saved rules",
   "settings.permissions.count": "{count, plural, one {# saved rule} other {# saved rules}}",
   "settings.permissions.delete": "Delete",
@@ -1164,8 +1163,6 @@
   "automations.runs.nextPage": "Next",
   "scheduledPreview.addSchedule": "Add schedule",
   "automations.form.thinking.label": "Reasoning effort",
-  "settings.skills.groupUser": "User",
-  "settings.skills.groupProject": "Project",
   "settings.skills.new": "New skill",
   "settings.skills.refresh": "Refresh",
   "settings.skills.noDescription": "No description",
@@ -1192,5 +1189,11 @@
   "settings.skills.fieldName": "Name",
   "settings.skills.namePlaceholder": "release-notes",
   "settings.skills.fieldDescription": "Description",
-  "settings.skills.fieldBody": "Instructions"
+  "settings.skills.fieldBody": "Instructions",
+  "settings.skills.installed": "Installed",
+  "settings.skills.count": "{count} skills",
+  "settings.skills.searchPlaceholder": "Search skills...",
+  "settings.skills.searchEmpty": "No skills match your search",
+  "settings.skills.scopeUser": "User",
+  "settings.skills.scopeProject": "Project"
 }

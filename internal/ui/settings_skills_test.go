@@ -61,11 +61,11 @@ func openSkillsSettingsWith(t *testing.T, h *desktopHarness, body, needle string
 	return tt
 }
 
-// TestSkillsSettingsGroupsTheCatalog protects the listing's contract: the
-// user and project groups split the catalog, only the managed file skills
-// carry the switch and the delete action, and the foreign sources carry
-// their badges instead.
-func TestSkillsSettingsGroupsTheCatalog(t *testing.T) {
+// TestSkillsSettingsShowsOneScopeAtATime protects the scope model: the
+// user scope's listing carries the file and foreign rows, and the project
+// skill stays behind its scope; the select names the workspace, so the page
+// always names the project it shows.
+func TestSkillsSettingsShowsOneScopeAtATime(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := openSkillsSettings(t, h)
 
@@ -74,27 +74,70 @@ func TestSkillsSettingsGroupsTheCatalog(t *testing.T) {
 		"An old helper",           // the disabled user file
 		"From Claude",             // the compatibility skill, read-only
 		"Configured",              // the configuration-listed skill, read-only
-		"Project rules",           // the project group's row
 	} {
 		if !textsContain(tt.Texts(), want) {
-			t.Errorf("the listing lost %q: %q", want, tt.Texts())
+			t.Errorf("the user scope lost %q: %q", want, tt.Texts())
 		}
 	}
+	if textsContain(tt.Texts(), "Project rules") {
+		t.Errorf("the project skill leaked into the user scope: %q", tt.Texts())
+	}
 	// The three file skills carry switches — the two user files and the
-	// project file — and the compat and config rows carry none.
+	// project file across scopes — and the compat and config rows carry
+	// none.
 	switches := 0
 	for _, info := range tt.AccessAll() {
 		if info.Role == ui.RoleSwitch {
 			switches++
 		}
 	}
-	if switches != 3 {
-		t.Errorf("switches = %d, want one per managed file skill", switches)
+	if switches != 2 {
+		t.Errorf("switches = %d, want one per user-scope file skill", switches)
 	}
-	// The badges mark the two foreign rows.
-	if !textsContain(tt.Texts(), "compat") || !textsContain(tt.Texts(), "config") {
-		t.Errorf("the foreign rows lost their source badges: %q", tt.Texts())
+
+	// The scope select swaps the listing to the workspace's rows, and its
+	// choice reads the workspace's name.
+	if err := tt.Click("User"); err != nil {
+		t.Fatalf("the scope select is not clickable: %v", err)
 	}
+	if err := tt.Click("repo"); err != nil {
+		t.Fatalf("the workspace choice is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Project rules")
+	}, "the project listing")
+	if textsContain(tt.Texts(), "Write the release notes") {
+		t.Errorf("the user skill leaked into the project scope: %q", tt.Texts())
+	}
+	if !textsContain(tt.Texts(), "repo") {
+		t.Errorf("the scope select lost the workspace's name: %q", tt.Texts())
+	}
+}
+
+// TestSkillsSettingsSearchFiltersTheRows protects the search's contract: the
+// field narrows the rows by their text, and a miss renders the search empty
+// state.
+func TestSkillsSettingsSearchFiltersTheRows(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := openSkillsSettings(t, h)
+
+	clickField(t, tt, "Search skills...")
+	tt.Type("release notes")
+	awaitSettings(t, tt, func() bool {
+		return !textsContain(tt.Texts(), "An old helper")
+	}, "the filtered rows")
+	if !textsContain(tt.Texts(), "Write the release notes") {
+		t.Errorf("the search dropped the matching row: %q", tt.Texts())
+	}
+	settleFrames(tt, 8)
+	clickField(t, tt, "Search skills...")
+	for i := 0; i < len("release notes"); i++ {
+		tt.Key(0, ui.KeyBackspace)
+	}
+	tt.Type("zzz-no-such-skill")
+	awaitSettings(t, tt, func() bool {
+		return tt.HasText("No skills match your search")
+	}, "the search empty state")
 }
 
 // TestSkillsSettingsTogglesASkill protects the toggle's contract: the

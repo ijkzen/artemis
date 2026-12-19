@@ -260,7 +260,6 @@
   "settings.commands.deleteTitle": "删除命令",
   "settings.commands.deleteBody": "确定要删除命令「{name}」吗？此操作无法撤销。",
   "settings.commands.deleting": "删除中…",
-
   "settings.permissions.none": "没有已保存的规则",
   "settings.permissions.count": "{count, plural, other {# 条已保存规则}}",
   "settings.permissions.delete": "删除",
@@ -1164,8 +1163,6 @@
   "automations.runs.nextPage": "下一页",
   "scheduledPreview.addSchedule": "添加计划",
   "automations.form.thinking.label": "思考强度",
-  "settings.skills.groupUser": "用户",
-  "settings.skills.groupProject": "项目",
   "settings.skills.new": "新建技能",
   "settings.skills.refresh": "刷新",
   "settings.skills.noDescription": "无描述",
@@ -1192,5 +1189,11 @@
   "settings.skills.fieldName": "名称",
   "settings.skills.namePlaceholder": "release-notes",
   "settings.skills.fieldDescription": "描述",
-  "settings.skills.fieldBody": "说明内容"
+  "settings.skills.fieldBody": "说明内容",
+  "settings.skills.installed": "已安装",
+  "settings.skills.count": "{count} 个技能",
+  "settings.skills.searchPlaceholder": "搜索技能...",
+  "settings.skills.searchEmpty": "没有匹配的技能",
+  "settings.skills.scopeUser": "用户",
+  "settings.skills.scopeProject": "项目"
 }

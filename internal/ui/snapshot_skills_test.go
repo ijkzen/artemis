@@ -51,6 +51,23 @@ func TestSnapshotSkillsSettingsReview(t *testing.T) {
 	h.tt.SetPreferences(ui.Preferences{})
 	h.tt.SetDark(false)
 	h.tt.Frame()
+	// The workspace scope: the select reads the workspace's name, and the
+	// listing swaps to the project's rows.
+	if err := h.tt.Click("User"); err != nil {
+		t.Fatalf("the scope select is not clickable: %v", err)
+	}
+	if err := h.tt.Click("repo"); err != nil {
+		t.Fatalf("the workspace choice is not clickable: %v", err)
+	}
+	awaitSettings(t, h.tt, func() bool {
+		return h.tt.HasText("Project review rules")
+	}, "the project listing")
+	h.tt.Frame()
+	writeSnapshot(t, dir, "skills-settings-project-light.png", h.tt)
+	h.d.mu.Lock()
+	h.d.skillScope = "user"
+	h.d.mu.Unlock()
+	h.tt.Frame()
 
 	// The diagnostics banner opens over the findings.
 	if err := h.tt.Click("1 errors, 0 warnings loading this workspace's skills"); err != nil {

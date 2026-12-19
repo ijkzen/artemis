@@ -545,12 +545,15 @@ type Desktop struct {
 	commandDeleteBusy     bool
 
 	// The Skills page's resolved catalog, fetched once per workspace, and
-	// its detail, create, and delete dialogs, owned by the UI thread like
-	// the agents' forms.
+	// its scope filter, detail, create, and delete dialogs, owned by the UI
+	// thread like the agents' forms.
 	skillList        map[string][]skillView
 	skillTried       map[string]bool
 	skillErr         string
 	skillDiagnostics []skillDiagnostic
+	skillScope       string
+	skillSelectOpen  bool
+	skillSearch      string
 	skillDetailID    string
 	skillDetailOpen  bool
 	skillDeleteOpen  bool
