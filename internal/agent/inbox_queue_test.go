@@ -267,7 +267,9 @@ func TestPromoteRunsTheQueuedItemAheadOfTheQueue(t *testing.T) {
 	// item's re-run, and the queued item follow. Wait for all four
 	// deliveries — an intermediate terminal fact may be the superseded one —
 	// then check the order the log recorded.
-	deadline = time.Now().Add(10 * time.Second)
+	// Four deliveries take four scheduler round-trips, so under a loaded gate
+	// the chain needs the same budget waitTerminalExecution uses.
+	deadline = time.Now().Add(30 * time.Second)
 	for {
 		mu.Lock()
 		seen := len(delivered)
@@ -276,7 +278,11 @@ func TestPromoteRunsTheQueuedItemAheadOfTheQueue(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("deliveries = %d, want four turns' worth", seen)
+			items, listErr := store.ListPendingItems(context.Background(), session.ID)
+			inbox, inboxErr := store.ListInbox(context.Background(), session.ID)
+			latest, latestErr := store.LatestExecution(context.Background(), session.ID)
+			t.Fatalf("deliveries = %d (%v), want four turns' worth; pending=%v (err %v) inbox=%v (err %v) latest=%+v (err %v)",
+				seen, delivered, items, listErr, inbox, inboxErr, latest, latestErr)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

@@ -53,6 +53,54 @@ func awaitSettings(t *testing.T, tt *ui.Tester, until func() bool, what string) 
 	}
 }
 
+// TestConfigRefreshSurvivesLeavingMidFetch pins the config page's late
+// answer against a category change: leaving the page resets the tried
+// marks while the fetch is still in flight, and the answer's error branch
+// must rebuild the marks instead of writing into the nil map.
+func TestConfigRefreshSurvivesLeavingMidFetch(t *testing.T) {
+	h := newDesktopHarness(t)
+	release := h.fake.holdRoute("GET", "/api/v1/config")
+	tt := settingsTester(t, h)
+	tt.Frame()
+
+	if err := tt.Click("Config"); err != nil {
+		t.Fatalf("the Config category is not clickable: %v", err)
+	}
+	tt.Frame()
+	servers := h.d.Core().Servers()
+	if len(servers) != 1 {
+		t.Fatalf("servers = %d, want the harness's one server", len(servers))
+	}
+	serverID := servers[0]
+	h.d.mu.Lock()
+	started := h.d.configTried[serverID]
+	h.d.mu.Unlock()
+	if !started {
+		t.Fatal("the config page did not start its redacted fetch")
+	}
+
+	// About resets the marks and reads no config of its own, so the map
+	// stays nil while the held fetch is still in flight.
+	if err := tt.Click("About & Updates"); err != nil {
+		t.Fatalf("the About category is not clickable: %v", err)
+	}
+	tt.Frame()
+	h.d.mu.Lock()
+	reset := h.d.configTried == nil
+	h.d.mu.Unlock()
+	if !reset {
+		t.Fatal("leaving the config page did not reset the tried marks")
+	}
+
+	release(http.StatusInternalServerError,
+		`{"error":{"code":"internal_error","message":"no"}}`)
+	awaitSettings(t, tt, func() bool {
+		h.d.mu.Lock()
+		defer h.d.mu.Unlock()
+		return h.d.configErr != "" && !h.d.configTried[serverID]
+	}, "the late config answer's error")
+}
+
 // awaitEnabled waits for a button to leave its disabled state, as the
 // provider add form does after its revision read lands.
 func awaitEnabled(t *testing.T, tt *ui.Tester, label string) {

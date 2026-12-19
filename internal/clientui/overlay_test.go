@@ -15,6 +15,15 @@ func overlayPixel(tt *ui.Tester, x, y int) (uint8, uint8, uint8) {
 	return uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)
 }
 
+// panelPaintSample returns a point that sits on the dialog panel's own
+// background whatever the platform's text metrics do to the layout: 14 DIP
+// inside the top-left corner is within the panel's 20 DIP padding and inside
+// its 10 DIP corner radius, where no content can reach. The panel's center
+// cannot serve — with a tall platform font it lands on a glyph.
+func panelPaintSample(p ui.Rect) (int, int) {
+	return int(p.X + 14), int(p.Y + 14)
+}
+
 // TestModalAnimatesInOut protects the shared modal motion: the backdrop and
 // panel fade in with the panel zooming from 95% over 100ms, Escape dismisses
 // and reports it, and the dialog's copy fades out before the overlay clears.
@@ -67,8 +76,8 @@ func TestModalAnimatesInOut(t *testing.T) {
 	if !ok || panel.Bounds.W <= 0 {
 		t.Fatalf("the dialog panel is missing: %q", tt.Texts())
 	}
-	centerR, _, _ := overlayPixel(tt, int(panel.Bounds.X+panel.Bounds.W/2), int(panel.Bounds.Y+panel.Bounds.H/2))
-	if centerR <= 200 {
+	px, py := panelPaintSample(panel.Bounds)
+	if centerR, _, _ := overlayPixel(tt, px, py); centerR <= 200 {
 		t.Fatalf("panel did not paint over the backdrop: %d", centerR)
 	}
 	tt.Key(0, ui.KeyTab)
@@ -90,8 +99,7 @@ func TestModalAnimatesInOut(t *testing.T) {
 	}
 	// The exit copy is still painted on its way out.
 	tt.Frame()
-	ghostR, _, _ := overlayPixel(tt, int(panel.Bounds.X+panel.Bounds.W/2), int(panel.Bounds.Y+panel.Bounds.H/2))
-	if ghostR <= 200 {
+	if ghostR, _, _ := overlayPixel(tt, px, py); ghostR <= 200 {
 		t.Fatalf("the dialog vanished without an exit copy: %d", ghostR)
 	}
 	tt.Advance(150 * time.Millisecond)

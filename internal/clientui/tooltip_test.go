@@ -135,10 +135,12 @@ func absInt(v int) int {
 
 // TestTooltipWrapsAtReferenceMaxWidth pins max-w-[min(28rem,calc(100vw-1rem))]
 // and the 1.5 line-height wrapping: 448 max at a 760 window, 384 at 400,
-// and explicit newlines preserved as separate lines.
+// and explicit newlines preserved as separate lines. The sentence repeats
+// enough that the narrower viewport's extra wrapped lines survive any
+// platform's text metrics.
 func TestTooltipWrapsAtReferenceMaxWidth(t *testing.T) {
 	t.Parallel()
-	long := strings.Repeat("This is a long tooltip sentence that should wrap at the maximum width. ", 4)
+	long := strings.Repeat("This is a long tooltip sentence that should wrap at the maximum width. ", 8)
 	wide := newTooltipTester(t, long, false, 760, 400, ui.Preferences{})
 	hoverAnchor(t, wide)
 	wideTip := settleTooltip(t, wide)
@@ -214,9 +216,6 @@ func TestTooltipEntersAsReference(t *testing.T) {
 		t.Fatalf("no tooltip at its delay; texts=%q", tt.Texts())
 	}
 	final := anchor.X + anchor.W/2
-	if !tooltipNear(first.Bounds.W, 103.16638*clientui.TooltipEnterScale) || !tooltipNear(first.Bounds.H, 28*clientui.TooltipEnterScale) {
-		t.Errorf("first frame bounds = %+v, want 95%% scale of the resting box", first.Bounds)
-	}
 	if center := first.Bounds.X + first.Bounds.W/2; !tooltipNear(center, final) {
 		t.Errorf("first frame center = %v, want anchor center %v (scaled from AttachedOrigin)", center, final)
 	}
@@ -228,6 +227,12 @@ func TestTooltipEntersAsReference(t *testing.T) {
 	rest, ok := tt.AccessByRole(ui.RoleTooltip, "")
 	if !ok {
 		t.Fatal("tooltip gone before it rested")
+	}
+	// The enter starts at 95% of the resting box. The resting width follows
+	// the platform's text metrics, so the scale is asserted against the box
+	// this run measured, and only the height's 28 is a constant.
+	if !tooltipNear(first.Bounds.W, rest.Bounds.W*clientui.TooltipEnterScale) || !tooltipNear(first.Bounds.H, rest.Bounds.H*clientui.TooltipEnterScale) {
+		t.Errorf("first frame bounds = %+v, want 95%% scale of the resting box %+v", first.Bounds, rest.Bounds)
 	}
 	if !tooltipNear(rest.Bounds.H, 28) {
 		t.Errorf("resting height = %v, want 28", rest.Bounds.H)

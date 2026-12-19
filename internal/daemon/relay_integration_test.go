@@ -159,9 +159,20 @@ func TestDaemonRelayPairingEndToEnd(t *testing.T) {
 	if delResp.StatusCode != http.StatusNoContent && delResp.StatusCode != http.StatusOK {
 		t.Fatalf("device delete = %d (%s)", delResp.StatusCode, delBody)
 	}
-	status, code := refusedConnect(t, rh, claim.RelayTicket)
-	if status != http.StatusForbidden || code != relayproto.CodeGrantRevoked {
-		t.Fatalf("revoked ticket connect = %d %s, want 403 relay_grant_revoked", status, code)
+	// The revoke rides the control socket and the relay applies it
+	// asynchronously, so one dial right after the delete can still be
+	// admitted. Poll fresh dials until the refusal, the way clientkit's
+	// transport test settles the same push.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		status, code := refusedConnect(t, rh, claim.RelayTicket)
+		if status == http.StatusForbidden && code == relayproto.CodeGrantRevoked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("revoked ticket connect = %d %s, want 403 relay_grant_revoked", status, code)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	resp, body = doJSON(t, local, http.MethodGet, srv.Endpoint()+"/api/v1/workspaces", claim.Token)
 	if resp.StatusCode != http.StatusUnauthorized {
