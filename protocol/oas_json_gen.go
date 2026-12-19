@@ -13962,6 +13962,18 @@ func (s *MCPServer) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.DeclaredProtocolVersion.Set {
+			e.FieldStart("declaredProtocolVersion")
+			s.DeclaredProtocolVersion.Encode(e)
+		}
+	}
+	{
+		if s.Isolation.Set {
+			e.FieldStart("isolation")
+			s.Isolation.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("toolCount")
 		e.Int64(s.ToolCount)
 	}
@@ -14022,20 +14034,22 @@ func (s *MCPServer) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfMCPServer = [13]string{
+var jsonFieldsNameOfMCPServer = [15]string{
 	0:  "name",
 	1:  "source",
 	2:  "state",
 	3:  "error",
 	4:  "protocolVersion",
-	5:  "toolCount",
-	6:  "omittedTools",
-	7:  "resourcesKnown",
-	8:  "targetHash",
-	9:  "command",
-	10: "url",
-	11: "diagnostics",
-	12: "tools",
+	5:  "declaredProtocolVersion",
+	6:  "isolation",
+	7:  "toolCount",
+	8:  "omittedTools",
+	9:  "resourcesKnown",
+	10: "targetHash",
+	11: "command",
+	12: "url",
+	13: "diagnostics",
+	14: "tools",
 }
 
 // Decode decodes MCPServer from json.
@@ -14100,8 +14114,28 @@ func (s *MCPServer) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"protocolVersion\"")
 			}
+		case "declaredProtocolVersion":
+			if err := func() error {
+				s.DeclaredProtocolVersion.Reset()
+				if err := s.DeclaredProtocolVersion.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"declaredProtocolVersion\"")
+			}
+		case "isolation":
+			if err := func() error {
+				s.Isolation.Reset()
+				if err := s.Isolation.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"isolation\"")
+			}
 		case "toolCount":
-			requiredBitSet[0] |= 1 << 5
+			requiredBitSet[0] |= 1 << 7
 			if err := func() error {
 				v, err := d.Int64()
 				s.ToolCount = int64(v)
@@ -14182,7 +14216,7 @@ func (s *MCPServer) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"diagnostics\"")
 			}
 		case "tools":
-			requiredBitSet[1] |= 1 << 4
+			requiredBitSet[1] |= 1 << 6
 			if err := func() error {
 				s.Tools = make([]MCPTool, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -14220,8 +14254,8 @@ func (s *MCPServer) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
-		0b00100111,
-		0b00010000,
+		0b10000111,
+		0b01000000,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -14321,6 +14355,88 @@ func (s MCPServerAdditional) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *MCPServerAdditional) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes MCPServerDeclaredProtocolVersion as json.
+func (s MCPServerDeclaredProtocolVersion) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes MCPServerDeclaredProtocolVersion from json.
+func (s *MCPServerDeclaredProtocolVersion) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode MCPServerDeclaredProtocolVersion to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch MCPServerDeclaredProtocolVersion(v) {
+	case MCPServerDeclaredProtocolVersionAuto:
+		*s = MCPServerDeclaredProtocolVersionAuto
+	case MCPServerDeclaredProtocolVersionLegacy:
+		*s = MCPServerDeclaredProtocolVersionLegacy
+	case MCPServerDeclaredProtocolVersion20260728:
+		*s = MCPServerDeclaredProtocolVersion20260728
+	default:
+		*s = MCPServerDeclaredProtocolVersion(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s MCPServerDeclaredProtocolVersion) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *MCPServerDeclaredProtocolVersion) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes MCPServerIsolation as json.
+func (s MCPServerIsolation) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes MCPServerIsolation from json.
+func (s *MCPServerIsolation) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode MCPServerIsolation to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch MCPServerIsolation(v) {
+	case MCPServerIsolationSession:
+		*s = MCPServerIsolationSession
+	case MCPServerIsolationWorkspace:
+		*s = MCPServerIsolationWorkspace
+	default:
+		*s = MCPServerIsolation(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s MCPServerIsolation) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *MCPServerIsolation) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -14658,6 +14774,18 @@ func (s *MCPServerWriteRequest) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ProtocolVersion.Set {
+			e.FieldStart("protocolVersion")
+			s.ProtocolVersion.Encode(e)
+		}
+	}
+	{
+		if s.Isolation.Set {
+			e.FieldStart("isolation")
+			s.Isolation.Encode(e)
+		}
+	}
+	{
 		if s.Enabled.Set {
 			e.FieldStart("enabled")
 			s.Enabled.Encode(e)
@@ -14665,17 +14793,19 @@ func (s *MCPServerWriteRequest) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfMCPServerWriteRequest = [10]string{
-	0: "name",
-	1: "type",
-	2: "command",
-	3: "url",
-	4: "cwd",
-	5: "env",
-	6: "headers",
-	7: "credential",
-	8: "timeoutMs",
-	9: "enabled",
+var jsonFieldsNameOfMCPServerWriteRequest = [12]string{
+	0:  "name",
+	1:  "type",
+	2:  "command",
+	3:  "url",
+	4:  "cwd",
+	5:  "env",
+	6:  "headers",
+	7:  "credential",
+	8:  "timeoutMs",
+	9:  "protocolVersion",
+	10: "isolation",
+	11: "enabled",
 }
 
 // Decode decodes MCPServerWriteRequest from json.
@@ -14787,6 +14917,26 @@ func (s *MCPServerWriteRequest) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"timeoutMs\"")
+			}
+		case "protocolVersion":
+			if err := func() error {
+				s.ProtocolVersion.Reset()
+				if err := s.ProtocolVersion.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"protocolVersion\"")
+			}
+		case "isolation":
+			if err := func() error {
+				s.Isolation.Reset()
+				if err := s.Isolation.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"isolation\"")
 			}
 		case "enabled":
 			if err := func() error {
@@ -14963,6 +15113,88 @@ func (s MCPServerWriteRequestHeaders) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *MCPServerWriteRequestHeaders) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes MCPServerWriteRequestIsolation as json.
+func (s MCPServerWriteRequestIsolation) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes MCPServerWriteRequestIsolation from json.
+func (s *MCPServerWriteRequestIsolation) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode MCPServerWriteRequestIsolation to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch MCPServerWriteRequestIsolation(v) {
+	case MCPServerWriteRequestIsolationSession:
+		*s = MCPServerWriteRequestIsolationSession
+	case MCPServerWriteRequestIsolationWorkspace:
+		*s = MCPServerWriteRequestIsolationWorkspace
+	default:
+		*s = MCPServerWriteRequestIsolation(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s MCPServerWriteRequestIsolation) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *MCPServerWriteRequestIsolation) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes MCPServerWriteRequestProtocolVersion as json.
+func (s MCPServerWriteRequestProtocolVersion) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes MCPServerWriteRequestProtocolVersion from json.
+func (s *MCPServerWriteRequestProtocolVersion) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode MCPServerWriteRequestProtocolVersion to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch MCPServerWriteRequestProtocolVersion(v) {
+	case MCPServerWriteRequestProtocolVersionAuto:
+		*s = MCPServerWriteRequestProtocolVersionAuto
+	case MCPServerWriteRequestProtocolVersionLegacy:
+		*s = MCPServerWriteRequestProtocolVersionLegacy
+	case MCPServerWriteRequestProtocolVersion20260728:
+		*s = MCPServerWriteRequestProtocolVersion20260728
+	default:
+		*s = MCPServerWriteRequestProtocolVersion(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s MCPServerWriteRequestProtocolVersion) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *MCPServerWriteRequestProtocolVersion) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -19053,6 +19285,86 @@ func (s *OptMCPConnectRequest) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes MCPServerDeclaredProtocolVersion as json.
+func (o OptMCPServerDeclaredProtocolVersion) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes MCPServerDeclaredProtocolVersion from json.
+func (o *OptMCPServerDeclaredProtocolVersion) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptMCPServerDeclaredProtocolVersion to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptMCPServerDeclaredProtocolVersion) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptMCPServerDeclaredProtocolVersion) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptMCPServerDeclaredProtocolVersion{}
+		return nil
+	}
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes MCPServerIsolation as json.
+func (o OptMCPServerIsolation) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes MCPServerIsolation from json.
+func (o *OptMCPServerIsolation) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptMCPServerIsolation to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptMCPServerIsolation) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptMCPServerIsolation) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptMCPServerIsolation{}
+		return nil
+	}
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes MCPServerWriteRequestEnv as json.
 func (o OptMCPServerWriteRequestEnv) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -19129,6 +19441,86 @@ func (s OptMCPServerWriteRequestHeaders) MarshalJSON() ([]byte, error) {
 func (s *OptMCPServerWriteRequestHeaders) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
 		*s = OptMCPServerWriteRequestHeaders{}
+		return nil
+	}
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes MCPServerWriteRequestIsolation as json.
+func (o OptMCPServerWriteRequestIsolation) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes MCPServerWriteRequestIsolation from json.
+func (o *OptMCPServerWriteRequestIsolation) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptMCPServerWriteRequestIsolation to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptMCPServerWriteRequestIsolation) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptMCPServerWriteRequestIsolation) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptMCPServerWriteRequestIsolation{}
+		return nil
+	}
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes MCPServerWriteRequestProtocolVersion as json.
+func (o OptMCPServerWriteRequestProtocolVersion) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes MCPServerWriteRequestProtocolVersion from json.
+func (o *OptMCPServerWriteRequestProtocolVersion) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptMCPServerWriteRequestProtocolVersion to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptMCPServerWriteRequestProtocolVersion) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptMCPServerWriteRequestProtocolVersion) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptMCPServerWriteRequestProtocolVersion{}
 		return nil
 	}
 	d := jx.DecodeBytes(data)

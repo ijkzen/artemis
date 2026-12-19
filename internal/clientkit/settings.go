@@ -627,6 +627,13 @@ type MCPServerInput struct {
 	// objects; a nil map leaves the field unset.
 	Env     map[string]string
 	Headers map[string]string
+	// ProtocolVersion carries the form's protocol choice: empty negotiates,
+	// "legacy" speaks the pre-v2 era, "2026-07-28" pins it. An empty value
+	// leaves the field unset.
+	ProtocolVersion string
+	// Isolation writes the workspace process-sharing choice; an empty value
+	// leaves the field unset.
+	Isolation string
 	// Replace overwrites an existing declaration of the same name instead of
 	// conflicting, which is how the edit form saves.
 	Replace bool
@@ -658,6 +665,14 @@ func (c *Connection) CreateMCPServer(ctx context.Context, workspace string, in M
 	}
 	if in.Disabled {
 		req.Enabled = protocol.NewOptBool(false)
+	}
+	if in.ProtocolVersion != "" {
+		req.ProtocolVersion = protocol.NewOptMCPServerWriteRequestProtocolVersion(
+			protocol.MCPServerWriteRequestProtocolVersion(in.ProtocolVersion))
+	}
+	if in.Isolation != "" {
+		req.Isolation = protocol.NewOptMCPServerWriteRequestIsolation(
+			protocol.MCPServerWriteRequestIsolation(in.Isolation))
 	}
 	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/mcp"
 	if in.Replace {

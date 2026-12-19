@@ -468,6 +468,20 @@ func unsupportedMCP(server map[string]any) string {
 	if oauth, ok := asBool(server["oauth"]); ok && oauth {
 		return "MCP OAuth is not supported in v1; supply a static header instead"
 	}
+	if version, ok := asString(server["protocolVersion"]); ok {
+		switch version {
+		case "", "auto", "legacy", "2026-07-28":
+		default:
+			return "unsupported MCP protocol version " + version
+		}
+	}
+	if isolation, ok := asString(server["isolation"]); ok {
+		switch isolation {
+		case "", "session", "workspace":
+		default:
+			return "unsupported MCP isolation " + isolation
+		}
+	}
 	return ""
 }
 

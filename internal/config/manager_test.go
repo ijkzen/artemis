@@ -433,3 +433,84 @@ func TestPutMCPServerWritesAndReplacesAGlobalEntry(t *testing.T) {
 		t.Fatalf("PutMCPServer on a project server = %v, want MCPManagedError", err)
 	}
 }
+
+// TestPutMCPServerCarriesAndValidatesProtocolSettings proves the protocol and
+// isolation settings survive a write and a re-read, the default choices store
+// as absent fields, and an out-of-enum value is refused.
+func TestPutMCPServerCarriesAndValidatesProtocolSettings(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	manager := newManager(t, f, config.Options{})
+
+	_, err := manager.PutMCPServer("pinned", config.MCPServer{
+		Type: "http", URL: "https://mcp.example.com/mcp", Enabled: true,
+		ProtocolVersion: "legacy", Isolation: "workspace",
+	}, false)
+	if err != nil {
+		t.Fatalf("PutMCPServer: %v", err)
+	}
+	// A re-resolve reads the stored document back with both settings.
+	stored := manager.Global().Settings.MCP["pinned"]
+	if stored.ProtocolVersion != "legacy" || stored.Isolation != "workspace" {
+		t.Errorf("stored server = %+v, want the protocol and isolation settings", stored)
+	}
+
+	// The defaults normalize to absent.
+	resolved, err := manager.PutMCPServer("pinned", config.MCPServer{
+		Type: "http", URL: "https://mcp.example.com/mcp", Enabled: true,
+		ProtocolVersion: "auto", Isolation: "session",
+	}, true)
+	if err != nil {
+		t.Fatalf("PutMCPServer defaults: %v", err)
+	}
+	if server := resolved.Settings.MCP["pinned"]; server.ProtocolVersion != "" || server.Isolation != "" {
+		t.Errorf("default server = %+v, want empty protocol and isolation", server)
+	}
+
+	// An out-of-enum value is refused on the write path.
+	_, err = manager.PutMCPServer("pinned", config.MCPServer{
+		Type: "http", URL: "https://mcp.example.com/mcp", ProtocolVersion: "1999-01-01",
+	}, true)
+	var invalid *config.InvalidPatchError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("PutMCPServer bad protocol = %v, want InvalidPatchError", err)
+	}
+	_, err = manager.PutMCPServer("pinned", config.MCPServer{
+		Type: "http", URL: "https://mcp.example.com/mcp", Isolation: "server-farm",
+	}, true)
+	if !errors.As(err, &invalid) {
+		t.Fatalf("PutMCPServer bad isolation = %v, want InvalidPatchError", err)
+	}
+
+	// A hand-written document carries the settings too, and a bad value drops
+	// the whole declaration with a diagnostic, like the other unsupported
+	// features do.
+	fresh := newFixture(t)
+	writeFile(t, filepath.Join(fresh.configHome, "artemis.json"), `{
+		"mcp": {
+			"good": {"type": "http", "url": "https://mcp.example.com/mcp",
+				"protocolVersion": "2026-07-28", "isolation": "workspace"},
+			"bad": {"type": "http", "url": "https://mcp.example.com/mcp",
+				"protocolVersion": "bogus"}
+		}
+	}`)
+	other := newManager(t, fresh, config.Options{})
+	resolvedDoc := other.Global()
+	if good := resolvedDoc.Settings.MCP["good"]; good.ProtocolVersion != "2026-07-28" ||
+		good.Isolation != "workspace" {
+		t.Errorf("good server = %+v, want both settings", good)
+	}
+	if _, exists := resolvedDoc.Settings.MCP["bad"]; exists {
+		t.Errorf("bad server = %+v, want the declaration dropped", resolvedDoc.Settings.MCP["bad"])
+	}
+	found := false
+	for _, diagnostic := range resolvedDoc.Diagnostics {
+		if strings.Contains(diagnostic.Message, "protocol version") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("diagnostics = %+v, want the bad protocolVersion finding", resolvedDoc.Diagnostics)
+	}
+}

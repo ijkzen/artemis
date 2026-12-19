@@ -495,6 +495,20 @@ func (m *Manager) PutMCPServer(name string, server MCPServer, replace bool) (*Re
 	if server.Type == "http" && server.URL == "" {
 		return nil, &InvalidPatchError{Message: "an HTTP MCP server needs a URL"}
 	}
+	switch server.ProtocolVersion {
+	case "", "auto":
+		server.ProtocolVersion = ""
+	case "legacy", "2026-07-28":
+	default:
+		return nil, &InvalidPatchError{Message: "an MCP protocol version must be auto, legacy, or 2026-07-28"}
+	}
+	switch server.Isolation {
+	case "", "session":
+		server.Isolation = ""
+	case "workspace":
+	default:
+		return nil, &InvalidPatchError{Message: "an MCP isolation must be session or workspace"}
+	}
 
 	m.patchMu.Lock()
 	defer m.patchMu.Unlock()
@@ -826,6 +840,12 @@ func mcpServerTree(server MCPServer) (map[string]any, error) {
 	}
 	if server.TimeoutMs > 0 {
 		entry["timeoutMs"] = server.TimeoutMs
+	}
+	if server.ProtocolVersion != "" {
+		entry["protocolVersion"] = server.ProtocolVersion
+	}
+	if server.Isolation != "" {
+		entry["isolation"] = server.Isolation
 	}
 	entry["enabled"] = server.Enabled
 	return entry, nil

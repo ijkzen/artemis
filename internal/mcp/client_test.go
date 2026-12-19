@@ -527,6 +527,91 @@ func TestClientNegotiatesTheLegacyEraWhenTheServerOnlySpeaksIt(t *testing.T) {
 	}
 }
 
+// modernServer starts a test MCP server that supports only the v2 2026-07-28
+// revision, so a client that offers the legacy era is refused.
+func modernServer(t *testing.T) string {
+	t.Helper()
+	modern := mcp.NewServer(&mcp.Implementation{Name: "modern-server", Version: "1.0.0"},
+		&mcp.ServerOptions{
+			Logger:                    slog.New(slog.NewTextHandler(io.Discard, nil)),
+			SupportedProtocolVersions: []string{"2026-07-28"},
+		})
+	modern.AddTool(&mcp.Tool{
+		Name:        "echo",
+		Description: "Echo the supplied text",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"text": map[string]any{"type": "string"}},
+		},
+	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "modern ok"}}}, nil
+	})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return modern },
+		// The v2 era is only served stateless: a request that declares
+		// `_meta.protocolVersion` is rejected by a stateful handler (the SDK's
+		// streamable.go notes the requirement), so the fixture must opt in.
+		&mcp.StreamableHTTPOptions{
+			Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Stateless: true,
+		})
+	ts := httptest.NewTLSServer(handler)
+	t.Cleanup(ts.Close)
+	return ts.URL
+}
+
+// TestClientProtocolVersionSettingPinsTheOfferedEra proves the configured
+// revision changes what the client offers: "legacy" offers the pre-v2 era and
+// a v2-only server refuses the handshake, while the automatic negotiation
+// against the same server succeeds. (The SDK's automatic path is the existing
+// legacy-era test above; a v2 pin against the legacy-only server still falls
+// back per the SDK's initialize fallback, so it connects like automatic.)
+func TestClientProtocolVersionSettingPinsTheOfferedEra(t *testing.T) {
+	t.Parallel()
+
+	endpoint := modernServer(t)
+	_, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name: "pinned-legacy", Type: artemismcp.TypeHTTP, URL: endpoint,
+		ProtocolVersion: "legacy",
+	}, artemismcp.ConnectOptions{Guard: testGuard(), Timeout: 15 * time.Second})
+	if err == nil {
+		t.Fatalf("a legacy offer against a v2-only server connected")
+	}
+	if !strings.Contains(err.Error(), "protocol version") && !strings.Contains(err.Error(), "unsupported") {
+		t.Errorf("error = %v, want a protocol version refusal", err)
+	}
+
+	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name: "automatic", Type: artemismcp.TypeHTTP, URL: endpoint,
+	}, artemismcp.ConnectOptions{Guard: testGuard(), Timeout: 15 * time.Second})
+	if err != nil {
+		t.Fatalf("automatic negotiation: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if got := conn.ProtocolVersion(); got != "2026-07-28" {
+		t.Errorf("protocol = %q, want the v2 revision", got)
+	}
+}
+
+// TestClientProtocolVersionPinConnectsToALegacyServer documents the SDK's
+// behavior a v2 pin inherits: the discovery probe fails against a legacy-era
+// server and the initialize fallback still connects.
+func TestClientProtocolVersionPinConnectsToALegacyServer(t *testing.T) {
+	t.Parallel()
+
+	endpoint := legacyServer(t)
+	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name: "pinned-modern", Type: artemismcp.TypeHTTP, URL: endpoint,
+		ProtocolVersion: "2026-07-28",
+	}, artemismcp.ConnectOptions{Guard: testGuard(), Timeout: 15 * time.Second})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if got := conn.ProtocolVersion(); got != "2025-11-25" {
+		t.Errorf("protocol = %q, want the legacy fallback", got)
+	}
+}
+
 // TestStdioDiagnosticsRedactConfiguredSecrets proves the diagnostics view never
 // publishes a value the child was given.
 func TestStdioDiagnosticsRedactConfiguredSecrets(t *testing.T) {

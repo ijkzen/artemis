@@ -368,21 +368,22 @@ type Desktop struct {
 	// refresh spinner, the per-row failure popovers, the form view — the
 	// fields, its kind select, the JSON mode, the disclosure, and the
 	// delete confirmation.
-	mcpQuery          string
-	mcpRefreshing     bool
-	mcpFailureOpen    map[string]*bool
-	mcpFormSelectOpen bool
-	mcpForm           mcpFormState
-	mcpFormJSONText   string
-	mcpFormOpen       bool
-	mcpFormEdit       string
-	mcpFormJSON       bool
-	mcpFormAdvanced   bool
-	mcpFormBusy       bool
-	mcpFormErr        string
-	mcpDeleteOpen     bool
-	mcpDeleteName     string
-	mcpDeleteBusy     bool
+	mcpQuery           string
+	mcpRefreshing      bool
+	mcpFailureOpen     map[string]*bool
+	mcpFormSelectOpen  bool
+	mcpFormVersionOpen bool
+	mcpForm            mcpFormState
+	mcpFormJSONText    string
+	mcpFormOpen        bool
+	mcpFormEdit        string
+	mcpFormJSON        bool
+	mcpFormAdvanced    bool
+	mcpFormBusy        bool
+	mcpFormErr         string
+	mcpDeleteOpen      bool
+	mcpDeleteName      string
+	mcpDeleteBusy      bool
 	// automationsOpen shows the scheduled-task page in the main content
 	// area; automations owns its state and runs through the shared clientui
 	// controller.

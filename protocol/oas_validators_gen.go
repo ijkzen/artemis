@@ -3136,6 +3136,42 @@ func (s *MCPServer) Validate() error {
 		})
 	}
 	if err := func() error {
+		if value, ok := s.DeclaredProtocolVersion.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "declaredProtocolVersion",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.Isolation.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "isolation",
+			Error: err,
+		})
+	}
+	if err := func() error {
 		if s.Tools == nil {
 			return errors.New("nil is invalid value")
 		}
@@ -3150,6 +3186,30 @@ func (s *MCPServer) Validate() error {
 		return &validate.Error{Fields: failures}
 	}
 	return nil
+}
+
+func (s MCPServerDeclaredProtocolVersion) Validate() error {
+	switch s {
+	case "auto":
+		return nil
+	case "legacy":
+		return nil
+	case "2026-07-28":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s MCPServerIsolation) Validate() error {
+	switch s {
+	case "session":
+		return nil
+	case "workspace":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
 }
 
 func (s *MCPServerList) Validate() error {
@@ -3288,10 +3348,70 @@ func (s *MCPServerWriteRequest) Validate() error {
 			Error: err,
 		})
 	}
+	if err := func() error {
+		if value, ok := s.ProtocolVersion.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "protocolVersion",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.Isolation.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "isolation",
+			Error: err,
+		})
+	}
 	if len(failures) > 0 {
 		return &validate.Error{Fields: failures}
 	}
 	return nil
+}
+
+func (s MCPServerWriteRequestIsolation) Validate() error {
+	switch s {
+	case "session":
+		return nil
+	case "workspace":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s MCPServerWriteRequestProtocolVersion) Validate() error {
+	switch s {
+	case "auto":
+		return nil
+	case "legacy":
+		return nil
+	case "2026-07-28":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
 }
 
 func (s MCPServerWriteRequestType) Validate() error {

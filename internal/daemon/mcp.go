@@ -103,6 +103,13 @@ func (h *Handler) CreateMCPServer(ctx context.Context, req *protocol.MCPServerWr
 		Credential: req.Credential.Or(""),
 		TimeoutMs:  req.TimeoutMs.Or(0),
 		Enabled:    req.Enabled.Or(true),
+		// The write request carries the schema's three-value protocol enum;
+		// `auto` stores as empty, which is what negotiation reads.
+		ProtocolVersion: protocolVersionOf(string(req.ProtocolVersion.Or(""))),
+		Isolation:       string(req.Isolation.Or("")),
+	}
+	if declaration.Isolation == string(protocol.MCPServerWriteRequestIsolationSession) {
+		declaration.Isolation = ""
 	}
 	if env, ok := req.Env.Get(); ok {
 		declaration.Env = map[string]string(env)
@@ -375,6 +382,13 @@ func toProtocolMCPServer(status mcp.ServerStatus) protocol.MCPServer {
 	if status.ProtocolVersion != "" {
 		out.ProtocolVersion = protocol.NewOptString(status.ProtocolVersion)
 	}
+	if status.DeclaredProtocolVersion != "" {
+		out.DeclaredProtocolVersion = protocol.NewOptMCPServerDeclaredProtocolVersion(
+			protocol.MCPServerDeclaredProtocolVersion(status.DeclaredProtocolVersion))
+	}
+	if status.Isolation != "" {
+		out.Isolation = protocol.NewOptMCPServerIsolation(protocol.MCPServerIsolation(status.Isolation))
+	}
 	if status.Diagnostics != "" {
 		out.Diagnostics = protocol.NewOptString(status.Diagnostics)
 	}
@@ -486,6 +500,8 @@ func (h *Handler) mcpDeclarations(ctx context.Context, workspace *state.Workspac
 			Env:              maps.Clone(declaration.Env),
 			Workdir:          declaration.Cwd,
 			ExecutionTimeout: time.Duration(declaration.TimeoutMs) * time.Millisecond,
+			ProtocolVersion:  declaration.ProtocolVersion,
+			Isolation:        declaration.Isolation,
 		}
 		if declaration.Project {
 			// A project server always starts pending: its `enabled` field is
@@ -579,6 +595,15 @@ func mcpServerType(kind, url string) string {
 	default:
 		return kind
 	}
+}
+
+// protocolVersionOf normalizes the write request's protocol enum: `auto`
+// stores as empty, which the connection reads as "negotiate".
+func protocolVersionOf(value string) string {
+	if value == string(protocol.MCPServerWriteRequestProtocolVersionAuto) {
+		return ""
+	}
+	return value
 }
 
 // mcpTools is the tool runtime's dynamic provider: the workspace's ready MCP

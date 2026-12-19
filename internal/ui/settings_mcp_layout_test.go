@@ -79,3 +79,87 @@ func TestSettingsMCPLayoutHoldsAtTwoTimesText(t *testing.T) {
 		}
 	}
 }
+
+// TestSettingsMCPFormViewRidesTheTopBarBreadcrumb proves the form view is
+// the second-level page: its breadcrumb lives in the panel's 48-DIP top
+// band, the section's own heading disappears behind it, and the title row
+// sits below the band.
+func TestSettingsMCPFormViewRidesTheTopBarBreadcrumb(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := openMCPSettings(t, h)
+	if err := tt.Click("Edit filesystem"); err != nil {
+		t.Fatalf("the filesystem row is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return tt.HasText("Edit MCP server") }, "the edit view")
+
+	crumb, ok := tt.AccessByRole(ui.RoleButton, "MCP servers")
+	if !ok {
+		t.Fatalf("the section crumb is missing: %q", tt.Texts())
+	}
+	if crumb.Bounds.Y < clientui.SettingsPanelInset ||
+		crumb.Bounds.Y+crumb.Bounds.H > clientui.SettingsPanelInset+clientui.SettingsSectionBarHeight {
+		t.Errorf("the breadcrumb left the top band: %+v", crumb.Bounds)
+	}
+	if _, exists := tt.AccessByRole(ui.RoleHeading, "MCP servers"); exists {
+		t.Errorf("the section heading shows behind the breadcrumb")
+	}
+	title := layoutRect(t, tt, ui.RoleHeading, "Edit MCP server")
+	if title.Y < clientui.SettingsPanelInset+clientui.SettingsSectionBarHeight {
+		t.Errorf("the form title sits in the top band: %+v", title)
+	}
+}
+
+// TestSettingsMCPFormFieldsSpanTheCard proves the reference's field widths:
+// the command input runs to the card's inner trailing edge while the name
+// and timeout stay at 192, the scope pair reads on one line, and the
+// expanded disclosure rides its textarea eight below the toggle.
+func TestSettingsMCPFormFieldsSpanTheCard(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := openMCPSettings(t, h)
+	if err := tt.Click("New"); err != nil {
+		t.Fatalf("New is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return tt.HasText("New MCP server") }, "the create view")
+	tt.SetSize(840, 1000)
+	tt.Frame()
+
+	// The mode capsule's trailing segment ends at the content column's edge
+	// (the capsule pads it 2), so it anchors the card's trailing edge.
+	formBtn := layoutRect(t, tt, ui.RoleButton, "JSON")
+	name := layoutRect(t, tt, ui.RoleTextField, "Name")
+	command := layoutRect(t, tt, ui.RoleTextField, "Command")
+	timeout := layoutRect(t, tt, ui.RoleTextField, "Timeout (ms)")
+	scope := layoutRect(t, tt, ui.RoleText, "Scope")
+	scopeValue := layoutRect(t, tt, ui.RoleText, "Global")
+
+	// The content column's trailing edge is the mode switch's, since the
+	// title row fills the column.
+	contentRight := formBtn.X + formBtn.W
+	requireNear(t, "the name field's 192 width", name.W, 192)
+	requireNear(t, "the timeout field's 192 width", timeout.W, 192)
+	requireNear(t, "the command field's trailing edge at the card's inner edge",
+		contentRight-(command.X+command.W), clientui.Hairline+16-2)
+
+	// The scope label and its fixed value share one baseline.
+	requireNear(t, "the scope pair's centerline",
+		(scope.Y+scope.H/2)-(scopeValue.Y+scopeValue.H/2), 0)
+
+	// The disclosure: expanding shows the textarea eight below the toggle,
+	// and the textarea runs to the card's inner edge like the command.
+	toggle := layoutRect(t, tt, ui.RoleButton, "Environment variables (optional)")
+	if err := tt.Click("Environment variables (optional)"); err != nil {
+		t.Fatalf("the disclosure toggle is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		_, ok := tt.AccessByRole(ui.RoleTextField, "Environment variables (optional)")
+		return ok
+	}, "the disclosure's textarea")
+	envArea, ok := tt.AccessByRole(ui.RoleTextField, "Environment variables (optional)")
+	if !ok {
+		t.Fatalf("the env textarea is missing")
+	}
+	requireNear(t, "the textarea's gap under the toggle",
+		envArea.Bounds.Y-(toggle.Y+toggle.H), 8)
+	requireNear(t, "the textarea's trailing edge at the card's inner edge",
+		contentRight-(envArea.Bounds.X+envArea.Bounds.W), clientui.Hairline+16-2)
+}

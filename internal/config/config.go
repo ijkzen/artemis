@@ -290,6 +290,13 @@ type MCPServer struct {
 	// explicit ones. Global-only.
 	Credential string `json:"credential,omitempty"`
 	TimeoutMs  int64  `json:"timeoutMs,omitempty"`
+	// ProtocolVersion is the MCP protocol revision the client offers: empty
+	// negotiates the newest era the server accepts, "legacy" speaks the
+	// pre-v2 era, "2026-07-28" pins that revision.
+	ProtocolVersion string `json:"protocolVersion,omitempty"`
+	// Isolation shares one stdio process across the workspace's sessions when
+	// "workspace"; empty keeps one per session.
+	Isolation string `json:"isolation,omitempty"`
 	// Enabled is the durable switch. A global server connects unless the
 	// document explicitly says false; EnabledSet distinguishes that from an
 	// absent key.

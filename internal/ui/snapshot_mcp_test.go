@@ -51,7 +51,53 @@ func TestSnapshotMCPSettingsReview(t *testing.T) {
 	}, "the edit view")
 	writeSnapshot(t, dir, "mcp-settings-edit-light.png", h.tt)
 
+	// The create view with the disclosure expanded: the env textarea's mono
+	// placeholder and the two new controls.
+	if err := h.tt.Click("Cancel"); err != nil {
+		t.Fatalf("close the edit view: %v", err)
+	}
+	awaitSettings(t, h.tt, func() bool {
+		return h.tt.HasText("Installed")
+	}, "the listing to return")
+	if err := h.tt.Click("New"); err != nil {
+		t.Fatalf("New is not clickable: %v", err)
+	}
+	awaitSettings(t, h.tt, func() bool {
+		return h.tt.HasText("New MCP server")
+	}, "the create view")
+	if err := h.tt.Click("Environment variables (optional)"); err != nil {
+		t.Fatalf("the disclosure toggle is not clickable: %v", err)
+	}
+	awaitSettings(t, h.tt, func() bool {
+		_, ok := h.tt.AccessByRole(ui.RoleTextField, "Environment variables (optional)")
+		return ok
+	}, "the disclosure's textarea")
+	writeSnapshot(t, dir, "mcp-settings-form-env-light.png", h.tt)
+	if err := h.tt.Click("JSON"); err != nil {
+		t.Fatalf("the JSON mode is not clickable: %v", err)
+	}
+	awaitSettings(t, h.tt, func() bool {
+		return h.tt.HasText("Full configuration")
+	}, "the JSON mode")
+	writeSnapshot(t, dir, "mcp-settings-form-json-light.png", h.tt)
+
 	// The form's delete action opens the confirmation.
+	if err := h.tt.Click("Form"); err != nil {
+		t.Fatalf("the form mode is not clickable: %v", err)
+	}
+	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("Timeout (ms)") }, "the form mode")
+	if err := h.tt.Click("Cancel"); err != nil {
+		t.Fatalf("close the create view: %v", err)
+	}
+	awaitSettings(t, h.tt, func() bool {
+		return h.tt.HasText("Installed")
+	}, "the listing to return")
+	if err := h.tt.Click("Edit filesystem"); err != nil {
+		t.Fatalf("the edit trigger is not clickable: %v", err)
+	}
+	awaitSettings(t, h.tt, func() bool {
+		return h.tt.HasText("Edit MCP server")
+	}, "the edit view")
 	if err := h.tt.Click("Delete"); err != nil {
 		t.Fatalf("the delete trigger is not clickable: %v", err)
 	}

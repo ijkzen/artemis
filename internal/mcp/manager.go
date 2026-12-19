@@ -94,6 +94,12 @@ type ServerStatus struct {
 	State           State
 	Error           string
 	ProtocolVersion string
+	// DeclaredProtocolVersion is the configured protocol revision, as the
+	// write request carried it. Empty negotiates automatically.
+	DeclaredProtocolVersion string
+	// Isolation is the configured process sharing, as the write request
+	// carried it. Empty keeps one process per session.
+	Isolation string
 	// Command is a stdio server's exact argv, element by element: what the
 	// user must see before enabling a project-declared server.
 	Command []string
@@ -913,12 +919,14 @@ func (m *Manager) statusOf(live *liveServer) *ServerStatus {
 	m.mu.RUnlock()
 
 	status := &ServerStatus{
-		Name:    cfg.Config.Name,
-		Source:  cfg.Source,
-		State:   serverState,
-		Error:   errText,
-		Command: append([]string(nil), cfg.Config.Command...),
-		URL:     cfg.Config.URL,
+		Name:                    cfg.Config.Name,
+		Source:                  cfg.Source,
+		State:                   serverState,
+		Error:                   errText,
+		Command:                 append([]string(nil), cfg.Config.Command...),
+		URL:                     cfg.Config.URL,
+		DeclaredProtocolVersion: cfg.Config.ProtocolVersion,
+		Isolation:               cfg.Config.Isolation,
 	}
 	if serverState == StateNeedsApproval && cfg.Source == SourceProject {
 		// The caller must echo this hash to enable the server. It is computed

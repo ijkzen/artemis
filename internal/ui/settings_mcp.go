@@ -31,6 +31,10 @@ type mcpRow struct {
 	err         string
 	diagnostics string
 	targetHash  string
+	// declaredProtocolVersion and isolation are the declaration's configured
+	// settings, carried for the edit form's prefill. Empty negotiates.
+	declaredProtocolVersion string
+	isolation               string
 }
 
 // editable reports whether the row is a global declaration the form may
@@ -93,6 +97,11 @@ type mcpFormState struct {
 	timeout string
 	env     string
 	headers string
+	// protocolVersion is the form's protocol choice: empty negotiates,
+	// "legacy" speaks the pre-v2 era, "2026-07-28" pins it.
+	protocolVersion string
+	// isolation is the workspace process-sharing switch.
+	isolation bool
 	// enabled carries a JSON draft's explicit off switch; the form mode
 	// leaves it on, and an edit follows the listing's switch instead.
 	enabled bool
@@ -143,8 +152,12 @@ func mcpStringMap(text string) (map[string]string, bool) {
 // mcpInputOf renders the form as the declaration the API writes.
 func mcpInputOf(f mcpFormState) clientkit.MCPServerInput {
 	input := clientkit.MCPServerInput{
-		Name: strings.TrimSpace(f.name),
-		Kind: f.kind,
+		Name:            strings.TrimSpace(f.name),
+		Kind:            f.kind,
+		ProtocolVersion: f.protocolVersion,
+	}
+	if f.isolation {
+		input.Isolation = "workspace"
 	}
 	if f.kind == "stdio" {
 		input.Command = append([]string{strings.TrimSpace(f.command)}, strings.Fields(f.args)...)
@@ -520,7 +533,10 @@ func (d *Desktop) mcpFailureLine(c *ui.Context, row mcpRow) {
 // openMCPForm opens the form view: blank for a create, prefilled from the
 // listing for an edit. It runs on the UI thread.
 func (d *Desktop) openMCPForm(name string) {
-	form := mcpFormState{kind: "stdio", name: name}
+	// The switch rides the draft as the reference's save does not: a create
+	// starts enabled, an edit follows the listing's switch, and only an
+	// explicit JSON off switch writes the field.
+	form := mcpFormState{kind: "stdio", name: name, enabled: true}
 	if name != "" {
 		d.mu.Lock()
 		for _, row := range d.mcpList {
@@ -535,6 +551,9 @@ func (d *Desktop) openMCPForm(name string) {
 					form.kind = "http"
 					form.url = row.url
 				}
+				form.protocolVersion = row.declaredProtocolVersion
+				form.isolation = row.isolation == "workspace"
+				form.enabled = row.enabled()
 				break
 			}
 		}
@@ -549,17 +568,15 @@ func (d *Desktop) openMCPForm(name string) {
 	d.mcpFormSelectOpen = false
 }
 
-// mcpFormPage is the create and edit view, replacing the listing in place:
-// a breadcrumb back to the list, the title with its one-line hint, the
-// form/JSON mode switch, and the declaration's fields.
-func (d *Desktop) mcpFormPage(c *ui.Context) {
-	t := c.Theme()
+// mcpFormBar fills the panel's top bar with the form view's breadcrumb: the
+// section as the parent crumb, the form's title or the edited server's name
+// as the current one. The reference rides the breadcrumb in its top band and
+// hides the section's own heading behind it.
+func (d *Desktop) mcpFormBar(c *ui.Context) {
 	editing := d.mcpFormEdit != ""
 	title := msg(c, "settings.mcp.form.createTitle", nil)
-	hintKey := "settings.mcp.form.createDescription"
 	if editing {
 		title = msg(c, "settings.mcp.form.editTitle", nil)
-		hintKey = "settings.mcp.form.editDescription"
 	}
 	crumbs := []clientui.SettingsCrumb{
 		{Label: msg(c, "settings.cat.mcp", nil), OnPress: func() { d.mcpFormOpen = false }},
@@ -569,22 +586,37 @@ func (d *Desktop) mcpFormPage(c *ui.Context) {
 	} else {
 		crumbs = append(crumbs, clientui.SettingsCrumb{Label: title})
 	}
-	clientui.SettingsBreadcrumb(c, crumbs)
-
-	ui.Row(c).FillWidth().AlignItems(ui.End).Gap(12).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Text(c, title).Bold().FontSize(18).Role(ui.RoleHeading).Level(3)
-			ui.Text(c, msg(c, hintKey, nil)).FontSize(clientui.SettingsIntroSize).
-				TextColor(t.TextMuted)
-		})
-		d.mcpModeSwitch(c)
+	ui.Column(c).Grow(1).Children(func() {
+		clientui.SettingsBreadcrumb(c, crumbs)
 	})
+}
 
-	if d.mcpFormJSON {
-		d.mcpJSONForm(c, editing)
-		return
+// mcpFormPage is the create and edit view, replacing the listing in place:
+// the title with its one-line hint, the form/JSON mode switch, and the
+// declaration's fields. The breadcrumb lives in the panel's top bar.
+func (d *Desktop) mcpFormPage(c *ui.Context) {
+	editing := d.mcpFormEdit != ""
+	title := msg(c, "settings.mcp.form.createTitle", nil)
+	hintKey := "settings.mcp.form.createDescription"
+	if editing {
+		title = msg(c, "settings.mcp.form.editTitle", nil)
+		hintKey = "settings.mcp.form.editDescription"
 	}
-	d.mcpFieldsForm(c, editing)
+	ui.Column(c).FillWidth().Gap(16).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.End).Gap(12).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+				ui.Text(c, title).Bold().FontSize(18).Role(ui.RoleHeading).Level(3)
+				ui.Text(c, msg(c, hintKey, nil)).FontSize(clientui.SettingsIntroSize).
+					TextColor(c.Theme().TextMuted)
+			})
+			d.mcpModeSwitch(c)
+		})
+		if d.mcpFormJSON {
+			d.mcpJSONForm(c, editing)
+			return
+		}
+		d.mcpFieldsForm(c, editing)
+	})
 }
 
 // mcpModeSwitch is the segmented form/JSON control: a capsule on the card
@@ -641,6 +673,21 @@ func (d *Desktop) switchMCPFormMode(to bool) {
 	d.mcpFormErr = ""
 }
 
+// mcpGhostButton is a borderless text button: the reference's ghost variant,
+// plain text that only gains a hover face.
+func mcpGhostButton(c *ui.Context, key, label string) ui.Element {
+	t := c.Theme()
+	button := ui.ButtonBase(c.Key(key)).Radius(t.Radius).
+		Padding(t.Space(1.5), t.Space(3.5)).Label(label)
+	if button.Hovered() {
+		button.Background(t.SurfaceHover)
+	}
+	button.Children(func() {
+		ui.Text(c, label).FontSize(clientui.SettingsIntroSize).TextColor(t.Text)
+	})
+	return button
+}
+
 // mcpFormActions is the form's footer: the edit view's destructive delete
 // on the left, the save and cancel on the right.
 func (d *Desktop) mcpFormActions(c *ui.Context, editing bool) {
@@ -649,9 +696,18 @@ func (d *Desktop) mcpFormActions(c *ui.Context, editing bool) {
 	}
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
 		if editing {
-			deleting := ui.Button(c, msg(c, "common.delete", nil))
-			deleting.TextColor(c.Theme().Danger)
-			if deleting.Clicked() {
+			deleteBtn := ui.ButtonBase(c.Key("mcp-form-delete")).Radius(c.Theme().Radius).
+				Padding(c.Theme().Space(1.5), c.Theme().Space(3.5)).
+				Label(msg(c, "common.delete", nil))
+			if deleteBtn.Hovered() {
+				deleteBtn.Background(c.Theme().SurfaceHover)
+			}
+			deleteBtn.Children(func() {
+				ui.Icon(c, icons.Trash).FontSize(14).TextColor(c.Theme().Danger)
+				ui.Text(c, msg(c, "common.delete", nil)).FontSize(clientui.SettingsIntroSize).
+					TextColor(c.Theme().Danger)
+			})
+			if deleteBtn.Clicked() {
 				d.mcpDeleteOpen = true
 				d.mcpDeleteName = d.mcpFormEdit
 			}
@@ -666,14 +722,26 @@ func (d *Desktop) mcpFormActions(c *ui.Context, editing bool) {
 				}
 			}
 		}
-		if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+		if mcpGhostButton(c, "mcp-form-cancel", msg(c, "common.cancel", nil)).Clicked() {
 			d.mcpFormOpen = false
 		}
 	})
 }
 
+// mcpFieldLabel is the form's field caption: the reference draws the form's
+// labels at 14 medium subtle, one step above the shared settings field's
+// 12 (McpServerForm.tsx McpFormFieldLabel), four DIPs above the control.
+func mcpFieldLabel(c *ui.Context, label string, build func()) {
+	ui.Column(c).FillWidth().Gap(4).Children(func() {
+		ui.Text(c, label).FontSize(clientui.SettingsIntroSize).FontWeight(500).
+			TextColor(c.Theme().TextMuted)
+		build()
+	})
+}
+
 // mcpFieldsForm is the form mode's body: the bordered root with the
-// declaration's fields.
+// declaration's fields. The reference spaces the field groups 12 apart and
+// rides the actions 16 below them.
 func (d *Desktop) mcpFieldsForm(c *ui.Context, editing bool) {
 	t := c.Theme()
 	f := &d.mcpForm
@@ -681,58 +749,80 @@ func (d *Desktop) mcpFieldsForm(c *ui.Context, editing bool) {
 		{Value: "stdio", Label: msg(c, "settings.mcp.form.typeStdio", nil)},
 		{Value: "http", Label: msg(c, "settings.mcp.form.typeHTTP", nil)},
 	}
+	versionItems := []clientui.SettingsSelectItem{
+		{Value: "", Label: msg(c, "settings.mcp.form.protocolVersionAuto", nil)},
+		{Value: "legacy", Label: msg(c, "settings.mcp.form.protocolVersionLegacy", nil)},
+		{Value: "2026-07-28", Label: msg(c, "settings.mcp.form.protocolVersionModern", nil)},
+	}
 	ui.Column(c).FillWidth().Radius(clientui.SettingsCardRadius).
 		BorderWidth(1).BorderColor(t.Border).Padding(16).Gap(16).Children(func() {
 		if editing {
 			settingsNote(c, "settings.mcp.form.replaceNote", nil)
 		}
-		// The name on the left, the fixed scope on the right.
-		ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(12).Children(func() {
-			clientui.SettingsField(c, msg(c, "settings.mcp.name", nil), func() {
-				name := ui.TextInput(c.Key("mcp-form-name"), &f.name).
-					Label(msg(c, "settings.mcp.name", nil)).
-					Placeholder(msg(c, "settings.mcp.form.namePlaceholder", nil)).
-					Width(192).Disabled(editing)
-				if f.tried && !mcpNamePattern.MatchString(strings.TrimSpace(f.name)) {
-					name.BorderColor(t.Danger)
-				}
+		ui.Column(c).FillWidth().Gap(12).Children(func() {
+			// The name on the left, the fixed scope on the right.
+			ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(12).Children(func() {
+				mcpFieldLabel(c, msg(c, "settings.mcp.name", nil), func() {
+					name := ui.TextInput(c.Key("mcp-form-name"), &f.name).
+						Label(msg(c, "settings.mcp.name", nil)).
+						Placeholder(msg(c, "settings.mcp.form.namePlaceholder", nil)).
+						Width(192).Disabled(editing)
+					if f.tried && !mcpNamePattern.MatchString(strings.TrimSpace(f.name)) {
+						name.BorderColor(t.Danger)
+					}
+				})
+				ui.Spacer(c)
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Text(c, msg(c, "settings.mcp.form.scope", nil)).
+						FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted)
+					ui.Text(c, msg(c, "settings.mcp.form.scopeGlobal", nil)).
+						FontSize(clientui.SettingsIntroSize)
+				})
 			})
-			ui.Spacer(c)
-			ui.Column(c).Gap(4).Children(func() {
-				ui.Text(c, msg(c, "settings.mcp.form.scope", nil)).
+			mcpFieldLabel(c, msg(c, "settings.mcp.type", nil), func() {
+				clientui.SettingsSelect(c, "mcp-form-kind", &d.mcpFormSelectOpen, 192,
+					f.kind, kindItems, func(choice string) { f.kind = choice })
+			})
+			mcpFieldLabel(c, msg(c, "settings.mcp.form.timeout", nil), func() {
+				ui.TextInput(c.Key("mcp-form-timeout"), &f.timeout).
+					Label(msg(c, "settings.mcp.form.timeout", nil)).
+					Placeholder("30000").Width(192)
+			})
+			mcpFieldLabel(c, msg(c, "settings.mcp.form.protocolVersion", nil), func() {
+				clientui.SettingsSelect(c, "mcp-form-version", &d.mcpFormVersionOpen, 192,
+					f.protocolVersion, versionItems, func(choice string) { f.protocolVersion = choice })
+			})
+			// The workspace process-sharing switch with its hint line.
+			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Switch(c.Key("mcp-form-isolation"), &f.isolation).
+						Label(msg(c, "settings.mcp.form.shareProcess", nil))
+					ui.Text(c, msg(c, "settings.mcp.form.shareProcess", nil)).
+						FontSize(clientui.SettingsIntroSize).FontWeight(500).TextColor(t.TextMuted)
+				})
+				ui.Text(c, msg(c, "settings.mcp.form.shareProcessHint", nil)).
 					FontSize(12).TextColor(t.TextMuted)
-				ui.Text(c, msg(c, "settings.mcp.form.scopeGlobal", nil)).
-					FontSize(clientui.SettingsIntroSize)
 			})
+			if f.kind == "stdio" {
+				mcpFieldLabel(c, msg(c, "settings.mcp.command", nil), func() {
+					ui.TextInput(c.Key("mcp-form-command"), &f.command).
+						Label(msg(c, "settings.mcp.command", nil)).
+						Placeholder(msg(c, "settings.mcp.form.commandPlaceholder", nil)).FillWidth()
+				})
+				mcpFieldLabel(c, msg(c, "settings.mcp.form.args", nil), func() {
+					ui.TextInput(c.Key("mcp-form-args"), &f.args).
+						Label(msg(c, "settings.mcp.form.args", nil)).
+						Placeholder(msg(c, "settings.mcp.form.argsPlaceholder", nil)).FillWidth()
+				})
+			} else {
+				mcpFieldLabel(c, msg(c, "settings.mcp.url", nil), func() {
+					ui.TextInput(c.Key("mcp-form-url"), &f.url).
+						Label(msg(c, "settings.mcp.url", nil)).
+						Placeholder(msg(c, "settings.mcp.form.urlPlaceholder", nil)).FillWidth()
+				})
+			}
+			d.mcpDisclosure(c)
 		})
-		clientui.SettingsField(c, msg(c, "settings.mcp.type", nil), func() {
-			clientui.SettingsSelect(c, "mcp-form-kind", &d.mcpFormSelectOpen, 192,
-				f.kind, kindItems, func(choice string) { f.kind = choice })
-		})
-		clientui.SettingsField(c, msg(c, "settings.mcp.form.timeout", nil), func() {
-			ui.TextInput(c.Key("mcp-form-timeout"), &f.timeout).
-				Label(msg(c, "settings.mcp.form.timeout", nil)).
-				Placeholder("30000").Width(192)
-		})
-		if f.kind == "stdio" {
-			clientui.SettingsField(c, msg(c, "settings.mcp.command", nil), func() {
-				ui.TextInput(c.Key("mcp-form-command"), &f.command).
-					Label(msg(c, "settings.mcp.command", nil)).
-					Placeholder(msg(c, "settings.mcp.form.commandPlaceholder", nil)).Width(192)
-			})
-			clientui.SettingsField(c, msg(c, "settings.mcp.form.args", nil), func() {
-				ui.TextInput(c.Key("mcp-form-args"), &f.args).
-					Label(msg(c, "settings.mcp.form.args", nil)).
-					Placeholder(msg(c, "settings.mcp.form.argsPlaceholder", nil)).Width(192)
-			})
-		} else {
-			clientui.SettingsField(c, msg(c, "settings.mcp.url", nil), func() {
-				ui.TextInput(c.Key("mcp-form-url"), &f.url).
-					Label(msg(c, "settings.mcp.url", nil)).
-					Placeholder(msg(c, "settings.mcp.form.urlPlaceholder", nil)).Width(192)
-			})
-		}
-		d.mcpDisclosure(c)
 		if d.mcpFormErr != "" {
 			settingsError(c, d.mcpFormErr)
 		}
@@ -741,45 +831,57 @@ func (d *Desktop) mcpFieldsForm(c *ui.Context, editing bool) {
 }
 
 // mcpDisclosure is the collapsed optional section: a stdio server's
-// environment values, or an HTTP server's headers, as a JSON object.
+// environment values, or an HTTP server's headers, as a JSON object. The
+// reference keeps the toggle, then rides the textarea eight below it with
+// no second label.
 func (d *Desktop) mcpDisclosure(c *ui.Context) {
 	t := c.Theme()
 	f := &d.mcpForm
-	labelKey, textKey, binding := "settings.mcp.form.envOptional", "mcp-form-env", &f.env
+	labelKey, textKey, binding, placeholder := "settings.mcp.form.envOptional", "mcp-form-env", &f.env, mcpEnvPlaceholder
 	if f.kind != "stdio" {
-		labelKey, textKey, binding = "settings.mcp.form.headersOptional", "mcp-form-headers", &f.headers
+		labelKey, textKey, binding, placeholder = "settings.mcp.form.headersOptional", "mcp-form-headers", &f.headers, mcpHeadersPlaceholder
 	}
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
-		toggle := ui.ButtonBase(c.Key("mcp-disclosure")).Justify(ui.Start).
-			AlignItems(ui.Center).Gap(4).Label(msg(c, labelKey, nil))
-		toggle.Children(func() {
-			ui.Icon(c, icons.ChevronDown).FontSize(14).TextColor(t.TextMuted)
-			ui.Text(c, msg(c, labelKey, nil)).FontSize(clientui.SettingsIntroSize).
-				TextColor(t.TextMuted)
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
+			toggle := ui.ButtonBase(c.Key("mcp-disclosure")).Justify(ui.Start).
+				AlignItems(ui.Center).Gap(4).Label(msg(c, labelKey, nil))
+			toggle.Children(func() {
+				ui.Icon(c, icons.ChevronDown).FontSize(14).TextColor(t.TextMuted)
+				ui.Text(c, msg(c, labelKey, nil)).FontSize(clientui.SettingsIntroSize).
+					TextColor(t.TextMuted)
+			})
+			if toggle.Clicked() {
+				d.mcpFormAdvanced = !d.mcpFormAdvanced
+			}
 		})
-		if toggle.Clicked() {
-			d.mcpFormAdvanced = !d.mcpFormAdvanced
+		if d.mcpFormAdvanced {
+			ui.TextAreaBase(c.Key(textKey), binding).
+				Height(96).FillWidth().Radius(8).
+				BorderWidth(1).BorderColor(t.Border).Background(t.Background).
+				FontSize(clientui.SettingsIntroSize).Font("monospace").
+				Placeholder(placeholder).
+				Label(msg(c, labelKey, nil))
+			if _, ok := mcpStringMap(*binding); !ok {
+				ui.Text(c, msg(c, "settings.mcp.form.envInvalid", nil)).
+					FontSize(12).TextColor(t.Danger).Role(ui.RoleAlert)
+			}
+			return
 		}
-	})
-	if !d.mcpFormAdvanced {
 		if _, ok := mcpStringMap(*binding); !ok {
 			ui.Text(c, msg(c, "settings.mcp.form.envInvalid", nil)).
 				FontSize(12).TextColor(t.Danger).Role(ui.RoleAlert)
 		}
-		return
-	}
-	clientui.SettingsField(c, msg(c, labelKey, nil), func() {
-		ui.TextAreaBase(c.Key(textKey), binding).
-			Height(96).FillWidth().Radius(8).
-			BorderWidth(1).BorderColor(t.Border).Background(t.Background).
-			FontSize(clientui.SettingsIntroSize).
-			Label(msg(c, labelKey, nil))
 	})
-	if _, ok := mcpStringMap(*binding); !ok {
-		ui.Text(c, msg(c, "settings.mcp.form.envInvalid", nil)).
-			FontSize(12).TextColor(t.Danger).Role(ui.RoleAlert)
-	}
 }
+
+// The JSON snippets are code literals, not catalog copy: the reference keeps
+// them out of its message catalogs too (McpServerForm.tsx envPlaceholder and
+// the full-config placeholder).
+const (
+	mcpEnvPlaceholder     = "{\n  \"MY_API_KEY\": \"your-key\"\n}"
+	mcpHeadersPlaceholder = "{\n  \"Authorization\": \"Bearer your-token\"\n}"
+	mcpJSONPlaceholder    = "{\n  \"my-mcp-server\": {\n    \"type\": \"http\",\n    \"url\": \"https://example.com/mcp\"\n  }\n}"
+)
 
 // mcpJSONForm is the JSON mode's body: the full configuration textarea with
 // its paste hint and parse errors.
@@ -787,11 +889,12 @@ func (d *Desktop) mcpJSONForm(c *ui.Context, editing bool) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Radius(clientui.SettingsCardRadius).
 		BorderWidth(1).BorderColor(t.Border).Padding(16).Gap(16).Children(func() {
-		clientui.SettingsField(c, msg(c, "settings.mcp.form.fullConfig", nil), func() {
+		mcpFieldLabel(c, msg(c, "settings.mcp.form.fullConfig", nil), func() {
 			ui.TextAreaBase(c.Key("mcp-form-json"), &d.mcpFormJSONText).
-				Height(320).FillWidth().Radius(8).
+				Height(336).FillWidth().Radius(8).
 				BorderWidth(1).BorderColor(t.Border).Background(t.Background).
-				FontSize(clientui.SettingsIntroSize).
+				FontSize(clientui.SettingsIntroSize).Font("monospace").
+				Placeholder(mcpJSONPlaceholder).
 				Label(msg(c, "settings.mcp.form.fullConfig", nil))
 		})
 		ui.Text(c, msg(c, "settings.mcp.form.pasteHint", map[string]any{
@@ -831,6 +934,12 @@ func mcpFormToJSON(f mcpFormState) string {
 	if ms, err := strconv.ParseInt(strings.TrimSpace(f.timeout), 10, 64); err == nil && ms > 0 {
 		config["timeoutMs"] = ms
 	}
+	if f.protocolVersion != "" {
+		config["protocolVersion"] = f.protocolVersion
+	}
+	if f.isolation {
+		config["isolation"] = "workspace"
+	}
 	if !f.enabled {
 		config["enabled"] = false
 	}
@@ -868,7 +977,8 @@ func mcpJSONToForm(text string) (mcpFormState, string, map[string]any) {
 	// configuration keys at the top level. Anything else without
 	// configuration keys carries more than one server.
 	configKeys := 0
-	for _, key := range []string{"type", "url", "command", "args", "env", "headers", "timeoutMs", "enabled"} {
+	for _, key := range []string{"type", "url", "command", "args", "env", "headers", "timeoutMs",
+		"enabled", "protocolVersion", "isolation"} {
 		if _, has := root[key]; has {
 			configKeys++
 		}
@@ -896,6 +1006,7 @@ func mcpConfigToForm(name string, raw any) (mcpFormState, string, map[string]any
 	allowed := map[string]bool{
 		"type": true, "url": true, "command": true, "args": true,
 		"env": true, "headers": true, "timeoutMs": true, "enabled": true,
+		"protocolVersion": true, "isolation": true,
 	}
 	for key := range config {
 		if !allowed[key] {
@@ -960,6 +1071,17 @@ func mcpConfigToForm(name string, raw any) (mcpFormState, string, map[string]any
 	}
 	if ms, ok := config["timeoutMs"].(float64); ok && ms > 0 {
 		form.timeout = strconv.FormatInt(int64(ms), 10)
+	}
+	// The protocol choice reads back through the same normalization the
+	// config documents use: `auto` is empty, an unknown value is ignored.
+	if version, ok := config["protocolVersion"].(string); ok {
+		switch version {
+		case "legacy", "2026-07-28":
+			form.protocolVersion = version
+		}
+	}
+	if isolation, ok := config["isolation"].(string); ok {
+		form.isolation = isolation == "workspace"
 	}
 	if enabled, ok := config["enabled"].(bool); ok {
 		form.enabled = enabled
@@ -1056,12 +1178,14 @@ func (d *Desktop) refreshMCP(server *clientcore.ServerCore, workspace string) {
 			rows := make([]mcpRow, 0, len(list.Servers))
 			for _, entry := range list.Servers {
 				row := mcpRow{
-					name:        entry.Name,
-					source:      string(entry.Source),
-					state:       string(entry.State),
-					targetHash:  entry.TargetHash.Or(""),
-					err:         entry.Error.Or(""),
-					diagnostics: entry.Diagnostics.Or(""),
+					name:                    entry.Name,
+					source:                  string(entry.Source),
+					state:                   string(entry.State),
+					targetHash:              entry.TargetHash.Or(""),
+					err:                     entry.Error.Or(""),
+					diagnostics:             entry.Diagnostics.Or(""),
+					declaredProtocolVersion: string(entry.DeclaredProtocolVersion.Or("")),
+					isolation:               string(entry.Isolation.Or("")),
 				}
 				if len(entry.Command) > 0 {
 					row.command = append([]string(nil), entry.Command...)

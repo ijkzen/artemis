@@ -101,6 +101,14 @@ type ServerConfig struct {
 	// connects a disabled server; a project server ignores it in favor of its
 	// recorded enable.
 	Disabled bool
+	// ProtocolVersion is the configured MCP protocol revision: empty
+	// negotiates the newest era the server accepts, "legacy" speaks the
+	// pre-v2 era, "2026-07-28" pins that revision.
+	ProtocolVersion string
+	// Isolation is the configured process sharing: "workspace" shares one
+	// stdio process across the workspace's sessions, empty keeps one per
+	// session.
+	Isolation string
 	// StartupTimeout, CatalogTimeout, and ExecutionTimeout override the
 	// shared defaults when non-zero.
 	StartupTimeout   time.Duration
@@ -146,6 +154,27 @@ type ConnectOptions struct {
 	// BaseEnv is the parent environment the sanitized child environment is
 	// built from. Nil uses os.Environ.
 	BaseEnv []string
+}
+
+// protocolVersionLegacy is the newest pre-v2 revision the SDK supports.
+// Offering it skips the v2 discovery probe and negotiates the legacy era
+// directly; the server may answer with an older one.
+const protocolVersionLegacy = "2025-11-25"
+
+// sessionOptions maps the configured protocol revision onto the SDK's
+// initialize path: empty negotiates (the SDK probes the v2 era and falls
+// back), "legacy" speaks the pre-v2 era, a date pins that revision. The
+// reference resolves the same three settings in its adapter
+// (mcp/index.ts resolveVersionNegotiationMode).
+func sessionOptions(protocolVersion string) *sdkmcp.ClientSessionOptions {
+	switch protocolVersion {
+	case "legacy":
+		return &sdkmcp.ClientSessionOptions{ProtocolVersion: protocolVersionLegacy}
+	case "2026-07-28":
+		return &sdkmcp.ClientSessionOptions{ProtocolVersion: protocolVersion}
+	default:
+		return nil
+	}
 }
 
 // Tool is one tool a server advertises.
@@ -249,7 +278,7 @@ func Connect(ctx context.Context, cfg ServerConfig, opts ConnectOptions) (*Conn,
 	if err != nil {
 		return nil, err
 	}
-	session, err := client.Connect(connectCtx, transport, nil)
+	session, err := client.Connect(connectCtx, transport, sessionOptions(cfg.ProtocolVersion))
 	if err != nil {
 		conn.closeTransport()
 		return nil, fmt.Errorf("%w: %s: %s", ErrConnect, cfg.Name, boundedError(err))

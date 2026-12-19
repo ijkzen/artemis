@@ -277,6 +277,75 @@ func TestMCPCreateWritesAGlobalServerAndRefusesAConflict(t *testing.T) {
 	}
 }
 
+// TestMCPCreateCarriesTheProtocolAndIsolationSettings proves the write
+// request's protocol and isolation settings survive into the stored
+// declaration and back out of the listing, with the default choices stored
+// as absent fields.
+func TestMCPCreateCarriesTheProtocolAndIsolationSettings(t *testing.T) {
+	t.Parallel()
+
+	f := newMCPFixture(t, "", "")
+	path := "/api/v1/workspaces/" + f.workspace.ID + "/mcp"
+	status, response := f.request(t, http.MethodPost, path,
+		`{"name":"pinned","type":"http","url":"https://mcp.example.com/mcp",
+		"protocolVersion":"legacy","isolation":"workspace"}`)
+	if status != http.StatusOK {
+		t.Fatalf("POST mcp = %d (%s)", status, response)
+	}
+	var list protocol.MCPServerList
+	if err := json.Unmarshal(response, &list); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var pinned *protocol.MCPServer
+	for i, server := range list.Servers {
+		if server.Name == "pinned" {
+			pinned = &list.Servers[i]
+		}
+	}
+	if pinned == nil {
+		t.Fatalf("servers = %+v, want pinned", list.Servers)
+	}
+	if declared, _ := pinned.DeclaredProtocolVersion.Get(); declared != protocol.MCPServerDeclaredProtocolVersionLegacy {
+		t.Errorf("declared protocol = %q, want legacy", declared)
+	}
+	if isolation, _ := pinned.Isolation.Get(); isolation != protocol.MCPServerIsolationWorkspace {
+		t.Errorf("isolation = %q, want workspace", isolation)
+	}
+
+	// The stored document keeps both settings.
+	stored, err := os.ReadFile(filepath.Join(f.configHome, "artemis.jsonc"))
+	if err != nil {
+		t.Fatalf("read stored config: %v", err)
+	}
+	if !strings.Contains(string(stored), `"protocolVersion": "legacy"`) ||
+		!strings.Contains(string(stored), `"isolation": "workspace"`) {
+		t.Errorf("stored config lost the settings: %s", stored)
+	}
+
+	// The defaults store nothing: auto and session normalize to absent.
+	status, response = f.request(t, http.MethodPost, path+"?replace=true",
+		`{"name":"pinned","type":"http","url":"https://mcp.example.com/mcp",
+		"protocolVersion":"auto","isolation":"session"}`)
+	if status != http.StatusOK {
+		t.Fatalf("default POST = %d (%s)", status, response)
+	}
+	stored, err = os.ReadFile(filepath.Join(f.configHome, "artemis.jsonc"))
+	if err != nil {
+		t.Fatalf("read stored config: %v", err)
+	}
+	if strings.Contains(string(stored), "protocolVersion") ||
+		strings.Contains(string(stored), "isolation") {
+		t.Errorf("default settings were stored: %s", stored)
+	}
+
+	// An out-of-enum value is refused.
+	status, response = f.request(t, http.MethodPost, path+"?replace=true",
+		`{"name":"pinned","type":"http","url":"https://mcp.example.com/mcp","protocolVersion":"1999-01-01"}`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("bad enum POST = %d (%s), want 400", status, response)
+	}
+}
+
 func TestMCPResourcesEndpointRequiresAReadyServer(t *testing.T) {
 	t.Parallel()
 

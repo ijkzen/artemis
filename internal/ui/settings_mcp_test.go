@@ -13,12 +13,14 @@ import (
 // paths, the switch's enable and disable, the confirmed delete, the search,
 // and the JSON mode.
 
-// mcpWireList is the fake's listing: a ready global stdio server, a failed
+// mcpWireList is the fake's listing: a ready global stdio server (with the
+// configured protocol and isolation settings for the edit form), a failed
 // global HTTP server, a switched-off global server, one pending project
 // server, and one approved project server.
 const mcpWireList = `{"servers":[
 	{"name":"filesystem","source":"global","state":"ready","toolCount":2,"tools":[],
-	 "command":["npx","-y","filesystem-mcp"]},
+	 "command":["npx","-y","filesystem-mcp"],
+	 "declaredProtocolVersion":"legacy","isolation":"workspace"},
 	{"name":"broken","source":"global","state":"failed","toolCount":0,"tools":[],
 	 "url":"https://broken.example.test/mcp",
 	 "error":"dial tcp: connection refused","diagnostics":"stderr tail"},
@@ -393,10 +395,6 @@ func TestMCPSettingsJSONModeRefusesUnwritableDrafts(t *testing.T) {
 		t.Fatalf("the JSON mode is not clickable: %v", err)
 	}
 	awaitSettings(t, tt, func() bool { return tt.HasText("Full configuration") }, "the JSON mode")
-	field, ok := tt.AccessByRole(ui.RoleTextField, "Full configuration")
-	if !ok {
-		t.Fatalf("the JSON field is missing: %q", tt.Texts())
-	}
 	clickField(t, tt, "Full configuration")
 	for _, draft := range []struct{ body, want string }{
 		{`{"a":{"type":"stdio","command":"x"},"b":{"type":"stdio","command":"y"}}`,
@@ -406,6 +404,12 @@ func TestMCPSettingsJSONModeRefusesUnwritableDrafts(t *testing.T) {
 		{`{"s":{"type":"stdio","command":"x","oauth":{"clientId":"c"}}}`,
 			"cannot be written by this form"},
 	} {
+		// The field's text is whatever the last draft left: clear it fully
+		// before typing the next one.
+		field, ok := tt.AccessByRole(ui.RoleTextField, "Full configuration")
+		if !ok {
+			t.Fatalf("the JSON field is missing: %q", tt.Texts())
+		}
 		for i := 0; i < len(field.Value); i++ {
 			tt.Key(0, ui.KeyBackspace)
 		}
@@ -445,4 +449,167 @@ func TestMCPSettingsEmptyState(t *testing.T) {
 	awaitSettings(t, tt, func() bool {
 		return tt.HasText("New MCP server") && tt.HasText("Command")
 	}, "the create view")
+}
+
+// The create form's protocol select and process-sharing switch ride the save
+// request: choosing the legacy era and switching the sharing on writes both
+// settings, and the defaults write neither.
+func TestMCPSettingsFormCarriesTheProtocolAndIsolationChoices(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := openMCPSettings(t, h)
+	h.fake.setRoute("POST", mcpPath(), http.StatusOK, mcpWireList)
+
+	if err := tt.Click("New"); err != nil {
+		t.Fatalf("New is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return tt.HasText("New MCP server")
+	}, "the create view")
+	// The protocol select opens with its three choices; the legacy era is
+	// what the save writes.
+	if err := tt.Click("Auto (recommended)"); err != nil {
+		t.Fatalf("the protocol select is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		_, ok := tt.AccessByRole(ui.RoleMenuItem, "Legacy compatibility")
+		return ok
+	}, "the protocol menu")
+	if err := tt.Click("Legacy compatibility"); err != nil {
+		t.Fatalf("the legacy option is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		_, ok := tt.AccessByRole(ui.RoleMenuButton, "Legacy compatibility")
+		return ok
+	}, "the choice to land")
+	// The switch's own a11y name is the reference's share-process label.
+	if _, ok := tt.AccessByRole(ui.RoleSwitch, "Share process across sessions in this project"); !ok {
+		t.Fatalf("the isolation switch is missing: %q", tt.Texts())
+	}
+	clickField(t, tt, "Name")
+	tt.Type("memory")
+	clickField(t, tt, "Command")
+	tt.Type("npx")
+	switchRect, ok := tt.AccessByRole(ui.RoleSwitch, "Share process across sessions in this project")
+	if !ok {
+		t.Fatalf("the isolation switch is missing")
+	}
+	tt.ClickAt(switchRect.Bounds.X+switchRect.Bounds.W/2, switchRect.Bounds.Y+switchRect.Bounds.H/2)
+	before := agentRequests(h, "POST", mcpPath())
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("Save is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return agentRequests(h, "POST", mcpPath()) > before
+	}, "the create")
+	body := h.fake.lastPost("/mcp")
+	for _, want := range []string{`"protocolVersion":"legacy"`, `"isolation":"workspace"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the create body lost %q: %s", want, body)
+		}
+	}
+
+	// The defaults again: an untouched form writes neither setting.
+	if err := tt.Click("New"); err != nil {
+		t.Fatalf("New is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return tt.HasText("New MCP server")
+	}, "the create view")
+	if _, ok := tt.AccessByRole(ui.RoleMenuButton, "Auto (recommended)"); !ok {
+		t.Errorf("the protocol select lost its default: %q", tt.Texts())
+	}
+	clickField(t, tt, "Name")
+	tt.Type("plain")
+	clickField(t, tt, "Command")
+	tt.Type("npx")
+	before = agentRequests(h, "POST", mcpPath())
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("Save is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return agentRequests(h, "POST", mcpPath()) > before
+	}, "the second create")
+	body = h.fake.lastPost("/mcp")
+	if strings.Contains(body, `"protocolVersion"`) || strings.Contains(body, `"isolation"`) {
+		t.Errorf("the default create wrote the settings: %s", body)
+	}
+}
+
+// An edit prefills the declaration's protocol and isolation settings, and an
+// untouched save keeps them.
+func TestMCPSettingsEditFormPrefillsTheSettings(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := openMCPSettings(t, h)
+	h.fake.setRoute("POST", mcpPath(), http.StatusOK, mcpWireList)
+
+	if err := tt.Click("Edit filesystem"); err != nil {
+		t.Fatalf("the filesystem row is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return tt.HasText("Edit MCP server") }, "the edit view")
+	if _, ok := tt.AccessByRole(ui.RoleMenuButton, "Legacy compatibility"); !ok {
+		t.Errorf("the protocol select lost the declaration's choice: %q", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleSwitch, "Share process across sessions in this project"); !ok {
+		t.Fatalf("the isolation switch is missing: %q", tt.Texts())
+	}
+	before := agentRequests(h, "POST", mcpPath())
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("Save is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return agentRequests(h, "POST", mcpPath()) > before
+	}, "the replace")
+	body := h.fake.lastPost("/mcp")
+	for _, want := range []string{`"protocolVersion":"legacy"`, `"isolation":"workspace"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the replace body lost %q: %s", want, body)
+		}
+	}
+}
+
+// The JSON mode carries the protocol and isolation settings through the
+// draft: a pasted configuration parses into the form and saves both back.
+func TestMCPSettingsJSONModeCarriesTheSettings(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := openMCPSettings(t, h)
+	h.fake.setRoute("POST", mcpPath(), http.StatusOK, mcpWireList)
+
+	if err := tt.Click("New"); err != nil {
+		t.Fatalf("New is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return tt.HasText("New MCP server") }, "the create view")
+	if err := tt.Click("JSON"); err != nil {
+		t.Fatalf("the JSON mode is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return tt.HasText("Full configuration") }, "the JSON mode")
+	field, ok := tt.AccessByRole(ui.RoleTextField, "Full configuration")
+	if !ok {
+		t.Fatalf("the JSON field is missing: %q", tt.Texts())
+	}
+	clickField(t, tt, "Full configuration")
+	for i := 0; i < len(field.Value); i++ {
+		tt.Key(0, ui.KeyBackspace)
+	}
+	tt.Type(`{"mcpServers":{"memory":{"type":"stdio","command":"npx","args":["-y","mem"],
+		"protocolVersion":"2026-07-28","isolation":"workspace"}}}`)
+	if err := tt.Click("Form"); err != nil {
+		t.Fatalf("the form mode is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		_, ok := tt.AccessByRole(ui.RoleMenuButton, "v2")
+		return ok && tt.HasText("Arguments (space separated)")
+	}, "the parsed settings")
+	before := agentRequests(h, "POST", mcpPath())
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("Save is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return agentRequests(h, "POST", mcpPath()) > before
+	}, "the create")
+	body := h.fake.lastPost("/mcp")
+	for _, want := range []string{`"protocolVersion":"2026-07-28"`, `"isolation":"workspace"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the create body lost %q: %s", want, body)
+		}
+	}
 }

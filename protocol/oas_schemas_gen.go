@@ -7093,6 +7093,11 @@ type MCPServer struct {
 	Error OptString `json:"error"`
 	// The negotiated MCP protocol revision.
 	ProtocolVersion OptString `json:"protocolVersion"`
+	// The configured protocol revision, as the write request carried it. Absent negotiates automatically.
+	DeclaredProtocolVersion OptMCPServerDeclaredProtocolVersion `json:"declaredProtocolVersion"`
+	// The configured process sharing, as the write request carried it. Absent keeps one process per
+	// session.
+	Isolation OptMCPServerIsolation `json:"isolation"`
 	// The number of advertised tools.
 	ToolCount int64 `json:"toolCount"`
 	// Tools dropped beyond the per-server cap.
@@ -7136,6 +7141,16 @@ func (s *MCPServer) GetError() OptString {
 // GetProtocolVersion returns the value of ProtocolVersion.
 func (s *MCPServer) GetProtocolVersion() OptString {
 	return s.ProtocolVersion
+}
+
+// GetDeclaredProtocolVersion returns the value of DeclaredProtocolVersion.
+func (s *MCPServer) GetDeclaredProtocolVersion() OptMCPServerDeclaredProtocolVersion {
+	return s.DeclaredProtocolVersion
+}
+
+// GetIsolation returns the value of Isolation.
+func (s *MCPServer) GetIsolation() OptMCPServerIsolation {
+	return s.Isolation
 }
 
 // GetToolCount returns the value of ToolCount.
@@ -7208,6 +7223,16 @@ func (s *MCPServer) SetProtocolVersion(val OptString) {
 	s.ProtocolVersion = val
 }
 
+// SetDeclaredProtocolVersion sets the value of DeclaredProtocolVersion.
+func (s *MCPServer) SetDeclaredProtocolVersion(val OptMCPServerDeclaredProtocolVersion) {
+	s.DeclaredProtocolVersion = val
+}
+
+// SetIsolation sets the value of Isolation.
+func (s *MCPServer) SetIsolation(val OptMCPServerIsolation) {
+	s.Isolation = val
+}
+
 // SetToolCount sets the value of ToolCount.
 func (s *MCPServer) SetToolCount(val int64) {
 	s.ToolCount = val
@@ -7262,6 +7287,98 @@ func (s *MCPServerAdditional) init() MCPServerAdditional {
 		*s = m
 	}
 	return m
+}
+
+// The configured protocol revision, as the write request carried it. Absent negotiates automatically.
+type MCPServerDeclaredProtocolVersion string
+
+const (
+	MCPServerDeclaredProtocolVersionAuto     MCPServerDeclaredProtocolVersion = "auto"
+	MCPServerDeclaredProtocolVersionLegacy   MCPServerDeclaredProtocolVersion = "legacy"
+	MCPServerDeclaredProtocolVersion20260728 MCPServerDeclaredProtocolVersion = "2026-07-28"
+)
+
+// AllValues returns all MCPServerDeclaredProtocolVersion values.
+func (MCPServerDeclaredProtocolVersion) AllValues() []MCPServerDeclaredProtocolVersion {
+	return []MCPServerDeclaredProtocolVersion{
+		MCPServerDeclaredProtocolVersionAuto,
+		MCPServerDeclaredProtocolVersionLegacy,
+		MCPServerDeclaredProtocolVersion20260728,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s MCPServerDeclaredProtocolVersion) MarshalText() ([]byte, error) {
+	switch s {
+	case MCPServerDeclaredProtocolVersionAuto:
+		return []byte(s), nil
+	case MCPServerDeclaredProtocolVersionLegacy:
+		return []byte(s), nil
+	case MCPServerDeclaredProtocolVersion20260728:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *MCPServerDeclaredProtocolVersion) UnmarshalText(data []byte) error {
+	switch MCPServerDeclaredProtocolVersion(data) {
+	case MCPServerDeclaredProtocolVersionAuto:
+		*s = MCPServerDeclaredProtocolVersionAuto
+		return nil
+	case MCPServerDeclaredProtocolVersionLegacy:
+		*s = MCPServerDeclaredProtocolVersionLegacy
+		return nil
+	case MCPServerDeclaredProtocolVersion20260728:
+		*s = MCPServerDeclaredProtocolVersion20260728
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The configured process sharing, as the write request carried it. Absent keeps one process per
+// session.
+type MCPServerIsolation string
+
+const (
+	MCPServerIsolationSession   MCPServerIsolation = "session"
+	MCPServerIsolationWorkspace MCPServerIsolation = "workspace"
+)
+
+// AllValues returns all MCPServerIsolation values.
+func (MCPServerIsolation) AllValues() []MCPServerIsolation {
+	return []MCPServerIsolation{
+		MCPServerIsolationSession,
+		MCPServerIsolationWorkspace,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s MCPServerIsolation) MarshalText() ([]byte, error) {
+	switch s {
+	case MCPServerIsolationSession:
+		return []byte(s), nil
+	case MCPServerIsolationWorkspace:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *MCPServerIsolation) UnmarshalText(data []byte) error {
+	switch MCPServerIsolation(data) {
+	case MCPServerIsolationSession:
+		*s = MCPServerIsolationSession
+		return nil
+	case MCPServerIsolationWorkspace:
+		*s = MCPServerIsolationWorkspace
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/MCPServerList
@@ -7423,6 +7540,12 @@ type MCPServerWriteRequest struct {
 	// The `mcp/<server>` credential object naming extra headers or environment.
 	Credential OptString `json:"credential"`
 	TimeoutMs  OptInt64  `json:"timeoutMs"`
+	// The MCP protocol revision the client offers: `auto` negotiates the newest era the server accepts,
+	// `legacy` speaks the pre-v2 era, and the date pins that revision. Absent negotiates automatically.
+	ProtocolVersion OptMCPServerWriteRequestProtocolVersion `json:"protocolVersion"`
+	// How a stdio process is shared. `session` gives each session its own process; `workspace` shares one
+	// across the workspace's sessions. Absent shares per session.
+	Isolation OptMCPServerWriteRequestIsolation `json:"isolation"`
 	// The durable off switch. A project server always starts disabled.
 	Enabled OptBool `json:"enabled"`
 }
@@ -7470,6 +7593,16 @@ func (s *MCPServerWriteRequest) GetCredential() OptString {
 // GetTimeoutMs returns the value of TimeoutMs.
 func (s *MCPServerWriteRequest) GetTimeoutMs() OptInt64 {
 	return s.TimeoutMs
+}
+
+// GetProtocolVersion returns the value of ProtocolVersion.
+func (s *MCPServerWriteRequest) GetProtocolVersion() OptMCPServerWriteRequestProtocolVersion {
+	return s.ProtocolVersion
+}
+
+// GetIsolation returns the value of Isolation.
+func (s *MCPServerWriteRequest) GetIsolation() OptMCPServerWriteRequestIsolation {
+	return s.Isolation
 }
 
 // GetEnabled returns the value of Enabled.
@@ -7522,6 +7655,16 @@ func (s *MCPServerWriteRequest) SetTimeoutMs(val OptInt64) {
 	s.TimeoutMs = val
 }
 
+// SetProtocolVersion sets the value of ProtocolVersion.
+func (s *MCPServerWriteRequest) SetProtocolVersion(val OptMCPServerWriteRequestProtocolVersion) {
+	s.ProtocolVersion = val
+}
+
+// SetIsolation sets the value of Isolation.
+func (s *MCPServerWriteRequest) SetIsolation(val OptMCPServerWriteRequestIsolation) {
+	s.Isolation = val
+}
+
 // SetEnabled sets the value of Enabled.
 func (s *MCPServerWriteRequest) SetEnabled(val OptBool) {
 	s.Enabled = val
@@ -7549,6 +7692,99 @@ func (s *MCPServerWriteRequestHeaders) init() MCPServerWriteRequestHeaders {
 		*s = m
 	}
 	return m
+}
+
+// How a stdio process is shared. `session` gives each session its own process; `workspace` shares one
+// across the workspace's sessions. Absent shares per session.
+type MCPServerWriteRequestIsolation string
+
+const (
+	MCPServerWriteRequestIsolationSession   MCPServerWriteRequestIsolation = "session"
+	MCPServerWriteRequestIsolationWorkspace MCPServerWriteRequestIsolation = "workspace"
+)
+
+// AllValues returns all MCPServerWriteRequestIsolation values.
+func (MCPServerWriteRequestIsolation) AllValues() []MCPServerWriteRequestIsolation {
+	return []MCPServerWriteRequestIsolation{
+		MCPServerWriteRequestIsolationSession,
+		MCPServerWriteRequestIsolationWorkspace,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s MCPServerWriteRequestIsolation) MarshalText() ([]byte, error) {
+	switch s {
+	case MCPServerWriteRequestIsolationSession:
+		return []byte(s), nil
+	case MCPServerWriteRequestIsolationWorkspace:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *MCPServerWriteRequestIsolation) UnmarshalText(data []byte) error {
+	switch MCPServerWriteRequestIsolation(data) {
+	case MCPServerWriteRequestIsolationSession:
+		*s = MCPServerWriteRequestIsolationSession
+		return nil
+	case MCPServerWriteRequestIsolationWorkspace:
+		*s = MCPServerWriteRequestIsolationWorkspace
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The MCP protocol revision the client offers: `auto` negotiates the newest era the server accepts,
+// `legacy` speaks the pre-v2 era, and the date pins that revision. Absent negotiates automatically.
+type MCPServerWriteRequestProtocolVersion string
+
+const (
+	MCPServerWriteRequestProtocolVersionAuto     MCPServerWriteRequestProtocolVersion = "auto"
+	MCPServerWriteRequestProtocolVersionLegacy   MCPServerWriteRequestProtocolVersion = "legacy"
+	MCPServerWriteRequestProtocolVersion20260728 MCPServerWriteRequestProtocolVersion = "2026-07-28"
+)
+
+// AllValues returns all MCPServerWriteRequestProtocolVersion values.
+func (MCPServerWriteRequestProtocolVersion) AllValues() []MCPServerWriteRequestProtocolVersion {
+	return []MCPServerWriteRequestProtocolVersion{
+		MCPServerWriteRequestProtocolVersionAuto,
+		MCPServerWriteRequestProtocolVersionLegacy,
+		MCPServerWriteRequestProtocolVersion20260728,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s MCPServerWriteRequestProtocolVersion) MarshalText() ([]byte, error) {
+	switch s {
+	case MCPServerWriteRequestProtocolVersionAuto:
+		return []byte(s), nil
+	case MCPServerWriteRequestProtocolVersionLegacy:
+		return []byte(s), nil
+	case MCPServerWriteRequestProtocolVersion20260728:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *MCPServerWriteRequestProtocolVersion) UnmarshalText(data []byte) error {
+	switch MCPServerWriteRequestProtocolVersion(data) {
+	case MCPServerWriteRequestProtocolVersionAuto:
+		*s = MCPServerWriteRequestProtocolVersionAuto
+		return nil
+	case MCPServerWriteRequestProtocolVersionLegacy:
+		*s = MCPServerWriteRequestProtocolVersionLegacy
+		return nil
+	case MCPServerWriteRequestProtocolVersion20260728:
+		*s = MCPServerWriteRequestProtocolVersion20260728
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 type MCPServerWriteRequestType string
@@ -10154,6 +10390,98 @@ func (o OptMCPConnectRequest) Or(d MCPConnectRequest) MCPConnectRequest {
 	return d
 }
 
+// NewOptMCPServerDeclaredProtocolVersion returns new OptMCPServerDeclaredProtocolVersion with value set to v.
+func NewOptMCPServerDeclaredProtocolVersion(v MCPServerDeclaredProtocolVersion) OptMCPServerDeclaredProtocolVersion {
+	return OptMCPServerDeclaredProtocolVersion{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMCPServerDeclaredProtocolVersion is optional MCPServerDeclaredProtocolVersion.
+type OptMCPServerDeclaredProtocolVersion struct {
+	Value MCPServerDeclaredProtocolVersion
+	Set   bool
+}
+
+// IsSet returns true if OptMCPServerDeclaredProtocolVersion was set.
+func (o OptMCPServerDeclaredProtocolVersion) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMCPServerDeclaredProtocolVersion) Reset() {
+	var v MCPServerDeclaredProtocolVersion
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMCPServerDeclaredProtocolVersion) SetTo(v MCPServerDeclaredProtocolVersion) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMCPServerDeclaredProtocolVersion) Get() (v MCPServerDeclaredProtocolVersion, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMCPServerDeclaredProtocolVersion) Or(d MCPServerDeclaredProtocolVersion) MCPServerDeclaredProtocolVersion {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptMCPServerIsolation returns new OptMCPServerIsolation with value set to v.
+func NewOptMCPServerIsolation(v MCPServerIsolation) OptMCPServerIsolation {
+	return OptMCPServerIsolation{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMCPServerIsolation is optional MCPServerIsolation.
+type OptMCPServerIsolation struct {
+	Value MCPServerIsolation
+	Set   bool
+}
+
+// IsSet returns true if OptMCPServerIsolation was set.
+func (o OptMCPServerIsolation) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMCPServerIsolation) Reset() {
+	var v MCPServerIsolation
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMCPServerIsolation) SetTo(v MCPServerIsolation) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMCPServerIsolation) Get() (v MCPServerIsolation, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMCPServerIsolation) Or(d MCPServerIsolation) MCPServerIsolation {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptMCPServerWriteRequestEnv returns new OptMCPServerWriteRequestEnv with value set to v.
 func NewOptMCPServerWriteRequestEnv(v MCPServerWriteRequestEnv) OptMCPServerWriteRequestEnv {
 	return OptMCPServerWriteRequestEnv{
@@ -10240,6 +10568,98 @@ func (o OptMCPServerWriteRequestHeaders) Get() (v MCPServerWriteRequestHeaders, 
 
 // Or returns value if set, or given parameter if does not.
 func (o OptMCPServerWriteRequestHeaders) Or(d MCPServerWriteRequestHeaders) MCPServerWriteRequestHeaders {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptMCPServerWriteRequestIsolation returns new OptMCPServerWriteRequestIsolation with value set to v.
+func NewOptMCPServerWriteRequestIsolation(v MCPServerWriteRequestIsolation) OptMCPServerWriteRequestIsolation {
+	return OptMCPServerWriteRequestIsolation{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMCPServerWriteRequestIsolation is optional MCPServerWriteRequestIsolation.
+type OptMCPServerWriteRequestIsolation struct {
+	Value MCPServerWriteRequestIsolation
+	Set   bool
+}
+
+// IsSet returns true if OptMCPServerWriteRequestIsolation was set.
+func (o OptMCPServerWriteRequestIsolation) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMCPServerWriteRequestIsolation) Reset() {
+	var v MCPServerWriteRequestIsolation
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMCPServerWriteRequestIsolation) SetTo(v MCPServerWriteRequestIsolation) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMCPServerWriteRequestIsolation) Get() (v MCPServerWriteRequestIsolation, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMCPServerWriteRequestIsolation) Or(d MCPServerWriteRequestIsolation) MCPServerWriteRequestIsolation {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptMCPServerWriteRequestProtocolVersion returns new OptMCPServerWriteRequestProtocolVersion with value set to v.
+func NewOptMCPServerWriteRequestProtocolVersion(v MCPServerWriteRequestProtocolVersion) OptMCPServerWriteRequestProtocolVersion {
+	return OptMCPServerWriteRequestProtocolVersion{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMCPServerWriteRequestProtocolVersion is optional MCPServerWriteRequestProtocolVersion.
+type OptMCPServerWriteRequestProtocolVersion struct {
+	Value MCPServerWriteRequestProtocolVersion
+	Set   bool
+}
+
+// IsSet returns true if OptMCPServerWriteRequestProtocolVersion was set.
+func (o OptMCPServerWriteRequestProtocolVersion) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMCPServerWriteRequestProtocolVersion) Reset() {
+	var v MCPServerWriteRequestProtocolVersion
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMCPServerWriteRequestProtocolVersion) SetTo(v MCPServerWriteRequestProtocolVersion) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMCPServerWriteRequestProtocolVersion) Get() (v MCPServerWriteRequestProtocolVersion, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMCPServerWriteRequestProtocolVersion) Or(d MCPServerWriteRequestProtocolVersion) MCPServerWriteRequestProtocolVersion {
 	if v, ok := o.Get(); ok {
 		return v
 	}

@@ -317,20 +317,24 @@ func TestConnectionCreateMCPServerWritesTheWholeDeclaration(t *testing.T) {
 	if strings.Contains(body, `"enabled"`) {
 		t.Errorf("a create wrote the enabled field: %s", body)
 	}
+	if strings.Contains(body, `"protocolVersion"`) || strings.Contains(body, `"isolation"`) {
+		t.Errorf("a create wrote unset settings: %s", body)
+	}
 	for _, query := range fake.queriesOf("/mcp") {
 		if strings.Contains(query, "replace") {
 			t.Errorf("a create carried a replace query: %q", query)
 		}
 	}
 
-	// An edit carries replace=true, the off switch, the timeout, and the
-	// env and headers objects.
+	// An edit carries replace=true, the off switch, the timeout, the env and
+	// headers objects, and the protocol and isolation choices.
 	if err := conn.CreateMCPServer(context.Background(), string(workspace), clientkit.MCPServerInput{
 		Name: "memory", Kind: "http", URL: "https://mcp.example.test/mcp",
-		TimeoutMs: 30000,
-		Env:       map[string]string{"KEY": "value"},
-		Headers:   map[string]string{"Authorization": "Bearer x"},
-		Replace:   true, Disabled: true,
+		TimeoutMs:       30000,
+		Env:             map[string]string{"KEY": "value"},
+		Headers:         map[string]string{"Authorization": "Bearer x"},
+		ProtocolVersion: "legacy", Isolation: "workspace",
+		Replace: true, Disabled: true,
 	}); err != nil {
 		t.Fatalf("CreateMCPServer: %v", err)
 	}
@@ -338,6 +342,7 @@ func TestConnectionCreateMCPServerWritesTheWholeDeclaration(t *testing.T) {
 	for _, want := range []string{
 		`"type":"http"`, `"url":"https://mcp.example.test/mcp"`, `"timeoutMs":30000`,
 		`"env":{"KEY":"value"}`, `"headers":{"Authorization":"Bearer x"}`, `"enabled":false`,
+		`"protocolVersion":"legacy"`, `"isolation":"workspace"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the replace body lost %q: %s", want, body)

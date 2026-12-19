@@ -5676,6 +5676,23 @@ components:
         protocolVersion:
           type: string
           description: The negotiated MCP protocol revision.
+        declaredProtocolVersion:
+          type: string
+          enum:
+            - auto
+            - legacy
+            - "2026-07-28"
+          description: |
+            The configured protocol revision, as the write request carried it.
+            Absent negotiates automatically.
+        isolation:
+          type: string
+          enum:
+            - session
+            - workspace
+          description: |
+            The configured process sharing, as the write request carried it.
+            Absent keeps one process per session.
         toolCount:
           type: integer
           format: int64
@@ -5786,6 +5803,25 @@ components:
           type: integer
           format: int64
           minimum: 0
+        protocolVersion:
+          type: string
+          enum:
+            - auto
+            - legacy
+            - "2026-07-28"
+          description: |
+            The MCP protocol revision the client offers: `auto` negotiates the
+            newest era the server accepts, `legacy` speaks the pre-v2 era, and
+            the date pins that revision. Absent negotiates automatically.
+        isolation:
+          type: string
+          enum:
+            - session
+            - workspace
+          description: |
+            How a stdio process is shared. `session` gives each session its own
+            process; `workspace` shares one across the workspace's sessions.
+            Absent shares per session.
         enabled:
           type: boolean
           description: The durable off switch. A project server always starts disabled.

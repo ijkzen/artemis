@@ -271,6 +271,8 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 					Padding(0, 8).AlignItems(ui.Center).Children(func() {
 					if d.settingsNav == settingsPage("providers") {
 						d.providersBar(c)
+					} else if d.settingsNav == settingsPage("mcp") && d.mcpFormOpen {
+						d.mcpFormBar(c)
 					}
 				})
 				if d.settingsNav == settingsPage("providers") {
@@ -285,6 +287,14 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 						clientui.SettingsContentInsetY, clientui.SettingsContentInsetX).
 						Gap(clientui.SettingsBlockGap).Justify(ui.Start).Children(func() {
 						category := settingsCategories[d.settingsNav]
+						if category == "mcp" && d.mcpFormOpen {
+							// The form view is a second-level page: the
+							// breadcrumb rides the top bar and the content
+							// starts at the form's own title, the reference
+							// hiding the section heading behind the crumb.
+							d.mcpFormPage(c)
+							return
+						}
 						ui.Column(c).FillWidth().Gap(clientui.SettingsTitleToIntro).Children(func() {
 							clientui.SettingsTitle(c, msg(c, settingsCategoryKey(category), nil))
 							// The MCP page carries no intro line, as the

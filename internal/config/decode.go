@@ -296,6 +296,26 @@ func decodeMCP(value any, ctx *diagnosticContext) map[string]MCPServer {
 		}
 		server.Project, _ = entry[projectMarker].(bool)
 		server.TimeoutMs = integerField(entry, "timeoutMs", 0, joinPath("mcp", id), ctx)
+		server.ProtocolVersion, _ = asString(entry["protocolVersion"])
+		switch server.ProtocolVersion {
+		case "", "auto":
+			server.ProtocolVersion = ""
+		case "legacy", "2026-07-28":
+		default:
+			ctx.add(SeverityError, CodeInvalidType, joinPath(joinPath("mcp", id), "protocolVersion"),
+				"protocolVersion must be auto, legacy, or 2026-07-28")
+			server.ProtocolVersion = ""
+		}
+		server.Isolation, _ = asString(entry["isolation"])
+		switch server.Isolation {
+		case "", "session":
+			server.Isolation = ""
+		case "workspace":
+		default:
+			ctx.add(SeverityError, CodeInvalidType, joinPath(joinPath("mcp", id), "isolation"),
+				"isolation must be session or workspace")
+			server.Isolation = ""
+		}
 		out[id] = server
 	}
 	return out
