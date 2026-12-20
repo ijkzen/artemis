@@ -14,8 +14,7 @@ import (
 
 // The session page: the title, the status and model line, the transcript,
 // the composer badge and composer, the details sheet, and the action menu —
-// fork, export, move to worktree, revert, delete, copy IDs — plus the jobs
-// page it opens.
+// fork, export, revert, delete, and copy IDs.
 
 // sessionPageView builds the open session's page, or the workspace's draft
 // page when the top route has no session yet.
@@ -87,7 +86,7 @@ func (m *Mobile) draftPageView(c *ui.Context, top route) {
 }
 
 // sessionHeader is the page's header: back, title, status and model line,
-// the jobs entry, the details toggle, and the action menu button.
+// the details toggle, and the action menu button.
 func (m *Mobile) sessionHeader(c *ui.Context) {
 	t := c.Theme()
 	title := msg(c, "mobile.session.none", nil)
@@ -125,7 +124,6 @@ func (m *Mobile) sessionHeader(c *ui.Context) {
 			}
 		})
 		m.sessionActionMenu(c)
-		m.worktreeSheet(c)
 	})
 }
 
@@ -149,8 +147,9 @@ func (m *Mobile) toggleSessionMenu() {
 	m.mu.Unlock()
 }
 
-// sessionActionMenu is the session page's action menu: fork, export, move to
-// worktree, revert, delete, copy IDs, and the jobs page.
+// sessionActionMenu is the session page's action menu: fork, export,
+// revert, delete, and copy IDs. The worktree move waits for the feature's
+// own plan, and the jobs history keeps the shared Activity capsule.
 func (m *Mobile) sessionActionMenu(c *ui.Context) {
 	m.mu.Lock()
 	open := m.menuFor == "session"
@@ -172,12 +171,6 @@ func (m *Mobile) sessionActionMenu(c *ui.Context) {
 		}
 		if ui.Button(c, msg(c, "mobile.session.export", nil)).Label(msg(c, "mobile.session.export", nil)).Justify(ui.Start).Clicked() {
 			m.exportSession(sessionID)
-		}
-		if ui.Button(c, msg(c, "mobile.session.moveWorktree", nil)).Label(msg(c, "mobile.session.moveWorktree", nil)).Justify(ui.Start).Clicked() {
-			m.fetchWorktrees(string(proj.Session.WorkspaceID))
-		}
-		if ui.Button(c, msg(c, "mobile.session.openJobs", nil)).Label(msg(c, "mobile.session.openJobs", nil)).Justify(ui.Start).Clicked() {
-			m.openJobs()
 		}
 		if staged := proj.Revert != nil; staged {
 			if ui.Button(c, msg(c, "panel.commitRevert", nil)).Label(msg(c, "panel.commitRevert", nil)).Justify(ui.Start).Clicked() {
@@ -318,81 +311,4 @@ func (m *Mobile) copyIDs(c *ui.Context, server *clientcore.ServerCore, proj *cli
 	text := "session " + string(proj.Session.ID) +
 		"\nworkspace " + string(proj.Session.WorkspaceID)
 	c.WriteClipboard(text)
-}
-
-// worktreeSheet is the move-to-worktree step: the workspace's worktrees to
-// move into, the way back to the workspace root, and a cancel.
-func (m *Mobile) worktreeSheet(c *ui.Context) {
-	m.mu.Lock()
-	open := m.menuFor == "worktrees"
-	m.mu.Unlock()
-	if !open {
-		return
-	}
-	_, proj, ok := m.activeSession()
-	if !ok {
-		return
-	}
-	workspace := string(proj.Session.WorkspaceID)
-	t := c.Theme()
-	ui.Overlay(c, func() {
-		back := ui.Box(c.Key("worktree-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
-		card := ui.Column(c.Key("worktree-card")).MaxWidth(360).MaxHeight(460).
-			Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
-			Role(ui.RoleAlertDialog).Label(msg(c, "mobile.session.worktreeTitle", nil)).
-			Transition(clientui.DialogTransition())
-		card.Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, msg(c, "mobile.session.worktreeTitle", nil)).Bold()
-				ui.Spacer(c)
-				if ui.Button(c, "").Label(msg(c, "mobile.session.closeWorktrees", nil)).Children(func() {
-					ui.Icon(c, icons.Close)
-				}).Clicked() {
-					m.clearMenu()
-				}
-			})
-			if ui.Button(c, msg(c, "mobile.session.worktreeRoot", nil)).
-				Label(msg(c, "mobile.session.worktreeRootHint", nil)).
-				Justify(ui.Start).Clicked() {
-				m.moveSession("", "")
-			}
-			m.mu.Lock()
-			state := m.worktrees[workspace]
-			m.mu.Unlock()
-			if len(state.items) == 0 {
-				ui.Text(c, msg(c, "mobile.session.noWorktrees", nil)).TextColor(t.TextMuted)
-				return
-			}
-			for _, worktree := range state.items {
-				worktree := worktree
-				name := worktree.Name
-				if ui.Button(c, name).Label(msg(c, "mobile.session.moveTo",
-					map[string]any{"name": name})).Justify(ui.Start).Clicked() {
-					m.moveSession(workspace, string(worktree.ID))
-				}
-			}
-		})
-		card.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
-	})
-}
-
-// moveSession moves the open session into one worktree, or back to its
-// workspace root when the worktree is empty.
-func (m *Mobile) moveSession(workspace, worktreeID string) {
-	m.clearMenu()
-	server, proj, ok := m.activeSession()
-	if !ok {
-		return
-	}
-	request := clientcore.MoveSessionToRoot()
-	if worktreeID != "" {
-		request = clientcore.MoveSessionIn(worktreeID)
-	}
-	go func() {
-		if _, err := server.Connection().MoveSession(context.Background(),
-			proj.Session.ID, request); err != nil {
-			logf("move the session: %v", err)
-		}
-	}()
 }

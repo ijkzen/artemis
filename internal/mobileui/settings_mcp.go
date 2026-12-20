@@ -14,6 +14,7 @@ import (
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
 // mobileMCPServer is one MCP server for the card, the wire entry copied
@@ -86,6 +87,7 @@ func (m *Mobile) mcpCard(c *ui.Context) {
 	list := m.mcpList[workspace]
 	err := m.mcpErr
 	tried := m.mcpTried[workspace]
+	fetched := m.mcpFetchedStamp[workspace]
 	m.mu.Unlock()
 
 	ui.Column(c).Gap(8).FillWidth().Children(func() {
@@ -129,6 +131,10 @@ func (m *Mobile) mcpCard(c *ui.Context) {
 		}
 	})
 	if !tried {
+		m.refreshMCPServers(server, workspace)
+	} else if fetched != server.MCPStamp() {
+		// A feed-driven MCP change — a background reconnect, another
+		// client's edit — refetches the open card.
 		m.refreshMCPServers(server, workspace)
 	}
 }
@@ -189,6 +195,12 @@ func mobileMCPMeta(c *ui.Context, row mobileMCPServer) string {
 // and, for a global declaration, the delete.
 func (m *Mobile) mcpTileMenu(c *ui.Context, server *clientcore.ServerCore, workspace string, row mobileMCPServer) func(menu *ui.Menu) {
 	return func(menu *ui.Menu) {
+		if row.state == "ready" {
+			if menu.Item(msg(c, "settings.mcp.resources.title", nil)).
+				ID("mcp-resources-" + row.name).Chosen() {
+				m.openMCPResources(server, workspace, row.name)
+			}
+		}
 		if !row.enabled() || row.state == "needs_approval" {
 			if menu.Item(msg(c, "settings.mcp.enable", nil)).
 				ID("mcp-enable-" + row.name).Chosen() {
@@ -257,6 +269,10 @@ func (m *Mobile) refreshMCPServers(server *clientcore.ServerCore, workspace stri
 		m.mcpTried = map[string]bool{}
 	}
 	m.mcpTried[workspace] = true
+	if m.mcpFetchedStamp == nil {
+		m.mcpFetchedStamp = map[string]int64{}
+	}
+	m.mcpFetchedStamp[workspace] = server.MCPStamp()
 	m.mu.Unlock()
 	go func() {
 		list, err := server.Connection().MCPServers(context.Background(), workspace)
@@ -482,4 +498,225 @@ func (m *Mobile) submitMCPRemove(name string) {
 		m.mu.Unlock()
 		m.onMain(func() {})
 	}()
+}
+
+// mobileMCPResource is one listed resource, the wire entry copied field by
+// field: the shell reaches the wire through clientkit only.
+type mobileMCPResource struct {
+	uri         string
+	name        string
+	description string
+	mime        string
+}
+
+// mobileMCPResourceContent is one read's first content item: the inline
+// text, or the stored attachment's ID when the content was too large or
+// binary.
+type mobileMCPResourceContent struct {
+	uri          string
+	mime         string
+	text         string
+	attachmentID string
+}
+
+// openMCPResources opens the resources dialog on one server and starts its
+// listing fetch. It runs inside the frame's click dispatch, so it must not
+// wait on the main loop: the fetch's completion lands the repaint.
+func (m *Mobile) openMCPResources(server *clientcore.ServerCore, workspace, name string) {
+	m.mu.Lock()
+	m.mcpResourcesName = name
+	m.mcpResourcesServer = server
+	m.mcpResourcesWS = workspace
+	m.mcpResources = nil
+	m.mcpResourcesErr = ""
+	m.mcpResourcesTried = false
+	m.mcpResourceRead = nil
+	m.mcpResourceReadErr = ""
+	m.mcpResourceReading = ""
+	m.mu.Unlock()
+	m.refreshMCPResources()
+}
+
+// refreshMCPResources fetches the open server's resource listing once per
+// open: the tried mark gates it, and a failed fetch takes the mark back off.
+func (m *Mobile) refreshMCPResources() {
+	m.mu.Lock()
+	server := m.mcpResourcesServer
+	workspace := m.mcpResourcesWS
+	name := m.mcpResourcesName
+	if m.mcpResourcesTried || server == nil || name == "" {
+		m.mu.Unlock()
+		return
+	}
+	m.mcpResourcesTried = true
+	m.mu.Unlock()
+	go func() {
+		list, err := server.Connection().ListMCPResources(context.Background(), workspace, name)
+		m.onMain(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.mcpResourcesName != name {
+				return // the dialog closed before the answer landed
+			}
+			if err != nil {
+				m.mcpResourcesErr = err.Error()
+				m.mcpResourcesTried = false
+				return
+			}
+			rows := make([]mobileMCPResource, 0, len(list.Items))
+			for _, resource := range list.Items {
+				rows = append(rows, mobileMCPResource{
+					uri:         resource.URI,
+					name:        resource.Name,
+					description: resource.Description.Or(""),
+					mime:        resource.MimeType.Or(""),
+				})
+			}
+			m.mcpResources = rows
+			m.mcpResourcesErr = ""
+		})
+	}()
+}
+
+// readMCPResource reads one listed resource: the result's first content
+// item lands in the dialog, text inline or a stored attachment's ID.
+func (m *Mobile) readMCPResource(server *clientcore.ServerCore, workspace, name, uri string) {
+	m.mu.Lock()
+	m.mcpResourceReading = uri
+	m.mcpResourceReadErr = ""
+	m.mu.Unlock()
+	go func() {
+		contents, err := server.Connection().ReadMCPResource(context.Background(), workspace, name, uri)
+		m.onMain(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.mcpResourcesName != name {
+				return // the dialog closed before the answer landed
+			}
+			m.mcpResourceReading = ""
+			if err != nil {
+				m.mcpResourceReadErr = err.Error()
+				return
+			}
+			if len(contents.Contents) == 0 {
+				m.mcpResourceRead = nil
+				m.mcpResourceReadErr = msgNow("settings.mcp.resources.empty", nil)
+				return
+			}
+			item := contents.Contents[0]
+			m.mcpResourceRead = &mobileMCPResourceContent{
+				uri:          item.URI,
+				mime:         item.MimeType.Or(""),
+				text:         item.Text.Or(""),
+				attachmentID: string(item.AttachmentID.Or("")),
+			}
+		})
+	}()
+}
+
+// mcpResourcesDialogView is one server's resources over the settings tab:
+// the listing with a read action per entry, and the read's text or
+// attachment reference under it.
+func (m *Mobile) mcpResourcesDialogView(c *ui.Context) {
+	m.mu.Lock()
+	name := m.mcpResourcesName
+	server := m.mcpResourcesServer
+	workspace := m.mcpResourcesWS
+	list := append([]mobileMCPResource(nil), m.mcpResources...)
+	listErr := m.mcpResourcesErr
+	tried := m.mcpResourcesTried
+	read := m.mcpResourceRead
+	readErr := m.mcpResourceReadErr
+	reading := m.mcpResourceReading
+	m.mu.Unlock()
+	if name == "" {
+		return
+	}
+	t := c.Theme()
+	ui.Overlay(c, func() {
+		back := ui.Box(c.Key("mcp-resources-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
+		card := ui.Column(c.Key("mcp-resources-card")).FillWidth().MaxHeight(520).
+			Padding(16).Gap(12).Background(t.Background).Radius(10).
+			Role(ui.RoleAlertDialog).Label(msg(c, "settings.mcp.resources.named", map[string]any{"name": name})).
+			Transition(clientui.DialogTransition())
+		card.Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, msg(c, "settings.mcp.resources.named", map[string]any{"name": name})).Bold().Grow(1).SingleLine()
+				if ui.Button(c, "").Label(msg(c, "settings.mcp.resources.close", nil)).Children(func() {
+					ui.Icon(c, icons.Close)
+				}).Clicked() {
+					m.mu.Lock()
+					m.mcpResourcesName = ""
+					m.mu.Unlock()
+				}
+			})
+			if !tried {
+				m.refreshMCPResources()
+			}
+			ui.Scroll(c).MaxHeight(260).Children(func() {
+				ui.Column(c).FillWidth().Gap(8).Children(func() {
+					switch {
+					case listErr != "":
+						ui.Text(c, listErr).FontSize(12).TextColor(t.Danger)
+					case len(list) == 0:
+						ui.Text(c, msg(c, "settings.mcp.resources.none", nil)).FontSize(12).TextColor(t.TextMuted)
+					default:
+						for _, resource := range list {
+							resource := resource
+							ui.Row(c.Key("mcp-resource-" + resource.uri)).FillWidth().Gap(8).
+								AlignItems(ui.Center).Children(func() {
+								lead := ui.Column(c).Grow(1).Gap(2)
+								lead.Children(func() {
+									title := resource.name
+									if title == "" {
+										title = resource.uri
+									}
+									ui.Text(c, title).FontSize(14).SingleLine()
+									ui.Text(c, resource.uri).FontSize(12).TextColor(t.TextMuted).SingleLine()
+								})
+								readLabel := msg(c, "settings.mcp.resources.read", nil)
+								if reading == resource.uri {
+									readLabel = msg(c, "settings.mcp.resources.reading", nil)
+								}
+								if ui.Button(c, readLabel).Disabled(reading != "").Clicked() {
+									m.readMCPResource(server, workspace, name, resource.uri)
+								}
+							})
+						}
+					}
+				})
+			})
+			m.mcpResourceReadView(c, read, readErr)
+		})
+		card.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
+	})
+}
+
+// mcpResourceReadView is the read's outcome under the listing: the inline
+// text in a capped scroll, or the stored attachment's note.
+func (m *Mobile) mcpResourceReadView(c *ui.Context, read *mobileMCPResourceContent, readErr string) {
+	if readErr != "" {
+		ui.Text(c, readErr).FontSize(12).TextColor(c.Theme().Danger)
+		return
+	}
+	if read == nil {
+		return
+	}
+	t := c.Theme()
+	if read.text != "" {
+		ui.Box(c).FillWidth().Radius(6).BorderWidth(1).BorderColor(t.Border).
+			Background(t.Surface).Children(func() {
+			ui.Scroll(c).MaxHeight(180).Children(func() {
+				ui.Text(c, read.text).FontSize(12).FillWidth()
+			})
+		})
+		return
+	}
+	if read.attachmentID != "" {
+		ui.Text(c, msg(c, "settings.mcp.resources.attachment", map[string]any{"id": read.attachmentID})).
+			FontSize(12).TextColor(t.TextMuted)
+		return
+	}
+	ui.Text(c, msg(c, "settings.mcp.resources.empty", nil)).FontSize(12).TextColor(t.TextMuted)
 }

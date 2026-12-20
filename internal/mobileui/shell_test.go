@@ -9,6 +9,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
 
 // The phone shell renders the bottom tabs and the Sessions router's
@@ -158,7 +159,7 @@ func TestBadgeMirrorsPendingState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the fixture server vanished: %v", err)
 	}
-	counts := pendingBySession(server, h.m.Core())
+	counts := clientui.PendingBySession(server, h.m.Core())
 	if counts[wireSession] != 1 {
 		t.Fatalf("pending counts = %v, want one ask on the fixture session", counts)
 	}
@@ -171,16 +172,17 @@ func TestBadgeCountsUnfocusedIntents(t *testing.T) {
 	h.openWorkspacesPage()
 
 	// The second summary session is unfocused; its permission.asked event
-	// rides the global feed as a summary-level event.
-	h.fake.publish(wireEnvelope("permission.asked", wireSession2,
+	// rides the global feed as a transient event, the wire shape the real
+	// server's memory-only asks use.
+	h.fake.publish(wireTransientEnvelope("permission.asked", wireSession2,
 		`{"request":{"id":"per_0192f3a1-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession2+`",`+
-			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
+			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a1-7b1c-7d2e-8f3a-123456789abc",`+
 			`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":11}}`))
 
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		h.tt.Frame()
-		counts := pendingBySession(h.server, h.m.Core())
+		counts := clientui.PendingBySession(h.server, h.m.Core())
 		if counts[wireSession2] == 1 {
 			return
 		}
@@ -408,35 +410,6 @@ func TestServerSwitchClearsSession(t *testing.T) {
 	}
 	if state := h.m.saveState.State(); state.Server != "other" || state.Session != "" {
 		t.Errorf("saved navigation = %+v, want the other server's workspace list", state)
-	}
-}
-
-// Reopening the move-to-worktree sheet reuses the workspace's fetched list
-// instead of issuing a duplicate request.
-func TestWorktreeListFetchesOnce(t *testing.T) {
-	h := newMobileHarness(t)
-	const worktree = "wkt_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
-	h.fake.setRoute("GET", "/api/v1/worktrees", 200,
-		`{"items":[{"id":"`+worktree+`","workspaceID":"`+wireWorkspace+`","name":"review",`+
-			`"path":"/worktrees/review","branch":"artemis/review","state":"ready","created":5}]}`)
-	h.tt.Frame()
-	for i := 0; i < 2; i++ {
-		if err := h.tt.Click("Session actions"); err != nil {
-			t.Fatalf("open session actions %d: %v", i+1, err)
-		}
-		h.tt.Frame()
-		if err := h.tt.Click("Move to worktree"); err != nil {
-			t.Fatalf("open worktrees %d: %v", i+1, err)
-		}
-		h.tt.Frame()
-		if err := h.tt.Click("Close the worktree list"); err != nil {
-			t.Fatalf("close worktrees %d: %v", i+1, err)
-		}
-		h.tt.Frame()
-	}
-	time.Sleep(50 * time.Millisecond)
-	if hits := h.fake.getHits("/api/v1/worktrees"); hits != 1 {
-		t.Fatalf("worktree list requests = %d, want 1", hits)
 	}
 }
 
@@ -696,49 +669,6 @@ func TestComposerLoadsSlashCommands(t *testing.T) {
 	h.tt.Frame()
 	if got := h.m.composer.prompt(); got != "$go-review " {
 		t.Fatalf("draft = %q, want the skill token filled in", got)
-	}
-}
-
-// The jobs page fetches a real job list and opens the job's bounded output.
-func TestJobsPageOpensOutput(t *testing.T) {
-	const job = "job_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
-	h := newMobileHarness(t)
-	h.fake.setRoute("GET", "/api/v1/sessions/"+wireSession+"/jobs", 200,
-		`{"items":[{"id":"`+job+`","sessionID":"`+wireSession+`","workspaceID":"`+wireWorkspace+`",`+
-			`"toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc","command":"npm run dev",`+
-			`"workdir":"/repo","shell":"/bin/zsh","status":"running","started":5,"outputBytes":3,`+
-			`"truncated":false,"timedOut":false}]}`)
-	h.fake.setRoute("GET", "/api/v1/sessions/"+wireSession+"/jobs/"+job, 200,
-		`{"id":"`+job+`","sessionID":"`+wireSession+`","workspaceID":"`+wireWorkspace+`",`+
-			`"toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc","command":"npm run dev",`+
-			`"workdir":"/repo","shell":"/bin/zsh","status":"running","started":5,"outputBytes":3,`+
-			`"truncated":false,"timedOut":false,"output":"job output ready"}`)
-	h.tt.Frame()
-	// The jobs page is a secondary destination: the session menu carries it.
-	if err := h.tt.Click("Session actions"); err != nil {
-		t.Fatalf("open the session menu: %v", err)
-	}
-	h.tt.Frame()
-	if err := h.tt.Click("Open the jobs page"); err != nil {
-		t.Fatalf("open jobs: %v", err)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for !h.tt.HasText("npm run dev") {
-		h.tt.Frame()
-		if time.Now().After(deadline) {
-			t.Fatalf("the job list never arrived: %q", h.tt.Texts())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if err := h.tt.Click("Job output"); err != nil {
-		t.Fatalf("open job output: %v", err)
-	}
-	for !h.tt.HasText("job output ready") {
-		h.tt.Frame()
-		if time.Now().After(deadline) {
-			t.Fatalf("the job output never arrived: %q", h.tt.Texts())
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }
 

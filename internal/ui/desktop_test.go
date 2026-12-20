@@ -633,6 +633,99 @@ func TestShellPendingChip(t *testing.T) {
 	}
 }
 
+// statusBadges counts the sidebar's pending badges: each badge is one
+// RoleStatus element labelled "<count> pending".
+func statusBadges(tt *ui.Tester, label string) int {
+	n := 0
+	for _, a := range tt.AccessAll() {
+		if a.Role == ui.RoleStatus && a.Name == label {
+			n++
+		}
+	}
+	return n
+}
+
+// The sidebar's session rows carry the pending badge: the focused session
+// shows its exact ask count, a summary-level session counts one per waiting
+// approval intent. Project rows never aggregate the counts, so two waiting
+// sessions under one project render two badges, not one "2 pending" row.
+func TestSidebarPendingBadge(t *testing.T) {
+	h := newDesktopHarnessFull(t, wireSessionSync(), fmt.Sprintf(
+		`{"requests":[{"id":"per_0192f3a0-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession+`",`+
+			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
+			`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":5}]}`),
+		fmt.Sprintf(`{"items":[`+
+			`{"id":"%s","workspaceID":"%s","directory":"/repo","title":"Pending root","status":"idle","depth":0,"created":5,"updated":9},`+
+			`{"id":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789007","workspaceID":"%s","directory":"/repo","title":"Pending side","status":"idle","depth":0,"created":6,"updated":8}]}`,
+			wireSession, wireWorkspace, wireWorkspace))
+
+	// The dock holds the focused session's ask while it shows, and the row
+	// badge mirrors the same count.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.tt.Frame()
+		if h.tt.HasText("Confirm") && statusBadges(h.tt, "1 pending") == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the focused session's badge never showed: %q", h.tt.Texts())
+		}
+	}
+
+	// A summary-level approval intent on the unfocused session counts one on
+	// its own row, beside the focused session's exact count.
+	h.fake.publish(wireEnvelope("permission.asked", "ses_0192f3a1-7b1c-7d2e-8f3a-123456789007",
+		`{"request":{"id":"per_0192f3a0-7b1c-7d2e-8f3a-123456789abd","sessionID":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789007",`+
+			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abd",`+
+			`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":11}}`))
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		h.tt.Frame()
+		if statusBadges(h.tt, "1 pending") == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the unfocused session's intent never showed: %q (intents %v)", h.tt.Texts(), h.d.core.Attention())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if h.tt.HasText("2 pending") || h.tt.HasText("3 pending") {
+		t.Errorf("a project row aggregated the session badges: %q", h.tt.Texts())
+	}
+
+	// The second badge sits on the unfocused row: the rows sort newer first,
+	// so the "Pending side" badge shares its title's line (within the row's
+	// text-box tolerance), while the focused row's badge sits a full row above.
+	sideTitle, ok := h.tt.Find("Pending side")
+	if !ok {
+		t.Fatalf("the unfocused session's row is missing: %q", h.tt.Texts())
+	}
+	var sideBadge bool
+	var badgeYs []float32
+	for _, a := range h.tt.AccessAll() {
+		if a.Role == ui.RoleStatus && a.Name == "1 pending" {
+			badgeYs = append(badgeYs, a.Bounds.Y)
+			if a.Bounds.Y >= sideTitle.Y-8 && a.Bounds.Y <= sideTitle.Y+8 {
+				sideBadge = true
+			}
+		}
+	}
+	if !sideBadge {
+		t.Errorf("the unfocused session's row lost its badge (sideTitle %+v, badge Ys %v)", sideTitle, badgeYs)
+	}
+
+	// The shared counter is the badge's source: exact on the focused session,
+	// one intent on the unfocused one.
+	server, err := h.d.Core().Server("wire")
+	if err != nil {
+		t.Fatalf("the fixture server vanished: %v", err)
+	}
+	counts := clientui.PendingBySession(server, h.d.core)
+	if counts[wireSession] != 1 || counts["ses_0192f3a1-7b1c-7d2e-8f3a-123456789007"] != 1 {
+		t.Errorf("pending counts = %v, want one ask on each fixture session", counts)
+	}
+}
+
 // Quitting with an active execution warns first; declining keeps
 // everything attached, accepting detaches the core. The spawned-child stop
 // itself is the supervisor's own test.
@@ -810,6 +903,7 @@ func TestShellComposerSourcesWired(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setModels(`{"models":[{"id":"openai/gpt-test","providerID":"p_0192f3a0-7b1c-7d2e-8f3a-123456789abc","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]},
 		{"id":"anthropic/claude-test","providerID":"anthropic","modelID":"claude-test","name":"Claude Test","protocol":"anthropic-messages","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]}]}`)
+	forgetFetchedModels(h.d)
 	h.d.wireComposerSources()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -948,6 +1042,10 @@ func TestShellModelsFetchOncePerServer(t *testing.T) {
 	h := newDesktopHarness(t)
 	modelsPath := "/api/v1/models"
 	h.fake.setModels(`{"models":[{"id":"openai/gpt-test","providerID":"p_0192f3a0-7b1c-7d2e-8f3a-123456789abc","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]}]}`)
+	// The harness's first frame fetched the empty fixture already; the
+	// forget makes this wire-up the fetch the test counts.
+	forgetFetchedModels(h.d)
+	before := h.fake.getHits(modelsPath)
 
 	// The wire-up fetches the catalog once.
 	h.d.wireComposerSources()
@@ -961,14 +1059,14 @@ func TestShellModelsFetchOncePerServer(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if got := h.fake.getHits(modelsPath); got != 1 {
-		t.Fatalf("models endpoint hits = %d, want 1", got)
+	if got := h.fake.getHits(modelsPath); got != before+1 {
+		t.Fatalf("models endpoint hits = %d, want %d", got, before+1)
 	}
 
 	// A second wire-up reuses the fetched catalog: no second fetch.
 	h.d.wireComposerSources()
 	time.Sleep(50 * time.Millisecond)
-	if got := h.fake.getHits(modelsPath); got != 1 {
+	if got := h.fake.getHits(modelsPath); got != before+1 {
 		t.Errorf("a second wire-up fetched the catalog again: %d hits", got)
 	}
 
@@ -991,8 +1089,8 @@ func TestShellModelsFetchOncePerServer(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if got := h.fake.getHits(modelsPath); got != 2 {
-		t.Errorf("models endpoint hits after the failed try = %d, want 2", got)
+	if got := h.fake.getHits(modelsPath); got != before+2 {
+		t.Errorf("models endpoint hits after the failed try = %d, want %d", got, before+2)
 	}
 
 	// The retry lands when the endpoint answers again.
@@ -1010,17 +1108,18 @@ func TestShellModelsFetchOncePerServer(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if got := h.fake.getHits(modelsPath); got != 3 {
-		t.Errorf("models endpoint hits = %d, want 3 (the failed try and the landed retry)", got)
+	if got := h.fake.getHits(modelsPath); got != before+3 {
+		t.Errorf("models endpoint hits = %d, want %d (the failed try and the landed retry)", got, before+3)
 	}
 }
 
-// forgetFetchedModels drops the shell's fetched catalog and its try, the
-// way a fresh launch starts.
+// forgetFetchedModels drops the shell's fetched catalog, its try, and the
+// workspace the list was fetched for, the way a fresh launch starts.
 func forgetFetchedModels(d *Desktop) {
 	d.mu.Lock()
 	d.models = nil
 	d.modelsTried = nil
+	d.modelsWorkspace = ""
 	d.mu.Unlock()
 }
 
@@ -2278,6 +2377,7 @@ func TestContextShareResolvesTheWindowFromTheTurnsModel(t *testing.T) {
 	noModel := strings.Replace(usageSync, `"model":"openai/gpt-test",`, ``, 1)
 	h := newDesktopHarnessFull(t, noModel, "", "")
 	h.fake.setModels(`{"models":[{"id":"openai/gpt-test","providerID":"openai","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":200000,"input":200000,"output":64000},"variants":[]}],"diagnostics":[]}`)
+	forgetFetchedModels(h.d)
 	h.d.wireComposerSources()
 	awaitPanel(t, h, func(tt *ui.Tester) bool {
 		return hasLabelled(tt, "Context: ")

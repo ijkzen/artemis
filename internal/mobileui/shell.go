@@ -98,7 +98,6 @@ type Mobile struct {
 	// build and the clicks inside it, which run on the UI thread alone.
 	switcherOpen bool
 	wsCollapsed  map[string]bool
-	jobsOpen     string
 	transcript   mobileTranscript
 	// open keeps the collapsible rows' state across streaming rebuilds, and
 	// scroll keeps the transcript rows' scroll places: a streaming thought
@@ -202,6 +201,20 @@ type Mobile struct {
 	mcpAddDone    bool
 	mcpRemoveOpen bool
 	mcpRemoveName string
+	// mcpFetchedStamp is the MCP stamp each workspace's card data was
+	// fetched at, so a feed-driven MCP change refetches the open card.
+	mcpFetchedStamp map[string]int64
+	// The resources dialog: the open server's listing, its fetch outcome,
+	// and the read's result, fetched and read off the UI thread under mu.
+	mcpResourcesName   string
+	mcpResourcesServer *clientcore.ServerCore
+	mcpResourcesWS     string
+	mcpResources       []mobileMCPResource
+	mcpResourcesErr    string
+	mcpResourcesTried  bool
+	mcpResourceRead    *mobileMCPResourceContent
+	mcpResourceReadErr string
+	mcpResourceReading string
 
 	// The approval card's state, view-thread only: the shown ask's ID, the
 	// selected row, the previews' open flags, the deny-note draft, and the
@@ -215,11 +228,12 @@ type Mobile struct {
 
 	// The composer's sources and their fetch marks, mirroring the desktop's
 	// once-per-server discipline.
-	agents      []AgentOption
-	models      []ModelOption
-	modelsTried map[string]bool
-	commands    map[string][]SlashCommand
-	skills      map[string][]SkillOption
+	agents          []AgentOption
+	models          []ModelOption
+	modelsTried     map[string]bool
+	modelsWorkspace string
+	commands        map[string][]SlashCommand
+	skills          map[string][]SkillOption
 	// compacting names the sessions with a manual compaction request in
 	// flight, so a second /compact tap does not race the first.
 	compacting map[string]bool
@@ -251,13 +265,6 @@ type Mobile struct {
 	// thread alone.
 	renameID    string
 	renameDraft string
-
-	// The worktrees and jobs the action menu and the jobs page fetched, per
-	// session or workspace, with their in-flight marks.
-	worktrees      map[string]worktreeList
-	worktreesTried map[string]bool
-	jobs           map[string]jobList
-	jobsTried      map[string]bool
 
 	started bool
 	startMu sync.Mutex

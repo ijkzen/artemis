@@ -28,7 +28,7 @@ func (m *Mobile) workspacesView(c *ui.Context) {
 					ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
 					return
 				}
-				counts := pendingBySession(server, m.core)
+				counts := clientui.PendingBySession(server, m.core)
 				workspaces := server.Workspaces()
 				if len(workspaces) == 0 {
 					ui.Text(c, msg(c, "mobile.workspaces.none", nil)).TextColor(t.TextMuted)
@@ -114,7 +114,7 @@ func (m *Mobile) switcherRow(c *ui.Context, serverID string) {
 		link = string(entry.Link)
 	}
 	state := server.State()
-	pending := pendingTotal(pendingBySession(server, m.core))
+	pending := clientui.PendingTotal(clientui.PendingBySession(server, m.core))
 	active := m.activeServerIs(serverID)
 	button := ui.Button(c, "").Label(msg(c, "mobile.serverRow", map[string]any{
 		"name": m.serverDisplayName(serverID), "link": link, "state": string(state),
@@ -243,7 +243,7 @@ func workspaceStatsFor(server *clientcore.ServerCore, counts map[string]int, wor
 		if summary.Status == "busy" {
 			running++
 		}
-		pending += int64(sessionPending(counts, string(summary.ID)))
+		pending += int64(clientui.PendingOf(counts, string(summary.ID)))
 		if summary.Updated > activity {
 			activity = summary.Updated
 		}

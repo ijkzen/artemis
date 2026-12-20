@@ -102,6 +102,65 @@ func TestMobileMCPApprovesAPendingServer(t *testing.T) {
 	}, "the approval")
 }
 
+// A feed-driven mcp.status event refetches the open card: a background
+// reconnect's state change lands without a manual refresh.
+func TestMobileMCPRefetchesOnStatusEvent(t *testing.T) {
+	h := newMobileHarness(t)
+	base := mcpFakePath()
+	h.fake.setRoute("GET", base, http.StatusOK, `{"servers":[
+		{"name":"filesystem","source":"global","state":"ready","toolCount":1,"tools":[],
+		 "command":["npx","-y","fs"]}]}`)
+	attachTestServer(t, h)
+	h.fake.setRoute("GET", "/api/v1/devices", http.StatusOK, `{"items":[]}`)
+	tt := openMCPCard(t, h)
+	before := h.fake.getHits(base)
+
+	h.fake.setRoute("GET", base, http.StatusOK, `{"servers":[
+		{"name":"filesystem","source":"global","state":"failed","toolCount":0,"tools":[],
+		 "command":["npx","-y","fs"],"error":"dial tcp: connection refused"},
+		{"name":"docs","source":"global","state":"ready","toolCount":1,"tools":[],
+		 "url":"https://docs.example.test/mcp"}]}`)
+	h.fake.publish(wireTransientEnvelope("mcp.status", "",
+		`{"server":"filesystem","workspaceID":"`+wireWorkspace+`","state":"failed","toolCount":0}`))
+	awaitMobile(t, tt, func(tt *ui.Tester) bool {
+		return h.fake.getHits(base) > before && tt.HasText("docs") && tt.HasText("http · https://docs.example.test/mcp")
+	}, "the open card to refetch on the status event")
+}
+
+// The tile menu's Resources dialog lists the server's resources, and a read
+// renders the text inline.
+func TestMobileMCPResourcesDialog(t *testing.T) {
+	h := newMobileHarness(t)
+	base := mcpFakePath()
+	h.fake.setRoute("GET", base, http.StatusOK, `{"servers":[
+		{"name":"filesystem","source":"global","state":"ready","toolCount":1,"tools":[],
+		 "command":["npx","-y","fs"]}]}`)
+	h.fake.setRoute("GET", base+"/filesystem/resources", http.StatusOK, `{"items":[
+		{"uri":"file:///docs","name":"docs","description":"Project docs","mimeType":"text/markdown"}]}`)
+	h.fake.setRoute("POST", base+"/filesystem/resources/read", http.StatusOK,
+		`{"contents":[{"uri":"file:///docs","mimeType":"text/markdown","text":"# docs body"}]}`)
+	attachTestServer(t, h)
+	h.fake.setRoute("GET", "/api/v1/devices", http.StatusOK, `{"items":[]}`)
+	tt := openMCPCard(t, h)
+
+	if err := tt.Click("Edit filesystem"); err != nil {
+		t.Fatalf("the tile's menu is not clickable: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Resources"); err != nil {
+		t.Fatalf("the menu's Resources item is not clickable: %v", err)
+	}
+	awaitMobile(t, tt, func(tt *ui.Tester) bool {
+		return tt.HasText("file:///docs")
+	}, "the resources listing")
+	if err := tt.Click("Read"); err != nil {
+		t.Fatalf("the read action is not clickable: %v", err)
+	}
+	awaitMobile(t, tt, func(tt *ui.Tester) bool {
+		return tt.HasText("# docs body")
+	}, "the read")
+}
+
 // A global tile's menu deletes through the confirmation sheet.
 func TestMobileMCPDeletesWithConfirmation(t *testing.T) {
 	h := newMobileHarness(t)

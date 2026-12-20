@@ -308,11 +308,29 @@ func (m *Mobile) wireComposerSources() {
 	m.refreshModels()
 }
 
-// refreshModels fetches the active server's merged catalog for the model
-// picker, once per server: the tried mark goes on before the fetch leaves,
-// so a re-entry while the fetch is in flight does not start a second one. A
-// failed fetch takes the mark back off, so the next attach retries the
-// server.
+// syncModels refetches the catalog when the composer's workspace changed: a
+// project's config may overlay the global one, so the picker asks for the
+// workspace its session drafts in. The fetched workspace's mark makes the
+// comparison; a fetch in flight holds its mark until it lands, and the next
+// frame refetches if it answered for an older workspace.
+func (m *Mobile) syncModels() {
+	workspace := m.composerWorkspace()
+	m.mu.Lock()
+	fetching := m.activeServerID != "" && m.modelsTried[m.activeServerID]
+	fetched := m.modelsWorkspace
+	m.mu.Unlock()
+	if fetching || workspace == fetched {
+		return
+	}
+	m.refreshModels()
+}
+
+// refreshModels fetches the active server's merged model catalog for the
+// composer's picker, for the workspace the composer drafts for: the open
+// session's, else the draft's, else the global listing. The tried mark goes
+// on before the fetch leaves, so a re-entry while the fetch is in flight
+// does not start a second one. A failed fetch takes the mark back off, so
+// the next attach retries the server.
 func (m *Mobile) refreshModels() {
 	if m.cfg.Models != nil {
 		return
@@ -321,6 +339,7 @@ func (m *Mobile) refreshModels() {
 	if !ok {
 		return
 	}
+	workspace := m.composerWorkspace()
 	m.mu.Lock()
 	tried := m.modelsTried[serverID]
 	if !tried {
@@ -328,13 +347,14 @@ func (m *Mobile) refreshModels() {
 			m.modelsTried = map[string]bool{}
 		}
 		m.modelsTried[serverID] = true
+		m.modelsWorkspace = workspace
 	}
 	m.mu.Unlock()
 	if tried {
 		return
 	}
 	go func() {
-		list, err := server.Connection().Models(context.Background(), true)
+		list, err := server.Connection().Models(context.Background(), clientcore.ParseID(workspace), true)
 		if err != nil {
 			m.onMain(func() {
 				m.mu.Lock()

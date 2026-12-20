@@ -51,6 +51,47 @@ func openModelPicker(t *testing.T, h *desktopHarness) {
 	overlaySettle(h.tt)
 }
 
+// TestModelPickerFetchesTheWorkspaceCatalog protects #71's contract: the
+// picker's fetch carries the composer's workspace, so a provider declared
+// only in a project's config offers its model there, while a session in a
+// workspace without project config keeps listing the global catalog.
+func TestModelPickerFetchesTheWorkspaceCatalog(t *testing.T) {
+	h := newDesktopHarness(t)
+	// The global catalog carries no local provider; the workspace's merged
+	// listing does.
+	h.fake.setModels(modelPickerCatalog)
+	h.fake.setModelsForWorkspace(wireWorkspace, `{"models":[
+		{"id":"local/qwen-test","providerID":"local","modelID":"qwen-test","name":"Local Qwen",
+		 "protocol":"openai-chat","available":true,
+		 "capabilities":{"tools":true,"input":["text"],"output":["text"]},
+		 "limits":{"context":4096,"input":4096,"output":1024},"variants":[]}],
+		"diagnostics":[]}`)
+	h.d.mu.Lock()
+	h.d.models = nil
+	h.d.modelsTried = nil
+	h.d.mu.Unlock()
+	h.d.wireComposerSources()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		h.tt.Frame()
+		options := h.d.modelsSource()
+		if len(options) == 1 && options[0].Reference == "local/qwen-test" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the workspace catalog never reached the picker: %+v", options)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	clickLabelled(t, h.tt, "Model: ")
+	h.tt.Frame()
+	overlaySettle(h.tt)
+	overlaySettle(h.tt)
+	if !h.tt.HasText("Local Qwen") {
+		t.Fatalf("the project provider's model is missing from the picker: %q", h.tt.Texts())
+	}
+}
+
 // TestDesktopModelPickerAnchorsToChip protects the popover's placement: it
 // lines up with the chip's end, keeps a 4-DIP gap, and stays in the window.
 func TestDesktopModelPickerAnchorsToChip(t *testing.T) {

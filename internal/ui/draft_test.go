@@ -149,6 +149,7 @@ func TestShellDraftAppliesModelAndAgentBeforeThePrompt(t *testing.T) {
 	h := newDesktopHarness(t)
 	scriptDraftCreate(t, h, "plan the release")
 	h.fake.setModels(`{"models":[{"id":"openai/gpt-test","providerID":"p_0192f3a0-7b1c-7d2e-8f3a-123456789abc","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]}]}`)
+	forgetFetchedModels(h.d)
 	h.d.wireComposerSources()
 	h.tt.Frame()
 	if err := h.tt.Click("New session"); err != nil {

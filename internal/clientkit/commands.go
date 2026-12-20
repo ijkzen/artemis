@@ -111,13 +111,23 @@ func (c *Connection) ReloadConfig(ctx context.Context, workspace protocol.ID) (*
 }
 
 // Models reads the merged model catalog: the effective configuration over the
-// embedded catalog snapshot, in stable reference order. includeUnavailable
-// adds disabled and uncredentialed entries with their reasons, which the
-// model picker asks for so it can say why a model cannot be chosen.
-func (c *Connection) Models(ctx context.Context, includeUnavailable bool) (*protocol.ModelList, error) {
-	path := "/api/v1/models"
+// embedded catalog snapshot, in stable reference order. A workspace names the
+// project whose config overlays the global one — the composer's picker asks
+// for its session's workspace, and the empty ID lists the global catalog.
+// includeUnavailable adds disabled and uncredentialed entries with their
+// reasons, which the model picker asks for so it can say why a model cannot
+// be chosen.
+func (c *Connection) Models(ctx context.Context, workspace protocol.ID, includeUnavailable bool) (*protocol.ModelList, error) {
+	query := url.Values{}
+	if workspace != "" {
+		query.Set("workspaceID", string(workspace))
+	}
 	if includeUnavailable {
-		path += "?includeUnavailable=true"
+		query.Set("includeUnavailable", "true")
+	}
+	path := "/api/v1/models"
+	if len(query) > 0 {
+		path += "?" + query.Encode()
 	}
 	var out protocol.ModelList
 	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
@@ -341,4 +351,67 @@ func (c *Connection) sendJSONWithTimeout(ctx context.Context, method, path strin
 		return fmt.Errorf("clientkit: decode %s: %w", path, err)
 	}
 	return nil
+}
+
+// importMaxBytes is the server's archive upload bound: 250 MiB. The copy
+// reads one byte past it so an oversized archive fails here, before the
+// server refuses the whole request.
+const importMaxBytes = 250 << 20
+
+// importTimeout bounds one archive upload: a local POST of a large archive
+// can outlive the default request bound.
+const importTimeout = 5 * time.Minute
+
+// ImportSession uploads one session archive into the explicit workspace:
+// POST /api/v1/sessions/import. The server validates the archive before it
+// commits anything; an identical re-import is a no-op, and differing
+// content under a known session ID is a 409 id_conflict. The result names
+// the imported root and the created and skipped counts.
+func (c *Connection) ImportSession(ctx context.Context, workspace protocol.ID, filename string, archive io.Reader) (*protocol.ImportResult, error) {
+	pr, pw := io.Pipe()
+	writer := multipart.NewWriter(pw)
+	go func() {
+		header := textproto.MIMEHeader{}
+		header.Set("Content-Disposition",
+			fmt.Sprintf(`form-data; name="file"; filename="%s"`, escapeQuotes(filename)))
+		header.Set("Content-Type", "application/zip")
+		part, err := writer.CreatePart(header)
+		if err == nil {
+			_, err = io.Copy(part, io.LimitReader(archive, importMaxBytes+1))
+		}
+		if err == nil {
+			err = writer.WriteField("workspaceID", string(workspace))
+		}
+		if err == nil {
+			err = writer.Close()
+		}
+		if err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		_ = pw.Close()
+	}()
+
+	reqCtx, cancel := context.WithTimeout(ctx, importTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.base+"/api/v1/sessions/import", pr)
+	if err != nil {
+		return nil, fmt.Errorf("clientkit: build session import: %w", err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("clientkit: import session: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, APIErrorFromResponse(resp)
+	}
+	var out protocol.ImportResult
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxCommandBodyBytes)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("clientkit: decode import result: %w", err)
+	}
+	return &out, nil
 }

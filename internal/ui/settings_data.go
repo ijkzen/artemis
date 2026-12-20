@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -61,7 +62,7 @@ func (d *Desktop) permissionsSettings(c *ui.Context) {
 		settingsNote(c, "settings.servers.none", nil)
 		return
 	}
-	clientui.SettingsListCard(c, func() {
+	rulesCard := clientui.SettingsListCard(c, func() {
 		clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
 			ui.Text(c, msg(c, "settings.permissions.count", map[string]any{"count": len(rules)})).
 				TextColor(t.TextMuted).FontSize(12)
@@ -69,9 +70,35 @@ func (d *Desktop) permissionsSettings(c *ui.Context) {
 		for _, rule := range rules {
 			rule := rule
 			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: true}, func() {
+				if rule.id == d.ruleEditID {
+					// The inline edit: the resource is the only editable
+					// field — the action and the allow effect are not —
+					// and the save patches it, the page's other edits'
+					// commit gesture.
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						caption := ui.Text(c, rule.action).FontSize(clientui.SettingsIntroSize)
+						ui.TextInput(c.Key("rule-edit"), &d.ruleEditDraft).
+							Label(msg(c, "settings.permissions.resource", nil)).
+							FillWidth().LabelledBy(caption)
+						if ui.Button(c, msg(c, "common.save", nil)).
+							Disabled(strings.TrimSpace(d.ruleEditDraft) == "").Clicked() {
+							d.updateSavedRule(server, workspace, rule.id)
+						}
+						if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+							d.ruleEditID = ""
+						}
+					})
+					return
+				}
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, rule.action).FontSize(clientui.SettingsIntroSize)
 					ui.Text(c, rule.resource).Grow(1).FontSize(12).TextColor(t.TextMuted).SingleLine()
+					if ui.Button(c.Key("rule-edit-"+string(rule.id)), msg(c, "settings.permissions.edit", nil)).Clicked() {
+						d.mu.Lock()
+						d.ruleEditID = rule.id
+						d.ruleEditDraft = rule.resource
+						d.mu.Unlock()
+					}
 					if ui.Button(c, msg(c, "settings.permissions.delete", nil)).Clicked() {
 						d.deleteSavedRule(server, workspace, string(rule.id))
 					}
@@ -84,6 +111,7 @@ func (d *Desktop) permissionsSettings(c *ui.Context) {
 			})
 		}
 	})
+	d.jumpScroll(rulesCard, "permissions.rules")
 	if !tried {
 		d.refreshRules(server, workspace)
 	}
@@ -137,6 +165,35 @@ func (d *Desktop) deleteSavedRule(server *clientcore.ServerCore, workspace, rule
 			}
 			d.rulesErr = ""
 			delete(d.rulesTried, serverID)
+		})
+	}()
+}
+
+// updateSavedRule patches one saved rule's resource: the row re-renders as
+// its listing's fresh entry, and a failure leaves the edit open with the
+// page's error. It runs on the UI thread.
+func (d *Desktop) updateSavedRule(server *clientcore.ServerCore, workspace string, rule clientcore.ID) {
+	d.mu.Lock()
+	if d.ruleEditBusy {
+		d.mu.Unlock()
+		return
+	}
+	d.ruleEditBusy = true
+	resource := strings.TrimSpace(d.ruleEditDraft)
+	d.mu.Unlock()
+	go func() {
+		_, err := server.Connection().UpdateSavedRule(context.Background(), string(rule), workspace, resource)
+		d.onMain(func() {
+			d.mu.Lock()
+			d.ruleEditBusy = false
+			if err != nil {
+				d.rulesErr = err.Error()
+				d.mu.Unlock()
+				return
+			}
+			d.ruleEditID = ""
+			delete(d.rulesTried, server.ID())
+			d.mu.Unlock()
 		})
 	}()
 }

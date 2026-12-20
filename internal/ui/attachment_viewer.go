@@ -251,6 +251,10 @@ type paneAttachment struct {
 	loaded  bool
 	failed  bool
 	preview clientui.TextPreview
+	// deleting marks the stored attachment's delete in flight, and
+	// deleteErr the failure it left in the header.
+	deleting  bool
+	deleteErr string
 }
 
 // openTextPane opens — or activates, as the reference re-opens no tab for
@@ -305,6 +309,56 @@ func (d *Desktop) closeTextPane(key string) {
 	delete(d.paneAtt, key)
 }
 
+// deletePaneAttachment removes one stored attachment from the server: a
+// success closes the preview tab, since the file it names no longer exists;
+// a failure — a still-referenced attachment is a 409 — shows in the header.
+// It runs on the UI thread.
+func (d *Desktop) deletePaneAttachment(tab *paneAttachment, key string) {
+	server, _, ok := d.activeServer()
+	if !ok {
+		return
+	}
+	d.mu.Lock()
+	if tab.deleting {
+		d.mu.Unlock()
+		return
+	}
+	tab.deleting = true
+	tab.deleteErr = ""
+	d.mu.Unlock()
+	go func() {
+		err := server.Connection().DeleteAttachment(context.Background(), tab.id)
+		d.onMain(func() {
+			d.mu.Lock()
+			current, ok := d.paneAtt[key]
+			if !ok || current != tab {
+				d.mu.Unlock()
+				return // the tab closed before the answer landed
+			}
+			tab.deleting = false
+			if err != nil {
+				tab.deleteErr = err.Error()
+				d.mu.Unlock()
+				return
+			}
+			// The file is gone: the tab closes with it, wherever it sits.
+			index := -1
+			for i, kind := range d.paneTabs {
+				if kind == key {
+					index = i
+					break
+				}
+			}
+			d.mu.Unlock()
+			if index >= 0 {
+				d.closePaneTab(index)
+			} else {
+				d.closeTextPane(key)
+			}
+		})
+	}()
+}
+
 // attachmentPaneView builds one attachment preview tab's body: the file's
 // 40-high header, and the bounded text below it, under the reference's
 // preview rules (AttachmentPreviewSidePane.tsx:82-118, PreviewPane's
@@ -328,6 +382,20 @@ func (d *Desktop) attachmentPaneView(c *ui.Context, key string) {
 			partial := msg(c, "attachment.text.partial", nil)
 			partialText := ui.Text(c, partial).FontSize(12).SingleLine().TextColor(t.TextMuted)
 			clientui.Tooltip(c, partialText, partial)
+		}
+		if tab.id != "" {
+			if tab.deleteErr != "" {
+				errText := ui.Text(c, tab.deleteErr).FontSize(12).TextColor(t.Danger).SingleLine()
+				clientui.Tooltip(c, errText, tab.deleteErr)
+			}
+			deleteLabel := msg(c, "attachment.delete", nil)
+			if tab.deleting {
+				deleteLabel = msg(c, "attachment.deleting", nil)
+			}
+			if clientui.QuietIcon(c, "att-delete-"+tab.id, deleteLabel, deleteLabel, icons.Trash).
+				Disabled(tab.deleting).Clicked() {
+				d.deletePaneAttachment(tab, key)
+			}
 		}
 	})
 	header.Role(ui.RoleGroup).Label(msg(c, "sidepane.attachment", nil))

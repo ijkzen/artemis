@@ -243,6 +243,15 @@ func (s *ServerCore) applyDeliveredEvent(envelope protocol.EventEnvelope) {
 		s.mu.Unlock()
 		s.core.changed()
 		return
+	case protocol.EventConfigUpdated, protocol.EventMCPStatus, protocol.EventMCPToolsChanged,
+		protocol.EventMCPResourcesChanged, protocol.EventServerRestarted:
+		// Server-scoped events carry no session: they feed the stamps and
+		// marks the settings pages and the shells read.
+		s.mu.Lock()
+		s.applyServerEventLocked(envelope)
+		s.mu.Unlock()
+		s.core.changed()
+		return
 	}
 	session, hasSession := envelope.SessionID.Get()
 	if !hasSession || session == "" {
@@ -304,6 +313,24 @@ func (s *ServerCore) applyDeliveredEvent(envelope protocol.EventEnvelope) {
 	}
 	s.mu.Unlock()
 	s.core.changed()
+}
+
+// applyServerEventLocked consumes the server-scoped feed events: the config
+// revision, the MCP activity stamp, and the restart mark. The caller holds
+// the store lock.
+func (s *ServerCore) applyServerEventLocked(envelope protocol.EventEnvelope) {
+	data, err := protocol.DecodeEventData(envelope.Type, protocol.EventVersion1, envelope.Data)
+	if err != nil {
+		return
+	}
+	switch payload := data.(type) {
+	case *protocol.ConfigUpdatedData:
+		s.cfgRevision = payload.Revision
+	case *protocol.MCPStatusData, *protocol.MCPToolsChangedData, *protocol.MCPResourcesChangedData:
+		s.mcpStamp++
+	case *protocol.ServerRestartedData:
+		s.restartedAt = envelope.Created
+	}
 }
 
 func (s *ServerCore) applyWorkspaceEventLocked(envelope protocol.EventEnvelope) {
@@ -428,23 +455,36 @@ func (s *ServerCore) applySummaryLevelEventLocked(session protocol.ID, envelope 
 		s.summaries.remove(session)
 		delete(s.sessions, session)
 		delete(s.activity, session)
+		// The ask dies with its session: the summary badge must not
+		// outlive the row it sat on.
+		s.core.clearAttentionKind(s.id, session, AttentionApproval)
 	case protocol.EventExecutionStarted:
 		setSummaryStatus(session, s, protocol.SessionStatusBusy, envelope)
 	case protocol.EventExecutionSucceeded, protocol.EventExecutionFailed, protocol.EventExecutionInterrupted:
 		setSummaryStatus(session, s, protocol.SessionStatusIdle, envelope)
+	case protocol.EventPermissionAsked:
+		// The pending asks are the server's memory-only state, so their
+		// events are transient on the feed: the intent rides the event,
+		// whatever wire shape carries it. Opening the session repairs the
+		// count from the projection's exact asks.
+		var asked protocol.PermissionAskedData
+		if decodeInto(envelope, &asked) {
+			s.core.fireAttention(s, session, AttentionApproval, protocol.ID(asked.Request.ID))
+		}
+	case protocol.EventQuestionAsked:
+		var asked protocol.QuestionAskedData
+		if decodeInto(envelope, &asked) {
+			s.core.fireAttention(s, session, AttentionApproval, protocol.ID(asked.Question.ID))
+		}
+	case protocol.EventPermissionReplied, protocol.EventPermissionCancelled,
+		protocol.EventQuestionReplied, protocol.EventQuestionCancelled:
+		// One ask's reply clears the session's intent; the summary level
+		// carries no ask count, and a still-live sibling ask re-fires only
+		// through a new event.
+		s.core.clearAttentionKind(s.id, session, AttentionApproval)
 	}
 	if durable {
 		switch envelope.Type {
-		case protocol.EventPermissionAsked:
-			var asked protocol.PermissionAskedData
-			if decodeInto(envelope, &asked) {
-				s.core.fireAttention(s, session, AttentionApproval, protocol.ID(asked.Request.ID))
-			}
-		case protocol.EventQuestionAsked:
-			var asked protocol.QuestionAskedData
-			if decodeInto(envelope, &asked) {
-				s.core.fireAttention(s, session, AttentionApproval, protocol.ID(asked.Question.ID))
-			}
 		case protocol.EventExecutionSucceeded:
 			s.core.fireAttention(s, session, AttentionExecutionFinished, "")
 		case protocol.EventExecutionFailed:

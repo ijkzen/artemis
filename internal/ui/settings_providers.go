@@ -123,6 +123,10 @@ func (d *Desktop) refreshProviders(server *clientcore.ServerCore) {
 		d.providersTried = map[string]bool{}
 	}
 	d.providersTried[serverID] = true
+	if d.providersFetchedRevision == nil {
+		d.providersFetchedRevision = map[string]string{}
+	}
+	d.providersFetchedRevision[serverID] = server.ConfigRevision()
 	d.mu.Unlock()
 	go func() {
 		list, err := server.Connection().Providers(context.Background())
@@ -163,6 +167,7 @@ func (d *Desktop) providersPage(c *ui.Context) {
 	}
 	d.mu.Lock()
 	tried := d.providersTried[server.ID()]
+	fetched := d.providersFetchedRevision[server.ID()]
 	open := d.openProvider
 	creating := d.providerCreating
 	doc := d.providerDoc
@@ -172,6 +177,11 @@ func (d *Desktop) providersPage(c *ui.Context) {
 	d.mu.Unlock()
 
 	if !tried {
+		d.refreshProviders(server)
+	} else if revision := server.ConfigRevision(); revision != "" && fetched != revision && d.settingsFocus == "" {
+		// An external config change — another client's provider edit —
+		// refetches the open page; the editor's own saves refetch through
+		// their action paths, and a focused field keeps its draft.
 		d.refreshProviders(server)
 	}
 	if open == "" && !creating {
@@ -244,6 +254,7 @@ func (d *Desktop) providersBar(c *ui.Context) {
 			d.requestProviderDraft(server)
 		}
 	}
+	d.jumpScroll(add, "providers.add")
 }
 
 // providerSearchRow filters the configured provider list. The field is one

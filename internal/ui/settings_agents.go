@@ -265,9 +265,11 @@ func (d *Desktop) agentGroupCard(c *ui.Context, title string, items []agentView,
 					}
 				}
 			}
-			if ui.PrimaryButton(c, msg(c, "settings.agents.new", nil)).Clicked() {
+			newAgent := ui.PrimaryButton(c, msg(c, "settings.agents.new", nil))
+			if newAgent.Clicked() {
 				d.openAgentForm("")
 			}
+			d.jumpScroll(newAgent, "agents.new")
 		}
 	})
 	if len(items) == 0 {

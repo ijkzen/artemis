@@ -149,6 +149,12 @@ type liveServer struct {
 	target     string
 	// pins is the last recorded pin per server\x00tool.
 	pins map[string]state.MCPToolPin
+	// announced is the tool set the last live connection presented, by name
+	// and definition hash; announcedResources its sorted resource URIs. A
+	// replacement connection diffs against them, and a first connection
+	// records without a delta. Nil means nothing announced yet.
+	announced          map[string]string
+	announcedResources []string
 }
 
 // Manager owns every MCP connection of one server process, keyed by
@@ -160,6 +166,25 @@ type Manager struct {
 	mu     sync.RWMutex
 	spaces map[string]map[string]*liveServer
 	closed bool
+}
+
+// StatusReport is one recorded transition's publishable facts: the shape the
+// transient status event carries, without trust state or tool detail.
+type StatusReport struct {
+	State           State
+	Err             string
+	ProtocolVersion string
+	ToolCount       int
+}
+
+// StatusChange is one replacement connection's tool and resource deltas
+// against the connection it replaced. Added, Removed, and Changed name tools;
+// any resource-list difference collapses into one flag.
+type StatusChange struct {
+	Added            []string
+	Removed          []string
+	Changed          []string
+	ResourcesChanged bool
 }
 
 // ManagerOptions configures a manager.
@@ -176,6 +201,12 @@ type ManagerOptions struct {
 	// working directory when the configuration names none. Nil leaves the
 	// process working directory.
 	WorkspaceRoot func(ctx context.Context, workspaceID string) (string, error)
+	// OnStatus receives every recorded state transition, with the tool and
+	// resource deltas a replacement connection presents against the one it
+	// replaced. A first connection reports no delta: its status event already
+	// carries the initial set. The callback runs outside the manager's locks,
+	// so it must not call back into the manager. Nil disables the reports.
+	OnStatus func(workspaceID, server string, report StatusReport, change StatusChange)
 }
 
 // NewManager returns a manager.
@@ -260,7 +291,7 @@ func (m *Manager) Configure(ctx context.Context, workspaceID string, globals []S
 
 	for _, previous := range switched {
 		m.disconnect(previous)
-		m.record(previous, StateDisabled, "", nil)
+		m.record(workspaceID, previous, StateDisabled, "", nil)
 	}
 	for _, previous := range stale {
 		m.disconnect(previous)
@@ -403,7 +434,7 @@ func (m *Manager) connectOne(ctx context.Context, workspaceID string, live *live
 	off := live.switchedOff()
 	m.mu.RUnlock()
 	if off {
-		m.record(live, StateDisabled, "", nil)
+		m.record(workspaceID, live, StateDisabled, "", nil)
 		return nil
 	}
 	target := TargetHash(cfg.Config)
@@ -422,12 +453,12 @@ func (m *Manager) connectOne(ctx context.Context, workspaceID string, live *live
 			m.mu.Lock()
 			live.target = target
 			m.mu.Unlock()
-			m.record(live, StateNeedsApproval,
+			m.record(workspaceID, live, StateNeedsApproval,
 				"This project server needs an explicit enable before it may run.", nil)
 			return nil
 		}
 	}
-	m.record(live, StateConnecting, "", nil)
+	m.record(workspaceID, live, StateConnecting, "", nil)
 	return m.connectLive(ctx, workspaceID, live)
 }
 
@@ -457,7 +488,7 @@ func (m *Manager) connectLive(ctx context.Context, workspaceID string, live *liv
 		// A connection failure is the server's own state, not the caller's
 		// failure: it is recorded and the workspace keeps working.
 		message := boundedError(err)
-		m.record(live, StateFailed, message, nil)
+		m.record(workspaceID, live, StateFailed, message, nil)
 		m.log.Warn("mcp: connect failed", "server", cfg.Name, "workspace", workspaceID, "error", message)
 		return nil
 	}
@@ -477,7 +508,7 @@ func (m *Manager) connectLive(ctx context.Context, workspaceID string, live *liv
 		}
 	}
 
-	m.record(live, StateReady, "", conn)
+	m.record(workspaceID, live, StateReady, "", conn)
 	m.mu.Lock()
 	live.pins = pins
 	live.target = ""
@@ -549,11 +580,11 @@ func (m *Manager) Disable(ctx context.Context, workspaceID, name string) error {
 		m.mu.Lock()
 		live.target = target
 		m.mu.Unlock()
-		m.record(live, StateNeedsApproval,
+		m.record(workspaceID, live, StateNeedsApproval,
 			"This project server needs an explicit enable before it may run.", nil)
 		return nil
 	}
-	m.record(live, StateDisabled, "", nil)
+	m.record(workspaceID, live, StateDisabled, "", nil)
 	return nil
 }
 
@@ -635,7 +666,7 @@ func (m *Manager) Remove(ctx context.Context, workspaceID, name string) error {
 	live.target = target
 	live.pins = nil
 	m.mu.Unlock()
-	m.record(live, StateNeedsApproval,
+	m.record(workspaceID, live, StateNeedsApproval,
 		"This project server needs an explicit enable before it may run.", nil)
 	return nil
 }
@@ -960,19 +991,83 @@ func (m *Manager) statusOf(live *liveServer) *ServerStatus {
 // state drops the connection reference, so a status never points at a closed
 // session. A connecting server keeps its previous connection until the new one
 // is ready, so a status read during a reconnect still lists the tool set.
-func (m *Manager) record(live *liveServer, state State, errText string, conn *Conn) {
+// A configured OnStatus callback reports the transition and the replacement
+// connection's tool and resource deltas after the locks release.
+func (m *Manager) record(workspaceID string, live *liveServer, newState State, errText string, conn *Conn) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	live.state = state
-	live.err = errText
-	if state == StateConnecting {
-		return
-	}
-	if state == StateReady && conn != nil {
+	report := StatusReport{State: newState, Err: errText}
+	var change StatusChange
+	notify := m.opts.OnStatus != nil && newState != StateConnecting
+	switch {
+	case newState == StateConnecting:
+		// The connecting server keeps its previous connection and tool set.
+	case newState == StateReady && conn != nil:
+		report.ProtocolVersion = conn.ProtocolVersion()
+		report.ToolCount = len(conn.Tools())
+		change = m.announceLocked(live, conn)
 		live.conn = conn
-		return
+	default:
+		live.conn = nil
 	}
-	live.conn = nil
+	live.state = newState
+	live.err = errText
+	m.mu.Unlock()
+	if notify {
+		m.opts.OnStatus(workspaceID, live.cfg.Config.Name, report, change)
+	}
+}
+
+// announceLocked diffs the new connection's tool and resource lists against
+// the lists the previous connection announced and records the new ones. The
+// caller holds the manager lock; conn's lists are fixed since its connect.
+func (m *Manager) announceLocked(live *liveServer, conn *Conn) StatusChange {
+	tools := make(map[string]string, len(conn.Tools()))
+	for _, tool := range conn.Tools() {
+		tools[tool.Name] = tool.DefinitionHash
+	}
+	resources := make([]string, 0, len(conn.Resources()))
+	for _, resource := range conn.Resources() {
+		resources = append(resources, resource.URI)
+	}
+	sort.Strings(resources)
+
+	var change StatusChange
+	if live.announced != nil {
+		for name, hash := range live.announced {
+			next, ok := tools[name]
+			switch {
+			case !ok:
+				change.Removed = append(change.Removed, name)
+			case next != hash:
+				change.Changed = append(change.Changed, name)
+			}
+		}
+		for name := range tools {
+			if _, ok := live.announced[name]; !ok {
+				change.Added = append(change.Added, name)
+			}
+		}
+		sort.Strings(change.Added)
+		sort.Strings(change.Removed)
+		sort.Strings(change.Changed)
+		change.ResourcesChanged = !equalStrings(resources, live.announcedResources)
+	}
+	live.announced = tools
+	live.announcedResources = resources
+	return change
+}
+
+// equalStrings reports whether two sorted string slices are identical.
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // fail records a dropped connection.
@@ -981,7 +1076,7 @@ func (m *Manager) fail(workspaceID string, live *liveServer, err error) {
 		return
 	}
 	m.disconnect(live)
-	m.record(live, StateFailed, boundedError(err), nil)
+	m.record(workspaceID, live, StateFailed, boundedError(err), nil)
 }
 
 // disconnect ends one connection without changing the recorded state.

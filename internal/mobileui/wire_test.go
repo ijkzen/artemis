@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,9 @@ const (
 	wireStreamMsg   = "msg_0192f3a2-7b1c-7d2e-8f3a-123456789abc"
 	wireFingerprint = "sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
 )
+
+// wireEventSeq numbers the transient envelopes so their IDs stay unique.
+var wireEventSeq atomic.Int64
 
 // memorySecrets is the tests' in-memory device-token store.
 type memorySecrets struct {
@@ -70,7 +74,7 @@ type routeAnswer struct {
 // wireServer is the raw-JSON fake: /meta, the workspace and session lists,
 // one focused session's sync read and pending lists, the global feed, one
 // session log per focused session, the session commands, and the jobs,
-// worktree, fork, move, and export routes the action menu drives.
+// fork and export routes the action menu drives.
 type wireServer struct {
 	mu          sync.Mutex
 	routes      map[string]routeAnswer
@@ -345,6 +349,14 @@ func wireEnvelope(eventType, session, data string) string {
 	return fmt.Sprintf(`{"id":"`+wireUserMsg+`","created":11,"type":%q,"data":%s,"sessionID":%q,`+
 		`"durable":{"aggregateID":%q,"seq":11,"version":1}}`,
 		eventType, data, session, session)
+}
+
+// wireTransientEnvelope builds one transient event envelope for the global
+// feed: the shape the real server's memory-only asks and replies ride, with
+// no durable block.
+func wireTransientEnvelope(eventType, session, data string) string {
+	return fmt.Sprintf(`{"id":"evt_wire_%d","created":11,"type":%q,"data":%s,"sessionID":%q}`,
+		wireEventSeq.Add(1), eventType, data, session)
 }
 
 // wireSessionSync is the fixture session's sync read: a finished prompt, a

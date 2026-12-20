@@ -213,7 +213,8 @@ func (m *Mobile) loadAttachmentBytes(ref attachmentRef) ([]byte, error) {
 }
 
 // textAttachment is one open text preview's state: the attachment it names
-// and the fetch that lands its bytes.
+// and the fetch that lands its bytes. A stored attachment (a server ID)
+// carries the delete's in-flight mark and its failure.
 type textAttachment struct {
 	ref attachmentRef
 
@@ -221,6 +222,9 @@ type textAttachment struct {
 	loaded  bool
 	failed  bool
 	preview clientui.TextPreview
+
+	deleting  bool
+	deleteErr string
 }
 
 // openTextDialog opens the text preview dialog on one attachment and
@@ -309,6 +313,21 @@ func (m *Mobile) textAttachmentDialog(c *ui.Context) {
 			}).Clicked() {
 				m.closeAttachmentViewer()
 			}
+			if att.ref.id != "" {
+				// The stored attachment's delete: a success closes the
+				// dialog, since the file it names no longer exists; a
+				// failure — a still-referenced attachment — shows here.
+				deleteLabel := msg(c, "attachment.delete", nil)
+				if att.deleting {
+					deleteLabel = msg(c, "attachment.deleting", nil)
+				}
+				if ui.Button(c, deleteLabel).Disabled(att.deleting).Clicked() {
+					m.deleteTextAttachment(att)
+				}
+				if att.deleteErr != "" {
+					ui.Text(c, att.deleteErr).FontSize(12).TextColor(t.Danger).SingleLine()
+				}
+			}
 			// The body: the text on the surface fill, wrapped, within
 			// the header's rest of the 72-percent panel.
 			body := ui.Column(c.Key("att-dialog-body")).Grow(1).FillWidth().
@@ -362,4 +381,40 @@ func displayMime(mime string) string {
 		mime = mime[:i]
 	}
 	return strings.TrimSpace(mime)
+}
+
+// deleteTextAttachment removes one stored attachment from the server: a
+// success closes the dialog, since the file it names no longer exists; a
+// failure shows in the dialog. The click runs inside the frame, so the
+// result lands through onMain.
+func (m *Mobile) deleteTextAttachment(att *textAttachment) {
+	server, _, ok := m.activeServer()
+	if !ok {
+		return
+	}
+	m.mu.Lock()
+	if att.deleting {
+		m.mu.Unlock()
+		return
+	}
+	att.deleting = true
+	att.deleteErr = ""
+	gen := m.attViewerGen
+	m.mu.Unlock()
+	go func() {
+		err := server.Connection().DeleteAttachment(context.Background(), att.ref.id)
+		m.onMain(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.attText != att || gen != m.attViewerGen {
+				return // the dialog closed before the answer landed
+			}
+			att.deleting = false
+			if err != nil {
+				att.deleteErr = err.Error()
+				return
+			}
+			m.closeAttachmentViewer()
+		})
+	}()
 }

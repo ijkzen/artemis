@@ -205,9 +205,11 @@ func (d *Desktop) skillsSettings(c *ui.Context) {
 			ui.Spacer(c)
 			ui.Row(c).AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
 				d.skillsRefreshButton(c)
-				if ui.PrimaryButton(c, msg(c, "settings.skills.new", nil)).Height(skillHeaderHeight).Clicked() {
+				newSkill := ui.PrimaryButton(c, msg(c, "settings.skills.new", nil)).Height(skillHeaderHeight)
+				if newSkill.Clicked() {
 					d.openSkillForm()
 				}
+				d.jumpScroll(newSkill, "skills.new")
 			})
 		})
 		clientui.SettingsListCard(c, func() {

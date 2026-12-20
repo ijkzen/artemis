@@ -107,11 +107,15 @@ func SettingsIntro(c *ui.Context, text string) ui.Element {
 // SettingsCard wraps one setting group: the reference's SettingsGroupCard, a
 // 12px-cornered bordered box on the card surface
 // (SettingsPageParts.tsx:172-177). The fill is the opaque input surface, per
-// ui-fidelity's rule for every element with a face of its own.
-func SettingsCard(c *ui.Context, build func()) ui.Element {
+// ui-fidelity's rule for every element with a face of its own. The optional
+// highlight flashes the card: the search jump's two-second marker.
+func SettingsCard(c *ui.Context, build func(), highlight ...bool) ui.Element {
 	t := c.Theme()
 	card := ui.Column(c).FillWidth().Radius(SettingsCardRadius).
 		BorderWidth(1).BorderColor(t.Border).Background(InputSurface(t))
+	if len(highlight) > 0 && highlight[0] {
+		card.Background(t.SurfacePressed)
+	}
 	card.Children(build)
 	return card
 }
@@ -119,12 +123,13 @@ func SettingsCard(c *ui.Context, build func()) ui.Element {
 // SettingsRowOptions adjusts one row. Description may be empty; Detail, when
 // set, draws under the row's grid (mt-3); ControlWidth overrides the default
 // 192-DIP column; TopDivider draws the hairline above all but a card's first
-// row.
+// row; Highlight flashes the row, the search jump's two-second marker.
 type SettingsRowOptions struct {
 	Description  string
 	Detail       func()
 	ControlWidth float32
 	TopDivider   bool
+	Highlight    bool
 	Control      func()
 }
 
@@ -144,6 +149,9 @@ func SettingsRow(c *ui.Context, label string, o SettingsRowOptions) ui.Element {
 			ui.Box(c).Height(Hairline).FillWidth().Background(t.Border)
 		}
 		inner := ui.Column(c).FillWidth().Padding(SettingsRowInsetY, SettingsRowInsetX)
+		if o.Highlight {
+			inner.Background(t.SurfacePressed)
+		}
 		inner.Children(func() {
 			grid := ui.Row(c).FillWidth().Gap(SettingsRowGap).AlignItems(ui.Center)
 			grid.Children(func() {

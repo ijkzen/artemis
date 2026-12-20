@@ -46,6 +46,18 @@ type ServerCore struct {
 	// resolution record is for asks handled elsewhere, so the event for an
 	// ask this client settled records nothing.
 	selfResolved map[string]struct{}
+
+	// cfgRevision is the newest config revision the feed reported. Settings
+	// pages compare their fetched data's revision against it to refetch
+	// when a change they did not make lands.
+	cfgRevision string
+	// mcpStamp advances on every MCP status, tool-change, and resource-change
+	// feed event. An open MCP page compares the stamp it fetched at.
+	mcpStamp int64
+	// restartedAt is the server.restarted event's time, zero until one
+	// arrives. The shells key a one-shot notice and their volatile-flag
+	// cleanup off its change.
+	restartedAt int64
 }
 
 // sessionState pairs a projection with the apply cursors its dedupe needs.
@@ -226,6 +238,32 @@ func (s *ServerCore) Focus() []protocol.ID {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]protocol.ID(nil), s.focus...)
+}
+
+// ConfigRevision is the newest config revision the feed reported, empty
+// until a config.updated event arrives. A settings page fetched against an
+// older revision refetches.
+func (s *ServerCore) ConfigRevision() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfgRevision
+}
+
+// MCPStamp advances on every MCP status, tool-change, and resource-change
+// feed event. An open MCP page compares the stamp it fetched at.
+func (s *ServerCore) MCPStamp() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mcpStamp
+}
+
+// RestartedAt is the server.restarted event's time, zero until one arrives.
+// The shells key a one-shot notice and their volatile-flag cleanup off its
+// change.
+func (s *ServerCore) RestartedAt() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.restartedAt
 }
 
 // isFocused reports whether the session is in the focus set. Callers hold

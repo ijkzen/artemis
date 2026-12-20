@@ -73,16 +73,19 @@ type wireServer struct {
 	gets         map[string]int
 	deletes      map[string]int
 	// requests records every request's "METHOD /path" in arrival order.
-	requests     []string
-	models       string
-	commands     map[string]string
-	skills       map[string]string
-	failCommands bool
-	failModels   bool
-	meta         string
-	pairClaim    string
-	pairClaims   int
-	routes       map[string]routeAnswer
+	requests []string
+	models   string
+	// modelsWorkspaces scripts the catalog a workspaceID query serves: the
+	// server merges the project's config over the global one.
+	modelsWorkspaces map[string]string
+	commands         map[string]string
+	skills           map[string]string
+	failCommands     bool
+	failModels       bool
+	meta             string
+	pairClaim        string
+	pairClaims       int
+	routes           map[string]routeAnswer
 	// holds parks a scripted route's answer until its gate is released, so a
 	// test controls when the shell sees the response.
 	holds map[string]chan *routeAnswer
@@ -250,6 +253,17 @@ func (f *wireServer) setModels(body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.models = body
+}
+
+// setModelsForWorkspace scripts the catalog a workspaceID query serves, the
+// merged listing the server produces for a project's own providers.
+func (f *wireServer) setModelsForWorkspace(workspace, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.modelsWorkspaces == nil {
+		f.modelsWorkspaces = map[string]string{}
+	}
+	f.modelsWorkspaces[workspace] = body
 }
 
 // setCommands scripts one workspace's command list the slash menu reads.
@@ -466,6 +480,12 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/v1/models":
 		f.mu.Lock()
 		body := f.models
+		ws := r.URL.Query().Get("workspaceID")
+		if ws != "" && f.modelsWorkspaces != nil {
+			if wsBody := f.modelsWorkspaces[ws]; wsBody != "" {
+				body = wsBody
+			}
+		}
 		f.mu.Unlock()
 		if failModels {
 			writeRawJSON(w, http.StatusInternalServerError, `{"error":{"type":"api","code":"internal","message":"no","status":500}}`)

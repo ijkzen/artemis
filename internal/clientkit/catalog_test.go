@@ -18,7 +18,7 @@ func TestConnectionModelsReadsTheCatalog(t *testing.T) {
 		`{"models":[{"id":"openai/gpt-test","providerID":"p_0192f3a0-7b1c-7d2e-8f3a-123456789abc","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]}]}`)
 	conn := newCmdConn(t, fake)
 
-	list, err := conn.Models(context.Background(), false)
+	list, err := conn.Models(context.Background(), "", false)
 	if err != nil {
 		t.Fatalf("Models: %v", err)
 	}
@@ -39,7 +39,7 @@ func TestConnectionModelsRequestsUnavailableEntries(t *testing.T) {
 	fake.answer("/models", http.StatusOK, `{"models":[]}`)
 	conn := newCmdConn(t, fake)
 
-	if _, err := conn.Models(context.Background(), true); err != nil {
+	if _, err := conn.Models(context.Background(), "", true); err != nil {
 		t.Fatalf("Models: %v", err)
 	}
 	fake.mu.Lock()
@@ -81,7 +81,7 @@ func TestConnectionModelsFailsClosed(t *testing.T) {
 	fake.answer("/models", http.StatusInternalServerError, errorBody(500, "api", "try_later", "no"))
 	conn := newCmdConn(t, fake)
 
-	if _, err := conn.Models(context.Background(), false); err == nil {
+	if _, err := conn.Models(context.Background(), "", false); err == nil {
 		t.Fatalf("Models with a failing server: want an error")
 	}
 }

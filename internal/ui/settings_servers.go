@@ -152,7 +152,7 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 		}
 	}
 	clientui.SettingsCard(c, func() {
-		ui.Row(c).FillWidth().Padding(clientui.SettingsRowInsetY, clientui.SettingsRowInsetX).
+		hostsRow := ui.Row(c).FillWidth().Padding(clientui.SettingsRowInsetY, clientui.SettingsRowInsetX).
 			Gap(clientui.Space8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, msg(c, "settings.servers.hosts", nil)).
 				FontSize(clientui.SettingsIntroSize).Bold().Grow(1)
@@ -173,6 +173,7 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 				}
 			})
 		})
+		d.jumpScroll(hostsRow, "servers.add")
 		if len(entries) == 0 && !showManaged {
 			clientui.SettingsRow(c, msg(c, "settings.servers.none", nil), clientui.SettingsRowOptions{
 				Description: msg(c, "settings.servers.addHint", nil),
@@ -234,7 +235,7 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 		d.mu.Unlock()
 
 		clientui.SettingsCard(c, func() {
-			ui.Row(c).FillWidth().Padding(clientui.SettingsRowInsetY, clientui.SettingsRowInsetX).
+			clientsRow := ui.Row(c).FillWidth().Padding(clientui.SettingsRowInsetY, clientui.SettingsRowInsetX).
 				Gap(clientui.Space8).AlignItems(ui.Center).Children(func() {
 				ui.Column(c).Grow(1).Gap(clientui.SettingsLabelToDescription).Children(func() {
 					ui.Text(c, msg(c, "settings.servers.clients", nil)).
@@ -268,6 +269,7 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 					}
 				})
 			})
+			d.jumpScroll(clientsRow, "servers.devices")
 			switch {
 			case devicesErr != "":
 				clientui.SettingsRow(c, devicesErr, clientui.SettingsRowOptions{})

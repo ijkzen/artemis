@@ -18,11 +18,11 @@ import (
 
 // The Settings page. It is the main window's second level, not a window of
 // its own: opening it replaces the shell with the page, and its back row
-// returns. Twelve categories, each with its documented actions:
-// General, Notifications, Servers, Workspaces, Providers & Models, Agents, Commands,
-// Skills, Permissions, Config, MCP, and About & Updates. Agents and Commands
-// edit the user's definition files; Skills is read-only. The data pages
-// fetch once per server or workspace and repaint when the workers land.
+// returns. Eleven categories in three groups: General, Servers, About &
+// Updates; Providers & Models, Agents, Commands, Skills, Permissions, MCP;
+// Workspaces and Config. Agents and Commands edit the user's definition
+// files; Skills is read-only. The data pages fetch once per server or
+// workspace and repaint when the workers land.
 
 // settingsGroups is the Settings page's nav, three titled groups the way the
 // reference's settingsPageConfig stacks basics, agentCapabilities and
@@ -344,11 +344,10 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 }
 
 // settingsSearchDialog renders the settings search overlay while it is open:
-// one 576-DIP dialog with a query field and the category entries the query
-// matches. The reference scrolls to the very setting and highlights it for
-// two seconds; this build jumps to the category, so the results are the
-// categories themselves. Picking one lands on its page and closes the
-// dialog.
+// one 576-DIP dialog with a query field and the settings the query matches,
+// the reference's own behavior. Picking one lands on its page with the
+// exact row highlighted for two seconds, and closes the dialog. An empty
+// query lists the categories.
 func (d *Desktop) settingsSearchDialog(c *ui.Context) {
 	if !d.settingsSearchOpen {
 		return
@@ -371,44 +370,32 @@ func (d *Desktop) settingsSearchDialog(c *ui.Context) {
 			ui.Scroll(c).MaxHeight(height * 55 / 100).Children(func() {
 				ui.Column(c).FillWidth().Gap(clientui.SettingsNavRowGap).Children(func() {
 					if len(results) == 0 {
-						ui.Text(c, msg(c, "settings.search.empty", nil)).
-							FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted).
-							Padding(32, 16)
+						if strings.TrimSpace(d.settingsSearchQuery) != "" {
+							ui.Text(c, msg(c, "settings.search.empty", nil)).
+								FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted).
+								Padding(32, 16)
+							return
+						}
+						for _, category := range settingsCategories {
+							category := category
+							row := clientui.SettingsNavItem(c, "settings-search-"+category,
+								msg(c, settingsCategoryKey(category), nil), false, settingsIcon(category))
+							if row.Clicked() {
+								d.startJump(category, "")
+							}
+						}
 						return
 					}
 					for _, hit := range results {
 						hit := hit
-						row := clientui.SettingsNavItem(c, "settings-search-"+hit,
-							msg(c, settingsCategoryKey(hit), nil), false, settingsIcon(hit))
-						if row.Clicked() {
-							i := settingsPage(hit)
-							d.settingsNav = i
-							d.refetchSettingsPage(i)
-							d.settingsSearchOpen = false
-							d.settingsSearchQuery = ""
-						}
+						settingsItemRow(c, hit, func() {
+							d.startJump(hit.category, hit.key)
+						})
 					}
 				})
 			})
 		})
 	})
-}
-
-// settingsSearchMatches filters the categories by the query against the
-// label the app shows and the category's own name, case-folded.
-func (d *Desktop) settingsSearchMatches(c *ui.Context) []string {
-	query := strings.ToLower(strings.TrimSpace(d.settingsSearchQuery))
-	if query == "" {
-		return settingsCategories
-	}
-	var hits []string
-	for _, category := range settingsCategories {
-		label := strings.ToLower(msg(c, settingsCategoryKey(category), nil))
-		if strings.Contains(label, query) || strings.Contains(category, query) {
-			hits = append(hits, category)
-		}
-	}
-	return hits
 }
 
 // refetchSettingsPage clears a page's fetched-once marks, so the next build
@@ -497,9 +484,10 @@ func (d *Desktop) generalSettings(c *ui.Context) {
 		d.settingsTheme = &appearance
 	}
 	clientui.SettingsCard(c, func() {
-		clientui.SettingsRow(c, msg(c, "settings.appearance", nil), clientui.SettingsRowOptions{
+		appearanceRow := clientui.SettingsRow(c, msg(c, "settings.appearance", nil), clientui.SettingsRowOptions{
 			Description:  msg(c, "settings.appearance.hint", nil),
 			ControlWidth: clientui.SettingsRowControlWide,
+			Highlight:    d.jumpActive("general.appearance"),
 			Control: func() {
 				themeItems := []clientui.SettingsSelectItem{
 					{Value: appearanceSystem, Label: msg(c, "settings.appearance.system", nil), Icon: icons.Monitor},
@@ -512,10 +500,12 @@ func (d *Desktop) generalSettings(c *ui.Context) {
 					})
 			},
 		})
-		clientui.SettingsRow(c, msg(c, "settings.language", nil), clientui.SettingsRowOptions{
+		d.jumpScroll(appearanceRow, "general.appearance")
+		languageRow := clientui.SettingsRow(c, msg(c, "settings.language", nil), clientui.SettingsRowOptions{
 			TopDivider:   true,
 			Description:  msg(c, "settings.language.restart", nil),
 			ControlWidth: clientui.SettingsRowControlWide,
+			Highlight:    d.jumpActive("general.language"),
 			Control: func() {
 				d.mu.Lock()
 				chosen := ""
@@ -539,6 +529,7 @@ func (d *Desktop) generalSettings(c *ui.Context) {
 					})
 			},
 		})
+		d.jumpScroll(languageRow, "general.language")
 	})
 	if *d.settingsTheme != appearance {
 		d.setAppearance(*d.settingsTheme)
@@ -550,8 +541,9 @@ func (d *Desktop) generalSettings(c *ui.Context) {
 	enabled := d.prefs.Notifications
 	d.mu.Unlock()
 	clientui.SettingsCard(c, func() {
-		clientui.SettingsRow(c, msg(c, "settings.notifications.enable", nil), clientui.SettingsRowOptions{
+		notificationsRow := clientui.SettingsRow(c, msg(c, "settings.notifications.enable", nil), clientui.SettingsRowOptions{
 			Description: msg(c, "settings.notifications.tray", nil),
+			Highlight:   d.jumpActive("general.notifications"),
 			Control: func() {
 				on := enabled
 				ui.Switch(c, &on)
@@ -560,6 +552,7 @@ func (d *Desktop) generalSettings(c *ui.Context) {
 				}
 			},
 		})
+		d.jumpScroll(notificationsRow, "general.notifications")
 	})
 }
 
@@ -593,6 +586,12 @@ func (d *Desktop) configSettings(c *ui.Context) {
 	if doc == nil {
 		ui.Text(c, "…").TextColor(c.Theme().TextMuted)
 		return
+	}
+	if revision := server.ConfigRevision(); revision != "" && revision != doc.revision && d.settingsFocus == "" {
+		// An external config change — another client's edit — refetches the
+		// open page; this client's own patches refetch through their action
+		// paths, and a focused field keeps its draft.
+		d.refreshConfig(server)
 	}
 	d.mu.Lock()
 	reset := d.configReset
@@ -638,8 +637,9 @@ func (d *Desktop) configSettings(c *ui.Context) {
 	}
 
 	clientui.SettingsCard(c, func() {
-		clientui.SettingsRow(c, msg(c, "settings.config.model", nil), clientui.SettingsRowOptions{
-			Detail: func() { settingsNote(c, "settings.config.allowlist", nil) },
+		modelRow := clientui.SettingsRow(c, msg(c, "settings.config.model", nil), clientui.SettingsRowOptions{
+			Description: msg(c, "settings.config.allowlist", nil),
+			Highlight:   d.jumpActive("config.model"),
 			Control: func() {
 				input := ui.TextInput(c.Key("cfg-model"), &d.configForm.model).
 					Label(msg(c, "settings.config.model", nil)).Placeholder(doc.model).FillWidth()
@@ -651,8 +651,10 @@ func (d *Desktop) configSettings(c *ui.Context) {
 				}
 			},
 		})
-		clientui.SettingsRow(c, msg(c, "settings.config.defaultAgent", nil), clientui.SettingsRowOptions{
+		d.jumpScroll(modelRow, "config.model")
+		agentRow := clientui.SettingsRow(c, msg(c, "settings.config.defaultAgent", nil), clientui.SettingsRowOptions{
 			TopDivider: true,
+			Highlight:  d.jumpActive("config.defaultAgent"),
 			Control: func() {
 				input := ui.TextInput(c.Key("cfg-agent"), &d.configForm.defaultAgent).
 					Label(msg(c, "settings.config.defaultAgent", nil)).Placeholder(doc.defaultAgent).FillWidth()
@@ -664,9 +666,11 @@ func (d *Desktop) configSettings(c *ui.Context) {
 				}
 			},
 		})
-		clientui.SettingsRow(c, msg(c, "settings.config.updateChannel", nil), clientui.SettingsRowOptions{
+		d.jumpScroll(agentRow, "config.defaultAgent")
+		channelRow := clientui.SettingsRow(c, msg(c, "settings.config.updateChannel", nil), clientui.SettingsRowOptions{
 			TopDivider:   true,
 			ControlWidth: clientui.SettingsRowControlWide,
+			Highlight:    d.jumpActive("config.channel"),
 			Control: func() {
 				channelItems := []clientui.SettingsSelectItem{
 					{Value: "stable", Label: msg(c, "settings.config.channelStable", nil)},
@@ -681,9 +685,11 @@ func (d *Desktop) configSettings(c *ui.Context) {
 					})
 			},
 		})
-		clientui.SettingsRow(c, msg(c, "settings.config.defaultTimeout", nil), clientui.SettingsRowOptions{
+		d.jumpScroll(channelRow, "config.channel")
+		defaultTimeoutRow := clientui.SettingsRow(c, msg(c, "settings.config.defaultTimeout", nil), clientui.SettingsRowOptions{
 			TopDivider:  true,
 			Description: msg(c, "settings.config.shellTimeouts", nil),
+			Highlight:   d.jumpActive("config.defaultTimeout"),
 			Control: func() {
 				input := ui.TextInput(c.Key("cfg-timeout-default"), &d.configForm.defaultTimeoutMs).
 					Label(msg(c, "settings.config.defaultTimeout", nil)).FillWidth()
@@ -693,8 +699,10 @@ func (d *Desktop) configSettings(c *ui.Context) {
 				}
 			},
 		})
-		clientui.SettingsRow(c, msg(c, "settings.config.maxTimeout", nil), clientui.SettingsRowOptions{
+		d.jumpScroll(defaultTimeoutRow, "config.defaultTimeout")
+		maxTimeoutRow := clientui.SettingsRow(c, msg(c, "settings.config.maxTimeout", nil), clientui.SettingsRowOptions{
 			TopDivider: true,
+			Highlight:  d.jumpActive("config.maxTimeout"),
 			Control: func() {
 				input := ui.TextInput(c.Key("cfg-timeout-max"), &d.configForm.maxTimeoutMs).
 					Label(msg(c, "settings.config.maxTimeout", nil)).FillWidth()
@@ -704,6 +712,7 @@ func (d *Desktop) configSettings(c *ui.Context) {
 				}
 			},
 		})
+		d.jumpScroll(maxTimeoutRow, "config.maxTimeout")
 	})
 }
 
@@ -901,8 +910,12 @@ func (d *Desktop) patchConfigTimeout(server *clientcore.ServerCore, doc *configV
 // build carries, and the release channel the global config follows.
 func (d *Desktop) aboutSettings(c *ui.Context) {
 	clientui.SettingsCard(c, func() {
-		clientui.SettingsRow(c, msg(c, "settings.about.versionLabel", nil),
-			clientui.SettingsRowOptions{Control: func() { settingsValueText(c, version.Version) }})
+		versionRow := clientui.SettingsRow(c, msg(c, "settings.about.versionLabel", nil),
+			clientui.SettingsRowOptions{
+				Highlight: d.jumpActive("about.version"),
+				Control:   func() { settingsValueText(c, version.Version) },
+			})
+		d.jumpScroll(versionRow, "about.version")
 		if server, _, ok := d.activeServer(); ok {
 			meta := server.Connection().Meta()
 			clientui.SettingsRow(c, msg(c, "settings.about.serverLabel", nil), clientui.SettingsRowOptions{
@@ -919,9 +932,10 @@ func (d *Desktop) aboutSettings(c *ui.Context) {
 	}
 	d.mu.Unlock()
 	clientui.SettingsCard(c, func() {
-		clientui.SettingsRow(c, msg(c, "settings.about.channel", nil), clientui.SettingsRowOptions{
+		channelRow := clientui.SettingsRow(c, msg(c, "settings.about.channel", nil), clientui.SettingsRowOptions{
 			Description:  msg(c, "settings.about.updates", nil),
 			ControlWidth: clientui.SettingsRowControlWide,
+			Highlight:    d.jumpActive("about.channel"),
 			Control: func() {
 				// The selection persists across frames, and a write waits out
 				// the one in flight, so a pick patches once.
@@ -938,6 +952,7 @@ func (d *Desktop) aboutSettings(c *ui.Context) {
 					})
 			},
 		})
+		d.jumpScroll(channelRow, "about.channel")
 	})
 	if *d.settingsChannel != chosen && *d.settingsChannel != "" && !busy {
 		if server, _, ok := d.activeServer(); ok {

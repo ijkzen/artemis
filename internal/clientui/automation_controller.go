@@ -442,7 +442,7 @@ func (a *AutomationsController) ensureModels() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		list, err := server.Connection().Models(ctx, true)
+		list, err := server.Connection().Models(ctx, "", true)
 		a.mu.Lock()
 		if a.server != server {
 			a.mu.Unlock()

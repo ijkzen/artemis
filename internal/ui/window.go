@@ -61,6 +61,8 @@ func (d *Desktop) view(c *ui.Context) {
 	// build so the first frame already shows the greeting and composer.
 	d.ensureDraft()
 	d.syncSessionView()
+	d.syncRestart()
+	d.syncModels()
 	d.syncSheet()
 	d.syncPane()
 	if server, _, ok := d.activeServer(); ok {
@@ -182,6 +184,50 @@ func (d *Desktop) view(c *ui.Context) {
 // syncSessionView mirrors the open session's projection into the
 // transcript. The core's revision advances with every projection mutation —
 // a fresh sync read, a durable event, a streaming delta, an optimistic
+// syncRestart records each attached server's restart mark, clears the
+// volatile flags a restart killed — an in-flight compaction request dies
+// with the process — and toasts the notice once for the server the user is
+// working on. A background server's restart updates its mark silently.
+func (d *Desktop) syncRestart() {
+	_, activeID, _ := d.activeServer()
+	type mark struct {
+		id string
+		at int64
+	}
+	var fresh []mark
+	for _, id := range d.core.Servers() {
+		server, err := d.core.Server(id)
+		if err != nil {
+			continue
+		}
+		if at := server.RestartedAt(); at != 0 {
+			fresh = append(fresh, mark{id, at})
+		}
+	}
+	if len(fresh) == 0 {
+		return
+	}
+	notice := ""
+	d.mu.Lock()
+	if d.restartSeen == nil {
+		d.restartSeen = map[string]int64{}
+	}
+	for _, item := range fresh {
+		if d.restartSeen[item.id] == item.at {
+			continue
+		}
+		d.restartSeen[item.id] = item.at
+		d.compacting = nil
+		if item.id == activeID {
+			notice = "shell.serverRestarted"
+		}
+	}
+	d.mu.Unlock()
+	if notice != "" && d.composer.notice == "" {
+		d.composer.notice = notice
+	}
+}
+
 // prompt echo — so the rows rebuild whenever any of those landed, and the
 // keyed list keeps its place. A session change starts a fresh transcript;
 // a revision bump on the open session replaces the live window and keeps
@@ -670,7 +716,7 @@ func (d *Desktop) sidebar(c *ui.Context, width float32) {
 								return
 							}
 							workspaces := server.Workspaces()
-							rows := d.sidebarSessions(server.Summaries())
+							rows := d.sidebarSessions(server.Summaries(), clientui.PendingBySession(server, d.core))
 							d.projectsSection(c, server, workspaces, rows)
 							d.tasksSection(c, rows)
 						})
@@ -764,8 +810,9 @@ func (d *Desktop) sidebarListHeader(c *ui.Context) {
 
 // sidebarSessions maps the server's session list to sidebar rows. A session
 // whose generated title has not arrived shows the first message's excerpt;
-// an active session with no server title falls back to its projection.
-func (d *Desktop) sidebarSessions(summaries []clientcore.Session) []groupSession {
+// an active session with no server title falls back to its projection. counts
+// carries the server's per-session pending asks, shared with the badge.
+func (d *Desktop) sidebarSessions(summaries []clientcore.Session, counts map[string]int) []groupSession {
 	rows := make([]groupSession, 0, len(summaries))
 	_, active, hasActive := d.activeSession()
 	for _, summary := range summaries {
@@ -801,6 +848,7 @@ func (d *Desktop) sidebarSessions(summaries []clientcore.Session) []groupSession
 			Parent:    parent,
 			Depth:     depth,
 			Updated:   summary.Updated,
+			Pending:   counts[id],
 		})
 	}
 	return rows
@@ -1024,6 +1072,9 @@ type groupSession struct {
 	Parent    string
 	Depth     int
 	Updated   int64
+	// Pending is the session's waiting approval/question count; only the
+	// session rows show it, never the project rows.
+	Pending int
 }
 
 // newerSession reports whether a sorts after b: the newer update wins, an
@@ -1391,7 +1442,7 @@ func (d *Desktop) sessionRow(c *ui.Context, session groupSession, depth int) {
 		row := clientui.SessionRow(c, clientui.SessionRowOptions{
 			Key: session.ID, Title: label, Status: session.Status,
 			RelativeTime: sidebarRelativeTime(c, session.Updated), Depth: depth,
-			Selected: selected, RunningRing: true,
+			Selected: selected, RunningRing: true, Pending: session.Pending,
 			OnOpen: func() { d.selectSession(session.ID) },
 			OnRename: func() {
 				d.sessionRename = session.ID
@@ -1719,7 +1770,9 @@ func (d *Desktop) sheetNoticeView(c *ui.Context) {
 }
 
 // pendingChip shows the pending asks while anything is pending: approvals
-// and questions, the same counts the sidebar badge and the tray mirror.
+// and questions, the same exact counts the focused session's sidebar badge
+// shows; the tray mirror sums the same source across servers. Unfocused
+// sidebar badges count one per waiting session, the summary level's number.
 func (d *Desktop) pendingChip(c *ui.Context) {
 	_, proj, ok := d.activeSession()
 	if !ok {

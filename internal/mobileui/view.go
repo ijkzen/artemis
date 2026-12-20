@@ -36,6 +36,7 @@ func (m *Mobile) view(c *ui.Context) {
 	prefs.Accent = ui.Color{}
 	c.SetTheme(clientui.ThemeFor(c.Theme().Dark).WithPreferences(prefs))
 	m.syncSessionView()
+	m.syncModels()
 	width, _ := c.Size()
 	if int(width) >= tabletMinWidth {
 		m.tabletView(c)
@@ -58,6 +59,7 @@ func (m *Mobile) phoneView(c *ui.Context) {
 	})
 	m.jobOutputDialogView(c)
 	m.attachmentViewerView(c)
+	m.mcpResourcesDialogView(c)
 	if m.topRoute().kind == routeAutomations {
 		clientui.AutomationsDialogs(c, m.automationController())
 	}
@@ -82,6 +84,7 @@ func (m *Mobile) tabletView(c *ui.Context) {
 	})
 	m.jobOutputDialogView(c)
 	m.attachmentViewerView(c)
+	m.mcpResourcesDialogView(c)
 	if m.topRoute().kind == routeAutomations {
 		clientui.AutomationsDialogs(c, m.automationController())
 	}
@@ -101,15 +104,13 @@ func (m *Mobile) tabPage(c *ui.Context) {
 }
 
 // sessionsRouter renders the Sessions stack's top page: the workspace list,
-// the session list, the session page, or the jobs page.
+// the session list or the session page.
 func (m *Mobile) sessionsRouter(c *ui.Context) {
 	switch m.topRoute().kind {
 	case routeSessions:
 		m.sessionsView(c)
 	case routeSessionPage:
 		m.sessionPageView(c)
-	case routeJobs:
-		m.jobsView(c)
 	case routeAutomations:
 		m.automationsView(c)
 	default:
@@ -131,7 +132,7 @@ func (m *Mobile) tabBar(c *ui.Context) {
 		if err != nil {
 			continue
 		}
-		total += pendingTotal(pendingBySession(server, m.core))
+		total += clientui.PendingTotal(clientui.PendingBySession(server, m.core))
 	}
 	ui.Row(c.Key("tab-bar")).Height(tabBarHeight).FillWidth().
 		Padding(0, 0, safeBottom, 0).
@@ -243,7 +244,7 @@ func (m *Mobile) sidebar(c *ui.Context) {
 // workspaceGroups lays the active server's workspace groups and their
 // session trees out, filtered by the shell's filter.
 func (m *Mobile) workspaceGroups(c *ui.Context, server *clientcore.ServerCore) {
-	counts := pendingBySession(server, m.core)
+	counts := clientui.PendingBySession(server, m.core)
 	members := make([]groupSession, 0, len(server.Summaries()))
 	for _, summary := range server.Summaries() {
 		parent := ""
@@ -290,7 +291,7 @@ func (m *Mobile) workspaceGroups(c *ui.Context, server *clientcore.ServerCore) {
 			id := string(workspace.ID)
 			pending := 0
 			for _, session := range group {
-				pending += sessionPending(counts, session.ID)
+				pending += clientui.PendingOf(counts, session.ID)
 			}
 			collapsed := m.wsCollapsed[id] && strings.TrimSpace(m.filter) == ""
 			clientui.ProjectRow(c, clientui.ProjectRowOptions{
@@ -376,11 +377,11 @@ func (m *Mobile) sessionTreeFlat(c *ui.Context, server *clientcore.ServerCore, m
 // sidebarRow is one sidebar session row: the title, a tap to open, and its
 // pending badge.
 func (m *Mobile) sidebarRow(c *ui.Context, server *clientcore.ServerCore, session groupSession, depth int) {
-	counts := pendingBySession(server, m.core)
+	counts := clientui.PendingBySession(server, m.core)
 	clientui.SessionRow(c, clientui.SessionRowOptions{
 		Key: session.ID, Title: session.Title, Status: session.Status,
 		RelativeTime: relativeTime(c, session.Updated), Depth: depth,
-		Selected: session.ID == m.activeSessionID, Pending: sessionPending(counts, session.ID),
+		Selected: session.ID == m.activeSessionID, Pending: clientui.PendingOf(counts, session.ID),
 		Density: clientui.DensityComfortable,
 		OnOpen:  func() { m.selectSession(session.workspace, session.ID) },
 	})

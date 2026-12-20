@@ -56,6 +56,9 @@ type DesktopConfig struct {
 	PickFiles func() ([]AttachedFile, error)
 	// ConfirmWorkspaceDelete replaces the destructive workspace confirmation.
 	ConfirmWorkspaceDelete func() bool
+	// PickArchive replaces the session-import archive picker (tests inject):
+	// it names one export zip's path, or reports the picker's cancellation.
+	PickArchive func() (string, bool)
 	// Commands, Agents, and Models feed the composer's pickers.
 	Commands func() []SlashCommand
 	Agents   func() []AgentOption
@@ -342,8 +345,11 @@ type Desktop struct {
 	// for, under the same discipline as commandsTried: the mark goes on
 	// before the fetch leaves, so a re-entry during the fetch does not
 	// start a second one, and a failed fetch takes the mark back off, so
-	// the next attach retries the server.
-	modelsTried map[string]bool
+	// the next attach retries the server. modelsWorkspace is the workspace
+	// the live list was fetched for — the composer's session's or draft's —
+	// so a workspace change refetches the project's own overlay.
+	modelsTried     map[string]bool
+	modelsWorkspace string
 
 	// settingsOpen carries the Settings page's presence in the main window,
 	// and settingsNav the page's selected category; addServer is its add
@@ -357,9 +363,16 @@ type Desktop struct {
 	// settings…SelectOpen fields the three shared selects' popups; all are
 	// owned by the UI thread. settingsFocus tracks the one text field that
 	// holds the focus, so a settings field can save on losing it.
-	settingsSearchOpen        bool
-	settingsSearchQuery       string
-	settingsSearchFocus       bool
+	settingsSearchOpen  bool
+	settingsSearchQuery string
+	settingsSearchFocus bool
+	// settingsJumpKey/At carry the search jump's highlight target: the row
+	// the jump landed on, flashed for the window; settingsJumpScrolled makes
+	// the scroll a once-per-jump gesture. At and Scrolled are under mu; the
+	// key rides with them.
+	settingsJumpKey           string
+	settingsJumpAt            time.Time
+	settingsJumpScrolled      bool
 	settingsThemeSelectOpen   bool
 	settingsLocaleSelectOpen  bool
 	settingsChannelSelectOpen bool
@@ -384,6 +397,18 @@ type Desktop struct {
 	mcpDeleteOpen      bool
 	mcpDeleteName      string
 	mcpDeleteBusy      bool
+	// The MCP resources dialog: the open server's listing, its fetch
+	// outcome, and the read's result. The listing and read run off the UI
+	// thread and land under mu; the open state rides it.
+	mcpResourcesOpen   string
+	mcpResourcesServer *clientcore.ServerCore
+	mcpResourcesWS     string
+	mcpResources       []mcpResourceRow
+	mcpResourcesErr    string
+	mcpResourcesTried  bool
+	mcpResourceRead    *mcpResourceContent
+	mcpResourceReadErr string
+	mcpResourceReading string
 	// automationsOpen shows the scheduled-task page in the main content
 	// area; automations owns its state and runs through the shared clientui
 	// controller.
@@ -522,9 +547,22 @@ type Desktop struct {
 	rules           []ruleRow
 	rulesTried      map[string]bool
 	rulesErr        string
-	mcpList         []mcpRow
-	mcpTried        map[string]bool
-	mcpErr          string
+	// The saved rule's inline edit: the open rule's ID and its resource
+	// draft, UI-thread state; ruleEditBusy marks the patch in flight.
+	ruleEditID    clientcore.ID
+	ruleEditDraft string
+	ruleEditBusy  bool
+	mcpList       []mcpRow
+	mcpTried      map[string]bool
+	mcpErr        string
+	// mcpFetchedStamp is the MCP stamp each workspace's page data was
+	// fetched at, so a feed-driven MCP change refetches the open page.
+	mcpFetchedStamp map[string]int64
+	// providersFetchedRevision is the config revision the providers page's
+	// data was fetched against; an external change refetches.
+	providersFetchedRevision map[string]string
+	// restartSeen is the restart mark each server's notice was shown for.
+	restartSeen map[string]int64
 
 	// The Agents page's resolved profiles, fetched once per workspace, and
 	// its form and dialogs, owned by the UI thread like the servers' forms.
@@ -590,6 +628,7 @@ type Desktop struct {
 	workspaceBusy          bool
 	workspaceErr           string
 	workspaceNote          string
+	workspaceImportBusy    bool
 	workspaceOverview      *clientcore.WorkspaceOverview
 	workspaceOverviewTried bool
 	workspaceBrowse        *clientcore.ServerDirectoryList
@@ -1784,13 +1823,15 @@ func (d *Desktop) agentModelOf(agent string) string {
 	return d.configAgents[agent]
 }
 
-// refreshModels fetches the active server's merged catalog for the model
-// picker, once per server: the tried mark goes on before the fetch leaves,
-// so a re-entry while the fetch is in flight does not start a second one.
-// A failed fetch takes the mark back off, so the next attach retries the
-// server — the catalog of a server that attached after the startup fetch
-// gave up, or whose first fetch failed, still reaches the picker without a
-// restart. An absent active server stays unmarked: nothing was attempted.
+// refreshModels fetches the active server's merged model catalog for the
+// composer's picker, for the workspace the composer drafts for: the open
+// session's, else the draft's, else the global listing. The tried mark goes
+// on before the fetch leaves, so a re-entry while the fetch is in flight
+// does not start a second one; a failed fetch takes the mark back off, so
+// the next attach retries the server — the catalog of a server that
+// attached after the startup fetch gave up, or whose first fetch failed,
+// still reaches the picker without a restart. An absent active server stays
+// unmarked: nothing was attempted.
 func (d *Desktop) refreshModels() {
 	if d.cfg.Models != nil {
 		return
@@ -1799,6 +1840,7 @@ func (d *Desktop) refreshModels() {
 	if !ok {
 		return
 	}
+	workspace := d.composerWorkspace()
 	d.mu.Lock()
 	tried := d.modelsTried[serverID]
 	if !tried {
@@ -1806,13 +1848,14 @@ func (d *Desktop) refreshModels() {
 			d.modelsTried = map[string]bool{}
 		}
 		d.modelsTried[serverID] = true
+		d.modelsWorkspace = workspace
 	}
 	d.mu.Unlock()
 	if tried {
 		return
 	}
 	go func() {
-		list, err := server.Connection().Models(context.Background(), true)
+		list, err := server.Connection().Models(context.Background(), clientcore.ParseID(workspace), true)
 		if err != nil {
 			// An unreachable catalog takes its try back: the next attach
 			// retries the server.
@@ -1862,6 +1905,23 @@ func (d *Desktop) refreshModelCatalog(server *clientcore.ServerCore) {
 	d.mu.Lock()
 	delete(d.modelsTried, server.ID())
 	d.mu.Unlock()
+	d.refreshModels()
+}
+
+// syncModels refetches the catalog when the composer's workspace changed: a
+// project's config may overlay the global one, so the picker asks for the
+// workspace its session drafts in. The fetched workspace's mark makes the
+// comparison; a fetch in flight holds its mark until it lands, and the next
+// frame refetches if it answered for an older workspace.
+func (d *Desktop) syncModels() {
+	workspace := d.composerWorkspace()
+	d.mu.Lock()
+	fetching := d.activeServerID != "" && d.modelsTried[d.activeServerID]
+	fetched := d.modelsWorkspace
+	d.mu.Unlock()
+	if fetching || workspace == fetched {
+		return
+	}
 	d.refreshModels()
 }
 
@@ -1930,7 +1990,7 @@ func (d *Desktop) attachFiles(deliver func([]AttachedFile)) {
 	}
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:    "Attach files",
+			Title:    msgNow("composer.attach", nil),
 			Multiple: true,
 		})
 		if err != nil {
@@ -2126,9 +2186,9 @@ func (d *Desktop) confirmQuit() bool {
 		return d.cfg.ConfirmQuit()
 	}
 	result, err := mygo.Dialog.Message(mygo.MessageOptions{
-		Title:   "Quit Artemis",
-		Message: "An execution is still running. Quit and leave it to the server?",
-		Buttons: []string{"Quit", "Cancel"},
+		Title:   msgNow("app.quit.title", nil),
+		Message: msgNow("app.quit.body", nil),
+		Buttons: []string{msgNow("app.menu.quit", nil), msgNow("common.cancel", nil)},
 	})
 	if err != nil {
 		return false

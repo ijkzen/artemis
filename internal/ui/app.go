@@ -147,7 +147,7 @@ func (d *Desktop) showWindow() {
 func (d *Desktop) applyMenu() {
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
-		{Label: "File", Submenu: []*mygo.MenuItem{
+		{Label: msgNow("app.menu.file", nil), Submenu: []*mygo.MenuItem{
 			{Label: msgNow("shell.newSession", nil), Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) {
 				d.createDefaultSession()
 			}},
@@ -155,25 +155,25 @@ func (d *Desktop) applyMenu() {
 				d.quickAddWorkspace()
 			}},
 			{Type: mygo.MenuItemSeparator},
-			{Label: "Settings…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: msgNow("app.menu.settings", nil), Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
 				d.openSettings()
 				d.onMain(func() {})
 			}},
 			{Type: mygo.MenuItemSeparator},
-			{Label: "Quit Artemis", Accelerator: "CmdOrCtrl+Q", Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: msgNow("app.menu.quit", nil), Accelerator: "CmdOrCtrl+Q", Click: func(*mygo.MenuItem, *mygo.Window) {
 				d.requestQuit()
 			}},
 		}},
-		{Label: "View", Submenu: []*mygo.MenuItem{
-			{Label: "Toggle Sidebar", Accelerator: "CmdOrCtrl+Shift+B", Click: func(*mygo.MenuItem, *mygo.Window) {
+		{Label: msgNow("app.menu.view", nil), Submenu: []*mygo.MenuItem{
+			{Label: msgNow("app.menu.toggleSidebar", nil), Accelerator: "CmdOrCtrl+Shift+B", Click: func(*mygo.MenuItem, *mygo.Window) {
 				d.toggleSidebar()
 				d.onMain(func() {})
 			}},
-			{Label: "Toggle Side Pane", Accelerator: "CmdOrCtrl+Alt+B", Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: msgNow("shell.togglePanel", nil), Accelerator: "CmdOrCtrl+Alt+B", Click: func(*mygo.MenuItem, *mygo.Window) {
 				d.togglePane()
 				d.onMain(func() {})
 			}},
-			{Label: "Toggle Terminal", Accelerator: "CmdOrCtrl+J", Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: msgNow("shell.toggleTerminal", nil), Accelerator: "CmdOrCtrl+J", Click: func(*mygo.MenuItem, *mygo.Window) {
 				d.toggleTerminalPanel()
 				d.onMain(func() {})
 			}},
@@ -187,8 +187,8 @@ func (d *Desktop) applyMenu() {
 // menus; notification bodies never carry content.
 func (d *Desktop) applyTray() {
 	menu := mygo.NewMenu([]*mygo.MenuItem{
-		{Label: "Open Artemis", Click: func(*mygo.MenuItem, *mygo.Window) { d.showWindow() }},
-		{Label: "Settings…", Click: func(*mygo.MenuItem, *mygo.Window) {
+		{Label: msgNow("notify.trayOpen", nil), Click: func(*mygo.MenuItem, *mygo.Window) { d.showWindow() }},
+		{Label: msgNow("app.menu.settings", nil), Click: func(*mygo.MenuItem, *mygo.Window) {
 			// The Settings page lives in the main window, so the tray's
 			// entry reveals it first.
 			d.showWindow()
@@ -196,13 +196,13 @@ func (d *Desktop) applyTray() {
 			d.onMain(func() {})
 		}},
 		{Type: mygo.MenuItemSeparator},
-		{Label: "Quit Artemis", Click: func(*mygo.MenuItem, *mygo.Window) { d.requestQuit() }},
+		{Label: msgNow("app.menu.quit", nil), Click: func(*mygo.MenuItem, *mygo.Window) { d.requestQuit() }},
 	})
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:             "artemis",
 		Icon:           trayIcon(),
 		IconIsTemplate: true,
-		ToolTip:        "Artemis",
+		ToolTip:        msgNow("app.tray.tooltip", nil),
 		Menu:           menu,
 	})
 	if err != nil {

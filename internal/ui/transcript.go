@@ -9,9 +9,6 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-// DebugJumpDriveCount counts the drive block's runs. Temporary.
-var DebugJumpDriveCount = 0
-
 // maxTranscriptRows bounds the transcript's loaded window. Past the bound
 // no earlier page is offered: the loaded history stays bounded even when a
 // session is paged through for a long time.

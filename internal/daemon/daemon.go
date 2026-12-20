@@ -496,6 +496,33 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			}
 			return workspace.Root, nil
 		},
+		// The manager's background transitions — a crash, a reconnect that
+		// presents a different tool set — are the status changes a client
+		// waits for, so they publish the same events the explicit action
+		// paths publish.
+		OnStatus: func(workspaceID, server string, report mcp.StatusReport, change mcp.StatusChange) {
+			publish(protocol.EventMCPStatus, "", workspaceID, &protocol.MCPStatusData{
+				Server:          server,
+				WorkspaceID:     workspaceID,
+				State:           string(report.State),
+				Error:           report.Err,
+				ToolCount:       int64(report.ToolCount),
+				ProtocolVersion: report.ProtocolVersion,
+			})
+			if len(change.Added)+len(change.Removed)+len(change.Changed) > 0 {
+				publish(protocol.EventMCPToolsChanged, "", workspaceID, &protocol.MCPToolsChangedData{
+					Server:  server,
+					Added:   change.Added,
+					Removed: change.Removed,
+					Changed: change.Changed,
+				})
+			}
+			if change.ResourcesChanged {
+				publish(protocol.EventMCPResourcesChanged, "", workspaceID, &protocol.MCPResourcesChangedData{
+					Server: server,
+				})
+			}
+		},
 	})
 	// One hook registry is shared by prompt admission, the permission gate,
 	// the tool runtime, and the agent runtime.

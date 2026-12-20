@@ -80,7 +80,7 @@ func (d *Desktop) openPairWindow() {
 		return // the app is not up yet; startApp opens the pending screen
 	}
 	d.pairWin = mygo.NewWindow(mygo.WindowOptions{
-		Title:   "Pair a server",
+		Title:   msgNow("pair.title", nil),
 		Width:   520,
 		Height:  400,
 		Content: ui.View(d.pairConfirmView),

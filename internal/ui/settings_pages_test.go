@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -1009,3 +1010,81 @@ func TestShellSettingsConfigAppliesTheAllowlist(t *testing.T) {
 }
 
 // The MCP page's tests live in settings_mcp_test.go.
+
+// The Workspaces page imports a session archive into one workspace: the
+// picker seam names the export zip, the upload carries the workspace field
+// beside the archive, and the note reports the created and skipped counts.
+func TestWorkspacesSettingsImportsASessionArchive(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setRoute("POST", "/api/v1/sessions/import", http.StatusCreated,
+		`{"rootSessionID":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789abc","sessionIDs":["ses_0192f3a1-7b1c-7d2e-8f3a-123456789abc"],"created":2,"skipped":1}`)
+	archive := t.TempDir() + "/export.zip"
+	if err := os.WriteFile(archive, []byte("PK\x03\x04 fixture archive"), 0o600); err != nil {
+		t.Fatalf("write the fixture archive: %v", err)
+	}
+	h.d.cfg.PickArchive = func() (string, bool) { return archive, true }
+	tt := settingsTester(t, h)
+	tt.Frame()
+	if err := tt.Click("Projects"); err != nil {
+		t.Fatalf("open Workspaces: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Import sessions")
+	}, "the workspace rows")
+	if err := tt.Click("Import sessions"); err != nil {
+		t.Fatalf("the import action is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Imported 2 sessions (1 already present).")
+	}, "the import note")
+	body := h.fake.lastPost("/import")
+	if !strings.Contains(body, `name="workspaceID"`) || !strings.Contains(body, wireWorkspace) {
+		t.Errorf("the upload lost the workspace field: %.200s", body)
+	}
+	if !strings.Contains(body, "PK\x03\x04 fixture archive") {
+		t.Errorf("the upload lost the archive bytes: %.200s", body)
+	}
+}
+
+// The Permissions page edits one saved rule's resource: the inline field
+// prefills the current one, the save patches it, and the listing refetches.
+func TestShellSettingsPermissionsEditsARule(t *testing.T) {
+	h := newDesktopHarness(t)
+	fake := h.fake
+	fake.setRoute("GET", "/api/v1/permissions/saved", 200, `{"items":[
+		{"id":"sr_0192f3a0-7b1c-7d2e-8f3a-123456789abc","workspaceID":"`+wireWorkspace+`",
+		 "action":"shell","resource":"git status","effect":"allow","created":5}]}`)
+	fake.setRoute("PATCH", "/api/v1/permissions/saved/sr_0192f3a0-7b1c-7d2e-8f3a-123456789abc", 200,
+		`{"id":"sr_0192f3a0-7b1c-7d2e-8f3a-123456789abc","workspaceID":"`+wireWorkspace+`",
+		 "action":"shell","resource":"git status --porcelain","effect":"allow","created":5}`)
+	tt := settingsTester(t, h)
+	tt.Frame()
+
+	if err := tt.Click("Permissions"); err != nil {
+		t.Fatalf("the Permissions category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "git status")
+	}, "the saved rules")
+	if err := tt.Click("Edit"); err != nil {
+		t.Fatalf("Edit is not clickable: %v", err)
+	}
+	tt.Frame()
+	field, ok := tt.AccessByRole(ui.RoleTextField, "")
+	if !ok {
+		t.Fatalf("the resource edit field is missing: %q", tt.Texts())
+	}
+	tt.ClickAt(field.Bounds.X+field.Bounds.W/2, field.Bounds.Y+field.Bounds.H/2)
+	tt.Key(0, ui.KeyEnd)
+	tt.Key(0, ui.KeyEnd)
+	tt.Type(" --porcelain")
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("Save is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		body := fake.lastPost("/sr_0192f3a0-7b1c-7d2e-8f3a-123456789abc")
+		return strings.Contains(body, `"resource":"git status --porcelain"`) &&
+			fake.getHits("/api/v1/permissions/saved") >= 2 &&
+			!textsContain(tt.Texts(), "Save")
+	}, "the rule patch, its refetch, and the closed edit")
+}

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"net/http"
+
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
@@ -166,4 +168,27 @@ func tinyPNGBytes(t *testing.T) []byte {
 		t.Fatalf("encode the thumbnail fixture: %v", err)
 	}
 	return buffer.Bytes()
+}
+
+// A stored attachment's preview carries the delete action: the server's
+// removal closes the dialog, and the DELETE reached the attachment's route.
+func TestMobileAttachmentDialogDeletesTheStoredAttachment(t *testing.T) {
+	h := newMobileHarness(t)
+	const id = "att_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
+	h.fake.setRoute("DELETE", "/api/v1/attachments/"+id, http.StatusNoContent, "")
+	tt := h.tt
+	tt.Frame()
+	h.m.openTextDialog(attachmentRef{name: "notes.md", mime: "text/markdown", id: id})
+	awaitMobile(t, tt, func(tt *ui.Tester) bool {
+		return tt.HasText("notes.md")
+	}, "the preview dialog")
+	if err := tt.Click("Delete the attachment"); err != nil {
+		t.Fatalf("the delete action is not clickable: %v", err)
+	}
+	awaitMobile(t, tt, func(tt *ui.Tester) bool {
+		return !tt.HasText("notes.md")
+	}, "the dialog to close")
+	if h.fake.deleteHits("/api/v1/attachments/"+id) != 1 {
+		t.Errorf("the delete endpoint never took the call")
+	}
 }

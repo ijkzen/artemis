@@ -1455,6 +1455,7 @@ func TestComposerToolbarShortcuts(t *testing.T) {
 		"capabilities":{"tools":true,"input":["text"],"output":["text"]},
 		"limits":{"context":4096,"input":4096,"output":1024},
 		"variants":[{"id":"low","settings":{"reasoningEffort":"low"}},{"id":"high","settings":{"reasoningEffort":"high"}}]}],"diagnostics":[]}`)
+	forgetFetchedModels(h.d)
 	h.d.wireComposerSources()
 	tt := h.tt
 	awaitPanel(t, h, func(tt *ui.Tester) bool {

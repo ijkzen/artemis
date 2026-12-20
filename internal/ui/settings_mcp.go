@@ -198,6 +198,7 @@ func (d *Desktop) mcpSettings(c *ui.Context) {
 	list := d.mcpList
 	err := d.mcpErr
 	tried := d.mcpTried[workspace]
+	fetched := d.mcpFetchedStamp[workspace]
 	d.mu.Unlock()
 	if err != "" {
 		settingsError(c, err)
@@ -230,6 +231,10 @@ func (d *Desktop) mcpSettings(c *ui.Context) {
 	})
 	if !tried {
 		d.refreshMCP(server, workspace)
+	} else if fetched != server.MCPStamp() {
+		// A feed-driven MCP change — a background reconnect, another
+		// client's edit — refetches the open page.
+		d.refreshMCP(server, workspace)
 	}
 }
 
@@ -254,7 +259,7 @@ func filterMCPRows(list []mcpRow, query string) []mcpRow {
 // and the create action — and the rows' card.
 func (d *Desktop) mcpGroup(c *ui.Context, server *clientcore.ServerCore, workspace string, rows []mcpRow) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Height(28).Children(func() {
+	installedHeader := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Height(28).Children(func() {
 		ui.Text(c, msg(c, "settings.mcp.installed", nil)).FontSize(clientui.SettingsIntroSize)
 		ui.Text(c, strconv.Itoa(len(rows))).FontSize(12).TextColor(t.TextMuted)
 		ui.Spacer(c)
@@ -278,10 +283,13 @@ func (d *Desktop) mcpGroup(c *ui.Context, server *clientcore.ServerCore, workspa
 			d.mu.Unlock()
 			d.mcpRefreshing = true
 		}
-		if ui.PrimaryButton(c, msg(c, "settings.mcp.new", nil)).Clicked() {
+		newMCPServer := ui.PrimaryButton(c, msg(c, "settings.mcp.new", nil))
+		if newMCPServer.Clicked() {
 			d.openMCPForm("")
 		}
+		d.jumpScroll(newMCPServer, "mcp.add")
 	})
+	d.jumpScroll(installedHeader, "mcp.installed")
 	clientui.SettingsListCard(c, func() {
 		for i, row := range orderMCPRows(rows) {
 			row := row
@@ -424,6 +432,11 @@ func (d *Desktop) mcpServerRow(c *ui.Context, server *clientcore.ServerCore, wor
 			if row.state == "needs_approval" {
 				if ui.Button(c, msg(c, "settings.mcp.enable", nil)).Clicked() {
 					d.toggleMCPServer(server, workspace, row, true)
+				}
+			}
+			if row.state == "ready" {
+				if ui.Button(c, msg(c, "settings.mcp.resources.title", nil)).Clicked() {
+					d.openMCPResources(server, workspace, row.name)
 				}
 			}
 			enabled := row.enabled()
@@ -1111,6 +1124,242 @@ func (d *Desktop) mcpDialogs(c *ui.Context) {
 		return
 	}
 	d.mcpDeleteDialog(c)
+	d.mcpResourcesDialog(c)
+}
+
+// mcpResourceRow is one listed resource, the wire entry copied field by
+// field: the shell reaches the wire through clientkit only.
+type mcpResourceRow struct {
+	uri         string
+	name        string
+	description string
+	mime        string
+}
+
+// mcpResourceContent is one read's first content item: the inline text, or
+// the stored attachment's ID when the content was too large or binary.
+type mcpResourceContent struct {
+	uri          string
+	mime         string
+	text         string
+	attachmentID string
+}
+
+// openMCPResources opens the resources dialog on one server and starts its
+// listing fetch. It runs on the UI thread.
+func (d *Desktop) openMCPResources(server *clientcore.ServerCore, workspace, name string) {
+	d.mu.Lock()
+	d.mcpResourcesOpen = name
+	d.mcpResourcesServer = server
+	d.mcpResourcesWS = workspace
+	d.mcpResources = nil
+	d.mcpResourcesErr = ""
+	d.mcpResourcesTried = false
+	d.mcpResourceRead = nil
+	d.mcpResourceReadErr = ""
+	d.mcpResourceReading = ""
+	d.mu.Unlock()
+	d.refreshMCPResources()
+}
+
+// refreshMCPResources fetches the open server's resource listing once per
+// open: the tried mark gates it, and a failed fetch takes the mark back off.
+func (d *Desktop) refreshMCPResources() {
+	d.mu.Lock()
+	server := d.mcpResourcesServer
+	workspace := d.mcpResourcesWS
+	name := d.mcpResourcesOpen
+	if d.mcpResourcesTried || server == nil || name == "" {
+		d.mu.Unlock()
+		return
+	}
+	d.mcpResourcesTried = true
+	d.mu.Unlock()
+	go func() {
+		list, err := server.Connection().ListMCPResources(context.Background(), workspace, name)
+		d.onMain(func() {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.mcpResourcesOpen != name {
+				return // the dialog closed before the answer landed
+			}
+			if err != nil {
+				d.mcpResourcesErr = err.Error()
+				d.mcpResourcesTried = false
+				return
+			}
+			rows := make([]mcpResourceRow, 0, len(list.Items))
+			for _, resource := range list.Items {
+				rows = append(rows, mcpResourceRow{
+					uri:         resource.URI,
+					name:        resource.Name,
+					description: resource.Description.Or(""),
+					mime:        resource.MimeType.Or(""),
+				})
+			}
+			d.mcpResources = rows
+			d.mcpResourcesErr = ""
+		})
+	}()
+}
+
+// readMCPResource reads one listed resource: the result's first content
+// item lands in the dialog, text inline or a stored attachment's ID.
+func (d *Desktop) readMCPResource(server *clientcore.ServerCore, workspace, name, uri string) {
+	d.mu.Lock()
+	d.mcpResourceReading = uri
+	d.mcpResourceReadErr = ""
+	d.mu.Unlock()
+	go func() {
+		contents, err := server.Connection().ReadMCPResource(context.Background(), workspace, name, uri)
+		d.onMain(func() {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.mcpResourcesOpen != name {
+				return // the dialog closed before the answer landed
+			}
+			d.mcpResourceReading = ""
+			if err != nil {
+				d.mcpResourceReadErr = err.Error()
+				return
+			}
+			if len(contents.Contents) == 0 {
+				d.mcpResourceRead = nil
+				d.mcpResourceReadErr = msgNow("settings.mcp.resources.empty", nil)
+				return
+			}
+			item := contents.Contents[0]
+			d.mcpResourceRead = &mcpResourceContent{
+				uri:          item.URI,
+				mime:         item.MimeType.Or(""),
+				text:         item.Text.Or(""),
+				attachmentID: string(item.AttachmentID.Or("")),
+			}
+		})
+	}()
+}
+
+// mcpResourcesDialog is one server's resources: the listing with a read
+// action per entry, and the read's text or attachment reference under it.
+func (d *Desktop) mcpResourcesDialog(c *ui.Context) {
+	d.mu.Lock()
+	name := d.mcpResourcesOpen
+	server := d.mcpResourcesServer
+	workspace := d.mcpResourcesWS
+	list := append([]mcpResourceRow(nil), d.mcpResources...)
+	listErr := d.mcpResourcesErr
+	tried := d.mcpResourcesTried
+	read := d.mcpResourceRead
+	readErr := d.mcpResourceReadErr
+	reading := d.mcpResourceReading
+	d.mu.Unlock()
+	if name == "" {
+		return
+	}
+	open := true
+	clientui.Modal(c, "mcp-resources", &open, func() {
+		if !open {
+			d.mu.Lock()
+			d.mcpResourcesOpen = ""
+			d.mu.Unlock()
+			return
+		}
+		t := c.Theme()
+		ui.Column(c).Width(clientui.SettingsSearchDialogWidth).Padding(clientui.Space8).
+			Gap(clientui.Space8).Children(func() {
+			ui.Text(c, msg(c, "settings.mcp.resources.named", map[string]any{"name": name})).
+				Bold().FontSize(clientui.SettingsIntroSize)
+			if !tried {
+				d.refreshMCPResources()
+			}
+			ui.Scroll(c).MaxHeight(320).Children(func() {
+				ui.Column(c).FillWidth().Gap(clientui.Space4).Children(func() {
+					switch {
+					case listErr != "":
+						ui.Text(c, listErr).FontSize(12).TextColor(t.Danger)
+					case len(list) == 0:
+						ui.Text(c, msg(c, "settings.mcp.resources.none", nil)).
+							FontSize(12).TextColor(t.TextMuted)
+					default:
+						for i, resource := range list {
+							resource := resource
+							d.mcpResourceRowView(c, server, workspace, name, resource, i > 0, reading)
+						}
+					}
+				})
+			})
+			d.mcpResourceReadView(c, read, readErr)
+		})
+	})
+}
+
+// mcpResourceRowView is one listed resource: the name and URI with its read
+// action, and the description under them.
+func (d *Desktop) mcpResourceRowView(c *ui.Context, server *clientcore.ServerCore, workspace, name string, resource mcpResourceRow, divider bool, reading string) {
+	t := c.Theme()
+	ui.Column(c.Key("mcp-resource-" + resource.uri)).FillWidth().Children(func() {
+		if divider {
+			ui.Box(c).Height(clientui.Hairline).FillWidth().Background(t.Border)
+		}
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(clientui.Space8).
+			Padding(clientui.Space4, 0).Children(func() {
+			lead := ui.Column(c).Grow(1).MinWidth(0).Gap(2)
+			lead.Children(func() {
+				title := resource.name
+				if title == "" {
+					title = resource.uri
+				}
+				ui.Text(c, title).FontSize(clientui.SettingsIntroSize).SingleLine()
+				ui.Text(c, resource.uri).FontSize(12).TextColor(t.TextMuted).SingleLine()
+				if resource.description != "" {
+					ui.Text(c, resource.description).FontSize(12).TextColor(t.TextMuted).SingleLine()
+				}
+			})
+			readLabel := msg(c, "settings.mcp.resources.read", nil)
+			if reading == resource.uri {
+				readLabel = msg(c, "settings.mcp.resources.reading", nil)
+			}
+			if ui.Button(c.Key("mcp-read-"+resource.uri), readLabel).
+				Disabled(reading != "").Clicked() {
+				d.readMCPResource(server, workspace, name, resource.uri)
+			}
+		})
+	})
+}
+
+// mcpResourceReadView is the read's outcome under the listing: the inline
+// text in a capped scroll, the stored attachment's note with its open
+// action, or the read's error.
+func (d *Desktop) mcpResourceReadView(c *ui.Context, read *mcpResourceContent, readErr string) {
+	if readErr != "" {
+		ui.Text(c, readErr).FontSize(12).TextColor(c.Theme().Danger)
+		return
+	}
+	if read == nil {
+		return
+	}
+	t := c.Theme()
+	if read.text != "" {
+		ui.Box(c).FillWidth().Radius(6).BorderWidth(1).BorderColor(t.Border).
+			Background(t.Surface).Children(func() {
+			ui.Scroll(c).MaxHeight(220).Children(func() {
+				ui.Text(c, read.text).FontSize(12).FillWidth()
+			})
+		})
+		return
+	}
+	if read.attachmentID != "" {
+		att := attachmentRef{name: read.uri, mime: read.mime, id: read.attachmentID}
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
+			ui.Text(c, msg(c, "settings.mcp.resources.attachment", map[string]any{"id": read.attachmentID})).
+				FontSize(12).TextColor(t.TextMuted).Grow(1).SingleLine()
+			if ui.Button(c, msg(c, "settings.mcp.resources.open", nil)).Clicked() {
+				d.openTextPane(att)
+			}
+		})
+		return
+	}
+	ui.Text(c, msg(c, "settings.mcp.resources.empty", nil)).FontSize(12).TextColor(t.TextMuted)
 }
 
 // mcpDeleteDialog confirms the delete: the declaration goes away and the
@@ -1162,6 +1411,10 @@ func (d *Desktop) refreshMCP(server *clientcore.ServerCore, workspace string) {
 		d.mcpTried = map[string]bool{}
 	}
 	d.mcpTried[workspace] = true
+	if d.mcpFetchedStamp == nil {
+		d.mcpFetchedStamp = map[string]int64{}
+	}
+	d.mcpFetchedStamp[workspace] = server.MCPStamp()
 	d.mu.Unlock()
 	go func() {
 		list, err := server.Connection().MCPServers(context.Background(), workspace)

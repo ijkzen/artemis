@@ -82,9 +82,9 @@ func writeMobileSnapshot(t *testing.T, dir, name string, tt *ui.Tester) {
 	}
 }
 
-// TestSnapshotSurfacesReview writes the session page, the details sheet, the
-// jobs page, and the workspace editor, the mobile surfaces the spacing
-// cleanup touches beyond the list and draft pages.
+// TestSnapshotSurfacesReview writes the session page, the details sheet, and
+// the workspace editor, the mobile surfaces the spacing cleanup touches
+// beyond the list and draft pages.
 func TestSnapshotSurfacesReview(t *testing.T) {
 	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
 	if dir == "" {
@@ -133,36 +133,6 @@ func TestSnapshotSurfacesReview(t *testing.T) {
 	session.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
 	session.tt.Frame()
 	writeMobileSnapshot(t, dir, "mobile-details-320-text-200.png", session.tt)
-
-	// The jobs page and the open job's bounded output.
-	const job = "job_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
-	jobs := newMobileHarness(t)
-	jobs.tt.SetSize(320, 844)
-	jobs.fake.setRoute("GET", "/api/v1/sessions/"+wireSession+"/jobs", 200,
-		`{"items":[{"id":"`+job+`","sessionID":"`+wireSession+`","workspaceID":"`+wireWorkspace+`",`+
-			`"toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc","command":"npm run dev",`+
-			`"workdir":"/repo","shell":"/bin/zsh","status":"running","started":5,"outputBytes":3,`+
-			`"truncated":false,"timedOut":false}]}`)
-	jobs.fake.setRoute("GET", "/api/v1/sessions/"+wireSession+"/jobs/"+job, 200,
-		`{"id":"`+job+`","sessionID":"`+wireSession+`","workspaceID":"`+wireWorkspace+`",`+
-			`"toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc","command":"npm run dev",`+
-			`"workdir":"/repo","shell":"/bin/zsh","status":"running","started":5,"outputBytes":3,`+
-			`"truncated":false,"timedOut":false,"output":"job output ready"}`)
-	jobs.tt.Frame()
-	if err := jobs.tt.Click("Session actions"); err != nil {
-		t.Fatalf("open the session menu: %v", err)
-	}
-	jobs.tt.Frame()
-	if err := jobs.tt.Click("Open the jobs page"); err != nil {
-		t.Fatalf("open the jobs page: %v", err)
-	}
-	waitMobileText(t, jobs.tt, "npm run dev")
-	writeMobileSnapshot(t, dir, "mobile-jobs-320-light.png", jobs.tt)
-	if err := jobs.tt.Click("Job output"); err != nil {
-		t.Fatalf("open the job output: %v", err)
-	}
-	waitMobileText(t, jobs.tt, "job output ready")
-	writeMobileSnapshot(t, dir, "mobile-job-output-320-light.png", jobs.tt)
 
 	// The mention tokens: a draft whose leading token carries its badge —
 	// glyph and colored label, no sigil — in both themes.

@@ -614,6 +614,30 @@ func (c *Connection) DeleteMCPServer(ctx context.Context, workspace string, serv
 	return c.sendJSON(ctx, http.MethodDelete, mcpServerPath(workspace, server), nil, nil)
 }
 
+// ListMCPResources reads a ready server's resources and templates: GET
+// …/mcp/{server}/resources. The server caps the listing at 200 entries.
+func (c *Connection) ListMCPResources(ctx context.Context, workspace, server string) (*protocol.MCPResourceList, error) {
+	var out protocol.MCPResourceList
+	path := mcpServerPath(workspace, server) + "/resources"
+	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReadMCPResource reads one resource the listing named: POST
+// …/mcp/{server}/resources/read. Text up to the cap comes inline; larger or
+// binary content arrives as a stored attachment ID.
+func (c *Connection) ReadMCPResource(ctx context.Context, workspace, server, uri string) (*protocol.MCPResourceContents, error) {
+	req := &protocol.MCPReadResourceRequest{URI: uri}
+	var out protocol.MCPResourceContents
+	path := mcpServerPath(workspace, server) + "/resources/read"
+	if err := c.sendJSON(ctx, http.MethodPost, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // MCPServerInput is one global MCP server declaration, in the client's own
 // shape.
 type MCPServerInput struct {
@@ -983,6 +1007,27 @@ func (c *Connection) SetRelayConfig(ctx context.Context, in RelayUpdateInput) (*
 	}
 	var out protocol.RelayConfigStatus
 	if err := c.sendJSON(ctx, http.MethodPatch, "/api/v1/relay", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteAttachment removes one unreferenced stored attachment: DELETE
+// /api/v1/attachments/{id}. A still-referenced attachment is a 409
+// attachment_referenced.
+func (c *Connection) DeleteAttachment(ctx context.Context, id string) error {
+	return c.sendJSON(ctx, http.MethodDelete, "/api/v1/attachments/"+url.PathEscape(id), nil, nil)
+}
+
+// UpdateSavedRule replaces a saved rule's resource: PATCH
+// /api/v1/permissions/saved/{id}. The workspace, action, and allow effect
+// are immutable.
+func (c *Connection) UpdateSavedRule(ctx context.Context, rule, workspace, resource string) (*protocol.SavedRule, error) {
+	req := &protocol.UpdateSavedRuleRequest{Resource: resource}
+	query := url.Values{"workspaceID": {workspace}}
+	path := "/api/v1/permissions/saved/" + url.PathEscape(rule) + "?" + query.Encode()
+	var out protocol.SavedRule
+	if err := c.sendJSON(ctx, http.MethodPatch, path, req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

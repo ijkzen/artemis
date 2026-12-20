@@ -432,3 +432,27 @@ func TestTranscriptImageChipFetchesAndShowsTheLightbox(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 }
+
+// A stored attachment's preview carries the delete action: the server's
+// removal closes the tab with the file it named, and the DELETE reached the
+// attachment's own route.
+func TestAttachmentPaneDeletesTheStoredAttachment(t *testing.T) {
+	h := newDesktopHarness(t)
+	const id = "att_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
+	h.fake.setRoute("DELETE", "/api/v1/attachments/"+id, http.StatusNoContent, "")
+	tt := h.tt
+	tt.Frame()
+	h.d.openTextPane(attachmentRef{name: "notes.md", mime: "text/markdown", id: id})
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return tt.HasText("notes.md")
+	}, "the preview tab")
+	if err := tt.Click("Delete the attachment"); err != nil {
+		t.Fatalf("the delete action is not clickable: %v", err)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return !tt.HasText("notes.md")
+	}, "the tab to close")
+	if h.fake.deleteHits("/"+id) != 1 {
+		t.Errorf("the delete endpoint never took the call (order %d)", h.fake.requestOrder("DELETE /api/v1/attachments/"+id))
+	}
+}

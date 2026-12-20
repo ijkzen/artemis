@@ -18,7 +18,6 @@ const (
 	routeWorkspaces  routeKind = iota // the workspace list with the server switcher
 	routeSessions                     // one workspace's session list
 	routeSessionPage                  // one session's page
-	routeJobs                         // one session's jobs page
 	routeAutomations                  // scheduled tasks list/create/edit
 )
 
@@ -207,10 +206,10 @@ func (m *Mobile) saveNavigation() {
 	state.Session = ""
 	if len(m.stack) > 0 {
 		top := m.stack[len(m.stack)-1]
-		if top.kind == routeSessions || top.kind == routeSessionPage || top.kind == routeJobs || top.kind == routeAutomations {
+		if top.kind == routeSessions || top.kind == routeSessionPage || top.kind == routeAutomations {
 			state.Workspace = top.workspace
 		}
-		if top.kind == routeSessionPage || top.kind == routeJobs {
+		if top.kind == routeSessionPage {
 			state.Session = top.session
 		}
 	}

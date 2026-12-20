@@ -154,9 +154,11 @@ func (d *Desktop) commandsSettings(c *ui.Context) {
 					FontSize(clientui.SettingsIntroSize)
 				ui.Text(c, msg(c, "settings.commands.emptyDescription", nil)).
 					FontSize(12).TextColor(t.TextMuted)
-				if ui.PrimaryButton(c, msg(c, "settings.commands.new", nil)).Clicked() {
+				emptyNewCommand := ui.PrimaryButton(c, msg(c, "settings.commands.new", nil))
+				if emptyNewCommand.Clicked() {
 					d.openCommandForm("")
 				}
+				d.jumpScroll(emptyNewCommand, "commands.new")
 			})
 		})
 	default:
@@ -176,9 +178,11 @@ func (d *Desktop) commandsSettings(c *ui.Context) {
 				delete(d.commandTried, workspace)
 				d.mu.Unlock()
 			}
-			if ui.PrimaryButton(c, msg(c, "settings.commands.new", nil)).Clicked() {
+			newCommand := ui.PrimaryButton(c, msg(c, "settings.commands.new", nil))
+			if newCommand.Clicked() {
 				d.openCommandForm("")
 			}
+			d.jumpScroll(newCommand, "commands.new")
 		})
 		clientui.SettingsListCard(c, func() {
 			for i, command := range filtered {

@@ -57,6 +57,30 @@ func openMCPSettings(t *testing.T, h *desktopHarness) *ui.Tester {
 	return tt
 }
 
+// A ready server's Resources dialog lists the server's resources, and a
+// read renders the text inline. The failed row carries no Resources action.
+func TestMCPSettingsResourcesDialog(t *testing.T) {
+	h := newDesktopHarness(t)
+	base := mcpPath()
+	h.fake.setRoute("GET", base+"/filesystem/resources", http.StatusOK, `{"items":[
+		{"uri":"file:///docs","name":"docs","description":"Project docs","mimeType":"text/markdown"}]}`)
+	h.fake.setRoute("POST", base+"/filesystem/resources/read", http.StatusOK,
+		`{"contents":[{"uri":"file:///docs","mimeType":"text/markdown","text":"# docs body"}]}`)
+	tt := openMCPSettings(t, h)
+	if err := tt.Click("Resources"); err != nil {
+		t.Fatalf("the ready row's Resources action is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Resources · filesystem") && textsContain(tt.Texts(), "file:///docs")
+	}, "the resources listing")
+	if err := tt.Click("Read"); err != nil {
+		t.Fatalf("the read action is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "# docs body")
+	}, "the read")
+}
+
 // The listing carries every server in the attention order the reference
 // sorts: the failed and pending rows first, the rest by name.
 func TestMCPSettingsListsTheWorkspaceServers(t *testing.T) {

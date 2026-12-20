@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -86,6 +87,7 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 	mode := d.workspaceMode
 	selected := d.workspaceSelected
 	busy := d.workspaceBusy
+	importBusy := d.workspaceImportBusy
 	errText := d.workspaceErr
 	note := d.workspaceNote
 	overview := d.workspaceOverview
@@ -132,12 +134,13 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 		}
 		d.workspacePathField(c, busy, mode)
 	case "overview":
-		ui.Row(c).Children(func() {
+		addRow := ui.Row(c).Children(func() {
 			if ui.Button(c, msg(c, "settings.workspaces.add", nil)).Clicked() {
 				d.startWorkspaceRegistration()
 			}
 			ui.Spacer(c)
 		})
+		d.jumpScroll(addRow, "workspaces.add")
 	default:
 		d.workspacePathField(c, busy, "register")
 	}
@@ -186,6 +189,10 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 							}
 							if ui.Button(c.Key("workspace-delete"), msg(c, "settings.workspaces.delete", nil)).Disabled(busy).Clicked() {
 								d.deleteWorkspace(workspace)
+							}
+							if ui.Button(c.Key("workspace-import"), msg(c, "settings.workspaces.import", nil)).
+								Disabled(importBusy).Clicked() {
+								d.importSessions(server, workspace)
 							}
 						})
 					})
@@ -382,6 +389,72 @@ func (d *Desktop) updateWorkspace(workspace clientcore.Workspace, req clientcore
 			d.workspaceOverviewTried = false
 			d.workspaceBrowse = nil
 			d.workspaceBrowseGen++
+			d.mu.Unlock()
+		})
+	}()
+}
+
+// importSessions imports a session archive into one workspace: the file
+// picker names the export zip, the server validates it before it commits
+// anything, and the note reports the created and skipped counts. The
+// imported sessions reach the sidebar through their session.created events.
+func (d *Desktop) importSessions(server *clientcore.ServerCore, workspace clientcore.Workspace) {
+	d.mu.Lock()
+	if d.workspaceImportBusy {
+		d.mu.Unlock()
+		return
+	}
+	d.workspaceImportBusy = true
+	d.workspaceErr = ""
+	d.workspaceNote = ""
+	d.mu.Unlock()
+	go func() {
+		path := ""
+		picked := false
+		if d.cfg.PickArchive != nil {
+			path, picked = d.cfg.PickArchive()
+		} else {
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title: msgNow("settings.workspaces.import", nil),
+			})
+			picked = err == nil && len(paths) > 0 && paths[0] != ""
+			if picked {
+				path = paths[0]
+			}
+		}
+		if !picked {
+			// The user cancelled the picker; the button comes back.
+			d.onMain(func() {
+				d.mu.Lock()
+				d.workspaceImportBusy = false
+				d.mu.Unlock()
+			})
+			return
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			d.onMain(func() {
+				d.mu.Lock()
+				d.workspaceImportBusy = false
+				d.workspaceErr = err.Error()
+				d.mu.Unlock()
+			})
+			return
+		}
+		defer func() { _ = file.Close() }()
+		result, err := server.Connection().ImportSession(context.Background(), clientcore.ParseID(string(workspace.ID)),
+			filepath.Base(path), file)
+		d.onMain(func() {
+			d.mu.Lock()
+			d.workspaceImportBusy = false
+			if err != nil {
+				d.workspaceErr = err.Error()
+				d.mu.Unlock()
+				return
+			}
+			d.workspaceNote = msgNow("settings.workspaces.imported", map[string]any{
+				"created": result.Created, "skipped": result.Skipped,
+			})
 			d.mu.Unlock()
 		})
 	}()

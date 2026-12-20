@@ -188,8 +188,8 @@ func (m *Mobile) sessionTree(c *ui.Context, server *clientcore.ServerCore, membe
 // pending badge, and the row's own menu (rename, delete).
 func (m *Mobile) sessionRow(c *ui.Context, server *clientcore.ServerCore, session groupSession, depth int) {
 	t := c.Theme()
-	counts := pendingBySession(server, m.core)
-	pending := sessionPending(counts, session.ID)
+	counts := clientui.PendingBySession(server, m.core)
+	pending := clientui.PendingOf(counts, session.ID)
 	label := session.Title
 	if label == "" {
 		label = msg(c, "shell.untitled", nil)
