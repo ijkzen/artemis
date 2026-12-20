@@ -209,13 +209,18 @@ func (s *Service) reserve(r *http.Request) (*reservation, refusal) {
 // clockSkewMS is the skew the relay allows past a grant's expiry.
 const clockSkewMS = 60_000
 
-// admit clears the pending slot and registers the stream for revocation.
+// admit registers the stream for revocation and only then clears the
+// pending slot: a cleared pending counter must imply the stream is
+// registered, so no observer ever counts a stream a revoke cannot close.
+// The pending slot clears here or in release, exactly once, under the lock.
 func (s *Service) admit(res *reservation, stream *smux.Stream) {
-	s.mu.Lock()
-	s.global.pending--
-	s.mu.Unlock()
-	res.pending = false
 	res.tunnel.register(stream, res.grantID)
+	s.mu.Lock()
+	if res.pending {
+		res.pending = false
+		s.global.pending--
+	}
+	s.mu.Unlock()
 }
 
 // release drops a reservation after a failed stream open or accept. A stream

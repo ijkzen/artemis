@@ -387,11 +387,13 @@ func TestGrantRevokeClosesStreams(t *testing.T) {
 	}
 	_ = stream
 	// The connect handler admits the stream after replying 101; wait until
-	// the relay tracks it so the revoke below has a stream to close.
+	// the relay tracks it so the revoke below has a stream to close. The
+	// stream counter counts the reservation, and the pending slot clears
+	// only once the stream is registered for revocation, so both must hold.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		_, _, streams, _ := service.liveGauges()
-		if streams == 1 {
+		_, _, streams, pending := service.liveGauges()
+		if streams == 1 && pending == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
