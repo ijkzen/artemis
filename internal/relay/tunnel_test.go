@@ -409,8 +409,10 @@ func TestGrantRevokeClosesStreams(t *testing.T) {
 	// WebSocket down, but the two racing each other is legitimate: the relay
 	// may deliver a close frame or the socket may already be gone, and the
 	// same effect reaches the client either way. Both outcomes prove the
-	// stream died; only a stream that stays open is a failure.
-	code, reason, err := ws.awaitClose(3 * time.Second)
+	// stream died; only a stream that stays open is a failure. The deadline
+	// is CI-grade: a race build on a loaded runner can trail the close past
+	// three seconds, and a slow close is not the failure this pins.
+	code, reason, err := ws.awaitClose(10 * time.Second)
 	if err != nil {
 		if isTransportGone(err) {
 			return

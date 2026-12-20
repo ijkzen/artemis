@@ -56,8 +56,17 @@ func TestAppearanceRadioRethemesAndPersists(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// Restore the system choice for the cleanup's other frames.
+	// Restore the system choice for the cleanup's other frames, and wait for
+	// its off-thread write: a write still running while the harness's TempDir
+	// is removed fails the cleanup with a not-empty directory.
 	d.setAppearance(appearanceSystem)
+	deadline = time.Now().Add(5 * time.Second)
+	for loadPrefs(d.prefsPath).Appearance != appearanceSystem {
+		if time.Now().After(deadline) {
+			t.Fatalf("the restored preference never landed as %q", appearanceSystem)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // Removing a server runs off the click's thread: the entry, its token, and

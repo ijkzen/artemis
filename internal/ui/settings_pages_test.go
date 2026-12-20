@@ -994,6 +994,10 @@ func TestShellSettingsConfigAppliesTheAllowlist(t *testing.T) {
 	}, "the config form")
 	clickField(t, tt, "Default model")
 	// The field carries the current model: clear it, then type the new one.
+	// The click leaves the caret wherever the pointer hit the value, and that
+	// spot moves with the platform's font metrics; End pins it to the tail so
+	// the backspaces below always take the whole field.
+	tt.Key(0, ui.KeyEnd)
 	for i := 0; i < len("openai/gpt-5"); i++ {
 		tt.Key(0, ui.KeyBackspace)
 	}
