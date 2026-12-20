@@ -60,7 +60,7 @@ func openMCPCard(t *testing.T, h *mobileHarness) *ui.Tester {
 	t.Helper()
 	tt := h.tt
 	tt.Frame()
-	if err := tt.Click("Settings tab"); err != nil {
+	if err := tt.Click("Settings"); err != nil {
 		t.Fatalf("switch to settings: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
@@ -217,6 +217,7 @@ func TestMobileMCPAddsAServer(t *testing.T) {
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return tt.HasText("Name") && tt.HasText("HTTP")
 	}, "the add sheet")
+	overlaySettle(tt)
 	clickMobileField(t, tt, "Name")
 	tt.Type("memory")
 	clickMobileField(t, tt, "Command")

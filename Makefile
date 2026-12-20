@@ -155,6 +155,13 @@ ui-shot:
 	rm -f "$$stamp"; \
 	exit $$status
 
+# mobile-apk builds the phone client's debug APK (plus the .aab) under
+# dist/android/android, signed with the debug key so any device installs it.
+# The root mygo.json is the app project; Main points at cmd/artemis-mobile.
+mobile-apk:
+	$(announce)
+	$(GO) tool mygo build -platform android -debug .
+
 # The embedded models.dev snapshot is a supply-chain trust anchor (SUP-5): its
 # SHA-256 digest is committed next to it and every build verifies it, so a
 # snapshot edited without regenerating the pin fails. Regenerate the pin with

@@ -61,6 +61,11 @@ func msg(c *ui.Context, key string, args map[string]any) string {
 type TranscriptOptions struct {
 	// Density adapts the rows to pointer or touch.
 	Density Density
+	// BodySize is the conversation text's size in DIP, the desktop's 14
+	// when zero (TYP-06: a touch layout passes 16). The prompt bubble and
+	// its collapse measure follow it; the markdown body carries its own
+	// size through Markdown.
+	BodySize float32
 	// Markdown renders assistant text; nil uses the defaults.
 	Markdown *markdown.Options
 	// Now is the frame's clock for relative times and running durations.
@@ -85,6 +90,15 @@ type TranscriptOptions struct {
 	// attachment chips still, as the reference leaves a chip no viewer
 	// covers.
 	OnOpenAttachment func(rowID string, att TranscriptAttachment)
+}
+
+// bodySize is the conversation text's size: the option, or the desktop's
+// 14 a caller left at zero.
+func (o TranscriptOptions) bodySize() float32 {
+	if o.BodySize > 0 {
+		return o.BodySize
+	}
+	return 14
 }
 
 // open returns one disclosure flag, falling back to a fresh closed flag
@@ -171,9 +185,9 @@ func transcriptPromptRow(c *ui.Context, row *TranscriptRow, o TranscriptOptions)
 				if width <= 0 {
 					width = UserBubbleMaxWidth - 2*UserBubbleInsetX - 2*Hairline
 				}
-				collapsible := transcriptPromptCollapses(c, row.Text, width, scale)
+				collapsible := transcriptPromptCollapses(c, row.Text, width, scale, o.bodySize())
 				text := func() ui.Element {
-					return promptBubbleText(c, row, scale)
+					return promptBubbleText(c, row, scale, o.bodySize())
 				}
 				if !collapsible {
 					text()
@@ -217,14 +231,14 @@ func transcriptPromptRow(c *ui.Context, row *TranscriptRow, o TranscriptOptions)
 // promptBubbleText builds the prompt's body: a prompt with mention tokens
 // renders as one RichText whose tokens carry the reference's badge look,
 // and a plain prompt keeps the single text it always was.
-func promptBubbleText(c *ui.Context, row *TranscriptRow, scale float32) ui.Element {
+func promptBubbleText(c *ui.Context, row *TranscriptRow, scale, bodySize float32) ui.Element {
 	t := c.Theme()
 	spans, glyphs := PromptBubbleSpans(t, row.Text, row.Command)
 	if len(glyphs) == 0 {
-		return ui.Text(c, row.Text).FontSize(14 * scale).LineHeight(1.5).
+		return ui.Text(c, row.Text).FontSize(bodySize * scale).LineHeight(1.5).
 			TextColor(t.Text).Selectable()
 	}
-	el := ui.RichText(c, spans...).FontSize(14 * scale).LineHeight(1.5).
+	el := ui.RichText(c, spans...).FontSize(bodySize * scale).LineHeight(1.5).
 		TextColor(t.Text).Selectable()
 	el.DrawObjects(func(p *ui.Painter, at int, r ui.Rect) {
 		glyph, ok := glyphs[at]
@@ -238,8 +252,8 @@ func promptBubbleText(c *ui.Context, row *TranscriptRow, scale float32) ui.Eleme
 
 // transcriptPromptCollapses measures the wrapped text at its actual width,
 // with the reference's one-pixel overflow tolerance.
-func transcriptPromptCollapses(c *ui.Context, text string, width, scale float32) bool {
-	_, height := c.MeasureText(width, ui.Span{Text: text, Size: 14 * scale})
+func transcriptPromptCollapses(c *ui.Context, text string, width, scale, bodySize float32) bool {
+	_, height := c.MeasureText(width, ui.Span{Text: text, Size: bodySize * scale})
 	return height > UserBubbleCollapse+1
 }
 

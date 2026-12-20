@@ -77,9 +77,9 @@ func TestTabletSidebarTasksGroupAndLooseDraft(t *testing.T) {
 }
 
 // TestPhoneTasksCardOpensLooseTasksAndCreatesOne protects the phone entry
-// point: the workspaces page carries a Tasks card that opens the loose list,
-// and the new-session action there opens a loose draft whose send creates the
-// session in the reserved workspace.
+// point: the workspaces page leads with a single-line Tasks row that opens
+// the loose list, and the new-session action there opens a loose draft whose
+// send creates the session in the reserved workspace.
 func TestPhoneTasksCardOpensLooseTasksAndCreatesOne(t *testing.T) {
 	const created = "ses_0192f3a2-7b1c-7d2e-8f3a-1234567890ac"
 	h := newMobileHarness(t)
@@ -93,8 +93,8 @@ func TestPhoneTasksCardOpensLooseTasksAndCreatesOne(t *testing.T) {
 	  "messages": [], "inbox": [], "questions": [], "todos": [], "compactions": []
 	}`, created, looseID))
 	h.openWorkspacesPage()
-	if !h.tt.HasText("Tasks not bound to a project") {
-		t.Fatalf("the workspaces page has no Tasks card: %q", h.tt.Texts())
+	if h.tt.HasText("Tasks not bound to a project") {
+		t.Fatalf("the Tasks row still shows its hint subtitle: %q", h.tt.Texts())
 	}
 	if err := h.tt.Click("Tasks"); err != nil {
 		t.Fatalf("open the loose tasks list: %v", err)

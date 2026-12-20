@@ -18,7 +18,6 @@ const (
 	routeWorkspaces  routeKind = iota // the workspace list with the server switcher
 	routeSessions                     // one workspace's session list
 	routeSessionPage                  // one session's page
-	routeAutomations                  // scheduled tasks list/create/edit
 )
 
 // route is one page of the Sessions router stack.
@@ -137,6 +136,9 @@ func (m *Mobile) selectSession(workspace, sessionID string) {
 		m.stashDraft(string(top.workspace))
 		m.popRoute()
 	}
+	m.mu.Lock()
+	m.tab = 0
+	m.mu.Unlock()
 	m.pushRoute(route{kind: routeSessionPage, workspace: clientcore.ParseID(workspace),
 		session: clientcore.ParseID(sessionID)})
 	server, _, ok := m.activeServer()
@@ -196,8 +198,10 @@ func (m *Mobile) saveNavigation() {
 	m.mu.Lock()
 	state := m.saveState.State()
 	switch m.tab {
-	case 1:
+	case 2:
 		state.Tab = "settings"
+	case 1:
+		state.Tab = "automations"
 	default:
 		state.Tab = "sessions"
 	}
@@ -206,7 +210,7 @@ func (m *Mobile) saveNavigation() {
 	state.Session = ""
 	if len(m.stack) > 0 {
 		top := m.stack[len(m.stack)-1]
-		if top.kind == routeSessions || top.kind == routeSessionPage || top.kind == routeAutomations {
+		if top.kind == routeSessions || top.kind == routeSessionPage {
 			state.Workspace = top.workspace
 		}
 		if top.kind == routeSessionPage {
@@ -231,6 +235,8 @@ func (m *Mobile) restoreNavigation() {
 	m.mu.Lock()
 	switch state.Tab {
 	case "settings":
+		m.tab = 2
+	case "automations":
 		m.tab = 1
 	}
 	if state.Server != "" {

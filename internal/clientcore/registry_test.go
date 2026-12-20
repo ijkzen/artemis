@@ -295,3 +295,29 @@ func TestTokenSourceFor(t *testing.T) {
 		t.Fatal("a missing secret yielded a token; it must fail so the app can re-pair")
 	}
 }
+
+// TestRegistryCreatesItsDirectoryOnFirstRun: a fresh phone install has no
+// config layout at all, and nothing else creates it there — the pairing
+// must not depend on another write having made the directory first (the
+// desktop gets its directory from its preferences write; the mobile app
+// has none).
+func TestRegistryCreatesItsDirectoryOnFirstRun(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "artemis", "mobile", "registry.json")
+	registry, err := clientcore.OpenRegistry(path)
+	if err != nil {
+		t.Fatalf("OpenRegistry: %v", err)
+	}
+	first := entry(serverID, "https://192.0.2.10:7443")
+	if err := registry.Put(first); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	reloaded, err := clientcore.OpenRegistry(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if got, ok := reloaded.Get(serverID); !ok || got != first {
+		t.Errorf("Get after reopen = (%+v, %v), want the stored entry", got, ok)
+	}
+}

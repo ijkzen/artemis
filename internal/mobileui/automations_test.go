@@ -26,9 +26,9 @@ func mobileAutomationJSON(id, title string) string {
 		id, wireWorkspace, title, time.Now().Add(time.Hour).UnixMilli())
 }
 
-// The mobile sessions page offers Scheduled tasks under New session; the
-// row opens the shared list page, whose add action opens the create page and
-// whose back returns to the session list.
+// The scheduled tasks live on their own bottom tab; the tab opens the
+// shared list page, whose add action opens the create page and whose tab
+// round trip returns to the session list.
 func TestMobileAutomationsEntryListAndCreate(t *testing.T) {
 	h := newMobileHarness(t)
 	h.fake.setRoute("GET", "/api/v1/automations", http.StatusOK,
@@ -39,22 +39,8 @@ func TestMobileAutomationsEntryListAndCreate(t *testing.T) {
 		t.Fatalf("open the session list: %v", err)
 	}
 	h.tt.Frame()
-	if !h.tt.HasText("Scheduled tasks") {
-		t.Fatalf("the sessions page lacks the Scheduled tasks entry: %q", h.tt.Texts())
-	}
-	scheduled, ok := h.tt.Access("Scheduled tasks")
-	if !ok {
-		t.Fatalf("Scheduled tasks entry missing: %q", h.tt.Texts())
-	}
-	newButton, ok := h.tt.Access("New session")
-	if !ok {
-		t.Fatalf("New session button missing: %q", h.tt.Texts())
-	}
-	if scheduled.Bounds.Y <= newButton.Bounds.Y {
-		t.Errorf("Scheduled tasks row %+v is not below New session %+v", scheduled.Bounds, newButton.Bounds)
-	}
-	if scheduled.Bounds.H < 44 {
-		t.Errorf("Scheduled tasks row height = %.1f, want the 44 touch floor", scheduled.Bounds.H)
+	if _, ok := h.tt.AccessByRole(ui.RoleTab, "Scheduled tasks"); !ok {
+		t.Fatalf("the Scheduled tasks tab is missing: %q", h.tt.Texts())
 	}
 	if err := h.tt.Click("Scheduled tasks"); err != nil {
 		t.Fatalf("open scheduled tasks: %v", err)
@@ -101,29 +87,29 @@ func TestMobileAutomationsEntryListAndCreate(t *testing.T) {
 	if !h.tt.HasText("Daily digest") {
 		t.Fatalf("back did not return to the list: %q", h.tt.Texts())
 	}
-	if err := h.tt.Click("Back"); err != nil {
+	// The tab round trip returns to the sessions list; the automations
+	// page keeps no back of its own on the tab.
+	if err := h.tt.Click("Sessions"); err != nil {
 		t.Fatalf("back to sessions: %v", err)
 	}
 	h.tt.Frame()
-	if h.m.topRoute().kind != routeSessions {
-		t.Errorf("top route = %v, want the sessions list", h.m.topRoute().kind)
+	if h.m.tab != 0 {
+		t.Errorf("tab = %d, want the sessions tab", h.m.tab)
 	}
 	if !h.tt.HasText("New session") {
 		t.Fatalf("the sessions page did not return: %q", h.tt.Texts())
 	}
 }
 
-// Editing a task on the phone asks before discarding a changed draft.
+// Editing a task on the phone asks before discarding a changed draft: the
+// edit page's own back — labeled by the list's title, above the bottom bar's
+// same-named tab — triggers the controller's prompt.
 func TestMobileAutomationsDiscardPrompt(t *testing.T) {
 	h := newMobileHarness(t)
 	h.fake.setRoute("GET", "/api/v1/automations", http.StatusOK,
 		`{"items":[`+mobileAutomationJSON(mobileAutomation, "Daily digest")+`]}`)
 	h.fake.setRoute("GET", "/api/v1/models", http.StatusOK, mobileModelList)
 	h.openWorkspacesPage()
-	if err := h.tt.Click("Workspace repo"); err != nil {
-		t.Fatalf("open sessions: %v", err)
-	}
-	h.tt.Frame()
 	if err := h.tt.Click("Scheduled tasks"); err != nil {
 		t.Fatalf("open automations: %v", err)
 	}
@@ -135,9 +121,7 @@ func TestMobileAutomationsDiscardPrompt(t *testing.T) {
 	clickMobileField(t, h.tt, "Task title")
 	h.tt.Type(" updated")
 	h.tt.Frame()
-	if err := h.tt.Click("Scheduled tasks"); err != nil {
-		t.Fatalf("back: %v", err)
-	}
+	clickAutomationBack(t, h.tt)
 	awaitMobile(t, h.tt, func(tt *ui.Tester) bool { return tt.HasText("Discard scheduled task draft?") }, "the discard dialog")
 	if err := h.tt.Click("Cancel"); err != nil {
 		t.Fatalf("cancel discard: %v", err)
@@ -146,9 +130,7 @@ func TestMobileAutomationsDiscardPrompt(t *testing.T) {
 	if !h.tt.HasText("Edit scheduled task") {
 		t.Fatalf("cancel closed the editor: %q", h.tt.Texts())
 	}
-	if err := h.tt.Click("Scheduled tasks"); err != nil {
-		t.Fatalf("back again: %v", err)
-	}
+	clickAutomationBack(t, h.tt)
 	awaitMobile(t, h.tt, func(tt *ui.Tester) bool { return tt.HasText("Discard scheduled task draft?") }, "the discard dialog again")
 	if err := h.tt.Click("Discard"); err != nil {
 		t.Fatalf("discard: %v", err)
@@ -156,6 +138,125 @@ func TestMobileAutomationsDiscardPrompt(t *testing.T) {
 	h.tt.Frame()
 	if !h.tt.HasText("Add scheduled task") {
 		t.Fatalf("discard did not return to the list: %q", h.tt.Texts())
+	}
+}
+
+func clickAutomationBack(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleButton && info.Name == "Scheduled tasks" && info.Bounds.Y < 100 {
+			tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+			return
+		}
+	}
+	t.Fatalf("the edit page lost its back: %q", tt.Texts())
+}
+
+// The Scheduled tasks bottom tab hosts the controller's modal dialogs (a
+// card's Delete asks first), keeps the run history's row menu inside the
+// phone's right margin, and jumps from a run to its session on the Sessions
+// tab.
+func TestMobileAutomationsTabDialogsAndRunSessionJump(t *testing.T) {
+	h := newMobileHarness(t)
+	h.fake.setRoute("GET", "/api/v1/automations", http.StatusOK,
+		`{"items":[`+mobileAutomationJSON(mobileAutomation, "Daily digest")+`]}`)
+	h.fake.setRoute("GET", "/api/v1/models", http.StatusOK, mobileModelList)
+	h.fake.setRoute("GET", "/api/v1/automations/"+mobileAutomation+"/runs", http.StatusOK,
+		`{"items":[{"runID":"run_0192f3a2-7b1c-7d2e-8f3a-123456789abc","automationID":"`+mobileAutomation+`",
+			"workspaceID":"`+wireWorkspace+`","sessionID":"`+wireSession+`","trigger":"schedule",
+			"dispatchStatus":"dispatched","outcome":"succeeded","attempts":1,"created":1000,"updated":3400}]}`)
+	h.openWorkspacesPage()
+	if err := h.tt.Click("Scheduled tasks"); err != nil {
+		t.Fatalf("open automations: %v", err)
+	}
+	awaitMobile(t, h.tt, func(tt *ui.Tester) bool { return tt.HasText("Daily digest") }, "the card")
+
+	if err := h.tt.Click("More actions"); err != nil {
+		t.Fatalf("open card menu: %v", err)
+	}
+	h.tt.Frame()
+	if err := h.tt.Click("Delete"); err != nil {
+		t.Fatalf("choose Delete: %v", err)
+	}
+	overlaySettle(h.tt)
+	if !h.tt.HasText("Delete scheduled task") {
+		t.Fatalf("delete dialog missing over the tab: %q", h.tt.Texts())
+	}
+	if err := h.tt.Click("Cancel"); err != nil {
+		t.Fatalf("cancel delete: %v", err)
+	}
+	overlaySettle(h.tt)
+
+	if err := h.tt.Click("Daily digest"); err != nil {
+		t.Fatalf("open edit: %v", err)
+	}
+	h.tt.SetSize(320, 844)
+	h.tt.Frame()
+	historyTab, ok := h.tt.AccessByRole(ui.RoleButton, "History")
+	if !ok {
+		t.Fatalf("History tab missing: %q", h.tt.Texts())
+	}
+	saveButton, ok := h.tt.AccessByRole(ui.RoleButton, "Save")
+	if !ok {
+		t.Fatalf("Save button missing: %q", h.tt.Texts())
+	}
+	overlaps := historyTab.Bounds.X < saveButton.Bounds.X+saveButton.Bounds.W &&
+		saveButton.Bounds.X < historyTab.Bounds.X+historyTab.Bounds.W &&
+		historyTab.Bounds.Y < saveButton.Bounds.Y+saveButton.Bounds.H &&
+		saveButton.Bounds.Y < historyTab.Bounds.Y+historyTab.Bounds.H
+	if overlaps {
+		t.Errorf("320: History tab %+v overlaps Save %+v", historyTab.Bounds, saveButton.Bounds)
+	}
+	runNow, ok := h.tt.AccessByRole(ui.RoleButton, "Run now")
+	if !ok {
+		t.Fatalf("Run now anchor missing: %q", h.tt.Texts())
+	}
+	if runNow.Bounds.X+runNow.Bounds.W > 320-16 {
+		t.Errorf("320: Run now %+v crosses the 16-DIP right margin", runNow.Bounds)
+	}
+	h.tt.SetSize(390, 844)
+	h.tt.Frame()
+	if err := h.tt.Click("History"); err != nil {
+		t.Fatalf("open history: %v", err)
+	}
+	awaitMobile(t, h.tt, func(tt *ui.Tester) bool { return tt.HasText("Succeeded") }, "the run row")
+	runNow, ok = h.tt.AccessByRole(ui.RoleButton, "Run now")
+	if !ok {
+		t.Fatalf("Run now anchor missing: %q", h.tt.Texts())
+	}
+	clickedRunMenu := false
+	var menus []ui.Rect
+	for _, info := range h.tt.AccessAll() {
+		if info.Role == ui.RoleMenuButton && info.Name == "More actions" {
+			menus = append(menus, info.Bounds)
+			if info.Bounds.Y > runNow.Bounds.Y {
+				if info.Bounds.X+info.Bounds.W > 390-16 {
+					t.Errorf("run menu %+v crosses the 16-DIP right margin", info.Bounds)
+				}
+				h.tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+				clickedRunMenu = true
+			}
+		}
+	}
+	if !clickedRunMenu {
+		t.Fatalf("run menu missing below %+v (menus: %+v): %q", runNow.Bounds, menus, h.tt.Texts())
+	}
+	h.tt.Frame()
+	if err := h.tt.Click("Go to session"); err != nil {
+		t.Fatalf("choose Go to session: %v", err)
+	}
+	awaitMobile(t, h.tt, func(tt *ui.Tester) bool {
+		_, ok := tt.AccessByRole(ui.RoleHeading, "Wire test")
+		return ok
+	}, "the session page")
+	if got := h.m.activeTab(); got != 0 {
+		t.Errorf("active tab = %d, want the Sessions tab (0)", got)
+	}
+	if got := h.m.activeSessionID; got != wireSession {
+		t.Errorf("active session = %q, want %q", got, wireSession)
+	}
+	if state := h.m.saveState.State(); state.Tab != "sessions" {
+		t.Errorf("saved tab = %q, want sessions", state.Tab)
 	}
 }
 

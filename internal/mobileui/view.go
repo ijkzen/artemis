@@ -23,10 +23,10 @@ const (
 	pageHeaderHeight = 48
 )
 
-// view is the whole app: on a phone, the Sessions router or Settings under
-// bottom tabs; on a tablet at 900 DIP or wider, the server rail, the
-// sessions sidebar, the content, and a collapsible right panel. The app's
-// own theme carries its accent on the current appearance.
+// view is the whole app: on a phone, the Sessions router, Scheduled tasks,
+// or Settings under bottom tabs; on a tablet at 900 DIP or wider, the server
+// rail, the sessions sidebar, the content, and a collapsible right panel.
+// The app's own theme carries its accent on the current appearance.
 func (m *Mobile) view(c *ui.Context) {
 	m.viewMu.Lock()
 	defer m.viewMu.Unlock()
@@ -45,9 +45,9 @@ func (m *Mobile) view(c *ui.Context) {
 	m.phoneView(c)
 }
 
-// phoneView is the phone shell: the page under the bottom tabs. The content
-// clears the status bar, and the tabs' padding keeps them clear of the home
-// indicator's safe area.
+// phoneView is the phone shell: the page under the platform's bottom
+// destination bar. The content clears the status bar's safe area; the bar
+// itself carries the home indicator's inset and hides under the keyboard.
 func (m *Mobile) phoneView(c *ui.Context) {
 	t := c.Theme()
 	top, _, _, _ := c.SafeArea()
@@ -55,12 +55,13 @@ func (m *Mobile) phoneView(c *ui.Context) {
 		ui.Column(c).Grow(1).FillWidth().Padding(top, 0, 0, 0).Children(func() {
 			m.tabPage(c)
 		})
-		m.tabBar(c)
+		m.phoneTabBar(c)
 	})
 	m.jobOutputDialogView(c)
 	m.attachmentViewerView(c)
 	m.mcpResourcesDialogView(c)
-	if m.topRoute().kind == routeAutomations {
+	m.removeSessionSheet(c)
+	if m.activeTab() == 1 {
 		clientui.AutomationsDialogs(c, m.automationController())
 	}
 }
@@ -85,18 +86,24 @@ func (m *Mobile) tabletView(c *ui.Context) {
 	m.jobOutputDialogView(c)
 	m.attachmentViewerView(c)
 	m.mcpResourcesDialogView(c)
-	if m.topRoute().kind == routeAutomations {
+	if m.activeTab() == 1 {
 		clientui.AutomationsDialogs(c, m.automationController())
 	}
 }
 
-// tabPage renders the active tab's page: the Sessions router or Settings.
-func (m *Mobile) tabPage(c *ui.Context) {
+func (m *Mobile) activeTab() int {
 	m.mu.Lock()
-	tab := m.tab
-	m.mu.Unlock()
-	switch tab {
+	defer m.mu.Unlock()
+	return m.tab
+}
+
+// tabPage renders the active tab's page: the Sessions router, Scheduled
+// tasks, or Settings.
+func (m *Mobile) tabPage(c *ui.Context) {
+	switch m.activeTab() {
 	case 1:
+		m.automationsTabView(c)
+	case 2:
 		m.settingsView(c)
 	default:
 		m.sessionsRouter(c)
@@ -111,63 +118,18 @@ func (m *Mobile) sessionsRouter(c *ui.Context) {
 		m.sessionsView(c)
 	case routeSessionPage:
 		m.sessionPageView(c)
-	case routeAutomations:
-		m.automationsView(c)
 	default:
 		m.workspacesView(c)
 	}
 }
 
-// tabBar is the phone's bottom tabs: Sessions and Settings, with the pending
-// badge mirroring every server's waiting count on the Sessions tab.
-func (m *Mobile) tabBar(c *ui.Context) {
-	m.mu.Lock()
-	tab := m.tab
-	m.mu.Unlock()
-	t := c.Theme()
-	_, _, safeBottom, _ := c.SafeArea()
-	total := 0
-	for _, serverID := range m.core.Servers() {
-		server, err := m.core.Server(serverID)
-		if err != nil {
-			continue
-		}
-		total += clientui.PendingTotal(clientui.PendingBySession(server, m.core))
-	}
-	ui.Row(c.Key("tab-bar")).Height(tabBarHeight).FillWidth().
-		Padding(0, 0, safeBottom, 0).
-		Label(msg(c, "mobile.tabBar", nil)).Role(ui.RoleTabList).
-		Background(t.Surface).
-		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
-		Children(func() {
-			m.tabItem(c, msg(c, "mobile.tab.sessionsLabel", nil), msg(c, "mobile.tab.sessions", nil), 0, tab, total)
-			m.tabItem(c, msg(c, "mobile.tab.settingsLabel", nil), msg(c, "mobile.tab.settings", nil), 1, tab, 0)
-		})
-}
-
-// tabItem is one bottom tab with its badge.
-func (m *Mobile) tabItem(c *ui.Context, label, title string, index, active, badge int) {
-	t := c.Theme()
-	button := ui.Button(c, "").Label(label).Grow(1).FillHeight()
-	button.Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Center().Children(func() {
-			if index == active {
-				ui.Text(c, title).Bold().TextColor(t.Text)
-			} else {
-				ui.Text(c, title).TextColor(t.TextMuted)
-			}
-			if badge > 0 {
-				ui.Box(c).Width(8).Height(8).Radius(4).Background(t.Danger)
-			}
-		})
-	})
-	if button.Clicked() {
-		m.setTab(index)
-	}
-}
+// tabBar and tabItem were the hand-rolled bottom bar; the phone now uses
+// ui/mobile's platform BottomBar, which chrome.go wires.
 
 // rail is the tablet's server rail: one entry per attached server with a
-// state dot, and the settings gear at the bottom.
+// state dot, and the settings gear at the bottom. Each entry is a 44×44
+// touch action (A11Y-03); the active server reads through its pressed
+// surface, one selected-state signal beside the dot (COL-07).
 func (m *Mobile) rail(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c.Key("rail")).Width(railWidth).FillHeight().Gap(12).Padding(8, 8).
@@ -181,13 +143,15 @@ func (m *Mobile) rail(c *ui.Context) {
 				if !ok {
 					continue
 				}
+				label := "Server " + m.serverDisplayName(serverID)
+				active := m.activeServerIs(serverID)
 				ui.Column(c.Key("rail-" + serverID)).Gap(2).AlignItems(ui.Center).Children(func() {
-					button := ui.Button(c, "").Label("Server " + m.serverDisplayName(serverID)).
-						Children(func() { ui.Icon(c, icons.Server) })
-					if m.activeServerIs(serverID) {
-						button.Background(t.Accent)
+					icon := clientui.QuietIcon(c, "rail-server-"+serverID, label, label, icons.Server,
+						clientui.QuietIconOptions{Density: clientui.DensityComfortable})
+					if active {
+						icon.Background(t.SurfacePressed)
 					}
-					if button.Clicked() {
+					if icon.Clicked() {
 						m.selectServer(serverID)
 					}
 					ui.Box(c).Width(8).Height(8).Radius(4).
@@ -195,10 +159,10 @@ func (m *Mobile) rail(c *ui.Context) {
 				})
 			}
 			ui.Spacer(c)
-			if ui.Button(c, "").Label(msg(c, "shell.rail.settings", nil)).Children(func() {
-				ui.Icon(c, icons.Settings)
-			}).Clicked() {
-				m.setTab(1)
+			if clientui.QuietIcon(c, "rail-settings", msg(c, "shell.rail.settings", nil),
+				msg(c, "shell.rail.settings", nil), icons.Settings,
+				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
+				m.setTab(2)
 			}
 		})
 }
@@ -219,12 +183,12 @@ func (m *Mobile) sidebar(c *ui.Context) {
 					ui.Spacer(c)
 				})
 				scheduledLabel := msg(c, "shell.automations", nil)
-				scheduled := clientui.QuietRow(c, "tablet-automations-entry", m.topRoute().kind == routeAutomations, func() {
+				scheduled := clientui.QuietRow(c, "tablet-automations-entry", m.activeTab() == 1, func() {
 					ui.Icon(c, icons.CalendarClock).FontSize(20).TextColor(t.Text)
 					ui.Text(c, scheduledLabel).FontSize(16 * clientui.TextScale(c)).Grow(1).SingleLine()
 				}, clientui.QuietRowOptions{Density: clientui.DensityComfortable}).Label(scheduledLabel)
 				if scheduled.Clicked() {
-					m.openAutomationsRoute(route{})
+					m.setTab(1)
 				}
 				ui.TextInput(c.Key("tablet-filter"), &m.filter).Placeholder(msg(c, "shell.searchSessions", nil)).
 					Label(msg(c, "shell.filterSessions", nil))
@@ -398,7 +362,7 @@ func (m *Mobile) rightPanel(c *ui.Context) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, msg(c, "mobile.detailsTab", nil)).Bold()
 				ui.Spacer(c)
-				if ui.Button(c, "").Label(msg(c, "mobile.closePanel", nil)).Children(func() {
+				if ui.Button(c, "").Label(msg(c, "mobile.closePanel", nil)).Height(44).Width(44).Children(func() {
 					ui.Icon(c, icons.Close)
 				}).Clicked() {
 					m.mu.Lock()

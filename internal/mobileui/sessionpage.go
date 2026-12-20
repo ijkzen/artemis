@@ -53,31 +53,27 @@ func (m *Mobile) sessionPageView(c *ui.Context) {
 	})
 }
 
-// draftPageView builds the new-session draft page: the workspace name, the
-// explanation that the session appears after the first message, and the
-// composer. It creates nothing on the server.
+// draftPageView builds the new-session draft page: the platform top bar
+// with the workspace's name under it, the explanation that the session
+// appears after the first message, and the composer. It creates nothing on
+// the server.
 func (m *Mobile) draftPageView(c *ui.Context, top route) {
 	t := c.Theme()
+	backLabel := msg(c, "common.back", nil)
 	ui.Column(c.Key("draft-page")).Fill().Background(t.Background).Children(func() {
-		ui.Column(c.Key("session-header")).Padding(0, 12).Gap(2).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).FillWidth().Children(func() {
-			ui.Row(c).Height(44).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c, "").Label(msg(c, "common.back", nil)).Children(func() {
-					ui.Icon(c, icons.ArrowLeft)
-				}).Clicked() {
+		m.pageTitleBar(c, msg(c, "shell.newSession", nil),
+			func() {
+				if clientui.QuietIcon(c, "draft-back", backLabel, backLabel, icons.ArrowLeft,
+					clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 					m.popRoute()
 				}
-				ui.Text(c, msg(c, "shell.newSession", nil)).Bold().Grow(1).SingleLine()
-			})
-			ui.Row(c).Height(18).Children(func() {
-				server, _, ok := m.activeServer()
-				name := ""
-				if ok {
-					name = m.workspaceName(c, server, top.workspace)
-				}
-				ui.Text(c, name).TextColor(t.TextMuted).FontSize(12)
-			})
-		})
+			}, nil)
+		server, _, ok := m.activeServer()
+		name := ""
+		if ok {
+			name = m.workspaceName(c, server, top.workspace)
+		}
+		ui.Text(c, name).TextColor(t.TextMuted).FontSize(13).Padding(0, 16, 8, 16)
 		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Padding(24, 16).Children(func() {
 			ui.Text(c, msg(c, "shell.draft.hint", nil)).TextColor(t.TextMuted).Justify(ui.Center)
 		})
@@ -85,8 +81,9 @@ func (m *Mobile) draftPageView(c *ui.Context, top route) {
 	})
 }
 
-// sessionHeader is the page's header: back, title, status and model line,
-// the details toggle, and the action menu button.
+// sessionHeader is the page's header: the platform top bar with the back
+// action, the session's title, and the details and actions slots, with the
+// status and model line under it.
 func (m *Mobile) sessionHeader(c *ui.Context) {
 	t := c.Theme()
 	title := msg(c, "mobile.session.none", nil)
@@ -97,34 +94,33 @@ func (m *Mobile) sessionHeader(c *ui.Context) {
 		model = proj.Session.Model.Or("")
 		status = clientui.SessionStatusText(c, string(proj.Session.Status))
 	}
-	ui.Column(c.Key("session-header")).Padding(0, 12).Gap(2).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).FillWidth().Children(func() {
-		ui.Row(c).Height(44).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c, "").Label(msg(c, "common.back", nil)).Children(func() {
-				ui.Icon(c, icons.ArrowLeft)
-			}).Clicked() {
+	backLabel := msg(c, "common.back", nil)
+	detailsLabel := msg(c, "mobile.session.details", nil)
+	actionsLabel := msg(c, "mobile.session.actions", nil)
+	m.pageTitleBar(c, title,
+		func() {
+			if clientui.QuietIcon(c, "session-back", backLabel, backLabel, icons.ArrowLeft,
+				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 				m.popRoute()
 			}
-			ui.Text(c, title).Bold().Grow(1).SingleLine()
-			if ui.Button(c, "").Label(msg(c, "mobile.session.details", nil)).Children(func() {
-				ui.Icon(c, icons.PanelRight)
-			}).Clicked() {
+		},
+		func() {
+			if clientui.QuietIcon(c, "session-details", detailsLabel, detailsLabel, icons.PanelRight,
+				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 				m.toggleDetails()
 			}
-			if ui.Button(c, "").Label(msg(c, "mobile.session.actions", nil)).Children(func() {
-				ui.Text(c, "⋯")
-			}).Clicked() {
+			if clientui.QuietIcon(c, "session-actions", actionsLabel, actionsLabel, icons.Ellipsis,
+				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 				m.toggleSessionMenu()
 			}
 		})
-		ui.Row(c).Height(18).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, status).TextColor(t.TextMuted).FontSize(12)
-			if model != "" {
-				ui.Text(c, model).TextColor(t.TextMuted).FontSize(12)
-			}
-		})
-		m.sessionActionMenu(c)
+	ui.Row(c).Height(18).FillWidth().Padding(0, 16, 4, 16).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, status).TextColor(t.TextMuted).FontSize(12)
+		if model != "" {
+			ui.Text(c, model).TextColor(t.TextMuted).FontSize(12)
+		}
 	})
+	m.sessionActionSheet(c)
 }
 
 // toggleDetails opens or closes the details sheet on a phone and toggles the
@@ -135,68 +131,63 @@ func (m *Mobile) toggleDetails() {
 	m.mu.Unlock()
 }
 
-// toggleSessionMenu opens or closes the session page's action menu.
+// toggleSessionMenu opens or closes the session page's action sheet.
 func (m *Mobile) toggleSessionMenu() {
-	m.mu.Lock()
 	if m.menuFor == "session" {
 		m.menuFor = ""
 	} else {
 		m.menuFor = "session"
 	}
-	m.menuConfirm = ""
-	m.mu.Unlock()
+	m.actionSheetOpen = true
 }
 
-// sessionActionMenu is the session page's action menu: fork, export,
-// revert, delete, and copy IDs. The worktree move waits for the feature's
-// own plan, and the jobs history keeps the shared Activity capsule.
-func (m *Mobile) sessionActionMenu(c *ui.Context) {
+// sessionActionSheet is the session page's actions: fork, export, revert,
+// copy IDs, and delete — which confirms in its own named dialog. The
+// worktree move waits for the feature's own plan, and the jobs history
+// keeps the shared Activity capsule.
+func (m *Mobile) sessionActionSheet(c *ui.Context) {
 	m.mu.Lock()
-	open := m.menuFor == "session"
-	confirm := m.menuConfirm == "session"
+	open := m.actionSheetOpen && m.menuFor == "session"
 	m.mu.Unlock()
 	if !open {
 		return
 	}
-	t := c.Theme()
 	server, proj, ok := m.activeSession()
 	if !ok {
 		return
 	}
 	sessionID := string(proj.Session.ID)
-	ui.Column(c.Key("session-menu")).Gap(4).Padding(8, 8).Background(t.Surface).
-		Radius(8).FillWidth().Children(func() {
-		if ui.Button(c, msg(c, "mobile.session.fork", nil)).Label(msg(c, "mobile.session.fork", nil)).Justify(ui.Start).Clicked() {
-			m.forkSession(sessionID)
-		}
-		if ui.Button(c, msg(c, "mobile.session.export", nil)).Label(msg(c, "mobile.session.export", nil)).Justify(ui.Start).Clicked() {
-			m.exportSession(sessionID)
-		}
-		if staged := proj.Revert != nil; staged {
-			if ui.Button(c, msg(c, "panel.commitRevert", nil)).Label(msg(c, "panel.commitRevert", nil)).Justify(ui.Start).Clicked() {
-				m.commitRevert(sessionID, string(proj.Revert.SnapshotID))
-			}
-			if ui.Button(c, msg(c, "panel.cancelRevert", nil)).Label(msg(c, "panel.cancelRevert", nil)).Justify(ui.Start).Clicked() {
-				m.clearRevert(sessionID)
-			}
-		}
-		confirmLabel := msg(c, "mobile.session.delete", nil)
-		if confirm {
-			confirmLabel = msg(c, "mobile.sessions.deleteAgain", nil)
-		}
-		if ui.Button(c, confirmLabel).Label(msg(c, "mobile.session.deleteHint", nil)).Justify(ui.Start).Clicked() {
-			if confirm {
-				m.deleteSession(sessionID)
-				return
-			}
-			m.mu.Lock()
-			m.menuConfirm = "session"
-			m.mu.Unlock()
-		}
-		if ui.Button(c, msg(c, "mobile.session.copyIDs", nil)).Label(msg(c, "mobile.session.copyIDsHint", nil)).Justify(ui.Start).Clicked() {
-			m.copyIDs(c, server, &proj)
-		}
-	})
+	title := m.sessionTitle(c, &proj)
+	actions := []clientui.MobileAction{
+		{Label: msg(c, "mobile.session.fork", nil), OnTap: func() { m.forkSession(sessionID) }},
+		{Label: msg(c, "mobile.session.export", nil), OnTap: func() { m.exportSession(sessionID) }},
+	}
+	if staged := proj.Revert != nil; staged {
+		actions = append(actions,
+			clientui.MobileAction{Label: msg(c, "panel.commitRevert", nil),
+				OnTap: func() { m.commitRevert(sessionID, string(proj.Revert.SnapshotID)) }},
+			clientui.MobileAction{Label: msg(c, "panel.cancelRevert", nil),
+				OnTap: func() { m.clearRevert(sessionID) }},
+		)
+	}
+	actions = append(actions,
+		clientui.MobileAction{Label: msg(c, "mobile.session.copyIDs", nil),
+			OnTap: func() { m.copyIDs(c, server, &proj) }},
+		clientui.MobileAction{
+			Label:       msg(c, "mobile.session.delete", nil),
+			Destructive: true,
+			OnTap: func() {
+				m.menuFor = ""
+				m.deleteSessionID = sessionID
+			},
+		},
+	)
+	clientui.MobileActionSheet(c, &m.actionSheetOpen, clientui.MobileActionSheetOptions{Title: title}, actions...)
+	if !m.actionSheetOpen && m.menuFor == "session" {
+		// The sheet went away by a tap outside or back: the menu closes
+		// with it.
+		m.menuFor = ""
+	}
 }
 
 // staleNotice is what the shell shows in place of a stale projection's

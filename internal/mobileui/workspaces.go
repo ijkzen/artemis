@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
@@ -12,96 +13,103 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-// The workspaces page: the server switcher on top, then one card per
-// workspace — its root, its running sessions, its pending approvals, and its
-// last activity.
+// The workspaces page: the Sessions tab's root. The platform top bar carries
+// the page title and the two icon actions — the server switcher and adding a
+// project — and the list is the platform's grouped rows, one per project
+// plus the loose-task entry. The server switcher is a bottom sheet.
 
 // workspacesView builds the workspace list page.
 func (m *Mobile) workspacesView(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c.Key("workspaces-page")).Fill().Background(t.Background).Children(func() {
-		m.workspacesHeader(c)
+		m.workspacesBar(c)
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-			ui.Column(c).Padding(12, 16).Gap(12).FillWidth().Children(func() {
+			// SPC-03: the page's own margin is 16 on mobile; SPC-04 keeps the
+			// sections 12 apart under one scroll.
+			ui.Column(c).Padding(4, 0, 24, 0).Gap(12).FillWidth().Children(func() {
 				server, _, ok := m.activeServer()
 				if !ok {
 					ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
 					return
 				}
 				counts := clientui.PendingBySession(server, m.core)
-				workspaces := server.Workspaces()
-				if len(workspaces) == 0 {
-					ui.Text(c, msg(c, "mobile.workspaces.none", nil)).TextColor(t.TextMuted)
-				}
-				for _, workspace := range workspaces {
-					workspace := workspace
-					m.workspaceCard(c, server, counts, workspace)
-				}
-				m.tasksCard(c, server, counts)
+				m.tasksRow(c, server, counts)
+				mobile.Section(c, msg(c, "mobile.workspaces.projects", nil), func() {
+					workspaces := server.Workspaces()
+					for _, workspace := range workspaces {
+						workspace := workspace
+						m.workspaceRow(c, server, counts, workspace)
+					}
+					if len(workspaces) == 0 {
+						m.workspacesEmpty(c)
+					}
+				})
 			})
 		})
 		m.switcherSheet(c)
+		m.workspaceActionSheet(c)
 		m.workspaceManagementSheet(c)
 	})
 }
 
-// workspacesHeader is the page's header and server-switcher button.
-func (m *Mobile) workspacesHeader(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c.Key("workspaces-header")).Height(pageHeaderHeight).Padding(0, 16).Gap(8).
-		AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
-		Children(func() {
-			ui.Text(c, "Artemis").Bold()
-			if ui.Button(c, msg(c, "shell.addProject", nil)).Label(msg(c, "shell.addProject", nil)).Clicked() {
-				m.openWorkspaceEditor("register", clientcore.Workspace{})
-			}
-			if m.switcherOpen {
-				if ui.Button(c, msg(c, "mobile.workspaces.switchServer", nil)).
-					Label(msg(c, "mobile.workspaces.closeSwitcher", nil)).Clicked() {
-					m.switcherOpen = false
-				}
-			} else if ui.Button(c, msg(c, "mobile.workspaces.switchServer", nil)).
-				Label(msg(c, "mobile.workspaces.openSwitcher", nil)).Clicked() {
-				m.switcherOpen = true
-			}
-		})
+// workspacesBar is the page's platform top bar: the title and the switcher
+// and add-project actions at its trailing edge.
+func (m *Mobile) workspacesBar(c *ui.Context) {
+	switchLabel := msg(c, "mobile.workspaces.switchServer", nil)
+	addLabel := msg(c, "shell.addProject", nil)
+	m.pageTitleBar(c, msg(c, "mobile.tab.sessions", nil), nil, func() {
+		if clientui.QuietIcon(c, "workspaces-switch", switchLabel, switchLabel, icons.Server,
+			clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
+			m.switcherOpen = true
+		}
+		if clientui.QuietIcon(c, "workspaces-add", addLabel, addLabel, icons.Plus,
+			clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
+			m.openWorkspaceEditor("register", clientcore.Workspace{})
+		}
+	})
 }
 
-// switcherSheet lists the attached servers: name, link type, status, and
-// pending count. The active one is marked; tapping another switches.
-func (m *Mobile) switcherSheet(c *ui.Context) {
-	if !m.switcherOpen {
-		return
-	}
+// workspacesEmpty is the no-projects state: one sentence of explanation and
+// the page's primary action (IA-03, STA-空).
+func (m *Mobile) workspacesEmpty(c *ui.Context) {
 	t := c.Theme()
-	ui.Overlay(c, func() {
-		back := ui.Box(c.Key("switcher-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
-		card := ui.Column(c.Key("switcher-card")).MaxWidth(360).MaxHeight(480).
-			Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
-			Role(ui.RoleAlertDialog).Label(msg(c, "mobile.workspaces.switcher", nil)).
-			Transition(clientui.DialogTransition())
-		card.Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, msg(c, "mobile.workspaces.servers", nil)).Bold()
-				ui.Spacer(c)
-				if ui.Button(c, "").Label(msg(c, "mobile.workspaces.close", nil)).Children(func() {
-					ui.Icon(c, icons.Close)
-				}).Clicked() {
-					m.switcherOpen = false
-				}
-			})
+	ui.Column(c.Key("workspaces-empty")).FillWidth().Padding(24, 0).Gap(12).
+		AlignItems(ui.Center).Children(func() {
+		ui.Text(c, msg(c, "mobile.workspaces.none", nil)).TextColor(t.TextMuted).
+			Justify(ui.Center)
+		add := ui.Button(c, msg(c, "shell.addProject", nil)).Label(msg(c, "shell.addProject", nil)).
+			Height(44).Padding(0, 16).Radius(8).
+			Background(t.Accent).TextColor(t.AccentText)
+		if add.Clicked() {
+			m.openWorkspaceEditor("register", clientcore.Workspace{})
+		}
+	})
+}
+
+// switcherSheet lists the attached servers in a bottom sheet: name, link
+// type, state, and pending count. The active one is marked; tapping another
+// switches.
+func (m *Mobile) switcherSheet(c *ui.Context) {
+	clientui.MobileSheet(c, &m.switcherOpen, clientui.MobileSheetOptions{
+		Detents: []float32{0.55},
+		Label:   msg(c, "mobile.workspaces.switcher", nil),
+	}, func() {
+		t := c.Theme()
+		ui.Column(c).Padding(4, 0, 24, 0).Gap(4).FillWidth().Children(func() {
+			ui.Text(c, msg(c, "mobile.workspaces.servers", nil)).FontSize(20).
+				FontWeight(600).Padding(0, 16, 8, 16)
 			for _, serverID := range m.core.Servers() {
 				serverID := serverID
 				m.switcherRow(c, serverID)
 			}
+			if len(m.core.Servers()) == 0 {
+				ui.Text(c, msg(c, "settings.servers.none", nil)).TextColor(t.TextMuted)
+			}
 		})
-		card.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	})
 }
 
-// switcherRow is one server's row in the switcher.
+// switcherRow is one server's row in the switcher sheet.
 func (m *Mobile) switcherRow(c *ui.Context, serverID string) {
 	t := c.Theme()
 	server, err := m.core.Server(serverID)
@@ -116,111 +124,142 @@ func (m *Mobile) switcherRow(c *ui.Context, serverID string) {
 	state := server.State()
 	pending := clientui.PendingTotal(clientui.PendingBySession(server, m.core))
 	active := m.activeServerIs(serverID)
-	button := ui.Button(c, "").Label(msg(c, "mobile.serverRow", map[string]any{
-		"name": m.serverDisplayName(serverID), "link": link, "state": string(state),
-	})).FillWidth().Padding(8, 12)
-	if active {
-		button.Background(t.SurfacePressed)
-	}
-	button.Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Gap(2).Children(func() {
-				ui.Text(c, m.serverDisplayName(serverID)).Bold()
-				ui.Text(c, link+" · "+string(state)).TextColor(t.TextMuted).FontSize(12)
-			})
-			ui.Spacer(c)
-			ui.Box(c).Width(8).Height(8).Radius(4).Background(stateDotColor(t, state))
+	name := m.serverDisplayName(serverID)
+	row := mobile.ListRow(c.Key("switch-"+serverID), mobile.RowOptions{
+		Title:    name,
+		Subtitle: link + " · " + string(state),
+		Trailing: func() {
+			if active {
+				ui.Icon(c, icons.Check).FontSize(20).TextColor(t.Text)
+			}
 			if pending > 0 {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 8).Background(t.SurfacePressed).Radius(10).
 					Role(ui.RoleStatus).Label(msg(c, "mobile.pending", map[string]any{"count": pending})).Children(func() {
 					ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Warning)
-					ui.Text(c, itoa(pending)).FontSize(12)
+					ui.Text(c, itoa(pending)).FontSize(12).TextColor(t.Text)
 				})
 			}
-		})
+			ui.Box(c).Width(8).Height(8).Radius(4).Background(stateDotColor(t, state))
+		},
 	})
-	if button.Clicked() {
+	if row.Clicked() {
 		m.switcherOpen = false
 		m.selectServer(serverID)
 	}
 }
 
-// workspaceCard is one workspace's card: name, root, running sessions,
-// pending approvals, and last activity. Tapping it opens the session list.
-func (m *Mobile) workspaceCard(c *ui.Context, server *clientcore.ServerCore, counts map[string]int, workspace clientcore.Workspace) {
-	t := c.Theme()
-	running, pending, activity := workspaceStats(server, counts, workspace)
+// workspaceRow is one project's row: its single-line name, running sessions,
+// and pending approvals. Tapping it opens the session list; long-pressing it
+// opens the row's bottom action sheet.
+func (m *Mobile) workspaceRow(c *ui.Context, server *clientcore.ServerCore, counts map[string]int, workspace clientcore.Workspace) {
+	running, pending, _ := workspaceStats(server, counts, workspace)
 	access := msg(c, "mobile.workspaces.access", map[string]any{"name": workspace.Name})
-	ui.Column(c.Key("workspace-card-" + string(workspace.ID))).FillWidth().Background(t.Surface).Children(func() {
-		button := ui.Button(c, "").Label(access).FillWidth().Padding(12, 16)
-		button.Children(func() {
-			ui.Column(c).Gap(8).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, workspace.Name).Bold()
-					ui.Spacer(c)
-					if running > 0 {
-						ui.Text(c, msg(c, "mobile.workspaces.running",
-							map[string]any{"count": int(running)})).TextColor(t.Warning).FontSize(12)
-					}
-					if pending > 0 {
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 8).Background(t.SurfacePressed).Radius(10).
-							Role(ui.RoleStatus).Label(msg(c, "mobile.pending", map[string]any{"count": int(pending)})).Children(func() {
-							ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Warning)
-							ui.Text(c, itoa(int(pending))).FontSize(12)
-						})
-					}
-				})
-				ui.Text(c, workspace.Root).TextColor(t.TextMuted).FontSize(12)
-				ui.Text(c, msg(c, "mobile.workspaces.lastActivity",
-					map[string]any{"time": relativeTime(c, activity)})).TextColor(t.TextMuted).FontSize(12)
-			})
-		})
-		if button.Clicked() {
-			m.pushRoute(route{kind: routeSessions, workspace: workspace.ID})
-		}
-		if ui.Button(c, msg(c, "common.manage", nil)).Label(msg(c, "mobile.workspaces.manage",
-			map[string]any{"name": workspace.Name})).Clicked() {
-			m.openWorkspaceEditor("overview", workspace)
-		}
+	row := mobile.ListRow(c.Key("workspace-row-"+string(workspace.ID)), mobile.RowOptions{
+		Title: workspace.Name,
+		Trailing: func() {
+			m.workspaceRowStats(c, running, pending)
+		},
 	})
+	row.Label(access)
+	if row.Clicked() {
+		m.pushRoute(route{kind: routeSessions, workspace: workspace.ID})
+	}
+	if row.LongPressed() {
+		m.menuFor = "workspace:" + string(workspace.ID)
+		m.actionSheetOpen = true
+	}
 }
 
-// tasksCard is the loose-task entry on the workspaces page: a projectless
-// card that opens the loose-task session list. It has no management action,
-// because the workspace belongs to the server.
-func (m *Mobile) tasksCard(c *ui.Context, server *clientcore.ServerCore, counts map[string]int) {
+// workspaceActionSheet is a project row's long-press menu: the app's own
+// bottom action sheet (LIST-05), not the platform's native pop-up menu,
+// whose selection never reaches ui.Menu on Android.
+func (m *Mobile) workspaceActionSheet(c *ui.Context) {
+	m.mu.Lock()
+	target := m.menuFor
+	open := m.actionSheetOpen
+	m.mu.Unlock()
+	id, ok := strings.CutPrefix(target, "workspace:")
+	if !ok || !open {
+		return
+	}
+	server, _, ok := m.activeServer()
+	if !ok {
+		return
+	}
+	var workspace clientcore.Workspace
+	found := false
+	for _, item := range server.Workspaces() {
+		if string(item.ID) == id {
+			workspace, found = item, true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	clientui.MobileActionSheet(c, &m.actionSheetOpen, clientui.MobileActionSheetOptions{Title: workspace.Name},
+		clientui.MobileAction{
+			Label: msg(c, "common.manage", nil),
+			OnTap: func() { m.openWorkspaceEditor("overview", workspace) },
+		},
+		clientui.MobileAction{
+			Label: msg(c, "common.rename", nil),
+			OnTap: func() { m.openWorkspaceEditor("rename", workspace) },
+		},
+		clientui.MobileAction{
+			Label: msg(c, "settings.workspaces.relocate", nil),
+			OnTap: func() { m.openWorkspaceEditor("relocate", workspace) },
+		},
+		clientui.MobileAction{
+			Label:       msg(c, "common.delete", nil),
+			Destructive: true,
+			OnTap:       func() { m.openWorkspaceEditor("delete", workspace) },
+		},
+	)
+	if !m.actionSheetOpen && m.menuFor == target {
+		// The sheet went away by a tap outside or a drag: the menu closes
+		// with it.
+		m.menuFor = ""
+	}
+}
+
+// workspaceRowStats is one project row's trailing counts: its running
+// sessions in words and its pending asks in the status chip.
+func (m *Mobile) workspaceRowStats(c *ui.Context, running, pending int64) {
 	t := c.Theme()
+	if running > 0 {
+		ui.Text(c, msg(c, "mobile.workspaces.running",
+			map[string]any{"count": int(running)})).TextColor(t.Warning).FontSize(12).SingleLine()
+	}
+	if pending > 0 {
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 8).Background(t.SurfacePressed).Radius(10).
+			Role(ui.RoleStatus).Label(msg(c, "mobile.pending", map[string]any{"count": int(pending)})).Children(func() {
+			ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Warning)
+			ui.Text(c, itoa(int(pending))).FontSize(12).TextColor(t.Text)
+		})
+	}
+}
+
+// tasksRow is the loose-task entry at the top of the workspaces page: a
+// single-line row above the Projects section that opens the loose-task
+// session list. It has no management action, because the workspace belongs
+// to the server.
+func (m *Mobile) tasksRow(c *ui.Context, server *clientcore.ServerCore, counts map[string]int) {
 	looseID := clientcore.LooseWorkspaceID
 	running, pending, activity := workspaceStatsFor(server, counts, looseID, 0)
-	name := msg(c, "sidebar.tasks", nil)
-	ui.Column(c.Key("tasks-card")).FillWidth().Background(t.Surface).Children(func() {
-		button := ui.Button(c, "").Label(name).
-			FillWidth().Padding(12, 16)
-		button.Children(func() {
-			ui.Column(c).Gap(8).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, name).Bold()
-					ui.Spacer(c)
-					if running > 0 {
-						ui.Text(c, msg(c, "mobile.workspaces.running",
-							map[string]any{"count": int(running)})).TextColor(t.Warning).FontSize(12)
-					}
-					if pending > 0 {
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 8).Background(t.SurfacePressed).Radius(10).
-							Role(ui.RoleStatus).Label(msg(c, "mobile.pending", map[string]any{"count": int(pending)})).Children(func() {
-							ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Warning)
-							ui.Text(c, itoa(int(pending))).FontSize(12)
-						})
-					}
-				})
-				ui.Text(c, msg(c, "mobile.tasks.hint", nil)).TextColor(t.TextMuted).FontSize(12)
+	mobile.Section(c, "", func() {
+		row := mobile.ListRow(c.Key("tasks-row"), mobile.RowOptions{
+			Title: msg(c, "sidebar.tasks", nil),
+			Trailing: func() {
+				m.workspaceRowStats(c, running, pending)
 				if activity > 0 {
-					ui.Text(c, msg(c, "mobile.workspaces.lastActivity",
-						map[string]any{"time": relativeTime(c, activity)})).TextColor(t.TextMuted).FontSize(12)
+					ui.Text(c, relativeTime(c, activity)).FontSize(12).
+						TextColor(c.Theme().TextMuted).SingleLine()
 				}
-			})
+			},
+			Disclosure: true,
 		})
-		if button.Clicked() {
+		if row.Clicked() {
 			m.pushRoute(route{kind: routeSessions, workspace: looseID})
 		}
 	})

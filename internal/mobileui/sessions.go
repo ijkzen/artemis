@@ -12,9 +12,10 @@ import (
 )
 
 // The session list page: one workspace's sessions, newest first, children
-// nested under their parents, with the filter, the inline rename, the
-// two-tap delete, and the new-session action that opens a session without a
-// modal.
+// nested under their parents. The platform top bar carries the back action,
+// the workspace's name, and the new-session action; the filter and the
+// automations entry stay pinned under it, and the rows delete through an
+// action sheet with a named confirmation (LIST-05, CPY-05).
 
 // sessionsView builds the session list page for the stack's current
 // workspace.
@@ -22,39 +23,33 @@ func (m *Mobile) sessionsView(c *ui.Context) {
 	t := c.Theme()
 	top := m.topRoute()
 	server, _, ok := m.activeServer()
+	backLabel := msg(c, "common.back", nil)
+	newLabel := msg(c, "mobile.sessions.new", nil)
 	ui.Column(c.Key("sessions-page")).Fill().Background(t.Background).Children(func() {
-		ui.Row(c.Key("sessions-header")).Height(pageHeaderHeight).Padding(0, 12).Gap(8).
-			AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
-			Children(func() {
-				if ui.Button(c, "").Label(msg(c, "common.back", nil)).Children(func() {
-					ui.Icon(c, icons.ArrowLeft)
-				}).Clicked() {
+		m.pageTitleBar(c, m.workspaceName(c, server, top.workspace),
+			func() {
+				if clientui.QuietIcon(c, "sessions-back", backLabel, backLabel, icons.ArrowLeft,
+					clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 					m.popRoute()
 				}
-				ui.Text(c, m.workspaceName(c, server, top.workspace)).Bold()
-				ui.Spacer(c)
-				if ui.Button(c, msg(c, "mobile.sessions.new", nil)).
-					Label(msg(c, "mobile.sessions.new", nil)).Disabled(m.composer.sending).Clicked() {
+			},
+			func() {
+				add := clientui.QuietIcon(c, "sessions-new", newLabel, newLabel, icons.Plus,
+					clientui.QuietIconOptions{Density: clientui.DensityComfortable})
+				// A send in flight holds the composer; a second draft would
+				// race it, so the action stands visible but off (IA-08).
+				add.Disabled(m.composer.sending)
+				if add.Clicked() {
 					m.openDraft(string(top.workspace))
 				}
 			})
-		scheduledLabel := msg(c, "shell.automations", nil)
-		ui.Column(c).Padding(4, 12).FillWidth().Children(func() {
-			scheduled := clientui.QuietRow(c, "mobile-automations-entry", false, func() {
-				ui.Icon(c, icons.CalendarClock).FontSize(20).TextColor(t.Text)
-				ui.Text(c, scheduledLabel).FontSize(16 * clientui.TextScale(c)).Grow(1).SingleLine()
-			}, clientui.QuietRowOptions{Density: clientui.DensityComfortable}).Label(scheduledLabel)
-			if scheduled.Clicked() {
-				m.openAutomationsRoute(route{workspace: top.workspace})
-			}
-		})
-		ui.Row(c).Padding(8, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+		// The Scheduled tasks entry went to its own bottom tab.
+		ui.Column(c).Padding(8, 16, 8, 16).Gap(4).FillWidth().Children(func() {
 			ui.TextInput(c.Key("session-filter"), &m.filter).Grow(1).
 				Placeholder(msg(c, "shell.searchSessions", nil)).Label(msg(c, "shell.filterSessions", nil))
 		})
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-			ui.Column(c).Padding(8, 12).Gap(4).FillWidth().Children(func() {
+			ui.Column(c).Padding(4, 16, 24, 16).Gap(4).FillWidth().Children(func() {
 				if !ok {
 					ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
 					return
@@ -67,12 +62,31 @@ func (m *Mobile) sessionsView(c *ui.Context) {
 					}
 				}
 				if len(visible) == 0 {
-					ui.Text(c, msg(c, "mobile.sessions.none", nil)).TextColor(t.TextMuted)
+					m.sessionsEmpty(c)
 					return
 				}
 				m.sessionTree(c, server, visible, rootSessions(visible), 0)
 			})
 		})
+		m.rowActionSheet(c)
+	})
+}
+
+// sessionsEmpty is the no-sessions state: one sentence of explanation and
+// the page's primary action (IA-03, STA-空).
+func (m *Mobile) sessionsEmpty(c *ui.Context) {
+	t := c.Theme()
+	top := m.topRoute()
+	ui.Column(c.Key("sessions-empty")).FillWidth().Padding(24, 0).Gap(12).
+		AlignItems(ui.Center).Children(func() {
+		ui.Text(c, msg(c, "mobile.sessions.none", nil)).TextColor(t.TextMuted).
+			Justify(ui.Center)
+		add := ui.Button(c, msg(c, "mobile.sessions.new", nil)).Label(msg(c, "mobile.sessions.new", nil)).
+			Height(44).Padding(0, 16).Radius(8).
+			Background(t.Accent).TextColor(t.AccentText)
+		if add.Clicked() {
+			m.openDraft(string(top.workspace))
+		}
 	})
 }
 
@@ -185,9 +199,8 @@ func (m *Mobile) sessionTree(c *ui.Context, server *clientcore.ServerCore, membe
 }
 
 // sessionRow builds one session row: the title, the time, the status, the
-// pending badge, and the row's own menu (rename, delete).
+// pending badge, and the row's own menu action (rename, delete).
 func (m *Mobile) sessionRow(c *ui.Context, server *clientcore.ServerCore, session groupSession, depth int) {
-	t := c.Theme()
 	counts := clientui.PendingBySession(server, m.core)
 	pending := clientui.PendingOf(counts, session.ID)
 	label := session.Title
@@ -199,10 +212,12 @@ func (m *Mobile) sessionRow(c *ui.Context, server *clientcore.ServerCore, sessio
 		ui.Row(c.Key("rename-" + session.ID)).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
 			ui.TextInput(c.Key("rename-input"), &m.renameDraft).Grow(1).
 				Placeholder(msg(c, "mobile.sessions.title", nil)).Label(msg(c, "mobile.sessions.rename", nil))
-			if ui.Button(c, msg(c, "common.save", nil)).Label(msg(c, "mobile.sessions.applyRename", nil)).Clicked() {
+			if ui.Button(c, msg(c, "common.save", nil)).Label(msg(c, "mobile.sessions.applyRename", nil)).
+				Height(44).Padding(0, 12).Clicked() {
 				m.applyRename(session.ID)
 			}
-			if ui.Button(c, msg(c, "common.cancel", nil)).Label(msg(c, "mobile.sessions.cancelRename", nil)).Clicked() {
+			if ui.Button(c, msg(c, "common.cancel", nil)).Label(msg(c, "mobile.sessions.cancelRename", nil)).
+				Height(44).Padding(0, 12).Clicked() {
 				m.cancelRename()
 			}
 		})
@@ -215,66 +230,115 @@ func (m *Mobile) sessionRow(c *ui.Context, server *clientcore.ServerCore, sessio
 			Density: clientui.DensityComfortable, AlwaysShowActions: true,
 			OnOpen: func() { m.selectSession(session.workspace, session.ID) },
 			Actions: func() {
-				label := msg(c, "mobile.sessions.actions", map[string]any{"title": label})
-				if clientui.QuietIcon(c, "ses-more-"+session.ID, label, label, icons.Ellipsis,
+				actionsLabel := msg(c, "mobile.sessions.actions", map[string]any{"title": label})
+				if clientui.QuietIcon(c, "ses-more-"+session.ID, actionsLabel, actionsLabel, icons.Ellipsis,
 					clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-					m.toggleMenu(session.ID)
+					m.openRowMenu(session.ID)
 				}
 			},
 		})
-		// The row menu: rename and delete. The delete asks with a second tap
-		// on the same row — no modal.
-		if m.menuFor == session.ID {
-			ui.Column(c.Key("ses-menu-"+session.ID)).Gap(4).Padding(4, 8).
-				Background(t.Surface).Radius(8).FillWidth().Children(func() {
-				rename := clientui.QuietRow(c, "ses-rename-"+session.ID, false, func() {
-					ui.Text(c, msg(c, "common.rename", nil)).Grow(1)
-				}, clientui.QuietRowOptions{Density: clientui.DensityComfortable}).
-					Label(msg(c, "mobile.sessions.rename", nil))
-				if rename.Clicked() {
-					m.beginRename(session.ID, label)
+	})
+}
+
+// openRowMenu opens one session row's action sheet.
+func (m *Mobile) openRowMenu(id string) {
+	m.menuFor = id
+	m.actionSheetOpen = true
+}
+
+// rowActionSheet is the open session row's actions: rename, and delete —
+// which confirms in its own named dialog (LIST-05, CPY-05).
+func (m *Mobile) rowActionSheet(c *ui.Context) {
+	m.mu.Lock()
+	id := m.menuFor
+	open := m.actionSheetOpen
+	m.mu.Unlock()
+	if id == "" || !open {
+		return
+	}
+	title := m.rowTitle(id)
+	// Fall back to the raw ID when the title is not synced yet; the sheet
+	// still names the row it acts on.
+	clientui.MobileActionSheet(c, &m.actionSheetOpen, clientui.MobileActionSheetOptions{Title: title},
+		clientui.MobileAction{
+			Label: msg(c, "common.rename", nil),
+			OnTap: func() { m.beginRename(id, title) },
+		},
+		clientui.MobileAction{
+			Label:       msg(c, "common.delete", nil),
+			Destructive: true,
+			OnTap: func() {
+				m.menuFor = ""
+				m.deleteSessionID = id
+			},
+		},
+	)
+	if !m.actionSheetOpen && m.menuFor == id {
+		// The sheet went away by a tap outside or a drag: the menu closes
+		// with it.
+		m.menuFor = ""
+	}
+}
+
+// rowTitle is one listed session's display title, resolved on the active
+// server: the generated title or the first message's excerpt.
+func (m *Mobile) rowTitle(id string) string {
+	server, _, ok := m.activeServer()
+	if !ok {
+		return ""
+	}
+	return m.sessionRowTitle(server, id, "")
+}
+
+// removeSessionSheet confirms one session's deletion, naming the session
+// and what goes with it (CPY-05).
+func (m *Mobile) removeSessionSheet(c *ui.Context) {
+	if m.deleteSessionID == "" {
+		return
+	}
+	m.mu.Lock()
+	id := m.deleteSessionID
+	m.mu.Unlock()
+	title := m.rowTitle(id)
+	name := title
+	if name == "" {
+		name = msg(c, "shell.untitled", nil)
+	}
+	t := c.Theme()
+	ui.Overlay(c, func() {
+		back := ui.Box(c.Key("session-remove-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
+		card := ui.Column(c.Key("session-remove-card")).MaxWidth(420).Padding(12, 16).Gap(8).
+			Background(t.Background).Radius(10).Role(ui.RoleAlertDialog).
+			Label(msg(c, "mobile.sessions.delete", nil)).
+			Transition(clientui.DialogTransition())
+		card.Children(func() {
+			ui.Text(c, msg(c, "mobile.sessions.delete", nil)).Bold()
+			ui.Text(c, msg(c, "mobile.sessions.deleteBody", map[string]any{"name": name})).
+				TextColor(t.TextMuted).FontSize(12)
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+					m.deleteSessionID = ""
 				}
-				confirm := msg(c, "common.delete", nil)
-				if m.menuConfirm == session.ID {
-					confirm = msg(c, "mobile.sessions.deleteAgain", nil)
-				}
-				remove := clientui.QuietRow(c, "ses-delete-"+session.ID, false, func() {
-					ui.Text(c, confirm).TextColor(t.Danger).Grow(1)
-				}, clientui.QuietRowOptions{Density: clientui.DensityComfortable}).
-					Label(msg(c, "mobile.sessions.delete", nil))
-				if remove.Clicked() {
-					if m.menuConfirm == session.ID {
-						m.deleteSession(session.ID)
-						return
-					}
-					m.menuConfirm = session.ID
+				if ui.Button(c, msg(c, "common.delete", nil)).TextColor(t.Danger).Clicked() {
+					m.deleteSessionID = ""
+					m.deleteSession(id)
 				}
 			})
-		}
+		})
+		card.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	})
 }
 
 // clearMenu closes any open menu, wherever it lives.
 func (m *Mobile) clearMenu() {
 	m.menuFor = ""
-	m.menuConfirm = ""
-}
-
-// toggleMenu opens or closes one row's menu.
-func (m *Mobile) toggleMenu(id string) {
-	if m.menuFor == id {
-		m.menuFor = ""
-	} else {
-		m.menuFor = id
-	}
-	m.menuConfirm = ""
 }
 
 // beginRename opens the inline rename with the session's title as the
 // draft.
 func (m *Mobile) beginRename(id, title string) {
 	m.menuFor = ""
-	m.menuConfirm = ""
 	m.renameID = id
 	m.renameDraft = title
 }
@@ -307,7 +371,6 @@ func (m *Mobile) applyRename(id string) {
 // deleteSession deletes one session and closes the page it was on.
 func (m *Mobile) deleteSession(id string) {
 	m.menuFor = ""
-	m.menuConfirm = ""
 	server, _, ok := m.activeServer()
 	if !ok {
 		return

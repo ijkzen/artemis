@@ -306,7 +306,7 @@ func (m *Mobile) textAttachmentDialog(c *ui.Context) {
 				ui.Text(c, displayMime(att.ref.mime)).FontSize(12).
 					SingleLine().TextColor(t.TextMuted)
 			})
-			if ui.Button(c, "").Label(msg(c, "common.close", nil)).
+			if ui.Button(c, "").Label(msg(c, "common.close", nil)).Height(44).Padding(0, 12).
 				Absolute().Top(clientui.Space16).Right(clientui.Space16).Size(24, 24).
 				Padding(0).Center().Children(func() {
 				ui.Icon(c, icons.Close).FontSize(14).TextColor(t.Text)

@@ -94,6 +94,8 @@ var (
 	File = mustIcon("file.svg")
 	// MessageCirclePlus starts a session.
 	MessageCirclePlus = mustIcon("message-circle-plus.svg")
+	// MessageSquare is the Sessions destination.
+	MessageSquare = mustIcon("message-square.svg")
 	// Ellipsis opens a row's actions.
 	Ellipsis = mustIcon("ellipsis.svg")
 	// Info marks an explanation or a state the user should read.
@@ -261,6 +263,8 @@ func Get(name string) (*ui.SVG, bool) {
 		return File, true
 	case "message-circle-plus":
 		return MessageCirclePlus, true
+	case "message-square":
+		return MessageSquare, true
 	case "ellipsis":
 		return Ellipsis, true
 	case "info":

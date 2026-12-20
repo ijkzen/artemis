@@ -51,6 +51,11 @@ type SaveStateFile struct {
 // state.
 func OpenSaveState(path string) (*SaveStateFile, error) {
 	file := &SaveStateFile{path: path, file: saveStateFile{Version: SaveStateVersion}}
+	// The registry's sibling: create the file's home, so a first run on a
+	// platform where nothing else created the config layout works.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("clientcore: create the save-state directory: %w", err)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

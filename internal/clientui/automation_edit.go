@@ -74,12 +74,22 @@ func automationEditPage(c *ui.Context, ctrl *AutomationsController, snap automat
 			ui.Text(c, message(c, subtitleKey, nil)).FontSize(body).TextColor(TextSubtle(t))
 		})
 
-		// Tabs (left) and actions (right).
-		ui.Row(c.Key("automation-edit-bar")).FillWidth().AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).Gap(Space12).Children(func() {
-			ctrl.buildTabs(c)
-			automationEditActions(c, ctrl, snap, editing)
-		})
+		// Tabs (left) and actions (right); on a phone they stack so the
+		// action buttons never cover the tab pills at 320 DIPs.
+		if o.Density == DensityComfortable {
+			ui.Column(c.Key("automation-edit-bar")).FillWidth().Gap(Space12).Children(func() {
+				ctrl.buildTabs(c)
+				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+					automationEditActions(c, ctrl, snap, editing)
+				})
+			})
+		} else {
+			ui.Row(c.Key("automation-edit-bar")).FillWidth().AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).Gap(Space12).Children(func() {
+				ctrl.buildTabs(c)
+				automationEditActions(c, ctrl, snap, editing)
+			})
+		}
 
 		if snap.notice != "" {
 			automationNotice(c, snap.notice, snap.noticeErr)
@@ -740,7 +750,64 @@ func automationHistory(c *ui.Context, ctrl *AutomationsController, snap automati
 		end = len(entry.runs)
 	}
 	pageRuns := entry.runs[start:end]
+	if o.Density == DensityComfortable {
+		automationHistoryMobile(c, ctrl, pageRuns)
+	} else {
+		automationHistoryTable(c, ctrl, pageRuns)
+	}
+	if totalPages > 1 {
+		ui.Row(c.Key("automation-history-pagination")).FillWidth().Padding(16, 0, 0, 0).
+			AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			prevLabel := message(c, "automations.runs.prevPage", nil)
+			prev := ui.ButtonBase(c.Key("automation-runs-prev")).Height(28).Radius(6).
+				Padding(4, 8).AlignItems(ui.Center).Gap(Space6).Disabled(page <= 1).Label(prevLabel)
+			prev.Children(func() {
+				ui.Icon(c, icons.ArrowLeft).FontSize(12).TextColor(TextSubtle(t))
+				ui.Text(c, prevLabel).FontSize(body).TextColor(TextSubtle(t))
+			})
+			if prev.Clicked() && page > 1 {
+				f.RunsPage = page - 1
+			}
+			ui.Row(c).Gap(Space4).AlignItems(ui.Center).Children(func() {
+				for _, item := range buildRunsPageItems(page, totalPages) {
+					if item == 0 {
+						ui.Text(c, "…").FontSize(body).TextColor(TextSubtle(t)).Width(28).Center()
+						continue
+					}
+					active := item == page
+					button := ui.ButtonBase(c.Key("automation-runs-page-" + itoa(item))).
+						Width(28).Height(28).Radius(6).Center().Label(itoa(item)).
+						AccessSelected(active)
+					if active {
+						button.Background(t.Surface)
+					} else if button.Hovered() {
+						button.Background(t.SurfaceHover)
+					}
+					button.Children(func() {
+						ui.Text(c, itoa(item)).FontSize(body).TextColor(t.Text).SingleLine()
+					})
+					if button.Clicked() {
+						f.RunsPage = item
+					}
+				}
+			})
+			nextLabel := message(c, "automations.runs.nextPage", nil)
+			next := ui.ButtonBase(c.Key("automation-runs-next")).Height(28).Radius(6).
+				Padding(4, 8).AlignItems(ui.Center).Gap(Space6).Disabled(page >= totalPages).Label(nextLabel)
+			next.Children(func() {
+				ui.Text(c, nextLabel).FontSize(body).TextColor(TextSubtle(t))
+				ui.Icon(c, icons.ArrowRight).FontSize(12).TextColor(TextSubtle(t))
+			})
+			if next.Clicked() && page < totalPages {
+				f.RunsPage = page + 1
+			}
+		})
+	}
+}
 
+func automationHistoryTable(c *ui.Context, ctrl *AutomationsController, pageRuns []clientcore.AutomationRun) {
+	t := c.Theme()
+	body := automationBodyFont(c, DensityCompact)
 	table := ui.Column(c.Key("automation-history-table")).FillWidth().Clip().Radius(8)
 	table.Children(func() {
 		// Header row, 30 high on surface.
@@ -795,54 +862,57 @@ func automationHistory(c *ui.Context, ctrl *AutomationsController, snap automati
 			})
 		}
 	})
-	if totalPages > 1 {
-		ui.Row(c.Key("automation-history-pagination")).FillWidth().Padding(16, 0, 0, 0).
-			AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			prevLabel := message(c, "automations.runs.prevPage", nil)
-			prev := ui.ButtonBase(c.Key("automation-runs-prev")).Height(28).Radius(6).
-				Padding(4, 8).AlignItems(ui.Center).Gap(Space6).Disabled(page <= 1).Label(prevLabel)
-			prev.Children(func() {
-				ui.Icon(c, icons.ArrowLeft).FontSize(12).TextColor(TextSubtle(t))
-				ui.Text(c, prevLabel).FontSize(body).TextColor(TextSubtle(t))
-			})
-			if prev.Clicked() && page > 1 {
-				f.RunsPage = page - 1
+}
+
+// automationHistoryMobile lays the run history out as compact two-line rows
+// on a phone, where the desktop's fixed-width columns would push the row
+// menu past the 16-DIP page margin and under the table's clip (LAY-07).
+func automationHistoryMobile(c *ui.Context, ctrl *AutomationsController, pageRuns []clientcore.AutomationRun) {
+	t := c.Theme()
+	body := automationBodyFont(c, DensityCompact)
+	small := automationSmallFont(c)
+	list := ui.Column(c.Key("automation-history-table")).FillWidth().Radius(8).
+		BorderWidth(1).BorderColor(t.Border)
+	list.Children(func() {
+		for i, run := range pageRuns {
+			run := run
+			row := ui.Column(c.Key("automation-run-"+run.RunID)).FillWidth().Padding(8, 12).Gap(4)
+			if i+1 < len(pageRuns) {
+				row.BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
 			}
-			ui.Row(c).Gap(Space4).AlignItems(ui.Center).Children(func() {
-				for _, item := range buildRunsPageItems(page, totalPages) {
-					if item == 0 {
-						ui.Text(c, "…").FontSize(body).TextColor(TextSubtle(t)).Width(28).Center()
-						continue
-					}
-					active := item == page
-					button := ui.ButtonBase(c.Key("automation-runs-page-" + itoa(item))).
-						Width(28).Height(28).Radius(6).Center().Label(itoa(item)).
-						AccessSelected(active)
-					if active {
-						button.Background(t.Surface)
-					} else if button.Hovered() {
-						button.Background(t.SurfaceHover)
-					}
-					button.Children(func() {
-						ui.Text(c, itoa(item)).FontSize(body).TextColor(t.Text).SingleLine()
-					})
-					if button.Clicked() {
-						f.RunsPage = item
-					}
+			if row.Hovered() {
+				row.Background(t.SurfaceHover)
+			}
+			row.Children(func() {
+				at := automationRunScheduled(run)
+				if at == 0 {
+					at = run.Created
 				}
+				status := AutomationRunStatus(automationRunDispatch(run), automationRunOutcome(run))
+				dotColor, textColor := automationRunStatusColors(t, status)
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(Space8).Children(func() {
+					ui.Text(c, FormatDateTime(at)).FontSize(body).TextColor(t.Text).Grow(1).SingleLine()
+					statusRow := ui.Row(c.Key("automation-run-status-" + run.RunID)).
+						AlignItems(ui.Center).Gap(Space4).Children(func() {
+						ui.Box(c).Width(8).Height(8).Radius(4).Background(dotColor)
+						ui.Text(c, message(c, "automations.runs.status."+status, nil)).
+							FontSize(small).TextColor(textColor).SingleLine()
+					})
+					if status == "failed" {
+						errText := automationRunError(run)
+						if strings.TrimSpace(errText) == "" {
+							errText = message(c, "automations.runs.errorUnavailable", nil)
+						}
+						Tooltip(c, statusRow, errText)
+					}
+					automationRunMenu(c, ctrl, run, body)
+				})
+				trigger := message(c, "automations.trigger."+automationRunTrigger(run), nil)
+				ui.Text(c, trigger+" · "+FormatDuration(run.Created, run.Updated)).
+					FontSize(small).TextColor(TextSubtle(t)).SingleLine()
 			})
-			nextLabel := message(c, "automations.runs.nextPage", nil)
-			next := ui.ButtonBase(c.Key("automation-runs-next")).Height(28).Radius(6).
-				Padding(4, 8).AlignItems(ui.Center).Gap(Space6).Disabled(page >= totalPages).Label(nextLabel)
-			next.Children(func() {
-				ui.Text(c, nextLabel).FontSize(body).TextColor(TextSubtle(t))
-				ui.Icon(c, icons.ArrowRight).FontSize(12).TextColor(TextSubtle(t))
-			})
-			if next.Clicked() && page < totalPages {
-				f.RunsPage = page + 1
-			}
-		})
-	}
+		}
+	})
 }
 
 func automationRunMenu(c *ui.Context, ctrl *AutomationsController, run clientcore.AutomationRun, body float32) {

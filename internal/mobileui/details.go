@@ -4,44 +4,24 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientui"
-	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
 // The session details: one content, two places. On a phone it opens as a
-// sheet from the session header; on a tablet the collapsible right panel
-// shows it directly.
+// bottom sheet from the session header; on a tablet the collapsible right
+// panel shows it directly.
 
-// detailsSheet is the phone's details sheet.
+// detailsSheet is the phone's details sheet: the shared bottom sheet, which
+// the header's details action opens and a drag, a tap outside or back
+// closes.
 func (m *Mobile) detailsSheet(c *ui.Context) {
-	m.mu.Lock()
-	open := m.detailsOpen
-	m.mu.Unlock()
-	if !open {
-		return
-	}
-	t := c.Theme()
-	ui.Overlay(c, func() {
-		back := ui.Box(c.Key("details-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
-		card := ui.Column(c.Key("details-card")).FillWidth().MaxHeight(520).
-			Padding(16).Gap(12).Background(t.Background).Radius(10).
-			Role(ui.RoleAlertDialog).Label(msg(c, "mobile.session.details", nil)).
-			Transition(clientui.DialogTransition())
-		card.Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, msg(c, "mobile.details.title", nil)).Bold()
-				ui.Spacer(c)
-				if ui.Button(c, "").Label(msg(c, "mobile.details.close", nil)).Children(func() {
-					ui.Icon(c, icons.Close)
-				}).Clicked() {
-					m.mu.Lock()
-					m.detailsOpen = false
-					m.mu.Unlock()
-				}
-			})
+	clientui.MobileSheet(c, &m.detailsOpen, clientui.MobileSheetOptions{
+		Detents: []float32{0.7},
+		Label:   msg(c, "mobile.details.title", nil),
+	}, func() {
+		ui.Column(c).Padding(4, 16, 24, 16).Gap(8).FillWidth().Children(func() {
+			ui.Text(c, msg(c, "mobile.details.title", nil)).FontSize(20).FontWeight(600)
 			m.detailsContent(c)
 		})
-		card.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	})
 }
 
@@ -80,7 +60,7 @@ func (m *Mobile) detailsContent(c *ui.Context) {
 								ui.Box(c).Width(8).Height(8).Radius(4).
 									Background(todoStatusColor(t, string(todo.Status)))
 								ui.Text(c, todo.Content).Grow(1)
-								ui.Text(c, todoStatusText(c, string(todo.Status))).TextColor(t.TextMuted).FontSize(11)
+								ui.Text(c, todoStatusText(c, string(todo.Status))).TextColor(t.TextMuted).FontSize(12)
 							})
 						}
 					})
@@ -91,11 +71,11 @@ func (m *Mobile) detailsContent(c *ui.Context) {
 							map[string]any{"count": len(revert.Files)})).Bold()
 						ui.Row(c).Gap(8).Children(func() {
 							if ui.Button(c, msg(c, "panel.commitRevert", nil)).
-								Label(msg(c, "panel.commitRevert", nil)).Clicked() {
+								Label(msg(c, "panel.commitRevert", nil)).Height(44).Padding(0, 12).Clicked() {
 								m.commitRevert(string(proj.Session.ID), string(revert.SnapshotID))
 							}
 							if ui.Button(c, msg(c, "panel.cancelRevert", nil)).
-								Label(msg(c, "panel.cancelRevert", nil)).Clicked() {
+								Label(msg(c, "panel.cancelRevert", nil)).Height(44).Padding(0, 12).Clicked() {
 								m.clearRevert(string(proj.Session.ID))
 							}
 						})
@@ -111,7 +91,7 @@ func detailLine(c *ui.Context, label, value string) {
 	t := c.Theme()
 	ui.Row(c).Gap(clientui.Space8).Children(func() {
 		ui.Text(c, label).TextColor(t.TextMuted).FontSize(12).SingleLine().Shrink(0)
-		clientui.Tooltip(c, ui.Text(c, value).FontSize(12).Grow(1).SingleLine().TruncateMiddle(), value)
+		clientui.Tooltip(c, ui.Text(c, value).FontSize(13).Grow(1).SingleLine().TruncateMiddle(), value)
 	})
 }
 

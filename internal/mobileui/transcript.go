@@ -27,12 +27,15 @@ func (m *Mobile) transcriptView(c *ui.Context) {
 		t := c.Theme()
 		ui.Column(c.Key("transcript-empty")).Padding(clientui.Space24, clientui.Space8).
 			Gap(clientui.Space4).Children(func() {
-			ui.Text(c, msg(c, "transcript.empty.title", nil)).Bold()
-			ui.Text(c, msg(c, "transcript.empty.hint", nil)).TextColor(t.TextMuted).FontSize(14)
+			ui.Text(c, msg(c, "transcript.empty.title", nil)).FontSize(22).FontWeight(600)
+			ui.Text(c, msg(c, "transcript.empty.hint", nil)).TextColor(t.TextMuted).FontSize(13)
 		})
 		return
 	}
-	ui.Column(c.Key("transcript")).FillWidth().Children(func() {
+	// The reading column caps at the shared transcript's width and centers
+	// on the tablet's wide content pane (LAY-01, TYP-05).
+	ui.Column(c.Key("transcript")).FillWidth().MaxWidth(clientui.TranscriptMaxWidth).
+		AlignSelf(ui.Center).Children(func() {
 		opts := m.transcriptOptions(c)
 		for _, entry := range entries {
 			if entry.Turn != nil {
@@ -48,8 +51,11 @@ func (m *Mobile) transcriptView(c *ui.Context) {
 // always visible, disclosures kept on the shell.
 func (m *Mobile) transcriptOptions(c *ui.Context) clientui.TranscriptOptions {
 	md := clientui.TranscriptMarkdown(c)
+	// TYP-06: the touch layout's conversation body reads at 16.
+	md.Theme.FontSize = 16 * clientui.TextScale(c)
 	return clientui.TranscriptOptions{
 		Density:       clientui.DensityComfortable,
+		BodySize:      16,
 		Markdown:      &md,
 		Now:           time.Now(),
 		ActionsAlways: true,

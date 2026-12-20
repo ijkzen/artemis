@@ -7,36 +7,98 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
 )
 
-// The phone shell renders the bottom tabs and the Sessions router's
-// workspace list; the workspace card shows the root, the running sessions,
-// and the last activity.
+// The phone shell renders the platform bottom bar and the Sessions
+// router's workspace list; each project row shows its single-line name and
+// its running sessions, without the project path or a trailing more button.
 func TestPhoneShellWorkspaces(t *testing.T) {
 	h := newMobileHarness(t)
 	h.openWorkspacesPage()
 	tt := h.tt
 
 	for _, want := range []string{
-		"Sessions tab", "Settings tab", "Artemis",
-		"Workspace repo", "/repo", "Last activity",
-		"1 running", "Open the server switcher",
+		"Sessions", "Settings", "Projects",
+		"Workspace repo", "1 running",
+		"Switch server", "Add project",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("the workspaces page is missing %q: %q", want, tt.Texts())
 		}
 	}
+	if tt.HasText("/repo") {
+		t.Errorf("the project row still shows its path: %q", tt.Texts())
+	}
+	// Tasks leads the list above the Projects section.
+	tasksRow, ok := tt.Access("Tasks")
+	if !ok {
+		t.Fatalf("the Tasks row is missing: %q", tt.Texts())
+	}
+	projectsHeader, ok := tt.Access("Projects")
+	if !ok {
+		t.Fatalf("the Projects header is missing: %q", tt.Texts())
+	}
+	if tasksRow.Bounds.Y >= projectsHeader.Bounds.Y {
+		t.Errorf("Tasks row %+v is not above the Projects section %+v", tasksRow.Bounds, projectsHeader.Bounds)
+	}
 
-	// The bottom tabs sit at the window's bottom, full width.
-	bar, ok := tt.Access("Tab bar")
+	// The platform bar sits at the window's bottom, full width.
+	bar, ok := tt.AccessByRole(ui.RoleTabList, "")
 	if !ok {
 		t.Fatalf("the tab bar did not render")
 	}
 	if int(bar.Bounds.Y)+int(bar.Bounds.H) < 844-70 {
 		t.Errorf("the tab bar is not at the bottom: %+v", bar.Bounds)
+	}
+}
+
+// A project row carries no trailing more button: a tap opens its sessions,
+// while a long-press opens the app's bottom action sheet — never the native
+// pop-up menu, whose choice does not reach ui.Menu on Android — and Manage
+// opens the workspace sheet without navigating into the project.
+func TestMobileWorkspaceRowLongPressOpensManageMenu(t *testing.T) {
+	h := newMobileHarness(t)
+	h.openWorkspacesPage()
+	h.fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/overview", 200,
+		`{"workspace":{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","revision":1,"created":6},"sessions":1,"activeExecutions":0,"jobs":0,"ptys":0,"worktrees":0}`)
+	h.tt.Frame()
+
+	if _, ok := h.tt.Access("Manage workspace repo"); ok {
+		t.Fatalf("the project row still shows a trailing Manage button")
+	}
+	row, ok := h.tt.Access("Workspace repo")
+	if !ok {
+		t.Fatalf("project row missing: %q", h.tt.Texts())
+	}
+	cx, cy := row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2
+	h.tt.FingerDown(cx, cy)
+	h.tt.Advance(600 * time.Millisecond)
+	h.tt.Frame()
+	h.tt.FingerUp(cx, cy)
+	overlaySettle(h.tt)
+
+	if menu := h.tt.Menu(); menu != nil {
+		t.Fatalf("long-press opened the native context menu %q instead of the action sheet", menu)
+	}
+	for _, label := range []string{"Manage", "Rename", "Change folder", "Delete"} {
+		if _, ok := h.tt.AccessByRole(ui.RoleButton, label); !ok {
+			t.Fatalf("action sheet is missing %q: %q", label, h.tt.Texts())
+		}
+	}
+	if h.m.topRoute().kind != routeWorkspaces {
+		t.Fatalf("long-press navigated to route %v, want the workspace list", h.m.topRoute().kind)
+	}
+	if err := h.tt.Click("Manage"); err != nil {
+		t.Fatalf("choose Manage: %v", err)
+	}
+	overlaySettle(h.tt)
+	if !h.m.workspaceEditorOpen || h.m.workspaceMode != "overview" {
+		t.Fatalf("workspace sheet = (%v, %q), want the overview sheet", h.m.workspaceEditorOpen, h.m.workspaceMode)
 	}
 }
 
@@ -50,15 +112,13 @@ func TestMobileRegistersAWorkspace(t *testing.T) {
 	if err := h.tt.Click("Add project"); err != nil {
 		t.Fatalf("open workspace registration: %v", err)
 	}
-	h.tt.Frame()
-	if err := h.tt.Click("Project folder"); err != nil {
+	overlaySettle(h.tt)
+	if err := h.tt.Click("Folder path"); err != nil {
 		t.Fatalf("focus the server path: %v", err)
 	}
 	h.tt.Type("/new-repo")
 	h.tt.Frame()
-	if err := h.tt.Click("Submit project"); err != nil {
-		t.Fatalf("register workspace: %v", err)
-	}
+	clickMobileSheetButton(t, h.tt, "Add project")
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		h.m.viewMu.Lock()
@@ -97,17 +157,18 @@ func TestSessionFilterIgnoresCase(t *testing.T) {
 	}
 }
 
-// The server switcher lists each attached server with its link type, its
-// connection status, and its pending count; choosing one switches.
+// The server switcher is a bottom sheet listing each attached server with
+// its link type, its connection status, and its pending count; choosing one
+// switches.
 func TestServerSwitcher(t *testing.T) {
 	h := newMobileHarness(t)
 	h.openWorkspacesPage()
 	tt := h.tt
 
-	if err := tt.Click("Open the server switcher"); err != nil {
+	if err := tt.Click("Switch server"); err != nil {
 		t.Fatalf("open the switcher: %v", err)
 	}
-	tt.Frame()
+	overlaySettle(tt)
 	if !tt.HasText("Servers") {
 		t.Fatalf("the switcher did not open: %q", tt.Texts())
 	}
@@ -118,12 +179,17 @@ func TestServerSwitcher(t *testing.T) {
 	if !tt.HasText("direct · live") {
 		t.Errorf("the switcher is missing the link kind and state: %q", tt.Texts())
 	}
-	if err := tt.Click("Close the switcher"); err != nil {
-		t.Fatalf("close the switcher: %v", err)
+	// Choosing a row switches and closes the sheet; the active server's row
+	// keeps the server, so the round trip proves the sheet alone closed.
+	if err := tt.Click("Build box"); err != nil {
+		t.Fatalf("choose the server: %v", err)
 	}
+	// The panel exits on a spring toward the closed offset: advance past
+	// the spring's settle and the exit ghost's fade.
+	tt.Advance(2 * time.Second)
 	tt.Frame()
 	if _, open := tt.Access("Server switcher"); open {
-		t.Errorf("the switcher stayed open")
+		t.Errorf("the switcher stayed open: texts %q", tt.Texts())
 	}
 }
 
@@ -236,7 +302,7 @@ func TestTabletShellSwitchesAt900(t *testing.T) {
 	if _, ok := tt.Access("Server rail"); ok {
 		t.Errorf("the phone shell rendered the tablet rail at 899 DIP")
 	}
-	if _, ok := tt.Access("Tab bar"); !ok {
+	if _, ok := tt.AccessByRole(ui.RoleTabList, ""); !ok {
 		t.Errorf("the phone shell lost its tab bar at 899 DIP")
 	}
 }
@@ -264,14 +330,14 @@ func TestTabSwitchAndBadge(t *testing.T) {
 		t.Errorf("the composer badge shows beside the approval card: %q", tt.Texts())
 	}
 
-	if err := tt.Click("Settings tab"); err != nil {
+	if err := tt.Click("Settings"); err != nil {
 		t.Fatalf("switch to settings: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("Settings") || !tt.HasText("Version") {
 		t.Fatalf("the settings page did not open: %q", tt.Texts())
 	}
-	if err := tt.Click("Sessions tab"); err != nil {
+	if err := tt.Click("Sessions"); err != nil {
 		t.Fatalf("switch back: %v", err)
 	}
 	tt.Frame()
@@ -316,7 +382,7 @@ func TestSaveStateRestoresNavigation(t *testing.T) {
 	m.selectServer("wire")
 	m.selectSession(wireWorkspace, wireSession)
 	awaitSession(t, server)
-	m.setTab(1) // the user was last on Settings
+	m.setTab(2) // the user was last on Settings
 	if state := decodeSaveState(t, readSaveState(t, dir+"/savestate.json")); state.Session != wireSession || state.Tab != "settings" {
 		t.Fatalf("saved state = %+v, want the session and the settings tab", state)
 	}
@@ -358,7 +424,7 @@ func TestSaveStateRestoresNavigation(t *testing.T) {
 	tab := second.tab
 	active := second.activeSessionID
 	second.mu.Unlock()
-	if tab != 1 {
+	if tab != 2 {
 		t.Errorf("the restored tab = %d, want settings", tab)
 	}
 	if active != wireSession {
@@ -423,13 +489,16 @@ func TestDeleteOpenSessionLeavesPage(t *testing.T) {
 	if err := h.tt.Click("Session actions"); err != nil {
 		t.Fatalf("open session actions: %v", err)
 	}
-	h.tt.Frame()
-	for i := 0; i < 2; i++ {
-		if err := h.tt.Click("Delete session"); err != nil {
-			t.Fatalf("confirm delete %d: %v", i+1, err)
-		}
-		h.tt.Frame()
+	overlaySettle(h.tt)
+	// The action sheet's delete asks in its own named dialog.
+	if err := h.tt.Click("Delete"); err != nil {
+		t.Fatalf("choose delete: %v", err)
 	}
+	h.tt.Frame()
+	if err := h.tt.Click("Delete"); err != nil {
+		t.Fatalf("confirm delete: %v", err)
+	}
+	h.tt.Frame()
 	deadline := time.Now().Add(10 * time.Second)
 	for h.m.topRoute().kind == routeSessionPage || h.m.saveState.State().Session != "" {
 		h.tt.Frame()
@@ -587,11 +656,11 @@ func TestSessionListSharedRowOpensActionsAndRenames(t *testing.T) {
 	if err := h.tt.Click("Session actions for Wire test"); err != nil {
 		t.Fatalf("open row actions: %v", err)
 	}
-	h.tt.Frame()
-	if err := h.tt.Click("Rename session"); err != nil {
+	overlaySettle(h.tt)
+	if err := h.tt.Click("Rename"); err != nil {
 		t.Fatalf("start the row rename: %v", err)
 	}
-	h.tt.Frame()
+	overlaySettle(h.tt)
 	if h.m.renameID != wireSession {
 		t.Fatalf("rename target = %q, want %q", h.m.renameID, wireSession)
 	}

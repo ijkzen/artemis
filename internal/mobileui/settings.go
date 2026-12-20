@@ -16,21 +16,25 @@ import (
 // the same two cards the desktop's settings page shows, with the sheets
 // behind them, and the about line.
 
-// settingsView builds the Settings tab's page.
+// settingsView builds the Settings tab's page: the platform top bar over
+// the single column of cards (SET-01's mobile form), with the about block
+// at its end.
 func (m *Mobile) settingsView(c *ui.Context) {
 	t := c.Theme()
-	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c.Key("settings-page")).FillWidth().Padding(12, 16).Gap(12).Children(func() {
-			ui.Text(c, msg(c, "shell.rail.settings", nil)).Bold().FontSize(17)
-			m.serversCard(c)
-			m.clientsCard(c)
-			m.mcpCard(c)
-			ui.Column(c).Gap(4).Children(func() {
-				ui.Text(c, "Artemis").Bold()
-				ui.Text(c, msg(c, "mobile.settings.version", map[string]any{"version": version.Version})).
-					TextColor(t.TextMuted).FontSize(12)
-				ui.Text(c, msg(c, "mobile.settings.remoteOnly", nil)).
-					TextColor(t.TextMuted).FontSize(12)
+	ui.Column(c.Key("settings-page")).Fill().Background(t.Background).Children(func() {
+		m.pageTitleBar(c, msg(c, "shell.rail.settings", nil), nil, nil)
+		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
+			ui.Column(c).Padding(4, 16, 24, 16).Gap(16).FillWidth().Children(func() {
+				m.serversCard(c)
+				m.clientsCard(c)
+				m.mcpCard(c)
+				ui.Column(c).Gap(4).Children(func() {
+					ui.Text(c, "Artemis").FontWeight(600)
+					ui.Text(c, msg(c, "mobile.settings.version", map[string]any{"version": version.Version})).
+						TextColor(t.TextMuted).FontSize(12)
+					ui.Text(c, msg(c, "mobile.settings.remoteOnly", nil)).
+						TextColor(t.TextMuted).FontSize(12)
+				})
 			})
 		})
 	})
@@ -226,13 +230,23 @@ func (m *Mobile) deviceClientLine(c *ui.Context, r serverDeviceRow) string {
 	return line
 }
 
-// settingsMenuButton is a card header's menu trigger, the touch shape of
-// the desktop's icon button.
+// settingsMenuButton is a card header's menu trigger: a 44×44 ellipsis
+// action with the shared input states, the touch shape of the desktop's
+// icon button (SET-07's 28×28 trigger, grown to the touch target).
 func (m *Mobile) settingsMenuButton(c *ui.Context, key, label string, build func(menu *ui.Menu)) {
-	button := ui.Button(c.Key(key), "").Label(label)
+	t := c.Theme()
+	button := ui.ButtonBase(c.Key(key)).Width(44).Height(44).Radius(8).Center().Label(label)
+	clientui.Tooltip(c, button, label)
+	switch {
+	case button.Pressed():
+		button.Background(t.SurfacePressed)
+	case button.Hovered():
+		button.Background(t.SurfaceHover)
+	}
 	button.PopoverMenuButton(build, ui.PopoverMenuButtonOptions{Panel: func(panel ui.Element) {
 		clientui.MenuPanel(c.Theme(), panel)
 	}})
+	button.Children(func() { ui.Icon(c, icons.Ellipsis).FontSize(20).TextColor(t.TextMuted) })
 }
 
 // serversSheets renders the Servers settings' sheets while they are open:
@@ -250,31 +264,17 @@ func (m *Mobile) serversSheets(c *ui.Context) {
 
 // settingsSheet frames one sheet over the page, the workspace sheet's
 // shape: the dimmed backdrop, the rounded card, and the rows inside.
-func (m *Mobile) settingsSheet(c *ui.Context, key string, open *bool, title string, build func()) {
-	if !*open {
-		return
-	}
-	t := c.Theme()
-	ui.Overlay(c, func() {
-		back := ui.Box(c.Key(key + "-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
-		card := ui.Column(c.Key(key+"-card")).MaxWidth(420).MaxHeight(560).
-			Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
-			Role(ui.RoleAlertDialog).Label(title).
-			Transition(clientui.DialogTransition())
-		card.Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, title).Bold()
-				ui.Spacer(c)
-				if ui.Button(c, "").Label(msg(c, "common.close", nil)).Children(func() {
-					ui.Icon(c, icons.Close)
-				}).Clicked() {
-					*open = false
-				}
-			})
+func (m *Mobile) settingsSheet(c *ui.Context, open *bool, title string, build func()) {
+	// The settings forms are the shared bottom sheets: a drag, a tap
+	// outside or back closes them, and the drag raises them taller.
+	clientui.MobileSheet(c, open, clientui.MobileSheetOptions{
+		Detents: []float32{0.75, 0.95},
+		Label:   title,
+	}, func() {
+		ui.Column(c).Padding(4, 16, 24, 16).Gap(8).FillWidth().Children(func() {
+			ui.Text(c, title).FontSize(20).FontWeight(600)
 			build()
 		})
-		card.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	})
 }
 
@@ -291,7 +291,7 @@ func (m *Mobile) addSheet(c *ui.Context) {
 	err := m.addServerErr
 	m.mu.Unlock()
 
-	m.settingsSheet(c, "servers-add", &m.addOpen, msg(c, "settings.servers.add", nil), func() {
+	m.settingsSheet(c, &m.addOpen, msg(c, "settings.servers.add", nil), func() {
 		ui.Text(c, msg(c, "settings.servers.addHint", nil)).
 			TextColor(t.TextMuted).FontSize(12)
 		addRow := func(key string, binding *string, label, placeholder string) {
@@ -313,7 +313,7 @@ func (m *Mobile) addSheet(c *ui.Context) {
 				Disabled(!m.addServer.complete()).Clicked() {
 				m.submitAddServer()
 			}
-			if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+			if ui.Button(c, msg(c, "common.cancel", nil)).Height(44).Padding(0, 12).Clicked() {
 				m.addOpen = false
 				m.addServerErr = ""
 			}
@@ -336,7 +336,7 @@ func (m *Mobile) pasteSheet(c *ui.Context) {
 	pasteErr := m.pasteErr
 	m.mu.Unlock()
 
-	m.settingsSheet(c, "servers-paste", &m.pasteOpen, msg(c, "settings.servers.pasteTitle", nil), func() {
+	m.settingsSheet(c, &m.pasteOpen, msg(c, "settings.servers.pasteTitle", nil), func() {
 		switch stage {
 		case "probing":
 			ui.Text(c, msg(c, "pair.probing", nil)).TextColor(t.TextMuted)
@@ -367,7 +367,7 @@ func (m *Mobile) pasteSheet(c *ui.Context) {
 				if ui.Button(c, msg(c, "pair.confirm", nil)).Clicked() {
 					m.claimPaste()
 				}
-				if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+				if ui.Button(c, msg(c, "common.cancel", nil)).Height(44).Padding(0, 12).Clicked() {
 					m.resetPaste()
 				}
 			case "done":
@@ -385,7 +385,7 @@ func (m *Mobile) pasteSheet(c *ui.Context) {
 					m.pasteErr = ""
 					m.probePaste(payload)
 				}
-				if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+				if ui.Button(c, msg(c, "common.cancel", nil)).Height(44).Padding(0, 12).Clicked() {
 					m.resetPaste()
 				}
 			}
@@ -409,7 +409,7 @@ func (m *Mobile) resetPaste() {
 
 // inviteSheet shows the minted pairing: the link and the code beside it.
 func (m *Mobile) inviteSheet(c *ui.Context) {
-	m.settingsSheet(c, "servers-invite", &m.inviteOpen, msg(c, "settings.servers.inviteTitle", nil), func() {
+	m.settingsSheet(c, &m.inviteOpen, msg(c, "settings.servers.inviteTitle", nil), func() {
 		server, serverID, ok := m.activeServer()
 		if !ok {
 			m.inviteOpen = false
@@ -446,7 +446,7 @@ func (m *Mobile) inviteRow(c *ui.Context, label, value, copy string) {
 		ui.Text(c, label).TextColor(t.TextMuted).FontSize(12)
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, value).FontSize(12).Grow(1).SingleLine()
-			if ui.Button(c, copy).Clicked() {
+			if ui.Button(c, copy).Height(44).Padding(0, 12).Clicked() {
 				copyText(value)
 			}
 		})
@@ -464,7 +464,7 @@ func (m *Mobile) renameSheet(c *ui.Context) {
 		title = msg(c, "settings.devices.renameTitle", nil)
 	}
 	m.mu.Unlock()
-	m.settingsSheet(c, "servers-rename", &m.renameOpen, title, func() {
+	m.settingsSheet(c, &m.renameOpen, title, func() {
 		ui.TextInput(c.Key("rename-value"), &m.renameValue).
 			Label(msg(c, "settings.servers.fieldName", nil)).FillWidth()
 		if err != "" {
@@ -475,7 +475,7 @@ func (m *Mobile) renameSheet(c *ui.Context) {
 				Disabled(strings.TrimSpace(m.renameValue) == "").Clicked() {
 				m.submitRename()
 			}
-			if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+			if ui.Button(c, msg(c, "common.cancel", nil)).Height(44).Padding(0, 12).Clicked() {
 				m.renameOpen = false
 				m.renameErr = ""
 			}
@@ -506,10 +506,10 @@ func (m *Mobile) removeServerSheet(c *ui.Context) {
 			ui.Text(c, msg(c, "settings.servers.removeBody", map[string]any{"name": name})).
 				TextColor(t.TextMuted).FontSize(12)
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+				if ui.Button(c, msg(c, "common.cancel", nil)).Height(44).Padding(0, 12).Clicked() {
 					m.removeServerOpen = false
 				}
-				if ui.Button(c, msg(c, "common.delete", nil)).TextColor(t.Danger).Clicked() {
+				if ui.Button(c, msg(c, "common.delete", nil)).TextColor(t.Danger).Height(44).Padding(0, 12).Clicked() {
 					m.removeServerOpen = false
 					m.RemoveServer(serverID)
 				}
@@ -546,7 +546,7 @@ func (m *Mobile) removeDeviceSheet(c *ui.Context) {
 			ui.Text(c, msg(c, "settings.devices.removeBody", map[string]any{"name": name})).
 				TextColor(t.TextMuted).FontSize(12)
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+				if ui.Button(c, msg(c, "common.cancel", nil)).Height(44).Padding(0, 12).Clicked() {
 					m.removeDeviceOpen = false
 				}
 				if ui.Button(c, msg(c, "settings.devices.revoke", nil)).TextColor(t.Danger).Clicked() {

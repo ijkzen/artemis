@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -55,7 +56,7 @@ func TestMobileSettingsServersRenameAndRevoke(t *testing.T) {
 
 	tt := h.tt
 	tt.Frame()
-	if err := tt.Click("Settings tab"); err != nil {
+	if err := tt.Click("Settings"); err != nil {
 		t.Fatalf("switch to settings: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
@@ -78,6 +79,7 @@ func TestMobileSettingsServersRenameAndRevoke(t *testing.T) {
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return tt.HasText("Rename device")
 	}, "the rename sheet")
+	overlaySettle(tt)
 	// The touch sheet's field takes no headless keyboard, so the test
 	// writes the binding the field edits and drives the save through the
 	// sheet's button; a focused field would hold the pointer.
@@ -101,10 +103,14 @@ func TestMobileSettingsServersRenameAndRevoke(t *testing.T) {
 	// The rename sheet closes on its save's outcome: the worker flips the
 	// flag, the next frame drops the sheet, and the next tap waits for
 	// both, or the sheet's backdrop takes the click.
+	// The sheet exits on a spring: pump the tester's clock by the second
+	// per round, so the convergence rides the tester's clock rather than
+	// the wall clock's frame cadence under load.
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		h.m.mu.Lock()
 		closed := !h.m.renameOpen
 		h.m.mu.Unlock()
+		tt.Advance(250 * time.Millisecond)
 		tt.Frame()
 		return closed && !tt.HasText("Rename device")
 	}, "the rename sheet to close")

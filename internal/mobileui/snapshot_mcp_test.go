@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -61,6 +62,9 @@ func TestSnapshotMobileMCPReview(t *testing.T) {
 	if err := tt.Click("Cancel"); err != nil {
 		t.Fatalf("close the add sheet: %v", err)
 	}
+	// The closed sheet exits on a spring that keeps its panel over the
+	// card for about two seconds.
+	tt.Advance(2 * time.Second)
 	tt.Frame()
 	if err := tt.Click("Edit broken"); err != nil {
 		t.Fatalf("the tile's menu is not clickable: %v", err)

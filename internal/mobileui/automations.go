@@ -3,47 +3,20 @@ package mobileui
 import (
 	"github.com/egoist/mygo/ui"
 
-	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
 )
 
-// The mobile shell's scheduled-task page: the shared clientui page in a
-// comfortable density with its own route on the Sessions stack.
+// The mobile shell's scheduled-task tab: the shared clientui page in a
+// comfortable density as its own bottom destination, beside Sessions and
+// Settings.
 
 func (m *Mobile) automationController() *clientui.AutomationsController {
 	return m.automations
 }
 
-// openAutomationsRoute pushes the scheduled-task page for a workspace.
-func (m *Mobile) openAutomationsRoute(base route) {
-	server, _, ok := m.activeServer()
-	if !ok {
-		return
-	}
-	if base.workspace == "" {
-		if top := m.topRoute(); top.workspace != "" {
-			base.workspace = top.workspace
-		} else if workspaces := server.Workspaces(); len(workspaces) > 0 {
-			base.workspace = workspaces[0].ID
-		}
-	}
-	base.kind = routeAutomations
-	m.automationController().Open(server)
-	m.pushRoute(base)
-}
-
-// closeAutomationsRoute returns from the list to the page below it.
-func (m *Mobile) closeAutomationsRoute() {
-	if m.topRoute().kind == routeAutomations {
-		m.popRoute()
-	}
-}
-
-// openAutomationSession jumps from a run's history to its session.
+// openAutomationSession jumps from a run's history to its session on the
+// Sessions tab.
 func (m *Mobile) openAutomationSession(sessionID, workspaceID string) {
-	if m.topRoute().kind == routeAutomations {
-		m.popRoute()
-	}
 	workspace := workspaceID
 	if workspace == "" {
 		workspace = string(m.topRoute().workspace)
@@ -51,8 +24,9 @@ func (m *Mobile) openAutomationSession(sessionID, workspaceID string) {
 	m.selectSession(workspace, sessionID)
 }
 
-// automationsView builds the scheduled-task page inside the active tab.
-func (m *Mobile) automationsView(c *ui.Context) {
+// automationsTabView builds the scheduled-task page as its own bottom tab,
+// defaulting to the stack's current workspace or the server's first.
+func (m *Mobile) automationsTabView(c *ui.Context) {
 	t := c.Theme()
 	top := m.topRoute()
 	ui.Column(c.Key("mobile-automations")).Fill().Background(t.Background).Children(func() {
@@ -74,10 +48,7 @@ func (m *Mobile) automationsView(c *ui.Context) {
 			Density:          clientui.DensityComfortable,
 			Width:            width,
 			DefaultWorkspace: defaultWorkspace,
-			ShowListBack:     true,
 			BackLabel:        msg(c, "common.back", nil),
 		})
 	})
 }
-
-var _ = clientcore.ID("")

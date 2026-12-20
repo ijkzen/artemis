@@ -1,0 +1,12 @@
+{
+  "name": "Artemis",
+  "identifier": "io.github.ijkzen.artemis.mobile",
+  "main": "./cmd/artemis-mobile",
+  "out": "dist/android",
+  "android": {
+    "adaptiveIcon": {
+      "foreground": "resources/icon-android-foreground.png",
+      "background": "#161819"
+    }
+  }
+}

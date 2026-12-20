@@ -503,7 +503,7 @@ func (m *Mobile) relaySheet(c *ui.Context) {
 	note := m.relayNote
 	m.mu.Unlock()
 
-	m.settingsSheet(c, "servers-relay", &m.relayOpen, msg(c, "settings.servers.relayTitle", nil), func() {
+	m.settingsSheet(c, &m.relayOpen, msg(c, "settings.servers.relayTitle", nil), func() {
 		ui.Text(c, msg(c, "settings.servers.relayHint", nil)).
 			TextColor(t.TextMuted).FontSize(12)
 		relayRow := func(key string, binding *string, label, placeholder string) {
@@ -526,7 +526,7 @@ func (m *Mobile) relaySheet(c *ui.Context) {
 				Disabled(!m.relayForm.complete() || busy).Clicked() {
 				m.submitRelay(server)
 			}
-			if ui.Button(c, msg(c, "common.close", nil)).Clicked() {
+			if ui.Button(c, msg(c, "common.close", nil)).Height(44).Padding(0, 12).Clicked() {
 				m.mu.Lock()
 				m.relayOpen = false
 				m.relayErr = ""

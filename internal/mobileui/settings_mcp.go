@@ -331,7 +331,7 @@ func (m *Mobile) mcpAddSheet(c *ui.Context) {
 	err := m.mcpAddErr
 	m.mu.Unlock()
 
-	m.settingsSheet(c, "mcp-add", &m.mcpAddOpen, msg(c, "settings.mcp.form.createTitle", nil), func() {
+	m.settingsSheet(c, &m.mcpAddOpen, msg(c, "settings.mcp.form.createTitle", nil), func() {
 		ui.TextInput(c.Key("mcp-add-name"), &m.mcpAdd.name).
 			Label(msg(c, "settings.mcp.name", nil)).
 			Placeholder(msg(c, "settings.mcp.form.namePlaceholder", nil)).FillWidth()
@@ -381,7 +381,7 @@ func (m *Mobile) mcpAddSheet(c *ui.Context) {
 				Disabled(!m.mcpAddComplete()).Clicked() {
 				m.submitMCPAdd()
 			}
-			if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+			if ui.Button(c, msg(c, "common.cancel", nil)).Height(44).Padding(0, 12).Clicked() {
 				m.mcpAddOpen = false
 				m.mcpAddErr = ""
 			}
@@ -462,7 +462,7 @@ func (m *Mobile) mcpRemoveSheet(c *ui.Context) {
 			ui.Text(c, msg(c, "settings.mcp.deleteConfirmBody", nil)).
 				TextColor(t.TextMuted).FontSize(12)
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+				if ui.Button(c, msg(c, "common.cancel", nil)).Height(44).Padding(0, 12).Clicked() {
 					m.mcpRemoveOpen = false
 				}
 				if ui.Button(c, msg(c, "settings.mcp.deleteConfirmAction", nil)).

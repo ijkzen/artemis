@@ -82,7 +82,7 @@ type Mobile struct {
 	// UI thread and the lifecycle calls come from hooks and goroutines, so
 	// mu guards it.
 	mu              sync.Mutex
-	tab             int // 0 sessions, 1 settings
+	tab             int // 0 sessions, 1 automations, 2 settings
 	stack           []route
 	filter          string
 	activeServerID  string
@@ -128,16 +128,27 @@ type Mobile struct {
 	attTextOpen      bool
 	attText          *textAttachment
 
-	workspaceMode        string
-	workspaceTarget      clientcore.ID
-	workspaceRootDraft   string
-	workspaceNameDraft   string
-	workspaceBusy        bool
-	workspaceErr         string
-	workspaceOverview    *clientcore.WorkspaceOverview
-	workspaceBrowse      *clientcore.ServerDirectoryList
-	workspaceBrowseBusy  bool
-	workspaceBrowseError string
+	workspaceMode            string
+	workspaceTarget          clientcore.ID
+	workspaceRootDraft       string
+	workspaceNameDraft       string
+	workspaceBusy            bool
+	workspaceErr             string
+	workspaceOverview        *clientcore.WorkspaceOverview
+	workspaceBrowseOpen      bool
+	workspaceShowHidden      bool
+	workspaceBrowse          *clientcore.ServerDirectoryList
+	workspaceBrowseTarget    string
+	workspaceBrowseBusy      bool
+	workspaceBrowseError     string
+	workspaceBrowseGen       int
+	workspaceFolderList      ui.ListState
+	workspaceFolderSelected  int
+	workspaceFolderListReset bool
+	workspaceOpenAfterClick  string
+	workspaceOpenNext        string
+	workspaceHeaderH         float32
+	workspaceFooterH         float32
 
 	// The Servers settings' dialogs and drafts, mirroring the desktop's
 	// shape: the add form, the paste-link draft, the invite, the rename
@@ -255,11 +266,19 @@ type Mobile struct {
 	// The job-output dialog opened from an activity row, UI-thread only.
 	jobDialog mobileJobOutput
 
-	// The details sheet's state, the action menu's open target, and the
-	// two-tap delete confirm, all under mu.
+	// The details sheet's state and the action menu's open target, all
+	// under mu.
 	detailsOpen bool
 	menuFor     string
-	menuConfirm string
+	// actionSheetOpen is the shared action sheet's flag (the row's or the
+	// session page's, per menuFor) and deleteSessionID the session awaiting
+	// its delete confirmation. Like menuFor, the view and the taps inside
+	// it own these: they change on the UI thread alone.
+	actionSheetOpen bool
+	deleteSessionID string
+	// workspaceEditorOpen is the workspace editor's sheet flag; the mode
+	// and browse state it holds change on the UI thread alone.
+	workspaceEditorOpen bool
 	// renameID and renameDraft are the inline rename's target and draft. The
 	// draft is touched by the rename's own input, which runs on the UI
 	// thread alone.
@@ -305,7 +324,7 @@ func NewMobile(cfg MobileConfig) (*Mobile, error) {
 			go m.onMain(func() {})
 		}
 	})
-	m.automations.SetCallbacks(m.openAutomationSession, m.closeAutomationsRoute)
+	m.automations.SetCallbacks(m.openAutomationSession, nil)
 	m.editorID = queueEditorToken()
 	m.composer.actions = m.composerActions()
 	m.composer.queueEditor = m.editorID

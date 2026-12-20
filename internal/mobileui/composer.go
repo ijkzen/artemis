@@ -671,7 +671,8 @@ func (co *mobileComposer) view(c *ui.Context) {
 				}
 			}
 			ui.MenuButton(c.Key("agent-picker"),
-				msg(c, "composer.agent", map[string]any{"agent": agent}), co.agentMenu)
+				msg(c, "composer.agent", map[string]any{"agent": agent}), co.agentMenu).
+				MinHeight(44)
 			co.modelPickerButton(c)
 		})
 		// The input and the primary action. The primary is send while there
@@ -679,7 +680,7 @@ func (co *mobileComposer) view(c *ui.Context) {
 		// and stop while a run holds the empty draft.
 		ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.End).Children(func() {
 			if co.actions.Attach != nil {
-				attach := ui.Button(c.Key("attach"), "").Label(msg(c, "composer.attachLabel", nil))
+				attach := ui.Button(c.Key("attach"), "").Label(msg(c, "composer.attachLabel", nil)).Height(44).Width(44)
 				clientui.Tooltip(c, attach, msg(c, "composer.attach", nil))
 				if attach.Children(func() {
 					ui.Icon(c, icons.Paperclip)
@@ -701,7 +702,7 @@ func (co *mobileComposer) view(c *ui.Context) {
 			}).Grow(1).MinHeight(40).MaxHeight(120).
 				Bind(&co.input)
 			if co.running && co.draftEmpty() {
-				stop := ui.Button(c.Key("primary-stop"), "").Label(msg(c, "composer.stop", nil))
+				stop := ui.Button(c.Key("primary-stop"), "").Label(msg(c, "composer.stop", nil)).Height(44).Width(44)
 				clientui.Tooltip(c, stop, msg(c, "composer.stopHint", nil))
 				stop.Children(func() {
 					ui.Icon(c, icons.Square).FontSize(14)
@@ -803,7 +804,7 @@ func (co *mobileComposer) modelOptions() []clientui.ModelOption {
 func (co *mobileComposer) modelPickerButton(c *ui.Context) {
 	t := c.Theme()
 	chip := ui.ButtonBase(c.Key("model-picker")).Padding(4, 8).Radius(6).Gap(4).
-		AlignItems(ui.Center).MinHeight(36)
+		AlignItems(ui.Center).MinHeight(44)
 	title, level := clientui.ModelDisplay(c, co.modelOptions(), co.currentModel())
 	display := title
 	if display == "" {
@@ -868,7 +869,7 @@ func (co *mobileComposer) modelPickerSheet(c *ui.Context) {
 			ui.Row(c.Key("model-sheet-header")).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, msg(c, "composer.model.heading", nil)).Bold()
 				ui.Spacer(c)
-				if ui.Button(c, "").Label(msg(c, "mobile.model.close", nil)).Children(func() {
+				if ui.Button(c, "").Label(msg(c, "mobile.model.close", nil)).Height(44).Width(44).Children(func() {
 					ui.Icon(c, icons.Close)
 				}).Clicked() {
 					co.modelOpen = false

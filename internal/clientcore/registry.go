@@ -71,6 +71,12 @@ type Registry struct {
 // empty registry.
 func OpenRegistry(path string) (*Registry, error) {
 	registry := &Registry{path: path, file: registryFile{Version: RegistryVersion}}
+	// The parent directory belongs to this file: a first run on a platform
+	// where nothing else created the config layout (a fresh phone install)
+	// must still be able to store a server.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("clientcore: create the registry directory: %w", err)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

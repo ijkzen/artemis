@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
 )
 
 // TestSnapshotReview renders phone and tablet shells for the DESIGN.md review.
@@ -20,10 +21,58 @@ func TestSnapshotReview(t *testing.T) {
 	}
 	h := newMobileHarness(t)
 	h.openWorkspacesPage()
+	// The workspaces page and its server switcher: the phone's home, in
+	// its rewritten platform form.
+	h.tt.SetSize(320, 844)
+	h.tt.Frame()
+	write := func(name string) { writeMobileSnapshot(t, dir, name, h.tt) }
+	write("mobile-workspaces-320-light.png")
+	// A project row's long-press action sheet, in both platform looks.
+	for _, look := range []struct {
+		name  string
+		look  mobile.Look
+		width int
+	}{{"320", mobile.Cupertino, 320}, {"material-390", mobile.Material, 390}} {
+		mobile.SetLook(look.look)
+		h.tt.SetSize(look.width, 844)
+		h.tt.Frame()
+		if row, ok := h.tt.Access("Workspace repo"); ok {
+			cx, cy := row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2
+			h.tt.FingerDown(cx, cy)
+			h.tt.Advance(600 * time.Millisecond)
+			h.tt.Frame()
+			h.tt.FingerUp(cx, cy)
+			for range 20 {
+				h.tt.Advance(20 * time.Millisecond)
+				h.tt.Frame()
+			}
+			write("mobile-workspace-actions-" + look.name + "-light.png")
+			h.tt.FingerDown(float32(look.width)/2, 400)
+			h.tt.FingerUp(float32(look.width)/2, 400)
+			for range 20 {
+				h.tt.Advance(20 * time.Millisecond)
+				h.tt.Frame()
+			}
+		}
+	}
+	mobile.SetLook(mobile.Automatic)
+	h.tt.SetSize(320, 844)
+	h.tt.Frame()
+	if err := h.tt.Click("Switch server"); err != nil {
+		t.Fatalf("open the switcher: %v", err)
+	}
+	overlaySettle(h.tt)
+	write("mobile-switcher-320-light.png")
+	// Dismiss the sheet the way the platform does — a tap above the
+	// panel's detent — and advance past its spring exit.
+	h.tt.FingerDown(160, 100)
+	h.tt.FingerUp(160, 100)
+	h.tt.Frame()
+	h.tt.Advance(2 * time.Second)
+	h.tt.Frame()
 	if err := h.tt.Click("Workspace repo"); err != nil {
 		t.Fatalf("open the session list: %v", err)
 	}
-	write := func(name string) { writeMobileSnapshot(t, dir, name, h.tt) }
 	for _, width := range []int{320, 768, 1280} {
 		for _, dark := range []bool{false, true} {
 			h.tt.SetSize(width, 844)
@@ -60,6 +109,16 @@ func TestSnapshotReview(t *testing.T) {
 			write(fmt.Sprintf("mobile-draft-%d-%s.png", width, map[bool]string{false: "light", true: "dark"}[dark]))
 		}
 	}
+
+	// The settings page: the tab's rewritten single column.
+	h.m.setTab(2)
+	h.tt.SetSize(320, 844)
+	h.tt.SetDark(false)
+	h.tt.Frame()
+	write("mobile-settings-320-light.png")
+	h.tt.SetDark(true)
+	h.tt.Frame()
+	write("mobile-settings-320-dark.png")
 }
 
 // writeMobileSnapshot encodes the tester's last frame to dir/name.
@@ -91,11 +150,22 @@ func TestSnapshotSurfacesReview(t *testing.T) {
 		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
 	}
 
-	// The session page: transcript, tool rows, and the composer.
+	// The session page: the left-aligned title header, transcript, tool rows,
+	// and the composer across the review widths and both themes.
 	session := newMobileHarness(t)
+	for _, width := range []int{320, 768, 1280} {
+		for _, dark := range []bool{false, true} {
+			session.tt.SetSize(width, 844)
+			session.tt.SetDark(dark)
+			session.tt.Frame()
+			writeMobileSnapshot(t, dir,
+				fmt.Sprintf("mobile-session-%d-%s.png", width, map[bool]string{false: "light", true: "dark"}[dark]),
+				session.tt)
+		}
+	}
 	session.tt.SetSize(320, 844)
+	session.tt.SetDark(false)
 	session.tt.Frame()
-	writeMobileSnapshot(t, dir, "mobile-session-320-light.png", session.tt)
 
 	// The floating slash panel over the composer: the workspace's commands
 	// and skills in the same sections the desktop floats.
@@ -186,16 +256,84 @@ func TestSnapshotSurfacesReview(t *testing.T) {
 	badges.tt.Frame()
 	writeMobileSnapshot(t, dir, "mobile-transcript-badges-320-dark.png", badges.tt)
 
-	// The workspace editor.
-	editor := newMobileHarness(t)
-	editor.tt.SetSize(320, 844)
-	editor.openWorkspacesPage()
-	if err := editor.tt.Click("Add project"); err != nil {
-		t.Fatalf("open the workspace editor: %v", err)
+}
+
+// TestSnapshotWorkspaceEditorReview renders the Add project sheet in its
+// default, browsing, error, and 200%-text states across phone and tablet
+// widths and both themes (DESIGN.md §10.1).
+func TestSnapshotWorkspaceEditorReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
 	}
-	editor.tt.Frame()
-	overlaySettle(editor.tt)
-	writeMobileSnapshot(t, dir, "mobile-workspace-editor-320-light.png", editor.tt)
+	editor := newMobileHarness(t)
+	editor.openWorkspacesPage()
+	editor.fake.setRoute("GET", "/api/v1/server/directories", 200,
+		`{"path":"/Users/artemis","home":"/Users/artemis","parent":"/Users","items":[`+
+			`{"name":"artemis","path":"/Users/artemis/artemis","symlink":false},`+
+			`{"name":"llm-gateway","path":"/Users/artemis/llm-gateway","symlink":false},`+
+			`{"name":"notes","path":"/Users/artemis/notes","symlink":false}],"truncated":false}`)
+	editor.fake.setRoute("POST", "/api/v1/workspaces", 400,
+		`{"error":{"type":"invalid_request","code":"invalid_path","message":"path must name an existing readable directory"}}`)
+
+	for _, width := range []int{320, 768} {
+		editor.tt.SetSize(width, 844)
+		if err := editor.tt.Click("Add project"); err != nil {
+			t.Fatalf("open Add project at %d: %v", width, err)
+		}
+		overlaySettle(editor.tt)
+		writeMobileSnapshot(t, dir, fmt.Sprintf("mobile-workspace-editor-%d-light.png", width), editor.tt)
+		editor.tt.SetDark(true)
+		editor.tt.Frame()
+		writeMobileSnapshot(t, dir, fmt.Sprintf("mobile-workspace-editor-%d-dark.png", width), editor.tt)
+		editor.tt.SetDark(false)
+
+		if width == 320 {
+			if err := editor.tt.Click("Browse folders"); err != nil {
+				t.Fatalf("open the folder browser: %v", err)
+			}
+			waitMobileText(t, editor.tt, "llm-gateway")
+			if err := editor.tt.Click("llm-gateway"); err != nil {
+				t.Fatalf("select llm-gateway: %v", err)
+			}
+			overlaySettle(editor.tt)
+			writeMobileSnapshot(t, dir, "mobile-workspace-editor-browse-320-light.png", editor.tt)
+			editor.tt.SetDark(true)
+			editor.tt.Frame()
+			writeMobileSnapshot(t, dir, "mobile-workspace-editor-browse-320-dark.png", editor.tt)
+			editor.tt.SetDark(false)
+
+			clickMobileSheetButton(t, editor.tt, "Cancel")
+			overlaySettle(editor.tt)
+			if err := editor.tt.Click("Add project"); err != nil {
+				t.Fatalf("reopen Add project for the error state: %v", err)
+			}
+			overlaySettle(editor.tt)
+			if err := editor.tt.Click("Folder path"); err != nil {
+				t.Fatalf("focus Folder path: %v", err)
+			}
+			editor.tt.Type("/missing")
+			editor.tt.Frame()
+			clickMobileSheetButton(t, editor.tt, "Add project")
+			waitMobileText(t, editor.tt, "Could not add the project: path must name an existing readable directory")
+			overlaySettle(editor.tt)
+			writeMobileSnapshot(t, dir, "mobile-workspace-editor-error-320-light.png", editor.tt)
+
+			editor.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+			editor.tt.Frame()
+			if err := editor.tt.Click("Browse folders"); err != nil {
+				t.Fatalf("reopen the folder browser: %v", err)
+			}
+			waitMobileText(t, editor.tt, "llm-gateway")
+			overlaySettle(editor.tt)
+			writeMobileSnapshot(t, dir, "mobile-workspace-editor-200pct-320-light.png", editor.tt)
+			editor.tt.SetPreferences(ui.Preferences{})
+		}
+
+		clickMobileSheetButton(t, editor.tt, "Cancel")
+		overlaySettle(editor.tt)
+		editor.openWorkspacesPage()
+	}
 }
 
 // TestSnapshotTranscriptReview writes the phone's transcript rows: the

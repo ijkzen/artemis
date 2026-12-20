@@ -146,6 +146,10 @@ func TestSnapshotComposerReview(t *testing.T) {
 		 "variants":[{"id":"low","settings":{"reasoningEffort":"low"}},
 		             {"id":"high","settings":{"reasoningEffort":"high"}}]}],"diagnostics":[]}`)
 	card.d.wireComposerSources()
+	// The harness's construction frames consumed the startup fetch's try
+	// before this fixture existed; forget the empty catalog the way a
+	// fresh launch starts, so the fixture answers the next fetch.
+	forgetFetchedModels(card.d)
 	awaitPanel(t, card, func(tt *ui.Tester) bool {
 		return hasLabelled(tt, "Model: GPT Test · High")
 	}, "the metered chip")

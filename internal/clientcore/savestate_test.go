@@ -125,3 +125,27 @@ func TestSaveStateSurvivesAFailedWrite(t *testing.T) {
 		}
 	}
 }
+
+// TestSaveStateCreatesItsDirectoryOnFirstRun: the save state's sibling of
+// the registry's fresh-install path — a first run must create the file's
+// home itself, not lean on another component's write.
+func TestSaveStateCreatesItsDirectoryOnFirstRun(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "artemis", "mobile", "savestate.json")
+	file, err := clientcore.OpenSaveState(path)
+	if err != nil {
+		t.Fatalf("OpenSaveState: %v", err)
+	}
+	first := clientcore.SaveState{Server: testServer}
+	if err := file.Set(first); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	reloaded, err := clientcore.OpenSaveState(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if got := reloaded.State(); got.Server != first.Server {
+		t.Errorf("State after reopen = %+v, want %+v", got, first)
+	}
+}

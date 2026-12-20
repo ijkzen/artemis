@@ -180,9 +180,9 @@ func (co *mobileComposer) queuePanelView(c *ui.Context) {
 				AlignItems(ui.Center).Children(func() {
 				ui.Text(c, msg(c, key, nil)).FontSize(12).Grow(1)
 				if ui.Button(c.Key("queue-resume"), "").Label(msg(c, "composer.queue.resumeHint", nil)).
-					Children(func() {
-						ui.Text(c, msg(c, "composer.queue.resume", nil)).FontSize(12).TextColor(t.TextMuted)
-					}).Clicked() && q.Resume != nil {
+					Height(44).Padding(0, 8).Children(func() {
+					ui.Text(c, msg(c, "composer.queue.resume", nil)).FontSize(12).TextColor(t.TextMuted)
+				}).Clicked() && q.Resume != nil {
 					q.Resume()
 				}
 			})
@@ -222,9 +222,9 @@ func (co *mobileComposer) queueRowView(c *ui.Context, entry QueueEntry) {
 		case queueLockOther:
 			ui.Text(c, msg(c, "composer.queue.lockedByOther", nil)).FontSize(11).TextColor(t.TextMuted)
 			if ui.Button(c.Key(key+"-release"), "").Label(msg(c, "composer.queue.release", nil)).
-				Children(func() {
-					ui.Text(c, msg(c, "composer.queue.release", nil)).FontSize(11).TextColor(t.TextMuted)
-				}).Clicked() && co.actions.Queue.CancelEdit != nil {
+				Height(44).Padding(0, 8).Children(func() {
+				ui.Text(c, msg(c, "composer.queue.release", nil)).FontSize(11).TextColor(t.TextMuted)
+			}).Clicked() && co.actions.Queue.CancelEdit != nil {
 				co.actions.Queue.CancelEdit(entry.ID)
 			}
 		default:
@@ -233,14 +233,14 @@ func (co *mobileComposer) queueRowView(c *ui.Context, entry QueueEntry) {
 				break
 			}
 			if ui.Button(c.Key(key+"-steer"), "").Label(msg(c, "composer.queue.sendNow", nil)).
-				Children(func() {
-					ui.Icon(c, icons.ArrowUp).FontSize(13)
-					ui.Text(c, msg(c, "composer.queue.sendNow", nil)).FontSize(12)
-				}).Clicked() && co.actions.Queue.RunNow != nil {
+				Height(44).Padding(0, 8).Children(func() {
+				ui.Icon(c, icons.ArrowUp).FontSize(13)
+				ui.Text(c, msg(c, "composer.queue.sendNow", nil)).FontSize(12)
+			}).Clicked() && co.actions.Queue.RunNow != nil {
 				co.actions.Queue.RunNow(entry.ID)
 			}
 			editLabel := msg(c, "composer.queue.edit", nil)
-			edit := ui.Button(c.Key(key+"-edit"), "").Label(editLabel)
+			edit := ui.Button(c.Key(key+"-edit"), "").Label(editLabel).Height(44).Width(44)
 			clientui.Tooltip(c, edit, editLabel)
 			if edit.Children(func() {
 				ui.Icon(c, icons.Pencil).FontSize(14)
@@ -248,7 +248,7 @@ func (co *mobileComposer) queueRowView(c *ui.Context, entry QueueEntry) {
 				co.beginQueueEdit(entry)
 			}
 			removeLabel := msg(c, "composer.queue.remove", nil)
-			remove := ui.Button(c.Key(key+"-remove"), "").Label(removeLabel)
+			remove := ui.Button(c.Key(key+"-remove"), "").Label(removeLabel).Height(44).Width(44)
 			clientui.Tooltip(c, remove, removeLabel)
 			if remove.Children(func() {
 				ui.Icon(c, icons.Trash).FontSize(14)
@@ -279,9 +279,9 @@ func (co *mobileComposer) queueEditBar(c *ui.Context) {
 		ui.Icon(c, icons.Pencil).FontSize(12).TextColor(t.TextMuted)
 		ui.Text(c, msg(c, "composer.queue.editing", nil)).FontSize(11).TextColor(t.TextMuted).Grow(1).SingleLine()
 		if ui.Button(c.Key("queue-edit-cancel"), "").Label(msg(c, "composer.queue.cancel", nil)).
-			Children(func() {
-				ui.Text(c, msg(c, "composer.queue.cancel", nil)).FontSize(11).TextColor(t.TextMuted)
-			}).Clicked() {
+			Height(44).Padding(0, 8).Children(func() {
+			ui.Text(c, msg(c, "composer.queue.cancel", nil)).FontSize(11).TextColor(t.TextMuted)
+		}).Clicked() {
 			co.cancelQueueEdit()
 		}
 	})
