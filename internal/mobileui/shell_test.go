@@ -480,9 +480,13 @@ func TestServerSwitchClearsSession(t *testing.T) {
 }
 
 // Deleting the open session returns to the previous router page after the
-// server accepts the delete.
+// server accepts the delete; the confirmation names the session and its
+// irreversible consequence before sending (CPY-05).
 func TestDeleteOpenSessionLeavesPage(t *testing.T) {
 	h := newMobileHarness(t)
+	h.fake.setSync(wireSession, strings.Replace(wireSessionSync(), `"status":"busy"`, `"status":"idle"`, 1))
+	reloadSummaries(t, h, strings.Replace(wireSummaries(), `"status":"busy"`, `"status":"idle"`, 1))
+	h.tt.Frame()
 	path := "/api/v1/sessions/" + wireSession
 	h.fake.setRoute("DELETE", path, 204, "")
 	h.tt.Frame()
@@ -494,8 +498,17 @@ func TestDeleteOpenSessionLeavesPage(t *testing.T) {
 	if err := h.tt.Click("Delete"); err != nil {
 		t.Fatalf("choose delete: %v", err)
 	}
-	h.tt.Frame()
-	if err := h.tt.Click("Delete"); err != nil {
+	overlaySettle(h.tt)
+	if _, ok := h.tt.AccessByRole(ui.RoleAlertDialog, `Delete “Wire test”?`); !ok {
+		t.Fatalf("delete dialog missing: %+v", h.tt.AccessAll())
+	}
+	if !h.tt.HasText("Wire test") {
+		t.Fatalf("delete dialog does not name its session: %q", h.tt.Texts())
+	}
+	if !h.tt.HasText("cannot be undone") {
+		t.Fatalf("delete dialog omits its consequence: %q", h.tt.Texts())
+	}
+	if err := h.tt.Click("Delete session"); err != nil {
 		t.Fatalf("confirm delete: %v", err)
 	}
 	h.tt.Frame()
@@ -646,21 +659,21 @@ func TestSessionListSharedRowOpensActionsAndRenames(t *testing.T) {
 	}
 	h.tt.Frame()
 	row, ok := h.tt.Access("Session Wire test")
-	if !ok || int(row.Bounds.H) != 56 {
-		t.Fatalf("shared touch row = %+v (found %v), want height 56", row.Bounds, ok)
+	if !ok || row.Bounds.H < 52 || row.Bounds.H > 64 {
+		t.Fatalf("shared touch row = %+v (found %v), want LIST-01 height 52..64", row.Bounds, ok)
 	}
-	action, ok := h.tt.Access("Session actions for Wire test")
-	if !ok || int(action.Bounds.W) != 44 || int(action.Bounds.H) != 44 {
-		t.Fatalf("shared touch action = %+v (found %v), want 44x44", action.Bounds, ok)
+	if _, ok := h.tt.Access("Session actions for Wire test"); ok {
+		t.Fatalf("phone session list row still shows a trailing actions button")
 	}
-	if err := h.tt.Click("Session actions for Wire test"); err != nil {
-		t.Fatalf("open row actions: %v", err)
-	}
-	overlaySettle(h.tt)
-	if err := h.tt.Click("Rename"); err != nil {
+	longPressElement(t, h.tt, "Session Wire test")
+	if err := h.tt.Click("Rename session"); err != nil {
 		t.Fatalf("start the row rename: %v", err)
 	}
 	overlaySettle(h.tt)
+	input, ok := h.tt.AccessByRole(ui.RoleTextField, "Session title")
+	if !ok || input.Bounds.H < 44 {
+		t.Fatalf("rename input = %+v (found %v), want a 44pt touch field", input.Bounds, ok)
+	}
 	if h.m.renameID != wireSession {
 		t.Fatalf("rename target = %q, want %q", h.m.renameID, wireSession)
 	}
@@ -759,5 +772,40 @@ func TestMemoryPressureEvicts(t *testing.T) {
 	}
 	if _, ok := h.m.Core().CacheGet("pv:1"); ok {
 		t.Errorf("the preview cache survived the memory warning")
+	}
+}
+
+// TestMobileWorkspaceRowCopyPathAndNewSession protects the completed project
+// row sheet (DESIGN.md §5.2): long-pressing a project offers New session in
+// that project alongside Rename, Change folder, Copy project path, Manage,
+// and Delete; Copy project path writes the root and confirms it, and New
+// session opens a local draft for that workspace.
+func TestMobileWorkspaceRowCopyPathAndNewSession(t *testing.T) {
+	h := newMobileHarness(t)
+	h.openWorkspacesPage()
+	h.tt.SetSize(390, 844)
+	h.tt.Frame()
+
+	longPressElement(t, h.tt, "Workspace repo")
+	for _, label := range []string{"New session in repo", "Rename", "Change folder", "Copy project path", "Manage", "Delete"} {
+		if _, ok := h.tt.AccessByRole(ui.RoleButton, label); !ok {
+			t.Fatalf("project row sheet missing %q: %q", label, h.tt.Texts())
+		}
+	}
+	if err := h.tt.Click("Copy project path"); err != nil {
+		t.Fatalf("copy project path: %v", err)
+	}
+	waitForCondition(t, h.tt, func() bool {
+		return h.tt.Clipboard() == "/repo" && h.tt.HasText("Copied to clipboard")
+	}, "project root on the clipboard with a copied toast")
+
+	longPressElement(t, h.tt, "Workspace repo")
+	if err := h.tt.Click("New session in repo"); err != nil {
+		t.Fatalf("new session in repo: %v", err)
+	}
+	overlaySettle(h.tt)
+	top := h.m.topRoute()
+	if top.kind != routeSessionPage || !top.draft || string(top.workspace) != wireWorkspace {
+		t.Fatalf("New session in repo opened route %+v, want a repo draft", top)
 	}
 }

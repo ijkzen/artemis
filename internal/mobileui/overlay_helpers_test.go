@@ -42,3 +42,19 @@ func clickMobileSheetButton(t *testing.T, tt *ui.Tester, label string) {
 	info := mobileSheetButton(t, tt, label)
 	tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
 }
+
+// longPressElement holds a finger on the named element past the 500 ms
+// long-press threshold and settles the action sheet it opens (LIST-05).
+func longPressElement(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	el, ok := tt.Access(label)
+	if !ok {
+		t.Fatalf("long-press target %q missing: %q", label, tt.Texts())
+	}
+	cx, cy := el.Bounds.X+el.Bounds.W/2, el.Bounds.Y+el.Bounds.H/2
+	tt.FingerDown(cx, cy)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	tt.FingerUp(cx, cy)
+	overlaySettle(tt)
+}

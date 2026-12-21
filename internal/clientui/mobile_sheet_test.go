@@ -2,6 +2,7 @@ package clientui_test
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,6 +154,101 @@ func TestMobileActionSheetRunsChoiceAndCloses(t *testing.T) {
 	}
 }
 
+// TestMobileActionSheetKeepsActionsVisibleWithLongTitle protects LIST-05,
+// A11Y-06, and CPY-06: a long prompt-derived session title (wrapping to many
+// lines before the two-line cap) plus a busy-delete reason must size the sheet
+// to its measured header and keep Rename and Delete fully inside the window
+// and clickable — never pushed below the bottom edge — at default and 200%
+// text, and Cupertino's Cancel uses the active locale.
+func TestMobileActionSheetKeepsActionsVisibleWithLongTitle(t *testing.T) {
+	defer mobile.SetLook(mobile.Automatic)
+	const longTitle = "当前设备硬件信息： | 项目 | 信息 || --- | --- || 机型 | MacBook Pro（`Mac16,8` / `Z1FE0007ZCH/A`） || 芯片 | Apple M4 Pro || CPU | 12 核（8 性能核 + 4 能效核） || GPU | M4 Pro 集成显卡，16 核，Metal 3 || 内存 | 48 GB 统一内存 || 存储 | 内部 SSD（Apple Fabric），460 GB 容量，可用约 173 GB || 内置屏 | Liquid Retina XDR"
+	longMessage := "请先停止正在运行的会话，再删除。" + strings.Repeat("运行中的会话仍持有执行锁，删除会中断正在写入的文件。", 30)
+	for _, look := range []struct {
+		name string
+		look mobile.Look
+	}{{"cupertino", mobile.Cupertino}, {"material", mobile.Material}} {
+		for _, tc := range []struct {
+			name      string
+			w, h      int
+			scale     float32
+			message   string
+			wantAtCap bool
+		}{
+			{"default", 390, 844, 1, "请先停止正在运行的会话，再删除", false},
+			{"small-200pct", 320, 568, 2, "请先停止正在运行的会话，再删除", false},
+			{"capped-long-message", 320, 568, 1, longMessage, true},
+		} {
+			mobile.SetLook(look.look)
+			open := true
+			picked := ""
+			tt := ui.NewTesterWith(func(c *ui.Context) {
+				c.SetTheme(clientui.ThemeFor(false))
+				ui.Box(c).Fill()
+				clientui.MobileActionSheet(c, &open, clientui.MobileActionSheetOptions{
+					Title: longTitle, Message: tc.message,
+				},
+					clientui.MobileAction{Label: "重命名会话", OnTap: func() { picked = "rename" }},
+					clientui.MobileAction{Label: "删除会话", Destructive: true, OnTap: func() { picked = "delete" }},
+				)
+			}, tc.w, tc.h, ui.TesterOptions{Now: time.Unix(1_700_000_000, 0)})
+			tt.SetLocale("zh-Hans")
+			if tc.scale != 1 {
+				tt.SetPreferences(ui.Preferences{TextScale: tc.scale, ReduceMotion: true})
+			}
+			tt.Frame()
+			tt.Frame()
+			tt.Advance(250 * time.Millisecond)
+			tt.Frame()
+
+			dialog, ok := tt.AccessByRole(ui.RoleDialog, longTitle)
+			if !ok {
+				t.Fatalf("%s/%s: dialog missing its full accessible title", look.name, tc.name)
+			}
+			capH := float32(tc.h) * 0.9
+			if tc.wantAtCap {
+				if dialog.Bounds.H > capH+1 || dialog.Bounds.H < capH-8 {
+					t.Errorf("%s/%s: dialog height = %.1f, want the 0.9 window cap %.1f (±8)", look.name, tc.name, dialog.Bounds.H, capH)
+				}
+			} else if dialog.Bounds.H >= capH-1 {
+				t.Errorf("%s/%s: dialog height = %.1f hit the cap, want a compact sheet with the title capped at two lines",
+					look.name, tc.name, dialog.Bounds.H)
+			}
+			rename, okR := tt.AccessByRole(ui.RoleButton, "重命名会话")
+			del, okD := tt.AccessByRole(ui.RoleButton, "删除会话")
+			if !okR || !okD {
+				t.Fatalf("%s/%s: sheet actions missing: rename=%v delete=%v", look.name, tc.name, okR, okD)
+			}
+			for _, a := range []ui.AccessInfo{rename, del} {
+				if a.Bounds.H < 44 || a.Bounds.Y < dialog.Bounds.Y-0.5 ||
+					a.Bounds.Y+a.Bounds.H > float32(tc.h)+0.5 ||
+					a.Bounds.Y+a.Bounds.H > dialog.Bounds.Y+dialog.Bounds.H+0.5 {
+					t.Errorf("%s/%s: action %q bounds %+v escape dialog %+v or window height %d",
+						look.name, tc.name, a.Name, a.Bounds, dialog.Bounds, tc.h)
+				}
+			}
+			if rename.Bounds.Y+rename.Bounds.H > del.Bounds.Y+0.5 {
+				t.Errorf("%s/%s: rename %+v overlaps delete %+v", look.name, tc.name, rename.Bounds, del.Bounds)
+			}
+			if look.look == mobile.Cupertino {
+				cancel, okC := tt.AccessByRole(ui.RoleButton, "取消")
+				if !okC {
+					t.Errorf("%s/%s: localized Cancel (取消) missing: %+v", look.name, tc.name, tt.AccessAll())
+				} else if cancel.Bounds.Y+cancel.Bounds.H > float32(tc.h)+0.5 {
+					t.Errorf("%s/%s: Cancel %+v escapes window height %d", look.name, tc.name, cancel.Bounds, tc.h)
+				}
+			}
+			if err := tt.Click("删除会话"); err != nil {
+				t.Fatalf("%s/%s: click Delete session: %v", look.name, tc.name, err)
+			}
+			tt.Frame()
+			if picked != "delete" || open {
+				t.Fatalf("%s/%s: picked=%q open=%v, want delete and closed", look.name, tc.name, picked, open)
+			}
+		}
+	}
+}
+
 // TestMobileSheetFitContentSizesAndGlides protects the content-sized sheet
 // (DESIGN.md §2.3, MOT-01): the panel rests at its content's height rather
 // than a fixed window fraction, glides to a new height over 200ms without
@@ -251,5 +347,53 @@ func TestMobileSheetFitContentSizesAndGlides(t *testing.T) {
 	dialog, _ = tt.AccessByRole(ui.RoleDialog, "Form")
 	if !near(dialog.Bounds.Y, 80) || !near(dialog.Bounds.H, 720) {
 		t.Fatalf("capped dialog bounds = %+v, want Y 80 H 720", dialog.Bounds)
+	}
+}
+
+// TestMobileActionSheetHintExplainsDisabledChoice protects STA-05 on touch:
+// an action carrying a Hint grows to fit its second line inside the measured
+// sheet, and when disabled it neither fires OnTap nor closes the sheet.
+func TestMobileActionSheetHintExplainsDisabledChoice(t *testing.T) {
+	defer mobile.SetLook(mobile.Automatic)
+	for _, look := range []mobile.Look{mobile.Cupertino, mobile.Material} {
+		mobile.SetLook(look)
+		open := true
+		tapped := false
+		tt := ui.NewTesterWith(func(c *ui.Context) {
+			c.SetTheme(clientui.ThemeFor(false))
+			ui.Box(c).Fill()
+			clientui.MobileActionSheet(c, &open, clientui.MobileActionSheetOptions{Title: "Idle"},
+				clientui.MobileAction{Label: "Rename", OnTap: func() { tapped = true }},
+				clientui.MobileAction{
+					Label: "Copy session directory", Hint: "This session has no directory to copy",
+					Disabled: true, OnTap: func() { tapped = true },
+				},
+			)
+		}, 390, 844, ui.TesterOptions{Now: time.Unix(1_700_000_000, 0)})
+		tt.Frame()
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+
+		dialog, ok := tt.AccessByRole(ui.RoleDialog, "Idle")
+		if !ok {
+			t.Fatalf("%v: dialog missing", look)
+		}
+		disabled, ok := tt.AccessByRole(ui.RoleButton, "Copy session directory")
+		if !ok || !disabled.Disabled {
+			t.Fatalf("%v: disabled action = %+v (found %v)", look, disabled, ok)
+		}
+		if disabled.Bounds.H <= 52 {
+			t.Errorf("%v: hinted row height = %.1f, want taller than the 52-DIP single-line row", look, disabled.Bounds.H)
+		}
+		if disabled.Bounds.Y+disabled.Bounds.H > dialog.Bounds.Y+dialog.Bounds.H+0.5 ||
+			disabled.Bounds.Y+disabled.Bounds.H > 844 {
+			t.Errorf("%v: hinted row %+v escapes dialog %+v or window", look, disabled.Bounds, dialog.Bounds)
+		}
+		tt.ClickAt(disabled.Bounds.X+disabled.Bounds.W/2, disabled.Bounds.Y+disabled.Bounds.H/2)
+		tt.Frame()
+		if tapped || !open {
+			t.Fatalf("%v: disabled hinted action fired or closed the sheet: tapped=%v open=%v", look, tapped, open)
+		}
 	}
 }

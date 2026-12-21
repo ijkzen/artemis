@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -98,7 +99,13 @@ type Mobile struct {
 	// build and the clicks inside it, which run on the UI thread alone.
 	switcherOpen bool
 	wsCollapsed  map[string]bool
-	transcript   mobileTranscript
+	// sessionLimits pages one project's root sessions five at a time
+	// (DESIGN.md §5.3), and sessionsLoadingSince marks when the initial
+	// session-list wait began so skeleton rows appear only after 300 ms
+	// (PERF-04). View-thread state.
+	sessionLimits        map[string]int
+	sessionsLoadingSince time.Time
+	transcript           mobileTranscript
 	// open keeps the collapsible rows' state across streaming rebuilds, and
 	// scroll keeps the transcript rows' scroll places: a streaming thought
 	// follows its newest text in both.
@@ -276,14 +283,29 @@ type Mobile struct {
 	// it own these: they change on the UI thread alone.
 	actionSheetOpen bool
 	deleteSessionID string
+	// deleteBusy and deleteErr are the in-flight and failed delete states
+	// shown inside the confirmation dialog; deleteFooterH bounds the
+	// dialog's scrollable message body to its measured footer. Touched on
+	// the UI thread alone.
+	deleteBusy    bool
+	deleteErr     string
+	deleteFooterH float32
 	// workspaceEditorOpen is the workspace editor's sheet flag; the mode
 	// and browse state it holds change on the UI thread alone.
 	workspaceEditorOpen bool
-	// renameID and renameDraft are the inline rename's target and draft. The
-	// draft is touched by the rename's own input, which runs on the UI
-	// thread alone.
-	renameID    string
-	renameDraft string
+	// sessionRenameOpen, renameID, and renameDraft are the session rename
+	// sheet's flag, target, and draft; sessionRenameBusy and sessionRenameErr
+	// keep a refused rename in the sheet with its reason and a working retry.
+	// Touched on the UI thread alone.
+	sessionRenameOpen bool
+	renameID          string
+	renameDraft       string
+	sessionRenameBusy bool
+	sessionRenameErr  string
+
+	// pendingToast is queued by background completions (such as a clipboard
+	// write) under mu and presented by the next view frame.
+	pendingToast *ui.Toast
 
 	started bool
 	startMu sync.Mutex

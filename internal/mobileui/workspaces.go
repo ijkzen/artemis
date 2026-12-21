@@ -197,11 +197,16 @@ func (m *Mobile) workspaceActionSheet(c *ui.Context) {
 	if !found {
 		return
 	}
+	newAction := clientui.MobileAction{
+		Label:    msg(c, "shell.newSessionIn", map[string]any{"workspace": workspace.Name}),
+		Disabled: m.composer.sending,
+		OnTap:    func() { m.openDraft(string(workspace.ID)) },
+	}
+	if m.composer.sending {
+		newAction.Hint = msg(c, "mobile.sessions.newSendingHint", nil)
+	}
 	clientui.MobileActionSheet(c, &m.actionSheetOpen, clientui.MobileActionSheetOptions{Title: workspace.Name},
-		clientui.MobileAction{
-			Label: msg(c, "common.manage", nil),
-			OnTap: func() { m.openWorkspaceEditor("overview", workspace) },
-		},
+		newAction,
 		clientui.MobileAction{
 			Label: msg(c, "common.rename", nil),
 			OnTap: func() { m.openWorkspaceEditor("rename", workspace) },
@@ -209,6 +214,14 @@ func (m *Mobile) workspaceActionSheet(c *ui.Context) {
 		clientui.MobileAction{
 			Label: msg(c, "settings.workspaces.relocate", nil),
 			OnTap: func() { m.openWorkspaceEditor("relocate", workspace) },
+		},
+		clientui.MobileAction{
+			Label: msg(c, "sidebar.copyProjectPath", nil),
+			OnTap: func() { m.copyRowText(c, workspace.Root) },
+		},
+		clientui.MobileAction{
+			Label: msg(c, "common.manage", nil),
+			OnTap: func() { m.openWorkspaceEditor("overview", workspace) },
 		},
 		clientui.MobileAction{
 			Label:       msg(c, "common.delete", nil),
@@ -290,9 +303,9 @@ func workspaceStatsFor(server *clientcore.ServerCore, counts map[string]int, wor
 	return running, pending, activity
 }
 
-// relativeTime renders a Unix-millisecond timestamp as "just now", "5m",
-// "3h", or a date. The date keeps the locale's own order; the short forms
-// come from the catalog.
+// relativeTime renders a Unix-millisecond timestamp as a relative interval
+// ("just now", "5m", "3h", "2d" / "刚刚", "5分", "3小时", "2天") using the same
+// catalog entries as the desktop sidebar at every age, never an absolute date.
 func relativeTime(c *ui.Context, at int64) string {
 	if at <= 0 {
 		return "—"
@@ -300,16 +313,14 @@ func relativeTime(c *ui.Context, at int64) string {
 	delta := time.Since(time.UnixMilli(at))
 	switch {
 	case delta < time.Minute:
-		return msg(c, "mobile.time.justNow", nil)
+		return msg(c, "sidebar.time.justNow", nil)
 	case delta < time.Hour:
-		return msg(c, "mobile.time.minutesAgo", map[string]any{"count": int(delta.Minutes())})
+		return msg(c, "sidebar.time.minutesAgo", map[string]any{"count": itoa(int(delta.Minutes()))})
 	case delta < 24*time.Hour:
-		return msg(c, "mobile.time.hoursAgo", map[string]any{"count": int(delta.Hours())})
+		return msg(c, "sidebar.time.hoursAgo", map[string]any{"count": itoa(int(delta.Hours()))})
+	default:
+		return msg(c, "sidebar.time.daysAgo", map[string]any{"count": itoa(int(delta.Hours() / 24))})
 	}
-	if strings.HasPrefix(c.Locale(), "zh") {
-		return time.UnixMilli(at).Format("1月2日")
-	}
-	return time.UnixMilli(at).Format("Jan 2")
 }
 
 // serverState copies one attached server's connection state.

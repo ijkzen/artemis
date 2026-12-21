@@ -3,96 +3,405 @@ package mobileui
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-// The session list page: one workspace's sessions, newest first, children
-// nested under their parents. The platform top bar carries the back action,
-// the workspace's name, and the new-session action; the filter and the
-// automations entry stay pinned under it, and the rows delete through an
-// action sheet with a named confirmation (LIST-05, CPY-05).
+// The project session list page (routeSessions): one workspace's root
+// sessions, newest first. Per DESIGN.md:
+//   - LAY-05, IA-09: the title, New session action, search field, and
+//     non-blocking connection banner stay pinned above the scroll view; only
+//     the session rows scroll (LAY-07: no horizontal or nested page scroll).
+//   - LAY-01, SPC-03: one single column with 16-DIP page margins and a 640-DIP
+//     max content width centered on wide viewports.
+//   - TYP-01, TYP-06: three type sizes — 28 page title, 16 body/controls,
+//     13 secondary metadata/status — all scaled by TextScale and growing
+//     rather than clipping at 200% text.
+//   - LIST-01..05: rows are 52–64 DIP tall at default text and fully clickable,
+//     with left-aligned title/metadata and the status ring at the trailing
+//     edge; a long-press opens the row's bottom action sheet, and deletion
+//     confirms in a named alert dialog with Cancel focused by default
+//     (CPY-05, PERM-02).
+//   - §5.3: five root sessions show initially; Show more pages by five, and an
+//     active filter searches all of them and offers Clear search on no hits.
 
-// sessionsView builds the session list page for the stack's current
-// workspace.
+const (
+	sessionListMaxWidth         float32 = 640
+	sessionListPageSize                 = 5
+	sessionSkeletonRows                 = 3
+	sessionSkeletonDelay                = 300 * time.Millisecond
+	sessionDeleteDialogMaxWidth float32 = 420
+	sessionRenameSheetMaxWidth  float32 = 480
+	// sessionRowMenuPrefix namespaces row menus in menuFor so they never
+	// collide with the session page's "session" menu or "workspace:" menus.
+	sessionRowMenuPrefix = "session-row:"
+)
+
+// sessionsView builds the session list page for the stack's current workspace.
 func (m *Mobile) sessionsView(c *ui.Context) {
 	t := c.Theme()
 	top := m.topRoute()
 	server, _, ok := m.activeServer()
+	var members []groupSession
+	if ok {
+		members = m.workspaceSessionRows(server, string(top.workspace))
+	}
 	backLabel := msg(c, "common.back", nil)
 	newLabel := msg(c, "mobile.sessions.new", nil)
-	ui.Column(c.Key("sessions-page")).Fill().Background(t.Background).Children(func() {
-		m.pageTitleBar(c, m.workspaceName(c, server, top.workspace),
-			func() {
-				if clientui.QuietIcon(c, "sessions-back", backLabel, backLabel, icons.ArrowLeft,
-					clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-					m.popRoute()
-				}
-			},
-			func() {
-				add := clientui.QuietIcon(c, "sessions-new", newLabel, newLabel, icons.Plus,
-					clientui.QuietIconOptions{Density: clientui.DensityComfortable})
-				// A send in flight holds the composer; a second draft would
-				// race it, so the action stands visible but off (IA-08).
-				add.Disabled(m.composer.sending)
-				if add.Clicked() {
-					m.openDraft(string(top.workspace))
-				}
-			})
-		// The Scheduled tasks entry went to its own bottom tab.
-		ui.Column(c).Padding(8, 16, 8, 16).Gap(4).FillWidth().Children(func() {
-			ui.TextInput(c.Key("session-filter"), &m.filter).Grow(1).
-				Placeholder(msg(c, "shell.searchSessions", nil)).Label(msg(c, "shell.filterSessions", nil))
-		})
-		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-			ui.Column(c).Padding(4, 16, 24, 16).Gap(4).FillWidth().Children(func() {
-				if !ok {
-					ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
-					return
-				}
-				members := m.workspaceSessionRows(server, string(top.workspace))
-				var visible []groupSession
-				for _, session := range members {
-					if filterVisible(m.filter, session.Title) {
-						visible = append(visible, session)
+	newTooltip := newLabel
+	if m.composer.sending {
+		newTooltip = msg(c, "mobile.sessions.newSendingHint", nil)
+	} else if !ok {
+		newTooltip = msg(c, "shell.noServer", nil)
+	}
+
+	ui.Column(c.Key("sessions-page")).Fill().Background(t.Background).AlignItems(ui.Center).Children(func() {
+		ui.Column(c.Key("sessions-top")).FillWidth().MaxWidth(sessionListMaxWidth).Children(func() {
+			m.pageTitleBar(c, m.workspaceName(c, server, top.workspace),
+				func() {
+					if clientui.QuietIcon(c, "sessions-back", backLabel, backLabel, icons.ArrowLeft,
+						clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
+						m.popRoute()
 					}
-				}
-				if len(visible) == 0 {
-					m.sessionsEmpty(c)
-					return
-				}
-				m.sessionTree(c, server, visible, rootSessions(visible), 0)
+				},
+				func() {
+					add := clientui.QuietIcon(c, "sessions-new", newLabel, newTooltip, icons.Plus,
+						clientui.QuietIconOptions{Density: clientui.DensityComfortable})
+					// A send in flight holds the composer; a second draft would
+					// race it, and without a server a session cannot be created
+					// (IA-08, STA-05: disabled with its reason in the tooltip).
+					add.Disabled(m.composer.sending || !ok)
+					if add.Clicked() {
+						m.openDraft(string(top.workspace))
+					}
+				})
+			ui.Column(c.Key("sessions-filter-bar")).FillWidth().
+				Padding(clientui.Space4, clientui.Space16, clientui.Space8, clientui.Space16).Children(func() {
+				clientui.SearchField(c, clientui.SearchFieldOptions{
+					Key:         "session-filter",
+					Query:       &m.filter,
+					Label:       msg(c, "shell.filterSessions", nil),
+					Placeholder: msg(c, "shell.searchSessions", nil),
+					Density:     clientui.DensityComfortable,
+					ClearLabel:  msg(c, "mobile.sessions.clearFilter", nil),
+				})
+			})
+			if ok {
+				m.sessionsConnectionBanner(c, server, len(members) > 0)
+			}
+		})
+
+		ui.Scroll(c.Key("sessions-scroll")).Grow(1).FillWidth().Children(func() {
+			ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+				_, _, bottomInset, _ := c.SafeArea()
+				bottomPad := max(clientui.Space24, bottomInset)
+				ui.Column(c.Key("sessions-content")).FillWidth().MaxWidth(sessionListMaxWidth).
+					Padding(clientui.Space4, clientui.Space16, bottomPad, clientui.Space16).
+					Gap(clientui.Space4).Children(func() {
+					m.sessionsBody(c, server, ok, top.workspace, members)
+				})
 			})
 		})
-		m.rowActionSheet(c)
 	})
 }
 
-// sessionsEmpty is the no-sessions state: one sentence of explanation and
-// the page's primary action (IA-03, STA-空).
-func (m *Mobile) sessionsEmpty(c *ui.Context) {
+// sessionsConnectionBanner renders the non-blocking connection strip above
+// the scrollable rows (SHELL-02, STA 离线): cached sessions stay visible and
+// tappable underneath, and recovery offers Reconnect (or Switch server for
+// parked credential failures) rather than a full-screen error page.
+func (m *Mobile) sessionsConnectionBanner(c *ui.Context, server *clientcore.ServerCore, hasCached bool) {
 	t := c.Theme()
-	top := m.topRoute()
-	ui.Column(c.Key("sessions-empty")).FillWidth().Padding(24, 0).Gap(12).
-		AlignItems(ui.Center).Children(func() {
-		ui.Text(c, msg(c, "mobile.sessions.none", nil)).TextColor(t.TextMuted).
-			Justify(ui.Center)
-		add := ui.Button(c, msg(c, "mobile.sessions.new", nil)).Label(msg(c, "mobile.sessions.new", nil)).
-			Height(44).Padding(0, 16).Radius(8).
-			Background(t.Accent).TextColor(t.AccentText)
-		if add.Clicked() {
-			m.openDraft(string(top.workspace))
+	scale := clientui.TextScale(c)
+	state := server.State()
+	text := ""
+	actionLabel := ""
+	// actionKind: 0 none, 1 reconnect now, 2 resume from suspend, 3 switch server.
+	actionKind := 0
+	switch state {
+	case clientkit.StateLive:
+		return
+	case clientkit.StateConnecting, clientkit.StateAuthenticating, clientkit.StateSyncing:
+		if !hasCached {
+			// Initial connect with no cached rows renders the loading body.
+			return
+		}
+		text = msg(c, "mobile.sessions.reconnectingBanner", nil)
+	case clientkit.StateSuspended:
+		text = msg(c, "mobile.sessions.pausedBanner", nil)
+		actionLabel = msg(c, "mobile.sessions.reconnect", nil)
+		actionKind = 2
+	case clientkit.StateUnauthorized, clientkit.StateIncompatible, clientkit.StateTLSMismatch, clientkit.StateRelayDenied:
+		text = msg(c, "mobile.sessions.authBanner", nil)
+		actionLabel = msg(c, "mobile.workspaces.switchServer", nil)
+		actionKind = 3
+	default:
+		text = msg(c, "mobile.sessions.offlineBanner", nil)
+		actionLabel = msg(c, "mobile.sessions.reconnect", nil)
+		actionKind = 1
+	}
+
+	ui.Row(c.Key("sessions-conn-banner-wrap")).FillWidth().
+		Padding(0, clientui.Space16, clientui.Space8, clientui.Space16).Children(func() {
+		bar := ui.Column(c.Key("sessions-conn-banner")).FillWidth().
+			Gap(clientui.Space8).Padding(clientui.Space8, clientui.Space12).
+			Background(t.Surface).Radius(8).Role(ui.RoleStatus).Label(text)
+		actionClicked := false
+		renderAction := func() {
+			actionBtn := clientui.TouchButton(c, clientui.TouchButtonOptions{
+				Key: "sessions-conn-action", Label: actionLabel,
+			})
+			actionClicked = actionBtn.Clicked()
+		}
+		bar.Children(func() {
+			iconColor := t.Warning
+			if actionKind == 0 {
+				iconColor = t.TextMuted
+			}
+			// Banner anatomy: the explanation takes the full width beside its
+			// icon, and any action sits below aligned to the end so its label
+			// never squeezes the message into a narrow column at any text size.
+			ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(clientui.Space8).Children(func() {
+				ui.Icon(c, icons.Info).FontSize(20).TextColor(iconColor).Shrink(0)
+				ui.Text(c, text).FontSize(13 * scale).TextColor(t.Text).Grow(1).Basis(0).MinWidth(0).LineHeight(1.4)
+			})
+			if actionLabel != "" {
+				ui.Row(c).FillWidth().Justify(ui.End).Children(renderAction)
+			}
+		})
+		if actionClicked {
+			switch actionKind {
+			case 1:
+				m.reconnectServer(server)
+			case 2:
+				go m.Resume()
+			case 3:
+				m.popToWorkspaces()
+				m.switcherOpen = true
+			}
 		}
 	})
 }
 
-// workspaceName is a workspace's display name, the ID when the list has not
-// synced yet. The loose-task workspace is shown with its localized section
-// name, since it is not one of the user's projects.
+// reconnectServer cuts reconnect backoff waits immediately and kicks a
+// Connect off the UI thread so both parked and scheduled retries try now.
+func (m *Mobile) reconnectServer(server *clientcore.ServerCore) {
+	m.Foreground()
+	go func() {
+		if err := server.Connection().Connect(); err != nil {
+			logf("reconnect the server: %v", err)
+		}
+	}()
+}
+
+// sessionsBody renders the scrollable area's state for the session list:
+// no server, initial loading (skeleton after 300 ms), project empty, offline
+// with nothing cached, filter with no match, or the paged session rows.
+func (m *Mobile) sessionsBody(c *ui.Context, server *clientcore.ServerCore, ok bool, workspaceID clientcore.ID, members []groupSession) {
+	if !ok {
+		m.sessionsLoadingSince = time.Time{}
+		m.sessionsNoServer(c)
+		return
+	}
+	roots := rootSessions(members)
+	needle := strings.TrimSpace(m.filter)
+	visible := make([]groupSession, 0, len(roots))
+	for _, session := range roots {
+		label := session.Title
+		if label == "" {
+			label = msg(c, "shell.untitled", nil)
+		}
+		if filterVisible(needle, label) {
+			visible = append(visible, session)
+		}
+	}
+
+	if len(roots) == 0 {
+		if m.sessionsInitialLoading(c, server.State()) {
+			m.sessionsLoading(c)
+			return
+		}
+		if server.State() != clientkit.StateLive && server.State() != clientkit.StateDegraded {
+			m.sessionsOfflineEmpty(c, server)
+			return
+		}
+		m.sessionsLoadingSince = time.Time{}
+		m.sessionsEmpty(c, workspaceID)
+		return
+	}
+	m.sessionsLoadingSince = time.Time{}
+
+	if len(visible) == 0 {
+		m.sessionsNoMatches(c, needle)
+		return
+	}
+
+	workspaceKey := string(workspaceID)
+	limit := m.sessionLimit(workspaceID)
+	if needle != "" {
+		// Filtering searches every session, not just the first page.
+		limit = len(visible)
+	}
+	shown := visible
+	if len(shown) > limit {
+		shown = shown[:limit]
+	}
+	counts := clientui.PendingBySession(server, m.core)
+	m.sessionTree(c, counts, visible, shown, 0)
+	if len(visible) > limit {
+		if clientui.QuietRow(c, "sessions-show-more", false, func() {
+			ui.Text(c, msg(c, "sidebar.showMore", nil)).TextColor(c.Theme().TextMuted)
+		}, clientui.QuietRowOptions{Density: clientui.DensityComfortable}).Clicked() {
+			if m.sessionLimits == nil {
+				m.sessionLimits = map[string]int{}
+			}
+			m.sessionLimits[workspaceKey] = limit + sessionListPageSize
+		}
+	}
+}
+
+// sessionsInitialLoading reports whether the server is still in its initial
+// handshake/sync phases; any other state resets the 300 ms skeleton clock.
+func (m *Mobile) sessionsInitialLoading(c *ui.Context, state clientkit.State) bool {
+	switch state {
+	case clientkit.StateConnecting, clientkit.StateAuthenticating, clientkit.StateSyncing:
+		return true
+	}
+	m.sessionsLoadingSince = time.Time{}
+	return false
+}
+
+// sessionsLoading renders what the page is waiting for immediately and, only
+// after 300 ms (PERF-04, STA-02), skeleton rows the height of real rows with no
+// looping shimmer (MOT-05).
+func (m *Mobile) sessionsLoading(c *ui.Context) {
+	t := c.Theme()
+	scale := clientui.TextScale(c)
+	now := c.Now()
+	if m.sessionsLoadingSince.IsZero() {
+		m.sessionsLoadingSince = now
+	}
+	elapsed := now.Sub(m.sessionsLoadingSince)
+	ui.Column(c.Key("sessions-loading")).FillWidth().Padding(clientui.Space8, 0).
+		Gap(clientui.Space8).Children(func() {
+		ui.Text(c, msg(c, "mobile.sessions.loadingBody", nil)).FontSize(16 * scale).
+			TextColor(t.TextMuted).Role(ui.RoleStatus)
+		if elapsed >= sessionSkeletonDelay {
+			loadingLabel := msg(c, "mobile.sessions.loadingBody", nil)
+			ui.Column(c.Key("session-skeleton-group")).FillWidth().Gap(clientui.Space4).
+				Role(ui.RoleGroup).Label(loadingLabel).Children(func() {
+				for i := 0; i < sessionSkeletonRows; i++ {
+					ui.Row(c.Key("session-skeleton-"+itoa(i))).FillWidth().Height(clientui.Space56).
+						AlignItems(ui.Center).Gap(clientui.Space8).Padding(0, clientui.Space12).Children(func() {
+						ui.Box(c).Width(clientui.Space20).Height(clientui.Space20).Radius(4).Background(t.SurfacePressed)
+						ui.Column(c).Grow(1).Gap(clientui.Space4).Children(func() {
+							ui.Box(c).Width(144).Height(14).Radius(4).Background(t.SurfacePressed)
+							ui.Box(c).Width(88).Height(12).Radius(4).Background(t.SurfacePressed)
+						})
+					})
+				}
+			})
+		}
+	})
+	if elapsed < sessionSkeletonDelay {
+		c.After(sessionSkeletonDelay - elapsed)
+	}
+}
+
+// sessionsNoServer is the unattached state: explanation plus the action that
+// returns to the server/project list where a server can be chosen (IA-03).
+func (m *Mobile) sessionsNoServer(c *ui.Context) {
+	t := c.Theme()
+	scale := clientui.TextScale(c)
+	ui.Column(c.Key("sessions-no-server")).FillWidth().Padding(clientui.Space24, 0).
+		Gap(clientui.Space16).AlignItems(ui.Start).Children(func() {
+		ui.Text(c, msg(c, "mobile.sessions.noServerBody", nil)).FontSize(16 * scale).TextColor(t.TextMuted)
+		if clientui.TouchButton(c, clientui.TouchButtonOptions{
+			Key: "sessions-choose-server", Label: msg(c, "mobile.sessions.chooseServer", nil), Primary: true,
+		}).Clicked() {
+			m.popToWorkspaces()
+		}
+	})
+}
+
+// sessionsEmpty is the empty project/task list: one explanation and the
+// page's primary action, New session (LIST-06, IA-03).
+func (m *Mobile) sessionsEmpty(c *ui.Context, workspaceID clientcore.ID) {
+	t := c.Theme()
+	scale := clientui.TextScale(c)
+	body := msg(c, "mobile.sessions.emptyProjectBody", nil)
+	if clientcore.IsLooseWorkspace(workspaceID) {
+		body = msg(c, "mobile.sessions.emptyTasksBody", nil)
+	}
+	newLabel := msg(c, "mobile.sessions.new", nil)
+	saveTooltip := ""
+	if m.composer.sending {
+		saveTooltip = msg(c, "mobile.sessions.newSendingHint", nil)
+	}
+	ui.Column(c.Key("sessions-empty")).FillWidth().Padding(clientui.Space24, 0).
+		Gap(clientui.Space16).AlignItems(ui.Start).Children(func() {
+		ui.Text(c, body).FontSize(16 * scale).TextColor(t.TextMuted).MaxLines(3)
+		if clientui.TouchButton(c, clientui.TouchButtonOptions{
+			Key: "sessions-empty-new", Label: newLabel, Primary: true,
+			Disabled: m.composer.sending, Tooltip: saveTooltip,
+		}).Clicked() {
+			m.openDraft(string(workspaceID))
+		}
+	})
+}
+
+// sessionsOfflineEmpty is the list shown when the server is unreachable and
+// no cached session exists for this project: it never claims the project has
+// no sessions (STA 离线 / 数据过期) and leads with Reconnect.
+func (m *Mobile) sessionsOfflineEmpty(c *ui.Context, server *clientcore.ServerCore) {
+	t := c.Theme()
+	scale := clientui.TextScale(c)
+	ui.Column(c.Key("sessions-offline-empty")).FillWidth().Padding(clientui.Space24, 0).
+		Gap(clientui.Space16).AlignItems(ui.Start).Children(func() {
+		ui.Text(c, msg(c, "mobile.sessions.offlineEmptyBody", nil)).FontSize(16 * scale).TextColor(t.TextMuted)
+		if clientui.TouchButton(c, clientui.TouchButtonOptions{
+			Key: "sessions-offline-reconnect", Label: msg(c, "mobile.sessions.reconnect", nil), Primary: true,
+		}).Clicked() {
+			m.reconnectServer(server)
+		}
+	})
+}
+
+// sessionsNoMatches is the filtered-empty state: it names the query that
+// matched nothing and offers Clear search rather than claiming the project
+// has no sessions (§5.3, LIST-06).
+func (m *Mobile) sessionsNoMatches(c *ui.Context, query string) {
+	t := c.Theme()
+	scale := clientui.TextScale(c)
+	ui.Column(c.Key("sessions-no-matches")).FillWidth().Padding(clientui.Space24, 0).
+		Gap(clientui.Space16).AlignItems(ui.Start).Children(func() {
+		ui.Text(c, msg(c, "mobile.sessions.noMatches", map[string]any{"query": clampRunes(query, 40)})).
+			FontSize(16 * scale).TextColor(t.TextMuted).MaxLines(3)
+		if clientui.TouchButton(c, clientui.TouchButtonOptions{
+			Key: "sessions-clear-filter", Label: msg(c, "sidebar.clearSearch", nil), Primary: true,
+		}).Clicked() {
+			m.filter = ""
+		}
+	})
+}
+
+// sessionLimit is one project's current page limit (default five, §5.3).
+func (m *Mobile) sessionLimit(workspaceID clientcore.ID) int {
+	limit := m.sessionLimits[string(workspaceID)]
+	if limit < sessionListPageSize {
+		return sessionListPageSize
+	}
+	return limit
+}
+
+// workspaceName is a workspace's display name, falling back to the localized
+// Project label when the list has not synced yet (CPY-01). The loose-task
+// workspace uses its Tasks section name, since it is not one of the projects.
 func (m *Mobile) workspaceName(c *ui.Context, server *clientcore.ServerCore, workspace clientcore.ID) string {
 	if clientcore.IsLooseWorkspace(workspace) {
 		return msg(c, "sidebar.tasks", nil)
@@ -104,7 +413,7 @@ func (m *Mobile) workspaceName(c *ui.Context, server *clientcore.ServerCore, wor
 			}
 		}
 	}
-	return msg(c, "mobile.sessions.workspace", nil)
+	return msg(c, "mobile.sessions.project", nil)
 }
 
 // groupSession is one session list row's summary, in the shell's own shape.
@@ -118,9 +427,8 @@ type groupSession struct {
 	workspace string
 }
 
-// workspaceSessionRows collects one workspace's sessions in the order the
-// server's list delivered them, with the first message's excerpt standing in
-// until the generated title arrives.
+// workspaceSessionRows collects one workspace's root sessions with the first
+// message's excerpt standing in until the generated title arrives.
 func (m *Mobile) workspaceSessionRows(server *clientcore.ServerCore, workspace string) []groupSession {
 	var out []groupSession
 	for _, summary := range server.Summaries() {
@@ -188,203 +496,547 @@ func childrenOf(members []groupSession, parent string) []groupSession {
 	return out
 }
 
-// sessionTree builds the list's session rows: the roots first, each root's
-// children nested after it, each child's own children after it. A session
-// renders exactly once: the tree walks the parent links.
-func (m *Mobile) sessionTree(c *ui.Context, server *clientcore.ServerCore, members, sessions []groupSession, depth int) {
+// sessionTree builds the list's session rows from the shown roots so a
+// session renders exactly once.
+func (m *Mobile) sessionTree(c *ui.Context, counts map[string]int, members, sessions []groupSession, depth int) {
 	for _, session := range sessions {
-		m.sessionRow(c, server, session, depth)
-		m.sessionTree(c, server, members, childrenOf(members, session.ID), depth+1)
+		m.sessionRow(c, counts, session, depth)
+		m.sessionTree(c, counts, members, childrenOf(members, session.ID), depth+1)
 	}
 }
 
-// sessionRow builds one session row: the title, the time, the status, the
-// pending badge, and the row's own menu action (rename, delete).
-func (m *Mobile) sessionRow(c *ui.Context, server *clientcore.ServerCore, session groupSession, depth int) {
-	counts := clientui.PendingBySession(server, m.core)
-	pending := clientui.PendingOf(counts, session.ID)
+// sessionRow builds one touch session row: left-aligned title and metadata,
+// status by shape and words at the trailing edge, and its action sheet from
+// long-press (LIST-01..05). Rename opens the shared rename sheet, never an
+// inline row editor that shifts the list under the finger.
+func (m *Mobile) sessionRow(c *ui.Context, counts map[string]int, session groupSession, depth int) {
 	label := session.Title
 	if label == "" {
 		label = msg(c, "shell.untitled", nil)
 	}
-	if m.renameID == session.ID {
-		// The inline rename: a text field with apply and cancel, no modal.
-		ui.Row(c.Key("rename-" + session.ID)).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
-			ui.TextInput(c.Key("rename-input"), &m.renameDraft).Grow(1).
-				Placeholder(msg(c, "mobile.sessions.title", nil)).Label(msg(c, "mobile.sessions.rename", nil))
-			if ui.Button(c, msg(c, "common.save", nil)).Label(msg(c, "mobile.sessions.applyRename", nil)).
-				Height(44).Padding(0, 12).Clicked() {
-				m.applyRename(session.ID)
-			}
-			if ui.Button(c, msg(c, "common.cancel", nil)).Label(msg(c, "mobile.sessions.cancelRename", nil)).
-				Height(44).Padding(0, 12).Clicked() {
-				m.cancelRename()
-			}
-		})
-		return
-	}
-	ui.Column(c.Key("ses-" + session.ID)).Gap(2).FillWidth().Children(func() {
-		clientui.SessionRow(c, clientui.SessionRowOptions{
-			Key: session.ID, Title: label, Status: session.Status,
-			RelativeTime: relativeTime(c, session.Updated), Depth: depth, Pending: pending,
-			Density: clientui.DensityComfortable, AlwaysShowActions: true,
-			OnOpen: func() { m.selectSession(session.workspace, session.ID) },
-			Actions: func() {
-				actionsLabel := msg(c, "mobile.sessions.actions", map[string]any{"title": label})
-				if clientui.QuietIcon(c, "ses-more-"+session.ID, actionsLabel, actionsLabel, icons.Ellipsis,
-					clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-					m.openRowMenu(session.ID)
-				}
-			},
-		})
+	row := clientui.SessionRow(c, clientui.SessionRowOptions{
+		Key: session.ID, Title: label, Status: session.Status,
+		RelativeTime: relativeTime(c, session.Updated), Depth: depth,
+		Pending: clientui.PendingOf(counts, session.ID), Density: clientui.DensityComfortable,
+		TrailingStatus: true,
+		OnOpen:         func() { m.selectSession(session.workspace, session.ID) },
+		OnLongPress:    func() { m.openRowMenu(session.ID) },
 	})
+	// Hardware-keyboard parity with long-press (LIST-04): Shift+F10 or the
+	// context-menu key opens the same bottom action sheet.
+	if row.Shortcut(ui.Shift, ui.KeyF10) || row.Shortcut(0, ui.KeyContextMenu) {
+		m.openRowMenu(session.ID)
+	}
 }
 
-// openRowMenu opens one session row's action sheet.
+// sessionRowActions builds the trailing 44×44 menu button for the tablet
+// sidebar's session rows; it carries the full row title in its accessible name.
+func (m *Mobile) sessionRowActions(c *ui.Context, id, title string) func() {
+	return func() {
+		actionsLabel := msg(c, "mobile.sessions.actions", map[string]any{"title": title})
+		if clientui.QuietIcon(c, "ses-more-"+id, actionsLabel, actionsLabel, icons.Ellipsis,
+			clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
+			m.openRowMenu(id)
+		}
+	}
+}
+
+// openRowMenu opens one session row's bottom action sheet.
 func (m *Mobile) openRowMenu(id string) {
-	m.menuFor = id
+	m.menuFor = sessionRowMenuPrefix + id
 	m.actionSheetOpen = true
 }
 
-// rowActionSheet is the open session row's actions: rename, and delete —
-// which confirms in its own named dialog (LIST-05, CPY-05).
+// rowActionSheet is one session row's action sheet: Rename session, and
+// Delete session — disabled with its reason stated when the session (or a
+// child) is running, because the server refuses busy deletes (IA-08, STA-05,
+// LIST-05). It is rendered once at the shell root and ignores every other
+// owner of menuFor / actionSheetOpen.
 func (m *Mobile) rowActionSheet(c *ui.Context) {
-	m.mu.Lock()
-	id := m.menuFor
-	open := m.actionSheetOpen
-	m.mu.Unlock()
-	if id == "" || !open {
+	target := m.menuFor
+	id, isRow := strings.CutPrefix(target, sessionRowMenuPrefix)
+	if !isRow || id == "" {
 		return
 	}
-	title := m.rowTitle(id)
-	// Fall back to the raw ID when the title is not synced yet; the sheet
-	// still names the row it acts on.
-	clientui.MobileActionSheet(c, &m.actionSheetOpen, clientui.MobileActionSheetOptions{Title: title},
+	if !m.actionSheetOpen {
+		m.menuFor = ""
+		return
+	}
+	rawTitle := m.rowTitle(id)
+	title := rawTitle
+	if title == "" {
+		title = msg(c, "shell.untitled", nil)
+	}
+	busy := m.sessionBusy(id)
+	dir := m.sessionDirectory(id)
+	sheetOpts := clientui.MobileActionSheetOptions{Title: title}
+	if busy {
+		sheetOpts.Message = msg(c, "sidebar.deleteBusy", nil)
+	}
+	dirAction := clientui.MobileAction{
+		Label:    msg(c, "sidebar.copySessionDirectory", nil),
+		Disabled: dir == "",
+		OnTap:    func() { m.copyRowText(c, dir) },
+	}
+	if dir == "" {
+		// Touch has no hover tooltip, so the disabled reason sits on the row
+		// itself (STA-05).
+		dirAction.Hint = msg(c, "sidebar.noSessionDirectory", nil)
+	}
+	clientui.MobileActionSheet(c, &m.actionSheetOpen, sheetOpts,
 		clientui.MobileAction{
-			Label: msg(c, "common.rename", nil),
-			OnTap: func() { m.beginRename(id, title) },
+			Label: msg(c, "sidebar.renameSession", nil),
+			OnTap: func() { m.beginRename(id, rawTitle) },
 		},
 		clientui.MobileAction{
-			Label:       msg(c, "common.delete", nil),
+			Label: msg(c, "sidebar.copySessionID", nil),
+			OnTap: func() { m.copyRowText(c, id) },
+		},
+		dirAction,
+		clientui.MobileAction{
+			Label:       msg(c, "mobile.sessions.delete", nil),
 			Destructive: true,
-			OnTap: func() {
-				m.menuFor = ""
-				m.deleteSessionID = id
-			},
+			Disabled:    busy,
+			OnTap:       func() { m.beginDeleteSession(id) },
 		},
 	)
-	if !m.actionSheetOpen && m.menuFor == id {
-		// The sheet went away by a tap outside or a drag: the menu closes
-		// with it.
+	if !m.actionSheetOpen && m.menuFor == target {
+		// The sheet went away by a tap outside, drag, or Escape.
 		m.menuFor = ""
 	}
 }
 
+// sessionStatus looks up one listed session's current summary status.
+func (m *Mobile) sessionStatus(id string) string {
+	server, _, ok := m.activeServer()
+	if !ok {
+		return ""
+	}
+	for _, summary := range server.Summaries() {
+		if string(summary.ID) == id {
+			return string(summary.Status)
+		}
+	}
+	return ""
+}
+
+// sessionBusy reports whether a session or its active projection is running,
+// so a session that started running while its dialog was open also blocks
+// deletion (matching the desktop's busy-delete guard).
+func (m *Mobile) sessionBusy(id string) bool {
+	if m.sessionStatus(id) == "busy" {
+		return true
+	}
+	server, _, ok := m.activeServer()
+	if !ok {
+		return false
+	}
+	proj, ok := server.Session(clientcore.ParseID(id))
+	return ok && string(proj.Session.Status) == "busy"
+}
+
+// sessionDirectory looks up one listed session's working directory on the
+// active server, so the row's copy action reads the latest summary.
+func (m *Mobile) sessionDirectory(id string) string {
+	server, _, ok := m.activeServer()
+	if !ok {
+		return ""
+	}
+	for _, summary := range server.Summaries() {
+		if string(summary.ID) == id {
+			return summary.Directory
+		}
+	}
+	return ""
+}
+
+// copyRowText writes a row action's value to the clipboard and queues a
+// success or failure toast (DESIGN.md §5.2: a copy must give feedback). The
+// clipboard callback runs off the UI thread, so it records the toast under mu
+// and the next view frame presents it.
+func (m *Mobile) copyRowText(c *ui.Context, text string) {
+	if text == "" {
+		return
+	}
+	c.WriteClipboardThen(text, func(err error) {
+		m.onMain(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if err != nil {
+				logf("copy to the clipboard: %v", err)
+				m.pendingToast = &ui.Toast{
+					Title: msgNow("sidebar.copyFailed", map[string]any{"error": err.Error()}),
+					Type:  "error",
+				}
+				return
+			}
+			m.pendingToast = &ui.Toast{Title: msgNow("sidebar.copied", nil), Type: "success"}
+		})
+	})
+}
+
+// rawSessionTitle is the server's own title for a session, without the
+// provisional first-message hint.
+func (m *Mobile) rawSessionTitle(id string) string {
+	server, _, ok := m.activeServer()
+	if !ok {
+		return ""
+	}
+	for _, summary := range server.Summaries() {
+		if string(summary.ID) == id {
+			return summary.Title
+		}
+	}
+	return ""
+}
+
 // rowTitle is one listed session's display title, resolved on the active
-// server: the generated title or the first message's excerpt.
+// server: the generated title or the first message's excerpt. It feeds the
+// same summary title to sessionRowTitle that the row itself renders, so the
+// row, its action sheet, and its delete dialog name the same object.
 func (m *Mobile) rowTitle(id string) string {
 	server, _, ok := m.activeServer()
 	if !ok {
 		return ""
 	}
-	return m.sessionRowTitle(server, id, "")
+	return m.sessionRowTitle(server, id, m.rawSessionTitle(id))
 }
 
-// removeSessionSheet confirms one session's deletion, naming the session
-// and what goes with it (CPY-05).
-func (m *Mobile) removeSessionSheet(c *ui.Context) {
-	if m.deleteSessionID == "" {
-		return
-	}
-	m.mu.Lock()
-	id := m.deleteSessionID
-	m.mu.Unlock()
-	title := m.rowTitle(id)
-	name := title
-	if name == "" {
-		name = msg(c, "shell.untitled", nil)
-	}
+// renameSessionSheet edits one session's title in a content-sized bottom
+// sheet, keeping the list's geometry unchanged and giving the input a
+// visible label, 44-DIP minimum height, Enter/Escape keys, and a safe Cancel
+// (IA-06, TYP-06, A11Y-03).
+func (m *Mobile) renameSessionSheet(c *ui.Context) {
 	t := c.Theme()
-	ui.Overlay(c, func() {
-		back := ui.Box(c.Key("session-remove-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
-		card := ui.Column(c.Key("session-remove-card")).MaxWidth(420).Padding(12, 16).Gap(8).
-			Background(t.Background).Radius(10).Role(ui.RoleAlertDialog).
-			Label(msg(c, "mobile.sessions.delete", nil)).
-			Transition(clientui.DialogTransition())
-		card.Children(func() {
-			ui.Text(c, msg(c, "mobile.sessions.delete", nil)).Bold()
-			ui.Text(c, msg(c, "mobile.sessions.deleteBody", map[string]any{"name": name})).
-				TextColor(t.TextMuted).FontSize(12)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
-					m.deleteSessionID = ""
-				}
-				if ui.Button(c, msg(c, "common.delete", nil)).TextColor(t.Danger).Clicked() {
-					m.deleteSessionID = ""
-					m.deleteSession(id)
+	scale := clientui.TextScale(c)
+	title := msg(c, "mobile.sessions.rename", nil)
+	emptyDraft := strings.TrimSpace(m.renameDraft) == ""
+	saveTooltip := ""
+	if emptyDraft {
+		saveTooltip = msg(c, "mobile.sessions.titleRequiredHint", nil)
+	}
+	saveLabel := msg(c, "mobile.sessions.applyRename", nil)
+	if m.sessionRenameBusy {
+		saveLabel = msg(c, "mobile.sessions.renaming", nil)
+	}
+	clientui.MobileSheet(c, &m.sessionRenameOpen, clientui.MobileSheetOptions{
+		FitContent: true,
+		MaxDetent:  0.9,
+		MaxWidth:   sessionRenameSheetMaxWidth,
+		Label:      title,
+	}, func() {
+		ui.Column(c.Key("session-rename-sheet")).FillWidth().
+			Padding(clientui.Space4, clientui.Space16, clientui.Space16, clientui.Space16).
+			Gap(clientui.Space12).Children(func() {
+			ui.Text(c, title).FontSize(20 * scale).FontWeight(600).Role(ui.RoleHeading).Level(2)
+			clientui.SettingsField(c, msg(c, "mobile.sessions.title", nil), func() {
+				input := ui.TextInput(c.Key("session-rename-input"), &m.renameDraft).
+					FillWidth().MinHeight(44).Padding(clientui.Space4, clientui.Space12).Radius(6).
+					FontSize(16 * scale).Placeholder(msg(c, "mobile.sessions.title", nil)).
+					Label(msg(c, "mobile.sessions.title", nil)).AutoFocus().
+					Disabled(m.sessionRenameBusy).
+					OnTextKey(func(k ui.TextKey) bool {
+						switch k.Key {
+						case ui.KeyEnter:
+							m.applyRename(m.renameID)
+							return true
+						case ui.KeyEscape:
+							m.cancelRename()
+							return true
+						}
+						return false
+					})
+				if input.Changed() && m.sessionRenameErr != "" {
+					m.sessionRenameErr = ""
 				}
 			})
+			if m.sessionRenameErr != "" {
+				ui.Text(c, m.sessionRenameErr).FontSize(13 * scale).TextColor(t.Danger).
+					LineHeight(1.5).Role(ui.RoleAlert)
+			}
+			renderButtons := func(fillWidth bool) {
+				cancelBtn := clientui.TouchButton(c, clientui.TouchButtonOptions{
+					Key: "session-rename-cancel", Label: msg(c, "common.cancel", nil),
+					Disabled: m.sessionRenameBusy,
+				})
+				saveBtn := clientui.TouchButton(c, clientui.TouchButtonOptions{
+					Key: "session-rename-save", Label: saveLabel,
+					Primary: true, Disabled: emptyDraft || m.sessionRenameBusy, Tooltip: saveTooltip,
+				})
+				if fillWidth {
+					cancelBtn.FillWidth()
+					saveBtn.FillWidth()
+				}
+				if cancelBtn.Clicked() {
+					m.cancelRename()
+				}
+				if saveBtn.Clicked() {
+					m.applyRename(m.renameID)
+				}
+			}
+			if scale > 1.25 {
+				ui.Column(c).FillWidth().Gap(clientui.Space8).Children(func() {
+					renderButtons(true)
+				})
+			} else {
+				ui.Row(c).FillWidth().Justify(ui.End).Gap(clientui.Space8).Children(func() {
+					renderButtons(false)
+				})
+			}
 		})
-		card.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
+	})
+	if !m.sessionRenameOpen && m.renameID != "" {
+		// The sheet went away by a drag, a tap outside, or Escape.
+		m.cancelRename()
+	}
+}
+
+// removeSessionSheet confirms one session's deletion in an alert dialog
+// naming the session and what is lost (CPY-05). Cancel takes initial focus
+// (PERM-02), Delete is blocked while the session is busy, and a refused
+// delete stays in the dialog with what failed, why, and what to try next
+// (CPY-04, STA 错误).
+func (m *Mobile) removeSessionSheet(c *ui.Context) {
+	t := c.Theme()
+	ui.Overlay(c, func() {
+		id := m.deleteSessionID
+		if id == "" {
+			return
+		}
+		name := m.rowTitle(id)
+		if name == "" {
+			name = msg(c, "shell.untitled", nil)
+		}
+		title := msg(c, "sidebar.deleteSessionTitle", map[string]any{"title": clampRunes(name, 32)})
+		bodyText := msg(c, "sidebar.deleteSessionBody", nil)
+		busy := m.sessionBusy(id)
+		scale := clientui.TextScale(c)
+		winW, winH := c.Size()
+		maxPanelH := winH - clientui.Space64
+		open := true
+		cancelTap, confirmTap := false, false
+		busyTooltip := ""
+		if busy {
+			busyTooltip = msg(c, "sidebar.deleteBusy", nil)
+		}
+		confirmLabel := msg(c, "mobile.sessions.delete", nil)
+		if m.deleteBusy {
+			confirmLabel = msg(c, "mobile.sessions.deleting", nil)
+		}
+		panel, dismissed := clientui.Modal(c, "session-remove", &open, func() {
+			// Bound the message body by the measured header and footer rather
+			// than flex shrink alone, as workspaceManagementSheet does: at
+			// default and 200% text the whole irreversibility sentence fits,
+			// and on tiny viewports only the body scrolls while Cancel/Delete
+			// stay pinned below (A11Y-06, LAY-05, CPY-05).
+			header := ui.Column(c).FillWidth().Children(func() {
+				ui.Text(c, title).FontSize(20 * scale).FontWeight(600).LineHeight(1.3)
+			})
+			headerH := header.LayoutBounds().H
+			footerH := m.deleteFooterH
+			if footerH <= 0 {
+				footerH = 72 * scale
+			}
+			// Chrome budget: panel's 32pt vertical padding + Modal's inner
+			// wrapper's two 12pt gaps + 16pt safety margin.
+			bodyCap := max(80, maxPanelH-headerH-footerH-72)
+			ui.Scroll(c.Key("session-remove-body")).FillWidth().MaxHeight(bodyCap).Children(func() {
+				ui.Column(c).FillWidth().Gap(clientui.Space8).Children(func() {
+					ui.Text(c, bodyText).FontSize(16 * scale).TextColor(t.TextMuted).LineHeight(1.5)
+					if busy {
+						ui.Text(c, msg(c, "sidebar.deleteBusy", nil)).FontSize(13 * scale).
+							TextColor(t.Warning).Role(ui.RoleStatus)
+					}
+					if m.deleteErr != "" {
+						ui.Text(c, msg(c, "mobile.sessions.deleteFailed", map[string]any{
+							"name":   clampRunes(name, 48),
+							"reason": clampRunes(m.deleteErr, 120),
+						})).FontSize(13 * scale).TextColor(t.Danger).Role(ui.RoleAlert)
+					}
+				})
+			})
+			footer := ui.Column(c).FillWidth().Children(func() {
+				renderButtons := func(fillWidth bool) {
+					cancelBtn := clientui.TouchButton(c, clientui.TouchButtonOptions{
+						Key: "session-remove-cancel", Label: msg(c, "common.cancel", nil), AutoFocus: true,
+					})
+					confirmBtn := clientui.TouchButton(c, clientui.TouchButtonOptions{
+						Key: "session-remove-confirm", Label: confirmLabel,
+						Destructive: true, Disabled: busy || m.deleteBusy, Tooltip: busyTooltip,
+					})
+					if fillWidth {
+						cancelBtn.FillWidth()
+						confirmBtn.FillWidth()
+					}
+					cancelTap = cancelBtn.Clicked()
+					confirmTap = confirmBtn.Clicked()
+				}
+				if scale > 1.25 {
+					ui.Column(c).FillWidth().Gap(clientui.Space8).Children(func() {
+						renderButtons(true)
+					})
+				} else {
+					ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).
+						Gap(clientui.Space8).Children(func() {
+						renderButtons(false)
+					})
+				}
+			})
+			if h := footer.LayoutBounds().H; h > 0 && h != m.deleteFooterH {
+				m.deleteFooterH = h
+				c.AnimationFrame()
+			}
+		})
+		dialogWidth := min(winW-clientui.Space32, sessionDeleteDialogMaxWidth)
+		panel.Role(ui.RoleAlertDialog).Label(title).Width(dialogWidth).
+			MaxWidth(dialogWidth).MaxHeight(maxPanelH).Padding(clientui.Space16).Radius(12)
+		if dismissed || cancelTap || !open {
+			m.closeDeleteDialog()
+			return
+		}
+		if confirmTap {
+			m.deleteSession(id)
+		}
 	})
 }
 
-// clearMenu closes any open menu, wherever it lives.
-func (m *Mobile) clearMenu() {
-	m.menuFor = ""
-}
-
-// beginRename opens the inline rename with the session's title as the
-// draft.
-func (m *Mobile) beginRename(id, title string) {
-	m.menuFor = ""
-	m.renameID = id
-	m.renameDraft = title
-}
-
-// cancelRename closes the inline rename without applying it.
-func (m *Mobile) cancelRename() {
-	m.renameID = ""
-	m.renameDraft = ""
-}
-
-// applyRename sends the draft as the session's new title. A refused rename
-// keeps the row on the server's own title: the summary's rename event
-// corrects it.
-func (m *Mobile) applyRename(id string) {
-	title := strings.TrimSpace(m.renameDraft)
-	m.renameID = ""
-	m.renameDraft = ""
-	server, _, ok := m.activeServer()
-	if !ok {
+// beginDeleteSession opens the named confirmation for one session.
+func (m *Mobile) beginDeleteSession(id string) {
+	if id == "" {
 		return
 	}
+	m.deleteSessionID = id
+	m.deleteErr = ""
+	m.deleteBusy = false
+	m.menuFor = ""
+	m.actionSheetOpen = false
+}
+
+// closeDeleteDialog dismisses the delete confirmation without deleting.
+func (m *Mobile) closeDeleteDialog() {
+	m.deleteSessionID = ""
+	m.deleteErr = ""
+	m.deleteBusy = false
+}
+
+// clearMenu closes any open menu or action sheet, wherever it lives.
+func (m *Mobile) clearMenu() {
+	m.menuFor = ""
+	m.actionSheetOpen = false
+}
+
+// beginRename opens the rename sheet with the session's title as the draft.
+func (m *Mobile) beginRename(id, title string) {
+	m.clearMenu()
+	m.sessionRenameOpen = true
+	m.renameID = id
+	m.renameDraft = title
+	m.sessionRenameBusy = false
+	m.sessionRenameErr = ""
+}
+
+// cancelRename closes the rename sheet without applying it.
+func (m *Mobile) cancelRename() {
+	m.sessionRenameOpen = false
+	m.renameID = ""
+	m.renameDraft = ""
+	m.sessionRenameBusy = false
+	m.sessionRenameErr = ""
+}
+
+// applyRename sends the draft as the session's new title and closes the
+// sheet once the server accepts it. Blank or unchanged titles close without a
+// write; a refused rename keeps the sheet open with what failed and why so
+// the user can retry or cancel (CPY-04, STA-04, SET-05).
+func (m *Mobile) applyRename(id string) {
+	title := strings.TrimSpace(m.renameDraft)
+	if id == "" || title == "" || m.sessionRenameBusy {
+		return
+	}
+	if title == strings.TrimSpace(m.rawSessionTitle(id)) {
+		m.cancelRename()
+		return
+	}
+	server, _, ok := m.activeServer()
+	if !ok {
+		m.sessionRenameErr = msgNow("shell.noServer", nil)
+		return
+	}
+	m.sessionRenameBusy = true
+	m.sessionRenameErr = ""
 	go func() {
-		if _, err := server.Connection().UpdateSession(context.Background(),
-			clientcore.ParseID(id), clientcore.UpdateSessionTitle(title)); err != nil {
-			logf("rename the session: %v", err)
-		}
+		_, err := server.Connection().UpdateSession(context.Background(),
+			clientcore.ParseID(id), clientcore.UpdateSessionTitle(title))
+		m.onMain(func() {
+			if m.renameID != id {
+				// The sheet was dismissed or retargeted while in flight.
+				return
+			}
+			m.sessionRenameBusy = false
+			if err != nil {
+				logf("rename the session: %v", err)
+				name := m.rowTitle(id)
+				if name == "" {
+					name = msgNow("shell.untitled", nil)
+				}
+				m.sessionRenameErr = msgNow("mobile.sessions.renameFailed", map[string]any{
+					"name":   clampRunes(name, 32),
+					"reason": clampRunes(err.Error(), 120),
+				})
+				return
+			}
+			m.cancelRename()
+		})
 	}()
 }
 
-// deleteSession deletes one session and closes the page it was on.
+// deleteSession deletes one session off the UI thread after confirmation. On
+// failure the dialog stays open with the reason and a working retry; on
+// success it closes, and an open session page for that ID leaves the page.
 func (m *Mobile) deleteSession(id string) {
-	m.menuFor = ""
-	server, _, ok := m.activeServer()
-	if !ok {
+	if id == "" || m.deleteBusy {
 		return
 	}
+	server, _, ok := m.activeServer()
+	if !ok {
+		m.deleteErr = msgNow("shell.noServer", nil)
+		return
+	}
+	m.deleteBusy = true
+	m.deleteErr = ""
+	m.clearMenu()
 	go func() {
-		if err := server.Connection().DeleteSession(context.Background(), clientcore.ParseID(id)); err != nil {
-			logf("delete the session: %v", err)
-			return
-		}
+		err := server.Connection().DeleteSession(context.Background(), clientcore.ParseID(id))
 		m.onMain(func() {
+			if m.deleteSessionID != id {
+				// The user already dismissed or switched dialogs while the
+				// request was in flight.
+				return
+			}
+			m.deleteBusy = false
+			if err != nil {
+				logf("delete the session: %v", err)
+				m.deleteErr = err.Error()
+				return
+			}
+			m.deleteSessionID = ""
 			delete(m.titleHints, id)
 			if m.activeSessionIs(id) {
 				m.popRoute()
 			}
 		})
 	}()
+}
+
+// clampRunes bounds s to n runes with an ellipsis so interpolated user or
+// server strings cannot blow out dialog titles or error lines.
+func clampRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	if n <= 1 {
+		return string(r[:n])
+	}
+	return string(r[:n-1]) + "…"
 }

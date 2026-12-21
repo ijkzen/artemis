@@ -84,31 +84,162 @@ type SessionRowOptions struct {
 	Pending           int
 	Density           Density
 	AlwaysShowActions bool
-	// RunningRing shows the running state as an arc ring instead of the
-	// wheel spinner, as the desktop's denser rows ask for.
+	// RunningRing shows a compact row's running state as an arc ring instead
+	// of the wheel spinner. Touch rows always use the ring, which rests under
+	// ReduceMotion.
 	RunningRing bool
-	Actions     func()
-	OnOpen      func()
-	OnRename    func()
+	// TrailingStatus places a touch row's status indicator at the trailing
+	// edge so the title and metadata start at the row's leading edge without
+	// a leading status indent; idle rows omit the trailing slot.
+	TrailingStatus bool
+	Actions        func()
+	OnOpen         func()
+	OnRename       func()
+	// OnLongPress is the touch long-press action on the row's main target
+	// (LIST-04, LIST-05); touch callers point it at the row's action sheet.
+	OnLongPress func()
 }
 
 // SessionRow renders one adaptive session row. Compact rows are 32 DIPs high;
-// comfortable rows are 56 DIPs high and keep all actions touch-accessible.
+// comfortable rows are at least 56 DIPs high (LIST-01's 52–64 band at default
+// text), grow rather than overlap at 200% text (A11Y-06), and keep their main
+// target and actions touch-accessible.
 func SessionRow(c *ui.Context, o SessionRowOptions) ui.Element {
-	t := c.Theme()
-	comfortable := o.Density == DensityComfortable
-	scale := textScale(c)
-	height, horizontal, iconSize := float32(32), float32(8), float32(16)
-	if comfortable {
-		height, horizontal, iconSize = 56, 12, 20
-		if scale > 1.25 {
-			height = 64
-		}
-	}
 	title := strings.TrimSpace(o.Title)
 	if title == "" {
 		title = clienttext.Msg(c, "shell.untitled", nil)
 	}
+	if o.Density == DensityComfortable {
+		return sessionRowComfortable(c, o, title)
+	}
+	return sessionRowCompact(c, o, title)
+}
+
+// sessionRowComfortable lays out one touch session row (LIST-01..05): a single
+// quiet background signal on the shell (COL-07, SHP-01), a 20-DIP status slot
+// that stays empty when idle at the leading edge (§5.2) or moves to the
+// trailing edge with TrailingStatus and is omitted when idle, distinguishes
+// running, waiting, and failed by shape as well as color (COL-06, ICO-03), a
+// single-line title and one metadata line, and the caller's touch actions
+// outside the main button. Pending is stated in words in the metadata rather
+// than repeated in a second trailing pill.
+func sessionRowComfortable(c *ui.Context, o SessionRowOptions, title string) ui.Element {
+	t := c.Theme()
+	scale := textScale(c)
+	iconSize := float32(20)
+	minHeight := float32(Space56)
+	if scale > 1.25 {
+		minHeight = Space64
+	}
+	leftPad := Space12 + float32(o.Depth)*Space16
+	row := ui.Row(c.Key("ses-shell-" + o.Key)).AlignItems(ui.Center).Gap(Space4).
+		Radius(8).FillWidth().MinHeight(minHeight)
+	actionsVisible := o.Actions != nil && (o.AlwaysShowActions || o.Active || row.Hovered() || row.FocusWithin())
+	var main ui.Element
+	row.Children(func() {
+		main = ui.ButtonBase(c.Key("ses-row-"+o.Key)).Justify(ui.Start).
+			AlignItems(ui.Center).Gap(Space8).MinHeight(minHeight).Radius(8).
+			Padding(Space8, Space12, Space8, leftPad).Grow(1).Basis(0).MinWidth(0).
+			Label(clienttext.Msg(c, "sidebar.sessionRow", map[string]any{"title": title})).
+			AccessSelected(o.Selected)
+		Tooltip(c, main, title)
+		metadata := sessionRowMetaText(c, o)
+		if metadata != "" {
+			// main carries an explicit Label, which folds its child texts into
+			// one leaf button for assistive technology; carry the status and
+			// pending words in its description so a screen reader reads them
+			// too, while the hover tooltip still shows the full title.
+			main.Description(metadata)
+		}
+		main.Children(func() {
+			if !o.TrailingStatus {
+				sessionRowStatusSlot(c, o, iconSize, true)
+			}
+			ui.Column(c).Gap(Space2).Grow(1).Basis(0).MinWidth(0).Children(func() {
+				ui.Text(c, title).FontSize(16 * scale).TextColor(t.Text).SingleLine()
+				if metadata != "" {
+					ui.Text(c, metadata).FontSize(13 * scale).TextColor(t.TextMuted).SingleLine()
+				}
+			})
+			if o.TrailingStatus {
+				sessionRowStatusSlot(c, o, iconSize, false)
+			}
+		})
+		longPressed := main.LongPressed()
+		if o.OnRename != nil && main.DoubleClicked() {
+			o.OnRename()
+		} else if main.Clicked() && o.OnOpen != nil {
+			o.OnOpen()
+		}
+		if longPressed && o.OnLongPress != nil {
+			o.OnLongPress()
+		}
+		if actionsVisible {
+			o.Actions()
+		}
+	})
+	switch {
+	case o.Selected || o.Active || main.Pressed():
+		row.Background(t.SurfacePressed)
+	case row.Hovered():
+		row.Background(t.SurfaceHover)
+	}
+	return row
+}
+
+// sessionRowStatusSlot renders the touch row's 20-DIP status indicator by
+// shape and color (COL-06, ICO-03). A leading slot keeps its width when idle
+// so titles stay aligned; a trailing slot is omitted when idle so it leaves
+// no empty gap after the text.
+func sessionRowStatusSlot(c *ui.Context, o SessionRowOptions, size float32, leading bool) {
+	t := c.Theme()
+	hasStatus := o.Pending > 0 ||
+		o.Status == "busy" || o.Status == "failed" || o.Status == "error" ||
+		o.Status == "waiting" || o.Status == "needs_approval"
+	if !leading && !hasStatus {
+		return
+	}
+	ui.Box(c).Width(size).Height(size).Shrink(0).Center().Children(func() {
+		switch {
+		case o.Pending > 0:
+			ui.Icon(c, icons.CircleHelp).FontSize(size).TextColor(t.Warning)
+		case o.Status == "busy":
+			runningRing(c, Space16, SessionStatusText(c, o.Status))
+		case o.Status == "failed" || o.Status == "error":
+			ui.Icon(c, icons.CircleAlert).FontSize(size).TextColor(t.Danger)
+		case o.Status == "waiting" || o.Status == "needs_approval":
+			ui.Icon(c, icons.CircleHelp).FontSize(size).TextColor(t.Warning)
+		}
+	})
+}
+
+// sessionRowMetaText composes one single-line metadata string from catalog
+// templates (never concatenated sentence fragments, CPY-06).
+func sessionRowMetaText(c *ui.Context, o SessionRowOptions) string {
+	statusText := ""
+	switch {
+	case o.Pending > 0 && o.Status == "busy":
+		statusText = clienttext.Msg(c, "mobile.sessions.statusBusyPending", map[string]any{"count": o.Pending})
+	case o.Pending > 0:
+		statusText = clienttext.Msg(c, "mobile.pending", map[string]any{"count": o.Pending})
+	case o.Status != "" && o.Status != "idle":
+		statusText = SessionStatusText(c, o.Status)
+	}
+	switch {
+	case statusText == "":
+		return o.RelativeTime
+	case o.RelativeTime == "":
+		return statusText
+	}
+	return clienttext.Msg(c, "mobile.sessions.rowMeta", map[string]any{"status": statusText, "time": o.RelativeTime})
+}
+
+// sessionRowCompact is the desktop pointer-and-keyboard row: 32 DIP high,
+// hover-only actions or trailing relative time, and the pending pill.
+func sessionRowCompact(c *ui.Context, o SessionRowOptions, title string) ui.Element {
+	t := c.Theme()
+	scale := textScale(c)
+	height, horizontal, iconSize := float32(32), float32(8), float32(16)
 	row := ui.Row(c.Key("ses-shell-" + o.Key)).Gap(4).AlignItems(ui.Center).Radius(8).FillWidth().
 		Label(clienttext.Msg(c, "sidebar.sessionRow", map[string]any{"title": title})).
 		AccessSelected(o.Selected)
@@ -139,24 +270,7 @@ func SessionRow(c *ui.Context, o SessionRowOptions) ui.Element {
 						Role(ui.RoleStatus).Label(SessionStatusText(c, o.Status))
 				}
 			})
-			if comfortable {
-				ui.Column(c).Gap(2).Grow(1).Children(func() {
-					ui.Text(c, title).FontSize(16 * scale).Grow(1).SingleLine()
-					metadata := o.RelativeTime
-					if o.Status != "" && o.Status != "idle" {
-						status := SessionStatusText(c, o.Status)
-						if metadata != "" {
-							metadata += " · "
-						}
-						metadata += status
-					}
-					if metadata != "" {
-						ui.Text(c, metadata).FontSize(12 * scale).TextColor(t.TextMuted).SingleLine()
-					}
-				})
-			} else {
-				ui.Text(c, title).Grow(1).SingleLine()
-			}
+			ui.Text(c, title).Grow(1).SingleLine()
 		})
 		if o.OnRename != nil && button.DoubleClicked() {
 			o.OnRename()
@@ -168,7 +282,7 @@ func SessionRow(c *ui.Context, o SessionRowOptions) ui.Element {
 		}
 		if actionsVisible {
 			o.Actions()
-		} else if !comfortable && o.RelativeTime != "" {
+		} else if o.RelativeTime != "" {
 			ui.Text(c, o.RelativeTime).FontSize(12*scale).
 				TextColor(t.TextMuted).SingleLine().Padding(0, 8, 0, 0)
 		}
@@ -204,12 +318,17 @@ func SessionStatusColor(t *ui.Theme, status string) ui.Color {
 }
 
 // SessionStatusText maps a session state to the shared user-facing wording.
+// Unrecognized values return "" rather than leaking raw wire identifiers.
 func SessionStatusText(c *ui.Context, status string) string {
 	switch status {
 	case "busy":
 		return clienttext.Msg(c, "shell.status.running", nil)
 	case "idle":
 		return clienttext.Msg(c, "shell.status.idle", nil)
+	case "failed", "error":
+		return clienttext.Msg(c, "shell.status.failed", nil)
+	case "waiting", "needs_approval":
+		return clienttext.Msg(c, "shell.status.needsApproval", nil)
 	}
-	return status
+	return ""
 }

@@ -10,6 +10,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
+
+	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
 // TestSnapshotReview renders phone and tablet shells for the DESIGN.md review.
@@ -47,8 +51,8 @@ func TestSnapshotReview(t *testing.T) {
 				h.tt.Frame()
 			}
 			write("mobile-workspace-actions-" + look.name + "-light.png")
-			h.tt.FingerDown(float32(look.width)/2, 400)
-			h.tt.FingerUp(float32(look.width)/2, 400)
+			h.tt.FingerDown(float32(look.width)/2, 100)
+			h.tt.FingerUp(float32(look.width)/2, 100)
 			for range 20 {
 				h.tt.Advance(20 * time.Millisecond)
 				h.tt.Frame()
@@ -86,15 +90,19 @@ func TestSnapshotReview(t *testing.T) {
 	h.tt.SetSize(320, 844)
 	h.tt.SetDark(false)
 	h.tt.Frame()
-	if err := h.tt.Click("Session actions for Wire test"); err != nil {
-		t.Fatalf("open the shared row actions: %v", err)
-	}
+	longPressElement(t, h.tt, "Session Wire test")
 	h.tt.Frame()
 	write("mobile-session-actions-light.png")
 
+	h.tt.Key(0, ui.KeyEscape)
+	overlaySettle(h.tt)
 	h.m.clearMenu()
+	h.tt.Move(160, 700)
 	h.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
-	h.tt.Frame()
+	for range 12 {
+		h.tt.Advance(25 * time.Millisecond)
+		h.tt.Frame()
+	}
 	write("mobile-320-text-200.png")
 
 	// The draft page: New session opens a local conversation whose row only
@@ -509,4 +517,287 @@ func TestSnapshotCompactingReview(t *testing.T) {
 		h.tt.Frame()
 	}
 	writeMobileSnapshot(t, dir, "mobile-transcript-compacting-dark.png", h.tt)
+}
+
+// TestSnapshotSessionListStatesReview writes the rewritten project session
+// list across the review widths (320 / 768 / 1280), light and dark themes,
+// 200% text, Chinese, and its state matrix: rich status rows, action sheet
+// (busy-disabled delete and idle delete), rename sheet, delete confirmation
+// with safe Cancel focus, active filter and no-results clear, project empty,
+// loading skeleton after 300 ms, and non-blocking offline banner over cached
+// rows (DESIGN.md §10.1).
+func TestSnapshotSessionListStatesReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	now := time.Now().UnixMilli()
+	groups := []groupSession{
+		{ID: "ses_0192f3aa-7b1c-7d2e-8f3a-1234567890b0", Title: "重构移动端项目会话列表并补齐深浅主题与无障碍评审截图的长标题", Status: "busy", Updated: now - 2*60*1000, workspace: wireWorkspace},
+		{ID: testIdleSessionID, Title: "Fix relay reconnect backoff and cover flapping links", Status: "busy", Updated: now - 12*60*1000, workspace: wireWorkspace},
+		{ID: "ses_0192f3aa-7b1c-7d2e-8f3a-1234567890b1", Title: "探索权限门禁的缓存与收紧规则", Status: "busy", Updated: now - 42*60*1000, workspace: wireWorkspace},
+		{ID: "ses_0192f3aa-7b1c-7d2e-8f3a-1234567890b2", Title: "internal/clientkit/connection_reconnect_backoff_integration_test.go", Status: "idle", Updated: now - 3*3600*1000, workspace: wireWorkspace},
+		{ID: "ses_0192f3aa-7b1c-7d2e-8f3a-1234567890b3", Title: "Update SDK pairing docs", Status: "idle", Updated: now - 26*3600*1000, workspace: wireWorkspace},
+		{ID: "ses_0192f3aa-7b1c-7d2e-8f3a-1234567890b4", Title: "Triage flaky relay tests", Status: "idle", Updated: now - 49*3600*1000, workspace: wireWorkspace},
+		{ID: "ses_0192f3aa-7b1c-7d2e-8f3a-1234567890b5", Title: "Sixth session reveals Show more", Status: "idle", Updated: now - 60*3600*1000, workspace: wireWorkspace},
+	}
+	h := newMobileHarnessSync(t, wireSessionSync(), wirePermission())
+	if err := h.server.SetFocus(nil); err != nil {
+		t.Fatalf("clear server focus for rich fixture: %v", err)
+	}
+	reloadSummaries(t, h, summariesForGroups(groups))
+	h.openWorkspacesPage()
+	if err := h.tt.Click("Workspace repo"); err != nil {
+		t.Fatalf("open session list: %v", err)
+	}
+	h.tt.Frame()
+	// One unfocused approval intent gives groups[1] a real pending count on its row.
+	pendingSession := groups[1].ID
+	h.fake.publish(wireTransientEnvelope("permission.asked", pendingSession,
+		`{"request":{"id":"per_0192f3a1-7b1c-7d2e-8f3a-1234567890c1","sessionID":"`+pendingSession+`",`+
+			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a1-7b1c-7d2e-8f3a-1234567890c1",`+
+			`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":11}}`))
+	{
+		deadline := time.Now().Add(5 * time.Second)
+		for !h.tt.HasText("1 pending") {
+			h.tt.Frame()
+			if time.Now().After(deadline) {
+				t.Fatalf("rich fixture pending badge never showed: %q", h.tt.Texts())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	write := func(name string) { writeMobileSnapshot(t, dir, name, h.tt) }
+	settle := func() {
+		for range 16 {
+			h.tt.Advance(20 * time.Millisecond)
+			h.tt.Frame()
+		}
+	}
+	restPointer := func() { h.tt.Move(10, 700) }
+
+	// Default list at 320, 768, 1280 in light and dark.
+	for _, width := range []int{320, 768, 1280} {
+		for _, dark := range []bool{false, true} {
+			h.tt.SetSize(width, 844)
+			h.tt.SetDark(dark)
+			restPointer()
+			settle()
+			name := "light"
+			if dark {
+				name = "dark"
+			}
+			write(fmt.Sprintf("mobile-sessions-rich-%d-%s.png", width, name))
+		}
+	}
+
+	// 200% text and Chinese at 320.
+	h.tt.SetSize(320, 844)
+	h.tt.SetDark(false)
+	h.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+	settle()
+	write("mobile-sessions-rich-320-text-200.png")
+	h.tt.SetPreferences(ui.Preferences{})
+	h.tt.SetLocale("zh-Hans")
+	settle()
+	write("mobile-sessions-zh-320-light.png")
+	h.tt.SetDark(true)
+	settle()
+	write("mobile-sessions-zh-320-dark.png")
+	h.tt.SetDark(false)
+	h.tt.SetLocale("en")
+
+	// Action sheet on a busy row: Delete disabled with reason, on Cupertino and Material.
+	longPressElement(t, h.tt, "Session "+groups[0].Title)
+	settle()
+	write("mobile-sessions-busy-actions-320-light.png")
+	h.tt.SetDark(true)
+	settle()
+	write("mobile-sessions-busy-actions-320-dark.png")
+	h.tt.SetDark(false)
+	h.tt.Key(0, ui.KeyEscape)
+	overlaySettle(h.tt)
+	h.m.clearMenu()
+	settle()
+
+	defer mobile.SetLook(mobile.Automatic)
+	mobile.SetLook(mobile.Material)
+	h.tt.SetSize(390, 844)
+	h.tt.Frame()
+	longPressElement(t, h.tt, "Session "+groups[0].Title)
+	settle()
+	write("mobile-sessions-actions-material-390-light.png")
+	h.tt.Key(0, ui.KeyEscape)
+	overlaySettle(h.tt)
+	h.m.clearMenu()
+	mobile.SetLook(mobile.Cupertino)
+	h.tt.SetSize(320, 844)
+	settle()
+
+	// Rename sheet in light, dark, and 200% text.
+	h.m.beginRename(testIdleSessionID, groups[1].Title)
+	overlaySettle(h.tt)
+	settle()
+	write("mobile-sessions-rename-sheet-320-light.png")
+	h.tt.SetDark(true)
+	settle()
+	write("mobile-sessions-rename-sheet-320-dark.png")
+	h.tt.SetDark(false)
+	h.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+	settle()
+	write("mobile-sessions-rename-sheet-320-text-200.png")
+	h.tt.SetPreferences(ui.Preferences{})
+	h.m.cancelRename()
+	overlaySettle(h.tt)
+	settle()
+
+	// Delete confirmation on an idle session: Cancel focused, Delete enabled.
+	h.m.beginDeleteSession(groups[4].ID)
+	overlaySettle(h.tt)
+	settle()
+	write("mobile-sessions-delete-confirm-320-light.png")
+	h.tt.SetDark(true)
+	settle()
+	write("mobile-sessions-delete-confirm-320-dark.png")
+	h.tt.SetDark(false)
+	h.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+	settle()
+	write("mobile-sessions-delete-confirm-320-text-200.png")
+	h.tt.SetPreferences(ui.Preferences{})
+	h.m.closeDeleteDialog()
+	settle()
+
+	// Active filter with clear icon, then no-results with Clear search.
+	if err := h.tt.Click("Filter sessions"); err != nil {
+		t.Fatalf("focus filter for snapshot: %v", err)
+	}
+	h.tt.Type("relay")
+	restPointer()
+	settle()
+	write("mobile-sessions-filtering-320-light.png")
+	h.tt.SetDark(true)
+	settle()
+	write("mobile-sessions-filtering-320-dark.png")
+	h.tt.SetDark(false)
+	h.tt.Type("zzz")
+	restPointer()
+	settle()
+	write("mobile-sessions-no-matches-320-light.png")
+	h.m.filter = ""
+	h.tt.Frame()
+
+	// Suspended non-blocking banner over cached rows, including 200% text.
+	h.m.Suspend()
+	deadline := time.Now().Add(5 * time.Second)
+	for h.server.State() != clientkit.StateSuspended {
+		if time.Now().After(deadline) {
+			t.Fatalf("server did not suspend for banner snapshot")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	settle()
+	write("mobile-sessions-suspended-320-light.png")
+	h.tt.SetDark(true)
+	settle()
+	write("mobile-sessions-suspended-320-dark.png")
+	h.tt.SetDark(false)
+	h.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+	settle()
+	write("mobile-sessions-suspended-320-text-200.png")
+	h.tt.SetPreferences(ui.Preferences{})
+	h.m.Resume()
+	awaitLive(t, h.server)
+
+	// Empty project state after clearing server focus so sync does not re-upsert.
+	if err := h.server.SetFocus(nil); err != nil {
+		t.Fatalf("clear focus for empty snapshot: %v", err)
+	}
+	reloadSummaries(t, h, `{"items":[]}`)
+	h.m.popToWorkspaces()
+	h.tt.Frame()
+	if err := h.tt.Click("Workspace repo"); err != nil {
+		t.Fatalf("reopen sessions for empty snapshot: %v", err)
+	}
+	restPointer()
+	settle()
+	write("mobile-sessions-empty-320-light.png")
+	h.tt.SetDark(true)
+	settle()
+	write("mobile-sessions-empty-320-dark.png")
+
+	// Loading state after the 300 ms threshold, rendered from the page's own
+	// header, search field, and loading body with the shell's clock advanced.
+	loadingQuery := ""
+	darkLoading := false
+	loaderM := &Mobile{}
+	loader := ui.NewTesterWith(func(c *ui.Context) {
+		c.SetTheme(clientui.ThemeFor(darkLoading))
+		th := c.Theme()
+		ui.Column(c).Fill().Background(th.Background).Children(func() {
+			loaderM.pageTitleBar(c, "repo",
+				func() {
+					clientui.QuietIcon(c, "snap-lb", "Back", "Back", icons.ArrowLeft, clientui.QuietIconOptions{Density: clientui.DensityComfortable})
+				},
+				func() {
+					clientui.QuietIcon(c, "snap-ln", "New session", "New session", icons.Plus, clientui.QuietIconOptions{Density: clientui.DensityComfortable})
+				})
+			ui.Column(c).FillWidth().Padding(clientui.Space4, clientui.Space16, clientui.Space8, clientui.Space16).Children(func() {
+				clientui.SearchField(c, clientui.SearchFieldOptions{
+					Key: "snap-filter", Query: &loadingQuery, Label: "Filter sessions",
+					Placeholder: "Search sessions", Density: clientui.DensityComfortable,
+					ClearLabel: "Clear session filter",
+				})
+			})
+			ui.Column(c).FillWidth().Padding(clientui.Space4, clientui.Space16, clientui.Space24, clientui.Space16).Children(func() {
+				loaderM.sessionsLoading(c)
+			})
+		})
+	}, 320, 844, ui.TesterOptions{Now: time.Unix(1_700_000_000, 0)})
+	loader.Frame()
+	loader.Advance(350 * time.Millisecond)
+	loader.Frame()
+	writeMobileSnapshot(t, dir, "mobile-sessions-loading-320-light.png", loader)
+	darkLoading = true
+	loader.Frame()
+	writeMobileSnapshot(t, dir, "mobile-sessions-loading-320-dark.png", loader)
+}
+
+// TestSnapshotLongTitleActionSheetReview renders the session row action sheet
+// for a long prompt-derived title in both platform looks and themes
+// (DESIGN.md §10.1): the header caps at two lines and Delete session stays
+// visible above the bottom safe area.
+func TestSnapshotLongTitleActionSheetReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	defer mobile.SetLook(mobile.Automatic)
+	const longTitle = "当前设备硬件信息： | 项目 | 信息 || --- | --- || 机型 | MacBook Pro（Mac16,8 / Z1FE0007ZCH/A） || 芯片 | Apple M4 Pro || CPU | 12 核（8 性能核 + 4 能效核） || GPU | M4 Pro 集成显卡，16 核，Metal 3 || 内存 | 48 GB 统一内存 || 存储 | 内部 SSD（Apple Fabric），460 GB 容量"
+	for _, look := range []struct {
+		name  string
+		look  mobile.Look
+		width int
+	}{{"cupertino-320", mobile.Cupertino, 320}, {"material-390", mobile.Material, 390}} {
+		mobile.SetLook(look.look)
+		h := newMobileHarness(t)
+		if err := h.server.SetFocus(nil); err != nil {
+			t.Fatalf("clear server focus for long-title fixture: %v", err)
+		}
+		reloadSummaries(t, h, summariesForGroups([]groupSession{
+			{ID: wireSession, Title: longTitle, Status: "idle", Updated: 900, workspace: wireWorkspace},
+		}))
+		h.tt.SetSize(look.width, 844)
+		openProjectSessionList(t, h)
+		h.tt.SetSize(look.width, 844)
+		h.tt.Frame()
+		longPressElement(t, h.tt, "Session "+longTitle)
+		for range 12 {
+			h.tt.Advance(20 * time.Millisecond)
+			h.tt.Frame()
+		}
+		writeMobileSnapshot(t, dir, "mobile-sessions-long-title-actions-"+look.name+"-light.png", h.tt)
+		h.tt.SetDark(true)
+		h.tt.Frame()
+		writeMobileSnapshot(t, dir, "mobile-sessions-long-title-actions-"+look.name+"-dark.png", h.tt)
+	}
 }

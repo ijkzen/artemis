@@ -3,6 +3,8 @@ package clientui
 import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
+
+	"github.com/ijkzen/artemis/internal/clienttext"
 )
 
 const (
@@ -237,9 +239,11 @@ func mobileSheetPress(e ui.Element, t *ui.Theme) {
 	}
 }
 
-// MobileAction is a choice of a MobileActionSheet.
+// MobileAction is a choice of a MobileActionSheet. Hint is an optional
+// second line naming the target or why the choice is disabled (STA-05).
 type MobileAction struct {
 	Label       string
+	Hint        string
 	Destructive bool
 	Disabled    bool
 	OnTap       func()
@@ -254,44 +258,65 @@ type MobileActionSheetOptions struct {
 // MobileActionSheet shows a MobileSheet of choices coming up from the bottom
 // edge with the 200ms ease curve: iOS's action sheet on Cupertino, a bottom
 // sheet's list on Material. Choosing one, or going back, sets *open to false.
+//
+// The sheet's detent is measured from the wrapped header (title capped at two
+// lines, with the full title kept on the dialog's accessible label) plus the
+// action rows and bottom safe-area inset. The header yields space first when
+// the sheet hits its 0.9 cap, so the actions and Cancel never shrink off the
+// bottom (LIST-05, A11Y-06, CPY-07).
 func MobileActionSheet(c *ui.Context, open *bool, o MobileActionSheetOptions, actions ...MobileAction) {
 	if o.Cancel == "" {
-		o.Cancel = "Cancel"
+		o.Cancel = clienttext.Msg(c, "common.cancel", nil)
 	}
 	t := c.Theme()
-	_, winH := c.Size()
+	scale := TextScale(c)
+	winW, winH := c.Size()
+	_, _, bottom, _ := c.SafeArea()
 	if mobile.Current() == mobile.Cupertino {
 		bg := ui.RGBA(0, 0, 0, 0)
-		rowH := float32(57)
-		_, _, bottom, _ := c.SafeArea()
-		need := rowH*float32(len(actions)+1) + 40 + bottom
-		if o.Title != "" || o.Message != "" {
-			need += 72
-		}
+		// Floating sheets must use an opaque menu/popover surface, never the
+		// 3–5% translucent Surface layer (DESIGN.md §2.2, TR-15): on a
+		// transparent sheet background t.Surface lets bars behind it bleed
+		// through Cancel and the action rows.
+		surface := InputSurface(t)
+		rowH := max(57, 44*scale)
+		headerH := mobileActionHeaderHeight(c, winW-48, o.Title, o.Message, 13*scale, 13*scale, 600, 2, 12, 12)
+		actionsH := mobileActionsHeight(c, actions, winW-48, rowH, 20, scale)
+		// Group box (header + actions + hairlines), 8 gap, Cancel, 8 bottom
+		// padding, 16 top margin, and the bottom safe-area inset.
+		need := headerH + actionsH + rowH + float32(len(actions)) + 32 + bottom
 		MobileSheet(c, open, MobileSheetOptions{Detents: []float32{min(need/max(winH, 1), 0.9)}, NoGrabber: true, Background: &bg, Label: o.Title}, func() {
-			ui.Column(c).Padding(0, 8, 8, 8).Gap(8).Grow(1).Justify(ui.End).Children(func() {
-				ui.Column(c).Background(t.Surface).Radius(14).Clip().Children(func() {
+			ui.Column(c).Padding(0, 8, 8, 8).Gap(8).Grow(1).Basis(0).MinHeight(0).Justify(ui.End).Children(func() {
+				ui.Column(c).FillWidth().Shrink(1).MinHeight(0).Background(surface).Radius(14).Clip().Children(func() {
 					if o.Title != "" || o.Message != "" {
-						ui.Column(c).Padding(12, 16).AlignItems(ui.Center).Gap(2).Children(func() {
-							if o.Title != "" {
-								ui.Text(c, o.Title).FontSize(13).Bold().TextColor(t.TextMuted)
-							}
-							if o.Message != "" {
-								ui.Text(c, o.Message).FontSize(13).TextColor(t.TextMuted).TextAlign(ui.Center)
-							}
+						ui.Column(c).FillWidth().Shrink(1).MinHeight(0).Clip().Children(func() {
+							ui.Scroll(c.Key("action-sheet-header")).FillWidth().Children(func() {
+								ui.Column(c).FillWidth().Padding(12, 16).AlignItems(ui.Center).Gap(2).Children(func() {
+									if o.Title != "" {
+										ui.Text(c, o.Title).FontSize(13 * scale).FontWeight(600).
+											TextColor(t.TextMuted).TextAlign(ui.Center).MaxLines(2)
+									}
+									if o.Message != "" {
+										ui.Text(c, o.Message).FontSize(13 * scale).TextColor(t.TextMuted).TextAlign(ui.Center)
+									}
+								})
+							})
 						})
 						ui.Divider(c)
 					}
-					for i, a := range actions {
-						if i > 0 {
-							ui.Divider(c)
+					ui.Column(c).FillWidth().Shrink(0).Children(func() {
+						for i, a := range actions {
+							if i > 0 {
+								ui.Divider(c)
+							}
+							mobileActionRow(c, i, a, open, rowH, true, scale)
 						}
-						mobileActionRow(c, i, a, open, rowH, true)
-					}
+					})
 				})
-				cancel := ui.Row(c).Height(rowH).AlignItems(ui.Center).Justify(ui.Center).Background(t.Surface).Radius(14).Role(ui.RoleButton).Label(o.Cancel)
+				cancel := ui.Row(c).Height(rowH).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
+					Background(surface).Radius(14).Role(ui.RoleButton).Label(o.Cancel)
 				mobileSheetPress(cancel, t)
-				cancel.Children(func() { ui.Text(c, o.Cancel).Bold().TextColor(t.Accent).FontSize(20) })
+				cancel.Children(func() { ui.Text(c, o.Cancel).FontWeight(600).TextColor(t.Accent).FontSize(20 * scale) })
 				if cancel.Clicked() {
 					*open = false
 				}
@@ -299,25 +324,77 @@ func MobileActionSheet(c *ui.Context, open *bool, o MobileActionSheetOptions, ac
 		})
 		return
 	}
-	rowH := float32(52)
-	_, _, bottom, _ := c.SafeArea()
-	need := rowH*float32(len(actions)) + 48 + bottom
-	if o.Title != "" {
-		need += 48
-	}
+	rowH := max(52, 44*scale)
+	headerH := mobileActionHeaderHeight(c, winW-48, o.Title, o.Message, 16*scale, 13*scale, 500, 8, 12, 8)
+	actionsH := mobileActionsHeight(c, actions, winW-48, rowH, 16, scale)
+	// Grabber (17), measured header, action rows, and the bottom safe area.
+	need := mobileSheetGrabberHeight + headerH + actionsH + bottom
 	MobileSheet(c, open, MobileSheetOptions{Detents: []float32{min(need/max(winH, 1), 0.9)}, Label: o.Title}, func() {
-		ui.Column(c).Grow(1).Children(func() {
-			if o.Title != "" {
-				ui.Text(c, o.Title).TextColor(t.TextMuted).Padding(12, 24)
+		ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Justify(ui.End).Children(func() {
+			if o.Title != "" || o.Message != "" {
+				ui.Column(c).FillWidth().Shrink(1).MinHeight(0).Clip().Children(func() {
+					ui.Scroll(c.Key("action-sheet-header")).FillWidth().Children(func() {
+						ui.Column(c).FillWidth().Padding(12, 24, 8, 24).Gap(8).Children(func() {
+							if o.Title != "" {
+								ui.Text(c, o.Title).FontSize(16 * scale).FontWeight(500).TextColor(t.TextMuted).MaxLines(2)
+							}
+							if o.Message != "" {
+								ui.Text(c, o.Message).FontSize(13 * scale).TextColor(t.TextMuted)
+							}
+						})
+					})
+				})
 			}
-			for i, a := range actions {
-				mobileActionRow(c, i, a, open, rowH, false)
-			}
+			ui.Column(c).FillWidth().Shrink(0).Children(func() {
+				for i, a := range actions {
+					mobileActionRow(c, i, a, open, rowH, false, scale)
+				}
+			})
 		})
 	})
 }
 
-func mobileActionRow(c *ui.Context, i int, a MobileAction, open *bool, height float32, centered bool) {
+// mobileActionHeaderHeight measures the wrapped header height at the sheet's
+// text width, matching the two-line title cap and padding of the header built
+// inside the sheet.
+func mobileActionHeaderHeight(c *ui.Context, width float32, title, message string, titleSize, msgSize float32, titleWeight int, gap, padTop, padBottom float32) float32 {
+	if title == "" && message == "" {
+		return 0
+	}
+	h := padTop + padBottom
+	if title != "" {
+		span := ui.Span{Text: title, Size: titleSize, Weight: titleWeight}
+		_, lineH := c.MeasureText(0, span)
+		_, wrappedH := c.MeasureText(width, span)
+		h += min(wrappedH, 2*lineH)
+	}
+	if title != "" && message != "" {
+		h += gap
+	}
+	if message != "" {
+		_, msgH := c.MeasureText(width, ui.Span{Text: message, Size: msgSize, Weight: 400})
+		h += msgH
+	}
+	return h
+}
+
+// mobileActionsHeight sums the action rows' heights so a row carrying a Hint
+// is budgeted at its wrapped two-line height rather than the single-line rowH.
+func mobileActionsHeight(c *ui.Context, actions []MobileAction, width, rowH, labelSize, scale float32) float32 {
+	h := float32(0)
+	for _, a := range actions {
+		if a.Hint == "" {
+			h += rowH
+			continue
+		}
+		_, labelH := c.MeasureText(width, ui.Span{Text: a.Label, Size: labelSize * scale, Weight: 400})
+		_, hintH := c.MeasureText(width, ui.Span{Text: a.Hint, Size: 13 * scale, Weight: 400})
+		h += max(rowH, labelH+hintH+Space2+Space16)
+	}
+	return h
+}
+
+func mobileActionRow(c *ui.Context, i int, a MobileAction, open *bool, height float32, centered bool, scale float32) {
 	t := c.Theme()
 	color := t.Accent
 	if !centered {
@@ -326,16 +403,27 @@ func mobileActionRow(c *ui.Context, i int, a MobileAction, open *bool, height fl
 	if a.Destructive {
 		color = t.Danger
 	}
-	row := ui.Row(c.Key(i)).Height(height).AlignItems(ui.Center).PaddingX(24).Role(ui.RoleButton).Label(a.Label).Disabled(a.Disabled)
-	if centered {
-		row.Justify(ui.Center)
-	}
-	mobileSheetPress(row, t)
 	size := float32(16)
 	if centered {
 		size = 20
 	}
-	row.Children(func() { ui.Text(c, a.Label).TextColor(color).FontSize(size) })
+	row := ui.Row(c.Key(i)).MinHeight(height).Shrink(0).AlignItems(ui.Center).PaddingX(24).
+		Role(ui.RoleButton).Label(a.Label).Disabled(a.Disabled)
+	if centered {
+		row.Justify(ui.Center)
+	}
+	mobileSheetPress(row, t)
+	if a.Hint == "" {
+		row.Height(height)
+		row.Children(func() { ui.Text(c, a.Label).TextColor(color).FontSize(size * scale).SingleLine() })
+	} else {
+		row.PaddingY(Space8).Children(func() {
+			ui.Column(c).FillWidth().Gap(Space2).Children(func() {
+				ui.Text(c, a.Label).TextColor(color).FontSize(size * scale)
+				ui.Text(c, a.Hint).TextColor(t.TextMuted).FontSize(13 * scale)
+			})
+		})
+	}
 	if row.Clicked() {
 		*open = false
 		if a.OnTap != nil {

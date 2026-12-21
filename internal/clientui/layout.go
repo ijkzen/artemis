@@ -480,7 +480,7 @@ const (
 func SettingsField(c *ui.Context, label string, build func()) ui.Element {
 	field := ui.Column(c).FillWidth().Gap(Space4)
 	field.Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(c.Theme().TextMuted)
+		ui.Text(c, label).FontSize(12 * textScale(c)).TextColor(c.Theme().TextMuted)
 		build()
 	})
 	return field
@@ -507,16 +507,25 @@ type SearchFieldOptions struct {
 	Label string
 	// Placeholder shows while the field is empty; empty uses Label.
 	Placeholder string
+	// Density selects compact desktop (zero value) or touch metrics.
+	Density Density
+	// ClearLabel names the touch clear icon button; empty uses the catalog's
+	// localized session-filter clear label.
+	ClearLabel string
 }
 
 // SearchField is the shared search field: one bordered box with the
 // magnifier inside its leading edge, the text after it, and a clear button
 // at its trailing edge while it holds text. The box is the search landmark
-// and its input carries the label. The glyph can never sit outside the
-// field, and the box takes the measured metrics above.
+// and its input carries the label. Compact density takes the measured
+// settings metrics above; DensityComfortable adapts the same anatomy to
+// 44-DIP touch targets and 16-DIP input text.
 func SearchField(c *ui.Context, o SearchFieldOptions) ui.Element {
 	if o.Placeholder == "" {
 		o.Placeholder = o.Label
+	}
+	if o.Density == DensityComfortable {
+		return touchSearchField(c, o)
 	}
 	return ui.SearchField(c.Key(o.Key), o.Query).
 		Role(ui.RoleSearch).Label(o.Label).Placeholder(o.Placeholder).

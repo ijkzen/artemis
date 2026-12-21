@@ -176,10 +176,7 @@ func (m *Mobile) sessionActionSheet(c *ui.Context) {
 		clientui.MobileAction{
 			Label:       msg(c, "mobile.session.delete", nil),
 			Destructive: true,
-			OnTap: func() {
-				m.menuFor = ""
-				m.deleteSessionID = sessionID
-			},
+			OnTap:       func() { m.beginDeleteSession(sessionID) },
 		},
 	)
 	clientui.MobileActionSheet(c, &m.actionSheetOpen, clientui.MobileActionSheetOptions{Title: title}, actions...)
@@ -301,5 +298,5 @@ func (m *Mobile) clearRevert(sessionID string) {
 func (m *Mobile) copyIDs(c *ui.Context, server *clientcore.ServerCore, proj *clientcore.SessionProjection) {
 	text := "session " + string(proj.Session.ID) +
 		"\nworkspace " + string(proj.Session.WorkspaceID)
-	c.WriteClipboard(text)
+	m.copyRowText(c, text)
 }

@@ -67,12 +67,15 @@ func paintTabIcon(svg *ui.SVG) func(*ui.Painter, ui.Rect, ui.Color) {
 }
 
 // pageTitleBar is a page's top bar: the title at the page's own 16-DIP
-// margin — the edge its sections and rows read from. A root tab (no leading
-// action) keeps the title in a single 56-DIP bar; a pushed page puts its
-// back and trailing actions in a 48-DIP action row above the title, so the
-// title still starts at the content's left edge instead of after the back
-// button (DESIGN.md §3.1 TYP-10, §4.2's top bar).
+// margin — the edge its sections and rows read from, in the mobile page-title
+// role (28 / 600, DESIGN.md §3.1). A root tab (no leading action) keeps the
+// title in a bar at least 56 DIP tall; a pushed page puts its back and
+// trailing actions in a 48-DIP action row above the title, so the title still
+// starts at the content's left edge instead of after the back button. Bars
+// use MinHeight so 200% text grows the bar instead of clipping it (A11Y-06,
+// TYP-10).
 func (m *Mobile) pageTitleBar(c *ui.Context, title string, leading, trailing func()) {
+	scale := clientui.TextScale(c)
 	if leading != nil {
 		ui.Row(c.Key("page-bar-actions")).Height(48).FillWidth().Padding(0, 16).Gap(4).
 			AlignItems(ui.Center).Children(func() {
@@ -83,14 +86,14 @@ func (m *Mobile) pageTitleBar(c *ui.Context, title string, leading, trailing fun
 			}
 		})
 		ui.Row(c.Key("page-bar-title")).FillWidth().Padding(0, 16, 4, 16).Children(func() {
-			ui.Text(c, title).FontSize(22).FontWeight(600).Grow(1).Basis(0).SingleLine().
+			ui.Text(c, title).FontSize(28 * scale).FontWeight(600).Grow(1).Basis(0).SingleLine().
 				Role(ui.RoleHeading).Level(1)
 		})
 		return
 	}
-	ui.Row(c.Key("page-bar")).Height(56).FillWidth().Padding(0, 16).Gap(4).
+	ui.Row(c.Key("page-bar")).MinHeight(56).FillWidth().Padding(0, 16).Gap(4).
 		AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title).FontSize(22).FontWeight(600).Grow(1).Basis(0).SingleLine().
+		ui.Text(c, title).FontSize(28 * scale).FontWeight(600).Grow(1).Basis(0).SingleLine().
 			Role(ui.RoleHeading).Level(1)
 		if trailing != nil {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(trailing)

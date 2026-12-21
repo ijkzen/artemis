@@ -30,6 +30,13 @@ const (
 func (m *Mobile) view(c *ui.Context) {
 	m.viewMu.Lock()
 	defer m.viewMu.Unlock()
+	m.mu.Lock()
+	toast := m.pendingToast
+	m.pendingToast = nil
+	m.mu.Unlock()
+	if toast != nil {
+		c.AddToast(*toast)
+	}
 	prefs := c.Preferences()
 	// The neutral brand owns primary actions, links, and focus rings; the
 	// desktop's accent color must not recolor them.
@@ -40,9 +47,16 @@ func (m *Mobile) view(c *ui.Context) {
 	width, _ := c.Size()
 	if int(width) >= tabletMinWidth {
 		m.tabletView(c)
-		return
+	} else {
+		m.phoneView(c)
 	}
-	m.phoneView(c)
+	// Session overlays mount once at the shell root on both phone and tablet:
+	// row action sheets, the rename sheet, and the named delete confirmation
+	// then work identically from the list, the tablet sidebar, or a session
+	// page, and never stack two sheets on one shared open flag.
+	m.rowActionSheet(c)
+	m.renameSessionSheet(c)
+	m.removeSessionSheet(c)
 }
 
 // phoneView is the phone shell: the page under the platform's bottom
@@ -60,7 +74,6 @@ func (m *Mobile) phoneView(c *ui.Context) {
 	m.jobOutputDialogView(c)
 	m.attachmentViewerView(c)
 	m.mcpResourcesDialogView(c)
-	m.removeSessionSheet(c)
 	if m.activeTab() == 1 {
 		clientui.AutomationsDialogs(c, m.automationController())
 	}
@@ -338,17 +351,29 @@ func (m *Mobile) sessionTreeFlat(c *ui.Context, server *clientcore.ServerCore, m
 	}
 }
 
-// sidebarRow is one sidebar session row: the title, a tap to open, and its
-// pending badge.
+// sidebarRow is one sidebar session row: the title, a tap to open, its status
+// and pending metadata, and the row action sheet by long-press, hover/focus
+// action button, or keyboard (LIST-04).
 func (m *Mobile) sidebarRow(c *ui.Context, server *clientcore.ServerCore, session groupSession, depth int) {
 	counts := clientui.PendingBySession(server, m.core)
-	clientui.SessionRow(c, clientui.SessionRowOptions{
-		Key: session.ID, Title: session.Title, Status: session.Status,
+	label := session.Title
+	if label == "" {
+		label = msg(c, "shell.untitled", nil)
+	}
+	row := clientui.SessionRow(c, clientui.SessionRowOptions{
+		Key: session.ID, Title: label, Status: session.Status,
 		RelativeTime: relativeTime(c, session.Updated), Depth: depth,
 		Selected: session.ID == m.activeSessionID, Pending: clientui.PendingOf(counts, session.ID),
 		Density: clientui.DensityComfortable,
 		OnOpen:  func() { m.selectSession(session.workspace, session.ID) },
+		OnLongPress: func() {
+			m.openRowMenu(session.ID)
+		},
+		Actions: m.sessionRowActions(c, session.ID, label),
 	})
+	if row.Shortcut(ui.Shift, ui.KeyF10) || row.Shortcut(0, ui.KeyContextMenu) {
+		m.openRowMenu(session.ID)
+	}
 }
 
 // rightPanel is the tablet's collapsible right panel: the session details
