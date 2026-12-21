@@ -2,6 +2,9 @@ package clientui_test
 
 import (
 	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
@@ -146,5 +149,42 @@ func TestApprovalOptionsChipsSkipNonShellPatterns(t *testing.T) {
 	}
 	if options[1].DescriptionKey != "approval.option.alwaysFile" {
 		t.Errorf("the read scope is %q, want alwaysFile", options[1].DescriptionKey)
+	}
+}
+
+// An embedded card renders no chrome of its own — no surface, border,
+// radius, or padding — because a sheet never nests a card inside itself
+// (DESIGN.md LAY-04): the host sheet supplies the surface and the insets.
+// The standalone dock card keeps its padding.
+func TestApprovalCardEmbeddedDropsChrome(t *testing.T) {
+	t.Parallel()
+
+	request := protocol.PermissionRequest{ID: "per_1"}
+	options := clientui.ApprovalOptions(nil, request)
+	titleX := func(embedded bool) float32 {
+		sel, feedback := 0, ""
+		tt := ui.NewTesterWith(func(c *ui.Context) {
+			ui.Box(c).Fill().Background(ui.RGB(7, 7, 7))
+			clientui.ApprovalCard(c, request, options, clientui.ApprovalCardOptions{
+				Density:          clientui.DensityComfortable,
+				Embedded:         embedded,
+				Selected:         &sel,
+				Feedback:         &feedback,
+				OnSubmit:         func(int) {},
+				OnSubmitFeedback: func(string) {},
+			})
+		}, 400, 800, ui.TesterOptions{Now: time.Unix(1_700_000_000, 0)})
+		tt.Frame()
+		title, ok := tt.AccessByRole(ui.RoleText, "Permission required")
+		if !ok {
+			t.Fatalf("embedded=%v: the card's title is missing", embedded)
+		}
+		return title.Bounds.X
+	}
+	if x := titleX(true); x != 0 {
+		t.Errorf("the embedded card kept an inset (title x %v, want 0): the sheet owns the padding", x)
+	}
+	if x := titleX(false); x < clientui.ApprovalCardPadding {
+		t.Errorf("the standalone card lost its padding (title x %v, want at least %v)", x, clientui.ApprovalCardPadding)
 	}
 }

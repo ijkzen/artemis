@@ -12,8 +12,8 @@ import (
 
 // The mobile composer's queue panel: the desktop panel's compact form. The
 // rows carry the same actions — steer now, edit under a lock, remove — and
-// the same pause banner; the drag reorder is the one thing the touch surface
-// leaves out, and there is no reference to follow for it.
+// the same pause banner; the row order is the send order, and a drag
+// rewrites it as the desktop's drag handle does.
 
 // QueueAttachment is one file a queued item carries.
 type QueueAttachment struct {
@@ -151,7 +151,8 @@ func (co *mobileComposer) queueEditInvalidated() {
 }
 
 // queuePanelView is the sheet above the input: the pause banner when the
-// queue holds, then one row per item.
+// queue holds, then the items in their send order — a drag rewrites the
+// order, as the desktop panel's drag handle does.
 func (co *mobileComposer) queuePanelView(c *ui.Context) {
 	q := co.actions.Queue
 	if q.Items == nil {
@@ -166,30 +167,94 @@ func (co *mobileComposer) queuePanelView(c *ui.Context) {
 		paused, reason = q.Paused()
 	}
 	t := c.Theme()
-	ui.Column(c.Key("queue-sheet")).Gap(4).Children(func() {
+	// The sheet joins the well below: its top corners round, its bottom
+	// edge borderless so one straight seam meets the well's hairline.
+	sheet := ui.Column(c.Key("queue-sheet")).Padding(4).Gap(4).
+		Radius(16, 16, 0, 0).BorderWidth(0.5, 0.5, 0, 0.5).BorderColor(t.Border).
+		Background(clientui.InputSurface(t))
+	sheet.Children(func() {
 		if paused {
-			key := "composer.queue.paused.generic"
-			switch reason {
-			case "stopped":
-				key = "composer.queue.paused.stopped"
-			case "error":
-				key = "composer.queue.paused.error"
-			}
-			ui.Row(c.Key("queue-paused")).Gap(8).Padding(8, 12).
-				Radius(8).BorderWidth(1).BorderColor(t.Border).Background(t.Surface).
-				AlignItems(ui.Center).Children(func() {
-				ui.Text(c, msg(c, key, nil)).FontSize(12).Grow(1)
-				if ui.Button(c.Key("queue-resume"), "").Label(msg(c, "composer.queue.resumeHint", nil)).
-					Height(44).Padding(0, 8).Children(func() {
-					ui.Text(c, msg(c, "composer.queue.resume", nil)).FontSize(12).TextColor(t.TextMuted)
-				}).Clicked() && q.Resume != nil {
-					q.Resume()
-				}
-			})
+			co.queuePauseBannerView(c, reason)
 		}
-		for _, entry := range entries {
-			entry := entry
-			co.queueRowView(c, entry)
+		// The row order is the send order, and a drag rewrites it.
+		co.queueList.Key = func(i int) any { return entries[i].ID }
+		co.queueList.Reorder = func(rows []int, to int) {
+			ids := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				ids = append(ids, entry.ID)
+			}
+			ids = spliceQueueIDs(ids, rows, to)
+			if q.Reorder != nil {
+				q.Reorder(ids)
+			}
+		}
+		ui.List(c.Key("queue-list"), &co.queueList, len(entries), func(i int) {
+			co.queueRowView(c, entries[i])
+		}).Gap(4)
+	})
+}
+
+// spliceQueueIDs applies one drag's move to the ID order: the dragged
+// indexes leave their places and insert before the target row.
+func spliceQueueIDs(ids []string, rows []int, to int) []string {
+	if len(rows) == 0 {
+		return ids
+	}
+	moved := make([]string, 0, len(rows))
+	for _, r := range rows {
+		moved = append(moved, ids[r])
+	}
+	rest := make([]string, 0, len(ids))
+	at := 0
+	for i, id := range ids {
+		if i == to {
+			at = len(rest)
+		}
+		if !queueRowIn(rows, i) {
+			rest = append(rest, id)
+		}
+	}
+	if to == len(ids) {
+		at = len(rest)
+	}
+	out := make([]string, 0, len(ids))
+	out = append(out, rest[:at]...)
+	out = append(out, moved...)
+	out = append(out, rest[at:]...)
+	return out
+}
+
+// queueRowIn reports whether rows holds i.
+func queueRowIn(rows []int, i int) bool {
+	for _, r := range rows {
+		if r == i {
+			return true
+		}
+	}
+	return false
+}
+
+// queuePauseBannerView is the panel's pause banner: the queue holds after a
+// stop or a failed turn, and the banner offers the resume.
+func (co *mobileComposer) queuePauseBannerView(c *ui.Context, reason string) {
+	q := co.actions.Queue
+	t := c.Theme()
+	key := "composer.queue.paused.generic"
+	switch reason {
+	case "stopped":
+		key = "composer.queue.paused.stopped"
+	case "error":
+		key = "composer.queue.paused.error"
+	}
+	ui.Row(c.Key("queue-paused")).Gap(8).Padding(8, 12).
+		Radius(8).BorderWidth(1).BorderColor(t.Border).Background(t.Surface).
+		AlignItems(ui.Center).Children(func() {
+		ui.Text(c, msg(c, key, nil)).FontSize(12).Grow(1)
+		if ui.Button(c.Key("queue-resume"), "").Label(msg(c, "composer.queue.resumeHint", nil)).
+			Height(44).Padding(0, 8).Children(func() {
+			ui.Text(c, msg(c, "composer.queue.resume", nil)).FontSize(12).TextColor(t.TextMuted)
+		}).Clicked() && q.Resume != nil {
+			q.Resume()
 		}
 	})
 }
@@ -205,6 +270,9 @@ func (co *mobileComposer) queueRowView(c *ui.Context, entry QueueEntry) {
 		row.Opacity(0.6)
 	}
 	row.Children(func() {
+		// The drag affordance, as the desktop row's grip: the row drags
+		// to another place in the send order.
+		ui.Icon(c, icons.GripVertical).FontSize(14).TextColor(t.TextMuted).Shrink(0)
 		body := ui.Column(c.Key(key + "-body")).Grow(1).Gap(2).MinWidth(0)
 		body.Children(func() {
 			ui.Text(c, entry.Text).FontSize(13).TextColor(t.Text).MaxLines(2)

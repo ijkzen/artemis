@@ -56,11 +56,11 @@ func TestFocusBoundRefusesPastTheDocumentedCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mobile attach: %v", err)
 	}
-	if err := server2.SetFocus(four[:2]); err == nil {
-		t.Fatal("mobile SetFocus(2) was accepted")
+	if err := server2.SetFocus(four[:3]); err == nil {
+		t.Fatal("mobile SetFocus(3) was accepted")
 	}
-	if err := server2.SetFocus(four[:1]); err != nil {
-		t.Fatalf("mobile SetFocus(1): %v", err)
+	if err := server2.SetFocus(four[:2]); err != nil {
+		t.Fatalf("mobile SetFocus(2): %v", err)
 	}
 	_ = core
 }
@@ -310,8 +310,8 @@ func TestMobileProfileDisablesPTYAndBoundsFocusedHistory(t *testing.T) {
 	t.Parallel()
 
 	limits := clientcore.MobileLimits()
-	if limits.FocusPerServer != 1 || limits.MessagesPerSession != 100 || limits.MessageBytesPerSession != 1<<20 {
-		t.Fatalf("mobile focused-history limits = %+v, want 1 session and 100 messages / 1 MiB", limits)
+	if limits.FocusPerServer != 2 || limits.MessagesPerSession != 100 || limits.MessageBytesPerSession != 1<<20 {
+		t.Fatalf("mobile focused-history limits = %+v, want 2 sessions and 100 messages / 1 MiB", limits)
 	}
 	fake := newFakeServer()
 	core := clientcore.NewCore(clientcore.CoreConfig{Limits: limits})

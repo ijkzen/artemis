@@ -280,8 +280,8 @@ func TestTabletShellSwitchesAt900(t *testing.T) {
 	if _, ok := tt.Access("Context panel"); ok {
 		t.Errorf("the right panel started open")
 	}
-	if err := tt.Click("Session details"); err != nil {
-		t.Fatalf("open the details: %v", err)
+	if err := tt.Click("Review changes"); err != nil {
+		t.Fatalf("open the panel: %v", err)
 	}
 	tt.Frame()
 	panel, ok := tt.Access("Context panel")
@@ -296,12 +296,15 @@ func TestTabletShellSwitchesAt900(t *testing.T) {
 		t.Errorf("the panel did not collapse")
 	}
 
-	// Just under the switch width, the phone shell renders.
+	// Just under the switch width, the phone shell renders. The bottom bar
+	// belongs to the root destinations, so the assertion starts from the
+	// workspace list.
 	tt.SetSize(899, 844)
 	tt.Frame()
 	if _, ok := tt.Access("Server rail"); ok {
 		t.Errorf("the phone shell rendered the tablet rail at 899 DIP")
 	}
+	h.openWorkspacesPage()
 	if _, ok := tt.AccessByRole(ui.RoleTabList, ""); !ok {
 		t.Errorf("the phone shell lost its tab bar at 899 DIP")
 	}
@@ -330,6 +333,9 @@ func TestTabSwitchAndBadge(t *testing.T) {
 		t.Errorf("the composer badge shows beside the approval card: %q", tt.Texts())
 	}
 
+	// The Settings tab lives on the bottom bar, a root destination: the
+	// session page hides it, so the switch starts from the workspace list.
+	h.openWorkspacesPage()
 	if err := tt.Click("Settings"); err != nil {
 		t.Fatalf("switch to settings: %v", err)
 	}
@@ -341,8 +347,8 @@ func TestTabSwitchAndBadge(t *testing.T) {
 		t.Fatalf("switch back: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("fix the failing test") {
-		t.Errorf("the session page lost its transcript after the tab round trip: %q", tt.Texts())
+	if !tt.HasText("Switch server") || !tt.HasText("Workspace repo") {
+		t.Errorf("the sessions tab's root did not return after the round trip: %q", tt.Texts())
 	}
 }
 
@@ -481,7 +487,9 @@ func TestServerSwitchClearsSession(t *testing.T) {
 
 // Deleting the open session returns to the previous router page after the
 // server accepts the delete; the confirmation names the session and its
-// irreversible consequence before sending (CPY-05).
+// irreversible consequence before sending (CPY-05). The delete lives in
+// the session list's row action sheet, the desktop sidebar menu's touch
+// twin — the session page itself keeps no delete entry.
 func TestDeleteOpenSessionLeavesPage(t *testing.T) {
 	h := newMobileHarness(t)
 	h.fake.setSync(wireSession, strings.Replace(wireSessionSync(), `"status":"busy"`, `"status":"idle"`, 1))
@@ -489,13 +497,15 @@ func TestDeleteOpenSessionLeavesPage(t *testing.T) {
 	h.tt.Frame()
 	path := "/api/v1/sessions/" + wireSession
 	h.fake.setRoute("DELETE", path, 204, "")
-	h.tt.Frame()
-	if err := h.tt.Click("Session actions"); err != nil {
-		t.Fatalf("open session actions: %v", err)
+	h.openWorkspacesPage()
+	if err := h.tt.Click("Workspace repo"); err != nil {
+		t.Fatalf("open the session list: %v", err)
 	}
-	overlaySettle(h.tt)
-	// The action sheet's delete asks in its own named dialog.
-	if err := h.tt.Click("Delete"); err != nil {
+	h.tt.Frame()
+	longPressElement(t, h.tt, "Session Wire test")
+	h.tt.Frame()
+	// The row sheet's delete asks in its own named dialog.
+	if err := h.tt.Click("Delete session"); err != nil {
 		t.Fatalf("choose delete: %v", err)
 	}
 	overlaySettle(h.tt)

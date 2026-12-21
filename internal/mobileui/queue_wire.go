@@ -88,6 +88,21 @@ func (m *Mobile) queueRunNow(id string) {
 	}()
 }
 
+// queueReorder applies the panel's new send order.
+func (m *Mobile) queueReorder(ids []string) {
+	server, session, ok := m.activeSession()
+	if !ok {
+		return
+	}
+	items := make([]clientcore.ID, 0, len(ids))
+	for _, id := range ids {
+		items = append(items, clientcore.ID(id))
+	}
+	go func() {
+		_ = server.ReorderInbox(context.Background(), session.Session.ID, items)
+	}()
+}
+
 // queueResume releases the queue's pause.
 func (m *Mobile) queueResume() {
 	server, session, ok := m.activeSession()

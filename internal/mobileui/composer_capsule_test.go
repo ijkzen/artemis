@@ -6,9 +6,32 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 const wireMobileJob = "job_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
+
+// wireTodoSessionSync carries one todo in each working state, so the todo
+// sheet's rows can be checked against the wire's snake_case statuses.
+func wireTodoSessionSync() string {
+	return `{
+	  "session": {"id":"` + wireSession + `","workspaceID":"` + wireWorkspace + `","directory":"/repo",
+	    "title":"Wire test","status":"idle","agentID":"build","model":"openai/gpt-test","depth":0,"created":5,"updated":9},
+	  "watermark": 100,
+	  "messages": [
+	    {"id":"` + wireUserMsg + `","role":"user","text":"hello","status":"complete","created":4},
+	    {"id":"` + wireReplyMsg + `","role":"assistant","text":"done","status":"complete","created":6}
+	  ],
+	  "inbox": [],
+	  "questions": [],
+	  "todos": [
+	    {"id":"todo_1","content":"Fix the failing test","status":"in_progress"},
+	    {"id":"todo_2","content":"Write the changelog","status":"pending"}
+	  ],
+	  "compactions": []
+	}`
+}
 
 // wireMobileActivitySync is the fixture sync with one running background
 // job so the mobile shell builds its activity capsule from the wire.
@@ -23,8 +46,8 @@ func wireMobileActivitySync() string {
 }
 
 // TestMobileTodoCapsuleOpensList protects the mobile shell's todo capsule:
-// the authoritative list rides above the composer, opens the shared detail
-// popover, and closes on an outside tap.
+// the authoritative list rides above the composer, the tap opens it in the
+// shared bottom sheet, and an outside tap closes the sheet.
 func TestMobileTodoCapsuleOpensList(t *testing.T) {
 	h := newMobileHarnessSync(t, wireTodoSessionSync(), "")
 	tt := h.tt
@@ -43,12 +66,19 @@ func TestMobileTodoCapsuleOpensList(t *testing.T) {
 	tt.Frame()
 	overlaySettle(tt)
 	if !tt.HasText("Write the changelog") {
-		t.Fatalf("the todo popover did not open: %q", tt.Texts())
+		t.Fatalf("the todo sheet did not open: %q", tt.Texts())
+	}
+	if !tt.HasText("Fix the failing test") {
+		t.Errorf("the todo sheet lost an item: %q", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleDialog, "Todos"); !ok {
+		t.Errorf("the todo list is not a dialog labelled Todos: %q", tt.Texts())
 	}
 	tt.ClickAt(5, 5)
 	tt.Frame()
+	overlaySettle(tt)
 	if tt.HasText("Write the changelog") {
-		t.Fatalf("an outside tap left the todo popover open: %q", tt.Texts())
+		t.Fatalf("an outside tap left the todo sheet open: %q", tt.Texts())
 	}
 }
 

@@ -32,13 +32,31 @@ func TestMobileApprovalCardRendersTheAsk(t *testing.T) {
 	if h.tt.HasText("Message the agent…") {
 		t.Errorf("the composer still shows beside the card: %q", h.tt.Texts())
 	}
-	// A tap outside closes nothing: the ask stays until it is decided.
+	// A tap on the card dismisses nothing: the ask stays until it is
+	// decided.
 	if err := h.tt.Click("Permission required"); err != nil {
 		t.Fatalf("tap the card: %v", err)
 	}
 	h.tt.Frame()
 	if !h.tt.HasText("Confirm") {
 		t.Errorf("a tap outside dismissed the card")
+	}
+	// The ask rides the shared bottom sheet: a dialog labelled by its
+	// title, and never dismissible — neither a scrim tap nor the back key
+	// closes it.
+	if _, ok := h.tt.AccessByRole(ui.RoleDialog, "Permission required"); !ok {
+		t.Fatalf("the approval is not a dialog labelled by its title: %q", h.tt.Texts())
+	}
+	h.tt.ClickAt(5, 5)
+	h.tt.Frame()
+	overlaySettle(h.tt)
+	if !h.tt.HasText("Confirm") {
+		t.Fatalf("a scrim tap dismissed the approval sheet: %q", h.tt.Texts())
+	}
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+	if !h.tt.HasText("Confirm") {
+		t.Fatalf("the back key dismissed the approval sheet: %q", h.tt.Texts())
 	}
 }
 

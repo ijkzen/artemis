@@ -189,6 +189,11 @@ func FeedbackIndex(options int) int { return options }
 type ApprovalCardOptions struct {
 	// Density picks the desktop or touch metrics.
 	Density Density
+	// Embedded renders the card chromeless for hosting inside a sheet
+	// surface: the host supplies the surface and padding, so the card
+	// drops its own background, border, radius, and outer padding (a
+	// sheet never nests a card inside itself, DESIGN.md LAY-04).
+	Embedded bool
 	// Selected points at the selected row in the shell's own state: an
 	// option index, or the options' count for the feedback row. The
 	// selection lives in app state — the focus a click moves commits
@@ -230,9 +235,11 @@ func ApprovalCard(c *ui.Context, request clientcore.PermissionRequest,
 	t := c.Theme()
 	sel := o.selection()
 	feedbackIndex := FeedbackIndex(len(options))
-	card := ui.Column(c.Key("approval-card")).FillWidth().
-		Background(InputSurface(t)).BorderWidth(1).BorderColor(t.Border).
-		Radius(ApprovalCardRadius).Padding(ApprovalCardPadding).Gap(ApprovalCardGap)
+	card := ui.Column(c.Key("approval-card")).FillWidth().Gap(ApprovalCardGap)
+	if !o.Embedded {
+		card.Background(InputSurface(t)).BorderWidth(1).BorderColor(t.Border).
+			Radius(ApprovalCardRadius).Padding(ApprovalCardPadding)
+	}
 	card.Children(func() {
 		// Title, reason, and preview breathe 16 in one block, as the
 		// reference's space-y-4 group does.

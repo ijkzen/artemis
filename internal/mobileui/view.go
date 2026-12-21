@@ -44,7 +44,10 @@ func (m *Mobile) view(c *ui.Context) {
 	c.SetTheme(clientui.ThemeFor(c.Theme().Dark).WithPreferences(prefs))
 	m.syncSessionView()
 	m.syncModels()
+	m.syncFiles()
 	width, _ := c.Size()
+	m.viewWidth = width
+	m.prunePanelSubagent()
 	if int(width) >= tabletMinWidth {
 		m.tabletView(c)
 	} else {
@@ -61,7 +64,9 @@ func (m *Mobile) view(c *ui.Context) {
 
 // phoneView is the phone shell: the page under the platform's bottom
 // destination bar. The content clears the status bar's safe area; the bar
-// itself carries the home indicator's inset and hides under the keyboard.
+// itself belongs to the root destinations alone — every pushed page (a
+// workspace's sessions, a session, a draft) hides it (IA-01) — and hides
+// under the keyboard while it shows.
 func (m *Mobile) phoneView(c *ui.Context) {
 	t := c.Theme()
 	top, _, _, _ := c.SafeArea()
@@ -69,7 +74,9 @@ func (m *Mobile) phoneView(c *ui.Context) {
 		ui.Column(c).Grow(1).FillWidth().Padding(top, 0, 0, 0).Children(func() {
 			m.tabPage(c)
 		})
-		m.phoneTabBar(c)
+		if m.tabBarVisible() {
+			m.phoneTabBar(c)
+		}
 	})
 	m.jobOutputDialogView(c)
 	m.attachmentViewerView(c)
@@ -77,6 +84,21 @@ func (m *Mobile) phoneView(c *ui.Context) {
 	if m.activeTab() == 1 {
 		clientui.AutomationsDialogs(c, m.automationController())
 	}
+}
+
+// tabBarVisible reports whether the phone's bottom destination bar shows:
+// the bar belongs to the root destinations — the sessions tab's workspace
+// list, the automations tab, and the settings tab — and a pushed page
+// hides it.
+func (m *Mobile) tabBarVisible() bool {
+	m.mu.Lock()
+	tab := m.tab
+	depth := len(m.stack)
+	m.mu.Unlock()
+	if tab != 0 {
+		return true
+	}
+	return depth <= 1
 }
 
 // tabletView is the tablet shell: the server rail, the sessions sidebar, the
@@ -90,10 +112,10 @@ func (m *Mobile) tabletView(c *ui.Context) {
 			m.tabPage(c)
 		})
 		m.mu.Lock()
-		detailsOpen := m.detailsOpen
+		panelOpen := m.panelOpen
 		m.mu.Unlock()
-		if detailsOpen {
-			m.rightPanel(c)
+		if panelOpen {
+			m.panelView(c, rightPanelWidth)
 		}
 	})
 	m.jobOutputDialogView(c)
@@ -376,29 +398,6 @@ func (m *Mobile) sidebarRow(c *ui.Context, server *clientcore.ServerCore, sessio
 	}
 }
 
-// rightPanel is the tablet's collapsible right panel: the session details
-// the phone opens as a sheet.
-func (m *Mobile) rightPanel(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c.Key("right-panel")).Width(rightPanelWidth).FillHeight().Padding(8, 12).Gap(8).
-		Label(msg(c, "shell.contextPanel", nil)).
-		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).
-		Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, msg(c, "mobile.detailsTab", nil)).Bold()
-				ui.Spacer(c)
-				if ui.Button(c, "").Label(msg(c, "mobile.closePanel", nil)).Height(44).Width(44).Children(func() {
-					ui.Icon(c, icons.Close)
-				}).Clicked() {
-					m.mu.Lock()
-					m.detailsOpen = false
-					m.mu.Unlock()
-				}
-			})
-			m.detailsContent(c)
-		})
-}
-
 // syncSessionView mirrors the open session's projection into the
 // transcript. The core's revision advances with every projection mutation —
 // a fresh sync read, a durable event, a streaming delta, an optimistic
@@ -409,7 +408,7 @@ func (m *Mobile) syncSessionView() {
 	m.mu.Unlock()
 	if sessionID == "" {
 		if m.shownSession != "" {
-			m.transcript = mobileTranscript{}
+			m.transcript = newMobileTranscript()
 			m.open = nil
 			m.scroll = nil
 			m.running = nil
@@ -426,32 +425,29 @@ func (m *Mobile) syncSessionView() {
 	fresh := sessionID != m.shownSession
 	if fresh {
 		// A session change carries nothing over, including which rows the
-		// user had opened.
+		// user had opened and which pages the user had loaded earlier.
 		m.open = nil
 		m.scroll = nil
 		m.running = nil
 		m.copied = nil
+		m.transcript = newMobileTranscript()
+		m.transcript.earlier = m.loadEarlierPage
 	}
 	_, proj, ok := m.activeSession()
 	if !ok {
 		// A session change carries nothing over before the new session's
 		// projection has synced.
-		m.transcript = mobileTranscript{}
+		m.transcript = newMobileTranscript()
+		m.transcript.earlier = m.loadEarlierPage
 		m.shownSession = sessionID
 		m.shownRevision = revision
 		return
 	}
 	entries := transcriptEntries(&proj)
 	m.syncHistoryFolding(entries)
-	m.transcript = mobileTranscript{entries: entries}
+	m.transcript.setEntries(entries, fresh)
 	m.shownSession = sessionID
 	m.shownRevision = revision
-}
-
-// mobileTranscript is the open session's rendered entries, mirrored from
-// the projection on each revision bump.
-type mobileTranscript struct {
-	entries []clientui.TranscriptEntry
 }
 
 // activeSessionIs reports whether the named session is the open one.

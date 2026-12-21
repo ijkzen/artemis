@@ -56,6 +56,9 @@ func TestMobileSettingsServersRenameAndRevoke(t *testing.T) {
 
 	tt := h.tt
 	tt.Frame()
+	// The Settings tab lives on the bottom bar, a root destination: a
+	// pushed page hides it, so the switch starts from the workspace list.
+	h.openWorkspacesPage()
 	if err := tt.Click("Settings"); err != nil {
 		t.Fatalf("switch to settings: %v", err)
 	}

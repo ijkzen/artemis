@@ -134,10 +134,20 @@ func (m *Mobile) cancelActivitySubagent(agent clientcore.ActivitySubagent) {
 	}()
 }
 
-// openActivitySubagent opens the child session's page in the same workspace.
+// openActivitySubagent opens the child session: on a tablet the right
+// panel carries its read-only conversation alongside the parent's, the
+// desktop side pane's parity; on a phone the child's own page opens, the
+// navigation pattern a narrow screen affords.
 func (m *Mobile) openActivitySubagent(agent clientcore.ActivitySubagent) {
 	_, proj, ok := m.activeSession()
 	if !ok {
+		return
+	}
+	m.mu.Lock()
+	tablet := m.viewWidth >= tabletMinWidth
+	m.mu.Unlock()
+	if tablet {
+		m.openPanelSubagent(agent.ChildSessionID, agent.Title)
 		return
 	}
 	m.selectSession(string(proj.Session.WorkspaceID), agent.ChildSessionID)

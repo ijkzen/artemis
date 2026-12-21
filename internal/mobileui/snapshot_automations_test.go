@@ -25,10 +25,6 @@ func TestSnapshotMobileAutomationsReview(t *testing.T) {
 	h.fake.setRoute("GET", "/api/v1/automations", http.StatusOK, `{"items":[`+items+`]}`)
 	h.fake.setRoute("GET", "/api/v1/models", http.StatusOK, mobileModelList)
 	h.openWorkspacesPage()
-	if err := h.tt.Click("Workspace repo"); err != nil {
-		t.Fatalf("open sessions: %v", err)
-	}
-	h.tt.Frame()
 	if err := h.tt.Click("Scheduled tasks"); err != nil {
 		t.Fatalf("open automations: %v", err)
 	}

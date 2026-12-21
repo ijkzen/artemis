@@ -18,6 +18,10 @@ func clickModelChip(t *testing.T, tt *ui.Tester) {
 			continue
 		}
 		if err := tt.Click(text); err == nil {
+			// The shared sheet measures its content over the frame it
+			// opens and settles into the fit height the next: the taps
+			// that follow must land on the resting layout.
+			overlaySettle(tt)
 			return
 		}
 	}
@@ -126,12 +130,13 @@ func TestMobileModelPicker(t *testing.T) {
 	if recent := h.m.recentModels(); len(recent) == 0 || recent[0] != "openai/gpt-test#high" {
 		t.Errorf("remembered selections = %v, want the level kept", recent)
 	}
-	if err := h.tt.Click("Close the model picker"); err != nil {
-		t.Fatalf("close the sheet: %v", err)
-	}
-	h.tt.Frame()
+	// The shared sheet closes by a tap outside; its exit ghost leaves with
+	// the settle.
+	h.tt.FingerDown(195, 120)
+	h.tt.FingerUp(195, 120)
+	overlaySettle(h.tt)
 	if h.tt.HasText("Search models…") {
-		t.Fatalf("the close button did not close the sheet")
+		t.Fatalf("the tap outside did not close the sheet")
 	}
 }
 
@@ -216,14 +221,18 @@ func TestMobileDrilldownChecksTheViewedProvider(t *testing.T) {
 	loadMobileModels(t, h)
 	clickModelChip(t, h.tt)
 	h.tt.Frame()
+	// Settle the sheet's entrance motion: the pixel reads that follow must
+	// land on the resting layout, not a frame of the fade.
+	overlaySettle(h.tt)
 	if err := h.tt.Click("Provider: openai"); err != nil {
 		t.Fatalf("open the provider drill-down: %v", err)
 	}
 	h.tt.Frame()
-	row, ok := labelledRect(h.tt, "openai")
+	rowBtn, ok := h.tt.AccessByRole(ui.RoleButton, "openai")
 	if !ok {
 		t.Fatalf("the drill-down does not list the providers: %q", h.tt.Texts())
 	}
+	row := rowBtn.Bounds
 	img := h.tt.Image()
 	found := false
 	for y := int(row.Y) + 4; y < int(row.Y+row.H)-4 && !found; y++ {
@@ -238,10 +247,11 @@ func TestMobileDrilldownChecksTheViewedProvider(t *testing.T) {
 		t.Errorf("the browsed provider's row carries no check")
 	}
 	// Another provider's row carries none.
-	row, ok = labelledRect(h.tt, "anthropic")
+	otherBtn, ok := h.tt.AccessByRole(ui.RoleButton, "anthropic")
 	if !ok {
 		t.Fatalf("the drill-down lost the other provider: %q", h.tt.Texts())
 	}
+	row = otherBtn.Bounds
 	found = false
 	for y := int(row.Y) + 4; y < int(row.Y+row.H)-4 && !found; y++ {
 		for x := int(row.X+row.W) - 24; x < int(row.X+row.W)-6 && !found; x++ {

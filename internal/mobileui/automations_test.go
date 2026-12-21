@@ -28,7 +28,9 @@ func mobileAutomationJSON(id, title string) string {
 
 // The scheduled tasks live on their own bottom tab; the tab opens the
 // shared list page, whose add action opens the create page and whose tab
-// round trip returns to the session list.
+// round trip returns to the session list. The bottom bar belongs to the
+// root destinations: a pushed page hides it, so the tab switch starts
+// from the workspace list.
 func TestMobileAutomationsEntryListAndCreate(t *testing.T) {
 	h := newMobileHarness(t)
 	h.fake.setRoute("GET", "/api/v1/automations", http.StatusOK,
@@ -39,6 +41,10 @@ func TestMobileAutomationsEntryListAndCreate(t *testing.T) {
 		t.Fatalf("open the session list: %v", err)
 	}
 	h.tt.Frame()
+	if _, ok := h.tt.AccessByRole(ui.RoleTabList, ""); ok {
+		t.Fatalf("the bottom bar shows on a pushed page: %q", h.tt.Texts())
+	}
+	h.openWorkspacesPage()
 	if _, ok := h.tt.AccessByRole(ui.RoleTab, "Scheduled tasks"); !ok {
 		t.Fatalf("the Scheduled tasks tab is missing: %q", h.tt.Texts())
 	}
@@ -87,8 +93,9 @@ func TestMobileAutomationsEntryListAndCreate(t *testing.T) {
 	if !h.tt.HasText("Daily digest") {
 		t.Fatalf("back did not return to the list: %q", h.tt.Texts())
 	}
-	// The tab round trip returns to the sessions list; the automations
-	// page keeps no back of its own on the tab.
+	// The tab round trip returns to the sessions tab's root: the stack held
+	// the workspace list when the switch left it, and a pushed page never
+	// shows the bar to switch from.
 	if err := h.tt.Click("Sessions"); err != nil {
 		t.Fatalf("back to sessions: %v", err)
 	}
@@ -96,8 +103,8 @@ func TestMobileAutomationsEntryListAndCreate(t *testing.T) {
 	if h.m.tab != 0 {
 		t.Errorf("tab = %d, want the sessions tab", h.m.tab)
 	}
-	if !h.tt.HasText("New session") {
-		t.Fatalf("the sessions page did not return: %q", h.tt.Texts())
+	if !h.tt.HasText("Switch server") || !h.tt.HasText("Workspace repo") {
+		t.Fatalf("the sessions root did not return: %q", h.tt.Texts())
 	}
 }
 
@@ -246,7 +253,7 @@ func TestMobileAutomationsTabDialogsAndRunSessionJump(t *testing.T) {
 		t.Fatalf("choose Go to session: %v", err)
 	}
 	awaitMobile(t, h.tt, func(tt *ui.Tester) bool {
-		_, ok := tt.AccessByRole(ui.RoleHeading, "Wire test")
+		_, ok := tt.AccessByRole(ui.RoleText, "Wire test")
 		return ok
 	}, "the session page")
 	if got := h.m.activeTab(); got != 0 {

@@ -12,44 +12,52 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-// A pushed phone page's title starts at the page's own 16-DIP left margin —
-// the edge its status line and transcript read from — rather than after the
-// 44-DIP back button, while its trailing actions keep the 16-DIP right
-// margin (DESIGN.md §3.1 TYP-10, §4.1 SPC-03).
+// The session page's header is the desktop WorkspaceHeader's compact band:
+// 48 DIP tall, the title at 14 / 600 reading from the back action, the
+// review action in the band, and no status or model line — the
+// transcript's Working row and the session list's rows carry the state
+// (SHELL-01). The other pages keep the mobile page-title role at the
+// content's 16-DIP left margin (DESIGN.md §3.1 TYP-10, §4.1 SPC-03).
 func TestMobilePageTitleBarAlignsWithContentEdge(t *testing.T) {
 	h := newMobileHarness(t)
 	for _, width := range []int{320, 390} {
 		h.tt.SetSize(width, 844)
 		h.tt.Frame()
 
-		heading, ok := h.tt.AccessByRole(ui.RoleHeading, "Wire test")
+		title, ok := h.tt.AccessByRole(ui.RoleText, "Wire test")
 		if !ok {
-			t.Fatalf("%d: session heading missing: %q", width, h.tt.Texts())
+			t.Fatalf("%d: session title missing: %q", width, h.tt.Texts())
 		}
-		if heading.Bounds.X != 16 {
-			t.Errorf("%d: session title X = %.1f, want the 16-DIP page margin", width, heading.Bounds.X)
+		if title.Bounds.Y+title.Bounds.H > 48 {
+			t.Errorf("%d: title %+v sits below the 48-DIP header band", width, title.Bounds)
 		}
-		status, ok := h.tt.AccessByRole(ui.RoleText, "Running")
-		if !ok {
-			t.Fatalf("%d: session status line missing: %q", width, h.tt.Texts())
+		if title.Bounds.H > 24 {
+			t.Errorf("%d: title height %.1f, want the compact 14/600 read", width, title.Bounds.H)
 		}
-		if status.Bounds.X != heading.Bounds.X {
-			t.Errorf("%d: status X = %.1f, title X = %.1f; want them on the same left edge",
-				width, status.Bounds.X, heading.Bounds.X)
+		if h.tt.HasText("Running") {
+			t.Errorf("%d: the header carries the session status the transcript's Working row owns: %q",
+				width, h.tt.Texts())
+		}
+		if h.tt.HasText("openai/gpt-test") {
+			t.Errorf("%d: the header carries the model the composer's chip owns: %q",
+				width, h.tt.Texts())
 		}
 		back, ok := h.tt.AccessByRole(ui.RoleButton, "Back")
 		if !ok {
 			t.Fatalf("%d: back action missing: %q", width, h.tt.Texts())
 		}
-		if back.Bounds.Y+back.Bounds.H > heading.Bounds.Y {
-			t.Errorf("%d: back action %+v overlaps the title row %+v", width, back.Bounds, heading.Bounds)
+		if back.Bounds.Y+back.Bounds.H > 48 {
+			t.Errorf("%d: back action %+v sits below the 48-DIP header band", width, back.Bounds)
 		}
-		details, ok := h.tt.AccessByRole(ui.RoleButton, "Session details")
+		if back.Bounds.X+back.Bounds.W > title.Bounds.X {
+			t.Errorf("%d: back action %+v does not lead the title %+v", width, back.Bounds, title.Bounds)
+		}
+		review, ok := h.tt.AccessByRole(ui.RoleButton, "Review changes")
 		if !ok {
-			t.Fatalf("%d: details action missing: %q", width, h.tt.Texts())
+			t.Fatalf("%d: review action missing: %q", width, h.tt.Texts())
 		}
-		if details.Bounds.X+details.Bounds.W > float32(width)-16 {
-			t.Errorf("%d: details action %+v crosses the 16-DIP right margin", width, details.Bounds)
+		if review.Bounds.X+review.Bounds.W > float32(width)-16 {
+			t.Errorf("%d: review action %+v crosses the 16-DIP right margin", width, review.Bounds)
 		}
 
 		h.m.popToWorkspaces()

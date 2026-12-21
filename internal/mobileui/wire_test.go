@@ -73,8 +73,8 @@ type routeAnswer struct {
 
 // wireServer is the raw-JSON fake: /meta, the workspace and session lists,
 // one focused session's sync read and pending lists, the global feed, one
-// session log per focused session, the session commands, and the jobs,
-// fork and export routes the action menu drives.
+// session log per focused session, the session commands, and the jobs
+// routes the composer's activity capsule drives.
 type wireServer struct {
 	mu          sync.Mutex
 	routes      map[string]routeAnswer
@@ -459,6 +459,12 @@ func newMobileHarnessConfig(t *testing.T, sync, permissions string, cfg MobileCo
 	if permissions != "" {
 		fake.setPermissions(wireSession, permissions)
 	}
+	return newMobileHarnessWithFake(t, fake, cfg)
+}
+
+// newMobileHarnessWithFake builds the shell over a scripted fake server.
+func newMobileHarnessWithFake(t *testing.T, fake *wireServer, cfg MobileConfig) *mobileHarness {
+	t.Helper()
 	h := &mobileHarness{fake: fake}
 	if cfg.RegistryPath == "" {
 		cfg.RegistryPath = t.TempDir() + "/registry.json"
@@ -468,9 +474,6 @@ func newMobileHarnessConfig(t *testing.T, sync, permissions string, cfg MobileCo
 	}
 	if cfg.Secrets == nil {
 		cfg.Secrets = newMemorySecrets()
-	}
-	if cfg.ExportArchive == nil {
-		cfg.ExportArchive = func(sessionID, filename string, data []byte) {}
 	}
 	m, err := NewMobile(cfg)
 	if err != nil {

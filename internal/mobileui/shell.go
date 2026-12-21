@@ -46,10 +46,6 @@ type MobileConfig struct {
 	// inject): its files land as chips at once. Nil hides the attach button:
 	// the platform picker wires in when the app ships it.
 	PickFiles func() ([]AttachedFile, error)
-	// ExportArchive delivers an exported session archive the way the platform
-	// shares it. Nil writes it to a temporary file and hands it to the
-	// system's share sheet; tests inject their own.
-	ExportArchive func(sessionID, filename string, data []byte)
 	// Commands, Agents, and Models feed the composer's pickers.
 	Commands func() []SlashCommand
 	Agents   func() []AgentOption
@@ -234,15 +230,26 @@ type Mobile struct {
 	mcpResourceReadErr string
 	mcpResourceReading string
 
-	// The approval card's state, view-thread only: the shown ask's ID, the
-	// selected row, the previews' open flags, the deny-note draft, and the
-	// reply error the card shows until the next attempt.
-	approvalAsk         string
+	// The ask dock's state, view-thread only: the shown ask's ID (the oldest
+	// pending approval or question), the handled-elsewhere notice, the
+	// question draft, the replies this shell sent, the approval row's
+	// selection and preview flags, its deny-note draft, the question
+	// keyboard's cursor and focus, the reply error the card shows until
+	// the next attempt, and the shown card's open flag. The flag is a fresh
+	// pointer per ask: the sheet keys its persisted state by the pointer,
+	// so each ask gets its own entrance.
+	sheetAsk            string
+	sheetNotice         string
+	sheetDraft          *clientui.QuestionDraft
+	sheetSent           map[string]bool
+	sheetError          string
+	sheetOpen           *bool
 	approvalSel         int
 	approvalCommandOpen bool
 	approvalFileOpen    bool
 	approvalFeedback    string
-	approvalErr         string
+	questionCursor      int
+	questionFocus       int
 
 	// The composer's sources and their fetch marks, mirroring the desktop's
 	// once-per-server discipline.
@@ -273,10 +280,32 @@ type Mobile struct {
 	// The job-output dialog opened from an activity row, UI-thread only.
 	jobDialog mobileJobOutput
 
-	// The details sheet's state and the action menu's open target, all
-	// under mu.
-	detailsOpen bool
-	menuFor     string
+	// The context panel's state and the action menu's open target, all under
+	// mu. The phone opens the panel as a sheet, the tablet as the right
+	// panel; panelTab names the shown tab — details, review, files, or the
+	// subagent child's id.
+	panelOpen     bool
+	panelTab      string
+	panelSubagent string
+	// subagentTitles remembers the titles the activity capsule's rows
+	// carried when their children opened, the summaries' titles otherwise.
+	subagentTitles map[string]string
+	menuFor        string
+	// viewWidth is the last width the view built at, the tablet/phone
+	// branch for actions that run outside the view (the activity capsule's
+	// open-subagent row). View-thread state.
+	viewWidth float32
+	// reviewBySession caches one session's changes fetch per scope, the
+	// desktop review tab's state; reviewBusy keeps a re-entry from starting
+	// a second fetch, and reviewScope is the diff's baseline. The maps are
+	// read and written on the UI thread and from onMain callbacks.
+	reviewBySession map[string]*mobileReviewState
+	reviewBusy      map[string]bool
+	reviewScope     string
+	// filesPanel is the Files tab's tree and preview state for one
+	// workspace; filesTreeWidth is the tree split's in-memory width.
+	filesPanel     *mobilePanelFiles
+	filesTreeWidth float32
 	// actionSheetOpen is the shared action sheet's flag (the row's or the
 	// session page's, per menuFor) and deleteSessionID the session awaiting
 	// its delete confirmation. Like menuFor, the view and the taps inside
@@ -550,7 +579,7 @@ func (m *Mobile) finishRemoveServer(serverID string) {
 	m.composer.Reset()
 	m.popToWorkspaces()
 	m.clearMenu()
-	m.detailsOpen = false
+	m.panelOpen = false
 	go m.saveNavigation()
 }
 

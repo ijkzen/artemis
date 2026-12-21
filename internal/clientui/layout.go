@@ -335,6 +335,11 @@ const (
 	// trailing inset (pr-7), FilesSearchIconSize the 14-DIP magnifier,
 	// FilesSearchClearSize the icon-xs 20-DIP clear target, and
 	// FilesSearchClearRight its 4-DIP right inset (right-1).
+	// FilesSearchInsetTop is the h-2 spacer above the search row (the
+	// reference's standalone spacer div, or the pt-3 of the mobile overlay's
+	// back button), keeping the input off the header's hairline. Together
+	// with the row's pb-2 it gives the box 8 DIP on both sides.
+	FilesSearchInsetTop   float32 = Space8
 	FilesSearchHeight     float32 = 28
 	FilesSearchRadius     float32 = Space6
 	FilesSearchInsetLeft  float32 = 28

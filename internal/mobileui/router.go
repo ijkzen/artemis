@@ -44,7 +44,7 @@ func (m *Mobile) pushRoute(r route) {
 	m.mu.Unlock()
 	m.clearMenu()
 	m.mu.Lock()
-	m.detailsOpen = false
+	m.panelOpen = false
 	m.mu.Unlock()
 	m.saveNavigation()
 }
@@ -75,7 +75,7 @@ func (m *Mobile) popRoute() {
 	}
 	m.clearMenu()
 	m.mu.Lock()
-	m.detailsOpen = false
+	m.panelOpen = false
 	m.mu.Unlock()
 	m.composer.Reset()
 	if top.kind == routeSessionPage && top.draft {
@@ -122,8 +122,9 @@ func (m *Mobile) selectServer(serverID string) {
 	m.titleHints = nil
 	m.composer.Reset()
 	m.clearMenu()
+	m.clearSheet()
 	m.mu.Lock()
-	m.detailsOpen = false
+	m.panelOpen = false
 	m.mu.Unlock()
 	m.saveNavigation()
 }
@@ -141,15 +142,16 @@ func (m *Mobile) selectSession(workspace, sessionID string) {
 	m.mu.Unlock()
 	m.pushRoute(route{kind: routeSessionPage, workspace: clientcore.ParseID(workspace),
 		session: clientcore.ParseID(sessionID)})
-	server, _, ok := m.activeServer()
+	_, _, ok := m.activeServer()
 	if ok {
-		_ = server.SetFocus(clientcore.IDs(clientcore.ParseID(sessionID)))
+		m.updateSessionFocus()
 		m.refreshCommands(clientcore.ParseID(workspace))
 		m.refreshSkills(clientcore.ParseID(workspace))
 	}
 	m.composer.Reset()
 	m.jobDialog.open = false
 	m.jobDialog = mobileJobOutput{}
+	m.clearSheet()
 }
 
 // activeServer returns the active attached server.

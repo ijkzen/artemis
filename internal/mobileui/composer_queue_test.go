@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-// The touch shell's queue panel: the queued prompt's row above the input
-// with the pause banner, and the steer and remove actions posting through
-// the shell. The drag reorder is the desktop panel's alone.
+// The touch shell's queue panel: the queued prompts' rows above the input
+// with the pause banner, the steer and remove actions posting through the
+// shell, and a drag rewriting the send order, as the desktop panel does.
 
 // queueSync is the busy fixture with a stop-paused queue and one queued
 // prompt waiting.

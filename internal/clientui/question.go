@@ -52,6 +52,14 @@ const QuestionFocusCard = -1
 type QuestionCardOptions struct {
 	// Draft is the ask's input state, one per pending question.
 	Draft *QuestionDraft
+	// Density picks the desktop or touch metrics: the touch card leaves
+	// out the desktop keyboard hint, as the approval card does.
+	Density Density
+	// Embedded renders the card chromeless for hosting inside a sheet
+	// surface: the host supplies the surface and padding, so the card
+	// drops its own background, border, radius, and outer padding (a
+	// sheet never nests a card inside itself, DESIGN.md LAY-04).
+	Embedded bool
 	// Cursor points at the row the keyboard marks, one-based over the
 	// page's options and then its free-text row. Zero marks nothing — the
 	// reference starts with no option marked, so a hover face is not
@@ -77,9 +85,11 @@ type QuestionCardOptions struct {
 func QuestionCard(c *ui.Context, prompts []clientcore.QuestionPrompt, o QuestionCardOptions) ui.Element {
 	t := c.Theme()
 	scale := textScale(c)
-	card := ui.Column(c.Key("question-card")).FillWidth().
-		Background(InputSurface(t)).BorderWidth(1).BorderColor(t.Border).
-		Radius(QuestionCardRadius).Padding(QuestionCardPadding).Gap(QuestionCardGap)
+	card := ui.Column(c.Key("question-card")).FillWidth().Gap(QuestionCardGap)
+	if !o.Embedded {
+		card.Background(InputSurface(t)).BorderWidth(1).BorderColor(t.Border).
+			Radius(QuestionCardRadius).Padding(QuestionCardPadding)
+	}
 	if o.Focus != nil {
 		// The card takes the focus while no row is marked, as the
 		// reference's tabIndex-0 container does: the keyboard starts on
@@ -333,9 +343,11 @@ func questionFooter(c *ui.Context, count, page int, prompts []clientcore.Questio
 	t := c.Theme()
 	footer := ui.Row(c).AlignItems(ui.Center).Gap(Space8).Padding(0, QuestionRowInsetY)
 	footer.Children(func() {
-		ui.Icon(c, icons.Info).FontSize(16).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, msg(c, "question.hint", nil)).FontSize(13 * textScale(c)).
-			TextColor(t.TextMuted).Wrap().Grow(1)
+		if o.Density != DensityComfortable {
+			ui.Icon(c, icons.Info).FontSize(16).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, msg(c, "question.hint", nil)).FontSize(13 * textScale(c)).
+				TextColor(t.TextMuted).Wrap().Grow(1)
+		}
 		ui.Spacer(c)
 		dismiss := ui.Button(c, msg(c, "sheet.dismiss", nil)).Height(QuestionButtonMinHeight)
 		if o.Replying {

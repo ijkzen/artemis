@@ -2,6 +2,7 @@ package mobileui
 
 import (
 	"context"
+	"strings"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
@@ -28,7 +29,9 @@ func (m *Mobile) composerActions() ComposerActions {
 		ApplyAgent:     m.applyAgent,
 		Agent:          m.liveAgent,
 		CanSend:        m.canSend,
+		Paste:          m.pasteInto,
 		OpenAttachment: m.openComposerAttachment,
+		ContextUsage:   m.contextUsage,
 		Activity: clientui.ActivityActions{
 			OnCancelJob:      m.cancelActivityJob,
 			OnOpenJob:        m.openActivityJob,
@@ -40,6 +43,7 @@ func (m *Mobile) composerActions() ComposerActions {
 			Paused:     m.queuePaused,
 			Withdraw:   m.queueWithdraw,
 			RunNow:     m.queueRunNow,
+			Reorder:    m.queueReorder,
 			Resume:     m.queueResume,
 			BeginEdit:  m.queueBeginEdit,
 			SubmitEdit: m.queueSubmitEdit,
@@ -287,6 +291,75 @@ func (m *Mobile) recentModels() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.recent...)
+}
+
+// contextUsage reads the open session's context usage, the desktop
+// composer's meter: the last turn's measured tokens over the catalog's
+// context window for the selection that ran it.
+func (m *Mobile) contextUsage() clientui.ContextUsageInfo {
+	info := clientui.ContextUsageInfo{}
+	_, proj, ok := m.activeSession()
+	if !ok {
+		return info
+	}
+	usage, ok := clientcore.LastTurnUsage(proj.Messages)
+	if !ok {
+		return info
+	}
+	info.Last = &clientui.UsageSnapshot{
+		Input:      usage.Input,
+		Output:     usage.Output,
+		Reasoning:  usage.Reasoning,
+		CacheRead:  usage.CacheRead,
+		CacheWrite: usage.CacheWrite,
+	}
+	info.Used = usage.Input + usage.Output
+	info.Limit = m.currentModelContext()
+	if info.Limit <= 0 {
+		info.Limit = m.modelContextOf(usage.ProviderID, usage.ModelID)
+	}
+	return info
+}
+
+// currentModelContext is the open model's context window, 0 when the
+// catalog lacks the model or its limits.
+func (m *Mobile) currentModelContext() int64 {
+	reference := m.liveModel()
+	base, _ := clientcore.SplitModelReference(reference)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, model := range m.models {
+		if model.Reference == base {
+			return model.Context
+		}
+	}
+	return 0
+}
+
+// modelContextOf is the context window the catalog reports for a turn's
+// provider/model pair — the selection a session without its own resolves
+// at turn time — 0 when the catalog lacks the pair.
+func (m *Mobile) modelContextOf(providerID, modelID string) int64 {
+	if providerID == "" || modelID == "" {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, model := range m.models {
+		if model.ProviderID != providerID {
+			continue
+		}
+		// The reference is provider/model#variant; the pair matches the
+		// model's segment exactly, variant aside.
+		base := model.Reference
+		if i := strings.IndexByte(base, '#'); i >= 0 {
+			base = base[:i]
+		}
+		if base == providerID+"/"+modelID {
+			return model.Context
+		}
+	}
+	return 0
 }
 
 // canSend reports whether a send has somewhere to go.

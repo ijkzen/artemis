@@ -149,7 +149,7 @@ func writeMobileSnapshot(t *testing.T, dir, name string, tt *ui.Tester) {
 	}
 }
 
-// TestSnapshotSurfacesReview writes the session page, the details sheet, and
+// TestSnapshotSurfacesReview writes the session page, the todo sheet, and
 // the workspace editor, the mobile surfaces the spacing cleanup touches
 // beyond the list and draft pages.
 func TestSnapshotSurfacesReview(t *testing.T) {
@@ -202,15 +202,19 @@ func TestSnapshotSurfacesReview(t *testing.T) {
 	slash.tt.SetDark(true)
 	slash.tt.Frame()
 	writeMobileSnapshot(t, dir, "mobile-slash-320-dark.png", slash.tt)
-	if err := session.tt.Click("Session details"); err != nil {
-		t.Fatalf("open the details sheet: %v", err)
-	}
-	session.tt.Frame()
-	overlaySettle(session.tt)
-	writeMobileSnapshot(t, dir, "mobile-details-320-light.png", session.tt)
-	session.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
-	session.tt.Frame()
-	writeMobileSnapshot(t, dir, "mobile-details-320-text-200.png", session.tt)
+	// The todo sheet on its own harness: the capsule's tap opens the list in
+	// the shared bottom sheet, captured across the review's text scale.
+	details := newMobileHarnessSync(t, wireTodoSessionSync(), "")
+	details.tt.SetSize(320, 844)
+	details.tt.SetDark(false)
+	details.tt.Frame()
+	clickMobileLabelled(t, details.tt, "Todos: ")
+	details.tt.Frame()
+	overlaySettle(details.tt)
+	writeMobileSnapshot(t, dir, "mobile-todo-sheet-320-light.png", details.tt)
+	details.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+	details.tt.Frame()
+	writeMobileSnapshot(t, dir, "mobile-todo-sheet-320-text-200.png", details.tt)
 
 	// The mention tokens: a draft whose leading token carries its badge —
 	// glyph and colored label, no sigil — in both themes.
@@ -443,6 +447,7 @@ func TestSnapshotApprovalReview(t *testing.T) {
 			h.tt.SetSize(width, 844)
 			h.tt.SetDark(dark)
 			h.tt.Frame()
+			overlaySettle(h.tt)
 			writeMobileSnapshot(t, dir,
 				fmt.Sprintf("mobile-approval-%d-%s.png", width, map[bool]string{false: "light", true: "dark"}[dark]),
 				h.tt)
@@ -453,6 +458,30 @@ func TestSnapshotApprovalReview(t *testing.T) {
 	h.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
 	h.tt.Frame()
 	writeMobileSnapshot(t, dir, "mobile-approval-320-text-200.png", h.tt)
+}
+
+// TestSnapshotQuestionReview writes the question card's states for the
+// DESIGN.md review: the sheet over the transcript at both widths and
+// themes.
+func TestSnapshotQuestionReview(t *testing.T) {
+	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
+	if dir == "" {
+		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
+	}
+	h := newMobileHarnessSync(t, wireQuestionSessionSync(), "")
+	waitMobileText(t, h.tt, "Submit")
+	overlaySettle(h.tt)
+	for _, width := range []int{320, 768} {
+		for _, dark := range []bool{false, true} {
+			h.tt.SetSize(width, 844)
+			h.tt.SetDark(dark)
+			h.tt.Frame()
+			overlaySettle(h.tt)
+			writeMobileSnapshot(t, dir,
+				fmt.Sprintf("mobile-question-%d-%s.png", width, map[bool]string{false: "light", true: "dark"}[dark]),
+				h.tt)
+		}
+	}
 }
 
 // TestSnapshotAttachmentDialogReview writes the text preview dialog the

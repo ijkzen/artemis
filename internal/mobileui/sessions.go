@@ -39,7 +39,7 @@ const (
 	sessionDeleteDialogMaxWidth float32 = 420
 	sessionRenameSheetMaxWidth  float32 = 480
 	// sessionRowMenuPrefix namespaces row menus in menuFor so they never
-	// collide with the session page's "session" menu or "workspace:" menus.
+	// collide with the "workspace:" menus.
 	sessionRowMenuPrefix = "session-row:"
 )
 
@@ -589,6 +589,10 @@ func (m *Mobile) rowActionSheet(c *ui.Context) {
 			OnTap: func() { m.beginRename(id, rawTitle) },
 		},
 		clientui.MobileAction{
+			Label: msg(c, "sidebar.viewFiles", nil),
+			OnTap: func() { m.openSessionFiles(id) },
+		},
+		clientui.MobileAction{
 			Label: msg(c, "sidebar.copySessionID", nil),
 			OnTap: func() { m.copyRowText(c, id) },
 		},
@@ -648,6 +652,27 @@ func (m *Mobile) sessionDirectory(id string) string {
 		}
 	}
 	return ""
+}
+
+// openSessionFiles is the row's view-files action: it opens the session
+// (the desktop's view-files selects the row's session first) and shows the
+// panel's Files tab.
+func (m *Mobile) openSessionFiles(id string) {
+	server, _, ok := m.activeServer()
+	if !ok {
+		return
+	}
+	for _, summary := range server.Summaries() {
+		if string(summary.ID) != id {
+			continue
+		}
+		m.clearMenu()
+		if !m.activeSessionIs(id) {
+			m.selectSession(string(summary.WorkspaceID), id)
+		}
+		m.openPanelTab(mobilePanelTabFiles)
+		return
+	}
 }
 
 // copyRowText writes a row action's value to the clipboard and queues a

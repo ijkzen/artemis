@@ -116,7 +116,7 @@ func (m *Mobile) replaceTopSession(workspace, sessionID string) {
 	m.mu.Unlock()
 	m.clearMenu()
 	m.mu.Lock()
-	m.detailsOpen = false
+	m.panelOpen = false
 	m.mu.Unlock()
 	if server, _, ok := m.activeServer(); ok {
 		_ = server.SetFocus(clientcore.IDs(clientcore.ParseID(sessionID)))

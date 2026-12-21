@@ -144,18 +144,25 @@ type TodoPopoverOptions struct {
 
 // TodoPopoverOverlay floats the authoritative todo list above the capsule.
 func TodoPopoverOverlay(c *ui.Context, capsule ui.Element, o TodoPopoverOptions) {
-	t := c.Theme()
 	ui.Overlay(c, func() {
 		panel := statusPopoverPanel(c, "todo-popover", capsule, o.OnDismiss)
 		panel.Children(func() {
-			ui.Column(c).Children(func() {
-				list := ui.Scroll(c).MaxHeight(StatusPopoverMaxHeight * textScale(c))
-				list.Children(func() {
-					for _, item := range o.Todos {
-						todoPopoverRow(c, t, item, o.RevealActive)
-					}
-				})
-			})
+			TodoListRows(c, o.Todos, o.RevealActive)
+		})
+	})
+}
+
+// TodoListRows renders the todo items, one row per item, in a scroll capped
+// at StatusPopoverMaxHeight. The desktop's anchored popover and the mobile
+// shell's bottom sheet share the rows.
+func TodoListRows(c *ui.Context, todos []clientcore.TodoItem, reveal bool) {
+	t := c.Theme()
+	ui.Column(c).Children(func() {
+		list := ui.Scroll(c).MaxHeight(StatusPopoverMaxHeight * textScale(c))
+		list.Children(func() {
+			for _, item := range todos {
+				todoPopoverRow(c, t, item, reveal)
+			}
 		})
 	})
 }

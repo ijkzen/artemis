@@ -353,18 +353,3 @@ func filterVisible(needle, title string) bool {
 	}
 	return strings.Contains(strings.ToLower(title), strings.ToLower(needle))
 }
-
-// todoStatusText is a todo's status in the user's words.
-func todoStatusText(c *ui.Context, status string) string {
-	switch status {
-	case "in_progress":
-		return msg(c, "shell.todo.inProgress", nil)
-	case "completed":
-		return msg(c, "shell.todo.completed", nil)
-	case "cancelled":
-		return msg(c, "shell.todo.cancelled", nil)
-	case "pending":
-		return msg(c, "shell.todo.pending", nil)
-	}
-	return status
-}

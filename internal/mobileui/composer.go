@@ -82,10 +82,17 @@ type ComposerActions struct {
 	Agent func() string
 	// CanSend reports whether a send has somewhere to go. Nil means yes.
 	CanSend func() bool
+	// Paste handles one paste into the editor: clipboard files and images
+	// become attachments, long text becomes a Pasted text one, and short
+	// text inserts. It returns whether the paste was consumed.
+	Paste func(text string) bool
 	// OpenAttachment opens one attachment's viewer: a picture in the
 	// fullscreen lightbox, a text-like file in the preview dialog. Nil
 	// leaves the chips still.
 	OpenAttachment func(att AttachedFile, chipIndex int)
+	// ContextUsage reads the open session's context usage. Nil hides the
+	// meter, as the desktop composer does.
+	ContextUsage func() clientui.ContextUsageInfo
 	// Queue is the queue panel's data and effects. Items nil hides the
 	// panel.
 	Queue QueuePanel
@@ -141,6 +148,8 @@ type mobileComposer struct {
 	modelOpen     bool
 	modelOpenSeen bool
 	modelPicker   clientui.ModelPickerState
+	// agentOpen is the agent sheet's state.
+	agentOpen bool
 
 	// error is the last send failure, shown above the input until the next
 	// send clears it.
@@ -153,9 +162,15 @@ type mobileComposer struct {
 	// this client's lock identity.
 	queueEdit   queueEditState
 	queueEditor string
+	// queueList is the panel's virtualized list; a drag rewrites the send
+	// order through its Reorder callback.
+	queueList ui.ListState
 
 	// input is the draft's bound focus handle.
 	input ui.Handle
+	// services is the view-captured clipboard service the paste pipeline
+	// reads: whatever the clipboard holds rides its formats.
+	services ui.Services
 	// focusPending asks the next view build to focus the input, so opening
 	// or restoring a draft readies the keyboard without stealing focus on
 	// every rebuild.
@@ -169,6 +184,9 @@ type mobileComposer struct {
 	// slashWidth is the composer column's laid-out width, which the
 	// floating panel spans.
 	slashWidth float32
+
+	// contextOpen is the context usage sheet's state.
+	contextOpen bool
 
 	// todos and activity drive the shared status capsules above the input;
 	// the popovers share one open identity, and the pending maps hold rows
@@ -218,6 +236,8 @@ func (co *mobileComposer) Reset() {
 	co.commaSeen = ""
 	co.slashDismissed = false
 	co.slashSeen = ""
+	co.contextOpen = false
+	co.agentOpen = false
 	co.todos = nil
 	co.todoOpen = false
 	co.todoReveal = false
@@ -479,6 +499,7 @@ func (m *Mobile) composerView(c *ui.Context) {
 		m.composer.todos = nil
 		m.composer.activity = clientcore.SessionActivity{}
 	}
+	m.composer.services = c.Services()
 	m.composer.pruneActivityPending()
 	// Both status capsules hide under the failure banner, the reference's
 	// !visibleError gate.
@@ -489,7 +510,6 @@ func (m *Mobile) composerView(c *ui.Context) {
 		m.composer.setPlainText("/" + prompt[len("、"):])
 	}
 	m.composer.commaSeen = m.composer.prompt()
-	m.composerBadge(c)
 	m.composer.view(c)
 }
 
@@ -528,7 +548,10 @@ func (m *Mobile) composerBadge(c *ui.Context) {
 	})
 }
 
-// view builds the composer into c.
+// view builds the composer into c: the status capsules above the card, and
+// the card — the queue sheet joining the well from above — with the editor
+// and the action row behind one hairline, the desktop composer well's
+// touch twin.
 func (co *mobileComposer) view(c *ui.Context) {
 	t := c.Theme()
 	// An edit whose item left the queue becomes an ordinary draft.
@@ -540,8 +563,8 @@ func (co *mobileComposer) view(c *ui.Context) {
 	if co.actions.Queue.Items != nil {
 		queueEntries = co.actions.Queue.Items()
 	}
-	column := ui.Column(c).Padding(8, 12).Gap(8).BorderWidth(1, 0, 0, 0).BorderColor(t.Border)
-	var todoCapsule, activityCapsule ui.Element
+	column := ui.Column(c).Padding(12, clientui.Space16).Gap(8)
+	var activityCapsule ui.Element
 	todoShown := !co.todoSuppressed && len(co.todos) > 0
 	activityShown := !co.todoSuppressed && clientui.DeriveActivity(co.activity).HasVisibleActivity
 	if !todoShown {
@@ -554,7 +577,7 @@ func (co *mobileComposer) view(c *ui.Context) {
 		if todoShown || activityShown {
 			clientui.ComposerStatusRow(c, func() {
 				if todoShown {
-					todoCapsule, _ = clientui.TodoCapsule(c, clientui.TodoCapsuleOptions{
+					clientui.TodoCapsule(c, clientui.TodoCapsuleOptions{
 						Todos: co.todos, Open: co.todoOpen,
 						OnToggle: func() {
 							co.todoOpen = !co.todoOpen
@@ -585,164 +608,270 @@ func (co *mobileComposer) view(c *ui.Context) {
 		if co.error != "" {
 			ui.Text(c, co.error).TextColor(t.Danger).FontSize(12)
 		}
-		// The queue sheet rides above the input, as the desktop panel does.
-		if len(queueEntries) > 0 {
-			co.queuePanelView(c)
-		}
-		// The attachment chips, under the editing notice a queue edit shows.
-		// A chip an attachment viewer covers is a button — a tap opens it,
-		// and the row carries the reference's 48-high touch target
-		// (ConversationComposer.tsx:2423); one no viewer covers stays still.
-		if co.queueEdit.item != "" {
-			co.queueEditBar(c)
-		}
-		if len(co.attachments) > 0 {
-			ui.Row(c).Gap(8).Children(func() {
-				for i, item := range co.attachments {
-					i, item := i, item
-					kind := clientui.AttachmentViewOf(item.Name, item.Mime)
-					openable := co.actions.OpenAttachment != nil &&
-						kind != clientui.AttachmentViewNone
-					// The remove badge is the row's sibling, not its child:
-					// a button inside a button is invisible to the access
-					// tree and takes no click, so a plain holder carries
-					// both.
-					holder := ui.Box(c.Key("att-" + item.Name))
-					holder.Children(func() {
-						var row ui.Element
-						if openable {
-							// An openable chip's accessible name is its
-							// open action, never the remove label.
-							openLabel := msg(c, "attachment.openText", nil)
-							if kind == clientui.AttachmentViewImage {
-								openLabel = msg(c, "attachment.openImage", nil)
-							}
-							row = ui.ButtonBase(c.Key("chip-att-"+item.Name)).Label(openLabel).Gap(4).
-								AlignItems(ui.Center).MinHeight(48).Padding(4, 12).
-								Background(t.Surface).Radius(6).BorderWidth(1).BorderColor(t.Border)
-							if row.Pressed() {
-								row.Background(t.SurfacePressed)
-							}
-						} else {
-							row = ui.Row(c.Key("chip-att-"+item.Name)).Gap(4).AlignItems(ui.Center).
-								MinHeight(44).Padding(4, 12).
-								Background(t.Surface).Radius(6).BorderWidth(1).BorderColor(t.Border)
-							row.Label(item.Name)
-						}
-						row.Children(func() {
-							ui.Icon(c, icons.Paperclip).FontSize(12)
-							ui.Text(c, item.Name).FontSize(12).SingleLine()
-						})
-						if openable && row.Clicked() {
-							co.actions.OpenAttachment(item, i)
-						}
-						// The badge rides the chip's outer top-right corner,
-						// 2 DIP in, as the desktop's does.
-						if ui.Button(c, "").Label("Remove "+item.Name).
-							Absolute().Top(2).Right(2).ZIndex(2).Size(14, 14).
-							Padding(0).Radius(7).Background(t.Accent).Children(func() {
-							ui.Icon(c, icons.Close).FontSize(10).TextColor(t.AccentText)
-						}).Clicked() {
-							co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
-						}
-					})
-				}
-			})
-		}
-		// The pickers, the delivery choice, and stop. A large text scale
-		// wraps the row rather than clipping Stop off the right edge.
-		pickers := ui.Row(c.Key("composer-pickers")).Gap(8).AlignItems(ui.Center)
-		width, _ := c.Size()
-		if c.Preferences().TextScale > 1.25 || width < 360 {
-			// A large text scale or a narrow phone wraps the row rather than
-			// clipping the model chip's name off the right edge.
-			pickers.Wrap()
-		}
-		pickers.Children(func() {
-			agent := co.agentDisplay()
-			if agent == "" {
-				// No live profile and no action to read one from: the picker
-				// still names a profile, the list's first, as the
-				// reference's resolver does.
-				if co.actions.Agents != nil {
-					if options := co.actions.Agents(); len(options) > 0 {
-						agent = options[0].Title
-					}
-				}
+		// The card carries the queue sheet and the well; the sheet joins the
+		// well from above, its top corners round and its bottom edge meeting
+		// the well's hairline on one straight seam, as the desktop's.
+		card := ui.Column(c.Key("composer-card")).Gap(8)
+		card.Children(func() {
+			if len(queueEntries) > 0 {
+				co.queuePanelView(c)
 			}
-			ui.MenuButton(c.Key("agent-picker"),
-				msg(c, "composer.agent", map[string]any{"agent": agent}), co.agentMenu).
-				MinHeight(44)
-			co.modelPickerButton(c)
-		})
-		// The input and the primary action. The primary is send while there
-		// is something to send — a queue message while an execution runs —
-		// and stop while a run holds the empty draft.
-		ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.End).Children(func() {
-			if co.actions.Attach != nil {
-				attach := ui.Button(c.Key("attach"), "").Label(msg(c, "composer.attachLabel", nil)).Height(44).Width(44)
-				clientui.Tooltip(c, attach, msg(c, "composer.attach", nil))
-				if attach.Children(func() {
-					ui.Icon(c, icons.Paperclip)
-				}).Clicked() {
-					co.actions.Attach(co.acceptAttachments)
-				}
+			// The input surface carries the editor and the action row behind
+			// one hairline; its fill is the reference theme's input token.
+			// The reference shell is the 16-corner, half-pixel-hairline card
+			// with a soft shadow in the light theme.
+			well := ui.Column(c.Key("composer-well")).Padding(12).Gap(12).Radius(16).
+				BorderWidth(0.5).BorderColor(t.Border).Background(clientui.InputSurface(t))
+			if len(queueEntries) > 0 {
+				well.Radius(0, 0, 16, 16)
 			}
-			richtext.EditorBase(c, co.doc, richtext.EditorOptions{
-				Label:       msg(c, "composer.inputLabel", nil),
-				Placeholder: co.placeholder(c),
-				Font:        ui.Font{Size: 14, LineHeight: 1.5},
-				NoMarkdown:  true,
-				TagStyle: func(tag string, s *ui.Span) {
-					if kind, _, ok := clientui.PromptTokenOfTag(tag); ok {
-						s.Color = clientui.PromptTokenColor(kind, c.Theme())
-						s.Weight = clientui.PromptTokenWeight
-					}
-				},
-			}).Grow(1).MinHeight(40).MaxHeight(120).
-				Bind(&co.input)
-			if co.running && co.draftEmpty() {
-				stop := ui.Button(c.Key("primary-stop"), "").Label(msg(c, "composer.stop", nil)).Height(44).Width(44)
-				clientui.Tooltip(c, stop, msg(c, "composer.stopHint", nil))
-				stop.Children(func() {
-					ui.Icon(c, icons.Square).FontSize(14)
+			if !t.Dark {
+				well.Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.04)).
+					Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.04))
+			}
+			var editor ui.Element
+			well.Children(func() {
+				if co.queueEdit.item != "" {
+					co.queueEditBar(c)
+				}
+				if len(co.attachments) > 0 {
+					co.attachmentChips(c)
+				}
+				editor = richtext.EditorBase(c, co.doc, richtext.EditorOptions{
+					Label:       msg(c, "composer.inputLabel", nil),
+					Placeholder: co.placeholder(c),
+					Font:        ui.Font{Size: 14, LineHeight: 1.5},
+					NoMarkdown:  true,
+					TagStyle: func(tag string, s *ui.Span) {
+						if kind, _, ok := clientui.PromptTokenOfTag(tag); ok {
+							s.Color = clientui.PromptTokenColor(kind, c.Theme())
+							s.Weight = clientui.PromptTokenWeight
+						}
+					},
+					// The paste seam: the clipboard's files, images, and long
+					// texts become attachments before the editor inserts.
+					OnCommand: co.onCommand,
+				}).Grow(1).MinHeight(40).MaxHeight(160).
+					Bind(&co.input)
+				ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
+					co.actionRow(c)
 				})
-				if stop.Clicked() && co.actions.Stop != nil {
-					co.actions.Stop()
-				}
-				return
-			}
-			primary := msg(c, "composer.send", nil)
-			if co.running {
-				// The run keeps going: the send becomes a queue message.
-				primary = msg(c, "composer.queueMessage", nil)
-			}
-			if ui.PrimaryButton(c.Key("primary-send"), primary).
-				Disabled(co.sending || !co.canSend() || (!co.running && co.draftEmpty())).Clicked() {
-				co.send(clientcore.DeliveryQueue)
-				co.input.Focus()
+			})
+			// Focus lives on the editor, so the well carries the state: the
+			// hairline steps up, the reference's border-hover.
+			switch {
+			case editor.Focused():
+				well.BorderColor(clientui.InputBorderFocused(t))
+			case well.Hovered():
+				well.BorderColor(clientui.InputBorderHover(t))
 			}
 		})
 		if co.focusPending {
 			co.input.Focus()
 			co.focusPending = false
 		}
+		// The command panel floats above the card, as the reference's portal
+		// layer does: it covers the conversation instead of squeezing the
+		// layout. Its width spans the card, so it reads the card's laid-out
+		// bounds.
+		if co.slashActive() {
+			co.slashWidth = card.Bounds().W
+			co.slashOverlay(c, card)
+		}
+		if activityShown && co.activityOpen {
+			co.activityPopoverOverlay(c, activityCapsule)
+		}
 	})
-	// The command panel floats above the composer, as the reference's
-	// portal layer does: it covers the conversation instead of squeezing
-	// the layout. Its width spans the composer column, so it reads the
-	// column's laid-out bounds.
-	if co.slashActive() {
-		co.slashWidth = column.Bounds().W
-		co.slashOverlay(c, column)
-	}
-	if todoShown && co.todoOpen {
-		co.todoPopoverOverlay(c, todoCapsule)
-	}
-	if activityShown && co.activityOpen {
-		co.activityPopoverOverlay(c, activityCapsule)
-	}
 	co.modelPickerSheet(c)
+	co.agentSheet(c)
+	co.contextSheet(c)
+	co.todoSheet(c)
+}
+
+// attachmentChips is the composer's attachment row inside the well: each
+// chip a 48-high touch target, an openable one a button whose accessible
+// name is its open action, the remove badge riding its corner as the
+// desktop's does.
+func (co *mobileComposer) attachmentChips(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Gap(8).Children(func() {
+		for i, item := range co.attachments {
+			i, item := i, item
+			kind := clientui.AttachmentViewOf(item.Name, item.Mime)
+			openable := co.actions.OpenAttachment != nil &&
+				kind != clientui.AttachmentViewNone
+			// The remove badge is the row's sibling, not its child: a
+			// button inside a button is invisible to the access tree and
+			// takes no click, so a plain holder carries both.
+			holder := ui.Box(c.Key("att-" + item.Name))
+			holder.Children(func() {
+				var row ui.Element
+				if openable {
+					// An openable chip's accessible name is its open
+					// action, never the remove label.
+					openLabel := msg(c, "attachment.openText", nil)
+					if kind == clientui.AttachmentViewImage {
+						openLabel = msg(c, "attachment.openImage", nil)
+					}
+					row = ui.ButtonBase(c.Key("chip-att-"+item.Name)).Label(openLabel).Gap(4).
+						AlignItems(ui.Center).MinHeight(48).Padding(4, 12).
+						Background(t.Surface).Radius(6).BorderWidth(1).BorderColor(t.Border)
+					if row.Pressed() {
+						row.Background(t.SurfacePressed)
+					}
+				} else {
+					row = ui.Row(c.Key("chip-att-"+item.Name)).Gap(4).AlignItems(ui.Center).
+						MinHeight(44).Padding(4, 12).
+						Background(t.Surface).Radius(6).BorderWidth(1).BorderColor(t.Border)
+					row.Label(item.Name)
+				}
+				row.Children(func() {
+					ui.Icon(c, icons.Paperclip).FontSize(12)
+					ui.Text(c, item.Name).FontSize(12).SingleLine()
+				})
+				if openable && row.Clicked() {
+					co.actions.OpenAttachment(item, i)
+				}
+				// The badge rides the chip's outer top-right corner, 2 DIP
+				// in, as the desktop's does.
+				if ui.Button(c, "").Label("Remove "+item.Name).
+					Absolute().Top(2).Right(2).ZIndex(2).Size(14, 14).
+					Padding(0).Radius(7).Background(t.Accent).Children(func() {
+					ui.Icon(c, icons.Close).FontSize(10).TextColor(t.AccentText)
+				}).Clicked() {
+					co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
+				}
+			})
+		}
+	})
+}
+
+// actionRow is the well's footer, the desktop action row's touch twin:
+// attach, the agent chip, a spacer, the context meter, the model chip,
+// and the primary — stop while a run holds the empty draft, steer plus
+// queue-send while one runs with a draft, plain send otherwise. Narrow
+// widths drop the chips' visible values, the desktop's compact steps; the
+// accessible names keep the full roles, so a 320-DIP phone still names
+// "Agent: Build" while it shows the icon alone.
+func (co *mobileComposer) actionRow(c *ui.Context) {
+	width, _ := c.Size()
+	compactModel := width < 480
+	compactAgent := compactModel || width < 360
+	row := ui.Row(c).Gap(8).AlignItems(ui.Center).FillWidth()
+	if c.Preferences().TextScale > 1.25 {
+		// A large text scale wraps the row rather than clipping the primary
+		// off the right edge (A11Y-06).
+		row.Wrap()
+	}
+	row.Children(func() {
+		if co.actions.Attach != nil {
+			attach := ui.Button(c.Key("attach"), "").Label(msg(c, "composer.attachLabel", nil)).Height(44).Width(44)
+			clientui.Tooltip(c, attach, msg(c, "composer.attach", nil))
+			if attach.Children(func() {
+				ui.Icon(c, icons.Paperclip)
+			}).Clicked() {
+				co.actions.Attach(co.acceptAttachments)
+			}
+		}
+		co.agentChip(c, compactAgent)
+		ui.Spacer(c)
+		co.contextRingButton(c)
+		co.modelPickerButton(c, compactModel)
+		if co.running && co.draftEmpty() {
+			stop := ui.Button(c.Key("primary-stop"), "").Label(msg(c, "composer.stop", nil)).Height(44).Width(44)
+			clientui.Tooltip(c, stop, msg(c, "composer.stopHint", nil))
+			stop.Children(func() {
+				ui.Icon(c, icons.Square).FontSize(14)
+			})
+			if stop.Clicked() && co.actions.Stop != nil {
+				co.actions.Stop()
+			}
+			return
+		}
+		// The run keeps going: the explicit Steer the reference's reverse
+		// delivery carries sends the draft now, promoting it past the
+		// queued items (CMP-02); the primary still queues.
+		if co.running {
+			steer := ui.Button(c.Key("primary-steer"), "").Label(msg(c, "composer.queue.sendNow", nil)).
+				Height(44).Width(44)
+			clientui.Tooltip(c, steer, msg(c, "composer.steerHint", nil))
+			if steer.Children(func() {
+				ui.Icon(c, icons.ArrowUp).FontSize(14)
+			}).Clicked() {
+				co.send(clientcore.DeliverySteer)
+				co.input.Focus()
+			}
+		}
+		primary := msg(c, "composer.send", nil)
+		if co.sending {
+			primary = msg(c, "composer.sending", nil)
+		} else if co.running {
+			// The run keeps going: the send becomes a queue message.
+			primary = msg(c, "composer.queueMessage", nil)
+		}
+		send := ui.PrimaryButton(c.Key("primary-send"), "").Label(primary).Height(44).Width(44)
+		clientui.Tooltip(c, send, primary)
+		send.Disabled(co.sending || !co.canSend() || (!co.running && co.draftEmpty()))
+		send.Children(func() {
+			if co.sending {
+				ui.Spinner(c)
+			} else {
+				ui.Icon(c, icons.ArrowUp)
+			}
+		})
+		if send.Clicked() {
+			co.send(clientcore.DeliveryQueue)
+			co.input.Focus()
+		}
+	})
+}
+
+// agentChip is the action row's agent picker: the role's icon, the current
+// profile, and the framework's chevron, while the accessible name keeps the
+// full role. The compact step drops the visible value, the desktop picker
+// chip's narrow step; the menu opens on the framework's own popover.
+func (co *mobileComposer) agentChip(c *ui.Context, compact bool) {
+	t := c.Theme()
+	agent := co.agentDisplay()
+	if agent == "" {
+		// No live profile and no action to read one from: the picker still
+		// names a profile, the list's first, as the reference's resolver
+		// does — it never shows a "default" placeholder.
+		if co.actions.Agents != nil {
+			if options := co.actions.Agents(); len(options) > 0 {
+				agent = options[0].Title
+			}
+		}
+	}
+	chip := ui.ButtonBase(c.Key("agent-picker")).Padding(4, 8).Radius(6).Gap(4).
+		AlignItems(ui.Center).MinHeight(44)
+	chip.Label(msg(c, "composer.agent", map[string]any{"agent": agent}))
+	switch {
+	case chip.Pressed(), chip.Hovered():
+		// The chip sits on the input surface: its own state steps one
+		// layer up to stay visible.
+		chip.Background(t.SurfacePressed)
+	}
+	chip.Children(func() {
+		ui.Icon(c, icons.Bot).FontSize(14).TextColor(t.TextMuted)
+		if !compact {
+			ui.Text(c, agent).FontSize(13).SingleLine().MaxWidth(160)
+		}
+		ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
+	})
+	if chip.Clicked() {
+		co.agentOpen = true
+	}
+}
+
+// onCommand is the edit command the editor asks before it acts: the paste
+// seam reads the clipboard for the shell, whose answer keeps the editor
+// from pasting what it turned into attachments.
+func (co *mobileComposer) onCommand(name string) bool {
+	if name == "paste" && co.actions.Paste != nil {
+		return co.actions.Paste("")
+	}
+	return false
 }
 
 // placeholder is the editor's hint on a compact surface: a running
@@ -799,9 +928,11 @@ func (co *mobileComposer) modelOptions() []clientui.ModelOption {
 	return co.actions.Models()
 }
 
-// modelPickerButton is the composer's model chip: it names the current model
-// and level, and opens the model sheet.
-func (co *mobileComposer) modelPickerButton(c *ui.Context) {
+// modelPickerButton is the action row's model chip: it names the current
+// model and level, and opens the model sheet. The compact step drops the
+// visible name, the desktop chip's narrow step; the accessible name keeps
+// the full role.
+func (co *mobileComposer) modelPickerButton(c *ui.Context, compact bool) {
 	t := c.Theme()
 	chip := ui.ButtonBase(c.Key("model-picker")).Padding(4, 8).Radius(6).Gap(4).
 		AlignItems(ui.Center).MinHeight(44)
@@ -823,13 +954,15 @@ func (co *mobileComposer) modelPickerButton(c *ui.Context) {
 	}
 	chip.Children(func() {
 		ui.Icon(c, icons.CPU).FontSize(14).TextColor(t.TextMuted)
-		text := t.Text
-		if title == "" {
-			text = t.TextMuted
-		}
-		ui.Text(c, display).FontSize(13).TextColor(text).SingleLine().MaxWidth(160)
-		if level != "" {
-			ui.Text(c, level).FontSize(13).TextColor(t.TextMuted).SingleLine()
+		if !compact {
+			text := t.Text
+			if title == "" {
+				text = t.TextMuted
+			}
+			ui.Text(c, display).FontSize(13).TextColor(text).SingleLine().MaxWidth(160)
+			if level != "" {
+				ui.Text(c, level).FontSize(13).TextColor(t.TextMuted).SingleLine()
+			}
 		}
 		ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
 	})
@@ -838,10 +971,10 @@ func (co *mobileComposer) modelPickerButton(c *ui.Context) {
 	}
 }
 
-// modelPickerSheet is the model picker on touch: the same search, model list
-// and effort slider as the desktop's popover, in a sheet. Picking a model
-// stays open for the slider; the close button, the backdrop and Escape close
-// it.
+// modelPickerSheet is the model picker on touch: the shared bottom sheet
+// carries the same search, model list, and effort slider as the desktop's
+// popover; it closes by drag, a tap outside, or back. Picking a model
+// stays open for the slider, as the desktop's menu does.
 func (co *mobileComposer) modelPickerSheet(c *ui.Context) {
 	if !co.modelOpen {
 		return
@@ -852,29 +985,13 @@ func (co *mobileComposer) modelPickerSheet(c *ui.Context) {
 		co.modelOpenSeen = true
 		co.modelPicker.SeedProvider(clientui.ProviderIDOf(co.modelOptions(), co.currentModel()))
 	}
-	t := c.Theme()
-	ui.Overlay(c, func() {
-		back := ui.Box(c.Key("model-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
-		if back.Clicked() {
-			co.modelOpen = false
-		}
-		panel := ui.Column(c.Key("model-sheet")).FillWidth().MaxWidth(360).MaxHeight(560).
-			Padding(12, 16).Gap(8).Background(t.Background).Radius(10).
-			Role(ui.RoleDialog).Label(msg(c, "composer.model.panel", nil)).
-			Transition(clientui.DialogTransition())
-		// Clicks in the sheet stay in it; only the backdrop closes.
-		panel.Clicked()
-		panel.Children(func() {
-			ui.Row(c.Key("model-sheet-header")).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, msg(c, "composer.model.heading", nil)).Bold()
-				ui.Spacer(c)
-				if ui.Button(c, "").Label(msg(c, "mobile.model.close", nil)).Height(44).Width(44).Children(func() {
-					ui.Icon(c, icons.Close)
-				}).Clicked() {
-					co.modelOpen = false
-				}
-			})
+	clientui.MobileSheet(c, &co.modelOpen, clientui.MobileSheetOptions{
+		FitContent: true,
+		MaxWidth:   480,
+		Label:      msg(c, "composer.model.panel", nil),
+	}, func() {
+		ui.Column(c).Padding(4, 16, 24, 16).Gap(8).FillWidth().Children(func() {
+			ui.Text(c, msg(c, "composer.model.heading", nil)).FontSize(20).FontWeight(600)
 			clientui.ModelPickerBody(c, &co.modelPicker, clientui.ModelPickerOptions{
 				Models:  co.modelOptions,
 				Current: co.currentModel,
@@ -895,12 +1012,12 @@ func (co *mobileComposer) modelPickerSheet(c *ui.Context) {
 					}
 					row := ui.ButtonBase(c).Padding(0, 8).Radius(6).Gap(8).
 						AlignItems(ui.Center).MinHeight(clientui.ModelPickerTouchRowHeight)
-					text := t.Text
+					text := c.Theme().Text
 					switch {
 					case row.Pressed():
-						row.Background(t.SurfacePressed)
+						row.Background(c.Theme().SurfacePressed)
 					case row.Hovered():
-						row.Background(t.SurfaceHover)
+						row.Background(c.Theme().SurfaceHover)
 					}
 					clientui.ModelRow(c, row, model.Title, selected, text,
 						clientui.ModelPickerTouchRowHeight)
@@ -908,24 +1025,56 @@ func (co *mobileComposer) modelPickerSheet(c *ui.Context) {
 				},
 			})
 		})
-		panel.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	})
 }
 
-// agentMenu builds the agent picker's menu.
-func (co *mobileComposer) agentMenu(menu *ui.Menu) {
+// agentSheet is the agent picker's touch surface: the shared bottom sheet
+// lists the profiles with the live one checked; a tap applies and closes.
+func (co *mobileComposer) agentSheet(c *ui.Context) {
+	if !co.agentOpen {
+		return
+	}
 	if co.actions.Agents == nil {
+		co.agentOpen = false
 		return
 	}
 	live := co.liveAgent()
-	for _, agent := range co.actions.Agents() {
-		agent := agent
-		if menu.Item(agent.Title).Radio(agent.ID == live).Chosen() {
-			if co.actions.ApplyAgent != nil {
-				co.actions.ApplyAgent(agent.ID)
+	clientui.MobileSheet(c, &co.agentOpen, clientui.MobileSheetOptions{
+		FitContent: true,
+		MaxWidth:   480,
+		Label:      msg(c, "composer.agent.heading", nil),
+	}, func() {
+		ui.Column(c).Padding(4, 16, 24, 16).Gap(8).FillWidth().Children(func() {
+			ui.Text(c, msg(c, "composer.agent.heading", nil)).FontSize(20).FontWeight(600)
+			for _, agent := range co.actions.Agents() {
+				agent := agent
+				selected := agent.ID == live
+				row := ui.ButtonBase(c.Key("agent-row-"+agent.ID)).FillWidth().
+					AlignItems(ui.Center).Gap(8).MinHeight(44).Padding(0, 8).Radius(8)
+				row.Label(agent.Title)
+				switch {
+				case selected:
+					row.Background(c.Theme().SurfacePressed)
+				case row.Pressed():
+					row.Background(c.Theme().SurfacePressed)
+				case row.Hovered():
+					row.Background(c.Theme().SurfaceHover)
+				}
+				row.Children(func() {
+					ui.Text(c, agent.Title).FontSize(16 * clientui.TextScale(c)).Grow(1).SingleLine()
+					if selected {
+						ui.Icon(c, icons.Check).FontSize(16).TextColor(c.Theme().Text)
+					}
+				})
+				if row.Clicked() {
+					if co.actions.ApplyAgent != nil {
+						co.actions.ApplyAgent(agent.ID)
+					}
+					co.agentOpen = false
+				}
 			}
-		}
-	}
+		})
+	})
 }
 
 // itoa is the small non-negative-integer formatter the badges use.
@@ -942,13 +1091,4 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(digits)
-}
-
-// todoPopoverOverlay floats the shared todo detail panel above the capsule.
-func (co *mobileComposer) todoPopoverOverlay(c *ui.Context, capsule ui.Element) {
-	clientui.TodoPopoverOverlay(c, capsule, clientui.TodoPopoverOptions{
-		Todos: co.todos, RevealActive: co.todoReveal,
-		OnDismiss: func() { co.todoOpen = false },
-	})
-	co.todoReveal = false
 }

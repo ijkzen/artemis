@@ -334,10 +334,11 @@ func filesTreePane(c *ui.Context, t *ui.Theme, data FilesPaneData, opts FilesPan
 }
 
 // filesSearchRow is the h-7 search field with its leading magnifier and
-// trailing clear action while it holds text.
+// trailing clear action while it holds text. The reference's standalone h-2
+// spacer above the row is the row's top padding (FilesSearchInsetTop).
 func filesSearchRow(c *ui.Context, t *ui.Theme, opts FilesPaneOptions) {
 	row := ui.Row(c.Key("files-search-row")).FillWidth().AlignItems(ui.Center).
-		Padding(0, FilesTreeListInsetX, FilesTreeListInsetX, FilesTreeListInsetX)
+		Padding(FilesSearchInsetTop, FilesTreeListInsetX, FilesTreeListInsetX, FilesTreeListInsetX)
 	row.Children(func() {
 		box := ui.Row(c.Key("files-search")).Grow(1).Height(FilesSearchHeight).
 			Radius(FilesSearchRadius).BorderWidth(Hairline).Padding(0, FilesSearchClearRight, 0, FilesTreeRowPaddingLeft).
@@ -509,22 +510,24 @@ func filesTreeRow(c *ui.Context, t *ui.Theme, row FileTreeRow, selected bool, op
 	}
 	el := ui.ButtonBase(c.Key("file-row-"+row.Path)).Role(ui.RoleTreeItem).
 		FillWidth().Height(FilesTreeRowHeight).
-		Radius(FilesTreeRowRadius).BorderWidth(Hairline).
+		Radius(FilesTreeRowRadius).
 		AlignItems(ui.Center).Gap(FilesTreeRowGap).
 		Label(row.Path).AccessSelected(selected).
 		Padding(0, FilesTreeRowPaddingRight, 0,
 			float32(row.Depth)*FilesTreeIndent+FilesTreeRowPaddingLeft)
 	Tooltip(c, el, row.Path)
-	if selected {
-		el.BorderColor(InputBorderFocused(t))
-	} else {
-		el.BorderColor(ui.Transparent)
-	}
+	// Selection is a SurfacePressed fill, the session row's single-signal
+	// state (COL-07): no outline box, so no hierarchy rule can cross it and
+	// the fill reads uninterrupted.
 	switch {
-	case el.Pressed(), el.Hovered():
+	case selected, el.Pressed():
+		el.Background(t.SurfacePressed)
+	case el.Hovered():
 		el.Background(t.SurfaceHover)
 	}
-	filesTreeGuides(el, row.Depth, t)
+	if !selected {
+		filesTreeGuides(el, row.Depth, t)
+	}
 	el.Children(func() {
 		if row.Kind == "directory" {
 			chevron := icons.ChevronRight

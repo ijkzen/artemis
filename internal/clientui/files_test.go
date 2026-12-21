@@ -162,8 +162,9 @@ func TestFilesPaneGeometryMatchesTheReference(t *testing.T) {
 		t.Errorf("depth-1 text is %v DIP right of depth 0, want %v", delta, clientui.FilesTreeIndent)
 	}
 
-	// Selected row: the 1-DIP focused border at its outer edge, and the
-	// selected state exposed to assistive technology.
+	// Selected row: a SurfacePressed fill like the session row's, the single
+	// selection signal (COL-07), and no hierarchy rule crossing the fill.
+	// The selected state stays exposed to assistive technology.
 	outer, ok := tt.AccessByRole(ui.RoleTreeItem, "cmd/outer.go")
 	if !ok || !outer.Selected {
 		t.Errorf("outer.go selected = %v (found %v), want true", outer.Selected, ok)
@@ -172,17 +173,31 @@ func TestFilesPaneGeometryMatchesTheReference(t *testing.T) {
 		t.Errorf("inner.go is marked selected")
 	}
 	img := tt.Image()
-	// Sample the left border at the row's vertical middle: the row's X is on
-	// the fixed 12-DIP pane inset while its Y depends on platform text
-	// metrics, so a horizontal middle sample stays inside the 1-DIP border.
-	x := int(outer.Bounds.X)
-	selectedEdge := pixel(img.At(x, int(outer.Bounds.Y+outer.Bounds.H/2)).RGBA())
-	plainEdge := pixel(img.At(x, int(cmd.Bounds.Y+cmd.Bounds.H/2)).RGBA())
-	if selectedEdge == plainEdge {
-		t.Errorf("selected row edge %v equals the plain row edge %v", selectedEdge, plainEdge)
+	// Sample inside the rows at the leading edge: the row's X is on the
+	// fixed 12-DIP pane inset while its Y depends on platform text metrics,
+	// so a horizontal middle sample stays inside the fill, left of the icon.
+	fill := pixel(img.At(int(outer.Bounds.X)+2, int(outer.Bounds.Y+outer.Bounds.H/2)).RGBA())
+	plainFill := pixel(img.At(int(cmd.Bounds.X)+2, int(cmd.Bounds.Y+cmd.Bounds.H/2)).RGBA())
+	if fill == plainFill {
+		t.Errorf("selected row fill %v equals the plain row %v", fill, plainFill)
 	}
-	if selectedEdge[0] > 230 {
-		t.Errorf("selected row edge %v is not the 15%% focused border", selectedEdge)
+	if fill[0] > plainFill[0] {
+		t.Errorf("selected row fill %v is not darker than the plain row %v", fill, plainFill)
+	}
+	// The depth-1 guide line stops at the selected row: its pixel on the
+	// fill equals the fill, while the same guide shows on plain depth-1 rows.
+	crossed := pixel(img.At(int(outer.Bounds.X+clientui.FilesGuideOffset), int(outer.Bounds.Y+outer.Bounds.H/2)).RGBA())
+	if crossed != fill {
+		t.Errorf("hierarchy rule crosses the selected row: %v on the fill %v", crossed, fill)
+	}
+	sub, ok := tt.AccessByRole(ui.RoleTreeItem, "cmd/sub")
+	if !ok {
+		t.Fatalf("sub row missing: %q", tt.Texts())
+	}
+	subFill := pixel(img.At(int(sub.Bounds.X)+2, int(sub.Bounds.Y+sub.Bounds.H/2)).RGBA())
+	subGuide := pixel(img.At(int(sub.Bounds.X+clientui.FilesGuideOffset), int(sub.Bounds.Y+sub.Bounds.H/2)).RGBA())
+	if subGuide == subFill {
+		t.Errorf("hierarchy rule is invisible on the plain depth-1 row (%v)", subGuide)
 	}
 
 	// The hierarchy rule behind the depth-2 row: a 1-DIP border-colored line
@@ -254,7 +269,8 @@ func TestFilesPaneEmptyPreviewAndNotices(t *testing.T) {
 			t.Errorf("empty preview text center y = %v, want %v", rect.Y+rect.H/2, wantTextCenterY)
 		}
 		// The workspace heading carries its measured 10-DIP left and 4-DIP
-		// vertical padding (pl-2.5 py-1), below the search row.
+		// vertical padding (pl-2.5 py-1), below the search row and its
+		// supporting h-2 top spacer (FilesSearchInsetTop).
 		title, ok := tt.Find("repo")
 		if !ok {
 			t.Fatalf("workspace heading missing: %q", tt.Texts())
@@ -263,7 +279,8 @@ func TestFilesPaneEmptyPreviewAndNotices(t *testing.T) {
 		if title.X != wantTitleX {
 			t.Errorf("workspace heading x = %v, want %v", title.X, wantTitleX)
 		}
-		wantTitleY := clientui.FilesHeaderHeight + clientui.FilesSearchHeight + clientui.FilesTreeListInsetX + clientui.FilesToolbarTitleInsetY
+		wantTitleY := clientui.FilesHeaderHeight + clientui.FilesSearchInsetTop +
+			clientui.FilesSearchHeight + clientui.FilesTreeListInsetX + clientui.FilesToolbarTitleInsetY
 		if diff := title.Y - wantTitleY; diff < 0 || diff > 4 {
 			t.Errorf("workspace heading y = %v, want about %v", title.Y, wantTitleY)
 		}

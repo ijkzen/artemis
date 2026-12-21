@@ -56,7 +56,10 @@ func DesktopLimits() Limits {
 // MobileLimits is the mobile profile.
 func MobileLimits() Limits {
 	return Limits{
-		FocusPerServer:         1,
+		// Two focused sessions — the open one and the subagent panel's
+		// child — the desktop side pane's hold; everything else stays
+		// bounded like the rest of the profile.
+		FocusPerServer:         2,
 		MessagesPerSession:     100,
 		MessageBytesPerSession: 1 << 20,
 		SummariesPerServer:     500,
