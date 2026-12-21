@@ -435,3 +435,58 @@ func TestUpdateDeviceMetadataReplacesWholesale(t *testing.T) {
 		t.Fatalf("update unknown: %v", err)
 	}
 }
+
+// TestDeleteDeviceRemovesOnlyRevokedRows proves the outright delete drops a
+// revoked row from every listing and refuses an active device: the row
+// carries the token hash authentication answers against until the revoke
+// clears it.
+func TestDeleteDeviceRemovesOnlyRevokedRows(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openDevicesTestStore(t)
+	device := createTestDevice(t, ctx, store, "Phone")
+	active := createTestDevice(t, ctx, store, "Desktop")
+
+	// An active device does not delete: the store only removes a row the
+	// revoke has already cleared.
+	deleted, err := store.DeleteDevice(ctx, active.ID)
+	if err != nil || deleted {
+		t.Fatalf("DeleteDevice on an active device = %v, %v; want not deleted", deleted, err)
+	}
+	devices, err := store.ListDevices(ctx)
+	if err != nil {
+		t.Fatalf("ListDevices: %v", err)
+	}
+	if len(devices) != 2 {
+		t.Fatalf("devices after the refused delete = %d, want 2", len(devices))
+	}
+
+	// A revoked device deletes, and the listing loses it.
+	if found, err := store.RevokeDevice(ctx, device.ID); err != nil || !found {
+		t.Fatalf("RevokeDevice = %v, %v; want found", found, err)
+	}
+	deleted, err = store.DeleteDevice(ctx, device.ID)
+	if err != nil || !deleted {
+		t.Fatalf("DeleteDevice = %v, %v; want deleted", deleted, err)
+	}
+	devices, err = store.ListDevices(ctx)
+	if err != nil {
+		t.Fatalf("ListDevices: %v", err)
+	}
+	for _, listed := range devices {
+		if listed.ID == device.ID {
+			t.Errorf("the deleted device still lists: %+v", listed)
+		}
+	}
+	// A missing device reports not deleted.
+	deleted, err = store.DeleteDevice(ctx, device.ID)
+	if err != nil || deleted {
+		t.Errorf("second DeleteDevice = %v, %v; want not deleted", deleted, err)
+	}
+	// The other device stays untouched.
+	again, err := store.DeleteDevice(ctx, active.ID)
+	if err != nil || again {
+		t.Errorf("DeleteDevice on the active device = %v, %v; want not deleted", again, err)
+	}
+}

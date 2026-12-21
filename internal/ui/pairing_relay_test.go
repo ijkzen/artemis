@@ -60,3 +60,28 @@ func TestPairedSpecFollowsThePayloadsLinkKind(t *testing.T) {
 		t.Errorf("relay spec = %+v", spec)
 	}
 }
+
+// TestPairedSpecNamesTheServer proves the saved entry is named after the
+// server the link names, falling back to the claiming device's name for a
+// link that predates the server name.
+func TestPairedSpecNamesTheServer(t *testing.T) {
+	t.Parallel()
+
+	fingerprint := "sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+	claim := clientkit.PairClaim{DeviceName: "Phone", DeviceID: "dev_0192f3a0-7b1c-7d2e-8f3a-123456789abc"}
+	payload := clientkit.PairingPayload{
+		Version:       clientkit.PairLinkVersion,
+		Endpoint:      "https://192.168.1.10:8443",
+		Code:          "0123456789abcdefghij0123456789abcdefghij012",
+		Fingerprint:   fingerprint,
+		ProtocolMajor: 1,
+		ServerName:    "build-box",
+	}
+	if spec := pairedSpec(payload, claim); spec.Name != "build-box" {
+		t.Errorf("spec name = %q, want the server's own name", spec.Name)
+	}
+	payload.ServerName = ""
+	if spec := pairedSpec(payload, claim); spec.Name != "Phone" {
+		t.Errorf("spec name = %q, want the claiming device's name for an old link", spec.Name)
+	}
+}

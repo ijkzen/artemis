@@ -203,12 +203,14 @@ paths:
           $ref: "#/components/responses/Error"
     delete:
       operationId: revokeDevice
-      summary: Revoke a device
+      summary: Revoke a device, or drop a revoked one from the list
       description: |
         Revokes one device: its token stops authenticating immediately and
-        its stored hash is discarded. Revoking an already-revoked device
-        succeeds without change. Errors: `404 device_not_found`, `503
-        pairing_unavailable` when pairing is not available in this build.
+        its stored hash is discarded. The delete of an already-revoked
+        device removes its row outright, so the device list loses it for
+        good; the row keeps no reference the rest of the store reads.
+        Errors: `404 device_not_found`, `503 pairing_unavailable` when
+        pairing is not available in this build.
       parameters:
         - $ref: "#/components/parameters/DeviceID"
       responses:

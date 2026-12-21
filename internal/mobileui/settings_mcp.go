@@ -59,9 +59,10 @@ type mobileMCPServerForm struct {
 	url     string
 }
 
-// mcpWorkspace resolves the workspace the card reads: the open session's,
-// or the server's first one.
-func (m *Mobile) mcpWorkspace(server *clientcore.ServerCore) (string, bool) {
+// settingsWorkspace resolves the workspace the data pages read: the open
+// session's, or the server's first one. The MCP page and the Permissions
+// page share it, the desktop's settingsWorkspace.
+func (m *Mobile) settingsWorkspace(server *clientcore.ServerCore) (string, bool) {
 	if _, proj, ok := m.activeSession(); ok && string(proj.Session.WorkspaceID) != "" {
 		return string(proj.Session.WorkspaceID), true
 	}
@@ -72,6 +73,21 @@ func (m *Mobile) mcpWorkspace(server *clientcore.ServerCore) (string, bool) {
 	return string(workspaces[0].ID), true
 }
 
+// mcpSettingsPage is the MCP category's page: the workspace's MCP servers
+// as the tile row the card carried, with the add sheet and the removal
+// confirmation behind it. The page carries no intro line, as the
+// reference's does not.
+func (m *Mobile) mcpSettingsPage(c *ui.Context) {
+	ui.Column(c.Key("settings-mcp")).Fill().Background(c.Theme().Background).Children(func() {
+		m.settingsPageBar(c, "mcp", nil)
+		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
+			ui.Column(c).Padding(4, 16, 24, 16).Gap(16).FillWidth().Children(func() {
+				m.mcpCard(c)
+			})
+		})
+	})
+}
+
 // mcpCard is card three: the active server's workspace MCP servers.
 func (m *Mobile) mcpCard(c *ui.Context) {
 	t := c.Theme()
@@ -79,7 +95,7 @@ func (m *Mobile) mcpCard(c *ui.Context) {
 	if !ok {
 		return
 	}
-	workspace, hasWorkspace := m.mcpWorkspace(server)
+	workspace, hasWorkspace := m.settingsWorkspace(server)
 	if !hasWorkspace {
 		return
 	}
@@ -96,7 +112,7 @@ func (m *Mobile) mcpCard(c *ui.Context) {
 				ui.Text(c, msg(c, "settings.cat.mcp", nil)).Bold()
 				ui.Text(c, msg(c, "mobile.mcp.hint", nil)).TextColor(t.TextMuted).FontSize(12)
 			})
-			m.settingsMenuButton(c, "mcp-add", msg(c, "settings.mcp.newServer", nil), func(menu *ui.Menu) {
+			m.settingsMenuButton(c, "mcp-add", msg(c, "settings.mcp.newServer", nil), icons.Plus, func(menu *ui.Menu) {
 				if menu.Item(msg(c, "settings.mcp.new", nil)).ID("mcp-add-item").Chosen() {
 					m.mcpAdd = mobileMCPServerForm{kind: "stdio"}
 					m.mcpAddErr = ""
@@ -116,7 +132,10 @@ func (m *Mobile) mcpCard(c *ui.Context) {
 					clientui.SettingsTile(c, "mcp-tile-"+row.name, row.name,
 						clientui.SettingsTileOptions{
 							StateDot: func() { mobileMCPStateDot(c, row.state) },
-							Menu:     m.mcpTileMenu(c, server, workspace, row),
+							OnLongPress: func() {
+								m.menuFor = "settings-mcp:" + workspace + ":" + row.name
+								m.actionSheetOpen = true
+							},
 							MenuKey:  "manage",
 							MenuHint: msg(c, "settings.mcp.editNamed", map[string]any{"name": row.name}),
 						}, func() {
@@ -189,38 +208,6 @@ func mobileMCPMeta(c *ui.Context, row mobileMCPServer) string {
 		return msg(c, "settings.mcp.describe", map[string]any{"type": label, "target": row.target()})
 	}
 	return label
-}
-
-// mcpTileMenu is one tile's menu: the enable or disable the state reflects,
-// and, for a global declaration, the delete.
-func (m *Mobile) mcpTileMenu(c *ui.Context, server *clientcore.ServerCore, workspace string, row mobileMCPServer) func(menu *ui.Menu) {
-	return func(menu *ui.Menu) {
-		if row.state == "ready" {
-			if menu.Item(msg(c, "settings.mcp.resources.title", nil)).
-				ID("mcp-resources-" + row.name).Chosen() {
-				m.openMCPResources(server, workspace, row.name)
-			}
-		}
-		if !row.enabled() || row.state == "needs_approval" {
-			if menu.Item(msg(c, "settings.mcp.enable", nil)).
-				ID("mcp-enable-" + row.name).Chosen() {
-				m.toggleMCPServer(server, workspace, row, true)
-			}
-		} else {
-			if menu.Item(msg(c, "settings.mcp.disable", nil)).
-				ID("mcp-disable-" + row.name).Chosen() {
-				m.toggleMCPServer(server, workspace, row, false)
-			}
-		}
-		if row.editable() {
-			menu.Separator()
-			if menu.Item(msg(c, "settings.mcp.delete", nil)).
-				ID("mcp-remove-" + row.name).Danger().Chosen() {
-				m.mcpRemoveOpen = true
-				m.mcpRemoveName = row.name
-			}
-		}
-	}
 }
 
 // toggleMCPServer applies one menu action. The listing's state flips at
@@ -332,10 +319,25 @@ func (m *Mobile) mcpAddSheet(c *ui.Context) {
 	m.mu.Unlock()
 
 	m.settingsSheet(c, &m.mcpAddOpen, msg(c, "settings.mcp.form.createTitle", nil), func() {
-		ui.TextInput(c.Key("mcp-add-name"), &m.mcpAdd.name).
-			Label(msg(c, "settings.mcp.name", nil)).
-			Placeholder(msg(c, "settings.mcp.form.namePlaceholder", nil)).FillWidth()
-		ui.Row(c).Gap(8).Children(func() {
+		mcpKeys := func(k ui.TextKey) bool {
+			switch k.Key {
+			case ui.KeyEnter:
+				if m.mcpAddComplete() {
+					m.submitMCPAdd()
+				}
+				return true
+			case ui.KeyEscape:
+				m.closeMCPAdd()
+				return true
+			}
+			return false
+		}
+		clientui.SettingsField(c, msg(c, "settings.mcp.name", nil), func() {
+			settingsInput(c, "mcp-add-name", &m.mcpAdd.name,
+				msg(c, "settings.mcp.name", nil),
+				msg(c, "settings.mcp.form.namePlaceholder", nil)).FillWidth().OnTextKey(mcpKeys)
+		})
+		ui.Row(c).Gap(clientui.Space8).Children(func() {
 			chips := []struct {
 				key   string
 				label string
@@ -346,8 +348,8 @@ func (m *Mobile) mcpAddSheet(c *ui.Context) {
 			for _, chip := range chips {
 				chip := chip
 				selected := m.mcpAdd.kind == chip.key
-				button := ui.ButtonBase(c.Key("mcp-kind-"+chip.key)).Height(32).
-					Radius(6).Padding(0, 10).Justify(ui.Center).Label(chip.label)
+				button := ui.ButtonBase(c.Key("mcp-kind-"+chip.key)).Height(36).
+					Radius(6).Padding(0, 12).Justify(ui.Center).Label(chip.label)
 				if selected {
 					button.Background(t.SurfaceHover)
 				}
@@ -356,7 +358,7 @@ func (m *Mobile) mcpAddSheet(c *ui.Context) {
 					text = t.Text
 				}
 				button.Children(func() {
-					ui.Text(c, chip.label).FontSize(12).TextColor(text)
+					ui.Text(c, chip.label).FontSize(13 * clientui.TextScale(c)).TextColor(text)
 				})
 				if button.Clicked() {
 					m.mcpAdd.kind = chip.key
@@ -365,29 +367,36 @@ func (m *Mobile) mcpAddSheet(c *ui.Context) {
 			ui.Spacer(c)
 		})
 		if m.mcpAdd.kind == "http" {
-			ui.TextInput(c.Key("mcp-add-url"), &m.mcpAdd.url).
-				Label(msg(c, "settings.mcp.url", nil)).
-				Placeholder(msg(c, "settings.mcp.form.urlPlaceholder", nil)).FillWidth()
+			clientui.SettingsField(c, msg(c, "settings.mcp.url", nil), func() {
+				settingsInput(c, "mcp-add-url", &m.mcpAdd.url,
+					msg(c, "settings.mcp.url", nil),
+					msg(c, "settings.mcp.form.urlPlaceholder", nil)).FillWidth().OnTextKey(mcpKeys)
+			})
 		} else {
-			ui.TextInput(c.Key("mcp-add-command"), &m.mcpAdd.command).
-				Label(msg(c, "settings.mcp.command", nil)).
-				Placeholder(msg(c, "settings.mcp.form.commandPlaceholder", nil)).FillWidth()
+			clientui.SettingsField(c, msg(c, "settings.mcp.command", nil), func() {
+				settingsInput(c, "mcp-add-command", &m.mcpAdd.command,
+					msg(c, "settings.mcp.command", nil),
+					msg(c, "settings.mcp.form.commandPlaceholder", nil)).FillWidth().OnTextKey(mcpKeys)
+			})
 		}
 		if err != "" {
-			ui.Text(c, err).TextColor(t.Danger).Role(ui.RoleAlert)
+			ui.Text(c, err).FontSize(13 * clientui.TextScale(c)).TextColor(t.Danger).
+				LineHeight(1.5).Role(ui.RoleAlert)
 		}
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c, msg(c, "common.save", nil)).
-				Disabled(!m.mcpAddComplete()).Clicked() {
-				m.submitMCPAdd()
-			}
-			if ui.Button(c, msg(c, "common.cancel", nil)).Height(44).Padding(0, 12).Clicked() {
-				m.mcpAddOpen = false
-				m.mcpAddErr = ""
-			}
-			ui.Spacer(c)
+		settingsButtons(c, settingsActions{
+			cancelKey: "mcp-add-cancel", cancelLabel: msg(c, "common.cancel", nil),
+			onCancel:  m.closeMCPAdd,
+			actionKey: "mcp-add-save", actionLabel: msg(c, "common.save", nil),
+			actionDisabled: !m.mcpAddComplete(),
+			onAction:       m.submitMCPAdd,
 		})
 	})
+}
+
+// closeMCPAdd drops the add sheet and its error, whatever closed it.
+func (m *Mobile) closeMCPAdd() {
+	m.mcpAddOpen = false
+	m.mcpAddErr = ""
 }
 
 // mcpAddComplete reports whether the draft may leave the sheet.
@@ -408,7 +417,7 @@ func (m *Mobile) submitMCPAdd() {
 	if !ok {
 		return
 	}
-	workspace, has := m.mcpWorkspace(server)
+	workspace, has := m.settingsWorkspace(server)
 	if !has {
 		return
 	}
@@ -449,31 +458,15 @@ func (m *Mobile) mcpRemoveSheet(c *ui.Context) {
 		return
 	}
 	name := m.mcpRemoveName
-	t := c.Theme()
-	ui.Overlay(c, func() {
-		back := ui.Box(c.Key("mcp-remove-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
-		card := ui.Column(c.Key("mcp-remove-card")).MaxWidth(420).Padding(12, 16).Gap(8).
-			Background(t.Background).Radius(10).Role(ui.RoleAlertDialog).
-			Label(msg(c, "settings.mcp.deleteConfirmTitle", map[string]any{"name": name})).
-			Transition(clientui.DialogTransition())
-		card.Children(func() {
-			ui.Text(c, msg(c, "settings.mcp.deleteConfirmTitle", map[string]any{"name": name})).Bold()
-			ui.Text(c, msg(c, "settings.mcp.deleteConfirmBody", nil)).
-				TextColor(t.TextMuted).FontSize(12)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, msg(c, "common.cancel", nil)).Height(44).Padding(0, 12).Clicked() {
-					m.mcpRemoveOpen = false
-				}
-				if ui.Button(c, msg(c, "settings.mcp.deleteConfirmAction", nil)).
-					TextColor(t.Danger).Clicked() {
-					m.mcpRemoveOpen = false
-					m.submitMCPRemove(name)
-				}
-			})
-		})
-		card.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
-	})
+	m.settingsConfirmOverlay(c, "mcp-remove",
+		msg(c, "settings.mcp.deleteConfirmTitle", map[string]any{"name": name}),
+		msg(c, "settings.mcp.deleteConfirmBody", nil),
+		msg(c, "settings.mcp.deleteConfirmAction", nil), true,
+		func() {
+			m.mcpRemoveOpen = false
+			m.submitMCPRemove(name)
+		},
+		func() { m.mcpRemoveOpen = false })
 }
 
 // submitMCPRemove removes one global declaration. It runs off the UI thread.
@@ -482,7 +475,7 @@ func (m *Mobile) submitMCPRemove(name string) {
 	if !ok {
 		return
 	}
-	workspace, has := m.mcpWorkspace(server)
+	workspace, has := m.settingsWorkspace(server)
 	if !has {
 		return
 	}
@@ -641,11 +634,13 @@ func (m *Mobile) mcpResourcesDialogView(c *ui.Context) {
 			Role(ui.RoleAlertDialog).Label(msg(c, "settings.mcp.resources.named", map[string]any{"name": name})).
 			Transition(clientui.DialogTransition())
 		card.Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, msg(c, "settings.mcp.resources.named", map[string]any{"name": name})).Bold().Grow(1).SingleLine()
-				if ui.Button(c, "").Label(msg(c, "settings.mcp.resources.close", nil)).Children(func() {
-					ui.Icon(c, icons.Close)
-				}).Clicked() {
+			ui.Row(c).AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
+				ui.Text(c, msg(c, "settings.mcp.resources.named", map[string]any{"name": name})).
+					FontSize(20 * clientui.TextScale(c)).FontWeight(600).
+					Grow(1).Basis(0).MinWidth(0).SingleLine()
+				closeLabel := msg(c, "settings.mcp.resources.close", nil)
+				if clientui.QuietIcon(c, "mcp-resources-close", closeLabel, closeLabel, icons.Close,
+					clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 					m.mu.Lock()
 					m.mcpResourcesName = ""
 					m.mu.Unlock()
@@ -655,31 +650,36 @@ func (m *Mobile) mcpResourcesDialogView(c *ui.Context) {
 				m.refreshMCPResources()
 			}
 			ui.Scroll(c).MaxHeight(260).Children(func() {
-				ui.Column(c).FillWidth().Gap(8).Children(func() {
+				ui.Column(c).FillWidth().Gap(clientui.Space8).Children(func() {
 					switch {
 					case listErr != "":
-						ui.Text(c, listErr).FontSize(12).TextColor(t.Danger)
+						ui.Text(c, listErr).FontSize(13 * clientui.TextScale(c)).TextColor(t.Danger)
 					case len(list) == 0:
-						ui.Text(c, msg(c, "settings.mcp.resources.none", nil)).FontSize(12).TextColor(t.TextMuted)
+						ui.Text(c, msg(c, "settings.mcp.resources.none", nil)).
+							FontSize(13 * clientui.TextScale(c)).TextColor(t.TextMuted)
 					default:
 						for _, resource := range list {
 							resource := resource
-							ui.Row(c.Key("mcp-resource-" + resource.uri)).FillWidth().Gap(8).
+							ui.Row(c.Key("mcp-resource-" + resource.uri)).FillWidth().Gap(clientui.Space8).
 								AlignItems(ui.Center).Children(func() {
-								lead := ui.Column(c).Grow(1).Gap(2)
+								lead := ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(clientui.Space2)
 								lead.Children(func() {
 									title := resource.name
 									if title == "" {
 										title = resource.uri
 									}
-									ui.Text(c, title).FontSize(14).SingleLine()
-									ui.Text(c, resource.uri).FontSize(12).TextColor(t.TextMuted).SingleLine()
+									ui.Text(c, title).FontSize(14 * clientui.TextScale(c)).SingleLine()
+									ui.Text(c, resource.uri).FontSize(13 * clientui.TextScale(c)).
+										TextColor(t.TextMuted).SingleLine()
 								})
 								readLabel := msg(c, "settings.mcp.resources.read", nil)
 								if reading == resource.uri {
 									readLabel = msg(c, "settings.mcp.resources.reading", nil)
 								}
-								if ui.Button(c, readLabel).Disabled(reading != "").Clicked() {
+								if clientui.TouchButton(c, clientui.TouchButtonOptions{
+									Key: "mcp-read-" + resource.uri, Label: readLabel,
+									Disabled: reading != "",
+								}).Clicked() {
 									m.readMCPResource(server, workspace, name, resource.uri)
 								}
 							})

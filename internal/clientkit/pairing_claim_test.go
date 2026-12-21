@@ -140,3 +140,47 @@ func TestClaimPairOmitsTheNameWithoutAHostname(t *testing.T) {
 		t.Errorf("the claim sent metadata for an empty DeviceInfo")
 	}
 }
+
+// TestClaimPairNamesTheAndroidDeviceWithoutItsLocalhost proves a hostname
+// of the bare "localhost" Android reports names the device after its
+// platform instead, while the metadata keeps the honest hostname.
+func TestClaimPairNamesTheAndroidDeviceWithoutItsLocalhost(t *testing.T) {
+	fixture, ts := newClaimServer(t)
+	payload := protocol.PairingPayload{
+		Version:       protocol.PairLinkVersion,
+		Endpoint:      ts.URL,
+		Code:          claimTestCode,
+		Fingerprint:   fixture.identity.Fingerprint(),
+		ProtocolMajor: 1,
+	}
+	info := clientkit.DeviceInfo{
+		Os: "android", OsVersion: "16", Arch: "arm64",
+		Hostname: "localhost", AppVersion: "0.0.0-dev", ClientKind: clientkit.KindMobile,
+	}
+	if _, err := clientkit.ClaimPair(payload, info); err != nil {
+		t.Fatalf("ClaimPair: %v", err)
+	}
+	if name := fixture.claimed.Name.Or(""); name != "Android" {
+		t.Errorf("claim name = %q, want the platform's name for a localhost host", name)
+	}
+	device, ok := fixture.claimed.Device.Get()
+	if !ok {
+		t.Fatalf("the claim carried no device metadata")
+	}
+	if device.Hostname.Or("") != "localhost" {
+		t.Errorf("the metadata hostname = %q, want the honest localhost", device.Hostname.Or(""))
+	}
+}
+
+// TestPairedServerNamePrefersThePayload proves a saved server entry is
+// named after the server the link names, falling back to the claiming
+// device's name for links that predate the server name.
+func TestPairedServerNamePrefersThePayload(t *testing.T) {
+	claim := clientkit.PairClaim{DeviceName: "Phone"}
+	if got := clientkit.PairedServerName(protocol.PairingPayload{ServerName: "build-box"}, claim); got != "build-box" {
+		t.Errorf("PairedServerName = %q, want the server's own name", got)
+	}
+	if got := clientkit.PairedServerName(protocol.PairingPayload{}, claim); got != "Phone" {
+		t.Errorf("PairedServerName = %q, want the claiming device's name for an old link", got)
+	}
+}

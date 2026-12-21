@@ -41,7 +41,19 @@ func (m *Mobile) view(c *ui.Context) {
 	// The neutral brand owns primary actions, links, and focus rings; the
 	// desktop's accent color must not recolor them.
 	prefs.Accent = ui.Color{}
-	c.SetTheme(clientui.ThemeFor(c.Theme().Dark).WithPreferences(prefs))
+	// The appearance preference overrides the system's, the way the
+	// desktop's does: System follows it, Light and Dark pin the palette.
+	dark := c.Theme().Dark
+	m.mu.Lock()
+	appearance := m.prefs.Appearance
+	m.mu.Unlock()
+	switch appearance {
+	case appearanceLight:
+		dark = false
+	case appearanceDark:
+		dark = true
+	}
+	c.SetTheme(clientui.ThemeFor(dark).WithPreferences(prefs))
 	m.syncSessionView()
 	m.syncModels()
 	m.syncFiles()

@@ -975,9 +975,10 @@ type Handler interface {
 	ResumeInbox(ctx context.Context, params ResumeInboxParams) error
 	// RevokeDevice implements revokeDevice operation.
 	//
-	// Revokes one device: its token stops authenticating immediately and its stored hash is discarded.
-	// Revoking an already-revoked device succeeds without change. Errors: `404 device_not_found`, `503
-	// pairing_unavailable` when pairing is not available in this build.
+	// Revokes one device: its token stops authenticating immediately and its stored hash is discarded. The
+	// delete of an already-revoked device removes its row outright, so the device list loses it for good;
+	// the row keeps no reference the rest of the store reads. Errors: `404 device_not_found`,
+	// `503 pairing_unavailable` when pairing is not available in this build.
 	//
 	// DELETE /api/v1/devices/{id}
 	RevokeDevice(ctx context.Context, params RevokeDeviceParams) error

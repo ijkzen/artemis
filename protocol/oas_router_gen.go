@@ -3809,7 +3809,7 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 							switch method {
 							case "DELETE":
 								r.name = RevokeDeviceOperation
-								r.summary = "Revoke a device"
+								r.summary = "Revoke a device, or drop a revoked one from the list"
 								r.operationID = "revokeDevice"
 								r.operationGroup = ""
 								r.pathPattern = "/api/v1/devices/{id}"

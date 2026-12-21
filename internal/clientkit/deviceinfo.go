@@ -3,6 +3,7 @@ package clientkit
 import (
 	"os"
 	"runtime"
+	"strings"
 
 	"github.com/ijkzen/artemis/internal/version"
 	"github.com/ijkzen/artemis/protocol"
@@ -41,6 +42,32 @@ func LocalDeviceInfo(clientKind string) DeviceInfo {
 		AppVersion: version.Version,
 		ClientKind: clientKind,
 	}
+}
+
+// deviceNameOf is the name a claim carries by default: the device's own
+// hostname, or the platform's name when the hostname is empty or the bare
+// "localhost" Android reports — a name no two devices could tell apart.
+// The hostname itself keeps riding the metadata, so the device list's
+// platform line stays honest.
+func deviceNameOf(info DeviceInfo) string {
+	switch strings.ToLower(strings.TrimSpace(info.Hostname)) {
+	case "", "localhost":
+	default:
+		return strings.TrimSpace(info.Hostname)
+	}
+	switch info.Os {
+	case "android":
+		return "Android"
+	case "ios":
+		return "iPhone"
+	case "darwin":
+		return "Mac"
+	case "windows":
+		return "Windows"
+	case "linux":
+		return "Linux"
+	}
+	return ""
 }
 
 // wire renders the facts for the claim and update requests.

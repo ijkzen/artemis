@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/ijkzen/artemis/internal/version"
@@ -215,11 +216,12 @@ type PairClaim struct {
 
 // ClaimPair posts the payload's code to the endpoint's claim route over the
 // pinned TLS client, with the device's own facts: the hostname is the
-// default device name and the facts ride along as the device metadata the
-// server keeps for its device list. A relay payload claims through its
-// relay — the code is the ticket — and the claim's long-lived relay ticket
-// comes back beside the token. The token it returns is carried once, to
-// the secret store; it is never logged.
+// default device name — the platform's name when the host reports none, the
+// way every Android host reports "localhost" — and the facts ride along as
+// the device metadata the server keeps for its device list. A relay payload
+// claims through its relay — the code is the ticket — and the claim's
+// long-lived relay ticket comes back beside the token. The token it returns
+// is carried once, to the secret store; it is never logged.
 func ClaimPair(payload PairingPayload, info DeviceInfo) (PairClaim, error) {
 	pin, err := protocol.ParseFingerprint(payload.Fingerprint)
 	if err != nil {
@@ -232,8 +234,8 @@ func ClaimPair(payload PairingPayload, info DeviceInfo) (PairClaim, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	req := &protocol.ClaimPairingRequest{Code: payload.Code}
-	if info.Hostname != "" {
-		req.Name = protocol.NewOptString(info.Hostname)
+	if name := deviceNameOf(info); name != "" {
+		req.Name = protocol.NewOptString(name)
 	}
 	if info != (DeviceInfo{}) {
 		req.Device = protocol.NewOptDeviceMetadata(info.wire())
@@ -275,6 +277,16 @@ func ClaimPair(payload PairingPayload, info DeviceInfo) (PairClaim, error) {
 		LinkRelayID:  claim.Link.RelayId.Or(""),
 		RelayTicket:  claim.RelayTicket.Or(""),
 	}, nil
+}
+
+// PairedServerName is the name a client's saved server entry carries: the
+// server's own name from the pair link, or the claiming device's name for a
+// version 1 or 2 link that predates the server name.
+func PairedServerName(payload PairingPayload, claim PairClaim) string {
+	if name := strings.TrimSpace(payload.ServerName); name != "" {
+		return name
+	}
+	return claim.DeviceName
 }
 
 // ConfigPatchValues are the global allowlist values a client may patch, in

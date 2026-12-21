@@ -15,6 +15,8 @@ import (
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
+	"os"
+	"strings"
 )
 
 // errPairingUnavailable is the uniform answer of every pairing and device
@@ -187,20 +189,34 @@ func (h *Handler) ListDevices(ctx context.Context) (*protocol.DeviceList, error)
 	return list, nil
 }
 
-// RevokeDevice implements DELETE /api/v1/devices/{id}.
+// RevokeDevice implements DELETE /api/v1/devices/{id}. The first delete of
+// an active device revokes it; the delete of an already-revoked device
+// removes its row outright, so the list it cluttered loses it for good.
 func (h *Handler) RevokeDevice(ctx context.Context, params protocol.RevokeDeviceParams) error {
 	if h.pairing == nil {
 		return errPairingUnavailable()
 	}
-	found, err := h.pairing.Revoke(ctx, string(params.ID))
-	if err != nil {
-		return err
-	}
-	if !found {
+	device, err := h.pairing.Device(ctx, string(params.ID))
+	switch {
+	case err == nil && device.RevokedMs != 0:
+		deleted, err := h.pairing.Delete(ctx, string(params.ID))
+		if err != nil {
+			return err
+		}
+		if !deleted {
+			return errDeviceNotFound()
+		}
+		h.security("device.deleted", "device", string(params.ID), "actor", h.actorFor(ctx))
+		return nil
+	case err == nil:
+		if _, err := h.pairing.Revoke(ctx, string(params.ID)); err != nil {
+			return err
+		}
+		h.security("device.revoked", "device", string(params.ID), "actor", h.actorFor(ctx))
+		return nil
+	default:
 		return errDeviceNotFound()
 	}
-	h.security("device.revoked", "device", string(params.ID), "actor", h.actorFor(ctx))
-	return nil
 }
 
 // UpdateDevice implements PATCH /api/v1/devices/{id}: rename a device, or
@@ -344,12 +360,14 @@ func (h *Handler) serverLink(flavor string) protocol.ServerLink {
 
 // pairLink renders the artemis://pair QR and deep-link payload from the
 // minted code. An empty endpoint yields no payload: a server without a
-// listener has no network pairing. A relay-configured server pairs through
-// its relay by default, and the version 2 payload carries the relay's
-// public URL and the relay ID naming this server, so the joining device
-// dials the relay with the code as its ticket instead of sharing the pair
-// out of band. A mint that explicitly asked for the direct flavor carries
-// the direct payload even on a relay-configured server.
+// listener has no network pairing. The payload names this server — its
+// hostname — so the joining client's saved entry reads the server it
+// reaches. A relay-configured server pairs through its relay by default,
+// and the payload carries the relay's public URL and the relay ID naming
+// this server, so the joining device dials the relay with the code as its
+// ticket instead of sharing the pair out of band. A mint that explicitly
+// asked for the direct flavor carries the direct payload even on a
+// relay-configured server.
 func (h *Handler) pairLink(code, flavor string) (string, error) {
 	if h.endpoint == "" {
 		return "", nil
@@ -368,6 +386,7 @@ func (h *Handler) pairLink(code, flavor string) (string, error) {
 			ProtocolMajor: major,
 			RelayURL:      relayLink.Endpoint.String(),
 			RelayID:       relayLink.RelayId.Or(""),
+			ServerName:    serverName(),
 		})
 	}
 	return protocol.FormatPairLink(protocol.PairingPayload{
@@ -376,7 +395,18 @@ func (h *Handler) pairLink(code, flavor string) (string, error) {
 		Code:          code,
 		Fingerprint:   h.relayStateMeta().Fingerprint,
 		ProtocolMajor: major,
+		ServerName:    serverName(),
 	})
+}
+
+// serverName is the display name the pairing payload carries: the server
+// host's own hostname, or the app's name when the host reports none.
+func serverName() string {
+	name, err := os.Hostname()
+	if err != nil || strings.TrimSpace(name) == "" {
+		return "artemis"
+	}
+	return strings.TrimSpace(name)
 }
 
 func parseURL(raw string) url.URL {

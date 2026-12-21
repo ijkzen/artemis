@@ -207,6 +207,9 @@ func (m *Mobile) saveNavigation() {
 	default:
 		state.Tab = "sessions"
 	}
+	// The Settings stack's top page rides along, so the app reopens on the
+	// pushed category when it came back there.
+	state.SettingsPage = m.saveSettingsPageLocked()
 	state.Server = m.activeServerID
 	state.Workspace = ""
 	state.Session = ""
@@ -240,6 +243,11 @@ func (m *Mobile) restoreNavigation() {
 		m.tab = 2
 	case "automations":
 		m.tab = 1
+	}
+	// The saved settings category reopens under the lock the navigation
+	// already holds; the helper locks, so the known check is inlined.
+	if knownSettingsCategory(state.SettingsPage) {
+		m.settingsStack = []string{state.SettingsPage}
 	}
 	if state.Server != "" {
 		if _, err := m.core.Server(state.Server); err == nil {

@@ -63,6 +63,12 @@ func TestMobileSettingsServersRenameAndRevoke(t *testing.T) {
 		t.Fatalf("switch to settings: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
+		return tt.HasText("Servers")
+	}, "the settings list")
+	if err := tt.Click("Servers"); err != nil {
+		t.Fatalf("open the servers category: %v", err)
+	}
+	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return tt.HasText("Saved servers") && tt.HasText("Phone")
 	}, "the servers page's tiles")
 
@@ -71,18 +77,34 @@ func TestMobileSettingsServersRenameAndRevoke(t *testing.T) {
 		t.Errorf("the device tile lost the reported platform: %q", tt.Texts())
 	}
 
-	// The device tile's menu renames the device through its route.
-	if err := tt.Click("Manage Phone"); err != nil {
-		t.Fatalf("the device tile's menu is not clickable: %v", err)
-	}
-	tt.Frame()
+	// A held finger on the device's tile opens its action sheet, and the
+	// sheet renames the device through its route.
+	longPressElement(t, tt, "Phone")
 	if err := tt.Click("Rename"); err != nil {
-		t.Fatalf("the rename action is not clickable: %v", err)
+		t.Fatalf("the sheet's rename action is not clickable: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return tt.HasText("Rename device")
 	}, "the rename sheet")
 	overlaySettle(tt)
+	// The sheet opens pre-filled with the device's name; an emptied draft
+	// holds the save disabled, so the rename route waits for real text.
+	h.m.mu.Lock()
+	h.m.renameValue = ""
+	h.m.mu.Unlock()
+	tt.Frame()
+	save, ok := tt.AccessByRole(ui.RoleButton, "Save")
+	if !ok || !save.Disabled {
+		t.Fatalf("the blank draft's save is not disabled: %+v (found %v)", save, ok)
+	}
+	// The device route also carries this client's own facts report, so the
+	// no-write assertion counts hits from here, not from the start.
+	baseline := h.fake.postHits("/" + device)
+	tt.ClickAt(save.Bounds.X+save.Bounds.W/2, save.Bounds.Y+save.Bounds.H/2)
+	tt.Frame()
+	if h.fake.postHits("/"+device) != baseline {
+		t.Fatalf("the blank draft's save fired the rename: %d → %d hits", baseline, h.fake.postHits("/"+device))
+	}
 	// The touch sheet's field takes no headless keyboard, so the test
 	// writes the binding the field edits and drives the save through the
 	// sheet's button; a focused field would hold the pointer.
@@ -118,14 +140,11 @@ func TestMobileSettingsServersRenameAndRevoke(t *testing.T) {
 		return closed && !tt.HasText("Rename device")
 	}, "the rename sheet to close")
 
-	// The server tile's menu removes the entry: the revoke goes first,
-	// while the token still works.
-	if err := tt.Click("Manage Build box"); err != nil {
-		t.Fatalf("the server tile's menu is not clickable: %v", err)
-	}
-	tt.Frame()
+	// The server tile's action sheet removes the entry: the revoke goes
+	// first, while the token still works.
+	longPressElement(t, tt, "Build box")
 	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("the delete action is not clickable: %v", err)
+		t.Fatalf("the sheet's delete action is not clickable: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return tt.HasText("Removes the local entry")
@@ -158,4 +177,69 @@ func readRegistryMaybeMobile(t *testing.T, path string) []clientcore.ServerEntry
 		t.Fatalf("OpenRegistry: %v", err)
 	}
 	return registry.Servers()
+}
+
+// TestMobileSettingsRevokedDeviceDeletes proves a revoked device's tile
+// carries the delete that removes its row for good: the confirm names the
+// record, the DELETE reaches the device route a second time, and the
+// refetch drops the tile from the list.
+func TestMobileSettingsRevokedDeviceDeletes(t *testing.T) {
+	h := newMobileHarness(t)
+	const active = "dev_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
+	const revoked = "dev_0192f3a0-7b1c-7d2e-8f3a-000000000009"
+	h.fake.setRoute("GET", "/api/v1/devices", 200, `{"items":[
+		{"id":"`+active+`","name":"Phone","createdAt":5,
+		 "metadata":{"os":"darwin","osVersion":"15.2","hostname":"phone.local","appVersion":"1.0","clientKind":"desktop"}},
+		{"id":"`+revoked+`","name":"Old phone","createdAt":1,"revokedAt":9,
+		 "metadata":{"os":"android","osVersion":"16","hostname":"localhost","appVersion":"1.0","clientKind":"mobile"}}]}`)
+	h.fake.setRoute("DELETE", "/api/v1/devices/"+revoked, 204, "")
+	attachTestServer(t, h)
+
+	tt := h.tt
+	// A wider window fits both tiles, so the flow's clicks land; the tile
+	// row's own horizontal scroll is the phone's narrow-window behavior.
+	tt.SetSize(460, 844)
+	tt.Frame()
+	h.openWorkspacesPage()
+	if err := tt.Click("Settings"); err != nil {
+		t.Fatalf("switch to settings: %v", err)
+	}
+	awaitMobile(t, tt, func(tt *ui.Tester) bool { return tt.HasText("Servers") }, "the settings list")
+	if err := tt.Click("Servers"); err != nil {
+		t.Fatalf("open the servers category: %v", err)
+	}
+	awaitMobile(t, tt, func(tt *ui.Tester) bool {
+		return tt.HasText("Phone") && tt.HasText("Old phone")
+	}, "the devices' tiles")
+
+	// A held finger on the revoked tile opens its action sheet, whose
+	// delete names the record, not a revocation.
+	longPressElement(t, tt, "Old phone")
+	if err := tt.Click("Delete the revoked device"); err != nil {
+		t.Fatalf("the sheet's delete action is not clickable: %v", err)
+	}
+	awaitMobile(t, tt, func(tt *ui.Tester) bool {
+		return tt.HasText("Deletes Old phone's record from the list for good")
+	}, "the delete confirmation")
+	overlaySettle(tt)
+	// The delete's refetch answers with the list the deleted row left: the
+	// route flips before the confirm, whose chain — delete, refetch — runs
+	// entirely inside the process before the test's next line.
+	h.fake.setRoute("GET", "/api/v1/devices", 200, `{"items":[
+		{"id":"`+active+`","name":"Phone","createdAt":5,
+		 "metadata":{"os":"darwin","osVersion":"15.2","hostname":"phone.local","appVersion":"1.0","clientKind":"desktop"}}]}`)
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatalf("the delete's confirm is not clickable: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for h.fake.deleteHits("/api/v1/devices/"+revoked) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the delete never reached the server")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The refetch drops the tile: only the active device remains.
+	awaitMobile(t, tt, func(tt *ui.Tester) bool {
+		return tt.HasText("Phone") && !tt.HasText("Old phone")
+	}, "the devices' list without the deleted row")
 }

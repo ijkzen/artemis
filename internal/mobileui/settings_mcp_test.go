@@ -54,8 +54,8 @@ func attachTestServer(t *testing.T, h *mobileHarness) {
 	h.m.setServerName(finger, entry.Name)
 }
 
-// openMCPCard switches to the Settings tab and waits for the MCP card's
-// header.
+// openMCPCard switches to the Settings tab, pushes the MCP category, and
+// waits for the page's content.
 func openMCPCard(t *testing.T, h *mobileHarness) *ui.Tester {
 	t.Helper()
 	tt := h.tt
@@ -67,8 +67,14 @@ func openMCPCard(t *testing.T, h *mobileHarness) *ui.Tester {
 		t.Fatalf("switch to settings: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		return tt.HasText("MCP servers") && tt.HasText("The MCP servers this workspace's agent can call.")
-	}, "the MCP card")
+		return tt.HasText("MCP servers")
+	}, "the settings list")
+	if err := tt.Click("MCP servers"); err != nil {
+		t.Fatalf("open the MCP category: %v", err)
+	}
+	awaitMobile(t, tt, func(tt *ui.Tester) bool {
+		return tt.HasText("The MCP servers this workspace's agent can call.")
+	}, "the MCP page")
 	return tt
 }
 
@@ -93,12 +99,9 @@ func TestMobileMCPApprovesAPendingServer(t *testing.T) {
 	if !tt.HasText("stdio · npx -y fs") {
 		t.Errorf("the ready tile lost its description: %q", tt.Texts())
 	}
-	if err := tt.Click("Edit context7"); err != nil {
-		t.Fatalf("the tile's menu is not clickable: %v", err)
-	}
-	tt.Frame()
+	longPressElement(t, tt, "context7")
 	if err := tt.Click("Enable"); err != nil {
-		t.Fatalf("Enable is not clickable: %v", err)
+		t.Fatalf("the sheet's Enable is not clickable: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return strings.Contains(h.fake.lastPost("/connect"), `"targetHash":"hash-1"`)
@@ -146,12 +149,9 @@ func TestMobileMCPResourcesDialog(t *testing.T) {
 	h.fake.setRoute("GET", "/api/v1/devices", http.StatusOK, `{"items":[]}`)
 	tt := openMCPCard(t, h)
 
-	if err := tt.Click("Edit filesystem"); err != nil {
-		t.Fatalf("the tile's menu is not clickable: %v", err)
-	}
-	tt.Frame()
+	longPressElement(t, tt, "filesystem")
 	if err := tt.Click("Resources"); err != nil {
-		t.Fatalf("the menu's Resources item is not clickable: %v", err)
+		t.Fatalf("the sheet's Resources item is not clickable: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return tt.HasText("file:///docs")
@@ -176,12 +176,9 @@ func TestMobileMCPDeletesWithConfirmation(t *testing.T) {
 	h.fake.setRoute("GET", "/api/v1/devices", http.StatusOK, `{"items":[]}`)
 	tt := openMCPCard(t, h)
 
-	if err := tt.Click("Edit filesystem"); err != nil {
-		t.Fatalf("the tile's menu is not clickable: %v", err)
-	}
-	tt.Frame()
+	longPressElement(t, tt, "filesystem")
 	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("Delete is not clickable: %v", err)
+		t.Fatalf("the sheet's Delete is not clickable: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return tt.HasText(`Delete MCP server "filesystem"?`)

@@ -57,25 +57,26 @@ func TestSnapshotMobileMCPReview(t *testing.T) {
 	tt.SetDark(false)
 	tt.Frame()
 
-	// The removal confirmation: the failed tile sorts first, so its menu
-	// stays inside the window.
-	if err := tt.Click("Cancel"); err != nil {
-		t.Fatalf("close the add sheet: %v", err)
-	}
+	// The removal confirmation: the failed tile sorts first, so a held
+	// finger reaches its action sheet (LIST-04), and the sheet's delete
+	// opens the confirmation.
+	clickMobileSheetButton(t, tt, "Cancel")
 	// The closed sheet exits on a spring that keeps its panel over the
-	// card for about two seconds.
+	// card for about two seconds; wait for it to leave the tree.
+	awaitMobile(t, tt, func(tt *ui.Tester) bool { return !tt.HasText("Save") },
+		"the add sheet to close")
 	tt.Advance(2 * time.Second)
 	tt.Frame()
-	if err := tt.Click("Edit broken"); err != nil {
-		t.Fatalf("the tile's menu is not clickable: %v", err)
-	}
-	tt.Frame()
+	longPressElement(t, tt, "broken")
 	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("Delete is not clickable: %v", err)
+		t.Fatalf("the sheet's delete is not clickable: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return tt.HasText(`Delete MCP server "broken"?`)
 	}, "the removal sheet")
+	// The action sheet exits on a spring that keeps its panel over the
+	// card for about two seconds.
+	tt.Advance(2 * time.Second)
 	overlaySettle(tt)
 	tt.Frame()
 	writeMobileSnapshot(t, dir, "mobile-mcp-remove-light.png", tt)

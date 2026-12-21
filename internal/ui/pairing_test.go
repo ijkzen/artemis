@@ -58,6 +58,7 @@ func (p *pairTestServer) pairLink(endpoint string) string {
 		Code:          code,
 		Fingerprint:   p.identity.Fingerprint(),
 		ProtocolMajor: 1,
+		ServerName:    "pair-test",
 	})
 	if err != nil {
 		panic(err)

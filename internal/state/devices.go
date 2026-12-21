@@ -169,6 +169,31 @@ func (s *Store) DeviceByID(ctx context.Context, id string) (*Device, error) {
 		deviceSelect+` WHERE id = ?`, id))
 }
 
+// DeleteDevice removes one device's row outright, so it never lists again.
+// Only a revoked device deletes: an active device's row carries the token
+// hash its authentication answers against, and the revoke is what clears
+// it. It reports whether a revoked row existed.
+func (s *Store) DeleteDevice(ctx context.Context, id string) (bool, error) {
+	deleted := false
+	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		result, err := w.tx.ExecContext(ctx,
+			`DELETE FROM devices WHERE id = ? AND revoked_ms IS NOT NULL`, id)
+		if err != nil {
+			return fmt.Errorf("state: delete device: %w", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("state: count the deleted device: %w", err)
+		}
+		deleted = affected > 0
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return deleted, nil
+}
+
 // InsertPairingCode records one minted code by its hash and sweeps consumed
 // and expired rows older than an hour, so the table stays bounded without a
 // sweeper.

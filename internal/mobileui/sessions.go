@@ -37,7 +37,7 @@ const (
 	sessionSkeletonRows                 = 3
 	sessionSkeletonDelay                = 300 * time.Millisecond
 	sessionDeleteDialogMaxWidth float32 = 420
-	sessionRenameSheetMaxWidth  float32 = 480
+	settingsSheetMaxWidth       float32 = 480
 	// sessionRowMenuPrefix namespaces row menus in menuFor so they never
 	// collide with the "workspace:" menus.
 	sessionRowMenuPrefix = "session-row:"
@@ -747,7 +747,7 @@ func (m *Mobile) renameSessionSheet(c *ui.Context) {
 	clientui.MobileSheet(c, &m.sessionRenameOpen, clientui.MobileSheetOptions{
 		FitContent: true,
 		MaxDetent:  0.9,
-		MaxWidth:   sessionRenameSheetMaxWidth,
+		MaxWidth:   settingsSheetMaxWidth,
 		Label:      title,
 	}, func() {
 		ui.Column(c.Key("session-rename-sheet")).FillWidth().

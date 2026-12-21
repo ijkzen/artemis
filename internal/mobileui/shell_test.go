@@ -340,7 +340,7 @@ func TestTabSwitchAndBadge(t *testing.T) {
 		t.Fatalf("switch to settings: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Settings") || !tt.HasText("Version") {
+	if !tt.HasText("Settings") || !tt.HasText("About & Updates") {
 		t.Fatalf("the settings page did not open: %q", tt.Texts())
 	}
 	if err := tt.Click("Sessions"); err != nil {

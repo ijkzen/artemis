@@ -302,6 +302,21 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 									d.mu.Unlock()
 								}
 							}
+						} else {
+							// A revoked device's token already stopped
+							// working; its delete drops the row from the
+							// list for good.
+							menu = func(m *ui.Menu) {
+								if m.Item(msg(c, "settings.devices.deleteTitle", nil)).Icon(icons.MenuTrash()).
+									ID("device-delete-" + string(device.id)).Danger().Chosen() {
+									d.mu.Lock()
+									d.removeDeviceOpen = true
+									d.removeDeviceRevoked = true
+									d.removeDeviceID = string(device.id)
+									d.removeDeviceName = name
+									d.mu.Unlock()
+								}
+							}
 						}
 						clientui.SettingsTile(c, "device-tile-"+string(device.id), name,
 							clientui.SettingsTileOptions{
@@ -703,8 +718,9 @@ func (d *Desktop) removeServerDialog(c *ui.Context) {
 	panel.Width(420).Label(msg(c, "settings.servers.removeTitle", nil))
 }
 
-// removeDeviceDialog confirms one device's revocation: its token stops
-// working at once.
+// removeDeviceDialog confirms one device's revocation — its token stops
+// working at once — or, for a device that is already revoked, the delete
+// that drops its row from the list.
 func (d *Desktop) removeDeviceDialog(c *ui.Context) {
 	if !d.removeDeviceOpen {
 		return
@@ -719,21 +735,27 @@ func (d *Desktop) removeDeviceDialog(c *ui.Context) {
 	}
 	deviceID := d.removeDeviceID
 	name := d.removeDeviceName
+	revoked := d.removeDeviceRevoked
 	d.mu.Unlock()
 	if !ok {
 		d.removeDeviceOpen = false
 		return
 	}
+	titleKey, bodyKey, actionKey := "settings.devices.removeTitle", "settings.devices.removeBody", "settings.devices.revoke"
+	if revoked {
+		titleKey, bodyKey, actionKey = "settings.devices.deleteTitle", "settings.devices.deleteBody", "common.delete"
+	}
+	title := msg(c, titleKey, nil)
 	panel, _ := clientui.Modal(c, "devices-remove", &d.removeDeviceOpen, func() {
 		settingsDialogFrame(c, 420, func() {
-			ui.Text(c, msg(c, "settings.devices.removeTitle", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
-			ui.Text(c, msg(c, "settings.devices.removeBody", map[string]any{"name": name})).
+			ui.Text(c, title).Bold().FontSize(clientui.SettingsTitleSize - 6)
+			ui.Text(c, msg(c, bodyKey, map[string]any{"name": name})).
 				FontSize(clientui.SettingsIntroSize).TextColor(c.Theme().TextMuted).LineHeight(24.0 / 14.0)
 			ui.Row(c).Gap(clientui.Space8).Justify(ui.End).Children(func() {
 				if ui.Button(c, msg(c, "common.cancel", nil)).AutoFocus().Clicked() {
 					d.removeDeviceOpen = false
 				}
-				if ui.Button(c, msg(c, "settings.devices.revoke", nil)).TextColor(c.Theme().Danger).
+				if ui.Button(c, msg(c, actionKey, nil)).TextColor(c.Theme().Danger).
 					Clicked() {
 					d.removeDeviceOpen = false
 					if server, err := d.core.Server(serverID); err == nil {
@@ -743,7 +765,7 @@ func (d *Desktop) removeDeviceDialog(c *ui.Context) {
 			})
 		})
 	})
-	panel.Width(420).Label(msg(c, "settings.devices.removeTitle", nil))
+	panel.Width(420).Label(title)
 }
 
 // mintPairing mints one pairing code of the requested flavor and its

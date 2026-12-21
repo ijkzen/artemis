@@ -64,6 +64,9 @@ var (
 	ErrCodeLimit = errors.New("pairing: too many outstanding codes")
 	// ErrDeviceLimit reports the server's device cap.
 	ErrDeviceLimit = errors.New("pairing: device limit reached")
+	// ErrDeviceActive refuses a delete of an active device: the revoke is
+	// what clears its token hash, and only a revoked row deletes.
+	ErrDeviceActive = errors.New("pairing: the device is not revoked")
 	// ErrNameTooLong reports a device name beyond the rune limit.
 	ErrNameTooLong = errors.New("pairing: device name is too long")
 	// ErrRelayUnavailable reports a relay pairing whose grant cannot be
@@ -501,6 +504,32 @@ func (s *Service) RenameDevice(ctx context.Context, id, name string) (bool, erro
 		s.log(ctx, "device.renamed", "device", id)
 	}
 	return found, nil
+}
+
+// Delete removes one already-revoked device's row outright, so its list row
+// never shows again. An active device does not delete: its row carries the
+// token hash authentication answers against, and the revoke is what clears
+// it — the caller revokes first, then deletes. It reports whether a revoked
+// row existed.
+func (s *Service) Delete(ctx context.Context, id string) (bool, error) {
+	device, err := s.store.DeviceByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, state.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if device.RevokedMs == 0 {
+		return false, ErrDeviceActive
+	}
+	deleted, err := s.store.DeleteDevice(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if deleted {
+		s.log(ctx, "device.deleted", "device", id)
+	}
+	return deleted, nil
 }
 
 // UpdateDeviceInfo replaces one device's reported metadata. A device reports

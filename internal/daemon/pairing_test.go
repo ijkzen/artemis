@@ -161,6 +161,11 @@ func TestPairingLocalFirstThenSecondDevice(t *testing.T) {
 	if payload.ProtocolMajor != 1 || payload.Version != protocol.PairLinkVersion {
 		t.Errorf("payload = %+v", payload)
 	}
+	// The payload names this server: its host's hostname, the name the
+	// claiming client's saved entry carries.
+	if payload.ServerName == "" {
+		t.Error("the minted payload carries no server name")
+	}
 
 	// The first device redeems its own code and receives a token.
 	status, claim := claimCode(t, ts, client, grant["code"].(string), "Desktop")
@@ -361,13 +366,18 @@ func TestPairingDeviceRevocation(t *testing.T) {
 		t.Errorf("revoked device = %v, want a revokedAt timestamp", revoked)
 	}
 
-	// Revoking again is a no-op; an unknown device is not found.
+	// A second delete removes the revoked row outright: the list loses it
+	// for good.
 	if status := deleteDevice(t, client, ts.URL, local, deviceID); status != http.StatusNoContent {
-		t.Errorf("second revoke status = %d, want 204", status)
+		t.Errorf("second delete status = %d, want 204", status)
+	}
+	status, devices = getDevices(t, client, ts.URL, local)
+	if status != http.StatusOK || len(devices) != 0 {
+		t.Fatalf("devices after the delete = %d, %v; want 200 and none", status, devices)
 	}
 	status = deleteDevice(t, client, ts.URL, local,
 		"dev_00000000-0000-7000-8000-000000000000")
 	if status != http.StatusNotFound {
-		t.Errorf("revoke unknown status = %d, want 404", status)
+		t.Errorf("delete unknown status = %d, want 404", status)
 	}
 }

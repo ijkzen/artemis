@@ -19,26 +19,29 @@ import (
 	"github.com/ijkzen/artemis/internal/version"
 )
 
-// DefaultMobilePaths returns the mobile app's own files: the registry and the
-// navigation save state, under the platform's per-user application data
-// directory. A mobile app attaches to paired servers only; it owns no server.
-func DefaultMobilePaths() (registry, saveState string, err error) {
+// DefaultMobilePaths returns the mobile app's own files: the registry, the
+// navigation save state, and the preference file, under the platform's
+// per-user application data directory. A mobile app attaches to paired
+// servers only; it owns no server.
+func DefaultMobilePaths() (registry, saveState, prefs string, err error) {
 	base, err := os.UserConfigDir()
 	if err != nil {
-		return "", "", fmt.Errorf("mobileui: locate the app data directory: %w", err)
+		return "", "", "", fmt.Errorf("mobileui: locate the app data directory: %w", err)
 	}
 	home := filepath.Join(base, "artemis", "mobile")
 	return filepath.Join(home, "registry.json"),
 		filepath.Join(home, "savestate.json"),
+		filepath.Join(home, prefsFile),
 		nil
 }
 
 // MobileConfig configures the mobile shell.
 type MobileConfig struct {
-	// RegistryPath and SaveStatePath name the app's two durable files.
-	// Defaults come from DefaultMobilePaths.
+	// RegistryPath, SaveStatePath, and PrefsPath name the app's three
+	// durable files. Defaults come from DefaultMobilePaths.
 	RegistryPath  string
 	SaveStatePath string
+	PrefsPath     string
 	// Secrets stores the servers' device tokens outside the registry. Nil
 	// uses the platform's credential store; tests inject a memory store.
 	Secrets clientcore.TokenStore
@@ -66,6 +69,11 @@ type Mobile struct {
 	composer    *mobileComposer
 	automations *clientui.AutomationsController
 
+	// prefsPath is the preference file's path; prefs is the loaded file,
+	// mu-guarded because a change writes the file off the UI thread.
+	prefsPath string
+	prefs     mobilePrefs
+
 	// openFileDialog opens the system's multi-file document picker; tests
 	// stub it. Defaults to mygo.Dialog.Open.
 	openFileDialog func(mygo.OpenDialogOptions) ([]string, error)
@@ -83,9 +91,12 @@ type Mobile struct {
 	// nav is the shell's navigation and view state. The view builds on the
 	// UI thread and the lifecycle calls come from hooks and goroutines, so
 	// mu guards it.
-	mu              sync.Mutex
-	tab             int // 0 sessions, 1 automations, 2 settings
-	stack           []route
+	mu    sync.Mutex
+	tab   int // 0 sessions, 1 automations, 2 settings
+	stack []route
+	// settingsStack is the Settings tab's pushed pages: empty shows the
+	// category list, and each entry is one pushed category, in order.
+	settingsStack   []string
 	filter          string
 	activeServerID  string
 	activeSessionID string
@@ -142,6 +153,7 @@ type Mobile struct {
 	workspaceNameDraft       string
 	workspaceBusy            bool
 	workspaceErr             string
+	workspaceImportBusy      bool
 	workspaceOverview        *clientcore.WorkspaceOverview
 	workspaceBrowseOpen      bool
 	workspaceShowHidden      bool
@@ -181,21 +193,23 @@ type Mobile struct {
 	// The paste sheet's join, mirroring the desktop's confirmation screen:
 	// the parsed payload, its probe, and the claim, under mu with the
 	// workers recording their outcomes.
-	pastePayload     clientkit.PairingPayload
-	pasteStage       string // "", "probing", "ready", "claiming", "done"
-	pasteProbe       clientkit.PairProbe
-	pasteClaimed     string
-	inviteOpen       bool
-	renameOpen       bool
-	renameErr        string
-	renameValue      string
-	renameServerID   string
-	renameDeviceID   string
-	removeServerOpen bool
-	removeServerID   string
-	removeDeviceOpen bool
-	removeDeviceID   string
-	removeDeviceName string
+	pastePayload        clientkit.PairingPayload
+	pasteStage          string // "", "probing", "ready", "claiming", "done"
+	pasteProbe          clientkit.PairProbe
+	pasteClaimed        string
+	inviteOpen          bool
+	renameOpen          bool
+	renameErr           string
+	renameBusy          bool
+	renameValue         string
+	renameServerID      string
+	renameDeviceID      string
+	removeServerOpen    bool
+	removeServerID      string
+	removeDeviceOpen    bool
+	removeDeviceRevoked bool
+	removeDeviceID      string
+	removeDeviceName    string
 
 	// The active server's paired devices and the minted pairing, per
 	// server, under mu; the invites refetch the devices on the outcome.
@@ -234,6 +248,135 @@ type Mobile struct {
 	mcpResourceRead    *mobileMCPResourceContent
 	mcpResourceReadErr string
 	mcpResourceReading string
+
+	// The Settings pages' select menus' open flags and the about/config
+	// pages' fetched config, under mu beside the fetched data; the select
+	// bindings are view-thread owned.
+	appearanceSelectOpen    bool
+	localeSelectOpen        bool
+	aboutChannelSelectOpen  bool
+	configDoc               *mobileConfigView
+	configTried             map[string]bool
+	configForm              mobileConfigForm
+	configReset             bool
+	configChannelSelectOpen bool
+	configErr               string
+	configNote              string
+	configChannelBusy       bool
+
+	// The Permissions page's state: the workspace's saved rules and the
+	// fetch outcome under mu, with the inline edit's target, draft, and
+	// in-flight mark beside them.
+	rules         []mobileRuleRow
+	rulesTried    map[string]bool
+	rulesErr      string
+	ruleEditID    clientcore.ID
+	ruleEditDraft string
+	ruleEditBusy  bool
+
+	// The Providers page's state, the desktop page's shape: the fetched
+	// list, the selected provider's document and models, and the save
+	// feedback under mu; the forms' fields are view-thread owned through
+	// their bindings.
+	providers                 []mobileProviderRow
+	providersTried            map[string]bool
+	providersFetchedRevision  map[string]string
+	providersErr              string
+	providersNote             string
+	providerSearch            string
+	providerOpenID            string
+	providerCreating          bool
+	providerReturn            string
+	providerDoc               *mobileProviderDocState
+	providerDocLoading        bool
+	providerDocLoadingID      string
+	providerDocErr            string
+	providerModels            []mobileProviderModel
+	providerModelsLoading     bool
+	providerModelsErr         string
+	providerModelsRevision    string
+	providerModelsExpanded    bool
+	providerSaving            bool
+	providerSent              mobileProviderForm
+	providerSaveQueued        bool
+	providerIdleToken         uint64
+	providerFeedback          *mobileProviderFeedback
+	providerFeedbackToken     uint64
+	providerCredentialVisible bool
+	providerCredReset         bool
+	providerCreate            mobileProviderCreateForm
+	providerCreateRevision    string
+	providerCreateErr         string
+	providerCreateBusy        bool
+	providerCreateField       string
+	providerProtocolOpen      bool
+	providerConfirmOpen       bool
+	providerConfirm           *mobileProviderConfirm
+	providerDraftDiscardOpen  bool
+	modelOpen                 bool
+	modelDialog               mobileModelDialogState
+	modelConfirmOpen          bool
+	modelConfirm              *mobileModelConfirm
+	settingsFocus             string
+
+	// The Skills page's state: the fetched catalog per workspace and the
+	// fetch outcome under mu; the scope, the search, the banners' open
+	// flags, and the forms' fields are view-thread owned.
+	skillScope       string
+	skillSelectOpen  bool
+	skillSearch      string
+	skillList        map[string][]mobileSkillView
+	skillTried       map[string]bool
+	skillErr         string
+	skillDiagnostics []mobileSkillDiagnostic
+	skillDiagOpen    bool
+	skillDetailOpen  bool
+	skillDetailID    string
+	skillDeleteOpen  bool
+	skillDeleteID    string
+	skillDeleteBusy  bool
+	skillForm        mobileSkillCreateForm
+	skillFormOpen    bool
+	skillFormTried   bool
+	skillFormBusy    bool
+	skillFormErr     string
+
+	// The Commands page's state, the Skills page's shape: the fetched
+	// definitions per workspace and the fetch outcome under mu; the scope,
+	// the search, and the form's fields are view-thread owned.
+	commandScope          string
+	commandSelectOpen     bool
+	commandFormSelectOpen bool
+	commandSearch         string
+	commandList           map[string][]mobileCommandView
+	commandTried          map[string]bool
+	commandErr            string
+	commandForm           mobileCommandEditForm
+	commandFormEdit       string
+	commandFormOpen       bool
+	commandFormBusy       bool
+	commandFormErr        string
+	commandDeleteOpen     bool
+	commandDeleteID       string
+	commandDeleteBusy     bool
+
+	// The Agents page's state, the definition pages' shape: the fetched
+	// profiles per workspace and the fetch outcome under mu; the search,
+	// the row menus' flags, and the form's fields are view-thread owned.
+	agentList       map[string][]mobileAgentView
+	agentTried      map[string]bool
+	agentErr        string
+	agentQuery      string
+	agentRowMenus   map[string]*boolRef
+	agentForm       mobileAgentEditForm
+	agentFormEdit   string
+	agentFormOpen   bool
+	agentFormBusy   bool
+	agentFormErr    string
+	agentSelectOpen bool
+	agentDeleteOpen bool
+	agentDeleteID   string
+	agentDeleteBusy bool
 
 	// The ask dock's state, view-thread only: the shown ask's ID (the oldest
 	// pending approval or question), the handled-elsewhere notice, the
@@ -349,7 +492,7 @@ type Mobile struct {
 func NewMobile(cfg MobileConfig) (*Mobile, error) {
 	clientui.UseZCodeTextRendering()
 	if cfg.RegistryPath == "" || cfg.SaveStatePath == "" {
-		registry, saveState, err := DefaultMobilePaths()
+		registry, saveState, prefs, err := DefaultMobilePaths()
 		if err != nil {
 			return nil, err
 		}
@@ -359,6 +502,15 @@ func NewMobile(cfg MobileConfig) (*Mobile, error) {
 		if cfg.SaveStatePath == "" {
 			cfg.SaveStatePath = saveState
 		}
+		if cfg.PrefsPath == "" {
+			cfg.PrefsPath = prefs
+		}
+	}
+	if cfg.PrefsPath == "" {
+		// An injected save state puts the preference file beside it, the
+		// way the desktop's sits beside its registry: tests never write to
+		// the platform's own data directory.
+		cfg.PrefsPath = filepath.Join(filepath.Dir(cfg.SaveStatePath), prefsFile)
 	}
 	registry, err := clientcore.OpenRegistry(cfg.RegistryPath)
 	if err != nil {
@@ -375,6 +527,8 @@ func NewMobile(cfg MobileConfig) (*Mobile, error) {
 		composer:       newMobileComposer(),
 		openFileDialog: mygo.Dialog.Open,
 	}
+	m.prefsPath = cfg.PrefsPath
+	m.prefs = loadPrefs(cfg.PrefsPath)
 	m.core = clientcore.NewCore(clientcore.CoreConfig{Limits: clientcore.MobileLimits()})
 	m.automations = clientui.NewAutomationsController(func() {
 		if m.win != nil {

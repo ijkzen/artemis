@@ -27,62 +27,18 @@ import (
 // settingsGroups is the Settings page's nav, three titled groups the way the
 // reference's settingsPageConfig stacks basics, agentCapabilities and
 // dataAndStats. The flat settingsCategories order and every page index
-// derive from it.
-var settingsGroups = []struct {
-	id, titleKey string
-	categories   []string
-}{
-	{"basics", "settings.group.basics", []string{"general", "servers", "about"}},
-	{"agentCapabilities", "settings.group.agentCapabilities", []string{"providers", "agents", "commands", "skills", "permissions", "mcp"}},
-	{"dataAndStats", "settings.group.dataAndStats", []string{"workspaces", "config"}},
-}
+// derive from it. The table lives in clientui, the mobile category list's
+// source too.
+var settingsGroups = clientui.SettingsGroups
 
 // settingsCategories is the Settings page's category list, in the groups'
 // documented order. The nav says each one in the language the app shows.
-var settingsCategories = flattenCategories()
+var settingsCategories = clientui.SettingsCategories()
 
-func flattenCategories() []string {
-	var flat []string
-	for _, group := range settingsGroups {
-		flat = append(flat, group.categories...)
-	}
-	return flat
-}
+// settingsIcon and settingsCategoryKey are the shared table's local names.
+func settingsIcon(category string) *ui.SVG { return clientui.SettingsCategoryIcon(category) }
 
-// settingsIcon maps a category to its nav glyph, the reference's lucide set
-// (settingsPageConfig.ts:65-230).
-func settingsIcon(category string) *ui.SVG {
-	switch category {
-	case "general":
-		return icons.Settings2
-	case "servers":
-		return icons.Server
-	case "workspaces":
-		return icons.Folders
-	case "providers":
-		return icons.Package
-	case "agents":
-		return icons.Bot
-	case "commands":
-		return icons.TerminalCommand
-	case "skills":
-		return icons.WandSparkles
-	case "permissions":
-		return icons.Shield
-	case "config":
-		return icons.SlidersHorizontal
-	case "mcp":
-		return icons.Cable
-	case "about":
-		return icons.Info
-	}
-	return nil
-}
-
-// settingsCategoryKey is a category's message key.
-func settingsCategoryKey(category string) string {
-	return "settings.cat." + category
-}
+func settingsCategoryKey(category string) string { return clientui.SettingsCategoryKey(category) }
 
 // settingsPage returns a category's page index, the value settingsNav holds:
 // a shell action can land on a page without spelling its position.
@@ -238,8 +194,8 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 				ui.Column(c).Padding(0, 8, 12, 8).Gap(clientui.SettingsNavGroupGap).Children(func() {
 					for _, group := range settingsGroups {
 						group := group
-						clientui.SettingsNavGroup(c, msg(c, group.titleKey, nil), func() {
-							for _, category := range group.categories {
+						clientui.SettingsNavGroup(c, msg(c, group.TitleKey, nil), func() {
+							for _, category := range group.Categories {
 								category, i := category, settingsPage(category)
 								row := clientui.SettingsNavItem(c, "settings-nav-"+category,
 									msg(c, settingsCategoryKey(category), nil),

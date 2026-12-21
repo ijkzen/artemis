@@ -421,21 +421,22 @@ type Desktop struct {
 	// modal, the paste-link draft, the invite dialog, the rename target,
 	// and the two removal confirmations. Workers record their outcomes
 	// under mu; the modals render at the settings page's root.
-	addServerOpen    bool
-	pastePairOpen    bool
-	pastePairLink    string
-	pastePairErr     string
-	inviteOpen       bool
-	renameOpen       bool
-	renameErr        string
-	renameValue      string
-	renameServerID   string
-	renameDeviceID   string
-	removeServerOpen bool
-	removeServerID   string
-	removeDeviceOpen bool
-	removeDeviceID   string
-	removeDeviceName string
+	addServerOpen       bool
+	pastePairOpen       bool
+	pastePairLink       string
+	pastePairErr        string
+	inviteOpen          bool
+	renameOpen          bool
+	renameErr           string
+	renameValue         string
+	renameServerID      string
+	renameDeviceID      string
+	removeServerOpen    bool
+	removeServerID      string
+	removeDeviceOpen    bool
+	removeDeviceRevoked bool
+	removeDeviceID      string
+	removeDeviceName    string
 	// The relay dialog: the stanza the user writes back to the server,
 	// with the outcome the worker records. The form's fields are
 	// UI-thread owned; busy, error, and note go under mu.

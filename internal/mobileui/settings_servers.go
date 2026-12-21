@@ -291,19 +291,37 @@ func (m *Mobile) openRename(current, serverID, deviceID string) {
 	m.mu.Lock()
 	m.renameOpen = true
 	m.renameErr = ""
+	m.renameBusy = false
 	m.renameValue = current
 	m.renameServerID = serverID
 	m.renameDeviceID = deviceID
 	m.mu.Unlock()
 }
 
+// closeRename drops the rename sheet and its draft state, whatever closed
+// it: the cancel button, or Escape in the field.
+func (m *Mobile) closeRename() {
+	m.mu.Lock()
+	m.renameOpen = false
+	m.renameErr = ""
+	m.renameBusy = false
+	m.mu.Unlock()
+}
+
 // submitRename applies the rename off the UI thread and refetches the
-// devices on a device rename.
+// devices on a device rename. The busy mark keeps a slow link from
+// double-firing the write while the sheet's field and save sit disabled.
 func (m *Mobile) submitRename() {
 	m.mu.Lock()
+	if m.renameBusy || strings.TrimSpace(m.renameValue) == "" {
+		m.mu.Unlock()
+		return
+	}
 	name := strings.TrimSpace(m.renameValue)
 	serverID := m.renameServerID
 	deviceID := m.renameDeviceID
+	m.renameBusy = true
+	m.renameErr = ""
 	m.mu.Unlock()
 	go func() {
 		var err error
@@ -330,6 +348,7 @@ func (m *Mobile) submitRename() {
 			err = m.RenameServer(serverID, name)
 		}
 		m.mu.Lock()
+		m.renameBusy = false
 		if err != nil {
 			m.renameErr = err.Error()
 			m.mu.Unlock()
@@ -452,7 +471,7 @@ func (m *Mobile) claimPaste() {
 			return
 		}
 		spec := mobileAddSpec{
-			Name:     claim.DeviceName,
+			Name:     clientkit.PairedServerName(payload, claim),
 			Pin:      payload.Fingerprint,
 			Token:    claim.Token,
 			DeviceID: claim.DeviceID,
@@ -502,12 +521,28 @@ func (m *Mobile) relaySheet(c *ui.Context) {
 	relayErr := m.relayErr
 	note := m.relayNote
 	m.mu.Unlock()
+	relayKeys := func(k ui.TextKey) bool {
+		switch k.Key {
+		case ui.KeyEnter:
+			if m.relayForm.complete() && !busy {
+				m.submitRelay(server)
+			}
+			return true
+		case ui.KeyEscape:
+			m.closeRelay()
+			return true
+		}
+		return false
+	}
 
 	m.settingsSheet(c, &m.relayOpen, msg(c, "settings.servers.relayTitle", nil), func() {
 		ui.Text(c, msg(c, "settings.servers.relayHint", nil)).
-			TextColor(t.TextMuted).FontSize(12)
+			FontSize(13 * clientui.TextScale(c)).TextColor(t.TextMuted)
 		relayRow := func(key string, binding *string, label, placeholder string) {
-			ui.TextInput(c.Key(key), binding).Label(label).Placeholder(placeholder).FillWidth()
+			clientui.SettingsField(c, label, func() {
+				settingsInput(c, key, binding, label, placeholder).
+					FillWidth().Disabled(busy).OnTextKey(relayKeys)
+			})
 		}
 		relayRow("relay-url", &m.relayForm.url,
 			msg(c, "settings.servers.relayFieldURL", nil), "wss://relay.example.com")
@@ -516,26 +551,30 @@ func (m *Mobile) relaySheet(c *ui.Context) {
 		relayRow("relay-token", &m.relayForm.token,
 			msg(c, "settings.servers.relayFieldToken", nil), "")
 		if relayErr != "" {
-			ui.Text(c, relayErr).Role(ui.RoleAlert)
+			ui.Text(c, relayErr).FontSize(13 * clientui.TextScale(c)).TextColor(t.Danger).
+				LineHeight(1.5).Role(ui.RoleAlert)
 		}
 		if note != "" {
-			ui.Text(c, note).TextColor(t.TextMuted).FontSize(12)
+			ui.Text(c, note).FontSize(13 * clientui.TextScale(c)).TextColor(t.TextMuted)
 		}
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c, msg(c, "settings.servers.relaySet", nil)).
-				Disabled(!m.relayForm.complete() || busy).Clicked() {
-				m.submitRelay(server)
-			}
-			if ui.Button(c, msg(c, "common.close", nil)).Height(44).Padding(0, 12).Clicked() {
-				m.mu.Lock()
-				m.relayOpen = false
-				m.relayErr = ""
-				m.relayNote = ""
-				m.mu.Unlock()
-			}
-			ui.Spacer(c)
+		settingsButtons(c, settingsActions{
+			cancelKey: "relay-close", cancelLabel: msg(c, "common.close", nil),
+			cancelDisabled: busy,
+			onCancel:       m.closeRelay,
+			actionKey:      "relay-set", actionLabel: msg(c, "settings.servers.relaySet", nil),
+			actionDisabled: busy || !m.relayForm.complete(),
+			onAction:       func() { m.submitRelay(server) },
 		})
 	})
+}
+
+// closeRelay drops the relay sheet and its feedback, whatever closed it.
+func (m *Mobile) closeRelay() {
+	m.mu.Lock()
+	m.relayOpen = false
+	m.relayErr = ""
+	m.relayNote = ""
+	m.mu.Unlock()
 }
 
 // submitRelay writes the stanza back to the server off the UI thread, and

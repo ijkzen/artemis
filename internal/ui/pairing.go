@@ -296,7 +296,7 @@ func (d *Desktop) pairConfirmView(c *ui.Context) {
 // device token.
 func pairedSpec(payload clientkit.PairingPayload, claim clientkit.PairClaim) AddServerSpec {
 	spec := AddServerSpec{
-		Name:     claim.DeviceName,
+		Name:     clientkit.PairedServerName(payload, claim),
 		Pin:      payload.Fingerprint,
 		Token:    claim.Token,
 		DeviceID: claim.DeviceID,

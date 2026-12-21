@@ -260,13 +260,46 @@ type SettingsSelectItem struct {
 	Icon  *ui.SVG
 }
 
+// SettingsSelectOptions describes one settings select. Density selects
+// compact desktop (zero value) or touch metrics.
+type SettingsSelectOptions struct {
+	Key     string
+	Open    *bool
+	Width   float32
+	Value   string
+	Items   []SettingsSelectItem
+	OnPick  func(string)
+	Density Density
+}
+
 // SettingsSelect renders the shared settings select: a 32-high trigger with
 // 8px corners, the value at 14px and a 14-DIP chevron (SelectTrigger size lg,
 // select.tsx:34), and a panel of 32-high rows with the chosen one checked.
 // It returns whether the choice changed.
 func SettingsSelect(c *ui.Context, key string, open *bool, width float32, value string,
 	items []SettingsSelectItem, onPick func(string)) bool {
+	return settingsSelect(c, SettingsSelectOptions{
+		Key: key, Open: open, Width: width, Value: value, Items: items, OnPick: onPick,
+	})
+}
+
+// SettingsSelectTouch is the touch select: a 44-DIP trigger at 16px text
+// over 44-DIP popup rows, the same anatomy as the desktop's with the touch
+// metrics (A11Y-03).
+func SettingsSelectTouch(c *ui.Context, o SettingsSelectOptions) bool {
+	o.Density = DensityComfortable
+	return settingsSelect(c, o)
+}
+
+func settingsSelect(c *ui.Context, o SettingsSelectOptions) bool {
 	t := c.Theme()
+	key, open, width, value, items, onPick := o.Key, o.Open, o.Width, o.Value, o.Items, o.OnPick
+	comfortable := o.Density == DensityComfortable
+	scale := textScale(c)
+	triggerHeight, itemHeight, textSize := ControlHeight, ControlHeight, SettingsIntroSize
+	if comfortable {
+		triggerHeight, itemHeight, textSize = 44, 44, 16*scale
+	}
 	labelOf := func(item SettingsSelectItem) string {
 		if item.Label != "" {
 			return item.Label
@@ -287,7 +320,7 @@ func SettingsSelect(c *ui.Context, key string, open *bool, width float32, value 
 	} else {
 		trigger.FillWidth()
 	}
-	trigger.Height(ControlHeight).Radius(SettingsSelectRadius).
+	trigger.Height(triggerHeight).Radius(SettingsSelectRadius).
 		Padding(0, Space8, 0, Space12).
 		BorderWidth(1).BorderColor(t.Border).Background(InputSurface(t)).
 		AlignItems(ui.Center).Justify(ui.Start)
@@ -299,7 +332,7 @@ func SettingsSelect(c *ui.Context, key string, open *bool, width float32, value 
 	}
 	trigger.Label(label)
 	trigger.Children(func() {
-		ui.Text(c, label).FontSize(SettingsIntroSize).Grow(1).SingleLine()
+		ui.Text(c, label).FontSize(textSize).Grow(1).SingleLine()
 		ui.Icon(c, icons.ChevronDown).FontSize(14).TextColor(t.TextMuted)
 	})
 	changed := false
@@ -311,7 +344,7 @@ func SettingsSelect(c *ui.Context, key string, open *bool, width float32, value 
 		}
 		for _, item := range items {
 			item := item
-			entry := menu.Item().Height(ControlHeight).Padding(0, Space8).
+			entry := menu.Item().Height(itemHeight).Padding(0, Space8).
 				Radius(6).Gap(Space8).AlignItems(ui.Center).
 				Label(labelOf(item))
 			text := t.Text
@@ -322,7 +355,7 @@ func SettingsSelect(c *ui.Context, key string, open *bool, width float32, value 
 				if item.Icon != nil {
 					ui.Icon(c, item.Icon).FontSize(16).TextColor(text)
 				}
-				ui.Text(c, labelOf(item)).FontSize(SettingsIntroSize).Grow(1).SingleLine().TextColor(text)
+				ui.Text(c, labelOf(item)).FontSize(textSize).Grow(1).SingleLine().TextColor(text)
 				if item.Value == value {
 					ui.Icon(c, icons.Check).FontSize(16).TextColor(t.TextMuted)
 				}

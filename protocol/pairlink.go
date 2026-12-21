@@ -15,14 +15,18 @@ import (
 // PairLinkVersion is the current version of the artemis://pair payload. A
 // client refuses a payload whose version it does not understand; version 1
 // links stay parseable and pair direct, the way every client before the
-// relay payload minted them.
-const PairLinkVersion = 2
+// relay payload minted them, and version 2 links pair without the server
+// name version 3 carries.
+const PairLinkVersion = 3
 
 // PairLinkScheme and PairLinkHost form the fixed head of the payload:
 // "artemis://pair?…".
 const (
 	PairLinkScheme = "artemis"
 	PairLinkHost   = "pair"
+	// maxPairLinkServerName bounds the server name a payload carries, the
+	// device name's own bound.
+	maxPairLinkServerName = 64
 )
 
 // pairingCodePattern is the wire shape of a 32-byte base64url code without
@@ -55,6 +59,11 @@ type PairingPayload struct {
 	RelayURL string
 	// RelayID names the server at the relay, present beside RelayURL.
 	RelayID string
+	// ServerName is the server's own display name — its hostname — present
+	// only on a version 3 payload. The claiming client names its saved
+	// server entry after it, so the entry reads the server it reaches
+	// instead of the device that claimed.
+	ServerName string
 }
 
 // OverRelay reports whether the payload pairs through a relay.
@@ -86,6 +95,18 @@ func FormatPairLink(payload PairingPayload) (string, error) {
 	if payload.OverRelay() && payload.Version != PairLinkVersion {
 		return "", fmt.Errorf("protocol: pair-link version %d cannot carry the relay", payload.Version)
 	}
+	// A version 3 payload always names its server; older payloads carry no
+	// name at all.
+	if payload.Version == PairLinkVersion && strings.TrimSpace(payload.ServerName) == "" {
+		return "", fmt.Errorf("protocol: a version %d payload names its server", PairLinkVersion)
+	}
+	if payload.ServerName != "" && payload.Version != PairLinkVersion {
+		return "", fmt.Errorf("protocol: pair-link version %d cannot carry the server name", payload.Version)
+	}
+	serverName := strings.TrimSpace(payload.ServerName)
+	if len(serverName) > maxPairLinkServerName {
+		serverName = serverName[:maxPairLinkServerName]
+	}
 	var relayID string
 	if overRelay {
 		if !relayproto.ValidRelayID(payload.RelayID) {
@@ -103,6 +124,9 @@ func FormatPairLink(payload PairingPayload) (string, error) {
 	values.Set("code", payload.Code)
 	values.Set("fingerprint", payload.Fingerprint)
 	values.Set("protocol", strconv.Itoa(payload.ProtocolMajor))
+	if payload.Version == PairLinkVersion {
+		values.Set("serverName", serverName)
+	}
 	if overRelay {
 		values.Set("relay", "1")
 		values.Set("relayURL", payload.RelayURL)
@@ -120,12 +144,13 @@ func FormatPairLink(payload PairingPayload) (string, error) {
 var ErrPairLinkInvalid = errors.New("protocol: invalid artemis://pair link")
 
 // ParsePairLink parses and validates an artemis://pair link strictly: the
-// fixed head, exactly the documented fields in canonical form — five for a
-// direct pairing, eight for a relay pairing — an HTTPS-only endpoint with an
+// fixed head, exactly the documented fields in canonical form — six for a
+// version 3 direct pairing, five for the older ones, nine for a version 3
+// relay pairing, eight for the older ones — an HTTPS-only endpoint with an
 // explicit port, a canonical sha256: fingerprint, a 32-byte code, a positive
-// protocol major, and a version 1 or 2 this build understands. A relay
-// payload carries its ws:// or wss:// URL and its rly_ ID; anything else
-// fails before the caller touches the network.
+// protocol major, and a version this build understands. A version 3 payload
+// names its server; a relay payload carries its ws:// or wss:// URL and its
+// rly_ ID. Anything else fails before the caller touches the network.
 func ParsePairLink(link string) (PairingPayload, error) {
 	var payload PairingPayload
 	parsed, err := url.Parse(strings.TrimSpace(link))
@@ -148,8 +173,14 @@ func ParsePairLink(link string) (PairingPayload, error) {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	if len(keys) != 5 && len(keys) != 8 {
-		return payload, fmt.Errorf("%w: expected 5 or 8 fields, found %d", ErrPairLinkInvalid, len(keys))
+	// A version 3 payload names its server, one field more than the older
+	// payloads: a version 1 pairs direct over five fields, a version 2
+	// carries five direct or eight relay fields, and a version 3 carries
+	// six direct or nine relay ones.
+	switch {
+	case len(keys) == 5 || len(keys) == 6 || len(keys) == 8 || len(keys) == 9:
+	default:
+		return payload, fmt.Errorf("%w: expected 5, 6, 8, or 9 fields, found %d", ErrPairLinkInvalid, len(keys))
 	}
 	// A duplicate field survives Query() as a two-element slice; reject it.
 	for _, key := range keys {
@@ -159,8 +190,14 @@ func ParsePairLink(link string) (PairingPayload, error) {
 	}
 
 	version, err := strconv.Atoi(values.Get("version"))
-	if err != nil || (version != 1 && version != PairLinkVersion) {
+	if err != nil || (version != 1 && version != 2 && version != PairLinkVersion) {
 		return payload, fmt.Errorf("%w: unsupported payload version", ErrPairLinkInvalid)
+	}
+	switch {
+	case version == 1 && len(keys) != 5,
+		version == 2 && len(keys) != 5 && len(keys) != 8,
+		version == PairLinkVersion && len(keys) != 6 && len(keys) != 9:
+		return payload, fmt.Errorf("%w: version %d carries the wrong field count", ErrPairLinkInvalid, version)
 	}
 	payload.Version = version
 
@@ -182,17 +219,27 @@ func ParsePairLink(link string) (PairingPayload, error) {
 	if _, err := parsePairEndpoint(payload.Endpoint); err != nil {
 		return payload, err
 	}
+	if version == PairLinkVersion {
+		payload.ServerName = strings.TrimSpace(values.Get("serverName"))
+		if len(payload.ServerName) > maxPairLinkServerName || payload.ServerName == "" {
+			return payload, fmt.Errorf("%w: the server name is empty or too long", ErrPairLinkInvalid)
+		}
+	}
 
 	if _, relay := values["relay"]; !relay {
-		if len(keys) != 5 {
-			return payload, fmt.Errorf("%w: a direct payload carries five fields", ErrPairLinkInvalid)
+		if len(keys) != 5 && len(keys) != 6 {
+			return payload, fmt.Errorf("%w: a direct payload carries five or six fields", ErrPairLinkInvalid)
 		}
 		return payload, nil
 	}
-	if version != PairLinkVersion {
-		return payload, fmt.Errorf("%w: a version %d payload cannot carry the relay", ErrPairLinkInvalid, version)
+	if version == 1 {
+		return payload, fmt.Errorf("%w: a version 1 payload cannot carry the relay", ErrPairLinkInvalid)
 	}
-	if values.Get("relay") != "1" || len(keys) != 8 {
+	relayKeys := 8
+	if version == PairLinkVersion {
+		relayKeys = 9
+	}
+	if values.Get("relay") != "1" || len(keys) != relayKeys {
 		return payload, fmt.Errorf("%w: the relay fields are malformed", ErrPairLinkInvalid)
 	}
 	payload.RelayID = values.Get("relayID")

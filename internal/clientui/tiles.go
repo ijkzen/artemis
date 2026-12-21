@@ -2,6 +2,7 @@ package clientui
 
 import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -41,6 +42,10 @@ type SettingsTileOptions struct {
 	Menu     func(m *ui.Menu)
 	MenuKey  string
 	MenuHint string
+	// OnLongPress is the touch's row-action entry (LIST-04, LIST-05): the
+	// tile's overflow menu stays for the pointer, and a held finger opens
+	// the caller's action sheet where the embedded trigger cannot.
+	OnLongPress func()
 }
 
 // SettingsTile builds one tile: the title line, then the muted meta lines
@@ -89,6 +94,9 @@ func SettingsTile(c *ui.Context, key, title string, o SettingsTileOptions, meta 
 			}
 		})
 	})
+	if o.OnLongPress != nil && tile.LongPressed() {
+		o.OnLongPress()
+	}
 	return tile.Clicked()
 }
 
@@ -101,7 +109,7 @@ func SettingsTile(c *ui.Context, key, title string, o SettingsTileOptions, meta 
 // its three-line neighbours instead of floating mid-line (the row's
 // default alignment centers).
 func SettingsTileRow(c *ui.Context, build func()) ui.Element {
-	scroll := ui.Scroll(c).FillWidth()
+	scroll := ui.ScrollHorizontal(c).FillWidth()
 	scroll.Children(func() {
 		ui.Row(c).Gap(SettingsTileGap).Padding(SettingsRowInsetY, SettingsRowInsetX).
 			AlignItems(ui.Stretch).Children(build)
@@ -137,6 +145,11 @@ func DevicePlatformLine(os, osVersion, hostname string) string {
 		} else {
 			os += " " + osVersion
 		}
+	}
+	// The bare "localhost" Android reports tells the reader nothing, so the
+	// line drops it; a real hostname stays.
+	if strings.EqualFold(strings.TrimSpace(hostname), "localhost") {
+		hostname = ""
 	}
 	switch {
 	case hostname == "":
