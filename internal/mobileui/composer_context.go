@@ -26,7 +26,7 @@ func (co *mobileComposer) contextRingButton(c *ui.Context) {
 	}
 	t := c.Theme()
 	chip := ui.ButtonBase(c.Key("context-ring")).Padding(4, 8).Radius(6).
-		AlignItems(ui.Center).MinHeight(44)
+		AlignItems(ui.Center).Justify(ui.Center).MinWidth(44).MinHeight(44).Shrink(0)
 	percent := clientui.ContextPercentLabel(usage.Percent())
 	chip.Label(msg(c, "composer.context.button", map[string]any{"percent": percent}))
 	switch {

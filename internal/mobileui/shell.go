@@ -42,9 +42,10 @@ type MobileConfig struct {
 	// Secrets stores the servers' device tokens outside the registry. Nil
 	// uses the platform's credential store; tests inject a memory store.
 	Secrets clientcore.TokenStore
-	// PickFiles replaces the attachment picker and its uploads (tests
-	// inject): its files land as chips at once. Nil hides the attach button:
-	// the platform picker wires in when the app ships it.
+	// PickFiles replaces the attachment picker (tests inject): its files
+	// land as chips at once. Nil opens the system document picker
+	// (mygo.Dialog.Open), whose local files go through the draft/session
+	// upload pipeline.
 	PickFiles func() ([]AttachedFile, error)
 	// Commands, Agents, and Models feed the composer's pickers.
 	Commands func() []SlashCommand
@@ -64,6 +65,10 @@ type Mobile struct {
 	saveState   *clientcore.SaveStateFile
 	composer    *mobileComposer
 	automations *clientui.AutomationsController
+
+	// openFileDialog opens the system's multi-file document picker; tests
+	// stub it. Defaults to mygo.Dialog.Open.
+	openFileDialog func(mygo.OpenDialogOptions) ([]string, error)
 
 	win *mygo.Window
 
@@ -364,10 +369,11 @@ func NewMobile(cfg MobileConfig) (*Mobile, error) {
 		return nil, err
 	}
 	m := &Mobile{
-		cfg:       cfg,
-		registry:  registry,
-		saveState: saveState,
-		composer:  newMobileComposer(),
+		cfg:            cfg,
+		registry:       registry,
+		saveState:      saveState,
+		composer:       newMobileComposer(),
+		openFileDialog: mygo.Dialog.Open,
 	}
 	m.core = clientcore.NewCore(clientcore.CoreConfig{Limits: clientcore.MobileLimits()})
 	m.automations = clientui.NewAutomationsController(func() {
@@ -379,9 +385,6 @@ func NewMobile(cfg MobileConfig) (*Mobile, error) {
 	m.editorID = queueEditorToken()
 	m.composer.actions = m.composerActions()
 	m.composer.queueEditor = m.editorID
-	if cfg.PickFiles == nil {
-		m.composer.actions.Attach = nil
-	}
 	return m, nil
 }
 

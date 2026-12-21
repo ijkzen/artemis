@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 
+	"github.com/egoist/mygo"
+
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
 )
@@ -502,18 +504,35 @@ func (m *Mobile) interrupt() {
 	}()
 }
 
-// attachFiles delivers the injected picker's files as chips. In a draft the
-// files carry local paths the send chain uploads after creating the session.
-// A nil picker never reaches this action: the composer hides it.
+// attachFiles opens the attachment picker and hands the chosen files to the
+// composer. An injected picker answers inline on the calling thread (tests
+// drive it so). Otherwise the system document picker runs on a background
+// goroutine — it blocks until dismissed, and attachPaths' session uploads
+// run network round trips off the UI thread. A draft's files stay local
+// paths until its first prompt creates the session.
 func (m *Mobile) attachFiles(deliver func([]AttachedFile)) {
-	if m.cfg.PickFiles == nil {
+	if m.cfg.PickFiles != nil {
+		files, err := m.cfg.PickFiles()
+		if err != nil {
+			return
+		}
+		deliver(files)
 		return
 	}
-	files, err := m.cfg.PickFiles()
-	if err != nil {
-		return
+	open := m.openFileDialog
+	if open == nil {
+		open = mygo.Dialog.Open
 	}
-	deliver(files)
+	go func() {
+		paths, err := open(mygo.OpenDialogOptions{
+			Title:    msgNow("composer.attach", nil),
+			Multiple: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		m.attachPaths(paths, deliver)
+	}()
 }
 
 // activeServerIs reports whether the named server is the active one.

@@ -598,12 +598,20 @@ func TestSuspendResume(t *testing.T) {
 	}
 }
 
-// Without a platform attachment picker the composer hides its attach action.
-func TestComposerHidesUnavailableAttachmentPicker(t *testing.T) {
+// Without an injected picker the composer still offers its attach action,
+// backed by the system document picker (mygo.Dialog.Open).
+func TestComposerOffersSystemAttachmentPickerByDefault(t *testing.T) {
 	h := newMobileHarness(t)
 	h.tt.Frame()
-	if _, ok := h.tt.Access("Add attachment"); ok {
-		t.Fatal("the attach action rendered without a picker")
+	if h.m.composer.actions.Attach == nil {
+		t.Fatal("the shell left Attach nil without an injected picker")
+	}
+	info, ok := h.tt.Access("Add attachment")
+	if !ok {
+		t.Fatalf("the attach action is missing without an injected picker: %q", h.tt.Texts())
+	}
+	if info.Bounds.W != 44 || info.Bounds.H != 44 {
+		t.Errorf("attach touch target = %+v, want 44x44", info.Bounds)
 	}
 }
 

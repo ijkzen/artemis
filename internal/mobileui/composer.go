@@ -54,8 +54,7 @@ type ComposerActions struct {
 	// Attach opens the attachment picker; the files arrive later, on the UI
 	// thread, through deliver. A real session's uploads land as chips; a
 	// draft keeps its files' local paths until its first prompt creates the
-	// session. Nil hides the attach button: the mobile platform picker wires
-	// in when the app ships it.
+	// session. Nil hides the attach button.
 	Attach func(deliver func(files []AttachedFile))
 	// Commands lists the slash commands.
 	Commands func() []SlashCommand
@@ -115,6 +114,61 @@ type AttachedFile struct {
 // mobileSlashMaxHeight caps the floating command panel's list: the phone's
 // tighter room keeps the reference's desktop 224 out of the keyboard's way.
 const mobileSlashMaxHeight float32 = 180
+
+// Mobile composer action badges paint at ZCode's 28×28 icon-md size
+// (components/ui/button.tsx:36 size-7, v4/ConversationComposer.tsx:2863) and
+// desktop composer's 28 (internal/ui/composer.go:1145), with Radius(12) under
+// DESIGN.md §4.3's radius cap, inside a 44×44 touch target (CMP-07, A11Y-03).
+const (
+	mobileComposerTouchTarget  float32 = 44
+	mobileComposerVisualSize   float32 = 28
+	mobileComposerVisualRadius float32 = 12
+)
+
+// mobileComposerBadge is the painted face of one icon action in the mobile
+// composer's action row.
+type mobileComposerBadge struct {
+	icon     *ui.SVG
+	iconSize float32
+	iconTint ui.Color
+	bg       ui.Color
+	hoverBg  ui.Color
+	pressBg  ui.Color
+	spinner  bool
+}
+
+// mobileComposerIconAction draws a quiet 28×28 badge centered in a 44×44
+// touch target: the outer ButtonBase carries the hit box, accessible name,
+// label and tooltip at 44×44 (CMP-07, A11Y-03), while the inner face paints
+// only the compact 28×28 visual so the primary does not loom over the row.
+func mobileComposerIconAction(c *ui.Context, key, label, tooltip string, disabled bool, badge mobileComposerBadge) bool {
+	button := ui.ButtonBase(c.Key(key)).
+		Width(mobileComposerTouchTarget).Height(mobileComposerTouchTarget).
+		MinWidth(mobileComposerTouchTarget).MinHeight(mobileComposerTouchTarget).Shrink(0).
+		Padding(0).Radius(mobileComposerVisualRadius).Center().Label(label).Disabled(disabled)
+	clientui.Tooltip(c, button, tooltip)
+	bg := badge.bg
+	if !disabled {
+		switch {
+		case button.Pressed():
+			bg = badge.pressBg
+		case button.Hovered():
+			bg = badge.hoverBg
+		}
+	}
+	button.Children(func() {
+		face := ui.Box(c.Key(key+"-face")).Size(mobileComposerVisualSize, mobileComposerVisualSize).
+			Radius(mobileComposerVisualRadius).Center().Shrink(0).Background(bg)
+		face.Children(func() {
+			if badge.spinner {
+				ui.Spinner(c).Size(badge.iconSize, badge.iconSize).TextColor(badge.iconTint)
+			} else {
+				ui.Icon(c, badge.icon).FontSize(badge.iconSize).TextColor(badge.iconTint).Shrink(0)
+			}
+		})
+	})
+	return button.Clicked()
+}
 
 // mobileComposer is the prompt composer: send, steer while running, queue,
 // stop, and the pickers. The draft and the attachments are memory-only:
@@ -747,82 +801,77 @@ func (co *mobileComposer) attachmentChips(c *ui.Context) {
 }
 
 // actionRow is the well's footer, the desktop action row's touch twin:
-// attach, the agent chip, a spacer, the context meter, the model chip,
-// and the primary — stop while a run holds the empty draft, steer plus
-// queue-send while one runs with a draft, plain send otherwise. Narrow
-// widths drop the chips' visible values, the desktop's compact steps; the
-// accessible names keep the full roles, so a 320-DIP phone still names
-// "Agent: Build" while it shows the icon alone.
+// attach and the agent chip on the left; the context meter, the model chip,
+// and the primary on the right — stop while a run holds the empty draft,
+// steer plus queue-send while one runs with a draft, plain send otherwise.
+// Narrow widths drop the chips' visible values, the desktop's compact steps;
+// the accessible names keep the full roles, so a 320-DIP phone still names
+// "Agent: Build" while it shows the icon alone. The two groups wrap against
+// each other (never internally) when a crowded 320pt row or large text scale
+// cannot fit both, and the trailing group keeps its buttons right-aligned on
+// whichever line they land on (A11Y-03, A11Y-06).
 func (co *mobileComposer) actionRow(c *ui.Context) {
+	t := c.Theme()
 	width, _ := c.Size()
 	compactModel := width < 480
 	compactAgent := compactModel || width < 360
-	row := ui.Row(c).Gap(8).AlignItems(ui.Center).FillWidth()
-	if c.Preferences().TextScale > 1.25 {
-		// A large text scale wraps the row rather than clipping the primary
-		// off the right edge (A11Y-06).
-		row.Wrap()
-	}
-	row.Children(func() {
-		if co.actions.Attach != nil {
-			attach := ui.Button(c.Key("attach"), "").Label(msg(c, "composer.attachLabel", nil)).Height(44).Width(44)
-			clientui.Tooltip(c, attach, msg(c, "composer.attach", nil))
-			if attach.Children(func() {
-				ui.Icon(c, icons.Paperclip)
-			}).Clicked() {
-				co.actions.Attach(co.acceptAttachments)
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.SpaceBetween).FillWidth().Wrap().Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if co.actions.Attach != nil {
+				if mobileComposerIconAction(c, "attach", msg(c, "composer.attachLabel", nil), msg(c, "composer.attach", nil), false,
+					mobileComposerBadge{
+						icon: icons.Paperclip, iconSize: 16, iconTint: t.TextMuted,
+						hoverBg: t.SurfaceHover, pressBg: t.SurfacePressed,
+					}) {
+					co.actions.Attach(co.acceptAttachments)
+				}
 			}
-		}
-		co.agentChip(c, compactAgent)
-		ui.Spacer(c)
-		co.contextRingButton(c)
-		co.modelPickerButton(c, compactModel)
-		if co.running && co.draftEmpty() {
-			stop := ui.Button(c.Key("primary-stop"), "").Label(msg(c, "composer.stop", nil)).Height(44).Width(44)
-			clientui.Tooltip(c, stop, msg(c, "composer.stopHint", nil))
-			stop.Children(func() {
-				ui.Icon(c, icons.Square).FontSize(14)
-			})
-			if stop.Clicked() && co.actions.Stop != nil {
-				co.actions.Stop()
+			co.agentChip(c, compactAgent)
+		})
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.End).Grow(1).Shrink(0).Children(func() {
+			co.contextRingButton(c)
+			co.modelPickerButton(c, compactModel)
+			if co.running && co.draftEmpty() {
+				if mobileComposerIconAction(c, "primary-stop", msg(c, "composer.stop", nil), msg(c, "composer.stopHint", nil), false,
+					mobileComposerBadge{
+						icon: icons.Square, iconSize: 14, iconTint: t.Text,
+						bg: t.SurfaceHover, hoverBg: t.SurfacePressed, pressBg: t.SurfacePressed,
+					}) && co.actions.Stop != nil {
+					co.actions.Stop()
+				}
+				return
 			}
-			return
-		}
-		// The run keeps going: the explicit Steer the reference's reverse
-		// delivery carries sends the draft now, promoting it past the
-		// queued items (CMP-02); the primary still queues.
-		if co.running {
-			steer := ui.Button(c.Key("primary-steer"), "").Label(msg(c, "composer.queue.sendNow", nil)).
-				Height(44).Width(44)
-			clientui.Tooltip(c, steer, msg(c, "composer.steerHint", nil))
-			if steer.Children(func() {
-				ui.Icon(c, icons.ArrowUp).FontSize(14)
-			}).Clicked() {
-				co.send(clientcore.DeliverySteer)
+			// The run keeps going: the explicit Steer the reference's reverse
+			// delivery carries sends the draft now, promoting it past the
+			// queued items (CMP-02); the primary still queues.
+			if co.running {
+				if mobileComposerIconAction(c, "primary-steer", msg(c, "composer.queue.sendNow", nil), msg(c, "composer.steerHint", nil), false,
+					mobileComposerBadge{
+						icon: icons.ArrowUp, iconSize: 16, iconTint: t.TextMuted,
+						hoverBg: t.SurfaceHover, pressBg: t.SurfacePressed,
+					}) {
+					co.send(clientcore.DeliverySteer)
+					co.input.Focus()
+				}
+			}
+			primary := msg(c, "composer.send", nil)
+			if co.sending {
+				primary = msg(c, "composer.sending", nil)
+			} else if co.running {
+				// The run keeps going: the send becomes a queue message.
+				primary = msg(c, "composer.queueMessage", nil)
+			}
+			sendDisabled := co.sending || !co.canSend() || (!co.running && co.draftEmpty())
+			if mobileComposerIconAction(c, "primary-send", primary, primary, sendDisabled,
+				mobileComposerBadge{
+					icon: icons.ArrowUp, iconSize: 16, iconTint: t.AccentText,
+					bg: t.Accent, hoverBg: t.AccentHover, pressBg: t.AccentPressed,
+					spinner: co.sending,
+				}) {
+				co.send(clientcore.DeliveryQueue)
 				co.input.Focus()
 			}
-		}
-		primary := msg(c, "composer.send", nil)
-		if co.sending {
-			primary = msg(c, "composer.sending", nil)
-		} else if co.running {
-			// The run keeps going: the send becomes a queue message.
-			primary = msg(c, "composer.queueMessage", nil)
-		}
-		send := ui.PrimaryButton(c.Key("primary-send"), "").Label(primary).Height(44).Width(44)
-		clientui.Tooltip(c, send, primary)
-		send.Disabled(co.sending || !co.canSend() || (!co.running && co.draftEmpty()))
-		send.Children(func() {
-			if co.sending {
-				ui.Spinner(c)
-			} else {
-				ui.Icon(c, icons.ArrowUp)
-			}
 		})
-		if send.Clicked() {
-			co.send(clientcore.DeliveryQueue)
-			co.input.Focus()
-		}
 	})
 }
 
