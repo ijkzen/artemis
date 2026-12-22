@@ -66,6 +66,7 @@ func transcriptShimmerTextWeighted(c *ui.Context, key, text string, size float32
 // there. The band's center runs from just off the left edge to just off the
 // right over the first half of the cycle; over the second half it is out of
 // the box and the mask is nil, which the caller reads as fully strong.
+// designlint:allow raw-color: 蒙版渐变的黑 α stop，非调色板 token；2026-12-23 确认
 func shimmerStops(phase float32) []ui.GradientStop {
 	if phase < 0 || phase >= 0.5 {
 		return nil

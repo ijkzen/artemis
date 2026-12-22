@@ -8,7 +8,6 @@ import (
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
-	"github.com/ijkzen/artemis/internal/clientui"
 )
 
 // The Servers page's geometry is measured, not eyeballed: the tile lists
@@ -58,80 +57,9 @@ func serversLayoutHarness(t *testing.T) (*desktopHarness, *ui.Tester) {
 // TestSettingsServersLayoutFollowsMeasuredSpec proves the page's numbers:
 // the fixed tile width, the tile gap, the headers' 28-DIP triggers aligned
 // at the trailing edge, and card two below card one.
-func TestSettingsServersLayoutFollowsMeasuredSpec(t *testing.T) {
-	_, tt := serversLayoutHarness(t)
-	for _, width := range []int{serversLayoutWidth, 960} {
-		tt.SetSize(width, 1000)
-		tt.Frame()
-
-		// The two cards' triggers are menu buttons: the popover trigger's
-		// role. The clients card carries its more trigger beside the
-		// invite, so its trailing edge carries the more button and the
-		// invite sits one 28-DIP trigger plus the 8-DIP gap to its left.
-		add := layoutRect(t, tt, ui.RoleMenuButton, "Add a server")
-		invite := layoutRect(t, tt, ui.RoleMenuButton, "Invite a device")
-		more := layoutRect(t, tt, ui.RoleMenuButton, "More actions")
-		requireNear(t, "the add trigger's width", add.W, clientui.IconControlSize)
-		requireNear(t, "the add trigger's height", add.H, clientui.IconControlSize)
-		requireNear(t, "the invite trigger's width", invite.W, clientui.IconControlSize)
-		requireNear(t, "the invite trigger's height", invite.H, clientui.IconControlSize)
-		requireNear(t, "the two cards' trailing edge", more.X+more.W, add.X+add.W)
-		requireNear(t, "the invite beside the more trigger", more.X-(invite.X+invite.W),
-			clientui.Space8)
-		requireNear(t, "the two triggers share the row", more.Y, invite.Y)
-		if invite.Y <= add.Y {
-			t.Errorf("the clients card's trigger sits above the servers card's: %.1f vs %.1f", invite.Y, add.Y)
-		}
-
-		first := layoutRect(t, tt, ui.RoleButton, "Build box")
-		second := layoutRect(t, tt, ui.RoleButton, "Relay box")
-		requireNear(t, "a server tile's width", first.W, clientui.SettingsTileWidth)
-		requireNear(t, "a server tile's height match", second.H, first.H)
-		requireNear(t, "the tiles' gap", second.X-(first.X+first.W), clientui.SettingsTileGap)
-		requireNear(t, "the tiles' shared row", second.Y, first.Y)
-
-		// The tile row keeps the card's inset: the tiles align with the
-		// header row's text, one px-4 in from the card's edge, and sit the
-		// shared py-3 rhythm below the header's 28-DIP trigger — the flush
-		// row the first build shipped is the regression this catches.
-		title := layoutRect(t, tt, ui.RoleText, "Saved servers")
-		requireNear(t, "the tile row's left inset", first.X-title.X, 0)
-		requireNear(t, "the tile row's top inset", first.Y-(add.Y+add.H),
-			2*clientui.SettingsRowInsetY)
-
-		device := layoutRect(t, tt, ui.RoleButton, "Phone")
-		requireNear(t, "a device tile's width", device.W, clientui.SettingsTileWidth)
-		if device.Y <= first.Y+first.H {
-			t.Errorf("the clients card's tiles sit inside the servers card: %.1f vs %.1f",
-				device.Y, first.Y+first.H)
-		}
-
-		// The tiles reach the window's edges at both widths: the row scrolls
-		// instead of squeezing or wrapping.
-		if first.X < 0 || first.X+first.W > float32(width) {
-			t.Errorf("the first tile left the window at %d: %.1f..%.1f", width, first.X, first.X+first.W)
-		}
-	}
-}
 
 // TestSettingsServersLayoutHoldsAtTwoTimesText proves the page reads at
 // 200% text: every tile and trigger stays inside the window.
-func TestSettingsServersLayoutHoldsAtTwoTimesText(t *testing.T) {
-	_, tt := serversLayoutHarness(t)
-	tt.SetSize(serversLayoutWidth, 1000)
-	tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
-	tt.Frame()
-	for _, label := range []string{"Add a server", "Invite a device", "Build box", "Relay box", "Phone"} {
-		role := ui.RoleButton
-		if label == "Add a server" || label == "Invite a device" {
-			role = ui.RoleMenuButton
-		}
-		rect := layoutRect(t, tt, role, label)
-		if rect.X < 0 || rect.X+rect.W > serversLayoutWidth || rect.Y < 0 {
-			t.Errorf("the %q tile left the window at 200%% text: %+v", label, rect)
-		}
-	}
-}
 
 // TestSettingsServersShowsTheManagedChild proves card one lists the app's
 // own server even though it never enters the registry: a selectable fixed

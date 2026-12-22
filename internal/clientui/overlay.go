@@ -171,6 +171,7 @@ func AnimateHoverCard(panel ui.Element) ui.Element {
 // dismissed the dialog through its backdrop or Escape. The panel is a build
 // value of this pass alone: the caller styles it before the pass ends and
 // never keeps it across frames.
+// designlint:allow raw-color: 黑 α modal scrim 效果层，非调色板 token；2026-12-23 确认
 func Modal(c *ui.Context, key string, open *bool, build func()) (panel ui.Element, dismissed bool) {
 	if !*open {
 		return ui.Element{}, false

@@ -147,6 +147,7 @@ func TranscriptTurnView(c *ui.Context, turn *TranscriptTurn, o TranscriptOptions
 
 // transcriptPromptRow is the user's prompt: attachments above a right-ended
 // bubble, then its quiet copy action under it.
+// designlint:allow raw-color: 蒙版渐变黑端点 stop，非调色板 token；2026-12-23 确认
 func transcriptPromptRow(c *ui.Context, row *TranscriptRow, o TranscriptOptions) {
 	t := c.Theme()
 	scale := textScale(c)
@@ -212,7 +213,7 @@ func transcriptPromptRow(c *ui.Context, row *TranscriptRow, o TranscriptOptions)
 					} else {
 						toggle.Absolute().Bottom(0)
 					}
-					toggle.Children(func() { transcriptPromptToggle(c, row.ID, open) })
+					toggle.Children(func() { transcriptPromptToggle(c, o.Density, row.ID, open) })
 				})
 			})
 		}
@@ -259,7 +260,8 @@ func transcriptPromptCollapses(c *ui.Context, text string, width, scale, bodySiz
 
 // transcriptPromptToggle is the circular disclosure control floating over a
 // collapsed prompt's fade, or sitting below its expanded text.
-func transcriptPromptToggle(c *ui.Context, rowID string, open *bool) {
+// designlint:allow raw-color: 黑 α chip 阴影效果层，非调色板 token；2026-12-23 确认
+func transcriptPromptToggle(c *ui.Context, d Density, rowID string, open *bool) {
 	t := c.Theme()
 	label := msg(c, "transcript.showMore", nil)
 	hint := msg(c, "transcript.showMoreHint", nil)
@@ -269,13 +271,15 @@ func transcriptPromptToggle(c *ui.Context, rowID string, open *bool) {
 		hint = msg(c, "transcript.showLessHint", nil)
 		rotation = -90
 	}
-	button := ui.ButtonBase(c.Key("prompt-toggle-"+rowID)).Width(IconControlSize).Height(IconControlSize).
-		Center().Radius(IconControlSize/2).Background(t.Background).
+	size, iconSize, _ := quietActionMetrics(d)
+	// The toggle stays circular: half its side, as the desktop chip always was.
+	button := ui.ButtonBase(c.Key("prompt-toggle-"+rowID)).Width(size).Height(size).
+		Center().Radius(size/2).Background(t.Background).
 		BorderWidth(1).BorderColor(t.Border).Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.12)).
 		Label(label)
 	Tooltip(c, button, hint)
 	button.Children(func() {
-		ui.Icon(c, icons.ChevronRight).FontSize(16).TextColor(t.TextMuted).Rotate(rotation)
+		ui.Icon(c, icons.ChevronRight).FontSize(iconSize).TextColor(t.TextMuted).Rotate(rotation)
 	})
 	if button.Clicked() {
 		*open = !*open
@@ -693,6 +697,7 @@ func transcriptReasoningRow(c *ui.Context, row TranscriptRow, o TranscriptOption
 // instead of its first words, as the reference's streaming summary does. A
 // line wider than the row fades at both edges, which is how the reference
 // marks what the viewport cuts.
+// designlint:allow raw-color: 蒙版渐变黑端点 stop，非调色板 token；2026-12-23 确认
 func transcriptStreamingPreview(c *ui.Context, key, line string, o TranscriptOptions) {
 	state := o.scroll(key)
 	if state != nil {
@@ -998,14 +1003,15 @@ func transcriptCopyAction(c *ui.Context, key, label, text string, o TranscriptOp
 		icon = icons.Check
 		color = t.Success
 	}
-	button := ui.ButtonBase(c.Key(key)).Width(IconControlSize).Height(IconControlSize).
-		Center().Radius(6).Label(label)
+	size, iconSize, radius := quietActionMetrics(o.Density)
+	button := ui.ButtonBase(c.Key(key)).Width(size).Height(size).
+		Center().Radius(radius).Label(label)
 	Tooltip(c, button, label)
 	if button.Hovered() {
 		button.Background(t.SurfaceHover)
 	}
 	button.Children(func() {
-		ui.Icon(c, icon).FontSize(14).TextColor(color)
+		ui.Icon(c, icon).FontSize(iconSize).TextColor(color)
 	})
 	if button.Clicked() {
 		if o.OnCopy != nil {

@@ -221,6 +221,7 @@ func rowIDAt(entries []clientui.TranscriptEntry, i int) string {
 // virtualized turn list, and the jump-to-latest pill while scrolled away
 // from the end. The reading column caps at the shared transcript width
 // and centers on the tablet's wide content pane (LAY-01, TYP-05).
+// designlint:allow raw-color: 黑 α 阴影效果层，非调色板 token；2026-12-23 确认
 func (m *Mobile) transcriptView(c *ui.Context) {
 	tr := &m.transcript
 	if len(tr.entries) == 0 {

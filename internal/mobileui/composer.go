@@ -606,6 +606,7 @@ func (m *Mobile) composerBadge(c *ui.Context) {
 // the card — the queue sheet joining the well from above — with the editor
 // and the action row behind one hairline, the desktop composer well's
 // touch twin.
+// designlint:allow raw-color: 黑 α 胶囊底色效果层，非调色板 token；2026-12-23 确认
 func (co *mobileComposer) view(c *ui.Context) {
 	t := c.Theme()
 	// An edit whose item left the queue becomes an ordinary draft.

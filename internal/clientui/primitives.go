@@ -20,6 +20,18 @@ const (
 	DensityComfortable
 )
 
+// quietActionMetrics is one icon action's metrics by density: the compact
+// 28 the pointer shell uses and the comfortable 44 the touch shell
+// requires (DESIGN.md §3.1), with the icon size and radius that fit each.
+// Hand-drawn icon actions must take these instead of the desktop's
+// IconControlSize, or the touch shell ships 28-DIP targets.
+func quietActionMetrics(d Density) (size, iconSize, radius float32) {
+	if d == DensityComfortable {
+		return 44, 20, 8
+	}
+	return IconControlSize, 14, 6
+}
+
 func textScale(c *ui.Context) float32 {
 	scale := c.Preferences().TextScale
 	if scale <= 0 {
@@ -111,10 +123,7 @@ func QuietIcon(c *ui.Context, key, label, tooltip string, icon *ui.SVG, options 
 	if len(options) > 0 {
 		density = options[0].Density
 	}
-	size, iconSize, radius := float32(28), float32(14), float32(6)
-	if density == DensityComfortable {
-		size, iconSize, radius = 44, 20, 8
-	}
+	size, iconSize, radius := quietActionMetrics(density)
 	button := ui.ButtonBase(c.Key(key)).Width(size).Height(size).Radius(radius).Center().
 		Label(label)
 	Tooltip(c, button, tooltip)

@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -235,66 +234,6 @@ func TestDesktopProviderFlyoutChecksTheViewedProvider(t *testing.T) {
 // TestSnapshotModelPicker writes the model popover to PNGs for a human or
 // agent to review. It writes nothing unless ARTEMIS_UI_SNAPSHOT names a
 // directory.
-func TestSnapshotModelPicker(t *testing.T) {
-	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
-	if dir == "" {
-		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
-	}
-	h := newDesktopHarness(t)
-	openModelPicker(t, h)
-	writeSnapshot(t, dir, "model-picker-light.png", h.tt)
-	h.tt.SetDark(true)
-	h.tt.Frame()
-	writeSnapshot(t, dir, "model-picker-dark.png", h.tt)
-	// The provider flyout open: the checked browsed provider beside the
-	// panel, the arrow on the trigger row.
-	if err := h.tt.Click("Provider: openai"); err != nil {
-		t.Fatalf("open the provider flyout: %v", err)
-	}
-	h.tt.Frame()
-	overlaySettle(h.tt)
-	writeSnapshot(t, dir, "model-picker-flyout-light.png", h.tt)
-	h.tt.SetDark(true)
-	h.tt.Frame()
-	writeSnapshot(t, dir, "model-picker-flyout-dark.png", h.tt)
-	h.tt.SetDark(false)
-	h.tt.Key(0, ui.KeyEscape)
-	h.tt.Frame()
-	// The effort slider at its highest stop: the chip names the level.
-	slider, ok := h.tt.Find("Adjust reasoning effort")
-	if !ok {
-		t.Fatalf("the effort slider is not shown")
-	}
-	h.tt.ClickAt(slider.X+slider.W-2, slider.Y+slider.H/2)
-	h.tt.Frame()
-	writeSnapshot(t, dir, "model-picker-level-dark.png", h.tt)
-	h.tt.SetDark(false)
-	h.tt.Frame()
-	writeSnapshot(t, dir, "model-picker-level-light.png", h.tt)
-	// The draft page centers the composer, so the popover has room below the
-	// chip and opens downward there.
-	if err := h.tt.Click("New session"); err != nil {
-		t.Fatalf("open a draft: %v", err)
-	}
-	h.tt.Frame()
-	clickLabelled(t, h.tt, "Model: ")
-	h.tt.Frame()
-	overlaySettle(h.tt)
-	writeSnapshot(t, dir, "model-picker-draft-light.png", h.tt)
-	// Nothing usable: the reason on each row and the provider-settings
-	// shortcut below them. The popover stays open, so only the catalog
-	// changes.
-	loadModelCatalog(t, h, unavailableModelCatalog)
-	h.tt.Frame()
-	writeSnapshot(t, dir, "model-picker-unavailable-light.png", h.tt)
-	h.tt.SetDark(true)
-	h.tt.Frame()
-	writeSnapshot(t, dir, "model-picker-unavailable-dark.png", h.tt)
-	h.tt.SetDark(false)
-	loadModelCatalog(t, h, `{"models":[],"diagnostics":[]}`)
-	h.tt.Frame()
-	writeSnapshot(t, dir, "model-picker-none-light.png", h.tt)
-}
 
 // unavailableModelCatalog is the failed-credential fixture: the provider's
 // models are configured, but the server reports them unavailable because no

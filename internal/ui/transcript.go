@@ -201,6 +201,7 @@ func containsEntry(ids []string, id string) (int, bool) {
 // the query map over the root's left edge once two turns are held, and
 // widens the message column's inset to the reference's rail-driven 48 so
 // the rail's hit zone never covers the text.
+// designlint:allow raw-color: 黑 α 阴影效果层，非调色板 token；2026-12-23 确认
 func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, string, string), openAttachment func(string, clientui.TranscriptAttachment)) {
 	wide := width >= clientui.TranscriptWideMin
 	if wide {

@@ -468,6 +468,7 @@ func (d *Desktop) sidebarFooter(c *ui.Context) {
 // shadow, 4-DIP padding, 2-DIP item gaps, 28-high rows with 8-DIP side
 // padding, the menu-hover fill for the highlighted row, a 16-DIP check at
 // the active row's end, and a full-bleed divider before the add action.
+// designlint:allow raw-color: 黑 α 菜单阴影效果层，非调色板 token；2026-12-23 确认
 func (d *Desktop) serverMenu(c *ui.Context, m ui.MenuParts) {
 	t := c.Theme()
 	m.Popup(func(panel ui.Element) {

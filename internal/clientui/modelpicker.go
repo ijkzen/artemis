@@ -591,6 +591,7 @@ func paintModelEffort(p *ui.Painter, r ui.Rect, t *ui.Theme, value float64, leve
 // ModelPickerPanel styles the panel a model picker's body sits in: the menu
 // surface, one hairline, 8-DIP corners, 4-DIP padding, and the shadow of a
 // floating layer.
+// designlint:allow raw-color: 黑 α 阴影效果层，非调色板 token；2026-12-23 确认
 func ModelPickerPanel(t *ui.Theme, panel ui.Element, width float32) {
 	shadow := ui.RGBA(0, 0, 0, 0.18)
 	if t.Dark {

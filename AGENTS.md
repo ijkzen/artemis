@@ -32,9 +32,7 @@ make test         # fresh full suite: i18n guard + go test -race -shuffle=on -co
 make test-fast    # the gate check runs: same tests, sharded + test cache
 make test-i18n    # UI text catalog guard + MyGo catalog checker
 make test-e2e     # real-window desktop smoke via MyGo Automation (needs a desktop session)
-make test-ui-layout # client UI spacing + provider page geometry guard
-make ui-review    # render desktop + mobile review PNGs to dist/ui-review/
-make ui-shot TEST=TestSnapshotModelPicker  # one snapshot test's PNGs (tight loop)
+make designlint    # static design-spec check: spacing/colors/type scale/shared insets
 make lint         # vet + golangci-lint (includes depguard)
 make gen          # regenerate protocol/oas_*.go after editing api/openapi.yaml
 make build        # bin/artemisd, bin/artemis, bin/artemis-relay
@@ -64,7 +62,7 @@ Enforced by `depguard` in `make lint`:
 - Read-before-write (ADR-0006): `write`/`edit` require a successful prior `read` in the session, and fail with `file_changed` if the file changed underneath.
 - Config resolution is low-to-high with no ancestor walk or worktree config; JSONC is accepted; arrays replace, objects merge, definitions merge by ID.
 - Every user-visible client string goes through `msg()` from `internal/clienttext`, with matching keys in `locales/en.json` and `locales/zh-Hans.json`.
-- All client UI (`internal/ui`, `internal/mobileui`, `internal/clientui`) keeps spacing literals (`Padding`, `Gap`, `Margin`, and their directional variants) on the 4/8 scale; the shrink-only ratchet in `internal/ui/testdata/layout_spacing_baseline.txt` is empty, so any new literal fails. Settings pages use `internal/clientui`'s `SettingsSplit` / `SettingsField` / `SettingsSection` and the measured constants in `layout.go`, and a new or redesigned settings page ships with a geometry test and reviewed `make ui-review` screenshots.
+- All client UI (`internal/ui`, `internal/mobileui`, `internal/clientui`) passes `make designlint`, whose rule set is fixed and does not grow with pages: spacing literals (`Padding`, `Gap`, `Margin`, and their directional variants) stay on the 4/8 scale, raw colors (`ui.Hex`/`RGB`/`RGBA`) only appear in the token-definition files, font-size literals stay in DESIGN.md §3.1's type scale (icon glyphs exempt), and the pinned construction sites — the shared containers and the shared builders whose constants carry the measured spec — keep their exact expressions. A reviewed exception carries an allow directive in the offending function's doc comment — `// designlint:allow <rule>: <reason>` — which waives that rule inside that function only; a directive whose rule no longer fires fails the run, so allows may only shrink and travel with the code they forgive. The former per-page geometry tests and the snapshot review tests were absorbed into this gate and removed; rendered-frame invariants (overlap, clipping, hit regions, modal exclusivity, contrast) stay with the audit fixtures under `go test`. Settings pages use `internal/clientui`'s `SettingsSplit` / `SettingsField` / `SettingsSection` and the measured constants in `layout.go`.
 - Tests prefer external `_test` packages, use `t.Parallel()`, and carry descriptive names plus a comment naming the invariant they protect; use an `_internal_test.go` file only when the test needs unexported state.
 - A test that starts `daemon.Start` or `server.Start` must point `ConfigHome` (and `Home` when compat discovery matters) at `t.TempDir()`. Empty means the real `~/Library/Application Support/artemis` config, so the gate would change with the developer's local model/provider settings.
 - Server logging is `slog`; wrap errors with context (`fmt.Errorf("...: %w", err)`).
@@ -89,12 +87,14 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/d
 
 ### UI/UX
 
-Any client UI change must follow the repository's only design guidance source, `DESIGN.md`: read it before editing `internal/clientui`, `internal/ui`, or `internal/mobileui`, reuse the shared widgets in `internal/clientui` instead of duplicating them per shell, and run its review checklist (with screenshots at the required widths and themes) before submitting. Open P0 findings block completion. When replicating a reference interface, invoke the `ui-fidelity` skill and run its five-step loop with exit criteria; `docs/ui-fidelity.md` carries the failure modes 1–12 and the pre-submit checklist — review checklist items, not afterthoughts.
+Any client UI change must follow the repository's only design guidance source, `DESIGN.md`: read it before editing `internal/clientui`, `internal/ui`, or `internal/mobileui`, and reuse the shared widgets in `internal/clientui` instead of duplicating them per shell. When replicating a reference interface, invoke the `ui-fidelity` skill and run its five-step loop with exit criteria; `docs/ui-fidelity.md` carries the failure modes 1–12 — note its screenshot-review steps predate the static gate and are advisory, not the gate.
+
+Design conformance is enforced by `make designlint` (see Conventions) and the rendered-frame audit fixtures, not by screenshots: screenshots are evidence for a human to inspect after a failure, never the pass criterion. New or redesigned pages need no per-page geometry test — the fixed rules and the pinned construction sites cover them; pin a new construction site in `internal/designlint` only when a measured spec must hold exactly.
 
 The tight loop for a component — do not run the whole gate after every tweak:
 
-1. Extract the reference **per visible element** into the traceability table (element | reference value | reference source line | my constant | my assertion test) before coding: read the source constants, enumerate every conditional branch as a state, and check each SVG/CSS property's actual semantics. No table, no work. States include the degenerate ones — 0, empty, 100%, no selection, longest text.
-2. Write the component and its snapshot test together; one test should render every state under review (light, dark, open, selected level, draft/other surface) so one `make ui-shot TEST=...` pass covers the visual inspection.
+1. Extract the reference **per visible element** into the traceability table (element | reference value | reference source line | my constant) before coding: read the source constants, enumerate every conditional branch as a state, and check each SVG/CSS property's actual semantics. No table, no work. States include the degenerate ones — 0, empty, 100%, no selection, longest text.
+2. Write the component so its measurements come from the shared constants; the designlint anchors and the audit fixtures verify them mechanically — render a fixture with `ui.NewTester` in a focused test only when the component needs its own behavioral assertions.
 3. Measure **your own render** against the table, not the code: `ui.Tester` geometry (`Find`/`AccessByRole(...).Bounds`) and pixel sampling (`Image().At()`) assert the painted numbers equal the reference's. Numbers wrong → change the numbers, not vibes.
 4. Assert behavior in focused tests — placement, search filtering, selection persistence, close paths — instead of eyeballing it. Clip the touching suite to the relevant tests while iterating.
 5. Click picker controls by accessible-label prefix, never by a value that changes: `clickLabelled(t, tt, "Model: ")` in `internal/ui`, and the same prefix pattern in `internal/mobileui`. A test pinned to `Model: default` breaks on every model change and costs more than it proves.

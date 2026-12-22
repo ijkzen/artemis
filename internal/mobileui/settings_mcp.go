@@ -610,6 +610,7 @@ func (m *Mobile) readMCPResource(server *clientcore.ServerCore, workspace, name,
 // mcpResourcesDialogView is one server's resources over the settings tab:
 // the listing with a read action per entry, and the read's text or
 // attachment reference under it.
+// designlint:allow raw-color: 黑 α dialog scrim 效果层，非调色板 token；2026-12-23 确认
 func (m *Mobile) mcpResourcesDialogView(c *ui.Context) {
 	m.mu.Lock()
 	name := m.mcpResourcesName

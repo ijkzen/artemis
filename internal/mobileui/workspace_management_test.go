@@ -480,3 +480,17 @@ func TestMobileAddProjectDoubleTapFolderEntersIt(t *testing.T) {
 		t.Fatalf("double tap set path %q, want /home/server/project-alpha", got)
 	}
 }
+
+// waitMobileText frames until the text shows, bounded so a broken fixture
+// fails instead of hanging the review run.
+func waitMobileText(t *testing.T, tt *ui.Tester, text string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !tt.HasText(text) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%q never rendered: %q", text, tt.Texts())
+		}
+		tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+	}
+}

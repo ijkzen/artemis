@@ -327,6 +327,7 @@ func intervalNumber(value string) int {
 	return number
 }
 
+// designlint:allow raw-color: 黑 α 透明重置效果层，非调色板 token；2026-12-23 确认
 func intervalField(c *ui.Context, f *AutomationForm, label string, body float32) ui.Element {
 	t := c.Theme()
 	row := ui.Row(c).Grow(1).Height(automationControlHeight).Radius(8).

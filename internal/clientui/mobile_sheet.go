@@ -61,6 +61,7 @@ type mobileSheetKey struct{ open *bool }
 // edge and decelerating into its detent, with no spring — while the backdrop
 // dims in lockstep with the slide. MyGo's mobile.Sheet leaves Draggable's
 // Animation at zero, which glides on a spring instead.
+// designlint:allow raw-color: 黑 α 阴影/scrim 效果层，非调色板 token；2026-12-23 确认
 func MobileSheet(c *ui.Context, open *bool, o MobileSheetOptions, content func()) {
 	s := ui.Local(c.Root(), mobileSheetKey{open}, func() mobileSheetState { return mobileSheetState{} })
 	if !*open && !s.shown {
@@ -225,6 +226,7 @@ func buildFitSheetSurface(c *ui.Context, s *mobileSheetState, height, shownH, bo
 	})
 }
 
+// designlint:allow raw-color: 黑 α scrim 效果层，非调色板 token；2026-12-23 确认
 func mobileSheetScrim(fraction float32) ui.Color {
 	return ui.RGBA(0, 0, 0, 0.4*max(0, min(fraction, 1)))
 }
@@ -264,6 +266,7 @@ type MobileActionSheetOptions struct {
 // action rows and bottom safe-area inset. The header yields space first when
 // the sheet hits its 0.9 cap, so the actions and Cancel never shrink off the
 // bottom (LIST-05, A11Y-06, CPY-07).
+// designlint:allow raw-color: 黑 α 透明重置效果层，非调色板 token；2026-12-23 确认
 func MobileActionSheet(c *ui.Context, open *bool, o MobileActionSheetOptions, actions ...MobileAction) {
 	if o.Cancel == "" {
 		o.Cancel = clienttext.Msg(c, "common.cancel", nil)

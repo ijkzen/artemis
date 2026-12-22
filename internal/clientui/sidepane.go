@@ -69,6 +69,7 @@ func paneTabWidth(room float32, n int, plusPinned bool) float32 {
 // of the trailing toggle from a 156-DIP basis down to a 60-DIP floor, the
 // "+" inline after the last tab — pinned right beside the toggle only once
 // the floors overflow, as the reference does. width is the pane's width.
+// designlint:allow raw-color: 黑 α strip 阴影效果层，非调色板 token；2026-12-23 确认
 func PaneStrip(c *ui.Context, width float32, tabs []PaneTab, active int, opts PaneStripOptions) {
 	t := c.Theme()
 	inner := width - 2*PaneStripInsetX

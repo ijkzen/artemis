@@ -332,3 +332,14 @@ func TestSidePaneResizesAndRemembers(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// wireReviewChanges is the review tab's changes read: two changed files,
+// the second added, each with its own diff.
+func wireReviewChanges() string {
+	return `{"baseSnapshotID":"snap_0192f3a0-7b1c-7d2e-8f3a-123456789abc","files":[
+	  {"path":"main.go","status":"modified","added":2,"removed":1,"binary":false,
+	   "diff":"diff --git a/main.go b/main.go\nindex 111..222 100644\n--- a/main.go\n+++ b/main.go\n@@ -1,2 +1,3 @@\n package main\n-func old() {}\n+func new() {}\n+// added\n"},
+	  {"path":"lib/new.go","status":"added","added":1,"removed":0,"binary":false,
+	   "diff":"diff --git a/lib/new.go b/lib/new.go\nnew file mode 100644\nindex 000..333\n--- /dev/null\n+++ b/lib/new.go\n@@ -0,0 +1,1 @@\n+package lib\n"
+	  }]}`
+}

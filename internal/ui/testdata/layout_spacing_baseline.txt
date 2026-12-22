@@ -1,2 +1,0 @@
-# Off-scale Padding/Gap literals that predate the layout guard.
-# This ratchet may only shrink: fix a literal and lower its count.

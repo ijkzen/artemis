@@ -42,6 +42,7 @@ func ComposerStatusRow(c *ui.Context, children func()) ui.Element {
 
 // statusCapsule builds one pill-and-popover trigger button with the shared
 // resting, hover, and open visual states.
+// designlint:allow raw-color: 黑 α 胶囊底色效果层，非调色板 token；2026-12-23 确认
 func statusCapsule(c *ui.Context, key, aria string, open bool, onOpen func(), content func()) ui.Element {
 	t := c.Theme()
 	capsule := ui.ButtonBase(c.Key(key)).Label(aria).
@@ -169,6 +170,7 @@ func TodoListRows(c *ui.Context, todos []clientcore.TodoItem, reveal bool) {
 
 // statusPopoverPanel builds the shared floating status detail panel above
 // its capsule.
+// designlint:allow raw-color: 黑 α 面板效果层，非调色板 token；2026-12-23 确认
 func statusPopoverPanel(c *ui.Context, key string, capsule ui.Element, onDismiss func()) ui.Element {
 	t := c.Theme()
 	width := StatusPopoverWidth
@@ -523,6 +525,7 @@ func activityResultLabel(c *ui.Context, result clientcore.ActivityResult) string
 
 // activityStopButton is the row's stop action: a ghost, 24-high button with
 // the circle-stop glyph and the localized short verb.
+// designlint:allow raw-color: 黑 α 透明重置效果层，非调色板 token；2026-12-23 确认
 func activityStopButton(c *ui.Context, t *ui.Theme, key, hint string, pending bool, stop func()) ui.Element {
 	button := ui.ButtonBase(c.Key(key)).Label(hint).MinHeight(24).Height(24).
 		Padding(0, Space6).Radius(8).Gap(Space4).AlignItems(ui.Center).
@@ -564,6 +567,7 @@ func activityAvatarSlot(c *ui.Context, t *ui.Theme, key string) ui.Element {
 
 // activityOpenButton is the transparent sibling covering a clickable row,
 // layered under the row's own stop control.
+// designlint:allow raw-color: 黑 α 透明重置效果层，非调色板 token；2026-12-23 确认
 func activityOpenButton(c *ui.Context, key, label string, open func()) ui.Element {
 	button := ui.ButtonBase(c.Key(key)).Label(label).Absolute().Left(0).Top(0).Right(0).Bottom(0).
 		Radius(8).Background(ui.RGBA(0, 0, 0, 0)).ZIndex(0)

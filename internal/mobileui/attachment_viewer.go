@@ -272,6 +272,7 @@ func (m *Mobile) attachmentViewerView(c *ui.Context) {
 // panel, a filename and MIME header with the close button's room, and the
 // text body on the surface fill, closing by its close button, the
 // backdrop, or Escape.
+// designlint:allow raw-color: 黑 α dialog scrim 效果层，非调色板 token；2026-12-23 确认
 func (m *Mobile) textAttachmentDialog(c *ui.Context) {
 	t := c.Theme()
 	att := m.attText

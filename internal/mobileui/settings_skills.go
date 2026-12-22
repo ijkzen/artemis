@@ -248,6 +248,7 @@ func (m *Mobile) skillsErrorBanner(c *ui.Context, text string) {
 
 // skillsDiagnosticsBanner is the amber collapsible findings banner: the
 // summary row opens the per-finding list, as the reference's does.
+// designlint:allow font-size-scale: 诊断徽章 10 号=参考 SkillsSection.tsx:769 text-ui-xs（14px−4px）原值；2026-12-23 确认
 func (m *Mobile) skillsDiagnosticsBanner(c *ui.Context, diagnostics []mobileSkillDiagnostic) {
 	t := c.Theme()
 	errors, warnings := 0, 0

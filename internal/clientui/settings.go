@@ -80,16 +80,6 @@ const (
 	SettingsSearchDialogWidth float32 = 576
 )
 
-// SettingsBackdrop is the window wash the settings page paints behind its
-// panel: the reference's background-alt, one step off the page either way
-// (styles.css:283 light, :464 dark).
-func SettingsBackdrop(t *ui.Theme) ui.Color {
-	if t.Dark {
-		return ui.Hex("#1e1e1e")
-	}
-	return ui.Hex("#f0f0f0")
-}
-
 // SettingsTitle is the page's 24px semibold title (text-ui-settings-title,
 // SettingsPage.tsx:1817).
 func SettingsTitle(c *ui.Context, title string) ui.Element {

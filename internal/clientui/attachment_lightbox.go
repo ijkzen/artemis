@@ -294,6 +294,7 @@ func lightboxClose(c *ui.Context, opts LightboxOptions, t *ui.Theme) {
 
 // lightboxArrows walk the open set, wrapping: a pair of 28 round buttons
 // at the window's bottom corners (image-preview-dialog.tsx:164-190).
+// designlint:allow raw-color: 黑 α 箭头底托效果层，非调色板 token；2026-12-23 确认
 func lightboxArrows(c *ui.Context, opts LightboxOptions, t *ui.Theme) {
 	arrow := func(key, label string, icon *ui.SVG, end bool, delta int) {
 		button := ui.ButtonBase(c.Key(key)).Label(label).
@@ -326,6 +327,7 @@ func lightboxArrows(c *ui.Context, opts LightboxOptions, t *ui.Theme) {
 
 // lightboxActions is the zoom strip at the window's top right: out, the
 // current percentage that resets, and in (ImagePreviewActions.tsx:237).
+// designlint:allow raw-color: 黑 α 操作条效果层，非调色板 token；2026-12-23 确认
 func lightboxActions(c *ui.Context, state *LightboxState, t *ui.Theme, topInset float32) {
 	top := LightboxActionsInsetY + topInset
 	// The reference's bar pads 6 (p-1.5, ImagePreviewActions.tsx:237); the
@@ -385,10 +387,7 @@ func menuSurface(t *ui.Theme) ui.Color {
 }
 
 // hoverOnMenu is the menu-hover step on that surface, the one the
-// composer's menus highlight rows with.
+// composer's menus highlight rows with: the shared menu-hover token.
 func hoverOnMenu(t *ui.Theme) ui.Color {
-	if t.Dark {
-		return ui.Hex("#363636")
-	}
-	return ui.Hex("#ececec")
+	return MenuHoverFill(t)
 }

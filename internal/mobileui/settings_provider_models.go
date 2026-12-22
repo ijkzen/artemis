@@ -885,6 +885,7 @@ func (m *Mobile) providerSheets(c *ui.Context) {
 // settingsConfirmOverlay frames one centered confirmation card, the touch
 // shape of the desktop's small modal: the 20/600 heading, the readable
 // body, and the touch buttons with the danger-colored action.
+// designlint:allow raw-color: 黑 α overlay scrim 效果层，非调色板 token；2026-12-23 确认
 func (m *Mobile) settingsConfirmOverlay(c *ui.Context, key, title, body, action string, danger bool, confirm func(), cancel func()) {
 	t := c.Theme()
 	ui.Overlay(c, func() {

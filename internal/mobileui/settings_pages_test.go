@@ -260,61 +260,6 @@ func readPrefs(t *testing.T, path string) string {
 
 // TestSnapshotMobileSettingsReview writes the settings list and the pages
 // the alignment changed, in both themes.
-func TestSnapshotMobileSettingsReview(t *testing.T) {
-	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
-	if dir == "" {
-		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
-	}
-	h := newMobileHarness(t)
-	h.fake.setRoute("GET", "/api/v1/config", http.StatusOK, `{"revision":"cfg_1",
-		"scope":"global","sources":[],"diagnostics":[],
-		"values":{"updateChannel":"beta"},"updated":1}`)
-	h.tt.SetSize(320, 844)
-	openSettingsList(t, h)
-	writeMobileSnapshot(t, dir, "mobile-settings-list-light.png", h.tt)
-	h.tt.SetDark(true)
-	h.tt.Frame()
-	writeMobileSnapshot(t, dir, "mobile-settings-list-dark.png", h.tt)
-	h.tt.SetDark(false)
-
-	if err := h.tt.Click("General"); err != nil {
-		t.Fatalf("open the general category: %v", err)
-	}
-	awaitMobile(t, h.tt, func(tt *ui.Tester) bool { return tt.HasText("Appearance") }, "the general page")
-	writeMobileSnapshot(t, dir, "mobile-settings-general-light.png", h.tt)
-	h.tt.SetDark(true)
-	h.tt.Frame()
-	writeMobileSnapshot(t, dir, "mobile-settings-general-dark.png", h.tt)
-	h.tt.SetDark(false)
-	if err := h.tt.Click("Back"); err != nil {
-		t.Fatalf("back from the general page: %v", err)
-	}
-	h.tt.Frame()
-
-	if err := h.tt.Click("About & Updates"); err != nil {
-		t.Fatalf("open the about category: %v", err)
-	}
-	awaitMobile(t, h.tt, func(tt *ui.Tester) bool { return tt.HasText("Update channel") }, "the about page")
-	writeMobileSnapshot(t, dir, "mobile-settings-about-light.png", h.tt)
-	h.tt.SetDark(true)
-	h.tt.Frame()
-	writeMobileSnapshot(t, dir, "mobile-settings-about-dark.png", h.tt)
-	h.tt.SetDark(false)
-	if err := h.tt.Click("Back"); err != nil {
-		t.Fatalf("back from the about page: %v", err)
-	}
-	h.tt.Frame()
-
-	if err := h.tt.Click("Providers & Models"); err != nil {
-		t.Fatalf("open the providers category: %v", err)
-	}
-	awaitMobile(t, h.tt, func(tt *ui.Tester) bool { return tt.HasText("Providers & Models") && tt.HasText("Search") }, "the providers page")
-	writeMobileSnapshot(t, dir, "mobile-settings-providers-light.png", h.tt)
-	h.tt.SetDark(true)
-	h.tt.Frame()
-	writeMobileSnapshot(t, dir, "mobile-settings-providers-dark.png", h.tt)
-	h.tt.SetDark(false)
-}
 
 // A save state that reopened on the Settings tab with a pushed category
 // restores it: the stack starts at the saved page, not the list.

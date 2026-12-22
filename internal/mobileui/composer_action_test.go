@@ -1,11 +1,8 @@
 package mobileui
 
 import (
-	"fmt"
 	"image"
-	"os"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -273,76 +270,6 @@ func TestMobileComposerQueueButtonsKeepEightPointGap(t *testing.T) {
 
 // TestSnapshotMobileComposerActionsReview renders the composer action row's
 // states across review widths and themes for the DESIGN.md §10.1 review.
-func TestSnapshotMobileComposerActionsReview(t *testing.T) {
-	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
-	if dir == "" {
-		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
-	}
-	nameTheme := map[bool]string{false: "light", true: "dark"}
-
-	idle := newMobileHarness(t)
-	idle.m.composer.actions.Attach = func(func([]AttachedFile)) {}
-	idle.m.openDraft(wireWorkspace)
-	idle.tt.Frame()
-	for _, width := range []int{320, 390, 768} {
-		for _, dark := range []bool{false, true} {
-			idle.tt.SetSize(width, 844)
-			idle.tt.SetDark(dark)
-			idle.tt.Frame()
-			writeMobileSnapshot(t, dir, fmt.Sprintf("mobile-composer-empty-%d-%s.png", width, nameTheme[dark]), idle.tt)
-
-			idle.m.composer.setPrompt("Fix the flaky reconnect test")
-			idle.tt.Frame()
-			writeMobileSnapshot(t, dir, fmt.Sprintf("mobile-composer-send-%d-%s.png", width, nameTheme[dark]), idle.tt)
-			idle.m.composer.setPrompt("")
-		}
-	}
-
-	idle.tt.SetSize(320, 844)
-	idle.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
-	idle.m.composer.setPrompt("Fix the flaky reconnect test")
-	for _, dark := range []bool{false, true} {
-		idle.tt.SetDark(dark)
-		for range 4 {
-			idle.tt.Advance(50 * time.Millisecond)
-			idle.tt.Frame()
-		}
-		writeMobileSnapshot(t, dir, fmt.Sprintf("mobile-composer-send-320-text-200-%s.png", nameTheme[dark]), idle.tt)
-	}
-	idle.tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	idle.m.composer.sending = true
-	idle.m.composer.setPrompt("")
-	idle.tt.SetDark(false)
-	idle.tt.Frame()
-	writeMobileSnapshot(t, dir, "mobile-composer-sending-320-light.png", idle.tt)
-	idle.tt.SetDark(true)
-	idle.tt.Frame()
-	writeMobileSnapshot(t, dir, "mobile-composer-sending-320-dark.png", idle.tt)
-
-	running := newMobileHarness(t)
-	running.m.composer.actions.Attach = func(func([]AttachedFile)) {}
-	running.tt.SetSize(320, 844)
-	for _, dark := range []bool{false, true} {
-		running.tt.SetDark(dark)
-		running.tt.Frame()
-		writeMobileSnapshot(t, dir, fmt.Sprintf("mobile-composer-stop-320-%s.png", nameTheme[dark]), running.tt)
-	}
-	running.m.composer.setPrompt("Also run the unit tests")
-	for _, dark := range []bool{false, true} {
-		running.tt.SetDark(dark)
-		running.tt.Frame()
-		writeMobileSnapshot(t, dir, fmt.Sprintf("mobile-composer-queue-320-%s.png", nameTheme[dark]), running.tt)
-	}
-	running.m.composer.actions.ContextUsage = func() clientui.ContextUsageInfo {
-		return clientui.ContextUsageInfo{Used: 12000, Limit: 200000}
-	}
-	running.tt.SetSize(320, 844)
-	for _, dark := range []bool{false, true} {
-		running.tt.SetDark(dark)
-		running.tt.Frame()
-		writeMobileSnapshot(t, dir, fmt.Sprintf("mobile-composer-queue-crowded-320-%s.png", nameTheme[dark]), running.tt)
-	}
-}
 
 func accessButtonNamed(tt *ui.Tester, name string) (ui.AccessInfo, bool) {
 	for _, info := range tt.AccessAll() {

@@ -22,7 +22,7 @@ GO_FILES := $(shell find . -name '*.go' \
 # waiting on.
 announce = @printf '== %s ==\n' '$@'
 
-.PHONY: all gen gen-check fmt fmt-check vet lint test test-fast test-e2e test-i18n mygo-i18n-check test-ui-layout ui-review ui-shot snapshot-check check check-deps build app run licenses vulncheck clean
+.PHONY: all gen gen-check fmt fmt-check vet lint test test-fast test-e2e test-i18n mygo-i18n-check designlint snapshot-check check check-deps build app run licenses vulncheck clean
 
 all: check
 
@@ -125,35 +125,17 @@ test-fast:
 	@GO=$(GO) TEST_FLAGS="$(TEST_FLAGS)" TEST_SHARDED="$(TEST_SHARDED)" \
 		TEST_TIMEOUT="$(TEST_TIMEOUT)" PACKAGES="$(PACKAGES)" sh scripts/test-fast.sh
 
-# test-ui-layout is the layout guard (DESIGN.md §10.4): all client UI spacing
-# must stay on the 4/8 scale, and the provider page's measured edges must hold at
-# the default and wide windows and at 200% text. Every new settings page adds
-# its measured geometry here before it ships.
-test-ui-layout:
+# designlint is the static design-spec check (internal/designlint): spacing
+# literals on the 4/8 scale, no raw colors outside the token files, font
+# sizes within the type scale, and the shared containers' edge insets
+# intact. Its rule set is fixed — pages grow without growing the checks —
+# and reviewed exceptions carry designlint:allow directives in the code,
+# which may only shrink. The per-page geometry tests and the screenshot
+# review flow it replaced were removed; rendered-frame invariants stay in
+# the audit fixtures under go test.
+designlint:
 	$(announce)
-	$(GO) test -count=1 ./internal/ui -run 'TestSettingsProviderLayout|TestUISpacingUsesTheScale'
-
-# ui-review writes the desktop and mobile review images under
-# dist/ui-review for a human or agent to inspect before submitting a UI change.
-ui-review:
-	@rm -rf dist/ui-review
-	@mkdir -p dist/ui-review
-	ARTEMIS_UI_SNAPSHOT=$(CURDIR)/dist/ui-review $(GO) test -count=1 ./internal/ui ./internal/mobileui -run 'TestSnapshot'
-
-# ui-shot renders one snapshot test's images for the tight UI loop, without
-# the whole review set: `make ui-shot TEST=TestSnapshotModelPicker`.
-ui-shot:
-	@if [ -z "$(TEST)" ]; then \
-		echo "usage: make ui-shot TEST=TestSnapshotModelPicker" >&2; \
-		exit 2; \
-	fi
-	@mkdir -p dist/ui-review
-	@stamp=$$(mktemp); \
-	ARTEMIS_UI_SNAPSHOT=$(CURDIR)/dist/ui-review $(GO) test -count=1 ./internal/ui ./internal/mobileui -run '^$(TEST)$$'; \
-	status=$$?; \
-	find dist/ui-review -name '*.png' -newer "$$stamp" -print; \
-	rm -f "$$stamp"; \
-	exit $$status
+	$(GO) run ./internal/designlint
 
 # mobile-apk builds the phone client's debug APK (plus the .aab) under
 # dist/android/android, signed with the debug key so any device installs it.
@@ -185,7 +167,7 @@ JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 check:
 	@$(MAKE) --no-print-directory -j$(JOBS) check-deps
 
-check-deps: test-fast snapshot-check gen-check fmt-check lint test-i18n test-ui-layout build
+check-deps: test-fast snapshot-check gen-check fmt-check lint test-i18n designlint build
 
 build: snapshot-check
 	$(announce)

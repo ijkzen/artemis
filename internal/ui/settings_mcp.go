@@ -520,7 +520,10 @@ func (d *Desktop) mcpFailureLine(c *ui.Context, row mcpRow) {
 		ui.Text(c, msg(c, "settings.mcp.failed", nil)).FontSize(12).TextColor(t.TextMuted)
 		menu := ui.MenuBase(c.Key("mcp-failure-"+row.name), open)
 		trigger := menu.Trigger
-		trigger.Width(20).Height(20).Radius(4).Center()
+		// The trigger uses the shared icon action's compact metrics (28 with
+		// a 14 icon): the hand-drawn 20×20 it replaced was under the audit's
+		// 24-DIP hit side.
+		trigger.Width(28).Height(28).Radius(6).Center()
 		trigger.Label(msg(c, "settings.mcp.failure.details", nil))
 		if trigger.Hovered() {
 			trigger.Background(t.SurfaceHover)

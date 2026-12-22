@@ -1,7 +1,6 @@
 package mobileui
 
 import (
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -142,65 +141,6 @@ func TestMobileModelPicker(t *testing.T) {
 
 // TestSnapshotModelPickerMobile writes the touch model sheet to a PNG for
 // review. It writes nothing unless ARTEMIS_UI_SNAPSHOT names a directory.
-func TestSnapshotModelPickerMobile(t *testing.T) {
-	dir := os.Getenv("ARTEMIS_UI_SNAPSHOT")
-	if dir == "" {
-		t.Skip("set ARTEMIS_UI_SNAPSHOT to write review images")
-	}
-	h := newMobileHarness(t)
-	loadMobileModels(t, h)
-	clickModelChip(t, h.tt)
-	h.tt.Frame()
-	overlaySettle(h.tt)
-	writeMobileSnapshot(t, dir, "model-sheet-light.png", h.tt)
-	h.tt.SetDark(true)
-	h.tt.Frame()
-	writeMobileSnapshot(t, dir, "model-sheet-dark.png", h.tt)
-	// The provider drill-down: the way back, the provider list, the check on
-	// the browsed one.
-	h.tt.SetDark(false)
-	if err := h.tt.Click("Provider: openai"); err != nil {
-		t.Fatalf("open the provider drill-down: %v", err)
-	}
-	h.tt.Frame()
-	overlaySettle(h.tt)
-	writeMobileSnapshot(t, dir, "model-sheet-providers-light.png", h.tt)
-	h.tt.SetDark(true)
-	h.tt.Frame()
-	writeMobileSnapshot(t, dir, "model-sheet-providers-dark.png", h.tt)
-	h.tt.SetDark(false)
-	if err := h.tt.Click("Back"); err != nil {
-		t.Fatalf("close the drill-down: %v", err)
-	}
-	h.tt.Frame()
-	// Nothing usable: each row names its reason. The sheet stays open, so
-	// only the catalog changes.
-	h.tt.SetDark(false)
-	h.fake.mu.Lock()
-	h.fake.models = mobileUnavailableCatalog
-	h.fake.mu.Unlock()
-	h.m.mu.Lock()
-	h.m.models = nil
-	h.m.modelsTried = nil
-	h.m.mu.Unlock()
-	h.m.wireComposerSources()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		h.tt.Frame()
-		if len(h.m.composer.modelOptions()) == 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the model catalog never loaded")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	h.tt.Frame()
-	writeMobileSnapshot(t, dir, "model-sheet-unavailable-light.png", h.tt)
-	h.tt.SetDark(true)
-	h.tt.Frame()
-	writeMobileSnapshot(t, dir, "model-sheet-unavailable-dark.png", h.tt)
-}
 
 // mobileUnavailableCatalog is the failed-credential fixture: a configured
 // provider whose models the server reports as unavailable.

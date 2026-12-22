@@ -112,9 +112,6 @@ func TestMobileSettingsServersRenameAndRevoke(t *testing.T) {
 	h.m.renameValue = "Renamed Phone"
 	h.m.mu.Unlock()
 	tt.Frame()
-	if dir := os.Getenv("ARTEMIS_UI_SNAPSHOT"); dir != "" {
-		writeMobileSnapshot(t, dir, "mobile-rename-sheet.png", tt)
-	}
 	if err := tt.Click("Save"); err != nil {
 		t.Fatalf("the rename's save is not clickable: %v", err)
 	}

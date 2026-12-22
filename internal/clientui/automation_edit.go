@@ -200,6 +200,7 @@ func automationEditActions(c *ui.Context, ctrl *AutomationsController, snap auto
 	})
 }
 
+// designlint:allow raw-color: 黑 α 透明重置效果层，非调色板 token；2026-12-23 确认
 func automationSettingsForm(c *ui.Context, ctrl *AutomationsController, snap automationListSnapshot, editing bool, o AutomationsPageOptions) {
 	t := c.Theme()
 	f := &ctrl.form

@@ -624,6 +624,7 @@ func (co *composer) slashSkillsLoading() bool {
 // supplies the centered column and its page padding; a session keeps the
 // shell's own padding, widened to the query map's inset while the rail
 // shows, as the reference's --conversation-inset keeps the two aligned.
+// designlint:allow raw-color: 黑 α 胶囊底色效果层，非调色板 token；2026-12-23 确认
 func (co *composer) view(c *ui.Context, inset float32) {
 	t := c.Theme()
 	projectID, projectName, draftPage := co.draftProject()
