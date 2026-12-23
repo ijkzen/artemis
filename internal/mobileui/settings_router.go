@@ -26,6 +26,7 @@ func (m *Mobile) openSettingsCategory(category string) {
 	if !knownSettingsCategory(category) {
 		return
 	}
+	m.mcpFormOpen = false
 	m.mu.Lock()
 	m.settingsStack = append(m.settingsStack, category)
 	m.mu.Unlock()
@@ -35,6 +36,7 @@ func (m *Mobile) openSettingsCategory(category string) {
 // closeSettingsCategory pops the Settings stack's top page back to the page
 // under it, or to the category list. The list stays at the bottom.
 func (m *Mobile) closeSettingsCategory() {
+	m.mcpFormOpen = false
 	m.mu.Lock()
 	if len(m.settingsStack) > 0 {
 		m.settingsStack = m.settingsStack[:len(m.settingsStack)-1]

@@ -10,9 +10,8 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-// The session page: the title, the status and model line, the transcript,
-// the composer badge and composer, the details sheet, and the action menu —
-// revert and delete.
+// The session page: the back/title/review header, the transcript, the ask
+// dock and composer. The context panel sheet mounts once at the shell root.
 
 // sessionPageView builds the open session's page, or the workspace's draft
 // page when the top route has no session yet.
@@ -50,10 +49,6 @@ func (m *Mobile) sessionPageView(c *ui.Context) {
 		m.failureBanner(c)
 		if !ask {
 			m.composerView(c)
-		}
-		width, _ := c.Size()
-		if int(width) < tabletMinWidth {
-			m.panelSheet(c)
 		}
 	})
 }

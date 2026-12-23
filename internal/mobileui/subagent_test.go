@@ -60,7 +60,7 @@ func TestMobileSubagentPanelAtTabletWidth(t *testing.T) {
 	awaitApproval(t, h, func(tt *ui.Tester) bool {
 		return tt.HasText("scout the parser") && tt.HasText("found three candidates")
 	}, "the child's conversation to show in the panel")
-	if !h.m.panelOpen || h.m.panelTab != mobilePanelTabSubagent {
+	if !h.m.panelOpen || !strings.HasPrefix(h.m.panelTab, mobilePanelTabSubagent) {
 		t.Errorf("panelOpen=%v panelTab=%q, want the subagent tab", h.m.panelOpen, h.m.panelTab)
 	}
 	// The parent page stays put behind the panel.

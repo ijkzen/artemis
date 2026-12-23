@@ -530,6 +530,9 @@ func (m *Mobile) setCommandEnabled(workspace string, command mobileCommandView, 
 			}
 			delete(m.commandTried, workspace)
 			m.mu.Unlock()
+			if err == nil {
+				m.invalidateSlashCatalog(workspace)
+			}
 		})
 	}()
 }
@@ -573,6 +576,7 @@ func (m *Mobile) submitCommandForm(server *clientcore.ServerCore, workspace, edi
 			m.commandFormEdit = ""
 			delete(m.commandTried, workspace)
 			m.mu.Unlock()
+			m.invalidateSlashCatalog(workspace)
 		})
 	}()
 }
@@ -603,6 +607,7 @@ func (m *Mobile) submitCommandDelete(server *clientcore.ServerCore, workspace, i
 			m.commandFormOpen = false
 			delete(m.commandTried, workspace)
 			m.mu.Unlock()
+			m.invalidateSlashCatalog(workspace)
 		})
 	}()
 }

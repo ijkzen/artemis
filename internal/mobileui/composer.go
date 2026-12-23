@@ -43,6 +43,12 @@ type AgentOption struct {
 // reasoning levels the picker can select on top of it.
 type ModelOption = clientui.ModelOption
 
+// ProjectOption is one project the draft composer chip can switch to.
+type ProjectOption struct {
+	ID   string
+	Name string
+}
+
 // ComposerActions are the composer's effects, wired by the app.
 type ComposerActions struct {
 	// Send admits one prompt with its delivery kind and attachments. A draft
@@ -61,6 +67,10 @@ type ComposerActions struct {
 	// ActionCommands lists client-local slash commands appended to the
 	// Commands section. A server command with the same ID wins.
 	ActionCommands func() []SlashCommand
+	// CommandsLoading reports whether the open workspace's command catalog
+	// is still being fetched, so the panel shows its loading row. Nil
+	// means never.
+	CommandsLoading func() bool
 	// Skills lists the workspace's skills for the panel's skills section.
 	Skills func() []SkillOption
 	// SkillsLoading reports whether the open workspace's skill catalog is
@@ -81,6 +91,9 @@ type ComposerActions struct {
 	Agent func() string
 	// CanSend reports whether a send has somewhere to go. Nil means yes.
 	CanSend func() bool
+	// History lists the open workspace's recorded prompts, oldest first.
+	// Nil keeps the recall keys on caret movement.
+	History func() []string
 	// Paste handles one paste into the editor: clipboard files and images
 	// become attachments, long text becomes a Pasted text one, and short
 	// text inserts. It returns whether the paste was consumed.
@@ -92,6 +105,18 @@ type ComposerActions struct {
 	// ContextUsage reads the open session's context usage. Nil hides the
 	// meter, as the desktop composer does.
 	ContextUsage func() clientui.ContextUsageInfo
+	// ProviderTitle names one provider for the picker's provider menu. Nil
+	// shows the raw provider ID.
+	ProviderTitle func(id string) string
+	// Project reports the open draft's project for the chip above the
+	// editor. Nil or ok=false hides the chip.
+	Project func() (id, name string, ok bool)
+	// Projects lists the projects the chip switches between.
+	Projects func() []ProjectOption
+	// SelectProject opens another project's new-session draft.
+	SelectProject func(id string)
+	// AddProject opens the add-project flow.
+	AddProject func()
 	// Queue is the queue panel's data and effects. Items nil hides the
 	// panel.
 	Queue QueuePanel
@@ -171,8 +196,8 @@ func mobileComposerIconAction(c *ui.Context, key, label, tooltip string, disable
 }
 
 // mobileComposer is the prompt composer: send, steer while running, queue,
-// stop, and the pickers. The draft and the attachments are memory-only:
-// nothing about them is ever persisted, and a session change drops them.
+// stop, and the pickers. Unsent draft text, mention structure, and model and
+// agent picks persist in the shell's local composer store.
 type mobileComposer struct {
 	actions ComposerActions
 
@@ -184,6 +209,11 @@ type mobileComposer struct {
 
 	// commaSeen is the draft the ideographic-comma rewrite last saw.
 	commaSeen string
+	// histIndex walks the workspace's recorded prompts while the draft is
+	// empty or already browsing; histSeen marks the walk's text so a manual
+	// edit ends the walk.
+	histIndex int
+	histSeen  string
 
 	// running marks a live execution: the primary button steers, and Stop
 	// shows.
@@ -204,6 +234,8 @@ type mobileComposer struct {
 	modelPicker   clientui.ModelPickerState
 	// agentOpen is the agent sheet's state.
 	agentOpen bool
+	// projectOpen is the draft's project-switch sheet's state.
+	projectOpen bool
 
 	// error is the last send failure, shown above the input until the next
 	// send clears it.
@@ -269,12 +301,13 @@ func builtinAgents() []AgentOption {
 // newMobileComposer returns a composer.
 func newMobileComposer() *mobileComposer {
 	return &mobileComposer{
-		doc: richtext.NewDocument(richtext.NewText("")),
+		histIndex: -1,
+		doc:       richtext.NewDocument(richtext.NewText("")),
 	}
 }
 
-// Reset drops the memory-only state: a session change never carries a
-// draft, attachments, or picker choices over.
+// Reset clears the live editor and transient picker state before a new
+// scope's saved draft loads.
 func (co *mobileComposer) Reset() {
 	co.doc = richtext.NewDocument(richtext.NewText(""))
 	co.attachments = nil
@@ -288,10 +321,13 @@ func (co *mobileComposer) Reset() {
 	co.queueEdit = queueEditState{}
 	co.focusPending = false
 	co.commaSeen = ""
+	co.histIndex = -1
+	co.histSeen = ""
 	co.slashDismissed = false
 	co.slashSeen = ""
 	co.contextOpen = false
 	co.agentOpen = false
+	co.projectOpen = false
 	co.todos = nil
 	co.todoOpen = false
 	co.todoReveal = false
@@ -497,19 +533,23 @@ func (co *mobileComposer) slashOverlay(c *ui.Context, column ui.Element) {
 		clientui.AnimateMenuAbovePanel(panel)
 		panel.Children(func() {
 			entries := co.slashEntries()
+			commandsLoading := co.actions.CommandsLoading != nil && co.actions.CommandsLoading()
 			sections := []clientui.SlashSection{
 				{
-					Kind:      clientui.SlashKindCommand,
-					Title:     msgNow("composer.slash.section.commands", nil),
-					Entries:   slashOfKind(entries, clientui.SlashKindCommand),
-					EmptyText: msgNow("composer.slash.empty", nil),
+					Kind:        clientui.SlashKindCommand,
+					Title:       msgNow("composer.slash.section.commands", nil),
+					Entries:     slashOfKind(entries, clientui.SlashKindCommand),
+					Loading:     commandsLoading,
+					LoadingText: msgNow("composer.slash.loading", nil),
+					EmptyText:   msgNow("composer.slash.empty", nil),
 				},
 				{
-					Kind:      clientui.SlashKindSkill,
-					Title:     msgNow("composer.slash.section.skills", nil),
-					Entries:   slashOfKind(entries, clientui.SlashKindSkill),
-					Loading:   co.actions.SkillsLoading != nil && co.actions.SkillsLoading(),
-					EmptyText: msgNow("composer.slash.emptySkills", nil),
+					Kind:        clientui.SlashKindSkill,
+					Title:       msgNow("composer.slash.section.skills", nil),
+					Entries:     slashOfKind(entries, clientui.SlashKindSkill),
+					Loading:     co.actions.SkillsLoading != nil && co.actions.SkillsLoading(),
+					LoadingText: msgNow("composer.slash.loadingSkills", nil),
+					EmptyText:   msgNow("composer.slash.emptySkills", nil),
 				},
 				{
 					Kind:      clientui.SlashKindAgent,
@@ -543,6 +583,7 @@ func slashOfKind(entries []clientui.SlashEntry, kind clientui.SlashKind) []clien
 
 // view builds the composer into c, with the pending badge above it.
 func (m *Mobile) composerView(c *ui.Context) {
+	m.syncComposerScope()
 	if _, proj, ok := m.activeSession(); ok {
 		m.composer.running = proj.Execution != nil &&
 			string(proj.Execution.Status) == "running"
@@ -564,6 +605,18 @@ func (m *Mobile) composerView(c *ui.Context) {
 		m.composer.setPlainText("/" + prompt[len("、"):])
 	}
 	m.composer.commaSeen = m.composer.prompt()
+	if prompt := m.composer.prompt(); prompt != m.composer.histSeen {
+		m.composer.histIndex = -1
+		m.composer.histSeen = prompt
+	}
+	if m.composerFlushPending {
+		m.composerFlushPending = false
+		m.flushComposerDraft()
+	}
+	if !m.composerFlushPending && m.composerDraftDirty() {
+		m.composerFlushPending = true
+		c.After(mobileDraftFlushDelay)
+	}
 	m.composer.view(c)
 }
 
@@ -663,6 +716,11 @@ func (co *mobileComposer) view(c *ui.Context) {
 		if co.error != "" {
 			ui.Text(c, co.error).TextColor(t.Danger).FontSize(12)
 		}
+		if co.actions.Project != nil {
+			if _, name, ok := co.actions.Project(); ok {
+				co.projectChip(c, name)
+			}
+		}
 		// The card carries the queue sheet and the well; the sheet joins the
 		// well from above, its top corners round and its bottom edge meeting
 		// the well's hairline on one straight seam, as the desktop's.
@@ -705,6 +763,7 @@ func (co *mobileComposer) view(c *ui.Context) {
 					},
 					// The paste seam: the clipboard's files, images, and long
 					// texts become attachments before the editor inserts.
+					OnKey:     co.onKey,
 					OnCommand: co.onCommand,
 				}).Grow(1).MinHeight(40).MaxHeight(160).
 					Bind(&co.input)
@@ -739,61 +798,53 @@ func (co *mobileComposer) view(c *ui.Context) {
 	})
 	co.modelPickerSheet(c)
 	co.agentSheet(c)
+	co.projectSheet(c)
 	co.contextSheet(c)
 	co.todoSheet(c)
 }
 
-// attachmentChips is the composer's attachment row inside the well: each
-// chip a 48-high touch target, an openable one a button whose accessible
-// name is its open action, the remove badge riding its corner as the
-// desktop's does.
+// attachmentChips renders each attachment as a removable touch row: an
+// inline open action where the viewer supports one, then a sibling 44×44
+// remove button carrying the localized composer.remove label. The chip
+// row wraps on narrow screens rather than overflowing horizontally.
 func (co *mobileComposer) attachmentChips(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Gap(8).Children(func() {
+	ui.Row(c).Gap(8).Wrap().Children(func() {
 		for i, item := range co.attachments {
 			i, item := i, item
 			kind := clientui.AttachmentViewOf(item.Name, item.Mime)
 			openable := co.actions.OpenAttachment != nil &&
 				kind != clientui.AttachmentViewNone
-			// The remove badge is the row's sibling, not its child: a
-			// button inside a button is invisible to the access tree and
-			// takes no click, so a plain holder carries both.
-			holder := ui.Box(c.Key("att-" + item.Name))
+			holder := ui.Row(c.Key("att-" + itoa(i))).AlignItems(ui.Center).Gap(4).
+				Background(t.Surface).Radius(6).BorderWidth(1).BorderColor(t.Border)
 			holder.Children(func() {
-				var row ui.Element
 				if openable {
-					// An openable chip's accessible name is its open
-					// action, never the remove label.
 					openLabel := msg(c, "attachment.openText", nil)
 					if kind == clientui.AttachmentViewImage {
 						openLabel = msg(c, "attachment.openImage", nil)
 					}
-					row = ui.ButtonBase(c.Key("chip-att-"+item.Name)).Label(openLabel).Gap(4).
-						AlignItems(ui.Center).MinHeight(48).Padding(4, 12).
-						Background(t.Surface).Radius(6).BorderWidth(1).BorderColor(t.Border)
-					if row.Pressed() {
-						row.Background(t.SurfacePressed)
+					openBtn := ui.ButtonBase(c.Key("chip-att-"+itoa(i))).Height(44).Shrink(0).
+						Padding(0, 12).Radius(6).AlignItems(ui.Center).Gap(4).Label(openLabel)
+					openBtn.Children(func() {
+						ui.Icon(c, icons.Paperclip).FontSize(14).TextColor(t.TextMuted)
+						ui.Text(c, item.Name).FontSize(13).TextColor(t.Text).SingleLine()
+					})
+					if openBtn.Clicked() {
+						co.actions.OpenAttachment(item, i)
 					}
 				} else {
-					row = ui.Row(c.Key("chip-att-"+item.Name)).Gap(4).AlignItems(ui.Center).
-						MinHeight(44).Padding(4, 12).
-						Background(t.Surface).Radius(6).BorderWidth(1).BorderColor(t.Border)
-					row.Label(item.Name)
+					ui.Row(c).Height(44).AlignItems(ui.Center).Gap(4).Padding(0, 12).Children(func() {
+						ui.Icon(c, icons.Paperclip).FontSize(14).TextColor(t.TextMuted)
+						ui.Text(c, item.Name).FontSize(13).TextColor(t.Text).SingleLine()
+					})
 				}
-				row.Children(func() {
-					ui.Icon(c, icons.Paperclip).FontSize(12)
-					ui.Text(c, item.Name).FontSize(12).SingleLine()
+				removeLabel := msg(c, "composer.remove", map[string]any{"name": item.Name})
+				removeBtn := ui.ButtonBase(c.Key("chip-remove-" + itoa(i))).Width(44).Height(44).
+					Shrink(0).Center().Radius(6).Label(removeLabel)
+				removeBtn.Children(func() {
+					ui.Icon(c, icons.Close).FontSize(14).TextColor(t.TextMuted)
 				})
-				if openable && row.Clicked() {
-					co.actions.OpenAttachment(item, i)
-				}
-				// The badge rides the chip's outer top-right corner, 2 DIP
-				// in, as the desktop's does.
-				if ui.Button(c, "").Label("Remove "+item.Name).
-					Absolute().Top(2).Right(2).ZIndex(2).Size(14, 14).
-					Padding(0).Radius(7).Background(t.Accent).Children(func() {
-					ui.Icon(c, icons.Close).FontSize(10).TextColor(t.AccentText)
-				}).Clicked() {
+				if removeBtn.Clicked() {
 					co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
 				}
 			})
@@ -1043,8 +1094,9 @@ func (co *mobileComposer) modelPickerSheet(c *ui.Context) {
 		ui.Column(c).Padding(4, 16, 24, 16).Gap(8).FillWidth().Children(func() {
 			ui.Text(c, msg(c, "composer.model.heading", nil)).FontSize(20).FontWeight(600)
 			clientui.ModelPickerBody(c, &co.modelPicker, clientui.ModelPickerOptions{
-				Models:  co.modelOptions,
-				Current: co.currentModel,
+				Models:        co.modelOptions,
+				Current:       co.currentModel,
+				ProviderTitle: co.actions.ProviderTitle,
 				Apply: func(reference string) {
 					co.model = reference
 					if co.actions.ApplyModel != nil {
@@ -1141,4 +1193,81 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(digits)
+}
+
+// projectChip is the draft's project switcher: a touch-sized chip naming
+// the draft's project and opening its choice sheet.
+func (co *mobileComposer) projectChip(c *ui.Context, name string) {
+	t := c.Theme()
+	chip := ui.ButtonBase(c.Key("composer-project")).Height(44).Shrink(0).Padding(4, 8).Radius(6).Gap(4).
+		AlignItems(ui.Center).Justify(ui.Start).
+		Label(msg(c, "shell.project", map[string]any{"name": name}))
+	switch {
+	case chip.Pressed():
+		chip.Background(t.SurfacePressed)
+	case chip.Hovered():
+		chip.Background(t.SurfaceHover)
+	}
+	chip.Children(func() {
+		ui.Icon(c, icons.Folder).FontSize(14).TextColor(t.TextMuted)
+		ui.Text(c, name).FontSize(14).TextColor(t.Text).SingleLine()
+		ui.Icon(c, icons.ChevronDown).FontSize(14).TextColor(t.TextMuted)
+	})
+	if chip.Clicked() {
+		co.projectOpen = true
+	}
+}
+
+func (co *mobileComposer) projectSheet(c *ui.Context) {
+	if !co.projectOpen {
+		return
+	}
+	currentID := ""
+	if co.actions.Project != nil {
+		currentID, _, _ = co.actions.Project()
+	}
+	clientui.MobileSheet(c, &co.projectOpen, clientui.MobileSheetOptions{
+		FitContent: true,
+		MaxWidth:   480,
+		Label:      msg(c, "shell.switchProject", nil),
+	}, func() {
+		t := c.Theme()
+		ui.Column(c).Padding(4, 16, 24, 16).Gap(4).FillWidth().Children(func() {
+			ui.Text(c, msg(c, "shell.switchProject", nil)).FontSize(20).FontWeight(600)
+			if co.actions.Projects != nil {
+				for _, project := range co.actions.Projects() {
+					project := project
+					row := ui.ButtonBase(c.Key("project-option-"+project.ID)).FillWidth().MinHeight(44).
+						Padding(4, 8).Radius(8).AlignItems(ui.Center).Justify(ui.Start).Gap(8).
+						Label(project.Name)
+					row.Children(func() {
+						ui.Icon(c, icons.Folder).FontSize(16).TextColor(t.TextMuted)
+						ui.Text(c, project.Name).FontSize(16).TextColor(t.Text).Grow(1).SingleLine()
+						if project.ID == currentID {
+							ui.Icon(c, icons.Check).FontSize(16).TextColor(t.Text)
+						}
+					})
+					if row.Clicked() {
+						co.projectOpen = false
+						if project.ID != currentID && co.actions.SelectProject != nil {
+							co.actions.SelectProject(project.ID)
+						}
+					}
+				}
+			}
+			addLabel := msg(c, "shell.addProject", nil)
+			add := ui.ButtonBase(c.Key("project-add")).FillWidth().Height(44).Shrink(0).Padding(4, 8).
+				Radius(8).AlignItems(ui.Center).Justify(ui.Start).Gap(8).Label(addLabel)
+			add.Children(func() {
+				ui.Icon(c, icons.Plus).FontSize(16).TextColor(t.TextMuted)
+				ui.Text(c, addLabel).FontSize(16).TextColor(t.Text)
+			})
+			if add.Clicked() {
+				co.projectOpen = false
+				if co.actions.AddProject != nil {
+					co.actions.AddProject()
+				}
+			}
+		})
+	})
 }

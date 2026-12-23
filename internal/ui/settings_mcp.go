@@ -8,7 +8,6 @@ package ui
 
 import (
 	"context"
-	"encoding/json"
 	"regexp"
 	"strconv"
 	"strings"
@@ -108,72 +107,34 @@ type mcpFormState struct {
 	tried   bool
 }
 
-// mcpFormValid reports whether the draft may leave the form: the server's
-// name rule, the transport's required field, and parseable optional maps.
+func mcpFormToCore(f mcpFormState) clientcore.MCPFormState {
+	return clientcore.MCPFormState{
+		Name: f.name, Kind: f.kind, Command: f.command, Args: f.args, URL: f.url,
+		Timeout: f.timeout, Env: f.env, Headers: f.headers,
+		ProtocolVersion: f.protocolVersion, Isolation: f.isolation,
+		Enabled: f.enabled, Tried: f.tried,
+	}
+}
+
+func mcpFormFromCore(f clientcore.MCPFormState) mcpFormState {
+	return mcpFormState{
+		name: f.Name, kind: f.Kind, command: f.Command, args: f.Args, url: f.URL,
+		timeout: f.Timeout, env: f.Env, headers: f.Headers,
+		protocolVersion: f.ProtocolVersion, isolation: f.Isolation,
+		enabled: f.Enabled, tried: f.Tried,
+	}
+}
+
 func (d *Desktop) mcpFormValid() bool {
-	f := d.mcpForm
-	if !mcpNamePattern.MatchString(strings.TrimSpace(f.name)) {
-		return false
-	}
-	if f.kind == "stdio" {
-		if strings.TrimSpace(f.command) == "" {
-			return false
-		}
-	} else if strings.TrimSpace(f.url) == "" {
-		return false
-	}
-	_, envOK := mcpStringMap(f.env)
-	_, headerOK := mcpStringMap(f.headers)
-	return envOK && headerOK
+	return clientcore.MCPFormValid(mcpFormToCore(d.mcpForm))
 }
 
-// mcpStringMap parses one optional JSON object of string values. Empty text
-// means unset; anything else must be an object whose values are strings.
 func mcpStringMap(text string) (map[string]string, bool) {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return nil, true
-	}
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
-		return nil, false
-	}
-	out := make(map[string]string, len(parsed))
-	for key, value := range parsed {
-		text, ok := value.(string)
-		if !ok {
-			return nil, false
-		}
-		out[key] = text
-	}
-	return out, true
+	return clientcore.MCPStringMap(text)
 }
 
-// mcpInputOf renders the form as the declaration the API writes.
 func mcpInputOf(f mcpFormState) clientkit.MCPServerInput {
-	input := clientkit.MCPServerInput{
-		Name:            strings.TrimSpace(f.name),
-		Kind:            f.kind,
-		ProtocolVersion: f.protocolVersion,
-	}
-	if f.isolation {
-		input.Isolation = "workspace"
-	}
-	if f.kind == "stdio" {
-		input.Command = append([]string{strings.TrimSpace(f.command)}, strings.Fields(f.args)...)
-	} else {
-		input.URL = strings.TrimSpace(f.url)
-	}
-	if ms, err := strconv.ParseInt(strings.TrimSpace(f.timeout), 10, 64); err == nil && ms > 0 {
-		input.TimeoutMs = ms
-	}
-	if env, ok := mcpStringMap(f.env); ok {
-		input.Env = env
-	}
-	if headers, ok := mcpStringMap(f.headers); ok {
-		input.Headers = headers
-	}
-	return input
+	return clientcore.MCPInputOf(mcpFormToCore(f))
 }
 
 // mcpSettings is the MCP page: the toolbar, the servers' group, and the
@@ -925,199 +886,13 @@ func (d *Desktop) mcpJSONForm(c *ui.Context, editing bool) {
 	})
 }
 
-// mcpFormToJSON renders the form as the paste-format draft the reference's
-// form mode serializes to.
 func mcpFormToJSON(f mcpFormState) string {
-	name := strings.TrimSpace(f.name)
-	if name == "" {
-		name = "my-mcp-server"
-	}
-	config := map[string]any{"type": f.kind}
-	if f.kind == "stdio" {
-		config["command"] = strings.TrimSpace(f.command)
-		if args := strings.Fields(f.args); len(args) > 0 {
-			config["args"] = args
-		}
-	} else {
-		config["url"] = strings.TrimSpace(f.url)
-	}
-	if env, ok := mcpStringMap(f.env); ok && len(env) > 0 {
-		config["env"] = env
-	}
-	if headers, ok := mcpStringMap(f.headers); ok && len(headers) > 0 {
-		config["headers"] = headers
-	}
-	if ms, err := strconv.ParseInt(strings.TrimSpace(f.timeout), 10, 64); err == nil && ms > 0 {
-		config["timeoutMs"] = ms
-	}
-	if f.protocolVersion != "" {
-		config["protocolVersion"] = f.protocolVersion
-	}
-	if f.isolation {
-		config["isolation"] = "workspace"
-	}
-	if !f.enabled {
-		config["enabled"] = false
-	}
-	data, err := json.MarshalIndent(map[string]any{name: config}, "", "  ")
-	if err != nil {
-		return "{}"
-	}
-	return string(data)
+	return clientcore.MCPFormToJSON(mcpFormToCore(f))
 }
 
-// mcpJSONToForm parses a JSON draft into the form. It accepts the three
-// shapes the reference does — an mcpServers wrapper, a single-server map,
-// and a bare configuration — and refuses a draft it cannot write back.
 func mcpJSONToForm(text string) (mcpFormState, string, map[string]any) {
-	form := mcpFormState{kind: "stdio"}
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return form, "settings.mcp.form.jsonParseError", nil
-	}
-	var root map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &root); err != nil {
-		return form, "settings.mcp.form.jsonParseError", nil
-	}
-	// An mcpServers wrapper must carry exactly one server and nothing else.
-	if wrapped, has := root["mcpServers"]; has {
-		servers, ok := wrapped.(map[string]any)
-		if !ok || len(root) > 1 || len(servers) != 1 {
-			return form, "settings.mcp.form.jsonMultipleServers", nil
-		}
-		for name, config := range servers {
-			return mcpConfigToForm(name, config)
-		}
-	}
-	// A single-server map: one entry whose value is an object, with no
-	// configuration keys at the top level. Anything else without
-	// configuration keys carries more than one server.
-	configKeys := 0
-	for _, key := range []string{"type", "url", "command", "args", "env", "headers", "timeoutMs",
-		"enabled", "protocolVersion", "isolation"} {
-		if _, has := root[key]; has {
-			configKeys++
-		}
-	}
-	if configKeys == 0 && len(root) == 1 {
-		for name, config := range root {
-			if _, ok := config.(map[string]any); ok {
-				return mcpConfigToForm(name, config)
-			}
-		}
-	}
-	if configKeys == 0 {
-		return form, "settings.mcp.form.jsonMultipleServers", nil
-	}
-	return mcpConfigToForm("", root)
-}
-
-// mcpConfigToForm reads one server's configuration object into the form.
-func mcpConfigToForm(name string, raw any) (mcpFormState, string, map[string]any) {
-	form := mcpFormState{kind: "stdio", enabled: true}
-	config, ok := raw.(map[string]any)
-	if !ok {
-		return form, "settings.mcp.form.jsonInvalidServerConfig", nil
-	}
-	allowed := map[string]bool{
-		"type": true, "url": true, "command": true, "args": true,
-		"env": true, "headers": true, "timeoutMs": true, "enabled": true,
-		"protocolVersion": true, "isolation": true,
-	}
-	for key := range config {
-		if !allowed[key] {
-			return form, "settings.mcp.form.jsonUnsupportedKey", map[string]any{"key": key}
-		}
-	}
-	if name == "" {
-		if text, _ := config["name"].(string); strings.TrimSpace(text) != "" {
-			name = text
-		}
-	}
-	form.name = strings.TrimSpace(name)
-	if form.name == "" {
-		return form, "settings.mcp.form.jsonMissingServerName", nil
-	}
-	// A bare configuration's transport follows the reference's inference: a
-	// command is stdio, anything else is HTTP; an explicit sse cannot be
-	// written back by this client.
-	switch kind, _ := config["type"].(string); kind {
-	case "stdio":
-		form.kind = "stdio"
-	case "http":
-		form.kind = "http"
-	case "", "sse":
-		if kind == "sse" {
-			return form, "settings.mcp.form.jsonUnsupportedType", nil
-		}
-		if _, hasCommand := config["command"]; hasCommand {
-			form.kind = "stdio"
-		} else {
-			form.kind = "http"
-		}
-	default:
-		return form, "settings.mcp.form.jsonUnsupportedType", nil
-	}
-	if command, ok := config["command"].(string); ok {
-		form.command = command
-	}
-	if args := config["args"]; args != nil {
-		list, ok := args.([]any)
-		if !ok {
-			return form, "settings.mcp.form.jsonInvalidServerConfig", nil
-		}
-		var texts []string
-		for _, item := range list {
-			text, ok := item.(string)
-			if !ok {
-				return form, "settings.mcp.form.jsonInvalidServerConfig", nil
-			}
-			texts = append(texts, text)
-		}
-		form.args = strings.Join(texts, " ")
-	}
-	if url, ok := config["url"].(string); ok {
-		form.url = url
-	}
-	if env, ok := config["env"].(map[string]any); ok {
-		form.env = mcpMapJSON(env)
-	}
-	if headers, ok := config["headers"].(map[string]any); ok {
-		form.headers = mcpMapJSON(headers)
-	}
-	if ms, ok := config["timeoutMs"].(float64); ok && ms > 0 {
-		form.timeout = strconv.FormatInt(int64(ms), 10)
-	}
-	// The protocol choice reads back through the same normalization the
-	// config documents use: `auto` is empty, an unknown value is ignored.
-	if version, ok := config["protocolVersion"].(string); ok {
-		switch version {
-		case "legacy", "2026-07-28":
-			form.protocolVersion = version
-		}
-	}
-	if isolation, ok := config["isolation"].(string); ok {
-		form.isolation = isolation == "workspace"
-	}
-	if enabled, ok := config["enabled"].(bool); ok {
-		form.enabled = enabled
-	}
-	return form, "", nil
-}
-
-// mcpMapJSON renders one string-valued object as the disclosure's text.
-func mcpMapJSON(values map[string]any) string {
-	out := make(map[string]string, len(values))
-	for key, value := range values {
-		if text, ok := value.(string); ok {
-			out[key] = text
-		}
-	}
-	data, err := json.MarshalIndent(out, "", "  ")
-	if err != nil {
-		return ""
-	}
-	return string(data)
+	form, errKey, errArgs := clientcore.MCPJSONToForm(text)
+	return mcpFormFromCore(form), errKey, errArgs
 }
 
 // mcpDialogs renders the page's dialogs while the MCP page is showing; the

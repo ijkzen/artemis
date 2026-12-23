@@ -33,6 +33,7 @@ func (m *Mobile) settingsView(c *ui.Context) {
 	})
 	// The stack's sheets and menus mount here, once per frame, whatever the
 	// top page shows.
+	m.settingsSearchSheet(c)
 	m.serversSheets(c)
 	m.mcpSheets(c)
 	m.providerSheets(c)
@@ -50,7 +51,14 @@ func (m *Mobile) settingsView(c *ui.Context) {
 func (m *Mobile) settingsCategoryList(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c.Key("settings-list")).Fill().Background(t.Background).Children(func() {
-		m.pageTitleBar(c, msg(c, "settings.title", nil), nil, nil)
+		m.pageTitleBar(c, msg(c, "settings.title", nil), nil, func() {
+			label := msg(c, "settings.search", nil)
+			if clientui.QuietIcon(c, "settings-search-open", label, label, icons.Search,
+				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
+				m.settingsSearchOpen = true
+				m.settingsSearchFocus = true
+			}
+		})
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
 			// SPC-04 keeps the groups 24 apart; the platform Section owns
 			// the page's 16-DIP horizontal inset, the workspace list's
@@ -156,8 +164,8 @@ func (m *Mobile) serversSettingsPage(c *ui.Context) {
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
 			ui.Column(c).Padding(4, 16, 24, 16).Gap(16).FillWidth().Children(func() {
 				m.settingsIntro(c, "servers")
-				m.serversCard(c)
-				m.clientsCard(c)
+				m.settingsJumpBlock(c, "servers.add", m.serversCard)
+				m.settingsJumpBlock(c, "servers.devices", m.clientsCard)
 			})
 		})
 	})
@@ -352,7 +360,6 @@ func (m *Mobile) settingsMenuButton(c *ui.Context, key, label string, icon *ui.S
 // two removal confirmations.
 func (m *Mobile) serversSheets(c *ui.Context) {
 	m.addSheet(c)
-	m.pasteSheet(c)
 	m.inviteSheet(c)
 	m.renameSheet(c)
 	m.removeServerSheet(c)
@@ -880,30 +887,10 @@ func (m *Mobile) tileActionSheet(c *ui.Context) {
 			if row.name != name {
 				continue
 			}
-			if row.state == "ready" {
+			for _, item := range m.mcpMenuActions(server, workspace, row) {
+				item := item
 				actions = append(actions, clientui.MobileAction{
-					Label: msg(c, "settings.mcp.resources.title", nil),
-					OnTap: func() { m.openMCPResources(server, workspace, row.name) },
-				})
-			}
-			enable := !row.enabled() || row.state == "needs_approval"
-			label := msg(c, "settings.mcp.disable", nil)
-			if enable {
-				label = msg(c, "settings.mcp.enable", nil)
-			}
-			row := row
-			actions = append(actions, clientui.MobileAction{
-				Label: label,
-				OnTap: func() { m.toggleMCPServer(server, workspace, row, enable) },
-			})
-			if row.editable() {
-				actions = append(actions, clientui.MobileAction{
-					Label:       msg(c, "settings.mcp.delete", nil),
-					Destructive: true,
-					OnTap: func() {
-						m.mcpRemoveOpen = true
-						m.mcpRemoveName = row.name
-					},
+					Label: item.label, Destructive: item.destructive, OnTap: item.onTap,
 				})
 			}
 			break

@@ -15,7 +15,7 @@ import (
 
 // mobileDraft is one new-session draft: the composer state of a conversation
 // the shell holds locally until its first prompt creates the server session.
-// Drafts are memory-only and keyed by workspace.
+// Draft attachments and live map entries are memory-only; text and picks persist.
 type mobileDraft struct {
 	text        string
 	attachments []AttachedFile
@@ -38,27 +38,22 @@ func (m *Mobile) openDraft(workspace string) {
 	if _, _, ok := m.activeServer(); !ok || workspace == "" || m.composer.sending {
 		return
 	}
-	if top, active := m.draftActive(); active {
-		if string(top.workspace) == workspace {
-			m.composer.focus()
-			return
-		}
-		m.stashDraft(string(top.workspace))
+	if top, active := m.draftActive(); active && string(top.workspace) == workspace {
+		m.composer.focus()
+		return
 	}
+	m.flushComposerDraft()
+	m.stashDraft(m.composerWorkspace())
 	if m.drafts == nil {
 		m.drafts = map[string]*mobileDraft{}
 	}
-	draft := m.drafts[workspace]
-	if draft == nil {
-		draft = &mobileDraft{}
-		m.drafts[workspace] = draft
+	if _, ok := m.drafts[workspace]; !ok {
+		m.drafts[workspace] = &mobileDraft{}
 	}
-	m.composer.Reset()
-	m.composer.setPrompt(draft.text)
-	m.composer.attachments = cloneAttachments(draft.attachments)
-	m.composer.model = draft.model
-	m.composer.focus()
 	m.pushRoute(route{kind: routeSessionPage, workspace: clientcore.ParseID(workspace), draft: true})
+	m.composerScope = ""
+	m.syncComposerScope()
+	m.composer.focus()
 	m.refreshCommands(clientcore.ParseID(workspace))
 	m.refreshSkills(clientcore.ParseID(workspace))
 }
@@ -67,7 +62,7 @@ func (m *Mobile) openDraft(workspace string) {
 // A send in flight already owns the draft's values: the send chain restores
 // them on failure.
 func (m *Mobile) stashDraft(workspace string) {
-	if m.composer.sending {
+	if workspace == "" || m.composer.sending {
 		return
 	}
 	if m.drafts == nil {
@@ -81,6 +76,7 @@ func (m *Mobile) stashDraft(workspace string) {
 	draft.text = m.composer.prompt()
 	draft.attachments = cloneAttachments(m.composer.attachments)
 	draft.model = m.composer.model
+	m.applyComposerDraftEntry(workspace, draft.text, m.composer.DraftDocument(), draft.model, draft.agent)
 }
 
 // restoreDraft loads one draft's composer state back onto its page.
@@ -93,9 +89,18 @@ func (m *Mobile) restoreDraft(workspace string) {
 		draft = &mobileDraft{}
 		m.drafts[workspace] = draft
 	}
-	m.composer.setPrompt(draft.text)
+	m.composerScope = workspace
+	m.composerScopeDraft = true
+	m.composer.Reset()
+	if saved, ok := m.composerStore.drafts[workspace]; ok {
+		m.composer.RestoreDraft(saved.Text, saved.Document)
+		m.composer.model = saved.Model
+		draft.text, draft.model = saved.Text, saved.Model
+	} else {
+		m.composer.setPrompt(draft.text)
+		m.composer.model = draft.model
+	}
 	m.composer.attachments = cloneAttachments(draft.attachments)
-	m.composer.model = draft.model
 	m.composer.sending = false
 	m.composer.focus()
 }
@@ -139,9 +144,10 @@ func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string
 		// The session the first prompt creates carries what the composer
 		// showed: the picks resolved through the remembered choices, not
 		// the bare stored values.
-		agent = clientui.ResolveAgentSelection(draft.agent, "")
-		model = clientui.ResolveModelSelection(draft.model, "", "",
-			m.recentModels(), m.modelsSource())
+		defaults := m.composerDefaults()
+		agent = clientui.ResolveAgentSelection(draft.agent, defaults.defaultAgent)
+		model = clientui.ResolveModelSelection(draft.model, defaults.agentModels[agent],
+			defaults.defaultModel, m.recentModels(), m.modelsSource())
 	}
 	excerpt := clientui.SessionExcerpt(text)
 	if excerpt == "" && len(files) > 0 {
@@ -213,6 +219,7 @@ func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string
 		m.onMain(func() {
 			m.composer.sending = false
 			delete(m.drafts, workspace)
+			m.deleteComposerDraftEntry(workspace)
 			// A page the user opened while the send was in flight wins; the
 			// row still lands in the list.
 			if _, active := m.draftActive(); active {
@@ -240,12 +247,15 @@ func (m *Mobile) restoreFailedDraft(workspace, text string, files []AttachedFile
 		model:       model,
 		agent:       agent,
 	}
+	m.applyComposerDraftEntry(workspace, text, m.composer.DraftDocument(), model, agent)
 	if top, active := m.draftActive(); !active || string(top.workspace) != workspace {
 		return
 	}
 	m.composer.setPrompt(text)
 	m.composer.attachments = cloneAttachments(files)
 	m.composer.model = model
+	m.composerScope = workspace
+	m.composerScopeDraft = true
 	m.composer.sending = false
 	m.composer.focus()
 }

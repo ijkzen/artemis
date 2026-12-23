@@ -52,6 +52,7 @@ func (m *Mobile) pushRoute(r route) {
 // popRoute closes the top page. The workspace list stays at the bottom. A
 // draft page leaves its composer state behind for the next New session.
 func (m *Mobile) popRoute() {
+	m.flushComposerDraft()
 	m.mu.Lock()
 	if len(m.stack) <= 1 {
 		m.mu.Unlock()
@@ -77,10 +78,7 @@ func (m *Mobile) popRoute() {
 	m.mu.Lock()
 	m.panelOpen = false
 	m.mu.Unlock()
-	m.composer.Reset()
-	if top.kind == routeSessionPage && top.draft {
-		m.restoreDraft(string(top.workspace))
-	}
+	m.syncComposerScope()
 	m.saveNavigation()
 }
 
@@ -91,12 +89,13 @@ func (m *Mobile) popToWorkspaces() {
 		m.stashDraft(string(top.workspace))
 	}
 	m.mu.Lock()
+	m.flushComposerDraft()
 	if len(m.stack) > 0 {
 		m.stack = m.stack[:1]
 	}
 	m.activeSessionID = ""
 	m.mu.Unlock()
-	m.composer.Reset()
+	m.syncComposerScope()
 	m.saveNavigation()
 }
 
@@ -113,6 +112,7 @@ func (m *Mobile) topRoute() route {
 // selectServer makes one server the shell's active server and reopens its
 // workspace list. Drafts are server-scoped: a switch drops them.
 func (m *Mobile) selectServer(serverID string) {
+	m.flushComposerDraft()
 	m.mu.Lock()
 	m.activeServerID = serverID
 	m.activeSessionID = ""
@@ -120,6 +120,7 @@ func (m *Mobile) selectServer(serverID string) {
 	m.mu.Unlock()
 	m.drafts = nil
 	m.titleHints = nil
+	m.composerScope = ""
 	m.composer.Reset()
 	m.clearMenu()
 	m.clearSheet()
@@ -148,7 +149,10 @@ func (m *Mobile) selectSession(workspace, sessionID string) {
 		m.refreshCommands(clientcore.ParseID(workspace))
 		m.refreshSkills(clientcore.ParseID(workspace))
 	}
-	m.composer.Reset()
+	m.syncComposerScope()
+	if _, serverID, ok := m.activeServer(); ok {
+		m.core.MarkAttentionSeen(serverID, clientcore.ParseID(sessionID))
+	}
 	m.jobDialog.open = false
 	m.jobDialog = mobileJobOutput{}
 	m.clearSheet()

@@ -124,6 +124,9 @@ func (m *Mobile) patchConfigValues(server *clientcore.ServerCore, values clientk
 				delete(m.configTried, server.ID())
 			}
 			m.mu.Unlock()
+			if err == nil {
+				m.refreshConfigValues()
+			}
 		})
 	}()
 }
@@ -147,6 +150,9 @@ func (m *Mobile) applyChannel(server *clientcore.ServerCore, channel string) {
 				delete(m.configTried, server.ID())
 			}
 			m.mu.Unlock()
+			if err == nil {
+				m.refreshConfigValues()
+			}
 		})
 	}()
 }

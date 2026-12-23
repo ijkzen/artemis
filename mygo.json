@@ -8,5 +8,8 @@
       "foreground": "resources/icon-android-foreground.png",
       "background": "#161819"
     }
-  }
+  },
+  "urlSchemes": [
+    "artemis"
+  ]
 }

@@ -139,9 +139,6 @@ func TestMobileModelPicker(t *testing.T) {
 	}
 }
 
-// TestSnapshotModelPickerMobile writes the touch model sheet to a PNG for
-// review. It writes nothing unless ARTEMIS_UI_SNAPSHOT names a directory.
-
 // mobileUnavailableCatalog is the failed-credential fixture: a configured
 // provider whose models the server reports as unavailable.
 const mobileUnavailableCatalog = `{"models":[

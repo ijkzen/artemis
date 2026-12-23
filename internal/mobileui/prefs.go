@@ -8,11 +8,9 @@ import (
 	"sync"
 )
 
-// The mobile app's presentation preferences: the appearance the view themes
-// with. They live in one small file next to the registry, the way the
-// desktop's prefs.json does — never in a server's state. The touch shell's
-// other choices (recent models, drafts) stay memory-only; only a preference
-// the user sets in Settings persists.
+// The mobile app's saved preferences: appearance and system notifications,
+// plus the tablet panel's dragged width. They live in prefs.json next to the
+// registry; composer drafts and recent models live in composer.json.
 
 // Appearance names are the saved appearance choices.
 const (
@@ -28,11 +26,15 @@ const prefsFile = "prefs.json"
 type mobilePrefs struct {
 	// Appearance is system, light, or dark.
 	Appearance string `json:"appearance"`
+	// Notifications sends attention intents to the system notifier.
+	Notifications bool `json:"notifications"`
+	// PanelWidth is the tablet right pane's saved width in DIP.
+	PanelWidth float32 `json:"panelWidth,omitempty"`
 }
 
 // defaultPrefs are the preferences a fresh app starts with.
 func defaultPrefs() mobilePrefs {
-	return mobilePrefs{Appearance: appearanceSystem}
+	return mobilePrefs{Appearance: appearanceSystem, Notifications: true}
 }
 
 // loadPrefs reads the preference file, falling back to the defaults on any
@@ -50,6 +52,10 @@ func loadPrefs(path string) mobilePrefs {
 	switch saved.Appearance {
 	case appearanceSystem, appearanceLight, appearanceDark:
 		prefs.Appearance = saved.Appearance
+	}
+	prefs.Notifications = saved.Notifications
+	if saved.PanelWidth >= 240 && saved.PanelWidth <= 900 {
+		prefs.PanelWidth = saved.PanelWidth
 	}
 	return prefs
 }

@@ -55,10 +55,8 @@ func attachMobileChips(t *testing.T, files []AttachedFile) (*mobileHarness, *ui.
 	return h, tt
 }
 
-// A text chip opens the preview dialog the reference's mobile shell falls
-// back to: the filename over its MIME in the header, the file's text in
-// the scrollable body, closed by the close button, the backdrop, and
-// Escape. (Reference: ChatMediaAttachmentPreviewDialog.tsx:81-158.)
+// A text chip opens an attachment tab in the context panel alongside the
+// base tabs; closing that tab removes its text while the chip stays.
 func TestMobileTextChipTapOpensThePreviewDialog(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "notes.md")
 	if err := os.WriteFile(path, []byte("# hello\nbody"), 0o600); err != nil {
@@ -70,16 +68,17 @@ func TestMobileTextChipTapOpensThePreviewDialog(t *testing.T) {
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return tt.HasText("notes.md") && tt.HasText("# hello")
-	}, "the dialog's text to load")
-
-	// Escape closes, as the reference's dialog does.
-	tt.Key(0, ui.KeyEscape)
+	}, "the panel tab's text to load")
+	overlaySettle(tt)
+	if err := tt.Click("Close"); err != nil {
+		t.Fatalf("close the attachment tab: %v", err)
+	}
 	tt.Frame()
 	if tt.HasText("# hello") {
-		t.Fatalf("Escape never closed the dialog: %q", tt.Texts())
+		t.Fatalf("closing the tab left its preview on screen: %q", tt.Texts())
 	}
 	if !tt.HasText("Open text preview") {
-		t.Fatalf("the chip was lost with its dialog: %q", tt.Texts())
+		t.Fatalf("the chip was lost with its tab: %q", tt.Texts())
 	}
 }
 
@@ -109,37 +108,6 @@ func TestMobileImageChipTapOpensTheLightbox(t *testing.T) {
 	}
 }
 
-// The chips' tap targets hold the touch floor: an openable chip carries
-// the reference's 48-high row, and even a static chip reaches the 44-DIP
-// minimum touch target.
-func TestMobileAttachmentChipsHoldTheTouchTarget(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "notes.md")
-	if err := os.WriteFile(path, []byte("body"), 0o600); err != nil {
-		t.Fatalf("write the attachment: %v", err)
-	}
-	_, tt := attachMobileChips(t, []AttachedFile{
-		{Name: "notes.md", Path: path},
-		{Name: "blob.bin"},
-	})
-	tt.Frame()
-	openable, ok := tt.AccessByRole(ui.RoleButton, "Open text preview")
-	if !ok {
-		t.Fatalf("the text chip is missing: %q", tt.Texts())
-	}
-	if openable.Bounds.H < 48 {
-		t.Errorf("the openable chip = %v high, want the reference's 48", openable.Bounds)
-	}
-	static, ok := tt.Access("blob.bin")
-	if !ok {
-		t.Fatalf("the static chip is missing: %q", tt.Texts())
-	}
-	if static.Bounds.H < 44 {
-		t.Errorf("the static chip = %v high, want at least the 44 touch floor", static.Bounds)
-	}
-}
-
-// The mobile viewer refuses an attachment whose server reference cannot be
-// fetched: the lightbox says so instead of an empty frame.
 func TestMobileUnavailableAttachmentSaysSo(t *testing.T) {
 	_, tt := attachMobileChips(t, []AttachedFile{{
 		Name: "gone.png",

@@ -2,6 +2,7 @@ package mobileui
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -17,23 +18,32 @@ const recentModelsLimit = 5
 // composerActions wires the composer to the shell's calls.
 func (m *Mobile) composerActions() ComposerActions {
 	return ComposerActions{
-		Send:           m.sendPrompt,
-		Stop:           m.interrupt,
-		Attach:         m.attachFiles,
-		Commands:       m.commandsSource,
-		ActionCommands: m.slashActions,
-		Skills:         m.skillsSource,
-		SkillsLoading:  m.skillsLoading,
-		Agents:         m.agentsSource,
-		Models:         m.modelsSource,
-		ApplyModel:     m.applyModel,
-		Model:          m.liveModel,
-		ApplyAgent:     m.applyAgent,
-		Agent:          m.liveAgent,
-		CanSend:        m.canSend,
-		Paste:          m.pasteInto,
-		OpenAttachment: m.openComposerAttachment,
-		ContextUsage:   m.contextUsage,
+		Send:            m.sendPrompt,
+		Stop:            m.interrupt,
+		Attach:          m.attachFiles,
+		Commands:        m.commandsSource,
+		ActionCommands:  m.slashActions,
+		CommandsLoading: m.commandsLoading,
+		Skills:          m.skillsSource,
+		SkillsLoading:   m.skillsLoading,
+		Agents:          m.agentsSource,
+		Models:          m.modelsSource,
+		ApplyModel:      m.applyModel,
+		Model:           m.liveModel,
+		ApplyAgent:      m.applyAgent,
+		Agent:           m.liveAgent,
+		CanSend:         m.canSend,
+		History:         m.composerHistory,
+		Paste:           m.pasteInto,
+		OpenAttachment:  m.openComposerAttachment,
+		ContextUsage:    m.contextUsage,
+		ProviderTitle:   m.providerTitle,
+		Project:         m.composerProject,
+		Projects:        m.composerProjects,
+		SelectProject:   m.selectDraftProject,
+		AddProject: func() {
+			m.openWorkspaceEditor("register", clientcore.Workspace{})
+		},
 		Activity: clientui.ActivityActions{
 			OnCancelJob:      m.cancelActivityJob,
 			OnOpenJob:        m.openActivityJob,
@@ -249,7 +259,7 @@ func (m *Mobile) liveAgent() string {
 		if draft := m.drafts[string(top.workspace)]; draft != nil {
 			own = draft.agent
 		}
-		return clientui.ResolveAgentSelection(own, "")
+		return clientui.ResolveAgentSelection(own, m.composerDefaults().defaultAgent)
 	}
 	_, proj, ok := m.activeSession()
 	if !ok {
@@ -277,22 +287,27 @@ func (m *Mobile) liveModel() string {
 	if own != "" {
 		return own
 	}
-	return clientui.ResolveModelSelection("", "", "", m.recentModels(), m.modelsSource())
+	defaults := m.composerDefaults()
+	return clientui.ResolveModelSelection("", defaults.agentModels[m.liveAgent()],
+		defaults.defaultModel, m.recentModels(), m.modelsSource())
 }
 
 // pushRecentModel remembers one model selection, reasoning level included,
 // most recent first.
 func (m *Mobile) pushRecentModel(reference string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.recent = clientui.PushRecentModel(m.recent, reference, recentModelsLimit)
+	if m.composerStore == nil {
+		return
+	}
+	m.composerStore.recent = clientui.PushRecentModel(m.composerStore.recent, reference, recentModelsLimit)
+	m.saveComposerStore()
 }
 
 // recentModels is the remembered picks, most recent first.
 func (m *Mobile) recentModels() []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]string(nil), m.recent...)
+	if m.composerStore == nil {
+		return nil
+	}
+	return append([]string(nil), m.composerStore.recent...)
 }
 
 // contextUsage reads the open session's context usage, the desktop
@@ -468,6 +483,7 @@ func (m *Mobile) refreshModels() {
 // the composer when the send settles. A draft has no session yet: its first
 // prompt creates the session and then sends.
 func (m *Mobile) sendPrompt(text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
+	m.recordPrompt(m.composerWorkspace(), text)
 	server, session, ok := m.activeSession()
 	if ok {
 		refs := make([]clientcore.AttachmentRef, 0, len(files))
@@ -552,6 +568,8 @@ func (m *Mobile) applyModel(reference string) {
 			m.drafts[string(top.workspace)] = draft
 		}
 		draft.model = reference
+		m.applyComposerDraftEntry(string(top.workspace), m.composer.prompt(),
+			m.composer.DraftDocument(), reference, draft.agent)
 		return
 	}
 	server, session, ok := m.activeSession()
@@ -579,6 +597,8 @@ func (m *Mobile) applyAgent(agent string) {
 			m.drafts[string(top.workspace)] = draft
 		}
 		draft.agent = agent
+		m.applyComposerDraftEntry(string(top.workspace), m.composer.prompt(),
+			m.composer.DraftDocument(), draft.model, agent)
 		return
 	}
 	server, session, ok := m.activeSession()
@@ -596,4 +616,202 @@ func (m *Mobile) activeServerIs(serverID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.activeServerID == serverID
+}
+
+// commandsLoading reports whether the focused workspace's command fetch is
+// in flight, the touch twin of the desktop composer's loading gate.
+func (m *Mobile) commandsLoading() bool {
+	workspace := m.composerWorkspace()
+	if workspace == "" || m.cfg.Commands != nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.commandsTried[workspace] && m.commands[workspace] == nil
+}
+
+// invalidateSlashCatalog drops and refetches one workspace's slash
+// commands and skills so the composer panel sees setting edits at once.
+func (m *Mobile) invalidateSlashCatalog(workspace string) {
+	if workspace == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.commandsTried, workspace)
+	delete(m.commands, workspace)
+	delete(m.skillsTried, workspace)
+	delete(m.skills, workspace)
+	m.mu.Unlock()
+	id := clientcore.ParseID(workspace)
+	m.refreshCommands(id)
+	m.refreshSkills(id)
+}
+
+// composerConfigDefaults holds one server's redacted defaults the draft
+// composer's resolution reads.
+type composerConfigDefaults struct {
+	defaultModel string
+	defaultAgent string
+	agentModels  map[string]string
+}
+
+func (m *Mobile) composerDefaults() composerConfigDefaults {
+	_, serverID, ok := m.activeServer()
+	if !ok {
+		return composerConfigDefaults{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.composerConfig[serverID]
+}
+
+func (m *Mobile) ensureConfigValues() {
+	_, serverID, ok := m.activeServer()
+	if !ok {
+		return
+	}
+	m.mu.Lock()
+	tried := m.configValuesTried[serverID]
+	if !tried {
+		if m.configValuesTried == nil {
+			m.configValuesTried = map[string]bool{}
+		}
+		m.configValuesTried[serverID] = true
+	}
+	m.mu.Unlock()
+	if !tried {
+		m.refreshConfigValues()
+	}
+}
+
+// refreshConfigValues fetches one server's redacted default model, default
+// agent, and per-agent model overrides off the UI thread.
+func (m *Mobile) refreshConfigValues() {
+	server, serverID, ok := m.activeServer()
+	if !ok {
+		return
+	}
+	go func() {
+		revision, err := server.Connection().Config(context.Background())
+		m.onMain(func() {
+			if err != nil {
+				return
+			}
+			defaults := composerConfigDefaults{}
+			if raw, ok := revision.Values["model"]; ok {
+				_ = json.Unmarshal(raw, &defaults.defaultModel)
+			}
+			if raw, ok := revision.Values["defaultAgent"]; ok {
+				_ = json.Unmarshal(raw, &defaults.defaultAgent)
+			}
+			if raw, ok := revision.Values["agents"]; ok {
+				var agents any
+				if err := json.Unmarshal(raw, &agents); err == nil {
+					defaults.agentModels = composerConfigAgentModels(agents)
+				}
+			}
+			m.mu.Lock()
+			if m.composerConfig == nil {
+				m.composerConfig = map[string]composerConfigDefaults{}
+			}
+			m.composerConfig[serverID] = defaults
+			m.configValuesTried[serverID] = true
+			m.mu.Unlock()
+		})
+	}()
+}
+
+func composerConfigAgentModels(raw any) map[string]string {
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]string, len(object))
+	for id, entry := range object {
+		fields, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if model, ok := fields["model"].(string); ok && model != "" {
+			out[id] = model
+		}
+	}
+	return out
+}
+
+func (m *Mobile) providerTitle(id string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, row := range m.providers {
+		if row.id == id && row.name != "" {
+			return row.name
+		}
+	}
+	return id
+}
+
+func (m *Mobile) ensureProviderTitles() {
+	server, serverID, ok := m.activeServer()
+	if !ok {
+		return
+	}
+	m.mu.Lock()
+	tried := m.providersTried[serverID]
+	m.mu.Unlock()
+	if !tried {
+		m.refreshProviders(server)
+	}
+}
+
+func (m *Mobile) composerProject() (id, name string, ok bool) {
+	top, active := m.draftActive()
+	if !active || clientcore.IsLooseWorkspace(top.workspace) {
+		return "", "", false
+	}
+	id = string(top.workspace)
+	name = id
+	if server, _, serverOK := m.activeServer(); serverOK {
+		for _, item := range server.Workspaces() {
+			if item.ID == top.workspace {
+				name = item.Name
+				break
+			}
+		}
+	}
+	return id, name, true
+}
+
+func (m *Mobile) composerProjects() []ProjectOption {
+	server, _, ok := m.activeServer()
+	if !ok {
+		return nil
+	}
+	workspaces := server.Workspaces()
+	projects := make([]ProjectOption, 0, len(workspaces))
+	for _, item := range workspaces {
+		projects = append(projects, ProjectOption{ID: string(item.ID), Name: item.Name})
+	}
+	return projects
+}
+
+func (m *Mobile) selectDraftProject(id string) {
+	top, active := m.draftActive()
+	if !active || id == "" || string(top.workspace) == id || m.composer.sending {
+		return
+	}
+	m.stashDraft(string(top.workspace))
+	m.mu.Lock()
+	if len(m.stack) == 0 {
+		m.mu.Unlock()
+		return
+	}
+	m.stack[len(m.stack)-1] = route{kind: routeSessionPage, workspace: clientcore.ParseID(id), draft: true}
+	m.activeSessionID = ""
+	m.mu.Unlock()
+	m.composer.Reset()
+	m.restoreDraft(id)
+	m.updateSessionFocus()
+	m.refreshCommands(clientcore.ParseID(id))
+	m.refreshSkills(clientcore.ParseID(id))
+	m.saveNavigation()
 }

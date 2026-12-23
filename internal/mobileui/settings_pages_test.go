@@ -148,7 +148,7 @@ func TestMobileSettingsGeneralSwitchesAppearance(t *testing.T) {
 		return tt.HasText("Appearance")
 	}, "the general page")
 	// The trigger shows the current choice; picking Dark pins it.
-	if err := tt.Click("System"); err != nil {
+	if err := tt.Click("Appearance: System"); err != nil {
 		t.Fatalf("open the appearance menu: %v", err)
 	}
 	overlaySettle(tt)
@@ -196,31 +196,6 @@ func TestMobileSettingsAboutCarriesTheFacts(t *testing.T) {
 	}
 }
 
-// The category list's rows hold the touch target and the page margins: a
-// 44-DIP minimum row inside the platform Section's 16-DIP inset.
-func TestMobileSettingsListGeometry(t *testing.T) {
-	h := newMobileHarness(t)
-	tt := openSettingsList(t, h)
-	absF := func(v float32) float32 { return v }
-	for _, category := range []string{"General", "Servers", "MCP servers", "Config"} {
-		row, ok := tt.Access(category)
-		if !ok {
-			t.Fatalf("%s row missing: %q", category, tt.Texts())
-		}
-		b := row.Bounds
-		if b.H < 44 {
-			t.Errorf("%s row height = %.1f, want at least 44 (A11Y-03)", category, b.H)
-		}
-		// The Section's inset keeps the rows 16 from the window's edge, and
-		// the page column adds none of its own.
-		if absF(b.X-16) > 0.5 {
-			t.Errorf("%s row X = %.1f, want 16 (SPC-03)", category, b.X)
-		}
-	}
-}
-
-// groupTitle and categoryTitle name the nav's entries in the tests'
-// language, the way the harness renders the shared catalog.
 func groupTitle(key string) string {
 	switch key {
 	case "settings.group.basics":

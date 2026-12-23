@@ -644,6 +644,9 @@ func (m *Mobile) setSkillEnabled(workspace string, skill mobileSkillView, enable
 			}
 			delete(m.skillTried, workspace)
 			m.mu.Unlock()
+			if err == nil {
+				m.invalidateSlashCatalog(workspace)
+			}
 		})
 	}()
 }
@@ -678,6 +681,7 @@ func (m *Mobile) submitSkillForm(server *clientcore.ServerCore, workspace string
 			m.skillFormOpen = false
 			delete(m.skillTried, workspace)
 			m.mu.Unlock()
+			m.invalidateSlashCatalog(workspace)
 		})
 	}()
 }
@@ -710,6 +714,7 @@ func (m *Mobile) submitSkillDelete(server *clientcore.ServerCore, workspace, id 
 			m.skillDetailID = ""
 			delete(m.skillTried, workspace)
 			m.mu.Unlock()
+			m.invalidateSlashCatalog(workspace)
 		})
 	}()
 }

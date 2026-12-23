@@ -19,8 +19,8 @@ func (m *Mobile) aboutSettingsPage(c *ui.Context) {
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
 			ui.Column(c).Padding(4, 16, 24, 16).Gap(16).FillWidth().Children(func() {
 				m.settingsIntro(c, "about")
-				m.versionsCard(c)
-				m.channelCard(c)
+				m.settingsJumpBlock(c, "about.version", m.versionsCard)
+				m.settingsJumpBlock(c, "about.channel", m.channelCard)
 				ui.Column(c).Gap(4).Children(func() {
 					ui.Text(c, "Artemis").FontWeight(600)
 					ui.Text(c, msg(c, "mobile.settings.remoteOnly", nil)).

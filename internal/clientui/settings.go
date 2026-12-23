@@ -260,6 +260,9 @@ type SettingsSelectOptions struct {
 	Items   []SettingsSelectItem
 	OnPick  func(string)
 	Density Density
+	// TriggerLabel overrides only the trigger's accessible name when a
+	// screen shows two selects with the same current value.
+	TriggerLabel string
 }
 
 // SettingsSelect renders the shared settings select: a 32-high trigger with
@@ -320,7 +323,11 @@ func settingsSelect(c *ui.Context, o SettingsSelectOptions) bool {
 	case trigger.Hovered():
 		trigger.Background(t.SurfaceHover)
 	}
-	trigger.Label(label)
+	triggerName := label
+	if o.TriggerLabel != "" {
+		triggerName = o.TriggerLabel
+	}
+	trigger.Label(triggerName)
 	trigger.Children(func() {
 		ui.Text(c, label).FontSize(textSize).Grow(1).SingleLine()
 		ui.Icon(c, icons.ChevronDown).FontSize(14).TextColor(t.TextMuted)

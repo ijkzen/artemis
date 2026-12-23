@@ -112,7 +112,7 @@ func (m *Mobile) configBody(c *ui.Context) {
 
 	// The narrow allowlist: the model, the default agent, the channel, and
 	// the shell timeouts, each field its own save.
-	clientui.SettingsField(c, msg(c, "settings.config.model", nil), func() {
+	m.settingsJumpField(c, "config.model", msg(c, "settings.config.model", nil), func() {
 		ui.Text(c, msg(c, "settings.config.allowlist", nil)).TextColor(t.TextMuted).FontSize(13)
 		input := ui.TextInput(c.Key("cfg-model"), &m.configForm.model).
 			Label(msg(c, "settings.config.model", nil)).Placeholder(doc.model).FillWidth()
@@ -123,7 +123,7 @@ func (m *Mobile) configBody(c *ui.Context) {
 			}, strings.TrimSpace(m.configForm.model), doc.model)
 		}
 	})
-	clientui.SettingsField(c, msg(c, "settings.config.defaultAgent", nil), func() {
+	m.settingsJumpField(c, "config.defaultAgent", msg(c, "settings.config.defaultAgent", nil), func() {
 		input := ui.TextInput(c.Key("cfg-agent"), &m.configForm.defaultAgent).
 			Label(msg(c, "settings.config.defaultAgent", nil)).Placeholder(doc.defaultAgent).FillWidth()
 		lost := m.settingsFieldLostFocus("cfg-agent", input.Focused())
@@ -133,7 +133,7 @@ func (m *Mobile) configBody(c *ui.Context) {
 			}, strings.TrimSpace(m.configForm.defaultAgent), doc.defaultAgent)
 		}
 	})
-	clientui.SettingsField(c, msg(c, "settings.config.updateChannel", nil), func() {
+	m.settingsJumpField(c, "config.channel", msg(c, "settings.config.updateChannel", nil), func() {
 		channelItems := []clientui.SettingsSelectItem{
 			{Value: "stable", Label: msg(c, "settings.config.channelStable", nil)},
 			{Value: "beta", Label: msg(c, "settings.config.channelBeta", nil)},
@@ -149,7 +149,7 @@ func (m *Mobile) configBody(c *ui.Context) {
 			},
 		})
 	})
-	clientui.SettingsField(c, msg(c, "settings.config.defaultTimeout", nil), func() {
+	m.settingsJumpField(c, "config.defaultTimeout", msg(c, "settings.config.defaultTimeout", nil), func() {
 		ui.Text(c, msg(c, "settings.config.shellTimeouts", nil)).TextColor(t.TextMuted).FontSize(13)
 		input := ui.TextInput(c.Key("cfg-timeout-default"), &m.configForm.defaultTimeoutMs).
 			Label(msg(c, "settings.config.defaultTimeout", nil)).FillWidth()
@@ -158,7 +158,7 @@ func (m *Mobile) configBody(c *ui.Context) {
 			m.patchConfigTimeout(server, doc, true, m.configForm.defaultTimeoutMs, doc.defaultTimeoutMs)
 		}
 	})
-	clientui.SettingsField(c, msg(c, "settings.config.maxTimeout", nil), func() {
+	m.settingsJumpField(c, "config.maxTimeout", msg(c, "settings.config.maxTimeout", nil), func() {
 		input := ui.TextInput(c.Key("cfg-timeout-max"), &m.configForm.maxTimeoutMs).
 			Label(msg(c, "settings.config.maxTimeout", nil)).FillWidth()
 		lost := m.settingsFieldLostFocus("cfg-timeout-max", input.Focused())

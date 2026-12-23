@@ -8,8 +8,8 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-// The General page: the appearance and language picks, the desktop page's
-// rows without its notifications switch — the touch shell posts none.
+// The General page: appearance, language, and notifications, the desktop
+// page's three controls in touch form.
 
 // generalSettingsPage is the General category's page.
 func (m *Mobile) generalSettingsPage(c *ui.Context) {
@@ -19,8 +19,9 @@ func (m *Mobile) generalSettingsPage(c *ui.Context) {
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
 			ui.Column(c).Padding(4, 16, 24, 16).Gap(16).FillWidth().Children(func() {
 				m.settingsIntro(c, "general")
-				m.appearanceRow(c)
-				m.languageRow(c)
+				m.settingsJumpBlock(c, "general.appearance", m.appearanceRow)
+				m.settingsJumpBlock(c, "general.language", m.languageRow)
+				m.settingsJumpBlock(c, "general.notifications", m.notificationsRow)
 			})
 		})
 	})
@@ -42,10 +43,17 @@ func (m *Mobile) appearanceRow(c *ui.Context) {
 			{Value: appearanceLight, Label: msg(c, "settings.appearance.light", nil), Icon: icons.Sun},
 			{Value: appearanceDark, Label: msg(c, "settings.appearance.dark", nil), Icon: icons.Moon},
 		}
+		themeLabel := chosen
+		for _, item := range themeItems {
+			if item.Value == chosen {
+				themeLabel = item.Label
+			}
+		}
 		clientui.SettingsSelectTouch(c, clientui.SettingsSelectOptions{
 			Key: "settings-appearance", Open: &m.appearanceSelectOpen,
 			Value: chosen, Items: themeItems,
-			OnPick: m.setAppearance,
+			TriggerLabel: msg(c, "settings.appearance.optionLabel", map[string]any{"value": themeLabel}),
+			OnPick:       m.setAppearance,
 		})
 	})
 }
@@ -80,9 +88,16 @@ func (m *Mobile) languageRow(c *ui.Context) {
 			{Value: "en", Label: "English"},
 			{Value: "zh-Hans", Label: "简体中文"},
 		}
+		localeLabel := msg(c, "settings.language.system", nil)
+		for _, item := range localeItems {
+			if item.Value == chosen {
+				localeLabel = item.Label
+			}
+		}
 		clientui.SettingsSelectTouch(c, clientui.SettingsSelectOptions{
 			Key: "settings-locale", Open: &m.localeSelectOpen,
 			Value: chosen, Items: localeItems,
+			TriggerLabel: msg(c, "settings.language.optionLabel", map[string]any{"value": localeLabel}),
 			OnPick: func(choice string) {
 				if m.win != nil {
 					// SetLocale waits for the main thread; the pick runs on it
@@ -90,6 +105,30 @@ func (m *Mobile) languageRow(c *ui.Context) {
 					mygo.App.SetLocale(choice)
 				}
 			},
+		})
+	})
+}
+
+// notificationsRow is the attention-notification switch: enabled by
+// default, saved off-thread, and the General jump's notifications target.
+func (m *Mobile) notificationsRow(c *ui.Context) {
+	t := c.Theme()
+	m.mu.Lock()
+	enabled := m.prefs.Notifications
+	m.mu.Unlock()
+	ui.Column(c).FillWidth().Gap(4).Children(func() {
+		ui.Row(c).FillWidth().MinHeight(44).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Grow(1).Gap(4).Children(func() {
+				ui.Text(c, msg(c, "settings.notifications.enable", nil)).FontWeight(600).FontSize(16)
+				ui.Text(c, msg(c, "settings.notifications.background", nil)).FontSize(13).
+					TextColor(t.TextMuted).LineHeight(1.45)
+			})
+			on := enabled
+			ui.Switch(c.Key("settings-notifications"), &on).
+				Label(msg(c, "settings.notifications.enable", nil))
+			if on != enabled {
+				m.setNotifications(on)
+			}
 		})
 	})
 }

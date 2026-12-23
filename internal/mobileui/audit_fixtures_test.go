@@ -21,9 +21,13 @@ const auditWaiverPath = "testdata/audit_waivers.json"
 // touch density's 44-DIP control height (DESIGN.md §3.1).
 const auditMobileMinHit = 44
 
-// auditMotionPrefs is the deterministic motion mode the snapshot fixtures
-// share: reduced motion.
+// auditMotionPrefs is the deterministic motion mode the rendered-frame
+// fixtures share: reduced motion.
 var auditMotionPrefs = ui.Preferences{ReduceMotion: true}
+
+// auditTextScalePrefs drives the 200% text fixtures, mirroring the desktop
+// audit's doubled text scale.
+var auditTextScalePrefs = ui.Preferences{TextScale: 2, ReduceMotion: true}
 
 // auditSettle pins the fixture to the deterministic motion mode and drains
 // the frames the build still owes; a streaming session's shimmer loops
@@ -90,6 +94,89 @@ func TestAuditMobileScreenInvariantsOnEveryFixture(t *testing.T) {
 			auditSettle(tt, auditMotionPrefs)
 			return tt
 		}},
+		{name: "settings-search", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			openAuditSettings(t, h)
+			h.m.settingsSearchOpen = true
+			h.m.settingsSearchQuery = "timeout"
+			auditSettle(h.tt, auditMotionPrefs)
+			return h.tt
+		}},
+		{name: "settings-general", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			tt := openAuditSettings(t, h)
+			if err := tt.Click("General"); err != nil {
+				t.Fatalf("open General: %v", err)
+			}
+			auditSettle(tt, auditMotionPrefs)
+			return tt
+		}},
+		{name: "mcp-form", w: 390, h: 1080, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			tt := h.tt
+			tt.SetSize(390, 1080)
+			h.fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/mcp", 200, `{"servers":[]}`)
+			attachTestServer(t, h)
+			h.fake.setRoute("GET", "/api/v1/devices", 200, `{"items":[]}`)
+			openMCPCard(t, h)
+			h.m.openMCPForm(wireWorkspace, "")
+			auditSettle(tt, auditMotionPrefs)
+			return tt
+		}},
+		{name: "panel-tabs", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			h.m.openPanelSubagent("child_a", "Alpha child")
+			h.m.openPanelSubagent("child_b", "Beta child")
+			auditSettle(h.tt, auditMotionPrefs)
+			return h.tt
+		}},
+		{name: "session-list 320", w: 320, h: 844, open: func(t *testing.T) *ui.Tester {
+			return openAuditSessionList(t, newMobileHarness(t), 320, 844, auditMotionPrefs)
+		}},
+		{name: "session-list 390", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			return openAuditSessionList(t, newMobileHarness(t), 390, 844, auditMotionPrefs)
+		}},
+		{name: "session-list 768", w: 768, h: 1024, open: func(t *testing.T) *ui.Tester {
+			return openAuditSessionList(t, newMobileHarness(t), 768, 1024, auditMotionPrefs)
+		}},
+		{name: "session-list 1280", w: 1280, h: 1024, open: func(t *testing.T) *ui.Tester {
+			return openAuditSessionList(t, newMobileHarness(t), 1280, 1024, auditMotionPrefs)
+		}},
+		{name: "session 200% text", w: 390, h: 1080, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			h.tt.SetSize(390, 1080)
+			auditSettle(h.tt, auditTextScalePrefs)
+			return h.tt
+		}},
+		{name: "attachment-chips", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			h.m.composer.acceptAttachments([]AttachedFile{
+				{Name: "notes.md", Path: "/tmp/notes.md"},
+				{Name: "blob.bin", Path: "/tmp/blob.bin"},
+			})
+			auditSettle(h.tt, auditMotionPrefs)
+			return h.tt
+		}},
+		{name: "add-project-sheet 768", w: 768, h: 1024, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			h.tt.SetSize(768, 1024)
+			h.openWorkspacesPage()
+			if err := h.tt.Click("Add project"); err != nil {
+				t.Fatalf("open Add project: %v", err)
+			}
+			auditSettle(h.tt, auditMotionPrefs)
+			return h.tt
+		}},
+		{name: "add-project-sheet 200% text", w: 320, h: 1360, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			h.tt.SetSize(320, 1360)
+			h.openWorkspacesPage()
+			if err := h.tt.Click("Add project"); err != nil {
+				t.Fatalf("open Add project: %v", err)
+			}
+			auditSettle(h.tt, auditTextScalePrefs)
+			return h.tt
+		}},
 	}
 
 	for _, fx := range fixtures {
@@ -110,4 +197,17 @@ func TestAuditMobileScreenInvariantsOnEveryFixture(t *testing.T) {
 			}
 		})
 	}
+}
+
+func openAuditSessionList(t *testing.T, h *mobileHarness, width, height int, prefs ui.Preferences) *ui.Tester {
+	t.Helper()
+	groups := numberedRootSessions(3, wireWorkspace)
+	groups[len(groups)-1].Title = "SupercalifragilisticexpialidociousunbrokenToken"
+	groups[len(groups)-1].Status = "busy"
+	reloadSummaries(t, h, summariesForGroups(groups))
+	h.tt.SetSize(width, height)
+	h.tt.Frame()
+	openProjectSessionList(t, h)
+	auditSettle(h.tt, prefs)
+	return h.tt
 }

@@ -74,7 +74,7 @@ func (m *Mobile) openComposerAttachment(att AttachedFile, chipIndex int) {
 		}
 		m.openImageViewer(refs, index)
 	case clientui.AttachmentViewText:
-		m.openTextDialog(composerRef(att))
+		m.openPanelAttachment(composerRef(att))
 	}
 }
 
@@ -107,7 +107,7 @@ func (m *Mobile) openTranscriptAttachment(rowID string, att clientui.TranscriptA
 		}
 		m.openImageViewer(refs, index)
 	case clientui.AttachmentViewText:
-		m.openTextDialog(transcriptRef(att))
+		m.openPanelAttachment(transcriptRef(att))
 	}
 }
 
@@ -333,43 +333,7 @@ func (m *Mobile) textAttachmentDialog(c *ui.Context) {
 			// the header's rest of the 72-percent panel.
 			body := ui.Column(c.Key("att-dialog-body")).Grow(1).FillWidth().
 				Padding(clientui.Space16).Background(t.Surface)
-			body.Children(func() {
-				switch {
-				case att.loading:
-					ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, msg(c, "attachment.preview.loading", nil)).
-							Role(ui.RoleStatus).FontSize(13).TextColor(t.TextMuted)
-					})
-				case att.failed:
-					ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, msg(c, "attachment.preview.unavailable", nil)).
-							Role(ui.RoleAlert).FontSize(13).TextColor(t.Danger)
-					})
-				default:
-					switch att.preview.State {
-					case clientui.TextPreviewEmpty,
-						clientui.TextPreviewBinary, clientui.TextPreviewTooLarge:
-						stateKey := "attachment.text.empty"
-						switch att.preview.State {
-						case clientui.TextPreviewBinary:
-							stateKey = "attachment.text.binary"
-						case clientui.TextPreviewTooLarge:
-							stateKey = "attachment.text.tooLarge"
-						}
-						ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, msg(c, stateKey, nil)).FontSize(13).TextColor(t.TextMuted)
-						})
-					default:
-						// The reference reads the text as the page's
-						// sans, wrapped and scrollable, with no cap —
-						// the upload bound already held it.
-						ui.Scroll(c.Key("att-dialog-text")).Grow(1).FillWidth().Children(func() {
-							ui.Text(c, att.preview.Text).FontSize(14).LineHeight(1.5).
-								TextColor(t.Text).Selectable()
-						})
-					}
-				}
-			})
+			body.Children(func() { textAttachmentBody(c, att) })
 		})
 		panel.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	})
@@ -418,4 +382,192 @@ func (m *Mobile) deleteTextAttachment(att *textAttachment) {
 			m.closeAttachmentViewer()
 		})
 	}()
+}
+
+// textAttachmentBody renders the preview states shared by the dialog and
+// an attachment panel tab.
+func textAttachmentBody(c *ui.Context, att *textAttachment) {
+	t := c.Theme()
+	switch {
+	case att.loading:
+		ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, msg(c, "attachment.preview.loading", nil)).
+				Role(ui.RoleStatus).FontSize(13).TextColor(t.TextMuted)
+		})
+	case att.failed:
+		ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, msg(c, "attachment.preview.unavailable", nil)).
+				Role(ui.RoleAlert).FontSize(13).TextColor(t.Danger)
+		})
+	default:
+		switch att.preview.State {
+		case clientui.TextPreviewEmpty,
+			clientui.TextPreviewBinary, clientui.TextPreviewTooLarge:
+			stateKey := "attachment.text.empty"
+			switch att.preview.State {
+			case clientui.TextPreviewBinary:
+				stateKey = "attachment.text.binary"
+			case clientui.TextPreviewTooLarge:
+				stateKey = "attachment.text.tooLarge"
+			}
+			ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, msg(c, stateKey, nil)).FontSize(13).TextColor(t.TextMuted)
+			})
+		default:
+			ui.Scroll(c.Key("att-tab-text")).Grow(1).FillWidth().Children(func() {
+				ui.Text(c, att.preview.Text).FontSize(14).LineHeight(1.5).
+					TextColor(t.Text).Selectable()
+			})
+		}
+	}
+}
+
+// openPanelAttachment opens (or focuses) the attachment's text preview tab
+// in the panel and starts its fetch once. Text tabs fetch per tab state, so
+// several attachments load and stay open independently.
+func (m *Mobile) openPanelAttachment(ref attachmentRef) {
+	key := ref.key()
+	m.mu.Lock()
+	if m.panelAtts == nil {
+		m.panelAtts = map[string]*textAttachment{}
+	}
+	att := m.panelAtts[key]
+	needFetch := false
+	if att == nil {
+		att = &textAttachment{ref: ref, loading: true}
+		m.panelAtts[key] = att
+		needFetch = true
+	}
+	m.mu.Unlock()
+	m.openMobilePanelTab(key)
+	if !needFetch {
+		return
+	}
+	go func() {
+		data, err := m.loadAttachmentBytes(ref)
+		m.mu.Lock()
+		current := m.panelAtts[key] == att
+		if current {
+			att.loading = false
+			if err != nil {
+				att.failed = true
+			} else {
+				att.preview = clientui.TextPreviewOf(data)
+				att.loaded = true
+			}
+		}
+		m.mu.Unlock()
+		m.onMain(func() {})
+	}()
+}
+
+// attachmentPanelView renders one open text attachment tab's body with its
+// MIME header and, for stored attachments, its delete action.
+func (m *Mobile) attachmentPanelView(c *ui.Context, key string) {
+	t := c.Theme()
+	m.mu.Lock()
+	att := m.panelAtts[key]
+	m.mu.Unlock()
+	if att == nil {
+		ui.Text(c, msg(c, "attachment.preview.unavailable", nil)).TextColor(t.Danger)
+		return
+	}
+	ui.Column(c.Key("att-pane-"+key)).Grow(1).MinHeight(0).FillWidth().Gap(8).
+		Padding(4, 8).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Column(c).Grow(1).Gap(4).Children(func() {
+				ui.Text(c, att.ref.name).FontSize(14).FontWeight(500).SingleLine()
+				ui.Text(c, displayMime(att.ref.mime)).FontSize(12).TextColor(t.TextMuted).SingleLine()
+			})
+			if clientui.TouchButton(c, clientui.TouchButtonOptions{
+				Key: "att-pane-close-" + key, Label: msg(c, "common.close", nil),
+			}).Clicked() {
+				m.closeMobilePanelTabIndex(key)
+			}
+		})
+		if att.ref.id != "" {
+			deleteLabel := msg(c, "attachment.delete", nil)
+			if att.deleting {
+				deleteLabel = msg(c, "attachment.deleting", nil)
+			}
+			if clientui.TouchButton(c, clientui.TouchButtonOptions{
+				Key: "att-pane-delete-" + key, Label: deleteLabel, Destructive: true, Disabled: att.deleting,
+			}).Clicked() {
+				m.deletePanelAttachment(att, key)
+			}
+			if att.deleteErr != "" {
+				ui.Text(c, att.deleteErr).FontSize(12).TextColor(t.Danger).SingleLine()
+			}
+		}
+		body := ui.Column(c.Key("att-pane-body-" + key)).Grow(1).MinHeight(0).FillWidth().
+			Padding(12).Radius(8).Background(t.Surface)
+		body.Children(func() { textAttachmentBody(c, att) })
+	})
+}
+
+func (m *Mobile) deletePanelAttachment(att *textAttachment, key string) {
+	server, _, ok := m.activeServer()
+	if !ok {
+		return
+	}
+	m.mu.Lock()
+	if att.deleting {
+		m.mu.Unlock()
+		return
+	}
+	att.deleting = true
+	att.deleteErr = ""
+	m.mu.Unlock()
+	go func() {
+		err := server.Connection().DeleteAttachment(context.Background(), att.ref.id)
+		m.mu.Lock()
+		att.deleting = false
+		if err != nil {
+			att.deleteErr = err.Error()
+			m.mu.Unlock()
+			m.onMain(func() {})
+			return
+		}
+		delete(m.panelAtts, key)
+		removeKind := func(tabs []string) []string {
+			out := make([]string, 0, len(tabs))
+			for _, k := range tabs {
+				if k != key {
+					out = append(out, k)
+				}
+			}
+			return out
+		}
+		m.panelTabs = removeKind(m.panelTabs)
+		for ws, tabs := range m.panelTabsByWS {
+			m.panelTabsByWS[ws] = removeKind(tabs)
+		}
+		if m.panelTab == key {
+			if len(m.panelTabs) == 0 {
+				m.panelTabs = []string{mobilePanelTabLauncher}
+				m.panelTab = mobilePanelTabLauncher
+			} else {
+				m.panelTab = m.panelTabs[0]
+			}
+		}
+		m.storePanelTabsLocked()
+		m.mu.Unlock()
+		m.onMain(func() {})
+		m.updateSessionFocus()
+	}()
+}
+
+func (m *Mobile) closeMobilePanelTabIndex(key string) {
+	m.mu.Lock()
+	index := -1
+	for i, kind := range m.panelTabs {
+		if kind == key {
+			index = i
+			break
+		}
+	}
+	m.mu.Unlock()
+	if index >= 0 {
+		m.closeMobilePanelTab(index)
+	}
 }

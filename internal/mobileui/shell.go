@@ -50,17 +50,20 @@ type MobileConfig struct {
 	// (mygo.Dialog.Open), whose local files go through the draft/session
 	// upload pipeline.
 	PickFiles func() ([]AttachedFile, error)
+	// Notify posts one attention notification (tests inject a recorder).
+	// Nil uses the platform's system notifications when the app is running.
+	Notify Notifier
 	// Commands, Agents, and Models feed the composer's pickers.
 	Commands func() []SlashCommand
 	Agents   func() []AgentOption
 	Models   func() []ModelOption
 }
 
-// Mobile is the mobile client shell: one memory-only client core over paired
-// servers, the bottom-tab phone layout and the three-pane tablet layout, the
-// Sessions router, and the composer. It is remote-only: no bundled server, no
-// managed child, no interactive terminal. It never resumes work, never
-// persists a draft, and treats the server as the only source of truth.
+// Mobile is the mobile client shell: one client core over paired servers,
+// the bottom-tab phone layout and the three-pane tablet layout, the Sessions
+// router, and the composer. It is remote-only: no bundled server, no managed
+// child, no interactive terminal. It never resumes work, and treats the
+// server as the only source of truth for conversations.
 type Mobile struct {
 	cfg         MobileConfig
 	core        *clientcore.Core
@@ -81,7 +84,7 @@ type Mobile struct {
 	win *mygo.Window
 
 	// editorID is the opaque identity this shell's queue edit locks carry,
-	// generated per process: the touch shell keeps no preference file.
+	// generated per process for this editor instance.
 	editorID string
 
 	// viewMu serializes view builds with main-thread callbacks when tests run
@@ -180,6 +183,8 @@ type Mobile struct {
 	addOpen       bool
 	pasteOpen     bool
 	pasteLink     string
+	lastPairLink  string
+	lastPairAt    time.Time
 	pasteErr      string
 	// The relay sheet: the stanza the user writes back to the server. The
 	// form's fields are view-thread owned; busy, error, and note go under
@@ -221,19 +226,30 @@ type Mobile struct {
 	pairBusy      bool
 	pairErr       string
 
-	// The MCP card's state, mirroring the desktop's page: the workspace's
-	// servers and the fetch outcome under mu; the add sheet's bindings,
-	// the removal confirmation, and the add's done flag under mu beside
-	// them, like the servers card's sheets.
-	mcpList       map[string][]mobileMCPServer
-	mcpTried      map[string]bool
-	mcpErr        string
-	mcpAddOpen    bool
-	mcpAdd        mobileMCPServerForm
-	mcpAddErr     string
-	mcpAddDone    bool
-	mcpRemoveOpen bool
-	mcpRemoveName string
+	// The MCP page's state: the workspace's servers and the fetch outcome
+	// under mu, with the create/edit form, search query, failure details,
+	// and removal confirmation beside them.
+	mcpList          map[string][]mobileMCPServer
+	mcpTried         map[string]bool
+	mcpErr           string
+	mcpQuery         string
+	mcpFormOpen      bool
+	mcpForm          clientcore.MCPFormState
+	mcpFormEdit      string
+	mcpFormWorkspace string
+	mcpFormJSON      bool
+	mcpFormJSONText  string
+	mcpFormAdvanced  bool
+	mcpVersionOpen   bool
+	mcpFormBusy      bool
+	mcpFormErr       string
+	mcpFailureOpen   bool
+	mcpFailureTitle  string
+	mcpFailureErr    string
+	mcpFailureDiag   string
+	mcpRemoveOpen    bool
+	mcpRemoveName    string
+	mcpRemoveBusy    bool
 	// mcpFetchedStamp is the MCP stamp each workspace's card data was
 	// fetched at, so a feed-driven MCP change refetches the open card.
 	mcpFetchedStamp map[string]int64
@@ -318,6 +334,12 @@ type Mobile struct {
 	modelConfirmOpen          bool
 	modelConfirm              *mobileModelConfirm
 	settingsFocus             string
+	settingsSearchOpen        bool
+	settingsSearchQuery       string
+	settingsSearchFocus       bool
+	settingsJumpKey           string
+	settingsJumpAt            time.Time
+	settingsJumpScrolled      bool
 
 	// The Skills page's state: the fetched catalog per workspace and the
 	// fetch outcome under mu; the scope, the search, the banners' open
@@ -410,11 +432,21 @@ type Mobile struct {
 	// compacting names the sessions with a manual compaction request in
 	// flight, so a second /compact tap does not race the first.
 	compacting map[string]bool
-	// recent is the models the user picked, most recent first, this
-	// process's memory of them: the touch shell keeps no preference file.
-	recent        []string
-	commandsTried map[string]bool
-	skillsTried   map[string]bool
+	// composerStore persists unsent workspace drafts, recent models, and
+	// prompt history across launches; composerScope tracks which workspace
+	// scope the live composer currently holds.
+	composerStore        *mobileComposerStore
+	composerStorePath    string
+	composerScope        string
+	composerScopeDraft   bool
+	composerFlushPending bool
+	commandsTried        map[string]bool
+	skillsTried          map[string]bool
+	// composerConfig holds each server's redacted default model, default
+	// agent, and per-agent model overrides for the composer's resolution;
+	// configValuesTried marks the servers whose fetch already ran.
+	composerConfig    map[string]composerConfigDefaults
+	configValuesTried map[string]bool
 
 	// The failure banner above the composer: the dismissals this shell
 	// remembers, the failure currently rendered, the open details overlay,
@@ -428,13 +460,19 @@ type Mobile struct {
 	// The job-output dialog opened from an activity row, UI-thread only.
 	jobDialog mobileJobOutput
 
-	// The context panel's state and the action menu's open target, all under
-	// mu. The phone opens the panel as a sheet, the tablet as the right
-	// panel; panelTab names the shown tab — details, review, files, or the
-	// subagent child's id.
-	panelOpen     bool
-	panelTab      string
-	panelSubagent string
+	// The context panel's per-workspace tab sets and the open target. The phone
+	// opens the panel as a sheet, the tablet as a resizable right pane;
+	// panelTab is the active tab kind.
+	panelOpen         bool
+	panelTab          string
+	panelTabs         []string
+	panelTabsByWS     map[string][]string
+	panelTabByWS      map[string]string
+	panelWorkspaceKey string
+	panelAtts         map[string]*textAttachment
+	panelWidth        float32
+	panelWidthShown   float32
+	panelWidthAt      time.Time
 	// subagentTitles remembers the titles the activity capsule's rows
 	// carried when their children opened, the summaries' titles otherwise.
 	subagentTitles map[string]string
@@ -484,8 +522,12 @@ type Mobile struct {
 	// write) under mu and presented by the next view frame.
 	pendingToast *ui.Toast
 
-	started bool
-	startMu sync.Mutex
+	started              bool
+	startMu              sync.Mutex
+	appRunning           bool
+	notifyStop           func()
+	pendingNotifyServer  string
+	pendingNotifySession string
 }
 
 // NewMobile builds the shell without starting anything.
@@ -529,6 +571,12 @@ func NewMobile(cfg MobileConfig) (*Mobile, error) {
 	}
 	m.prefsPath = cfg.PrefsPath
 	m.prefs = loadPrefs(cfg.PrefsPath)
+	m.composerStorePath = filepath.Join(filepath.Dir(cfg.PrefsPath), mobileComposerStoreFile)
+	m.composerStore = loadMobileComposerStore(m.composerStorePath)
+	m.panelWidth = m.prefs.PanelWidth
+	if m.panelWidth <= 0 {
+		m.panelWidth = rightPanelWidth
+	}
 	m.core = clientcore.NewCore(clientcore.CoreConfig{Limits: clientcore.MobileLimits()})
 	m.automations = clientui.NewAutomationsController(func() {
 		if m.win != nil {
@@ -552,6 +600,16 @@ func Run(cfg MobileConfig) error {
 	if err != nil {
 		return err
 	}
+	mygo.App.OnNotificationClick(func(id string) {
+		intent, ok := mobileIntentOfNotificationID(id)
+		if !ok {
+			return
+		}
+		m.routeNotification(intent)
+	})
+	mygo.App.OnOpenURL(func(link string) {
+		m.handlePairDeepLink(link)
+	})
 	mygo.App.WhenReady(func() { m.startApp() })
 	return mygo.App.Run()
 }
@@ -560,6 +618,7 @@ func Run(cfg MobileConfig) error {
 // window and the lifecycle hooks. The theme follows the system appearance,
 // and the app carries its own light and dark values on top of it.
 func (m *Mobile) startApp() {
+	m.appRunning = true
 	ctx := context.Background()
 	if err := m.Start(ctx); err != nil {
 		log.Printf("mobileui: start the app: %v", err)
@@ -574,8 +633,8 @@ func (m *Mobile) startApp() {
 	})
 	// The app going to the background suspends; coming back resumes. The
 	// system's memory warning evicts the documented caches.
-	mygo.App.OnDidResignActive(func() { m.Suspend() })
-	mygo.App.OnDidBecomeActive(func() { m.Resume() })
+	mygo.App.OnDidResignActive(func() { m.onAppInactive() })
+	mygo.App.OnDidBecomeActive(func() { m.onAppActive() })
 	mygo.App.OnMemoryWarning(func() { m.MemoryPressure() })
 	mygo.Network.OnChanged(func(status mygo.NetworkStatus) {
 		if status.Online {
@@ -598,6 +657,7 @@ func (m *Mobile) Start(ctx context.Context) error {
 	m.core.SetForeground(true)
 	m.attachRegistry()
 	m.restoreNavigation()
+	m.startAttentionWatcher()
 	return nil
 }
 

@@ -12,83 +12,49 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-// The session page's header is the desktop WorkspaceHeader's compact band:
-// 48 DIP tall, the title at 14 / 600 reading from the back action, the
-// review action in the band, and no status or model line — the
-// transcript's Working row and the session list's rows carry the state
-// (SHELL-01). The other pages keep the mobile page-title role at the
-// content's 16-DIP left margin (DESIGN.md §3.1 TYP-10, §4.1 SPC-03).
-func TestMobilePageTitleBarAlignsWithContentEdge(t *testing.T) {
+// The session header carries the title, back and review actions without
+// duplicating the transcript's Working status or the model chip, and the
+// router reaches the session list and draft pages from it. Header band
+// geometry rides the session audit fixture.
+func TestMobileSessionHeaderContentAndDraftNavigation(t *testing.T) {
 	h := newMobileHarness(t)
-	for _, width := range []int{320, 390} {
-		h.tt.SetSize(width, 844)
-		h.tt.Frame()
+	h.tt.Frame()
 
-		title, ok := h.tt.AccessByRole(ui.RoleText, "Wire test")
-		if !ok {
-			t.Fatalf("%d: session title missing: %q", width, h.tt.Texts())
-		}
-		if title.Bounds.Y+title.Bounds.H > 48 {
-			t.Errorf("%d: title %+v sits below the 48-DIP header band", width, title.Bounds)
-		}
-		if title.Bounds.H > 24 {
-			t.Errorf("%d: title height %.1f, want the compact 14/600 read", width, title.Bounds.H)
-		}
-		if h.tt.HasText("Running") {
-			t.Errorf("%d: the header carries the session status the transcript's Working row owns: %q",
-				width, h.tt.Texts())
-		}
-		if h.tt.HasText("openai/gpt-test") {
-			t.Errorf("%d: the header carries the model the composer's chip owns: %q",
-				width, h.tt.Texts())
-		}
-		back, ok := h.tt.AccessByRole(ui.RoleButton, "Back")
-		if !ok {
-			t.Fatalf("%d: back action missing: %q", width, h.tt.Texts())
-		}
-		if back.Bounds.Y+back.Bounds.H > 48 {
-			t.Errorf("%d: back action %+v sits below the 48-DIP header band", width, back.Bounds)
-		}
-		if back.Bounds.X+back.Bounds.W > title.Bounds.X {
-			t.Errorf("%d: back action %+v does not lead the title %+v", width, back.Bounds, title.Bounds)
-		}
-		review, ok := h.tt.AccessByRole(ui.RoleButton, "Review changes")
-		if !ok {
-			t.Fatalf("%d: review action missing: %q", width, h.tt.Texts())
-		}
-		if review.Bounds.X+review.Bounds.W > float32(width)-16 {
-			t.Errorf("%d: review action %+v crosses the 16-DIP right margin", width, review.Bounds)
-		}
+	_, ok := h.tt.AccessByRole(ui.RoleText, "Wire test")
+	if !ok {
+		t.Fatalf("session title missing: %q", h.tt.Texts())
+	}
+	if h.tt.HasText("Running") {
+		t.Errorf("the header carries the session status the transcript's Working row owns: %q", h.tt.Texts())
+	}
+	if h.tt.HasText("openai/gpt-test") {
+		t.Errorf("the header carries the model the composer's chip owns: %q", h.tt.Texts())
+	}
+	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Back"); !ok {
+		t.Fatalf("back action missing: %q", h.tt.Texts())
+	}
+	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Review changes"); !ok {
+		t.Fatalf("review action missing: %q", h.tt.Texts())
+	}
 
-		h.m.popToWorkspaces()
-		h.tt.Frame()
-		if err := h.tt.Click("Workspace repo"); err != nil {
-			t.Fatalf("%d: open the session list: %v", width, err)
-		}
-		h.tt.Frame()
-		listHeading, ok := h.tt.AccessByRole(ui.RoleHeading, "repo")
-		if !ok || listHeading.Bounds.X != 16 {
-			t.Errorf("%d: session list title = %+v (found %v), want X = 16", width, listHeading.Bounds, ok)
-		}
-
-		if err := h.tt.Click("New session"); err != nil {
-			t.Fatalf("%d: open the draft page: %v", width, err)
-		}
-		h.tt.Frame()
-		draftHeading, ok := h.tt.AccessByRole(ui.RoleHeading, "New session")
-		if !ok || draftHeading.Bounds.X != 16 {
-			t.Errorf("%d: draft title = %+v (found %v), want X = 16", width, draftHeading.Bounds, ok)
-		}
-
-		h.m.popRoute()
-		h.m.selectSession(wireWorkspace, wireSession)
-		h.tt.Frame()
+	h.m.popToWorkspaces()
+	h.tt.Frame()
+	if err := h.tt.Click("Workspace repo"); err != nil {
+		t.Fatalf("open the session list: %v", err)
+	}
+	h.tt.Frame()
+	if _, ok := h.tt.AccessByRole(ui.RoleHeading, "repo"); !ok {
+		t.Fatalf("session list heading missing: %q", h.tt.Texts())
+	}
+	if err := h.tt.Click("New session"); err != nil {
+		t.Fatalf("open the draft page: %v", err)
+	}
+	h.tt.Frame()
+	if _, ok := h.tt.AccessByRole(ui.RoleHeading, "New session"); !ok {
+		t.Fatalf("draft heading missing: %q", h.tt.Texts())
 	}
 }
 
-// paintTabIcon draws the shared Lucide Settings gear in its 24×24 slot with
-// a hollow hub, painted cardinal teeth and inner ring, and untouched corners
-// in both themes (DESIGN.md §4.4).
 func TestPaintTabIconRendersLucideGear(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		theme := clientui.ThemeFor(dark)

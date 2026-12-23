@@ -1,9 +1,26 @@
 package mobileui
 
+// onAppInactive follows the notifications preference on backgrounding:
+// with notifications on, connections stay open for as long as the OS keeps
+// the process alive and only the core's foreground flag drops so background
+// intents can fire. With notifications off, streams suspend as before.
+func (m *Mobile) onAppInactive() {
+	m.flushComposerDraft()
+	if m.notificationsEnabled() {
+		m.core.SetForeground(false)
+		return
+	}
+	m.Suspend()
+}
+
+func (m *Mobile) onAppActive() {
+	m.Resume()
+}
+
 // Suspend parks every attached server: the connections close their streams
-// and stop delivering. The app's platform hook calls it when the app leaves
-// the foreground.
+// and stop delivering.
 func (m *Mobile) Suspend() {
+	m.flushComposerDraft()
 	for _, serverID := range m.core.Servers() {
 		server, err := m.core.Server(serverID)
 		if err != nil {
@@ -58,5 +75,9 @@ func (m *Mobile) MemoryPressure() {
 // Close detaches the core and forgets nothing durable. The app calls it on
 // quit.
 func (m *Mobile) Close() {
+	if m.notifyStop != nil {
+		m.notifyStop()
+		m.notifyStop = nil
+	}
 	_ = m.core.Close()
 }

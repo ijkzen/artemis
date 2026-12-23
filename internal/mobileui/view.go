@@ -56,7 +56,11 @@ func (m *Mobile) view(c *ui.Context) {
 	c.SetTheme(clientui.ThemeFor(dark).WithPreferences(prefs))
 	m.syncSessionView()
 	m.syncModels()
+	m.ensureConfigValues()
+	m.ensureProviderTitles()
+	m.syncMobilePanelWorkspace()
 	m.syncFiles()
+	m.flushPendingNotificationRoute()
 	width, _ := c.Size()
 	m.viewWidth = width
 	m.prunePanelSubagent()
@@ -64,12 +68,14 @@ func (m *Mobile) view(c *ui.Context) {
 		m.tabletView(c)
 	} else {
 		m.phoneView(c)
+		m.panelSheet(c)
 	}
 	// Session overlays mount once at the shell root on both phone and tablet:
 	// row action sheets, the rename sheet, and the named delete confirmation
 	// then work identically from the list, the tablet sidebar, or a session
 	// page, and never stack two sheets on one shared open flag.
 	m.rowActionSheet(c)
+	m.pasteSheet(c)
 	m.renameSessionSheet(c)
 	m.removeSessionSheet(c)
 }
@@ -120,14 +126,29 @@ func (m *Mobile) tabletView(c *ui.Context) {
 	ui.Row(c).Fill().Background(t.Background).Children(func() {
 		m.rail(c)
 		m.sidebar(c)
-		ui.Column(c).Grow(1).FillHeight().Children(func() {
-			m.tabPage(c)
-		})
 		m.mu.Lock()
 		panelOpen := m.panelOpen
 		m.mu.Unlock()
 		if panelOpen {
-			m.panelView(c, rightPanelWidth)
+			ui.Split(c, &m.panelWidth, func() {
+				ui.Column(c).FillWidth().FillHeight().Children(func() {
+					m.tabPage(c)
+				})
+			}, func() {
+				m.panelView(c, m.panelWidth)
+			}).
+				SplitSecond().
+				SplitLimits(ui.SplitLimits{
+					FirstMin:  clientui.PaneContentMinWidth,
+					SecondMin: clientui.PaneMinWidth,
+				}).
+				SplitReset(m.defaultPanelWidth()).
+				Grow(1).FillHeight()
+			m.persistMobilePanelWidth(c)
+		} else {
+			ui.Column(c).Grow(1).FillHeight().Children(func() {
+				m.tabPage(c)
+			})
 		}
 	})
 	m.jobOutputDialogView(c)
@@ -158,10 +179,21 @@ func (m *Mobile) tabPage(c *ui.Context) {
 }
 
 // sessionsRouter renders the Sessions stack's top page: the workspace list,
-// the session list or the session page.
+// the session list or the session page. On a tablet the left sidebar already
+// lists the sessions, so a routeSessions top shows a non-duplicating prompt
+// in the content column instead of a second session list.
 func (m *Mobile) sessionsRouter(c *ui.Context) {
+	m.mu.Lock()
+	wide := m.viewWidth >= tabletMinWidth
+	m.mu.Unlock()
 	switch m.topRoute().kind {
 	case routeSessions:
+		if wide {
+			ui.Column(c.Key("tablet-session-prompt")).Grow(1).FillWidth().Center().Padding(24).Children(func() {
+				ui.Text(c, msg(c, "mobile.session.none", nil)).FontSize(16).TextColor(c.Theme().TextMuted)
+			})
+			return
+		}
 		m.sessionsView(c)
 	case routeSessionPage:
 		m.sessionPageView(c)

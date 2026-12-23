@@ -57,10 +57,10 @@ func (m *Mobile) reviewTabView(c *ui.Context) {
 				})
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Spacer(c)
-					if ui.Button(c.Key("review-staged-commit"), msg(c, "panel.commitRevert", nil)).Clicked() {
+					if ui.Button(c.Key("review-staged-commit"), msg(c, "panel.commitRevert", nil)).Height(44).Clicked() {
 						m.commitRevert(string(proj.Session.ID), string(revert.SnapshotID))
 					}
-					if ui.Button(c.Key("review-staged-cancel"), msg(c, "panel.cancelRevert", nil)).Clicked() {
+					if ui.Button(c.Key("review-staged-cancel"), msg(c, "panel.cancelRevert", nil)).Height(44).Clicked() {
 						m.clearRevert(string(proj.Session.ID))
 					}
 				})
@@ -90,7 +90,8 @@ func (m *Mobile) reviewTabView(c *ui.Context) {
 	}
 	m.mu.Unlock()
 	clientui.ReviewPane(c, data, clientui.ReviewPaneOptions{
-		Scope: &m.reviewScope,
+		Density: clientui.DensityComfortable,
+		Scope:   &m.reviewScope,
 		OnScope: func() {
 			m.fetchReview(session, m.reviewScope, true)
 		},

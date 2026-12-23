@@ -345,7 +345,7 @@ func (d *Desktop) settingsSearchDialog(c *ui.Context) {
 					for _, hit := range results {
 						hit := hit
 						settingsItemRow(c, hit, func() {
-							d.startJump(hit.category, hit.key)
+							d.startJump(hit.Category, hit.Key)
 						})
 					}
 				})

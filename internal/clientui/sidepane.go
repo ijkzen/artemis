@@ -297,6 +297,8 @@ type ReviewPaneOptions struct {
 	OnRetry func()
 	// OnToggle expands or collapses one file's diff.
 	OnToggle func(path string, expand bool)
+	// Density adapts controls to touch targets on mobile. Zero keeps compact.
+	Density Density
 }
 
 // reviewScopeLabel names one scope value in the user's language.
@@ -332,10 +334,19 @@ func ReviewPane(c *ui.Context, data ReviewViewData, opts ReviewPaneOptions) {
 				})
 			})
 	}
+	touch := opts.Density == DensityComfortable
+	controlSide := IconControlSize
+	rowHeight := ReviewRowHeight
+	emptyActionTouch := false
+	if touch {
+		controlSide = 44
+		rowHeight = 44
+		emptyActionTouch = true
+	}
 	head := ui.Row(c.Key("review-head")).FillWidth().Gap(Space8).AlignItems(ui.Center)
 	head.Children(func() {
 		sel := ui.SelectBase[string](c, opts.Scope)
-		sel.Trigger.Height(ControlHeight).Radius(8).Padding(0, Space8).Gap(Space4).
+		sel.Trigger.Height(controlSide).Radius(8).Padding(0, Space8).Gap(Space4).
 			AlignItems(ui.Center).Label(msg(c, "review.scope", nil)).Children(func() {
 			ui.Text(c, reviewScopeLabel(c, *opts.Scope)).FontSize(12 * textScale(c)).SingleLine()
 			ui.Icon(c, icons.ChevronDown).FontSize(12 * textScale(c)).TextColor(t.TextMuted)
@@ -358,7 +369,7 @@ func ReviewPane(c *ui.Context, data ReviewViewData, opts ReviewPaneOptions) {
 			opts.OnScope()
 		}
 		ui.Spacer(c)
-		refresh := ui.ButtonBase(c.Key("review-refresh")).Size(IconControlSize, IconControlSize).
+		refresh := ui.ButtonBase(c.Key("review-refresh")).Size(controlSide, controlSide).
 			Radius(8).Center().Label(msg(c, "review.refresh", nil))
 		switch {
 		case refresh.Pressed():
@@ -380,10 +391,10 @@ func ReviewPane(c *ui.Context, data ReviewViewData, opts ReviewPaneOptions) {
 			switch {
 			case data.NotGit:
 				reviewEmptyState(c, icons.CircleSlash,
-					msg(c, "review.notGit.title", nil), msg(c, "review.notGit.detail", nil), "", nil)
+					msg(c, "review.notGit.title", nil), msg(c, "review.notGit.detail", nil), "", nil, emptyActionTouch)
 			case data.Failure != "":
 				reviewEmptyState(c, icons.CircleAlert,
-					msg(c, "review.error.title", nil), data.Failure, msg(c, "review.retry", nil), opts.OnRetry)
+					msg(c, "review.error.title", nil), data.Failure, msg(c, "review.retry", nil), opts.OnRetry, emptyActionTouch)
 			case data.Loading:
 				ui.Column(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).
 					Padding(Space24, 0).Gap(Space8).Children(func() {
@@ -392,12 +403,12 @@ func ReviewPane(c *ui.Context, data ReviewViewData, opts ReviewPaneOptions) {
 				})
 			case len(data.Files) == 0:
 				reviewEmptyState(c, icons.FileDiff,
-					msg(c, "review.empty.title", nil), msg(c, "review.empty.detail", nil), "", nil)
+					msg(c, "review.empty.title", nil), msg(c, "review.empty.detail", nil), "", nil, emptyActionTouch)
 			default:
 				for _, file := range data.Files {
 					file := file
 					expanded := data.Expanded[file.Path]
-					reviewFileRow(c, file, expanded, opts.OnToggle)
+					reviewFileRow(c, file, expanded, opts.OnToggle, rowHeight)
 					if expanded {
 						reviewFileDiff(c, file)
 					}
@@ -409,14 +420,14 @@ func ReviewPane(c *ui.Context, data ReviewViewData, opts ReviewPaneOptions) {
 
 // reviewFileRow is one changed-file row: the chevron, the file's icon and
 // path, its counts, and the row's hover and expanded fills.
-func reviewFileRow(c *ui.Context, file SessionChangeFile, expanded bool, onToggle func(path string, expand bool)) {
+func reviewFileRow(c *ui.Context, file SessionChangeFile, expanded bool, onToggle func(path string, expand bool), rowHeight float32) {
 	t := c.Theme()
 	name, dir := filepath.Base(file.Path), filepath.Dir(file.Path)
 	if dir == "." {
 		dir = ""
 	}
 	el := ui.ButtonBase(c.Key("review-row-"+file.Path)).FillWidth().
-		Height(ReviewRowHeight).Radius(8).Padding(0, ReviewRowInset).Gap(Space8).
+		Height(rowHeight).Radius(8).Padding(0, ReviewRowInset).Gap(Space8).
 		AlignItems(ui.Center).Label(file.Path)
 	switch {
 	case el.Pressed(), expanded:
@@ -470,7 +481,7 @@ func reviewFileDiff(c *ui.Context, file SessionChangeFile) {
 
 // reviewEmptyState is one centered state: an icon, a title, a detail, and
 // an optional action with its callback.
-func reviewEmptyState(c *ui.Context, icon *ui.SVG, title, detail, action string, onAction func()) {
+func reviewEmptyState(c *ui.Context, icon *ui.SVG, title, detail, action string, onAction func(), touch bool) {
 	t := c.Theme()
 	ui.Column(c.Key("review-empty")).FillWidth().Justify(ui.Center).AlignItems(ui.Center).
 		Padding(Space48, 0).Gap(Space8).Children(func() {
@@ -480,7 +491,11 @@ func reviewEmptyState(c *ui.Context, icon *ui.SVG, title, detail, action string,
 			ui.Text(c, detail).FontSize(12 * textScale(c)).TextColor(t.TextMuted).TextAlign(ui.Center)
 		}
 		if action != "" && onAction != nil {
-			if ui.Button(c.Key("review-empty-action"), action).Clicked() {
+			btn := ui.Button(c.Key("review-empty-action"), action)
+			if touch {
+				btn = btn.Height(44)
+			}
+			if btn.Clicked() {
 				onAction()
 			}
 		}

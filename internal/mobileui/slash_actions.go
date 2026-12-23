@@ -41,6 +41,9 @@ func (m *Mobile) composerWorkspace() string {
 	if _, proj, ok := m.activeSession(); ok {
 		return string(proj.Session.WorkspaceID)
 	}
+	if top := m.topRoute(); top.kind == routeSessionPage {
+		return string(top.workspace)
+	}
 	return ""
 }
 
@@ -86,10 +89,15 @@ func (m *Mobile) reloadComposerWorkspace() {
 		return
 	}
 	go func() {
-		if _, err := server.Connection().ReloadConfig(context.Background(), clientcore.ParseID(workspace)); err != nil {
-			key := slashActionErrorKey(err, true)
-			m.onMain(func() { m.composer.notice = key })
-		}
+		_, err := server.Connection().ReloadConfig(context.Background(), clientcore.ParseID(workspace))
+		m.onMain(func() {
+			if err != nil {
+				m.composer.notice = slashActionErrorKey(err, true)
+				return
+			}
+			m.invalidateSlashCatalog(workspace)
+			m.refreshConfigValues()
+		})
 	}()
 }
 

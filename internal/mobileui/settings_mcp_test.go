@@ -221,7 +221,9 @@ func TestMobileMCPAddsAServer(t *testing.T) {
 	clickMobileField(t, tt, "Name")
 	tt.Type("memory")
 	clickMobileField(t, tt, "Command")
-	tt.Type("npx -y mem")
+	tt.Type("npx")
+	clickMobileField(t, tt, "Arguments (space separated)")
+	tt.Type("-y mem")
 	if err := tt.Click("Save"); err != nil {
 		t.Fatalf("the sheet's save is not clickable: %v", err)
 	}
