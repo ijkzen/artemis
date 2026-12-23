@@ -102,12 +102,14 @@ mygo-i18n-check:
 	$(announce)
 	$(GO) run ./scripts/checki18n
 
-# test-e2e builds the desktop client with MyGo's Automation plugin and drives
-# the running window over the socket MYGO_AUTOMATION names. It needs a desktop
+# test-e2e builds the desktop client with MyGo's Automation plugin and
+# drives the running window over the socket MYGO_AUTOMATION names: the
+# real startup, connection, and feature flows of the desktop shell, with
+# the agent loop scripted over a loopback model stub. It needs a desktop
 # session, so it stays out of check and CI.
 test-e2e:
 	$(announce)
-	CGO_ENABLED=0 $(GO) test -tags e2e -count=1 -run '^TestDesktopSmoke$$' ./e2e
+	CGO_ENABLED=0 $(GO) test -tags e2e -count=1 -timeout 20m ./e2e
 
 test: test-i18n
 	$(GO) test -race -shuffle=on -count=1 -timeout 30m $(PACKAGES)
