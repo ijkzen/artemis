@@ -165,6 +165,11 @@ func (d *Desktop) deleteSavedRule(server *clientcore.ServerCore, workspace, rule
 			}
 			d.rulesErr = ""
 			delete(d.rulesTried, serverID)
+			// The refetch's rows need a frame to land in: the same gesture
+			// the rename's commit uses. It dispatches asynchronously — a
+			// nested onMain deadlocks the headless tester, whose onMain
+			// runs inline under the view lock.
+			go d.onMain(func() {})
 		})
 	}()
 }
@@ -185,15 +190,15 @@ func (d *Desktop) updateSavedRule(server *clientcore.ServerCore, workspace strin
 		_, err := server.Connection().UpdateSavedRule(context.Background(), string(rule), workspace, resource)
 		d.onMain(func() {
 			d.mu.Lock()
+			defer d.mu.Unlock()
 			d.ruleEditBusy = false
 			if err != nil {
 				d.rulesErr = err.Error()
-				d.mu.Unlock()
 				return
 			}
 			d.ruleEditID = ""
 			delete(d.rulesTried, server.ID())
-			d.mu.Unlock()
+			go d.onMain(func() {})
 		})
 	}()
 }

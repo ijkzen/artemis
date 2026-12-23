@@ -7,12 +7,26 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
 )
 
 // trafficLightDiameter is the macOS window controls' own height, used to
 // place the close button's top-left corner (TrafficLightPosition) so the
 // group centers on the shell's header band and reads as part of it.
 const trafficLightDiameter = 14
+
+// secretsForRun honors the ARTEMIS_SECRETS_FILE override: a process that
+// names a file keeps its device tokens there instead of the platform
+// credential store, so automated suites never touch the keychain. Every
+// normal run leaves the platform store in place (ADR-0013).
+func secretsForRun() clientcore.TokenStore {
+	store, ok := fileSecrets()
+	if !ok {
+		return nil
+	}
+	return store
+}
 
 // desktopWindowChrome returns the desktop window's title bar options. macOS
 // hides the system title bar so the header and the sidebar run to the top
@@ -42,6 +56,7 @@ func Run(managed ManagedConfig) error {
 	}
 	d, err := NewDesktop(DesktopConfig{
 		Managed: managed,
+		Secrets: secretsForRun(),
 	})
 	if err != nil {
 		return err

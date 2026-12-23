@@ -804,7 +804,11 @@ func (d *Desktop) mintPairing(server *clientcore.ServerCore, kind string) {
 }
 
 // revokeDevice revokes one paired device. It runs off the UI thread; the
-// devices refetch on the outcome.
+// devices refetch on the outcome, and the empty repaint carries it into
+// the frame the way the rename's commit does — without it the muted tile
+// waits for an unrelated frame. The repaint dispatches asynchronously: a
+// direct nested onMain would deadlock the headless tester, which runs
+// onMain inline under the view lock.
 func (d *Desktop) revokeDevice(server *clientcore.ServerCore, device string) {
 	serverID := server.ID()
 	go func() {
@@ -814,6 +818,7 @@ func (d *Desktop) revokeDevice(server *clientcore.ServerCore, device string) {
 			if err != nil {
 				d.devicesErr = err.Error()
 				d.mu.Unlock()
+				go d.onMain(func() {})
 				return
 			}
 			d.devicesErr = ""
@@ -823,6 +828,7 @@ func (d *Desktop) revokeDevice(server *clientcore.ServerCore, device string) {
 			if server, err := d.core.Server(serverID); err == nil {
 				d.refreshDevices(server)
 			}
+			go d.onMain(func() {})
 		})
 	}()
 }
