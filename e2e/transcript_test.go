@@ -86,18 +86,22 @@ func TestTranscriptToolCardExpandsAndCopies(t *testing.T) {
 	clipboardMu.Lock()
 	defer clipboardMu.Unlock()
 	// The output card's copy button has no stable key; find it by label.
-	if copyOut := f.client.tree(f.winID).byLabel("Copy output"); copyOut != nil {
-		f.pressNode(copyOut)
+	copyOut := f.client.tree(f.winID).byLabel("Copy output")
+	if copyOut == nil {
+		t.Fatal("no Copy output button on the expanded tool card")
 	}
+	f.pressNode(copyOut)
 	f.settle()
 	if got := pbpaste(t); !strings.Contains(got, readme) {
 		t.Errorf("the clipboard after Copy output = %q, want the README content", got)
 	}
 
 	// Copy the prompt bubble: the clipboard carries the prompt text.
-	if copyPrompt := f.client.tree(f.winID).byKeyPrefix("copy:msg_"); copyPrompt != nil {
-		f.pressNode(copyPrompt)
+	copyPrompt := f.client.tree(f.winID).byKeyPrefix("copy:msg_")
+	if copyPrompt == nil {
+		t.Fatal("no Copy button on the prompt bubble")
 	}
+	f.pressNode(copyPrompt)
 	f.settle()
 	if got := pbpaste(t); got != "read the readme" {
 		t.Errorf("the clipboard after the prompt's Copy = %q, want the prompt", got)
@@ -220,16 +224,16 @@ func TestTranscriptRailMarksJumpToTurns(t *testing.T) {
 }
 
 // TestTranscriptFailureBannerFlows protects the failure banner: a failed
-// provider call raises the banner above the composer, its details open a
-// modal, and dismissing it clears the banner.
+// provider call raises the banner above the composer with the provider's
+// message, Details opens and closes the modal with the error, Copy fills
+// the real clipboard with the failure facts, and Dismiss clears it.
 func TestTranscriptFailureBannerFlows(t *testing.T) {
 	t.Parallel()
 
-	// Every completion fails, retries included: the provider error is the
-	// point, and a retry that succeeded would miss the banner.
 	f := startApp(t, startOptions{
-		stub:              []stubTurn{{}},
-		stubFailAll:       true,
+		// A 400 invalid_request_error is non-retryable, so the failure
+		// lands on the first attempt without provider retry backoff.
+		stub:              []stubTurn{{Status: 400, Err: "the scripted provider is down"}},
 		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
 		registerWorkspace: true,
 	})
@@ -238,24 +242,37 @@ func TestTranscriptFailureBannerFlows(t *testing.T) {
 	f.typeComposer("break the provider")
 	f.press("primary-send")
 
-	// The banner appears with its three actions.
 	f.waitTree(20*time.Second, "the failure banner to appear", func(s *treeSnapshot) bool {
-		return s.byKey("session-failure-details") != nil && s.byKey("session-failure-dismiss") != nil
+		return s.byKey("session-failure-details") != nil &&
+			s.byKey("session-failure-copy") != nil &&
+			s.byKey("session-failure-dismiss") != nil
 	})
 
-	// Details opens the modal; its close returns.
 	f.press("session-failure-details")
 	f.waitTree(5*time.Second, "the failure details modal to open", func(s *treeSnapshot) bool {
-		return s.byKey("failure-details") != nil || s.byKey("session-failure-details-close") != nil
+		return s.byKey("failure-details-panel") != nil &&
+			s.byKey("session-failure-details-close") != nil &&
+			s.hasText("the scripted provider is down")
 	})
-	if close := f.client.tree(f.winID).byKey("session-failure-details-close"); close != nil {
-		f.pressNode(close)
-	}
+	f.press("session-failure-details-close")
 	f.waitTree(5*time.Second, "the failure details modal to close", func(s *treeSnapshot) bool {
 		return s.byKey("session-failure-details-close") == nil
 	})
 
-	// Dismiss clears the banner and the composer returns.
+	got := func() string {
+		clipboardMu.Lock()
+		defer clipboardMu.Unlock()
+		f.press("session-failure-copy")
+		f.waitTree(5*time.Second, "the copy button to flip to Copied", func(s *treeSnapshot) bool {
+			copyBtn := s.byKey("session-failure-copy")
+			return copyBtn != nil && copyBtn.Label == "Copied"
+		})
+		return pbpaste(t)
+	}()
+	if !strings.Contains(got, "the scripted provider is down") {
+		t.Errorf("the failure copy clipboard = %q, want the provider message", got)
+	}
+
 	f.press("session-failure-dismiss")
 	f.waitTree(5*time.Second, "the banner to disappear", func(s *treeSnapshot) bool {
 		return s.byKey("session-failure-dismiss") == nil && s.byKey("primary-send") != nil

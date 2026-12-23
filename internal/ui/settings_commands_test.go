@@ -29,6 +29,10 @@ func commandDefinitionsPath() string {
 	return "/api/v1/workspaces/" + wireWorkspace + "/command-definitions"
 }
 
+func commandItemPath(id string) string {
+	return commandDefinitionsPath() + "/" + id
+}
+
 // openCommandsSettings opens the Settings page's Commands category with the
 // fake listing served, and waits for the rows.
 func openCommandsSettings(t *testing.T, h *desktopHarness) *ui.Tester {
@@ -112,4 +116,32 @@ func TestCommandsSettingsBreadcrumbReturnsToTheListing(t *testing.T) {
 	awaitSettings(t, tt, func() bool {
 		return tt.HasText("Installed") && tt.HasText("/review")
 	}, "the listing to return")
+}
+
+func TestCommandsSettingsDeletesWithConfirmation(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := openCommandsSettings(t, h)
+	h.fake.setRoute("DELETE", commandItemPath("archived"), http.StatusNoContent, "")
+
+	if err := tt.Click("/archived"); err != nil {
+		t.Fatalf("the archived row is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return tt.HasText("Edit command") }, "the edit view")
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatalf("Delete is not clickable: %v", err)
+	}
+	// The confirmation is up, and the row's click has issued nothing.
+	awaitSettings(t, tt, func() bool {
+		return tt.HasText(`Are you sure you want to delete the command "/archived"?`)
+	}, "the delete dialog")
+	if got := agentRequests(h, "DELETE", commandItemPath("archived")); got != 0 {
+		t.Fatalf("the row's click issued %d deletes before the confirmation", got)
+	}
+	before := agentRequests(h, "DELETE", commandItemPath("archived"))
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatalf("confirm delete: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return agentRequests(h, "DELETE", commandItemPath("archived")) > before
+	}, "the delete")
 }

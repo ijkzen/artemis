@@ -175,7 +175,7 @@ func TestSidebarSessionSearchFilters(t *testing.T) {
 // clipboard, Rename opens the inline editor whose focus loss saves, and
 // Delete confirms through its dialog before the row goes.
 func TestSidebarSessionContextMenuRenameCopyDelete(t *testing.T) {
-	t.Parallel()
+	// Not parallel: real key / inline-focus edits need OS window focus.
 
 	f := startApp(t, startOptions{
 		stub:              []stubTurn{{Text: []string{"a reply"}}},
@@ -192,17 +192,19 @@ func TestSidebarSessionContextMenuRenameCopyDelete(t *testing.T) {
 	}
 
 	// Copy the session ID through the menu.
-	clipboardMu.Lock()
-	f.rightClick(menuRow)
-	f.chooseMenuItem("Copy session ID")
-	f.settle()
-	if got := pbpaste(t); got != sessionID {
-		clipboardMu.Unlock()
-		t.Errorf("the clipboard after Copy session ID = %q, want %q", got, sessionID)
-	} else {
-		clipboardMu.Unlock()
+	gotClip := func() string {
+		clipboardMu.Lock()
+		defer clipboardMu.Unlock()
+		f.rightClick(menuRow)
+		f.chooseMenuItem("Copy session ID")
+		f.settle()
+		return pbpaste(t)
+	}()
+	if gotClip != sessionID {
+		t.Errorf("the clipboard after Copy session ID = %q, want %q", gotClip, sessionID)
 	}
 
+	menuRow = f.client.tree(f.winID).byKey("ses-row-" + sessionID)
 	// Rename through the menu: the inline editor autofocuses; the typing
 	// lands and Enter — the row's own save key — commits.
 	f.rightClick(menuRow)
@@ -234,7 +236,7 @@ func TestSidebarSessionContextMenuRenameCopyDelete(t *testing.T) {
 // enables Add, the row appears, and the project renames and deletes
 // through its own context menu and dialog.
 func TestSidebarProjectPickerCRUD(t *testing.T) {
-	t.Parallel()
+	// Not parallel: real key / inline-focus edits need OS window focus.
 
 	f := startApp(t, startOptions{
 		stub:              []stubTurn{{Text: []string{"a reply"}}},

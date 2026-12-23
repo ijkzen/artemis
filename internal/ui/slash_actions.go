@@ -75,10 +75,15 @@ func (d *Desktop) reloadComposerWorkspace() {
 		return
 	}
 	go func() {
-		if _, err := server.Connection().ReloadConfig(context.Background(), clientcore.ParseID(workspace)); err != nil {
-			key := slashActionErrorKey(err, true)
-			d.onMain(func() { d.composer.notice = key })
-		}
+		_, err := server.Connection().ReloadConfig(context.Background(), clientcore.ParseID(workspace))
+		d.onMain(func() {
+			if err != nil {
+				d.composer.notice = slashActionErrorKey(err, true)
+				return
+			}
+			d.invalidateSlashCatalog(workspace)
+			d.refreshConfigValues()
+		})
 	}()
 }
 

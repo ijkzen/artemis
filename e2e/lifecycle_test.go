@@ -65,11 +65,11 @@ func TestComposerCompactMarksTheTranscript(t *testing.T) {
 	})
 }
 
-// TestDeletedOpenSessionYieldsTheView protects the delete path: a session
-// deleted on the server while it is open leaves the sidebar at once, and
-// the open view degrades to the emptied session — its projection drops
-// the deleted content, no stale-notice, no ghost row.
-func TestDeletedOpenSessionYieldsTheView(t *testing.T) {
+// TestDeletedOpenSessionReturnsToWorkspaceDraft protects external delete
+// navigation: a session deleted on the server while it is open leaves the
+// sidebar and returns the open view to that workspace's draft rather than
+// leaving the shell on an emptied session ID.
+func TestDeletedOpenSessionReturnsToWorkspaceDraft(t *testing.T) {
 	t.Parallel()
 
 	f := startApp(t, startOptions{
@@ -87,17 +87,12 @@ func TestDeletedOpenSessionYieldsTheView(t *testing.T) {
 		return s.byKey("transcript-list") != nil
 	})
 
-	// The server deletes it; the client learns through the live stream.
 	f.api.deleteSession(sessionID)
-
-	// The row leaves the sidebar and the emptied session keeps the view:
-	// the transcript renders its empty state under the untitled header.
-	f.waitTree(15*time.Second, "the view to degrade", func(s *treeSnapshot) bool {
-		tree := f.client.tree(f.winID)
-		return tree.byKey("ses-row-"+sessionID) == nil &&
-			tree.hasText("No sessions yet") &&
-			tree.byKey("transcript-list") != nil &&
-			tree.hasText("No messages yet")
+	f.waitTree(15*time.Second, "the deleted session to yield to its workspace draft", func(s *treeSnapshot) bool {
+		return s.byKey("ses-row-"+sessionID) == nil &&
+			s.byKey("composer-project") != nil &&
+			s.byKey("transcript-list") == nil &&
+			s.byRolePrefix("textField", composerInputPrefix) != nil
 	})
 }
 

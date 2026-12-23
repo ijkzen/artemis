@@ -527,12 +527,16 @@ func (d *Desktop) configSettings(c *ui.Context) {
 	note := d.configNote
 	doc := d.configDoc
 	d.mu.Unlock()
-	if err != "" {
-		settingsError(c, err)
-	}
-	if note != "" {
-		settingsSuccess(c, note)
-	}
+	// A fixed-height status slot: the commit result arrives off-thread,
+	// and inserting or clearing its line must never push the fields below
+	// it up or down while the user is clicking another control.
+	ui.Column(c).Height(c.Theme().Space(7)).FillWidth().Children(func() {
+		if err != "" {
+			settingsError(c, err)
+		} else if note != "" {
+			settingsSuccess(c, note)
+		}
+	})
 	d.mu.Lock()
 	tried := d.configTried[server.ID()]
 	d.mu.Unlock()
@@ -601,7 +605,7 @@ func (d *Desktop) configSettings(c *ui.Context) {
 					Label(msg(c, "settings.config.model", nil)).Placeholder(doc.model).FillWidth()
 				lost := d.settingsFieldLostFocus("cfg-model", input.Focused())
 				if input.Submitted() || lost {
-					d.patchConfigField(server, doc, func(text string) clientkit.ConfigPatchValues {
+					d.patchConfigField(server, configKeyModel, doc, func(text string) clientkit.ConfigPatchValues {
 						return clientkit.ConfigPatchValues{Model: &text}
 					}, strings.TrimSpace(d.configForm.model), doc.model)
 				}
@@ -616,7 +620,7 @@ func (d *Desktop) configSettings(c *ui.Context) {
 					Label(msg(c, "settings.config.defaultAgent", nil)).Placeholder(doc.defaultAgent).FillWidth()
 				lost := d.settingsFieldLostFocus("cfg-agent", input.Focused())
 				if input.Submitted() || lost {
-					d.patchConfigField(server, doc, func(text string) clientkit.ConfigPatchValues {
+					d.patchConfigField(server, configKeyDefaultAgent, doc, func(text string) clientkit.ConfigPatchValues {
 						return clientkit.ConfigPatchValues{DefaultAgent: &text}
 					}, strings.TrimSpace(d.configForm.defaultAgent), doc.defaultAgent)
 				}
@@ -672,6 +676,13 @@ func (d *Desktop) configSettings(c *ui.Context) {
 	})
 }
 
+const (
+	configKeyModel        = "model"
+	configKeyDefaultAgent = "defaultAgent"
+	configKeyDefTimeoutMs = "defaultTimeoutMs"
+	configKeyMaxTimeoutMs = "maxTimeoutMs"
+)
+
 // configForm are the Config page's editable fields, owned by the UI thread.
 // The zero form starts with the resolution's own values as placeholders.
 type configForm struct {
@@ -720,11 +731,26 @@ func (d *Desktop) refreshConfig(server *clientcore.ServerCore) {
 		d.configTried = map[string]bool{}
 	}
 	d.configTried[serverID] = true
+	d.configFetchSeq++
+	seq := d.configFetchSeq
+	pendingSnapshot := make(map[string]string, len(d.configPending))
+	for key, value := range d.configPending {
+		pendingSnapshot[key] = value
+	}
 	d.mu.Unlock()
 	go func() {
 		revision, err := server.Connection().Config(context.Background())
 		d.onMain(func() {
 			d.mu.Lock()
+			// Never apply an older response over one already applied (two
+			// overlapping refetches can finish out of order and roll the
+			// form back); a lone late answer after leaving the page still
+			// lands, as before.
+			if seq < d.configAppliedSeq {
+				d.mu.Unlock()
+				return
+			}
+			d.configAppliedSeq = seq
 			if err != nil {
 				d.configErr = err.Error()
 				// Leaving the config page resets the marks; the late answer
@@ -733,6 +759,8 @@ func (d *Desktop) refreshConfig(server *clientcore.ServerCore) {
 					d.configTried = map[string]bool{}
 				}
 				d.configTried[serverID] = false
+				d.clearConfigPendingLocked(pendingSnapshot)
+
 				d.mu.Unlock()
 				return
 			}
@@ -752,9 +780,9 @@ func (d *Desktop) refreshConfig(server *clientcore.ServerCore) {
 				})
 			}
 			for key, into := range map[string]*string{
-				"model":         &view.model,
-				"defaultAgent":  &view.defaultAgent,
-				"updateChannel": &view.channel,
+				configKeyModel:        &view.model,
+				configKeyDefaultAgent: &view.defaultAgent,
+				"updateChannel":       &view.channel,
 			} {
 				if raw, ok := revision.Values[key]; ok {
 					_ = json.Unmarshal(raw, into)
@@ -768,6 +796,12 @@ func (d *Desktop) refreshConfig(server *clientcore.ServerCore) {
 			}
 			d.configDoc = view
 			d.configReset = true
+			// Writes captured when this GET left are reflected in (or
+			// superseded by) the fresh resolution; drop their dedupe marks.
+			// A write made after this GET started carries a different
+			// pending value or is cleared on its own later refetch.
+			d.clearConfigPendingLocked(pendingSnapshot)
+
 			d.mu.Unlock()
 		})
 	}()
@@ -816,6 +850,15 @@ func shellTimeouts(shell any) (defaultMs, maxMs int64) {
 // patchConfigValues patches the global allowlist off-thread; the result
 // lands under the shell's lock as the page's note or error.
 func (d *Desktop) patchConfigValues(server *clientcore.ServerCore, values clientkit.ConfigPatchValues) {
+	d.patchConfigValuesKey(server, "", values)
+}
+
+// patchConfigValuesKey is patchConfigValues for one tracked field key:
+// failures release its pending marker so the next commit can retry, while
+// successes keep the marker until a fresh config GET clears it — so an
+// Enter commit followed immediately by the focus loss Enter causes cannot
+// send a second identical PATCH against a stale doc baseline.
+func (d *Desktop) patchConfigValuesKey(server *clientcore.ServerCore, key string, values clientkit.ConfigPatchValues) {
 	go func() {
 		_, err := server.Connection().PatchConfigValues(context.Background(), values)
 		d.onMain(func() {
@@ -823,28 +866,59 @@ func (d *Desktop) patchConfigValues(server *clientcore.ServerCore, values client
 			if err != nil {
 				d.configErr = err.Error()
 				d.configNote = ""
+				if key != "" && d.configPending != nil {
+					delete(d.configPending, key)
+				}
 			} else {
 				d.configErr = ""
 				d.configNote = msgNow("settings.config.applied", nil)
 				delete(d.configTried, server.ID())
 			}
 			d.mu.Unlock()
+			if err == nil {
+				d.refreshConfigValues()
+			}
 		})
 	}()
 }
 
+// claimConfigPending records an in-flight field value, returning false
+// when that exact value is already awaiting confirmation.
+func (d *Desktop) claimConfigPending(key, value string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.configPending[key] == value {
+		return false
+	}
+	if d.configPending == nil {
+		d.configPending = map[string]string{}
+	}
+	d.configPending[key] = value
+	return true
+}
+
+// clearConfigPendingLocked drops the snapshot's pending marks once a
+// matching fresh resolution has arrived. The caller holds d.mu.
+func (d *Desktop) clearConfigPendingLocked(snapshot map[string]string) {
+	for key, value := range snapshot {
+		if d.configPending[key] == value {
+			delete(d.configPending, key)
+		}
+	}
+}
+
 // patchConfigField patches one allowlist text value when the field commits:
-// a changed, non-empty value only, the reference's draft-row rule.
-func (d *Desktop) patchConfigField(server *clientcore.ServerCore, doc *configViewState,
+// a changed, non-empty value not already awaiting confirmation.
+func (d *Desktop) patchConfigField(server *clientcore.ServerCore, key string, doc *configViewState,
 	values func(string) clientkit.ConfigPatchValues, text, current string) {
-	if text == "" || text == current || doc == nil {
+	if text == "" || text == current || doc == nil || !d.claimConfigPending(key, text) {
 		return
 	}
-	d.patchConfigValues(server, values(text))
+	d.patchConfigValuesKey(server, key, values(text))
 }
 
 // patchConfigTimeout patches one shell timeout when its field commits; a
-// value that does not parse never leaves the field.
+// value that does not parse or is already being committed never leaves twice.
 func (d *Desktop) patchConfigTimeout(server *clientcore.ServerCore, doc *configViewState, defaultOne bool, text string, current int64) {
 	if doc == nil {
 		return
@@ -853,13 +927,18 @@ func (d *Desktop) patchConfigTimeout(server *clientcore.ServerCore, doc *configV
 	if err != nil || value == current {
 		return
 	}
+	key := configKeyDefTimeoutMs
 	values := clientkit.ConfigPatchValues{}
 	if defaultOne {
 		values.DefaultTimeoutMs = &value
 	} else {
+		key = configKeyMaxTimeoutMs
 		values.MaxTimeoutMs = &value
 	}
-	d.patchConfigValues(server, values)
+	if !d.claimConfigPending(key, strconv.FormatInt(value, 10)) {
+		return
+	}
+	d.patchConfigValuesKey(server, key, values)
 }
 
 // aboutSettings is the About & Updates page's blocks: the versions this

@@ -105,11 +105,15 @@ mygo-i18n-check:
 # test-e2e builds the desktop client with MyGo's Automation plugin and
 # drives the running window over the socket MYGO_AUTOMATION names: the
 # real startup, connection, and feature flows of the desktop shell, with
-# the agent loop scripted over a loopback model stub. It needs a desktop
-# session, so it stays out of check and CI.
+# the agent loop scripted over a loopback model stub. It needs a macOS
+# desktop session (pbpaste, native menu paths and window chrome are macOS
+# specific), so it stays out of check and CI. E2E_PARALLEL caps how many
+# real windows and daemons run at once.
+E2E_PARALLEL ?= 4
 test-e2e:
 	$(announce)
-	CGO_ENABLED=0 $(GO) test -tags e2e -count=1 -timeout 20m ./e2e
+	@test "$$($(GO) env GOOS)" = darwin || { echo "test-e2e currently requires macOS" >&2; exit 1; }
+	CGO_ENABLED=0 $(GO) test -tags e2e -count=1 -parallel $(E2E_PARALLEL) -timeout 30m ./e2e
 
 test: test-i18n
 	$(GO) test -race -shuffle=on -count=1 -timeout 30m $(PACKAGES)

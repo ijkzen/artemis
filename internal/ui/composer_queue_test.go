@@ -200,3 +200,25 @@ func TestQueueEditInvalidatesWhenTheItemLeaves(t *testing.T) {
 			tt.HasText("The queued message is no longer waiting")
 	}, "the invalidation notice")
 }
+
+func TestShellQueueSendWaitsInThePanel(t *testing.T) {
+	h := newDesktopHarnessFull(t, wireBusySessionSync(), "", "")
+	tt := h.tt
+	tt.Frame()
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("hold this for later")
+	tt.Key(0, ui.KeyEnter)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tt.Frame()
+		if tt.HasText("hold this for later") && tt.HasText("Remove queued message") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the queued prompt never reached the panel: %q", tt.Texts())
+		}
+	}
+}

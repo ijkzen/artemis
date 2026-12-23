@@ -147,8 +147,13 @@ type Desktop struct {
 
 	// shownSession and shownRevision mirror what the transcript last
 	// rendered: a session change or a core revision bump replaces the rows.
-	shownSession  string
-	shownRevision uint64
+	// shownWorkspace and shownSummarySeen track the workspace of the open
+	// session once its summary is listed, so an external delete of that
+	// session can return the shell to its workspace draft.
+	shownSession     string
+	shownRevision    uint64
+	shownSummarySeen bool
+	shownWorkspace   string
 
 	// The dock's state, all under mu: the shown ask's ID (empty when no
 	// ask waits), its memory-only input draft, the transient
@@ -528,6 +533,9 @@ type Desktop struct {
 	configDoc         *configViewState
 	configChannelBusy bool
 	configTried       map[string]bool
+	configPending     map[string]string
+	configFetchSeq    uint64
+	configAppliedSeq  uint64
 	configErr         string
 	configNote        string
 	configReset       bool
@@ -1625,6 +1633,32 @@ func (d *Desktop) refreshSkills(workspace clientcore.ID) {
 	}()
 }
 
+// invalidateSlashCatalog drops one workspace's cached slash commands and
+// skills and refetches them, so Settings edits and /reload show up in an
+// already-focused composer without restarting the app.
+func (d *Desktop) invalidateSlashCatalog(workspace string) {
+	if workspace == "" {
+		return
+	}
+	d.mu.Lock()
+	if d.commandsTried != nil {
+		delete(d.commandsTried, workspace)
+	}
+	if d.commands != nil {
+		delete(d.commands, workspace)
+	}
+	if d.skillsTried != nil {
+		delete(d.skillsTried, workspace)
+	}
+	if d.skills != nil {
+		delete(d.skills, workspace)
+	}
+	d.mu.Unlock()
+	id := clientcore.ParseID(workspace)
+	d.refreshCommands(id)
+	d.refreshSkills(id)
+}
+
 // refreshCommands fetches one workspace's commands for the slash menu, once
 // per workspace: the tried mark goes on before the fetch leaves, so a view
 // rebuild while the fetch is in flight does not start a second one. An
@@ -1767,8 +1801,9 @@ func (d *Desktop) wireComposerSources() {
 }
 
 // refreshConfigValues fetches the active server's redacted config values the
-// composer's defaults resolve through, once per attach. A failed fetch
-// leaves the values empty: the chains then skip those rungs, and the
+// composer's defaults resolve through: on attach, and after a config patch
+// or /reload changes them. A failed fetch leaves the values empty: the
+// chains then skip those rungs, and the
 // settings page's own fetch fills them when it runs. The values are
 // UI-thread state, written and read on the main goroutine.
 func (d *Desktop) refreshConfigValues() {

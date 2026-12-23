@@ -65,6 +65,10 @@ func TestSecondInstanceExitsQuickly(t *testing.T) {
 
 	first := startApp(t, startOptions{})
 	first.waitConnected(30 * time.Second)
+	pidBefore, err := readDaemonPID(first.stateDir)
+	if err != nil {
+		t.Fatalf("read daemon pid before second launch: %v", err)
+	}
 
 	// The second launch shares the home and runtime dir but gets its own
 	// automation socket, so it can be observed while it exits.
@@ -94,6 +98,9 @@ func TestSecondInstanceExitsQuickly(t *testing.T) {
 	windows := first.client.windows()
 	if len(windows) != 1 {
 		t.Errorf("after the second launch %d windows are open, want 1", len(windows))
+	}
+	if pidAfter, err := readDaemonPID(first.stateDir); err != nil || pidAfter != pidBefore {
+		t.Errorf("daemon PID after second launch = %d (%v), want unchanged %d", pidAfter, err, pidBefore)
 	}
 }
 

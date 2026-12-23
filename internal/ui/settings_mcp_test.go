@@ -36,6 +36,10 @@ func mcpPath() string {
 	return "/api/v1/workspaces/" + wireWorkspace + "/mcp"
 }
 
+func mcpServerPath(name string) string {
+	return mcpPath() + "/" + name
+}
+
 // openMCPSettings opens the Settings page's MCP category with the fake
 // listing served, and waits for the rows.
 func openMCPSettings(t *testing.T, h *desktopHarness) *ui.Tester {
@@ -398,4 +402,72 @@ func TestMCPSettingsJSONModeCarriesTheSettings(t *testing.T) {
 			t.Errorf("the create body lost %q: %s", want, body)
 		}
 	}
+}
+
+func TestMCPSettingsTogglesServers(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := openMCPSettings(t, h)
+	h.fake.setRoute("POST", mcpServerPath("filesystem")+"/disconnect", http.StatusOK, `{"servers":[]}`)
+	h.fake.setRoute("POST", mcpServerPath("off")+"/connect", http.StatusOK, `{"servers":[]}`)
+	h.fake.setRoute("POST", mcpServerPath("context7")+"/connect", http.StatusOK, `{"servers":[]}`)
+
+	// The ready server's switch turns it off.
+	info, ok := tt.AccessByRole(ui.RoleSwitch, "Enable filesystem")
+	if !ok {
+		t.Fatalf("the filesystem switch is missing: %q", tt.Texts())
+	}
+	before := agentRequests(h, "POST", mcpServerPath("filesystem")+"/disconnect")
+	tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	awaitSettings(t, tt, func() bool {
+		return agentRequests(h, "POST", mcpServerPath("filesystem")+"/disconnect") > before
+	}, "the disable")
+
+	// The switched-off server's switch brings it back.
+	afterOff, ok := tt.AccessByRole(ui.RoleSwitch, "Enable off")
+	if !ok {
+		t.Fatalf("the off switch is missing: %q", tt.Texts())
+	}
+	before = agentRequests(h, "POST", mcpServerPath("off")+"/connect")
+	tt.ClickAt(afterOff.Bounds.X+afterOff.Bounds.W/2, afterOff.Bounds.Y+afterOff.Bounds.H/2)
+	awaitSettings(t, tt, func() bool {
+		return agentRequests(h, "POST", mcpServerPath("off")+"/connect") > before
+	}, "the reconnect")
+
+	// The pending project server's switch approves with its hash.
+	pending, ok := tt.AccessByRole(ui.RoleSwitch, "Enable context7")
+	if !ok {
+		t.Fatalf("the context7 switch is missing: %q", tt.Texts())
+	}
+	before = agentRequests(h, "POST", mcpServerPath("context7")+"/connect")
+	tt.ClickAt(pending.Bounds.X+pending.Bounds.W/2, pending.Bounds.Y+pending.Bounds.H/2)
+	awaitSettings(t, tt, func() bool {
+		return strings.Contains(h.fake.lastPost("/connect"), `"targetHash":"hash-1"`)
+	}, "the approval")
+}
+
+func TestMCPSettingsDeletesWithConfirmation(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := openMCPSettings(t, h)
+	h.fake.setRoute("DELETE", mcpServerPath("filesystem"), http.StatusNoContent, "")
+
+	if err := tt.Click("Edit filesystem"); err != nil {
+		t.Fatalf("the filesystem row is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return tt.HasText("Edit MCP server") }, "the edit view")
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatalf("Delete is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return tt.HasText(`Delete MCP server "filesystem"?`)
+	}, "the delete dialog")
+	if got := agentRequests(h, "DELETE", mcpServerPath("filesystem")); got != 0 {
+		t.Fatalf("the delete fired %d times before the confirmation", got)
+	}
+	before := agentRequests(h, "DELETE", mcpServerPath("filesystem"))
+	if err := tt.Click("Delete server"); err != nil {
+		t.Fatalf("confirm delete: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return agentRequests(h, "DELETE", mcpServerPath("filesystem")) > before
+	}, "the delete")
 }

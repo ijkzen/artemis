@@ -111,43 +111,74 @@ type automationClient struct {
 	t    *testing.T
 	conn net.Conn
 	r    *bufio.Reader
-	n    int
+
+	mu sync.Mutex // serializes request/response exchanges on the socket
+	n  int
 }
 
 func (c *automationClient) call(method string, params any, out any) *automationError {
 	c.t.Helper()
-	c.n++
-	request := map[string]any{"id": c.n, "method": method}
+	timeout := 30 * time.Second
+	if method == "idle" {
+		timeout = 15 * time.Second
+	}
+	rpcErr, err := c.tryCall(method, params, out, timeout)
+	if err != nil {
+		c.t.Fatalf("%s: %v", method, err)
+	}
+	return rpcErr
+}
+
+// tryCall performs one request with a socket deadline and never calls
+// t.Fatalf, so cleanup and failure-dump paths can use it safely.
+func (c *automationClient) tryCall(method string, params any, out any, timeout time.Duration) (*automationError, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, err
+	}
+	id := c.n + 1
+	c.n = id
+	request := map[string]any{"id": id, "method": method}
 	if params != nil {
 		request["params"] = params
 	}
 	line, err := json.Marshal(request)
 	if err != nil {
-		c.t.Fatal(err)
+		return nil, err
 	}
 	if _, err := c.conn.Write(append(line, '\n')); err != nil {
-		c.t.Fatalf("%s: send: %v", method, err)
+		return nil, fmt.Errorf("send: %w", err)
 	}
-	answer, err := c.r.ReadBytes('\n')
-	if err != nil {
-		c.t.Fatalf("%s: read: %v", method, err)
-	}
-	var response struct {
-		Result json.RawMessage  `json:"result"`
-		Error  *automationError `json:"error"`
-	}
-	if err := json.Unmarshal(answer, &response); err != nil {
-		c.t.Fatalf("%s: answer %q: %v", method, answer, err)
-	}
-	if response.Error != nil {
-		return response.Error
-	}
-	if out != nil {
-		if err := json.Unmarshal(response.Result, out); err != nil {
-			c.t.Fatalf("%s: result %s: %v", method, response.Result, err)
+	wantID := strconv.Itoa(id)
+	for {
+		answer, err := c.r.ReadBytes('\n')
+		if err != nil {
+			return nil, fmt.Errorf("read: %w", err)
 		}
+		var response struct {
+			ID     json.RawMessage  `json:"id"`
+			Result json.RawMessage  `json:"result"`
+			Error  *automationError `json:"error"`
+		}
+		if err := json.Unmarshal(answer, &response); err != nil {
+			return nil, fmt.Errorf("answer %q: %w", answer, err)
+		}
+		// A menu response sent just before the app quit can arrive on the
+		// next reader; skip anything answering an earlier request.
+		if strings.TrimSpace(string(response.ID)) != wantID {
+			continue
+		}
+		if response.Error != nil {
+			return response.Error, nil
+		}
+		if out != nil {
+			if err := json.Unmarshal(response.Result, out); err != nil {
+				return nil, fmt.Errorf("result %s: %w", response.Result, err)
+			}
+		}
+		return nil, nil
 	}
-	return nil
 }
 
 func (c *automationClient) must(method string, params any, out any) {
@@ -296,13 +327,18 @@ func (c *automationClient) tree(window int) *treeSnapshot {
 	c.t.Helper()
 	var raw treeSnapshot
 	c.must("tree", map[string]any{"window": window}, &raw)
+	finishTree(&raw)
+	return &raw
+}
+
+func finishTree(raw *treeSnapshot) *treeSnapshot {
 	raw.index = make(map[nodeID]*treeNode, len(raw.Nodes))
 	for i := range raw.Nodes {
 		n := &raw.Nodes[i]
 		n.keyString = decodeKeyString(n.Key)
 		raw.index[n.ID] = n
 	}
-	return &raw
+	return raw
 }
 
 func (s *treeSnapshot) find(pred func(*treeNode) bool) *treeNode {
@@ -322,8 +358,14 @@ func (s *treeSnapshot) byKeyPrefix(prefix string) *treeNode {
 	return s.find(func(n *treeNode) bool { return strings.HasPrefix(n.keyString, prefix) })
 }
 
-func (s *treeSnapshot) byKeySuffix(suffix string) *treeNode {
-	return s.find(func(n *treeNode) bool { return strings.HasSuffix(n.keyString, suffix) })
+// subtreeHasText reports whether any node under the keyed element shows sub.
+func (s *treeSnapshot) subtreeHasText(key, sub string) bool {
+	for _, n := range s.subtreeOf(key) {
+		if strings.Contains(n.Label, sub) || strings.Contains(n.Value, sub) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *treeSnapshot) byLabel(label string) *treeNode {
@@ -541,10 +583,20 @@ type appFixture struct {
 
 	workspaceID string
 
-	cmd     *exec.Cmd
-	done    chan struct{}
-	waitErr error
-	output  *lockedBuffer
+	cmd           *exec.Cmd
+	done          chan struct{}
+	waitErr       error
+	output        *lockedBuffer
+	procs         []*procInstance
+	socketTimeout time.Duration
+}
+
+// procInstance records one launch's process and socket so cleanup closes
+// every launch rather than acting twice on the latest fields.
+type procInstance struct {
+	cmd    *exec.Cmd
+	done   chan struct{}
+	client *automationClient
 }
 
 // userConfigDirFor mirrors os.UserConfigDir() for the environment the test
@@ -628,9 +680,14 @@ func startApp(t *testing.T, opts startOptions) *appFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(tmp) })
-
 	f := &appFixture{t: t, dir: tmp, home: filepath.Join(tmp, "home")}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("preserving e2e directory for inspection: %s", tmp)
+			return
+		}
+		_ = os.RemoveAll(tmp)
+	})
 	if err := os.MkdirAll(f.home, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -659,7 +716,7 @@ func startApp(t *testing.T, opts startOptions) *appFixture {
 	}
 
 	if opts.stub != nil {
-		f.stub = newStubServerFailAll(t, opts.stubTitle, opts.stub, opts.stubFailAll)
+		f.stub = newStubServer(t, opts.stubTitle, opts.stub, opts.stubFailAll)
 		config := opts.config
 		if config == "" {
 			config = scriptedProviderConfig(f.stub.server.URL, opts.effortLevels)
@@ -690,6 +747,9 @@ func startApp(t *testing.T, opts startOptions) *appFixture {
 		}
 	}
 
+	// Registered before launch and after the stub's Close cleanup so LIFO
+	// always stops app/daemon first and covers even a failed launch.
+	t.Cleanup(f.stopApp)
 	f.launch(f.bin, f.env())
 	f.winID = int(waitForWindow(t, f.client, f.done, &f.waitErr, "Artemis", 20*time.Second).ID)
 
@@ -703,55 +763,91 @@ func startApp(t *testing.T, opts startOptions) *appFixture {
 	return f
 }
 
-// launch spawns bin with env, dials the automation socket, and registers
-// the cleanup that quits or kills the app. The cleanup registers before
-// the dial, so a launch that fails mid-way never leaks the process.
+// launch spawns bin with env and dials the automation socket. Each launch
+// appends a procInstance; the fixture's single stopApp cleanup owns all of
+// them, so a relaunch never registers a cleanup that acts on newer fields.
 func (f *appFixture) launch(bin string, env []string) {
-	f.cmd = exec.Command(bin)
-	f.cmd.Dir = f.dir
-	f.cmd.Env = env
+	cmd := exec.Command(bin)
+	cmd.Dir = f.dir
+	cmd.Env = env
 	// The managed daemon inherits the app's pipes; without WaitDelay,
 	// Wait would block on the pipe readers after the app's own exit.
-	f.cmd.WaitDelay = 2 * time.Second
-	f.output = &lockedBuffer{}
-	f.cmd.Stdout = f.output
-	f.cmd.Stderr = f.output
-	if err := f.cmd.Start(); err != nil {
+	cmd.WaitDelay = 2 * time.Second
+	output := &lockedBuffer{}
+	cmd.Stdout = output
+	cmd.Stderr = output
+	if err := cmd.Start(); err != nil {
 		f.t.Fatalf("start artemis: %v", err)
 	}
-	f.done = make(chan struct{})
+	done := make(chan struct{})
+	f.cmd, f.done, f.output = cmd, done, output
+	// Register the process before dialing so a failed dial still cleans it up.
+	proc := &procInstance{cmd: cmd, done: done}
+	f.procs = append(f.procs, proc)
 	go func() {
-		f.waitErr = f.cmd.Wait()
-		close(f.done)
+		f.waitErr = cmd.Wait()
+		close(done)
 	}()
-	f.t.Cleanup(f.stopApp)
-	conn := dialAutomation(f.t, f.socket, f.done, f.output, 20*time.Second)
-	f.client = &automationClient{t: f.t, conn: conn, r: bufio.NewReader(conn)}
+	timeout := f.socketTimeout
+	if timeout == 0 {
+		timeout = 20 * time.Second
+	}
+	conn := dialAutomation(f.t, f.socket, done, output, timeout)
+	client := &automationClient{t: f.t, conn: conn, r: bufio.NewReader(conn)}
+	proc.client = client
+	f.client = client
 }
 
-// stopApp quits the app through its own menu so the managed child stops
-// with it, kills as a fallback, and dumps evidence when the test failed.
-func (f *appFixture) stopApp() {
-	if f.client != nil && f.winID != 0 {
-		f.quitViaMenu()
+// processAlive reports whether the fixture's current app process is running.
+func (f *appFixture) processAlive() bool {
+	if f.done == nil {
+		return false
 	}
 	select {
 	case <-f.done:
+		return false
 	default:
-		_ = f.cmd.Process.Kill()
-		<-f.done
+		return true
+	}
+}
+
+// stopApp dumps failure evidence while the window is still alive, asks the
+// current app to quit cleanly, then force-stops any leftover process, closes
+// every automation socket, and cleans up a surviving managed child.
+func (f *appFixture) stopApp() {
+	if f.t.Failed() {
+		f.dumpEvidence()
+	}
+	if f.client != nil && f.winID != 0 && f.processAlive() {
+		f.quitViaMenu()
+		if f.done != nil {
+			select {
+			case <-f.done:
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}
+	for _, p := range f.procs {
+		select {
+		case <-p.done:
+		default:
+			_ = p.cmd.Process.Kill()
+			select {
+			case <-p.done:
+			case <-time.After(5 * time.Second):
+			}
+		}
+		if p.client != nil {
+			_ = p.client.conn.Close()
+		}
 	}
 	// The managed child can outlive its killed parent; end it by the pid
 	// its discovery file names, so no daemon is left holding the state
 	// directory's lock.
 	if pid, err := f.daemonPID(); err == nil && pid > 0 {
-		proc, err := os.FindProcess(pid)
-		if err == nil {
+		if proc, err := os.FindProcess(pid); err == nil {
 			_ = proc.Kill()
 		}
-	}
-	if f.t.Failed() {
-		f.dumpEvidence()
 	}
 }
 
@@ -773,76 +869,20 @@ func (f *appFixture) daemonPID() (int, error) {
 // quitViaMenu sends the quit menu item without waiting for its answer,
 // which may never come because the app exits while handling it.
 func (f *appFixture) quitViaMenu() {
+	c := f.client
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = c.conn.SetDeadline(time.Now().Add(5 * time.Second))
+	c.n++
 	line, err := json.Marshal(map[string]any{
-		"id":     f.client.n + 1,
+		"id":     c.n,
 		"method": "menu",
 		"params": map[string]any{"window": f.winID, "path": []string{"File", "Quit Artemis"}},
 	})
 	if err != nil {
 		return
 	}
-	_, _ = f.client.conn.Write(append(line, '\n'))
-}
-
-// debugSync dumps the server's sync payload of the first session of the
-// fixture's workspace — a debug probe for composer-state failures.
-func (f *appFixture) debugSync(what string) {
-	f.t.Helper()
-	if f.api == nil || f.stateDir == "" {
-		return
-	}
-	var list struct {
-		Items []struct {
-			ID          string `json:"id"`
-			WorkspaceID string `json:"workspaceID"`
-		} `json:"items"`
-	}
-	if err := f.api.do("GET", "/api/v1/sessions", nil, &list); err != nil || len(list.Items) == 0 {
-		f.t.Logf("%s: list sessions: %v (%d)", what, err, len(list.Items))
-		return
-	}
-	var out map[string]any
-	if err := f.api.do("GET", "/api/v1/sessions/"+list.Items[0].ID+"/sync", nil, &out); err != nil {
-		f.t.Logf("%s: sync: %v", what, err)
-		return
-	}
-	exec, _ := json.Marshal(out["execution"])
-	inbox, _ := json.Marshal(out["inbox"])
-	streaming, _ := json.Marshal(out["streaming"])
-	f.t.Logf("%s: server execution=%s inbox=%s streaming=%s", what, exec, inbox, streaming)
-	// The session log is an SSE stream; follow=false replays and closes.
-	// Collect the event types the client was fed, in order.
-	req, err := http.NewRequest("GET", f.api.base+"/api/v1/sessions/"+list.Items[0].ID+"/log?after=0", nil)
-	if err != nil {
-		f.t.Logf("%s: log request: %v", what, err)
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+f.api.token)
-	req.Header.Set("Accept", "text/event-stream")
-	resp, err := f.api.client.Do(req)
-	if err != nil {
-		f.t.Logf("%s: log fetch: %v", what, err)
-		return
-	}
-	defer resp.Body.Close()
-	scanner := bufio.NewScanner(resp.Body)
-	var types []string
-	for scanner.Scan() {
-		line := scanner.Text()
-		// The frames carry only data lines; the envelope's type names the
-		// event.
-		rest, ok := strings.CutPrefix(line, "data:")
-		if !ok {
-			continue
-		}
-		var envelope struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal([]byte(rest), &envelope) == nil && envelope.Type != "" {
-			types = append(types, envelope.Type)
-		}
-	}
-	f.t.Logf("%s: log events: %s", what, strings.Join(types, ", "))
+	_, _ = c.conn.Write(append(line, '\n'))
 }
 
 // waitTree polls the tree until pred holds, failing with the tree as
@@ -852,6 +892,9 @@ func (f *appFixture) waitTree(timeout time.Duration, what string, pred func(*tre
 	deadline := time.Now().Add(timeout)
 	var s *treeSnapshot
 	for {
+		if !f.processAlive() {
+			f.t.Fatalf("artemis exited while waiting for %s\n%s", what, f.output.String())
+		}
 		s = f.client.tree(f.winID)
 		if pred(s) {
 			return s
@@ -871,6 +914,9 @@ func (f *appFixture) waitTreeOk(timeout time.Duration, pred func(*treeSnapshot) 
 	f.t.Helper()
 	deadline := time.Now().Add(timeout)
 	for {
+		if !f.processAlive() {
+			return false
+		}
 		if pred(f.client.tree(f.winID)) {
 			return true
 		}
@@ -883,7 +929,10 @@ func (f *appFixture) waitTreeOk(timeout time.Duration, pred func(*treeSnapshot) 
 
 // settle waits for the window to draw what the last action asked for.
 func (f *appFixture) settle() {
-	_ = f.client.idle(f.winID, 3*time.Second)
+	// Short cap: a blinking caret or shimmer keeps the window animating, and
+	// a 3s idle cap would turn every click into a 3s sleep. Real async
+	// outcomes are awaited explicitly with waitTree.
+	_ = f.client.idle(f.winID, 300*time.Millisecond)
 }
 
 // press presses the element of the key and settles.
@@ -900,32 +949,36 @@ func (f *appFixture) pressNode(n *treeNode) {
 	f.settle()
 }
 
+// pressKey sends one plain or modified accelerator key to the window.
+func (f *appFixture) pressKey(key string) {
+	f.t.Helper()
+	f.client.rawInput(f.winID, inputEvent{Type: "key", Key: key})
+	f.settle()
+}
+
+// expandHistoryFolds opens every folded work-history group once.
+func (f *appFixture) expandHistoryFolds() {
+	s := f.client.tree(f.winID)
+	var keys []string
+	for i := range s.Nodes {
+		k := s.Nodes[i].keyString
+		if strings.HasPrefix(k, "disclosure-history-") {
+			keys = append(keys, k)
+		}
+	}
+	for _, k := range keys {
+		snap := f.client.tree(f.winID)
+		node := snap.byKey(k)
+		if node != nil && !node.has("expanded") {
+			f.pressNode(node)
+		}
+	}
+}
+
 // pressEscape sends the Escape key to the window.
 func (f *appFixture) pressEscape() {
 	f.client.rawInput(f.winID, inputEvent{Type: "key", Key: "Escape"})
 	f.settle()
-}
-
-// scrollUp wheels the surface up at the point: the transcript's list
-// virtualizes its rows, so content far above the viewport — the pager,
-// the oldest rows — is outside the a11y tree until a scroll brings it in.
-func (f *appFixture) scrollUp(x, y float64, amount float64) {
-	f.t.Helper()
-	f.client.rawInput(f.winID, inputEvent{Type: "wheel", X: x, Y: y, DY: -amount})
-	f.settle()
-}
-
-// wheelUntil scrolls the point up until the predicate holds in the tree,
-// reporting whether the notches ran out first.
-func (f *appFixture) wheelUntil(x, y float64, notches int, pred func(*treeSnapshot) bool) bool {
-	f.t.Helper()
-	for i := 0; i < notches; i++ {
-		if f.waitTreeOk(300*time.Millisecond, pred) {
-			return true
-		}
-		f.scrollUp(x, y, 420)
-	}
-	return f.waitTreeOk(300*time.Millisecond, pred)
 }
 
 // typeInto replaces the text of the text field of the key. A search
@@ -1014,21 +1067,38 @@ func (f *appFixture) waitProjectRow(project string, timeout time.Duration) *tree
 // dumpEvidence logs everything a failed test needs for a human to look at:
 // the app's output, the last tree, a screenshot path, and the daemon log.
 func (f *appFixture) dumpEvidence() {
-	f.t.Logf("app output:\n%s", clip(f.output.String(), 4000))
-	if f.client != nil && f.winID != 0 {
-		if s := f.client.tree(f.winID); s != nil {
-			f.t.Logf("a11y tree:\n%s", s.summarize(200))
+	if f.output != nil {
+		f.t.Logf("app output (tail):\n%s", tailClip(f.output.String(), 6000))
+	}
+	if f.client != nil && f.winID != 0 && f.processAlive() {
+		var raw treeSnapshot
+		if rpcErr, err := f.client.tryCall("tree", map[string]any{"window": f.winID}, &raw, 5*time.Second); err == nil && rpcErr == nil {
+			f.t.Logf("a11y tree:\n%s", finishTree(&raw).summarize(200))
+		} else {
+			f.t.Logf("a11y tree unavailable: %v %v", rpcErr, err)
 		}
-		if data, w, h, err := f.client.capture(f.winID); err == nil {
+		var shot struct {
+			PNG    []byte `json:"png"`
+			Width  int    `json:"width"`
+			Height int    `json:"height"`
+		}
+		if rpcErr, err := f.client.tryCall("capture", map[string]any{"window": f.winID}, &shot, 5*time.Second); err == nil && rpcErr == nil && len(shot.PNG) > 0 {
 			path := filepath.Join(f.dir, "failure.png")
-			if err := os.WriteFile(path, data, 0o600); err == nil {
-				f.t.Logf("screenshot: %s (%dx%d) — evidence for a human, not a gate", path, w, h)
+			if writeErr := os.WriteFile(path, shot.PNG, 0o600); writeErr == nil {
+				f.t.Logf("screenshot: %s (%dx%d) — evidence for a human, not a gate", path, shot.Width, shot.Height)
 			}
 		}
 	}
 	if f.stateDir != "" {
 		f.t.Logf("daemon log tail:\n%s", clip(tailFile(filepath.Join(f.stateDir, "logs", "artemisd.log"), 2000), 2000))
 	}
+}
+
+func tailClip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return "… (head clipped)\n" + s[len(s)-n:]
 }
 
 func clip(s string, n int) string {
@@ -1112,11 +1182,18 @@ func scriptedProviderConfig(stubURL string, effortLevels bool) string {
           "tools": true,
           "input": ["text"],
           "output": ["text"]%s
+        },
+        "m2": {
+          "name": "Scripted model two",
+          "limit": {"context": 200000, "output": 8192},
+          "tools": true,
+          "input": ["text"],
+          "output": ["text"]%s
         }
       }
     }
   }
-}`, stubURL+"/v1", variants)
+}`, stubURL+"/v1", variants, variants)
 }
 
 // stubTool is one tool call a scripted turn asks for.
@@ -1126,16 +1203,21 @@ type stubTool struct {
 }
 
 // stubTurn is one completion the stub answers with, in script order.
-// Hold stalls the stream, for stop and queue tests; Status answers an
-// HTTP error instead, for failure-path tests.
+// Gate blocks the response until the channel closes or the request is
+// canceled (deterministic for stop/queue tests); Hold is a wall-clock
+// fallback. Status answers an HTTP error instead, for failure tests.
 type stubTurn struct {
 	Text []string
 	// Reasoning streams as reasoning_content deltas before the text.
 	Reasoning []string
 	Tools     []stubTool
-	Hold      time.Duration
-	Status    int
-	Err       string
+	// Match selects this turn for a request whose last user message
+	// contains Match (for concurrent turns where arrival order varies).
+	Match  string
+	Gate   <-chan struct{}
+	Hold   time.Duration
+	Status int
+	Err    string
 }
 
 // stubMessage is one request message as the stub records it.
@@ -1146,11 +1228,15 @@ type stubMessage struct {
 
 // stubRequest is one completion request as the stub recorded it.
 type stubRequest struct {
-	Path     string
-	Model    string
-	System   string
-	Messages []stubMessage
-	HasTools bool
+	Path string
+	// ScriptIndex is the 0-based scripted turn index, -1 for title/off-script.
+	ScriptIndex int
+	Model       string
+	System      string
+	Messages    []stubMessage
+	HasTools    bool
+	// ReasoningEffort is the request's reasoning_effort field, when set.
+	ReasoningEffort string
 	// ToolNames lists the tools the request offered.
 	ToolNames []string
 	// ToolTexts are the plain texts of the request's tool messages —
@@ -1203,22 +1289,24 @@ type stubServer struct {
 	nonTitle int
 	// failAll answers every completion — scripted or off script — with
 	// the same HTTP error, so a provider retry cannot escape the failure.
-	failAll  bool
-	requests []stubRequest
+	failAll       bool
+	startedScript map[int]bool
+	usedScript    map[int]bool
+	requests      []stubRequest
 }
 
-func newStubServer(t *testing.T, title string, turns []stubTurn) *stubServer {
-	return newStubServerFailAll(t, title, turns, false)
-}
-
-// newStubServerFailAll builds the stub with failAll on, for tests that
-// need every completion to fail, retries included.
-func newStubServerFailAll(t *testing.T, title string, turns []stubTurn, failAll bool) *stubServer {
+// newStubServer builds the loopback model stub; with failAll set, every
+// completion — scripted or off script — answers HTTP 500.
+func newStubServer(t *testing.T, title string, turns []stubTurn, failAll bool) *stubServer {
 	t.Helper()
 	if title == "" {
 		title = "E2E Session"
 	}
-	s := &stubServer{t: t, turns: turns, title: title, failAll: failAll}
+	s := &stubServer{
+		t: t, turns: turns, title: title, failAll: failAll,
+		startedScript: map[int]bool{},
+		usedScript:    map[int]bool{},
+	}
 	s.server = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(s.server.Close)
 	return s
@@ -1241,6 +1329,38 @@ func (s *stubServer) completions() int {
 	return s.nonTitle
 }
 
+// waitScriptTurn reports whether the 0-based scripted turn has started its
+// HTTP request within timeout.
+func (s *stubServer) waitScriptTurn(index int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		s.mu.Lock()
+		started := s.startedScript[index]
+		s.mu.Unlock()
+		if started {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// waitCompletions waits until at least n non-title requests arrived.
+func (s *stubServer) waitCompletions(n int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if s.completions() >= n {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // recorded returns a copy of the requests the stub saw.
 func (s *stubServer) recorded() []stubRequest {
 	s.mu.Lock()
@@ -1255,10 +1375,12 @@ func (s *stubServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Model    string        `json:"model"`
-		Stream   bool          `json:"stream"`
-		Messages []stubMessage `json:"messages"`
-		Tools    []struct {
+		Model           string        `json:"model"`
+		MaxTokens       int64         `json:"max_tokens"`
+		ReasoningEffort string        `json:"reasoning_effort"`
+		Stream          bool          `json:"stream"`
+		Messages        []stubMessage `json:"messages"`
+		Tools           []struct {
 			Function struct {
 				Name string `json:"name"`
 			} `json:"function"`
@@ -1288,20 +1410,58 @@ func (s *stubServer) handle(w http.ResponseWriter, r *http.Request) {
 			toolTexts = append(toolTexts, text)
 		}
 	}
+	// The daemon asks for a session title out of band; it carries the
+	// fixed title prompt and 256 max tokens, never a scripted turn.
+	isTitle := req.MaxTokens == 256 || strings.Contains(system, "session title")
+	lastUser := ""
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		if req.Messages[i].Role != "user" {
+			continue
+		}
+		var s string
+		if json.Unmarshal(req.Messages[i].Content, &s) == nil {
+			lastUser = s
+		} else {
+			lastUser = string(req.Messages[i].Content)
+		}
+		break
+	}
 	s.mu.Lock()
+	failAll := s.failAll
+	scriptIndex := -1
+	var turn *stubTurn
+	if !isTitle {
+		// Content-matched turns win (concurrent runs do not arrive in
+		// script order); otherwise take the next unused scripted turn.
+		idx := -1
+		for i := range s.turns {
+			if !s.usedScript[i] && s.turns[i].Match != "" && strings.Contains(lastUser, s.turns[i].Match) {
+				idx = i
+				break
+			}
+		}
+		if idx == -1 {
+			for i := s.next; i < len(s.turns); i++ {
+				if !s.usedScript[i] {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx >= 0 {
+			s.usedScript[idx] = true
+			scriptIndex = idx
+			turn = &s.turns[idx]
+			for s.next < len(s.turns) && s.usedScript[s.next] {
+				s.next++
+			}
+		}
+	}
 	s.requests = append(s.requests, stubRequest{
-		Path: r.URL.Path, Model: req.Model, System: system,
+		Path: r.URL.Path, ScriptIndex: scriptIndex, Model: req.Model, System: system, ReasoningEffort: req.ReasoningEffort,
 		Messages: req.Messages, HasTools: len(req.Tools) > 0, ToolNames: toolNames,
 		ToolTexts: toolTexts,
 	})
-	// The daemon asks for a session title out of band, with a system
-	// prompt of its own; answer it from the title, not the script.
-	isTitle := strings.Contains(system, "session title")
-	var turn *stubTurn
-	if !isTitle && s.next < len(s.turns) {
-		turn = &s.turns[s.next]
-		s.next++
-	}
 	if !isTitle {
 		s.nonTitle++
 	}
@@ -1309,7 +1469,7 @@ func (s *stubServer) handle(w http.ResponseWriter, r *http.Request) {
 
 	// A failAll stub fails before its script: every completion — the
 	// prompt's, a retry's — takes the same HTTP error.
-	if s.failAll {
+	if failAll {
 		s.writeFailure(w, 500, "the scripted provider is down")
 		return
 	}
@@ -1318,18 +1478,33 @@ func (s *stubServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if turn == nil {
-		// Off script: a fixed line so a stray request never hangs, or the
-		// failure for a failAll stub.
-		if s.failAll {
-			s.writeFailure(w, 500, "the scripted provider is down")
-			return
-		}
 		s.writeChat(w, stubTurn{Text: []string{"(no scripted turn)"}})
 		return
 	}
 	s.mu.Lock()
 	s.served++
+	if scriptIndex >= 0 {
+		s.startedScript[scriptIndex] = true
+	}
 	s.mu.Unlock()
+	if turn.Gate != nil {
+		// Stream any scripted text before holding the stream open so an
+		// interrupt sees partial output (a real mid-stream interruption)
+		// rather than an abrupt pre-header EOF that retries from scratch.
+		hasPrefix := len(turn.Text) > 0 || len(turn.Reasoning) > 0
+		if hasPrefix {
+			s.writeChatPrefix(w, *turn)
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-turn.Gate:
+		}
+		if hasPrefix {
+			s.writeChatFinish(w)
+			return
+		}
+	}
 	if turn.Hold > 0 {
 		select {
 		case <-r.Context().Done():
@@ -1348,26 +1523,23 @@ func (s *stubServer) handle(w http.ResponseWriter, r *http.Request) {
 // openai-chat adapter parses. The reasoning field is reasoning_content,
 // which the adapter's "auto" capture reads.
 func (s *stubServer) writeChat(w http.ResponseWriter, turn stubTurn) {
+	s.writeChatPrefix(w, turn)
+	s.writeChatFinish(w)
+}
+
+// writeChatPrefix writes headers and the turn's reasoning/text/tool chunks
+// (not the final finish chunk), flushing so the client renders partial text
+// before a Gate holds the stream open.
+func (s *stubServer) writeChatPrefix(w http.ResponseWriter, turn stubTurn) http.Flusher {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "no flusher", http.StatusInternalServerError)
-		return
-	}
+	flusher, _ := w.(http.Flusher)
 	chunk := func(delta map[string]any, finish string) {
 		choice := map[string]any{"delta": delta}
 		if finish != "" {
 			choice["finish_reason"] = finish
 		}
 		body := map[string]any{"choices": []any{choice}}
-		if finish != "" {
-			// A real provider reports the turn's token usage on the final
-			// chunk; the shell's context ring reads it.
-			body["usage"] = map[string]any{
-				"prompt_tokens": 1240, "completion_tokens": 380, "total_tokens": 1620,
-			}
-		}
 		encoded, _ := json.Marshal(body)
 		fmt.Fprintf(w, "data: %s\n\n", encoded)
 		flusher.Flush()
@@ -1396,10 +1568,21 @@ func (s *stubServer) writeChat(w http.ResponseWriter, turn stubTurn) {
 			})
 		}
 		chunk(map[string]any{"tool_calls": calls}, "")
-		chunk(map[string]any{}, "tool_calls")
-	} else {
-		chunk(map[string]any{}, "stop")
 	}
+	flusher.Flush()
+	return flusher
+}
+
+func (s *stubServer) writeChatFinish(w http.ResponseWriter) {
+	flusher, _ := w.(http.Flusher)
+	body := map[string]any{
+		"choices": []any{map[string]any{"delta": map[string]any{}, "finish_reason": "stop"}},
+		"usage": map[string]any{
+			"prompt_tokens": 1240, "completion_tokens": 380, "total_tokens": 1620,
+		},
+	}
+	encoded, _ := json.Marshal(body)
+	fmt.Fprintf(w, "data: %s\n\n", encoded)
 	fmt.Fprint(w, "data: [DONE]\n\n")
 	flusher.Flush()
 }
@@ -1537,8 +1720,93 @@ func (a *daemonAPI) deleteSession(id string) {
 	}
 }
 
+// sessionIDs lists the daemon's session IDs.
+func (f *appFixture) sessionIDs() []string {
+	var list struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if err := f.api.do("GET", "/api/v1/sessions", nil, &list); err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(list.Items))
+	for _, item := range list.Items {
+		out = append(out, item.ID)
+	}
+	return out
+}
+
+// inboxRow is one pending/delivering inbox entry with its prompt text.
+type inboxRow struct {
+	ID       string
+	Text     string
+	Delivery string
+	State    string
+	Editor   string
+}
+
+// inboxRows reads the session's inbox and resolves each item's text from
+// its message so tests can assert queue membership and order on the server.
+func (f *appFixture) inboxRows(sessionID string) []inboxRow {
+	var sync struct {
+		Messages []struct {
+			ID   string `json:"id"`
+			Text string `json:"text"`
+		} `json:"messages"`
+		Inbox []struct {
+			ID        string `json:"id"`
+			MessageID string `json:"messageID"`
+			Delivery  string `json:"delivery"`
+			State     string `json:"state"`
+			EditLock  *struct {
+				Editor string `json:"editor"`
+			} `json:"editLock"`
+		} `json:"inbox"`
+	}
+	if err := f.api.do("GET", "/api/v1/sessions/"+sessionID+"/sync", nil, &sync); err != nil {
+		return nil
+	}
+	texts := make(map[string]string, len(sync.Messages))
+	for _, m := range sync.Messages {
+		texts[m.ID] = m.Text
+	}
+	rows := make([]inboxRow, 0, len(sync.Inbox))
+	for _, item := range sync.Inbox {
+		editor := ""
+		if item.EditLock != nil {
+			editor = item.EditLock.Editor
+		}
+		rows = append(rows, inboxRow{
+			ID: item.ID, Text: texts[item.MessageID],
+			Delivery: item.Delivery, State: item.State, Editor: editor,
+		})
+	}
+	return rows
+}
+
 // fail turns a seeding error into a test failure naming what it was for.
 func (a *daemonAPI) fail(what string, err error) {
 	a.t.Helper()
 	a.t.Fatalf("%s: %v", what, err)
+}
+
+// A launch whose binary never serves its automation socket still gets its
+// started process killed by the cleanup registered before dialing.
+// TestLaunchFailureCleansUpProcess protects stopApp's process sweep for
+// instances registered before automation dial succeeded (a failed launch).
+func TestLaunchFailureCleansUpProcess(t *testing.T) {
+	cmd := exec.Command("/bin/sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	f := &appFixture{t: t, procs: []*procInstance{{cmd: cmd, done: done}}}
+	f.stopApp()
+	select {
+	case <-done:
+	default:
+		t.Error("stopApp left a failed launch's process running")
+	}
 }

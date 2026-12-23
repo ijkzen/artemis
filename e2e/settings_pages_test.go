@@ -93,30 +93,52 @@ func TestSettingsNavSweepAndBack(t *testing.T) {
 }
 
 // TestSettingsSearchJumpsToThePage protects the settings search: the
-// entry opens a dialog, a query lists matching settings, and picking one
-// lands on that page.
+// entry opens a dialog, typing a query narrows the results, picking the
+// result jumps from another category to the target setting's page and
+// closes the dialog, and a garbage query shows the search's empty state.
 func TestSettingsSearchJumpsToThePage(t *testing.T) {
 	t.Parallel()
 
 	f := startApp(t, startOptions{})
 	openSettings(f)
+	gotoSettingsPage(f, "servers", "servers-add")
 
 	f.press("settings-search")
 	f.waitTree(5*time.Second, "the search dialog", func(s *treeSnapshot) bool {
 		return s.byKey("settings-search-query") != nil
 	})
-	query := f.client.tree(f.winID).byKey("settings-search-query")
-	f.client.actIDText(f.winID, query.ID, "setValue", "theme")
-	f.settle()
+	f.typeIntoSearch("settings-search-query", "default model")
+	f.waitTree(5*time.Second, "the filtered Default model result", func(s *treeSnapshot) bool {
+		return s.byKey("settings-search-config.model") != nil &&
+			s.byKey("settings-search-config.channel") == nil
+	})
 
-	// A result row for the appearance setting appears; picking it lands
-	// on the general page.
-	result := f.waitTree(5*time.Second, "the search results", func(s *treeSnapshot) bool {
-		return s.byKeyPrefix("settings-search-") != nil
-	}).byKeyPrefix("settings-search-")
-	f.pressNode(result)
-	f.waitTree(5*time.Second, "the general page to open", func(s *treeSnapshot) bool {
-		return s.byKey("settings-theme-select") != nil
+	f.press("settings-search-config.model")
+	f.waitTree(5*time.Second, "the Config page after the jump", func(s *treeSnapshot) bool {
+		return s.byKey("settings-search-panel") == nil &&
+			s.byKey("settings-search-query") == nil &&
+			s.byKey("cfg-model") != nil &&
+			s.byKey("servers-add") == nil
+	})
+
+	// A query with no match renders the empty state, and Escape closes.
+	f.press("settings-search")
+	f.waitTree(5*time.Second, "the search dialog again", func(s *treeSnapshot) bool {
+		return s.byKey("settings-search-query") != nil
+	})
+	f.typeIntoSearch("settings-search-query", "zzz-no-such-setting")
+	f.waitTree(5*time.Second, "the empty search message", func(s *treeSnapshot) bool {
+		return s.hasText("No settings found") && s.byKeyPrefix("settings-search-config.") == nil
+	})
+	// The first Escape clears the query inside SearchField; the second
+	// one reaches the modal backdrop and closes the dialog.
+	f.pressEscape()
+	f.waitTree(5*time.Second, "the first Escape to clear the query", func(s *treeSnapshot) bool {
+		return s.byKey("settings-search-query") != nil && s.hasText("No settings found") == false
+	})
+	f.pressEscape()
+	f.waitTree(5*time.Second, "the second Escape to close the dialog", func(s *treeSnapshot) bool {
+		return s.byKey("settings-search-query") == nil && s.byKey("settings-search-panel") == nil
 	})
 }
 
@@ -177,19 +199,36 @@ func TestSettingsGeneralAppearanceSelect(t *testing.T) {
 	})
 }
 
-// TestSettingsProvidersCRUD protects the provider page's create, edit and
-// delete through its forms.
+// TestSettingsProvidersCRUD protects the provider page's create, rename
+// and delete through its forms, checking the server's provider list at
+// each step rather than only the tile's presence.
 func TestSettingsProvidersCRUD(t *testing.T) {
 	t.Parallel()
 
-	// The stub gives the new provider a real loopback URL to point at.
 	f := startApp(t, startOptions{
 		stub: []stubTurn{{Text: []string{"a reply"}}},
 	})
 	openSettings(f)
 	gotoSettingsPage(f, "providers", "provider-add")
 
-	// Create a second provider pointing at the same stub.
+	providerListed := func(wantName string, present bool) bool {
+		var list struct {
+			Providers []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"providers"`
+		}
+		if err := f.api.do("GET", "/api/v1/providers", nil, &list); err != nil {
+			return false
+		}
+		for _, p := range list.Providers {
+			if p.ID == "stub-two" {
+				return present && p.Name == wantName
+			}
+		}
+		return !present
+	}
+
 	f.press("provider-add")
 	f.waitTree(5*time.Second, "the provider draft", func(s *treeSnapshot) bool {
 		return s.byKey("prov-new-name") != nil
@@ -197,18 +236,27 @@ func TestSettingsProvidersCRUD(t *testing.T) {
 	f.typeInto("prov-new-name", "Stub Two")
 	f.typeInto("prov-new-url", f.stub.server.URL+"/v1")
 	f.typeInto("prov-new-key", "e2e-key")
-	if create := f.client.tree(f.winID).byLabel("Create provider"); create != nil {
-		f.pressNode(create)
-	}
+	pressLabelWhenEnabled(f, "Create provider")
 	row := f.waitTree(10*time.Second, "the new provider row", func(s *treeSnapshot) bool {
 		return s.byKey("provider-stub-two") != nil
 	}).byKey("provider-stub-two")
+	f.waitTree(10*time.Second, "the server to list stub-two", func(s *treeSnapshot) bool {
+		return providerListed("Stub Two", true)
+	})
 
-	// Delete it through the detail's more menu and confirm.
+	// Update: rename in the detail form; the idle/debounced save patches
+	// the provider on the server.
 	f.pressNode(row)
 	f.waitTree(5*time.Second, "the provider detail", func(s *treeSnapshot) bool {
-		return s.byKey("provider-more") != nil
+		return s.byKey("prov-name") != nil && s.byKey("provider-more") != nil
 	})
+	f.typeInto("prov-name", "Stub Two Renamed")
+	f.waitTree(15*time.Second, "the rename to reach the server", func(s *treeSnapshot) bool {
+		return providerListed("Stub Two Renamed", true)
+	})
+
+	// Delete through the detail's more menu and confirm, then the server
+	// list loses stub-two too.
 	f.press("provider-more")
 	f.waitTree(5*time.Second, "the delete item", func(s *treeSnapshot) bool {
 		return s.byLabel("Delete") != nil
@@ -218,8 +266,8 @@ func TestSettingsProvidersCRUD(t *testing.T) {
 		return s.byLabel("Delete provider") != nil
 	})
 	f.pressLabel("Delete provider")
-	f.waitTree(10*time.Second, "the provider row to vanish", func(s *treeSnapshot) bool {
-		return f.client.tree(f.winID).byKey("provider-stub-two") == nil
+	f.waitTree(10*time.Second, "the provider row and server record to vanish", func(s *treeSnapshot) bool {
+		return s.byKey("provider-stub-two") == nil && providerListed("", false)
 	})
 }
 
@@ -447,21 +495,51 @@ func TestSettingsCommandsCRUD(t *testing.T) {
 			s.byKeyPrefix("command-open-e2e-command") != nil
 	})
 
-	// Delete through the row's form and its confirmation.
+	// Delete from the edit form: Cancel keeps the command on the server;
+	// the second confirmation removes it and closes the form and dialog.
 	row = f.client.tree(f.winID).byKeyPrefix("command-open-e2e-command")
 	f.pressNode(row)
-	if deleteBtn := f.waitTree(5*time.Second, "the form's delete", func(s *treeSnapshot) bool {
-		return s.byLabel("Delete") != nil
-	}).byLabel("Delete"); deleteBtn != nil {
-		f.pressNode(deleteBtn)
+	f.waitTree(5*time.Second, "the command edit form before delete", func(s *treeSnapshot) bool {
+		return s.byKey("command-description") != nil
+	})
+	commandOnServer := func() bool {
+		var defs struct {
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
+		}
+		if err := f.api.do("GET", "/api/v1/workspaces/"+f.workspaceID+"/command-definitions", nil, &defs); err != nil {
+			return true
+		}
+		for _, item := range defs.Items {
+			if item.ID == "e2e-command" {
+				return true
+			}
+		}
+		return false
 	}
-	if confirm := f.waitTree(5*time.Second, "the command delete confirmation", func(s *treeSnapshot) bool {
-		return s.byLabel("Delete") != nil
-	}).byLabel("Delete"); confirm != nil {
-		f.pressNode(confirm)
+	f.pressLabel("Delete")
+	f.waitTree(5*time.Second, "the command delete dialog", func(s *treeSnapshot) bool {
+		return s.byKey("commands-delete-panel") != nil
+	})
+	f.pressInDialog("commands-delete-panel", "Cancel")
+	f.waitTree(5*time.Second, "cancel closes the dialog without deleting", func(s *treeSnapshot) bool {
+		return s.byKey("commands-delete-panel") == nil && s.byKey("command-description") != nil
+	})
+	if !commandOnServer() {
+		t.Fatal("cancel deleted the command on the server")
 	}
-	f.waitTree(10*time.Second, "the command row to vanish", func(s *treeSnapshot) bool {
-		return f.client.tree(f.winID).byKeyPrefix("command-open-e2e-command") == nil
+
+	f.pressLabel("Delete")
+	f.waitTree(5*time.Second, "the command delete dialog again", func(s *treeSnapshot) bool {
+		return s.byKey("commands-delete-panel") != nil
+	})
+	f.pressInDialog("commands-delete-panel", "Delete")
+	f.waitTree(10*time.Second, "the dialog, form, row and server record to go", func(s *treeSnapshot) bool {
+		return s.byKey("commands-delete-panel") == nil &&
+			s.byKey("command-description") == nil &&
+			s.byKeyPrefix("command-open-e2e-command") == nil &&
+			!commandOnServer()
 	})
 }
 
@@ -608,9 +686,11 @@ func TestSettingsMCPPicksFormAndValidation(t *testing.T) {
 
 	// Fill the stdio form and save.
 	f.typeInto("mcp-form-name", "e2e-echo")
-	if command := f.client.tree(f.winID).byKey("mcp-form-command"); command != nil {
-		f.client.actIDText(f.winID, command.ID, "setValue", "/bin/echo")
+	commandField := f.client.tree(f.winID).byKey("mcp-form-command")
+	if commandField == nil {
+		t.Fatal("no command field on the MCP form")
 	}
+	f.client.actIDText(f.winID, commandField.ID, "setValue", "/bin/echo")
 	pressLabelWhenEnabled(f, "Save")
 	f.waitTree(15*time.Second, "the MCP row", func(s *treeSnapshot) bool {
 		return s.byKey("mcp-row-e2e-echo") != nil
@@ -661,7 +741,7 @@ func TestSettingsMCPPicksFormAndValidation(t *testing.T) {
 	})
 
 	// The row's click opens the edit form with the name locked; an edited
-	// command saves back.
+	// command saves back to the server's declaration.
 	row := f.client.tree(f.winID).byKey("mcp-row-e2e-echo")
 	f.pressNode(row)
 	f.waitTree(5*time.Second, "the edit form", func(s *treeSnapshot) bool {
@@ -670,43 +750,89 @@ func TestSettingsMCPPicksFormAndValidation(t *testing.T) {
 	if name := f.client.tree(f.winID).byKey("mcp-form-name"); name == nil || !name.Disabled() {
 		t.Errorf("the edit form's name field is not locked\n%s", f.client.tree(f.winID).summarize(60))
 	}
-	if command := f.client.tree(f.winID).byKey("mcp-form-command"); command != nil {
-		f.client.actIDText(f.winID, command.ID, "setValue", "/bin/true")
+	editCommand := f.client.tree(f.winID).byKey("mcp-form-command")
+	if editCommand == nil {
+		t.Fatal("no command field on the MCP edit form")
 	}
+	f.client.actIDText(f.winID, editCommand.ID, "setValue", "/bin/true")
 	pressLabelWhenEnabled(f, "Save")
-	f.waitTree(15*time.Second, "the edited row to land", func(s *treeSnapshot) bool {
-		return s.byKey("mcp-row-e2e-echo") != nil
+	type mcpServerInfo struct {
+		Name    string   `json:"name"`
+		State   string   `json:"state"`
+		Command []string `json:"command"`
+	}
+	mcpServer := func(name string) *mcpServerInfo {
+		var list struct {
+			Servers []mcpServerInfo `json:"servers"`
+		}
+		if err := f.api.do("GET", "/api/v1/workspaces/"+f.workspaceID+"/mcp", nil, &list); err != nil {
+			return nil
+		}
+		for i := range list.Servers {
+			if list.Servers[i].Name == name {
+				return &list.Servers[i]
+			}
+		}
+		return nil
+	}
+	f.waitTree(15*time.Second, "the edited command to reach the server", func(s *treeSnapshot) bool {
+		item := mcpServer("e2e-echo")
+		return item != nil && len(item.Command) == 1 && item.Command[0] == "/bin/true" &&
+			s.byKey("mcp-row-e2e-echo") != nil
 	})
 
-	// Toggle the row's enable switch.
-	if sw := f.client.tree(f.winID).byKey("mcp-switch-e2e-echo"); sw != nil {
-		f.pressNode(sw)
-	}
+	// Toggle the row's enable switch off and back on: the server's state
+	// leaves and re-enters the disabled state.
+	f.press("mcp-switch-e2e-echo")
+	f.waitTree(10*time.Second, "the server to mark e2e-echo disabled", func(s *treeSnapshot) bool {
+		item := mcpServer("e2e-echo")
+		return item != nil && item.State == "disabled"
+	})
+	f.press("mcp-switch-e2e-echo")
+	f.waitTree(10*time.Second, "the server to re-enable e2e-echo", func(s *treeSnapshot) bool {
+		item := mcpServer("e2e-echo")
+		return item != nil && item.State != "disabled"
+	})
 
-	// Delete through the row and confirm.
+	// Delete from the edit form: Cancel leaves the server entry in place;
+	// confirming clicks "Delete server" inside the dialog panel.
 	row = f.client.tree(f.winID).byKey("mcp-row-e2e-echo")
 	f.pressNode(row)
 	f.waitTree(5*time.Second, "the form's delete", func(s *treeSnapshot) bool {
 		return s.byKey("mcp-form-delete") != nil
 	})
-	f.pressLabel("Delete")
-	f.waitTree(5*time.Second, "the MCP delete confirmation", func(s *treeSnapshot) bool {
-		return s.byLabel("Delete") != nil
+	f.press("mcp-form-delete")
+	f.waitTree(5*time.Second, "the MCP delete dialog", func(s *treeSnapshot) bool {
+		return s.byKey("mcp-delete-panel") != nil
 	})
-	f.pressLabel("Delete")
-	f.waitTree(10*time.Second, "the MCP row to vanish", func(s *treeSnapshot) bool {
-		return f.client.tree(f.winID).byKey("mcp-row-e2e-echo") == nil
+	f.pressInDialog("mcp-delete-panel", "Cancel")
+	f.waitTree(5*time.Second, "cancel closes the MCP delete dialog", func(s *treeSnapshot) bool {
+		return s.byKey("mcp-delete-panel") == nil && s.byKey("mcp-form-delete") != nil
+	})
+	if mcpServer("e2e-echo") == nil {
+		t.Fatal("cancel deleted the MCP server on the server")
+	}
+
+	f.press("mcp-form-delete")
+	f.waitTree(5*time.Second, "the MCP delete dialog again", func(s *treeSnapshot) bool {
+		return s.byKey("mcp-delete-panel") != nil
+	})
+	f.pressInDialog("mcp-delete-panel", "Delete server")
+	f.waitTree(10*time.Second, "the dialog, form, row and server entry to go", func(s *treeSnapshot) bool {
+		return s.byKey("mcp-delete-panel") == nil &&
+			s.byKey("mcp-form-delete") == nil &&
+			s.byKey("mcp-row-e2e-echo") == nil &&
+			mcpServer("e2e-echo") == nil
 	})
 }
 
 // TestSettingsConfigFieldsCommit protects the config page: the model and
-// channel fields commit their values, the page reads the resolution's
+// channel fields commit a changed value to the server (checked on the
+// server, not just in the field), the page reads the resolution's
 // revision, and an unknown config key surfaces the resolver's diagnostic.
 func TestSettingsConfigFieldsCommit(t *testing.T) {
-	t.Parallel()
+	// Not parallel: real key / inline-focus edits need OS window focus.
 
-	// An unknown key rides the scripted provider's config, so the daemon's
-	// resolution carries the diagnostic the page shows.
 	f := startApp(t, startOptions{
 		stub:             []stubTurn{{Text: []string{"a reply"}}},
 		unknownConfigKey: true,
@@ -714,38 +840,39 @@ func TestSettingsConfigFieldsCommit(t *testing.T) {
 	openSettings(f)
 	gotoSettingsPage(f, "config", "cfg-model")
 
-	// The resolution's revision and the unknown key's diagnostic render.
 	f.waitTree(10*time.Second, "the diagnostic card", func(s *treeSnapshot) bool {
 		return s.hasText("config_unknown_key")
 	})
-	rev := f.client.tree(f.winID)
-	if !strings.Contains(rev.summarize(400), "cfg_") {
-		t.Errorf("the config page does not show its revision\n%s", rev.summarize(80))
+	if !f.client.tree(f.winID).hasText("cfg_") {
+		t.Errorf("the config page does not show its revision")
 	}
 
-	f.typeInto("cfg-model", "scripted/m1")
-	f.commitRename("cfg-model")
-	f.waitTree(5*time.Second, "the model field to hold the value", func(s *treeSnapshot) bool {
-		field := f.client.tree(f.winID).byKey("cfg-model")
-		return field != nil && strings.Contains(field.Value, "scripted/m1")
-	})
-
-	// The channel select takes beta; the commit lands in the config.
-	f.press("cfg-channel")
-	if beta := f.waitTree(5*time.Second, "the channel menu", func(s *treeSnapshot) bool {
+	// Edit the default model and press Enter once, then immediately open
+	// the channel dropdown the way a user moving to the next field does:
+	// it must open on the first click, and both values must land on the
+	// server and stay in the form.
+	f.clickNode(f.client.tree(f.winID).byKey("cfg-model"))
+	f.typeInto("cfg-model", "scripted/m2")
+	f.pressKey("Enter")
+	f.clickNode(f.client.tree(f.winID).byKey("cfg-channel"))
+	f.waitTree(5*time.Second, "the channel menu to open on one click", func(s *treeSnapshot) bool {
 		return s.byLabel("beta") != nil
-	}).byLabel("beta"); beta != nil {
-		f.pressNode(beta)
-	}
-	// The config revision's values map carries the raw keys: the channel
-	// value lands there, JSON-encoded.
-	f.waitTree(10*time.Second, "the channel commit to reach the server", func(s *treeSnapshot) bool {
+	})
+	f.pressLabel("beta")
+
+	f.waitTree(10*time.Second, "both model and channel committed on the server", func(s *treeSnapshot) bool {
 		var cfg struct {
 			Values map[string]json.RawMessage `json:"values"`
 		}
 		if err := f.api.do("GET", "/api/v1/config", nil, &cfg); err != nil {
 			return false
 		}
-		return string(cfg.Values["updateChannel"]) == `"beta"`
+		var model string
+		if json.Unmarshal(cfg.Values["model"], &model) != nil {
+			return false
+		}
+		field := s.byKey("cfg-model")
+		return model == "scripted/m2" && string(cfg.Values["updateChannel"]) == `"beta"` &&
+			field != nil && strings.Contains(field.Value, "scripted/m2")
 	})
 }

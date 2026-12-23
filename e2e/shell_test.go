@@ -8,19 +8,9 @@ import (
 )
 
 // The shell's own controls. The app menu bar is system chrome outside the
-// app's a11y tree, and a synthetic accelerator key event never reaches it
-// (probed: Cmd+, did not open Settings), so the menu's functions are
-// driven through the window's own controls: the header's quiet actions,
-// the sidebar's toggle, and the panels' own close actions.
-
-// sendKey sends one accelerator-syntax key event to the window: the
-// automation input parses "CmdOrCtrl+J" the way menu accelerators write
-// them. View-level shortcuts receive it; the app menu does not.
-func (f *appFixture) sendKey(accel string) {
-	f.t.Helper()
-	f.client.rawInput(f.winID, inputEvent{Type: "key", Key: accel})
-	f.settle()
-}
+// window's a11y tree, so menu items are driven through the automation
+// protocol's native menu path, and the panels' close actions are driven
+// through their in-window controls.
 
 // chooseAppMenu picks one item of the native application menu by its
 // titles along the path, the way a user's click on the menu bar does.

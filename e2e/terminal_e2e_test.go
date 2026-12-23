@@ -10,9 +10,9 @@ import (
 // The terminal panel over the daemon's real PTYs: the header's toggle
 // starts the workspace shell, the server's PTY list proves the process,
 // the panel's new-terminal opens a second tab, and the panel's close ends
-// the PTYs. The PTY's own keyboard flow is the terminal view's key path,
-// which synthetic key events do not reach — the process lifecycle is what
-// this suite drives.
+// the PTYs. Editor-style key events need the OS window's keyboard focus
+// (see the non-parallel composer keyboard tests), so this case drives the
+// process lifecycle through the panel controls and server PTY state.
 
 // workspacePTYs counts the workspace's live PTYs on the server.
 func (f *appFixture) workspacePTYs() int {

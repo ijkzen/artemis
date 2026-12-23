@@ -169,8 +169,8 @@ func TestApprovalDenyWithFeedbackReachesTheModel(t *testing.T) {
 	approvalAskAndOpen(f, "read the env file")
 
 	// The keyboard flow the card itself hints: the digit 4 moves the
-	// roving selection onto the feedback row, whose input then takes the
-	// typing, and Enter in it submits the deny with the note.
+	// roving selection onto the feedback row, then the input takes the
+	// typed note and the footer Confirm submits the deny.
 	f.client.rawInput(f.winID, inputEvent{Type: "key", Key: "4"})
 	f.waitTree(5*time.Second, "the feedback row to take the selection", func(s *treeSnapshot) bool {
 		row := s.byKey("approval-feedback")

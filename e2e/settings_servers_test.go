@@ -548,11 +548,13 @@ func TestServersPasteInviteAndPairing(t *testing.T) {
 	if minted == "" {
 		t.Fatalf("the invite dialog carried no link\n%s", invite.summarize(80))
 	}
-	clipboardMu.Lock()
-	f.pressLabel("Copy link")
-	f.settle()
-	got := pbpaste(t)
-	clipboardMu.Unlock()
+	got := func() string {
+		clipboardMu.Lock()
+		defer clipboardMu.Unlock()
+		f.pressLabel("Copy link")
+		f.settle()
+		return pbpaste(t)
+	}()
 	if got != minted {
 		t.Errorf("the clipboard after Copy link = %q, want the minted link", got)
 	}

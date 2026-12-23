@@ -557,6 +557,9 @@ func (d *Desktop) setCommandEnabled(workspace string, command commandView, enabl
 			}
 			delete(d.commandTried, workspace)
 			d.mu.Unlock()
+			if err == nil {
+				d.invalidateSlashCatalog(workspace)
+			}
 		})
 	}()
 }
@@ -600,6 +603,9 @@ func (d *Desktop) submitCommandForm(server *clientcore.ServerCore, workspace, ed
 			d.commandFormEdit = ""
 			delete(d.commandTried, workspace)
 			d.mu.Unlock()
+			if err == nil {
+				d.invalidateSlashCatalog(workspace)
+			}
 		})
 	}()
 }
@@ -632,6 +638,9 @@ func (d *Desktop) submitCommandDelete(server *clientcore.ServerCore, workspace, 
 			d.commandFormEdit = ""
 			delete(d.commandTried, workspace)
 			d.mu.Unlock()
+			if err == nil {
+				d.invalidateSlashCatalog(workspace)
+			}
 		})
 	}()
 }

@@ -1519,3 +1519,76 @@ func near(a, b, slack uint8) bool {
 	d := int(a) - int(b)
 	return d >= -int(slack) && d <= int(slack)
 }
+
+// Reopening the slash panel after outside-click or Esc dismissal and a
+// non-slash draft change works on the very next "/" word.
+func TestSlashReopensAfterOutsideDismissAndEditorClick(t *testing.T) {
+	for _, how := range []string{"outside-click", "escape"} {
+		t.Run(how, func(t *testing.T) {
+			h := newComposerHarness()
+			tt := h.tester(t)
+			tt.Frame()
+
+			if err := tt.Click("Message the agent…"); err != nil {
+				t.Fatalf("focus editor: %v", err)
+			}
+			tt.Type("/")
+			tt.Frame()
+			if !tt.HasText("/review") {
+				t.Fatalf("slash panel did not open initially: %q", tt.Texts())
+			}
+
+			if how == "outside-click" {
+				tt.ClickAt(5, 5)
+			} else {
+				tt.Key(0, ui.KeyEscape)
+			}
+			for i := 0; i < 3; i++ {
+				tt.Frame()
+			}
+			if tt.HasText("/review") {
+				t.Fatal("dismissal did not close the slash panel")
+			}
+
+			// Change the draft to non-slash text, then clear it and type "/"
+			// again from a fresh editor click.
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Type("plain text")
+			tt.Frame()
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Key(0, ui.KeyBackspace)
+			tt.Frame()
+			if err := tt.Click("Message the agent…"); err != nil {
+				t.Fatalf("click editor again: %v", err)
+			}
+			tt.Frame()
+			tt.Type("/")
+			for i := 0; i < 3; i++ {
+				tt.Frame()
+				if !tt.HasText("/review") {
+					t.Fatalf("frame %d: slash panel did not reopen after fresh '/': dismissed=%v version=%d prompt=%q", i, h.c.slashDismissed, h.c.slashVersion, h.c.prompt())
+				}
+			}
+		})
+	}
+}
+
+// A clear and retype of "/" that both land before the next frame still
+// counts as a fresh slash trigger because document versions advance.
+func TestSlashReopensOnCoalescedClearAndRetype(t *testing.T) {
+	h := newComposerHarness()
+	tt := h.tester(t)
+	h.c.setPlainText("/")
+	tt.Frame()
+	h.c.slashDismissed = true
+	h.c.slashDoc = h.c.doc
+	h.c.slashVersion = h.c.doc.Version()
+
+	// Both edits happen before the next frame runs slashActive.
+	h.c.setPlainText("")
+	h.c.setPlainText("/")
+	tt.Frame()
+	if !tt.HasText("/review") {
+		t.Fatalf("coalesced clear and retype of '/' left the panel closed")
+	}
+}

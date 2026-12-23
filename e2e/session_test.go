@@ -60,15 +60,19 @@ func TestDraftSendStreamsAndCompletes(t *testing.T) {
 	}
 }
 
-// TestComposerStopInterruptsTheRun protects the stop path: while the
-// model streams (here: holds the stream open), the primary action becomes
-// Stop; pressing it interrupts the execution, pauses the queue, and keeps
-// the interrupted message queued for a later release.
+// TestComposerStopInterruptsTheRun protects the stop and resume path:
+// while the model request is held open, Stop interrupts the execution and
+// pauses the queue with the interrupted prompt still queued; pressing the
+// banner's Continue resumes the queue and runs that prompt to completion.
 func TestComposerStopInterruptsTheRun(t *testing.T) {
 	t.Parallel()
 
+	gate := make(chan struct{})
 	f := startApp(t, startOptions{
-		stub:              []stubTurn{{Text: []string{"working"}, Hold: 60 * time.Second}},
+		stub: []stubTurn{
+			{Text: []string{"working"}, Gate: gate},
+			{Text: []string{"resumed reply"}},
+		},
 		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
 		registerWorkspace: true,
 	})
@@ -77,34 +81,43 @@ func TestComposerStopInterruptsTheRun(t *testing.T) {
 
 	f.typeComposer("hold this")
 	f.press("primary-send")
-
 	f.waitTree(15*time.Second, "Stop to appear", func(s *treeSnapshot) bool {
 		return s.byKey("primary-stop") != nil
 	})
+	if !f.stub.waitScriptTurn(0, 10*time.Second) {
+		t.Fatal("the held model request never reached the stub")
+	}
 	f.press("primary-stop")
 
-	// The run ends, the queue pauses with a reason, and the interrupted
-	// message stays queued.
-	f.waitTree(15*time.Second, "the run to end and Send to return", func(s *treeSnapshot) bool {
+	f.waitTree(15*time.Second, "the run to end, Send to return and the queue to pause", func(s *treeSnapshot) bool {
 		return composerIdle(s) && s.hasText("The queue was paused")
 	})
 	if row := f.client.tree(f.winID).byKeyPrefix("queue-row-"); row == nil {
-		t.Error("the interrupted message is not queued after the stop")
+		t.Fatal("the interrupted message is not queued after the stop")
+	}
+
+	f.press("queue-resume")
+	f.waitTree(20*time.Second, "the resumed queue to drain with its reply", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("resumed reply") && s.byKeyPrefix("queue-row-") == nil
+	})
+	if got := f.stub.completions(); got != 2 {
+		t.Errorf("stub completions = %d, want 2 (held attempt then resumed run)", got)
 	}
 }
 
-// TestQueuedWhileRunningThenRelease protects the queue path: a message
-// sent while the agent runs queues, the queue panel lists it, and when
-// the running turn finishes the queue drains in order as the next turn.
-// The first turn holds the stream open long enough that the queueing and
-// its checks stay inside the hold even on a loaded machine.
+// TestQueuedWhileRunningThenRelease protects queue management: queued
+// items can be withdrawn individually; multiple queued items wait in the
+// panel without appearing in the transcript, then drain in FIFO order
+// once the running turn finishes.
 func TestQueuedWhileRunningThenRelease(t *testing.T) {
 	t.Parallel()
 
+	gate := make(chan struct{})
 	f := startApp(t, startOptions{
 		stub: []stubTurn{
-			{Text: []string{"first reply"}, Hold: 20 * time.Second},
+			{Text: []string{"first reply"}, Gate: gate},
 			{Text: []string{"second reply"}},
+			{Text: []string{"third reply"}},
 		},
 		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
 		registerWorkspace: true,
@@ -114,31 +127,100 @@ func TestQueuedWhileRunningThenRelease(t *testing.T) {
 
 	f.typeComposer("alpha prompt")
 	f.press("primary-send")
-	f.waitTree(30*time.Second, "the run to start", func(s *treeSnapshot) bool {
+	f.waitTree(15*time.Second, "the run to start", func(s *treeSnapshot) bool {
 		return s.byKey("primary-stop") != nil
 	})
+	if !f.stub.waitScriptTurn(0, 10*time.Second) {
+		t.Fatal("the first model request never reached the held gate")
+	}
 
-	f.typeComposer("beta prompt")
+	// One queued message can be withdrawn with its own Remove button.
+	f.typeComposer("withdraw me")
 	f.waitTree(10*time.Second, "Queue message to appear", func(s *treeSnapshot) bool {
 		button := s.byKey("primary-send")
 		return button != nil && button.Label == "Queue message"
 	})
 	f.press("primary-send")
-
-	// The queue panel lists the held message with its text and the row's
-	// own controls: the queued prompt stays editable surface until the
-	// delivery begins.
-	f.waitTree(10*time.Second, "the queued row to appear", func(s *treeSnapshot) bool {
-		return s.byKeyPrefix("queue-row-") != nil &&
-			s.hasText("beta prompt") && s.byLabel("Remove queued message") != nil
+	removeBtn := f.waitTree(10*time.Second, "the withdraw row's remove button", func(s *treeSnapshot) bool {
+		return s.hasText("withdraw me") && s.byRole("button", "Remove queued message") != nil
+	}).byRole("button", "Remove queued message")
+	f.pressNode(removeBtn)
+	f.waitTree(10*time.Second, "the withdrawn row to leave", func(s *treeSnapshot) bool {
+		return s.byKeyPrefix("queue-row-") == nil
 	})
 
-	// When the running turn ends, the queue drains in order.
-	f.waitTree(60*time.Second, "the queued turn to complete", func(s *treeSnapshot) bool {
-		return composerIdle(s) && s.hasText("second reply")
+	// Queue two messages while the first turn is still held: the panel
+	// lists them in order, and neither is in the transcript yet.
+	f.typeComposer("beta prompt")
+	f.press("primary-send")
+	f.typeComposer("gamma prompt")
+	f.waitTree(10*time.Second, "Queue message again", func(s *treeSnapshot) bool {
+		button := s.byKey("primary-send")
+		return button != nil && button.Label == "Queue message"
 	})
-	if row := f.client.tree(f.winID).byKeyPrefix("queue-row-"); row != nil {
-		t.Errorf("the queue did not drain: %s still listed", row.keyString)
+	f.press("primary-send")
+	f.waitTree(10*time.Second, "two queued rows", func(s *treeSnapshot) bool {
+		return queueRowCount(s) == 2 && s.hasText("beta prompt") && s.hasText("gamma prompt")
+	})
+	tree := f.client.tree(f.winID)
+	if tree.subtreeHasText("transcript-list", "beta prompt") || tree.subtreeHasText("transcript-list", "gamma prompt") {
+		t.Error("a queued prompt rendered in the transcript before delivery")
+	}
+
+	close(gate)
+	f.waitTree(30*time.Second, "the queue to drain to completion", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("third reply") && queueRowCount(s) == 0
+	})
+
+	// The two queued prompts delivered back-to-back share a turn group in
+	// the transcript, whose earlier assistant reply sits inside the work
+	// fold: expanding the folds renders it too.
+	f.expandHistoryFolds()
+	f.waitTree(5*time.Second, "the folded replies to render", func(s *treeSnapshot) bool {
+		return s.hasText("first reply") && s.hasText("second reply") && s.hasText("third reply")
+	})
+
+	// The server recorded the three assistant replies in FIFO order.
+	sids := f.sessionIDs()
+	var syncOut struct {
+		Messages []struct {
+			Role string `json:"role"`
+			Text string `json:"text"`
+		} `json:"messages"`
+	}
+	if err := f.api.do("GET", "/api/v1/sessions/"+sids[0]+"/sync", nil, &syncOut); err != nil {
+		t.Fatalf("sync session: %v", err)
+	}
+	var replies []string
+	for _, m := range syncOut.Messages {
+		if m.Role == "assistant" && m.Text != "" {
+			replies = append(replies, m.Text)
+		}
+	}
+	if strings.Join(replies, "|") != "first reply|second reply|third reply" {
+		t.Errorf("server assistant replies = %q, want first|second|third in FIFO order", replies)
+	}
+
+	// The last model request's message history carries the three prompts
+	// in alpha -> beta -> gamma order.
+	reqs := f.stub.recorded()
+	if len(reqs) == 0 {
+		t.Fatal("no model requests recorded")
+	}
+	last := reqs[len(reqs)-1]
+	wants := []string{"alpha prompt", "beta prompt", "gamma prompt"}
+	order := make([]int, len(wants))
+	for k, want := range wants {
+		order[k] = -1
+		for i, m := range last.Messages {
+			if m.Role == "user" && strings.Contains(string(m.Content), want) {
+				order[k] = i
+				break
+			}
+		}
+	}
+	if !(order[0] >= 0 && order[0] < order[1] && order[1] < order[2]) {
+		t.Errorf("model message prompt positions = %v, want alpha < beta < gamma", order)
 	}
 }
 
@@ -194,4 +276,17 @@ func (f *appFixture) waitComposer() {
 // LabelContains reports whether the label holds sub.
 func (n *treeNode) LabelContains(sub string) bool {
 	return strings.Contains(n.Label, sub)
+}
+
+// queueRowCount counts the top-level queue rows by their one Remove
+// button each (the row container itself emits no a11y node).
+func queueRowCount(s *treeSnapshot) int {
+	n := 0
+	for i := range s.Nodes {
+		k := s.Nodes[i].keyString
+		if s.Nodes[i].Role == "button" && strings.HasPrefix(k, "queue-row-") && strings.HasSuffix(k, "-remove") {
+			n++
+		}
+	}
+	return n
 }

@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -41,19 +42,10 @@ func (f *appFixture) typeRaw(text string) {
 	f.settle()
 }
 
-// pressKey sends one plain key event to the window.
-func (f *appFixture) pressKey(key string) {
-	f.t.Helper()
-	f.client.rawInput(f.winID, inputEvent{Type: "key", Key: key})
-	f.settle()
-}
-
-// TestComposerSlashAppliesByPointer protects the slash panel: a slash
-// opens the panel over the card, a filter narrows it, the row's click
-// applies its token into the draft, and a press outside closes the panel
-// while the command word stays. The synthetic key events do not reach the
-// app's content, so the panel's own Enter/Escape stay keyboard-only; the
-// pointer drives the same code paths the keys do.
+// TestComposerSlashAppliesByPointer protects the slash panel's pointer
+// flow: a slash opens the panel over the card, a filter narrows it, the
+// row's click applies its token into the draft, and a press outside
+// closes the panel while the command word stays.
 func TestComposerSlashAppliesByPointer(t *testing.T) {
 	t.Parallel()
 
@@ -158,12 +150,6 @@ func TestComposerSlashListsWorkspaceCommands(t *testing.T) {
 	})
 }
 
-// The prompt history's recall is keyboard-only (Up/Down in an empty
-// draft), and the automation's synthetic key events do not reach the
-// app's content on macOS — probed and documented. The recall stays
-// covered by internal/ui's Tester tests; the pointer-drivable surface of
-// the composer is what this suite drives.
-
 // userTexts returns the user messages the stub saw, decoded.
 func (s *stubServer) userTexts() []string {
 	s.mu.Lock()
@@ -183,17 +169,17 @@ func (s *stubServer) userTexts() []string {
 	return out
 }
 
-// TestComposerSteerWhileRunning protects the steering: a queued item's
-// Steer pulls it into the running execution ahead of the queue — the same
-// steer delivery Cmd+Enter sends — and both texts reach the model.
-func TestComposerSteerWhileRunning(t *testing.T) {
+// TestQueueItemPromoteRunsNow protects the queue row's Steer action:
+// promoting a queued item interrupts the running execution as superseded
+// and runs the promoted item's prompt next (PromoteInboxItem).
+func TestQueueItemPromoteRunsNow(t *testing.T) {
 	t.Parallel()
 
+	gate := make(chan struct{})
 	f := startApp(t, startOptions{
 		stub: []stubTurn{
-			{Hold: 25 * time.Second},
-			{Text: []string{"first reply"}},
-			{Text: []string{"steered reply"}},
+			{Match: "hold this", Text: []string{"superseded reply"}, Gate: gate},
+			{Match: "promote me now", Text: []string{"promoted reply"}},
 		},
 		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
 		registerWorkspace: true,
@@ -202,43 +188,61 @@ func TestComposerSteerWhileRunning(t *testing.T) {
 	f.waitComposer()
 	f.typeComposer("hold this")
 	f.press("primary-send")
-
-	// While the run holds, a draft joins the queue; the queue row's Send
-	// now steers it into the run at once.
-	f.waitTree(15*time.Second, "the run to hold", func(s *treeSnapshot) bool {
-		return f.client.tree(f.winID).byKey("primary-stop") != nil
-	})
-	f.typeComposer("steer now")
-	f.press("primary-send")
-	steer := f.waitTree(10*time.Second, "the queued row's Steer", func(s *treeSnapshot) bool {
-		return s.byLabel("Steer") != nil
-	}).byLabel("Steer")
-	f.pressNode(steer)
-	f.waitTree(10*time.Second, "the queue to empty as the run admits the steer", func(s *treeSnapshot) bool {
-		return f.client.tree(f.winID).byLabel("Steer") == nil
-	})
-
-	// The run admits the steer and answers both.
-	f.waitTree(45*time.Second, "the run to finish with the steer", composerIdle)
-	if !f.client.tree(f.winID).hasText("steered reply") {
-		t.Error("the steer's reply never rendered")
+	if !f.stub.waitScriptTurn(0, 15*time.Second) {
+		t.Fatal("the held model request never reached the stub")
 	}
-	texts := f.stub.userTexts()
-	joined := strings.Join(texts, "\n")
-	if !strings.Contains(joined, "hold this") || !strings.Contains(joined, "steer now") {
-		t.Errorf("the model saw %q, want both the prompt and the steer", joined)
+	f.waitTree(10*time.Second, "the session view for the held run", func(s *treeSnapshot) bool {
+		return s.byKey("transcript-list") != nil
+	})
+
+	// Queue the item on the server so this promote-button case does not
+	// depend on the composer's busy-label timing, then click the row's own
+	// Steer/promote control in the window.
+	sids := f.sessionIDs()
+	if len(sids) != 1 {
+		t.Fatalf("session IDs = %v, want one session", sids)
+	}
+	if err := f.api.do("POST", "/api/v1/sessions/"+sids[0]+"/prompt",
+		map[string]any{"text": "promote me now", "delivery": "queue"}, nil); err != nil {
+		t.Fatalf("queue the item to promote: %v", err)
+	}
+	isPromoteButton := func(n *treeNode) bool {
+		return strings.HasPrefix(n.keyString, "queue-row-") && strings.HasSuffix(n.keyString, "-steer")
+	}
+	promoteBtn := f.waitTree(10*time.Second, "the queued row's promote button", func(s *treeSnapshot) bool {
+		return s.find(isPromoteButton) != nil
+	}).find(isPromoteButton)
+	f.pressNode(promoteBtn)
+	f.waitTree(10*time.Second, "the queue to empty as the item is promoted", func(s *treeSnapshot) bool {
+		return queueRowCount(s) == 0
+	})
+	f.waitTree(30*time.Second, "the promoted run to finish and the queue to drain", func(s *treeSnapshot) bool {
+		return composerIdle(s) && queueRowCount(s) == 0
+	})
+	f.expandHistoryFolds()
+	f.waitTree(5*time.Second, "the promoted reply to render in the transcript", func(s *treeSnapshot) bool {
+		return s.hasText("promoted reply")
+	})
+	joined := strings.Join(f.stub.userTexts(), "\n")
+	if !strings.Contains(joined, "hold this") || !strings.Contains(joined, "promote me now") {
+		t.Errorf("the model saw %q, want both the first and promoted prompts", joined)
 	}
 }
 
 // TestComposerPickersModelEffortAndContext protects the composer's
-// pickers: the agent picker applies a profile, the model picker lists the
-// configured model, Cmd+M opens it, Cmd+T cycles the effort level the chip
-// reads, and the context card shows the last turn's breakdown.
+// pickers and shortcuts: the context card shows and closes, the agent
+// picker applies a profile, Cmd+M opens the model popover, choosing m2
+// switches the chip, Cmd+T cycles the effort to Low, and a prompt sent
+// with plain Enter reaches the provider on model m2 with reasoning
+// effort low.
 func TestComposerPickersModelEffortAndContext(t *testing.T) {
-	t.Parallel()
+	// Not parallel: editor keys need this window to hold macOS focus.
 
 	f := startApp(t, startOptions{
-		stub:              []stubTurn{{Text: []string{"a reply"}}},
+		stub: []stubTurn{
+			{Text: []string{"a reply"}},
+			{Text: []string{"model switch reply"}},
+		},
 		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
 		registerWorkspace: true,
 		effortLevels:      true,
@@ -247,9 +251,6 @@ func TestComposerPickersModelEffortAndContext(t *testing.T) {
 	f.waitComposer()
 	runTurnWithTool(f, "read the readme", "a reply")
 
-	// The context card lives with the session's usage: the last turn's
-	// breakdown. The card's boxes carry no a11y role, so its presence is
-	// its texts; a press outside closes it.
 	f.press("context-ring")
 	f.waitTree(5*time.Second, "the context card", func(s *treeSnapshot) bool {
 		return s.hasText("last turn") && s.hasText("Input") && s.hasText("Output")
@@ -259,32 +260,221 @@ func TestComposerPickersModelEffortAndContext(t *testing.T) {
 		return !f.client.tree(f.winID).hasText("last turn")
 	})
 
-	// The agent picker applies a profile: the chip reads the choice.
-	agent := f.client.tree(f.winID).byKey("agent-picker")
-	if agent == nil {
-		t.Fatalf("no agent picker\n%s", f.client.tree(f.winID).summarize(80))
-	}
 	f.press("agent-picker")
+	agent := f.client.tree(f.winID).byKey("agent-picker")
 	f.chooseMenuNearAt(agent.Bounds.X+agent.Bounds.Width/2, agent.Bounds.Y, "Explore")
 	f.waitTree(5*time.Second, "the agent chip to carry the choice", func(s *treeSnapshot) bool {
 		return s.byLabel("Agent: Explore") != nil
 	})
 
-	// The model picker lists the configured model, and its effort slider
-	// carries the model's levels: a step on the slider applies the level
-	// and the chip reads it. A fresh press of the chip closes the panel.
-	before := f.client.tree(f.winID).byKey("model-picker").Label
-	f.press("model-picker")
-	slider := f.waitTree(5*time.Second, "the effort slider", func(s *treeSnapshot) bool {
+	// Cmd+M opens the model popover; m2 is chosen from its menu rows and
+	// the popover stays open until its chip toggles it closed.
+	f.pressKey("Cmd+M")
+	f.waitTree(5*time.Second, "Cmd+M to open the model popover", func(s *treeSnapshot) bool {
 		return s.byKey("model-effort-slider") != nil
-	}).byKey("model-effort-slider")
-	f.client.actID(f.winID, slider.ID, "increment")
-	f.waitTree(5*time.Second, "the effort to apply", func(s *treeSnapshot) bool {
-		after := f.client.tree(f.winID).byKey("model-picker")
-		return after != nil && after.Label != before
+	})
+	m2row := f.waitTree(5*time.Second, "the m2 model row", func(s *treeSnapshot) bool {
+		return s.find(func(n *treeNode) bool {
+			return strings.HasPrefix(n.Role, "menuItem") && n.Label == "Scripted model two"
+		}) != nil
+	}).find(func(n *treeNode) bool {
+		return strings.HasPrefix(n.Role, "menuItem") && n.Label == "Scripted model two"
+	})
+	f.pressNode(m2row)
+	f.waitTree(5*time.Second, "the model chip to carry m2", func(s *treeSnapshot) bool {
+		chip := s.byKey("model-picker")
+		return chip != nil && strings.Contains(chip.Label, "Scripted model two")
 	})
 	f.press("model-picker")
-	f.waitTree(5*time.Second, "the model menu to close", func(s *treeSnapshot) bool {
-		return f.client.tree(f.winID).byKey("model-effort-slider") == nil
+	f.waitTree(5*time.Second, "the model popover to close", func(s *treeSnapshot) bool {
+		return s.byKey("model-effort-slider") == nil
 	})
+
+	// Cmd+T cycles m2's effort from its default to Low; plain Enter sends.
+	f.focusComposer()
+	f.pressKey("Cmd+T")
+	f.waitTree(5*time.Second, "Cmd+T to cycle effort to Low", func(s *treeSnapshot) bool {
+		chip := s.byKey("model-picker")
+		return chip != nil && strings.Contains(chip.Label, "Scripted model two") && strings.Contains(chip.Label, "Low")
+	})
+	f.typeComposer("turn on model two")
+	f.pressKey("Enter")
+	f.waitTree(20*time.Second, "the m2 turn to complete", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("model switch reply")
+	})
+
+	for _, req := range f.stub.recorded() {
+		for _, u := range req.userTexts() {
+			if strings.Contains(u, "turn on model two") {
+				if req.Model != "m2" || req.ReasoningEffort != "low" {
+					t.Fatalf("model request = model %q effort %q, want m2/low", req.Model, req.ReasoningEffort)
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("no recorded model request carried the m2 prompt")
+}
+
+// TestComposerCmdEnterSteersRunningTurn protects direct steering: while a
+// model response is held open, Cmd+Enter sends the draft with steer
+// delivery, the steer's text shows in the transcript immediately and the
+// composer clears, and once the current step finishes the running
+// execution picks up the steer and answers it on the next model call.
+func TestComposerCmdEnterSteersRunningTurn(t *testing.T) {
+	// Not parallel: editor keys need this window to hold macOS focus.
+
+	gate := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(gate) }) }
+	defer release()
+
+	f := startApp(t, startOptions{
+		stub: []stubTurn{
+			{Text: []string{"first step reply"}, Gate: gate},
+			{Text: []string{"steered reply"}},
+		},
+		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
+		registerWorkspace: true,
+	})
+	f.pressNode(f.waitProjectRow("workspace", 10*time.Second))
+	f.waitComposer()
+	f.typeComposer("hold this")
+	f.press("primary-send")
+	// The held model request reaching the stub is the ground-truth signal
+	// that the turn is running (independent of a single button frame).
+	if !f.stub.waitScriptTurn(0, 15*time.Second) {
+		t.Fatal("the held model request never reached the stub")
+	}
+	f.waitTree(15*time.Second, "the running session view with its prompt", func(s *treeSnapshot) bool {
+		return s.byKey("transcript-list") != nil && s.subtreeHasText("transcript-list", "hold this")
+	})
+
+	f.typeComposer("steer now")
+	f.focusComposer()
+	f.pressKey("Cmd+Enter")
+	f.waitTree(10*time.Second, "the steer to echo and the composer to clear before release", func(s *treeSnapshot) bool {
+		ed := s.byRolePrefix("textField", composerInputPrefix)
+		return ed != nil && ed.Value == "" && s.subtreeHasText("transcript-list", "steer now")
+	})
+
+	release()
+	f.waitTree(30*time.Second, "the steered follow-up reply to finish the turn", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("steered reply")
+	})
+	joined := strings.Join(f.stub.userTexts(), "\n")
+	if !strings.Contains(joined, "hold this") || !strings.Contains(joined, "steer now") {
+		t.Errorf("the model saw %q, want both the initial prompt and the steer", joined)
+	}
+	if got := f.stub.completions(); got != 2 {
+		t.Errorf("stub non-title completions = %d, want 2 (initial step plus steer step)", got)
+	}
+}
+
+// TestComposerSlashKeyboardHistoryAndNewline protects the keyboard-only
+// paths the real-window suite used to skip: Esc dismisses the slash panel
+// keeping the word, Enter chooses the filtered candidate without sending,
+// Shift+Enter inserts a newline instead of sending, plain Enter sends, and
+// Up/Down in an empty draft walk the prompt history.
+func TestComposerSlashKeyboardHistoryAndNewline(t *testing.T) {
+	// Not parallel: editor keys need this window to hold macOS focus.
+
+	f := startApp(t, startOptions{
+		stub:              []stubTurn{{Text: []string{"history reply"}}},
+		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
+		registerWorkspace: true,
+	})
+	f.pressNode(f.waitProjectRow("workspace", 10*time.Second))
+	f.waitComposer()
+	f.focusComposer()
+
+	f.typeRaw("/")
+	f.waitTree(5*time.Second, "the slash panel", func(s *treeSnapshot) bool {
+		return s.byKey("slash-row-command-init") != nil
+	})
+	f.pressKey("Escape")
+	f.waitTree(5*time.Second, "Escape to close the panel and keep the word", func(s *treeSnapshot) bool {
+		return s.byKeyPrefix("slash-row-command-") == nil && f.composerEditor().Value == "/"
+	})
+
+	f.typeRaw("ini")
+	f.waitTree(5*time.Second, "the filtered init row after reopening", func(s *treeSnapshot) bool {
+		return s.byKey("slash-row-command-init") != nil && s.byKey("slash-row-command-reload") == nil
+	})
+	f.pressKey("Enter")
+	f.waitTree(5*time.Second, "Enter to choose the candidate without sending", func(s *treeSnapshot) bool {
+		return s.byKeyPrefix("slash-row-command-") == nil &&
+			!strings.HasPrefix(f.composerEditor().Value, "/ini")
+	})
+	if len(f.sessionIDs()) != 0 {
+		t.Fatal("choosing a slash candidate with Enter created a session")
+	}
+
+	// Shift+Enter inserts a newline; plain Enter sends the text.
+	f.typeComposer("")
+	f.focusComposer()
+	f.typeRaw("first line")
+	f.pressKey("Shift+Enter")
+	f.typeRaw("second line")
+	if got := f.composerEditor().Value; got != "first line\nsecond line" {
+		t.Fatalf("Shift+Enter draft = %q, want a newline", got)
+	}
+	f.typeComposer("first history prompt")
+	f.pressKey("Enter")
+	f.waitTree(20*time.Second, "the prompt sent by Enter to complete", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("history reply")
+	})
+
+	f.focusComposer()
+	f.pressKey("Up")
+	if got := f.composerEditor().Value; got != "first history prompt" {
+		t.Fatalf("Up recall = %q, want the sent prompt", got)
+	}
+	f.pressKey("Down")
+	if got := f.composerEditor().Value; got != "" {
+		t.Fatalf("Down past newest = %q, want an empty draft", got)
+	}
+}
+
+// TestComposerSlashReopensAfterOutsideDismiss protects slash reopening in
+// a real window: clicking outside closes the panel, clearing the draft to
+// non-slash and clicking back into the editor, then typing "/" opens it
+// again and keeps it open across frames (parallel-safe: text events only).
+func TestComposerSlashReopensAfterOutsideDismiss(t *testing.T) {
+	t.Parallel()
+
+	f := startApp(t, startOptions{
+		stub:              []stubTurn{{Text: []string{"a reply"}}},
+		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
+		registerWorkspace: true,
+	})
+	f.pressNode(f.waitProjectRow("workspace", 10*time.Second))
+	f.waitComposer()
+	f.focusComposer()
+	f.typeRaw("/")
+	f.waitTree(5*time.Second, "the initial slash panel", func(s *treeSnapshot) bool {
+		return s.byKey("slash-row-command-init") != nil
+	})
+
+	f.clickNode(f.client.tree(f.winID).byKey("session-list"))
+	f.waitTree(5*time.Second, "the outside click to close the panel", func(s *treeSnapshot) bool {
+		return s.byKeyPrefix("slash-row-command-") == nil
+	})
+	f.typeComposer("")
+	f.waitTree(5*time.Second, "the empty draft frame", func(s *treeSnapshot) bool {
+		ed := s.byRolePrefix("textField", composerInputPrefix)
+		return ed != nil && ed.Value == ""
+	})
+
+	f.focusComposer()
+	f.typeRaw("/")
+	f.waitTree(5*time.Second, "the slash panel to reopen", func(s *treeSnapshot) bool {
+		return s.byKey("slash-row-command-init") != nil && s.byKey("slash-row-command-reload") != nil
+	})
+	for range 3 {
+		f.settle()
+		if f.client.tree(f.winID).byKey("slash-row-command-init") == nil {
+			t.Fatal("the reopened slash panel closed again on a later frame")
+		}
+	}
 }

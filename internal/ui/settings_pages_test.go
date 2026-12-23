@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientkit"
 )
 
 // The Settings window's pages: all twelve categories render, and the
@@ -735,5 +737,205 @@ func TestWorkspacesSettingsImportsASessionArchive(t *testing.T) {
 	}
 	if !strings.Contains(body, "PK\x03\x04 fixture archive") {
 		t.Errorf("the upload lost the archive bytes: %.200s", body)
+	}
+}
+
+func TestShellSettingsConfigAppliesTheAllowlist(t *testing.T) {
+	h := newDesktopHarness(t)
+	fake := h.fake
+	fake.setRoute("GET", "/api/v1/config", 200, `{"revision":"cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"scope":"global","sources":[{"path":"/repo/artemis.json","scope":"project","kind":"config"}],
+		"diagnostics":[{"severity":"warning","code":"config_unknown_key","message":"dropped"}],
+		"values":{"model":"openai/gpt-5","defaultAgent":"build","updateChannel":"stable",
+		"shell":{"defaultTimeoutMs":120000,"maxTimeoutMs":600000},
+		"agents":{"build":{"model":"openai/gpt-5"}},"skills":["review"]},
+		"updated":5}`)
+	fake.setRoute("PATCH", "/api/v1/config", 200, `{"revision":"cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"scope":"global","sources":[],"diagnostics":[],"values":{},"updated":9}`)
+	tt := settingsTester(t, h)
+	tt.Frame()
+
+	if err := tt.Click("Config"); err != nil {
+		t.Fatalf("the Config category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	}, "the config revision")
+	if !textsContain(tt.Texts(), "config_unknown_key") {
+		t.Errorf("the diagnostics are missing: %q", tt.Texts())
+	}
+
+	// The Agents page reads its own resolved listing, not the config values.
+	fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/agents", 200,
+		`{"items":[{"id":"build","name":"Build","description":"The default coding agent with every tool.","prompt":"You are Artemis.","builtin":true,"scope":"global","source":"builtin","enabled":true}]}`)
+	if err := tt.Click("Agents"); err != nil {
+		t.Fatalf("the Agents category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "The default coding agent with every tool.")
+	}, "the agents page")
+	// The Skills page reads its own listing, not the config values.
+	fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/skill-definitions", 200,
+		`{"items":[{"id":"review","name":"review","description":"Review the tree",
+		 "scope":"global","source":"file","path":"/skills/review/SKILL.md","enabled":true}]}`)
+	if err := tt.Click("Skills"); err != nil {
+		t.Fatalf("the Skills category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Review the tree")
+	}, "the skills page")
+
+	// The allowlist applies: leaving the model field writes the PATCH, the
+	// commit gesture the reference gives its draft rows — no Apply button
+	// stands between.
+	if err := tt.Click("Config"); err != nil {
+		t.Fatalf("the Config category is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		return textsContain(tt.Texts(), "Default model")
+	}, "the config form")
+	clickField(t, tt, "Default model")
+	// The field carries the current model: clear it, then type the new one.
+	// The click leaves the caret wherever the pointer hit the value, and that
+	// spot moves with the platform's font metrics; End pins it to the tail so
+	// the backspaces below always take the whole field.
+	tt.Key(0, ui.KeyEnd)
+	for i := 0; i < len("openai/gpt-5"); i++ {
+		tt.Key(0, ui.KeyBackspace)
+	}
+	tt.Type("openai/gpt-6")
+	clickField(t, tt, "Default agent")
+	awaitSettings(t, tt, func() bool {
+		return strings.Contains(fake.lastPost("/config"), `"model":"openai/gpt-6"`)
+	}, "the config patch")
+}
+
+// Committing the model field with Enter and then opening the channel menu
+// must issue only the model's one PATCH and leave the channel menu open
+// through subsequent frames.
+func TestConfigModelEnterThenChannelMenuOpensWithoutDuplicatePatch(t *testing.T) {
+	h := newDesktopHarness(t)
+	fake := h.fake
+	fake.setRoute("GET", "/api/v1/config", 200, `{"revision":"cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"scope":"global","sources":[],"diagnostics":[],"values":{"model":"openai/gpt-5","defaultAgent":"build","updateChannel":"stable",
+		"shell":{"defaultTimeoutMs":120000,"maxTimeoutMs":600000}},"updated":5}`)
+	fake.setRoute("PATCH", "/api/v1/config", 200, `{"revision":"cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"scope":"global","sources":[],"diagnostics":[],"values":{},"updated":6}`)
+	tt := settingsTester(t, h)
+	tt.Frame()
+	if err := tt.Click("Config"); err != nil {
+		t.Fatalf("open Config: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		_, ok := tt.AccessByRole(ui.RoleTextField, "Default model")
+		return ok && h.d.configDoc != nil
+	}, "the Default model field on the Config page")
+
+	clickField(t, tt, "Default model")
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(0, ui.KeyBackspace)
+	tt.Type("openai/gpt-6")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	awaitSettings(t, tt, func() bool { return fake.postHits("/config") >= 1 }, "the first model PATCH")
+	for i := 0; i < 5; i++ {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	hitsAfterEnter := fake.postHits("/config")
+	// The server has the new model now, but the client page's doc is still
+	// the pre-patch fetch until its refetch lands.
+	fake.setRoute("GET", "/api/v1/config", 200, `{"revision":"cfg_cccccccccccccccccccccccccccc",
+		"scope":"global","sources":[],"diagnostics":[],"values":{"model":"openai/gpt-6","defaultAgent":"build","updateChannel":"stable",
+		"shell":{"defaultTimeoutMs":120000,"maxTimeoutMs":600000}},"updated":7}`)
+
+	ch, ok := tt.AccessByRole(ui.RoleMenuButton, "stable")
+	if !ok {
+		t.Fatalf("no channel trigger: %q", tt.Texts())
+	}
+	tt.ClickAt(ch.Bounds.X+ch.Bounds.W/2, ch.Bounds.Y+ch.Bounds.H/2)
+	for i := 0; i < 20; i++ {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	gotHits := fake.postHits("/config")
+	t.Logf("PATCH hits after Enter=%d, after opening channel menu=%d, menuOpen=%v; bodies=%q", hitsAfterEnter, gotHits, h.d.settingsChannelSelectOpen, fake.postBodies("/config"))
+	if hitsAfterEnter != 1 || gotHits != hitsAfterEnter {
+		t.Errorf("model commit must issue exactly one PATCH, including after opening the channel menu: after Enter=%d, after menu=%d (bodies %q)", hitsAfterEnter, gotHits, fake.postBodies("/config"))
+	}
+	if !h.d.settingsChannelSelectOpen || !tt.HasText("beta") {
+		t.Errorf("channel menu is not open after click (open=%v, texts=%v)", h.d.settingsChannelSelectOpen, tt.Texts())
+	}
+}
+
+// Async status feedback appearing or clearing must not move any editable
+// field on the Config page (layout shift makes the next click miss).
+func TestConfigStatusFeedbackDoesNotShiftFields(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setRoute("GET", "/api/v1/config", 200, `{"revision":"cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"scope":"global","sources":[],"diagnostics":[],"values":{"model":"openai/gpt-5","defaultAgent":"build","updateChannel":"stable"},"updated":5}`)
+	tt := settingsTester(t, h)
+	tt.Frame()
+	if err := tt.Click("Config"); err != nil {
+		t.Fatalf("open Config: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		_, ok := tt.AccessByRole(ui.RoleMenuButton, "stable")
+		return ok
+	}, "channel trigger")
+
+	before, _ := tt.AccessByRole(ui.RoleMenuButton, "stable")
+	h.d.configNote = "Configuration applied"
+	tt.Frame()
+	withNote, _ := tt.AccessByRole(ui.RoleMenuButton, "stable")
+	h.d.configNote = ""
+	h.d.configErr = "model is invalid"
+	tt.Frame()
+	withErr, _ := tt.AccessByRole(ui.RoleMenuButton, "stable")
+	h.d.configErr = ""
+	tt.Frame()
+	after, _ := tt.AccessByRole(ui.RoleMenuButton, "stable")
+
+	if withNote.Bounds.Y != before.Bounds.Y || withErr.Bounds.Y != before.Bounds.Y || after.Bounds.Y != before.Bounds.Y {
+		t.Errorf("status feedback shifted fields: before=%.1f note=%.1f err=%.1f after=%.1f",
+			before.Bounds.Y, withNote.Bounds.Y, withErr.Bounds.Y, after.Bounds.Y)
+	}
+}
+
+// TestConfigPatchRefreshesComposerDefaultModel protects the bridge from a
+// committed Settings default model to the model the composer's draft resolves.
+func TestConfigPatchRefreshesComposerDefaultModel(t *testing.T) {
+	h := newDesktopHarness(t)
+	fake := h.fake
+	fake.setRoute("GET", "/api/v1/config", 200, `{"revision":"cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"scope":"global","sources":[],"diagnostics":[],"values":{"model":"openai/gpt-5"},"updated":5}`)
+	fake.setRoute("PATCH", "/api/v1/config", 200, `{"revision":"cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"scope":"global","sources":[],"diagnostics":[],"values":{},"updated":6}`)
+
+	readDefault := func() (got string) {
+		h.d.onMain(func() { got = h.d.configDefaultModel })
+		return got
+	}
+	h.d.refreshConfigValues()
+	for i := 0; i < 100 && readDefault() != "openai/gpt-5"; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if before := readDefault(); before != "openai/gpt-5" {
+		t.Fatalf("initial default model = %q, want openai/gpt-5", before)
+	}
+
+	fake.setRoute("GET", "/api/v1/config", 200, `{"revision":"cfg_cccccccccccccccccccccccccccc",
+		"scope":"global","sources":[],"diagnostics":[],"values":{"model":"openai/gpt-6"},"updated":7}`)
+	server, _, ok := h.d.activeServer()
+	if !ok {
+		t.Fatal("no active server")
+	}
+	model := "openai/gpt-6"
+	h.d.patchConfigValuesKey(server, configKeyModel, clientkit.ConfigPatchValues{Model: &model})
+	for i := 0; i < 100 && readDefault() != "openai/gpt-6"; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := readDefault(); got != "openai/gpt-6" {
+		t.Fatalf("configDefaultModel after patch = %q, want openai/gpt-6", got)
 	}
 }

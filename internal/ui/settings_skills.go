@@ -774,6 +774,9 @@ func (d *Desktop) setSkillEnabled(workspace string, skill skillView, enabled boo
 			}
 			delete(d.skillTried, workspace)
 			d.mu.Unlock()
+			if err == nil {
+				d.invalidateSlashCatalog(workspace)
+			}
 		})
 	}()
 }
@@ -808,6 +811,9 @@ func (d *Desktop) submitSkillForm(server *clientcore.ServerCore, workspace strin
 			d.skillFormOpen = false
 			delete(d.skillTried, workspace)
 			d.mu.Unlock()
+			if err == nil {
+				d.invalidateSlashCatalog(workspace)
+			}
 		})
 	}()
 }
@@ -840,6 +846,9 @@ func (d *Desktop) submitSkillDelete(server *clientcore.ServerCore, workspace, id
 			d.skillDetailID = ""
 			delete(d.skillTried, workspace)
 			d.mu.Unlock()
+			if err == nil {
+				d.invalidateSlashCatalog(workspace)
+			}
 		})
 	}()
 }

@@ -250,12 +250,57 @@ func (d *Desktop) syncSessionView() {
 		return
 	}
 	fresh := sessionID != d.shownSession
-	_, proj, ok := d.activeSession()
+	server, proj, ok := d.activeSession()
 	if fresh {
 		// A session change carries nothing over — even before the new
 		// session's projection has synced.
 		d.transcript = newTranscript()
 		d.paging = transcriptPaging{}
+		d.shownWorkspace = ""
+		d.shownSummarySeen = false
+	}
+	summaryListed := false
+	if server != nil {
+		for _, summary := range server.Summaries() {
+			if string(summary.ID) == sessionID {
+				summaryListed = true
+				break
+			}
+		}
+	}
+	// Once this open session has appeared in the sidebar's summary list,
+	// its later removal is an external delete: open its workspace's draft
+	// rather than staying on a deleted session (whose projection a sync
+	// read can also briefly recreate empty).
+	if !fresh && d.shownSummarySeen && !summaryListed {
+		workspace := d.shownWorkspace
+		d.shownWorkspace = ""
+		d.shownSummarySeen = false
+		if server != nil {
+			workspaceAlive := false
+			for _, ws := range server.Workspaces() {
+				if string(ws.ID) == workspace {
+					workspaceAlive = true
+					break
+				}
+			}
+			if workspaceAlive {
+				d.startDraft(workspace)
+				return
+			}
+		}
+		// The workspace itself is gone too: persist the cleared session
+		// before any fallback draft lands, then open a live workspace's
+		// draft (or leave the empty draft state) as a local delete does.
+		d.mu.Lock()
+		d.activeSessionID = ""
+		if d.draftWorkspace == workspace {
+			d.draftWorkspace = ""
+		}
+		d.mu.Unlock()
+		d.saveNavigation()
+		d.ensureDraft()
+		return
 	}
 	if !ok {
 		// The projection has not synced yet: the empty state shows until
@@ -265,6 +310,10 @@ func (d *Desktop) syncSessionView() {
 		d.shownSession = sessionID
 		d.shownRevision = revision
 		return
+	}
+	d.shownWorkspace = string(proj.Session.WorkspaceID)
+	if summaryListed {
+		d.shownSummarySeen = true
 	}
 	live := d.rebuildTranscriptPaging(clientui.BuildTranscript(&proj), fresh)
 	d.transcript.earlier = d.loadEarlierPage

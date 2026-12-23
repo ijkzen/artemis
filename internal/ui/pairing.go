@@ -97,6 +97,18 @@ func (d *Desktop) dismissPair() {
 	}
 }
 
+// repaintPairConfirm repaints both the main window and the separate pair
+// confirmation window after an async probe or claim changes pairConfirm.
+func (d *Desktop) repaintPairConfirm() {
+	d.onMain(func() {})
+	d.mu.Lock()
+	pairWin := d.pairWin
+	d.mu.Unlock()
+	if pairWin != nil {
+		pairWin.Invalidate()
+	}
+}
+
 // probePair asks the payload's endpoint who it is, over TLS pinned to the
 // payload's fingerprint. It runs off the UI thread; the answer lands under
 // the shell's lock and the view repaints it.
@@ -111,7 +123,7 @@ func (d *Desktop) probePair() {
 	confirm.probed = probeProbing
 	confirm.probeErr = ""
 	d.mu.Unlock()
-	d.onMain(func() {})
+	d.repaintPairConfirm()
 
 	go func() {
 		probe, err := clientkit.ProbePairIdentity(payload)
@@ -134,7 +146,7 @@ func (d *Desktop) probePair() {
 			confirm.probeErr = err.Error()
 		}
 		d.mu.Unlock()
-		d.onMain(func() {})
+		d.repaintPairConfirm()
 	}()
 }
 
@@ -157,7 +169,7 @@ func (d *Desktop) confirmPair() {
 	payload := *confirm.payload
 	confirm.claiming = true
 	d.mu.Unlock()
-	d.onMain(func() {})
+	d.repaintPairConfirm()
 
 	go func() {
 		claim, err := clientkit.ClaimPair(payload, clientkit.LocalDeviceInfo(clientkit.KindDesktop))
@@ -168,7 +180,7 @@ func (d *Desktop) confirmPair() {
 				confirm.err = err.Error()
 			}
 			d.mu.Unlock()
-			d.onMain(func() {})
+			d.repaintPairConfirm()
 			return
 		}
 		// The pairing is real: store it. The pin is the payload's
@@ -189,7 +201,7 @@ func (d *Desktop) confirmPair() {
 			}
 		}
 		d.mu.Unlock()
-		d.onMain(func() {})
+		d.repaintPairConfirm()
 	}()
 }
 

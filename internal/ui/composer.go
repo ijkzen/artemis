@@ -238,15 +238,15 @@ type composer struct {
 	// draft changes: the dismissal sticks to the trigger word it was made
 	// against, as the reference does.
 	slashDismissed bool
-	// slashSeen is the draft the dismissal was recorded against, and
-	// slashIndex the panel row the keys highlight. slashReset marks a draft
-	// change: the highlight goes back to the best match until an arrow
-	// moves it, as the reference's selection does. slashReveal scrolls the
-	// highlight into view once, on the change that moved it.
-	slashSeen   string
-	slashIndex  int
-	slashReset  bool
-	slashReveal bool
+	// slashDoc and slashVersion are the document and text version the
+	// panel's state was last synced against, and slashIndex the panel row
+	// the keys highlight. slashReset marks a draft change. slashReveal
+	// scrolls the highlight into view once, on the change that moved it.
+	slashDoc     *richtext.Document
+	slashVersion uint64
+	slashIndex   int
+	slashReset   bool
+	slashReveal  bool
 	// slashWidth is the composer card's laid-out width, which the floating
 	// panel spans.
 	slashWidth float32
@@ -322,7 +322,8 @@ func (co *composer) Reset() {
 	co.focusPending = false
 	co.history = false
 	co.slashDismissed = false
-	co.slashSeen = ""
+	co.slashDoc = nil
+	co.slashVersion = 0
 	co.histIndex = -1
 	co.histSeen = ""
 	co.commaSeen = ""
@@ -469,15 +470,19 @@ func (co *composer) send(delivery clientcore.InboxDelivery) bool {
 // reopens a panel Esc closed and puts the highlight back on the best match.
 func (co *composer) slashActive() bool {
 	prompt := co.prompt()
-	if !strings.HasPrefix(prompt, "/") {
-		return false
-	}
-	if prompt != co.slashSeen {
-		co.slashSeen = prompt
+	// Key the dismissal off the document and its edit version rather than
+	// comparing prompt strings: an edit that clears and retypes "/" before
+	// the next frame still counts as a new trigger word.
+	if co.slashDoc != co.doc || co.slashVersion != co.doc.Version() {
+		co.slashDoc = co.doc
+		co.slashVersion = co.doc.Version()
 		co.slashDismissed = false
 		co.slashIndex = 0
 		co.slashReset = true
 		co.slashReveal = true
+	}
+	if !strings.HasPrefix(prompt, "/") {
+		return false
 	}
 	return !co.slashDismissed && !strings.ContainsAny(strings.TrimPrefix(prompt, "/"), " \n")
 }
