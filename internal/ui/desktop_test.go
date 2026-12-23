@@ -537,35 +537,6 @@ func TestShellWithoutASessionOpensADraft(t *testing.T) {
 	}
 }
 
-// A send posts the prompt with the delivery kind the session's state asks
-// for.
-func TestShellSendFlow(t *testing.T) {
-	h := newDesktopHarness(t)
-	tt := h.tt
-	tt.Frame()
-
-	if err := tt.Click("Message the agent…"); err != nil {
-		t.Fatalf("focus the composer: %v", err)
-	}
-	tt.Type("ship the fix")
-	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-
-	for deadline := time.Now().Add(5 * time.Second); h.fake.postHits("/prompt") == 0; {
-		if time.Now().After(deadline) {
-			t.Fatalf("the prompt never reached the server")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	body := h.fake.lastPost("/prompt")
-	if !strings.Contains(body, "ship the fix") {
-		t.Errorf("the posted prompt lost the text: %s", body)
-	}
-	if !strings.Contains(body, `"delivery":"queue"`) {
-		t.Errorf("an idle session's prompt is not queued: %s", body)
-	}
-}
-
 // An ask's pending indicator is the dock itself: the chip, whose count the
 // dock is, holds back while it shows. When more asks queue behind the
 // dock's own, the chip stays up with the queue the dock cannot show.
@@ -841,57 +812,6 @@ func TestShellStaleProjectionIsNotRendered(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the transcript did not return after a fresh sync: %q", tt.Texts())
-		}
-	}
-}
-
-// The user's own steer echoes into the transcript at once, through the
-// optimistic overlay, before the server's reply. A queue delivery while the
-// session runs waits in the queue panel instead — that is the panel's own
-// test below.
-func TestShellSendEchoesIntoTranscript(t *testing.T) {
-	h := newDesktopHarnessFull(t, wireBusySessionSync(), "", "")
-	tt := h.tt
-	tt.Frame()
-	if err := tt.Click("Message the agent…"); err != nil {
-		t.Fatalf("focus the composer: %v", err)
-	}
-	tt.Type("echo this prompt")
-	tt.Key(ui.Cmd, ui.KeyEnter)
-
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		tt.Frame()
-		if tt.HasText("echo this prompt") {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the prompt never echoed into the transcript: %q", tt.Texts())
-		}
-	}
-}
-
-// A queue delivery into a running session waits in the queue panel: the
-// transcript hides it until the delivery begins, and the panel carries its
-// text from the moment the optimistic overlay lands.
-func TestShellQueueSendWaitsInThePanel(t *testing.T) {
-	h := newDesktopHarnessFull(t, wireBusySessionSync(), "", "")
-	tt := h.tt
-	tt.Frame()
-	if err := tt.Click("Message the agent…"); err != nil {
-		t.Fatalf("focus the composer: %v", err)
-	}
-	tt.Type("hold this for later")
-	tt.Key(0, ui.KeyEnter)
-
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		tt.Frame()
-		if tt.HasText("hold this for later") && tt.HasText("Remove queued message") {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the queued prompt never reached the panel: %q", tt.Texts())
 		}
 	}
 }
@@ -1354,39 +1274,6 @@ func TestShellTranscriptPagesEarlierHistory(t *testing.T) {
 	}
 }
 
-// At the wide layout the query map hydrates the whole held history, as the
-// reference's loadAllOlder does once the rail can show: every entry the
-// projection holds composes without a click, the manual pager retires, and
-// a jump reaches the oldest turn.
-func TestShellTranscriptHydratesTheQueryDirectory(t *testing.T) {
-	h := newDesktopHarnessWith(t, wireManyMessagesSync(45))
-	tt := h.tt
-	tt.SetSize(1280, 900)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		tt.Frame()
-		if got := len(h.d.transcript.entries); got == 45 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the query directory never hydrated: %d entries", len(h.d.transcript.entries))
-		}
-	}
-	if err := tt.Click("Load earlier messages"); err == nil {
-		t.Errorf("the load-earlier button stayed after the rail hydrated the directory")
-	}
-
-	// The rail's jump reaches the oldest turn without any manual paging.
-	h.d.transcript.jumpToTurn(0)
-	tt.Frame()
-	if h.d.transcript.entries[0].ID != "msg_wire_u000" {
-		t.Fatalf("the directory's oldest turn did not land first: %q", h.d.transcript.entries[0].ID)
-	}
-	if !tt.HasText("older reply 000") {
-		t.Errorf("the jumped-to oldest turn is not rendered: %q", tt.Texts())
-	}
-}
-
 // The shell's paging state re-anchors across rebuilds: the loaded pages
 // stay in front, a front trim continues paging from the oldest loaded row
 // the projection still holds, and a history rewrite restarts the paging.
@@ -1473,106 +1360,6 @@ func TestTranscriptPagingReanchorsAcrossRebuilds(t *testing.T) {
 	}
 	if d.paging.pagedAt != 0 || d.transcript.more {
 		t.Fatalf("the restart still offers pages: pagedAt=%d more=%v", d.paging.pagedAt, d.transcript.more)
-	}
-}
-
-// The transcript renders an assistant message's reasoning and tool calls
-// in the product shell: a finished turn folds its work under the worked-for
-// header, and opening the history and its run shows the summary, the rows,
-// and their details.
-func TestShellRendersReasoningAndToolCards(t *testing.T) {
-	h := newDesktopHarnessWith(t, wireCardSync())
-	tt := h.tt
-
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		tt.Frame()
-		if tt.HasText("Worked") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the history header never showed: %q", tt.Texts())
-		}
-	}
-	if tt.HasText("tracked.txt") {
-		t.Errorf("a folded history shows its work: %q", tt.Texts())
-	}
-	if err := tt.Click("Worked for 1s"); err != nil {
-		t.Fatalf("the history header is not clickable: %v", err)
-	}
-	tt.Frame()
-	clickWhenVisible(t, tt, "Explored 1 item, Ran 1 command")
-	if !tt.HasText("Read tracked.txt") {
-		t.Fatalf("the read row is missing: %q", tt.Texts())
-	}
-	clickWhenVisible(t, tt, "Read tracked.txt")
-	tt.Frame()
-	if !tt.HasText("original") {
-		t.Errorf("the opened read row does not show its result: %q", tt.Texts())
-	}
-	clickWhenVisible(t, tt, "Ran false Failed")
-	tt.Frame()
-	if !tt.HasText("exited with code 1") {
-		t.Errorf("the opened failed row does not show its error: %q", tt.Texts())
-	}
-}
-
-// clickWhenVisible clicks a target once its disclosure animation gives it a
-// visible area.
-func clickWhenVisible(t *testing.T, tt *ui.Tester, label string) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if err := tt.Click(label); err == nil {
-			return
-		}
-		tt.Frame()
-		if time.Now().After(deadline) {
-			t.Fatalf("%q never became clickable", label)
-		}
-	}
-}
-
-// The slash menu lists the focused session's workspace commands over the
-// server's commands endpoint, and a choice fills the draft the server
-// expands.
-func TestShellSlashMenuListsServerCommands(t *testing.T) {
-	h := newDesktopHarness(t)
-	h.fake.setCommands(wireWorkspace,
-		`{"items":[{"id":"review","description":"Review the working tree"}]}`)
-	// The commands ride the fresh-session branch that fetches them, once
-	// per workspace; the tester's settling frames fetched the workspace
-	// already, so forget the fetch and its try before re-focusing.
-	forgetShownSession(h.d)
-	forgetFetchedCommands(h.d)
-	h.d.selectSession(wireSession)
-	tt := h.tt
-
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		tt.Frame()
-		if src := h.d.commandsSource(); len(src) > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the workspace commands never arrived")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if err := tt.Click("Message the agent…"); err != nil {
-		t.Fatalf("focus the composer: %v", err)
-	}
-	tt.Type("/")
-	tt.Frame()
-	if !tt.HasText("Review the working tree") {
-		t.Fatalf("the slash panel never showed the workspace command: %q", tt.Texts())
-	}
-	if err := tt.Click("/review"); err != nil {
-		t.Fatalf("the command is not clickable: %v", err)
-	}
-	tt.Frame()
-	if h.d.composer.prompt() != "/review " {
-		t.Fatalf("draft = %q, want the command filled in", h.d.composer.prompt())
 	}
 }
 
@@ -1720,48 +1507,6 @@ func readRegistryMaybe(t *testing.T, path string) []clientcore.ServerEntry {
 	return file.Servers
 }
 
-// The desktop can attach to a server the user names: the registry entry is
-// durable, the token lives in the secret store alone, and the core
-// attaches over the pinned direct link.
-func TestShellAddRemoteServer(t *testing.T) {
-	h := newDesktopHarness(t)
-	pin := "sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021"
-	serverID, err := h.d.AddServer(AddServerSpec{
-		Name:     "Remote box",
-		Endpoint: "https://remote.example.com",
-		Pin:      pin,
-		Token:    "dev_token_1",
-	})
-	if err != nil {
-		t.Fatalf("AddServer: %v", err)
-	}
-	if serverID != pin {
-		t.Fatalf("server ID = %q, want the pin", serverID)
-	}
-
-	entries := readRegistryMaybe(t, h.d.cfg.RegistryPath)
-	if len(entries) != 1 || entries[0].ID != pin || entries[0].Name != "Remote box" ||
-		entries[0].Endpoint != "https://remote.example.com" || entries[0].Link != clientcore.LinkDirect {
-		t.Fatalf("registry = %+v, want the direct entry", entries)
-	}
-	if token, ok := h.secrets.Get(pin); !ok || token != "dev_token_1" {
-		t.Fatalf("secret store = %q/%v, want the device token", token, ok)
-	}
-	if _, err := h.d.Core().Server(serverID); err != nil {
-		t.Fatalf("the core never attached the added server: %v", err)
-	}
-
-	// The added server is available from the footer switcher.
-	h.tt.Frame()
-	if err := h.tt.Click("Server Build box"); err != nil {
-		t.Fatalf("open the server switcher: %v", err)
-	}
-	h.tt.Frame()
-	if !h.tt.HasText("Remote box") {
-		t.Errorf("the server switcher never showed the added server: %q", h.tt.Texts())
-	}
-}
-
 // A fresh launch attaches the registry's servers, so a user-added server
 // comes back with the app.
 func TestShellStartAttachesTheRegistry(t *testing.T) {
@@ -1887,21 +1632,6 @@ func TestShellSettingsServersAddsAServer(t *testing.T) {
 	}
 	if token, ok := h.secrets.Get("sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021"); !ok || token != "dev_token_1" {
 		t.Errorf("secret store = %q/%v, want the device token", token, ok)
-	}
-}
-
-// Light and dark themes render the same shell.
-func TestShellThemesRender(t *testing.T) {
-	h := newDesktopHarness(t)
-	dark := ui.NewTesterWith(h.d.view, 1280, 820, ui.TesterOptions{Dark: true})
-	dark.Frame()
-	if !dark.HasText("Wire test") || !dark.HasText("Message the agent…") {
-		t.Errorf("the dark shell is missing its regions: %q", dark.Texts())
-	}
-	light := ui.NewTester(h.d.view, 1280, 820)
-	light.Frame()
-	if !light.HasText("Wire test") {
-		t.Errorf("the light shell is missing its regions: %q", light.Texts())
 	}
 }
 

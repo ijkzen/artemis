@@ -185,6 +185,14 @@ func TestShellSettingsServersRenamesAndRemoves(t *testing.T) {
 		return textsContain(tt.Texts(), "Phone")
 	}, "the device tile on the renamed server")
 
+	// The device tile carries the facts it reported, element by element.
+	if !textsContain(tt.Texts(), "macOS 15.2 · phone.local") {
+		t.Errorf("the device tile lost the reported platform: %q", tt.Texts())
+	}
+	if !textsContain(tt.Texts(), "Desktop · artemis 1.0") {
+		t.Errorf("the device tile lost the reported client: %q", tt.Texts())
+	}
+
 	// The server tile's menu renames the entry.
 	if err := tt.Click("Manage Build box"); err != nil {
 		t.Fatalf("the server tile's menu is not clickable: %v", err)

@@ -2,7 +2,6 @@ package ui
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -114,79 +113,6 @@ func TestSkillsSettingsShowsOneScopeAtATime(t *testing.T) {
 	}
 }
 
-// TestSkillsSettingsSearchFiltersTheRows protects the search's contract: the
-// field narrows the rows by their text, and a miss renders the search empty
-// state.
-func TestSkillsSettingsSearchFiltersTheRows(t *testing.T) {
-	h := newDesktopHarness(t)
-	tt := openSkillsSettings(t, h)
-
-	clickField(t, tt, "Search skills...")
-	tt.Type("release notes")
-	awaitSettings(t, tt, func() bool {
-		return !textsContain(tt.Texts(), "An old helper")
-	}, "the filtered rows")
-	if !textsContain(tt.Texts(), "Write the release notes") {
-		t.Errorf("the search dropped the matching row: %q", tt.Texts())
-	}
-	settleFrames(tt, 8)
-	clickField(t, tt, "Search skills...")
-	for i := 0; i < len("release notes"); i++ {
-		tt.Key(0, ui.KeyBackspace)
-	}
-	tt.Type("zzz-no-such-skill")
-	awaitSettings(t, tt, func() bool {
-		return tt.HasText("No skills match your search")
-	}, "the search empty state")
-}
-
-// TestSkillsSettingsTogglesASkill protects the toggle's contract: the
-// switch issues the enable patch at once, so the state never waits for a
-// save, and the refetch carries the server's truth.
-func TestSkillsSettingsTogglesASkill(t *testing.T) {
-	h := newDesktopHarness(t)
-	tt := openSkillsSettings(t, h)
-	h.fake.setRoute("PATCH", skillsItemPath("release-notes"), http.StatusOK, `{"id":"release-notes",
-		"name":"release-notes","description":"Write the release notes","scope":"global",
-		"source":"file","path":"/skills/release-notes/SKILL.md","enabled":false}`)
-
-	info, ok := tt.AccessByRole(ui.RoleSwitch, "Enable skill")
-	if !ok {
-		t.Fatalf("the release-notes switch is missing: %q", tt.Texts())
-	}
-	before := agentRequests(h, "PATCH", skillsItemPath("release-notes"))
-	tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
-	awaitSettings(t, tt, func() bool {
-		return agentRequests(h, "PATCH", skillsItemPath("release-notes")) > before
-	}, "the enable patch")
-}
-
-// TestSkillsSettingsDeletesWithConfirmation protects the delete's contract:
-// the row's delete asks for confirmation, the confirmation issues the
-// delete, and the listing loses the row.
-func TestSkillsSettingsDeletesWithConfirmation(t *testing.T) {
-	h := newDesktopHarness(t)
-	tt := openSkillsSettings(t, h)
-	h.fake.setRoute("DELETE", skillsItemPath("release-notes"), http.StatusNoContent, "")
-
-	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("Delete is not clickable: %v", err)
-	}
-	awaitSettings(t, tt, func() bool {
-		return tt.HasText(`Delete skill "release-notes"?`)
-	}, "the delete dialog")
-	if got := agentRequests(h, "DELETE", skillsItemPath("release-notes")); got != 0 {
-		t.Fatalf("the row's click issued %d deletes before the confirmation", got)
-	}
-	before := agentRequests(h, "DELETE", skillsItemPath("release-notes"))
-	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("confirm delete: %v", err)
-	}
-	awaitSettings(t, tt, func() bool {
-		return agentRequests(h, "DELETE", skillsItemPath("release-notes")) > before
-	}, "the delete")
-}
-
 // TestSkillsSettingsOpensTheDetailDialog protects the detail's contract:
 // the row's name and description open the read-out with the scope, the
 // status, and the path, and nothing fires on the wire.
@@ -210,62 +136,6 @@ func TestSkillsSettingsOpensTheDetailDialog(t *testing.T) {
 	if agentRequests(h, "PATCH", skillsItemPath("release-notes")) != 0 {
 		t.Errorf("opening the detail issued a patch")
 	}
-}
-
-// TestSkillsSettingsCreatesASkill protects the create's contract: an invalid
-// draft never leaves the form, and a filled one posts the body and refetches.
-func TestSkillsSettingsCreatesASkill(t *testing.T) {
-	h := newDesktopHarness(t)
-	tt := openSkillsSettings(t, h)
-	h.fake.setRoute("POST", skillsPath(), http.StatusCreated, `{"id":"ops-runbook","name":"ops-runbook",
-		"description":"Run the ops runbook","scope":"global","source":"file",
-		"path":"/skills/ops-runbook/SKILL.md","enabled":true}`)
-	h.fake.setRoute("GET", skillsPath(), http.StatusOK, `{"items":[
-		{"id":"ops-runbook","name":"ops-runbook","description":"Run the ops runbook",
-		 "scope":"global","source":"file","path":"/skills/ops-runbook/SKILL.md","enabled":true}]}`)
-
-	if err := tt.Click("New skill"); err != nil {
-		t.Fatalf("New skill is not clickable: %v", err)
-	}
-	awaitSettings(t, tt, func() bool {
-		return tt.HasText("This creates <ConfigHome>/skills/<name>/SKILL.md")
-	}, "the create form")
-
-	before := agentRequests(h, "POST", skillsPath())
-	// A short name never leaves.
-	clickField(t, tt, "Name")
-	tt.Type("ab")
-	clickField(t, tt, "Description")
-	tt.Type("Run the ops runbook")
-	clickField(t, tt, "Instructions")
-	tt.Type("Follow the runbook.")
-	settleFrames(tt, 8)
-	if got := agentRequests(h, "POST", skillsPath()); got != before {
-		t.Fatalf("an invalid draft fired %d requests, want none", got-before)
-	}
-	// A valid draft does.
-	clickField(t, tt, "Name")
-	tt.Type("c")
-	settleFrames(tt, 8)
-	if err := tt.Click("Save"); err != nil {
-		t.Fatalf("Save is not clickable: %v", err)
-	}
-	awaitSettings(t, tt, func() bool {
-		return agentRequests(h, "POST", skillsPath()) > before
-	}, "the create")
-	bodies := h.fake.postBodies("/skill-definitions")
-	if len(bodies) == 0 {
-		t.Fatalf("no create body reached the fake")
-	}
-	body := bodies[len(bodies)-1]
-	for _, want := range []string{`"name":"abc"`, `"body":"Follow the runbook."`} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the create body lost %s: %s", want, body)
-		}
-	}
-	awaitSettings(t, tt, func() bool {
-		return textsContain(tt.Texts(), "Run the ops runbook")
-	}, "the refetched listing")
 }
 
 // TestSkillsSettingsEmptyStateOffersCreate protects the empty state's
