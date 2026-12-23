@@ -9,6 +9,13 @@ GOVULNCHECK_VERSION ?= v1.10.0
 # GOTOOLCHAIN=local, so make overrides it for every recipe.
 export GOTOOLCHAIN := auto
 
+# Go 1.26+ hashes main-module files through an on-disk module index, and on
+# go1.27.x that index intermittently serves stale file identities (an
+# mtime+size pair recorded before an edit), so `go test` can report a dirty
+# package as (cached). goindex=0 hashes file contents directly again; the
+# re-read cost is negligible for this tree. Upstream: golang/go#83477.
+export GODEBUG := goindex=0
+
 BINARIES := artemisd artemis artemis-relay
 PACKAGES := ./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...
 
@@ -110,7 +117,11 @@ test: test-i18n
 # processes and leaves the Go test cache on (no -count, no -shuffle), so an
 # unchanged package returns from the cache. It is the gate check uses; CI
 # and `make test` keep the fresh, shuffled, whole-suite command.
-TEST_SHARDED ?= ./internal/ui:10
+# TEST_SHARDED lists every suite whose isolated fresh run exceeds ~15s
+# (measured under -race), with a shard count that divides it to ~15s or
+# less; the remaining packages are small enough for one `go test` process,
+# whose -p runs them concurrently.
+TEST_SHARDED ?= ./internal/ui:8 ./internal/mobileui:6 ./internal/daemon:4 ./internal/state:3 ./sdk/server:2 ./internal/agent:2
 # TEST_TIMEOUT bounds one shard (or the rest run): a hung test fails there
 # with its goroutine dump instead of holding the gate for Go's 10-minute
 # default.

@@ -7,7 +7,8 @@ Server–Client 模式的代码 Agent：常驻 Server（agent-runtime、工作�
 - One Go module (Go 1.27.x, `GOTOOLCHAIN=auto`), built with `CGO_ENABLED=0` for macOS, Linux, and Windows.
 - Binaries: `cmd/artemisd` (server), `cmd/artemis` (desktop client), `cmd/artemis-relay` (relay).
 - The server exposes an HTTP/SSE API over a durable event log; both client shells sit on shared client state.
-- `make check` is the local gate: snapshot digest, generated-code drift, gofmt, lint, the copy/layout guards, build, and every test under `-race`. The test gate shards the wall-clock-bound shell suite and leaves the Go test cache on, so an unchanged package is skipped; `make test` (and CI) run the same tests fresh with `-shuffle=on -count=1`. CI additionally runs the license allowlist and vulnerability scan.
+- `make check` is the local gate: snapshot digest, generated-code drift, gofmt, lint, the copy/layout guards, build, and every test under `-race`. The test gate shards every suite whose fresh run exceeds ~15s (ui, mobileui, daemon, state, `sdk/server`, agent — counts in the Makefile's `TEST_SHARDED`) and leaves the Go test cache on, so an unchanged package is skipped; `make test` (and CI) run the same tests fresh with `-shuffle=on -count=1`. CI additionally runs the license allowlist and vulnerability scan.
+- The Makefile exports `GODEBUG=goindex=0`: on go1.27.x the module index intermittently serves stale file identities, so the test cache can report a dirty package as `(cached)` (upstream golang/go#83477). Bare `go test` outside make does not get this and can lie; if a green run looks too fast, suspect it or run `GODEBUG=goindex=0 go test -count=1 ./<pkg>`.
 
 ## Code map
 
