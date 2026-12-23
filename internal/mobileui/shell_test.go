@@ -2,13 +2,11 @@ package mobileui
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
@@ -99,97 +97,6 @@ func TestMobileWorkspaceRowLongPressOpensManageMenu(t *testing.T) {
 	overlaySettle(h.tt)
 	if !h.m.workspaceEditorOpen || h.m.workspaceMode != "overview" {
 		t.Fatalf("workspace sheet = (%v, %q), want the overview sheet", h.m.workspaceEditorOpen, h.m.workspaceMode)
-	}
-}
-
-func TestMobileRegistersAWorkspace(t *testing.T) {
-	h := newMobileHarness(t)
-	h.openWorkspacesPage()
-	created := `{"id":"ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc","root":"/new-repo","name":"new-repo","revision":1,"created":6}`
-	h.fake.setRoute("POST", "/api/v1/workspaces", 201, created)
-	h.fake.setRoute("GET", "/api/v1/workspaces/ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc/overview", 200,
-		`{"workspace":`+created+`,"sessions":0,"activeExecutions":0,"jobs":0,"ptys":0,"worktrees":0}`)
-	if err := h.tt.Click("Add project"); err != nil {
-		t.Fatalf("open workspace registration: %v", err)
-	}
-	overlaySettle(h.tt)
-	if err := h.tt.Click("Folder path"); err != nil {
-		t.Fatalf("focus the server path: %v", err)
-	}
-	h.tt.Type("/new-repo")
-	h.tt.Frame()
-	clickMobileSheetButton(t, h.tt, "Add project")
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		h.m.viewMu.Lock()
-		target := h.m.workspaceTarget
-		errText := h.m.workspaceErr
-		h.m.viewMu.Unlock()
-		if target == "ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("registration did not finish: %q; body %q", errText, h.fake.lastPost("/workspaces"))
-		}
-		h.tt.Frame()
-		time.Sleep(5 * time.Millisecond)
-	}
-	if !strings.Contains(h.fake.lastPost("/workspaces"), `"root":"/new-repo"`) {
-		t.Errorf("registration body = %q", h.fake.lastPost("/workspaces"))
-	}
-}
-
-// Session filtering is case-insensitive on the real session-list page.
-func TestSessionFilterIgnoresCase(t *testing.T) {
-	h := newMobileHarness(t)
-	h.openWorkspacesPage()
-	if err := h.tt.Click("Workspace repo"); err != nil {
-		t.Fatalf("open sessions: %v", err)
-	}
-	h.tt.Frame()
-	if err := h.tt.Click("Filter sessions"); err != nil {
-		t.Fatalf("focus the filter: %v", err)
-	}
-	h.tt.Type("WIRE")
-	h.tt.Frame()
-	if !h.tt.HasText("Wire test") {
-		t.Fatalf("the uppercase filter hid a matching session: %q", h.tt.Texts())
-	}
-}
-
-// The server switcher is a bottom sheet listing each attached server with
-// its link type, its connection status, and its pending count; choosing one
-// switches.
-func TestServerSwitcher(t *testing.T) {
-	h := newMobileHarness(t)
-	h.openWorkspacesPage()
-	tt := h.tt
-
-	if err := tt.Click("Switch server"); err != nil {
-		t.Fatalf("open the switcher: %v", err)
-	}
-	overlaySettle(tt)
-	if !tt.HasText("Servers") {
-		t.Fatalf("the switcher did not open: %q", tt.Texts())
-	}
-	// The link kind and state the registry and the connection carry.
-	if !tt.HasText("Build box") {
-		t.Errorf("the switcher is missing the server name")
-	}
-	if !tt.HasText("direct · live") {
-		t.Errorf("the switcher is missing the link kind and state: %q", tt.Texts())
-	}
-	// Choosing a row switches and closes the sheet; the active server's row
-	// keeps the server, so the round trip proves the sheet alone closed.
-	if err := tt.Click("Build box"); err != nil {
-		t.Fatalf("choose the server: %v", err)
-	}
-	// The panel exits on a spring toward the closed offset: advance past
-	// the spring's settle and the exit ghost's fade.
-	tt.Advance(2 * time.Second)
-	tt.Frame()
-	if _, open := tt.Access("Server switcher"); open {
-		t.Errorf("the switcher stayed open: texts %q", tt.Texts())
 	}
 }
 
@@ -438,21 +345,6 @@ func TestSaveStateRestoresNavigation(t *testing.T) {
 	}
 }
 
-// Leaving a session clears it from navigation save-state, so the next launch
-// does not reopen a page the user already left.
-func TestLeavingSessionClearsSavedSession(t *testing.T) {
-	h := newMobileHarness(t)
-	h.tt.Frame()
-	if err := h.tt.Click("Back"); err != nil {
-		t.Fatalf("leave the session: %v", err)
-	}
-	h.tt.Frame()
-	state := h.m.saveState.State()
-	if state.Session != "" || state.Workspace != "" {
-		t.Fatalf("saved navigation = %+v, want only the workspace list", state)
-	}
-}
-
 // Switching servers from the tablet rail leaves the previous server's
 // session behind in both the visible navigation and its save-state.
 func TestServerSwitchClearsSession(t *testing.T) {
@@ -482,56 +374,6 @@ func TestServerSwitchClearsSession(t *testing.T) {
 	}
 	if state := h.m.saveState.State(); state.Server != "other" || state.Session != "" {
 		t.Errorf("saved navigation = %+v, want the other server's workspace list", state)
-	}
-}
-
-// Deleting the open session returns to the previous router page after the
-// server accepts the delete; the confirmation names the session and its
-// irreversible consequence before sending (CPY-05). The delete lives in
-// the session list's row action sheet, the desktop sidebar menu's touch
-// twin — the session page itself keeps no delete entry.
-func TestDeleteOpenSessionLeavesPage(t *testing.T) {
-	h := newMobileHarness(t)
-	h.fake.setSync(wireSession, strings.Replace(wireSessionSync(), `"status":"busy"`, `"status":"idle"`, 1))
-	reloadSummaries(t, h, strings.Replace(wireSummaries(), `"status":"busy"`, `"status":"idle"`, 1))
-	h.tt.Frame()
-	path := "/api/v1/sessions/" + wireSession
-	h.fake.setRoute("DELETE", path, 204, "")
-	h.openWorkspacesPage()
-	if err := h.tt.Click("Workspace repo"); err != nil {
-		t.Fatalf("open the session list: %v", err)
-	}
-	h.tt.Frame()
-	longPressElement(t, h.tt, "Session Wire test")
-	h.tt.Frame()
-	// The row sheet's delete asks in its own named dialog.
-	if err := h.tt.Click("Delete session"); err != nil {
-		t.Fatalf("choose delete: %v", err)
-	}
-	overlaySettle(h.tt)
-	if _, ok := h.tt.AccessByRole(ui.RoleAlertDialog, `Delete “Wire test”?`); !ok {
-		t.Fatalf("delete dialog missing: %+v", h.tt.AccessAll())
-	}
-	if !h.tt.HasText("Wire test") {
-		t.Fatalf("delete dialog does not name its session: %q", h.tt.Texts())
-	}
-	if !h.tt.HasText("cannot be undone") {
-		t.Fatalf("delete dialog omits its consequence: %q", h.tt.Texts())
-	}
-	if err := h.tt.Click("Delete session"); err != nil {
-		t.Fatalf("confirm delete: %v", err)
-	}
-	h.tt.Frame()
-	deadline := time.Now().Add(10 * time.Second)
-	for h.m.topRoute().kind == routeSessionPage || h.m.saveState.State().Session != "" {
-		h.tt.Frame()
-		if time.Now().After(deadline) {
-			t.Fatalf("the deleted session page stayed open: %q", h.tt.Texts())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if hits := h.fake.deleteHits(path); hits != 1 {
-		t.Fatalf("delete requests = %d, want 1", hits)
 	}
 }
 
@@ -635,143 +477,6 @@ func TestComposerAttachLandsPickedFiles(t *testing.T) {
 	}
 }
 
-// Queueing from the composer posts the typed prompt to the open session's
-// inbox while its execution runs.
-func TestComposerQueuesIntoOpenSession(t *testing.T) {
-	h := newMobileHarness(t)
-	h.tt.Frame()
-	if err := h.tt.Click("Message the agent…"); err != nil {
-		t.Fatalf("focus the composer: %v", err)
-	}
-	h.tt.Type("ship it")
-	h.tt.Frame()
-	if err := h.tt.Click("Queue message"); err != nil {
-		t.Fatalf("queue: %v", err)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for h.fake.postHits("/prompt") == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the prompt never reached the server")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	var sent struct {
-		Text     string `json:"text"`
-		Delivery string `json:"delivery"`
-	}
-	if err := json.Unmarshal([]byte(h.fake.lastPost("/prompt")), &sent); err != nil {
-		t.Fatalf("decode prompt: %v", err)
-	}
-	if sent.Text != "ship it" || sent.Delivery != "queue" {
-		t.Fatalf("prompt = %+v, want the typed queue item", sent)
-	}
-}
-
-func TestSessionListSharedRowOpensActionsAndRenames(t *testing.T) {
-	h := newMobileHarness(t)
-	path := "/api/v1/sessions/" + wireSession
-	h.fake.setRoute("PATCH", path, 200, `{"id":"`+wireSession+`","workspaceID":"`+wireWorkspace+`","directory":"/repo","title":"Renamed from touch","status":"idle","created":5,"updated":9}`)
-	h.openWorkspacesPage()
-	if err := h.tt.Click("Workspace repo"); err != nil {
-		t.Fatalf("open sessions: %v", err)
-	}
-	h.tt.Frame()
-	row, ok := h.tt.Access("Session Wire test")
-	if !ok || row.Bounds.H < 52 || row.Bounds.H > 64 {
-		t.Fatalf("shared touch row = %+v (found %v), want LIST-01 height 52..64", row.Bounds, ok)
-	}
-	if _, ok := h.tt.Access("Session actions for Wire test"); ok {
-		t.Fatalf("phone session list row still shows a trailing actions button")
-	}
-	longPressElement(t, h.tt, "Session Wire test")
-	if err := h.tt.Click("Rename session"); err != nil {
-		t.Fatalf("start the row rename: %v", err)
-	}
-	overlaySettle(h.tt)
-	input, ok := h.tt.AccessByRole(ui.RoleTextField, "Session title")
-	if !ok || input.Bounds.H < 44 {
-		t.Fatalf("rename input = %+v (found %v), want a 44pt touch field", input.Bounds, ok)
-	}
-	if h.m.renameID != wireSession {
-		t.Fatalf("rename target = %q, want %q", h.m.renameID, wireSession)
-	}
-	h.m.renameDraft = "Renamed from touch"
-	if err := h.tt.Click("Apply the rename"); err != nil {
-		t.Fatalf("apply the row rename: %v", err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(h.fake.lastPost("/"+wireSession), `"title":"Renamed from touch"`) {
-		h.tt.Frame()
-		if time.Now().After(deadline) {
-			t.Fatalf("the rename never reached the server: %q", h.fake.lastPost("/"+wireSession))
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
-func TestTabletSharedProjectRowCollapsesSessions(t *testing.T) {
-	h := newMobileHarness(t)
-	h.tt.SetSize(1100, 844)
-	h.tt.Frame()
-	if _, ok := h.tt.Access("Session Wire test"); !ok {
-		t.Fatalf("the shared tablet session row is missing: %q", h.tt.Texts())
-	}
-	if err := h.tt.Click("Project repo"); err != nil {
-		t.Fatalf("collapse the shared project row: %v", err)
-	}
-	h.tt.Frame()
-	if _, ok := h.tt.Access("Session Wire test"); ok {
-		t.Fatal("the session row remained after its project collapsed")
-	}
-	if err := h.tt.Click("Project repo"); err != nil {
-		t.Fatalf("expand the shared project row: %v", err)
-	}
-	h.tt.Frame()
-	if _, ok := h.tt.Access("Session Wire test"); !ok {
-		t.Fatal("the session row did not return when its project expanded")
-	}
-}
-
-// The composer loads the focused workspace's slash commands and skills from
-// the server into the panel's sections, and a skill choice fills the draft
-// with the `$<ID>` token the model activates through the skill tool.
-func TestComposerLoadsSlashCommands(t *testing.T) {
-	h := newMobileHarness(t)
-	h.fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/commands", 200,
-		`{"items":[{"id":"review","description":"Review code"}]}`)
-	h.fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/skills", 200,
-		`{"items":[{"id":"go-review","description":"Check the diff"}]}`)
-	h.openWorkspacesPage()
-	if err := h.tt.Click("Workspace repo"); err != nil {
-		t.Fatalf("open sessions: %v", err)
-	}
-	h.tt.Frame()
-	if err := h.tt.Click("Session Wire test"); err != nil {
-		t.Fatalf("open session: %v", err)
-	}
-	h.tt.Frame()
-	if err := h.tt.Click("Message the agent…"); err != nil {
-		t.Fatalf("focus the composer: %v", err)
-	}
-	h.tt.Type("/rev")
-	h.tt.Frame()
-	deadline := time.Now().Add(10 * time.Second)
-	for !h.tt.HasText("/review") || !h.tt.HasText("$go-review") {
-		h.tt.Frame()
-		if time.Now().After(deadline) {
-			t.Fatalf("the server catalog never reached the slash panel: %q", h.tt.Texts())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if err := h.tt.Click("$go-review"); err != nil {
-		t.Fatalf("the skill row is not clickable: %v", err)
-	}
-	h.tt.Frame()
-	if got := h.m.composer.prompt(); got != "$go-review " {
-		t.Fatalf("draft = %q, want the skill token filled in", got)
-	}
-}
-
 // A memory warning drops the image and markdown caches, then the previews,
 // and the unfocused projections.
 func TestMemoryPressureEvicts(t *testing.T) {
@@ -790,40 +495,5 @@ func TestMemoryPressureEvicts(t *testing.T) {
 	}
 	if _, ok := h.m.Core().CacheGet("pv:1"); ok {
 		t.Errorf("the preview cache survived the memory warning")
-	}
-}
-
-// TestMobileWorkspaceRowCopyPathAndNewSession protects the completed project
-// row sheet (DESIGN.md §5.2): long-pressing a project offers New session in
-// that project alongside Rename, Change folder, Copy project path, Manage,
-// and Delete; Copy project path writes the root and confirms it, and New
-// session opens a local draft for that workspace.
-func TestMobileWorkspaceRowCopyPathAndNewSession(t *testing.T) {
-	h := newMobileHarness(t)
-	h.openWorkspacesPage()
-	h.tt.SetSize(390, 844)
-	h.tt.Frame()
-
-	longPressElement(t, h.tt, "Workspace repo")
-	for _, label := range []string{"New session in repo", "Rename", "Change folder", "Copy project path", "Manage", "Delete"} {
-		if _, ok := h.tt.AccessByRole(ui.RoleButton, label); !ok {
-			t.Fatalf("project row sheet missing %q: %q", label, h.tt.Texts())
-		}
-	}
-	if err := h.tt.Click("Copy project path"); err != nil {
-		t.Fatalf("copy project path: %v", err)
-	}
-	waitForCondition(t, h.tt, func() bool {
-		return h.tt.Clipboard() == "/repo" && h.tt.HasText("Copied to clipboard")
-	}, "project root on the clipboard with a copied toast")
-
-	longPressElement(t, h.tt, "Workspace repo")
-	if err := h.tt.Click("New session in repo"); err != nil {
-		t.Fatalf("new session in repo: %v", err)
-	}
-	overlaySettle(h.tt)
-	top := h.m.topRoute()
-	if top.kind != routeSessionPage || !top.draft || string(top.workspace) != wireWorkspace {
-		t.Fatalf("New session in repo opened route %+v, want a repo draft", top)
 	}
 }

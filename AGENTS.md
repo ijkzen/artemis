@@ -32,7 +32,7 @@ make check        # local gate (also builds); parallel, sharded, cache-aware
 make test         # fresh full suite: i18n guard + go test -race -shuffle=on -count=1
 make test-fast    # the gate check runs: same tests, sharded + test cache
 make test-i18n    # UI text catalog guard + MyGo catalog checker
-make test-e2e     # macOS real-window desktop e2e via MyGo Automation (manual, macOS desktop session; E2E_PARALLEL caps concurrency)
+make test-e2e     # macOS real-window desktop and mobile e2e via MyGo Automation (manual, macOS desktop session; E2E_PARALLEL caps concurrency)
 make designlint    # static design-spec check: spacing/colors/type scale/shared insets
 make lint         # vet + golangci-lint (includes depguard)
 make gen          # regenerate protocol/oas_*.go after editing api/openapi.yaml

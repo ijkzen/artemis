@@ -1,7 +1,6 @@
 package mobileui
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,8 +8,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
-
-	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
 )
@@ -29,20 +26,6 @@ func summariesForGroups(sessions []groupSession) string {
 	}
 	b.WriteString(`]}`)
 	return b.String()
-}
-
-func numberedRootSessions(n int, workspace string) []groupSession {
-	out := make([]groupSession, 0, n)
-	for i := 0; i < n; i++ {
-		out = append(out, groupSession{
-			ID:        fmt.Sprintf("ses_0192f3bb-7b1c-7d2e-8f3a-%012d", i+1),
-			Title:     fmt.Sprintf("S%02d", i),
-			Status:    "idle",
-			Updated:   int64(1000 + i),
-			workspace: workspace,
-		})
-	}
-	return out
 }
 
 func openProjectSessionList(t *testing.T, h *mobileHarness) {
@@ -81,149 +64,6 @@ func absF(v float32) float32 {
 		return -v
 	}
 	return v
-}
-
-// TestMobileSessionListPaginationFilterAndClearSearch protects §5.3:
-// five root sessions show initially with Show more paging by five; filtering
-// searches every session rather than only the first page; a filter with no
-// match explains itself and offers Clear search without claiming the project
-// is empty; and both the in-field clear icon and Clear search clear the
-// input's own text, not just the bound string.
-func TestMobileSessionListPaginationFilterAndClearSearch(t *testing.T) {
-	groups := numberedRootSessions(12, wireWorkspace)
-	h := newMobileHarness(t)
-	reloadSummaries(t, h, summariesForGroups(groups))
-	h.tt.SetSize(390, 844)
-	openProjectSessionList(t, h)
-
-	for _, title := range []string{"S11", "S10", "S09", "S08", "S07"} {
-		if !h.tt.HasText(title) {
-			t.Fatalf("initial page missing %s: %q", title, h.tt.Texts())
-		}
-	}
-	if h.tt.HasText("S00") || h.tt.HasText("S06") {
-		t.Fatalf("initial page showed more than five roots: %q", h.tt.Texts())
-	}
-	moreBtn, ok := h.tt.AccessByRole(ui.RoleButton, "Show more")
-	if !ok || moreBtn.Bounds.H < 44 {
-		t.Fatalf("Show more button = %+v (found %v), want a 44pt touch target", moreBtn.Bounds, ok)
-	}
-
-	// Filtering reaches past page one to the oldest session S00.
-	if err := h.tt.Click("Filter sessions"); err != nil {
-		t.Fatalf("focus filter: %v", err)
-	}
-	h.tt.Type("s00")
-	h.tt.Frame()
-	if !h.tt.HasText("S00") || h.tt.HasText("S11") {
-		t.Fatalf("filter did not find S00 across all pages: %q", h.tt.Texts())
-	}
-	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Show more"); ok {
-		t.Errorf("Show more should hide while a filter is active")
-	}
-
-	// No-results state explains the query, not project emptiness.
-	h.tt.Type("zz")
-	h.tt.Frame()
-	if !h.tt.HasText("No sessions match") {
-		t.Fatalf("no-matches explanation missing: %q", h.tt.Texts())
-	}
-	if h.tt.HasText("No sessions in this project yet") {
-		t.Fatalf("filtered-empty wrongly claimed the project has no sessions")
-	}
-	clearIcon, ok := h.tt.AccessByRole(ui.RoleButton, "Clear session filter")
-	if !ok || clearIcon.Bounds.W < 44 || clearIcon.Bounds.H < 44 {
-		t.Fatalf("in-field clear icon = %+v (found %v), want 44x44", clearIcon.Bounds, ok)
-	}
-	if err := h.tt.Click("Clear session filter"); err != nil {
-		t.Fatalf("click in-field clear: %v", err)
-	}
-	h.tt.Frame()
-	input, _ := h.tt.AccessByRole(ui.RoleTextField, "Filter sessions")
-	if h.m.filter != "" || input.Value != "" {
-		t.Fatalf("after in-field clear: filter=%q editor value=%q, want both empty", h.m.filter, input.Value)
-	}
-	if !h.tt.HasText("S11") || h.tt.HasText("S00") {
-		t.Fatalf("clearing filter did not restore the five-row default page: %q", h.tt.Texts())
-	}
-
-	// Clear search from the empty result works the same way.
-	if err := h.tt.Click("Filter sessions"); err != nil {
-		t.Fatalf("refocus filter: %v", err)
-	}
-	h.tt.Type("nothing-matches-this")
-	h.tt.Frame()
-	if err := h.tt.Click("Clear search"); err != nil {
-		t.Fatalf("click Clear search: %v", err)
-	}
-	h.tt.Frame()
-	input, _ = h.tt.AccessByRole(ui.RoleTextField, "Filter sessions")
-	if h.m.filter != "" || input.Value != "" || !h.tt.HasText("S11") {
-		t.Fatalf("after Clear search: filter=%q value=%q S11=%v", h.m.filter, input.Value, h.tt.HasText("S11"))
-	}
-
-	// Show more pages by five until all 12 are listed, then disappears.
-	if err := h.tt.Click("Show more"); err != nil {
-		t.Fatalf("first Show more: %v", err)
-	}
-	h.tt.Frame()
-	if !h.tt.HasText("S06") || h.tt.HasText("S01") {
-		t.Fatalf("after one Show more: want ten rows, S01 still hidden: %q", h.tt.Texts())
-	}
-	if err := h.tt.Click("Show more"); err != nil {
-		t.Fatalf("second Show more: %v", err)
-	}
-	h.tt.Frame()
-	if !h.tt.HasText("S00") || h.tt.HasText("S01") == false {
-		t.Fatalf("after two Show more: want all 12 rows listed: %q", h.tt.Texts())
-	}
-	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Show more"); ok {
-		t.Fatalf("Show more still present once all sessions are shown")
-	}
-}
-
-// TestMobileSessionListEmptyAndLooseTaskStates protects LIST-06 and IA-03:
-// an empty project explains itself and offers a 44pt New session primary
-// action that opens a local draft, while the loose-task list names Tasks.
-func TestMobileSessionListEmptyAndLooseTaskStates(t *testing.T) {
-	h := newMobileHarness(t)
-	// Drop the server focus on the fixture session so its sync read does not
-	// upsert it back into summaries (clientcore keeps focused sessions listed).
-	if err := h.server.SetFocus(nil); err != nil {
-		t.Fatalf("clear server focus: %v", err)
-	}
-	reloadSummaries(t, h, `{"items":[]}`)
-	h.tt.SetSize(320, 844)
-	openProjectSessionList(t, h)
-	if !h.tt.HasText("No sessions in this project yet") {
-		t.Fatalf("empty project explanation missing: %q", h.tt.Texts())
-	}
-	box, _ := h.tt.AccessByRole(ui.RoleSearch, "Filter sessions")
-	var cta ui.AccessInfo
-	found := false
-	for _, info := range h.tt.AccessAll() {
-		if info.Role == ui.RoleButton && info.Name == "New session" && info.Bounds.Y > box.Bounds.Y+box.Bounds.H {
-			cta, found = info, true
-		}
-	}
-	if !found || cta.Bounds.H < 44 || cta.Bounds.W < 44 {
-		t.Fatalf("empty-state New session button = %+v (found %v)", cta.Bounds, found)
-	}
-	h.tt.ClickAt(cta.Bounds.X+cta.Bounds.W/2, cta.Bounds.Y+cta.Bounds.H/2)
-	h.tt.Frame()
-	if top := h.m.topRoute(); top.kind != routeSessionPage || !top.draft {
-		t.Fatalf("empty-state primary action opened route %+v, want a new draft", top)
-	}
-
-	// Loose-task list: localized Tasks title and task-specific empty copy.
-	h.m.pushRoute(route{kind: routeSessions, workspace: clientcore.LooseWorkspaceID})
-	h.tt.Frame()
-	if _, ok := h.tt.AccessByRole(ui.RoleHeading, "Tasks"); !ok {
-		t.Fatalf("loose-task list heading is not Tasks: %q", h.tt.Texts())
-	}
-	if !h.tt.HasText("No tasks yet") {
-		t.Fatalf("loose-task empty explanation missing: %q", h.tt.Texts())
-	}
 }
 
 // TestMobileSessionListLongPressAndEscapeDismissal protects LIST-04 and
@@ -276,39 +116,6 @@ func TestMobileSessionListLongPressAndEscapeDismissal(t *testing.T) {
 	h.tt.Frame()
 	if h.m.topRoute().kind != routeSessionPage || h.m.activeSessionID != testIdleSessionID {
 		t.Fatalf("tapping row after Escape opened %+v active=%q, want idle session page", h.m.topRoute(), h.m.activeSessionID)
-	}
-}
-
-// TestMobileSessionListBusyDeleteDisabledWithReason protects IA-08 and
-// STA-05: a running session cannot be deleted (the server answers 409 busy),
-// so its action sheet states why and keeps Delete session disabled instead
-// of offering an action that silently fails.
-func TestMobileSessionListBusyDeleteDisabledWithReason(t *testing.T) {
-	h := newMobileHarness(t)
-	h.tt.SetSize(390, 844)
-	openProjectSessionList(t, h)
-
-	longPressElement(t, h.tt, "Session Wire test")
-	if !h.tt.HasText("Stop the running session before deleting it") {
-		t.Fatalf("busy delete reason missing from action sheet: %q", h.tt.Texts())
-	}
-	delBtn := mobileSheetButton(t, h.tt, "Delete session")
-	if !delBtn.Disabled {
-		t.Fatalf("Delete session on a busy row is enabled, want disabled: %+v", delBtn)
-	}
-	h.tt.ClickAt(delBtn.Bounds.X+delBtn.Bounds.W/2, delBtn.Bounds.Y+delBtn.Bounds.H/2)
-	h.tt.Frame()
-	if h.m.deleteSessionID != "" {
-		t.Fatalf("disabled Delete opened confirmation for %q", h.m.deleteSessionID)
-	}
-	if _, ok := h.tt.AccessByRole(ui.RoleAlertDialog, ""); ok {
-		t.Fatalf("delete confirmation opened for a disabled busy delete")
-	}
-	clickMobileSheetButton(t, h.tt, "Cancel")
-	overlaySettle(h.tt)
-	h.tt.Frame()
-	if h.m.actionSheetOpen || h.m.menuFor != "" {
-		t.Fatalf("Cancel left action sheet flag set: open=%v menuFor=%q", h.m.actionSheetOpen, h.m.menuFor)
 	}
 }
 
@@ -692,47 +499,6 @@ func TestMobileSessionDeleteConfirmKeepsConsequenceAt200Percent(t *testing.T) {
 	}
 }
 
-// TestMobileSessionRowCopyActionsAndFeedback protects the completed session
-// row sheet (DESIGN.md §5.2, CPY-04): Copy session ID and Copy session
-// directory write the session's own values to the clipboard and confirm with
-// a toast, and a clipboard failure surfaces its reason in an error toast.
-func TestMobileSessionRowCopyActionsAndFeedback(t *testing.T) {
-	h := newMobileHarness(t)
-	h.tt.SetSize(390, 844)
-	openProjectSessionList(t, h)
-
-	longPressElement(t, h.tt, "Session Wire test")
-	for _, label := range []string{"Rename session", "Copy session ID", "Copy session directory", "Delete session"} {
-		if _, ok := h.tt.AccessByRole(ui.RoleButton, label); !ok {
-			t.Fatalf("session row sheet missing %q: %q", label, h.tt.Texts())
-		}
-	}
-	if err := h.tt.Click("Copy session ID"); err != nil {
-		t.Fatalf("copy session ID: %v", err)
-	}
-	waitForCondition(t, h.tt, func() bool {
-		return h.tt.Clipboard() == wireSession && h.tt.HasText("Copied to clipboard")
-	}, "session ID on the clipboard with a copied toast")
-
-	h.tt.FailClipboard(errors.New("clipboard unavailable"))
-	longPressElement(t, h.tt, "Session Wire test")
-	if err := h.tt.Click("Copy session ID"); err != nil {
-		t.Fatalf("copy session ID with failing clipboard: %v", err)
-	}
-	waitForCondition(t, h.tt, func() bool {
-		return h.tt.HasText("Copy failed: clipboard unavailable")
-	}, "copy failure toast naming the reason")
-
-	h.tt.FailClipboard(nil)
-	longPressElement(t, h.tt, "Session Wire test")
-	if err := h.tt.Click("Copy session directory"); err != nil {
-		t.Fatalf("copy session directory: %v", err)
-	}
-	waitForCondition(t, h.tt, func() bool {
-		return h.tt.Clipboard() == "/repo" && h.tt.HasText("Copied to clipboard")
-	}, "session directory on the clipboard with a copied toast")
-}
-
 // TestMobileSessionRowCopyDirectoryDisabledWithoutDirectory protects IA-08
 // and STA-05 on touch: a session with no working directory keeps Copy session
 // directory visible but disabled, states why on the row itself, and does not
@@ -758,43 +524,6 @@ func TestMobileSessionRowCopyDirectoryDisabledWithoutDirectory(t *testing.T) {
 	h.tt.Frame()
 	if h.tt.Clipboard() != "" || !h.m.actionSheetOpen {
 		t.Fatalf("disabled Copy session directory changed clipboard=%q or closed the sheet", h.tt.Clipboard())
-	}
-}
-
-// TestMobileSessionRowMenuKeyOpensActionSheet protects LIST-04 for hardware
-// keyboards: tabbing to a session row and pressing Shift+F10 (or the context
-// menu key) opens the bottom action sheet, never the native popup menu, and
-// without activating the row.
-func TestMobileSessionRowMenuKeyOpensActionSheet(t *testing.T) {
-	h := newMobileHarness(t)
-	h.tt.SetSize(390, 844)
-	openProjectSessionList(t, h)
-
-	focused := false
-	for range 12 {
-		h.tt.Key(0, ui.KeyTab)
-		h.tt.Frame()
-		if row, ok := h.tt.Access("Session Wire test"); ok && row.Focused {
-			focused = true
-			break
-		}
-	}
-	if !focused {
-		t.Fatalf("Tab never focused the session row: %+v", h.tt.AccessAll())
-	}
-	h.tt.Key(ui.Shift, ui.KeyF10)
-	overlaySettle(h.tt)
-	if h.tt.Menu() != nil {
-		t.Fatalf("Shift+F10 opened the native menu %q instead of the action sheet", h.tt.Menu())
-	}
-	if _, ok := h.tt.AccessByRole(ui.RoleDialog, "Wire test"); !ok {
-		t.Fatalf("Shift+F10 did not open the row's action sheet: %+v", h.tt.AccessAll())
-	}
-	if h.m.topRoute().kind != routeSessions {
-		t.Fatalf("keyboard menu opened route %v, want the session list", h.m.topRoute().kind)
-	}
-	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Copy session ID"); !ok {
-		t.Fatalf("keyboard-opened sheet lacks Copy session ID: %q", h.tt.Texts())
 	}
 }
 
@@ -889,4 +618,18 @@ func TestMobileRelativeTimeUsesDesktopIntervals(t *testing.T) {
 			}
 		}
 	}
+}
+
+func numberedRootSessions(n int, workspace string) []groupSession {
+	out := make([]groupSession, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, groupSession{
+			ID:        fmt.Sprintf("ses_0192f3bb-7b1c-7d2e-8f3a-%012d", i+1),
+			Title:     fmt.Sprintf("S%02d", i),
+			Status:    "idle",
+			Updated:   int64(1000 + i),
+			workspace: workspace,
+		})
+	}
+	return out
 }

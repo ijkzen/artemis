@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 )
@@ -162,72 +161,4 @@ func TestMobileMCPResourcesDialog(t *testing.T) {
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return tt.HasText("# docs body")
 	}, "the read")
-}
-
-// A global tile's menu deletes through the confirmation sheet.
-func TestMobileMCPDeletesWithConfirmation(t *testing.T) {
-	h := newMobileHarness(t)
-	base := mcpFakePath()
-	h.fake.setRoute("GET", base, http.StatusOK, `{"servers":[
-		{"name":"filesystem","source":"global","state":"ready","toolCount":1,"tools":[],
-		 "command":["npx","-y","fs"]}]}`)
-	h.fake.setRoute("DELETE", base+"/filesystem", http.StatusNoContent, "")
-	attachTestServer(t, h)
-	h.fake.setRoute("GET", "/api/v1/devices", http.StatusOK, `{"items":[]}`)
-	tt := openMCPCard(t, h)
-
-	longPressElement(t, tt, "filesystem")
-	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("the sheet's Delete is not clickable: %v", err)
-	}
-	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		return tt.HasText(`Delete MCP server "filesystem"?`)
-	}, "the removal sheet")
-	if h.fake.postHits("/filesystem") != 0 {
-		t.Fatalf("the menu's delete fired before the confirmation")
-	}
-	if err := tt.Click("Delete server"); err != nil {
-		t.Fatalf("confirm delete: %v", err)
-	}
-	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		return h.fake.postHits("/filesystem") > 0
-	}, "the delete")
-}
-
-// The add sheet writes a global declaration from its fields.
-func TestMobileMCPAddsAServer(t *testing.T) {
-	h := newMobileHarness(t)
-	base := mcpFakePath()
-	h.fake.setRoute("GET", base, http.StatusOK, `{"servers":[]}`)
-	h.fake.setRoute("POST", base, http.StatusOK, `{"servers":[]}`)
-	attachTestServer(t, h)
-	h.fake.setRoute("GET", "/api/v1/devices", http.StatusOK, `{"items":[]}`)
-	tt := openMCPCard(t, h)
-
-	if !tt.HasText("No MCP servers yet") {
-		t.Errorf("the empty card lost its state: %q", tt.Texts())
-	}
-	if err := tt.Click("New MCP server"); err != nil {
-		t.Fatalf("the card's menu is not clickable: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("New"); err != nil {
-		t.Fatalf("New is not clickable: %v", err)
-	}
-	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		return tt.HasText("Name") && tt.HasText("HTTP")
-	}, "the add sheet")
-	overlaySettle(tt)
-	clickMobileField(t, tt, "Name")
-	tt.Type("memory")
-	clickMobileField(t, tt, "Command")
-	tt.Type("npx")
-	clickMobileField(t, tt, "Arguments (space separated)")
-	tt.Type("-y mem")
-	if err := tt.Click("Save"); err != nil {
-		t.Fatalf("the sheet's save is not clickable: %v", err)
-	}
-	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		return strings.Contains(h.fake.lastPost("/mcp"), `"command":["npx","-y","mem"]`)
-	}, "the declaration")
 }

@@ -7,6 +7,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -627,8 +629,11 @@ func (m *Mobile) startApp() {
 	}
 	m.subscribe()
 	m.wireComposerSources()
+	width, height := mobileWindowSize()
 	m.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:   "Artemis",
+		Width:   width,
+		Height:  height,
 		Content: uiView(m.view),
 	})
 	// The app going to the background suspends; coming back resumes. The
@@ -694,7 +699,29 @@ func (m *Mobile) secrets() clientcore.TokenStore {
 	if m.cfg.Secrets != nil {
 		return m.cfg.Secrets
 	}
+	if store, ok := clientcore.SecretsFileFromEnv(); ok {
+		return store
+	}
 	return platformSecrets{}
+}
+
+// mobileWindowSize names the one window's initial DIP size on desktop
+// hosts: phone-sized by default, with ARTEMIS_MOBILE_WINDOW_SIZE
+// ("1024x768") overriding it for tablet layouts and e2e runs. Phone OS
+// windows are full screen and ignore these.
+func mobileWindowSize() (int, int) {
+	const defW, defH = 390, 844
+	raw := strings.TrimSpace(os.Getenv("ARTEMIS_MOBILE_WINDOW_SIZE"))
+	parts := strings.Split(raw, "x")
+	if len(parts) != 2 {
+		return defW, defH
+	}
+	w, errW := strconv.Atoi(strings.TrimSpace(parts[0]))
+	h, errH := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if errW != nil || errH != nil || w < 320 || h < 480 {
+		return defW, defH
+	}
+	return w, h
 }
 
 // attachRegistry attaches every server the registry carries, each over its
@@ -712,6 +739,16 @@ func (m *Mobile) attachRegistry() {
 		}
 		m.setServerName(entry.ID, entry.Name)
 	}
+	m.mu.Lock()
+	if m.activeServerID == "" {
+		for _, entry := range m.registry.Servers() {
+			if _, err := m.core.Server(entry.ID); err == nil {
+				m.activeServerID = entry.ID
+				break
+			}
+		}
+	}
+	m.mu.Unlock()
 }
 
 // attachEntry wires one registry entry into the core: pinned TLS, the

@@ -1,4 +1,4 @@
-package ui
+package clientcore
 
 import (
 	"encoding/json"
@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-
-	"github.com/ijkzen/artemis/internal/clientcore"
 )
 
 // SecretsFileEnv opts one process out of the platform credential store for
@@ -20,21 +18,25 @@ import (
 // directory.
 const SecretsFileEnv = "ARTEMIS_SECRETS_FILE"
 
-// fileTokenStore keeps device tokens in one JSON object file. It is the
-// SecretsFileEnv store: the caller opts in by naming the file.
-type fileTokenStore struct {
-	path string
-	mu   sync.Mutex
-}
-
-// fileSecrets reads the env override. An empty path means no override: the
-// platform store stays.
-func fileSecrets() (clientcore.TokenStore, bool) {
+// SecretsFileFromEnv reads the SecretsFileEnv override. An empty value
+// returns false and leaves the platform store in place.
+func SecretsFileFromEnv() (TokenStore, bool) {
 	path := os.Getenv(SecretsFileEnv)
 	if path == "" {
 		return nil, false
 	}
-	return &fileTokenStore{path: path}, true
+	return NewFileTokenStore(path), true
+}
+
+// NewFileTokenStore keeps device tokens in one JSON object file, keyed by
+// server ID.
+func NewFileTokenStore(path string) TokenStore {
+	return &fileTokenStore{path: path}
+}
+
+type fileTokenStore struct {
+	path string
+	mu   sync.Mutex
 }
 
 // read holds the mu on return.

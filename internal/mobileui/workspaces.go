@@ -160,11 +160,11 @@ func (m *Mobile) workspaceRow(c *ui.Context, server *clientcore.ServerCore, coun
 			m.workspaceRowStats(c, running, pending)
 		},
 	})
-	row.Label(access)
+	row = row.Focusable().Label(access)
 	if row.Clicked() {
 		m.pushRoute(route{kind: routeSessions, workspace: workspace.ID})
 	}
-	if row.LongPressed() {
+	if row.LongPressed() || row.Shortcut(ui.Shift, ui.KeyF10) || row.Shortcut(0, ui.KeyContextMenu) {
 		m.menuFor = "workspace:" + string(workspace.ID)
 		m.actionSheetOpen = true
 	}

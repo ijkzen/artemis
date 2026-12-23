@@ -21,7 +21,7 @@ const trafficLightDiameter = 14
 // credential store, so automated suites never touch the keychain. Every
 // normal run leaves the platform store in place (ADR-0013).
 func secretsForRun() clientcore.TokenStore {
-	store, ok := fileSecrets()
+	store, ok := clientcore.SecretsFileFromEnv()
 	if !ok {
 		return nil
 	}

@@ -757,7 +757,7 @@ func (co *mobileComposer) view(c *ui.Context) {
 					NoMarkdown:  true,
 					TagStyle: func(tag string, s *ui.Span) {
 						if kind, _, ok := clientui.PromptTokenOfTag(tag); ok {
-							s.Color = clientui.PromptTokenColor(kind, c.Theme())
+							s.Color = clientui.PromptTokenColor(kind, t)
 							s.Weight = clientui.PromptTokenWeight
 						}
 					},

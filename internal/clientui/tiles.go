@@ -94,7 +94,8 @@ func SettingsTile(c *ui.Context, key, title string, o SettingsTileOptions, meta 
 			}
 		})
 	})
-	if o.OnLongPress != nil && tile.LongPressed() {
+	if o.OnLongPress != nil && (tile.LongPressed() ||
+		tile.Shortcut(ui.Shift, ui.KeyF10) || tile.Shortcut(0, ui.KeyContextMenu)) {
 		o.OnLongPress()
 	}
 	return tile.Clicked()

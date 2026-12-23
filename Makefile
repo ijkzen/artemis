@@ -102,9 +102,11 @@ mygo-i18n-check:
 	$(announce)
 	$(GO) run ./scripts/checki18n
 
-# test-e2e builds the desktop client with MyGo's Automation plugin and
-# drives the running window over the socket MYGO_AUTOMATION names: the
-# real startup, connection, and feature flows of the desktop shell, with
+# test-e2e builds the desktop and mobile clients with MyGo's Automation
+# plugin and drives their running windows over the socket MYGO_AUTOMATION
+# names: the real startup, connection, and feature flows of both shells
+# (mobile runs in a phone-sized macOS window against standalone artemisd
+# daemons it pairs with over real links, phone or tablet window size), with
 # the agent loop scripted over a loopback model stub. It needs a macOS
 # desktop session (pbpaste, native menu paths and window chrome are macOS
 # specific), so it stays out of check and CI. E2E_PARALLEL caps how many

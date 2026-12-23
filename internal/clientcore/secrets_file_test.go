@@ -1,10 +1,12 @@
-package ui
+package clientcore_test
 
 import (
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
 )
 
 // A file token store replaces files atomically, tightens loose permissions
@@ -13,7 +15,7 @@ func TestFileTokenStorePersistsAndTightensPermissions(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "nested", "secrets.json")
-	s := &fileTokenStore{path: path}
+	s := clientcore.NewFileTokenStore(path)
 	if err := s.Put("srv_a", "token-a"); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -34,7 +36,7 @@ func TestFileTokenStorePersistsAndTightensPermissions(t *testing.T) {
 		t.Errorf("secrets file mode = %o, want 600", perm)
 	}
 
-	other := &fileTokenStore{path: path}
+	other := clientcore.NewFileTokenStore(path)
 	if got, ok := other.Get("srv_a"); !ok || got != "token-a2" {
 		t.Errorf("Get after overwrite = %q/%v, want token-a2", got, ok)
 	}
@@ -62,7 +64,7 @@ func TestFileTokenStoreRefusesToClobberCorruptFile(t *testing.T) {
 	if err := os.WriteFile(path, bad, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := &fileTokenStore{path: path}
+	s := clientcore.NewFileTokenStore(path)
 	if err := s.Put("srv_a", "token"); err == nil {
 		t.Fatal("Put over a corrupt file succeeded, want an error")
 	}

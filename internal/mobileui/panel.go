@@ -54,6 +54,7 @@ func (m *Mobile) openMobilePanelTab(tab string) {
 		tab = mobilePanelTabFiles
 	}
 	m.syncMobilePanelWorkspace()
+	ws := m.panelWorkspace()
 	m.mu.Lock()
 	if m.panelTabsByWS == nil {
 		m.panelTabsByWS = map[string][]string{}
@@ -73,6 +74,10 @@ func (m *Mobile) openMobilePanelTab(tab string) {
 		m.panelTabs = append(m.panelTabs, tab)
 	}
 	m.panelTab = tab
+	// Bind the open to the tab's own workspace before storing, so the next
+	// frame's workspace sync keeps this tab instead of restoring an older
+	// workspace's remembered active tab.
+	m.panelWorkspaceKey = ws
 	m.storePanelTabsLocked()
 	m.mu.Unlock()
 	m.updateSessionFocus()
@@ -403,6 +408,9 @@ func (m *Mobile) panelWorkspace() string {
 		return string(proj.Session.WorkspaceID)
 	}
 	if top, active := m.draftActive(); active {
+		return string(top.workspace)
+	}
+	if top := m.topRoute(); top.workspace != "" {
 		return string(top.workspace)
 	}
 	return ""

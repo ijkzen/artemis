@@ -30,9 +30,9 @@ import (
 	"time"
 )
 
-// binDir holds the two binaries TestMain builds once for the whole run:
-// the desktop client with the Automation plugin, and the daemon next to
-// it, which the client's managed attach discovers by its own path.
+// binDir holds the three binaries TestMain builds once for the whole run:
+// the desktop and mobile clients with the Automation plugin, and the daemon
+// the desktop client discovers beside it and the mobile tests run standalone.
 var binDir string
 
 // TestMain builds the e2e client and daemon into a short temp directory,
@@ -58,6 +58,7 @@ func TestMain(m *testing.M) {
 			tags string
 		}{
 			{"artemis", "./cmd/artemis", "e2e"},
+			{"artemis-mobile", "./cmd/artemis-mobile", "e2e"},
 			{"artemisd", "./cmd/artemisd", ""},
 		} {
 			args := []string{"build", "-o", filepath.Join(binDir, spec.out)}
@@ -486,6 +487,7 @@ type inputEvent struct {
 	Key    string   `json:"key,omitempty"`
 	Mods   []string `json:"mods,omitempty"`
 	Text   string   `json:"text,omitempty"`
+	Touch  bool     `json:"touch,omitempty"`
 }
 
 func (c *automationClient) rawInput(window int, evs ...inputEvent) {

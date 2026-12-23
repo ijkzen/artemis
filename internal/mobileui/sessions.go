@@ -1046,7 +1046,9 @@ func (m *Mobile) deleteSession(id string) {
 			}
 			m.deleteSessionID = ""
 			delete(m.titleHints, id)
-			if m.activeSessionIs(id) {
+			// Pop every stacked route to the deleted session: reselecting a
+			// sidebar row can stack another route for the same session below.
+			for i := 0; i < 8 && m.activeSessionIs(id); i++ {
 				m.popRoute()
 			}
 		})

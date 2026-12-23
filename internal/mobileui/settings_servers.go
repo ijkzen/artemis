@@ -214,6 +214,15 @@ func (m *Mobile) AddServer(spec mobileAddSpec) (string, error) {
 		return "", err
 	}
 	m.setServerName(entry.ID, entry.Name)
+	m.mu.Lock()
+	selectActive := m.activeServerID == ""
+	if selectActive {
+		m.activeServerID = entry.ID
+	}
+	m.mu.Unlock()
+	if selectActive {
+		m.saveNavigation()
+	}
 	return entry.ID, nil
 }
 
@@ -270,6 +279,7 @@ func (m *Mobile) submitAddServer() {
 		spec := mobileAddSpec{
 			Name:     strings.TrimSpace(form.name),
 			Endpoint: strings.TrimSpace(form.endpoint),
+			Pin:      strings.TrimSpace(form.pin),
 			Token:    strings.TrimSpace(form.token),
 		}
 		_, err := m.AddServer(spec)
