@@ -121,7 +121,9 @@ func contractSystemPrompt(store *state.Store, profiles map[string]definition.Age
 		evaluator := permission.NewEvaluator(permission.Config{Agent: profile.Rules})
 		for action, names := range map[string][]string{
 			permission.ActionRead:     {"read"},
-			permission.ActionEdit:     {"write", "edit"},
+			permission.ActionEdit:     {"write", "edit", "patch"},
+			permission.ActionGlob:     {"glob"},
+			permission.ActionGrep:     {"grep"},
 			permission.ActionShell:    {"shell"},
 			permission.ActionSubagent: {"subagent"},
 			permission.ActionQuestion: {"question"},
@@ -131,6 +133,9 @@ func contractSystemPrompt(store *state.Store, profiles map[string]definition.Age
 			if evaluator.WhollyDenied(action) {
 				deny = append(deny, names...)
 			}
+		}
+		if evaluator.WhollyDenied(permission.ActionRead) {
+			deny = append(deny, "glob", "grep")
 		}
 		model := profile.Model
 		if model == "" {
@@ -244,13 +249,15 @@ func TestSubagentRunsSelectedGeneralAndExploreProfiles(t *testing.T) {
 		switch {
 		case strings.Contains(req.System, profiles["explore"].Prompt):
 			exploreChecked = true
-			for _, name := range []string{"write", "edit"} {
+			for _, name := range []string{"write", "edit", "patch"} {
 				if _, ok := tools[name]; ok {
 					t.Errorf("explore advertised denied mutation tool %q", name)
 				}
 			}
-			if _, ok := tools["read"]; !ok {
-				t.Error("explore did not advertise read")
+			for _, name := range []string{"read", "glob", "grep"} {
+				if _, ok := tools[name]; !ok {
+					t.Errorf("explore did not advertise search/read tool %q", name)
+				}
 			}
 		case strings.Contains(req.System, profiles["general"].Prompt):
 			generalChecked = true

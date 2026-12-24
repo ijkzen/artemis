@@ -304,9 +304,10 @@ func TestPromptReadApprovalResultAndFinalText(t *testing.T) {
 	if len(requests) != 2 {
 		t.Fatalf("provider requests = %d, want 2", len(requests))
 	}
-	// The eight original built-ins plus the four ordinary-turn Cron tools;
-	// CronPauseSelf is only advertised during a scheduled automation run.
-	if len(requests[1].Tools) != 12 {
+	// The eleven non-Cron built-ins (including glob, grep, and patch) plus the
+	// four ordinary-turn Cron tools; CronPauseSelf is only advertised during a
+	// scheduled automation run.
+	if len(requests[1].Tools) != 15 {
 		t.Errorf("second request tools = %+v", requests[1].Tools)
 	}
 	foundRead := false

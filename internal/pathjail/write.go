@@ -98,3 +98,19 @@ func (t *Target) WriteDirect(data []byte, mode fs.FileMode, createParents bool) 
 	}
 	return written, nil
 }
+
+// Remove removes the file at the target through the jail's os.Root. It never
+// removes a non-empty directory.
+func (t *Target) Remove() error {
+	root, err := os.OpenRoot(t.RootPath)
+	if err != nil {
+		return mapError(err)
+	}
+	defer func() { _ = root.Close() }()
+
+	relative := filepath.FromSlash(t.Relative)
+	if relative == "." || relative == string(filepath.Separator) {
+		return fmt.Errorf("%w: %s", ErrIsDirectory, t.Canonical)
+	}
+	return mapError(root.Remove(relative))
+}

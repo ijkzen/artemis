@@ -3,7 +3,7 @@
 // The release build embeds one ripgrep asset per target and pins its SHA-256.
 // The first server start extracts it to <state-dir>/bin/rg-<version>, verifies
 // the digest on every start, and links it as rg so the shell PATH resolves the
-// pinned binary ahead of any host copy.
+// pinned binary ahead of any host copy and glob/grep exec that link directly.
 package searchbin
 
 import (

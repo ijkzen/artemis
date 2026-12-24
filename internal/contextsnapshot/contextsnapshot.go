@@ -378,6 +378,9 @@ var toolActions = map[string]string{
 	"read":          permission.ActionRead,
 	"write":         permission.ActionEdit,
 	"edit":          permission.ActionEdit,
+	"patch":         permission.ActionEdit,
+	"glob":          permission.ActionGlob,
+	"grep":          permission.ActionGrep,
 	"shell":         permission.ActionShell,
 	"question":      permission.ActionQuestion,
 	"todo":          permission.ActionTodo,
@@ -400,8 +403,9 @@ func deniedTools(agent definition.Agent, evaluator *permission.Evaluator) []stri
 			return denied
 		}
 	}
+	readDenied := evaluator.WhollyDenied(permission.ActionRead)
 	for name, action := range toolActions {
-		if evaluator.WhollyDenied(action) {
+		if evaluator.WhollyDenied(action) || (readDenied && (name == "glob" || name == "grep")) {
 			denied = append(denied, name)
 		}
 	}

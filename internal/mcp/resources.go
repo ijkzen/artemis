@@ -1,9 +1,12 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -12,18 +15,78 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 )
 
+// CatalogResource is one concrete resource in a discovery result, naming the
+// server to read it from (OpenCode V2's Mcp.Resource shape).
+type CatalogResource struct {
+	Server      string `json:"server"`
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	MIMEType    string `json:"mimeType,omitempty"`
+}
+
+// CatalogTemplate is one resource template in a discovery result. Fill its
+// uriTemplate placeholders before reading with mcp_read_resource.
+type CatalogTemplate struct {
+	Server      string `json:"server"`
+	URITemplate string `json:"uriTemplate"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	MIMEType    string `json:"mimeType,omitempty"`
+}
+
+// ResourceCatalog is the discovery output carried in Result.Metadata:
+// separate resource and template collections (OpenCode V2's ResourceCatalog).
+type ResourceCatalog struct {
+	Resources []CatalogResource `json:"resources"`
+	Templates []CatalogTemplate `json:"templates"`
+}
+
+func sortResourceCatalog(catalog *ResourceCatalog) {
+	if catalog.Resources == nil {
+		catalog.Resources = []CatalogResource{}
+	}
+	if catalog.Templates == nil {
+		catalog.Templates = []CatalogTemplate{}
+	}
+	sort.SliceStable(catalog.Resources, func(i, j int) bool {
+		a, b := catalog.Resources[i], catalog.Resources[j]
+		if a.Server != b.Server {
+			return a.Server < b.Server
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.URI < b.URI
+	})
+	sort.SliceStable(catalog.Templates, func(i, j int) bool {
+		a, b := catalog.Templates[i], catalog.Templates[j]
+		if a.Server != b.Server {
+			return a.Server < b.Server
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.URITemplate < b.URITemplate
+	})
+}
+
 // ResourceCaller is the resource half of a manager. *Manager satisfies it.
 type ResourceCaller interface {
 	// ReadyServers returns the workspace's ready server names in order.
 	ReadyServers(workspaceID string) []string
-	// ListResources returns one ready server's resources and templates.
-	ListResources(ctx context.Context, workspaceID, server string) ([]Resource, error)
+	// ResourceCatalog returns concrete resources and templates from every
+	// ready server, skipping servers that fail to list.
+	ResourceCatalog(ctx context.Context, workspaceID string) ResourceCatalog
+	// Resources re-lists one server's concrete resources and templates.
+	Resources(ctx context.Context, workspaceID, server string) (ResourceCatalog, error)
 	// ReadResource reads one resource.
 	ReadResource(ctx context.Context, workspaceID, server, uri string) ([]Content, error)
 }
 
-// ListResourcesTool lists the resources of every ready server. It asks once,
-// with resource "*", and never touches a server that is not ready.
+// ListResourcesTool lists resources and resource templates across ready MCP
+// servers or one named server. It checks permission once per server with
+// action mcp_list_resources and resource <server>, so per-server rules apply.
 type ListResourcesTool struct {
 	workspaceID string
 	caller      ResourceCaller
@@ -39,97 +102,220 @@ func (*ListResourcesTool) Name() string { return permission.ActionMCPListResourc
 
 // Description implements tool.Tool.
 func (*ListResourcesTool) Description() string {
-	return "List the resources and resource templates every ready MCP server exposes. " +
-		"Use mcp_read_resource to read one by its server and URI."
+	return "List documents, records, and other data exposed by MCP servers, plus resource " +
+		"templates whose uriTemplate placeholders you fill before reading. Use this when the " +
+		"user refers to something that is not a local file, such as a URI with a custom scheme. " +
+		"Each entry names its server; read one with mcp_read_resource."
 }
 
 // InputSchema implements tool.Tool.
 func (*ListResourcesTool) InputSchema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)
+	return json.RawMessage(`{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "server": {"type": "string", "minLength": 1, "maxLength": 64, "description": "MCP server name as configured. Omit to list every ready server."}
+  }
+}`)
+}
+
+type listResourcesInput struct {
+	Server *string `json:"server"`
 }
 
 // Prepare implements tool.Tool.
 func (l *ListResourcesTool) Prepare(input json.RawMessage, env *tool.Env) (*tool.Plan, error) {
-	if len(input) > 0 {
-		var payload map[string]any
-		if err := json.Unmarshal(input, &payload); err != nil {
+	var payload listResourcesInput
+	trimmed := bytes.TrimSpace(input)
+	if len(trimmed) > 0 {
+		decoder := json.NewDecoder(bytes.NewReader(trimmed))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&payload); err != nil {
 			return nil, &tool.Error{
 				Type:    "invalid_tool_input",
-				Message: "Invalid input for tool mcp_list_resources: input must be an empty JSON object.",
+				Message: "Invalid input for tool mcp_list_resources: input must be a JSON object with an optional server field.",
 			}
 		}
-		if len(payload) != 0 {
+		if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 			return nil, &tool.Error{
 				Type:    "invalid_tool_input",
-				Message: "Invalid input for tool mcp_list_resources: it takes no arguments.",
+				Message: "Invalid input for tool mcp_list_resources: unexpected trailing data.",
 			}
 		}
 	}
-	workspaceID := env.WorkspaceID
+	workspaceID := ""
+	if env != nil {
+		workspaceID = env.WorkspaceID
+	}
 	if workspaceID == "" {
 		workspaceID = l.workspaceID
 	}
-	return &tool.Plan{
-		Checks: []permission.Check{{
+
+	var targetServer string
+	if payload.Server != nil {
+		targetServer = strings.TrimSpace(*payload.Server)
+		if targetServer == "" || len(targetServer) > 64 || strings.ContainsRune(targetServer, 0) {
+			return nil, &tool.Error{
+				Type:    "invalid_tool_input",
+				Message: "Invalid input for tool mcp_list_resources: server must be 1-64 characters.",
+			}
+		}
+	}
+
+	var checkServers []string
+	if targetServer != "" {
+		checkServers = []string{targetServer}
+	} else {
+		checkServers = append([]string(nil), l.caller.ReadyServers(workspaceID)...)
+		sort.Strings(checkServers)
+	}
+	checks := make([]permission.Check, 0, len(checkServers))
+	seen := make(map[string]bool, len(checkServers))
+	uniqueServers := make([]string, 0, len(checkServers))
+	for _, server := range checkServers {
+		if seen[server] {
+			continue
+		}
+		seen[server] = true
+		uniqueServers = append(uniqueServers, server)
+		checks = append(checks, permission.Check{
 			Action:        permission.ActionMCPListResources,
-			Resource:      "*",
+			Resource:      server,
+			Candidates:    []string{server},
 			AskByDefault:  true,
 			ReasonHint:    permission.ReasonMCPTool,
-			SavedPatterns: []string{"*"},
-		}},
+			SavedPatterns: []string{server},
+		})
+	}
+
+	var metadata map[string]any
+	if targetServer != "" {
+		metadata = map[string]any{"server": targetServer}
+	} else {
+		metadata = map[string]any{"servers": uniqueServers}
+	}
+	rawMeta, _ := json.Marshal(metadata)
+
+	return &tool.Plan{
+		Checks:   checks,
+		Metadata: rawMeta,
 		Run: func(ctx context.Context) (*tool.Result, error) {
-			return l.list(ctx, workspaceID)
+			return l.list(ctx, workspaceID, targetServer)
 		},
 	}, nil
 }
 
-// list renders every ready server's resources. The result is bounded at
-// MaxResourcesPerServer entries per server and sorted by server then URI.
-func (l *ListResourcesTool) list(ctx context.Context, workspaceID string) (*tool.Result, error) {
-	servers := l.caller.ReadyServers(workspaceID)
-	if len(servers) == 0 {
-		return &tool.Result{Content: []protocol.ToolContentPart{{Type: "text",
-			Text: "No MCP server is ready."}}}, nil
-	}
-	var text strings.Builder
-	total := 0
-	for _, server := range servers {
-		resources, err := l.caller.ListResources(ctx, workspaceID, server)
+func (l *ListResourcesTool) list(ctx context.Context, workspaceID, targetServer string) (*tool.Result, error) {
+	catalog := ResourceCatalog{Resources: []CatalogResource{}, Templates: []CatalogTemplate{}}
+	if targetServer != "" {
+		fetched, err := l.caller.Resources(ctx, workspaceID, targetServer)
 		if err != nil {
-			text.WriteString("<server name=\"" + sanitizeAttr(server) + "\" state=\"failed\">\n")
-			text.WriteString(boundedError(err))
-			text.WriteString("\n</server>\n")
-			continue
-		}
-		sort.SliceStable(resources, func(i, j int) bool { return resources[i].URI < resources[j].URI })
-		if len(resources) > MaxResourcesPerServer {
-			resources = resources[:MaxResourcesPerServer]
-		}
-		text.WriteString("<server name=\"" + sanitizeAttr(server) + "\">\n")
-		if len(resources) == 0 {
-			text.WriteString("No resources.\n")
-		}
-		for _, resource := range resources {
-			description := strings.TrimSpace(sanitizeText(resource.Description))
-			line := "- " + resource.URI
-			if resource.Name != "" && resource.Name != resource.URI {
-				line += " (" + sanitizeText(resource.Name) + ")"
+			if errors.Is(err, ErrNotConnected) {
+				return nil, &tool.Error{
+					Type:    "mcp_server_not_ready",
+					Message: fmt.Sprintf("MCP server %q is not connected or does not expose resources.", targetServer),
+				}
 			}
-			if resource.MIMEType != "" {
-				line += " [" + resource.MIMEType + "]"
+			return nil, &tool.Error{
+				Type:    "mcp_list_resources_failed",
+				Message: fmt.Sprintf("Unable to list MCP resources for server %s: %s", targetServer, boundedError(err)),
 			}
-			if description != "" {
-				line += ": " + description
-			}
-			text.WriteString(line + "\n")
-			total++
 		}
-		text.WriteString("</server>\n")
+		catalog = fetched
+	} else {
+		catalog = l.caller.ResourceCatalog(ctx, workspaceID)
 	}
-	if total == 0 {
-		text.WriteString("No resources are available.\n")
+	sortResourceCatalog(&catalog)
+
+	rawMeta, err := json.Marshal(catalog)
+	if err != nil {
+		return nil, &tool.Error{Type: "internal_error", Message: "Could not encode MCP resource catalog."}
 	}
-	return &tool.Result{Content: []protocol.ToolContentPart{{Type: "text", Text: text.String()}}}, nil
+	if len(catalog.Resources) == 0 && len(catalog.Templates) == 0 {
+		text := "No resources are available."
+		if targetServer == "" && len(l.caller.ReadyServers(workspaceID)) == 0 {
+			text = "No MCP server is ready."
+		}
+		return &tool.Result{
+			Content:  []protocol.ToolContentPart{{Type: "text", Text: text}},
+			Metadata: rawMeta,
+		}, nil
+	}
+
+	text := renderCatalogText(catalog, targetServer)
+	return &tool.Result{
+		Content:  []protocol.ToolContentPart{{Type: "text", Text: text}},
+		Metadata: rawMeta,
+	}, nil
+}
+
+func renderCatalogText(catalog ResourceCatalog, targetServer string) string {
+	serverSet := make(map[string]bool)
+	for _, r := range catalog.Resources {
+		serverSet[r.Server] = true
+	}
+	for _, t := range catalog.Templates {
+		serverSet[t.Server] = true
+	}
+	if targetServer != "" {
+		serverSet[targetServer] = true
+	}
+	servers := make([]string, 0, len(serverSet))
+	for server := range serverSet {
+		servers = append(servers, server)
+	}
+	sort.Strings(servers)
+
+	var b strings.Builder
+	for _, server := range servers {
+		b.WriteString("<server name=\"" + sanitizeAttr(server) + "\">\n")
+		b.WriteString("Resources:\n")
+		resourceCount := 0
+		for _, r := range catalog.Resources {
+			if r.Server != server {
+				continue
+			}
+			b.WriteString(catalogResourceLine(r.URI, r.Name, r.MIMEType, r.Description) + "\n")
+			resourceCount++
+		}
+		if resourceCount == 0 {
+			b.WriteString("No resources.\n")
+		}
+		b.WriteString("Templates:\n")
+		templateCount := 0
+		for _, t := range catalog.Templates {
+			if t.Server != server {
+				continue
+			}
+			b.WriteString(catalogResourceLine(t.URITemplate, t.Name, t.MIMEType, t.Description) + "\n")
+			templateCount++
+		}
+		if templateCount == 0 {
+			b.WriteString("No templates.\n")
+		}
+		b.WriteString("</server>\n")
+	}
+	b.WriteString("Use mcp_read_resource with an entry's server and uri to read it; for a template, fill in the uriTemplate placeholders first.")
+
+	capped, truncated := capText(b.String())
+	if truncated {
+		capped += "\n[truncated]"
+	}
+	return capped
+}
+
+func catalogResourceLine(uri, name, mime, description string) string {
+	line := "- " + uri
+	if name != "" && name != uri {
+		line += " (" + sanitizeText(name) + ")"
+	}
+	if mime != "" {
+		line += " [" + sanitizeText(mime) + "]"
+	}
+	if text := strings.TrimSpace(sanitizeText(description)); text != "" {
+		line += ": " + text
+	}
+	return line
 }
 
 // ReadResourceTool reads one resource. Its permission resource is
@@ -150,8 +336,8 @@ func (*ReadResourceTool) Name() string { return permission.ActionMCPReadResource
 // Description implements tool.Tool.
 func (*ReadResourceTool) Description() string {
 	return "Read one MCP resource by server name and URI. Use mcp_list_resources to " +
-		"discover what is available. Text is returned inline up to 50 KiB; larger " +
-		"or binary content is attached."
+		"discover resources and uriTemplates (fill uriTemplate placeholders first). " +
+		"Text is returned inline up to 50 KiB; larger or binary content is attached."
 }
 
 // InputSchema implements tool.Tool.

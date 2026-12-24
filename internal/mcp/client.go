@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/yosida95/uritemplate/v3"
 
 	"github.com/ijkzen/artemis/internal/childenv"
 	"github.com/ijkzen/artemis/internal/procgroup"
@@ -202,6 +203,14 @@ type Resource struct {
 	MIMEType    string
 }
 
+// ResourceTemplate is one parameterized resource template a server advertises.
+type ResourceTemplate struct {
+	URITemplate string
+	Name        string
+	Description string
+	MIMEType    string
+}
+
 // Content is one part of a tool result or resource read.
 type Content struct {
 	// Type is "text" or "file".
@@ -228,18 +237,21 @@ type ToolResult struct {
 
 // Conn is one live MCP connection.
 type Conn struct {
-	cfg       ServerConfig
-	log       *slog.Logger
-	session   *sdkmcp.ClientSession
-	execution time.Duration
-	tools     []Tool
-	resources []Resource
-	protocol  string
-	closeOnce sync.Once
-	closeErr  error
-	stderr    *ringbuf.Buffer
-	stderrMu  sync.Mutex
-	command   *exec.Cmd
+	cfg          ServerConfig
+	log          *slog.Logger
+	session      *sdkmcp.ClientSession
+	execution    time.Duration
+	tools        []Tool
+	refreshResMu sync.Mutex
+	resourcesMu  sync.Mutex
+	resources    []Resource
+	templates    []ResourceTemplate
+	protocol     string
+	closeOnce    sync.Once
+	closeErr     error
+	stderr       *ringbuf.Buffer
+	stderrMu     sync.Mutex
+	command      *exec.Cmd
 	// redact hides configured secret values in text a server reports back.
 	redact *redactor
 }
@@ -296,6 +308,7 @@ func Connect(ctx context.Context, cfg ServerConfig, opts ConnectOptions) (*Conn,
 	if err := conn.refreshResources(connectCtx); err != nil {
 		logger.Debug("mcp: resources unavailable", "server", cfg.Name, "error", boundedError(err))
 		conn.resources = nil
+		conn.templates = nil
 	}
 	logger.Info("mcp: connected", "server", cfg.Name, "protocol", conn.protocol,
 		"tools", len(conn.tools), "resources", len(conn.resources))
@@ -447,6 +460,11 @@ func (c *Conn) refreshTools(ctx context.Context) error {
 
 // refreshResources lists the server's resources and resource templates.
 func (c *Conn) refreshResources(ctx context.Context) error {
+	// Serialize refreshes per connection, but do not hold resourcesMu across
+	// network I/O so status readers never block on a server listing call.
+	c.refreshResMu.Lock()
+	defer c.refreshResMu.Unlock()
+
 	catalogCtx, cancel := context.WithTimeout(ctx, c.cfg.catalog())
 	defer cancel()
 	resources := make([]Resource, 0, 8)
@@ -464,21 +482,29 @@ func (c *Conn) refreshResources(ctx context.Context) error {
 			MIMEType:    resource.MIMEType,
 		})
 	}
+	templates := make([]ResourceTemplate, 0, 4)
+	// Some servers advertise concrete resources without implementing template
+	// listing; like OpenCode V2, treat a template-listing failure as no templates.
 	for template, err := range c.session.ResourceTemplates(catalogCtx, nil) {
 		if err != nil {
-			return err
-		}
-		if len(resources) >= MaxResourcesPerServer {
+			c.log.Debug("mcp: resource templates unavailable", "error", boundedError(err))
+			templates = nil
 			break
 		}
-		resources = append(resources, Resource{
-			URI:         template.URITemplate,
+		if len(templates) >= MaxResourcesPerServer {
+			break
+		}
+		templates = append(templates, ResourceTemplate{
+			URITemplate: template.URITemplate,
 			Name:        template.Name,
 			Description: sanitizeText(template.Description),
 			MIMEType:    template.MIMEType,
 		})
 	}
+	c.resourcesMu.Lock()
 	c.resources = resources
+	c.templates = templates
+	c.resourcesMu.Unlock()
 	return nil
 }
 
@@ -487,9 +513,41 @@ func (c *Conn) Tools() []Tool {
 	return append([]Tool(nil), c.tools...)
 }
 
-// Resources returns the listed resources and templates.
+// Resources returns the listed concrete resources followed by template
+// entries projected as resources (the shape the settings UI lists).
 func (c *Conn) Resources() []Resource {
+	c.resourcesMu.Lock()
+	defer c.resourcesMu.Unlock()
+
+	out := make([]Resource, 0, len(c.resources)+len(c.templates))
+	out = append(out, c.resources...)
+	for _, template := range c.templates {
+		if len(out) >= MaxResourcesPerServer {
+			break
+		}
+		out = append(out, Resource{
+			URI:         template.URITemplate,
+			Name:        template.Name,
+			Description: template.Description,
+			MIMEType:    template.MIMEType,
+		})
+	}
+	return out
+}
+
+// ConcreteResources returns the listed concrete resources without template
+// entries.
+func (c *Conn) ConcreteResources() []Resource {
+	c.resourcesMu.Lock()
+	defer c.resourcesMu.Unlock()
 	return append([]Resource(nil), c.resources...)
+}
+
+// Templates returns the listed resource templates.
+func (c *Conn) Templates() []ResourceTemplate {
+	c.resourcesMu.Lock()
+	defer c.resourcesMu.Unlock()
+	return append([]ResourceTemplate(nil), c.templates...)
 }
 
 // ProtocolVersion reports the negotiated protocol revision.
@@ -509,7 +567,8 @@ func (c *Conn) ListTools(ctx context.Context) ([]Tool, error) {
 	return c.Tools(), nil
 }
 
-// ListResources re-lists the server's resources and templates.
+// ListResources re-lists the server's resources and templates, with templates
+// projected into the combined resource list the HTTP settings API returns.
 func (c *Conn) ListResources(ctx context.Context) ([]Resource, error) {
 	if c.session == nil {
 		return nil, ErrNotConnected
@@ -544,16 +603,27 @@ func (c *Conn) CallTool(ctx context.Context, name string, arguments []byte) (*To
 	return c.toToolResult(result)
 }
 
-// ReadResource reads one resource. The text cap applies to every text part.
+// ReadResource reads one advertised resource or a URI matching one of the
+// server's resource templates (expanded uriTemplate placeholders). The text
+// cap applies to every text part.
 func (c *Conn) ReadResource(ctx context.Context, uri string) ([]Content, error) {
 	if c.session == nil {
 		return nil, ErrNotConnected
 	}
 	known := false
-	for _, resource := range c.resources {
+	for _, resource := range c.ConcreteResources() {
 		if resource.URI == uri {
 			known = true
 			break
+		}
+	}
+	if !known {
+		for _, template := range c.Templates() {
+			tmpl, tmplErr := uritemplate.New(template.URITemplate)
+			if tmplErr == nil && tmpl.Regexp().MatchString(uri) {
+				known = true
+				break
+			}
 		}
 	}
 	if !known {

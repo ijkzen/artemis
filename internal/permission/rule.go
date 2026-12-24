@@ -42,10 +42,15 @@ const (
 	ActionEdit              = "edit"
 	ActionShell             = "shell"
 	ActionExternalDirectory = "external_directory"
-	ActionSubagent          = "subagent"
-	ActionSkill             = "skill"
-	ActionQuestion          = "question"
-	ActionTodo              = "todo"
+	// ActionGlob and ActionGrep check the search pattern (saved rule "*");
+	// both tools also check ActionRead on the search root and
+	// ActionExternalDirectory when the root is external.
+	ActionGlob     = "glob"
+	ActionGrep     = "grep"
+	ActionSubagent = "subagent"
+	ActionSkill    = "skill"
+	ActionQuestion = "question"
+	ActionTodo     = "todo"
 	// Automation tool actions. Create, update, and delete ask by default;
 	// list and pause-self stay on the base allow. CronPauseSelf only pauses
 	// the automation whose run the model is in.
@@ -54,8 +59,9 @@ const (
 	ActionAutomationUpdate = "automation.update"
 	ActionAutomationDelete = "automation.delete"
 	ActionAutomationPause  = "automation.pause"
-	// ActionMCPListResources names the built-in tool that lists the resources
-	// of every ready MCP server.
+	// ActionMCPListResources names the built-in tool that lists resources and
+	// resource templates from MCP servers. It checks one permission per server
+	// (resource = server name) so per-server rules apply.
 	ActionMCPListResources = "mcp_list_resources"
 	// ActionMCPReadResource names the built-in tool that reads one MCP
 	// resource. Its resource is "<server>:<uri>", so "<server>:*" is a valid

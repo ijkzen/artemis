@@ -31,13 +31,13 @@ These are the properties v1 claims and tests. Anything not listed here is not cl
   tokens, relay token and tickets, local token, credential-store contents) never enter model
   context, tool output, session events, exports, notifications, or logs. Project-controlled
   files cannot cause them to be read or transmitted.
-- **S2 — Workspace confinement.** File tools cannot read or write outside the session's
-  trusted roots without an explicit approval. `..`, absolute paths, symlinks and junctions,
+- **S2 — Workspace confinement.** File tools (including `glob`, `grep`, and `patch`) cannot
+  read or write outside the session's trusted roots without an explicit `external_directory` approval. `..`, absolute paths, symlinks and junctions,
   TOCTOU replacement, and platform path tricks do not bypass this. A hardlink placed inside
   the workspace is workspace content (WS-4); it is not a privilege boundary, because the
   same account can reach the inode directly.
 - **S3 — No unattended side effect.** Shell execution, external-directory access,
-  sensitive-file access, MCP tool calls, and subagent spawning are governed by the ordered
+  sensitive-file access, MCP tool and resource calls, and subagent spawning are governed by the ordered
   rule set: a shipped default or a user-created rule may allow them, but no model output or
   repository content can add or relax a rule, and `required` asks never auto-approve. When the
   decision is `ask`, the user sees the exact resource.

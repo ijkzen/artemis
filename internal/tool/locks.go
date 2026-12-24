@@ -1,10 +1,13 @@
 package tool
 
-import "sync"
+import (
+	"sort"
+	"sync"
+)
 
-// PathLocks is a process-local keyed mutex. Write and edit hold the lock for
-// one canonical path across their whole read/check/write transaction. Locks
-// are never held while a permission ask waits.
+// PathLocks is a process-local keyed mutex. Write, edit, and patch hold the
+// lock for one canonical path across their whole read/check/write transaction.
+// Locks are never held while a permission ask waits.
 type PathLocks struct {
 	mu    sync.Mutex
 	keyed map[string]*pathLock
@@ -45,5 +48,33 @@ func (l *PathLocks) Lock(key string) func() {
 			delete(l.keyed, key)
 		}
 		l.mu.Unlock()
+	}
+}
+
+// LockAll locks every distinct key in sorted order and returns a single unlock
+// function that releases them in reverse order. Sorting makes concurrent
+// multi-path holders such as patch deadlock-free even when their path orders
+// differ.
+func (l *PathLocks) LockAll(keys []string) func() {
+	if l == nil || len(keys) == 0 {
+		return func() {}
+	}
+	ordered := make([]string, 0, len(keys))
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		if !seen[key] {
+			seen[key] = true
+			ordered = append(ordered, key)
+		}
+	}
+	sort.Strings(ordered)
+	unlocks := make([]func(), len(ordered))
+	for i, key := range ordered {
+		unlocks[i] = l.Lock(key)
+	}
+	return func() {
+		for i := len(unlocks) - 1; i >= 0; i-- {
+			unlocks[i]()
+		}
 	}
 }

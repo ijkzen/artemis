@@ -1,8 +1,10 @@
 # Core tool semantics
 
-Status: locked 2026-12-04 as the resolution of [#24](https://github.com/ijkzen/artemis/issues/24).
+Status: locked 2026-12-04 as the resolution of [#24](https://github.com/ijkzen/artemis/issues/24);
+extended 2026-12-25 with local search (`glob`, `grep`), `patch`, and MCP resource discovery.
 This document is the model-facing contract for the five core tools — `read`, `write`, `edit`,
-`shell`, and `question` — and the file-mutation, job, and question flows behind them.
+`shell`, and `question` — the local search/patch tools, MCP resource discovery/read, and the
+file-mutation, job, and question flows behind them.
 
 It refines, and does not reopen, [#9](https://github.com/ijkzen/artemis/issues/9) (loop,
 streaming, result caps), [#10](https://github.com/ijkzen/artemis/issues/10) (permissions and
@@ -43,8 +45,9 @@ Related: [ADR-0006 read-before-write](../adr/0006-read-before-write.md),
 - The model-facing input is stored durably in `session.tool.called`; the event `data_json` stays
   under [#11](https://github.com/ijkzen/artemis/issues/11)'s 2 MiB cap because §1.5 bounds each
   input.
-- Tool names are lowercase ASCII: `read`, `write`, `edit`, `shell`, `question` (plus `todo`,
-  `skill`, `subagent`, and MCP names from other tickets). The scheduled-task tools are the one
+- Tool names are lowercase ASCII: `read`, `write`, `edit`, `glob`, `grep`, `patch`, `shell`,
+  `question` (plus `todo`, `skill`, `subagent`, `mcp_list_resources`, `mcp_read_resource`, and
+  `<server>_<tool>` MCP tool names). The scheduled-task tools are the one
   documented exception: they keep ZCode's CamelCase names `CronCreate`, `CronUpdate`, `CronList`,
   `CronDelete`, and `CronPauseSelf` so reference-trained models call the same names.
 
@@ -73,8 +76,9 @@ execution overlap the provider stream rather than waiting for it to finish.
   match call order. Durable conversation and next-request tool calls and results follow
   `tool.called` (`seq`) order via `ToolExchanges`, not terminal completion order.
 - Per-path serialization still applies under concurrency: `write` and `edit` serialize on the
-  canonical path through `PathLocks` across the read/check/write transaction (§7.3), never during
-  permission asks. `shell` and `question` are not global serial barriers.
+  canonical path through `PathLocks` across the read/check/write transaction (§7.3), and `patch`
+  locks all its target paths in sorted canonical order via `PathLocks.LockAll` (§6A.4), never during
+  permission asks. `shell`, `question`, `glob`, and `grep` are not global serial barriers.
 - Step boundary: the next Step starts only after the provider stream has finished and every started
   tool has reached a terminal state with its terminal fact durable. `step.started` and `step.ended`
   (with its end snapshot) wrap the whole step, including all tool side effects and terminal facts.
@@ -153,6 +157,9 @@ input accumulation.
 | Text result per tool call | 2 000 lines and 50 KiB |
 | Individual line in a text result | 2 000 characters, then `... (line truncated to 2000 chars)` |
 | `read` page | 2 000 lines / 50 KiB (same limits) |
+| `glob`/`grep` limit (default / max) | 100 / 2 000 (values above 2 000 are clamped); 30 s ripgrep timeout |
+| `glob`/`grep` inline text / grep line | 50 KiB total (no tool-output spill); grep lines 2 000 runes |
+| Tool input: `patch.patchText` | 1 MiB |
 | Tool input: `write` content | 1 MiB |
 | Tool input: `edit` `oldString` + `newString` | 1 MiB combined |
 | Tool input: `shell.command` | 64 KiB |
@@ -165,7 +172,8 @@ Truncation: when the text exceeds 2 000 lines or 50 KiB, the full normalized tex
 `<state-dir>/tool-output/<callID>` (0600, 7-day retention) and the model receives the prefix plus
 `[showing lines 1-N of M; full output saved to <path>]`. The path is readable through `read`
 because the tool-output root is a trusted read-only root (#10 §3). A result that already fits is
-never written to disk.
+never written to disk. `glob`, `grep`, and `mcp_list_resources` instead cap inline output at 50 KiB
+with an inline truncation marker plus `Metadata.truncated` and narrow-by-pattern/path guidance.
 
 `read` pages and the shared cap are the same numbers, so a normal read never truncates; the cap
 still protects against pathological single-line content.
@@ -843,6 +851,172 @@ another device" notice. The transcript's tool row closes as "Asked" with the que
 and unfolds to each prompt with its answer; a dismissed or interrupted ask reads as
 unanswered. The pending chip counts questions separately from approvals.
 
+## 6A. Local search, patch, and MCP resource tools
+
+Added 2026-12-25 from OpenCode V2 checkout `b020f1018b`. Results use Artemis's existing
+`Content` + `Metadata` tool-result shape (no Output Schema field, no Progress reporting).
+Explicitly out of scope here: `webfetch`/`websearch`, Code Mode (#13), and Output Schema /
+Progress (#14).
+
+### 6A.1 Correspondence with OpenCode V2
+
+| Artemis tool | V2 source (`b020f10`) and name | Key Artemis differences |
+|---|---|---|
+| `glob` | `packages/core/src/tool/plugin/glob.ts`, name `glob`; runner `ripgrep.ts` `Ripgrep.glob` | Static builtin (`Builtins`); also checks `read` on search root; `--sort=path` + Go sort for deterministic order; `Content` text + `Metadata` instead of Output |
+| `grep` | `packages/core/src/tool/plugin/grep.ts`, name `grep`; runner `ripgrep.ts` `Ripgrep.grep` | Static builtin; also checks `read` on search root; `--sort=path`; `Content` text + `Metadata` (`items`) instead of Output |
+| `patch` | `packages/core/src/tool/plugin/patch.ts`, name `patch`, parser `packages/util/src/patch.ts` | Static builtin advertised alongside `write`/`edit` (no V2 model-ID session-hook swapping); `edit` permission checks per canonical target with `files` diff preview; ADR-0006 read-before-write on existing files; two-phase Prepare + locked Run revalidation; `Metadata` `{applied, files}` |
+| `mcp_list_resources` | `packages/core/src/tool/plugin/mcp-resource.ts`, V2 name `list_mcp_resources`, action `opencode_list_mcp_resources`, `mcp.resourceCatalog()` / `mcp.resources({server})` | Keeps Artemis's existing dynamic name `mcp_list_resources` (matching `mcp_read_resource`); dynamic tool while any server is ready; checks `mcp_list_resources` per server (resource = server name, `AskByDefault`); `Metadata` `{resources, templates}` + `<server>` text |
+| `mcp_read_resource` | `mcp-resource.ts` V2 `read_mcp_resource`, action `opencode_read_mcp_resource` | Existing Artemis name/action `mcp_read_resource`, resource `<server>:<uri>`, save `<server>:*`; `Conn.ReadResource` accepts concrete listed URIs and URIs matching an advertised `uriTemplate` |
+
+### 6A.2 `glob`
+
+- **Input** (`additionalProperties: false`): `pattern` (string, required, non-empty, ≤ 4 096 bytes,
+  no NUL), `path` (optional directory, default session directory `.`; literal `"undefined"`/`"null"`
+  treated as omitted), `hidden` (boolean, default `false`), `limit` (integer ≥ 1, default `100`,
+  above `2 000` clamped to `2 000`).
+- **Permission checks** (single Plan, order preserved): `external_directory` (only when search root
+  is outside trusted roots) → `read` on the search root (`pathPermissionChecks`) → `glob` with
+  `Resource` = `pattern` and saved pattern `["*"]` (V2's action/resource/save). Approval `Metadata`:
+  `{root, path?, hidden, limit}`.
+- **Execution**: runs the bundled `rg` link inside `env.SearchBinDir` (`searchbin.LinkName`)
+  directly via `os/exec` — never a shell — with `cwd` = canonical search root, sanitized child
+  environment (`childenv.Build` via `shellChildEnv`), process group (`procgroup.Configure`), and a
+  30 s timeout (process group SIGTERM then SIGKILL; caller cancellation kills group and reports
+  `aborted`). Missing `SearchBinDir` or binary fails with `search_unavailable`; timeout fails with
+  `search_timeout`.
+- **Arguments**: `rg --no-config --sort=path --files [--hidden] --glob=<pattern> [--glob=!**/.* when !hidden] --glob=!**/.git/** -- .`.
+  `--no-config` ignores user ripgrep config files; `.gitignore` and other ripgrep ignore rules apply;
+  `--hidden` includes dotfiles while `.git/**` stays excluded; the `!**/.*` exclusion when `hidden`
+  is false keeps dotfiles out even when a positive glob would match them. `pattern` is passed as
+  `--glob=<pattern>` (a single `=` argument), never as a flag or shell text.
+- **Validation in Run**: non-existent root fails `file_not_found` (`Search path does not exist: <path>`);
+  a non-directory fails `not_a_directory` (`Search path is not a directory: <path>`). An invalid glob
+  (rg exit 2 with `error parsing glob`) fails `invalid_pattern`.
+- **Result**: entries normalized (strip leading `./`, slash separators), deduplicated, sorted by path;
+  model `Content` is one absolute path per line (or `No files found`) followed when truncated by
+  `(Results are truncated: showing first N results. Consider using a more specific path or pattern.)`.
+  Total inline text is bounded to 50 KiB. `Metadata` is `{count, total, totalExact, truncated, entries: [{path (session-relative slash path or absolute external), type: "file"}]}`.
+
+### 6A.3 `grep`
+
+- **Input**: `pattern` (string, required, non-empty, no NUL), `path` (optional file or directory,
+  default `.`; `"undefined"`/`"null"` treated as omitted), `include` (optional glob string,
+  ≤ 1 024 bytes, no NUL), `literal` (boolean, default `false`), `caseSensitive` (boolean, default
+  `true`), `limit` (default `100`, ≥ 1, above `2 000` clamped to `2 000`).
+- **Permission checks**: `external_directory`? → `read` on `path` → `grep` with `Resource` = `pattern`,
+  saved pattern `["*"]`. Approval `Metadata`: `{root: ".", path?, include?, literal, caseSensitive, limit}`.
+- **Arguments** (direct bundled `rg`, cwd = canonical `path` when directory, else parent directory):
+  `rg --no-config --json --hidden --no-messages --sort=path [--fixed-strings] [--ignore-case] [--glob=<include>] --glob=!**/.git/** -- <pattern> <fileBaseName or .>`.
+  Hidden files are searched (matching V2 grep's `--hidden`), `.git/**` is excluded, ignore rules
+  apply, `pattern` and the file argument always follow `--` so a pattern starting with `-` or
+  containing `$(...)`, quotes, or spaces is never interpreted as a flag or shell syntax.
+- **Errors**: invalid regex (rg exit 2 with `regex parse error` / `error parsing regex`) and invalid
+  `include` glob return model-facing `invalid_pattern` failures with `Invalid regex pattern: ...` /
+  `Invalid include glob pattern: ...` and text `Content`. Missing `path` fails `file_not_found`
+  (`Search path does not exist: <path>`); a non-regular/non-directory path fails `not_a_regular_file`.
+- **Result**: matches normalized to session-relative slash `path` in metadata and absolute file
+  path in `Content`, ordered deterministically by file path then line/offset. Each line has ANSI
+  escapes and NULs stripped and is clamped to 2 000 runes via `shelltext.Normalize` (suffix
+  `... (line truncated to 2000 chars)`). `Content` is `Found <shown> matches` (or `No matches found`)
+  grouped by file (`<absPath>:` then `  Line <n>: <text>`), plus the same truncation footer as `glob`
+  when `limit` or the 50 KiB inline byte budget is exceeded. After collecting `limit` matches the
+  runner keeps counting further JSON `match` events (without retaining them) up to a 4 MiB drain
+  budget so `Metadata.total` is exact whenever `totalExact` is `true`:
+  `{matches, total, totalExact, truncated, items: [{path, line, offset, text}]}`.
+
+### 6A.4 `patch`
+
+- **Input**: `{patchText}` (required non-empty string, ≤ 1 MiB, no NUL bytes). Supports V2's stripped
+  envelope: `*** Begin Patch` and `*** End Patch` boundary lines, optional leading heredoc wrapper
+  (`cat <<'EOF' ... EOF` / `<<EOF ... EOF`) and a first-section `*** Environment ID: <id>` line, and
+  sections:
+  - `*** Add File: <path>` followed by `+` lines;
+  - `*** Delete File: <path>` with no body lines;
+  - `*** Update File: <path>` with optional `*** Move to: <new path>` and one or more chunks of
+    `@@` or `@@ <context>` markers, `' '` context lines, `-` removed lines, `+` added lines, and
+    optional `*** End of File` markers.
+  Empty patches (`Begin` immediately followed by `End`) fail with `patch rejected: empty patch`.
+  Parse, context-derivation (`failed to find ...`), and missing-file verification failures return
+  typed `patch_verification_failed` (`patch verification failed: ...`); move destination equal to
+  the source's canonical path is rejected at verification.
+- **Matching and text encoding**: chunk seeking ports V2 `computeReplacements`/`seek` (context marker
+  seek; pure-insertion chunks insert at EOF; exact → trailing-whitespace-trimmed → fully-trimmed →
+  typography-normalized comparison; trailing blank-line fallback; `*** End of File` seeks at EOF;
+  all-blank-line diagnostics). Existing files decode through the same strict UTF-8/no-NUL/binary
+  rules as `write`/`edit` (`binary_file` on non-UTF-8 or NUL content; non-regular targets refused);
+  line endings and a single BOM are preserved via `buildWriteContent` (update derives on LF-normalized
+  text and converts back to dominant CRLF). Multiple hunks on the same canonical path chain against
+  the simulated post-patch state so later sections validate against earlier sections' output.
+- **Phase 1 — `Prepare` (no locks held, no side effects)**: resolves every path via `env.Jail.Resolve`
+  (rejecting `read_only_root`, directories, non-regular files, invalid paths), enforces ADR-0006
+  read-before-write on every existing target (`update`, `delete`, `add` over an existing file, and
+  `move` onto an existing destination) through the single isolated helper `enforcePatchTracker`,
+  derives every hunk, and builds the approval checks and combined `FileDiff` preview. Any failure
+  here produces **zero permission requests and zero writes**.
+- **Permissions**: `Plan.Stages` has two stages: (1) deduplicated `external_directory` checks when
+  any source or move-destination target is external (metadata `{filepath}`); (2) one deduplicated
+  `edit` check per canonical target path (`Candidates` relative + canonical, `FoldCase` from jail),
+  with `Metadata` `{filepath (comma-joined target resources), diff (joined patches), files: [FileDiff]}`.
+  Like V2 (`options.permission: "edit"`, action `"edit"`), `patch` consults the `edit` action, so
+  `plan`/`explore` profiles' `edit` deny hides it (`contextsnapshot.toolActions`) and denies its calls.
+- **Phase 2 — `Run`**: acquires `env.Locks.LockAll` on all source and destination canonical paths in
+  sorted order (deduplicated; never held during permission asks), then **re-reads and re-derives all
+  hunks from current disk under those locks before any write**, including strict tracker identity
+  equality under the lock. A context/tracker change during the approval wait fails before the first
+  write (zero partial writes from stale previews). Only after every re-derived item is ready does it
+  execute sequentially in patch section order:
+  - `add` / `update` write with `Target.WriteDirect` (in-place `os.Root` handle fstat/Chmod/Truncate,
+    missing parent directories created) and record the new identity in the tracker;
+  - `delete` removes via `pathjail.Target.Remove` (`os.Root.Remove` inside the target's `RootPath`);
+  - `update` with move writes destination first, then removes source; if removal fails after the
+    destination write, the failure reports `Wrote <dst> but failed to remove <src>`.
+- **Result and partial failure**: model `Content` is `Success. Updated the following files:` followed
+  by one `A <resource>` / `M <resource>` / `D <resource>` line per applied item (a move is reported
+  as `M <destResource>`, matching V2); `Metadata` is `{applied: [{type, resource, target}], files: [FileDiff]}`
+  where `resource` is session-relative slash path for internal paths and slash canonical absolute
+  path for external ones, and `target` is the canonical absolute path. If execution fails after `k > 0`
+  items applied, the tool fails with `patch_partial_failure` (`patch_failed` when `k == 0`), message
+  `<operation>: <cause>. Completed before failure: <comma-separated resources>`, and `Failure.Metadata`
+  `{applied, files}` describing the completed subset. Application is non-atomic across files by design
+  (same tradeoff as V2's `Effect.forEach` apply loop), and no formatter post-pass runs.
+
+### 6A.5 MCP resource discovery and read
+
+- **Advertisement**: `mcpTools.Tools` (daemon dynamic provider) advertises `mcp_list_resources` and
+  `mcp_read_resource` whenever the workspace has at least one ready MCP server. Both are also part
+  of the static/dynamic conflict rule: a static tool name always wins over an MCP tool name.
+- **`mcp_list_resources` input**: optional `server` (1–64 characters, no NUL, trimmed). Unknown
+  fields fail `invalid_tool_input`.
+- **Permission checks**: one check per server — `Action` = `mcp_list_resources`, `Resource` = server
+  name, `Candidates` = `[server]`, `AskByDefault` = `true`, `ReasonHint` = `mcp_tool`,
+  `SavedPatterns` = `[server]`. With `server` set, the single server is checked even if currently
+  disconnected (so a rule denial wins over a runtime connectivity failure and `always` patterns are
+  deterministic). With `server` omitted, checks cover all currently ready servers sorted by name;
+  when no server is ready there are no checks and `Run` returns `No MCP server is ready.` with an
+  empty catalog. A rule `deny` on any checked server blocks the whole call before listing begins.
+- **Listing and results**:
+  - Single server calls `Manager.Resources` (which re-lists through `Conn.refreshResources` on the
+    ready connection). `ErrNotConnected` (unknown, disconnected, or closed server) becomes model-facing
+    `mcp_server_not_ready` (`MCP server "<name>" is not connected or does not expose resources.`); other
+    listing errors become `mcp_list_resources_failed` with a sanitized, bounded message.
+  - Omitted `server` calls `Manager.ResourceCatalog`, which lists every ready server and skips a
+    server whose listing fails (matching V2 `resourceCatalog`'s per-server fallback to empty).
+  - Connection-level storage separates concrete resources (`resources`) from templates (`templates`);
+    template listing failure degrades to zero templates rather than failing resources (matching V2
+    `resourceTemplates().pipe(Effect.orElseSucceed(() => []))`), each capped at `MaxResourcesPerServer`
+    (200) per server. `Conn.ListResources` / `Manager.ListResources` still return the combined
+    projection for the existing HTTP settings API and UI.
+  - Entries sort by `(server, name, uri)` and templates by `(server, name, uriTemplate)`. Each entry
+    carries `server` so the model can pass it directly to `mcp_read_resource`. `Result.Metadata` is
+    `{resources: [{server, uri, name, description?, mimeType?}], templates: [{server, uriTemplate, name, description?, mimeType?}]}`
+    (empty slices encode as `[]`, never `null`). Model `Content` is `<server name="...">` blocks with
+    `Resources:` and `Templates:` sections plus a closing instruction to read via `mcp_read_resource`
+    (filling `uriTemplate` placeholders first), bounded to 50 KiB with a `[truncated]` marker.
+- **`mcp_read_resource`**: unchanged tool name, `<server>:<uri>` permission resource, and `<server>:*`
+  saved pattern. `Conn.ReadResource` admits a URI when it exactly matches a listed concrete resource
+  or matches any advertised template via `uritemplate.New(uriTemplate).Regexp()`; otherwise it fails
+  `ErrUnknownResource` before making a network call.
+
 ## 7. File mutation model
 
 ### 7.1 One jail
@@ -853,6 +1027,10 @@ verification, symlink rules, and the case-insensitive volume probe. External pat
 `external_directory` approval, open a new `Root` at the approved directory and resolve the
 relative name inside it. No tool builds a path with `filepath.Join` + `EvalSymlinks` on its own.
 Writes to the Artemis tool-output/attachment roots are rejected (`read_only_root`).
+`glob` and `grep` pass the jail-resolved canonical root to bundled `rg` as the child working
+directory (or parent directory for a single-file grep) and pass rg's output paths only to compute
+display/metadata strings; `patch` writes and removes exclusively through `Target.WriteDirect` and
+`Target.Remove` inside `os.Root`.
 
 ### 7.2 Read tracker and read-before-write
 
@@ -865,8 +1043,11 @@ Writes to the Artemis tool-output/attachment roots are rejected (`read_only_root
   resets only that session's map, so previously dropped paths must be read again before writing
   (fail-closed — the cap never lets an unrecorded or stale read pass read-before-write).
 - A successful `read` of a text or media file records the identity. A directory listing does not.
-  A successful `write`/`edit` records the new identity.
-- `write` on an existing file, and `edit` on any file, require the path in the tracker:
+  A successful `write`/`edit`/`patch` records the new identity for written files (including patch
+  move destinations).
+- `write` on an existing file, and `edit` on any file, require the path in the tracker; `patch`
+  requires tracker presence on existing targets at Prepare and re-checks identity under its path
+  locks in Run (§6A.4):
   otherwise `read_before_write` — `Read <path> before editing it.` This is the same rule for
   subagents (their own tracker) and after an external worktree rewrite (identities no longer match →
   `file_changed`).
@@ -881,7 +1062,9 @@ Writes to the Artemis tool-output/attachment roots are rejected (`read_only_root
 
 - `write` and `edit` take a process-local keyed mutex on the canonical path for the whole
   read/check/write transaction. The lock is not held while waiting for a permission decision;
-  §4.4 re-validates afterward.
+  §4.4 re-validates afterward. `patch` acquires all of its canonical source/destination paths
+  through `PathLocks.LockAll` (deduplicated and sorted ascending, released in reverse order) so
+  concurrent multi-path patches with opposite hunk orders cannot deadlock.
 - Replacement is direct in-place write (ADR-0020, aligned with OpenCode `FileMutation`):
   `Root.OpenFile` opens the target inside `os.Root` without `O_TRUNC`, `fstat` on the opened
   handle verifies a regular file before truncating (directories and non-regular files fail
@@ -906,13 +1089,21 @@ Writes to the Artemis tool-output/attachment roots are rejected (`read_only_root
 | `read` | `external_directory`? → `read(path)` | exact canonical path |
 | `write` | `external_directory`? → `edit(path)` | exact canonical path |
 | `edit` | `external_directory`? → `edit(path)` | exact canonical path |
+| `glob` | `external_directory`? → `read(searchRoot)` → `glob(pattern)` | pattern check saves `*`; path checks save exact canonical path |
+| `grep` | `external_directory`? → `read(searchPath)` → `grep(pattern)` | pattern check saves `*`; path checks save exact canonical path |
+| `patch` | stage 1: `external_directory` (deduplicated); stage 2: `edit(path)` per deduplicated canonical target | exact canonical path |
+| `mcp_list_resources` | one `mcp_list_resources(server)` per target server (`AskByDefault`) | `<server>` |
+| `mcp_read_resource` | `mcp_read_resource(<server>:<uri>)` (`AskByDefault`) | `<server>:*` |
 | `shell` | `external_directory` (cwd and `cd` targets) → `shell(command)` per simple command, as separate requests | OpenCode ARITY prefix per command (ADR-0016) |
 | `question` | `question(*)` | `*` |
 
 Tool-supplied `permission.asked.metadata`:
 
 - `read`: `{path, kind}`.
-- `write` / `edit`: `{files: [FileDiff]}` — the unified-diff preview (bounded, §1.5).
+- `write` / `edit` / `patch` stage 2: `{files: [FileDiff]}` — the unified-diff preview (bounded, §1.5);
+  `patch` also carries `{filepath, diff}` and uses stage-1 metadata `{filepath}` for external asks.
+- `glob`: `{root, path?, hidden, limit}`; `grep`: `{root, path?, include?, literal, caseSensitive, limit}`.
+- `mcp_list_resources`: `{server}` or `{servers}`; `mcp_read_resource`: `{server, uri}`.
 - `shell`: `{program, workdir, shell}` — the raw program text so the approval sheet can show the
   exact command (#15 §5), plus the resolved workdir.
 - `question`: `{}`.
@@ -1058,18 +1249,25 @@ From **OpenCode V2** (the capability benchmark):
 | Read line prefix | `<n>: ` | same | lean; fewer tokens than `cat -n` |
 | Read line clamp | 2 000 chars | same | same limits as #9 |
 | Read missing-file hint | similarity suggestions, Unicode alternate | same | real-world macOS/NFD ergonomics |
-| Directory read | yes | yes | no glob tool in v1; `rg --files` remains for search |
+| Directory read | yes | yes | `glob` covers path-pattern search via bundled `rg --files`; `read` covers directory pages |
 | Read lazy `AGENTS.md` injection | on read | **no** | #9 chose eager nested discovery |
-| Read-before-edit/write | none | **required** | `write`/`edit` are allow-by-default inside the workspace; blind overwrite is the worst failure (ADR-0006) |
+| Read-before-edit/write | none | **required** (also on `patch` existing targets) | `write`/`edit`/`patch` are allow-by-default inside the workspace; blind overwrite is the worst failure (ADR-0006); isolated in `enforcePatchTracker` for patch |
 | Write path | direct truncate+write | same (aligned ADR-0020; `os.Root` + handle fstat/Chmod/Truncate) | #21 WS-3 fd-relative/handle-only mode safety kept; superseded temp+rename atomicity to avoid temp litter, startup full-tree sweeps, and rename breaking hardlinks |
 | Edit matching | exact → typography → line trim | same | model ergonomics without inventing a fuzzy patch |
-| Non-UTF-8 edits | lossy read + write | **refuse** | avoid corrupting Latin-1/UTF-16 files |
+| Non-UTF-8 edits | lossy read + write | **refuse** (including `patch` and `grep` binary-line handling via text detection/rg) | avoid corrupting Latin-1/UTF-16 files |
 | Shell timeout | success with timeout flag | **failed tool call** | forces the model to change strategy (Claude Code parity) |
 | Background completion | synthetic inbox item | same | #9 inbox |
 | Job output | file-backed | file-backed (aligned ADR-0020; bounded window read from log for `GetJob`/`<tail>`) | removes 1 MiB preallocated ring per job that survived completion in idle sessions |
 | Question caps | unlimited array | 1–4 questions, 0–4 options | bounded UI/input; free-text-only questions allowed |
 | Question skip | dismissal with optional message | same (`dismissed`) | avoids deadlocking a run |
 | Auto-background on timeout | no (kill) | no (kill) | predictable; no orphaned servers |
+| Search execution | bundled `rg` spawn; parallel walker order | bundled `rg` spawn with `--no-config --sort=path` and Go sort | deterministic result prefix and truncation |
+| Search permission | `glob`/`grep` on pattern only + external dir | `external_directory`? → `read(searchRoot)` → `glob`/`grep` on pattern | `read` rules on the search root are not bypassed by search tools |
+| `patch` advertising | session hook swaps `edit`/`write` out for GPT models and `patch` out for others | `patch` advertised alongside `write`/`edit` for every profile allowed `edit` | no model-ID-based tool swapping hooks |
+| `patch` apply | sequential non-atomic writes after lock+prepare | sequential non-atomic apply after locked Run re-derivation; partial failures report `applied` in `Failure.Metadata` | keeps zero writes on stale-hunk revalidation while reporting true partial state on mid-apply failure |
+| MCP list tool name / action | `list_mcp_resources` / `opencode_list_mcp_resources` | `mcp_list_resources` (matches `mcp_read_resource`) | consistent Artemis naming with existing resource tools |
+| MCP list permission resource | server names in one assert (`save: servers`) | per-server checks on server names with `AskByDefault: true` and `SavedPatterns: [server]` | matches Artemis's ask-by-default MCP posture and per-server rules |
+| MCP resource read allowlist | `mcp.readResource` reads any requested URI | concrete listed URI or URI matching an advertised `uriTemplate` | enables expanded-template reads while refusing unadvertised arbitrary URIs |
 
 From **Claude Code**:
 
@@ -1089,6 +1287,9 @@ From **Claude Code**:
   `packages/core/src/session/{subagent-job,subagent-completion}.ts`,
   `tool/read-filesystem.ts`, `tool-output.ts`, `file-mutation.ts`, `shell/result.ts`, `job.ts`,
   `packages/schema/src/{tool,question,session-message}.ts`.
+- OpenCode V2 search/patch/MCP-resource additions (checkout `b020f1018b`): `packages/core/src/tool/plugin/{glob,grep,patch,mcp-resource}.ts`,
+  `packages/core/src/tool/patch.txt`, `packages/core/src/{ripgrep.ts,file-access.ts,filesystem.ts}`,
+  `packages/core/src/mcp/{index.ts,client.ts}`, and `packages/util/src/patch.ts`.
 - ADR-0020 storage alignment checks (2026-12-24) additionally read OpenCode checkout files:
   `packages/core/src/environment/local.ts` (`fs.mkdir` + `fs.writeFile` direct write),
   `packages/core/src/environment/exec-defaults.ts` (`cat >` direct redirect write),

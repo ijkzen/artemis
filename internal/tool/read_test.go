@@ -511,7 +511,7 @@ func TestDefinitionsAreSortedAndDescribeEveryTool(t *testing.T) {
 
 	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
 	definitions := runtime.Definitions()
-	if len(definitions) != 13 {
+	if len(definitions) != 16 {
 		t.Fatalf("definitions = %+v", definitions)
 	}
 	names := make([]string, len(definitions))
@@ -520,7 +520,7 @@ func TestDefinitionsAreSortedAndDescribeEveryTool(t *testing.T) {
 	}
 	want := []string{
 		"CronCreate", "CronDelete", "CronList", "CronPauseSelf", "CronUpdate",
-		"edit", "question", "read", "shell", "skill", "subagent", "todo", "write",
+		"edit", "glob", "grep", "patch", "question", "read", "shell", "skill", "subagent", "todo", "write",
 	}
 	for i, name := range want {
 		if names[i] != name {

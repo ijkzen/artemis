@@ -188,7 +188,7 @@ func TestResourceToolsListAndReadWithPerServerPermission(t *testing.T) {
 		t.Fatalf("list Prepare: %v", err)
 	}
 	if len(plan.Checks) != 1 || plan.Checks[0].Action != permission.ActionMCPListResources ||
-		plan.Checks[0].Resource != "*" || !plan.Checks[0].AskByDefault {
+		plan.Checks[0].Resource != "docs" || !plan.Checks[0].AskByDefault {
 		t.Fatalf("list checks = %+v", plan.Checks)
 	}
 	result, err := plan.Run(context.Background())
@@ -271,14 +271,43 @@ func TestResourceReadTextIsCappedInTotal(t *testing.T) {
 // resourceCaller is the resource half of a manager.
 type resourceCaller struct {
 	resources map[string][]mcp.Resource
+	templates map[string][]mcp.ResourceTemplate
+	errs      map[string]error
 	ready     []string
 	contents  []mcp.Content
 }
 
 func (r *resourceCaller) ReadyServers(string) []string { return r.ready }
 
-func (r *resourceCaller) ListResources(_ context.Context, _, server string) ([]mcp.Resource, error) {
-	return r.resources[server], nil
+func (r *resourceCaller) Resources(_ context.Context, _ string, server string) (mcp.ResourceCatalog, error) {
+	if err := r.errs[server]; err != nil {
+		return mcp.ResourceCatalog{}, err
+	}
+	catalog := mcp.ResourceCatalog{Resources: []mcp.CatalogResource{}, Templates: []mcp.CatalogTemplate{}}
+	for _, item := range r.resources[server] {
+		catalog.Resources = append(catalog.Resources, mcp.CatalogResource{
+			Server: server, URI: item.URI, Name: item.Name, Description: item.Description, MIMEType: item.MIMEType,
+		})
+	}
+	for _, item := range r.templates[server] {
+		catalog.Templates = append(catalog.Templates, mcp.CatalogTemplate{
+			Server: server, URITemplate: item.URITemplate, Name: item.Name, Description: item.Description, MIMEType: item.MIMEType,
+		})
+	}
+	return catalog, nil
+}
+
+func (r *resourceCaller) ResourceCatalog(ctx context.Context, workspaceID string) mcp.ResourceCatalog {
+	out := mcp.ResourceCatalog{Resources: []mcp.CatalogResource{}, Templates: []mcp.CatalogTemplate{}}
+	for _, server := range r.ready {
+		part, err := r.Resources(ctx, workspaceID, server)
+		if err != nil {
+			continue
+		}
+		out.Resources = append(out.Resources, part.Resources...)
+		out.Templates = append(out.Templates, part.Templates...)
+	}
+	return out
 }
 
 func (r *resourceCaller) ReadResource(_ context.Context, _, server, uri string) ([]mcp.Content, error) {

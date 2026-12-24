@@ -853,13 +853,59 @@ func (m *Manager) ReadResource(ctx context.Context, workspaceID, server, uri str
 	return conn.ReadResource(ctx, uri)
 }
 
-// ListResources returns a ready server's resources and templates.
+// ListResources returns a ready server's resources and templates (templates
+// projected as resources for the HTTP settings API).
 func (m *Manager) ListResources(ctx context.Context, workspaceID, server string) ([]Resource, error) {
 	conn, err := m.readyConn(workspaceID, server)
 	if err != nil {
 		return nil, err
 	}
 	return conn.ListResources(ctx)
+}
+
+// Resources re-lists one ready server's concrete resources and resource
+// templates as separate collections (the discovery counterpart of V2's
+// mcp.resources). A disconnected server returns ErrNotConnected.
+func (m *Manager) Resources(ctx context.Context, workspaceID, server string) (ResourceCatalog, error) {
+	conn, err := m.readyConn(workspaceID, server)
+	if err != nil {
+		return ResourceCatalog{}, err
+	}
+	if err := conn.refreshResources(ctx); err != nil {
+		return ResourceCatalog{}, err
+	}
+	catalog := ResourceCatalog{Resources: []CatalogResource{}, Templates: []CatalogTemplate{}}
+	for _, resource := range conn.ConcreteResources() {
+		catalog.Resources = append(catalog.Resources, CatalogResource{
+			Server: conn.cfg.Name, URI: resource.URI, Name: resource.Name,
+			Description: resource.Description, MIMEType: resource.MIMEType,
+		})
+	}
+	for _, template := range conn.Templates() {
+		catalog.Templates = append(catalog.Templates, CatalogTemplate{
+			Server: conn.cfg.Name, URITemplate: template.URITemplate, Name: template.Name,
+			Description: template.Description, MIMEType: template.MIMEType,
+		})
+	}
+	sortResourceCatalog(&catalog)
+	return catalog, nil
+}
+
+// ResourceCatalog lists concrete resources and templates across every ready
+// server. Like V2's mcp.resourceCatalog, a server that fails listing is skipped
+// rather than failing the whole catalog.
+func (m *Manager) ResourceCatalog(ctx context.Context, workspaceID string) ResourceCatalog {
+	catalog := ResourceCatalog{Resources: []CatalogResource{}, Templates: []CatalogTemplate{}}
+	for _, server := range m.ReadyServers(workspaceID) {
+		part, err := m.Resources(ctx, workspaceID, server)
+		if err != nil {
+			continue
+		}
+		catalog.Resources = append(catalog.Resources, part.Resources...)
+		catalog.Templates = append(catalog.Templates, part.Templates...)
+	}
+	sortResourceCatalog(&catalog)
+	return catalog
 }
 
 // readyConn returns one ready server's connection.

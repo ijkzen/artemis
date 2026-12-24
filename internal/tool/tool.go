@@ -141,15 +141,16 @@ type Env struct {
 	MessageID string
 	Jail      *pathjail.Jail
 	Tracker   *Tracker
-	// Locks serializes write and edit per canonical path.
+	// Locks serializes write, edit, and patch per canonical path.
 	Locks *PathLocks
 	// Attachments stores media a tool produces, such as an image or PDF read.
 	Attachments AttachmentStore
 	// ToolOutputDir is the state directory's tool-output root. A result that
 	// exceeds the inline cap is spilled here; empty disables spilling.
 	ToolOutputDir string
-	// SearchBinDir is prepended to the shell PATH. It holds the pinned
-	// ripgrep; empty means this build has no bundled search binary.
+	// SearchBinDir holds the pinned ripgrep and is prepended to the shell
+	// PATH; glob and grep exec its rg directly. Empty means this build has
+	// no bundled search binary.
 	SearchBinDir string
 	// ShellPath overrides shell discovery. Empty discovers bash then sh.
 	ShellPath string
@@ -362,7 +363,7 @@ func definitionsOf(tools map[string]Tool) []provider.ToolDefinition {
 // Builtins returns the built-in tool set.
 func Builtins() []Tool {
 	return []Tool{
-		&Read{}, &Write{}, &Edit{}, &Shell{}, &Question{}, &Todo{}, &Subagent{}, &Skill{},
+		&Read{}, &Write{}, &Edit{}, &Glob{}, &Grep{}, &Patch{}, &Shell{}, &Question{}, &Todo{}, &Subagent{}, &Skill{},
 		&CronCreate{}, &CronUpdate{}, &CronList{}, &CronDelete{}, &CronPauseSelf{},
 	}
 }
