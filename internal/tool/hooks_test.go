@@ -17,6 +17,8 @@ type echoTool struct {
 	prepareCalled bool
 	runCalled     bool
 	failRun       bool
+	outputSchema  json.RawMessage
+	output        json.RawMessage
 }
 
 func (*echoTool) Name() string        { return "echo" }
@@ -24,6 +26,8 @@ func (*echoTool) Description() string { return "Echo the input" }
 func (*echoTool) InputSchema() json.RawMessage {
 	return json.RawMessage(`{"type":"object"}`)
 }
+
+func (e *echoTool) OutputSchema() json.RawMessage { return e.outputSchema }
 
 func (e *echoTool) Prepare(input json.RawMessage, _ *tool.Env) (*tool.Plan, error) {
 	e.prepareCalled = true
@@ -36,6 +40,7 @@ func (e *echoTool) Prepare(input json.RawMessage, _ *tool.Env) (*tool.Plan, erro
 		return &tool.Result{
 			Content:  []protocol.ToolContentPart{{Type: "text", Text: "echo:" + string(input)}},
 			Metadata: json.RawMessage(`{"lines":1}`),
+			Output:   e.output,
 		}, nil
 	}
 	return plan, nil
@@ -219,7 +224,10 @@ func TestToolExecuteAfterMutatesResultAndError(t *testing.T) {
 	t.Run("output only", func(t *testing.T) {
 		t.Parallel()
 		env, _ := newEnv(t)
-		toolImpl := &echoTool{}
+		toolImpl := &echoTool{
+			outputSchema: json.RawMessage(`{"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}}`),
+			output:       json.RawMessage(`{"answer":"original"}`),
+		}
 		registry := hook.NewRegistry()
 		registry.OnToolExecuteAfter(func(event *hook.ToolExecuteAfter) {
 			event.Result.Content = nil

@@ -29,8 +29,10 @@ func (c *Client) Events(ctx context.Context) iter.Seq2[protocol.EventEnvelope, e
 
 // SessionLog reads a session's durable events after seq. Without follow, the
 // stream replays them, ends with one log.synced watermark, and closes. With
-// follow, it then delivers new durable events until the session is deleted or
-// the stream fails.
+// follow, it then delivers new durable events alongside live transient events
+// (such as message.delta and session.tool.progress, which carry no Durable
+// meta and are never replayed) until the session is deleted or the stream
+// fails.
 //
 // The watermark is always the log's own last sequence. A caller that asked
 // for a later sequence sees a smaller one here and learns that its position

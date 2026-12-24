@@ -188,6 +188,9 @@ type Tool struct {
 	Description string
 	// InputSchema is the raw JSON Schema, validated and bounded.
 	InputSchema []byte
+	// OutputSchema is the raw JSON Schema for structuredContent, or nil when
+	// the server declares none.
+	OutputSchema []byte
 	// ReadOnly is the untrusted readOnlyHint. It classifies concurrency and
 	// never authorizes a call.
 	ReadOnly bool
@@ -231,6 +234,8 @@ type ToolResult struct {
 	// content, not a transport error.
 	IsError bool
 	Content []Content
+	// StructuredContent is the raw JSON structuredContent object, or nil.
+	StructuredContent json.RawMessage
 	// Truncated reports that text was capped at MaxToolTextBytes.
 	Truncated bool
 }
@@ -440,6 +445,13 @@ func (c *Conn) refreshTools(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("%w: %s/%s: %s", ErrInvalidSchema, c.cfg.Name, tool.Name, err)
 		}
+		var outputSchema []byte
+		if tool.OutputSchema != nil {
+			outputSchema, err = encodeSchema(tool.OutputSchema)
+			if err != nil {
+				return fmt.Errorf("%w: %s/%s output: %s", ErrInvalidSchema, c.cfg.Name, tool.Name, err)
+			}
+		}
 		description := strings.TrimSpace(sanitizeText(tool.Description))
 		if description == "" {
 			description = "The " + tool.Name + " tool of the " + c.cfg.Name + " MCP server."
@@ -450,6 +462,7 @@ func (c *Conn) refreshTools(ctx context.Context) error {
 			ModelName:      modelName,
 			Description:    description,
 			InputSchema:    schema,
+			OutputSchema:   outputSchema,
 			ReadOnly:       readOnly,
 			DefinitionHash: DefinitionHash(modelName, description, schema),
 		})
@@ -737,6 +750,13 @@ func (c *Conn) toToolResult(result *sdkmcp.CallToolResult) (*ToolResult, error) 
 	flushText()
 	if len(out.Content) == 0 {
 		out.Content = []Content{{Type: "text", Text: "The tool returned no content."}}
+	}
+	if result.StructuredContent != nil {
+		raw, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			return nil, fmt.Errorf("mcp: encode structured content: %w", err)
+		}
+		out.StructuredContent = raw
 	}
 	return out, nil
 }

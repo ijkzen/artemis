@@ -104,6 +104,10 @@ const (
 	// EventToolFailed is the failed terminal fact of one tool call. Every
 	// open call gets exactly one terminal fact, whatever ended it.
 	EventToolFailed = "session.tool.failed"
+	// EventToolProgress reports live progress of a running tool call. It is
+	// transient and memory-only: never written to the durable event log,
+	// never replayed, and never emitted after the call's terminal fact.
+	EventToolProgress = "session.tool.progress"
 
 	// EventQuestionAsked asks the user to answer one or more prompts of a
 	// question tool call. It is transient and memory-only.
@@ -591,6 +595,18 @@ type ToolSuccessData struct {
 	DurationMs int64             `json:"durationMs"`
 }
 
+// ToolProgressData is the payload of the transient session.tool.progress
+// event. Phase is "output" for streamed text Delta or "status" for structured
+// Metadata (such as shell shellID/status or subagent sessionID/status).
+type ToolProgressData struct {
+	ToolCallID string          `json:"toolCallID"`
+	Tool       string          `json:"tool"`
+	MessageID  string          `json:"messageID,omitempty"`
+	Phase      string          `json:"phase"`
+	Delta      string          `json:"delta,omitempty"`
+	Metadata   json.RawMessage `json:"metadata,omitempty"`
+}
+
 // ToolFailedData is the payload of session.tool.failed. Content carries the
 // model-facing failure text when there is one.
 type ToolFailedData struct {
@@ -886,6 +902,7 @@ func (*StepEndedData) eventData()              {}
 func (*ToolCalledData) eventData()             {}
 func (*ToolSuccessData) eventData()            {}
 func (*ToolFailedData) eventData()             {}
+func (*ToolProgressData) eventData()           {}
 func (*QuestionAskedData) eventData()          {}
 func (*QuestionRepliedData) eventData()        {}
 func (*QuestionCancelledData) eventData()      {}
@@ -955,6 +972,7 @@ var latestVersions = map[string]int64{
 	EventToolCalled:             EventVersion1,
 	EventToolSuccess:            EventVersion1,
 	EventToolFailed:             EventVersion1,
+	EventToolProgress:           EventVersion1,
 	EventQuestionAsked:          EventVersion1,
 	EventQuestionReplied:        EventVersion1,
 	EventQuestionCancelled:      EventVersion1,
@@ -1064,6 +1082,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &ToolSuccessData{}
 	case EventToolFailed:
 		target = &ToolFailedData{}
+	case EventToolProgress:
+		target = &ToolProgressData{}
 	case EventQuestionAsked:
 		target = &QuestionAskedData{}
 	case EventQuestionReplied:

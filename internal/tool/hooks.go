@@ -38,8 +38,8 @@ func decodeHookValue(raw json.RawMessage) any {
 // hookToolResult raises a tool result to the hook schema. Attachment parts
 // use an attachment:// URI so a hook round-trip keeps the attachment ID; the
 // OpenCode Tool.FileContent schema has no attachment ID field.
-func hookToolResult(content []protocol.ToolContentPart, metadata json.RawMessage) *hook.ToolResult {
-	result := &hook.ToolResult{}
+func hookToolResult(content []protocol.ToolContentPart, output any, metadata json.RawMessage) *hook.ToolResult {
+	result := &hook.ToolResult{Output: output}
 	if len(content) > 0 {
 		parts := make([]hook.ToolContent, 0, len(content))
 		for _, part := range content {
@@ -161,13 +161,43 @@ func applyToolExecuteAfter(env *Env, toolName, callID string, input any,
 		return nil, &updated
 	}
 	originalContent := result.Content
+	originalOutput := result.Output
 	originalMetadata := result.Metadata
 	originalMap := hook.DecodeMetadata(originalMetadata)
+	// Decode twice like input: an in-place mutation of the hook's Output map
+	// must differ from the pre-hook snapshot kept for comparison.
+	originalOutputValue := decodeHookValue(originalOutput)
+	hookOutputValue := decodeHookValue(originalOutput)
 	base.Status = hook.ToolStatusCompleted
-	base.Result = hookToolResult(originalContent, originalMetadata)
+	base.Result = hookToolResult(originalContent, hookOutputValue, originalMetadata)
 	env.Hooks.TriggerToolExecuteAfter(&base)
 	content, metadata := applyHookToolResult(&base, originalContent, originalMetadata, originalMap)
-	return &Result{Content: content, Metadata: metadata}, nil
+	output, ok := mergeHookOutput(originalOutput, originalOutputValue, base.Result)
+	if !ok {
+		return nil, newFailure("tool_error", "The tool output hook produced output that is not valid JSON.")
+	}
+	return &Result{Content: content, Metadata: metadata, Output: output}, nil
+}
+
+// mergeHookOutput lowers a hook's result.Output back to raw JSON, keeping the
+// original bytes when the hook left Output untouched. A nil event.Result or
+// nil Output clears the structured output.
+func mergeHookOutput(originalRaw json.RawMessage, originalValue any, result *hook.ToolResult) (json.RawMessage, bool) {
+	if result == nil {
+		return originalRaw, true
+	}
+	updated := result.Output
+	if updated == nil {
+		return nil, true
+	}
+	if reflect.DeepEqual(originalValue, updated) {
+		return originalRaw, true
+	}
+	raw, err := json.Marshal(updated)
+	if err != nil {
+		return nil, false
+	}
+	return raw, true
 }
 
 // failureFromHookError converts a rejecting execute.before hook error into a

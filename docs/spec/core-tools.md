@@ -58,13 +58,51 @@ Related: [ADR-0006 read-before-write](../adr/0006-read-before-write.md),
   documented exception: they keep ZCode's CamelCase names `CronCreate`, `CronUpdate`, `CronList`,
   `CronDelete`, and `CronPauseSelf` so reference-trained models call the same names.
 
+### 1.2A Output schema and structured results
+
+- `Tool` stays unchanged for existing tools. A tool opts into a structured output contract
+  by implementing the optional `OutputSchemaProvider` interface (`OutputSchema() json.RawMessage`,
+  returning a non-empty JSON Schema). `Result.Output` (`json.RawMessage`) carries the structured
+  JSON value; empty `Output` means the result has no structured output. Both static and
+  workspace-dynamic (MCP) tools advertise `provider.ToolDefinition.OutputSchema` through
+  `definitionsOf` only when they declare a non-empty schema.
+- Built-in `subagent` declares V2's output shape `{sessionID, status: "completed"|"running",
+  output}` and populates `Result.Output` while keeping its existing model-facing text `Content`
+  and metadata unchanged. An MCP server that advertises `outputSchema` has it encoded (bounded by
+  `MaxSchemaBytes`) on `mcp.Tool.OutputSchema`, and `CallToolResult.structuredContent` is carried
+  as `mcp.ToolResult.StructuredContent` into `Result.Output` by `ToolAdapter` (which also reports
+  a `status: "running"` progress update before `CallTool`).
+- Runtime validation uses `github.com/google/jsonschema-go/jsonschema` (already linked via the
+  MCP Go SDK and listed in `scripts/license-allowlist.txt` as MIT, promoted from indirect to
+  direct in `go.mod`). It supports draft 2020-12 (also when `$schema` is omitted) and draft-07;
+  unresolvable remote `$ref`s, malformed schemas, and unsupported `$schema` drafts fail closed.
+  On a successful `plan.Run`, validation enforces all three fail-closed rules as model-facing
+  `tool_error` failures: declared schema with missing `Output` (`Tool did not return its declared
+  output.`), undeclared schema with present `Output` (`Tool result declared output without an
+  output schema.`), and `Output` that fails the schema. Validation runs once after `plan.Run`
+  before `tool.execute.after` (so the after hook observes a schema failure as `status: "error"`,
+  and a tool-name rewrite by `tool.execute.before` resolves the rewritten tool's schema) and
+  again after `tool.execute.after` so hook replacements, in-place map edits, cleared `Output`,
+  or non-JSON `Output` are likewise validated. On failure the model receives the error text in
+  `Failure.Content`.
+- `normalizeContent` matches V2: non-empty `Content` is preserved verbatim; when `Content` is
+  empty and `Output` is present, `Content` becomes one `text` part holding the string itself
+  (for JSON strings) or compact JSON text (for other JSON values). When neither `Content` nor
+  `Output` is present, `Content` stays empty as before. Durable `session.tool.success` continues
+  to carry bounded `Content` and `Metadata`; `Result.Output` itself is not added to the log.
+- `OutputSchema` on `provider.ToolDefinition` is an internal contract. Provider wire adapters
+  emit it on the wire only if the provider's tool protocol supports it; the current Anthropic
+  Messages, OpenAI Chat, and OpenAI Responses adapters do not support it and never emit it or
+  fold it into `input_schema`/`parameters`. Output Schema and Progress support do not introduce
+  Code Mode or any Code Mode `toolCalls` progress.
+
 ### 1.3 Lifecycle events
 
 ```
 session.tool.input.started (transient) → input.delta* (transient) → input.ended (transient)
   → tool.called      (durable, final parsed input)
   → permission.asked | question.asked (transient, if needed)
-  → tool.progress*   (transient, shell output)
+  → tool.progress*   (transient, live status/output progress)
   → tool.success | tool.failed (durable, exactly one)
 ```
 
@@ -577,8 +615,12 @@ zsh, no rc for POSIX sh), as #21 SH-3 requires.
   decoded as UTF-8 with replacement; NULs are dropped; ANSI CSI/OSC sequences are stripped;
   `\r\n` becomes `\n`; for each remaining line, everything before the last bare `\r` is dropped
   (terminal progress collapse); individual lines are clamped at 2 000 characters.
-- The normalized output is streamed to clients as transient `session.tool.progress` deltas
-  (`{toolCallID, tool, phase: "output", delta}`) and to the job log file for background calls.
+- The normalized output is written to the job log file for job-backed and background calls.
+  Job-backed shells also publish transient `session.tool.progress` status updates
+  (`phase: "status"`, `metadata` carrying `shellID` (the job ID; the call ID for an unmanaged
+  direct foreground run), `jobID` when job-backed, `status: "running"`, and `background`); a
+  foreground call handed off to background (`POST .../background`, §5.5) publishes an updated
+  progress status with `background: true` before its running acknowledgement returns.
 
 ### 5.4 Foreground result
 
@@ -1134,8 +1176,31 @@ The approval UI is #15/#16's; this section only fixes the payload.
   providerCallID?}`, `session.tool.success {toolCallID, tool, content, metadata?, durationMs}`,
   `session.tool.failed {toolCallID, tool, error: {type, message, metadata?}, content?,
   durationMs}`.
-- Transient events: `session.tool.progress {toolCallID, tool, phase: "output", delta}`,
+- Transient events: `session.tool.progress {toolCallID, tool, messageID?, phase, delta?, metadata?}`,
   `session.job.updated`, `question.asked`, `question.replied`, `question.cancelled`.
+  `session.tool.progress` (`EventToolProgress`, version 1) is live-only: published through
+  `store.PublishTransient` with no SQLite write, `Seq == 0` on the internal bus, and no
+  `durable` field on the SSE `EventEnvelope` (wire shape reuses the generic envelope in
+  `api/openapi.yaml`, so no OpenAPI schema change is needed). `phase` is `"output"` when the
+  update carries a text `delta` (or when `phase` is omitted for a delta) and `"status"` for
+  structured `metadata` updates (shell `shellID`/`status`, subagent `{sessionID, status:
+  "running"}` via `SubagentRequest.OnStarted` when the child is admitted and running, MCP start
+  status). Tools call `Env.Progress` with phase/delta/metadata; `tool.Runtime.Execute` wraps it
+  in a per-call mutex gate that overwrites `toolCallID`/`tool`/`messageID` with the executing
+  call's authoritative values, defaults an empty `phase`, and drops updates once the call
+  context is cancelled or once `Execute` is returning. Because the gate closes before `Execute`
+  returns and `tool.success`/`tool.failed` is persisted afterwards, per-call live broker/SSE
+  order is `tool.called` → `session.tool.progress*` → exactly one terminal fact. Each SSE frame
+  is bounded to a 32 KiB `delta` per event. Progress is never written to the durable log and
+  never replayed on `GET .../log?follow=false` or on reconnect catch-up; `sdk.Client` delivers
+  live progress envelopes on `Events` and `SessionLog(..., follow=true)` and `protocol.DecodeEventData`
+  decodes `ToolProgressData`. In `clientcore`, the transient reducer applies progress by
+  `toolCallID` onto running `ToolCall` parts only: `metadata` keys merge into `call.Metadata`
+  and `delta` appends to the trailing text entry in `call.Content` (accumulated live preview
+  capped at 256 KiB per call), deduplicated by envelope ID across streams. Progress for an
+  unknown call or a call that is no longer `running` (terminal already applied) is ignored, and
+  terminal `tool.success`/`tool.failed` replaces `Content` (and `Metadata` when non-empty) as
+  before. Unfocused sessions do not project per-call progress.
 - Content part: the `tool` part in §1.3 (statuses `streaming|waiting|running|completed|error`).
 - Endpoints: `GET /api/v1/sessions/{id}/questions`,
   `POST /api/v1/sessions/{id}/questions/{questionID}/reply`; the existing job list/cancel

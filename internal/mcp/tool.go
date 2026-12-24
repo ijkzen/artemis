@@ -45,6 +45,16 @@ func (a *ToolAdapter) InputSchema() json.RawMessage {
 	return json.RawMessage(a.tool.InputSchema)
 }
 
+// OutputSchema implements tool.OutputSchemaProvider. A server that declares
+// no output schema yields nil, so the runtime treats the tool as having no
+// structured output contract.
+func (a *ToolAdapter) OutputSchema() json.RawMessage {
+	if len(a.tool.OutputSchema) == 0 {
+		return nil
+	}
+	return json.RawMessage(a.tool.OutputSchema)
+}
+
 // changedBanner is the approval-sheet hint a changed definition carries.
 const changedBanner = "The MCP server changed this tool's definition since it was approved. " +
 	"Review the description and schema before approving it again."
@@ -88,6 +98,14 @@ func (a *ToolAdapter) Prepare(input json.RawMessage, env *tool.Env) (*tool.Plan,
 	}
 	raw := append([]byte(nil), input...)
 	plan.Run = func(ctx context.Context) (*tool.Result, error) {
+		if env != nil && env.Progress != nil {
+			env.Progress(tool.ProgressUpdate{
+				Phase: "status",
+				Metadata: map[string]any{
+					"server": a.server, "mcpTool": a.tool.Name, "status": "running",
+				},
+			})
+		}
 		result, err := a.caller.CallTool(ctx, workspaceID, a.server, a.tool.Name, raw)
 		if err != nil {
 			return nil, mcpToolError(a.server, a.tool.Name, err)
@@ -167,7 +185,7 @@ func (a *ToolAdapter) result(env *tool.Env, result *ToolResult) (*tool.Result, e
 	if err != nil {
 		raw = nil
 	}
-	return &tool.Result{Content: parts, Metadata: raw}, nil
+	return &tool.Result{Content: parts, Metadata: raw, Output: result.StructuredContent}, nil
 }
 
 // storeMedia stores one binary part as an attachment owned by the call.

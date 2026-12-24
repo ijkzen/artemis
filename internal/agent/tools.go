@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
@@ -359,7 +360,50 @@ func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, sk
 		Jail:          jail,
 		Tracker:       r.opts.Tools.Tracker(),
 		ToolOutputDir: filepath.Join(r.store.Dir, "tool-output"),
+		Progress:      r.toolProgressPublisher(sessionID, workspaceID),
 	}, nil
+}
+
+// maxProgressDeltaBytes bounds one transient progress delta so a single
+// verbose report cannot crowd a subscriber's event queue.
+const maxProgressDeltaBytes = 32 << 10
+
+// toolProgressPublisher builds the session-level transient publisher that
+// tool.Runtime's per-call progress gate feeds. PublishTransient never writes
+// the durable event log and never blocks the tool goroutine.
+func (r *Runtime) toolProgressPublisher(sessionID, workspaceID string) func(tool.ProgressUpdate) {
+	return func(update tool.ProgressUpdate) {
+		delta := update.Delta
+		if len(delta) > maxProgressDeltaBytes {
+			cut := maxProgressDeltaBytes
+			for cut > 0 && !utf8.RuneStart(delta[cut]) {
+				cut--
+			}
+			delta = delta[:cut]
+		}
+		data := protocol.ToolProgressData{
+			ToolCallID: update.ToolCallID,
+			Tool:       update.Tool,
+			MessageID:  update.MessageID,
+			Phase:      update.Phase,
+			Delta:      delta,
+		}
+		if len(update.Metadata) > 0 {
+			rawMeta, err := json.Marshal(update.Metadata)
+			if err != nil {
+				r.log.Debug("agent: drop tool progress with unencodable metadata", "session", sessionID, "call", update.ToolCallID, "error", err)
+				return
+			}
+			data.Metadata = rawMeta
+		}
+		raw, err := json.Marshal(data)
+		if err != nil {
+			r.log.Debug("agent: encode tool progress", "session", sessionID, "call", update.ToolCallID, "error", err)
+			return
+		}
+		r.store.PublishTransient(state.NewTransientEvent(protocol.EventToolProgress, sessionID, workspaceID,
+			protocol.EventVersion1, raw))
+	}
 }
 
 // recordToolSuccess appends the successful terminal fact of one call.

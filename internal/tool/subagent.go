@@ -60,6 +60,10 @@ type SubagentRequest struct {
 	// AutomationTurn marks a child spawned during a scheduled automation run:
 	// it inherits the mutation-tool restriction without a run identity.
 	AutomationTurn bool
+	// OnStarted, when non-nil, is called synchronously once the child session
+	// is admitted and running, before StartSubagent blocks on a foreground
+	// child. It is not called when admission fails.
+	OnStarted func(childSessionID string)
 }
 
 // SubagentOutcome is one child's reported result.
@@ -121,6 +125,21 @@ func (*Subagent) InputSchema() json.RawMessage {
     "model": {"type": "string", "maxLength": 512, "description": "Optional model override, written as provider/model#variant. It must be an available selection and outranks the agent's model."}
   },
   "required": ["agent", "description", "prompt"]
+}`)
+}
+
+// OutputSchema implements OutputSchemaProvider with the V2 subagent output
+// shape: the child session ID, lifecycle status, and final text.
+func (*Subagent) OutputSchema() json.RawMessage {
+	return json.RawMessage(`{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "sessionID": {"type": "string"},
+    "status": {"type": "string", "enum": ["completed", "running"]},
+    "output": {"type": "string"}
+  },
+  "required": ["sessionID", "status", "output"]
 }`)
 }
 
@@ -202,7 +221,7 @@ func (*Subagent) PrepareContext(ctx context.Context, input json.RawMessage, env 
 			if env == nil || env.Subagents == nil {
 				return nil, &Error{Type: "internal_error", Message: "This build cannot start subagents."}
 			}
-			outcome, err := env.Subagents.StartSubagent(ctx, SubagentRequest{
+			req := SubagentRequest{
 				ParentSessionID: env.SessionID,
 				Agent:           agentID,
 				SessionID:       payload.SessionID,
@@ -211,7 +230,16 @@ func (*Subagent) PrepareContext(ctx context.Context, input json.RawMessage, env 
 				Background:      payload.Background,
 				Model:           payload.Model,
 				AutomationTurn:  env.AutomationTurn || strings.TrimSpace(env.AutomationID) != "",
-			})
+			}
+			if env.Progress != nil {
+				req.OnStarted = func(childSessionID string) {
+					env.Progress(ProgressUpdate{
+						Phase:    "status",
+						Metadata: map[string]any{"sessionID": childSessionID, "status": "running"},
+					})
+				}
+			}
+			outcome, err := env.Subagents.StartSubagent(ctx, req)
 			if err != nil {
 				return nil, err
 			}
@@ -251,9 +279,23 @@ func subagentResult(payload subagentPayload, outcome *SubagentOutcome, env *Env)
 			outputPath = spillToolOutput(env.ToolOutputDir, env.CallID, body)
 		}
 	}
+	status := "completed"
+	if outcome.State == SubagentStateStarted {
+		status = "running"
+	}
+	output, err := json.Marshal(struct {
+		SessionID string `json:"sessionID"`
+		Status    string `json:"status"`
+		Text      string `json:"output"`
+	}{SessionID: outcome.SessionID, Status: status, Text: outcome.Text})
+	if err != nil {
+		// The output is a plain struct of strings; encoding cannot fail.
+		panic("tool: encode subagent output: " + err.Error())
+	}
 	return &Result{
 		Content:  []protocol.ToolContentPart{{Type: "text", Text: SubagentResultText(payload.Description, outcome, outputPath)}},
 		Metadata: metadata,
+		Output:   output,
 	}
 }
 

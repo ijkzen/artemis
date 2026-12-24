@@ -142,6 +142,11 @@ type ToolDefinition struct {
 	Name        string
 	Description string
 	InputSchema json.RawMessage
+	// OutputSchema is the optional JSON Schema for the tool's structured
+	// result output. Artemis validates tool results against it internally;
+	// wire adapters send it only when the provider's tool protocol supports
+	// output schemas, never disguised as an input parameter field.
+	OutputSchema json.RawMessage
 }
 
 // RequestOptions is the canonical overlay a model or variant applies to one

@@ -86,7 +86,13 @@ func (r *Runtime) StartSubagent(ctx context.Context, req tool.SubagentRequest) (
 				Message: "The background subagent could not be persisted before starting.",
 			}
 		}
+		if req.OnStarted != nil {
+			req.OnStarted(child.ID)
+		}
 		return &tool.SubagentOutcome{SessionID: child.ID, State: tool.SubagentStateStarted}, nil
+	}
+	if req.OnStarted != nil {
+		req.OnStarted(child.ID)
 	}
 	// Like V2's Job.block on a backgrounded job, joining work that already owns
 	// a background notification hands it back as running rather than racing a

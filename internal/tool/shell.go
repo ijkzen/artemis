@@ -507,7 +507,18 @@ func startBackground(ctx context.Context, env *Env, invocation shellInvocation) 
 		}
 	}
 
+	reportShellProgress(env, map[string]any{
+		"shellID": job.ID, "jobID": job.ID, "status": "running", "background": true,
+	})
 	return backgroundShellResult(invocation, job), nil
+}
+
+// reportShellProgress emits a transient shell status update through the
+// runtime's per-call progress gate.
+func reportShellProgress(env *Env, metadata map[string]any) {
+	if env != nil && env.Progress != nil {
+		env.Progress(ProgressUpdate{Phase: "status", Metadata: metadata})
+	}
 }
 
 // backgroundShellResult renders the running acknowledgement returned by both
@@ -589,8 +600,14 @@ func runManagedForeground(ctx context.Context, env *Env, invocation shellInvocat
 		}
 	}
 
+	reportShellProgress(env, map[string]any{
+		"shellID": job.ID, "jobID": job.ID, "status": "running", "background": false,
+	})
 	finished, backgrounded, blockErr := mgr.Block(ctx, env.SessionID, job.ID)
 	if backgrounded {
+		reportShellProgress(env, map[string]any{
+			"shellID": job.ID, "jobID": job.ID, "status": "running", "background": true,
+		})
 		return backgroundShellResult(invocation, finished), nil
 	}
 	if blockErr != nil {
@@ -698,6 +715,10 @@ func runDirectForeground(ctx context.Context, env *Env, invocation shellInvocati
 		return nil, spawnFailedError(err)
 	}
 	_ = writeEnd.Close()
+	// Unmanaged foreground runs have no job record; the call ID names the run.
+	reportShellProgress(env, map[string]any{
+		"shellID": env.CallID, "status": "running", "background": false,
+	})
 
 	capture := newCaptureBuffer(maxShellCapture)
 	readDone := make(chan struct{})

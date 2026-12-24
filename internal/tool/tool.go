@@ -66,10 +66,13 @@ type Plan struct {
 	Run func(ctx context.Context) (*Result, error)
 }
 
-// Result is one successful tool result.
+// Result is one successful tool result. Output carries the optional
+// structured JSON result validated against OutputSchema; an empty Output
+// means the result has no structured output.
 type Result struct {
 	Content  []protocol.ToolContentPart
 	Metadata json.RawMessage
+	Output   json.RawMessage
 }
 
 // Error is a typed tool failure. Type is the model-facing failure code; the
@@ -124,6 +127,27 @@ type Tool interface {
 // permission gate runs.
 type ContextPreparer interface {
 	PrepareContext(ctx context.Context, input json.RawMessage, env *Env) (*Plan, error)
+}
+
+// OutputSchemaProvider is an optional Tool extension declaring a non-empty
+// JSON Schema for Result.Output. A tool that declares it must return Output;
+// a tool that does not declare it must not return Output.
+type OutputSchemaProvider interface {
+	OutputSchema() json.RawMessage
+}
+
+// ProgressUpdate is one live progress report from a running tool call. Tools
+// set Phase, Delta, and Metadata; the runtime stamps ToolCallID, Tool, and
+// MessageID from the executing call, overriding any caller-supplied values.
+type ProgressUpdate struct {
+	ToolCallID string
+	Tool       string
+	MessageID  string
+	// Phase is "output" for text deltas or "status" for structured status
+	// updates; empty defaults from whether Delta is set.
+	Phase    string
+	Delta    string
+	Metadata map[string]any
 }
 
 // DefaultAgentID is the built-in primary agent profile, also used when a
@@ -188,6 +212,11 @@ type Env struct {
 	// Hooks receives tool and shell hook events. Nil runs no hooks; the
 	// runtime fills it from Options.Hooks.
 	Hooks *hook.Registry
+	// Progress publishes live, transient progress for the running call. The
+	// runtime wraps it per call: ToolCallID, Tool, and MessageID are stamped
+	// by the runtime, and calls after Execute returns or after ctx is
+	// cancelled are dropped. Safe to call concurrently from a tool.
+	Progress func(update ProgressUpdate)
 }
 
 // Attachment reference owners.
@@ -352,9 +381,10 @@ func definitionsOf(tools map[string]Tool) []provider.ToolDefinition {
 	for _, name := range names {
 		tool := tools[name]
 		definitions = append(definitions, provider.ToolDefinition{
-			Name:        name,
-			Description: tool.Description(),
-			InputSchema: tool.InputSchema(),
+			Name:         name,
+			Description:  tool.Description(),
+			InputSchema:  tool.InputSchema(),
+			OutputSchema: outputSchemaOf(tool),
 		})
 	}
 	return definitions
@@ -482,6 +512,9 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	withCall := *env
 	withCall.CallID = call.ID
 	env = &withCall
+	progressGate := newProgressGate(ctx, env.Progress, env.CallID, call.Name, env.MessageID)
+	env.Progress = progressGate.report
+	defer progressGate.finish()
 
 	// Decode twice so an in-place mutation of event.Input (a map or slice
 	// edited by the hook) is distinguishable from the model's original input.
@@ -517,6 +550,7 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 
 	// Tool resolution follows execute.before, as in OpenCode, so a hook may
 	// repair a renamed or unknown tool before the call is resolved.
+	progressGate.setTool(call.Name)
 	tool := r.resolve(env.WorkspaceID, call.Name)
 	if tool == nil {
 		return afterFailure(newFailure("unknown_tool", fmt.Sprintf("Unknown tool: %s", call.Name)))
@@ -570,7 +604,18 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	if result == nil {
 		result = &Result{}
 	}
-	return applyToolExecuteAfter(env, call.Name, callID, inputValue, result, nil)
+	if failure := validateResultOutput(tool, result.Output); failure != nil {
+		return afterFailure(failure)
+	}
+	result, failure := applyToolExecuteAfter(env, call.Name, callID, inputValue, result, nil)
+	if failure != nil {
+		return nil, failure
+	}
+	if failure := validateResultOutput(tool, result.Output); failure != nil {
+		return nil, failure
+	}
+	result.Content = normalizeToolContent(result.Content, result.Output)
+	return result, nil
 }
 
 // failureOf converts a tool error into the model-facing failure. A control

@@ -175,6 +175,8 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 			}
 			call.DurationMs = protocol.NewOptInt64(payload.DurationMs)
 		})
+	case *protocol.ToolProgressData:
+		sp.applyToolProgress(payload)
 	case *protocol.InboxEnqueuedData:
 		item := protocol.InboxItem{
 			ID:        protocol.ID(payload.ItemID),
@@ -482,6 +484,57 @@ func (sp *SessionProjection) settleToolCall(callID string, apply func(*protocol.
 			}
 		}
 	}
+}
+
+// maxToolProgressTextBytes bounds the accumulated live output preview one
+// running tool call carries from progress deltas.
+const maxToolProgressTextBytes = 256 << 10
+
+// applyToolProgress reduces a transient session.tool.progress onto a running
+// call's preview content and metadata. Late progress arriving after a
+// terminal fact (or for a call outside the projection window) is ignored, so
+// progress never reopens or mutates a settled call.
+func (sp *SessionProjection) applyToolProgress(payload *protocol.ToolProgressData) {
+	if payload.ToolCallID == "" {
+		return
+	}
+	sp.settleToolCall(payload.ToolCallID, func(call *protocol.ToolCall) {
+		if call.Status != protocol.ToolCallStatusRunning {
+			return
+		}
+		if len(payload.Metadata) > 0 {
+			var incoming protocol.ToolCallMetadata
+			if err := json.Unmarshal(payload.Metadata, &incoming); err == nil && len(incoming) > 0 {
+				merged := make(protocol.ToolCallMetadata, len(call.Metadata.Value)+len(incoming))
+				for key, value := range call.Metadata.Value {
+					merged[key] = append(jx.Raw(nil), value...)
+				}
+				for key, value := range incoming {
+					merged[key] = append(jx.Raw(nil), value...)
+				}
+				call.Metadata = protocol.NewOptToolCallMetadata(merged)
+			}
+		}
+		if payload.Delta != "" {
+			delta := payload.Delta
+			content := append([]protocol.ToolContent(nil), call.Content...)
+			if len(content) > 0 && content[len(content)-1].Type == "text" {
+				last := content[len(content)-1]
+				text := last.Text.Or("") + delta
+				if len(text) > maxToolProgressTextBytes {
+					text = strings.ToValidUTF8(text[:maxToolProgressTextBytes], "")
+				}
+				last.Text = protocol.NewOptString(text)
+				content[len(content)-1] = last
+			} else {
+				if len(delta) > maxToolProgressTextBytes {
+					delta = strings.ToValidUTF8(delta[:maxToolProgressTextBytes], "")
+				}
+				content = append(content, protocol.ToolContent{Type: "text", Text: protocol.NewOptString(delta)})
+			}
+			call.Content = content
+		}
+	})
 }
 
 // upsertInbox replaces the item with the same ID or appends it.
