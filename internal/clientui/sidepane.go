@@ -19,6 +19,9 @@ import (
 type PaneTab struct {
 	// Key is the tab's stable identity for element keys.
 	Key string
+	// ButtonKey optionally overrides the select button's element key
+	// (default "pane-tab-"+Key) so shells keep their automation contract.
+	ButtonKey string
 	// Icon marks the tab's kind.
 	Icon *ui.SVG
 	// Title is the tab's text.
@@ -30,9 +33,12 @@ type PaneTab struct {
 // PaneToggle is the strip's trailing panel toggle, which lives here while
 // the pane is open and in the header while it is closed.
 type PaneToggle struct {
-	Icon     *ui.SVG
-	Label    string
-	OnToggle func()
+	// ButtonKey optionally overrides the toggle's element key (default
+	// "pane-toggle").
+	ButtonKey string
+	Icon      *ui.SVG
+	Label     string
+	OnToggle  func()
 }
 
 // PaneStripOptions carries the strip's actions and tab-bar state.
@@ -51,6 +57,11 @@ type PaneStripOptions struct {
 	// Overview is the leading tab-overview button and popover; nil omits
 	// the left slot.
 	Overview *PaneOverviewOptions
+	// Density selects the hit-box geometry. Zero (DensityCompact) is the
+	// desktop 28-box spec; DensityComfortable keeps the same 28 visual pills
+	// and 48 band but puts 44 outer touch boxes around them (44 left slot,
+	// 44 action boxes, 44 tab hit height) for the mobile 44-DIP audit floor.
+	Density Density
 }
 
 // resolvePaneTabsOverflow is ZCode's resolveSidePaneTabsOverflow
@@ -84,7 +95,7 @@ func resolvePaneTabsOverflow(addInside bool, tabCount int, viewportWidth, addW f
 // clamp the fair share to [60, 156], and spill to horizontal scroll when
 // the 60 floor is reached. contentW never falls below viewportW, so the
 // inline "+" has its full trailing room when tabs cap at 156.
-func paneTabLayout(viewportW float32, n int, pinned, hasAdd bool) (tabW, contentW float32) {
+func paneTabLayout(viewportW float32, n int, pinned, hasAdd bool, actionW float32) (tabW, contentW float32) {
 	if n <= 0 {
 		return 0, viewportW
 	}
@@ -92,7 +103,7 @@ func paneTabLayout(viewportW float32, n int, pinned, hasAdd bool) (tabW, content
 	addW := float32(0)
 	if hasAdd && !pinned {
 		itemCount++
-		addW = PaneActionSize
+		addW = actionW
 	}
 	gaps := float32(itemCount-1) * PaneTabGap
 	fair := (viewportW - addW - gaps) / float32(n)
@@ -102,18 +113,19 @@ func paneTabLayout(viewportW float32, n int, pinned, hasAdd bool) (tabW, content
 }
 
 // paneRightGroupWidth measures the trailing action slot's border-box width:
-// pl-1 pr-2 (4 + 8) around its 28-DIP children with gap-1 (4), or 0 when
-// empty (AnimatedSidePanePanel.tsx:1153).
-func paneRightGroupWidth(opts PaneStripOptions, pinned bool) float32 {
+// pl-1 pr-2 (4 + 8) around its action-box children with gap-1 (4), or 0 when
+// empty (AnimatedSidePanePanel.tsx:1153). actionW is 28 on compact and 44 on
+// touch so sibling 44 hit boxes never overlap.
+func paneRightGroupWidth(opts PaneStripOptions, pinned bool, actionW float32) float32 {
 	count := 0
 	childrenW := float32(0)
 	if pinned && opts.OnAdd != nil {
 		count++
-		childrenW += PaneActionSize
+		childrenW += actionW
 	}
 	if opts.Toggle != nil {
 		count++
-		childrenW += PaneActionSize
+		childrenW += actionW
 	}
 	if count == 0 {
 		return 0
@@ -122,61 +134,115 @@ func paneRightGroupWidth(opts PaneStripOptions, pinned bool) float32 {
 		childrenW + float32(count-1)*PaneTabGap
 }
 
+// paneIconAction renders one 28-visual icon action with a transparent outer
+// hit box of actionW. When actionBox == PaneActionSize the background paints
+// directly on the 28 outer box (compact desktop); on touch the inner 28 box
+// carries the background so the 44 hit box stays invisible.
+func paneIconAction(c *ui.Context, key, label string, icon *ui.SVG, actionW float32, idleBg, hoverBg ui.Color, iconColor ui.Color) ui.Element {
+	outer := ui.ButtonBase(c.Key(key)).Width(actionW).Height(actionW).
+		Shrink(0).Radius(8).Center().Label(label)
+	hot := outer.Pressed() || outer.Hovered()
+	bg := idleBg
+	if hot {
+		bg = hoverBg
+	}
+	if actionW == PaneActionSize {
+		outer.Background(bg)
+		outer.Children(func() {
+			ui.Icon(c, icon).FontSize(PaneIconSize).TextColor(iconColor)
+		})
+		return outer
+	}
+	outer.Children(func() {
+		ui.Box(c).Size(PaneActionSize, PaneActionSize).Radius(8).Background(bg).Center().Children(func() {
+			ui.Icon(c, icon).FontSize(PaneIconSize).TextColor(iconColor)
+		})
+	})
+	return outer
+}
+
+// paneTabBodyChildren renders a tab's icon, hugging title and optional
+// badge inside its content row, reserving close space on the right when
+// showClose is set.
+func paneTabBodyChildren(c *ui.Context, t *ui.Theme, tab PaneTab, titleColor ui.Color, showClose bool) {
+	body := ui.Row(c.Key("pane-tab-body-" + tab.Key)).
+		Grow(1).Shrink(1).Basis(0).MinWidth(0).FillHeight().
+		Gap(PaneTabGap).AlignItems(ui.Center).Clip()
+	if showClose {
+		body.MarginRight(PaneTabCloseReserve)
+	}
+	body.Children(func() {
+		if tab.Icon != nil {
+			ui.Icon(c, tab.Icon).FontSize(PaneIconSize).TextColor(titleColor).Shrink(0)
+		}
+		ui.Text(c, tab.Title).FontSize(PaneTabFontSize * textScale(c)).FontWeight(500).
+			TextColor(titleColor).SingleLine().Shrink(0)
+		if tab.Badge > 0 {
+			ui.Text(c, strconv.Itoa(tab.Badge)).FontSize(10 * textScale(c)).
+				TextColor(t.TextMuted).Shrink(0)
+		}
+	})
+}
+
 // PaneStrip renders the 48-DIP tab strip from ZCode's TabsList: an optional
-// 40-DIP left overview slot, the flex-1 middle viewport where tabs share
-// room from 156 down to 60 before scrolling sideways and the inline "+"
-// moves into the trailing group, and the trailing action group with the
-// selected fill on the open pane's toggle.
+// left overview slot, the flex-1 middle viewport where tabs share room from
+// 156 down to 60 before scrolling sideways and the inline "+" moves into
+// the trailing group, and the trailing action group with the selected fill
+// on the open pane's toggle. With DensityComfortable the same visuals sit
+// inside 44-DIP outer touch boxes so every strip control clears the mobile
+// 44-DIP audit floor without overlapping a sibling's hit box.
 // width is the strip's rendered border-box width (it carries p-0 and only a
 // bottom hairline, so its content width is width).
 func PaneStrip(c *ui.Context, width float32, tabs []PaneTab, active int, opts PaneStripOptions) {
 	t := c.Theme()
+	touch := opts.Density == DensityComfortable
+	actionW := PaneActionSize
+	if touch {
+		actionW = PaneTouchTarget
+	}
 	hasOverview := opts.Overview != nil
 	leftW := float32(0)
 	if hasOverview {
 		leftW = PaneOverviewSlotWidth
+		if touch {
+			leftW = PaneTouchTarget
+		}
 	}
 	prevPinned := false
 	if opts.PlusPinned != nil {
 		prevPinned = *opts.PlusPinned
 	}
-	vpPrev := width - leftW - paneRightGroupWidth(opts, prevPinned)
+	vpPrev := width - leftW - paneRightGroupWidth(opts, prevPinned, actionW)
 	pinned := false
 	if opts.OnAdd != nil {
-		pinned = resolvePaneTabsOverflow(!prevPinned, len(tabs), vpPrev, PaneActionSize)
+		pinned = resolvePaneTabsOverflow(!prevPinned, len(tabs), vpPrev, actionW)
 	}
 	if opts.PlusPinned != nil {
 		*opts.PlusPinned = pinned
 	}
-	rightW := paneRightGroupWidth(opts, pinned)
+	rightW := paneRightGroupWidth(opts, pinned, actionW)
 	viewportW := width - leftW - rightW
-	tabW, contentW := paneTabLayout(viewportW, len(tabs), pinned, opts.OnAdd != nil)
+	tabW, contentW := paneTabLayout(viewportW, len(tabs), pinned, opts.OnAdd != nil, actionW)
 
 	strip := ui.Row(c.Key("pane-strip")).Height(PaneTabStripHeight).FillWidth().
 		Padding(0).Gap(0).AlignItems(ui.Center).
 		BorderWidth(0, 0, Hairline, 0).BorderColor(t.Border.Alpha(0.5))
 	buildAdd := func() {
-		add := ui.ButtonBase(c.Key("pane-add")).Width(PaneActionSize).Height(PaneActionSize).
-			Shrink(0).Radius(8).Center().Label(msg(c, "sidepane.addTab", nil))
-		if add.Pressed() || add.Hovered() {
-			add.Background(HoverFill(t))
-		}
-		add.Children(func() {
-			ui.Icon(c, icons.Plus).FontSize(PaneIconSize).TextColor(t.Text)
-		})
+		add := paneIconAction(c, "pane-add", msg(c, "sidepane.addTab", nil), icons.Plus,
+			actionW, ui.Transparent, HoverFill(t), t.Text)
 		if add.Clicked() && opts.OnAdd != nil {
 			opts.OnAdd()
 		}
 	}
 	buildToggle := func(toggle *PaneToggle) {
-		el := ui.ButtonBase(c.Key("pane-toggle")).Width(PaneActionSize).Height(PaneActionSize).
-			Shrink(0).Radius(8).Center().Label(toggle.Label)
+		key := toggle.ButtonKey
+		if key == "" {
+			key = "pane-toggle"
+		}
 		// WorkspaceSidePaneToggleButton: isSidePaneOpen && "!bg-selected
 		// text-foreground", the selected fill is !important over hover.
-		el.Background(paneSelectedFill(t))
-		el.Children(func() {
-			ui.Icon(c, toggle.Icon).FontSize(PaneIconSize).TextColor(t.Text)
-		})
+		el := paneIconAction(c, key, toggle.Label, toggle.Icon, actionW,
+			paneSelectedFill(t), paneSelectedFill(t), t.Text)
 		if el.Clicked() && toggle.OnToggle != nil {
 			toggle.OnToggle()
 		}
@@ -184,11 +250,17 @@ func PaneStrip(c *ui.Context, width float32, tabs []PaneTab, active int, opts Pa
 
 	strip.Children(func() {
 		if hasOverview {
-			slot := ui.Row(c.Key("pane-overview-slot")).Width(PaneOverviewSlotWidth).
-				Height(PaneTabStripHeight).Shrink(0).
-				Padding(0, PaneOverviewInsetRight, 0, PaneOverviewInsetLeft).AlignItems(ui.Center)
+			slotW := PaneOverviewSlotWidth
+			if touch {
+				slotW = PaneTouchTarget
+			}
+			slot := ui.Row(c.Key("pane-overview-slot")).Width(slotW).
+				Height(PaneTabStripHeight).Shrink(0).AlignItems(ui.Center)
+			if !touch {
+				slot.Padding(0, PaneOverviewInsetRight, 0, PaneOverviewInsetLeft)
+			}
 			slot.Children(func() {
-				buildPaneOverview(c, opts.Overview)
+				buildPaneOverview(c, opts.Overview, touch)
 			})
 		}
 
@@ -202,9 +274,69 @@ func PaneStrip(c *ui.Context, width float32, tabs []PaneTab, active int, opts Pa
 				for i, tab := range tabs {
 					i, tab := i, tab
 					selected := i == active
-					// Close shows on the active tab or while hovering its
-					// group (SidePaneTabTrigger.tsx:178-180).
-					el := ui.ButtonBase(c.Key("pane-tab-"+tab.Key)).
+					btnKey := tab.ButtonKey
+					if btnKey == "" {
+						btnKey = "pane-tab-" + tab.Key
+					}
+					if touch {
+						// Touch adaptation: transparent 44-tall outer select
+						// box (>=44 audit floor, no sibling overlap) carrying
+						// the 28-tall visual pill centered inside. The close
+						// button is a child of outer (44 hit box, clipped to
+						// its own tab) and only shows on the active tab or
+						// pointer hover, just like desktop without touch hover.
+						outer := ui.ButtonBase(c.Key(btnKey)).Width(tabW).Height(PaneTouchTarget).
+							Shrink(0).Padding(0).Justify(ui.Center).AlignItems(ui.Center).Label(tab.Title)
+						showClose := selected || outer.Hovered()
+						hot := outer.Pressed() || outer.Hovered()
+						outer.Children(func() {
+							pill := ui.Row(c.Key("pane-tab-pill-"+tab.Key)).
+								Width(tabW).Height(PaneTabHeight).Shrink(0).Radius(8).
+								BorderWidth(1).BorderColor(ui.Transparent).
+								Padding(0, PaneTabInsetRight).PaddingLeft(PaneTabInsetX).
+								Justify(ui.Start).AlignItems(ui.Center).Clip()
+							switch {
+							case selected:
+								pill.Background(paneSelectedFill(t))
+								pill.Shadow(0, 1, 2, -1, paneActiveShadowColor())
+							case hot:
+								pill.Background(HoverFill(t))
+							}
+							titleColor := t.TextMuted
+							if selected || hot {
+								titleColor = t.Text
+							}
+							pill.Children(func() {
+								paneTabBodyChildren(c, t, tab, titleColor, showClose && opts.OnClose != nil)
+							})
+							if showClose && opts.OnClose != nil {
+								// Right-anchored 44 hit box stays inside this
+								// tab's outer box; the inner 20 box's margin
+								// places the icon center at tab right - 15
+								// (the reference's icon center offset).
+								close := ui.ButtonBase(c.Key("pane-tab-close-" + tab.Key)).
+									Width(PaneTouchTarget).Height(PaneTouchTarget).Center().
+									Absolute().Right(0).Top(0).
+									Label(msg(c, "sidepane.closeTab", map[string]any{"title": tab.Title}))
+								close.Children(func() {
+									ui.Box(c).Size(PaneCloseSize, PaneCloseSize).
+										MarginLeft(paneTouchCloseIconMargin).Center().Children(func() {
+										ui.Icon(c, icons.Close).FontSize(12 * textScale(c)).TextColor(t.Text)
+									})
+								})
+								if close.Clicked() {
+									opts.OnClose(i)
+								}
+							}
+						})
+						if outer.Clicked() && opts.OnActivate != nil {
+							opts.OnActivate(i)
+						}
+						continue
+					}
+
+					// Compact desktop path: 28 border-box ButtonBase.
+					el := ui.ButtonBase(c.Key(btnKey)).
 						Width(tabW).Height(PaneTabHeight).Shrink(0).Radius(8).
 						BorderWidth(1).BorderColor(ui.Transparent).
 						Padding(0, PaneTabInsetRight).PaddingLeft(PaneTabInsetX).
@@ -222,30 +354,8 @@ func PaneStrip(c *ui.Context, width float32, tabs []PaneTab, active int, opts Pa
 					}
 					showClose := selected || el.Hovered()
 					el.Children(func() {
-						body := ui.Row(c.Key("pane-tab-body-" + tab.Key)).
-							Grow(1).Shrink(1).Basis(0).MinWidth(0).FillHeight().
-							Gap(PaneTabGap).AlignItems(ui.Center).Clip()
+						paneTabBodyChildren(c, t, tab, titleColor, showClose && opts.OnClose != nil)
 						if showClose && opts.OnClose != nil {
-							body.MarginRight(PaneTabCloseReserve)
-						}
-						body.Children(func() {
-							if tab.Icon != nil {
-								ui.Icon(c, tab.Icon).FontSize(PaneIconSize).TextColor(titleColor).Shrink(0)
-							}
-							ui.Text(c, tab.Title).FontSize(PaneTabFontSize * textScale(c)).FontWeight(500).
-								TextColor(titleColor).SingleLine().Shrink(0)
-							if tab.Badge > 0 {
-								ui.Text(c, strconv.Itoa(tab.Badge)).FontSize(10 * textScale(c)).
-									TextColor(t.TextMuted).Shrink(0)
-							}
-						})
-						if showClose && opts.OnClose != nil {
-							// Absolute right/top are measured from the
-							// padding box (inside the 1px border): Right(4)
-							// puts the outer right 5 from the tab's outer
-							// edge (CSS right-1), and Top(3) in the 26-tall
-							// padding box centers the 20 box at outer offset
-							// 4 (CSS top-1/2 -translate-y-1/2).
 							close := ui.ButtonBase(c.Key("pane-tab-close-" + tab.Key)).
 								Width(PaneCloseSize).Height(PaneCloseSize).Radius(PaneCloseRadius).Center().
 								Absolute().Right(PaneCloseInsetRight).
@@ -266,8 +376,6 @@ func PaneStrip(c *ui.Context, width float32, tabs []PaneTab, active int, opts Pa
 						opts.OnActivate(i)
 					}
 				}
-				// The "+" rides after the last tab until the floors overflow;
-				// then it pins inside the trailing group (AnimatedSidePanePanel:1137).
 				if opts.OnAdd != nil && !pinned {
 					buildAdd()
 				}

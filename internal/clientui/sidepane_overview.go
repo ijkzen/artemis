@@ -57,10 +57,10 @@ type PaneOverviewOptions struct {
 
 // buildPaneOverview renders the 28-DIP overview trigger and its PopoverBase
 // panel. The caller places it inside the 40-DIP left slot.
-func buildPaneOverview(c *ui.Context, o *PaneOverviewOptions) {
+func buildPaneOverview(c *ui.Context, o *PaneOverviewOptions, touch bool) {
 	t := c.Theme()
-	// Callers that pass an Overview always get the 40-DIP left slot; a nil
-	// Open pointer falls back to a local closed binding for the frame.
+	// Callers that pass an Overview always get the left slot; a nil Open
+	// pointer falls back to a local closed binding for the frame.
 	localOpen := false
 	openPtr := o.Open
 	if openPtr == nil {
@@ -77,16 +77,17 @@ func buildPaneOverview(c *ui.Context, o *PaneOverviewOptions) {
 	}
 
 	label := msg(c, "sidepane.overview", nil)
-	btn := ui.ButtonBase(c.Key("pane-overview")).Width(PaneActionSize).Height(PaneActionSize).
-		Shrink(0).Radius(8).Center().Label(label)
-	if open || btn.Pressed() || btn.Hovered() {
-		// Ghost Button: aria-expanded:bg-hover, hover:bg-hover.
-		btn.Background(HoverFill(t))
+	actionW := PaneActionSize
+	idleBg := ui.Color{}
+	if touch {
+		actionW = PaneTouchTarget
 	}
+	if open {
+		idleBg = HoverFill(t)
+	}
+	btn := paneIconAction(c, "pane-overview", label, icons.ChevronsDown, actionW,
+		idleBg, HoverFill(t), t.Text)
 	Tooltip(c, btn, label)
-	btn.Children(func() {
-		ui.Icon(c, icons.ChevronsDown).FontSize(PaneIconSize).TextColor(t.Text)
-	})
 	if btn.Clicked() {
 		*openPtr = !*openPtr
 		if *openPtr && o.FocusQuery != nil {
@@ -105,7 +106,7 @@ func buildPaneOverview(c *ui.Context, o *PaneOverviewOptions) {
 		panel.Children(func() {
 			ui.Column(c.Key("pane-overview-body")).FillWidth().Gap(0).Children(func() {
 				buildOverviewSearch(c, o)
-				buildOverviewList(c, o)
+				buildOverviewList(c, o, touch)
 			})
 		})
 	})
@@ -173,7 +174,7 @@ func buildOverviewSearch(c *ui.Context, o *PaneOverviewOptions) {
 // lists are empty; open group and recent-closed group independently when
 // their filtered lists are non-empty, with bottom hairlines on every group
 // except the last rendered one.
-func buildOverviewList(c *ui.Context, o *PaneOverviewOptions) {
+func buildOverviewList(c *ui.Context, o *PaneOverviewOptions, touch bool) {
 	query := ""
 	if o.Query != nil {
 		query = *o.Query
@@ -201,14 +202,14 @@ func buildOverviewList(c *ui.Context, o *PaneOverviewOptions) {
 					last := len(recentItems) == 0
 					overviewGroup(c, "pane-overview-open-group", msg(c, "sidepane.openTabs", nil), !last, func() {
 						for i, item := range openItems {
-							overviewRow(c, "pane-overview-open-"+item.Key, item, true, i == len(openItems)-1, o)
+							overviewRow(c, "pane-overview-open-"+item.Key, item, true, i == len(openItems)-1, o, touch)
 						}
 					})
 				}
 				if len(recentItems) > 0 {
 					overviewGroup(c, "pane-overview-recent-group", msg(c, "sidepane.recentlyClosedTabs", nil), false, func() {
 						for i, item := range recentItems {
-							overviewRow(c, "pane-overview-recent-"+item.Key, item, false, i == len(recentItems)-1, o)
+							overviewRow(c, "pane-overview-recent-"+item.Key, item, false, i == len(recentItems)-1, o, touch)
 						}
 					})
 				}
@@ -240,14 +241,20 @@ func overviewGroup(c *ui.Context, key, heading string, bottomBorder bool, body f
 // SidePaneTabOverview: min-h-8, py-1.5 px-2 (effective 32 height with 20-DIP
 // content), gap-2, mb-0.5 except the last row, rounded-lg. Open rows carry
 // a close button; recent-closed rows do not.
-func overviewRow(c *ui.Context, key string, item PaneOverviewItem, isOpen, last bool, o *PaneOverviewOptions) {
+func overviewRow(c *ui.Context, key string, item PaneOverviewItem, isOpen, last bool, o *PaneOverviewOptions, touch bool) {
 	t := c.Theme()
 	scale := textScale(c)
 	mb := PaneOverviewItemMarginBottom
 	if last {
 		mb = 0
 	}
-	row := ui.ButtonBase(c.Key(key)).FillWidth().MinHeight(PaneOverviewRowHeight).
+	rowMinH := PaneOverviewRowHeight
+	closeSide := PaneCloseSize
+	if touch {
+		rowMinH = PaneTouchTarget
+		closeSide = PaneTouchTarget
+	}
+	row := ui.ButtonBase(c.Key(key)).FillWidth().MinHeight(rowMinH).
 		MarginBottom(mb).Radius(8).Padding(PaneOverviewRowInsetY, PaneOverviewRowInsetX).
 		Gap(PaneOverviewItemGap).Justify(ui.Start).AlignItems(ui.Center).Label(item.Title)
 	if isOpen && item.Active {
@@ -272,7 +279,7 @@ func overviewRow(c *ui.Context, key string, item PaneOverviewItem, isOpen, last 
 		}
 		if isOpen && o.OnClose != nil {
 			closeLabel := msg(c, "sidepane.closeTab", map[string]any{"title": item.Title})
-			close := ui.ButtonBase(c.Key(key+"-close")).Size(PaneCloseSize, PaneCloseSize).
+			close := ui.ButtonBase(c.Key(key+"-close")).Size(closeSide, closeSide).
 				Shrink(0).Radius(Space4).Center().Label(closeLabel)
 			if close.Hovered() || close.Pressed() {
 				close.Opacity(1).Background(HoverFill(t))

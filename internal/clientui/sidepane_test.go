@@ -67,7 +67,7 @@ func TestPaneTabLayoutMatchesFlexBasisShrinkAndFloor(t *testing.T) {
 		{"empty strip", 200, 0, false, true, 0, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tabW, boxW := paneTabLayout(tc.viewportW, tc.n, tc.pinned, tc.hasAdd)
+			tabW, boxW := paneTabLayout(tc.viewportW, tc.n, tc.pinned, tc.hasAdd, PaneActionSize)
 			if !paneNear(tabW, tc.wantTab, 0.01) || !paneNear(boxW, tc.wantBox, 0.01) {
 				t.Errorf("paneTabLayout(%v, %d, %v, %v) = (%v, %v), want (%v, %v)",
 					tc.viewportW, tc.n, tc.pinned, tc.hasAdd, tabW, boxW, tc.wantTab, tc.wantBox)

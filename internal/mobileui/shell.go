@@ -475,6 +475,14 @@ type Mobile struct {
 	panelWidth        float32
 	panelWidthShown   float32
 	panelWidthAt      time.Time
+	// panelPlusPinned and panelOverview* are view-thread-only state for the
+	// shared strip's DensityComfortable adaptation and its tab overview.
+	panelPlusPinned       bool
+	panelOverviewOpen     bool
+	panelOverviewQuery    string
+	panelOverviewFocus    bool
+	panelOpenedAt         map[string]map[string]int64       // ws -> tab kind -> unix ms, mu-guarded
+	panelRecentClosedTabs map[string][]mobileClosedPanelTab // ws -> newest first, mu-guarded
 	// subagentTitles remembers the titles the activity capsule's rows
 	// carried when their children opened, the summaries' titles otherwise.
 	subagentTitles map[string]string

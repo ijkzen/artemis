@@ -20,7 +20,17 @@ const (
 	mobilePanelTabFiles    = "files"
 	mobilePanelTabLauncher = "launcher"
 	panelPrefsSettle       = 500 * time.Millisecond
+	// mobilePanelRecentLimit is ZCode's RECENT_CLOSED_SIDE_PANE_TAB_LIMIT
+	// (same 8-cap desktop history rule).
+	mobilePanelRecentLimit = 8
 )
+
+// mobileClosedPanelTab is one restorable closed panel tab remembered in
+// memory for the overview's Recently closed group.
+type mobileClosedPanelTab struct {
+	kind     string
+	closedAt int64
+}
 
 func (m *Mobile) defaultPanelWidth() float32 {
 	return rightPanelWidth
@@ -78,6 +88,7 @@ func (m *Mobile) openMobilePanelTab(tab string) {
 	// frame's workspace sync keeps this tab instead of restoring an older
 	// workspace's remembered active tab.
 	m.panelWorkspaceKey = ws
+	m.notePanelTabOpenedLocked(tab)
 	m.storePanelTabsLocked()
 	m.mu.Unlock()
 	m.updateSessionFocus()
@@ -154,6 +165,7 @@ func (m *Mobile) closeMobilePanelTab(index int) {
 		return
 	}
 	kind := m.panelTabs[index]
+	m.rememberClosedPanelTabLocked(kind)
 	if kind == mobilePanelTabLauncher && len(m.panelTabs) == 1 {
 		m.panelTabs = nil
 		m.panelTab = ""
@@ -236,67 +248,261 @@ func (m *Mobile) panelView(c *ui.Context, width float32) {
 }
 
 func (m *Mobile) panelInner(c *ui.Context, width float32) {
-	m.panelTabStrip(c)
+	m.panelTabStrip(c, width)
 	ui.Column(c.Key("panel-body")).Grow(1).MinHeight(0).FillWidth().Padding(4, 0, 0, 0).Children(func() {
 		m.panelTabBody(c, width)
 	})
 }
 
-// panelTabStrip renders the touch 44-DIP tab strip: horizontally scrollable
-// tabs with close actions, then the add-tab and close-panel buttons.
-func (m *Mobile) panelTabStrip(c *ui.Context) {
-	t := c.Theme()
+// notePanelTabOpenedLocked stamps a tab kind's openedAt for the overview's
+// relative-time column. Caller holds m.mu.
+func (m *Mobile) notePanelTabOpenedLocked(kind string) {
+	ws := m.panelWorkspaceKey
+	if ws == "" {
+		return
+	}
+	if m.panelOpenedAt == nil {
+		m.panelOpenedAt = map[string]map[string]int64{}
+	}
+	if m.panelOpenedAt[ws] == nil {
+		m.panelOpenedAt[ws] = map[string]int64{}
+	}
+	m.panelOpenedAt[ws][kind] = time.Now().UnixMilli()
+}
+
+// rememberClosedPanelTabLocked records a restorable closed tab in the
+// workspace's recent-closed list (same rules as desktop: launcher and
+// attachment kinds excluded, deduped to front, capped at 8). Caller holds m.mu.
+func (m *Mobile) rememberClosedPanelTabLocked(kind string) {
+	if kind == mobilePanelTabLauncher || strings.HasPrefix(kind, "att:") {
+		return
+	}
+	ws := m.panelWorkspaceKey
+	if ws == "" {
+		return
+	}
+	if m.panelRecentClosedTabs == nil {
+		m.panelRecentClosedTabs = map[string][]mobileClosedPanelTab{}
+	}
+	list := m.panelRecentClosedTabs[ws]
+	out := make([]mobileClosedPanelTab, 0, len(list)+1)
+	out = append(out, mobileClosedPanelTab{kind: kind, closedAt: time.Now().UnixMilli()})
+	for _, entry := range list {
+		if entry.kind != kind {
+			out = append(out, entry)
+		}
+	}
+	if len(out) > mobilePanelRecentLimit {
+		out = out[:mobilePanelRecentLimit]
+	}
+	m.panelRecentClosedTabs[ws] = out
+}
+
+// panelTabStrip renders the shared clientui.PaneStrip in its
+// DensityComfortable touch adaptation: desktop's 48 band, overview slot +
+// popover, left-aligned 14px icon tabs sharing room from 156 down to 60
+// before sideways scroll, inline "+" moving to the right group on overflow,
+// Zai selected/hover fills, and 28 visual pills inside 44-DIP touch boxes so
+// every control clears the mobile 44-DIP audit floor. Both placements (phone
+// sheet and tablet right pane) use this strip.
+func (m *Mobile) panelTabStrip(c *ui.Context, width float32) {
 	m.mu.Lock()
-	tabs := append([]string(nil), m.panelTabs...)
-	active := m.panelTab
+	kinds := append([]string(nil), m.panelTabs...)
+	activeKind := m.panelTab
 	m.mu.Unlock()
 
-	ui.Row(c.Key("panel-tabs")).MinHeight(48).FillWidth().Gap(4).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-		ui.ScrollHorizontal(c).Grow(1).Children(func() {
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				for i, kind := range tabs {
-					i, kind := i, kind
-					title := m.panelTabTitle(c, kind)
-					ui.Row(c.Key("pt-row-" + kind)).AlignItems(ui.Center).Gap(4).Radius(8).Children(func() {
-						button := ui.ButtonBase(c.Key("pt-select-"+kind)).Height(44).MinWidth(64).Shrink(0).
-							Padding(0, 8).Radius(8).AlignItems(ui.Center).Gap(4).Label(title)
-						if kind == active {
-							button.Background(t.SurfacePressed)
-						}
-						button.Children(func() {
-							ui.Text(c, title).FontSize(14).TextColor(t.Text).SingleLine()
-						})
-						if button.Clicked() {
-							m.activateMobilePanelTab(i)
-						}
-						closeLabel := msg(c, "sidepane.closeTab", map[string]any{"title": title})
-						closeBtn := ui.ButtonBase(c.Key("pt-close-" + kind)).Width(44).Height(44).Shrink(0).
-							Center().Label(closeLabel)
-						closeBtn.Children(func() {
-							ui.Icon(c, icons.Close).FontSize(14).TextColor(t.TextMuted)
-						})
-						if closeBtn.Clicked() {
-							m.closeMobilePanelTab(i)
-						}
-					})
-				}
-			})
+	tabs := make([]clientui.PaneTab, 0, len(kinds))
+	activeIdx := 0
+	for i, kind := range kinds {
+		if kind == activeKind {
+			activeIdx = i
+		}
+		tabs = append(tabs, clientui.PaneTab{
+			Key:       kind,
+			ButtonKey: "pt-select-" + kind,
+			Icon:      mobilePanelTabIcon(kind),
+			Title:     m.panelTabTitle(c, kind),
 		})
-		addLabel := msg(c, "sidepane.addTab", nil)
-		if clientui.QuietIcon(c, "panel-add-tab", addLabel, addLabel, icons.Plus,
-			clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-			m.openMobilePanelTab(mobilePanelTabLauncher)
+	}
+
+	// width is 0 from the phone sheet (full window width minus the sheet
+	// body's 16+16 horizontal padding) and the split panel width from the
+	// tablet (whose container has a 1px left border). Measure the wrapper
+	// once laid out and use the exact fallback on the very first pass.
+	fallbackW := width - 1
+	if width <= 0 {
+		winW, _ := c.Size()
+		fallbackW = winW - 32
+	}
+	wrap := ui.Column(c.Key("panel-tabs")).FillWidth()
+	wrap.Children(func() {
+		stripW := wrap.Bounds().W
+		if stripW <= 0 {
+			stripW = fallbackW
 		}
-		closePanel := msg(c, "mobile.closePanel", nil)
-		if clientui.QuietIcon(c, "panel-close", closePanel, closePanel, icons.PanelRight,
-			clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-			m.mu.Lock()
-			m.panelOpen = false
-			m.mu.Unlock()
-			m.updateSessionFocus()
-		}
+		clientui.PaneStrip(c, stripW, tabs, activeIdx, clientui.PaneStripOptions{
+			OnActivate: m.activateMobilePanelTab,
+			OnClose:    m.closeMobilePanelTab,
+			OnAdd: func() {
+				m.openMobilePanelTab(mobilePanelTabLauncher)
+			},
+			Toggle: &clientui.PaneToggle{
+				ButtonKey: "panel-close",
+				Icon:      icons.PanelRight,
+				Label:     msg(c, "mobile.closePanel", nil),
+				OnToggle: func() {
+					m.mu.Lock()
+					m.panelOpen = false
+					m.mu.Unlock()
+					m.updateSessionFocus()
+				},
+			},
+			PlusPinned: &m.panelPlusPinned,
+			Overview:   m.panelOverviewOptions(c, tabs, activeIdx),
+			Density:    clientui.DensityComfortable,
+		})
 	})
+}
+
+func mobilePanelTabIcon(kind string) *ui.SVG {
+	if _, ok := mobileTabSubagentChild(kind); ok {
+		return icons.Bot
+	}
+	switch kind {
+	case mobilePanelTabFiles:
+		return icons.FolderOpen
+	case mobilePanelTabReview:
+		return icons.FileDiff
+	case mobilePanelTabLauncher:
+		return icons.File
+	default:
+		return icons.FileText
+	}
+}
+
+func mobilePanelTypeLabel(c *ui.Context, kind string) string {
+	if strings.HasPrefix(kind, "att:") {
+		return msg(c, "sidepane.attachment", nil)
+	}
+	if _, ok := mobileTabSubagentChild(kind); ok {
+		return msg(c, "sidepane.subagent", nil)
+	}
+	switch kind {
+	case mobilePanelTabFiles:
+		return msg(c, "sidepane.files", nil)
+	case mobilePanelTabReview:
+		return msg(c, "sidepane.review", nil)
+	default:
+		return msg(c, "sidepane.newTab", nil)
+	}
+}
+
+func (m *Mobile) panelOverviewOptions(c *ui.Context, tabs []clientui.PaneTab, activeIdx int) *clientui.PaneOverviewOptions {
+	now := time.Now().UnixMilli()
+	m.mu.Lock()
+	ws := m.panelWorkspaceKey
+	if m.panelOpenedAt == nil {
+		m.panelOpenedAt = map[string]map[string]int64{}
+	}
+	if m.panelOpenedAt[ws] == nil {
+		m.panelOpenedAt[ws] = map[string]int64{}
+	}
+	openedAt := make(map[string]int64, len(tabs))
+	for _, tab := range tabs {
+		at := m.panelOpenedAt[ws][tab.Key]
+		if at <= 0 {
+			at = now
+			m.panelOpenedAt[ws][tab.Key] = at
+		}
+		openedAt[tab.Key] = at
+	}
+	recent := append([]mobileClosedPanelTab(nil), m.panelRecentClosedTabs[ws]...)
+	m.mu.Unlock()
+
+	openItems := make([]clientui.PaneOverviewItem, 0, len(tabs))
+	for i, tab := range tabs {
+		openItems = append(openItems, clientui.PaneOverviewItem{
+			Key:       tab.Key,
+			Icon:      tab.Icon,
+			Title:     tab.Title,
+			TypeLabel: mobilePanelTypeLabel(c, tab.Key),
+			TimeLabel: relativeTime(c, openedAt[tab.Key]),
+			Active:    i == activeIdx,
+		})
+	}
+	recentItems := make([]clientui.PaneOverviewItem, 0, len(recent))
+	for _, entry := range recent {
+		recentItems = append(recentItems, clientui.PaneOverviewItem{
+			Key:       entry.kind,
+			Icon:      mobilePanelTabIcon(entry.kind),
+			Title:     m.closedPanelTabTitle(c, entry.kind),
+			TypeLabel: mobilePanelTypeLabel(c, entry.kind),
+			TimeLabel: relativeTime(c, entry.closedAt),
+		})
+	}
+
+	return &clientui.PaneOverviewOptions{
+		Open:         &m.panelOverviewOpen,
+		Query:        &m.panelOverviewQuery,
+		FocusQuery:   &m.panelOverviewFocus,
+		Tabs:         openItems,
+		RecentClosed: recentItems,
+		OnActivate: func(key string) {
+			m.mu.Lock()
+			idx := -1
+			for i, kind := range m.panelTabs {
+				if kind == key {
+					idx = i
+					break
+				}
+			}
+			m.mu.Unlock()
+			if idx >= 0 {
+				m.activateMobilePanelTab(idx)
+			}
+		},
+		OnClose: func(key string) {
+			m.mu.Lock()
+			idx := -1
+			for i, kind := range m.panelTabs {
+				if kind == key {
+					idx = i
+					break
+				}
+			}
+			m.mu.Unlock()
+			if idx >= 0 {
+				m.closeMobilePanelTab(idx)
+			}
+		},
+		OnReopen: func(key string) {
+			m.mu.Lock()
+			list := m.panelRecentClosedTabs[ws]
+			kept := make([]mobileClosedPanelTab, 0, len(list))
+			for _, entry := range list {
+				if entry.kind != key {
+					kept = append(kept, entry)
+				}
+			}
+			m.panelRecentClosedTabs[ws] = kept
+			m.mu.Unlock()
+			m.openMobilePanelTab(key)
+		},
+	}
+}
+
+func (m *Mobile) closedPanelTabTitle(c *ui.Context, kind string) string {
+	if childID, ok := mobileTabSubagentChild(kind); ok {
+		return m.subagentTabTitle(c, childID)
+	}
+	switch kind {
+	case mobilePanelTabFiles:
+		return msg(c, "sidepane.files", nil)
+	case mobilePanelTabReview:
+		return msg(c, "sidepane.review", nil)
+	default:
+		return msg(c, "sidepane.newTab", nil)
+	}
 }
 
 func (m *Mobile) panelTabTitle(c *ui.Context, kind string) string {

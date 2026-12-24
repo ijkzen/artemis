@@ -264,8 +264,17 @@ const (
 	// (SidePaneTabTrigger.tsx:251-252).
 	PaneTabCloseReserve float32 = 20
 	// PaneActionSize is the strip's overview, "+" and toggle targets
-	// (ZCode icon-md = size-7 = 28).
+	// (ZCode icon-md = size-7 = 28). PaneTouchTarget is the touch minimum
+	// hit box for those actions and tab rows (44, the mobile audit floor).
 	PaneActionSize float32 = IconControlSize
+	// PaneTouchTarget is the minimum touch hit side used by the strip's
+	// DensityComfortable adaptation (mobile audit MinHitSide = 44).
+	PaneTouchTarget float32 = 44
+	// paneTouchCloseIconShift is the MarginLeft that places the close icon's
+	// visual 20 box center at tab outer right - 15 inside a right-anchored
+	// 44 hit box (icon center = close right - 15, hit center = close right
+	// - 22, difference 7 -> margin 14).
+	paneTouchCloseIconMargin float32 = 14
 
 	// Overview popover metrics (SidePaneTabOverview.tsx:155-260, command.tsx,
 	// input-group.tsx, popover.tsx).
