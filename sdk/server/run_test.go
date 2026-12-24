@@ -570,116 +570,71 @@ func TestInactivityInterruptsTheExecution(t *testing.T) {
 	stop()
 }
 
-func TestAdmissionHonoursTheExecutionLimits(t *testing.T) {
+// Sessions have no global or per-workspace execution quota (V2 semantics): ten
+// sessions across two workspaces all block in the provider at once, exceeding
+// the retired 8-global and 2-per-workspace caps, while each session's second
+// prompt still waits for its own execution to finish.
+func TestAdmissionHasNoGlobalOrWorkspaceExecutionCap(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 	release := make(chan struct{})
-	releaseAll := func() { close(release) }
-	models := fake.New(
-		fake.Step{Deltas: []string{"a"}, Hold: func(ctx context.Context) {
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-		}},
-		fake.Step{Deltas: []string{"b"}, Hold: func(ctx context.Context) {
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-		}},
-	)
-	_, client := runtimeServer(t, t.TempDir(), agent.Options{
-		Provider:       models,
-		GlobalLimit:    2,
-		WorkspaceLimit: 1,
-	})
-	first := createWorkspace(t, client)
-	a1 := createSession(t, client, first.ID, "a1")
-	a2 := createSession(t, client, first.ID, "a2")
-	b1 := createSession(t, client, createWorkspace(t, client).ID, "b1")
+	models := fake.New(fake.Step{Deltas: []string{"ok"}, Hold: func(ctx context.Context) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}})
+	models.Route = func(fake.Request) int { return 0 }
+	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: models})
 
-	// Admission never rejects because of execution limits: every prompt is
-	// accepted, and slots only decide when it runs.
-	for _, session := range []*protocol.Session{a1, a2, b1} {
-		if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: session.Title}); err != nil {
-			t.Fatalf("Prompt %s: %v", session.Title, err)
+	first := createWorkspace(t, client)
+	second := createWorkspace(t, client)
+	sessions := make([]*protocol.Session, 0, 10)
+	for i := 0; i < 6; i++ {
+		sessions = append(sessions, createSession(t, client, first.ID, string(rune('a'+i))))
+	}
+	for i := 0; i < 4; i++ {
+		sessions = append(sessions, createSession(t, client, second.ID, string(rune('k'+i))))
+	}
+
+	for _, session := range sessions {
+		for _, text := range []string{"first", "second"} {
+			if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: text}); err != nil {
+				t.Fatalf("Prompt %s: %v", session.Title, err)
+			}
 		}
 	}
-	waitFor(t, "a1 and b1 to run", func() bool {
-		return busy(t, client, a1.ID) && busy(t, client, b1.ID)
+	waitFor(t, "all ten sessions to run concurrently", func() bool {
+		for _, session := range sessions {
+			if !busy(t, client, session.ID) {
+				return false
+			}
+		}
+		return true
 	})
-	if busy(t, client, a2.ID) {
-		t.Error("a2 started despite the per-workspace limit of 1")
+	if got := models.Calls(); got != 10 {
+		t.Fatalf("provider streams while all sessions hold = %d, want 10 (one per session, no same-session concurrency)", got)
 	}
 
-	releaseAll()
-	waitFor(t, "a2 to run after a1 frees the workspace slot", func() bool {
-		execution, ok := latestExecution(t, client, a2.ID)
-		return ok && execution.Status == protocol.ExecutionStatusSucceeded
-	})
-	waitFor(t, "all executions to finish", func() bool {
-		return !busy(t, client, a1.ID) && !busy(t, client, b1.ID)
-	})
-}
-
-func TestRoundRobinSchedulesAcrossWorkspaces(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	releaseFirst := make(chan struct{})
-	released := make(chan struct{})
-	var releaseOnce = func() { close(released) }
-	models := fake.New(
-		fake.Step{Deltas: []string{"a1"}, Hold: func(ctx context.Context) {
-			select {
-			case <-releaseFirst:
-			case <-ctx.Done():
+	close(release)
+	waitFor(t, "all twenty turns to complete and all sessions to go idle", func() bool {
+		if models.Calls() != 20 {
+			return false
+		}
+		for _, session := range sessions {
+			if busy(t, client, session.ID) {
+				return false
 			}
-		}},
-		fake.Step{Deltas: []string{"b1"}, Hold: func(ctx context.Context) {
-			select {
-			case <-released:
-			case <-ctx.Done():
-			}
-		}},
-		fake.Step{Deltas: []string{"a2"}, Hold: func(ctx context.Context) {
-			select {
-			case <-released:
-			case <-ctx.Done():
-			}
-		}},
-	)
-	_, client := runtimeServer(t, t.TempDir(), agent.Options{
-		Provider:       models,
-		GlobalLimit:    1,
-		WorkspaceLimit: 2,
+		}
+		return true
 	})
-	first := createWorkspace(t, client)
-	a1 := createSession(t, client, first.ID, "a1")
-	a2 := createSession(t, client, first.ID, "a2")
-	b1 := createSession(t, client, createWorkspace(t, client).ID, "b1")
-
-	for _, session := range []*protocol.Session{a1, a2, b1} {
-		if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: session.Title}); err != nil {
-			t.Fatalf("Prompt %s: %v", session.Title, err)
+	for _, session := range sessions {
+		execution, ok := latestExecution(t, client, session.ID)
+		if !ok || execution.Status != protocol.ExecutionStatusSucceeded {
+			t.Errorf("latest execution for %s = %+v (ok=%v), want succeeded", session.ID, execution, ok)
 		}
 	}
-	waitFor(t, "a1 to run", func() bool { return busy(t, client, a1.ID) })
-
-	// With one global slot, the next run goes to the other workspace, not to
-	// a2, even though a2 was admitted first.
-	close(releaseFirst)
-	waitFor(t, "b1 to run next", func() bool { return !busy(t, client, a1.ID) && busy(t, client, b1.ID) })
-	if busy(t, client, a2.ID) {
-		t.Error("a2 ran before the other workspace got its turn")
-	}
-	releaseOnce()
-	waitFor(t, "a2 to run last", func() bool {
-		execution, ok := latestExecution(t, client, a2.ID)
-		return ok && execution.Status == protocol.ExecutionStatusSucceeded
-	})
 }
 
 func latestExecution(t *testing.T, client *sdk.Client, id protocol.ID) (protocol.ExecutionState, bool) {

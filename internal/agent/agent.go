@@ -1,8 +1,9 @@
 // Package agent is the session runtime: admission scheduling, the agent loop,
 // and crash recovery over the durable event log.
 //
-// At most one execution runs per session. Each active session gets an
-// on-demand goroutine that exits when its execution closes; scheduling is
+// At most one execution runs per session, and OpenCode V2 semantics put no
+// global or per-workspace execution quota above that. Each active session gets
+// an on-demand goroutine that exits when its execution closes; scheduling is
 // event-driven, with no polling and no long-lived goroutine per known session.
 package agent
 
@@ -27,8 +28,6 @@ import (
 // Provisional runtime limits from the protocol and server-runtime decisions.
 // Configuration may lower them later (#49).
 const (
-	DefaultGlobalLimit       = 8
-	DefaultWorkspaceLimit    = 2
 	DefaultInboxLimit        = state.DefaultInboxLimit
 	DefaultInactivityTimeout = 5 * time.Minute
 	DefaultMaxRetries        = 4
@@ -65,12 +64,6 @@ type Options struct {
 	// report nil. The server wires the catalog here so missing usage is marked
 	// unavailable and known usage carries an advisory cost.
 	NormalizeUsage func(ctx context.Context, workspaceID, model string, usage *provider.Usage) *protocol.UsageData
-	// GlobalLimit bounds open executions across every workspace. Zero uses
-	// DefaultGlobalLimit.
-	GlobalLimit int
-	// WorkspaceLimit bounds open executions per workspace. Zero uses
-	// DefaultWorkspaceLimit.
-	WorkspaceLimit int
 	// InboxLimit bounds pending and delivering items per session. Zero uses
 	// DefaultInboxLimit; a negative value disables the cap.
 	InboxLimit int
@@ -240,12 +233,6 @@ func (o Options) withDefaults() Options {
 	}
 	if o.Model == "" {
 		o.Model = DefaultModel
-	}
-	if o.GlobalLimit == 0 {
-		o.GlobalLimit = DefaultGlobalLimit
-	}
-	if o.WorkspaceLimit == 0 {
-		o.WorkspaceLimit = DefaultWorkspaceLimit
 	}
 	if o.InboxLimit == 0 {
 		o.InboxLimit = DefaultInboxLimit
@@ -467,8 +454,7 @@ func (r *Runtime) locked(sessionID, itemID string) bool {
 
 // PromoteInbox makes the session deliver its promoted item next: a running
 // execution is interrupted as superseded, which returns its own item to the
-// queue, and the caller's wake starts the promoted one as soon as a slot is
-// open.
+// queue, and the caller's wake starts the promoted one once the old actor exits.
 func (r *Runtime) PromoteInbox(sessionID string) {
 	r.mu.Lock()
 	execution := r.active[sessionID]
@@ -861,35 +847,27 @@ type resumeCmd struct {
 type doneCmd struct {
 	sessionID   string
 	workspaceID string
-	// accounted reports that the actor took a scheduler slot, so its
-	// completion returns one.
-	accounted bool
 	// pause keeps the session from auto-starting pending items after an
 	// interruption; a later wake resumes it.
 	pause bool
 }
 
 // loop owns all scheduling state. State lives in this goroutine, so no lock
-// guards the queues.
+// guards the pending list. Execution admission follows OpenCode V2: there is no
+// global or per-workspace execution quota and no cross-workspace round-robin, so
+// every idle session with runnable work starts immediately. Only one execution
+// runs per session; `r.active` under `r.mu` enforces that single-actor bound.
 func (r *Runtime) loop() {
-	queues := map[string][]string{} // workspace -> FIFO of session IDs
+	var pending []wakeCmd
 	queued := map[string]bool{}
-	paused := map[string]bool{}
 	// recovering marks queued sessions admitted by ResumeSuspended, which may
 	// start with an empty pending inbox and run a continuation turn directly.
 	recovering := map[string]bool{}
 	wokeWhileActive := map[string]bool{}
-	// lastServed orders workspaces for round-robin: the workspace served
-	// longest ago runs next, and a workspace that never ran goes first.
-	lastServed := map[string]int64{}
-	var served int64
-	activeGlobal := 0
-	activeWorkspace := map[string]int{}
 
-	// firstRunnable returns the session's first pending item no edit lock
-	// holds, or nil when every pending item is held: a locked item waits in
-	// the queue until its editor releases it, so a running edit never races
-	// the delivery it is rewriting.
+	// firstRunnable returns whether the session has a pending item no edit
+	// lock holds. A locked item waits in the inbox until its editor releases
+	// it, so a running edit never races the delivery it is rewriting.
 	firstRunnable := func(sessionID string) bool {
 		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 		defer cancel()
@@ -925,39 +903,8 @@ func (r *Runtime) loop() {
 		if queued[sessionID] {
 			return
 		}
-		if _, seen := lastServed[workspaceID]; !seen {
-			lastServed[workspaceID] = -1
-		}
-		queues[workspaceID] = append(queues[workspaceID], sessionID)
+		pending = append(pending, wakeCmd{sessionID: sessionID, workspaceID: workspaceID})
 		queued[sessionID] = true
-	}
-
-	// pick returns the next session to run: FIFO inside its workspace, and the
-	// workspace served longest ago across workspaces.
-	pick := func() (workspaceID, sessionID string, ok bool) {
-		best := ""
-		var bestServed int64
-		for workspaceID, queue := range queues {
-			if len(queue) == 0 {
-				delete(queues, workspaceID)
-				continue
-			}
-			if activeWorkspace[workspaceID] >= r.opts.WorkspaceLimit {
-				continue
-			}
-			if best == "" || lastServed[workspaceID] < bestServed {
-				best, bestServed = workspaceID, lastServed[workspaceID]
-			}
-		}
-		if best == "" {
-			return "", "", false
-		}
-		sessionID = queues[best][0]
-		queues[best] = queues[best][1:]
-		queued[sessionID] = false
-		lastServed[best] = served
-		served++
-		return best, sessionID, true
 	}
 
 	canRecover := func(sessionID string) bool {
@@ -967,11 +914,11 @@ func (r *Runtime) loop() {
 	}
 
 	startReady := func() {
-		for activeGlobal < r.opts.GlobalLimit {
-			workspaceID, sessionID, ok := pick()
-			if !ok {
-				return
-			}
+		batch := pending
+		pending = nil
+		for _, next := range batch {
+			sessionID := next.sessionID
+			delete(queued, sessionID)
 			isRecovery := recovering[sessionID]
 			delete(recovering, sessionID)
 			if r.Active(sessionID) {
@@ -984,12 +931,7 @@ func (r *Runtime) loop() {
 			} else if !hasRunnable(sessionID) {
 				continue
 			}
-			activeGlobal++
-			activeWorkspace[workspaceID]++
-			if !r.startActorMode(sessionID, workspaceID, true, isRecovery) {
-				activeGlobal--
-				activeWorkspace[workspaceID]--
-			}
+			r.startActorMode(sessionID, next.workspaceID, isRecovery)
 		}
 	}
 
@@ -1000,7 +942,6 @@ func (r *Runtime) loop() {
 		case command := <-r.cmds:
 			switch cmd := command.(type) {
 			case wakeCmd:
-				delete(paused, cmd.sessionID)
 				if r.Active(cmd.sessionID) {
 					// The running actor picks steers up itself; remember the
 					// wake so an interrupt does not strand the new item.
@@ -1009,24 +950,18 @@ func (r *Runtime) loop() {
 				}
 				enqueue(cmd.workspaceID, cmd.sessionID)
 			case resumeCmd:
-				delete(paused, cmd.sessionID)
 				if r.Active(cmd.sessionID) {
 					continue
 				}
 				recovering[cmd.sessionID] = true
 				enqueue(cmd.workspaceID, cmd.sessionID)
 			case doneCmd:
-				if cmd.accounted {
-					activeGlobal--
-					if activeWorkspace[cmd.workspaceID] > 0 {
-						activeWorkspace[cmd.workspaceID]--
-					}
-				}
 				woke := wokeWhileActive[cmd.sessionID]
 				delete(wokeWhileActive, cmd.sessionID)
-				if cmd.pause && !woke {
-					paused[cmd.sessionID] = true
-				} else if !r.Active(cmd.sessionID) && hasRunnable(cmd.sessionID) {
+				// An interrupt without a new wake holds remaining work until
+				// the next explicit wake.
+				hold := cmd.pause && !woke
+				if !hold && !r.Active(cmd.sessionID) && hasRunnable(cmd.sessionID) {
 					enqueue(cmd.workspaceID, cmd.sessionID)
 				}
 			}
@@ -1035,17 +970,17 @@ func (r *Runtime) loop() {
 	}
 }
 
-// startActor launches one execution goroutine. accounted reports whether the
-// actor took a scheduler slot. It reports false when the session is already
-// running or the runtime is shutting down.
-func (r *Runtime) startActor(sessionID, workspaceID string, accounted bool) bool {
-	return r.startActorMode(sessionID, workspaceID, accounted, false)
+// startActor launches one execution goroutine directly, outside the scheduler
+// queue (used by foreground subagents). It reports false when the session is
+// already running or the runtime is shutting down.
+func (r *Runtime) startActor(sessionID, workspaceID string) bool {
+	return r.startActorMode(sessionID, workspaceID, false)
 }
 
 // startActorMode is startActor with an explicit recovery flag. The runtime
 // mutex makes r.active the single owner of a session's actor: even concurrent
 // wakes and recovery sweeps can never start two actors for one session.
-func (r *Runtime) startActorMode(sessionID, workspaceID string, accounted, recovering bool) bool {
+func (r *Runtime) startActorMode(sessionID, workspaceID string, recovering bool) bool {
 	// A session that is already running must not get a second actor. The
 	// scheduler checks first; this guards the handoff. The wait-group count is
 	// taken under the same lock Shutdown uses, so Shutdown's Wait can never
@@ -1079,7 +1014,7 @@ func (r *Runtime) startActorMode(sessionID, workspaceID string, accounted, recov
 			r.scheduleTitle(sessionID, workspaceID)
 		}
 		select {
-		case r.cmds <- doneCmd{sessionID: sessionID, workspaceID: workspaceID, accounted: accounted, pause: pause}:
+		case r.cmds <- doneCmd{sessionID: sessionID, workspaceID: workspaceID, pause: pause}:
 		case <-r.ctx.Done():
 		}
 	}()

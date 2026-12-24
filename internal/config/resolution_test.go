@@ -218,7 +218,7 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 		"shell": {"path": "/bin/global"},
 		"permissions": {"rules": [{"action": "read", "resource": "*", "effect": "allow"}]},
 		"policies": [{"action": "tool.use", "resource": "*", "effect": "deny"}],
-		"limits": {"executionsGlobal": 8, "inbox": 100},
+		"limits": {"executionsProvider": 8, "inbox": 100},
 		"retention": {"toolOutputHours": 168},
 		"snapshot": {"enabled": true},
 		"providers": {
@@ -240,7 +240,7 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 			{"action": "tool.use", "resource": "*", "effect": "allow"},
 			{"action": "tool.use", "resource": "rm *", "effect": "deny"}
 		],
-		"limits": {"executionsGlobal": 99, "inbox": 10},
+		"limits": {"executionsProvider": 99, "inbox": 10},
 		"retention": {"toolOutputHours": 48},
 		"snapshot": {"enabled": false, "steps": 5},
 		"providers": {
@@ -267,8 +267,8 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 	if got, want := settings.Shell.Path, "/bin/global"; got != want {
 		t.Errorf("shell path = %q, want the global value", got)
 	}
-	if got, want := settings.Limits.ExecutionsGlobal, 8; got != want {
-		t.Errorf("executionsGlobal = %d, want the global cap %d", got, want)
+	if got, want := settings.Limits.ExecutionsProvider, 8; got != want {
+		t.Errorf("executionsProvider = %d, want the global cap %d", got, want)
 	}
 	if got, want := settings.Limits.Inbox, 10; got != want {
 		t.Errorf("inbox = %d, want the lowered project value %d", got, want)
@@ -317,6 +317,91 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 		config.CodeRemoteProvider,
 	} {
 		hasDiagnostic(t, resolved.Diagnostics, code)
+	}
+}
+
+// Legacy limits.executionsGlobal/executionsWorkspace are ignored with a
+// warning in both scopes rather than failing load or emitting a project scope
+// violation, while every other resource limit keeps its rule.
+func TestLegacyExecutionQuotaKeysAreIgnoredWithWarning(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	globalPath := filepath.Join(f.configHome, "artemis.json")
+	projectPath := filepath.Join(f.root, "artemis.json")
+	writeFile(t, globalPath, `{
+		"limits": {
+			"executionsGlobal": 8,
+			"executionsWorkspace": 2,
+			"executionsProvider": 12,
+			"inbox": 50,
+			"jobsSession": 20,
+			"jobsGlobal": 90,
+			"subagentDepth": 3,
+			"subagentFanOut": 6
+		}
+	}`)
+	writeFile(t, projectPath, `{
+		"limits": {
+			"executionsGlobal": 99,
+			"executionsWorkspace": "unlimited",
+			"jobsGlobal": 100,
+			"inbox": 25
+		}
+	}`)
+
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Resolve(f.root)
+	if resolved.Degraded {
+		t.Fatal("Degraded = true; legacy execution keys must not degrade a project document")
+	}
+
+	wantWarnings := map[string]bool{
+		globalPath + "|limits.executionsGlobal":     false,
+		globalPath + "|limits.executionsWorkspace":  false,
+		projectPath + "|limits.executionsGlobal":    false,
+		projectPath + "|limits.executionsWorkspace": false,
+	}
+	for _, d := range resolved.Diagnostics {
+		key := d.Source + "|" + d.Path
+		if _, legacy := wantWarnings[key]; legacy {
+			if d.Severity != config.SeverityWarning || d.Code != config.CodeUnknownKey {
+				t.Errorf("legacy diagnostic at %s = (%s, %s), want warning %s", key, d.Severity, d.Code, config.CodeUnknownKey)
+			}
+			wantWarnings[key] = true
+			continue
+		}
+		if d.Path == "limits.executionsGlobal" || d.Path == "limits.executionsWorkspace" {
+			t.Errorf("unexpected non-legacy diagnostic for %s: %+v", d.Path, d)
+		}
+	}
+	for key, found := range wantWarnings {
+		if !found {
+			t.Errorf("missing legacy warning diagnostic for %s", key)
+		}
+	}
+
+	limits := resolved.Settings.Limits
+	if limits.ExecutionsProvider != 12 || limits.JobsSession != 20 || limits.JobsGlobal != 90 ||
+		limits.Inbox != 25 || limits.SubagentDepth != 3 || limits.SubagentFanOut != 6 {
+		t.Errorf("other limits changed: %+v", limits)
+	}
+	scopeViolationOnJobs := false
+	for _, d := range resolved.Diagnostics {
+		if d.Path == "limits.jobsGlobal" && d.Code == config.CodeScopeViolation {
+			scopeViolationOnJobs = true
+		}
+	}
+	if !scopeViolationOnJobs {
+		t.Errorf("project jobsGlobal raise was not rejected by tighten-only rules: %+v", resolved.Diagnostics)
+	}
+
+	encoded, err := json.Marshal(limits)
+	if err != nil {
+		t.Fatalf("marshal Limits: %v", err)
+	}
+	if strings.Contains(string(encoded), "executionsGlobal") || strings.Contains(string(encoded), "executionsWorkspace") {
+		t.Errorf("serialized Limits still exposes legacy keys: %s", encoded)
 	}
 }
 

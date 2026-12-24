@@ -225,14 +225,18 @@ contract, keeping Artemis's `<subagent>` result envelope and #2/#3 event orderin
 - **Depth, fan-out, and limits**: child depth (`parent.depth + 1`) must not exceed
   `MaxSubagentDepth` (default 1) for both new spawns and continuations; new children also check
   `ActiveChildCount` against `MaxSubagentFanOut` (default 4) atomically under the spawn lock.
-  These limits remain after the separate removal of global/workspace execution quotas (#9).
+  These limits remain under OpenCode V2 scheduler semantics: global and per-workspace execution
+  quotas (formerly 8 and 2) and cross-workspace round-robin were an Artemis local extension and are
+  removed, so every idle session with runnable work starts immediately and only same-session
+  executions serialize. Legacy `limits.executionsGlobal` and `limits.executionsWorkspace` keys are
+  ignored with a warning; `executionsProvider` and the other resource limits still apply.
 - **Foreground, background, and Job join**:
   - Foreground creates or joins the child's execution and blocks the tool call until the admitted
     inbox item reaches a consumed terminal boundary and the child actor has flushed its terminal
     execution facts, then returns `SubagentResultText` (`state="completed"`, `failed`, or
     `interrupted`, bounded by the shared 2 000-line / 50 KiB cap and spilled to the tool-output
-    file when truncated). Foreground actors run unaccounted so a workspace whose slots are all
-    held by waiting parents cannot deadlock. A caller-context interrupt cascades `Interrupt` to
+    file when truncated). Foreground actors start directly from the parent's blocking call outside
+    the scheduler wake queue, so a waiting parent never needs a scheduler slot to run its child. A caller-context interrupt cascades `Interrupt` to
     the child and fails the tool call as `aborted`; an already-existing child session is never
     deleted by a continuation interrupt. Joining a child that already owns a running background
     marker returns the running (`started`) result rather than starting a second actor or racing

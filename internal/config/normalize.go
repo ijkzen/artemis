@@ -120,7 +120,7 @@ func normalizeDocument(tree map[string]any, ctx *diagnosticContext) map[string]a
 			case "mcp":
 				mergeKey(out, "mcp", normalizeMCP(value, key, ctx))
 			case "limits":
-				mergeKey(out, "limits", normalizeObject(value, key, ctx))
+				mergeKey(out, "limits", normalizeLimits(value, key, ctx))
 			case "snapshot", "retention", "toolOutput", "server", "relay", "catalog", "secrets", "worktree":
 				mergeKey(out, canonical, normalizeObject(value, key, ctx))
 			case "credentials":
@@ -157,6 +157,29 @@ func normalizeExperimental(value any, out map[string]any, ctx *diagnosticContext
 				"experimental key has no v1 equivalent and was dropped")
 		}
 	}
+}
+
+// normalizeLimits drops legacy global/workspace execution quota keys with a
+// warning before project rules or decoding see them, so old global and project
+// documents still load without a scope or type error. Scheduling follows
+// OpenCode V2: executions serialize per session with no global/workspace cap.
+func normalizeLimits(value any, path string, ctx *diagnosticContext) map[string]any {
+	object, ok := asMap(value)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, path, path+" must be an object")
+		return nil
+	}
+	out := make(map[string]any, len(object))
+	for _, key := range sortedKeys(object) {
+		switch key {
+		case "executionsGlobal", "executionsWorkspace":
+			ctx.add(SeverityWarning, CodeUnknownKey, joinPath(path, key),
+				"legacy execution limit is ignored; global and per-workspace execution quotas were removed")
+		default:
+			out[key] = object[key]
+		}
+	}
+	return out
 }
 
 // normalizeObject requires a JSON object and returns it.
@@ -541,7 +564,7 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 
 	// Limits, retention, and output caps may only lower a value.
 	lowerSection(tree, base, "limits", []string{
-		"executionsGlobal", "executionsWorkspace", "executionsProvider",
+		"executionsProvider",
 		"jobsSession", "jobsGlobal", "ptysWorkspace", "ptysGlobal", "inbox",
 		"subagentDepth", "subagentFanOut",
 	}, ctx)

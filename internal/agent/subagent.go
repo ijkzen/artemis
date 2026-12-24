@@ -309,8 +309,8 @@ func (r *Runtime) discardChild(childID string) {
 // its execution outcome, unless entry is handed off to background first. A
 // handoff leaves the child running and returns State=started; foreground
 // cancellation interrupts the child only while it is still unconverted.
-// Foreground actors stay unaccounted for scheduler slots because the parent is
-// already holding its own slot while blocked here.
+// Foreground actors start directly outside the scheduler wake queue because
+// the parent blocks in this call until the child finishes or is handed off.
 func (r *Runtime) runChildForeground(ctx context.Context, child *state.Session, itemID string, created bool, entry *foregroundSubagent) (*tool.SubagentOutcome, error) {
 	r.Wake(ctx, child.ID, child.WorkspaceID)
 	for {
@@ -345,7 +345,7 @@ func (r *Runtime) runChildForeground(ctx context.Context, child *state.Session, 
 				cancel()
 				return outcome, nil
 			}
-			if !r.startActor(child.ID, child.WorkspaceID, false) {
+			if !r.startActor(child.ID, child.WorkspaceID) {
 				r.unregisterWaiter(child.ID, wait)
 				if r.Active(child.ID) {
 					continue
