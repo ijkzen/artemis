@@ -181,10 +181,69 @@ session, err = client.MoveSession(ctx, session.ID, worktree.ID)
 _, err = client.MoveSession(ctx, session.ID, "") // back to the workspace root
 ```
 
-Only an idle session moves, and only inside its own workspace. A busy session,
-a staged revert, a worktree of another workspace, or a worktree another session
-holds is a `409` APIError. `DeleteWorktree` refuses a dirty checkout unless
-`force` is set, and always refuses one a session still works in.
+Legacy `MoveSession` keeps its idle worktree behavior (`worktreeID` into a
+worktree of the same workspace, or `""` back to the workspace root). A legacy
+idle call on a busy session without a live actor is `409 busy`; a worktree of
+another workspace or held by another session, or a staged revert, is `409`.
+`DeleteWorktree` refuses a dirty checkout unless `force` is set, and always
+refuses one a session still works in.
+
+`MoveSessionTo` moves to either a worktree or any existing directory
+(`Directory`, canonicalized with symlinks resolved; `~` and session-relative
+paths are supported). Plain directory targets are not restricted to the
+workspace root — the moved session's new directory becomes a trusted root of
+its path jail (`os.Root`):
+
+```go
+moved, err := client.MoveSessionTo(ctx, session.ID, sdk.MoveSessionRequest{
+	Directory: "/path/to/another/checkout",
+})
+```
+
+An idle session moves immediately and `moved.Directory` is already the new
+canonical directory. When the session has a running execution, the server
+persists a move control, wakes the scheduler, and returns `200` with the
+session's current (old) directory; the move executes at the next safe Step
+boundary after the current provider stream and every started tool of that Step
+have finished and `step.ended` is durable. `session.moved`, the worktree
+binding change (detached for a plain `directory` target), a location notice
+message (`notice: "location"`), and deletion of the move-control row commit in
+one transaction. Subsequent Steps re-resolve their system prompt, tool jail,
+shell default cwd, and snapshots in the new directory while the old execution
+continues. Move controls survive a server restart and never execute twice.
+Passing both `worktreeID` and `Directory` is `400 invalid_move_target`; a
+missing target is `400 destination_not_found` and a non-directory target is
+`400 destination_not_directory`; a second move while one control is still
+pending (including an identical repeat) is `409 move_conflict`.
+
+## Session background control
+
+`BackgroundSession` (`POST /api/v1/sessions/{id}/background`) moves every
+currently blocking foreground shell and subagent tool call of a session to
+the background without killing the process or child and without interrupting
+the current execution:
+
+```go
+res, err := client.BackgroundSession(ctx, session.ID)
+for _, item := range res.Items {
+	// item.Type is "shell" or "subagent"; item.ID is the job or child session ID.
+}
+```
+
+Converted shell processes keep running with their foreground timeout disabled
+and appear in `ListJobs`; their tool calls immediately succeed with a running
+background acknowledgement (`jobID`, `status: "running"`), and subagent tool
+calls return `state="started"` (`background: true` in metadata). Each
+converted task persists one durable background notification marker only at
+handoff — already-background work keeps its existing marker and single
+watcher. When at least one task converted, one durable synthetic user message
+(`notice: "synthetic"`) lists them and tells the model to continue without
+waiting, sleeping, polling, or repeating that work. With no blocking
+foreground work it is an idempotent no-op returning `Items: []` and writing
+nothing. Completion notifications use the same durable once-only admission
+and restart recovery described above. A session `Interrupt` or server
+shutdown still stops the work under the normal rules. Errors: `404
+session_not_found`, `503 background_unavailable`.
 
 ## Export and import
 

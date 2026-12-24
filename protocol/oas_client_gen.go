@@ -198,6 +198,20 @@ type Invoker interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/attach
 	AttachPTY(ctx context.Context, params AttachPTYParams) (*PTYAttach, error)
+	// BackgroundSession invokes backgroundSession operation.
+	//
+	// Moves every blocking foreground shell and subagent tool call of the session to the background
+	// without killing the process or child and without interrupting the current execution. Converted tool
+	// calls return at once with a running/started result, and each conversion creates one durable
+	// recoverable background notification marker (already-background work keeps its existing marker and
+	// watcher). When at least one blocking task is moved, a durable synthetic prompt lists the
+	// backgrounded work and tells the model to continue without waiting, sleeping, polling, or repeating
+	// that work. With no blocking foreground work the call is an idempotent no-op. A session interrupt or
+	// server shutdown still terminates work under the normal rules, and restart recovery replays
+	// unadmitted markers once. Errors: `404 session_not_found`, `503 background_unavailable`.
+	//
+	// POST /api/v1/sessions/{id}/background
+	BackgroundSession(ctx context.Context, params BackgroundSessionParams) (*BackgroundSessionResult, error)
 	// CancelJob invokes cancelJob operation.
 	//
 	// Terminates the job's process group: `SIGTERM`, a two-second grace, then `SIGKILL`. The reply is
@@ -997,12 +1011,23 @@ type Invoker interface {
 	MarkSessionUnread(ctx context.Context, request *SessionUnreadRequest, params MarkSessionUnreadParams) (*Session, error)
 	// MoveSession invokes moveSession operation.
 	//
-	// Moves an idle session into one of its workspace's worktrees, or back to the workspace root when
-	// `worktreeID` is absent. The new directory is recorded by `session.moved` and the worktree binding
-	// moves with it. A busy session, a session with a staged revert, a worktree of another workspace, or a
-	// worktree another session holds is refused with `409`. Cross-workspace transitions use export/import
-	// or fork. Errors: `404 session_not_found`, `404 worktree_not_found`, `409 busy`, `409 revert_staged`,
-	// `409 workspace_mismatch`, `409 worktree_in_use`, `409 worktree_not_ready`.
+	// Moves a session to another working directory, either `directory` (canonicalized, must be an existing
+	// directory) or a workspace `worktreeID`. An idle session moves immediately and records
+	// `session.moved`; a session with a running execution (and a worktree target whose directory differs)
+	// registers a durable move control and wakes the scheduler. Move controls execute only at safe Step
+	// boundaries after the provider stream and every started tool of the Step have finished, apply
+	// `session.moved` and clear the administrative worktree binding (or bind `worktreeID`) in one
+	// transaction, and add a durable location notice for the model. Subsequent Steps resolve the system
+	// prompt, tool jail, shell default cwd, and snapshots in the new directory. Move controls survive a
+	// restart and are never applied twice. Passing both `worktreeID` and `directory`, or requesting
+	// another move while one control is already pending, returns `409`. Legacy idle `worktreeID` behavior
+	// is unchanged: absent or empty `worktreeID` (with no `directory`) moves back to the workspace root,
+	// and a legacy idle request on a busy session returns `409 busy`. Cross-workspace worktree transitions
+	// are refused; plain directory moves use the new directory as a trusted root through the session's
+	// path jail and `os.Root`. Errors: `400 destination_not_found`, `400 destination_not_directory`,
+	// `400 invalid_move_target`, `404 session_not_found`, `404 worktree_not_found`, `409 move_conflict`,
+	// `409 busy`, `409 revert_staged`, `409 workspace_mismatch`, `409 worktree_in_use`, `409
+	// worktree_not_ready`, `409 worktree_unavailable`.
 	//
 	// POST /api/v1/sessions/{id}/move
 	MoveSession(ctx context.Context, request *MoveSessionRequest, params MoveSessionParams) (*Session, error)
@@ -1470,6 +1495,116 @@ func (c *Client) sendAttachPTY(ctx context.Context, params AttachPTYParams) (res
 
 	stage = "DecodeResponse"
 	result, err := decodeAttachPTYResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// BackgroundSession invokes backgroundSession operation.
+//
+// Moves every blocking foreground shell and subagent tool call of the session to the background
+// without killing the process or child and without interrupting the current execution. Converted tool
+// calls return at once with a running/started result, and each conversion creates one durable
+// recoverable background notification marker (already-background work keeps its existing marker and
+// watcher). When at least one blocking task is moved, a durable synthetic prompt lists the
+// backgrounded work and tells the model to continue without waiting, sleeping, polling, or repeating
+// that work. With no blocking foreground work the call is an idempotent no-op. A session interrupt or
+// server shutdown still terminates work under the normal rules, and restart recovery replays
+// unadmitted markers once. Errors: `404 session_not_found`, `503 background_unavailable`.
+//
+// POST /api/v1/sessions/{id}/background
+func (c *Client) BackgroundSession(ctx context.Context, params BackgroundSessionParams) (*BackgroundSessionResult, error) {
+	res, err := c.sendBackgroundSession(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendBackgroundSession(ctx context.Context, params BackgroundSessionParams) (res *BackgroundSessionResult, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("backgroundSession"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/background"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, BackgroundSessionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/background"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeBackgroundSessionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -10960,12 +11095,23 @@ func (c *Client) sendMarkSessionUnread(ctx context.Context, request *SessionUnre
 
 // MoveSession invokes moveSession operation.
 //
-// Moves an idle session into one of its workspace's worktrees, or back to the workspace root when
-// `worktreeID` is absent. The new directory is recorded by `session.moved` and the worktree binding
-// moves with it. A busy session, a session with a staged revert, a worktree of another workspace, or a
-// worktree another session holds is refused with `409`. Cross-workspace transitions use export/import
-// or fork. Errors: `404 session_not_found`, `404 worktree_not_found`, `409 busy`, `409 revert_staged`,
-// `409 workspace_mismatch`, `409 worktree_in_use`, `409 worktree_not_ready`.
+// Moves a session to another working directory, either `directory` (canonicalized, must be an existing
+// directory) or a workspace `worktreeID`. An idle session moves immediately and records
+// `session.moved`; a session with a running execution (and a worktree target whose directory differs)
+// registers a durable move control and wakes the scheduler. Move controls execute only at safe Step
+// boundaries after the provider stream and every started tool of the Step have finished, apply
+// `session.moved` and clear the administrative worktree binding (or bind `worktreeID`) in one
+// transaction, and add a durable location notice for the model. Subsequent Steps resolve the system
+// prompt, tool jail, shell default cwd, and snapshots in the new directory. Move controls survive a
+// restart and are never applied twice. Passing both `worktreeID` and `directory`, or requesting
+// another move while one control is already pending, returns `409`. Legacy idle `worktreeID` behavior
+// is unchanged: absent or empty `worktreeID` (with no `directory`) moves back to the workspace root,
+// and a legacy idle request on a busy session returns `409 busy`. Cross-workspace worktree transitions
+// are refused; plain directory moves use the new directory as a trusted root through the session's
+// path jail and `os.Root`. Errors: `400 destination_not_found`, `400 destination_not_directory`,
+// `400 invalid_move_target`, `404 session_not_found`, `404 worktree_not_found`, `409 move_conflict`,
+// `409 busy`, `409 revert_staged`, `409 workspace_mismatch`, `409 worktree_in_use`, `409
+// worktree_not_ready`, `409 worktree_unavailable`.
 //
 // POST /api/v1/sessions/{id}/move
 func (c *Client) MoveSession(ctx context.Context, request *MoveSessionRequest, params MoveSessionParams) (*Session, error) {

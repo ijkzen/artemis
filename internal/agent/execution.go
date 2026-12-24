@@ -201,6 +201,9 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 				break
 			}
 			if item == nil {
+				if _, moveErr := r.applyPendingMove(ctx, sessionID); moveErr != nil {
+					r.log.Warn("agent: apply pending move before closing empty execution", "session", sessionID, "error", moveErr)
+				}
 				if !execution.recovering {
 					break
 				}
@@ -480,6 +483,18 @@ func (r *Runtime) appendEvents(ctx context.Context, sessionID string, inputs ...
 func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, execution *activeExecution,
 	turn TurnRequest, firstContext *TurnContext) error {
 	for {
+		applied, moveErr := r.applyPendingMove(ctx, sessionID)
+		if moveErr != nil {
+			if ctx.Err() != nil {
+				return errInterrupted
+			}
+			return &turnFailure{code: "move_failed", message: "cannot move the session directory"}
+		}
+		if applied {
+			// A move control that predated the turn also supersedes the context
+			// execute resolved before inbox.delivered for step 1.
+			firstContext = nil
+		}
 		turnContext := firstContext
 		firstContext = nil
 		if turnContext == nil {
@@ -495,8 +510,16 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 
 		step, err := r.runStep(ctx, sessionID, workspaceID, execution)
 		// runStep joins every tool it started before returning, so the end
-		// snapshot and step.ended wrap the whole step's tool side effects.
+		// snapshot and step.ended wrap the whole step's tool side effects. Move
+		// controls apply only after that boundary, before the next step's
+		// context resolution and provider request.
 		r.endStep(ctx, sessionID, execution)
+		if _, moveErr := r.applyPendingMove(ctx, sessionID); moveErr != nil && err == nil {
+			if ctx.Err() != nil {
+				return errInterrupted
+			}
+			return &turnFailure{code: "move_failed", message: "cannot move the session directory"}
+		}
 		if err != nil {
 			return err
 		}

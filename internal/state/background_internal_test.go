@@ -65,8 +65,8 @@ func TestMigrationFrom33CreatesBackgroundNotifications(t *testing.T) {
 		t.Fatalf("Open upgraded store: %v", err)
 	}
 	defer func() { _ = migrated.Close() }()
-	if migrated.SchemaVersion != LatestSchemaVersion || migrated.SchemaVersion != 34 {
-		t.Fatalf("migrated SchemaVersion = %d, want LatestSchemaVersion 34", migrated.SchemaVersion)
+	if migrated.SchemaVersion != LatestSchemaVersion || migrated.SchemaVersion < 34 {
+		t.Fatalf("migrated SchemaVersion = %d, want LatestSchemaVersion >= 34", migrated.SchemaVersion)
 	}
 	if list, err := migrated.ListBackgroundNotifications(ctx); err != nil || len(list) != 0 {
 		t.Fatalf("migrated List = %v, %v; want empty", list, err)

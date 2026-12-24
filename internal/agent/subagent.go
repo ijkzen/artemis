@@ -95,7 +95,11 @@ func (r *Runtime) StartSubagent(ctx context.Context, req tool.SubagentRequest) (
 		r.Wake(ctx, child.ID, child.WorkspaceID)
 		return &tool.SubagentOutcome{SessionID: child.ID, State: tool.SubagentStateStarted}, nil
 	}
-	return r.runChildForeground(ctx, child, item.ID, created)
+	entry := &foregroundSubagent{
+		child: child, agentID: selected.ID, description: req.Description, handoff: make(chan struct{}),
+	}
+	r.registerForegroundSubagent(parent.ID, entry)
+	return r.runChildForeground(ctx, child, item.ID, created, entry)
 }
 
 // ResolveSubagentAgent implements tool.SubagentAgentResolver for permission
@@ -302,9 +306,12 @@ func (r *Runtime) discardChild(childID string) {
 
 // runChildForeground runs or joins a child execution and waits until the
 // admitted item has reached a terminal turn boundary and the actor has flushed
-// its execution outcome. Foreground actors stay unaccounted for scheduler slots
-// because the parent is already holding its own slot while blocked here.
-func (r *Runtime) runChildForeground(ctx context.Context, child *state.Session, itemID string, created bool) (*tool.SubagentOutcome, error) {
+// its execution outcome, unless entry is handed off to background first. A
+// handoff leaves the child running and returns State=started; foreground
+// cancellation interrupts the child only while it is still unconverted.
+// Foreground actors stay unaccounted for scheduler slots because the parent is
+// already holding its own slot while blocked here.
+func (r *Runtime) runChildForeground(ctx context.Context, child *state.Session, itemID string, created bool, entry *foregroundSubagent) (*tool.SubagentOutcome, error) {
 	r.Wake(ctx, child.ID, child.WorkspaceID)
 	for {
 		wait := r.registerWaiter(child.ID)
@@ -312,27 +319,39 @@ func (r *Runtime) runChildForeground(ctx context.Context, child *state.Session, 
 		open := itemErr == nil && item.State != protocol.InboxStateConsumed
 		if itemErr != nil && !errors.Is(itemErr, state.ErrNotFound) {
 			r.unregisterWaiter(child.ID, wait)
+			r.releaseForegroundSubagent(child.ParentID, entry)
 			return nil, fmt.Errorf("agent: read subagent inbox item: %w", itemErr)
 		}
 		active := r.Active(child.ID)
 		if !open {
 			if !active {
 				r.unregisterWaiter(child.ID, wait)
+				if r.releaseForegroundSubagent(child.ParentID, entry) {
+					return subagentStartedOutcome(child.ID), nil
+				}
 				readCtx, cancel := persistContext(ctx)
-				defer cancel()
-				return r.childOutcome(readCtx, child.ID), nil
+				outcome := r.childOutcome(readCtx, child.ID)
+				cancel()
+				return outcome, nil
 			}
 		} else if !active {
 			if r.store.InboxPaused(ctx, child.ID) {
 				r.unregisterWaiter(child.ID, wait)
+				if r.releaseForegroundSubagent(child.ParentID, entry) {
+					return subagentStartedOutcome(child.ID), nil
+				}
 				readCtx, cancel := persistContext(ctx)
-				defer cancel()
-				return r.childOutcome(readCtx, child.ID), nil
+				outcome := r.childOutcome(readCtx, child.ID)
+				cancel()
+				return outcome, nil
 			}
 			if !r.startActor(child.ID, child.WorkspaceID, false) {
 				r.unregisterWaiter(child.ID, wait)
 				if r.Active(child.ID) {
 					continue
+				}
+				if r.releaseForegroundSubagent(child.ParentID, entry) {
+					return subagentStartedOutcome(child.ID), nil
 				}
 				if created {
 					r.discardChild(child.ID)
@@ -342,17 +361,27 @@ func (r *Runtime) runChildForeground(ctx context.Context, child *state.Session, 
 		}
 
 		select {
+		case <-entry.handoff:
+			r.unregisterWaiter(child.ID, wait)
+			r.releaseForegroundSubagent(child.ParentID, entry)
+			return subagentStartedOutcome(child.ID), nil
 		case <-wait:
 			r.unregisterWaiter(child.ID, wait)
 			continue
 		case <-ctx.Done():
 			r.unregisterWaiter(child.ID, wait)
+			if r.releaseForegroundSubagent(child.ParentID, entry) {
+				return subagentStartedOutcome(child.ID), nil
+			}
 			// The parent's interrupt cascades to the child, which survives with
 			// its transcript and interrupted execution record.
 			r.Interrupt(child.ID)
 			return nil, ctx.Err()
 		case <-r.rootContext().Done():
 			r.unregisterWaiter(child.ID, wait)
+			if r.releaseForegroundSubagent(child.ParentID, entry) {
+				return subagentStartedOutcome(child.ID), nil
+			}
 			r.Interrupt(child.ID)
 			return nil, &tool.Error{Type: "subagent_unavailable", Message: "The server is shutting down."}
 		}

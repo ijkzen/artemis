@@ -305,12 +305,9 @@ func (r *Runtime) executeToolCall(ctx context.Context, env *tool.Env, profile to
 	duration := time.Since(started).Milliseconds()
 
 	if failure != nil {
-		if ctx.Err() != nil && failure.Control == nil && failure.Type == "interrupted" {
-			failure = &tool.Failure{
-				Type:    "aborted",
-				Message: "The tool call was cancelled.",
-			}
-		}
+		// Failure type and Control classification come from tool.Runtime's
+		// deterministic mapping, never from whether ctx.Err() happened to win
+		// the race before this goroutine observed the failure.
 		if err := r.failTool(ctx, sessionID, callID, call.Name, failure.Type, failure.Message,
 			failure.Content, failure.Metadata, duration); err != nil {
 			return &turnFailure{code: "internal_error", message: "cannot record the tool result"}

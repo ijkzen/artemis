@@ -18,6 +18,20 @@ type Handler interface {
 	//
 	// POST /api/v1/workspaces/{id}/ptys/{ptyID}/attach
 	AttachPTY(ctx context.Context, params AttachPTYParams) (*PTYAttach, error)
+	// BackgroundSession implements backgroundSession operation.
+	//
+	// Moves every blocking foreground shell and subagent tool call of the session to the background
+	// without killing the process or child and without interrupting the current execution. Converted tool
+	// calls return at once with a running/started result, and each conversion creates one durable
+	// recoverable background notification marker (already-background work keeps its existing marker and
+	// watcher). When at least one blocking task is moved, a durable synthetic prompt lists the
+	// backgrounded work and tells the model to continue without waiting, sleeping, polling, or repeating
+	// that work. With no blocking foreground work the call is an idempotent no-op. A session interrupt or
+	// server shutdown still terminates work under the normal rules, and restart recovery replays
+	// unadmitted markers once. Errors: `404 session_not_found`, `503 background_unavailable`.
+	//
+	// POST /api/v1/sessions/{id}/background
+	BackgroundSession(ctx context.Context, params BackgroundSessionParams) (*BackgroundSessionResult, error)
 	// CancelJob implements cancelJob operation.
 	//
 	// Terminates the job's process group: `SIGTERM`, a two-second grace, then `SIGKILL`. The reply is
@@ -817,12 +831,23 @@ type Handler interface {
 	MarkSessionUnread(ctx context.Context, req *SessionUnreadRequest, params MarkSessionUnreadParams) (*Session, error)
 	// MoveSession implements moveSession operation.
 	//
-	// Moves an idle session into one of its workspace's worktrees, or back to the workspace root when
-	// `worktreeID` is absent. The new directory is recorded by `session.moved` and the worktree binding
-	// moves with it. A busy session, a session with a staged revert, a worktree of another workspace, or a
-	// worktree another session holds is refused with `409`. Cross-workspace transitions use export/import
-	// or fork. Errors: `404 session_not_found`, `404 worktree_not_found`, `409 busy`, `409 revert_staged`,
-	// `409 workspace_mismatch`, `409 worktree_in_use`, `409 worktree_not_ready`.
+	// Moves a session to another working directory, either `directory` (canonicalized, must be an existing
+	// directory) or a workspace `worktreeID`. An idle session moves immediately and records
+	// `session.moved`; a session with a running execution (and a worktree target whose directory differs)
+	// registers a durable move control and wakes the scheduler. Move controls execute only at safe Step
+	// boundaries after the provider stream and every started tool of the Step have finished, apply
+	// `session.moved` and clear the administrative worktree binding (or bind `worktreeID`) in one
+	// transaction, and add a durable location notice for the model. Subsequent Steps resolve the system
+	// prompt, tool jail, shell default cwd, and snapshots in the new directory. Move controls survive a
+	// restart and are never applied twice. Passing both `worktreeID` and `directory`, or requesting
+	// another move while one control is already pending, returns `409`. Legacy idle `worktreeID` behavior
+	// is unchanged: absent or empty `worktreeID` (with no `directory`) moves back to the workspace root,
+	// and a legacy idle request on a busy session returns `409 busy`. Cross-workspace worktree transitions
+	// are refused; plain directory moves use the new directory as a trusted root through the session's
+	// path jail and `os.Root`. Errors: `400 destination_not_found`, `400 destination_not_directory`,
+	// `400 invalid_move_target`, `404 session_not_found`, `404 worktree_not_found`, `409 move_conflict`,
+	// `409 busy`, `409 revert_staged`, `409 workspace_mismatch`, `409 worktree_in_use`, `409
+	// worktree_not_ready`, `409 worktree_unavailable`.
 	//
 	// POST /api/v1/sessions/{id}/move
 	MoveSession(ctx context.Context, req *MoveSessionRequest, params MoveSessionParams) (*Session, error)

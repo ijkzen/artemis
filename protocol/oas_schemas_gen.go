@@ -1863,6 +1863,146 @@ func (s *AutomationScheduleRuleUnit) UnmarshalText(data []byte) error {
 	}
 }
 
+// Ref: #/components/schemas/BackgroundSessionResult
+type BackgroundSessionResult struct {
+	// The blocking tasks converted to background by this request.
+	Items           []BackgroundWorkItem `json:"items"`
+	AdditionalProps BackgroundSessionResultAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *BackgroundSessionResult) GetItems() []BackgroundWorkItem {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BackgroundSessionResult) GetAdditionalProps() BackgroundSessionResultAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *BackgroundSessionResult) SetItems(val []BackgroundWorkItem) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BackgroundSessionResult) SetAdditionalProps(val BackgroundSessionResultAdditional) {
+	s.AdditionalProps = val
+}
+
+type BackgroundSessionResultAdditional map[string]jx.Raw
+
+func (s *BackgroundSessionResultAdditional) init() BackgroundSessionResultAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BackgroundWorkItem
+type BackgroundWorkItem struct {
+	// The job ID for shell work, or the child session ID for a subagent.
+	ID   string                 `json:"id"`
+	Type BackgroundWorkItemType `json:"type"`
+	// The command or subagent task description.
+	Title           string `json:"title"`
+	AdditionalProps BackgroundWorkItemAdditional
+}
+
+// GetID returns the value of ID.
+func (s *BackgroundWorkItem) GetID() string {
+	return s.ID
+}
+
+// GetType returns the value of Type.
+func (s *BackgroundWorkItem) GetType() BackgroundWorkItemType {
+	return s.Type
+}
+
+// GetTitle returns the value of Title.
+func (s *BackgroundWorkItem) GetTitle() string {
+	return s.Title
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BackgroundWorkItem) GetAdditionalProps() BackgroundWorkItemAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *BackgroundWorkItem) SetID(val string) {
+	s.ID = val
+}
+
+// SetType sets the value of Type.
+func (s *BackgroundWorkItem) SetType(val BackgroundWorkItemType) {
+	s.Type = val
+}
+
+// SetTitle sets the value of Title.
+func (s *BackgroundWorkItem) SetTitle(val string) {
+	s.Title = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BackgroundWorkItem) SetAdditionalProps(val BackgroundWorkItemAdditional) {
+	s.AdditionalProps = val
+}
+
+type BackgroundWorkItemAdditional map[string]jx.Raw
+
+func (s *BackgroundWorkItemAdditional) init() BackgroundWorkItemAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type BackgroundWorkItemType string
+
+const (
+	BackgroundWorkItemTypeShell    BackgroundWorkItemType = "shell"
+	BackgroundWorkItemTypeSubagent BackgroundWorkItemType = "subagent"
+)
+
+// AllValues returns all BackgroundWorkItemType values.
+func (BackgroundWorkItemType) AllValues() []BackgroundWorkItemType {
+	return []BackgroundWorkItemType{
+		BackgroundWorkItemTypeShell,
+		BackgroundWorkItemTypeSubagent,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BackgroundWorkItemType) MarshalText() ([]byte, error) {
+	switch s {
+	case BackgroundWorkItemTypeShell:
+		return []byte(s), nil
+	case BackgroundWorkItemTypeSubagent:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BackgroundWorkItemType) UnmarshalText(data []byte) error {
+	switch BackgroundWorkItemType(data) {
+	case BackgroundWorkItemTypeShell:
+		*s = BackgroundWorkItemTypeShell
+		return nil
+	case BackgroundWorkItemTypeSubagent:
+		*s = BackgroundWorkItemTypeSubagent
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // CancelJobAccepted is response for CancelJob operation.
 type CancelJobAccepted struct{}
 
@@ -9067,14 +9207,24 @@ func (s *ModelVariantSettingsThinking) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/MoveSessionRequest
 type MoveSessionRequest struct {
-	// The worktree to move into. Absent or empty moves the session back to its workspace root.
-	WorktreeID      OptID `json:"worktreeID"`
+	// The worktree to move into. Absent or empty (with no `directory`) moves the session back to its
+	// workspace root. Mutually exclusive with `directory`.
+	WorktreeID OptID `json:"worktreeID"`
+	// Target working directory (absolute, or relative to the session's current directory; `~` is
+	// expanded). Canonicalized with symlinks resolved and must name an existing directory. Mutually
+	// exclusive with `worktreeID`. Clears the session's worktree binding.
+	Directory       OptString `json:"directory"`
 	AdditionalProps MoveSessionRequestAdditional
 }
 
 // GetWorktreeID returns the value of WorktreeID.
 func (s *MoveSessionRequest) GetWorktreeID() OptID {
 	return s.WorktreeID
+}
+
+// GetDirectory returns the value of Directory.
+func (s *MoveSessionRequest) GetDirectory() OptString {
+	return s.Directory
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -9085,6 +9235,11 @@ func (s *MoveSessionRequest) GetAdditionalProps() MoveSessionRequestAdditional {
 // SetWorktreeID sets the value of WorktreeID.
 func (s *MoveSessionRequest) SetWorktreeID(val OptID) {
 	s.WorktreeID = val
+}
+
+// SetDirectory sets the value of Directory.
+func (s *MoveSessionRequest) SetDirectory(val OptString) {
+	s.Directory = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -15466,8 +15621,9 @@ type Session struct {
 	ID          ID    `json:"id"`
 	WorkspaceID ID    `json:"workspaceID"`
 	ParentID    OptID `json:"parentID"`
-	// Absolute path the session works in. It starts at the workspace root and changes only through
-	// `session.moved` when an idle session moves into a worktree or back.
+	// Canonical absolute path the session works in. It starts at the workspace root and changes through
+	// `session.moved` (an idle directory/worktree move or a durable move control applied at a safe Step
+	// boundary of an active execution).
 	Directory string `json:"directory"`
 	// Display title. Empty until the session is named.
 	Title string `json:"title"`

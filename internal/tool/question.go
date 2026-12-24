@@ -188,7 +188,10 @@ func (*Question) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 }
 
 // questionFailure converts a broker outcome into a model-facing failure, or
-// a control interrupt for a dismissal without a note (OpenCode V2).
+// a control interrupt for a dismissal without a note (OpenCode V2). An
+// execution interrupt (CancelInterrupted, whether delivered by the broker or
+// by ctx cancellation) is deterministically an ordinary "aborted" failure
+// without ErrControlInterrupt — never a bare-dismiss control decline.
 func questionFailure(err error) error {
 	var dismissed *question.DismissedError
 	if errors.As(err, &dismissed) {
@@ -214,8 +217,9 @@ func questionFailure(err error) error {
 				Message: "The question was cancelled because the server is shutting down.",
 			}
 		default:
+			// question.CancelInterrupted (and any future cancel reason).
 			return &Error{
-				Type:    "interrupted",
+				Type:    "aborted",
 				Message: "The question was cancelled because the execution was interrupted.",
 			}
 		}

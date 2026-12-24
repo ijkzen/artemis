@@ -183,7 +183,7 @@ func TestQuestionCancellationReasonsBecomeTypedFailures(t *testing.T) {
 		reason   string
 		failType string
 	}{
-		{question.CancelInterrupted, "interrupted"},
+		{question.CancelInterrupted, "aborted"},
 		{question.CancelShutdown, "shutdown"},
 		{question.CancelTimeout, "question_timeout"},
 	}
@@ -192,11 +192,20 @@ func TestQuestionCancellationReasonsBecomeTypedFailures(t *testing.T) {
 			asker := &fakeQuestionAsker{err: &question.CancelledError{Reason: tc.reason}}
 			runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}, Questions: asker})
 			env, _ := newEnv(t)
-			_, failure := runtime.Execute(context.Background(), env, tool.Call{
-				ID: "call_1", Name: "question", Input: json.RawMessage(questionInput(t, twoQuestions())),
-			})
-			if failure == nil || failure.Type != tc.failType {
-				t.Fatalf("failure = %+v, want %s", failure, tc.failType)
+			// Even when ctx was already cancelled before Execute ran, the
+			// broker's typed cancellation alone decides Type and Control.
+			cancelledCtx, cancel := context.WithCancel(context.Background())
+			cancel()
+			for _, ctx := range []context.Context{context.Background(), cancelledCtx} {
+				_, failure := runtime.Execute(ctx, env, tool.Call{
+					ID: "call_1", Name: "question", Input: json.RawMessage(questionInput(t, twoQuestions())),
+				})
+				if failure == nil || failure.Type != tc.failType {
+					t.Fatalf("failure = %+v, want %s (ctx err %v)", failure, tc.failType, ctx.Err())
+				}
+				if failure.Control != nil {
+					t.Fatalf("cancelled question carried Control = %v, want nil", failure.Control)
+				}
 			}
 		})
 	}

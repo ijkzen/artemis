@@ -953,8 +953,14 @@ func TestSubagentBackgroundMarkerAgentSurvivesRestart(t *testing.T) {
 	if _, err := agent.Recover(ctx, store2, discardAgentLogger()); err != nil {
 		t.Fatal(err)
 	}
-	provider2 := &contractProvider{fn: func(context.Context, provider.Request) ([]provider.Event, error) {
-		return contractTextEvents("recovered explore answer"), nil
+	// Child and parent share provider2: give each a distinct response so the
+	// parent's reaction to the completion note is never mistaken for a second
+	// child notification.
+	provider2 := &contractProvider{fn: func(_ context.Context, req provider.Request) ([]provider.Event, error) {
+		if strings.Contains(req.System, profiles["explore"].Prompt) {
+			return contractTextEvents("recovered explore answer"), nil
+		}
+		return contractTextEvents("parent reacted to subagent note"), nil
 	}}
 	runtime2 := agent.New(store2, agent.Options{
 		Provider:     provider2,
@@ -966,13 +972,44 @@ func TestSubagentBackgroundMarkerAgentSurvivesRestart(t *testing.T) {
 	if err := runtime2.ResumeSuspended(ctx); err != nil {
 		t.Fatal(err)
 	}
-	notes := waitForMessagesContaining(t, store2, parent.ID, "recovered explore answer", 1)
+
+	// Wait until the child finished on restart AND the parent consumed its
+	// completion note in a turn (proving the parent was woken once and ran).
+	waitForMessagesContaining(t, store2, parent.ID, "parent reacted to subagent note", 1)
+	childReplies := waitForMessagesContaining(t, store2, outcome.SessionID, "recovered explore answer", 1)
+
+	// Strong once-only assertions over the settled post-turn projection:
+	// exactly one child assistant answer, exactly one user-role <subagent>
+	// completion note to the right parent with the right agent's description,
+	// and no leftover marker to deliver on another boot.
+	parentMessages, err := store2.ListMessages(ctx, parent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notes []state.Message
+	for _, m := range parentMessages {
+		if m.Role == protocol.MessageRoleUser && strings.Contains(m.Text, "<subagent ") {
+			notes = append(notes, m)
+		}
+	}
 	if len(notes) != 1 || !strings.Contains(notes[0].Text, `description="restart desc"`) ||
-		!strings.Contains(notes[0].Text, outcome.SessionID) {
-		t.Fatalf("recovered notes = %+v, want one note with child ID and restart desc", notes)
+		!strings.Contains(notes[0].Text, `state="completed"`) ||
+		!strings.Contains(notes[0].Text, outcome.SessionID) ||
+		!strings.Contains(notes[0].Text, "recovered explore answer") {
+		t.Fatalf("recovered subagent notes = %+v, want one user note with child ID, completed state, restart desc and child answer", notes)
+	}
+	if len(childReplies) != 1 {
+		t.Fatalf("recovered child answers = %+v, want child executed once", childReplies)
+	}
+	if markers, err := store2.ListBackgroundNotifications(ctx); err != nil || len(markers) != 0 {
+		t.Fatalf("markers after recovered delivery = %+v (%v), want all admitted and cleared", markers, err)
 	}
 	child, err := store2.GetSession(ctx, outcome.SessionID)
 	if err != nil || child.AgentID != "explore" {
 		t.Fatalf("recovered child = %+v (%v), want explore", child, err)
+	}
+	childExec, err := store2.LatestExecution(ctx, outcome.SessionID)
+	if err != nil || childExec.Status != protocol.ExecutionStatusSucceeded {
+		t.Fatalf("recovered child execution = %+v (%v), want succeeded", childExec, err)
 	}
 }

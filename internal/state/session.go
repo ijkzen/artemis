@@ -29,8 +29,9 @@ func StatusSettled(status string) bool {
 }
 
 // Session is one session record, projected from its event log. WorkspaceID is
-// fixed at creation; Directory starts at the workspace root and changes only
-// through session.moved, which moves an idle session into a worktree or back.
+// fixed at creation; Directory starts at the workspace root and changes through
+// session.moved (an idle worktree/directory move, or a durable move control
+// applied by a running execution at a safe Step boundary).
 // A child session (subagent) names its parent in ParentID and records its
 // Depth; a root session has both zero.
 type Session struct {

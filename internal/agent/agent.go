@@ -92,6 +92,14 @@ type Options struct {
 	// Locks holds the inbox items' edit locks. A locked item waits in the
 	// queue; nil holds nothing, which is the pre-lock build's behavior.
 	Locks InboxLocks
+	// ForegroundJobs converts a session's blocking foreground shell processes
+	// to durable background jobs when Session background runs. Nil leaves
+	// foreground shell handoff disabled (subagent handoff still works).
+	ForegroundJobs ForegroundJobBackgrounder
+	// CloseSessionTransport closes any persistent model transport associated
+	// with a session when its directory moves. Artemis's HTTP provider streams
+	// are per request and close at stream end, so nil is a valid no-op.
+	CloseSessionTransport func(sessionID string)
 	// MaxSubagentDepth bounds child-session nesting. Zero uses
 	// DefaultMaxSubagentDepth.
 	MaxSubagentDepth int64
@@ -298,6 +306,10 @@ type Runtime struct {
 	// completion delivery, and guards bgSubagentWatchers.
 	bgSubagentMu       sync.Mutex
 	bgSubagentWatchers map[string]bool
+	// fgSubagentMu guards foreground subagent blockers registered for handoff
+	// to background by BackgroundSession, keyed by parent session ID.
+	fgSubagentMu sync.Mutex
+	fgSubagents  map[string]map[*foregroundSubagent]struct{}
 	// compactMu serializes summary generation. Generation is blocking and
 	// expensive; one at a time keeps a manual and an automatic request from
 	// summarizing the same conversation twice.
@@ -401,6 +413,7 @@ func New(store *state.Store, opts Options) *Runtime {
 		deleting:           map[string]bool{},
 		waiters:            map[string][]chan struct{}{},
 		bgSubagentWatchers: map[string]bool{},
+		fgSubagents:        map[string]map[*foregroundSubagent]struct{}{},
 		compacting:         map[string]bool{},
 		titling:            map[string]bool{},
 		reverting:          map[string]bool{},
@@ -899,6 +912,9 @@ func (r *Runtime) loop() {
 	hasRunnable := func(sessionID string) bool {
 		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 		defer cancel()
+		if r.store.HasSessionMoveControl(ctx, sessionID) {
+			return true
+		}
 		if r.store.InboxPaused(ctx, sessionID) {
 			return false
 		}

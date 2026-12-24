@@ -150,8 +150,13 @@ type StartRequest struct {
 	Workdir   string
 	Env       []string
 	// TimeoutMs terminates the job after this many milliseconds. Zero means
-	// no timeout.
+	// no timeout. A foreground job's timeout is disabled when it is handed
+	// off to the background.
 	TimeoutMs int64
+	// Foreground starts an unbackgrounded foreground shell process without a
+	// notification marker and outside the background active-job limits. Use
+	// StartForeground rather than setting this directly.
+	Foreground bool
 }
 
 // Options configures a manager.
@@ -226,9 +231,13 @@ func New(opts Options) *Manager {
 	}
 }
 
-// Start launches one job and returns its initial snapshot. It fails closed at
-// the active per-session and global limits.
+// Start launches one background job and returns its initial snapshot. It fails
+// closed at the active per-session and global limits.
 func (m *Manager) Start(req StartRequest) (*Snapshot, error) {
+	return m.start(req, false)
+}
+
+func (m *Manager) start(req StartRequest, foreground bool) (*Snapshot, error) {
 	if req.SessionID == "" || req.WorkspaceID == "" || req.Command == "" || req.ShellPath == "" {
 		return nil, fmt.Errorf("jobs: start: incomplete request")
 	}
@@ -238,15 +247,17 @@ func (m *Manager) Start(req StartRequest) (*Snapshot, error) {
 		m.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if m.runningSession[req.SessionID] >= m.limits.ActivePerSession {
-		running := m.runningSession[req.SessionID]
-		m.mu.Unlock()
-		return nil, fmt.Errorf("%w: %d active jobs in the session", ErrLimit, running)
-	}
-	if m.runningGlobal >= m.limits.ActiveGlobal {
-		running := m.runningGlobal
-		m.mu.Unlock()
-		return nil, fmt.Errorf("%w: %d active jobs on the server", ErrLimit, running)
+	if !foreground {
+		if m.runningSession[req.SessionID] >= m.limits.ActivePerSession {
+			running := m.runningSession[req.SessionID]
+			m.mu.Unlock()
+			return nil, fmt.Errorf("%w: %d active jobs in the session", ErrLimit, running)
+		}
+		if m.runningGlobal >= m.limits.ActiveGlobal {
+			running := m.runningGlobal
+			m.mu.Unlock()
+			return nil, fmt.Errorf("%w: %d active jobs on the server", ErrLimit, running)
+		}
 	}
 
 	id := protocol.NewID(protocol.PrefixJob)
@@ -260,9 +271,10 @@ func (m *Manager) Start(req StartRequest) (*Snapshot, error) {
 	}
 
 	// Persist the running marker before spawning: a background shell never
-	// starts unpersisted. A failed spawn removes the marker again.
+	// starts unpersisted. A failed spawn removes the marker again. Foreground
+	// shells persist a marker only if a later background handoff converts them.
 	notificationID := ""
-	if m.bgStore != nil {
+	if !foreground && m.bgStore != nil {
 		notificationID = protocol.NewID(protocol.PrefixMessage)
 		now := time.Now().UnixMilli()
 		pctx, pcancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -323,14 +335,16 @@ func (m *Manager) Start(req StartRequest) (*Snapshot, error) {
 	}
 
 	j := &job{
-		manager:   m,
-		id:        id,
-		session:   req.SessionID,
-		workspace: req.WorkspaceID,
-		out:       out,
-		cmd:       command,
-		pumpDone:  make(chan struct{}),
-		done:      make(chan struct{}),
+		manager:      m,
+		id:           id,
+		session:      req.SessionID,
+		workspace:    req.WorkspaceID,
+		foreground:   foreground,
+		out:          out,
+		cmd:          command,
+		backgrounded: make(chan struct{}),
+		pumpDone:     make(chan struct{}),
+		done:         make(chan struct{}),
 	}
 	j.normalizer = shelltext.NewWriter(jobSink{j})
 	j.snap = Snapshot{
@@ -341,8 +355,10 @@ func (m *Manager) Start(req StartRequest) (*Snapshot, error) {
 	}
 	m.byID[id] = j
 	m.bySession[req.SessionID] = append(m.bySession[req.SessionID], j)
-	m.runningSession[req.SessionID]++
-	m.runningGlobal++
+	if !foreground {
+		m.runningSession[req.SessionID]++
+		m.runningGlobal++
+	}
 	if req.TimeoutMs > 0 {
 		j.timer = time.AfterFunc(time.Duration(req.TimeoutMs)*time.Millisecond, j.timeout)
 	}
@@ -352,26 +368,32 @@ func (m *Manager) Start(req StartRequest) (*Snapshot, error) {
 	// completion: a fast command must not deliver "completed" and then be
 	// overwritten by a stale "running".
 	snapshot := j.snapshot()
-	m.log.Info("jobs: started", "job", id, "session", req.SessionID)
-	m.onUpdate(snapshot)
+	m.log.Info("jobs: started", "job", id, "session", req.SessionID, "foreground", foreground)
+	if !foreground {
+		m.onUpdate(snapshot)
+	}
 	go j.pump(readEnd)
 	go j.wait(readEnd)
 	return &snapshot, nil
 }
 
-// List returns the session's in-memory jobs, oldest first.
+// List returns the session's in-memory background jobs, oldest first. Pure
+// foreground shells appear only after a background handoff converts them.
 func (m *Manager) List(sessionID string) []Snapshot {
 	m.mu.Lock()
 	jobs := append([]*job(nil), m.bySession[sessionID]...)
 	m.mu.Unlock()
-	out := make([]Snapshot, len(jobs))
-	for i, j := range jobs {
-		out[i] = j.snapshot()
+	out := make([]Snapshot, 0, len(jobs))
+	for _, j := range jobs {
+		if !j.backgroundVisible() {
+			continue
+		}
+		out = append(out, j.snapshot())
 	}
 	return out
 }
 
-// WorkspaceCount reports the running jobs in one workspace.
+// WorkspaceCount reports the running background jobs in one workspace.
 func (m *Manager) WorkspaceCount(workspaceID string) int {
 	m.mu.Lock()
 	jobs := make([]*job, 0)
@@ -383,7 +405,7 @@ func (m *Manager) WorkspaceCount(workspaceID string) int {
 	m.mu.Unlock()
 	count := 0
 	for _, item := range jobs {
-		if item.snapshot().Status == StatusRunning {
+		if item.backgroundVisible() && item.snapshot().Status == StatusRunning {
 			count++
 		}
 	}
@@ -521,6 +543,9 @@ func (m *Manager) forgetLocked(j *job) {
 // finishLocked trims a session's finished jobs to the retention limit and
 // decrements the active counters for one finished job. The caller holds m.mu.
 func (m *Manager) finishLocked(j *job) {
+	if j.foreground {
+		return
+	}
 	if m.runningSession[j.session] > 0 {
 		m.runningSession[j.session]--
 	}
@@ -546,13 +571,16 @@ func (m *Manager) finishLocked(j *job) {
 
 // job is one running or finished process.
 type job struct {
-	manager   *Manager
-	id        string
-	session   string
-	workspace string
+	manager    *Manager
+	id         string
+	session    string
+	workspace  string
+	foreground bool
 
 	mu              sync.Mutex
 	snap            Snapshot
+	converted       bool
+	timeoutDisabled bool
 	out             *os.File
 	fileBytes       int64
 	fileTruncated   bool
@@ -561,9 +589,16 @@ type job struct {
 	cmd             *exec.Cmd
 	timer           *time.Timer
 
-	normalizer *shelltext.Writer
-	pumpDone   chan struct{}
-	done       chan struct{}
+	backgrounded chan struct{}
+	normalizer   *shelltext.Writer
+	pumpDone     chan struct{}
+	done         chan struct{}
+}
+
+func (j *job) backgroundVisible() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return !j.foreground || j.converted
 }
 
 // finished reports whether the job's terminal fact is recorded.
@@ -657,7 +692,7 @@ func (s jobSink) Write(p []byte) (int, error) {
 // timeout terminates the job after its timeout elapsed.
 func (j *job) timeout() {
 	j.mu.Lock()
-	if j.snap.Status != StatusRunning {
+	if j.snap.Status != StatusRunning || j.timeoutDisabled {
 		j.mu.Unlock()
 		return
 	}
@@ -708,12 +743,15 @@ func (j *job) wait(readEnd *os.File) {
 	// be collected, rather than retaining a per-job output buffer.
 	tail := string(j.readTailLocked())
 	snapshot := j.snap
+	converted := j.converted
 	j.mu.Unlock()
 
 	// Persist the terminal status and bounded result before signalling done, so
 	// Manager.Shutdown (which waits on j.done) cannot close the store first.
 	// Delivery itself happens in onComplete or on next boot's recovery, never
-	// inline during shutdown.
+	// inline during shutdown. Foreground jobs carry NotificationID only after
+	// a background handoff converted them, so unconverted foreground completions
+	// never touch the marker table.
 	if j.manager.bgStore != nil && snapshot.NotificationID != "" {
 		status, output, errText := BackgroundResult(snapshot, tail)
 		pctx, pcancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -729,15 +767,18 @@ func (j *job) wait(readEnd *os.File) {
 	j.manager.finishLocked(j)
 	closing := j.manager.closed
 	j.manager.mu.Unlock()
-	if closing {
-		// Shutdown must not deliver into a closing server; the persisted marker
-		// lets the next server deliver the outcome once.
+	if closing || (j.foreground && !converted) {
+		// Shutdown (or an unconverted foreground run) must not deliver a
+		// background completion note. A converted job's persisted marker lets
+		// the next server deliver the outcome once during shutdown.
 		return
 	}
 
 	j.manager.log.Info("jobs: finished", "job", snapshot.ID,
 		"session", snapshot.SessionID, "status", snapshot.Status)
-	j.manager.onUpdate(snapshot)
+	if !j.foreground || converted {
+		j.manager.onUpdate(snapshot)
+	}
 	j.manager.onComplete(Completion{Snapshot: snapshot, Tail: boundTail(tail)})
 }
 

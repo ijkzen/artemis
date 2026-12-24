@@ -38,11 +38,23 @@ func (c *Connection) DeleteSession(ctx context.Context, id protocol.ID) error {
 	return c.sendJSON(ctx, http.MethodDelete, "/api/v1/sessions/"+url.PathEscape(string(id)), nil, nil)
 }
 
-// MoveSession moves an idle session into one of its workspace's worktrees, or
-// back to its workspace root when the request carries no worktree.
+// MoveSession moves a session to a worktree or canonical directory. Idle
+// sessions move at once; active sessions register a durable move control that
+// executes at a safe Step boundary and reports through session.moved.
 func (c *Connection) MoveSession(ctx context.Context, id protocol.ID, req *protocol.MoveSessionRequest) (*protocol.Session, error) {
 	var out protocol.Session
 	if err := c.postJSON(ctx, "/api/v1/sessions/"+url.PathEscape(string(id))+"/move", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BackgroundSession moves every blocking foreground shell and subagent call of
+// a session to background without interrupting its execution. With no blocking
+// foreground work it is an idempotent no-op and returns an empty Items list.
+func (c *Connection) BackgroundSession(ctx context.Context, id protocol.ID) (*protocol.BackgroundSessionResult, error) {
+	var out protocol.BackgroundSessionResult
+	if err := c.postJSON(ctx, "/api/v1/sessions/"+url.PathEscape(string(id))+"/background", nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

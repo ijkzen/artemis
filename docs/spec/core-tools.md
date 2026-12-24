@@ -236,7 +236,15 @@ contract, keeping Artemis's `<subagent>` result envelope and #2/#3 event orderin
     the child and fails the tool call as `aborted`; an already-existing child session is never
     deleted by a continuation interrupt. Joining a child that already owns a running background
     marker returns the running (`started`) result rather than starting a second actor or racing
-    a second completion report.
+    a second completion report. A foreground call registers in the parent's in-process
+    foreground-blocker set; `POST /api/v1/sessions/{id}/background` (§5.5) can hand it off while
+    it is still blocking: the handoff persists (or reuses) the running child marker and the
+    single live watcher before closing the handoff signal, the tool call returns the `started`
+    result with metadata `background: true`, and the child keeps running without interruption.
+    Handoff vs. completion is serialized under the registry lock: once handed off, only the
+    background watcher reports the outcome; once finished and unregistered, it can no longer be
+    handed off. A caller-context interrupt after handoff does not kill the child from the tool
+    path (a user session `Interrupt` still cascades by session tree as usual).
   - Background persists the recoverable `kind="subagent"` marker before waking the child and
     returns immediately with `<subagent id="…" state="started" description="…">` and metadata
     `{"sessionID","state":"started","background":true,"description"}` (`job_id` = child ID).
@@ -611,12 +619,48 @@ Exited with code 1
   process, while the already-completed tool call stays successful. Recently finished jobs
   (last 25 per session) keep their metadata (status, command, timestamps, exit code, log path)
   in memory for the UI — only metadata, no output buffer.
+- **Session background control (`POST /api/v1/sessions/{id}/background`, `sdk.Client.BackgroundSession`)**:
+  Moves every currently **blocking foreground** shell and subagent tool call of the session to
+  background without killing the process or child and without interrupting the current
+  Execution (OpenCode V2 `Session.background` / `Job.backgroundAll` / `Job.block`). Returns
+  `200 {items: [{id, type: "shell"|"subagent", title}]}` listing what this call converted (`[]`
+  on a no-op). With no blocking foreground work it is an idempotent no-op: no marker, no
+  message, no wake. Already-background jobs/subagents are untouched and never gain a second
+  marker or watcher.
+  - Foreground shells run under the job manager's process-group, log-file, and timeout lifecycle
+    (`StartForeground`) but create **no marker**, consume **no background active-job limit**, and
+    stay **out of `ListJobs`/`WorkspaceCount`** until handed off. If one finishes before handoff,
+    the shell tool returns its ordinary foreground result/failure and never emits `OnComplete`
+    notification delivery or marker writes. If context is cancelled while still foreground,
+    `Block` kills and joins the process group as before.
+  - On handoff, each foreground shell persists its `running` marker **before** closing the
+    handoff channel (`backgrounded` channel vs. `done` selection re-checks `converted` under the
+    job lock), disables its foreground timeout (V2 `shell.timeout(id, 0)`), and unblocks `Block`
+    with the standard `background: true` running result (`status: "running"` metadata). A
+    process that exits concurrently with handoff still has `converted` latched first, so the
+    model receives `running` and the completion notification arrives later exactly once (V2's
+    recoverable finish-before-background rule).
+  - When at least one task converted (shell + subagent combined), the server appends **one**
+    durable user-role `message.created` with `notice: "synthetic"` and no inbox item, so the next
+    Step's rebuilt provider request carries it directly after the Step's assistant/tool-result
+    batch without scheduling an extra turn. Its text is OpenCode V2's prompt verbatim plus the
+    explicit no-repeat sentence:
+    `User requested that active blocking work be moved to the background.` / `Backgrounded work:`
+    with `- <type>: <title or id>` lines, then `The backgrounded work is still unfinished. Move
+    on to other work if you can. If there is nothing else useful to do, finish your response. Do
+    not wait, sleep, poll, or report the backgrounded work as complete until a later completion
+    notification is added to the conversation. Do not repeat the backgrounded work.`
+  - User `Interrupt` (`InterruptSession` plus descendant job cancellation) and server shutdown
+    still terminate processes/children under the existing rules; restart recovery replays any
+    unadmitted converted-shell markers through the same §5.5 marker recovery. Errors: `404
+    session_not_found`, `503 background_unavailable`.
 - **Recoverable background notification markers (OpenCode V2 `job.ts` / `restart.ts`)**:
-  - Every background shell start persists one `background_notifications` row **before** the
-    process is spawned (`notification_id` a fresh `msg_` UUIDv7 that is also the admitted
-    `message.created` and inbox item ID, `job_id`, `kind` = `shell`, target `session_id`,
-    `command`, `status` = `running`). If persisting fails, the shell does not start; if process
-    spawn fails after persisting, the marker is deleted.
+  - Every `background: true` shell start persists one `background_notifications` row **before**
+    the process is spawned, and a handed-off foreground shell persists its row **before** the
+    handoff is published to the waiting tool (`notification_id` a fresh `msg_` UUIDv7 that is
+    also the admitted `message.created` and inbox item ID, `job_id`, `kind` = `shell`, target
+    `session_id`, `command`, `status` = `running`). If persisting fails, a `background: true`
+    shell does not start; if process spawn fails after persisting, the marker is deleted.
   - On job settle, the marker's `status` (`completed` / `error` / `cancelled`, mapping tool
     `failed` → `error`) and bounded result (file-backed log tail + timeout/signal/exit notice,
     capped) are persisted before shutdown's job drain can finish. Live delivery admits the
@@ -703,7 +747,12 @@ Exited with code 1
 - The call then blocks the step like a permission ask (#9 §4, §13) until one of: a reply, an
   interrupt, or shutdown. There is no timeout unless `tools.question.timeoutMs` (global, default
   0 = none) is set; on expiry the request is cancelled with `question_timeout` and the model is
-  told to continue without the answer.
+  told to continue without the answer. A server shutdown cancels it with `shutdown`. An execution
+  interrupt (`CancelInterrupted`, whether the broker resolves it or `ctx` cancels first) is always
+  classified in `questionFailure` as an ordinary `aborted` failure with `ErrControlInterrupt` **absent**
+  — never as a bare-dismiss control decline and independent of outer `ctx.Err()` timing; the session
+  still closes with `execution.interrupted` (reason `user`) and no subsequent Step. Only a bare user
+  dismissal (`dismissed: true` with no `message`) produces `aborted` **with** `ErrControlInterrupt`.
 
 ### 6.3 Wire flow
 
@@ -883,7 +932,9 @@ The approval UI is #15/#16's; this section only fixes the payload.
 - Content part: the `tool` part in §1.3 (statuses `streaming|waiting|running|completed|error`).
 - Endpoints: `GET /api/v1/sessions/{id}/questions`,
   `POST /api/v1/sessions/{id}/questions/{questionID}/reply`; the existing job list/cancel
-  endpoints return the §5.5 fields.
+  endpoints return the §5.5 fields. Session controls add `POST
+  /api/v1/sessions/{id}/background` (§5.5) and directory-aware `POST
+  /api/v1/sessions/{id}/move` (`worktreeID` or `directory`, §5.5 move controls).
 - Inbox `source` types: add `{type: "job", jobID}` and `{type: "subagent", subagentID}`.
 - HTTP error codes: `question_not_pending` (404), `already_replied` (409), `invalid_answers`
   (400), plus `429 job_limit` already in #8.
@@ -898,6 +949,27 @@ The approval UI is #15/#16's; this section only fixes the payload.
   existing 7-day tool-output sweep; in-memory job metadata and log bytes are not persisted as a
   job table, only the recoverable `background_notifications` completion markers (migration
   `0034`), which are deleted once admitted or when any referenced session is deleted.
+- Durable session move controls live in `session_move_controls` (migration `0035`, at most one
+  row per session, cascade-deleted with the session, never exported or forked): `{session_id,
+  directory, worktree_id, created_ms}`. `POST /api/v1/sessions/{id}/move` (and
+  `sdk.Client.MoveSessionTo`) moves an idle session immediately (legacy idle `worktreeID`
+  behavior and errors unchanged, including `409 busy` for a projected-busy legacy request), or
+  registers a move control for an active session and wakes it. Controls apply only after a
+  Step's provider stream and every started tool have joined and `step.ended` is durable (and
+  before an empty/recovered execution closes); application commits `session.moved` (when the
+  directory changed), worktree binding updates (detached for a plain `directory` move, attached
+  for `worktreeID`), a durable user-role location notice `message.created` (`notice:
+  "location"`), and control-row deletion in one SQLite transaction — crash-before-commit
+  retries after restart, crash-after-commit never repeats. Startup `ResumeSuspended` wakes
+  idle unclaimed sessions with leftover controls (claimed or active sessions apply them in
+  their actor). A failed apply drops the row and fails the turn with `move_failed` rather than
+  retry-looping. Subsequent Steps re-resolve `SystemPrompt` (including `Working directory`),
+  `pathjail` (`SessionDir` becomes a new trusted root opened via `os.Root`, `WorkspaceRoot`
+  remains), shell default cwd, and snapshots from the new `session.Directory`. Request errors:
+  `400 invalid_move_target` (both `worktreeID` and `directory`), `400 destination_not_found`,
+  `400 destination_not_directory`; conflicts: `409 move_conflict` for a second pending control
+  request, plus existing `busy`, `revert_staged`, `workspace_mismatch`, `worktree_in_use`,
+  `worktree_not_ready`, `worktree_unavailable`.
 - `read` media creates an `att_` attachment with an `attachment_refs` row owned by the tool-call
   event (#22 §7).
 - The read tracker is memory-only and never exported; entries are capped at 4 096 per session and

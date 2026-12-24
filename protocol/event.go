@@ -21,8 +21,9 @@ const (
 	// payload carries everything the fork's session record is rebuilt from and
 	// names the session it was copied from.
 	EventSessionForked = "session.forked"
-	// EventSessionMoved records that an idle session now works in another
-	// directory of the same workspace: a worktree or the workspace root.
+	// EventSessionMoved records that a session now works in another directory:
+	// a worktree, the workspace root, or an arbitrary canonical directory.
+	// Active sessions apply durable move controls at Step boundaries.
 	EventSessionMoved = "session.moved"
 	// EventSessionModelChanged records the session's durable model selection,
 	// written as provider/model#variant.
@@ -279,6 +280,15 @@ type MessageAttachmentData struct {
 // injected when an execution claim is resumed after a server restart.
 const MessageNoticeRestart = "restart"
 
+const (
+	// MessageNoticeSynthetic marks a server-authored synthetic guidance message
+	// (such as the prompt injected after blocking work is moved to background).
+	MessageNoticeSynthetic = "synthetic"
+	// MessageNoticeLocation marks a server-authored location notice added when
+	// a durable session move control changes the session directory.
+	MessageNoticeLocation = "location"
+)
+
 // MessageCreatedData is the payload of message.created. Attachments is an
 // additive optional field: a reader that predates attachments ignores it, and
 // a message without attachments encodes as before.
@@ -292,9 +302,10 @@ type MessageCreatedData struct {
 	// command badge.
 	Source string `json:"source,omitempty"`
 	// Notice marks a server-authored notice message ("restart" is the
-	// recovery continuation prompt) rather than a prompt a person typed. It
-	// is additive; Source stays empty so clients never render a command badge
-	// for it.
+	// recovery continuation prompt, "synthetic" is synthetic guidance, and
+	// "location" is a directory-move notice) rather than a prompt a person
+	// typed. It is additive; Source stays empty so clients never render a
+	// command badge for it.
 	Notice string `json:"notice,omitempty"`
 }
 

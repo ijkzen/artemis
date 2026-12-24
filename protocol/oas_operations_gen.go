@@ -7,6 +7,7 @@ type OperationName = string
 
 const (
 	AttachPTYOperation                OperationName = "AttachPTY"
+	BackgroundSessionOperation        OperationName = "BackgroundSession"
 	CancelJobOperation                OperationName = "CancelJob"
 	ClaimPairingOperation             OperationName = "ClaimPairing"
 	ClearRevertOperation              OperationName = "ClearRevert"

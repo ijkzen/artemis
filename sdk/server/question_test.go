@@ -433,10 +433,19 @@ func TestInterruptCancelsAPendingQuestionWithoutAnsweringIt(t *testing.T) {
 		t.Errorf("cancelled event = %+v", cancelled)
 	}
 	failed := decodeEvent(t, waitEvent(t, events, protocol.EventToolFailed)).(*protocol.ToolFailedData)
-	if failed.Error.Type != "interrupted" {
-		t.Errorf("tool failure = %+v, want interrupted", failed)
+	// An execution interrupt cancels the question as an ordinary aborted
+	// failure (not a bare-dismiss control decline); it never oscillates with
+	// ctx cancellation timing.
+	if failed.Error.Type != "aborted" || failed.ToolCallID != asked.Question.CallID {
+		t.Errorf("tool failure = %+v, want aborted for cancelled question call %s", failed, asked.Question.CallID)
 	}
-	waitEvent(t, events, protocol.EventExecutionInterrupted)
+	interruptedExec := decodeEvent(t, waitEvent(t, events, protocol.EventExecutionInterrupted)).(*protocol.ExecutionInterruptedData)
+	if interruptedExec.Reason != protocol.InterruptReasonUser {
+		t.Errorf("execution interrupt reason = %q, want user", interruptedExec.Reason)
+	}
+	if got := model.Calls(); got != 1 {
+		t.Errorf("provider calls after interrupt = %d, want 1 (no next model Step)", got)
+	}
 
 	if pending, err := client.PendingQuestions(ctx, session.ID); err != nil || len(pending) != 0 {
 		t.Errorf("pending after interrupt = %+v, %v", pending, err)

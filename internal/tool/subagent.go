@@ -236,7 +236,7 @@ func subagentResult(payload subagentPayload, outcome *SubagentOutcome, env *Env)
 	metadata, err := json.Marshal(subagentMetadata{
 		SessionID:   outcome.SessionID,
 		State:       outcome.State,
-		Background:  payload.Background,
+		Background:  payload.Background || outcome.State == SubagentStateStarted,
 		Description: payload.Description,
 	})
 	if err != nil {

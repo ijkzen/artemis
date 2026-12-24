@@ -61,7 +61,7 @@ func (*Shell) InputSchema() json.RawMessage {
     "command":    {"type": "string", "minLength": 1, "maxLength": 65536, "description": "Shell command to run. Parsed strictly; unanalyzable commands always require approval."},
     "workdir":    {"type": "string", "description": "Working directory, resolved like a tool path. Defaults to the session directory."},
     "timeout":    {"type": "integer", "minimum": 0, "description": "Foreground timeout in milliseconds. Defaults to 120000; 0 disables it. Above 600000 fails."},
-    "background": {"type": "boolean", "description": "Run as a background job. Defaults to false. Not available in this build."}
+    "background": {"type": "boolean", "description": "Run as a background job. Defaults to false. Foreground calls can also be moved to background by a session background control."}
   },
   "required": ["command"]
 }`)
@@ -507,16 +507,22 @@ func startBackground(ctx context.Context, env *Env, invocation shellInvocation) 
 		}
 	}
 
+	return backgroundShellResult(invocation, job), nil
+}
+
+// backgroundShellResult renders the running acknowledgement returned by both
+// background=true shell calls and foreground calls handed off to background.
+func backgroundShellResult(invocation shellInvocation, job *jobs.Snapshot) *Result {
 	text := fmt.Sprintf("Command moved to the background (job ID: %s).\nOutput is streaming to: %s\nYou will be notified when it completes. Do not poll.",
 		job.ID, job.OutputPath)
 	metadata := shellResult{
-		Command: in.Command, Workdir: workdir.Canonical, Shell: shell.Path,
+		Command: invocation.in.Command, Workdir: invocation.workdir.Canonical, Shell: invocation.shell.Path,
 		JobID: job.ID, OutputPath: job.OutputPath, Status: "running",
 	}.metadata()
 	return &Result{
 		Content:  []protocol.ToolContentPart{{Type: "text", Text: text}},
 		Metadata: metadata,
-	}, nil
+	}
 }
 
 // shellChildEnv is the sanitized environment shared by foreground and
@@ -536,6 +542,127 @@ func shellChildEnv(env *Env) []string {
 
 // runShell executes one command after every check allowed it.
 func runShell(ctx context.Context, env *Env, invocation shellInvocation) (*Result, error) {
+	if mgr, ok := env.Jobs.(ForegroundJobManager); ok {
+		return runManagedForeground(ctx, env, invocation, mgr)
+	}
+	return runDirectForeground(ctx, env, invocation)
+}
+
+// runManagedForeground runs a foreground shell through the job manager so a
+// session background control can hand off the live process. Until handoff, its
+// result, error types, timeout, and interrupt cancellation match runDirectForeground;
+// after handoff it returns the running background acknowledgement and the
+// durable background notification marker owns completion delivery.
+func runManagedForeground(ctx context.Context, env *Env, invocation shellInvocation, mgr ForegroundJobManager) (*Result, error) {
+	shell, workdir, in := invocation.shell, invocation.workdir, invocation.in
+	timeoutMs := invocation.timeoutMs
+	if err := ctx.Err(); err != nil {
+		return nil, &Error{Type: "aborted", Message: "The shell command was cancelled."}
+	}
+	info, err := workdir.Info()
+	if err != nil || !info.IsDir() {
+		return nil, &Error{
+			Type:     "invalid_workdir",
+			Message:  fmt.Sprintf("Working directory %s is no longer a directory.", workdir.Canonical),
+			Metadata: pathMetadata(in.Workdir),
+		}
+	}
+
+	started := time.Now()
+	job, err := mgr.StartForeground(jobs.StartRequest{
+		SessionID:   env.SessionID,
+		WorkspaceID: env.WorkspaceID,
+		ToolCallID:  env.CallID,
+		Command:     in.Command,
+		ShellPath:   shell.Path,
+		ShellArgs:   shell.Args,
+		Workdir:     workdir.Canonical,
+		Env:         invocation.childEnv,
+		TimeoutMs:   timeoutMs,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, jobs.ErrClosed):
+			return nil, &Error{Type: "aborted", Message: "The server is shutting down."}
+		default:
+			return nil, spawnFailedError(err)
+		}
+	}
+
+	finished, backgrounded, blockErr := mgr.Block(ctx, env.SessionID, job.ID)
+	if backgrounded {
+		return backgroundShellResult(invocation, finished), nil
+	}
+	if blockErr != nil {
+		duration := time.Since(started).Milliseconds()
+		return nil, &Error{
+			Type:    "aborted",
+			Message: "The shell command was cancelled.",
+			Metadata: shellResult{
+				Command: in.Command, Workdir: workdir.Canonical, Shell: shell.Path,
+				OutputBytes: 0, DurationMs: duration,
+			}.metadata(),
+		}
+	}
+
+	normalized := ""
+	if finished.OutputPath != "" {
+		if file, openErr := os.Open(finished.OutputPath); openErr == nil {
+			raw, _ := io.ReadAll(io.LimitReader(file, maxShellCapture))
+			_ = file.Close()
+			normalized = string(raw)
+		}
+	}
+	duration := finished.EndedMs - finished.StartedMs
+	if duration < 0 {
+		duration = time.Since(started).Milliseconds()
+	}
+
+	notice := ""
+	switch {
+	case finished.TimedOut:
+		notice = fmt.Sprintf("Timed out after %d ms. Retry with a larger timeout.", timeoutMs)
+	case finished.Signal != "":
+		notice = "Killed by " + finished.Signal
+	case finished.ExitCode != nil && *finished.ExitCode != 0:
+		notice = fmt.Sprintf("Exited with code %d", *finished.ExitCode)
+	}
+	output := appendNotice(normalized, notice)
+	if output == "" {
+		output = "Command completed with no output."
+	}
+	bounded := boundResultText(output)
+	outputPath := ""
+	if bounded.Truncated {
+		outputPath = spillToolOutput(env.ToolOutputDir, env.CallID, output)
+		output = truncatedNotice(bounded, outputPath)
+	}
+
+	metadata := shellResult{
+		Command: in.Command, Workdir: workdir.Canonical, Shell: shell.Path,
+		ExitCode: finished.ExitCode, Signal: finished.Signal, TimedOut: finished.TimedOut,
+		Truncated: bounded.Truncated, OutputPath: outputPath, OutputBytes: len(normalized), DurationMs: duration,
+	}.metadata()
+
+	switch {
+	case finished.Status == jobs.StatusCancelled:
+		return nil, &Error{Type: "aborted", Message: "The shell command was cancelled.", Metadata: metadata}
+	case finished.TimedOut:
+		return nil, &Error{Type: "shell_timeout", Message: output, Metadata: metadata}
+	case finished.Signal != "":
+		return nil, &Error{Type: "shell_signal", Message: output, Metadata: metadata}
+	case finished.ExitCode == nil:
+		return nil, &Error{Type: "shell_failed", Message: output, Metadata: metadata}
+	}
+	return &Result{
+		Content:  []protocol.ToolContentPart{{Type: "text", Text: output}},
+		Metadata: metadata,
+	}, nil
+}
+
+// runDirectForeground is the standalone foreground shell runner used when no
+// foreground-capable job manager is attached.
+func runDirectForeground(ctx context.Context, env *Env, invocation shellInvocation) (*Result, error) {
 	shell, workdir, in := invocation.shell, invocation.workdir, invocation.in
 	timeoutMs := invocation.timeoutMs
 	if err := ctx.Err(); err != nil {

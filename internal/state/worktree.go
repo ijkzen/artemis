@@ -285,13 +285,7 @@ func (s *Store) MoveSession(ctx context.Context, sessionID, worktreeID string) (
 		if err != nil {
 			return err
 		}
-		if !StatusSettled(session.Status) {
-			return fmt.Errorf("%w: session %s", ErrSessionBusy, sessionID)
-		}
-		switch _, err := readStagedRevert(ctx, w.tx, sessionID); {
-		case err == nil:
-			return fmt.Errorf("%w: session %s", ErrRevertStaged, sessionID)
-		case !errors.Is(err, ErrNotFound):
+		if err := checkSettledForMove(session); err != nil {
 			return err
 		}
 
@@ -302,14 +296,8 @@ func (s *Store) MoveSession(ctx context.Context, sessionID, worktreeID string) (
 			if err != nil {
 				return err
 			}
-			if worktree.WorkspaceID != session.WorkspaceID {
-				return fmt.Errorf("%w: worktree %s", ErrWorkspaceMismatch, worktreeID)
-			}
-			if worktree.State != WorktreeStateReady {
-				return fmt.Errorf("%w: worktree %s is %s", ErrWorktreeNotReady, worktreeID, worktree.State)
-			}
-			if worktree.SessionID != "" && worktree.SessionID != sessionID {
-				return fmt.Errorf("%w: %s", ErrWorktreeInUse, worktreeID)
+			if err := validateWorktreeTarget(worktree, session); err != nil {
+				return err
 			}
 			target = worktree.Path
 		} else {
@@ -319,55 +307,7 @@ func (s *Store) MoveSession(ctx context.Context, sessionID, worktreeID string) (
 			}
 			target = workspace.Root
 		}
-		if sameDirectory(session.Directory, target) {
-			// The directory already matches, but the administrative binding
-			// may not: a fork inherits its source's directory without claiming
-			// the worktree, and an earlier move may have cleared the binding.
-			// Reconcile it so deletion sees every session working here.
-			if worktree != nil {
-				if worktree.SessionID != sessionID {
-					if _, err := w.tx.ExecContext(ctx,
-						`UPDATE worktrees SET session_id = NULL WHERE session_id = ?`, sessionID); err != nil {
-						return fmt.Errorf("state: detach worktree: %w", err)
-					}
-					if _, err := w.tx.ExecContext(ctx,
-						`UPDATE worktrees SET session_id = ? WHERE id = ?`, sessionID, worktree.ID); err != nil {
-						return fmt.Errorf("state: bind worktree: %w", err)
-					}
-				}
-			} else if _, err := w.tx.ExecContext(ctx,
-				`UPDATE worktrees SET session_id = NULL WHERE session_id = ?`, sessionID); err != nil {
-				return fmt.Errorf("state: detach worktree: %w", err)
-			}
-			moved = *session
-			return nil
-		}
-		if info, err := os.Stat(target); err != nil || !info.IsDir() {
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("state: stat session directory: %w", err)
-			}
-			return fmt.Errorf("%w: %s", ErrWorktreeUnavailable, target)
-		}
-
-		raw, err := json.Marshal(protocol.SessionMovedData{Directory: target})
-		if err != nil {
-			return fmt.Errorf("state: encode session.moved: %w", err)
-		}
-		if _, err := w.append(ctx, sessionID, protocol.EventSessionMoved, protocol.EventVersion1, raw,
-			projections[eventKey{protocol.EventSessionMoved, protocol.EventVersion1}]); err != nil {
-			return err
-		}
-		if _, err := w.tx.ExecContext(ctx,
-			`UPDATE worktrees SET session_id = NULL WHERE session_id = ?`, sessionID); err != nil {
-			return fmt.Errorf("state: detach worktree: %w", err)
-		}
-		if worktree != nil {
-			if _, err := w.tx.ExecContext(ctx,
-				`UPDATE worktrees SET session_id = ? WHERE id = ?`, sessionID, worktree.ID); err != nil {
-				return fmt.Errorf("state: bind worktree: %w", err)
-			}
-		}
-		updated, err := s.readSession(ctx, w.tx, sessionID)
+		updated, err := s.moveSessionTargetInTx(ctx, w, session, target, worktree)
 		if err != nil {
 			return err
 		}
@@ -378,6 +318,101 @@ func (s *Store) MoveSession(ctx context.Context, sessionID, worktreeID string) (
 		return nil, err
 	}
 	return &moved, nil
+}
+
+// MoveSessionDirectory moves a settled session to an existing canonical
+// directory and clears its administrative worktree binding in the same
+// transaction. Active sessions are refused with ErrSessionBusy; the runtime
+// registers a move control for them instead.
+func (s *Store) MoveSessionDirectory(ctx context.Context, sessionID, directory string) (*Session, error) {
+	if err := checkMoveDirectory(directory); err != nil {
+		return nil, err
+	}
+	target := filepath.Clean(directory)
+	var moved Session
+	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		session, err := s.readSession(ctx, w.tx, sessionID)
+		if err != nil {
+			return err
+		}
+		if err := checkSettledForMove(session); err != nil {
+			return err
+		}
+		updated, err := s.moveSessionTargetInTx(ctx, w, session, target, nil)
+		if err != nil {
+			return err
+		}
+		moved = *updated
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &moved, nil
+}
+
+func checkSettledForMove(session *Session) error {
+	if !StatusSettled(session.Status) {
+		return fmt.Errorf("%w: session %s", ErrSessionBusy, session.ID)
+	}
+	return nil
+}
+
+func (s *Store) moveSessionTargetInTx(ctx context.Context, w *writeTx, session *Session,
+	target string, worktree *Worktree) (*Session, error) {
+	switch _, err := readStagedRevert(ctx, w.tx, session.ID); {
+	case err == nil:
+		return nil, fmt.Errorf("%w: session %s", ErrRevertStaged, session.ID)
+	case !errors.Is(err, ErrNotFound):
+		return nil, err
+	}
+	if sameDirectory(session.Directory, target) {
+		// The directory already matches, but the administrative binding
+		// may not: a fork inherits its source's directory without claiming
+		// the worktree, and an earlier move may have cleared the binding.
+		if worktree != nil {
+			if worktree.SessionID != session.ID {
+				if _, err := w.tx.ExecContext(ctx,
+					`UPDATE worktrees SET session_id = NULL WHERE session_id = ?`, session.ID); err != nil {
+					return nil, fmt.Errorf("state: detach worktree: %w", err)
+				}
+				if _, err := w.tx.ExecContext(ctx,
+					`UPDATE worktrees SET session_id = ? WHERE id = ?`, session.ID, worktree.ID); err != nil {
+					return nil, fmt.Errorf("state: bind worktree: %w", err)
+				}
+			}
+		} else if _, err := w.tx.ExecContext(ctx,
+			`UPDATE worktrees SET session_id = NULL WHERE session_id = ?`, session.ID); err != nil {
+			return nil, fmt.Errorf("state: detach worktree: %w", err)
+		}
+		return s.readSession(ctx, w.tx, session.ID)
+	}
+	if info, err := os.Stat(target); err != nil || !info.IsDir() {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("state: stat session directory: %w", err)
+		}
+		return nil, fmt.Errorf("%w: %s", ErrWorktreeUnavailable, target)
+	}
+
+	raw, err := json.Marshal(protocol.SessionMovedData{Directory: target})
+	if err != nil {
+		return nil, fmt.Errorf("state: encode session.moved: %w", err)
+	}
+	if _, err := w.append(ctx, session.ID, protocol.EventSessionMoved, protocol.EventVersion1, raw,
+		projections[eventKey{protocol.EventSessionMoved, protocol.EventVersion1}]); err != nil {
+		return nil, err
+	}
+	if _, err := w.tx.ExecContext(ctx,
+		`UPDATE worktrees SET session_id = NULL WHERE session_id = ?`, session.ID); err != nil {
+		return nil, fmt.Errorf("state: detach worktree: %w", err)
+	}
+	if worktree != nil {
+		if _, err := w.tx.ExecContext(ctx,
+			`UPDATE worktrees SET session_id = ? WHERE id = ?`, session.ID, worktree.ID); err != nil {
+			return nil, fmt.Errorf("state: bind worktree: %w", err)
+		}
+	}
+	return s.readSession(ctx, w.tx, session.ID)
 }
 
 // readWorktree reads one worktree row inside a write transaction.

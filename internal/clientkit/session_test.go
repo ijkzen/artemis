@@ -107,6 +107,43 @@ func TestConnectionMoveSessionPostsTheWorktree(t *testing.T) {
 	}
 }
 
+// Directory moves send the canonical target path and background handoff posts
+// to /background, decoding the converted task list.
+func TestConnectionMoveDirectoryAndBackgroundSession(t *testing.T) {
+	t.Parallel()
+
+	fake := newCmdServer()
+	fake.answer("/move", http.StatusOK,
+		`{"id":"`+watchSession+`","workspaceID":"`+watchWorkspace+`","directory":"/new-dir",`+
+			`"title":"Wire test","status":"busy","depth":0,"created":5,"updated":11}`)
+	conn := newCmdConn(t, fake)
+	_, err := conn.MoveSession(context.Background(), protocol.ID(watchSession),
+		&protocol.MoveSessionRequest{Directory: protocol.NewOptString("/new-dir")})
+	if err != nil {
+		t.Fatalf("MoveSession directory: %v", err)
+	}
+	var sent protocol.MoveSessionRequest
+	if err := json.Unmarshal([]byte(fake.lastPost("/move")), &sent); err != nil {
+		t.Fatalf("decode sent move: %v", err)
+	}
+	if sent.Directory.Or("") != "/new-dir" || sent.WorktreeID.Or("") != "" {
+		t.Errorf("sent move body = %+v", sent)
+	}
+
+	fake.answer("/background", http.StatusOK,
+		`{"items":[{"id":"job_1","type":"shell","title":"make test"}]}`)
+	result, err := conn.BackgroundSession(context.Background(), protocol.ID(watchSession))
+	if err != nil {
+		t.Fatalf("BackgroundSession: %v", err)
+	}
+	if len(result.Items) != 1 || result.Items[0].ID != "job_1" || result.Items[0].Type != protocol.BackgroundWorkItemTypeShell {
+		t.Fatalf("BackgroundSession result = %+v", result)
+	}
+	if got := fake.hits("/background"); got != 1 {
+		t.Fatalf("background hits = %d, want 1", got)
+	}
+}
+
 // exportServer serves one scripted export response with its headers.
 type exportServer struct {
 	status      int

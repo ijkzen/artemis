@@ -280,5 +280,10 @@ func (r *Runtime) ResumeSuspended(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+	claimed := make(map[string]bool, len(claims))
+	for _, claim := range claims {
+		claimed[claim.SessionID] = true
+	}
+	r.recoverPendingMoves(ctx, claimed)
 	return nil
 }

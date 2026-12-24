@@ -220,6 +220,16 @@ type JobStarter interface {
 	Start(req jobs.StartRequest) (*jobs.Snapshot, error)
 }
 
+// ForegroundJobManager is an optional extension of JobStarter that runs a
+// foreground shell under the job manager's process and log lifecycle so a
+// session background control can hand it off without restarting it. The shell
+// tool uses it when Env.Jobs implements it, and falls back to its direct
+// foreground runner otherwise.
+type ForegroundJobManager interface {
+	StartForeground(req jobs.StartRequest) (*jobs.Snapshot, error)
+	Block(ctx context.Context, sessionID, jobID string) (snap *jobs.Snapshot, backgrounded bool, err error)
+}
+
 // AttachmentStore stores media a tool produces. The composition root backs it
 // with the content-addressed attachment store; a nil store makes media reads
 // fail closed.
