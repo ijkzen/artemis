@@ -82,14 +82,14 @@ func TestPaneStripTouchKeeps28VisualsInside44HitBoxes(t *testing.T) {
 	wantSelected := paneSelectedFill(light).Over(light.Background)
 	panePixelNear(t, img, int(t1.Bounds.X+12), int(t1.Bounds.Y+10), wantSelected, 2)
 
-	// Close hit box: 44x44, right-anchored and fully contained inside its
-	// own tab so it cannot steal touches from a neighboring tab.
+	// Close hit box: 28 wide x 44 tall, right-anchored and fully contained
+	// inside its own tab without reaching the tab center.
 	closeR, ok := tt.Find("Close Review")
 	if !ok {
 		t.Fatalf("active close missing: %q", tt.Texts())
 	}
-	if !paneNear(closeR.W, 44, 0.01) || !paneNear(closeR.H, 44, 0.01) {
-		t.Errorf("touch close hit box = %+v, want 44x44", closeR)
+	if !paneNear(closeR.W, 28, 0.01) || !paneNear(closeR.H, 44, 0.01) {
+		t.Errorf("touch close hit box = %+v, want 28x44", closeR)
 	}
 	if closeR.X < t1.Bounds.X-0.5 || closeR.X+closeR.W > t1.Bounds.X+t1.Bounds.W+0.5 {
 		t.Errorf("close hit box %+v escapes tab bounds %+v", closeR, t1.Bounds)

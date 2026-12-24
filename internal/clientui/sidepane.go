@@ -310,17 +310,18 @@ func PaneStrip(c *ui.Context, width float32, tabs []PaneTab, active int, opts Pa
 								paneTabBodyChildren(c, t, tab, titleColor, showClose && opts.OnClose != nil)
 							})
 							if showClose && opts.OnClose != nil {
-								// Right-anchored 44 hit box stays inside this
-								// tab's outer box; the inner 20 box's margin
-								// places the icon center at tab right - 15
-								// (the reference's icon center offset).
+								// 28x44 right-anchored close hit box stays inside
+								// this tab without covering its center (a 44-wide
+								// box on a 60-75 DIP tab swallows center taps).
+								// The right 5 inner padding centers the 20 icon
+								// box at tab right - 15, the desktop icon offset.
 								close := ui.ButtonBase(c.Key("pane-tab-close-" + tab.Key)).
-									Width(PaneTouchTarget).Height(PaneTouchTarget).Center().
+									Width(paneTouchCloseHitWidth).Height(PaneTouchTarget).
+									Justify(ui.End).AlignItems(ui.Center).PaddingRight(paneTouchCloseIconRightPad).
 									Absolute().Right(0).Top(0).
 									Label(msg(c, "sidepane.closeTab", map[string]any{"title": tab.Title}))
 								close.Children(func() {
-									ui.Box(c).Size(PaneCloseSize, PaneCloseSize).
-										MarginLeft(paneTouchCloseIconMargin).Center().Children(func() {
+									ui.Box(c).Size(PaneCloseSize, PaneCloseSize).Center().Children(func() {
 										ui.Icon(c, icons.Close).FontSize(12 * textScale(c)).TextColor(t.Text)
 									})
 								})

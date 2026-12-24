@@ -270,11 +270,15 @@ const (
 	// PaneTouchTarget is the minimum touch hit side used by the strip's
 	// DensityComfortable adaptation (mobile audit MinHitSide = 44).
 	PaneTouchTarget float32 = 44
-	// paneTouchCloseIconShift is the MarginLeft that places the close icon's
-	// visual 20 box center at tab outer right - 15 inside a right-anchored
-	// 44 hit box (icon center = close right - 15, hit center = close right
-	// - 22, difference 7 -> margin 14).
-	paneTouchCloseIconMargin float32 = 14
+	// paneTouchCloseHitWidth is the width of the nested close hit box on
+	// touch: 28 wide keeps it clear of narrow tabs' center and icon while
+	// staying 44 tall. Nested close is pruned from a11y (outer select
+	// button carries the 44 floor), so audit checks the outer button only.
+	paneTouchCloseHitWidth float32 = 28
+	// paneTouchCloseIconRightPad is the inner right padding on the 28-wide
+	// close hit box that places the 20 box center at tab right - 15:
+	// hit right (= tab right) - 5 pad - 10 half box = tab right - 15.
+	paneTouchCloseIconRightPad float32 = 5
 
 	// Overview popover metrics (SidePaneTabOverview.tsx:155-260, command.tsx,
 	// input-group.tsx, popover.tsx).

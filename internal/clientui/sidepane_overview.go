@@ -90,7 +90,10 @@ func buildPaneOverview(c *ui.Context, o *PaneOverviewOptions, touch bool) {
 	Tooltip(c, btn, label)
 	if btn.Clicked() {
 		*openPtr = !*openPtr
-		if *openPtr && o.FocusQuery != nil {
+		// On touch, do not auto-summon the OS soft keyboard over the
+		// popover: Android focus transfer to IME dismisses a PopoverBase
+		// on open. The user can tap the search field once the list shows.
+		if *openPtr && o.FocusQuery != nil && !touch {
 			*o.FocusQuery = true
 		}
 	}
