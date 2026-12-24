@@ -736,10 +736,11 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 
 	// Retention runs once before the listener serves and then on a bounded
 	// timer: stale staging files, expired tool output, unreferenced
-	// attachments and blobs, old backups, and snapshot GC. A failure is
+	// attachments and blobs, and old backups. Snapshot rows and trees are
+	// never pruned by retention (OpenCode V2 parity, ADR-0021). A failure is
 	// reported but never prevents startup.
 	sweeper, err := retention.New(retention.Options{
-		Dir: dir, Store: store, Snapshots: snapshots, Logger: logger,
+		Dir: dir, Store: store, Logger: logger,
 	})
 	if err != nil {
 		logger.Warn("daemon: retention unavailable", "error", err)

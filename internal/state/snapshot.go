@@ -31,8 +31,8 @@ type Snapshot struct {
 	SessionID string
 	Step      int64
 	// StepOrd is the session-wide monotonic ordinal of the step this snapshot
-	// belongs to. Step restarts at 1 for every execution, so retention counts
-	// StepOrd instead; the start and end snapshots of one step share it.
+	// belongs to. Step restarts at 1 for every execution, while StepOrd orders
+	// steps across executions; the start and end snapshots of one step share it.
 	StepOrd int64
 	Kind    string
 	TreeID  string
@@ -71,22 +71,6 @@ type StagedRevert struct {
 	Files              []SnapshotFile `json:"files"`
 	Diff               string         `json:"diff"`
 	CreatedMs          int64          `json:"createdMs"`
-}
-
-// SnapshotEntry is one snapshot joined with the directory and workspace its
-// object database belongs to. Retention and GC use it.
-type SnapshotEntry struct {
-	Snapshot
-	Directory   string
-	WorkspaceID string
-}
-
-// StagedRevertEntry is one staged revert joined with its session's directory.
-type StagedRevertEntry struct {
-	SessionID   string
-	WorkspaceID string
-	Directory   string
-	Staged      StagedRevert
 }
 
 // snapshotProjections registers the step event shapes that carry snapshot
@@ -358,12 +342,6 @@ func (s *Store) ListSnapshots(ctx context.Context, sessionID string) ([]Snapshot
 	return scanSnapshots(rows)
 }
 
-// DeleteSnapshot removes one snapshot row. The tree is pruned by the snapshot
-// object database's garbage collector once no retained row references it.
-func (s *Store) DeleteSnapshot(ctx context.Context, id string) error {
-	return s.DeleteSnapshots(ctx, []string{id})
-}
-
 const snapshotSelect = `
 	SELECT id, session_id, step, step_ord, kind, tree_id, message_ord, event_seq, files_json, created_ms
 	FROM snapshots`
@@ -549,43 +527,8 @@ func requireStaged(ctx context.Context, q queryRower, sessionID, snapshotID stri
 	return nil
 }
 
-// SnapshotsForGC returns every snapshot with the directory and workspace whose
-// object database holds its tree.
-func (s *Store) SnapshotsForGC(ctx context.Context) ([]SnapshotEntry, error) {
-	rows, err := s.Read.QueryContext(ctx, `
-		SELECT snap.id, snap.session_id, snap.step, snap.step_ord, snap.kind, snap.tree_id,
-		       snap.message_ord, snap.event_seq, snap.files_json, snap.created_ms,
-		       ses.directory, ses.workspace_id
-		FROM snapshots snap JOIN sessions ses ON ses.id = snap.session_id
-		ORDER BY snap.session_id, snap.created_ms, snap.id`)
-	if err != nil {
-		return nil, fmt.Errorf("state: list snapshots for gc: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var entries []SnapshotEntry
-	for rows.Next() {
-		var snapshot Snapshot
-		var raw string
-		var entry SnapshotEntry
-		if err := rows.Scan(&snapshot.ID, &snapshot.SessionID, &snapshot.Step, &snapshot.StepOrd,
-			&snapshot.Kind, &snapshot.TreeID, &snapshot.MessageOrd, &snapshot.EventSeq, &raw,
-			&snapshot.CreatedMs, &entry.Directory, &entry.WorkspaceID); err != nil {
-			return nil, fmt.Errorf("state: read snapshot for gc: %w", err)
-		}
-		if err := json.Unmarshal([]byte(raw), &snapshot.Files); err != nil {
-			return nil, fmt.Errorf("state: decode snapshot files: %w", err)
-		}
-		entry.Snapshot = snapshot
-		entries = append(entries, entry)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("state: list snapshots for gc: %w", err)
-	}
-	return entries, nil
-}
-
-// DeleteSnapshots removes snapshot rows by ID in one transaction.
+// DeleteSnapshots removes snapshot rows by ID in one transaction. Snapshot
+// trees are never pruned with the rows (OpenCode V2 parity, ADR-0021).
 func (s *Store) DeleteSnapshots(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
 		return nil
@@ -598,35 +541,6 @@ func (s *Store) DeleteSnapshots(ctx context.Context, ids []string) error {
 		}
 		return nil
 	})
-}
-
-// StagedReverts returns every staged revert with its directory, so startup can
-// finish an interrupted stage and GC can pin its snapshots.
-func (s *Store) StagedReverts(ctx context.Context) ([]StagedRevertEntry, error) {
-	rows, err := s.Read.QueryContext(ctx, `
-		SELECT id, workspace_id, directory, revert_json FROM sessions
-		WHERE revert_json IS NOT NULL ORDER BY id`)
-	if err != nil {
-		return nil, fmt.Errorf("state: list staged reverts: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var entries []StagedRevertEntry
-	for rows.Next() {
-		var entry StagedRevertEntry
-		var raw string
-		if err := rows.Scan(&entry.SessionID, &entry.WorkspaceID, &entry.Directory, &raw); err != nil {
-			return nil, fmt.Errorf("state: read staged revert: %w", err)
-		}
-		if err := json.Unmarshal([]byte(raw), &entry.Staged); err != nil {
-			return nil, fmt.Errorf("state: decode staged revert: %w", err)
-		}
-		entries = append(entries, entry)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("state: list staged reverts: %w", err)
-	}
-	return entries, nil
 }
 
 // ActiveDescendantsCreatedAfter returns the sessions below sessionID that were

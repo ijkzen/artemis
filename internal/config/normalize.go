@@ -545,31 +545,15 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 		"jobsSession", "jobsGlobal", "ptysWorkspace", "ptysGlobal", "inbox",
 		"subagentDepth", "subagentFanOut",
 	}, ctx)
-	lowerSection(tree, base, "retention", []string{"toolOutputHours", "snapshotHours"}, ctx)
+	lowerSection(tree, base, "retention", []string{"toolOutputHours"}, ctx)
 	lowerSection(tree, base, "toolOutput", []string{"maxLines", "maxBytes", "retentionHours"}, ctx)
 
-	// Snapshots cannot be disabled, and their bounds may only lower.
+	// Snapshots cannot be disabled by project config; they have no retention bounds.
 	if snapshot, ok := asMap(tree["snapshot"]); ok {
 		if enabled, exists := snapshot["enabled"]; exists {
 			if value, ok := asBool(enabled); !ok || !value {
 				delete(snapshot, "enabled")
 				ctx.add(SeverityError, CodeScopeViolation, "snapshot.enabled", "project config cannot disable snapshots")
-			}
-		}
-		for _, key := range []string{"steps", "retentionHours"} {
-			if value, exists := snapshot[key]; exists {
-				number, ok := asInt64(value)
-				if !ok {
-					delete(snapshot, key)
-					ctx.add(SeverityError, CodeInvalidType, joinPath("snapshot", key), "value must be an integer")
-					continue
-				}
-				baseValue, _ := nestedInt64(base, "snapshot", key)
-				if baseValue == 0 || number > baseValue {
-					delete(snapshot, key)
-					ctx.add(SeverityError, CodeScopeViolation, joinPath("snapshot", key),
-						"project value may only lower the global value")
-				}
 			}
 		}
 	}
@@ -1230,19 +1214,6 @@ func substituteString(text, baseDir string, getenv func(string) (string, bool)) 
 		}
 	}
 	return text, true, "", ""
-}
-
-// nestedInt64 reads an integer from a nested object path.
-func nestedInt64(tree map[string]any, keys ...string) (int64, bool) {
-	var current any = tree
-	for _, key := range keys {
-		object, ok := asMap(current)
-		if !ok {
-			return 0, false
-		}
-		current = object[key]
-	}
-	return asInt64(current)
 }
 
 func sortedKeys(object map[string]any) []string {

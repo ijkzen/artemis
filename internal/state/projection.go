@@ -551,10 +551,11 @@ func projectionKey(table projectionTable, row map[string]any) string {
 	return strings.Join(parts, "\x1f")
 }
 
-// diffProjections compares the live and rebuilt row sets. Snapshot rows that
-// retention pruned are rebuilt by a full replay, so a rebuilt-only snapshot is
-// ignored; a live revert_original snapshot is administrative and has no event
-// behind it. Every other difference is named exactly.
+// diffProjections compares the live and rebuilt row sets. Snapshot rows are
+// never deleted by retention (ADR-0021); a step snapshot row still absent from
+// live storage was removed outside the event log, so a rebuilt-only row is not
+// resurrected. A live revert_original snapshot is administrative and has no
+// event behind it. Every other difference is named exactly.
 func diffProjections(sessionID string, live, rebuilt map[string]projectionRowSet) []ProjectionDrift {
 	var drift []ProjectionDrift
 	for _, table := range projectionTables {
@@ -585,8 +586,8 @@ func diffProjections(sessionID string, live, rebuilt map[string]projectionRowSet
 				})
 			case !liveOK && rebuiltOK:
 				if table.name == "snapshots" {
-					// Retention removes snapshot rows without rewriting the
-					// log; replaying must not resurrect them.
+					// A snapshot row deleted outside the log stays deleted;
+					// replaying must not resurrect it.
 					continue
 				}
 				drift = append(drift, ProjectionDrift{
@@ -703,9 +704,9 @@ func updateSessionProjection(ctx context.Context, tx *sql.Tx, sessionID string, 
 	return nil
 }
 
-// updateSnapshotProjections updates the snapshot rows the log still describes.
-// A row retention already pruned is not recreated; a live revert_original row
-// has no event and is left alone.
+// updateSnapshotProjections updates the snapshot rows the log still describes
+// and that exist live. A row absent from live storage is not recreated; a live
+// revert_original row has no event and is left alone.
 func updateSnapshotProjections(ctx context.Context, tx *sql.Tx, set projectionRowSet) error {
 	for _, key := range set.order {
 		row := set.rows[key]
@@ -724,10 +725,10 @@ func updateSnapshotProjections(ctx context.Context, tx *sql.Tx, set projectionRo
 }
 
 // deleteUnexpectedSnapshots removes step rows the log does not describe. A
-// rebuilt-only row is left absent because retention pruned it without
-// rewriting the log; a live revert_original row is administrative and has no
-// event behind it, so both survive. A live step row with no rebuilt twin is
-// drift and must go, or the rebuild would report a repair it did not make.
+// rebuilt-only row is left absent (it was deleted outside the log); a live
+// revert_original row is administrative and has no event behind it, so both
+// survive. A live step row with no rebuilt twin is drift and must go, or the
+// rebuild would report a repair it did not make.
 func deleteUnexpectedSnapshots(ctx context.Context, tx *sql.Tx, sessionID string, rebuilt projectionRowSet) error {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id, kind FROM snapshots WHERE session_id = ?`, sessionID)

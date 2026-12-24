@@ -165,16 +165,15 @@ type Limits struct {
 }
 
 // SnapshotSettings controls step snapshots. A project may not disable them.
+// Snapshot retention has no step or age bounds: snapshots follow OpenCode V2
+// and are never pruned by retention (ADR-0021).
 type SnapshotSettings struct {
-	Enabled        *bool `json:"enabled,omitempty"`
-	Steps          int64 `json:"steps,omitempty"`
-	RetentionHours int64 `json:"retentionHours,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
 }
 
 // RetentionSettings bounds how long Artemis keeps generated data.
 type RetentionSettings struct {
 	ToolOutputHours int64 `json:"toolOutputHours,omitempty"`
-	SnapshotHours   int64 `json:"snapshotHours,omitempty"`
 }
 
 // ToolOutputSettings bounds tool output. A project may only lower the values.
@@ -360,13 +359,10 @@ func DefaultSettings() Settings {
 			SubagentFanOut:      4,
 		},
 		Snapshot: SnapshotSettings{
-			Enabled:        &enabled,
-			Steps:          50,
-			RetentionHours: 168,
+			Enabled: &enabled,
 		},
 		Retention: RetentionSettings{
 			ToolOutputHours: 168,
-			SnapshotHours:   168,
 		},
 		ToolOutput: ToolOutputSettings{
 			MaxLines:       2000,

@@ -5,8 +5,9 @@
 // user's repository. The per-directory object database lives under the state
 // directory, borrows the source repository's objects through alternates, and
 // is written through a temporary index with `git write-tree`. Every plumbing
-// command runs against that database, not the user's repository. A non-Git
-// directory disables snapshots with ErrDisabled; it never fails a session.
+// command runs against that database, not the user's repository. Snapshot
+// trees are never garbage-collected by Artemis (OpenCode V2 parity, ADR-0021).
+// A non-Git directory disables snapshots with ErrDisabled; it never fails a session.
 package snapshot
 
 import (
@@ -24,7 +25,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/ijkzen/artemis/internal/childenv"
 	"github.com/ijkzen/artemis/internal/state"
@@ -35,12 +35,6 @@ const (
 	// MaxUntrackedBytes is the per-file cap on an untracked file entering a
 	// snapshot. Tracked files have no cap: they are part of the repository.
 	MaxUntrackedBytes = 2 << 20 // 2 MiB
-
-	// DefaultRetentionSteps keeps the snapshots of the newest steps per
-	// session. Two snapshots belong to one step.
-	DefaultRetentionSteps = 50
-	// DefaultRetentionAge keeps snapshots younger than this.
-	DefaultRetentionAge = 7 * 24 * time.Hour
 
 	// maxDiffBytes bounds one rendered diff. The file plan still lists every
 	// changed file; only the textual diff is clipped.
@@ -59,24 +53,15 @@ type Options struct {
 	GitPath string
 	// Logger receives diagnostics. Nil means slog.Default.
 	Logger *slog.Logger
-	// RetentionSteps keeps the newest N steps per session. Zero uses
-	// DefaultRetentionSteps; a negative value disables step-based retention.
-	RetentionSteps int
-	// RetentionAge keeps snapshots younger than this. Zero uses
-	// DefaultRetentionAge; a negative value disables age-based retention.
-	RetentionAge time.Duration
-	// Now supplies the clock; nil uses time.Now.
-	Now func() time.Time
 }
 
-// Manager captures, restores, and garbage-collects snapshots.
+// Manager captures and restores snapshots. Captured trees stay in the
+// directory's shadow object database for the lifetime of the state directory;
+// Artemis never prunes them.
 type Manager struct {
-	root  string
-	git   string
-	log   *slog.Logger
-	steps int
-	age   time.Duration
-	now   func() time.Time
+	root string
+	git  string
+	log  *slog.Logger
 
 	mu    sync.Mutex
 	repos map[string]*repository
@@ -117,25 +102,10 @@ func New(opts Options) (*Manager, error) {
 	if git == "" {
 		git = "git"
 	}
-	steps := opts.RetentionSteps
-	if steps == 0 {
-		steps = DefaultRetentionSteps
-	}
-	age := opts.RetentionAge
-	if age == 0 {
-		age = DefaultRetentionAge
-	}
-	now := opts.Now
-	if now == nil {
-		now = time.Now
-	}
 	return &Manager{
 		root:  root,
 		git:   git,
 		log:   logger,
-		steps: steps,
-		age:   age,
-		now:   now,
 		repos: map[string]*repository{},
 	}, nil
 }
@@ -350,195 +320,6 @@ func (m *Manager) restoreFile(ctx context.Context, root *os.Root, repo *reposito
 		return fmt.Errorf("snapshot: set mode %s: %w", entry.path, err)
 	}
 	return nil
-}
-
-// GC enforces snapshot retention for every session sharing this manager: the
-// newest RetentionSteps steps, snapshots younger than RetentionAge, and any
-// snapshot pinned by a staged revert. It deletes expired rows before pruning
-// their trees, then pins every surviving row before reclaiming unreachable
-// objects. Deleting the row first is what lets a fork treat a visible snapshot
-// row as a restorable tree: a fork that starts after the deletion can only copy
-// a kept row, and a fork that copied a row just before it is covered by the
-// re-read that pins every surviving row before pruning.
-func (m *Manager) GC(ctx context.Context, store *state.Store) error {
-	if m.steps < 0 && m.age < 0 {
-		return nil
-	}
-	read, err := m.deleteExpiredSnapshots(ctx, store)
-	if err != nil {
-		return err
-	}
-	return m.pruneSnapshotObjects(ctx, store, read)
-}
-
-// deleteExpiredSnapshots computes retention, deletes the rows outside it, and
-// returns the entries it read so object pruning still visits every directory,
-// including one whose snapshots are all expired. It runs before
-// pruneSnapshotObjects; a crash between the two leaves trees behind, never a
-// row without a tree.
-func (m *Manager) deleteExpiredSnapshots(ctx context.Context, store *state.Store) ([]state.SnapshotEntry, error) {
-	entries, err := store.SnapshotsForGC(ctx)
-	if err != nil {
-		return nil, err
-	}
-	staged, err := store.StagedReverts(ctx)
-	if err != nil {
-		return nil, err
-	}
-	pinned := make(map[string]bool)
-	for _, entry := range staged {
-		pinned[entry.Staged.SnapshotID] = true
-		pinned[entry.Staged.OriginalSnapshotID] = true
-	}
-
-	keep := retentionKeep(entries, m.now(), m.steps, m.age, pinned)
-	var pruned []string
-	for _, entry := range entries {
-		if !keep[entry.ID] {
-			pruned = append(pruned, entry.ID)
-		}
-	}
-	if len(pruned) == 0 {
-		return entries, nil
-	}
-	if err := store.DeleteSnapshots(ctx, pruned); err != nil {
-		return nil, err
-	}
-	m.log.Info("snapshot: pruned", "count", len(pruned))
-	return entries, nil
-}
-
-// pruneSnapshotObjects pins the tree of every row still present, then deletes
-// stale snapshot refs and runs one `git gc --prune=now` per object database.
-// The rows are re-read after expiry: a fork may have copied a retained row
-// under a new ID in the meantime, and its tree must stay reachable even though
-// the retention pass had already chosen its source row.
-func (m *Manager) pruneSnapshotObjects(ctx context.Context, store *state.Store, read []state.SnapshotEntry) error {
-	remaining, err := store.SnapshotsForGC(ctx)
-	if err != nil {
-		return err
-	}
-	type repositoryKey struct {
-		workspaceID string
-		directory   string
-	}
-	repositories := make(map[repositoryKey]struct{}, len(read)+len(remaining))
-	groups := make(map[repositoryKey][]state.SnapshotEntry, len(read)+len(remaining))
-	for _, entry := range read {
-		repositories[repositoryKey{entry.WorkspaceID, entry.Directory}] = struct{}{}
-	}
-	for _, entry := range remaining {
-		key := repositoryKey{entry.WorkspaceID, entry.Directory}
-		repositories[key] = struct{}{}
-		groups[key] = append(groups[key], entry)
-	}
-	for key := range repositories {
-		if err := m.pruneRepository(ctx, key.workspaceID, key.directory, groups[key]); err != nil {
-			// A directory that disappeared is not a reason to resurrect a row;
-			// its objects become unreachable when the directory returns.
-			m.log.Warn("snapshot: prune object database", "directory", key.directory, "error", err)
-		}
-	}
-	return nil
-}
-
-// retentionKeep decides which snapshot rows survive. The newest steps stay by
-// their session-wide StepOrd — Step itself restarts at 1 for every execution —
-// anything younger than age stays, and a staged revert pins its target and
-// original.
-func retentionKeep(entries []state.SnapshotEntry, now time.Time, steps int, age time.Duration, pinned map[string]bool) map[string]bool {
-	keep := make(map[string]bool, len(entries))
-	cutoff := map[string]int64{}
-	if steps > 0 {
-		bySession := map[string]map[int64]bool{}
-		for _, entry := range entries {
-			if entry.StepOrd <= 0 {
-				continue
-			}
-			if bySession[entry.SessionID] == nil {
-				bySession[entry.SessionID] = map[int64]bool{}
-			}
-			bySession[entry.SessionID][entry.StepOrd] = true
-		}
-		for sessionID, ords := range bySession {
-			all := make([]int64, 0, len(ords))
-			for ord := range ords {
-				all = append(all, ord)
-			}
-			sort.Slice(all, func(i, j int) bool { return all[i] > all[j] })
-			// Keep the newest step groups; a session with fewer keeps all.
-			// Both snapshots of a kept step share its ordinal and survive.
-			cutoff[sessionID] = all[min(steps, len(all))-1]
-		}
-	}
-	for _, entry := range entries {
-		switch {
-		case pinned[entry.ID]:
-			keep[entry.ID] = true
-		case age > 0 && now.Sub(time.UnixMilli(entry.CreatedMs)) < age:
-			keep[entry.ID] = true
-		case steps > 0 && entry.StepOrd > 0 && entry.StepOrd >= cutoff[entry.SessionID]:
-			keep[entry.ID] = true
-		}
-	}
-	return keep
-}
-
-// pruneRepository points one ref per retained snapshot at an internal commit,
-// deletes stale snapshot refs, and prunes unreachable objects.
-func (m *Manager) pruneRepository(ctx context.Context, workspaceID, dir string, retained []state.SnapshotEntry) error {
-	repo, err := m.repository(ctx, workspaceID, dir)
-	if err != nil {
-		return err
-	}
-	env, err := m.shadowEnv(repo, "")
-	if err != nil {
-		return err
-	}
-	want := make(map[string]bool, len(retained))
-	for _, entry := range retained {
-		want["refs/snapshots/"+entry.ID] = true
-		if _, err := m.ensureRef(ctx, repo, env, entry.ID, entry.TreeID); err != nil {
-			return err
-		}
-	}
-	out, err := m.run(ctx, dir, env, nil, "for-each-ref", "--format=%(refname)", "refs/snapshots")
-	if err != nil {
-		return fmt.Errorf("snapshot: list snapshot refs: %w", err)
-	}
-	for _, ref := range strings.Fields(string(out)) {
-		if want[ref] {
-			continue
-		}
-		if _, err := m.run(ctx, dir, env, nil, "update-ref", "-d", ref); err != nil {
-			m.log.Warn("snapshot: delete stale ref", "ref", ref, "error", err)
-		}
-	}
-	if _, err := m.run(ctx, dir, env, nil, "gc", "--prune=now", "--quiet"); err != nil {
-		return fmt.Errorf("snapshot: gc objects: %w", err)
-	}
-	return nil
-}
-
-// ensureRef creates an internal commit for treeID and points refs/snapshots/
-// snapshotID at it. A commit keeps the reachability explicit without creating
-// anything in the user's repository.
-func (m *Manager) ensureRef(ctx context.Context, repo *repository, env []string, snapshotID, treeID string) (string, error) {
-	tree, err := m.run(ctx, repo.worktree, env, nil, "rev-parse", "--verify", treeID+"^{tree}")
-	if err != nil {
-		return "", fmt.Errorf("snapshot: snapshot tree %s is missing: %w", treeID, err)
-	}
-	commitOut, err := m.run(ctx, repo.worktree, env, nil, "commit-tree", "--no-gpg-sign",
-		strings.TrimSpace(string(tree)), "-m", "artemis snapshot")
-	if err != nil {
-		return "", fmt.Errorf("snapshot: commit snapshot tree: %w", err)
-	}
-	commit := strings.TrimSpace(string(commitOut))
-	if _, err := m.run(ctx, repo.worktree, env, nil,
-		"update-ref", "refs/snapshots/"+snapshotID, commit); err != nil {
-		return "", fmt.Errorf("snapshot: pin snapshot ref: %w", err)
-	}
-	return commit, nil
 }
 
 // checkout validates that dir is a Git work tree and returns its object

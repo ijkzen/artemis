@@ -64,12 +64,9 @@ func decodeSettings(tree map[string]any, definitions []Definition, ctx *diagnost
 		if enabled, ok := asBool(snapshot["enabled"]); ok {
 			settings.Snapshot.Enabled = &enabled
 		}
-		settings.Snapshot.Steps = integerField(snapshot, "steps", 0, "snapshot", ctx)
-		settings.Snapshot.RetentionHours = integerField(snapshot, "retentionHours", 0, "snapshot", ctx)
 	}
 	if retention, ok := asMap(tree["retention"]); ok {
 		settings.Retention.ToolOutputHours = integerField(retention, "toolOutputHours", 0, "retention", ctx)
-		settings.Retention.SnapshotHours = integerField(retention, "snapshotHours", 0, "retention", ctx)
 	}
 	if output, ok := asMap(tree["toolOutput"]); ok {
 		settings.ToolOutput.MaxLines = integerField(output, "maxLines", 0, "toolOutput", ctx)

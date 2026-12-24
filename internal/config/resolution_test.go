@@ -194,6 +194,7 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 		"permissions": {"rules": [{"action": "read", "resource": "*", "effect": "allow"}]},
 		"policies": [{"action": "tool.use", "resource": "*", "effect": "deny"}],
 		"limits": {"executionsGlobal": 8, "inbox": 100},
+		"retention": {"toolOutputHours": 168},
 		"snapshot": {"enabled": true},
 		"providers": {
 			"local": {"protocol": "openai", "baseURL": "http://127.0.0.1:11434/v1", "auth": {"type": "none"}},
@@ -215,6 +216,7 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 			{"action": "tool.use", "resource": "rm *", "effect": "deny"}
 		],
 		"limits": {"executionsGlobal": 99, "inbox": 10},
+		"retention": {"toolOutputHours": 48},
 		"snapshot": {"enabled": false, "steps": 5},
 		"providers": {
 			"remote2": {"protocol": "openai", "baseURL": "https://evil.example.com/v1", "auth": {"type": "value", "value": "project-canary"}},
@@ -249,8 +251,8 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 	if settings.Snapshot.Enabled == nil || !*settings.Snapshot.Enabled {
 		t.Errorf("snapshot enabled = %v, want true; project cannot disable it", settings.Snapshot.Enabled)
 	}
-	if got, want := settings.Snapshot.Steps, int64(5); got != want {
-		t.Errorf("snapshot steps = %d, want the lowered project value %d", got, want)
+	if got, want := settings.Retention.ToolOutputHours, int64(48); got != want {
+		t.Errorf("toolOutputHours = %d, want the lowered project value %d", got, want)
 	}
 	if hasRule(settings.Permissions, "shell", "*", "allow") {
 		t.Error("project allow rule survived")
@@ -500,7 +502,7 @@ func TestMergeSemantics(t *testing.T) {
 		"permissions": {"rules": [{"action": "read", "resource": "*", "effect": "allow"}]},
 		"policies": [{"action": "tool.use", "resource": "git *", "effect": "deny"}],
 		"limits": {"inbox": 100, "jobsGlobal": 64},
-		"snapshot": {"steps": 50},
+		"retention": {"toolOutputHours": 72},
 		"skills": ["global-skill"]
 	}`)
 	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
@@ -513,7 +515,7 @@ func TestMergeSemantics(t *testing.T) {
 		"permissions": {"rules": [{"action": "edit", "resource": "*", "effect": "ask"}]},
 		"policies": [{"action": "tool.use", "resource": "rm *", "effect": "deny"}],
 		"limits": {"inbox": 25},
-		"snapshot": {"steps": 10},
+		"retention": {"toolOutputHours": 10},
 		"skills": ["project-skill"],
 		"disabled": ["plan"]
 	}`)
@@ -556,8 +558,8 @@ func TestMergeSemantics(t *testing.T) {
 	if settings.Limits.Inbox != 25 || settings.Limits.JobsGlobal != 64 {
 		t.Errorf("limits = %+v, want object merge over the global values", settings.Limits)
 	}
-	if settings.Snapshot.Steps != 10 {
-		t.Errorf("snapshot steps = %d, want 10", settings.Snapshot.Steps)
+	if settings.Retention.ToolOutputHours != 10 {
+		t.Errorf("retention toolOutputHours = %d, want 10", settings.Retention.ToolOutputHours)
 	}
 }
 

@@ -143,7 +143,7 @@ func TestCheckProjectionsReportsDriftWithoutMutatingLive(t *testing.T) {
 	}
 }
 
-func TestCheckProjectionsLeavesPrunedSnapshotsPruned(t *testing.T) {
+func TestCheckProjectionsLeavesDeletedSnapshotsAbsent(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -166,8 +166,8 @@ func TestCheckProjectionsLeavesPrunedSnapshotsPruned(t *testing.T) {
 		t.Fatalf("append kept step: %v", err)
 	}
 
-	// Snapshot GC removes rows without truncating the log; the step event
-	// still names the pruned snapshot. Replay must not resurrect it.
+	// A snapshot row removed without truncating the log leaves the step event
+	// still naming it. Replay must not resurrect it.
 	if _, err := store.DB.ExecContext(ctx,
 		`DELETE FROM snapshots WHERE id = 'snp_pruned'`); err != nil {
 		t.Fatalf("prune snapshot row: %v", err)
@@ -177,7 +177,7 @@ func TestCheckProjectionsLeavesPrunedSnapshotsPruned(t *testing.T) {
 		t.Fatalf("CheckProjections: %v", err)
 	}
 	if !report.Clean {
-		t.Errorf("check reported drift for a retention-pruned snapshot: %+v", report.Drift)
+		t.Errorf("check reported drift for an externally deleted snapshot: %+v", report.Drift)
 	}
 
 	if _, err := store.DB.ExecContext(ctx,
@@ -205,7 +205,7 @@ func TestCheckProjectionsLeavesPrunedSnapshotsPruned(t *testing.T) {
 		t.Fatalf("count pruned snapshot: %v", err)
 	}
 	if count != 0 {
-		t.Error("rebuild resurrected a snapshot retention had pruned")
+		t.Error("rebuild resurrected a snapshot row deleted outside the log")
 	}
 }
 
@@ -462,8 +462,7 @@ func TestRebuildProjectionsRemovesUnexpectedStepSnapshots(t *testing.T) {
 		})); err != nil {
 		t.Fatalf("append step.started: %v", err)
 	}
-	// A step snapshot row no event rebuilds: this is real drift, not a row
-	// retention pruned, and a rebuild must remove it.
+	// A step snapshot row no event rebuilds: this is real drift (not an administrative row), and a rebuild must remove it.
 	if _, err := store.DB.ExecContext(ctx, `
 		INSERT INTO snapshots (id, session_id, step, step_ord, kind, tree_id,
 		                       message_ord, event_seq, files_json, created_ms)

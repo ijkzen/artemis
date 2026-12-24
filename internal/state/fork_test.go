@@ -623,7 +623,7 @@ func TestForkReplaysACommittedRevertAtItsBoundary(t *testing.T) {
 		forked.Messages[0].CreatedMs != kept.CreatedMs || forked.Messages[1].CreatedMs != after.CreatedMs {
 		t.Errorf("fork messages = %+v, want the source's content and timestamps under new IDs", forked.Messages)
 	}
-	// The fixture's snapshot never existed as a row (as if GC had pruned it),
+	// The fixture's snapshot never existed as a row (removed outside fork),
 	// so the copied revert event names no snapshot the fork cannot restore.
 	for _, event := range readLog(t, store, fork.ID, 0) {
 		if event.Type != protocol.EventSessionRevertCommitted {
@@ -639,7 +639,7 @@ func TestForkReplaysACommittedRevertAtItsBoundary(t *testing.T) {
 	}
 }
 
-func TestForkDoesNotResurrectPrunedSnapshots(t *testing.T) {
+func TestForkDoesNotResurrectDeletedSnapshots(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -663,10 +663,8 @@ func TestForkDoesNotResurrectPrunedSnapshots(t *testing.T) {
 		t.Fatalf("source snapshots = %+v, want one start and one end", sourceSnapshots)
 	}
 
-	// Snapshot GC deletes rows and prunes their trees. A copied step event must
-	// not recreate a row for a snapshot the source no longer has: the row would
-	// point at a tree the object database has already pruned, and revert would
-	// offer a boundary it cannot restore.
+	// A copied step event must not recreate a row for a snapshot the source
+	// no longer has: the source itself can no longer restore that boundary.
 	if err := store.DeleteSnapshots(ctx, []string{startID}); err != nil {
 		t.Fatalf("DeleteSnapshots(start): %v", err)
 	}
@@ -691,7 +689,7 @@ func TestForkDoesNotResurrectPrunedSnapshots(t *testing.T) {
 		switch typed := data.(type) {
 		case *protocol.StepStartedData:
 			if typed.SnapshotID != "" || typed.SnapshotTreeID != "" {
-				t.Errorf("pruned step.started snapshot = %q/%q, want no resurrected snapshot",
+				t.Errorf("pruned step.started snapshot = %q/%q, want no resurrected deleted snapshot",
 					typed.SnapshotID, typed.SnapshotTreeID)
 			}
 		case *protocol.StepEndedData:

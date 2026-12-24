@@ -2,10 +2,11 @@
 //
 // It runs at server startup and on a bounded timer: stale staging files,
 // expired tool output, attachments that were uploaded but never sent, blob
-// files no attachment names, and old pre-migration backups are removed. The
-// snapshot manager contributes snapshot-object retention through an injected
-// collector. Every step is best effort and reports what it removed, so one
-// unavailable directory cannot stop the rest of the sweep.
+// files no attachment names, and old pre-migration backups are removed.
+// Snapshot rows and snapshot trees are never collected here (OpenCode V2
+// parity, ADR-0021); only stale snapshot staging files are removed. Every
+// step is best effort and reports what it removed, so one unavailable
+// directory cannot stop the rest of the sweep.
 package retention
 
 import (
@@ -35,20 +36,12 @@ const (
 	DefaultBackupKeep = state.DefaultBackupRetention
 )
 
-// SnapshotCollector enforces snapshot-object retention. The snapshot manager
-// implements it; a nil collector disables that step.
-type SnapshotCollector interface {
-	GC(ctx context.Context, store *state.Store) error
-}
-
 // Options configures a Sweeper.
 type Options struct {
 	// Dir is the state directory.
 	Dir string
 	// Store is the open state store. It is required.
 	Store *state.Store
-	// Snapshots enforces snapshot retention. Nil skips that step.
-	Snapshots SnapshotCollector
 	// Logger receives diagnostics. Nil means slog.Default.
 	Logger *slog.Logger
 	// Now supplies the clock; nil uses time.Now.
@@ -74,7 +67,6 @@ type Report struct {
 	BlobsDeleted       int      `json:"blobsDeleted"`
 	BackupsDeleted     int      `json:"backupsDeleted"`
 	BackupsKept        int      `json:"backupsKept"`
-	SnapshotsCollected bool     `json:"snapshotsCollected"`
 	Errors             []string `json:"errors,omitempty"`
 }
 
@@ -82,7 +74,6 @@ type Report struct {
 type Sweeper struct {
 	dir        string
 	store      *state.Store
-	snapshots  SnapshotCollector
 	log        *slog.Logger
 	now        func() time.Time
 	toolAge    time.Duration
@@ -128,7 +119,7 @@ func New(opts Options) (*Sweeper, error) {
 		backupKeep = DefaultBackupKeep
 	}
 	return &Sweeper{
-		dir: dir, store: opts.Store, snapshots: opts.Snapshots, log: logger,
+		dir: dir, store: opts.Store, log: logger,
 		now: now, toolAge: toolAge, attachTTL: attachTTL, tempAge: tempAge,
 		backupKeep: backupKeep,
 	}, nil
@@ -188,17 +179,6 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 		} else {
 			report.BackupsDeleted = len(trim.Deleted)
 			report.BackupsKept = len(trim.Kept)
-		}
-	}
-
-	if s.snapshots != nil {
-		if err := s.snapshots.GC(ctx, s.store); err != nil {
-			if ctx.Err() != nil {
-				return report, ctx.Err()
-			}
-			s.fail(&report, "collect snapshots", err)
-		} else {
-			report.SnapshotsCollected = true
 		}
 	}
 
