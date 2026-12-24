@@ -133,6 +133,34 @@ func decodeEvent(t *testing.T, envelope protocol.EventEnvelope) protocol.EventDa
 	return data
 }
 
+// finalMessageCompleted reads through execution.succeeded and returns the last
+// message.completed before it. With concurrent tools each Step completes its
+// own assistant message, so the final reply is the last completed message of
+// the execution, never the first tool-calling Step's message.
+func finalMessageCompleted(t *testing.T, ctx context.Context, events <-chan protocol.EventEnvelope) *protocol.MessageCompletedData {
+	t.Helper()
+	var last *protocol.MessageCompletedData
+	for {
+		select {
+		case envelope, ok := <-events:
+			if !ok {
+				t.Fatal("event stream closed before execution.succeeded")
+			}
+			switch envelope.Type {
+			case protocol.EventMessageCompleted:
+				last = decodeEvent(t, envelope).(*protocol.MessageCompletedData)
+			case protocol.EventExecutionSucceeded:
+				if last == nil {
+					t.Fatal("execution.succeeded arrived without message.completed")
+				}
+				return last
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for execution.succeeded: %v", ctx.Err())
+		}
+	}
+}
+
 // readToolStep scripts a model that asks for one read.
 func readToolStep(path string) fake.Step {
 	input, _ := json.Marshal(map[string]string{"path": path})
@@ -267,11 +295,10 @@ func TestPromptReadApprovalResultAndFinalText(t *testing.T) {
 		t.Errorf("tool content = %q", content)
 	}
 
-	completed := decodeEvent(t, waitEvent(t, events, protocol.EventMessageCompleted)).(*protocol.MessageCompletedData)
+	completed := finalMessageCompleted(t, ctx, events)
 	if completed.Text != "The file contains SECRET=1." {
 		t.Errorf("final text = %q", completed.Text)
 	}
-	waitEvent(t, events, protocol.EventExecutionSucceeded)
 
 	requests := model.Requests()
 	if len(requests) != 2 {

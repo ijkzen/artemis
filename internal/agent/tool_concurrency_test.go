@@ -786,9 +786,10 @@ func TestInterruptAndShutdownSettleRunningToolsExactlyOnce(t *testing.T) {
 	}
 }
 
-// Invariant: permission_rejected and question_dismissed remain model-facing
-// tool failures that neither interrupt siblings nor stop the next step.
-func TestPermissionRejectionAndQuestionDismissalStayToolResults(t *testing.T) {
+// Invariant: permission_rejected (a reject carrying feedback) and a
+// model-facing question_dismissed failure remain tool results that neither
+// interrupt siblings nor stop the next step.
+func TestFeedbackRejectionAndQuestionDismissalStayToolResults(t *testing.T) {
 	t.Parallel()
 
 	store, session := newCompactionSession(t)

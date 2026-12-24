@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -209,6 +210,11 @@ func (t *stepTools) start(messageID string, calls []provider.ToolCall) error {
 				t.wg.Done()
 			}()
 			slot.err = t.runtime.executeToolCall(t.ctx, env, t.profile, t.sessionID, call, callID)
+			if errors.Is(slot.err, tool.ErrControlInterrupt) {
+				// A bare permission reject or bare question dismissal interrupts
+				// the step: cancel sibling tools and the stream reader on t.ctx.
+				t.cancel()
+			}
 		}(call, callID, slot)
 	}
 	return nil
@@ -226,6 +232,19 @@ func (t *stepTools) wait() error {
 	return nil
 }
 
+// controlInterrupt reports whether any started call ended on a user control
+// decline. Only the stream reader calls it after start has finished; WaitGroup
+// synchronizes the slot writes.
+func (t *stepTools) controlInterrupt() bool {
+	t.wg.Wait()
+	for _, slot := range t.slots {
+		if errors.Is(slot.err, tool.ErrControlInterrupt) {
+			return true
+		}
+	}
+	return false
+}
+
 // stop interrupts unfinished tools and joins every started goroutine. Each
 // goroutine writes its own terminal fact with a detached context before
 // exiting, so no caller needs a second sweeper that could duplicate a terminal
@@ -236,8 +255,11 @@ func (t *stepTools) stop() {
 }
 
 // executeToolCall runs one authorized call and writes its single terminal
-// fact. Ordinary tool failures — including permission_rejected and
-// question_dismissed — are model-facing tool results, never step failures.
+// fact. Ordinary tool failures — including feedback rejections, dismissals
+// with a message, and rule/policy denials — are model-facing tool results.
+// A bare user permission reject or bare question dismissal writes its own
+// aborted terminal fact and then returns tool.ErrControlInterrupt so the
+// owning stepTools cancels and interrupts the step.
 func (r *Runtime) executeToolCall(ctx context.Context, env *tool.Env, profile toolProfile, sessionID string,
 	call provider.ToolCall, callID string) error {
 	if ctx.Err() != nil {
@@ -278,9 +300,18 @@ func (r *Runtime) executeToolCall(ctx context.Context, env *tool.Env, profile to
 	duration := time.Since(started).Milliseconds()
 
 	if failure != nil {
+		if ctx.Err() != nil && failure.Control == nil && failure.Type == "interrupted" {
+			failure = &tool.Failure{
+				Type:    "aborted",
+				Message: "The tool call was cancelled.",
+			}
+		}
 		if err := r.failTool(ctx, sessionID, callID, call.Name, failure.Type, failure.Message,
 			failure.Content, failure.Metadata, duration); err != nil {
 			return &turnFailure{code: "internal_error", message: "cannot record the tool result"}
+		}
+		if failure.Control != nil {
+			return failure.Control
 		}
 		return nil
 	}

@@ -77,12 +77,26 @@ execution overlap the provider stream rather than waiting for it to finish.
 - Step boundary: the next Step starts only after the provider stream has finished and every started
   tool has reached a terminal state with its terminal fact durable. `step.started` and `step.ended`
   (with its end snapshot) wrap the whole step, including all tool side effects and terminal facts.
-- A failed tool call does not fail its siblings or the turn; ordinary failures — including
-  `permission_rejected` and `question_dismissed` — are written as `tool.failed` and fed back to the
-  model as that call's tool result in the next Step.
-- Interrupt and failure cleanup: user cancel, shutdown, or a provider stream failure (including
-  inactivity) cancels unfinished local tools and joins all started ones. Each `tool.called` keeps
-  exactly one terminal fact, written with a cancellation-detached context before `step.ended`.
+- An ordinary failed tool call does not fail its siblings or the turn; it is written as `tool.failed`
+  and fed back to the model as that call's tool result in the next Step. This includes ordinary
+  `Tool.Error` failures, rule denials (`permission_denied`, upstream `Permission.BlockedError`),
+  policy denials (`policy_denied`), permission rejections **with** a message (`permission_rejected`,
+  upstream `Permission.CorrectedError`), and question dismissals **with** a message
+  (`question_dismissed`, upstream `ToolFailure`).
+- User control declines follow OpenCode V2 and interrupt the Step instead of opening another model
+  request: a permission-gate user reject **without** a message (upstream `Permission.DeclinedError`)
+  or a question dismissal **without** a message (upstream `QuestionTool.CancelledError`). The
+  declining call's terminal fact is `tool.failed` with type `aborted`; unfinished sibling tools and
+  the provider stream reader are cancelled; already-completed calls keep their results. Each
+  started `tool.called` has exactly one durable terminal fact before `step.ended`. The assistant
+  message is flushed, the step ends with its end snapshot, and the execution takes the existing
+  interrupt path (`execution.interrupted`, reason `user` unless an external shutdown/interrupt won):
+  the inbox item is reset (never consumed or lost), queued work is held (`inbox.paused` when the
+  inbox holds work), and no automatic re-execution or next Step happens.
+- Interrupt and failure cleanup: user cancel, shutdown, a control decline, or a provider stream
+  failure (including inactivity) cancels unfinished local tools and joins all started ones. Each
+  `tool.called` keeps exactly one terminal fact, written with a cancellation-detached context before
+  `step.ended`.
   Once an attempt has started any tool call, that attempt never retries or compacts-and-retries the
   provider request, so already accepted calls never execute twice.
 - The message projection stores the tool call as a content part:
@@ -520,7 +534,10 @@ Exited with code 1
 ### 6.2 Permission and blocking
 
 - The call checks the `question` permission action with resource `*` (default allow; profiles may
-  deny, #10 §2). A denial fails the tool with `permission_rejected`/`policy_denied`.
+  deny, #10 §2). A configured rule denial fails the tool with `permission_denied` and a policy denial
+  with `policy_denied` (both model-facing, like upstream `Permission.BlockedError`). A user reject
+  with a message fails with model-facing `permission_rejected`; a user reject without a message is
+  a control interrupt (§1.3).
 - The call then blocks the step like a permission ask (#9 §4, §13) until one of: a reply, an
   interrupt, or shutdown. There is no timeout unless `tools.question.timeoutMs` (global, default
   0 = none) is set; on expiry the request is cancelled with `question_timeout` and the model is
@@ -570,10 +587,13 @@ Endpoints:
   An unknown/expired request returns `404 question_not_pending`.
 - `answers` shorter than `questions` is padded with empty arrays; a non-array entry or a
   non-string value returns `400 invalid_answers`.
-- `dismissed: true` is an explicit skip: the tool fails with `question_dismissed`, content
-  `The user dismissed the question.` plus the optional message, and the model continues without
-  an answer. The dock card's Esc steps back a question; at the first question, or via the
-  Dismiss action, it sends `dismissed`.
+- `dismissed: true` is an explicit skip with V2 type splitting: **without** a `message` it is a
+  control decline (`QuestionTool.CancelledError`, §1.3) — the call's terminal fact is `aborted`,
+  unfinished siblings are cancelled, and the step/execution interrupt without a next Step. **With**
+  a `message` it is ordinary model feedback (`ToolFailure`): the tool fails with
+  `question_dismissed`, content `The user dismissed the question.` plus the message, and the model
+  continues in the next Step. The dock card's Esc steps back a question; at the first question, or
+  via the Dismiss action, it sends `dismissed`.
 
 ### 6.4 Resolution
 
@@ -681,9 +701,11 @@ Tool-supplied `permission.asked.metadata`:
   exact command (#15 §5), plus the resolved workdir.
 - `question`: `{}`.
 
-A rejection with a message becomes the model-facing failure text (`permission_rejected`);
-a policy denial is `policy_denied` and never produces a request (#10 §6). The approval UI is
-#15/#16's; this section only fixes the payload.
+A rejection with a message becomes the model-facing failure text (`permission_rejected`,
+upstream `Permission.CorrectedError`); a bare rejection interrupts the Step as `aborted` (§1.3,
+upstream `Permission.DeclinedError`). A rule denial is model-facing `permission_denied` (upstream
+`Permission.BlockedError`); a policy denial is `policy_denied` and never produces a request (#10 §6).
+The approval UI is #15/#16's; this section only fixes the payload.
 
 ## 9. Protocol, storage, config, and UI amendments
 

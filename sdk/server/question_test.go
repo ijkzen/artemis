@@ -168,7 +168,118 @@ func TestQuestionAskReplyAndToolResult(t *testing.T) {
 	}
 }
 
-func TestQuestionDismissedFailsTheCallAndContinues(t *testing.T) {
+// Invariant: a bare question dismissal (no message) is a V2 control decline:
+// its terminal fact is aborted, no next model Step starts, and the execution
+// takes the interrupt path with its inbox item reset and the queue held.
+func TestQuestionBareDismissInterruptsWithoutNextStep(t *testing.T) {
+	t.Parallel()
+
+	model := fake.New(questionToolStep())
+	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: model})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	workspace, err := client.CreateWorkspace(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Question session"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	events := followSession(ctx, t, client, session.ID)
+	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "ask me"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	asked := decodeEvent(t, waitEvent(t, events, protocol.EventQuestionAsked)).(*protocol.QuestionAskedData)
+
+	if _, err := client.ReplyQuestion(ctx, session.ID, protocol.ID(asked.Question.ID), sdk.QuestionAnswer{
+		Dismissed: true,
+	}); err != nil {
+		t.Fatalf("ReplyQuestion(dismissed): %v", err)
+	}
+
+	replied := decodeEvent(t, waitEvent(t, events, protocol.EventQuestionReplied)).(*protocol.QuestionRepliedData)
+	if !replied.Dismissed || replied.Message != "" {
+		t.Errorf("replied event = %+v, want bare dismiss with empty message", replied)
+	}
+	failed := decodeEvent(t, waitEvent(t, events, protocol.EventToolFailed)).(*protocol.ToolFailedData)
+	if failed.Error.Type != "aborted" {
+		t.Errorf("tool failure type = %q, want aborted", failed.Error.Type)
+	}
+
+	var stepStartedAfter, stepEnded, inboxReset, inboxConsumed, extraTerminals, messageCompleted int
+	var interrupted *protocol.ExecutionInterruptedData
+	for interrupted == nil {
+		select {
+		case envelope, ok := <-events:
+			if !ok {
+				t.Fatal("event stream closed before execution.interrupted")
+			}
+			switch envelope.Type {
+			case protocol.EventStepStarted:
+				stepStartedAfter++
+			case protocol.EventStepEnded:
+				stepEnded++
+			case protocol.EventInboxReset:
+				inboxReset++
+			case protocol.EventInboxConsumed:
+				inboxConsumed++
+			case protocol.EventToolFailed, protocol.EventToolSuccess:
+				extraTerminals++
+			case protocol.EventMessageCompleted:
+				messageCompleted++
+			case protocol.EventExecutionInterrupted:
+				interrupted = decodeEvent(t, envelope).(*protocol.ExecutionInterruptedData)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for execution.interrupted: %v", ctx.Err())
+		}
+	}
+
+	if interrupted.Reason != protocol.InterruptReasonUser {
+		t.Errorf("interrupt reason = %q, want user", interrupted.Reason)
+	}
+	if stepStartedAfter != 0 || stepEnded != 1 || messageCompleted != 1 {
+		t.Errorf("post-failure events: step.started=%d step.ended=%d message.completed=%d, want 0/1/1",
+			stepStartedAfter, stepEnded, messageCompleted)
+	}
+	if extraTerminals != 0 {
+		t.Errorf("extra terminal tool facts after decline = %d, want 0", extraTerminals)
+	}
+	if inboxReset != 1 || inboxConsumed != 0 {
+		t.Errorf("inbox reset=%d consumed=%d, want 1 reset and 0 consumed", inboxReset, inboxConsumed)
+	}
+	if got := len(model.Requests()); got != 1 {
+		t.Errorf("provider requests = %d, want 1 (no next model Step)", got)
+	}
+
+	syncState, err := client.SessionSync(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("SessionSync: %v", err)
+	}
+	if len(syncState.Inbox) != 1 || syncState.Inbox[0].State != protocol.InboxStatePending {
+		t.Errorf("sync inbox = %+v, want the dismissed turn's item pending", syncState.Inbox)
+	}
+	paused, _ := syncState.Session.InboxPaused.Get()
+	pauseReason, _ := syncState.Session.InboxPauseReason.Get()
+	if !paused || string(pauseReason) != string(protocol.InboxPauseStopped) {
+		t.Errorf("inbox pause = (%v, %q), want paused/stopped", paused, pauseReason)
+	}
+	assistants := 0
+	for _, message := range syncState.Messages {
+		if message.Role == protocol.MessageRoleAssistant {
+			assistants++
+		}
+	}
+	if assistants != 1 || len(syncState.Questions) != 0 {
+		t.Errorf("assistant messages = %d, pending questions = %d; want 1 and 0", assistants, len(syncState.Questions))
+	}
+}
+
+// Invariant: a question dismissal carrying a note is ordinary model-facing
+// feedback (question_dismissed), so the next Step runs and finishes cleanly.
+func TestQuestionDismissalWithMessageContinues(t *testing.T) {
 	t.Parallel()
 
 	model := fake.New(
@@ -212,11 +323,27 @@ func TestQuestionDismissedFailsTheCallAndContinues(t *testing.T) {
 		!strings.Contains(content, "decide later") {
 		t.Errorf("failure content = %q", content)
 	}
-	completed := decodeEvent(t, waitEvent(t, events, protocol.EventMessageCompleted)).(*protocol.MessageCompletedData)
+	completed := finalMessageCompleted(t, ctx, events)
 	if completed.Text != "Continuing without the answer." {
 		t.Errorf("final text = %q", completed.Text)
 	}
-	waitEvent(t, events, protocol.EventExecutionSucceeded)
+
+	requests := model.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(requests))
+	}
+	resultFound := false
+	for _, message := range requests[1].Messages {
+		if message.Role == provider.RoleTool && message.ToolCallID == "provider_question_1" {
+			resultFound = true
+			if !strings.Contains(message.Text, "decide later") {
+				t.Errorf("tool feedback text = %q, want the dismiss note", message.Text)
+			}
+		}
+	}
+	if !resultFound {
+		t.Error("second request has no tool feedback message for the dismissed call")
+	}
 }
 
 func TestShutdownFailsAPendingQuestionWithoutAnsweringIt(t *testing.T) {

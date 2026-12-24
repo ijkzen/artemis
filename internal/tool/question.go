@@ -187,15 +187,18 @@ func (*Question) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	}, nil
 }
 
-// questionFailure converts a broker outcome into the model-facing failure.
+// questionFailure converts a broker outcome into a model-facing failure, or
+// a control interrupt for a dismissal without a note (OpenCode V2).
 func questionFailure(err error) error {
 	var dismissed *question.DismissedError
 	if errors.As(err, &dismissed) {
-		message := "The user dismissed the question."
-		if dismissed.Message != "" {
-			message += "\n" + dismissed.Message
+		if dismissed.Message == "" {
+			return &controlInterruptError{message: "The user dismissed this question."}
 		}
-		return &Error{Type: "question_dismissed", Message: message}
+		return &Error{
+			Type:    "question_dismissed",
+			Message: "The user dismissed the question.\n" + dismissed.Message,
+		}
 	}
 	var cancelled *question.CancelledError
 	if errors.As(err, &cancelled) {

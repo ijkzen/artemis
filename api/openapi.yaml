@@ -1442,8 +1442,9 @@ paths:
         `answers` shorter than the prompts are padded with empty arrays; more
         than one value for a single-select prompt, an answer set larger than
         8 KiB, or a reply larger than 32 KiB returns `400 invalid_answers`.
-        `dismissed: true` fails the blocked call with `question_dismissed`, and
-        the model continues without an answer. Errors: `404
+        `dismissed: true` without a `message` interrupts the current Step and
+        execution; with a `message` it fails the blocked call with
+        `question_dismissed` and the model continues. Errors: `404
         session_not_found`, `404 question_not_pending`, `409 already_replied`,
         `400 invalid_answers`.
       requestBody:
@@ -5486,7 +5487,7 @@ components:
               type: string
         dismissed:
           type: boolean
-          description: Explicit Skip. The blocked call fails as `question_dismissed`.
+          description: Explicit Skip. Without a message it interrupts the Step; with a message the call fails as `question_dismissed`.
         message:
           type: string
           maxLength: 2000
@@ -5661,7 +5662,7 @@ components:
         message:
           type: string
           maxLength: 2000
-          description: An optional reject message, shown to the model.
+          description: An optional reject note. Without it a reject interrupts the Step; with it the model receives the feedback and continues.
     PermissionReply:
       type: object
       additionalProperties: true

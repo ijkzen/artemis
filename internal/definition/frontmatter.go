@@ -2,7 +2,6 @@ package definition
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -68,31 +67,6 @@ func scalarString(value any) string {
 		return string(value)
 	default:
 		return ""
-	}
-}
-
-// scalarInt reads an integer from a decoded YAML or JSONC value.
-func scalarInt(value any) (int64, bool) {
-	switch value := value.(type) {
-	case int:
-		return int64(value), true
-	case int64:
-		return value, true
-	case uint64:
-		return int64(value), true
-	case float64:
-		if value != float64(int64(value)) {
-			return 0, false
-		}
-		return int64(value), true
-	case json.Number:
-		parsed, err := value.Int64()
-		if err != nil {
-			return 0, false
-		}
-		return parsed, true
-	default:
-		return 0, false
 	}
 }
 

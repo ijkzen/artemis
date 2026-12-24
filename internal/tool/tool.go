@@ -84,13 +84,29 @@ func (e *Error) Error() string {
 	return e.Type + ": " + e.Message
 }
 
+// ErrControlInterrupt identifies a user decision that stops the current step
+// and turn rather than becoming model-facing feedback (OpenCode V2's
+// Permission.DeclinedError and QuestionTool.CancelledError).
+var ErrControlInterrupt = errors.New("tool: user control interrupt")
+
 // Failure is the terminal outcome of a failed call.
 type Failure struct {
 	Type     string
 	Message  string
 	Content  []protocol.ToolContentPart
 	Metadata json.RawMessage
+	// Control is non-nil when the failure is a control interrupt
+	// (errors.Is(Control, ErrControlInterrupt)) instead of model feedback.
+	Control error
 }
+
+type controlInterruptError struct {
+	message string
+}
+
+func (e *controlInterruptError) Error() string { return e.message }
+
+func (e *controlInterruptError) Unwrap() error { return ErrControlInterrupt }
 
 // Tool is one model-visible tool.
 type Tool interface {
@@ -404,8 +420,10 @@ func (r *Runtime) Tracker() *Tracker {
 }
 
 // Execute runs one call: validate, authorize, then perform the side effect.
-// A nil failure means the call succeeded. Execute never panics on bad model
-// input.
+// A nil failure means the call succeeded. A bare user permission reject or
+// bare question dismissal returns a Failure with Failure.Control wrapping
+// ErrControlInterrupt (and durable failure type "aborted"). Execute never
+// panics on bad model input.
 func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *Failure) {
 	// Fill defaults on a copy: a caller may share one Env across concurrent
 	// calls.
@@ -530,8 +548,14 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	return applyToolExecuteAfter(env, call.Name, callID, inputValue, result, nil)
 }
 
-// failureOf converts a tool error into the model-facing failure.
+// failureOf converts a tool error into the model-facing failure. A control
+// decline stays typed on Failure.Control so the agent can interrupt the step
+// even though the call also records an aborted terminal fact.
 func failureOf(err error, logger *slog.Logger) *Failure {
+	var control *controlInterruptError
+	if errors.As(err, &control) {
+		return controlFailure(control.message)
+	}
 	var toolErr *Error
 	if errors.As(err, &toolErr) {
 		failure := newFailure(toolErr.Type, toolErr.Message)
@@ -545,37 +569,40 @@ func failureOf(err error, logger *slog.Logger) *Failure {
 	return newFailure("internal_error", "The tool call failed because of an internal error.")
 }
 
-// authorizationFailure converts a gate outcome into a tool failure.
+// authorizationFailure converts a gate outcome into a tool failure. Matching
+// OpenCode V2, a bare user reject (Permission.DeclinedError) interrupts the
+// step, while a reject with feedback (Permission.CorrectedError) and rule or
+// policy blocks (Permission.BlockedError) remain model-facing failures.
 func authorizationFailure(err error) *Failure {
-	message := ""
-	failureType := ""
 	switch {
 	case errors.Is(err, permission.ErrPolicyDenied):
-		failureType, message = "policy_denied", "Blocked by configuration policy"
+		return newFailure("policy_denied", "Blocked by configuration policy")
 	case errors.Is(err, permission.ErrDeniedByRule):
-		failureType, message = "permission_denied", "Blocked by a permission rule"
+		return newFailure("permission_denied", "Blocked by a permission rule")
 	case errors.Is(err, permission.ErrCancelled):
-		failureType, message = "aborted", "The tool call was cancelled."
-	default:
-		var hookDenied *permission.HookDeniedError
-		if errors.As(err, &hookDenied) {
-			failureType, message = "permission_denied", hookDenied.Message
-			if message == "" {
-				message = "Blocked by a permission hook."
-			}
-			break
-		}
-		var rejected *permission.RejectedError
-		if errors.As(err, &rejected) {
-			failureType, message = "permission_rejected", rejected.Message
-			if message == "" {
-				message = "The user rejected this tool call."
-			}
-			break
-		}
-		failureType, message = "internal_error", "The tool call failed because of an internal error."
+		return newFailure("aborted", "The tool call was cancelled.")
 	}
-	return newFailure(failureType, message)
+	var hookDenied *permission.HookDeniedError
+	if errors.As(err, &hookDenied) {
+		if hookDenied.Message != "" {
+			return newFailure("permission_denied", hookDenied.Message)
+		}
+		return newFailure("permission_denied", "Blocked by a permission hook.")
+	}
+	var rejected *permission.RejectedError
+	if errors.As(err, &rejected) {
+		if rejected.Message == "" {
+			return controlFailure("The user rejected this tool call.")
+		}
+		return newFailure("permission_rejected", rejected.Message)
+	}
+	return newFailure("internal_error", "The tool call failed because of an internal error.")
+}
+
+func controlFailure(message string) *Failure {
+	failure := newFailure("aborted", message)
+	failure.Control = ErrControlInterrupt
+	return failure
 }
 
 // newFailure builds the standard failure shape: the model reads Message as a

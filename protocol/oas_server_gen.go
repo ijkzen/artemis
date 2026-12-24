@@ -963,9 +963,9 @@ type Handler interface {
 	// reply returns `409 already_replied` with the winning answers in `details`. `answers` shorter than
 	// the prompts are padded with empty arrays; more than one value for a single-select prompt, an answer
 	// set larger than 8 KiB, or a reply larger than 32 KiB returns `400 invalid_answers`.
-	// `dismissed: true` fails the blocked call with `question_dismissed`, and the model continues without
-	// an answer. Errors: `404 session_not_found`, `404 question_not_pending`, `409 already_replied`,
-	// `400 invalid_answers`.
+	// `dismissed: true` without a `message` interrupts the current Step and execution; with a `message` it
+	// fails the blocked call with `question_dismissed` and the model continues. Errors: `404
+	// session_not_found`, `404 question_not_pending`, `409 already_replied`, `400 invalid_answers`.
 	//
 	// POST /api/v1/sessions/{id}/questions/{questionID}/reply
 	ReplyQuestion(ctx context.Context, req *QuestionReplyRequest, params ReplyQuestionParams) (*QuestionReply, error)

@@ -404,8 +404,8 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 			return err
 		}
 		// A step with tool calls runs another step now that every call is
-		// terminal. A failed call is fed back as its tool result; it never
-		// fails its siblings or the turn.
+		// terminal. An ordinary failed call is fed back as its tool result;
+		// a control decline returns errInterrupted above and never loops.
 		if len(step.calls) == 0 {
 			return nil
 		}
@@ -532,10 +532,12 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			// normal path (wait joined first); on any error it interrupts
 			// unfinished tools and joins every started goroutine before the
 			// caller classifies the error, compacts, or closes the message.
+			// Reading on attemptTools.ctx lets a tool control decline cancel
+			// the provider stream along with sibling tools.
 			defer attemptTools.stop()
-			stream, streamErr := r.opts.Provider.Stream(ctx, outgoing)
+			stream, streamErr := r.opts.Provider.Stream(attemptTools.ctx, outgoing)
 			if streamErr == nil {
-				streamErr = r.readStream(ctx, sessionID, workspaceID, messageID, stream, &text, &rawUsage, &calls, &reasoning, attemptTools)
+				streamErr = r.readStream(attemptTools.ctx, sessionID, workspaceID, messageID, stream, &text, &rawUsage, &calls, &reasoning, attemptTools)
 			}
 			if streamErr != nil {
 				return streamErr
@@ -545,9 +547,17 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			}
 			return ctx.Err()
 		}()
-		if err == nil {
+		if err == nil && !attemptTools.controlInterrupt() {
 			usage = r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage)
 			break
+		}
+		if attemptTools.controlInterrupt() {
+			// V2 user declines (bare permission reject, bare question dismiss)
+			// interrupt the assistant and execution through the existing
+			// interrupt path instead of opening another model request. Tools
+			// are already joined and terminal facts durable above.
+			r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
+			return nil, errInterrupted
 		}
 
 		// Once a call has started (or local tool bookkeeping failed), never

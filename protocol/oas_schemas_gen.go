@@ -12158,7 +12158,8 @@ func (s *PermissionReplyAdditional) init() PermissionReplyAdditional {
 // Ref: #/components/schemas/PermissionReplyRequest
 type PermissionReplyRequest struct {
 	Decision PermissionDecision `json:"decision"`
-	// An optional reject message, shown to the model.
+	// An optional reject note. Without it a reject interrupts the Step; with it the model receives the
+	// feedback and continues.
 	Message OptString `json:"message"`
 }
 
@@ -14267,7 +14268,8 @@ type QuestionReplyRequest struct {
 	// One array per prompt, in prompt order. A shorter array is padded with empty arrays; an empty array
 	// marks an unanswered prompt.
 	Answers [][]string `json:"answers"`
-	// Explicit Skip. The blocked call fails as `question_dismissed`.
+	// Explicit Skip. Without a message it interrupts the Step; with a message the call fails as
+	// `question_dismissed`.
 	Dismissed OptBool `json:"dismissed"`
 	// An optional note carried by a dismissed reply.
 	Message         OptString `json:"message"`

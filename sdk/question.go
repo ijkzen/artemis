@@ -26,8 +26,9 @@ type QuestionAnswer struct {
 	// Answers is index-aligned with the questions. An empty array marks an
 	// unanswered question; a shorter array is padded by the server.
 	Answers [][]string
-	// Dismissed is the explicit Skip: the blocked tool call fails as
-	// question_dismissed and the model continues without an answer.
+	// Dismissed is the explicit Skip: without a Message it interrupts the
+	// Step and execution like a user decline; with a Message the tool call
+	// fails as question_dismissed and the model continues.
 	Dismissed bool
 	// Message is an optional note carried by a dismissed reply.
 	Message string

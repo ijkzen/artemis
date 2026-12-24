@@ -25,7 +25,8 @@ func (c *Client) PendingPermissions(ctx context.Context, sessionID protocol.ID) 
 type PermissionReply struct {
 	// Decision is once, always, or reject.
 	Decision protocol.PermissionDecision
-	// Message is an optional reject message, shown to the model.
+	// Message is an optional reject note: with it the model receives the
+	// feedback and continues; a reject without it interrupts the Step.
 	Message string
 }
 
