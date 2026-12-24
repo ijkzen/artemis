@@ -191,8 +191,9 @@ input accumulation.
 - A **failed** call returns the model-facing error message as its content (text). The model reads
   it like any tool result; the failure type is in `error.type` for the UI and logs.
 - Exit status is not tool status for `shell`: a command that ran and exited non-zero is a
-  successful tool call with an exit-code notice. A timeout, a signal, or a spawn failure is a
-  tool failure.
+  successful tool call with an exit-code notice. A timeout is also a successful tool call
+  (with `timedOut: true` metadata and a retry hint; OpenCode V2 parity, alignment #18). A
+  signal or a spawn failure is a tool failure.
 - All tool output is untrusted content (#21 INJ-3). It is never promoted into the system prompt,
   never parsed as a rule, and never authorizes an action.
 
@@ -725,12 +726,12 @@ plus a notice line when applicable:
 | exit 0 | none | success |
 | exit non-zero | `Exited with code 127` | success |
 | killed by a signal | `Killed by SIGSEGV` | failure `shell_signal` |
-| timeout | `Timed out after 120000 ms` + retry hint | failure `shell_timeout` |
+| timeout | `Command exceeded timeout of 120000 ms. Retry with a larger timeout if the command is expected to take longer.` | success |
 | spawn failure | `Unable to start the shell: …` | failure `spawn_failed` |
 
-- Timeout kills the process group: SIGTERM, 2 s, SIGKILL (#8 §5). The partial output is returned
-  in the failure content; the model is told to retry with a larger `timeout` or `background:
-  true`.
+- Timeout kills the process group: SIGTERM, 2 s, SIGKILL (#8 §5). The bounded partial output
+  and the timeout retry hint above are returned in a successful `Result` with `timedOut: true`
+  metadata (OpenCode V2 `shell.ts:198-230`, alignment #18); `shell_timeout` failure is retired.
 - The result is truncated per §1.5; the full normalized output goes to the tool-output file.
 - Metadata: `{command, workdir, shell, exitCode?, signal?, timedOut, truncated, outputPath?,
   outputBytes, durationMs}`.
@@ -765,6 +766,9 @@ Exited with code 1
 
   If the session is idle the item starts an execution; if a turn is running it is delivered at
   the next safe step boundary (#9 §1). The model is told in the background result not to poll.
+  A job killed by its timeout settles with job status `completed` and `timedOut: true`, and its
+  completion note/marker uses `state="completed"` (`BackgroundStatusCompleted`, body = bounded
+  tail + `Timed out.`) rather than `error` (#18). Timeout `0` still disables the timer.
 - Transient `session.job.updated {jobID, sessionID, status, command, exitCode?, signal?,
   startedAt, endedAt?}` lets clients render job cards. The in-memory job registry is
   process-local: a restart drops `ListJobs`/`GetJob` entries and never revives a running
@@ -813,8 +817,8 @@ Exited with code 1
     also the admitted `message.created` and inbox item ID, `job_id`, `kind` = `shell`, target
     `session_id`, `command`, `status` = `running`). If persisting fails, a `background: true`
     shell does not start; if process spawn fails after persisting, the marker is deleted.
-  - On job settle, the marker's `status` (`completed` / `error` / `cancelled`, mapping tool
-    `failed` → `error`) and bounded result (file-backed log tail + timeout/signal/exit notice,
+  - On job settle, the marker's `status` (`completed` / `error` / `cancelled`, mapping job
+    `failed` → `error`; job timeout settles `completed`, not `error`) and bounded result (file-backed log tail + timeout/signal/exit notice,
     capped) are persisted before shutdown's job drain can finish. Live delivery admits the
     `<shell id="…" state="completed|error|cancelled" command="…">` note and deletes the marker
     in **one SQLite transaction**; on any admission failure (e.g. `inbox` full) the transaction
@@ -1427,7 +1431,7 @@ From **OpenCode V2** (the capability benchmark):
 | Write path | direct truncate+write | same (aligned ADR-0020; `os.Root` + handle fstat/Chmod/Truncate) | #21 WS-3 fd-relative/handle-only mode safety kept; superseded temp+rename atomicity to avoid temp litter, startup full-tree sweeps, and rename breaking hardlinks |
 | Edit matching | exact → typography → line trim | same | model ergonomics without inventing a fuzzy patch |
 | Non-UTF-8 file text | lossy UTF-8 decode (`TextDecoder` replacement) + UTF-8 write-back | lossy read + write on `read`/`write`/`edit`/`patch` (aligned; `grep` binary-line handling still via `rg`) | User decision #16 (2026-12-25): full V2 lossy parity. Non-UTF-8 bytes without NUL become U+FFFD (maximal-subpart `TextDecoder` semantics), not encoding conversion. `unsupported_encoding` is removed; NUL-containing files (including typical UTF-16/32) still fail `binary_file` and are never UTF-16-transcoded. Any write/edit/patch that changes the file writes UTF-8 back, irreversibly replacing original invalid bytes with U+FFFD (accepted by user); byte-identical output skips `WriteDirect` |
-| Shell timeout | success with timeout flag | **failed tool call** | forces the model to change strategy (Claude Code parity) |
+| Shell timeout | success with timeout flag and retry hint (`shell.ts:198-230`) | same (aligned #18): `Result` success with `timedOut: true` metadata, process group killed, `Command exceeded timeout of <ms> ms. Retry with a larger timeout if the command is expected to take longer.` appended; background timeout settles `StatusCompleted` and marker/inbox state `completed` | User decision #18 (2026-12-25): V2 parity; replaces the former Claude Code parity `shell_timeout` failure |
 | Background completion | synthetic inbox item | same | #9 inbox |
 | Job output | file-backed | file-backed (aligned ADR-0020; bounded window read from log for `GetJob`/`<tail>`) | removes 1 MiB preallocated ring per job that survived completion in idle sessions |
 | Question caps | unlimited array | 1–4 questions, 0–4 options | bounded UI/input; free-text-only questions allowed |
@@ -1444,8 +1448,9 @@ From **OpenCode V2** (the capability benchmark):
 From **Claude Code**:
 
 - Adopted: exact-match edit with uniqueness and `replace_all`,
-  120 s default / 600 s max shell timeout, timeout and signal as failures
-  (Claude Code's read-before-edit/write was formerly adopted and dropped in #15 for V2 parity;
+  120 s default / 600 s max shell timeout, signal as failure
+  (Claude Code's timeout-as-failure was dropped in #18 for V2 timeout-as-completed parity;
+  Claude Code's read-before-edit/write was formerly adopted and dropped in #15 for V2 parity;
   Claude Code's UTF-8-only file-tool refusal was likewise dropped in #16 for V2 lossy parity),
   `background` with a completion notification, question limits (1–4 questions, up to 4 options),
   free-text/"Other" and `(Recommended)` conventions.

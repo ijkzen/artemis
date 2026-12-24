@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ijkzen/artemis/internal/jobs"
+	"github.com/ijkzen/artemis/internal/state"
 )
 
 // shellPath returns bash when available, then sh.
@@ -222,16 +223,25 @@ func TestJobTimeout(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, jobs.Limits{})
 	_, err := f.manager.Start(jobs.StartRequest{
-		SessionID: "ses_1", WorkspaceID: "ws_1", Command: "sleep 30",
+		SessionID: "ses_1", WorkspaceID: "ws_1", Command: "echo before-timeout; sleep 30",
 		ShellPath: shellPath(t), ShellArgs: []string{"-c"}, Workdir: t.TempDir(),
 		TimeoutMs: 100,
 	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	// Invariant (#18): a timed-out job settles completed with TimedOut=true and
+	// the pre-timeout output in its tail, never StatusFailed.
 	completion := f.wait(t)
-	if completion.Status != jobs.StatusFailed || !completion.TimedOut {
-		t.Fatalf("completion = %+v, want failed and timed out", completion)
+	if completion.Status != jobs.StatusCompleted || !completion.TimedOut {
+		t.Fatalf("completion = %+v, want completed and timed out", completion)
+	}
+	if !strings.Contains(completion.Tail, "before-timeout") {
+		t.Fatalf("timeout tail = %q, want partial output", completion.Tail)
+	}
+	bgStatus, output, errText := jobs.BackgroundResult(completion.Snapshot, completion.Tail)
+	if bgStatus != state.BackgroundStatusCompleted || errText != "" || !strings.Contains(output, "before-timeout") {
+		t.Fatalf("BackgroundResult = (%q, %q, %q), want completed output without error", bgStatus, output, errText)
 	}
 }
 

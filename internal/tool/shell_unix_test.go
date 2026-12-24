@@ -18,6 +18,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/ijkzen/artemis/internal/jobs"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/searchbin"
 	"github.com/ijkzen/artemis/internal/tool"
@@ -142,30 +143,35 @@ func TestShellNonzeroExitIsSuccessful(t *testing.T) {
 }
 
 func TestShellTimeoutKillsProcessGroup(t *testing.T) {
+	// Invariant (#18): a foreground timeout kills the process group and still
+	// returns a successful tool result carrying partial output, the V2 retry
+	// hint, and timedOut metadata.
 	env, root, gate := shellEnv(t)
 	started := time.Now()
-	_, failure := runShellTool(t, gate, env, shellInputJSON(t, map[string]any{
+	result, failure := runShellTool(t, gate, env, shellInputJSON(t, map[string]any{
 		"command": "echo early; (sleep 1; echo late > late.txt) & wait",
 		"timeout": 100,
 	}))
-	if failure == nil {
-		t.Fatal("timeout command succeeded")
-	}
-	if failure.Type != "shell_timeout" {
-		t.Fatalf("failure type = %q, want shell_timeout (%s)", failure.Type, failure.Message)
+	if failure != nil {
+		t.Fatalf("timeout failed the call: %+v", failure)
 	}
 	if elapsed := time.Since(started); elapsed > 5*time.Second {
 		t.Fatalf("timeout took %v", elapsed)
 	}
-	if !strings.Contains(failure.Message, "early") {
-		t.Fatalf("timeout message dropped the partial output: %q", failure.Message)
+	text := resultText(t, result)
+	if !strings.Contains(text, "early") {
+		t.Fatalf("timeout result dropped the partial output: %q", text)
 	}
-	if !strings.Contains(failure.Message, "Timed out after 100 ms") {
-		t.Fatalf("message = %q, want the timeout notice", failure.Message)
+	wantHint := "Command exceeded timeout of 100 ms. Retry with a larger timeout if the command is expected to take longer."
+	if !strings.Contains(text, wantHint) {
+		t.Fatalf("message = %q, want timeout hint %q", text, wantHint)
 	}
-	metadata := shellMetadataOf(t, failure.Metadata)
+	metadata := shellMetadataOf(t, result.Metadata)
 	if metadata["timedOut"] != true {
 		t.Fatalf("timedOut = %v, want true", metadata["timedOut"])
+	}
+	if metadata["truncated"] != false {
+		t.Fatalf("truncated = %v, want false", metadata["truncated"])
 	}
 	if _, ok := metadata["signal"]; ok {
 		t.Fatalf("timeout reported a signal: %+v", metadata)
@@ -174,6 +180,55 @@ func TestShellTimeoutKillsProcessGroup(t *testing.T) {
 	time.Sleep(1200 * time.Millisecond)
 	if _, err := os.Stat(filepath.Join(root, "late.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a process-group child survived the timeout: %v", err)
+	}
+}
+
+func TestShellManagedForegroundTimeoutReturnsCompletedResult(t *testing.T) {
+	// Invariant (#18): job-backed (managed) foreground timeout matches direct
+	// foreground — successful result, partial output, retry hint, timedOut
+	// metadata, killed process group, and no background completion delivery.
+	env, root, gate := shellEnv(t)
+	completed := make(chan jobs.Completion, 4)
+	mgr := jobs.New(jobs.Options{
+		Dir: t.TempDir(),
+		OnComplete: func(c jobs.Completion) {
+			completed <- c
+		},
+	})
+	t.Cleanup(func() { _ = mgr.Shutdown(context.Background()) })
+	env.Jobs = mgr
+
+	started := time.Now()
+	result, failure := runShellTool(t, gate, env, shellInputJSON(t, map[string]any{
+		"command": "echo managed_early; (sleep 1; echo late > late.txt) & wait",
+		"timeout": 120,
+	}))
+	if failure != nil {
+		t.Fatalf("managed timeout failed the call: %+v", failure)
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("managed timeout took %v", elapsed)
+	}
+	text := resultText(t, result)
+	wantHint := "Command exceeded timeout of 120 ms. Retry with a larger timeout if the command is expected to take longer."
+	if !strings.Contains(text, "managed_early") || !strings.Contains(text, wantHint) {
+		t.Fatalf("managed timeout output = %q, want partial output and %q", text, wantHint)
+	}
+	metadata := shellMetadataOf(t, result.Metadata)
+	if metadata["timedOut"] != true || metadata["truncated"] != false {
+		t.Fatalf("managed timeout flags = %+v, want timedOut=true truncated=false", metadata)
+	}
+	if _, ok := metadata["signal"]; ok {
+		t.Fatalf("managed timeout reported a signal: %+v", metadata)
+	}
+	select {
+	case c := <-completed:
+		t.Fatalf("unconverted foreground timeout emitted OnComplete: %+v", c)
+	default:
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(root, "late.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a managed process-group child survived the timeout: %v", err)
 	}
 }
 

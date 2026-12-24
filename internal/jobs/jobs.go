@@ -720,10 +720,12 @@ func (j *job) wait(readEnd *os.File) {
 	if j.timer != nil {
 		j.timer.Stop()
 	}
+	// A timeout settles as completed with TimedOut set (OpenCode V2 alignment
+	// #18); it is checked before cancelRequested, which timeout() also sets.
 	status := StatusCompleted
 	switch {
 	case j.timedOut:
-		status = StatusFailed
+		status = StatusCompleted
 	case j.cancelRequested:
 		status = StatusCancelled
 	case signal != "":

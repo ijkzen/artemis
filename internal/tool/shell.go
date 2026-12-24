@@ -46,8 +46,8 @@ func (*Shell) Name() string { return "shell" }
 func (*Shell) Description() string {
 	return "Run a shell command in the session directory or workdir. The command " +
 		"is parsed before it runs; a command the scanner cannot parse fails the call. " +
-		"Exit status is reported in the result; a " +
-		"timeout, signal, or spawn failure fails the call. There is no persistent " +
+		"Exit status and timeout are reported in the result (a timeout appends a retry hint); " +
+		"a signal or spawn failure fails the call. There is no persistent " +
 		"shell state; use workdir instead of cd for separate calls. With background " +
 		"set, the command becomes an ephemeral session job and the call returns at once."
 }
@@ -635,14 +635,19 @@ func runManagedForeground(ctx context.Context, env *Env, invocation shellInvocat
 		duration = time.Since(started).Milliseconds()
 	}
 
+	exitCode, signal := finished.ExitCode, finished.Signal
+	if finished.TimedOut {
+		// Our own SIGTERM is not the command's exit condition.
+		exitCode, signal = nil, ""
+	}
 	notice := ""
 	switch {
 	case finished.TimedOut:
-		notice = fmt.Sprintf("Timed out after %d ms. Retry with a larger timeout.", timeoutMs)
-	case finished.Signal != "":
-		notice = "Killed by " + finished.Signal
-	case finished.ExitCode != nil && *finished.ExitCode != 0:
-		notice = fmt.Sprintf("Exited with code %d", *finished.ExitCode)
+		notice = shellTimeoutNotice(timeoutMs)
+	case signal != "":
+		notice = "Killed by " + signal
+	case exitCode != nil && *exitCode != 0:
+		notice = fmt.Sprintf("Exited with code %d", *exitCode)
 	}
 	output := appendNotice(normalized, notice)
 	if output == "" {
@@ -657,19 +662,20 @@ func runManagedForeground(ctx context.Context, env *Env, invocation shellInvocat
 
 	metadata := shellResult{
 		Command: in.Command, Workdir: workdir.Canonical, Shell: shell.Path,
-		ExitCode: finished.ExitCode, Signal: finished.Signal, TimedOut: finished.TimedOut,
+		ExitCode: exitCode, Signal: signal, TimedOut: finished.TimedOut,
 		Truncated: bounded.Truncated, OutputPath: outputPath, OutputBytes: len(normalized), DurationMs: duration,
 	}.metadata()
 
-	switch {
-	case finished.Status == jobs.StatusCancelled:
+	if finished.Status == jobs.StatusCancelled {
 		return nil, &Error{Type: "aborted", Message: "The shell command was cancelled.", Metadata: metadata}
-	case finished.TimedOut:
-		return nil, &Error{Type: "shell_timeout", Message: output, Metadata: metadata}
-	case finished.Signal != "":
-		return nil, &Error{Type: "shell_signal", Message: output, Metadata: metadata}
-	case finished.ExitCode == nil:
-		return nil, &Error{Type: "shell_failed", Message: output, Metadata: metadata}
+	}
+	if !finished.TimedOut {
+		switch {
+		case signal != "":
+			return nil, &Error{Type: "shell_signal", Message: output, Metadata: metadata}
+		case exitCode == nil:
+			return nil, &Error{Type: "shell_failed", Message: output, Metadata: metadata}
+		}
 	}
 	return &Result{
 		Content:  []protocol.ToolContentPart{{Type: "text", Text: output}},
@@ -770,7 +776,7 @@ func runDirectForeground(ctx context.Context, env *Env, invocation shellInvocati
 	notice := ""
 	switch {
 	case timedOut:
-		notice = fmt.Sprintf("Timed out after %d ms. Retry with a larger timeout.", timeoutMs)
+		notice = shellTimeoutNotice(timeoutMs)
 	case signal != "":
 		notice = "Killed by " + signal
 	case exitCode != nil && *exitCode != 0:
@@ -794,13 +800,13 @@ func runDirectForeground(ctx context.Context, env *Env, invocation shellInvocati
 		OutputPath: outputPath, OutputBytes: len(normalized), DurationMs: duration,
 	}.metadata()
 
-	switch {
-	case timedOut:
-		return nil, &Error{Type: "shell_timeout", Message: output, Metadata: metadata}
-	case signal != "":
-		return nil, &Error{Type: "shell_signal", Message: output, Metadata: metadata}
-	case waited != nil && exitCode == nil:
-		return nil, &Error{Type: "shell_failed", Message: output, Metadata: metadata}
+	if !timedOut {
+		switch {
+		case signal != "":
+			return nil, &Error{Type: "shell_signal", Message: output, Metadata: metadata}
+		case waited != nil && exitCode == nil:
+			return nil, &Error{Type: "shell_failed", Message: output, Metadata: metadata}
+		}
 	}
 	return &Result{
 		Content:  []protocol.ToolContentPart{{Type: "text", Text: output}},
@@ -901,6 +907,12 @@ func (r shellResult) metadata() json.RawMessage {
 		return nil
 	}
 	return raw
+}
+
+// shellTimeoutNotice is the model-facing retry hint appended to a timed-out
+// shell result (OpenCode V2 shell.ts:198-230, alignment #18).
+func shellTimeoutNotice(timeoutMs int64) string {
+	return fmt.Sprintf("Command exceeded timeout of %d ms. Retry with a larger timeout if the command is expected to take longer.", timeoutMs)
 }
 
 // appendNotice joins normalized output and an exit notice with one newline.

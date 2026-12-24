@@ -363,3 +363,79 @@ func TestJobListIsMemoryOnlyWhileShellNoticeRecoversOnce(t *testing.T) {
 		}
 	}
 }
+
+// A background shell that hits its timeout emits a tool success at start, then
+// settles the job completed (timedOut=true) and delivers one completed <shell>
+// note carrying the partial tail — never an error note (#18).
+func TestBackgroundShellTimeoutSettlesCompletedAndNotifiesOnce(t *testing.T) {
+	t.Parallel()
+	model := fake.New(
+		fake.Step{ToolCalls: []provider.ToolCall{{
+			ID:    "provider_call_timeout",
+			Name:  "shell",
+			Input: `{"command":"printf 'bg-partial\\n'; sleep 30","background":true,"timeout":150}`,
+		}}},
+		fake.Step{Deltas: []string{"Started."}},
+		fake.Step{Deltas: []string{"Completion noted."}},
+	)
+	_, client := runtimeServerWith(t, agent.Options{Provider: model}, shellAllowed())
+	workspace := createWorkspace(t, client)
+	session := createSession(t, client, workspace.ID, "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	events := followSession(ctx, t, client, session.ID)
+	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "start a timing-out job"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	_, metadata := jobToolSuccess(t, events)
+	jobID := protocol.ID(metadata["jobID"].(string))
+
+	job := waitJobCompleted(t, ctx, client, session.ID, jobID)
+	if job.Status != protocol.JobStatusCompleted || !job.TimedOut {
+		t.Fatalf("timed-out job = %+v, want status completed and TimedOut", job)
+	}
+	if !strings.Contains(job.Output, "bg-partial") {
+		t.Fatalf("job output = %q, want bg-partial", job.Output)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		seen := false
+		for _, envelope := range readLog(t, ctx, client, session.ID, 0) {
+			if envelope.Type != protocol.EventMessageCreated {
+				continue
+			}
+			created, ok := decodeEvent(t, envelope).(*protocol.MessageCreatedData)
+			if ok && strings.Contains(created.Text, `<shell id="`+string(jobID)+`" state="completed"`) &&
+				strings.Contains(created.Text, "bg-partial") {
+				seen = true
+			}
+		}
+		if seen {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed-out background shell never produced a completed notification")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	time.Sleep(250 * time.Millisecond)
+	notes := 0
+	for _, envelope := range readLog(t, ctx, client, session.ID, 0) {
+		if envelope.Type != protocol.EventMessageCreated {
+			continue
+		}
+		created, ok := decodeEvent(t, envelope).(*protocol.MessageCreatedData)
+		if ok && strings.Contains(created.Text, `<shell id="`+string(jobID)+`"`) {
+			notes++
+			if !strings.Contains(created.Text, `state="completed"`) || strings.Contains(created.Text, `state="error"`) {
+				t.Fatalf("unexpected notification text: %q", created.Text)
+			}
+		}
+	}
+	if notes != 1 {
+		t.Fatalf("shell completion notes = %d, want exactly 1", notes)
+	}
+}

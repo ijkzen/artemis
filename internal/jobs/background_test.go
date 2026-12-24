@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -216,5 +217,59 @@ func TestBackgroundShutdownPersistsStatusWithoutComplete(t *testing.T) {
 	case c := <-completed:
 		t.Fatalf("OnComplete fired during shutdown for %s", c.ID)
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// A timed-out background job moves its marker running -> completed (never
+// error), carries the bounded tail in output, and notifies once (#18).
+func TestBackgroundJobTimeoutPersistsCompletedMarkerAndNotifiesOnce(t *testing.T) {
+	t.Parallel()
+
+	store := &recordingBackgroundStore{}
+	completed := make(chan jobs.Completion, 4)
+	manager := jobs.New(jobs.Options{
+		Dir:             t.TempDir(),
+		BackgroundStore: store,
+		OnComplete:      func(c jobs.Completion) { completed <- c },
+	})
+	t.Cleanup(func() { _ = manager.Shutdown(context.Background()) })
+
+	snap, err := manager.Start(jobs.StartRequest{
+		SessionID: "ses_bg_timeout", WorkspaceID: "ws_bg_timeout", Command: "printf 'partial-line\\n'; sleep 30",
+		ShellPath: "/bin/sh", ShellArgs: []string{"-c"}, Workdir: t.TempDir(), TimeoutMs: 120,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	select {
+	case c := <-completed:
+		if c.ID != snap.ID || c.Status != jobs.StatusCompleted || !c.TimedOut {
+			t.Fatalf("completion = %+v, want completed with TimedOut", c)
+		}
+		if !strings.Contains(c.Tail, "partial-line") {
+			t.Fatalf("completion tail = %q, want partial-line", c.Tail)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed-out background job never completed")
+	}
+
+	_, puts, updates, _ := store.snapshot()
+	if len(puts) != 1 || puts[0].Status != state.BackgroundStatusRunning {
+		t.Fatalf("marker puts = %+v, want one running marker", puts)
+	}
+	if len(updates) != 1 || updates[0].notificationID != snap.NotificationID ||
+		updates[0].status != state.BackgroundStatusCompleted || updates[0].errText != "" ||
+		!strings.Contains(updates[0].output, "partial-line") {
+		t.Fatalf("marker updates = %+v, want one completed update with tail output and empty error", updates)
+	}
+	text := jobs.NotificationText(snap.ID, snap.Command, updates[0].status, updates[0].output, updates[0].errText)
+	if !strings.Contains(text, `state="completed"`) || strings.Contains(text, `state="error"`) {
+		t.Fatalf("notification text = %q, want state=completed", text)
+	}
+	select {
+	case extra := <-completed:
+		t.Fatalf("duplicate OnComplete for timed-out background job: %+v", extra)
+	default:
 	}
 }
