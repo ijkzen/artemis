@@ -120,6 +120,7 @@ func TestAuditScreenInvariantsOnEveryFixture(t *testing.T) {
 			return tt
 		}},
 	}
+	fixtures = append(fixtures, dialogAuditFixtures()...)
 
 	for _, fx := range fixtures {
 		t.Run(fx.name, func(t *testing.T) {

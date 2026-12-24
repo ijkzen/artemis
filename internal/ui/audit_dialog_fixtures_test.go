@@ -1,0 +1,360 @@
+package ui
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
+)
+
+// Every dialog state below opens a real dialog on a settled frame and then
+// faces the same rendered-frame audit rules as the page fixtures. Before
+// these rows existed, the audit table opened almost no dialogs: pages and
+// one popover were audited, so an inner column sized to the panel's outer
+// width (painting text fields 12 DIP past the Relay dialog's card) passed
+// make check as long as its submit request still reached the server.
+//
+// Each open function returns only after confirming the dialog's own text is
+// on screen and a visible dialog role is in the accessibility tree, so a
+// broken setup can never audit a plain page and pass vacuously.
+
+func mustDialogFixtureOpen(t *testing.T, tt *ui.Tester, w, h int, prefs ui.Preferences, wantText string) *ui.Tester {
+	t.Helper()
+	tt.SetSize(w, h)
+	auditSettle(tt, prefs)
+	if !textsContain(tt.Texts(), wantText) {
+		t.Fatalf("the dialog fixture's text %q is not on screen: %q", wantText, tt.Texts())
+	}
+	dialog, ok := tt.AccessByRole(ui.RoleDialog, "")
+	if !ok {
+		dialog, ok = tt.AccessByRole(ui.RoleAlertDialog, "")
+	}
+	if !ok || dialog.Bounds.W <= 0 || dialog.Bounds.H <= 0 {
+		t.Fatalf("no visible dialog in the accessibility tree after opening %q: %+v", wantText, tt.AccessAll())
+	}
+	return tt
+}
+
+func dialogAuditFixtures() []auditFixture {
+	prefs := auditMotionPrefs
+	serversPage := func(t *testing.T) (*desktopHarness, *ui.Tester) {
+		h, tt := serversLayoutHarness(t)
+		return h, tt
+	}
+
+	type entry struct {
+		name     string
+		w, h     int
+		prefs    ui.Preferences
+		prepare  func(*testing.T, *desktopHarness, *ui.Tester) string
+		wantText string
+	}
+
+	openSettingsPage := func(open func(*testing.T, *desktopHarness) *ui.Tester) func(*testing.T) (*desktopHarness, *ui.Tester) {
+		return func(t *testing.T) (*desktopHarness, *ui.Tester) {
+			h := newDesktopHarness(t)
+			return h, open(t, h)
+		}
+	}
+
+	setStatic := func(want string, set func(h *desktopHarness)) entry {
+		return entry{wantText: want, prepare: func(t *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			t.Helper()
+			set(h)
+			return want
+		}}
+	}
+
+	raw := []entry{
+		setStatic("Add a server", func(h *desktopHarness) {
+			h.d.addServerOpen = true
+		}),
+		setStatic("Pair from a link", func(h *desktopHarness) {
+			h.d.pastePairOpen = true
+		}),
+		setStatic("Rename server", func(h *desktopHarness) {
+			h.d.renameOpen = true
+			h.d.renameValue = "Build box"
+		}),
+		setStatic("Remove server", func(h *desktopHarness) {
+			h.d.removeServerID = serversTestFingerA
+			h.d.removeServerOpen = true
+		}),
+		setStatic("Revoke device", func(h *desktopHarness) {
+			h.d.removeDeviceID = serversTestDevice
+			h.d.removeDeviceName = "Phone"
+			h.d.removeDeviceOpen = true
+		}),
+		setStatic("Delete MCP server \"filesystem\"?", func(h *desktopHarness) {
+			h.d.mcpDeleteName = "filesystem"
+			h.d.mcpDeleteOpen = true
+		}),
+		setStatic("Delete command", func(h *desktopHarness) {
+			h.d.commandDeleteID = "review"
+			h.d.commandDeleteOpen = true
+		}),
+		setStatic("Delete agent \"reviewer\"?", func(h *desktopHarness) {
+			h.d.agentDeleteID = "reviewer"
+			h.d.agentDeleteOpen = true
+		}),
+		setStatic("Delete skill \"release-notes\"?", func(h *desktopHarness) {
+			h.d.skillDeleteID = "release-notes"
+			h.d.skillDeleteOpen = true
+		}),
+	}
+	names := []string{
+		"dialog servers add",
+		"dialog servers paste link",
+		"dialog servers rename",
+		"dialog servers remove",
+		"dialog devices remove",
+		"dialog mcp delete",
+		"dialog commands delete",
+		"dialog agents delete",
+		"dialog skills delete",
+	}
+	pages := []func(*testing.T) (*desktopHarness, *ui.Tester){
+		serversPage, serversPage, serversPage, serversPage, serversPage,
+		openSettingsPage(openMCPSettings),
+		openSettingsPage(openCommandsSettings),
+		openSettingsPage(openAgentsSettings),
+		openSettingsPage(openSkillsSettings),
+	}
+
+	var fixtures []auditFixture
+	add := func(fx entry, page func(*testing.T) (*desktopHarness, *ui.Tester)) {
+		fixtures = append(fixtures, auditFixture{
+			name: fx.name, w: fx.w, h: fx.h,
+			open: func(t *testing.T) *ui.Tester {
+				h, tt := page(t)
+				want := fx.wantText
+				if fx.prepare != nil {
+					want = fx.prepare(t, h, tt)
+				}
+				return mustDialogFixtureOpen(t, tt, fx.w, fx.h, fx.prefs, want)
+			},
+		})
+	}
+
+	for i := range raw {
+		raw[i].name = names[i]
+		raw[i].w, raw[i].h, raw[i].prefs = 1280, 820, prefs
+		add(raw[i], pages[i])
+	}
+
+	// Invite dialog with a long pairing link and code populated.
+	add(entry{
+		name: "dialog servers invite populated", w: 1280, h: 820, prefs: prefs,
+		prepare: func(t *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			server, _, ok := h.d.activeServer()
+			if !ok {
+				t.Fatal("invite fixture has no active server")
+			}
+			h.d.mu.Lock()
+			if h.d.pairLinks == nil {
+				h.d.pairLinks = map[string]string{}
+			}
+			if h.d.pairCodes == nil {
+				h.d.pairCodes = map[string]string{}
+			}
+			h.d.pairLinks[server.ID()] = "artemis://pair?endpoint=wss%3A%2F%2Frelay.example.com&ticket=0123456789abcdef"
+			h.d.pairCodes[server.ID()] = "PAIR-4821-CONFIRM-9902"
+			h.d.inviteOpen = true
+			h.d.mu.Unlock()
+			return "Pairing code"
+		},
+	}, serversPage)
+
+	// The reported Relay dialog: default, error text, narrow window, and 200% text.
+	openRelay := func(t *testing.T, h *desktopHarness, tt *ui.Tester) string {
+		t.Helper()
+		if err := tt.Click("More actions"); err != nil {
+			t.Fatalf("open servers more menu: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Set the relay URL"); err != nil {
+			t.Fatalf("open relay dialog: %v", err)
+		}
+		awaitSettings(t, tt, func() bool { return tt.HasText("Set the relay URL") }, "the relay dialog")
+		return "Set the relay URL"
+	}
+	add(entry{name: "dialog servers relay", w: 1280, h: 820, prefs: prefs, wantText: "Set the relay URL", prepare: openRelay}, serversPage)
+	add(entry{
+		name: "dialog servers relay with error", w: 1280, h: 820, prefs: prefs,
+		prepare: func(t *testing.T, h *desktopHarness, tt *ui.Tester) string {
+			openRelay(t, h, tt)
+			h.d.mu.Lock()
+			h.d.relayForm.url = "wss://relay.example.com"
+			h.d.relayErr = "relay refused the handshake: server identity or token signature did not match"
+			h.d.mu.Unlock()
+			return "relay refused the handshake"
+		},
+	}, serversPage)
+	add(entry{name: "dialog servers relay narrow", w: 560, h: 720, prefs: prefs, wantText: "Set the relay URL", prepare: openRelay}, serversPage)
+	add(entry{name: "dialog servers relay 200% text", w: 1280, h: 900, prefs: auditTextScalePrefs, wantText: "Set the relay URL", prepare: openRelay}, serversPage)
+
+	// MCP resources dialog with a listed resource and its read body on screen.
+	fixtures = append(fixtures, auditFixture{
+		name: "dialog mcp resources", w: 1280, h: 820,
+		open: func(t *testing.T) *ui.Tester {
+			h := newDesktopHarness(t)
+			base := mcpPath()
+			h.fake.setRoute("GET", base+"/filesystem/resources", 200, `{"items":[
+				{"uri":"file:///docs","name":"docs","description":"Project docs","mimeType":"text/markdown"}]}`)
+			h.fake.setRoute("POST", base+"/filesystem/resources/read", 200,
+				`{"contents":[{"uri":"file:///docs","mimeType":"text/markdown","text":"# docs body"}]}`)
+			tt := openMCPSettings(t, h)
+			if err := tt.Click("Resources"); err != nil {
+				t.Fatalf("open Resources dialog: %v", err)
+			}
+			awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "file:///docs") }, "resources listing")
+			if err := tt.Click("Read"); err != nil {
+				t.Fatalf("read resource: %v", err)
+			}
+			awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "# docs body") }, "resource body")
+			return mustDialogFixtureOpen(t, tt, 1280, 820, prefs, "Resources · filesystem")
+		},
+	})
+
+	// Skills detail dialog on the release-notes skill.
+	add(entry{
+		name: "dialog skills detail", w: 1280, h: 820, prefs: prefs,
+		prepare: func(t *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			h.d.skillDetailID = "release-notes"
+			h.d.skillDetailOpen = true
+			return "Write the release notes"
+		},
+	}, openSettingsPage(openSkillsSettings))
+
+	// Provider and model dialogs on the Providers page.
+	providersPage := func(t *testing.T) (*desktopHarness, *ui.Tester) {
+		h, tt := providerLayoutHarness(t)
+		return h, tt
+	}
+	add(entry{
+		name: "dialog model add", w: 1280, h: 900, prefs: prefs,
+		prepare: func(_ *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			h.d.modelDialog = modelDialogState{creating: true, providerID: "gateway"}
+			h.d.modelOpen = true
+			return "Add model"
+		},
+	}, providersPage)
+	add(entry{
+		name: "dialog model add 200% text", w: 1280, h: 960, prefs: auditTextScalePrefs,
+		prepare: func(_ *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			h.d.modelDialog = modelDialogState{creating: true, providerID: "gateway"}
+			h.d.modelOpen = true
+			return "Add model"
+		},
+	}, providersPage)
+	add(entry{
+		name: "dialog provider discard", w: 1280, h: 820, prefs: prefs,
+		prepare: func(_ *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			h.d.providerDraftDiscardOpen = true
+			return "Discard unsaved changes?"
+		},
+	}, providersPage)
+	add(entry{
+		name: "dialog provider confirm", w: 1280, h: 820, prefs: prefs,
+		prepare: func(_ *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			h.d.providerConfirm = &providerConfirm{id: "gateway"}
+			h.d.providerConfirmOpen = true
+			return `Delete provider "Gateway"?`
+		},
+	}, providersPage)
+	add(entry{
+		name: "dialog model confirm", w: 1280, h: 820, prefs: prefs,
+		prepare: func(_ *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			h.d.modelConfirm = &modelConfirm{providerID: "gateway", modelID: "claude-sonnet-4-5"}
+			h.d.modelConfirmOpen = true
+			return `Remove model "claude-sonnet-4-5"?`
+		},
+	}, providersPage)
+
+	// Settings search dialog, default and 200% text.
+	for _, variant := range []struct {
+		name  string
+		prefs ui.Preferences
+	}{{"dialog settings search", prefs}, {"dialog settings search 200% text", auditTextScalePrefs}} {
+		v := variant
+		add(entry{
+			name: v.name, w: 1280, h: 820, prefs: v.prefs,
+			prepare: func(_ *testing.T, h *desktopHarness, _ *ui.Tester) string {
+				h.d.settingsSearchOpen = true
+				return "Search settings"
+			},
+		}, openSettingsPage(func(t *testing.T, h *desktopHarness) *ui.Tester { return settingsTester(t, h) }))
+	}
+
+	// Main-window dialogs: project delete, session delete, workspace picker.
+	mainWindowPage := func(t *testing.T) (*desktopHarness, *ui.Tester) {
+		h := newDesktopHarness(t)
+		return h, h.tt
+	}
+	add(entry{
+		name: "dialog project delete", w: 1280, h: 820, prefs: prefs,
+		prepare: func(_ *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			h.d.wsDelete = clientcore.Workspace{Name: "artemis"}
+			h.d.wsDeleteOpen = true
+			return "Delete “artemis”?"
+		},
+	}, mainWindowPage)
+	add(entry{
+		name: "dialog session delete", w: 1280, h: 820, prefs: prefs,
+		prepare: func(_ *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			h.d.sessionDelete = groupSession{ID: "s1", Title: "Refactor authentication", Status: "idle"}
+			h.d.sessionDeleteOpen = true
+			return "Delete “Refactor authentication”?"
+		},
+	}, mainWindowPage)
+	add(entry{
+		name: "dialog workspace picker", w: 1280, h: 820, prefs: prefs,
+		prepare: func(_ *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			h.d.workspaceDialog = true
+			return "Choose a project folder"
+		},
+	}, mainWindowPage)
+
+	// Automations delete and unsaved-discard dialogs (clientui.Modal callers).
+	automationList := func(t *testing.T) (*desktopHarness, *ui.Tester) {
+		now := time.Now().UnixMilli()
+		item := automationJSON(wireAutomation, "Daily digest", "active", true, now+3600_000)
+		h, tt := automationHarness(t, item)
+		awaitSettings(t, tt, func() bool { return tt.HasText("Daily digest") }, "the automation card")
+		tt.Frame()
+		return h, tt
+	}
+	add(entry{
+		name: "dialog automation discard", w: 1280, h: 820, prefs: prefs, wantText: "Discard scheduled task draft?",
+		prepare: func(t *testing.T, _ *desktopHarness, tt *ui.Tester) string {
+			if err := tt.Click("Daily digest"); err != nil {
+				t.Fatalf("open automation edit: %v", err)
+			}
+			tt.Frame()
+			clickField(t, tt, "Task title")
+			tt.Type(" updated")
+			tt.Frame()
+			clickAutomationPageBack(t, tt)
+			awaitSettings(t, tt, func() bool { return tt.HasText("Discard scheduled task draft?") }, "discard dialog")
+			return "Discard scheduled task draft?"
+		},
+	}, automationList)
+	add(entry{
+		name: "dialog automation delete", w: 1280, h: 820, prefs: prefs, wantText: "This cannot be undone.",
+		prepare: func(t *testing.T, _ *desktopHarness, tt *ui.Tester) string {
+			if err := tt.Click("More actions"); err != nil {
+				t.Fatalf("open automation menu: %v", err)
+			}
+			tt.Frame()
+			if err := tt.ChooseMenuItem("Delete"); err != nil {
+				t.Fatalf("choose automation Delete: %v", err)
+			}
+			awaitSettings(t, tt, func() bool { return tt.HasText(`Delete “Daily digest”?`) }, "delete dialog")
+			return "This cannot be undone."
+		},
+	}, automationList)
+
+	return fixtures
+}

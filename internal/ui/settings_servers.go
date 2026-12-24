@@ -409,11 +409,12 @@ func (d *Desktop) serversDialogs(c *ui.Context) {
 	d.relayDialog(c)
 }
 
-// settingsDialogFrame is one dialog's inner column: the width the settings
-// dialogs share and the gap their rows keep.
-func settingsDialogFrame(c *ui.Context, width float32, build func()) {
-	ui.Column(c).Width(width).Padding(clientui.Space8).Gap(clientui.Space12).
-		Children(build)
+// settingsDialogFrame is one dialog's inner column, filling the panel's
+// padded content box. The dialog's outer width belongs on panel.Width alone:
+// repeating it here made a width-wide child sit inside the panel's 20-DIP
+// side padding and paint past the card's right edge.
+func settingsDialogFrame(c *ui.Context, build func()) {
+	ui.Column(c).FillWidth().Gap(clientui.Space12).Children(build)
 }
 
 // addServerDialog is the manual add, moved out of the page's body: the
@@ -435,7 +436,7 @@ func (d *Desktop) addServerDialog(c *ui.Context) {
 	d.mu.Unlock()
 
 	panel, _ := clientui.Modal(c, "servers-add", &d.addServerOpen, func() {
-		settingsDialogFrame(c, 480, func() {
+		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.servers.add", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.servers.addHint", nil)).
 				FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted).LineHeight(24.0 / 14.0)
@@ -480,7 +481,7 @@ func (d *Desktop) pastePairDialog(c *ui.Context) {
 	}
 	t := c.Theme()
 	panel, _ := clientui.Modal(c, "servers-paste", &d.pastePairOpen, func() {
-		settingsDialogFrame(c, 480, func() {
+		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.servers.pasteTitle", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.servers.pasteHint", nil)).
 				FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted).LineHeight(24.0 / 14.0)
@@ -539,7 +540,7 @@ func (d *Desktop) inviteDialog(c *ui.Context) {
 	d.mu.Unlock()
 
 	panel, _ := clientui.Modal(c, "servers-invite", &d.inviteOpen, func() {
-		settingsDialogFrame(c, 520, func() {
+		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.servers.inviteTitle", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.servers.inviteHint", nil)).
 				FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted).LineHeight(24.0 / 14.0)
@@ -601,7 +602,7 @@ func (d *Desktop) renameDialog(c *ui.Context) {
 	d.mu.Unlock()
 
 	panel, _ := clientui.Modal(c, "servers-rename", &d.renameOpen, func() {
-		settingsDialogFrame(c, 420, func() {
+		settingsDialogFrame(c, func() {
 			ui.Text(c, title).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.TextInput(c.Key("rename-value"), &d.renameValue).
 				Label(msg(c, "settings.servers.fieldName", nil)).FillWidth()
@@ -699,7 +700,7 @@ func (d *Desktop) removeServerDialog(c *ui.Context) {
 	d.mu.Unlock()
 	name := d.serverDisplayName(serverID)
 	panel, _ := clientui.Modal(c, "servers-remove", &d.removeServerOpen, func() {
-		settingsDialogFrame(c, 420, func() {
+		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.servers.removeTitle", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.servers.removeBody", map[string]any{"name": name})).
 				FontSize(clientui.SettingsIntroSize).TextColor(c.Theme().TextMuted).LineHeight(24.0 / 14.0)
@@ -747,7 +748,7 @@ func (d *Desktop) removeDeviceDialog(c *ui.Context) {
 	}
 	title := msg(c, titleKey, nil)
 	panel, _ := clientui.Modal(c, "devices-remove", &d.removeDeviceOpen, func() {
-		settingsDialogFrame(c, 420, func() {
+		settingsDialogFrame(c, func() {
 			ui.Text(c, title).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, bodyKey, map[string]any{"name": name})).
 				FontSize(clientui.SettingsIntroSize).TextColor(c.Theme().TextMuted).LineHeight(24.0 / 14.0)
@@ -864,7 +865,7 @@ func (d *Desktop) relayDialog(c *ui.Context) {
 	t := c.Theme()
 
 	panel, _ := clientui.Modal(c, "servers-relay", &d.relayOpen, func() {
-		settingsDialogFrame(c, 480, func() {
+		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.servers.relayTitle", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.servers.relayHint", nil)).
 				FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted).LineHeight(24.0 / 14.0)

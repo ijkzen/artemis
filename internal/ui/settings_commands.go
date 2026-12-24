@@ -460,7 +460,7 @@ func (d *Desktop) commandDeleteDialog(c *ui.Context) {
 	busy := d.commandDeleteBusy
 	d.mu.Unlock()
 	panel, _ := clientui.Modal(c, "commands-delete", &d.commandDeleteOpen, func() {
-		settingsDialogFrame(c, 420, func() {
+		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.commands.deleteTitle", nil)).
 				Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.commands.deleteBody", map[string]any{"name": "/" + name})).

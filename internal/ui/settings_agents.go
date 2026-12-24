@@ -758,7 +758,7 @@ func (d *Desktop) agentDeleteDialog(c *ui.Context) {
 	busy := d.agentDeleteBusy
 	d.mu.Unlock()
 	panel, _ := clientui.Modal(c, "agents-delete", &d.agentDeleteOpen, func() {
-		settingsDialogFrame(c, 420, func() {
+		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.agents.deleteTitle", map[string]any{"name": name})).
 				Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.agents.deleteBody", nil)).

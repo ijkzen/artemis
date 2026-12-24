@@ -458,7 +458,7 @@ func (d *Desktop) modelDialogView(c *ui.Context, server *clientcore.ServerCore) 
 		})
 		if dialog.creating {
 			smart := dialog.smart
-			ui.Checkbox(c, &smart, msg(c, "settings.providers.smart", nil))
+			ui.Checkbox(c, &smart, msg(c, "settings.providers.smart", nil)).MinHeight(clientui.Space24)
 			if smart != dialog.smart {
 				d.mu.Lock()
 				d.modelDialog.smart = smart
@@ -496,14 +496,14 @@ func (d *Desktop) modelDialogView(c *ui.Context, server *clientcore.ServerCore) 
 						})
 					})
 				})
-				ui.Checkbox(c, &d.modelDialog.form.tools, msg(c, "settings.providers.capTools", nil))
-				ui.Checkbox(c, &d.modelDialog.form.reasoning, msg(c, "settings.providers.capReasoning", nil))
-				ui.Checkbox(c, &d.modelDialog.form.image, msg(c, "settings.providers.capImage", nil))
+				ui.Checkbox(c, &d.modelDialog.form.tools, msg(c, "settings.providers.capTools", nil)).MinHeight(clientui.Space24)
+				ui.Checkbox(c, &d.modelDialog.form.reasoning, msg(c, "settings.providers.capReasoning", nil)).MinHeight(clientui.Space24)
+				ui.Checkbox(c, &d.modelDialog.form.image, msg(c, "settings.providers.capImage", nil)).MinHeight(clientui.Space24)
 				if !d.modelDialog.form.reasoning {
 					d.modelDialog.form.levels = false
 				}
 				ui.Checkbox(c, &d.modelDialog.form.levels, msg(c, "settings.providers.setLevels", nil)).
-					Disabled(!d.modelDialog.form.reasoning)
+					MinHeight(clientui.Space24).Disabled(!d.modelDialog.form.reasoning)
 				if d.modelDialog.form.levels {
 					d.modelLevelsEditor(c)
 				}

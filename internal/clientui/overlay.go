@@ -158,19 +158,25 @@ func AnimateHoverCard(panel ui.Element) ui.Element {
 // with ZCode's dialog motion: the backdrop fades and the panel fades and
 // zooms from 95% over 100ms, in and out. Clicking the backdrop or pressing
 // Escape dismisses it (sets *open to false and reports dismissed), matching
-// ui.Modal's look and dismissal. The backdrop is Modal; the panel is its
-// attached popover, so focus stays in the dialog and assistive technology
-// sees the dialog alone.
+// ui.Modal's look and dismissal.
 //
-// The backdrop and panel are built as siblings in the overlay layer, not a
-// panel nested inside the backdrop: MyGo's Enter and Exit transitions need
-// a parent that stays from frame to frame, and a nested panel would neither
-// animate in nor leave a copy to animate out.
+// Both the backdrop and the panel are built inside ui.Overlay as siblings,
+// never nested in the page tree or in each other: MyGo only treats a Modal()
+// backdrop that sits directly under the overlay layer as modal (scoping Tab
+// and window shortcuts, and pruning the page behind it from accessibility),
+// and Enter/Exit transitions need siblings whose parent stays from frame to
+// frame. The panel is attached to the backdrop for centering and anchored
+// focus scope; the caller labels it and sets its outer Width before the pass
+// ends and never keeps the Element across frames.
 //
-// Modal returns the panel (nil while closed) and whether this frame
-// dismissed the dialog through its backdrop or Escape. The panel is a build
-// value of this pass alone: the caller styles it before the pass ends and
-// never keeps it across frames.
+// Width contract: the panel carries 20 DIP of padding on each side and
+// MaxWidth(w-40), and wraps build in a FillWidth column. The Width set on the
+// returned panel is therefore the dialog's OUTER width, and build's content
+// must fill or flex that content box (FillWidth, Grow), never declare a fixed
+// width equal to the outer Width — a child that wide starts at the content
+// edge and paints past the card's right border. Leave the panel unclipped so
+// such an overflow stays visible and audit's containment rules catch it.
+//
 // designlint:allow raw-color: 黑 α modal scrim 效果层，非调色板 token；2026-12-23 确认
 func Modal(c *ui.Context, key string, open *bool, build func()) (panel ui.Element, dismissed bool) {
 	if !*open {
@@ -178,24 +184,26 @@ func Modal(c *ui.Context, key string, open *bool, build func()) (panel ui.Elemen
 	}
 	t := c.Theme()
 	w, h := c.Size()
-	back := ui.Box(c.Key(key + "-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-		Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(BackdropTransition())
-	dismissed = back.Clicked() || back.OverlayShortcut(0, ui.KeyEscape)
-	if dismissed {
-		*open = false
-	}
-	panel = ui.Column(c.Key(key+"-panel")).Role(ui.RoleDialog).
-		Padding(t.Space(5)).Radius(t.Space(2.5)).
-		Background(t.Background).MaxWidth(w-t.Space(10)).MaxHeight(h-t.Space(10)).
-		Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.3)).
-		Transition(DialogTransition())
-	// Clicks in the panel stay in it.
-	panel.Clicked()
-	panel.Children(func() {
-		// One wrapper between the panel and build's children: MyGo's exit
-		// copy crashes when a Scroll is a direct child of the exiting element.
-		ui.Column(c).FillWidth().Gap(t.Space(3)).Children(build)
+	ui.Overlay(c, func() {
+		back := ui.Box(c.Key(key + "-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(BackdropTransition())
+		dismissed = back.Clicked() || back.OverlayShortcut(0, ui.KeyEscape)
+		if dismissed {
+			*open = false
+		}
+		panel = ui.Column(c.Key(key+"-panel")).Role(ui.RoleDialog).
+			Padding(t.Space(5)).Radius(t.Space(2.5)).
+			Background(t.Background).MaxWidth(w-t.Space(10)).MaxHeight(h-t.Space(10)).
+			Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.3)).
+			Transition(DialogTransition())
+		// Clicks in the panel stay in it.
+		panel.Clicked()
+		panel.Children(func() {
+			// One wrapper between the panel and build's children: MyGo's exit
+			// copy crashes when a Scroll is a direct child of the exiting element.
+			ui.Column(c).FillWidth().Gap(t.Space(3)).Children(build)
+		})
+		panel.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	})
-	panel.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	return panel, dismissed
 }

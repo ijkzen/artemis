@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/audit"
 )
 
@@ -125,6 +126,44 @@ func TestAuditRulesFireOnTheirOwnViolations(t *testing.T) {
 				button("Inside", 10, 10, 120, 30),
 			},
 		},
+		{
+			what: "text crossing a dialog's right edge fires dialog-overflow, not modal-leak",
+			rows: []ui.AccessInfo{
+				accessRow(ui.RoleDialog, "Sheet", 100, 50, 400, 300, false),
+				accessRow(ui.RoleText, "Hint that runs wide", 128, 120, 400, 20, false),
+			},
+			want: []string{"dialog-overflow/Hint that runs wide"},
+		},
+		{
+			what: "text inside a dialog violates nothing",
+			rows: []ui.AccessInfo{
+				accessRow(ui.RoleDialog, "Sheet", 100, 50, 400, 300, false),
+				accessRow(ui.RoleText, "Fits", 120, 120, 360, 20, false),
+			},
+		},
+		{
+			what: "text scrolled outside the dialog's vertical span is not a side overflow",
+			rows: []ui.AccessInfo{
+				accessRow(ui.RoleDialog, "Sheet", 100, 50, 400, 300, false),
+				accessRow(ui.RoleText, "Above the fold", 20, 10, 500, 20, false),
+			},
+		},
+		{
+			what: "text of a menu opened above a dialog may reach outside it",
+			rows: []ui.AccessInfo{
+				accessRow(ui.RoleDialog, "Sheet", 100, 50, 400, 300, false),
+				accessRow(ui.RoleMenu, "Actions", 480, 120, 180, 80, false),
+				accessRow(ui.RoleText, "Option label", 490, 130, 160, 20, false),
+			},
+		},
+		{
+			what: "a control crossing a dialog edge fires modal-leak only, never both",
+			rows: []ui.AccessInfo{
+				accessRow(ui.RoleDialog, "Sheet", 20, 10, 340, 200, false),
+				accessRow(ui.RoleTextField, "Relay URL", 40, 60, 340, 29, false),
+			},
+			want: []string{"modal-leak/Relay URL"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.what, func(t *testing.T) {
@@ -227,6 +266,69 @@ func TestAuditDuplicateNamesComeFromRealBuilds(t *testing.T) {
 	fixed.Frame()
 	if got := audit.Audit(fixed.AccessAll(), audit.Options{Fixture: "real", MinHitSide: 24}); len(got) != 0 {
 		t.Fatalf("distinct names must audit clean, got %v", issueSet(got))
+	}
+}
+
+// TestModalDialogContainmentFromRealBuilds renders an open clientui.Modal
+// with an inner fixed-width column that repeats the panel's outer width
+// (the Relay URL defect: the inner column forgot the panel's 20-DIP side
+// padding and painted inputs past the card). The audit must flag the
+// escaping text field and the overflowing text on that render, report no
+// background modal-leak noise (MyGo pruned the page), and pass the fixed
+// FillWidth layout of the same dialog cleanly.
+func TestModalDialogContainmentFromRealBuilds(t *testing.T) {
+	t.Parallel()
+	build := func(innerFixed bool) *ui.Tester {
+		open := true
+		tt := ui.NewTesterWith(func(c *ui.Context) {
+			ui.Button(c, "Behind").Label("Behind")
+			panel, _ := clientui.Modal(c, "relay-probe", &open, func() {
+				inner := ui.Column(c)
+				if innerFixed {
+					inner.Width(480).Padding(8).Gap(12).Children(func() {
+						ui.Text(c, "A relay hint sentence long enough to wrap inside the dialog frame").
+							FontSize(14).TextColor(c.Theme().TextMuted).LineHeight(24.0 / 14.0)
+						ui.TextInput(c, new(string)).Label("Relay URL").Placeholder("wss://relay.example.com").FillWidth()
+					})
+					return
+				}
+				ui.Column(c).FillWidth().Gap(12).Children(func() {
+					ui.Text(c, "A relay hint sentence long enough to wrap inside the dialog frame").
+						FontSize(14).TextColor(c.Theme().TextMuted).LineHeight(24.0 / 14.0)
+					ui.TextInput(c, new(string)).Label("Relay URL").Placeholder("wss://relay.example.com").FillWidth()
+				})
+			})
+			panel.Width(480).Label("Set the relay URL")
+		}, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+		tt.Frame()
+		return tt
+	}
+
+	broken := build(true)
+	issues := audit.Audit(broken.AccessAll(), audit.Options{Fixture: "modal", WindowW: 1280, WindowH: 820, MinHitSide: 24})
+	byRuleTarget := map[string]bool{}
+	for _, i := range issues {
+		byRuleTarget[i.Rule+"/"+i.Target] = true
+	}
+	if !byRuleTarget["modal-leak/Relay URL"] {
+		t.Fatalf("a text field sticking 12 DIP past the dialog must be caught, got %v", issueSet(issues))
+	}
+	sawTextOverflow := false
+	for _, i := range issues {
+		if i.Rule == audit.RuleDialogOverflow {
+			sawTextOverflow = true
+		}
+	}
+	if !sawTextOverflow {
+		t.Fatalf("text painting past the dialog card's right edge must fire dialog-overflow, got %v", issueSet(issues))
+	}
+	if byRuleTarget["modal-leak/Behind"] {
+		t.Fatalf("an open Modal must prune background controls out of AccessAll, got %v", issueSet(issues))
+	}
+
+	fixed := build(false)
+	if issues := audit.Audit(fixed.AccessAll(), audit.Options{Fixture: "modal", WindowW: 1280, WindowH: 820, MinHitSide: 24}); len(issues) != 0 {
+		t.Fatalf("the FillWidth dialog must audit clean, got %v", issueSet(issues))
 	}
 }
 

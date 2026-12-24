@@ -38,7 +38,7 @@ const (
 	skillNameSize float32 = 14
 	// skillDescSize is the row description's 12-DIP.
 	skillDescSize float32 = 12
-	// skillDetailWidth is the detail dialog's 576-DIP body.
+	// skillDetailWidth is the detail dialog's outer 576-DIP width.
 	skillDetailWidth float32 = 576
 	// skillDeleteControl is the row delete button's 24-DIP.
 	skillDeleteControl float32 = 24
@@ -515,7 +515,7 @@ func (d *Desktop) skillDetailDialog(c *ui.Context) {
 		return
 	}
 	panel, _ := clientui.Modal(c, "skills-detail", &d.skillDetailOpen, func() {
-		settingsDialogFrame(c, skillDetailWidth, func() {
+		settingsDialogFrame(c, func() {
 			// The header: the skill's name over the hairline.
 			ui.Column(c).FillWidth().Padding(16, 16, 12, 16).Children(func() {
 				ui.Text(c, skill.name).FontSize(16).FontWeight(500).SingleLine()
@@ -594,7 +594,7 @@ func (d *Desktop) skillDeleteDialog(c *ui.Context) {
 	busy := d.skillDeleteBusy
 	d.mu.Unlock()
 	panel, _ := clientui.Modal(c, "skills-delete", &d.skillDeleteOpen, func() {
-		settingsDialogFrame(c, 420, func() {
+		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.skills.deleteTitle", map[string]any{"name": name})).
 				Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.skills.deleteBody", nil)).

@@ -283,3 +283,53 @@ func TestSheetTransitionSlidesFromBottom(t *testing.T) {
 		t.Fatalf("the sheet backdrop did not fade in: %d vs page %d", r, bgR)
 	}
 }
+
+// TestModalPrunesBackgroundAndHoldsContentWidth protects two Modal contracts
+// the Relay dialog defect violated: the backdrop must live directly in the
+// window's overlay layer so MyGo prunes the page behind it from assistive
+// technology (and from modal-leak audits), and a dialog's FillWidth content
+// must sit inside the panel's 20-DIP side padding rather than past its card.
+func TestModalPrunesBackgroundAndHoldsContentWidth(t *testing.T) {
+	open := true
+	bound := ""
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Button(c, "Outside").Label("Outside")
+		ui.Text(c, "Behind text")
+		if !open {
+			return
+		}
+		panel, _ := clientui.Modal(c, "prune-probe", &open, func() {
+			ui.Text(c, "Relay hint").Wrap()
+			ui.TextInput(c, &bound).Label("Relay URL").FillWidth()
+		})
+		panel.Width(480).Label("Dialog title")
+	}, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+
+	if _, ok := tt.Access("Outside"); ok {
+		t.Fatal("a background button stays in the accessibility tree while Modal is open")
+	}
+	if _, ok := tt.Access("Behind text"); ok {
+		t.Fatal("background text stays in the accessibility tree while Modal is open")
+	}
+	dlg, ok := tt.AccessByRole(ui.RoleDialog, "Dialog title")
+	if !ok {
+		t.Fatalf("the dialog is missing from AccessAll: %+v", tt.AccessAll())
+	}
+	field, ok := tt.AccessByRole(ui.RoleTextField, "Relay URL")
+	if !ok {
+		t.Fatalf("the text field is missing from AccessAll: %+v", tt.AccessAll())
+	}
+	leftInset := field.Bounds.X - dlg.Bounds.X
+	rightInset := (dlg.Bounds.X + dlg.Bounds.W) - (field.Bounds.X + field.Bounds.W)
+	if leftInset < 19.5 || rightInset < 19.5 || field.Bounds.X+field.Bounds.W > dlg.Bounds.X+dlg.Bounds.W+0.5 {
+		t.Fatalf("field bounds %v escape the dialog card %v (insets L=%.1f R=%.1f, want 20/20)",
+			field.Bounds, dlg.Bounds, leftInset, rightInset)
+	}
+
+	open = false
+	tt.Frame()
+	if _, ok := tt.Access("Outside"); !ok {
+		t.Fatal("the background button did not return to accessibility after close")
+	}
+}

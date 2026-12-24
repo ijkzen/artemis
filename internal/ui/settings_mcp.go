@@ -1035,7 +1035,7 @@ func (d *Desktop) mcpResourcesDialog(c *ui.Context) {
 		return
 	}
 	open := true
-	clientui.Modal(c, "mcp-resources", &open, func() {
+	panel, _ := clientui.Modal(c, "mcp-resources", &open, func() {
 		if !open {
 			d.mu.Lock()
 			d.mcpResourcesOpen = ""
@@ -1043,8 +1043,7 @@ func (d *Desktop) mcpResourcesDialog(c *ui.Context) {
 			return
 		}
 		t := c.Theme()
-		ui.Column(c).Width(clientui.SettingsSearchDialogWidth).Padding(clientui.Space8).
-			Gap(clientui.Space8).Children(func() {
+		ui.Column(c).FillWidth().Gap(clientui.Space8).Children(func() {
 			ui.Text(c, msg(c, "settings.mcp.resources.named", map[string]any{"name": name})).
 				Bold().FontSize(clientui.SettingsIntroSize)
 			if !tried {
@@ -1069,6 +1068,8 @@ func (d *Desktop) mcpResourcesDialog(c *ui.Context) {
 			d.mcpResourceReadView(c, read, readErr)
 		})
 	})
+	panel.Width(clientui.SettingsSearchDialogWidth).
+		Label(msg(c, "settings.mcp.resources.named", map[string]any{"name": name}))
 }
 
 // mcpResourceRowView is one listed resource: the name and URI with its read
@@ -1149,7 +1150,7 @@ func (d *Desktop) mcpDeleteDialog(c *ui.Context) {
 	t := c.Theme()
 	name := d.mcpDeleteName
 	panel, _ := clientui.Modal(c, "mcp-delete", &d.mcpDeleteOpen, func() {
-		settingsDialogFrame(c, 420, func() {
+		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.mcp.deleteConfirmTitle", map[string]any{"name": name})).
 				Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.mcp.deleteConfirmBody", nil)).

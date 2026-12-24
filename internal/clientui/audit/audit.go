@@ -2,7 +2,8 @@
 // Artemis screen must hold: interactive controls stay visible, inside the
 // window, big enough to hit, and unambiguous by name; interactive siblings
 // do not partially overlap; an open dialog owns the whole interactive
-// surface. The rules run over the accessibility tree MyGo exposes to tests
+// surface, neither leaking controls from behind it nor painting its own
+// inputs or text past the dialog card's edges. The rules run over the accessibility tree MyGo exposes to tests
 // (ui.Tester's AccessAll), which carries every named control's role, states,
 // and visible, clipped bounds. Layout-only containers are absent from that
 // tree, so containment between two controls is inferred geometrically.
@@ -42,8 +43,13 @@ const (
 	// visible interactive elements, so a by-name click is ambiguous.
 	RuleDuplicate = "duplicate"
 	// RuleModalLeak: a dialog is open while an interactive element outside
-	// it still shows in the tree.
+	// it still shows in the tree — either a background control MyGo did not
+	// prune or a dialog control that overflows its dialog's bounds.
 	RuleModalLeak = "modal-leak"
+	// RuleDialogOverflow: visible text belonging to an open dialog paints
+	// past the dialog card's left or right edge. Interactive controls are
+	// RuleModalLeak's set, so the two rules never report one element twice.
+	RuleDialogOverflow = "dialog-overflow"
 	// RuleUnsettled: the tester still owed a frame when the audit ran, so
 	// the rows describe a frame the fixture did not finish driving.
 	RuleUnsettled = "unsettled-frame"
@@ -96,6 +102,7 @@ var roleNames = map[ui.Role]string{
 	ui.RoleStepper:          "stepper",
 	ui.RoleDialog:           "dialog",
 	ui.RoleAlertDialog:      "alert dialog",
+	ui.RoleText:             "text",
 }
 
 // hitMinSides lowers the general minimum for roles whose whole visual size
@@ -217,6 +224,7 @@ func Audit(rows []ui.AccessInfo, opts Options) []Issue {
 	issues = append(issues, auditDuplicates(interactive)...)
 	issues = append(issues, auditOverlaps(interactive)...)
 	issues = append(issues, auditModal(interactive, rows)...)
+	issues = append(issues, auditDialogOverflow(rows)...)
 
 	for i := range issues {
 		issues[i].Waived = matchWaiver(opts, issues[i])
@@ -344,6 +352,73 @@ func Run(tb testing.TB, tt *ui.Tester, opts Options) []Issue {
 			continue
 		}
 		tb.Errorf("audit %s [%s] %s: %s @ %v", opts.Fixture, i.Rule, i.Target, i.Detail, i.Bounds)
+	}
+	return issues
+}
+
+// popupContainerRoles are the overlay containers drawn above a dialog on
+// its behalf: their text may legitimately reach past the dialog card, as a
+// select's option list or a tooltip does, so dialog-overflow skips them.
+var popupContainerRoles = map[ui.Role]bool{
+	ui.RoleMenu:    true,
+	ui.RoleListBox: true,
+	ui.RolePopup:   true,
+	ui.RoleTooltip: true,
+}
+
+// auditDialogOverflow reports visible text rows that share a dialog's
+// vertical span but cross the card's left or right edge. Vertical bounds
+// outside the card are not flagged on their own: a Scroll inside the dialog
+// holds text above and below the fold, and a Scroll clips its children to
+// its own box inside the card.
+func auditDialogOverflow(rows []ui.AccessInfo) []Issue {
+	var dialogs, popups []ui.Rect
+	for _, row := range rows {
+		if !visible(row) {
+			continue
+		}
+		if row.Role == ui.RoleDialog || row.Role == ui.RoleAlertDialog {
+			dialogs = append(dialogs, row.Bounds)
+		} else if popupContainerRoles[row.Role] {
+			popups = append(popups, row.Bounds)
+		}
+	}
+	if len(dialogs) == 0 {
+		return nil
+	}
+	var issues []Issue
+	for _, row := range rows {
+		if row.Role != ui.RoleText || !visible(row) {
+			continue
+		}
+		b := row.Bounds
+		inPopup := false
+		for _, p := range popups {
+			if contains(p, b) {
+				inPopup = true
+				break
+			}
+		}
+		if inPopup {
+			continue
+		}
+		overflows := false
+		for _, d := range dialogs {
+			verticalOverlap := b.Y < d.Y+d.H && b.Y+b.H > d.Y
+			horizontalEscape := b.X < d.X-0.5 || b.X+b.W > d.X+d.W+0.5
+			if verticalOverlap && horizontalEscape && !contains(d, b) {
+				overflows = true
+				break
+			}
+		}
+		if overflows {
+			issues = append(issues, Issue{
+				Rule:   RuleDialogOverflow,
+				Target: target(row),
+				Detail: fmt.Sprintf("the text %q spans x %.0f..%.0f across an open dialog's horizontal edge", row.Name, b.X, b.X+b.W),
+				Bounds: b,
+			})
+		}
 	}
 	return issues
 }

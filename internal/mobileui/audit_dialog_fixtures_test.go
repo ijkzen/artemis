@@ -1,0 +1,144 @@
+package mobileui
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// Mobile dialog states join the mobile audit gate so alerts, custom
+// overlays, clientui.Modal confirmations and bottom sheets are held to the
+// touch invariants (44 DIP hit side) as well as dialog containment and
+// dialog-overflow. Each open verifies its own content is on screen.
+
+type mobileDialogFixture struct {
+	name string
+	w, h int
+	open func(*testing.T) *ui.Tester
+}
+
+func mustMobileDialogOpen(t *testing.T, tt *ui.Tester, w, h int, prefs ui.Preferences, wantText string) *ui.Tester {
+	t.Helper()
+	tt.SetSize(w, h)
+	auditSettle(tt, prefs)
+	found := false
+	for _, s := range tt.Texts() {
+		if strings.Contains(s, wantText) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("the mobile dialog fixture's text %q is not on screen: %q", wantText, tt.Texts())
+	}
+	dialog, ok := tt.AccessByRole(ui.RoleDialog, "")
+	if !ok {
+		dialog, ok = tt.AccessByRole(ui.RoleAlertDialog, "")
+	}
+	if !ok || dialog.Bounds.W <= 0 || dialog.Bounds.H <= 0 {
+		t.Fatalf("no visible dialog after opening %q: %+v", wantText, tt.AccessAll())
+	}
+	return tt
+}
+
+func mobileDialogAuditFixtures() []mobileDialogFixture {
+	mcpSetup := func(t *testing.T, h *mobileHarness) *ui.Tester {
+		base := mcpFakePath()
+		h.fake.setRoute("GET", base, http.StatusOK, `{"servers":[
+			{"name":"filesystem","source":"global","state":"ready","toolCount":1,"tools":[],
+			 "command":["npx","-y","fs"]}]}`)
+		h.fake.setRoute("GET", base+"/filesystem/resources", http.StatusOK, `{"items":[
+			{"uri":"file:///docs","name":"docs","description":"Project docs","mimeType":"text/markdown"}]}`)
+		h.fake.setRoute("POST", base+"/filesystem/resources/read", http.StatusOK,
+			`{"contents":[{"uri":"file:///docs","mimeType":"text/markdown","text":"# docs body"}]}`)
+		attachTestServer(t, h)
+		h.fake.setRoute("GET", "/api/v1/devices", http.StatusOK, `{"items":[]}`)
+		return openMCPCard(t, h)
+	}
+
+	return []mobileDialogFixture{
+		{name: "session-remove dialog", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			groups := []groupSession{
+				{ID: testIdleSessionID, Title: "Idle", Status: "idle", Updated: 800, workspace: wireWorkspace},
+			}
+			h := newMobileHarness(t)
+			reloadSummaries(t, h, summariesForGroups(groups))
+			h.tt.SetSize(390, 844)
+			openProjectSessionList(t, h)
+			h.m.beginDeleteSession(testIdleSessionID)
+			return mustMobileDialogOpen(t, h.tt, 390, 844, auditMotionPrefs,
+				"Its conversation and history will be deleted")
+		}},
+		{name: "session-remove dialog 200% text", w: 320, h: 844, open: func(t *testing.T) *ui.Tester {
+			groups := []groupSession{
+				{ID: testIdleSessionID, Title: "Idle", Status: "idle", Updated: 800, workspace: wireWorkspace},
+			}
+			h := newMobileHarness(t)
+			reloadSummaries(t, h, summariesForGroups(groups))
+			h.tt.SetSize(320, 844)
+			openProjectSessionList(t, h)
+			h.m.beginDeleteSession(testIdleSessionID)
+			return mustMobileDialogOpen(t, h.tt, 320, 844, auditTextScalePrefs,
+				"Its conversation and history will be deleted")
+		}},
+		{name: "relay sheet", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			attachTestServer(t, h)
+			tt := openAuditSettings(t, h)
+			h.m.relayOpen = true
+			return mustMobileDialogOpen(t, tt, 390, 844, auditMotionPrefs, "Relay URL")
+		}},
+		{name: "servers-remove alert", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			attachTestServer(t, h)
+			tt := openAuditSettings(t, h)
+			h.m.removeServerID = h.m.activeServerIDString()
+			h.m.removeServerOpen = true
+			return mustMobileDialogOpen(t, tt, 390, 844, auditMotionPrefs, "Remove server")
+		}},
+		{name: "mcp-remove alert", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			tt := mcpSetup(t, h)
+			h.m.mcpRemoveName = "filesystem"
+			h.m.mcpRemoveOpen = true
+			return mustMobileDialogOpen(t, tt, 390, 844, auditMotionPrefs, "Delete MCP server")
+		}},
+		{name: "mcp-resources alert", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			tt := mcpSetup(t, h)
+			longPressElement(t, tt, "filesystem")
+			if err := tt.Click("Resources"); err != nil {
+				t.Fatalf("the sheet's Resources item is not clickable: %v", err)
+			}
+			awaitMobile(t, tt, func(tt *ui.Tester) bool { return tt.HasText("file:///docs") }, "the resources listing")
+			if err := tt.Click("Read"); err != nil {
+				t.Fatalf("the read action is not clickable: %v", err)
+			}
+			awaitMobile(t, tt, func(tt *ui.Tester) bool { return tt.HasText("# docs body") }, "the read")
+			return mustMobileDialogOpen(t, tt, 390, 844, auditMotionPrefs, "# docs body")
+		}},
+		{name: "session action sheet", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			groups := numberedRootSessions(2, wireWorkspace)
+			groups[0].ID = "sess_root_1"
+			groups[0].Title = "Idle root"
+			h := newMobileHarness(t)
+			reloadSummaries(t, h, summariesForGroups(groups))
+			h.tt.SetSize(390, 844)
+			openProjectSessionList(t, h)
+			row, ok := h.tt.Access("Session Idle root")
+			if !ok {
+				t.Fatalf("session row missing: %q", h.tt.Texts())
+			}
+			cx, cy := row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2
+			h.tt.FingerDown(cx, cy)
+			h.tt.Advance(600 * time.Millisecond)
+			h.tt.Frame()
+			h.tt.FingerUp(cx, cy)
+			overlaySettle(h.tt)
+			return mustMobileDialogOpen(t, h.tt, 390, 844, auditMotionPrefs, "Delete session")
+		}},
+	}
+}

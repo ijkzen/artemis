@@ -178,6 +178,9 @@ func TestAuditMobileScreenInvariantsOnEveryFixture(t *testing.T) {
 			return h.tt
 		}},
 	}
+	for _, d := range mobileDialogAuditFixtures() {
+		fixtures = append(fixtures, auditFixture(d))
+	}
 
 	for _, fx := range fixtures {
 		t.Run(fx.name, func(t *testing.T) {

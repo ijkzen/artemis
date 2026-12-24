@@ -308,11 +308,10 @@ func (d *Desktop) settingsSearchDialog(c *ui.Context) {
 	if !d.settingsSearchOpen {
 		return
 	}
-	clientui.Modal(c, "settings-search", &d.settingsSearchOpen, func() {
+	panel, _ := clientui.Modal(c, "settings-search", &d.settingsSearchOpen, func() {
 		t := c.Theme()
 		_, height := c.Size()
-		ui.Column(c).Width(clientui.SettingsSearchDialogWidth).Padding(clientui.Space8).
-			Gap(clientui.Space8).Children(func() {
+		ui.Column(c).FillWidth().Gap(clientui.Space8).Children(func() {
 			field := clientui.SearchField(c, clientui.SearchFieldOptions{
 				Key:   "settings-search-query",
 				Query: &d.settingsSearchQuery,
@@ -352,6 +351,7 @@ func (d *Desktop) settingsSearchDialog(c *ui.Context) {
 			})
 		})
 	})
+	panel.Width(clientui.SettingsSearchDialogWidth).Label(msg(c, "settings.search", nil))
 }
 
 // refetchSettingsPage clears a page's fetched-once marks, so the next build
