@@ -1,8 +1,11 @@
 // Package jobs runs the session-scoped background jobs the shell tool starts
 // in background mode. A job is one child process with its own process group
 // and a capped output file; bounded output is read back from that file instead
-// of an in-memory ring. Jobs are memory-only: a restart drops them and the
-// completed tool call remains.
+// of an in-memory ring. The in-memory job registry is process-local: a restart
+// drops it and the completed tool call remains. When a BackgroundStore is
+// configured, a recoverable notification marker is persisted before the
+// process starts and its result is persisted as it settles, so restart
+// recovery can deliver the notification once without reviving the process.
 package jobs
 
 import (
@@ -20,6 +23,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/procgroup"
 	"github.com/ijkzen/artemis/internal/shelltext"
+	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -98,24 +102,26 @@ func (l Limits) withDefaults() Limits {
 }
 
 // Snapshot is one job's observable state. It is a value copy, safe to read
-// after the manager moves on.
+// after the manager moves on. NotificationID is the durable background
+// notification marker ID, empty when no BackgroundStore is configured.
 type Snapshot struct {
-	ID          string
-	SessionID   string
-	WorkspaceID string
-	ToolCallID  string
-	Command     string
-	Workdir     string
-	Shell       string
-	OutputPath  string
-	Status      Status
-	StartedMs   int64
-	EndedMs     int64
-	ExitCode    *int
-	Signal      string
-	TimedOut    bool
-	OutputBytes int64
-	Truncated   bool
+	ID             string
+	NotificationID string
+	SessionID      string
+	WorkspaceID    string
+	ToolCallID     string
+	Command        string
+	Workdir        string
+	Shell          string
+	OutputPath     string
+	Status         Status
+	StartedMs      int64
+	EndedMs        int64
+	ExitCode       *int
+	Signal         string
+	TimedOut       bool
+	OutputBytes    int64
+	Truncated      bool
 }
 
 // Detail is a snapshot plus the job's bounded output.
@@ -163,6 +169,17 @@ type Options struct {
 	// OnComplete receives the terminal fact and is where the completion inbox
 	// item is delivered.
 	OnComplete func(Completion)
+	// BackgroundStore persists a recoverable notification marker for every
+	// background job. Nil disables persistence (memory-only jobs).
+	BackgroundStore BackgroundStore
+}
+
+// BackgroundStore is the persistence seam for recoverable background shell
+// notifications. *state.Store satisfies it.
+type BackgroundStore interface {
+	PutBackgroundNotification(ctx context.Context, rec state.BackgroundNotification) error
+	UpdateBackgroundNotification(ctx context.Context, notificationID string, status state.BackgroundStatus, output, errText string) error
+	DeleteBackgroundNotification(ctx context.Context, notificationID string) error
 }
 
 // Manager owns every session's jobs.
@@ -172,6 +189,7 @@ type Manager struct {
 	log        *slog.Logger
 	onUpdate   func(Snapshot)
 	onComplete func(Completion)
+	bgStore    BackgroundStore
 
 	mu             sync.Mutex
 	byID           map[string]*job
@@ -201,6 +219,7 @@ func New(opts Options) *Manager {
 		log:            opts.Logger,
 		onUpdate:       onUpdate,
 		onComplete:     onComplete,
+		bgStore:        opts.BackgroundStore,
 		byID:           map[string]*job{},
 		bySession:      map[string][]*job{},
 		runningSession: map[string]int{},
@@ -240,8 +259,41 @@ func (m *Manager) Start(req StartRequest) (*Snapshot, error) {
 		path = filepath.Join(m.dir, id+".log")
 	}
 
+	// Persist the running marker before spawning: a background shell never
+	// starts unpersisted. A failed spawn removes the marker again.
+	notificationID := ""
+	if m.bgStore != nil {
+		notificationID = protocol.NewID(protocol.PrefixMessage)
+		now := time.Now().UnixMilli()
+		pctx, pcancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := m.bgStore.PutBackgroundNotification(pctx, state.BackgroundNotification{
+			NotificationID: notificationID,
+			JobID:          id,
+			Kind:           state.BackgroundKindShell,
+			SessionID:      req.SessionID,
+			Command:        req.Command,
+			Status:         state.BackgroundStatusRunning,
+			CreatedMs:      now,
+			UpdatedMs:      now,
+		})
+		pcancel()
+		if err != nil {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("jobs: persist background marker: %w", err)
+		}
+	}
+	dropMarker := func() {
+		if notificationID == "" || m.bgStore == nil {
+			return
+		}
+		pctx, pcancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = m.bgStore.DeleteBackgroundNotification(pctx, notificationID)
+		pcancel()
+	}
+
 	readEnd, writeEnd, err := os.Pipe()
 	if err != nil {
+		dropMarker()
 		m.mu.Unlock()
 		return nil, fmt.Errorf("jobs: create output pipe: %w", err)
 	}
@@ -252,6 +304,7 @@ func (m *Manager) Start(req StartRequest) (*Snapshot, error) {
 	command.Stderr = writeEnd
 	procgroup.Configure(command)
 	if err := command.Start(); err != nil {
+		dropMarker()
 		_ = readEnd.Close()
 		_ = writeEnd.Close()
 		m.mu.Unlock()
@@ -281,7 +334,7 @@ func (m *Manager) Start(req StartRequest) (*Snapshot, error) {
 	}
 	j.normalizer = shelltext.NewWriter(jobSink{j})
 	j.snap = Snapshot{
-		ID: id, SessionID: req.SessionID, WorkspaceID: req.WorkspaceID,
+		ID: id, NotificationID: notificationID, SessionID: req.SessionID, WorkspaceID: req.WorkspaceID,
 		ToolCallID: req.ToolCallID, Command: req.Command, Workdir: req.Workdir,
 		Shell: req.ShellPath, OutputPath: path, Status: StatusRunning,
 		StartedMs: time.Now().UnixMilli(),
@@ -657,13 +710,28 @@ func (j *job) wait(readEnd *os.File) {
 	snapshot := j.snap
 	j.mu.Unlock()
 
+	// Persist the terminal status and bounded result before signalling done, so
+	// Manager.Shutdown (which waits on j.done) cannot close the store first.
+	// Delivery itself happens in onComplete or on next boot's recovery, never
+	// inline during shutdown.
+	if j.manager.bgStore != nil && snapshot.NotificationID != "" {
+		status, output, errText := BackgroundResult(snapshot, tail)
+		pctx, pcancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := j.manager.bgStore.UpdateBackgroundNotification(pctx, snapshot.NotificationID, status, output, errText)
+		pcancel()
+		if err != nil && !errors.Is(err, state.ErrNotFound) {
+			j.manager.log.Warn("jobs: persist background result", "job", snapshot.ID, "error", err)
+		}
+	}
+
 	close(j.done)
 	j.manager.mu.Lock()
 	j.manager.finishLocked(j)
 	closing := j.manager.closed
 	j.manager.mu.Unlock()
 	if closing {
-		// A restart loses jobs; it must not invent a completion item for one.
+		// Shutdown must not deliver into a closing server; the persisted marker
+		// lets the next server deliver the outcome once.
 		return
 	}
 

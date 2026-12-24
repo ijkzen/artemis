@@ -97,9 +97,9 @@ const InboxSourceCommand = "command"
 // mutation restriction the ID is empty.
 const InboxSourceAutomation = "automation"
 
-// Inbox source types the fork cannot carry an origin ID for. A job is
-// memory-only and a child session does not follow a fork, so its ID names no
-// row in the fork.
+// Inbox source types the fork cannot carry an origin ID for. A job process
+// is ephemeral and a child session does not follow a fork, so its ID names
+// no row in the fork.
 const (
 	inboxSourceJob      = "job"
 	inboxSourceSubagent = "subagent"

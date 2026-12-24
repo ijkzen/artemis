@@ -127,7 +127,8 @@ type Options struct {
 	// events. Nil runs no hooks.
 	Hooks *hook.Registry
 	// MaxResumeAttempts bounds automatic restart resumes for one uncompleted
-	// execution claim before it is closed as failed with code
+	// execution claim (root claim or background subagent child claim) before
+	// it is closed as failed with code
 	// resume_exhausted. A claim is counted before each resume runs and the
 	// counter resets only when a terminal event releases the claim (a
 	// shutdown interrupt keeps it). Zero uses DefaultMaxResumeAttempts (10);
@@ -269,8 +270,9 @@ type Runtime struct {
 	// deleting reserves a session that the API is deleting, so a queued wake
 	// cannot start an execution for it mid-delete.
 	deleting map[string]bool
-	// waiters are the in-process completions a foreground subagent call and a
-	// tree delete wait on. They are memory-only: a restart has no waiter left.
+	// waiters are the in-process completions a foreground subagent call, a
+	// background subagent watcher, and a tree delete wait on. They are
+	// memory-only: a restart has no waiter left.
 	waiters map[string][]chan struct{}
 	// subagentMu makes one spawn's depth/fan-out check and its child creation
 	// atomic, so concurrent spawns from one parent cannot exceed the bounds.

@@ -145,8 +145,11 @@ func TestRecoverResumesClaimedTurnWithPromptAndPriorWork(t *testing.T) {
 	); err != nil {
 		t.Fatalf("seed AppendClaimedBatch: %v", err)
 	}
-	startedEvents := readAllSessionEvents(t, store, session.ID)
-	oldExecID := startedEvents[1].ID // seq 1 session.created, seq 2 execution.started
+	oldExec, err := store.LatestExecution(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("LatestExecution before crash: %v", err)
+	}
+	oldExecID := oldExec.ID
 	if err := store.Close(); err != nil {
 		t.Fatalf("Close crashed store: %v", err)
 	}

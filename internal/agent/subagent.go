@@ -38,7 +38,13 @@ func (r *Runtime) StartSubagent(ctx context.Context, req tool.SubagentRequest) (
 	}
 
 	if req.Background {
-		r.startBackgroundChild(child)
+		if err := r.startBackgroundChild(child, req.Description); err != nil {
+			r.discardChild(child.ID)
+			return nil, &tool.Error{
+				Type:    "subagent_unavailable",
+				Message: "The background subagent could not be persisted before starting.",
+			}
+		}
 		return &tool.SubagentOutcome{SessionID: child.ID, State: tool.SubagentStateStarted}, nil
 	}
 	return r.runChildForeground(ctx, child)
@@ -147,42 +153,34 @@ func (r *Runtime) runChildForeground(ctx context.Context, child *state.Session) 
 	}
 }
 
-// startBackgroundChild queues a child in the scheduler and delivers its result
-// to the parent inbox when it finishes. Delivery is memory-only, like a job
-// completion: a restart loses the watcher while the child and its durable
-// result remain.
-func (r *Runtime) startBackgroundChild(child *state.Session) {
-	wait := r.registerWaiter(child.ID)
-	r.Wake(context.Background(), child.ID, child.WorkspaceID)
+// startBackgroundChild persists a recoverable notification marker before the
+// child is queued in the scheduler, and attaches a completion watcher that
+// persists the result and admits it to the parent inbox (clearing the marker
+// atomically). Across a restart, recoverBackground restores the marker and
+// resumes a still-running child claim rather than losing the notification.
+func (r *Runtime) startBackgroundChild(child *state.Session, description string) error {
+	rec := state.BackgroundNotification{
+		NotificationID: protocol.NewID(protocol.PrefixMessage),
+		JobID:          child.ID,
+		Kind:           state.BackgroundKindSubagent,
+		SessionID:      child.ParentID,
+		ParentID:       child.ParentID,
+		ChildID:        child.ID,
+		Agent:          child.AgentID,
+		Description:    description,
+		Status:         state.BackgroundStatusRunning,
+	}
+	pctx, cancel := persistContext(context.Background())
+	err := r.store.PutBackgroundNotification(pctx, rec)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("agent: persist background subagent marker: %w", err)
+	}
 
-	go func() {
-		defer r.unregisterWaiter(child.ID, wait)
-		select {
-		case <-wait:
-		case <-r.rootContext().Done():
-			return
-		}
-		ctx, cancel := persistContext(context.Background())
-		defer cancel()
-		outcome := r.childOutcome(ctx, child.ID)
-		text := tool.SubagentResultText(child.Title, outcome, "")
-		if _, _, err := r.store.AdmitNote(ctx, child.ParentID, text, protocol.InboxDeliverySteer,
-			state.InboxSource{Type: "subagent", ID: child.ID}, r.opts.InboxLimit); err != nil {
-			// A deleted parent has nowhere to deliver; any other failure is
-			// worth a log line.
-			if !errors.Is(err, state.ErrNotFound) {
-				r.log.Warn("agent: deliver subagent result", "session", child.ID, "parent", child.ParentID, "error", err)
-			}
-			return
-		}
-		// An interrupted child is almost always a consequence of the parent's
-		// own interrupt. The note is still durable, but waking the parent would
-		// undo the pause the interrupt just established.
-		if outcome.State == tool.SubagentStateInterrupted {
-			return
-		}
-		r.Wake(context.Background(), child.ParentID, child.WorkspaceID)
-	}()
+	wait := r.registerWaiter(child.ID)
+	go r.awaitBackgroundChild(child, rec, wait, nil)
+	r.Wake(context.Background(), child.ID, child.WorkspaceID)
+	return nil
 }
 
 // childOutcome builds the bounded report a parent receives for one finished

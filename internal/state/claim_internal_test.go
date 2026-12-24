@@ -55,8 +55,8 @@ func TestMigrationFrom32CreatesExecutionClaims(t *testing.T) {
 		t.Fatalf("Open upgraded store: %v", err)
 	}
 	t.Cleanup(func() { _ = migrated.Close() })
-	if migrated.SchemaVersion != LatestSchemaVersion || migrated.SchemaVersion != 33 {
-		t.Fatalf("migrated SchemaVersion = %d, want LatestSchemaVersion 33", migrated.SchemaVersion)
+	if migrated.SchemaVersion != LatestSchemaVersion || migrated.SchemaVersion < 33 {
+		t.Fatalf("migrated SchemaVersion = %d, want LatestSchemaVersion >= 33", migrated.SchemaVersion)
 	}
 	claims, err := migrated.SuspendedRootClaims(ctx)
 	if err != nil || len(claims) != 0 {

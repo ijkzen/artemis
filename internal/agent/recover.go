@@ -31,8 +31,8 @@ const (
 
 // Recover reconciles facts left open by a previous process before the server
 // starts serving requests. It reports whether the previous process left state
-// behind (open facts, released child claims, or claimed root sessions), so the
-// API can announce server.restarted on the next global feed attach.
+// behind (open facts, released or kept child claims, or claimed root sessions),
+// so the API can announce server.restarted on the next global feed attach.
 //
 // Open executions are closed as interrupted/server_restarted, assistant
 // messages that were still streaming are completed with the text that was
@@ -44,9 +44,10 @@ const (
 // reconciliation closes the old execution with its one terminal event without
 // releasing a root session's claim, so ResumeSuspended can later open a fresh
 // execution and resume the turn under the same claim and resume counter. Child
-// session claims are released instead: jobs and background subagent delivery
-// are memory-only (#5), so an orphaned child has no live parent waiter and its
-// parent's interrupted task call already failed as server_restarted.
+// session claims are released unless a durable running background subagent
+// notification backs them: those claims are retained for background subagent
+// recovery in ResumeSuspended, while an orphaned child with no recoverable
+// background job has no live parent waiter to resume for.
 func Recover(ctx context.Context, store *state.Store, logger *slog.Logger) (bool, error) {
 	if logger == nil {
 		logger = slog.Default()
@@ -59,7 +60,11 @@ func Recover(ctx context.Context, store *state.Store, logger *slog.Logger) (bool
 	if err != nil {
 		return false, err
 	}
-	releasedChildren, err := store.ReleaseChildExecutionClaims(ctx)
+	recoverableChildren, err := store.RecoverableBackgroundChildIDs(ctx)
+	if err != nil {
+		return false, err
+	}
+	releasedChildren, err := store.ReleaseChildExecutionClaims(ctx, recoverableChildren...)
 	if err != nil {
 		return false, err
 	}
@@ -77,9 +82,10 @@ func Recover(ctx context.Context, store *state.Store, logger *slog.Logger) (bool
 		return false, err
 	}
 	if len(open) == 0 && len(delivering) == 0 && len(streaming) == 0 {
-		if releasedChildren > 0 || len(rootClaims) > 0 {
-			logger.Info("agent: claims survived shutdown without open facts; resuming root claims",
-				"root_claims", len(rootClaims), "child_claims_released", releasedChildren)
+		if releasedChildren > 0 || len(rootClaims) > 0 || len(recoverableChildren) > 0 {
+			logger.Info("agent: claims survived shutdown without open facts; resuming recoverable work",
+				"root_claims", len(rootClaims), "child_claims_released", releasedChildren,
+				"child_claims_kept", len(recoverableChildren))
 			return true, nil
 		}
 		return false, nil
@@ -200,6 +206,16 @@ func (r *Runtime) ResumeSuspended(ctx context.Context) error {
 	}
 	if !r.Accepting() {
 		return errors.New("agent: ResumeSuspended requires a started, open runtime")
+	}
+	// Pending background notifications come first: shell notices (resume:false)
+	// before subagent outcomes/resumes, all before root claim recovery so a
+	// completion notice is durable before a root turn runs and an early child
+	// completion cannot start a suspended parent ahead of its own claim resume.
+	if err := r.recoverBackground(ctx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.log.Error("agent: recover pending background notifications", "error", err)
 	}
 	claims, err := r.store.SuspendedRootClaims(ctx)
 	if err != nil {

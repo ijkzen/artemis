@@ -5,15 +5,16 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // executionClaimSchemaVersion is the migration that created
 // session_execution_claims.
 const executionClaimSchemaVersion = 33
 
-// SuspendedClaim is a durable execution claim on a session. A non-zero
-// ParentID marks a child session whose claim is never auto-resumed without a
-// durable background subagent job.
+// SuspendedClaim is a durable execution claim on a session. A non-empty
+// ParentID marks a child session whose claim is retained and resumed only
+// when backed by a recoverable running background subagent job.
 type SuspendedClaim struct {
 	SessionID      string
 	WorkspaceID    string
@@ -78,8 +79,8 @@ func scanClaim(row *sql.Row) (SuspendedClaim, error) {
 
 // SuspendedRootClaims returns every root session holding an execution claim,
 // ordered by first claim time and session ID. Child sessions are excluded:
-// without durable background subagent jobs (#5), a child orphaned by restart
-// is released rather than resumed without a live parent waiting on it.
+// their claims resume only through recoverable background subagent jobs, not
+// as standalone root turns.
 func (s *Store) SuspendedRootClaims(ctx context.Context) ([]SuspendedClaim, error) {
 	if s.SchemaVersion < executionClaimSchemaVersion {
 		return nil, nil
@@ -106,16 +107,26 @@ func (s *Store) SuspendedRootClaims(ctx context.Context) ([]SuspendedClaim, erro
 }
 
 // ReleaseChildExecutionClaims drops claims on child sessions (sessions with a
-// parent). It returns how many claims were released.
-func (s *Store) ReleaseChildExecutionClaims(ctx context.Context) (int64, error) {
+// parent), except those named in keepChildIDs — the child sessions backed by a
+// recoverable running background subagent job. It returns how many claims
+// were released.
+func (s *Store) ReleaseChildExecutionClaims(ctx context.Context, keepChildIDs ...string) (int64, error) {
 	if s.SchemaVersion < executionClaimSchemaVersion {
 		return 0, nil
 	}
+	query := `
+		DELETE FROM session_execution_claims
+		WHERE session_id IN (SELECT id FROM sessions WHERE parent_id IS NOT NULL)`
+	args := make([]any, 0, len(keepChildIDs))
+	if len(keepChildIDs) > 0 {
+		query += ` AND session_id NOT IN (` + strings.TrimSuffix(strings.Repeat("?, ", len(keepChildIDs)), ", ") + `)`
+		for _, id := range keepChildIDs {
+			args = append(args, id)
+		}
+	}
 	var released int64
 	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
-		result, err := w.tx.ExecContext(ctx, `
-			DELETE FROM session_execution_claims
-			WHERE session_id IN (SELECT id FROM sessions WHERE parent_id IS NOT NULL)`)
+		result, err := w.tx.ExecContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}

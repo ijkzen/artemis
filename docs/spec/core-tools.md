@@ -496,10 +496,60 @@ Exited with code 1
   If the session is idle the item starts an execution; if a turn is running it is delivered at
   the next safe step boundary (#9 §1). The model is told in the background result not to poll.
 - Transient `session.job.updated {jobID, sessionID, status, command, exitCode?, signal?,
-  startedAt, endedAt?}` lets clients render job cards. Jobs are memory-only: a restart loses
-  them, the already-completed tool call stays successful, and no completion item is injected
-  (#8 §5). Recently finished jobs (last 25 per session) keep their metadata (status, command,
-  timestamps, exit code, log path) in memory for the UI — only metadata, no output buffer.
+  startedAt, endedAt?}` lets clients render job cards. The in-memory job registry is
+  process-local: a restart drops `ListJobs`/`GetJob` entries and never revives a running
+  process, while the already-completed tool call stays successful. Recently finished jobs
+  (last 25 per session) keep their metadata (status, command, timestamps, exit code, log path)
+  in memory for the UI — only metadata, no output buffer.
+- **Recoverable background notification markers (OpenCode V2 `job.ts` / `restart.ts`)**:
+  - Every background shell start persists one `background_notifications` row **before** the
+    process is spawned (`notification_id` a fresh `msg_` UUIDv7 that is also the admitted
+    `message.created` and inbox item ID, `job_id`, `kind` = `shell`, target `session_id`,
+    `command`, `status` = `running`). If persisting fails, the shell does not start; if process
+    spawn fails after persisting, the marker is deleted.
+  - On job settle, the marker's `status` (`completed` / `error` / `cancelled`, mapping tool
+    `failed` → `error`) and bounded result (file-backed log tail + timeout/signal/exit notice,
+    capped) are persisted before shutdown's job drain can finish. Live delivery admits the
+    `<shell id="…" state="completed|error|cancelled" command="…">` note and deletes the marker
+    in **one SQLite transaction**; on any admission failure (e.g. `inbox` full) the transaction
+    rolls back and the marker remains. A repeated admission with the same `notification_id`
+    returns the existing message/item and never inserts a second copy.
+  - At startup, `ResumeSuspended` processes pending background markers **before** resuming root
+    execution claims: all `shell` markers first, then `subagent` markers. A shell marker is
+    never revived as a process: `running` becomes `state="cancelled"` with body
+    `Command cancelled because the server restarted`; `completed` / `error` / `cancelled` use
+    the persisted `output` / `error` (with `Command completed` / `Command failed` /
+    `Command cancelled` fallbacks). Recovered shell notices are always admitted with
+    **`resume: false`** (no `Wake`): they never wake an idle owner of a long-lived shell; a root
+    interrupted by the restart resumes through its own execution claim afterwards. Repeated
+    restarts never duplicate a notification once admitted.
+  - Background **subagents** persist a `kind="subagent"` marker at spawn (before `Wake`) with
+    `session_id` = `parent_id` = parent session, `child_id`, `job_id` = child ID, `agent`,
+    `description`, `status` = `running`. The completion watcher persists `status`
+    (`completed` / `error` / `cancelled`), bounded `output` (child final assistant text), and
+    `error`, then delivers `<subagent id="child" state="…" description="…">…</subagent>` and
+    clears the marker atomically, waking the parent after commit unless the child was
+    interrupted by a user stop (or the parent is in the startup suspended set). During server
+    shutdown the watcher does not persist a fake cancellation or deliver: the marker stays
+    `running` and the child's shutdown interrupt preserves its execution claim.
+  - Subagent restart recovery: a marker whose parent or child session is missing, or whose
+    `parent_id` does not equal the child's actual parent, is deleted (and an unowned child claim
+    released) without notifying any session; deleting a session also cascades marker deletion
+    by foreign key. A non-`running` marker is admitted from its persisted result without
+    re-executing the child. A `running` marker with an existing child claim keeps that claim
+    (`Recover` releases only non-recoverable child claims), re-registers a completion watcher,
+    and resumes the child via the durable execution-claim recovery path — incrementing the same
+    `session_execution_claims.resume_attempts` budget (default max 10; the 11th attempt
+    terminalizes the child with `execution.failed` code `resume_exhausted`, releases its claim,
+    and notifies the parent of the error once). A `running` marker with no child claim but an
+    already-terminal latest child execution delivers the durable child outcome without
+    re-running; one with no execution row at all (crash before first claim) is woken normally.
+  - Parent `resume` rule matches OpenCode V2's `suspended` set: during startup recovery the set
+    holds non-active root claim session IDs plus running recoverable subagent child IDs. A
+    subagent completion admitted while its parent is in that set uses `resume: false`; after the
+    background pass clears the set (or for parents outside it), completions wake the parent
+    normally. Recovery never auto-approves pending permission/question asks and never re-runs
+    open tool calls closed as `server_restarted`.
 - Cancellation: `POST /sessions/{id}/jobs/{jobID}/cancel` terminates the group and injects the
   completion item with `state="cancelled"`. Session interrupt and delete cancel all of the
   session's jobs (#8, #9 §14).
@@ -733,8 +783,9 @@ The approval UI is #15/#16's; this section only fixes the payload.
 - Tool calls are `call_` UUIDv7; the tool-output file key is the call ID
   (`<data>/tool-output/<callID>`).
 - Background job output files are `<data>/tool-output/<jobID>.log` (50 MiB cap) and join the
-  existing 7-day tool-output sweep; jobs themselves stay memory-only (metadata only — log bytes
-  are not cached in job structs).
+  existing 7-day tool-output sweep; in-memory job metadata and log bytes are not persisted as a
+  job table, only the recoverable `background_notifications` completion markers (migration
+  `0034`), which are deleted once admitted or when any referenced session is deleted.
 - `read` media creates an `att_` attachment with an `attachment_refs` row owned by the tool-call
   event (#22 §7).
 - The read tracker is memory-only and never exported; entries are capped at 4 096 per session and

@@ -75,7 +75,8 @@ func (c *Connection) ListWorktrees(ctx context.Context, workspace protocol.ID) (
 }
 
 // ListJobs reads a session's background jobs, oldest first, including the
-// completed ones. Jobs are memory-only on the server: a restart drops them.
+// completed ones. The job registry is in-memory on the server: a restart drops
+// it (completion notifications are recovered from durable markers instead).
 func (c *Connection) ListJobs(ctx context.Context, session protocol.ID) (*protocol.JobList, error) {
 	var out protocol.JobList
 	if err := c.sendJSON(ctx, http.MethodGet,

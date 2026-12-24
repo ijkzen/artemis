@@ -50,7 +50,10 @@ type Server struct {
 // until Client is called. Before serving requests it reconciles work left open
 // by a previous process and automatically resumes root sessions whose durable
 // execution claim survived (crash or graceful shutdown, at-least-once external
-// side effects); user-stopped or completed turns are never auto-resumed.
+// side effects) and unadmitted recoverable background shell/subagent
+// completion notifications from durable markers (admitted at most once;
+// still-running shell processes are reported cancelled, never revived).
+// User-stopped or completed turns are never auto-resumed.
 func Start(ctx context.Context, opts Options) (*Server, error) {
 	d, err := daemon.Start(ctx, daemon.Options{
 		StateDir:   opts.StateDir,

@@ -321,8 +321,22 @@ new turn after completion or user stop starts at zero). A claim resumes while
 the incremented count is at most 10 (`maxAttempts` default); the 11th attempt
 writes `execution.failed` with code `resume_exhausted` and message
 `Execution was interrupted repeatedly and will not be resumed automatically.`
-and releases the claim instead of resuming. Background jobs and background
-subagent result delivery stay memory-only across restarts.
+and releases the claim instead of resuming. Within the same startup recovery
+pass, durable `background_notifications` markers are processed before root
+claims resume: shell notices first (admitted with `resume: false` so they
+never wake an idle owner, reporting a still-`running` marker as cancelled
+because the server restarted, and `completed`/`error`/`cancelled` from the
+persisted bounded result), then background subagents. A non-`running`
+background subagent marker is delivered from its persisted result without
+re-executing the child; a `running` marker whose child claim survived and
+whose parent/child relationship matches resumes that child claim on the
+same 10-attempt resume budget with a fresh completion watcher, while a
+mismatched or orphaned marker is cleaned without notifying the wrong
+session. Each notification is admitted and its marker deleted in one
+transaction (using the `notification_id` as message and inbox item ID), so
+repeated restarts never duplicate a notification. The in-memory job list
+(`ListJobs`/`GetJob`) and background processes themselves are still not
+restored.
 
 ## Compaction
 

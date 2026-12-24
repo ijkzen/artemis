@@ -642,8 +642,10 @@ type Invoker interface {
 	GetHealth(ctx context.Context) (*Health, error)
 	// GetJob invokes getJob operation.
 	//
-	// Returns one job with the last 1 MiB of its merged output. The output ring is memory-only and is lost
-	// on restart. Errors: `404 session_not_found`, `404 job_not_found`.
+	// Returns one in-memory job with up to the last 1 MiB of its bounded output read from its log file.
+	// The in-memory job entry is lost on restart (its log file remains under `tool-output`); any
+	// unadmitted completion notification is recovered separately from its durable marker. Errors:
+	// `404 session_not_found`, `404 job_not_found`.
 	//
 	// GET /api/v1/sessions/{id}/jobs/{jobID}
 	GetJob(ctx context.Context, params GetJobParams) (*JobDetail, error)
@@ -695,7 +697,8 @@ type Invoker interface {
 	// the session's log after the watermark to continue without a gap. While the model is streaming,
 	// `streaming` carries the assistant message text accumulated so far; it is memory-only and a
 	// reconnecting client uses it to replace its buffer instead of appending the same tokens again. The
-	// jobs list is memory-only too, like the job endpoints. Errors: `404 session_not_found`.
+	// jobs list is the in-memory job list, like the job endpoints; pending background notifications are
+	// delivered from their durable markers independently of this list. Errors: `404 session_not_found`.
 	//
 	// GET /api/v1/sessions/{id}/sync
 	GetSessionSync(ctx context.Context, params GetSessionSyncParams) (*SessionSync, error)
@@ -740,13 +743,17 @@ type Invoker interface {
 	// deliberate stop releases the session's durable execution claim, so neither this process nor a later
 	// server restart auto-resumes it. In contrast, graceful server shutdown closes open executions with
 	// reason `shutdown` but preserves their claims: the next `server.Start` / `daemon.Start` under the
-	// single-instance lock resumes claimed root turns automatically after closing leftover open tool calls
-	// as `server_restarted` (never auto-approving asks) and injecting a durable restart continuation
-	// prompt. Automatic recovery is at-least-once: prior messages and tool results are reused to avoid
-	// repeating completed work, but an external side effect from just before a crash may run again. A
-	// per-claim durable resume counter is bounded (default 10 resumes; the 11th fails with
-	// `execution.failed` code `resume_exhausted` and releases the claim). The reply is `202` whether or
-	// not an execution is running, so the request is safe to repeat. Errors: `404 session_not_found`.
+	// single-instance lock first recovers durable background completion notifications (shell notices with
+	// `resume: false`, then background subagent outcomes or resumes of running background child claims
+	// that survived with a matching parent) and then resumes claimed root turns automatically after
+	// closing leftover open tool calls as `server_restarted` (never auto-approving asks) and injecting a
+	// durable restart continuation prompt. Background child claims resumed by a background job share the
+	// same durable per-claim resume counter and budget. Automatic recovery is at-least-once: prior
+	// messages and tool results are reused to avoid repeating completed work, but an external side effect
+	// from just before a crash may run again. A per-claim durable resume counter is bounded (default 10
+	// resumes; the 11th fails with `execution.failed` code `resume_exhausted` and releases the claim). The
+	// reply is `202` whether or not an execution is running, so the request is safe to repeat. Errors:
+	// `404 session_not_found`.
 	//
 	// POST /api/v1/sessions/{id}/interrupt
 	InterruptSession(ctx context.Context, params InterruptSessionParams) error
@@ -791,9 +798,10 @@ type Invoker interface {
 	ListDevices(ctx context.Context) (*DeviceList, error)
 	// ListJobs invokes listJobs operation.
 	//
-	// Returns the session's jobs, oldest first, including completed ones. Jobs are memory-only: a restart
-	// drops them while the completed tool call that started one remains in the event log. Errors:
-	// `404 session_not_found`.
+	// Returns the session's in-memory jobs, oldest first, including completed ones. The in-memory job list
+	// is not restored on restart and running processes are never revived; the completed tool call that
+	// started one remains in the event log, and an unadmitted background completion notification is
+	// recovered once from its durable marker. Errors: `404 session_not_found`.
 	//
 	// GET /api/v1/sessions/{id}/jobs
 	ListJobs(ctx context.Context, params ListJobsParams) (*JobList, error)
@@ -6440,8 +6448,10 @@ func (c *Client) sendGetHealth(ctx context.Context) (res *Health, err error) {
 
 // GetJob invokes getJob operation.
 //
-// Returns one job with the last 1 MiB of its merged output. The output ring is memory-only and is lost
-// on restart. Errors: `404 session_not_found`, `404 job_not_found`.
+// Returns one in-memory job with up to the last 1 MiB of its bounded output read from its log file.
+// The in-memory job entry is lost on restart (its log file remains under `tool-output`); any
+// unadmitted completion notification is recovered separately from its durable marker. Errors:
+// `404 session_not_found`, `404 job_not_found`.
 //
 // GET /api/v1/sessions/{id}/jobs/{jobID}
 func (c *Client) GetJob(ctx context.Context, params GetJobParams) (*JobDetail, error) {
@@ -7181,7 +7191,8 @@ func (c *Client) sendGetSessionLog(ctx context.Context, params GetSessionLogPara
 // the session's log after the watermark to continue without a gap. While the model is streaming,
 // `streaming` carries the assistant message text accumulated so far; it is memory-only and a
 // reconnecting client uses it to replace its buffer instead of appending the same tokens again. The
-// jobs list is memory-only too, like the job endpoints. Errors: `404 session_not_found`.
+// jobs list is the in-memory job list, like the job endpoints; pending background notifications are
+// delivered from their durable markers independently of this list. Errors: `404 session_not_found`.
 //
 // GET /api/v1/sessions/{id}/sync
 func (c *Client) GetSessionSync(ctx context.Context, params GetSessionSyncParams) (*SessionSync, error) {
@@ -7738,13 +7749,17 @@ func (c *Client) sendImportSessions(ctx context.Context, request *ImportSessions
 // deliberate stop releases the session's durable execution claim, so neither this process nor a later
 // server restart auto-resumes it. In contrast, graceful server shutdown closes open executions with
 // reason `shutdown` but preserves their claims: the next `server.Start` / `daemon.Start` under the
-// single-instance lock resumes claimed root turns automatically after closing leftover open tool calls
-// as `server_restarted` (never auto-approving asks) and injecting a durable restart continuation
-// prompt. Automatic recovery is at-least-once: prior messages and tool results are reused to avoid
-// repeating completed work, but an external side effect from just before a crash may run again. A
-// per-claim durable resume counter is bounded (default 10 resumes; the 11th fails with
-// `execution.failed` code `resume_exhausted` and releases the claim). The reply is `202` whether or
-// not an execution is running, so the request is safe to repeat. Errors: `404 session_not_found`.
+// single-instance lock first recovers durable background completion notifications (shell notices with
+// `resume: false`, then background subagent outcomes or resumes of running background child claims
+// that survived with a matching parent) and then resumes claimed root turns automatically after
+// closing leftover open tool calls as `server_restarted` (never auto-approving asks) and injecting a
+// durable restart continuation prompt. Background child claims resumed by a background job share the
+// same durable per-claim resume counter and budget. Automatic recovery is at-least-once: prior
+// messages and tool results are reused to avoid repeating completed work, but an external side effect
+// from just before a crash may run again. A per-claim durable resume counter is bounded (default 10
+// resumes; the 11th fails with `execution.failed` code `resume_exhausted` and releases the claim). The
+// reply is `202` whether or not an execution is running, so the request is safe to repeat. Errors:
+// `404 session_not_found`.
 //
 // POST /api/v1/sessions/{id}/interrupt
 func (c *Client) InterruptSession(ctx context.Context, params InterruptSessionParams) error {
@@ -8321,9 +8336,10 @@ func (c *Client) sendListDevices(ctx context.Context) (res *DeviceList, err erro
 
 // ListJobs invokes listJobs operation.
 //
-// Returns the session's jobs, oldest first, including completed ones. Jobs are memory-only: a restart
-// drops them while the completed tool call that started one remains in the event log. Errors:
-// `404 session_not_found`.
+// Returns the session's in-memory jobs, oldest first, including completed ones. The in-memory job list
+// is not restored on restart and running processes are never revived; the completed tool call that
+// started one remains in the event log, and an unadmitted background completion notification is
+// recovered once from its durable marker. Errors: `404 session_not_found`.
 //
 // GET /api/v1/sessions/{id}/jobs
 func (c *Client) ListJobs(ctx context.Context, params ListJobsParams) (*JobList, error) {

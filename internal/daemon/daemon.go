@@ -444,9 +444,10 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 
 	var runtime *agent.Runtime
 	jobsManager := jobs.New(jobs.Options{
-		Dir:    toolOutputDir,
-		Limits: opts.Jobs,
-		Logger: logger,
+		Dir:             toolOutputDir,
+		Limits:          opts.Jobs,
+		Logger:          logger,
+		BackgroundStore: store,
 		OnUpdate: func(job jobs.Snapshot) {
 			publish(protocol.EventJobUpdated, job.SessionID, job.WorkspaceID, &protocol.JobUpdatedData{
 				JobID:     job.ID,
@@ -460,15 +461,28 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			})
 		},
 		OnComplete: func(job jobs.Completion) {
-			text := jobCompletionText(job)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if _, _, err := store.AdmitNote(ctx, job.SessionID, text, protocol.InboxDeliverySteer, state.InboxSource{Type: "job", ID: job.ID}, state.DefaultInboxLimit); err != nil {
+			var err error
+			if job.NotificationID != "" {
+				// Persisted background job: admit the note and delete its durable
+				// marker in one transaction. If admission fails (for example a
+				// full inbox), the terminal marker remains for restart recovery.
+				bgStatus, output, errText := jobs.BackgroundResult(job.Snapshot, job.Tail)
+				text := jobs.NotificationText(job.ID, job.Command, bgStatus, output, errText)
+				_, _, err = store.AdmitBackgroundNotification(ctx, job.SessionID, job.NotificationID, text,
+					protocol.InboxDeliverySteer, state.InboxSource{Type: "job", ID: job.ID}, state.DefaultInboxLimit)
+			} else {
+				text := jobCompletionText(job)
+				_, _, err = store.AdmitNote(ctx, job.SessionID, text, protocol.InboxDeliverySteer, state.InboxSource{Type: "job", ID: job.ID}, state.DefaultInboxLimit)
+			}
+			if err != nil {
 				logger.Warn("daemon: deliver job completion", "job", job.ID, "error", err)
 				return
 			}
-			// A completion is a steer item: an idle session starts an
+			// A live completion is a steer item: an idle session starts an
 			// execution, and a running turn picks it up at the next boundary.
+			// (Restart-recovered shell notices never reach here and never wake.)
 			if runtime != nil {
 				runtime.Wake(ctx, job.SessionID, job.WorkspaceID)
 			}
@@ -973,8 +987,9 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	// gap must never find a runtime that is not running. Listener setup has
 	// already succeeded, so a failed start here cannot leave an actor behind.
 	runtime.Start(rootCtx)
-	// Resume claimed turns orphaned by crash or graceful shutdown before
-	// serving external requests (and before automations enqueue new work).
+	// Recover pending background notifications and resume claimed turns
+	// orphaned by crash or graceful shutdown before serving external
+	// requests (and before automations enqueue new work).
 	// state.Open already verified the single-instance lock on dir.
 	if err := runtime.ResumeSuspended(rootCtx); err != nil {
 		logger.Error("daemon: resume suspended execution claims", "error", err)
@@ -1086,8 +1101,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		if s.runtime != nil {
 			errs = append(errs, s.runtime.Shutdown(shutdownCtx))
 		}
-		// Terminals and jobs are memory-only; close their sockets with 1012 and
-		// end their process groups before the database closes.
+		// Terminal and job registries are memory-only; close terminal sockets
+		// with 1012 and end job process groups before the database closes
+		// (persisted background notification markers stay for next boot).
 		if s.ptys != nil {
 			errs = append(errs, s.ptys.Shutdown(shutdownCtx))
 		}

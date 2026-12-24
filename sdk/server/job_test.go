@@ -278,9 +278,11 @@ func TestInterruptCancelsBackgroundJob(t *testing.T) {
 	}
 }
 
-// TestJobsDoNotSurviveRestart proves jobs are memory-only while the completed
-// tool call remains in the durable log.
-func TestJobsDoNotSurviveRestart(t *testing.T) {
+// TestJobListIsMemoryOnlyWhileShellNoticeRecoversOnce proves the in-memory job
+// list is still dropped on restart while the background shell's completion
+// notification is durably recovered exactly once (and never wakes an idle
+// session or revives the process).
+func TestJobListIsMemoryOnlyWhileShellNoticeRecoversOnce(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	model := fake.New(
@@ -303,42 +305,61 @@ func TestJobsDoNotSurviveRestart(t *testing.T) {
 	}
 	_, metadata := jobToolSuccess(t, events)
 	jobID := metadata["jobID"].(string)
+	// Let the parent's turn finish cleanly (claim released, session idle) so
+	// any post-restart execution would be caused by the shell notice itself.
+	waitSessionIdle(t, client, session.ID)
 	if err := d.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
 
-	_, restarted := runtimeServerWithDir(t, stateDir, agent.Options{Provider: fake.New()}, shellAllowed())
-	jobs, err := restarted.ListJobs(ctx, session.ID)
-	if err != nil {
-		t.Fatalf("ListJobs after restart: %v", err)
-	}
-	if len(jobs.Items) != 0 {
-		t.Fatalf("jobs after restart = %+v, want none", jobs.Items)
-	}
-	var toolCallSurvived, completionInjected bool
-	for _, envelope := range readLog(t, ctx, restarted, session.ID, 0) {
-		if envelope.Type == protocol.EventMessageCreated {
-			if created, ok := decodeEvent(t, envelope).(*protocol.MessageCreatedData); ok &&
-				strings.HasPrefix(created.Text, `<shell id="`+jobID+`"`) {
-				completionInjected = true
+	for boot := 0; boot < 2; boot++ {
+		restarted, restartedClient := runtimeServerWithDir(t, stateDir, agent.Options{Provider: fake.New()}, shellAllowed())
+		jobsList, err := restartedClient.ListJobs(ctx, session.ID)
+		if err != nil {
+			t.Fatalf("ListJobs after restart %d: %v", boot, err)
+		}
+		if len(jobsList.Items) != 0 {
+			t.Fatalf("jobs after restart %d = %+v, want memory-only list empty", boot, jobsList.Items)
+		}
+
+		// Recovery admission runs synchronously during daemon.Start; give any
+		// erroneous wake a brief window to appear so we can prove none does.
+		time.Sleep(150 * time.Millisecond)
+		notes := 0
+		execStarts := 0
+		toolCallSurvived := false
+		for _, envelope := range readLog(t, ctx, restartedClient, session.ID, 0) {
+			if envelope.Type == protocol.EventExecutionStarted {
+				execStarts++
+			}
+			switch envelope.Type {
+			case protocol.EventMessageCreated:
+				created, ok := decodeEvent(t, envelope).(*protocol.MessageCreatedData)
+				if ok && strings.HasPrefix(created.Text, `<shell id="`+jobID+`" state="cancelled"`) {
+					notes++
+				}
+			case protocol.EventToolSuccess:
+				success, ok := decodeEvent(t, envelope).(*protocol.ToolSuccessData)
+				if !ok {
+					continue
+				}
+				var survived map[string]any
+				if err := json.Unmarshal(success.Metadata, &survived); err == nil && survived["jobID"] == jobID {
+					toolCallSurvived = true
+				}
 			}
 		}
-		if envelope.Type != protocol.EventToolSuccess {
-			continue
+		if !toolCallSurvived {
+			t.Fatal("the completed background tool call did not survive the restart")
 		}
-		success, ok := decodeEvent(t, envelope).(*protocol.ToolSuccessData)
-		if !ok {
-			continue
+		if notes != 1 {
+			t.Fatalf("boot %d cancelled shell completion notes = %d, want exactly 1", boot, notes)
 		}
-		var survived map[string]any
-		if err := json.Unmarshal(success.Metadata, &survived); err == nil && survived["jobID"] == jobID {
-			toolCallSurvived = true
+		if execStarts != 1 {
+			t.Fatalf("boot %d execution.started = %d, want still 1 (shell notice resume:false and turn already done)", boot, execStarts)
 		}
-	}
-	if !toolCallSurvived {
-		t.Fatal("the completed background tool call did not survive the restart")
-	}
-	if completionInjected {
-		t.Fatal("a restart injected a job completion item")
+		if err := restarted.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown restarted server %d: %v", boot, err)
+		}
 	}
 }
