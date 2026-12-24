@@ -20,12 +20,10 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 )
 
-// Question and answer limits from the core-tool contract.
+// Question and answer safety limits from the core-tool contract. Question
+// and option counts are uncapped (OpenCode V2 parity, #19); field lengths
+// and payload/answer byte budgets still bound every request.
 const (
-	// MaxQuestions bounds one tool call's prompts.
-	MaxQuestions = 4
-	// MaxOptions bounds one prompt's selectable options.
-	MaxOptions = 4
 	// MaxHeaderRunes bounds a prompt's short label.
 	MaxHeaderRunes = 30
 	// MaxQuestionRunes bounds a prompt's question text.

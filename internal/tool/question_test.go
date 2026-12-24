@@ -3,6 +3,7 @@ package tool_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -68,22 +69,12 @@ func TestQuestionRejectsInvalidInputBeforeAnyCheck(t *testing.T) {
 	}{
 		{name: "missing questions", input: `{}`},
 		{name: "empty questions", input: `{"questions":[]}`},
+		{name: "null questions", input: `{"questions":null}`},
 		{name: "unknown field", input: `{"questions":[{"header":"H","question":"Q","other":1}]}`},
-		{name: "too many questions", input: questionInput(t, map[string]any{"questions": []any{
-			map[string]any{"header": "A", "question": "Q"}, map[string]any{"header": "B", "question": "Q"},
-			map[string]any{"header": "C", "question": "Q"}, map[string]any{"header": "D", "question": "Q"},
-			map[string]any{"header": "E", "question": "Q"},
-		}})},
 		{name: "empty header", input: `{"questions":[{"header":" ","question":"Q"}]}`},
 		{name: "long header", input: `{"questions":[{"header":"` + strings.Repeat("h", 31) + `","question":"Q"}]}`},
 		{name: "long question", input: questionInput(t, map[string]any{"questions": []any{
 			map[string]any{"header": "H", "question": longText},
-		}})},
-		{name: "too many options", input: questionInput(t, map[string]any{"questions": []any{
-			map[string]any{"header": "H", "question": "Q", "options": []any{
-				map[string]any{"label": "A"}, map[string]any{"label": "B"}, map[string]any{"label": "C"},
-				map[string]any{"label": "D"}, map[string]any{"label": "E"},
-			}},
 		}})},
 		{name: "empty label", input: `{"questions":[{"header":"H","question":"Q","options":[{"label":" "}]}]}`},
 		{name: "long label", input: `{"questions":[{"header":"H","question":"Q","options":[{"label":"` + strings.Repeat("l", 61) + `"}]}]}`},
@@ -221,5 +212,149 @@ func TestQuestionWithoutBrokerFailsClosed(t *testing.T) {
 	})
 	if failure == nil || failure.Type != "internal_error" {
 		t.Fatalf("failure = %+v, want internal_error", failure)
+	}
+}
+
+// Question and option arrays carry no maxItems in the tool schema, and the
+// model-facing description names no question or option count limit (V2
+// alignment #19); minItems 1 and the semantic hints remain.
+func TestQuestionSchemaOmitsCountLimits(t *testing.T) {
+	t.Parallel()
+
+	var schema struct {
+		Properties struct {
+			Questions struct {
+				MinItems    *int `json:"minItems"`
+				MaxItems    *int `json:"maxItems"`
+				Description string
+				Items       struct {
+					Properties struct {
+						Options struct {
+							MaxItems *int `json:"maxItems"`
+						} `json:"options"`
+					} `json:"properties"`
+				} `json:"items"`
+			} `json:"questions"`
+		} `json:"properties"`
+	}
+	q := &tool.Question{}
+	if err := json.Unmarshal(q.InputSchema(), &schema); err != nil {
+		t.Fatalf("decode schema: %v", err)
+	}
+	qs := schema.Properties.Questions
+	if qs.MinItems == nil || *qs.MinItems != 1 {
+		t.Errorf("questions minItems = %v, want 1", qs.MinItems)
+	}
+	if qs.MaxItems != nil || qs.Items.Properties.Options.MaxItems != nil {
+		t.Errorf("schema still caps counts: questions maxItems=%v options maxItems=%v",
+			qs.MaxItems, qs.Items.Properties.Options.MaxItems)
+	}
+	for _, banned := range []string{"four", "1-4", "1..4", "maxItems"} {
+		if strings.Contains(q.Description(), banned) || strings.Contains(qs.Description, banned) {
+			t.Errorf("description still mentions %q: %q", banned, q.Description())
+		}
+	}
+	for _, want := range []string{"multiple", "(Recommended)", "free-text"} {
+		if !strings.Contains(q.Description(), want) {
+			t.Errorf("description dropped %q semantics: %q", want, q.Description())
+		}
+	}
+}
+
+// Invariant (V2 alignment #19): >4 questions and >4 options pass parse and
+// the permission gate, and answers map index-aligned q0..qN into both the
+// model text and metadata. Field rune caps and the 32 KiB input cap stay.
+func TestQuestionAcceptsManyQuestionsAndOptions(t *testing.T) {
+	t.Parallel()
+
+	questions := make([]map[string]any, 7)
+	replyAnswers := make([][]string, 7)
+	wantParts := make([]string, 7)
+	for i := range questions {
+		options := make([]map[string]any, 12)
+		for j := range options {
+			options[j] = map[string]any{"label": fmt.Sprintf("Choice-%d-%d", i, j)}
+		}
+		multiple := i == 1
+		if multiple {
+			questions[i] = map[string]any{
+				"header": fmt.Sprintf("Topic %d", i), "question": fmt.Sprintf("Pick many %d?", i),
+				"options": options, "multiple": true,
+			}
+			replyAnswers[i] = []string{"Choice-1-9", "Choice-1-11"}
+			wantParts[i] = fmt.Sprintf(`"Pick many %d?"="Choice-1-9, Choice-1-11"`, i)
+		} else {
+			questions[i] = map[string]any{
+				"header": fmt.Sprintf("Topic %d", i), "question": fmt.Sprintf("Pick one %d?", i),
+				"options": options,
+			}
+			label := fmt.Sprintf("Choice-%d-11", i)
+			replyAnswers[i] = []string{label}
+			wantParts[i] = fmt.Sprintf(`"Pick one %d?"="%s"`, i, label)
+		}
+	}
+	asker := &fakeQuestionAsker{reply: &protocol.QuestionRepliedData{
+		QuestionID: protocol.NewID(protocol.PrefixQuestion),
+		SessionID:  "ses_1",
+		Answers:    replyAnswers,
+	}}
+	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}, Questions: asker})
+	env, _ := newEnv(t)
+
+	result, failure := runtime.Execute(context.Background(), env, tool.Call{
+		ID: "call_many", Name: "question", Input: json.RawMessage(questionInput(t, map[string]any{"questions": questions})),
+	})
+	if failure != nil {
+		t.Fatalf("Execute: %+v", failure)
+	}
+	if len(asker.requests) != 1 || len(asker.requests[0].Questions) != 7 {
+		t.Fatalf("asker prompts = %+v", asker.requests)
+	}
+	if len(asker.requests[0].Questions[0].Options) != 12 || !asker.requests[0].Questions[1].Multiple {
+		t.Errorf("parsed options/multiple = %+v", asker.requests[0].Questions[0])
+	}
+	text := resultText(t, result)
+	for _, part := range wantParts {
+		if !strings.Contains(text, part) {
+			t.Errorf("result text %q missing %q", text, part)
+		}
+	}
+	var metadata struct {
+		Answers [][]string `json:"answers"`
+	}
+	if err := json.Unmarshal(result.Metadata, &metadata); err != nil {
+		t.Fatalf("decode metadata: %v", err)
+	}
+	if len(metadata.Answers) != 7 {
+		t.Fatalf("metadata answers = %+v", metadata.Answers)
+	}
+	for i := range metadata.Answers {
+		if len(metadata.Answers[i]) != len(replyAnswers[i]) || metadata.Answers[i][0] != replyAnswers[i][0] {
+			t.Errorf("metadata.Answers[%d] = %v, want %v", i, metadata.Answers[i], replyAnswers[i])
+		}
+	}
+}
+
+// The 32 KiB input payload cap survives removal of the count limits.
+func TestQuestionPayloadOver32KiBRejected(t *testing.T) {
+	t.Parallel()
+
+	// Many short prompts stay under per-field rune caps yet exceed 32 KiB.
+	questions := make([]map[string]any, 40)
+	for i := range questions {
+		options := make([]map[string]any, 30)
+		for j := range options {
+			options[j] = map[string]any{"label": strings.Repeat("l", 40), "description": strings.Repeat("d", 80)}
+		}
+		questions[i] = map[string]any{"header": "Header", "question": "Question text?", "options": options}
+	}
+	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}, Questions: &fakeQuestionAsker{}})
+	env, _ := newEnv(t)
+	_, failure := runtime.Execute(context.Background(), env, tool.Call{
+		ID: "call_big", Name: "question",
+		Input: json.RawMessage(questionInput(t, map[string]any{"questions": questions})),
+	})
+	if failure == nil || failure.Type != "content_too_large" {
+		t.Fatalf("failure = %+v, want content_too_large", failure)
 	}
 }

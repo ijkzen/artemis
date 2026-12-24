@@ -495,9 +495,10 @@ const (
 // pads 12 with a 12-DIP flow between its blocks, the header chip is a pill
 // with 8/2 insets capped at 160, option rows sit 4 apart with 12/8 insets
 // and a 20-DIP index column, the multi-select box is a 16-DIP rounded
-// square carrying a 12-DIP check, the page stepper is a 20-DIP target with
-// a 40-DIP counter, and the body scrolls within 672. The card radius keeps
-// DESIGN.md SHP-01's cap of 12 where the reference uses rounded-2xl.
+// square carrying a 12-DIP check, the page stepper uses 28/44-DIP targets
+// with a 40-DIP counter, and the body scrolls within 672 bounded by the
+// window's room. The card radius keeps DESIGN.md SHP-01's cap of 12 where
+// the reference uses rounded-2xl.
 const (
 	// QuestionCardRadius is the dock card's corner (DESIGN cap; reference
 	// rounded-2xl), shared with the approval card's dock.
@@ -526,14 +527,15 @@ const (
 	QuestionCheckboxSize   float32 = 16
 	QuestionCheckboxRadius float32 = Space4
 	QuestionCheckSize      float32 = 12
-	// QuestionPageButtonSize is one stepper's target (icon-xs),
-	// QuestionPageIconSize its chevron (size-3), and
-	// QuestionPageCounterWidth the page counter's floor (min-w-10).
-	QuestionPageButtonSize   float32 = 20
+	// QuestionPageIconSize is one stepper chevron's size (size-3), and
+	// QuestionPageCounterWidth the page counter's floor (min-w-10). The
+	// stepper's hit target is 28 on desktop and 44 on touch (A11Y-03).
 	QuestionPageIconSize     float32 = 12
 	QuestionPageCounterWidth float32 = 40
-	// QuestionBodyMaxHeight bounds the card's scroll (min(72dvh, 42rem)),
-	// and QuestionButtonMinHeight the footer actions' height (Button lg).
+	// QuestionBodyMaxHeight caps the card's scroll at 42rem (further bounded
+	// by the window room so the note and footer stay on screen), and
+	// QuestionButtonMinHeight the desktop footer actions' height (Button lg);
+	// touch footer actions and option rows take 44 DIP.
 	QuestionBodyMaxHeight   float32 = 672
 	QuestionButtonMinHeight float32 = Space32
 )

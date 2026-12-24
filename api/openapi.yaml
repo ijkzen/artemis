@@ -5377,7 +5377,6 @@ components:
           description: The question text; markdown is allowed.
         options:
           type: array
-          maxItems: 4
           description: Selectable options. A free-text answer is always available.
           items:
             $ref: "#/components/schemas/QuestionOption"

@@ -53,7 +53,8 @@ type QuestionCardOptions struct {
 	// Draft is the ask's input state, one per pending question.
 	Draft *QuestionDraft
 	// Density picks the desktop or touch metrics: the touch card leaves
-	// out the desktop keyboard hint, as the approval card does.
+	// out the desktop keyboard hint and takes 44-DIP hit targets, as the
+	// approval card does.
 	Density Density
 	// Embedded renders the card chromeless for hosting inside a sheet
 	// surface: the host supplies the surface and padding, so the card
@@ -106,10 +107,11 @@ func QuestionCard(c *ui.Context, prompts []clientcore.QuestionPrompt, o Question
 		page := min(max(o.Draft.page, 0), len(prompts)-1)
 		prompt := prompts[page]
 		// The header, rows, and error line scroll within the card's cap
-		// (min(72dvh, 42rem)); the note and the footer hold their ground.
-		ui.Scroll(c.Key("question-body")).MaxHeight(QuestionBodyMaxHeight * scale).Children(func() {
+		// bounded by the window's room; the note and the footer hold their
+		// ground outside the scroll.
+		ui.Scroll(c.Key("question-body")).MaxHeight(questionBodyMaxHeight(c, o, scale)).Shrink(1).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Gap(QuestionCardGap).Children(func() {
-				ui.Row(c).AlignItems(ui.Start).Gap(QuestionRowGapX).Children(func() {
+				ui.Row(c).AlignItems(ui.Start).Gap(QuestionRowGapX).Wrap().Children(func() {
 					// The header chip is the prompt's short label, capped
 					// at 160 and truncated, as the reference's max-w-40
 					// badge is.
@@ -155,14 +157,36 @@ func QuestionCard(c *ui.Context, prompts []clientcore.QuestionPrompt, o Question
 	return card
 }
 
+// questionBodyMaxHeight bounds the scrolling body to the reference's
+// 42rem cap and to the room the window leaves for the fixed note and
+// footer, so a long option list never pushes the primary action offscreen.
+func questionBodyMaxHeight(c *ui.Context, o QuestionCardOptions, scale float32) float32 {
+	_, winH := c.Size()
+	if o.Density == DensityComfortable {
+		sheetH := MobileSheetMaxContentHeight(c, defaultMobileSheetMaxDetent) - Space16 - Space24
+		chrome := 2*QuestionCardGap + questionNoteHeight + ApprovalTouchRowMinHeight + Space16
+		return min(QuestionBodyMaxHeight*scale, max(120, sheetH-chrome))
+	}
+	// Reserve the card's padding/gaps/note/footer plus dock padding, the
+	// window header band, and a breathing margin above the dock.
+	chrome := 2*QuestionCardPadding + 2*QuestionCardGap + questionNoteHeight + QuestionButtonMinHeight +
+		2*Space12 + Space48 + Space20
+	return min(QuestionBodyMaxHeight*scale, max(120, winH-chrome))
+}
+
+// questionNoteHeight is the skip note input's natural line-plus-padding
+// height, budgeted in questionBodyMaxHeight.
+const questionNoteHeight = 30
+
 // questionStepper is the page controls: the previous and next targets and
 // the counter between them, shown when more than one prompt is pending.
 func questionStepper(c *ui.Context, count, page int, prompts []clientcore.QuestionPrompt, o QuestionCardOptions) {
 	t := c.Theme()
 	scale := textScale(c)
+	target := pickDensity(o.Density, 28, ApprovalTouchRowMinHeight)
 	row := ui.Row(c).Gap(Space4).AlignItems(ui.Center).Shrink(0)
 	row.Children(func() {
-		prev := ui.ButtonBase(c.Key("question-prev")).Size(QuestionPageButtonSize, QuestionPageButtonSize).
+		prev := ui.ButtonBase(c.Key("question-prev")).Size(target, target).MinWidth(target).Shrink(0).
 			AlignItems(ui.Center).Justify(ui.Center).Radius(QuestionCheckboxRadius).
 			Role(ui.RoleButton).Label(msg(c, "question.prev", nil))
 		if page == 0 {
@@ -177,7 +201,7 @@ func questionStepper(c *ui.Context, count, page int, prompts []clientcore.Questi
 		ui.Text(c, msg(c, "question.page", map[string]any{"page": page + 1, "count": count})).
 			MinWidth(QuestionPageCounterWidth * scale).FontSize(14 * scale).FontWeight(500).
 			TextColor(TextSubtlest(t)).SingleLine()
-		next := ui.ButtonBase(c.Key("question-next")).Size(QuestionPageButtonSize, QuestionPageButtonSize).
+		next := ui.ButtonBase(c.Key("question-next")).Size(target, target).MinWidth(target).Shrink(0).
 			AlignItems(ui.Center).Justify(ui.Center).Radius(QuestionCheckboxRadius).
 			Role(ui.RoleButton).Label(msg(c, "question.next", nil))
 		if page >= count-1 {
@@ -206,6 +230,7 @@ func questionOptionRow(c *ui.Context, page, index int, prompts []clientcore.Ques
 		AlignItems(ui.Center).Gap(QuestionRowGapX).
 		Padding(QuestionRowInsetY, QuestionRowInsetX).Radius(QuestionCardRadius).
 		Role(ui.RoleOption).PositionInSet(index+1, len(prompt.Options)).Selected(chosen).
+		MinHeight(pickDensity(o.Density, 0, ApprovalTouchRowMinHeight)).
 		Label(option.Label)
 	switch {
 	case chosen:
@@ -257,6 +282,7 @@ func questionOtherRow(c *ui.Context, page, index int, prompt clientcore.Question
 		AlignItems(ui.Center).Gap(QuestionRowGapX).
 		Padding(QuestionRowInsetY, QuestionRowInsetX).Radius(QuestionCardRadius).
 		Role(ui.RoleOption).PositionInSet(index+1, index+1).Selected(marked).
+		MinHeight(pickDensity(o.Density, 0, ApprovalTouchRowMinHeight)).
 		Label(msg(c, "question.otherAria", nil))
 	switch {
 	case marked, row.Hovered():
@@ -324,7 +350,7 @@ func questionCheckbox(c *ui.Context, chosen bool, t *ui.Theme) {
 // questionNoteRow is the skip's optional message, the note the reference
 // has no room for and Artemis keeps.
 func questionNoteRow(c *ui.Context, o QuestionCardOptions) {
-	ui.TextInput(c, &o.Draft.Note).FillWidth().Grow(1).
+	ui.TextInput(c, &o.Draft.Note).FillWidth().Shrink(0).
 		Placeholder(msg(c, "sheet.noteSkip", nil)).
 		Label(msg(c, "sheet.whyNot", nil)).
 		FontSize(13 * textScale(c)).
@@ -343,7 +369,8 @@ func questionNoteRow(c *ui.Context, o QuestionCardOptions) {
 // and the answer that advances or submits.
 func questionFooter(c *ui.Context, count, page int, prompts []clientcore.QuestionPrompt, o QuestionCardOptions) {
 	t := c.Theme()
-	footer := ui.Row(c).AlignItems(ui.Center).Gap(Space8).Padding(0, QuestionRowInsetY)
+	footer := ui.Row(c).AlignItems(ui.Center).Gap(Space8).Padding(0, QuestionRowInsetY).Shrink(0)
+	buttonHeight := pickDensity(o.Density, QuestionButtonMinHeight, ApprovalTouchRowMinHeight)
 	footer.Children(func() {
 		if o.Density != DensityComfortable {
 			ui.Icon(c, icons.Info).FontSize(16).TextColor(t.TextMuted).Shrink(0)
@@ -351,14 +378,14 @@ func questionFooter(c *ui.Context, count, page int, prompts []clientcore.Questio
 				TextColor(t.TextMuted).Wrap().Grow(1)
 		}
 		ui.Spacer(c)
-		dismiss := ui.Button(c, msg(c, "sheet.dismiss", nil)).Height(QuestionButtonMinHeight)
+		dismiss := ui.Button(c, msg(c, "sheet.dismiss", nil)).Height(buttonHeight)
 		if o.Replying {
 			dismiss.Disabled(true)
 		}
 		if dismiss.Clicked() {
 			o.dismiss()
 		}
-		primary := ui.PrimaryButton(c, msg(c, footerActionKey(count, page), nil)).Height(QuestionButtonMinHeight)
+		primary := ui.PrimaryButton(c, msg(c, footerActionKey(count, page), nil)).Height(buttonHeight)
 		if o.Replying {
 			primary.Disabled(true)
 		}

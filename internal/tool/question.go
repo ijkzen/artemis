@@ -21,7 +21,7 @@ type QuestionAsker interface {
 	Ask(ctx context.Context, req question.AskRequest) (*protocol.QuestionRepliedData, error)
 }
 
-// Question is the question tool: one to four prompts that block the step until
+// Question is the question tool: one or more prompts that block the step until
 // the user answers, dismisses them, or the execution ends.
 type Question struct{}
 
@@ -30,9 +30,9 @@ func (*Question) Name() string { return "question" }
 
 // Description implements Tool.
 func (*Question) Description() string {
-	return "Ask the user one to four questions and wait for the answers. Use it " +
+	return "Ask the user one or more questions and wait for the answers. Use it " +
 		"when a decision is genuinely the user's, not to confirm routine work. " +
-		"Each question has a short header, the question text, and up to four " +
+		"Each question has a short header, the question text, and selectable " +
 		"options; a free-text answer is always available, so never add an " +
 		"\"Other\" option. If you recommend an option, put it first and end its " +
 		"label with (Recommended). Set multiple when more than one option may be " +
@@ -40,7 +40,9 @@ func (*Question) Description() string {
 		"(Skip), or the run is interrupted; the answers arrive in this tool's result."
 }
 
-// InputSchema implements Tool.
+// InputSchema implements Tool. questions is non-empty with no count cap and
+// options has no count cap (OpenCode V2 parity, alignment #19); rune-length
+// and byte caps live in parseQuestionInput.
 func (*Question) InputSchema() json.RawMessage {
 	return json.RawMessage(`{
   "type": "object",
@@ -49,8 +51,7 @@ func (*Question) InputSchema() json.RawMessage {
     "questions": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 4,
-      "description": "One to four questions asked together.",
+      "description": "One or more questions asked together.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -59,7 +60,6 @@ func (*Question) InputSchema() json.RawMessage {
           "question": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "The question; markdown is allowed."},
           "options": {
             "type": "array",
-            "maxItems": 4,
             "description": "Selectable options. A free-text answer is always available; do not add an Other option.",
             "items": {
               "type": "object",
@@ -116,11 +116,8 @@ func parseQuestionInput(input json.RawMessage) ([]protocol.QuestionPromptData, *
 		return nil, invalidInput("question", "unexpected trailing data")
 	}
 
-	switch {
-	case len(payload.Questions) == 0:
+	if len(payload.Questions) == 0 {
 		return nil, invalidInput("question", "questions must contain at least one prompt")
-	case len(payload.Questions) > question.MaxQuestions:
-		return nil, invalidInput("question", "at most %d questions are allowed", question.MaxQuestions)
 	}
 
 	prompts := make([]protocol.QuestionPromptData, len(payload.Questions))
@@ -134,8 +131,6 @@ func parseQuestionInput(input json.RawMessage) ([]protocol.QuestionPromptData, *
 			return nil, invalidInput("question", "question %d text is required", i+1)
 		case utf8.RuneCountInString(raw.Question) > question.MaxQuestionRunes:
 			return nil, invalidInput("question", "question %d text is longer than %d characters", i+1, question.MaxQuestionRunes)
-		case len(raw.Options) > question.MaxOptions:
-			return nil, invalidInput("question", "question %d has more than %d options", i+1, question.MaxOptions)
 		}
 		options := make([]protocol.QuestionOptionData, len(raw.Options))
 		for j, option := range raw.Options {

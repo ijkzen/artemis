@@ -191,23 +191,20 @@ func (m *Mobile) questionCardView(c *ui.Context, server *clientcore.ServerCore,
 		Label:      msg(c, "question.title", nil),
 	}, func() {
 		ui.Column(c).Padding(clientui.Space16, clientui.Space16, clientui.Space24, clientui.Space16).
-			FillWidth().Children(func() {
-			scroll := ui.Scroll(c).MaxHeight(askSheetMaxHeight(c))
-			scroll.Children(func() {
-				clientui.QuestionCard(c, question.Questions, clientui.QuestionCardOptions{
-					Draft:    m.sheetDraft,
-					Density:  clientui.DensityComfortable,
-					Embedded: true,
-					Cursor:   &m.questionCursor,
-					Replying: replying,
-					Err:      m.sheetError,
-					OnAnswer: func(answers [][]string) {
-						m.answerQuestion(server, proj, question, answers, false, "")
-					},
-					OnDismiss: func(note string) {
-						m.answerQuestion(server, proj, question, nil, true, note)
-					},
-				})
+			FillWidth().MaxHeight(askSheetMaxHeight(c)).Shrink(1).MinHeight(0).Children(func() {
+			clientui.QuestionCard(c, question.Questions, clientui.QuestionCardOptions{
+				Draft:    m.sheetDraft,
+				Density:  clientui.DensityComfortable,
+				Embedded: true,
+				Cursor:   &m.questionCursor,
+				Replying: replying,
+				Err:      m.sheetError,
+				OnAnswer: func(answers [][]string) {
+					m.answerQuestion(server, proj, question, answers, false, "")
+				},
+				OnDismiss: func(note string) {
+					m.answerQuestion(server, proj, question, nil, true, note)
+				},
 			})
 		})
 	})

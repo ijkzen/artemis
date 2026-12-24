@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -456,5 +457,204 @@ func TestInterruptCancelsAPendingQuestionWithoutAnsweringIt(t *testing.T) {
 	var api *sdk.APIError
 	if !errors.As(err, &api) || api.Code != "question_not_pending" {
 		t.Fatalf("reply after interrupt = %v, want question_not_pending", err)
+	}
+}
+
+// End-to-end V2 alignment #19 invariant: >4 questions and >4 options travel
+// through tool parse, broker, SSE, pending list, sync, and reply without a
+// count cap; answers map q0..qN index-aligned into the tool result. Field
+// rune limits and the 32 KiB / 8 KiB answer byte caps still reject over-cap
+// input and replies, as does over-answering (>len(questions) answer arrays).
+func TestQuestionManyPromptsAndOptionsEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	questions := make([]map[string]any, 7)
+	for i := range questions {
+		count := 6
+		switch i {
+		case 0:
+			count = 10
+		case 1:
+			count = 8
+		}
+		options := make([]map[string]any, count)
+		for j := range options {
+			options[j] = map[string]any{"label": fmt.Sprintf("Opt-%d-%d", i, j)}
+		}
+		questions[i] = map[string]any{
+			"header":   fmt.Sprintf("H%d", i),
+			"question": fmt.Sprintf("Question %d?", i),
+			"options":  options,
+		}
+	}
+	questions[1]["multiple"] = true
+	questions[3]["options"] = []any{} // free-text-only prompt stays legal
+
+	input, _ := json.Marshal(map[string]any{"questions": questions})
+	model := fake.New(
+		fake.Step{ToolCalls: []provider.ToolCall{{
+			ID: "provider_question_many", Name: "question", Input: string(input),
+		}}},
+		fake.Step{Deltas: []string{"Thanks, I have all seven answers."}},
+	)
+	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: model})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	workspace, err := client.CreateWorkspace(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Many questions"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	events := followSession(ctx, t, client, session.ID)
+	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "ask many things"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	asked := decodeEvent(t, waitEvent(t, events, protocol.EventQuestionAsked)).(*protocol.QuestionAskedData)
+	question := asked.Question
+	if len(question.Questions) != 7 || len(question.Questions[0].Options) != 10 ||
+		len(question.Questions[1].Options) != 8 || !question.Questions[1].Multiple {
+		t.Fatalf("asked questions shape = %+v", question.Questions)
+	}
+
+	pending, err := client.PendingQuestions(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("PendingQuestions: %v", err)
+	}
+	if len(pending) != 1 || len(pending[0].Questions) != 7 || len(pending[0].Questions[0].Options) != 10 {
+		t.Fatalf("PendingQuestions = %+v", pending)
+	}
+	syncState, err := client.SessionSync(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("SessionSync: %v", err)
+	}
+	if len(syncState.Questions) != 1 || len(syncState.Questions[0].Questions) != 7 ||
+		len(syncState.Questions[0].Questions[1].Options) != 8 {
+		t.Fatalf("SessionSync questions = %+v", syncState.Questions)
+	}
+
+	wantInvalid := func(label string, answers [][]string) {
+		t.Helper()
+		_, err := client.ReplyQuestion(ctx, session.ID, protocol.ID(question.ID), sdk.QuestionAnswer{Answers: answers})
+		var api *sdk.APIError
+		if !errors.As(err, &api) || api.Code != "invalid_answers" {
+			t.Fatalf("%s reply error = %v, want invalid_answers APIError", label, err)
+		}
+	}
+	// Over-answering and single-select multiplicity remain rejected.
+	badCounts := make([][]string, 8)
+	for i := range badCounts {
+		badCounts[i] = []string{"x"}
+	}
+	wantInvalid("more answers than questions", badCounts)
+	multiSingle := make([][]string, 7)
+	for i := range multiSingle {
+		multiSingle[i] = []string{"Opt-0-1"}
+	}
+	multiSingle[0] = []string{"Opt-0-1", "Opt-0-2"}
+	wantInvalid("two values on single-select", multiSingle)
+
+	// Total answer payload over 32 KiB (each under 8 KiB) stays rejected.
+	bigAnswers := make([][]string, 7)
+	for i := range bigAnswers {
+		bigAnswers[i] = []string{strings.Repeat("x", 6<<10)}
+	}
+	wantInvalid("over 32 KiB total answers", bigAnswers)
+
+	validAnswers := [][]string{
+		{"Opt-0-9"},
+		{"Opt-1-3", "Opt-1-5", "Opt-1-7"},
+		{"Opt-2-5"},
+		{"custom free-text answer"},
+		{"Opt-4-5"},
+		{"Opt-5-6"},
+		{"Opt-6-7"},
+	}
+
+	reply, err := client.ReplyQuestion(ctx, session.ID, protocol.ID(question.ID), sdk.QuestionAnswer{Answers: validAnswers})
+	if err != nil {
+		t.Fatalf("ReplyQuestion: %v", err)
+	}
+	if len(reply.Answers) != 7 || len(reply.Answers[1]) != 3 || reply.Answers[3][0] != "custom free-text answer" {
+		t.Fatalf("reply.Answers = %+v", reply.Answers)
+	}
+
+	waitEvent(t, events, protocol.EventQuestionReplied)
+	success := decodeEvent(t, waitEvent(t, events, protocol.EventToolSuccess)).(*protocol.ToolSuccessData)
+	var metadata struct {
+		Answers [][]string `json:"answers"`
+	}
+	if err := json.Unmarshal(success.Metadata, &metadata); err != nil {
+		t.Fatalf("decode metadata: %v", err)
+	}
+	if len(metadata.Answers) != 7 {
+		t.Fatalf("tool metadata answers = %+v", metadata.Answers)
+	}
+	for i, want := range validAnswers {
+		if strings.Join(metadata.Answers[i], "|") != strings.Join(want, "|") {
+			t.Errorf("metadata.Answers[%d] = %v, want %v", i, metadata.Answers[i], want)
+		}
+	}
+	text := contentText(success.Content)
+	if !strings.Contains(text, `"Question 0?"="Opt-0-9"`) ||
+		!strings.Contains(text, `"Question 1?"="Opt-1-3, Opt-1-5, Opt-1-7"`) ||
+		!strings.Contains(text, `"Question 6?"="Opt-6-7"`) {
+		t.Errorf("tool result text = %q", text)
+	}
+	waitEvent(t, events, protocol.EventExecutionSucceeded)
+}
+
+// Input-side safety caps survive #19: an empty questions array fails
+// invalid_tool_input and a >32 KiB JSON payload fails content_too_large
+// before any broker ask, while a >4-question input parses.
+func TestQuestionInputCapsEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	emptyStep := fake.Step{ToolCalls: []provider.ToolCall{{
+		ID: "provider_q_empty", Name: "question", Input: `{"questions":[]}`,
+	}}}
+	oversized := make([]map[string]any, 50)
+	for i := range oversized {
+		options := make([]map[string]any, 30)
+		for j := range options {
+			options[j] = map[string]any{"label": strings.Repeat("l", 40), "description": strings.Repeat("d", 80)}
+		}
+		oversized[i] = map[string]any{"header": "Header", "question": "Question text?", "options": options}
+	}
+	oversizedRaw, _ := json.Marshal(map[string]any{"questions": oversized})
+	oversizedStep := fake.Step{ToolCalls: []provider.ToolCall{{
+		ID: "provider_q_big", Name: "question", Input: string(oversizedRaw),
+	}}}
+	model := fake.New(emptyStep, oversizedStep, fake.Step{Deltas: []string{"Understood."}})
+	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: model})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	workspace, err := client.CreateWorkspace(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	session, err := client.CreateSession(ctx, sdk.CreateSessionRequest{WorkspaceID: workspace.ID, Title: "Question caps"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	events := followSession(ctx, t, client, session.ID)
+	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "test question caps"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	for _, wantType := range []string{"invalid_tool_input", "content_too_large"} {
+		failed := decodeEvent(t, waitEvent(t, events, protocol.EventToolFailed)).(*protocol.ToolFailedData)
+		if failed.Error.Type != wantType {
+			t.Fatalf("failure type = %q, want %q (error %+v)", failed.Error.Type, wantType, failed.Error)
+		}
+	}
+	waitEvent(t, events, protocol.EventExecutionSucceeded)
+	if pending, err := client.PendingQuestions(ctx, session.ID); err != nil || len(pending) != 0 {
+		t.Fatalf("pending questions after rejected inputs = %+v, %v", pending, err)
 	}
 }

@@ -3,6 +3,7 @@ package question_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -414,4 +415,110 @@ func TestPendingIsOrderedAndCopied(t *testing.T) {
 	for _, result := range results {
 		<-result
 	}
+}
+
+// Invariant (V2 alignment #19): the broker accepts any non-zero prompt count
+// and replies map answers index-aligned q0..qN; >4 answers on a multi-select
+// prompt with >4 options pass, while >len(questions) answer arrays are still
+// rejected as over-answering and leave the ask pending.
+func TestReplyAlignsManyPromptsAndOptions(t *testing.T) {
+	t.Parallel()
+
+	broker, rec := newBroker(t, question.Options{})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	prompts := make([]protocol.QuestionPromptData, 7)
+	answers := make([][]string, 7)
+	for i := range prompts {
+		options := make([]protocol.QuestionOptionData, 12)
+		for j := range options {
+			options[j] = protocol.QuestionOptionData{Label: fmt.Sprintf("Opt-%d-%d", i, j)}
+		}
+		prompts[i] = protocol.QuestionPromptData{
+			Header:   fmt.Sprintf("H%d", i),
+			Question: fmt.Sprintf("Question %d?", i),
+			Options:  options,
+			Multiple: i == 0,
+		}
+		if i == 0 {
+			answers[i] = []string{"Opt-0-11", "Opt-0-10", "Opt-0-9", "Opt-0-8", "Opt-0-7"}
+		} else {
+			answers[i] = []string{fmt.Sprintf("Opt-%d-11", i)}
+		}
+	}
+	req := request("ses_1")
+	req.ToolCallID = protocol.NewID(protocol.PrefixToolCall)
+	req.Questions = prompts
+	pending, results := ask(t, broker, ctx, req)
+	if len(pending.Questions) != 7 || len(pending.Questions[0].Options) != 12 {
+		t.Fatalf("pending prompts = %d options = %d", len(pending.Questions), len(pending.Questions[0].Options))
+	}
+
+	if _, err := broker.Reply(ctx, "ses_1", pending.ID, append(answers, []string{"extra"}), false, "", ""); err == nil {
+		t.Fatal("8 answer arrays for 7 questions were accepted")
+	} else {
+		var invalid *question.InvalidAnswersError
+		if !errors.As(err, &invalid) {
+			t.Fatalf("over-answer error = %v, want InvalidAnswersError", err)
+		}
+	}
+	// Two selections on a single-select prompt stay rejected regardless of
+	// how many options the prompt offers.
+	if _, err := broker.Reply(ctx, "ses_1", pending.ID,
+		[][]string{answers[0], {"Opt-1-0", "Opt-1-1"}, answers[2], answers[3], answers[4], answers[5], answers[6]}, false, "", ""); err == nil {
+		t.Fatal("two values on a single-select prompt were accepted")
+	}
+
+	reply, err := broker.Reply(ctx, "ses_1", pending.ID, answers, false, "", "")
+	if err != nil {
+		t.Fatalf("Reply: %v", err)
+	}
+	got := <-results
+	if got.err != nil || len(got.reply.Answers) != 7 {
+		t.Fatalf("Ask = (%+v, %v)", got.reply, got.err)
+	}
+	event := rec.last(protocol.EventQuestionReplied).(*protocol.QuestionRepliedData)
+	for i := range answers {
+		for _, gotSet := range [][][]string{reply.Answers, got.reply.Answers, event.Answers} {
+			if strings.Join(gotSet[i], "|") != strings.Join(answers[i], "|") {
+				t.Errorf("answer[%d] = %v, want %v", i, gotSet[i], answers[i])
+			}
+		}
+	}
+}
+
+// Removing count limits leaves the 32 KiB total answer payload safety cap
+// intact: several answers each below the 8 KiB per-answer bound still fail
+// once their sum crosses 32 KiB.
+func TestReplyTotalPayloadCapWithManyPrompts(t *testing.T) {
+	t.Parallel()
+
+	broker, _ := newBroker(t, question.Options{})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	prompts := make([]protocol.QuestionPromptData, 6)
+	for i := range prompts {
+		prompts[i] = protocol.QuestionPromptData{Header: "H", Question: "Q?"}
+	}
+	req := request("ses_1")
+	req.Questions = prompts
+	pending, results := ask(t, broker, ctx, req)
+
+	answers := make([][]string, 6)
+	for i := range answers {
+		answers[i] = []string{strings.Repeat("x", 6<<10)}
+	}
+	_, err := broker.Reply(ctx, "ses_1", pending.ID, answers, false, "", "")
+	var invalid *question.InvalidAnswersError
+	if !errors.As(err, &invalid) || !strings.Contains(invalid.Message, "32 KiB") {
+		t.Fatalf("Reply error = %v, want 32 KiB InvalidAnswersError", err)
+	}
+	if len(broker.Pending("ses_1")) != 1 {
+		t.Fatal("over-cap reply resolved the question")
+	}
+	if _, err := broker.Reply(ctx, "ses_1", pending.ID, nil, true, "", ""); err != nil {
+		t.Fatalf("dismiss: %v", err)
+	}
+	<-results
 }

@@ -69,7 +69,7 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Sensitive file**: A file whose contents are credentials or secret material, such as `.env`, a private key, or cloud credentials. The built-in policy asks before reading or editing it.
 - **Effect**: The outcome a permission rule assigns to a matching resource: `allow`, `ask`, or `deny`.
 - **Permission request**: A pending tool decision carrying one or more resource decisions and answered `once`, `always`, or `reject`. The first valid reply wins.
-- **Question request**: A pending set of model-authored questions to the user, carrying one to four prompts with options or free text. It is answered once, the first reply wins, and it is never persisted.
+- **Question request**: A pending set of model-authored questions to the user, carrying one or more prompts with options or free text. Prompt and option counts are uncapped (OpenCode V2 alignment #19); per-field rune limits and the 32 KiB payload cap still apply. It is answered once, the first reply wins, and it is never persisted.
 - **Saved rule**: A durable project-scoped allow rule created by an `always` reply. Saved rules never override a configured deny.
 - **Trusted root**: A canonical directory a session may use without an external-directory check — the workspace root, the session directory including its worktree, and the read-only Artemis roots for skills and tool output.
 - **External directory**: A directory outside the session's trusted roots. Path actions consult external-directory rules before their own read/edit rules.

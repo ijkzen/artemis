@@ -873,11 +873,11 @@ Exited with code 1
 
 ```jsonc
 {
-  "questions": [                       // 1..4
+  "questions": [                       // 1 or more (non-empty; no count cap)
     {
       "header": "string",              // 1..30 characters, short label
       "question": "string",            // 1..2000 characters, markdown allowed
-      "options": [                     // 0..4
+      "options": [                     // 0 or more (no count cap)
         { "label": "string",           // 1..60 characters, ideally 1-5 words
           "description": "string" }    // 0..200 characters
       ],
@@ -887,6 +887,12 @@ Exited with code 1
 }
 ```
 
+- Question and option counts have no maximum (OpenCode V2 parity, alignment #19). The per-field
+  rune limits above, strict unknown-field rejection, non-empty `questions`, and the byte safety
+  caps (32 KiB input payload, 8 KiB per answer, 32 KiB total answer payload, §1.5) still apply.
+  Answers remain index-aligned (`answers[i]` answers `questions[i]`); a shorter reply is padded
+  with empty arrays, more answers than questions or multiple values for a `multiple: false`
+  prompt are rejected.
 - A free-text answer is always available; the model must not add an "Other" option.
 - If the model recommends an option, it puts it first and ends its label with `(Recommended)`
   (V2/Claude Code convention; the client renders it as a badge, not as special data).
@@ -986,8 +992,11 @@ hiding as the approval card, never a modal over the page. For each prompt the ca
 header as a chip, the question text, single-select options as numbered rows and multi-select
 options as checkbox rows (label with an inline description), and an always-present free-text
 row after the options. With more than one question the card paginates one prompt at a time
-with previous/next controls and a count. Keyboard: arrows/Tab move across the options and the
-free-text row, Space selects (single-select advances immediately, multi-select only toggles),
+with previous/next controls and a count (for any number of prompts, uncapped). A long option
+list scrolls inside the card body within the window/sheet height while the skip note and the
+footer's Dismiss and Continue/Submit actions stay fixed outside the scroll (LAY-05).
+Keyboard: arrows/Tab move across the options and the free-text row, Space selects
+(single-select advances immediately, multi-select only toggles),
 Enter confirms, Esc steps back a question and then dismisses. The footer carries the skip
 note, a Dismiss button that sends `dismissed`, and a Continue/Submit button that returns the
 index-aligned answers; `409 already_replied` applies the winning answers with a "Handled on
@@ -1434,7 +1443,7 @@ From **OpenCode V2** (the capability benchmark):
 | Shell timeout | success with timeout flag and retry hint (`shell.ts:198-230`) | same (aligned #18): `Result` success with `timedOut: true` metadata, process group killed, `Command exceeded timeout of <ms> ms. Retry with a larger timeout if the command is expected to take longer.` appended; background timeout settles `StatusCompleted` and marker/inbox state `completed` | User decision #18 (2026-12-25): V2 parity; replaces the former Claude Code parity `shell_timeout` failure |
 | Background completion | synthetic inbox item | same | #9 inbox |
 | Job output | file-backed | file-backed (aligned ADR-0020; bounded window read from log for `GetJob`/`<tail>`) | removes 1 MiB preallocated ring per job that survived completion in idle sessions |
-| Question caps | unlimited array | 1–4 questions, 0–4 options | bounded UI/input; free-text-only questions allowed |
+| Question caps | `questions` non-empty, no question/option count cap (`tool/plugin/question.ts`, `schema/question.ts`) | aligned (#19): non-empty `questions`, no question/option count cap; per-field rune caps (30/2000/60/200), strict fields, 32 KiB input / 8 KiB per answer / 32 KiB answer-total safety caps kept | User decision #19 (2026-12-25): V2 parity removes only the question and option count limits; field-length and byte safety caps and `multiple`/free-text/`(Recommended)` semantics stay |
 | Question skip | dismissal with optional message | same (`dismissed`) | avoids deadlocking a run |
 | Auto-background on timeout | no (kill) | no (kill) | predictable; no orphaned servers |
 | Search execution | bundled `rg` spawn; parallel walker order | bundled `rg` spawn with `--no-config --sort=path` and Go sort | deterministic result prefix and truncation |
@@ -1451,9 +1460,10 @@ From **Claude Code**:
   120 s default / 600 s max shell timeout, signal as failure
   (Claude Code's timeout-as-failure was dropped in #18 for V2 timeout-as-completed parity;
   Claude Code's read-before-edit/write was formerly adopted and dropped in #15 for V2 parity;
-  Claude Code's UTF-8-only file-tool refusal was likewise dropped in #16 for V2 lossy parity),
-  `background` with a completion notification, question limits (1–4 questions, up to 4 options),
-  free-text/"Other" and `(Recommended)` conventions.
+  Claude Code's UTF-8-only file-tool refusal was likewise dropped in #16 for V2 lossy parity;
+  Claude Code's question/option count limits of 1–4 questions and up to 4 options were dropped
+  in #19 for V2 count parity),
+  `background` with a completion notification, free-text/"Other" and `(Recommended)` conventions.
 - Not adopted: absolute-path requirement (Artemis accepts session-relative paths), `cat -n`
   prefixes, 25k-token read paging (Artemis pages by lines/bytes), auto-move-to-background on
   timeout, a separate `BashOutput`/`Monitor` tool (the job inbox item replaces them), and
