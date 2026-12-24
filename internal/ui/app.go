@@ -65,7 +65,7 @@ func Run(managed ManagedConfig) error {
 		d.showWindow()
 	})
 	// The artemis://pair deep links: validated before any network call, and
-	// confirmed on a screen of their own before anything is stored.
+	// confirmed in a modal dialog before anything is stored.
 	mygo.App.OnOpenURL(func(link string) {
 		d.handleDeepLink(link)
 	})
@@ -135,14 +135,8 @@ func (d *Desktop) startApp() {
 	d.win.OnClose(d.handleWindowClose)
 	d.applyMenu()
 	d.applyTray()
-	// A deep link that arrived before the window existed opens its screen
-	// now.
-	d.mu.Lock()
-	pending := d.pairConfirm != nil
-	d.mu.Unlock()
-	if pending {
-		d.openPairWindow()
-	}
+	// A deep link that arrived before the window existed is already in
+	// pairConfirm, so the first build shows its modal dialog.
 	mygo.App.OnActivate(func(bool) { d.showWindow() })
 	d.win.Show()
 }

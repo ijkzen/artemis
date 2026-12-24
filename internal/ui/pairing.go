@@ -3,18 +3,24 @@ package ui
 import (
 	"log"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
 
+// pairDialogWidth is the pairing confirmation modal's width. Long values
+// (endpoints, fingerprints) middle-truncate inside it with the full value
+// in their tooltip.
+const pairDialogWidth = 520
+
 // The artemis://pair deep link. The payload is validated before any network
-// call, and it lands on a confirmation screen of its own: the endpoint and
-// fingerprint it carries show first, a probe over the pinned certificate
-// brings the server's identity, and only a confirmed pairing is claimed and
-// stored. Nothing touches the registry or the secret store before that.
+// call, and it lands on a modal confirmation dialog over the main window:
+// the endpoint and fingerprint it carries show first, a probe over the
+// pinned certificate brings the server's identity, and only a confirmed
+// pairing is claimed and stored. Nothing touches the registry or the secret
+// store before that.
 
 // probeState is where the confirmation's probe stands.
 type probeState uint8
@@ -45,8 +51,8 @@ type pairConfirm struct {
 }
 
 // handleDeepLink validates one artemis:// link and opens the confirmation
-// screen. A malformed link is refused before any network call: nothing is
-// shown but the log, nothing is stored.
+// modal dialog. A malformed link is refused before any network call: nothing
+// is shown but the log, nothing is stored.
 func (d *Desktop) handleDeepLink(link string) {
 	if d.cfg.OnDeepLink != nil {
 		d.cfg.OnDeepLink(link)
@@ -62,51 +68,44 @@ func (d *Desktop) handleDeepLink(link string) {
 	d.mu.Lock()
 	d.pairConfirm = &pairConfirm{payload: &payload}
 	d.mu.Unlock()
-	d.onMain(func() { d.openPairWindow() })
-	// The probe runs as part of landing: the screen shows the probed
+	// Reveal and focus the main window so the modal is visible even when the
+	// window was hidden to the tray, minimized, or covered by Settings.
+	d.onMain(func() {
+		if d.win != nil {
+			if d.win.IsMinimized() {
+				d.win.Restore()
+			}
+			d.win.Show()
+			d.win.Focus()
+		}
+	})
+	// The probe runs as part of landing: the dialog shows the probed
 	// identity, and the claim waits for the user's confirm.
 	go d.probePair()
 }
 
-// openPairWindow shows the singleton pairing confirmation window. The app
-// opens it when it is up; a link that arrived before the window existed is
-// opened by startApp.
-func (d *Desktop) openPairWindow() {
-	if d.pairWin != nil {
-		d.pairWin.Show()
-		return
-	}
-	if d.win == nil {
-		return // the app is not up yet; startApp opens the pending screen
-	}
-	d.pairWin = mygo.NewWindow(mygo.WindowOptions{
-		Title:   msgNow("pair.title", nil),
-		Width:   520,
-		Height:  400,
-		Content: ui.View(d.pairConfirmView),
-	})
-}
-
 // dismissPair drops the confirmation: nothing was claimed, nothing stored.
+// The main window's next frame stops building the modal.
 func (d *Desktop) dismissPair() {
 	d.mu.Lock()
 	d.pairConfirm = nil
 	d.mu.Unlock()
-	if d.pairWin != nil {
-		d.pairWin.Hide()
-	}
 }
 
-// repaintPairConfirm repaints both the main window and the separate pair
-// confirmation window after an async probe or claim changes pairConfirm.
+// pairConfirmLocked copies the confirmation's state under the shell's lock.
+func (d *Desktop) pairConfirmLocked() pairConfirm {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.pairConfirm == nil {
+		return pairConfirm{}
+	}
+	return *d.pairConfirm
+}
+
+// repaintPairConfirm redraws the main window after an async probe or claim
+// changes pairConfirm.
 func (d *Desktop) repaintPairConfirm() {
 	d.onMain(func() {})
-	d.mu.Lock()
-	pairWin := d.pairWin
-	d.mu.Unlock()
-	if pairWin != nil {
-		pairWin.Invalidate()
-	}
 }
 
 // probePair asks the payload's endpoint who it is, over TLS pinned to the
@@ -205,100 +204,106 @@ func (d *Desktop) confirmPair() {
 	}()
 }
 
-// pairConfirmView builds the confirmation screen: the payload it carries,
-// the probe's answer, and the actions.
-func (d *Desktop) pairConfirmView(c *ui.Context) {
-	c.SetTheme(d.themeFor(c))
-	t := c.Theme()
-	d.mu.Lock()
-	// The state is copied under the lock: the probe and the claim mutate
-	// the fields off the UI thread.
-	var confirm pairConfirm
-	pending := d.pairConfirm != nil
-	if pending {
-		confirm = *d.pairConfirm
-	}
-	d.mu.Unlock()
-	if !pending {
-		// Nothing pending: an empty frame. The window closes with it.
+// pairConfirmDialog is the pairing confirmation's desktop modal: the
+// payload it carries, the probe's answer, and the actions. Escape or the
+// backdrop dismisses it the way Cancel does.
+func (d *Desktop) pairConfirmDialog(c *ui.Context) {
+	open := d.pairConfirmLocked().payload != nil
+	if !open {
 		return
 	}
-	ui.Column(c).Fill().Background(t.Background).Padding(16, 20).Gap(12).
-		Role(ui.RoleAlertDialog).Label(msg(c, "pair.title", nil)).
-		Children(func() {
-			ui.Text(c, msg(c, "pair.title", nil)).Bold().Role(ui.RoleHeading).Level(2)
-			ui.Row(c).Gap(8).Children(func() {
-				// A relay payload pairs through the relay: the screen names
-				// the connection path it will dial.
-				label, endpoint := msg(c, "pair.endpoint", nil), confirm.payload.Endpoint
-				if confirm.payload.OverRelay() {
-					label, endpoint = msg(c, "pair.relay", nil), confirm.payload.RelayURL
-				}
-				ui.Text(c, label).TextColor(t.TextMuted)
-				ui.Text(c, endpoint)
-			})
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, msg(c, "pair.fingerprint", nil)).TextColor(t.TextMuted)
-				ui.Text(c, confirm.payload.Fingerprint).FontSize(12)
-			})
-			ui.Row(c).Gap(8).Children(func() {
-				ui.Text(c, msg(c, "pair.code", nil)).TextColor(t.TextMuted)
-				ui.Text(c, shortID(confirm.payload.Code)).FontSize(12)
-			})
-
-			// The probe's answer, announced as it changes.
-			switch confirm.probed {
-			case probeProbing:
-				ui.Text(c, msg(c, "pair.probing", nil)).TextColor(t.TextMuted).
-					Role(ui.RoleStatus).Label(msg(c, "pair.probing", nil))
-			case probeVerified:
-				ui.Text(c, msg(c, "pair.identity", map[string]any{
-					"server": confirm.serverVersion, "protocol": confirm.protocolVersion,
-				})).Role(ui.RoleStatus).Label(msg(c, "pair.identity", map[string]any{
-					"server": confirm.serverVersion, "protocol": confirm.protocolVersion,
-				}))
-			case probeMismatch:
-				ui.Text(c, confirm.probeErr).TextColor(t.Danger).
-					Role(ui.RoleAlert).Label(confirm.probeErr)
+	t := c.Theme()
+	title := msg(c, "pair.title", nil)
+	dialog, dismissed := clientui.Modal(c, "pair-confirm", &open, func() {
+		d.mu.Lock()
+		// The state is copied under the lock: the probe and the claim mutate
+		// the fields off the UI thread.
+		var confirm pairConfirm
+		pending := d.pairConfirm != nil
+		if pending {
+			confirm = *d.pairConfirm
+		}
+		d.mu.Unlock()
+		if !pending {
+			return
+		}
+		ui.Text(c, title).Bold().FontSize(15).Role(ui.RoleHeading).Level(2)
+		ui.Row(c).Gap(8).Children(func() {
+			// A relay payload pairs through the relay: the dialog names
+			// the connection path it will dial.
+			label, endpoint := msg(c, "pair.endpoint", nil), confirm.payload.Endpoint
+			if confirm.payload.OverRelay() {
+				label, endpoint = msg(c, "pair.relay", nil), confirm.payload.RelayURL
 			}
-			if confirm.err != "" {
-				ui.Text(c, confirm.err).TextColor(t.Danger).
-					Role(ui.RoleAlert).Label(confirm.err)
+			ui.Text(c, label).TextColor(t.TextMuted)
+			ep := ui.Text(c, endpoint).Grow(1).SingleLine().TruncateMiddle()
+			clientui.Tooltip(c, ep, endpoint)
+		})
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, msg(c, "pair.fingerprint", nil)).TextColor(t.TextMuted)
+			fp := ui.Text(c, confirm.payload.Fingerprint).Grow(1).SingleLine().TruncateMiddle().FontSize(12)
+			clientui.Tooltip(c, fp, confirm.payload.Fingerprint)
+		})
+		ui.Row(c).Gap(8).Children(func() {
+			ui.Text(c, msg(c, "pair.code", nil)).TextColor(t.TextMuted)
+			ui.Text(c, shortID(confirm.payload.Code)).FontSize(12)
+		})
+
+		// The probe's answer, announced as it changes.
+		switch confirm.probed {
+		case probeProbing:
+			ui.Text(c, msg(c, "pair.probing", nil)).TextColor(t.TextMuted).
+				Role(ui.RoleStatus).Label(msg(c, "pair.probing", nil))
+		case probeVerified:
+			ui.Text(c, msg(c, "pair.identity", map[string]any{
+				"server": confirm.serverVersion, "protocol": confirm.protocolVersion,
+			})).Role(ui.RoleStatus).Label(msg(c, "pair.identity", map[string]any{
+				"server": confirm.serverVersion, "protocol": confirm.protocolVersion,
+			}))
+		case probeMismatch:
+			ui.Text(c, confirm.probeErr).TextColor(t.Danger).
+				Role(ui.RoleAlert).Label(confirm.probeErr)
+		}
+		if confirm.err != "" {
+			ui.Text(c, confirm.err).TextColor(t.Danger).
+				Role(ui.RoleAlert).Label(confirm.err)
+		}
+		if confirm.claimed != "" {
+			ui.Text(c, msg(c, "pair.done", nil)).TextColor(t.Success)
+		}
+
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
+			if ui.Button(c, msg(c, "pair.cancel", nil)).Clicked() {
+				d.dismissPair()
 			}
 			if confirm.claimed != "" {
-				ui.Text(c, msg(c, "pair.done", nil)).TextColor(t.Success)
-			}
-
-			ui.Spacer(c)
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Spacer(c)
-				if ui.Button(c, msg(c, "pair.cancel", nil)).Clicked() {
+				if ui.PrimaryButton(c, msg(c, "pair.close", nil)).Clicked() {
 					d.dismissPair()
 				}
-				if confirm.claimed != "" {
-					if ui.PrimaryButton(c, msg(c, "pair.close", nil)).Clicked() {
-						d.dismissPair()
-					}
-					return
+				return
+			}
+			pair := ui.PrimaryButton(c, msg(c, "pair.confirm", nil))
+			// A mismatch is terminal for the link: the fingerprint it
+			// carries is the identity, and the certificate refused it.
+			// A failed network probe can be pressed again.
+			busy := confirm.probed == probeProbing || confirm.claiming
+			terminal := confirm.probed == probeMismatch
+			if busy || terminal {
+				pair.Disabled(true)
+			}
+			if pair.Clicked() && !busy && !terminal {
+				if confirm.probed == probeVerified {
+					d.confirmPair()
+				} else {
+					d.probePair()
 				}
-				pair := ui.PrimaryButton(c, msg(c, "pair.confirm", nil))
-				// A mismatch is terminal for the link: the fingerprint it
-				// carries is the identity, and the certificate refused it.
-				// A failed network probe can be pressed again.
-				busy := confirm.probed == probeProbing || confirm.claiming
-				terminal := confirm.probed == probeMismatch
-				if busy || terminal {
-					pair.Disabled(true)
-				}
-				if pair.Clicked() && !busy && !terminal {
-					if confirm.probed == probeVerified {
-						d.confirmPair()
-					} else {
-						d.probePair()
-					}
-				}
-			})
+			}
 		})
+	})
+	dialog.Width(pairDialogWidth).Label(title)
+	if dismissed {
+		d.dismissPair()
+	}
 }
 
 // pairedSpec shapes one claimed pairing into the server the shell stores:

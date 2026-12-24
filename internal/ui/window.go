@@ -80,6 +80,9 @@ func (d *Desktop) view(c *ui.Context) {
 		// back row is the way out. The session's overlays stay behind it —
 		// a waiting ask is still queued and the notifications still fire.
 		d.settingsPage(c)
+		// A pairing link can arrive while Settings owns the window: its
+		// confirmation sits above Settings, not behind it.
+		d.pairConfirmDialog(c)
 		return
 	}
 	t := c.Theme()
@@ -176,6 +179,7 @@ func (d *Desktop) view(c *ui.Context) {
 	d.deleteDialogsView(c)
 	d.jobOutputDialogView(c)
 	d.attachmentViewerView(c)
+	d.pairConfirmDialog(c)
 	if automationsOpen {
 		clientui.AutomationsDialogs(c, d.automationController())
 	}
