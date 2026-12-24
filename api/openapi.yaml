@@ -819,6 +819,63 @@ paths:
           description: The session is deleted.
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/read:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    post:
+      operationId: markSessionRead
+      summary: Mark a session read
+      description: |
+        Clears the session's unread marker. Unread is organizational state:
+        it lives outside the event log, so this appends no event and every
+        client learns the change through the transient `session.unread.changed`
+        broadcast. `expectedUnreadAt` is a compare-and-clear marker: the clear
+        lands only while the stored marker still equals it, so a clear that
+        races a newer unread signal is a no-op. Errors:
+        `404 session_not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionReadRequest"
+      responses:
+        "200":
+          description: The session after the clear.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/unread:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    post:
+      operationId: markSessionUnread
+      summary: Mark a session unread
+      description: |
+        Writes the session's unread marker. The marker never moves backward:
+        a write stores the newest of the given time, the current marker, and
+        the monotonic watermark, so two clients racing the same completion
+        converge on one marker. The change reaches every client through the
+        transient `session.unread.changed` broadcast. Errors:
+        `404 session_not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionUnreadRequest"
+      responses:
+        "200":
+          description: The session with its unread marker.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/sessions/{id}/fork:
     parameters:
       - $ref: "#/components/parameters/SessionID"
@@ -4431,8 +4488,10 @@ components:
           enum:
             - idle
             - busy
+            - failed
           description: |
-            `busy` while an execution is open, otherwise `idle`.
+            `busy` while an execution is open, otherwise `idle` — `failed`
+            after an execution failed, kept until the next execution opens.
         depth:
           type: integer
           format: int64
@@ -4469,6 +4528,32 @@ components:
           type: integer
           format: int64
           description: Unix milliseconds of the last durable change.
+        unreadAt:
+          type: integer
+          format: int64
+          description: |
+            Unix milliseconds of the signal that last made the session unread.
+            Present while the session is unread; absent once it is read.
+    SessionReadRequest:
+      type: object
+      additionalProperties: true
+      properties:
+        expectedUnreadAt:
+          type: integer
+          format: int64
+          description: |
+            Compare-and-clear marker: the unread marker clears only while it
+            still equals this value. Absent clears it unconditionally.
+    SessionUnreadRequest:
+      type: object
+      additionalProperties: true
+      properties:
+        at:
+          type: integer
+          format: int64
+          description: |
+            Unix milliseconds of the signal that made the session unread. The
+            stored marker never moves backward; zero uses the current time.
     CreateSessionRequest:
       type: object
       required:

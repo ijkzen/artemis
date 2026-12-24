@@ -548,6 +548,61 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 	return sync, nil
 }
 
+// MarkSessionRead implements POST /api/v1/sessions/{id}/read. Unread is
+// organizational state, so the clear appends no event: every client learns it
+// through the transient session.unread.changed broadcast.
+func (h *Handler) MarkSessionRead(ctx context.Context, req *protocol.SessionReadRequest, params protocol.MarkSessionReadParams) (*protocol.Session, error) {
+	sessionID := string(params.ID)
+	if _, err := h.store.GetSession(ctx, sessionID); err != nil {
+		return nil, notFound(err, "session_not_found", "session not found")
+	}
+	expected := req.ExpectedUnreadAt.Or(0)
+	cleared, err := h.store.MarkSessionRead(ctx, sessionID, expected)
+	if err != nil {
+		return nil, notFound(err, "session_not_found", "session not found")
+	}
+	// The reply reports the marker as the server stores it now: a
+	// compare-and-clear that lost its race returns the newer marker it kept,
+	// never the stale snapshot the request opened with.
+	session, err := h.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, notFound(err, "session_not_found", "session not found")
+	}
+	if cleared {
+		h.publishSessionUnread(session)
+	}
+	return toSession(session), nil
+}
+
+// MarkSessionUnread implements POST /api/v1/sessions/{id}/unread. The marker
+// never moves backward, so two clients racing the same completion converge on
+// one marker.
+func (h *Handler) MarkSessionUnread(ctx context.Context, req *protocol.SessionUnreadRequest, params protocol.MarkSessionUnreadParams) (*protocol.Session, error) {
+	sessionID := string(params.ID)
+	session, err := h.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, notFound(err, "session_not_found", "session not found")
+	}
+	at := req.At.Or(0)
+	marker, err := h.store.MarkSessionUnread(ctx, sessionID, at)
+	if err != nil {
+		return nil, notFound(err, "session_not_found", "session not found")
+	}
+	session.UnreadAt = marker
+	h.publishSessionUnread(session)
+	return toSession(session), nil
+}
+
+// publishSessionUnread broadcasts one session's unread marker on the volatile
+// global feed. Zero means the session was read.
+func (h *Handler) publishSessionUnread(session *state.Session) {
+	if h.publish == nil {
+		return
+	}
+	h.publish(protocol.EventSessionUnreadChanged, session.ID, session.WorkspaceID,
+		&protocol.SessionUnreadChangedData{UnreadAt: session.UnreadAt})
+}
+
 func toSession(s *state.Session) *protocol.Session {
 	out := &protocol.Session{
 		ID:          protocol.ID(s.ID),
@@ -559,6 +614,9 @@ func toSession(s *state.Session) *protocol.Session {
 		InboxPaused: protocol.NewOptBool(s.InboxPaused),
 		Created:     s.CreatedMs,
 		Updated:     s.UpdatedMs,
+	}
+	if s.UnreadAt > 0 {
+		out.UnreadAt = protocol.NewOptInt64(s.UnreadAt)
 	}
 	if s.ParentID != "" {
 		out.ParentID = protocol.NewOptID(protocol.ID(s.ParentID))

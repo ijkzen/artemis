@@ -36,9 +36,12 @@ const (
 		ORDER BY created_ms, id LIMIT ?`
 
 	sessionsSelect = `
-		SELECT id, workspace_id, COALESCE(parent_id, ''), directory, title, agent_id, depth,
-		       status, created_ms, updated_ms, model, model_override
-		FROM sessions`
+		SELECT sessions.id, sessions.workspace_id, COALESCE(sessions.parent_id, ''), sessions.directory,
+		       sessions.title, sessions.agent_id, sessions.depth, sessions.status,
+		       sessions.created_ms, sessions.updated_ms, sessions.model, sessions.model_override,
+		       COALESCE(session_unread.unread_at, 0)
+		FROM sessions
+		LEFT JOIN session_unread ON session_unread.session_id = sessions.id`
 
 	// Sessions are listed most recently active first, across every workspace
 	// or inside one.
@@ -103,7 +106,8 @@ func (s *Store) ListSessions(ctx context.Context, workspaceID, cursor string, li
 		var session Session
 		if err := rows.Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
 			&session.Title, &session.AgentID, &session.Depth, &session.Status,
-			&session.CreatedMs, &session.UpdatedMs, &session.Model, &session.ModelOverride); err != nil {
+			&session.CreatedMs, &session.UpdatedMs, &session.Model, &session.ModelOverride,
+			&session.UnreadAt); err != nil {
 			return nil, "", fmt.Errorf("state: read session: %w", err)
 		}
 		sessions = append(sessions, session)

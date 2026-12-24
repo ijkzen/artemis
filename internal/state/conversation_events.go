@@ -385,9 +385,17 @@ func projectExecutionTerminal(ctx context.Context, tx *sql.Tx, e *Event) error {
 	if updated != 1 {
 		return fmt.Errorf("state: terminal %s without exactly one open execution (matched %d)", e.Type, updated)
 	}
+	// A failed execution leaves the session failed: the row keeps the
+	// marker for clients until the next execution opens. A completed or
+	// interrupted one goes back to idle, and an interrupted stop is the
+	// user's own action, which never reads as failure.
+	sessionStatus := StatusIdle
+	if _, isFailed := data.(*protocol.ExecutionFailedData); isFailed {
+		sessionStatus = StatusFailed
+	}
 	result, err = tx.ExecContext(ctx,
 		`UPDATE sessions SET status = ?, updated_ms = ? WHERE id = ?`,
-		StatusIdle, e.CreatedMs, e.SessionID)
+		sessionStatus, e.CreatedMs, e.SessionID)
 	if err != nil {
 		return err
 	}

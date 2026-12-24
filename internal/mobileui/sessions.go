@@ -425,6 +425,9 @@ type groupSession struct {
 	parent    string
 	depth     int
 	workspace string
+	// Unread reports the server's unread marker: the newest completion the
+	// user has not opened.
+	Unread bool
 }
 
 // workspaceSessionRows collects one workspace's root sessions with the first
@@ -451,6 +454,7 @@ func (m *Mobile) workspaceSessionRows(server *clientcore.ServerCore, workspace s
 			Updated:   summary.Updated,
 			workspace: string(summary.WorkspaceID),
 			depth:     depth,
+			Unread:    clientui.SessionUnread(summary),
 		}
 		if v, ok := summary.ParentID.Get(); ok {
 			row.parent = string(v)
@@ -518,6 +522,7 @@ func (m *Mobile) sessionRow(c *ui.Context, counts map[string]int, session groupS
 		Key: session.ID, Title: label, Status: session.Status,
 		RelativeTime: relativeTime(c, session.Updated), Depth: depth,
 		Pending: clientui.PendingOf(counts, session.ID), Density: clientui.DensityComfortable,
+		Unread:         session.Unread,
 		TrailingStatus: true,
 		OnOpen:         func() { m.selectSession(session.workspace, session.ID) },
 		OnLongPress:    func() { m.openRowMenu(session.ID) },

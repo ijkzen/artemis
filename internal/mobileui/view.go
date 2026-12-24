@@ -307,6 +307,7 @@ func (m *Mobile) workspaceGroups(c *ui.Context, server *clientcore.ServerCore) {
 			Title:   m.sessionRowTitle(server, string(summary.ID), summary.Title),
 			Status:  string(summary.Status),
 			Updated: summary.Updated,
+			Unread:  clientui.SessionUnread(summary),
 		}
 		row.parent = parent
 		row.depth = depth
@@ -430,8 +431,8 @@ func (m *Mobile) sidebarRow(c *ui.Context, server *clientcore.ServerCore, sessio
 		Key: session.ID, Title: label, Status: session.Status,
 		RelativeTime: relativeTime(c, session.Updated), Depth: depth,
 		Selected: session.ID == m.activeSessionID, Pending: clientui.PendingOf(counts, session.ID),
-		Density: clientui.DensityComfortable,
-		OnOpen:  func() { m.selectSession(session.workspace, session.ID) },
+		Unread: session.Unread, Density: clientui.DensityComfortable,
+		OnOpen: func() { m.selectSession(session.workspace, session.ID) },
 		OnLongPress: func() {
 			m.openRowMenu(session.ID)
 		},

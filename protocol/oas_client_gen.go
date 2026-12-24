@@ -959,6 +959,25 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/inbox/{itemID}/lock
 	LockInboxItemEdit(ctx context.Context, request *InboxEditLock, params LockInboxItemEditParams) error
+	// MarkSessionRead invokes markSessionRead operation.
+	//
+	// Clears the session's unread marker. Unread is organizational state: it lives outside the event log,
+	// so this appends no event and every client learns the change through the transient
+	// `session.unread.changed` broadcast. `expectedUnreadAt` is a compare-and-clear marker: the clear
+	// lands only while the stored marker still equals it, so a clear that races a newer unread signal is a
+	// no-op. Errors: `404 session_not_found`.
+	//
+	// POST /api/v1/sessions/{id}/read
+	MarkSessionRead(ctx context.Context, request *SessionReadRequest, params MarkSessionReadParams) (*Session, error)
+	// MarkSessionUnread invokes markSessionUnread operation.
+	//
+	// Writes the session's unread marker. The marker never moves backward: a write stores the newest of
+	// the given time, the current marker, and the monotonic watermark, so two clients racing the same
+	// completion converge on one marker. The change reaches every client through the transient
+	// `session.unread.changed` broadcast. Errors: `404 session_not_found`.
+	//
+	// POST /api/v1/sessions/{id}/unread
+	MarkSessionUnread(ctx context.Context, request *SessionUnreadRequest, params MarkSessionUnreadParams) (*Session, error)
 	// MoveSession invokes moveSession operation.
 	//
 	// Moves an idle session into one of its workspace's worktrees, or back to the workspace root when
@@ -10680,6 +10699,223 @@ func (c *Client) sendLockInboxItemEdit(ctx context.Context, request *InboxEditLo
 
 	stage = "DecodeResponse"
 	result, err := decodeLockInboxItemEditResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// MarkSessionRead invokes markSessionRead operation.
+//
+// Clears the session's unread marker. Unread is organizational state: it lives outside the event log,
+// so this appends no event and every client learns the change through the transient
+// `session.unread.changed` broadcast. `expectedUnreadAt` is a compare-and-clear marker: the clear
+// lands only while the stored marker still equals it, so a clear that races a newer unread signal is a
+// no-op. Errors: `404 session_not_found`.
+//
+// POST /api/v1/sessions/{id}/read
+func (c *Client) MarkSessionRead(ctx context.Context, request *SessionReadRequest, params MarkSessionReadParams) (*Session, error) {
+	res, err := c.sendMarkSessionRead(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendMarkSessionRead(ctx context.Context, request *SessionReadRequest, params MarkSessionReadParams) (res *Session, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("markSessionRead"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/read"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, MarkSessionReadOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/read"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeMarkSessionReadRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeMarkSessionReadResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// MarkSessionUnread invokes markSessionUnread operation.
+//
+// Writes the session's unread marker. The marker never moves backward: a write stores the newest of
+// the given time, the current marker, and the monotonic watermark, so two clients racing the same
+// completion converge on one marker. The change reaches every client through the transient
+// `session.unread.changed` broadcast. Errors: `404 session_not_found`.
+//
+// POST /api/v1/sessions/{id}/unread
+func (c *Client) MarkSessionUnread(ctx context.Context, request *SessionUnreadRequest, params MarkSessionUnreadParams) (*Session, error) {
+	res, err := c.sendMarkSessionUnread(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendMarkSessionUnread(ctx context.Context, request *SessionUnreadRequest, params MarkSessionUnreadParams) (res *Session, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("markSessionUnread"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/unread"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, MarkSessionUnreadOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/unread"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeMarkSessionUnreadRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeMarkSessionUnreadResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

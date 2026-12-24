@@ -1,6 +1,7 @@
 package clientcore
 
 import (
+	"context"
 	"sync"
 
 	"github.com/ijkzen/artemis/internal/clientkit"
@@ -238,6 +239,31 @@ func (s *ServerCore) Focus() []protocol.ID {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]protocol.ID(nil), s.focus...)
+}
+
+// MarkSessionRead clears one session's unread marker on the server. The
+// expected marker is this client's newest known value, so a clear racing a
+// newer unread signal stays a no-op instead of erasing what it never saw.
+// The call is best effort and leaves the caller's goroutine.
+func (s *ServerCore) MarkSessionRead(id protocol.ID) {
+	expected := int64(0)
+	s.mu.Lock()
+	for _, summary := range s.summaries.items {
+		if summary.ID == id {
+			if at, ok := summary.UnreadAt.Get(); ok {
+				expected = at
+			}
+			break
+		}
+	}
+	conn := s.conn
+	s.mu.Unlock()
+	if conn == nil {
+		return
+	}
+	go func() {
+		_, _ = conn.MarkSessionRead(context.Background(), id, expected)
+	}()
 }
 
 // ConfigRevision is the newest config revision the feed reported, empty

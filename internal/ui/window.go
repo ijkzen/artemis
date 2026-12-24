@@ -899,6 +899,7 @@ func (d *Desktop) sidebarSessions(summaries []clientcore.Session, counts map[str
 			Depth:     depth,
 			Updated:   summary.Updated,
 			Pending:   counts[id],
+			Unread:    clientui.SessionUnread(summary),
 		})
 	}
 	return rows
@@ -1125,6 +1126,9 @@ type groupSession struct {
 	// Pending is the session's waiting approval/question count; only the
 	// session rows show it, never the project rows.
 	Pending int
+	// Unread reports the server's unread marker: the newest completion the
+	// user has not opened.
+	Unread bool
 }
 
 // newerSession reports whether a sorts after b: the newer update wins, an
@@ -1493,6 +1497,7 @@ func (d *Desktop) sessionRow(c *ui.Context, session groupSession, depth int) {
 			Key: session.ID, Title: label, Status: session.Status,
 			RelativeTime: sidebarRelativeTime(c, session.Updated), Depth: depth,
 			Selected: selected, RunningRing: true, Pending: session.Pending,
+			Unread: session.Unread,
 			OnOpen: func() { d.selectSession(session.ID) },
 			OnRename: func() {
 				d.sessionRename = session.ID

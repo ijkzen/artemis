@@ -390,7 +390,15 @@ func (s *ServerCore) closeExecutionLocked(sp *SessionProjection, status protocol
 	if message != "" {
 		sp.Execution.Message = protocol.NewOptString(message)
 	}
-	sp.Session.Status = protocol.SessionStatusIdle
+	// The session's own status mirrors the terminal fact: a failed
+	// execution leaves the row failed until the next run opens, while a
+	// completed or interrupted one goes back to idle — the user's own stop
+	// never reads as failure.
+	if status == protocol.ExecutionStatusFailed {
+		sp.Session.Status = protocol.SessionStatusFailed
+	} else {
+		sp.Session.Status = protocol.SessionStatusIdle
+	}
 	sp.Session.Updated = envelope.Created
 	sp.Streaming = nil
 	delete(s.interrupting, sp.Session.ID)

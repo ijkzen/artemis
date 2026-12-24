@@ -111,7 +111,7 @@ func TestBadgeMirrorsPendingState(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		tt.Frame()
-		if tt.HasText("1 pending") {
+		if tt.HasText("Awaiting approval") {
 			break
 		}
 		if time.Now().After(deadline) {

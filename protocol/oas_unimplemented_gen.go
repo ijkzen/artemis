@@ -1036,6 +1036,31 @@ func (UnimplementedHandler) LockInboxItemEdit(ctx context.Context, req *InboxEdi
 	return ht.ErrNotImplemented
 }
 
+// MarkSessionRead implements markSessionRead operation.
+//
+// Clears the session's unread marker. Unread is organizational state: it lives outside the event log,
+// so this appends no event and every client learns the change through the transient
+// `session.unread.changed` broadcast. `expectedUnreadAt` is a compare-and-clear marker: the clear
+// lands only while the stored marker still equals it, so a clear that races a newer unread signal is a
+// no-op. Errors: `404 session_not_found`.
+//
+// POST /api/v1/sessions/{id}/read
+func (UnimplementedHandler) MarkSessionRead(ctx context.Context, req *SessionReadRequest, params MarkSessionReadParams) (r *Session, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// MarkSessionUnread implements markSessionUnread operation.
+//
+// Writes the session's unread marker. The marker never moves backward: a write stores the newest of
+// the given time, the current marker, and the monotonic watermark, so two clients racing the same
+// completion converge on one marker. The change reaches every client through the transient
+// `session.unread.changed` broadcast. Errors: `404 session_not_found`.
+//
+// POST /api/v1/sessions/{id}/unread
+func (UnimplementedHandler) MarkSessionUnread(ctx context.Context, req *SessionUnreadRequest, params MarkSessionUnreadParams) (r *Session, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // MoveSession implements moveSession operation.
 //
 // Moves an idle session into one of its workspace's worktrees, or back to the workspace root when

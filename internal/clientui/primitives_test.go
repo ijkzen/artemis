@@ -217,9 +217,14 @@ func TestSessionRowBusyUsesReduceMotionRing(t *testing.T) {
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 	tt.Frame()
-	const wantMeta = "Running · 2 pending · now"
+	// Awaiting approval replaces the relative time and carries the count only
+	// past one ask (LIST-02: pending count in metadata, not a second pill).
+	const wantMeta = "Running · Awaiting approval · 2"
 	if _, ok := tt.Find(wantMeta); !ok {
 		t.Fatalf("busy+pending row lost its combined metadata: %q", tt.Texts())
+	}
+	if tt.HasText("now") {
+		t.Fatalf("the awaiting row still shows the relative time: %q", tt.Texts())
 	}
 	rowInfo, ok := tt.Access("Session Working row")
 	if !ok || !strings.Contains(rowInfo.Description, wantMeta) {

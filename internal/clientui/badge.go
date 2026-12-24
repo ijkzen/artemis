@@ -1,6 +1,12 @@
 package clientui
 
-import "github.com/ijkzen/artemis/internal/clientcore"
+import (
+	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clienttext"
+	"github.com/ijkzen/artemis/protocol"
+)
 
 // The pending badge one source of truth serves every place a shell shows it:
 // the session list rows, the workspace cards, the server switcher, and the
@@ -49,4 +55,22 @@ func PendingTotal(counts map[string]int) int {
 // PendingOf is one session's pending count under the derived counts.
 func PendingOf(counts map[string]int, session string) int {
 	return counts[session]
+}
+
+// PendingLabel names a pending count the way the catalog words it: one ask
+// reads only "awaiting approval", more append the count. Every pending
+// badge's visible text and accessible label share it, so the two shells
+// cannot drift apart.
+func PendingLabel(c *ui.Context, count int) string {
+	if count <= 1 {
+		return clienttext.Msg(c, "mobile.pendingTag", nil)
+	}
+	return clienttext.Msg(c, "mobile.pendingCount", map[string]any{"count": count})
+}
+
+// SessionUnread reports whether a wire session carries an unread marker: the
+// newest completion the user has not opened.
+func SessionUnread(session protocol.Session) bool {
+	_, ok := session.UnreadAt.Get()
+	return ok
 }

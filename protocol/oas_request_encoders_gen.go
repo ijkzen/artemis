@@ -367,6 +367,34 @@ func encodeLockInboxItemEditRequest(
 	return nil
 }
 
+func encodeMarkSessionReadRequest(
+	req *SessionReadRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeMarkSessionUnreadRequest(
+	req *SessionUnreadRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeMoveSessionRequest(
 	req *MoveSessionRequest,
 	r *http.Request,

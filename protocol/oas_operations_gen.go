@@ -90,6 +90,8 @@ const (
 	ListWorkspacesOperation           OperationName = "ListWorkspaces"
 	ListWorktreesOperation            OperationName = "ListWorktrees"
 	LockInboxItemEditOperation        OperationName = "LockInboxItemEdit"
+	MarkSessionReadOperation          OperationName = "MarkSessionRead"
+	MarkSessionUnreadOperation        OperationName = "MarkSessionUnread"
 	MoveSessionOperation              OperationName = "MoveSession"
 	PatchAgentDefinitionOperation     OperationName = "PatchAgentDefinition"
 	PatchCommandDefinitionOperation   OperationName = "PatchCommandDefinition"

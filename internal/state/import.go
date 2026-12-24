@@ -1053,7 +1053,7 @@ func (s *Store) sessionMatchesArchive(ctx context.Context, q interface {
 	if existing.WorkspaceID != archive.workspace.ID || existing.ParentID != manifest.ParentID ||
 		existing.Directory != spec.directory || existing.AgentID != manifest.AgentID ||
 		existing.Depth != manifest.Depth || existing.Title != manifest.Title ||
-		existing.Status != StatusIdle {
+		!StatusSettled(existing.Status) {
 		return false, nil
 	}
 
@@ -1261,8 +1261,8 @@ func (s *Store) insertImportedSession(ctx context.Context, w *writeTx, archive *
 		`SELECT status FROM sessions WHERE id = ?`, spec.manifest.ID).Scan(&status); err != nil {
 		return fmt.Errorf("state: read imported status: %w", err)
 	}
-	if status != StatusIdle {
-		return fmt.Errorf("%w: session %s does not end idle", ErrImportInvalid, spec.manifest.ID)
+	if !StatusSettled(status) {
+		return fmt.Errorf("%w: session %s does not end settled", ErrImportInvalid, spec.manifest.ID)
 	}
 	return nil
 }

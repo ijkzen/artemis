@@ -11,11 +11,22 @@ import (
 )
 
 // Session status values. Status is a projection of execution events: idle
-// until an execution opens, busy until its terminal event.
+// until an execution opens, busy until its terminal event. A failed
+// execution leaves the session failed — the marker a client shows until the
+// next execution opens, the way the reference shell keeps an errored task
+// marked.
 const (
-	StatusIdle = "idle"
-	StatusBusy = "busy"
+	StatusIdle   = "idle"
+	StatusBusy   = "busy"
+	StatusFailed = "failed"
 )
+
+// StatusSettled reports whether a session status is a rest state a session
+// can end an export on: idle after a completed or interrupted run, failed
+// after a failed one. Only busy — an execution still open — is unsettled.
+func StatusSettled(status string) bool {
+	return status == StatusIdle || status == StatusFailed
+}
 
 // Session is one session record, projected from its event log. WorkspaceID is
 // fixed at creation; Directory starts at the workspace root and changes only
@@ -44,6 +55,10 @@ type Session struct {
 	InboxPauseReason protocol.InboxPauseReason
 	CreatedMs        int64
 	UpdatedMs        int64
+	// UnreadAt is the session's unread marker, Unix milliseconds, 0 when the
+	// session is read. It is organizational shell state read from its own
+	// table, never a projection of the event log.
+	UnreadAt int64
 }
 
 // Event errors, matched with errors.Is.
@@ -213,6 +228,14 @@ func (s *Store) readSession(ctx context.Context, q queryRower, id string) (*Sess
 		}
 		if err != nil {
 			return nil, fmt.Errorf("state: read session: %w", err)
+		}
+		if s.SchemaVersion >= 31 {
+			// The unread marker arrived at 0031; a database that stopped at an
+			// older migration has no such table to read.
+			session.UnreadAt, err = unreadAtOf(ctx, q, id)
+			if err != nil {
+				return nil, err
+			}
 		}
 		return &session, nil
 	}

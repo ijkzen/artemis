@@ -15468,7 +15468,8 @@ type Session struct {
 	Directory string `json:"directory"`
 	// Display title. Empty until the session is named.
 	Title string `json:"title"`
-	// `busy` while an execution is open, otherwise `idle`.
+	// `busy` while an execution is open, otherwise `idle` — `failed` after an execution failed, kept
+	// until the next execution opens.
 	Status SessionStatus `json:"status"`
 	// Distance from the root session: 0 for a root, 1 for a subagent of a root. Children form the session
 	// tree through `parentID`.
@@ -15486,7 +15487,10 @@ type Session struct {
 	// Unix milliseconds.
 	Created int64 `json:"created"`
 	// Unix milliseconds of the last durable change.
-	Updated         int64 `json:"updated"`
+	Updated int64 `json:"updated"`
+	// Unix milliseconds of the signal that last made the session unread. Present while the session is
+	// unread; absent once it is read.
+	UnreadAt        OptInt64 `json:"unreadAt"`
 	AdditionalProps SessionAdditional
 }
 
@@ -15553,6 +15557,11 @@ func (s *Session) GetCreated() int64 {
 // GetUpdated returns the value of Updated.
 func (s *Session) GetUpdated() int64 {
 	return s.Updated
+}
+
+// GetUnreadAt returns the value of UnreadAt.
+func (s *Session) GetUnreadAt() OptInt64 {
+	return s.UnreadAt
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -15623,6 +15632,11 @@ func (s *Session) SetCreated(val int64) {
 // SetUpdated sets the value of Updated.
 func (s *Session) SetUpdated(val int64) {
 	s.Updated = val
+}
+
+// SetUnreadAt sets the value of UnreadAt.
+func (s *Session) SetUnreadAt(val OptInt64) {
+	s.UnreadAt = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -15933,12 +15947,53 @@ func (s *SessionListAdditional) init() SessionListAdditional {
 	return m
 }
 
-// `busy` while an execution is open, otherwise `idle`.
+// Ref: #/components/schemas/SessionReadRequest
+type SessionReadRequest struct {
+	// Compare-and-clear marker: the unread marker clears only while it still equals this value. Absent
+	// clears it unconditionally.
+	ExpectedUnreadAt OptInt64 `json:"expectedUnreadAt"`
+	AdditionalProps  SessionReadRequestAdditional
+}
+
+// GetExpectedUnreadAt returns the value of ExpectedUnreadAt.
+func (s *SessionReadRequest) GetExpectedUnreadAt() OptInt64 {
+	return s.ExpectedUnreadAt
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SessionReadRequest) GetAdditionalProps() SessionReadRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetExpectedUnreadAt sets the value of ExpectedUnreadAt.
+func (s *SessionReadRequest) SetExpectedUnreadAt(val OptInt64) {
+	s.ExpectedUnreadAt = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SessionReadRequest) SetAdditionalProps(val SessionReadRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type SessionReadRequestAdditional map[string]jx.Raw
+
+func (s *SessionReadRequestAdditional) init() SessionReadRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// `busy` while an execution is open, otherwise `idle` — `failed` after an execution failed, kept
+// until the next execution opens.
 type SessionStatus string
 
 const (
-	SessionStatusIdle SessionStatus = "idle"
-	SessionStatusBusy SessionStatus = "busy"
+	SessionStatusIdle   SessionStatus = "idle"
+	SessionStatusBusy   SessionStatus = "busy"
+	SessionStatusFailed SessionStatus = "failed"
 )
 
 // AllValues returns all SessionStatus values.
@@ -15946,6 +16001,7 @@ func (SessionStatus) AllValues() []SessionStatus {
 	return []SessionStatus{
 		SessionStatusIdle,
 		SessionStatusBusy,
+		SessionStatusFailed,
 	}
 }
 
@@ -15955,6 +16011,8 @@ func (s SessionStatus) MarshalText() ([]byte, error) {
 	case SessionStatusIdle:
 		return []byte(s), nil
 	case SessionStatusBusy:
+		return []byte(s), nil
+	case SessionStatusFailed:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -15969,6 +16027,9 @@ func (s *SessionStatus) UnmarshalText(data []byte) error {
 		return nil
 	case SessionStatusBusy:
 		*s = SessionStatusBusy
+		return nil
+	case SessionStatusFailed:
+		*s = SessionStatusFailed
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -16138,6 +16199,45 @@ func (s *SessionSync) SetAdditionalProps(val SessionSyncAdditional) {
 type SessionSyncAdditional map[string]jx.Raw
 
 func (s *SessionSyncAdditional) init() SessionSyncAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/SessionUnreadRequest
+type SessionUnreadRequest struct {
+	// Unix milliseconds of the signal that made the session unread. The stored marker never moves
+	// backward; zero uses the current time.
+	At              OptInt64 `json:"at"`
+	AdditionalProps SessionUnreadRequestAdditional
+}
+
+// GetAt returns the value of At.
+func (s *SessionUnreadRequest) GetAt() OptInt64 {
+	return s.At
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SessionUnreadRequest) GetAdditionalProps() SessionUnreadRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetAt sets the value of At.
+func (s *SessionUnreadRequest) SetAt(val OptInt64) {
+	s.At = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SessionUnreadRequest) SetAdditionalProps(val SessionUnreadRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type SessionUnreadRequestAdditional map[string]jx.Raw
+
+func (s *SessionUnreadRequestAdditional) init() SessionUnreadRequestAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}

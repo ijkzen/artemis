@@ -88,6 +88,11 @@ type SessionRowOptions struct {
 	// of the wheel spinner. Touch rows always use the ring, which rests under
 	// ReduceMotion.
 	RunningRing bool
+	// Unread reports the session carries an unread marker. It rides the row's
+	// status slot below any waiting-on-you state and above the running ring,
+	// the reference shell's error > unread > running order, and it never
+	// trades away the row's relative time.
+	Unread bool
 	// TrailingStatus places a touch row's status indicator at the trailing
 	// edge so the title and metadata start at the row's leading edge without
 	// a leading status indent; idle rows omit the trailing slot.
@@ -190,48 +195,78 @@ func sessionRowComfortable(c *ui.Context, o SessionRowOptions, title string) ui.
 // sessionRowStatusSlot renders the touch row's 20-DIP status indicator by
 // shape and color (COL-06, ICO-03). A leading slot keeps its width when idle
 // so titles stay aligned; a trailing slot is omitted when idle so it leaves
-// no empty gap after the text.
+// no empty gap after the text. The states are one mutually exclusive
+// priority: a failed session outranks the waiting-on-you states, which
+// outrank the unread dot, which outranks the running ring.
 func sessionRowStatusSlot(c *ui.Context, o SessionRowOptions, size float32, leading bool) {
 	t := c.Theme()
 	hasStatus := o.Pending > 0 ||
 		o.Status == "busy" || o.Status == "failed" || o.Status == "error" ||
-		o.Status == "waiting" || o.Status == "needs_approval"
+		o.Status == "waiting" || o.Status == "needs_approval" || o.Unread
 	if !leading && !hasStatus {
 		return
 	}
 	ui.Box(c).Width(size).Height(size).Shrink(0).Center().Children(func() {
 		switch {
-		case o.Pending > 0:
-			ui.Icon(c, icons.CircleHelp).FontSize(size).TextColor(t.Warning)
-		case o.Status == "busy":
-			runningRing(c, Space16, SessionStatusText(c, o.Status))
 		case o.Status == "failed" || o.Status == "error":
 			ui.Icon(c, icons.CircleAlert).FontSize(size).TextColor(t.Danger)
-		case o.Status == "waiting" || o.Status == "needs_approval":
+		case o.Pending > 0, o.Status == "waiting", o.Status == "needs_approval":
 			ui.Icon(c, icons.CircleHelp).FontSize(size).TextColor(t.Warning)
+		case o.Unread:
+			unreadDot(c, t.Accent, SessionStatusText(c, "unread"))
+		case o.Status == "busy":
+			runningRing(c, Space16, SessionStatusText(c, o.Status))
 		}
 	})
 }
 
+// unreadDot is the shared unread marker: a small accent dot that names itself
+// for assistive technology, the shape the reference shell paints for an
+// unread task.
+func unreadDot(c *ui.Context, color ui.Color, label string) {
+	ui.Box(c).Width(8).Height(8).Radius(4).Background(color).
+		Role(ui.RoleStatus).Label(label)
+}
+
 // sessionRowMetaText composes one single-line metadata string from catalog
-// templates (never concatenated sentence fragments, CPY-06).
+// templates (never concatenated sentence fragments, CPY-06). An
+// awaiting-user state — pending asks, waiting, needs approval — replaces the
+// relative time entirely, the way the reference shell hides the time behind
+// its awaiting-approval pill; running and failed rows keep both, since they
+// still show when the session last moved.
 func sessionRowMetaText(c *ui.Context, o SessionRowOptions) string {
 	statusText := ""
 	switch {
 	case o.Pending > 0 && o.Status == "busy":
-		statusText = clienttext.Msg(c, "mobile.sessions.statusBusyPending", map[string]any{"count": o.Pending})
+		statusText = busyPendingText(c, o.Pending)
 	case o.Pending > 0:
-		statusText = clienttext.Msg(c, "mobile.pending", map[string]any{"count": o.Pending})
+		statusText = PendingLabel(c, o.Pending)
 	case o.Status != "" && o.Status != "idle":
 		statusText = SessionStatusText(c, o.Status)
 	}
 	switch {
 	case statusText == "":
 		return o.RelativeTime
-	case o.RelativeTime == "":
+	case o.RelativeTime == "" || awaitingUser(o):
 		return statusText
 	}
 	return clienttext.Msg(c, "mobile.sessions.rowMeta", map[string]any{"status": statusText, "time": o.RelativeTime})
+}
+
+// awaitingUser reports whether the row's state waits on the user — the class
+// of status whose badge trades away the row's relative time.
+func awaitingUser(o SessionRowOptions) bool {
+	return o.Pending > 0 || o.Status == "waiting" || o.Status == "needs_approval"
+}
+
+// busyPendingText names the combined running-plus-pending state. The touch
+// row's single metadata line has no second slot to split the two into, so
+// one template carries both; the status slot still shows what is running.
+func busyPendingText(c *ui.Context, count int) string {
+	if count <= 1 {
+		return clienttext.Msg(c, "mobile.sessions.statusBusyPendingTag", nil)
+	}
+	return clienttext.Msg(c, "mobile.sessions.statusBusyPendingCount", map[string]any{"count": count})
 }
 
 // sessionRowCompact is the desktop pointer-and-keyboard row: 32 DIP high,
@@ -257,17 +292,22 @@ func sessionRowCompact(c *ui.Context, o SessionRowOptions, title string) ui.Elem
 		Tooltip(c, button, title)
 		button.Children(func() {
 			ui.Box(c).Width(iconSize).Height(iconSize).Center().Children(func() {
-				switch o.Status {
-				case "busy":
+				// One mutually exclusive priority: failed, then the
+				// waiting-on-you states, then the unread dot, then running.
+				switch {
+				case o.Status == "failed" || o.Status == "error" ||
+					o.Status == "waiting" || o.Status == "needs_approval":
+					ui.Box(c).Width(6).Height(6).Radius(3).Background(SessionStatusColor(t, o.Status)).
+						Role(ui.RoleStatus).Label(SessionStatusText(c, o.Status))
+				case o.Unread:
+					unreadDot(c, t.Accent, SessionStatusText(c, "unread"))
+				case o.Status == "busy":
 					if o.RunningRing {
 						runningRing(c, iconSize, SessionStatusText(c, o.Status))
 					} else {
 						ui.Spinner(c).FontSize(iconSize - 2).TextColor(t.TextMuted).
 							Label(SessionStatusText(c, o.Status))
 					}
-				case "failed", "error", "waiting", "needs_approval":
-					ui.Box(c).Width(6).Height(6).Radius(3).Background(SessionStatusColor(t, o.Status)).
-						Role(ui.RoleStatus).Label(SessionStatusText(c, o.Status))
 				}
 			})
 			ui.Text(c, title).Grow(1).SingleLine()
@@ -277,12 +317,16 @@ func sessionRowCompact(c *ui.Context, o SessionRowOptions, title string) ui.Elem
 		} else if button.Clicked() && o.OnOpen != nil {
 			o.OnOpen()
 		}
-		if o.Pending > 0 {
+		// One trailing priority, the way the reference shell trades the row's
+		// tail: an awaiting-ask pill replaces both the relative time and the
+		// hover actions, hover actions replace the time, and a quiet row
+		// shows the time alone.
+		switch {
+		case o.Pending > 0:
 			pendingBadge(c, o.Pending)
-		}
-		if actionsVisible {
+		case actionsVisible:
 			o.Actions()
-		} else if o.RelativeTime != "" {
+		case o.RelativeTime != "":
 			ui.Text(c, o.RelativeTime).FontSize(12*scale).
 				TextColor(t.TextMuted).SingleLine().Padding(0, 8, 0, 0)
 		}
@@ -296,7 +340,7 @@ func sessionRowCompact(c *ui.Context, o SessionRowOptions, title string) ui.Elem
 func pendingBadge(c *ui.Context, count int) {
 	t := c.Theme()
 	scale := textScale(c)
-	label := clienttext.Msg(c, "mobile.pending", map[string]any{"count": count})
+	label := PendingLabel(c, count)
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 8).Background(t.SurfacePressed).Radius(10).
 		Role(ui.RoleStatus).Label(label).Children(func() {
 		ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Warning)
@@ -329,6 +373,8 @@ func SessionStatusText(c *ui.Context, status string) string {
 		return clienttext.Msg(c, "shell.status.failed", nil)
 	case "waiting", "needs_approval":
 		return clienttext.Msg(c, "shell.status.needsApproval", nil)
+	case "unread":
+		return clienttext.Msg(c, "shell.status.unread", nil)
 	}
 	return ""
 }

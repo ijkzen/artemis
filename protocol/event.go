@@ -161,6 +161,11 @@ const (
 	// is transient: jobs are memory-only.
 	EventJobUpdated = "session.job.updated"
 
+	// EventSessionUnreadChanged reports a session's unread marker. It is
+	// transient: unread is organizational state outside the event log, and
+	// every client refreshes it from the session listing at the next sync.
+	EventSessionUnreadChanged = "session.unread.changed"
+
 	// EventWorkspaceCreated, EventWorkspaceUpdated, and EventWorkspaceDeleted
 	// publish administrative workspace changes on the volatile global feed.
 	EventWorkspaceCreated = "workspace.created"
@@ -817,6 +822,14 @@ type JobUpdatedData struct {
 	EndedAt   int64  `json:"endedAt,omitempty"`
 }
 
+// SessionUnreadChangedData is the payload of the transient
+// session.unread.changed event. Zero means the session was read; any other
+// value is the marker that made it unread. The envelope carries the session
+// and workspace IDs.
+type SessionUnreadChangedData struct {
+	UnreadAt int64 `json:"unreadAt"`
+}
+
 func (*SessionCreatedData) eventData()         {}
 func (*SessionForkedData) eventData()          {}
 func (*SessionMovedData) eventData()           {}
@@ -857,6 +870,7 @@ func (*TodoUpdatedData) eventData()            {}
 func (*SessionSkillActivatedData) eventData()  {}
 func (*SessionCompactedData) eventData()       {}
 func (*SessionCompactingData) eventData()      {}
+func (*SessionUnreadChangedData) eventData()   {}
 func (*SessionRevertCommittedData) eventData() {}
 func (*SessionRevertClearedData) eventData()   {}
 func (*PermissionAskedData) eventData()        {}
@@ -933,6 +947,7 @@ var latestVersions = map[string]int64{
 	EventServerRestarted:        EventVersion1,
 	EventLogSynced:              EventVersion1,
 	EventJobUpdated:             EventVersion1,
+	EventSessionUnreadChanged:   EventVersion1,
 	EventConfigUpdated:          EventVersion1,
 	EventMCPStatus:              EventVersion1,
 	EventMCPToolsChanged:        EventVersion1,
@@ -1056,6 +1071,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &LogSyncedData{}
 	case EventJobUpdated:
 		target = &JobUpdatedData{}
+	case EventSessionUnreadChanged:
+		target = &SessionUnreadChangedData{}
 	case EventConfigUpdated:
 		target = &ConfigUpdatedData{}
 	case EventMCPStatus:

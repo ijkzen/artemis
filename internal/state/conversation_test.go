@@ -208,6 +208,65 @@ func TestExecutionProjectionTracksTheBusyPeriod(t *testing.T) {
 	}
 }
 
+// TestFailedExecutionLeavesTheSessionFailed protects the failed marker: a
+// failed execution leaves the session failed — the row's red marker — until
+// the next execution opens, while a succeeded one goes back to idle.
+func TestFailedExecutionLeavesTheSessionFailed(t *testing.T) {
+	t.Parallel()
+
+	store := newStore(t)
+	workspace := registerDir(t, store)
+	session := createSession(t, store, workspace.ID, "Doomed run")
+
+	if _, err := store.AppendBatch(context.Background(), session.ID,
+		eventInput(t, protocol.EventExecutionStarted, &protocol.ExecutionStartedData{Model: "fake"})); err != nil {
+		t.Fatalf("append execution.started: %v", err)
+	}
+	if _, err := store.AppendBatch(context.Background(), session.ID,
+		eventInput(t, protocol.EventExecutionFailed, &protocol.ExecutionFailedData{Message: "boom"})); err != nil {
+		t.Fatalf("append execution.failed: %v", err)
+	}
+
+	failed, err := store.GetSession(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if failed.Status != state.StatusFailed {
+		t.Errorf("status = %q, want failed after a failed execution", failed.Status)
+	}
+	listed, _, err := store.ListSessions(context.Background(), workspace.ID, "", 10)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(listed) != 1 || listed[0].Status != state.StatusFailed {
+		t.Fatalf("the listing lost the failed marker: %+v", listed)
+	}
+
+	// The next run opens: the marker clears into busy.
+	if _, err := store.AppendBatch(context.Background(), session.ID,
+		eventInput(t, protocol.EventExecutionStarted, &protocol.ExecutionStartedData{Model: "fake"})); err != nil {
+		t.Fatalf("append the second execution.started: %v", err)
+	}
+	running, err := store.GetSession(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("GetSession after the second start: %v", err)
+	}
+	if running.Status != state.StatusBusy {
+		t.Errorf("status = %q, want busy once the next execution opens", running.Status)
+	}
+	if _, err := store.AppendBatch(context.Background(), session.ID,
+		eventInput(t, protocol.EventExecutionSucceeded, &protocol.ExecutionSucceededData{})); err != nil {
+		t.Fatalf("append execution.succeeded: %v", err)
+	}
+	recovered, err := store.GetSession(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("GetSession after success: %v", err)
+	}
+	if recovered.Status != state.StatusIdle {
+		t.Errorf("status = %q, want idle after a succeeded run", recovered.Status)
+	}
+}
+
 func TestInterruptedExecutionRecordsItsReasonAndResetsTheItem(t *testing.T) {
 	t.Parallel()
 

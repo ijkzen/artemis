@@ -67,6 +67,37 @@ func (c *Connection) ReplyQuestion(ctx context.Context, id, questionID protocol.
 	return &out, nil
 }
 
+// MarkSessionRead clears a session's unread marker. A positive
+// expectedUnreadAt is a compare-and-clear: the clear lands only while the
+// stored marker still equals it.
+func (c *Connection) MarkSessionRead(ctx context.Context, id protocol.ID, expectedUnreadAt int64) (*protocol.Session, error) {
+	req := &protocol.SessionReadRequest{}
+	if expectedUnreadAt > 0 {
+		req.ExpectedUnreadAt = protocol.NewOptInt64(expectedUnreadAt)
+	}
+	var out protocol.Session
+	path := "/api/v1/sessions/" + url.PathEscape(string(id)) + "/read"
+	if err := c.postJSON(ctx, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MarkSessionUnread writes a session's unread marker. The marker never moves
+// backward; an at of zero uses the server's current time.
+func (c *Connection) MarkSessionUnread(ctx context.Context, id protocol.ID, at int64) (*protocol.Session, error) {
+	req := &protocol.SessionUnreadRequest{}
+	if at > 0 {
+		req.At = protocol.NewOptInt64(at)
+	}
+	var out protocol.Session
+	path := "/api/v1/sessions/" + url.PathEscape(string(id)) + "/unread"
+	if err := c.postJSON(ctx, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // UpdateSession applies a session update — a rename or a durable model
 // selection — and returns the updated session. Failures carry the server's
 // Error envelope.

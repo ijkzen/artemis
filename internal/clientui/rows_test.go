@@ -12,6 +12,164 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
+// TestSessionRowMetaTradesTimeForBadge protects the session row's metadata
+// priority: an awaiting-user state — pending asks, waiting, needs approval —
+// replaces the relative time entirely, the way the reference shell hides the
+// time behind its awaiting-approval pill, while running and failed rows keep
+// both the status words and the time.
+func TestSessionRowMetaTradesTimeForBadge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		status    string
+		pending   int
+		want      string
+		hidesTime bool
+	}{
+		{"busy keeps the time", "busy", 0, "Running · 2m", false},
+		{"failed keeps the time", "failed", 0, "Failed · 2m", false},
+		{"running with one pending replaces the time", "busy", 1, "Running · Awaiting approval", true},
+		{"several pending count", "idle", 3, "Awaiting approval · 3", true},
+		{"waiting replaces the time", "waiting", 0, "Needs approval", true},
+		{"needs approval replaces the time", "needs_approval", 0, "Needs approval", true},
+		{"idle shows only the time", "idle", 0, "2m", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := ui.NewTester(func(c *ui.Context) {
+				c.SetTheme(ThemeFor(c.Theme().Dark))
+				SessionRow(c, SessionRowOptions{
+					Key: "row", Title: "Priority row", Status: tc.status, Pending: tc.pending,
+					RelativeTime: "2m", Density: DensityComfortable, TrailingStatus: true,
+				})
+			}, 320, 96)
+			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+			tt.Frame()
+			if !tt.HasText(tc.want) {
+				t.Fatalf("%s: the row lost its metadata %q: %q", tc.name, tc.want, tt.Texts())
+			}
+			if tc.hidesTime && tt.HasText("2m") {
+				t.Errorf("%s: the awaiting row still shows the relative time: %q", tc.name, tt.Texts())
+			}
+		})
+	}
+}
+
+// TestSessionRowUnreadSlotPriority protects the unread dot's place in the
+// status slot's single priority: it shows on an otherwise quiet row, loses to
+// the waiting-on-you and failed states, outranks the running ring, and never
+// trades away the row's relative time. The dot rides inside the main
+// button's accessibility leaf, so its marker reads through the row's texts.
+func TestSessionRowUnreadSlotPriority(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		status    string
+		unread    bool
+		want      bool // whether the Unread marker renders
+		hidesTime bool // the waiting-on-you states trade the time away
+	}{
+		{"unread shows on an idle row", "idle", true, true, false},
+		{"unread yields to failed", "failed", true, false, false},
+		{"unread yields to waiting", "waiting", true, false, true},
+		{"unread outranks running", "busy", true, true, false},
+		{"unread clears without the marker", "idle", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := ui.NewTester(func(c *ui.Context) {
+				c.SetTheme(ThemeFor(c.Theme().Dark))
+				SessionRow(c, SessionRowOptions{
+					// The title avoids the word "Unread", so HasText sees
+					// only the slot's own marker.
+					Key: "row", Title: "Quiet row", Status: tc.status, Unread: tc.unread,
+					RelativeTime: "2m", Density: DensityComfortable, TrailingStatus: true,
+				})
+			}, 320, 96)
+			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+			tt.Frame()
+			if got := tt.HasText("Unread"); got != tc.want {
+				t.Fatalf("%s: Unread marker visible = %v, want %v: %q", tc.name, got, tc.want, tt.Texts())
+			}
+			// The unread dot is informational: the row keeps its relative
+			// time unless its own state waits on the user.
+			if tc.hidesTime && tt.HasText("2m") {
+				t.Errorf("%s: the awaiting row still shows the relative time: %q", tc.name, tt.Texts())
+			}
+			if !tc.hidesTime && !tt.HasText("2m") {
+				t.Errorf("%s: the row lost its relative time: %q", tc.name, tt.Texts())
+			}
+		})
+	}
+}
+
+// TestSessionRowUnreadOnTheDesktopRow protects the compact row's unread dot:
+// it rides the leading slot under the same priority and coexists with the
+// trailing relative time.
+func TestSessionRowUnreadOnTheDesktopRow(t *testing.T) {
+	t.Parallel()
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(ThemeFor(c.Theme().Dark))
+		SessionRow(c, SessionRowOptions{
+			// The title avoids the word "Unread", so HasText sees only the
+			// slot's own marker.
+			Key: "row", Title: "Desktop row", Status: "idle", Unread: true,
+			RelativeTime: "3d",
+		})
+	}, 320, 48)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	if !tt.HasText("Unread") {
+		t.Fatalf("the desktop row lost its unread marker: %q", tt.Texts())
+	}
+}
+
+// TestSessionRowDesktopPillTradesTimeAndActions protects the compact row's
+// trailing priority: an awaiting-ask pill replaces both the relative time
+// and the hover actions, the way the reference shell hides the row's tail
+// behind its awaiting-approval pill; a quiet row shows the time alone.
+func TestSessionRowDesktopPillTradesTimeAndActions(t *testing.T) {
+	t.Parallel()
+	build := func(c *ui.Context, pending int) {
+		c.SetTheme(ThemeFor(c.Theme().Dark))
+		SessionRow(c, SessionRowOptions{
+			// The title avoids the pill's words, so HasText sees only the
+			// row's own markers.
+			Key: "row", Title: "Tail row", Status: "busy", Pending: pending,
+			RelativeTime: "2m", AlwaysShowActions: true,
+			Actions: func() {
+				QuietIcon(c, "session-actions", "Session actions", "Session actions", icons.Ellipsis,
+					QuietIconOptions{Density: DensityCompact})
+			},
+		})
+	}
+	tt := ui.NewTester(func(c *ui.Context) { build(c, 2) }, 320, 48)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	if !tt.HasText("Awaiting approval · 2") {
+		t.Fatalf("the pending row lost its pill: %q", tt.Texts())
+	}
+	if tt.HasText("2m") {
+		t.Errorf("the pending row still shows the relative time: %q", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Session actions"); ok {
+		t.Errorf("the pending row still shows the hover actions: %q", tt.Texts())
+	}
+
+	quiet := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(ThemeFor(c.Theme().Dark))
+		SessionRow(c, SessionRowOptions{
+			Key: "row", Title: "Tail row", Status: "busy", RelativeTime: "2m",
+		})
+	}, 320, 48)
+	quiet.SetPreferences(ui.Preferences{ReduceMotion: true})
+	quiet.Frame()
+	if !quiet.HasText("2m") {
+		t.Errorf("the quiet row lost its relative time: %q", quiet.Texts())
+	}
+	if quiet.HasText("Awaiting approval") {
+		t.Errorf("the quiet row shows a pending pill: %q", quiet.Texts())
+	}
+}
+
 func TestSessionRowComfortableDensityAndActions(t *testing.T) {
 	opened, action := 0, 0
 	tt := ui.NewTester(func(c *ui.Context) {
@@ -37,10 +195,15 @@ func TestSessionRowComfortableDensityAndActions(t *testing.T) {
 	if !ok || int(button.Bounds.W) != 44 || int(button.Bounds.H) != 44 {
 		t.Fatalf("touch action = %+v (found %v), want 44x44", button.Bounds, ok)
 	}
-	for _, text := range []string{"Ship the shared kit", "now", "Running", "1 pending"} {
+	// An awaiting-user state — here one pending ask on a running session —
+	// replaces the relative time entirely with the awaiting-approval words.
+	for _, text := range []string{"Ship the shared kit", "Running · Awaiting approval"} {
 		if !tt.HasText(text) {
 			t.Errorf("the row is missing %q: %q", text, tt.Texts())
 		}
+	}
+	if tt.HasText("now") {
+		t.Errorf("the awaiting row still shows the relative time: %q", tt.Texts())
 	}
 	if err := tt.Click("Session actions"); err != nil {
 		t.Fatalf("press the row action: %v", err)

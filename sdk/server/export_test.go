@@ -21,7 +21,10 @@ func waitIdle(t *testing.T, ctx context.Context, client *sdk.Client, id protocol
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		sync, err := client.SessionSync(ctx, id)
-		if err == nil && sync.Session.Status == protocol.SessionStatusIdle {
+		// A session settles once no execution is open: idle after a
+		// completed or interrupted run, failed after a failed one — this
+		// test's prompt has no provider behind it, so failing is its rest.
+		if err == nil && sync.Session.Status != protocol.SessionStatusBusy {
 			if execution, ok := sync.Execution.Get(); ok && execution.Status != protocol.ExecutionStatusRunning {
 				return
 			}

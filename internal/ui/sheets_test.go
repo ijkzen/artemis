@@ -381,9 +381,14 @@ func TestShellApprovalDockShowsTheEditDiff(t *testing.T) {
 	if h.tt.HasText("fmt.Println(\"hello\")") {
 		t.Errorf("the diff shows while collapsed")
 	}
-	if err := h.tt.Click("Awaiting approval"); err != nil {
-		t.Fatalf("expand the diff: %v", err)
+	// The dock's expand trigger is the Awaiting-approval button; the sidebar
+	// row's pending pill shares the words but is a status marker, not a
+	// button, so the role picks the trigger out of the two.
+	dock, ok := h.tt.AccessByRole(ui.RoleButton, "Awaiting approval")
+	if !ok {
+		t.Fatalf("the edit dock's expand trigger is missing: %q", h.tt.Texts())
 	}
+	h.tt.ClickAt(dock.Bounds.X+dock.Bounds.W/2, dock.Bounds.Y+dock.Bounds.H/2)
 	awaitSheetOrNotice(t, h, func(tt *ui.Tester) bool {
 		return h.tt.HasText(`fmt.Println("hello")`)
 	}, "the diff to expand")

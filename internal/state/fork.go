@@ -77,7 +77,9 @@ func (s *Store) ForkSession(ctx context.Context, sourceID string) (*Session, err
 		if err != nil {
 			return err
 		}
-		if source.Status != StatusIdle {
+		if source.Status == StatusBusy {
+			// A busy source is mid-run; a failed one is resting, and its
+			// history forks like an idle session's.
 			return fmt.Errorf("%w: session %s", ErrSessionBusy, sourceID)
 		}
 		switch _, err := readStagedRevert(ctx, w.tx, sourceID); {

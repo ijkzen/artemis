@@ -272,7 +272,7 @@ func (s *Store) DeleteWorktreeRow(ctx context.Context, id string) error {
 	})
 }
 
-// MoveSession appends session.moved, changing where an idle session works. A
+// MoveSession appends session.moved, changing where a settled session works. A
 // non-empty worktreeID must name a ready worktree of the same workspace that no
 // other session holds; an empty one moves the session back to the workspace
 // root. A busy session or one with a staged revert is refused, because neither
@@ -285,7 +285,7 @@ func (s *Store) MoveSession(ctx context.Context, sessionID, worktreeID string) (
 		if err != nil {
 			return err
 		}
-		if session.Status != StatusIdle {
+		if !StatusSettled(session.Status) {
 			return fmt.Errorf("%w: session %s", ErrSessionBusy, sessionID)
 		}
 		switch _, err := readStagedRevert(ctx, w.tx, sessionID); {

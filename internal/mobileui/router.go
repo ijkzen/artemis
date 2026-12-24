@@ -152,6 +152,11 @@ func (m *Mobile) selectSession(workspace, sessionID string) {
 	m.syncComposerScope()
 	if _, serverID, ok := m.activeServer(); ok {
 		m.core.MarkAttentionSeen(serverID, clientcore.ParseID(sessionID))
+		if server, err := m.core.Server(serverID); err == nil {
+			// The unread marker clears the same way: seeing the session is
+			// reading it.
+			server.MarkSessionRead(clientcore.ParseID(sessionID))
+		}
 	}
 	m.jobDialog.open = false
 	m.jobDialog = mobileJobOutput{}

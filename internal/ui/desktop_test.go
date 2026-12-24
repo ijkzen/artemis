@@ -635,7 +635,7 @@ func TestSidebarPendingBadge(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		h.tt.Frame()
-		if h.tt.HasText("Confirm") && statusBadges(h.tt, "1 pending") == 1 {
+		if h.tt.HasText("Confirm") && statusBadges(h.tt, "Awaiting approval") == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -652,7 +652,7 @@ func TestSidebarPendingBadge(t *testing.T) {
 	deadline = time.Now().Add(5 * time.Second)
 	for {
 		h.tt.Frame()
-		if statusBadges(h.tt, "1 pending") == 2 {
+		if statusBadges(h.tt, "Awaiting approval") == 2 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -660,7 +660,7 @@ func TestSidebarPendingBadge(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if h.tt.HasText("2 pending") || h.tt.HasText("3 pending") {
+	if h.tt.HasText("Awaiting approval · 2") || h.tt.HasText("Awaiting approval · 3") {
 		t.Errorf("a project row aggregated the session badges: %q", h.tt.Texts())
 	}
 
@@ -674,7 +674,7 @@ func TestSidebarPendingBadge(t *testing.T) {
 	var sideBadge bool
 	var badgeYs []float32
 	for _, a := range h.tt.AccessAll() {
-		if a.Role == ui.RoleStatus && a.Name == "1 pending" {
+		if a.Role == ui.RoleStatus && a.Name == "Awaiting approval" {
 			badgeYs = append(badgeYs, a.Bounds.Y)
 			if a.Bounds.Y >= sideTitle.Y-8 && a.Bounds.Y <= sideTitle.Y+8 {
 				sideBadge = true

@@ -255,6 +255,38 @@ func (c *Client) DeleteSession(ctx context.Context, id protocol.ID) error {
 	return publicError(api.DeleteSession(ctx, protocol.DeleteSessionParams{ID: id}))
 }
 
+// MarkSessionRead clears a session's unread marker and returns the session.
+// A positive expectedUnreadAt is a compare-and-clear: the clear lands only
+// while the stored marker still equals it.
+func (c *Client) MarkSessionRead(ctx context.Context, id protocol.ID, expectedUnreadAt int64) (*protocol.Session, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	req := &protocol.SessionReadRequest{}
+	if expectedUnreadAt > 0 {
+		req.ExpectedUnreadAt = protocol.NewOptInt64(expectedUnreadAt)
+	}
+	session, err := api.MarkSessionRead(ctx, req, protocol.MarkSessionReadParams{ID: id})
+	return session, publicError(err)
+}
+
+// MarkSessionUnread writes a session's unread marker and returns the session.
+// The marker never moves backward; an at of zero uses the server's current
+// time.
+func (c *Client) MarkSessionUnread(ctx context.Context, id protocol.ID, at int64) (*protocol.Session, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	req := &protocol.SessionUnreadRequest{}
+	if at > 0 {
+		req.At = protocol.NewOptInt64(at)
+	}
+	session, err := api.MarkSessionUnread(ctx, req, protocol.MarkSessionUnreadParams{ID: id})
+	return session, publicError(err)
+}
+
 // ForkSession copies a session's durable history into a new, independent root
 // session. The fork's first event is session.forked, stamped at the copy and
 // naming the source; message, todo, inbox, compaction, snapshot, attachment,

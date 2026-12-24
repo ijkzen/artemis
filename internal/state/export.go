@@ -278,7 +278,7 @@ func (s *Store) prepareExport(ctx context.Context, tx *sql.Tx, sessionID string,
 		if session.WorkspaceID != root.WorkspaceID {
 			return nil, fmt.Errorf("%w: session %s belongs to another workspace", ErrImportInvalid, session.ID)
 		}
-		if session.Status != StatusIdle {
+		if session.Status == StatusBusy {
 			return nil, fmt.Errorf("%w: session %s", ErrSessionBusy, session.ID)
 		}
 		mode, directory := exportDirectory(workspace.Root, session.Directory)

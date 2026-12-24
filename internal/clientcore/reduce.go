@@ -258,11 +258,21 @@ func (s *ServerCore) applyDeliveredEvent(envelope protocol.EventEnvelope) {
 		return // an event with no session has no client-side effect here
 	}
 	s.mu.Lock()
+	if envelope.Type == protocol.EventSessionUnreadChanged {
+		s.applyUnreadChangedLocked(envelope)
+		s.mu.Unlock()
+		s.core.changed()
+		return
+	}
 	if !s.isFocused(session) {
 		// Unfocused sessions keep summaries only; transient asks and
 		// terminal executions always feed attention. Child-session execution
 		// events also advance the focused parent's activity capsule, and a
 		// session's retained batch keeps up while it is unfocused.
+		if _, durable := envelope.Durable.Get(); durable &&
+			(envelope.Type == protocol.EventExecutionSucceeded || envelope.Type == protocol.EventExecutionFailed) {
+			s.markUnreadFromTerminalLocked(session, envelope.Created)
+		}
 		s.applySummaryLevelEventLocked(session, envelope)
 		s.applyChildActivityLocked(session, envelope)
 		if envelope.Type == protocol.EventJobUpdated {
@@ -460,7 +470,9 @@ func (s *ServerCore) applySummaryLevelEventLocked(session protocol.ID, envelope 
 		s.core.clearAttentionKind(s.id, session, AttentionApproval)
 	case protocol.EventExecutionStarted:
 		setSummaryStatus(session, s, protocol.SessionStatusBusy, envelope)
-	case protocol.EventExecutionSucceeded, protocol.EventExecutionFailed, protocol.EventExecutionInterrupted:
+	case protocol.EventExecutionFailed:
+		setSummaryStatus(session, s, protocol.SessionStatusFailed, envelope)
+	case protocol.EventExecutionSucceeded, protocol.EventExecutionInterrupted:
 		setSummaryStatus(session, s, protocol.SessionStatusIdle, envelope)
 	case protocol.EventPermissionAsked:
 		// The pending asks are the server's memory-only state, so their
@@ -498,6 +510,69 @@ func (s *ServerCore) applySummaryLevelEventLocked(session protocol.ID, envelope 
 			}
 		}
 	}
+}
+
+// applyUnreadChangedLocked folds a transient session.unread.changed event
+// into the summaries and any focused projection. A session one of this
+// client's windows is watching right now is read by definition: the client
+// opposes the marker with its own compare-and-clear read, so no shell ever
+// shows an unread dot on the row the user has open.
+func (s *ServerCore) applyUnreadChangedLocked(envelope protocol.EventEnvelope) {
+	var changed protocol.SessionUnreadChangedData
+	if !decodeInto(envelope, &changed) {
+		return
+	}
+	session, ok := envelope.SessionID.Get()
+	if !ok || session == "" {
+		return
+	}
+	for i := range s.summaries.items {
+		if s.summaries.items[i].ID == session {
+			s.summaries.items[i].UnreadAt = optUnreadAt(changed.UnreadAt)
+			break
+		}
+	}
+	if state, ok := s.sessions[session]; ok {
+		state.projection.Session.UnreadAt = optUnreadAt(changed.UnreadAt)
+	}
+	if changed.UnreadAt > 0 && s.isFocused(session) {
+		if conn := s.conn; conn != nil {
+			go func() {
+				_, _ = conn.MarkSessionRead(context.Background(), session, changed.UnreadAt)
+			}()
+		}
+	}
+}
+
+// markUnreadFromTerminalLocked is this client's writer half of the unread
+// state: an execution that finished or failed outside the session the user
+// has open becomes an unread marker, the way the reference shell turns a
+// background terminal phase into one. An interrupted execution is the user's
+// own stop and never marks, and a subagent child ends without its own unread
+// row. The call leaves the owner goroutine, so it never blocks the event
+// stream.
+func (s *ServerCore) markUnreadFromTerminalLocked(session protocol.ID, at int64) {
+	for _, summary := range s.summaries.items {
+		if summary.ID != session {
+			continue
+		}
+		if parent, ok := summary.ParentID.Get(); ok && parent != "" {
+			return
+		}
+		if conn := s.conn; conn != nil {
+			go func() {
+				_, _ = conn.MarkSessionUnread(context.Background(), session, at)
+			}()
+		}
+		return
+	}
+}
+
+func optUnreadAt(at int64) protocol.OptInt64 {
+	if at > 0 {
+		return protocol.NewOptInt64(at)
+	}
+	return protocol.OptInt64{}
 }
 
 // upsertSummaryFromEventLocked adds an unfocused session's summary row from
@@ -581,6 +656,11 @@ func decodeInto(envelope protocol.EventEnvelope, into protocol.EventData) bool {
 		}
 	case *protocol.InboxEnqueuedData:
 		if target, ok := into.(*protocol.InboxEnqueuedData); ok {
+			*target = *from
+			return true
+		}
+	case *protocol.SessionUnreadChangedData:
+		if target, ok := into.(*protocol.SessionUnreadChangedData); ok {
 			*target = *from
 			return true
 		}

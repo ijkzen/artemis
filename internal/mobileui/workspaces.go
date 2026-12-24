@@ -134,7 +134,7 @@ func (m *Mobile) switcherRow(c *ui.Context, serverID string) {
 			}
 			if pending > 0 {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 8).Background(t.SurfacePressed).Radius(10).
-					Role(ui.RoleStatus).Label(msg(c, "mobile.pending", map[string]any{"count": pending})).Children(func() {
+					Role(ui.RoleStatus).Label(clientui.PendingLabel(c, pending)).Children(func() {
 					ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Warning)
 					ui.Text(c, itoa(pending)).FontSize(12).TextColor(t.Text)
 				})
@@ -246,7 +246,7 @@ func (m *Mobile) workspaceRowStats(c *ui.Context, running, pending int64) {
 	}
 	if pending > 0 {
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 8).Background(t.SurfacePressed).Radius(10).
-			Role(ui.RoleStatus).Label(msg(c, "mobile.pending", map[string]any{"count": int(pending)})).Children(func() {
+			Role(ui.RoleStatus).Label(clientui.PendingLabel(c, int(pending))).Children(func() {
 			ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Warning)
 			ui.Text(c, itoa(int(pending))).FontSize(12).TextColor(t.Text)
 		})

@@ -2129,6 +2129,11 @@ func (d *Desktop) selectSession(sessionID string) {
 	// tray stops counting what is on screen.
 	if sessionID != "" {
 		d.core.MarkAttentionSeen(server, clientcore.ID(sessionID))
+		if serverCore, err := d.core.Server(server); err == nil {
+			// The unread marker clears the same way: seeing the session is
+			// reading it.
+			serverCore.MarkSessionRead(clientcore.ID(sessionID))
+		}
 	}
 	d.updateSessionFocus()
 	d.jobOutput.open = false
