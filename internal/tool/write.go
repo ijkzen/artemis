@@ -19,8 +19,8 @@ import (
 // contract.
 const maxWriteContent = 1 << 20
 
-// Write is the write tool: it creates or overwrites a UTF-8 text file behind
-// read-before-write, with BOM and line-ending preservation.
+// Write is the write tool: it creates or overwrites a UTF-8 text file with BOM
+// and line-ending preservation.
 type Write struct{}
 
 // Name implements Tool.
@@ -29,9 +29,7 @@ func (*Write) Name() string { return "write" }
 // Description implements Tool.
 func (*Write) Description() string {
 	return "Write a UTF-8 text file, creating it or overwriting it. Missing parent " +
-		"directories are created. An existing file must have been read in this " +
-		"session first; a blind overwrite fails with read_before_write. Use edit for " +
-		"partial changes."
+		"directories are created. Use edit for partial changes."
 }
 
 // InputSchema implements Tool.
@@ -96,8 +94,8 @@ func parseWriteInput(input json.RawMessage) (writeInput, *Error) {
 	return in, nil
 }
 
-// Prepare implements Tool. It validates input, enforces read-before-write
-// before the permission request, and builds the diff preview the ask shows.
+// Prepare implements Tool. It validates input and builds the diff preview the
+// ask shows.
 func (w *Write) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	in, inputErr := parseWriteInput(input)
 	if inputErr != nil {
@@ -119,7 +117,7 @@ func (w *Write) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 		return nil, readOnlyRootError(in.Path)
 	}
 
-	state, stateErr := inspectWriteState(env, target, in.Path, in.Content)
+	state, stateErr := inspectWriteState(target, in.Path, in.Content)
 	if stateErr != nil {
 		return nil, stateErr
 	}
@@ -158,10 +156,10 @@ func (s writeState) status() string {
 	return "added"
 }
 
-// inspectWriteState performs the read-before-write checks and computes the
-// bytes a write would produce. Prepare uses it for the preview; Run repeats it
-// under the path lock and compares identity again.
-func inspectWriteState(env *Env, target *pathjail.Target, display, content string) (writeState, *Error) {
+// inspectWriteState inspects the current target and computes the bytes a
+// write would produce. Prepare uses it for the preview; Run repeats it under
+// the path lock so the write matches the latest on-disk content.
+func inspectWriteState(target *pathjail.Target, display, content string) (writeState, *Error) {
 	var state writeState
 	info, err := target.Info()
 	switch {
@@ -189,15 +187,7 @@ func inspectWriteState(env *Env, target *pathjail.Target, display, content strin
 		}
 	}
 
-	tracked, read := env.Tracker.Lookup(env.SessionID, target.Canonical)
-	if !read {
-		return state, readBeforeWriteError(display)
-	}
-	if identityOf(info) != tracked {
-		return state, fileChangedError(display)
-	}
-
-	original, openErr := readMutationBytes(target, info, display)
+	original, openErr := readMutationBytes(target, display)
 	if openErr != nil {
 		return state, openErr
 	}
@@ -223,9 +213,9 @@ func buildWriteContent(existing string, existingBOM, existed bool, content strin
 	return text, encodeText(text, existingBOM || contentBOM)
 }
 
-// readMutationBytes opens the target, verifies it is the file that was
-// checked, and returns its bytes.
-func readMutationBytes(target *pathjail.Target, info os.FileInfo, display string) ([]byte, *Error) {
+// readMutationBytes opens the target through os.Root and returns the bytes of
+// the regular file it opened.
+func readMutationBytes(target *pathjail.Target, display string) ([]byte, *Error) {
 	file, opened, err := target.Open()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -238,8 +228,19 @@ func readMutationBytes(target *pathjail.Target, info os.FileInfo, display string
 		return nil, openError(display, err)
 	}
 	defer func() { _ = file.Close() }()
-	if !os.SameFile(info, opened) {
-		return nil, fileChangedError(display)
+	if opened.IsDir() {
+		return nil, &Error{
+			Type:     "path_is_directory",
+			Message:  fmt.Sprintf("%s is a directory, not a file.", display),
+			Metadata: pathMetadata(display),
+		}
+	}
+	if !opened.Mode().IsRegular() {
+		return nil, &Error{
+			Type:     "not_a_regular_file",
+			Message:  fmt.Sprintf("%s is not a regular file.", display),
+			Metadata: pathMetadata(display),
+		}
 	}
 	data, err := io.ReadAll(file)
 	if err != nil {
@@ -256,7 +257,7 @@ func runWrite(ctx context.Context, env *Env, target *pathjail.Target, display, c
 		return nil, err
 	}
 
-	state, stateErr := inspectWriteState(env, target, display, content)
+	state, stateErr := inspectWriteState(target, display, content)
 	if stateErr != nil {
 		return nil, stateErr
 	}
@@ -268,14 +269,9 @@ func runWrite(ctx context.Context, env *Env, target *pathjail.Target, display, c
 		if state.existed {
 			mode = info.Mode().Perm()
 		}
-		written, err := target.WriteDirect(state.final, mode, true)
-		if err != nil {
+		if _, err := target.WriteDirect(state.final, mode, true); err != nil {
 			return nil, writeFailedError(display, err)
 		}
-		info = written
-	}
-	if info != nil {
-		env.Tracker.Record(env.SessionID, target.Canonical, info)
 	}
 
 	diff := buildFileDiff(display, state.beforeText, state.afterText, state.status())
@@ -344,24 +340,6 @@ func readOnlyRootError(display string) *Error {
 	return &Error{
 		Type:     "read_only_root",
 		Message:  fmt.Sprintf("%s is under an Artemis-owned read-only root.", display),
-		Metadata: pathMetadata(display),
-	}
-}
-
-// readBeforeWriteError is the cheap failure for a file the session never read.
-func readBeforeWriteError(display string) *Error {
-	return &Error{
-		Type:     "read_before_write",
-		Message:  fmt.Sprintf("Read %s before editing it.", display),
-		Metadata: pathMetadata(display),
-	}
-}
-
-// fileChangedError reports that the file moved since it was read.
-func fileChangedError(display string) *Error {
-	return &Error{
-		Type:     "file_changed",
-		Message:  fmt.Sprintf("%s changed since it was read. Read it again.", display),
 		Metadata: pathMetadata(display),
 	}
 }

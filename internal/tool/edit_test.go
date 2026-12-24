@@ -14,20 +14,15 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 )
 
-func TestEditRequiresReadBeforeEdit(t *testing.T) {
+// TestEditWithoutPriorRead proves edit matches the current file content
+// without requiring a prior read in the session.
+func TestEditWithoutPriorRead(t *testing.T) {
 	t.Parallel()
 
 	env, root := newEnv(t)
 	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
 	path := writeFile(t, root, "a.txt", "hello\n")
 
-	_, failure := executeTool(t, runtime, env, "edit",
-		`{"path":"a.txt","oldString":"hello","newString":"hi"}`)
-	if failure == nil || failure.Type != "read_before_write" {
-		t.Fatalf("failure = %+v, want read_before_write", failure)
-	}
-
-	mustSucceed(t, runtime, env, "read", `{"path":"a.txt"}`)
 	result := mustSucceed(t, runtime, env, "edit",
 		`{"path":"a.txt","oldString":"hello","newString":"hi"}`)
 	if got := resultText(t, result); got != "Edited a.txt (1 replacement)" {
@@ -53,7 +48,6 @@ func TestEditRequiresReadBeforeEdit(t *testing.T) {
 		t.Errorf("files = %+v", diffs.Files)
 	}
 
-	// The edit records the new identity, so a following write needs no read.
 	mustSucceed(t, runtime, env, "write", `{"path":"a.txt","content":"done\n"}`)
 	if got := readFile(t, path); got != "done\n" {
 		t.Errorf("file = %q", got)
@@ -168,7 +162,6 @@ func TestEditRevalidatesAfterTheApprovalWait(t *testing.T) {
 
 		env, root := newEnv(t)
 		path := writeFile(t, root, "a.txt", "one\ntwo\n")
-		mustSucceed(t, tool.NewRuntime(tool.Options{Gate: &fakeGate{}}), env, "read", `{"path":"a.txt"}`)
 
 		gate := &hookGate{hook: func(permission.Request) {
 			if err := os.WriteFile(path, []byte("zero\none\ntwo\n"), 0o600); err != nil {
@@ -187,7 +180,6 @@ func TestEditRevalidatesAfterTheApprovalWait(t *testing.T) {
 
 		env, root := newEnv(t)
 		path := writeFile(t, root, "b.txt", "one\n")
-		mustSucceed(t, tool.NewRuntime(tool.Options{Gate: &fakeGate{}}), env, "read", `{"path":"b.txt"}`)
 
 		gate := &hookGate{hook: func(permission.Request) {
 			if err := os.WriteFile(path, []byte("one\none\n"), 0o600); err != nil {
@@ -197,10 +189,32 @@ func TestEditRevalidatesAfterTheApprovalWait(t *testing.T) {
 		runtime := tool.NewRuntime(tool.Options{Gate: gate})
 		_, failure := executeTool(t, runtime, env, "edit",
 			`{"path":"b.txt","oldString":"one","newString":"two"}`)
-		if failure == nil || failure.Type != "file_changed" {
-			t.Fatalf("failure = %+v, want file_changed", failure)
+		if failure == nil || failure.Type != "old_string_not_unique" {
+			t.Fatalf("failure = %+v, want old_string_not_unique", failure)
 		}
 		if got := readFile(t, path); got != "one\none\n" {
+			t.Errorf("file was written: %q", got)
+		}
+	})
+
+	t.Run("content changed removing oldString", func(t *testing.T) {
+		t.Parallel()
+
+		env, root := newEnv(t)
+		path := writeFile(t, root, "c.txt", "hello\n")
+
+		gate := &hookGate{hook: func(permission.Request) {
+			if err := os.WriteFile(path, []byte("external rewrite\n"), 0o600); err != nil {
+				t.Errorf("rewrite: %v", err)
+			}
+		}}
+		runtime := tool.NewRuntime(tool.Options{Gate: gate})
+		_, failure := executeTool(t, runtime, env, "edit",
+			`{"path":"c.txt","oldString":"hello","newString":"hi"}`)
+		if failure == nil || failure.Type != "old_string_not_found" {
+			t.Fatalf("failure = %+v, want old_string_not_found", failure)
+		}
+		if got := readFile(t, path); got != "external rewrite\n" {
 			t.Errorf("file was written: %q", got)
 		}
 	})

@@ -37,12 +37,6 @@ func decodePatchMeta(t *testing.T, raw json.RawMessage) patchMetadata {
 	return meta
 }
 
-func readIntoTracker(t *testing.T, rt *tool.Runtime, env *tool.Env, display string) {
-	t.Helper()
-	raw, _ := json.Marshal(map[string]string{"path": display})
-	mustSucceed(t, rt, env, "read", string(raw))
-}
-
 func patchInputJSON(patchText string) string {
 	raw, _ := json.Marshal(map[string]string{"patchText": patchText})
 	return string(raw)
@@ -61,9 +55,6 @@ func TestPatchMultiFileAddUpdateDeleteMoveAndChain(t *testing.T) {
 	writeFile(t, root, "update.txt", "line1\nline2\nline3\n")
 	writeFile(t, root, "del.txt", "obsolete\n")
 	writeFile(t, root, "crlf.txt", "\ufeffa\r\nb\r\n")
-	readIntoTracker(t, rt, env, "update.txt")
-	readIntoTracker(t, rt, env, "del.txt")
-	readIntoTracker(t, rt, env, "crlf.txt")
 
 	patchText := "*** Begin Patch\n" +
 		"*** Add File: nested/new file.txt\n" +
@@ -152,9 +143,9 @@ func TestPatchMultiFileAddUpdateDeleteMoveAndChain(t *testing.T) {
 	}
 }
 
-// TestPatchTrackerReadBeforeWrite covers existing-file read-before-write for
-// update, delete, add-over-existing, and move destination overwrite.
-func TestPatchTrackerReadBeforeWrite(t *testing.T) {
+// TestPatchWithoutPriorRead covers update, delete, add-over-existing, and
+// move destination overwrite on files the session never read.
+func TestPatchWithoutPriorRead(t *testing.T) {
 	t.Parallel()
 
 	env, _ := newEnv(t)
@@ -163,46 +154,74 @@ func TestPatchTrackerReadBeforeWrite(t *testing.T) {
 	rt := tool.NewRuntime(tool.Options{Gate: gate})
 
 	writeFile(t, root, "unread.txt", "secret body\n")
-	writeFile(t, root, "dst.txt", "existing dest\n")
+	writeFile(t, root, "add-over.txt", "old add\n")
 
-	for _, p := range []string{
-		"*** Begin Patch\n*** Update File: unread.txt\n-a\n+b\n*** End Patch\n",
-		"*** Begin Patch\n*** Delete File: unread.txt\n*** End Patch\n",
-		"*** Begin Patch\n*** Add File: unread.txt\n+overwrite\n*** End Patch\n",
-	} {
-		_, failure := executeTool(t, rt, env, "patch", patchInputJSON(p))
-		if failure == nil || failure.Type != "read_before_write" {
-			t.Fatalf("unread patch %q failure = %+v, want read_before_write", p, failure)
-		}
+	mustSucceed(t, rt, env, "patch", patchInputJSON(
+		"*** Begin Patch\n*** Update File: unread.txt\n-secret body\n+secret updated\n*** End Patch\n"))
+	if got := readFile(t, filepath.Join(root, "unread.txt")); got != "secret updated\n" {
+		t.Errorf("unread.txt = %q", got)
+	}
+	mustSucceed(t, rt, env, "patch", patchInputJSON(
+		"*** Begin Patch\n*** Add File: add-over.txt\n+new add\n*** End Patch\n"))
+	if got := readFile(t, filepath.Join(root, "add-over.txt")); got != "new add\n" {
+		t.Errorf("add-over.txt = %q", got)
+	}
+	writeFile(t, root, "del.txt", "delete me\n")
+	mustSucceed(t, rt, env, "patch", patchInputJSON(
+		"*** Begin Patch\n*** Delete File: del.txt\n*** End Patch\n"))
+	if _, err := os.Stat(filepath.Join(root, "del.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("del.txt still present after unread delete")
 	}
 
 	writeFile(t, root, "src-move.txt", "move\n")
-	readIntoTracker(t, rt, env, "src-move.txt")
+	writeFile(t, root, "dst.txt", "existing dest\n")
 	moveOverUnreadDst := "*** Begin Patch\n*** Update File: src-move.txt\n*** Move to: dst.txt\n-move\n+move2\n*** End Patch\n"
-	if _, failure := executeTool(t, rt, env, "patch", patchInputJSON(moveOverUnreadDst)); failure == nil || failure.Type != "read_before_write" {
-		t.Fatalf("move over unread destination failure = %+v", failure)
-	}
-	if gate.countForTool("patch") != 0 {
-		t.Error("read-before-write refusal still asked for permission")
-	}
-
-	readIntoTracker(t, rt, env, "dst.txt")
-	if _, failure := executeTool(t, rt, env, "patch", patchInputJSON(moveOverUnreadDst)); failure != nil {
-		t.Fatalf("move after reading both files failed: %+v", failure)
-	}
+	mustSucceed(t, rt, env, "patch", patchInputJSON(moveOverUnreadDst))
 	if _, err := os.Stat(filepath.Join(root, "src-move.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Error("move source still present after successful move")
 	}
-
-	readIntoTracker(t, rt, env, "dst.txt")
-	writeFile(t, root, "dst.txt", "external modification\n")
-	_, failure := executeTool(t, rt, env, "patch", patchInputJSON(
-		"*** Begin Patch\n*** Update File: dst.txt\n-external modification\n+patch\n*** End Patch\n"))
-	if failure == nil || failure.Type != "file_changed" {
-		t.Fatalf("changed-since-read failure = %+v, want file_changed", failure)
+	if got := readFile(t, filepath.Join(root, "dst.txt")); got != "move2\n" {
+		t.Errorf("dst.txt = %q, want move overwrite of unread destination", got)
 	}
-	if got := readFile(t, filepath.Join(root, "dst.txt")); got != "external modification\n" {
-		t.Errorf("dst.txt overwritten after external modification: %q", got)
+}
+
+// TestPatchExternalChangesMatchLatestContent proves external edits before or
+// during approval never yield file_changed: matching runs on the latest
+// content and returns ordinary patch derive errors on a failed match.
+func TestPatchExternalChangesMatchLatestContent(t *testing.T) {
+	t.Parallel()
+
+	env, _ := newEnv(t)
+	root := env.Jail.SessionDir()
+	rt := tool.NewRuntime(tool.Options{Gate: &searchGate{}})
+
+	writeFile(t, root, "dst.txt", "target line\n")
+	writeFile(t, root, "dst.txt", "external addition\ntarget line\n")
+	mustSucceed(t, rt, env, "patch", patchInputJSON(
+		"*** Begin Patch\n*** Update File: dst.txt\n-target line\n+patched line\n*** End Patch\n"))
+	if got := readFile(t, filepath.Join(root, "dst.txt")); got != "external addition\npatched line\n" {
+		t.Errorf("dst.txt = %q, want external addition preserved", got)
+	}
+
+	writeFile(t, root, "second.txt", "second\n")
+	path := filepath.Join(root, "first.txt")
+	writeFile(t, root, "first.txt", "first\n")
+	gate := &hookGate{hook: func(permission.Request) {
+		if err := os.WriteFile(path, []byte("externally rewritten\n"), 0o600); err != nil {
+			t.Errorf("rewrite during approval: %v", err)
+		}
+	}}
+	rt = tool.NewRuntime(tool.Options{Gate: gate})
+	_, failure := executeTool(t, rt, env, "patch", patchInputJSON(
+		"*** Begin Patch\n*** Update File: second.txt\n-second\n+patched second\n*** Update File: first.txt\n-first\n+patched first\n*** End Patch\n"))
+	if failure == nil || failure.Type != "patch_verification_failed" {
+		t.Fatalf("changed-after-approval failure = %+v, want patch_verification_failed", failure)
+	}
+	if got := readFile(t, filepath.Join(root, "second.txt")); got != "second\n" {
+		t.Errorf("second.txt written despite failed Run derivation: %q", got)
+	}
+	if got := readFile(t, path); got != "externally rewritten\n" {
+		t.Errorf("first.txt external content clobbered: %q", got)
 	}
 }
 
@@ -237,15 +256,9 @@ func TestPatchVerificationFailureZeroWrites(t *testing.T) {
 			env, _ := newEnv(t)
 			root := env.Jail.SessionDir()
 			writeFile(t, root, "base.txt", "base\n")
-			binPath := writeFile(t, root, "binary.bin", "\x00\x01\x02binary")
+			writeFile(t, root, "binary.bin", "\x00\x01\x02binary")
 			gate := &searchGate{}
 			rt := tool.NewRuntime(tool.Options{Gate: gate})
-			readIntoTracker(t, rt, env, "base.txt")
-			binInfo, statErr := os.Stat(binPath)
-			if statErr != nil {
-				t.Fatal(statErr)
-			}
-			env.Tracker.Record(env.SessionID, canonicalPath(t, binPath), binInfo)
 
 			_, failure := executeTool(t, rt, env, "patch", patchInputJSON(patchText))
 			if failure == nil {
@@ -302,8 +315,6 @@ func TestPatchStaleHunkAfterApprovalWritesNothing(t *testing.T) {
 		})
 	}
 	rt := tool.NewRuntime(tool.Options{Gate: gate})
-	readIntoTracker(t, rt, env, "first.txt")
-	readIntoTracker(t, rt, env, "second.txt")
 
 	patchText := "*** Begin Patch\n" +
 		"*** Update File: first.txt\n-first\n+patched first\n" +
@@ -349,8 +360,6 @@ func TestPatchConcurrentOppositePathOrdersDoNotDeadlock(t *testing.T) {
 		origB := makeLines("b")
 		writeFile(t, root, "a.txt", origA)
 		writeFile(t, root, "b.txt", origB)
-		readIntoTracker(t, rt, env, "a.txt")
-		readIntoTracker(t, rt, env, "b.txt")
 
 		p1 := "*** Begin Patch\n*** Update File: a.txt\n-aa\n+aa-one\n*** Update File: b.txt\n-ba\n+ba-one\n*** End Patch\n"
 		p2 := "*** Begin Patch\n*** Update File: b.txt\n-bo\n+bo-two\n*** Update File: a.txt\n-ao\n+ao-two\n*** End Patch\n"
@@ -404,7 +413,6 @@ func TestPatchConcurrentSamePathKeepsOnlySuccessfulEdits(t *testing.T) {
 		orig.WriteByte('\n')
 	}
 	writeFile(t, root, "shared.txt", orig.String())
-	readIntoTracker(t, rt, env, "shared.txt")
 
 	const workers = 12
 	succeeded := make([]bool, workers)

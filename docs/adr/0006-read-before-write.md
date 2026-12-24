@@ -1,6 +1,6 @@
 # Read before overwrite
 
-**Status:** accepted (2026-12-04), amended by [ADR-0020](0020-server-memory-non-resident-catalog-and-file-backed-writes.md) (tracker entries are capped at 4 096 paths per session and cleared when a session is deleted; read-before-write and `file_changed` rules unchanged)
+**Status:** superseded (2026-12-25, ticket #15 — user decision after reviewing OpenCode V2 source; history below kept unchanged). Formerly accepted 2026-12-04 and amended by [ADR-0020](0020-server-memory-non-resident-catalog-and-file-backed-writes.md).
 
 `write` may overwrite an existing file, and `edit` may change one, only after the session has
 read that file successfully. The session keeps a memory-only map of canonical paths to the
@@ -25,3 +25,34 @@ command printed — the model must use `read`. A partial read counts, which is a
 simplification from Claude Code's full-read rule and avoids tracking page coverage across
 2 000-line windows. Relaxing the rule later is a server-side change with no protocol impact;
 adding it later would break existing agent workflows.
+
+## Supersession (2026-12-25, #15)
+
+The user reviewed OpenCode V2's implementation and explicitly chose full alignment with V2
+blind writes over Artemis's read-before-write guard:
+
+- `packages/core/src/tool/plugin/write.ts:71-87` performs no read-tool prerequisite check; it
+  reads the current text only to compute the approval preview diff and then calls
+  `fileMutation.writeTextPreservingBom`.
+- `packages/core/src/file-mutation.ts:62-65` states that mutation locking is process-local and
+  serializes cooperating writes while external writes can still race.
+- `packages/core/src/tool/plugin/edit.ts:149-188` reads the current file only to match
+  `oldString` and compute the preview diff.
+
+Removed with the tracker: `tool.Tracker`/`Identity` (including platform `identityOf` helpers),
+`Env.Tracker` and `Runtime.Tracker`, `read`/`write`/`edit`/`patch` tracker `Record`/`Lookup` calls,
+session/workspace tracker cleanup and the 4 096-path cap, `enforcePatchTracker`, and the
+`read_before_write` and `file_changed` tool failure contracts. `read`'s `os.SameFile` guard, when
+tripped, now reports ordinary `read_failed` instead of `file_changed`.
+
+Remaining protections: `PathLocks` per canonical path (`LockAll` for patch), `os.Root`-relative
+access and escape refusal, permission checks (`edit` action, `external_directory`, sensitive-file
+rules), `read_only_root`, non-regular/directory refusals, handle `fstat`/`Chmod`/`Truncate(0)` direct
+in-place writes, and BOM/CRLF normalization. `edit` and `patch` read and re-match/re-derive the
+latest on-disk content under path locks after any approval wait; stale hunks fail with
+`old_string_not_found` / `old_string_not_unique` or `patch_verification_failed`.
+
+Recovery after a blind write: Artemis snapshots are read-only step snapshots retained for change
+display/records only — the former post-hoc revert capability was removed (#11), so snapshots do not
+restore files. Recovery relies on the user's own version control/backups or manual restoration
+from change records and any retained read-only snapshots.

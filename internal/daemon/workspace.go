@@ -199,47 +199,14 @@ func (h *Handler) DeleteWorkspace(ctx context.Context, params protocol.DeleteWor
 			h.logger.Warn("daemon: drop MCP servers of a deleted workspace", "workspace", workspaceID, "error", err)
 		}
 	}
-	// The cascade delete removes the workspace's sessions from the store, so
-	// collect their IDs first to clear their memory-only read trackers too.
-	var sessionIDs []string
-	if h.runtime != nil {
-		sessionIDs = h.workspaceSessionIDs(ctx, workspaceID)
-	}
 	if err := h.store.DeleteWorkspace(ctx, workspaceID); err != nil {
 		if errors.Is(err, state.ErrWorkspaceManaged) {
 			return managedWorkspaceError()
 		}
 		return notFound(err, "workspace_not_found", "workspace not found")
 	}
-	if h.runtime != nil && len(sessionIDs) > 0 {
-		h.runtime.ForgetSessionTrackers(sessionIDs)
-	}
 	h.publishWorkspace(protocol.EventWorkspaceDeleted, "", workspaceID, &protocol.WorkspaceDeletedData{WorkspaceID: workspaceID})
 	return nil
-}
-
-// workspaceSessionIDs lists every session ID in one workspace, following the
-// list cursor to the last page. A listing failure logs and returns what it
-// gathered: forgetting fewer trackers only forces a fresh read, never weakens
-// read-before-write.
-func (h *Handler) workspaceSessionIDs(ctx context.Context, workspaceID string) []string {
-	var ids []string
-	cursor := ""
-	for {
-		sessions, next, err := h.store.ListSessions(ctx, workspaceID, cursor, 200)
-		if err != nil {
-			h.logger.Warn("daemon: list workspace sessions for tracker cleanup",
-				"workspace", workspaceID, "error", err)
-			return ids
-		}
-		for i := range sessions {
-			ids = append(ids, sessions[i].ID)
-		}
-		if next == "" {
-			return ids
-		}
-		cursor = next
-	}
 }
 
 // managedWorkspaceError is the refusal for mutating the server-managed

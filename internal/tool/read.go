@@ -188,15 +188,11 @@ func readTarget(ctx context.Context, env *Env, target *pathjail.Target, display 
 	}
 	defer func() { _ = file.Close() }()
 
-	// The type check and the open happen through two Root handles. A file
-	// replaced in between is a different file than the one resolved and
-	// checked; fail closed rather than read it.
+	// The type check and the open happen through two Root handles; a file
+	// swapped for a different file in between is reported as an ordinary read
+	// failure rather than a separate identity contract.
 	if !os.SameFile(info, opened) {
-		return nil, &Error{
-			Type:     "file_changed",
-			Message:  fmt.Sprintf("%s changed while it was being opened. Read it again.", display),
-			Metadata: pathMetadata(display),
-		}
+		return nil, readError(display, errors.New("file changed while opening"))
 	}
 
 	if opened.IsDir() {
@@ -352,8 +348,6 @@ func readFile(ctx context.Context, env *Env, file *os.File, info os.FileInfo, ta
 	if page.start == 1 && len(page.lines) > 0 {
 		page.lines[0] = strings.TrimPrefix(page.lines[0], "\ufeff")
 	}
-
-	env.Tracker.Record(env.SessionID, target.Canonical, info)
 
 	var text strings.Builder
 	if len(page.lines) == 0 {
@@ -568,8 +562,6 @@ func readMedia(ctx context.Context, env *Env, file *os.File, info os.FileInfo, t
 		// The runner logs the cause and reports internal_error to the model.
 		return nil, fmt.Errorf("tool: store media attachment: %w", err)
 	}
-
-	env.Tracker.Record(env.SessionID, target.Canonical, info)
 
 	notice := "Image read successfully: " + display
 	if kind == kindPDF {

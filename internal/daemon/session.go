@@ -160,11 +160,6 @@ func (h *Handler) DeleteSession(ctx context.Context, params protocol.DeleteSessi
 			h.ptys.ReleaseSession(id)
 		}
 	}
-	if h.runtime != nil {
-		// A deleted session's read-before-write records are memory-only and
-		// must not outlive it.
-		h.runtime.ForgetSessionTrackers(reserved)
-	}
 	if err := h.store.DeleteSession(ctx, sessionID); err != nil {
 		return notFound(err, "session_not_found", "session not found")
 	}

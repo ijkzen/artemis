@@ -40,13 +40,6 @@ func TestApplyPatchItemsReportsPartialApplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	firstInfo, _ := os.Stat(firstPath)
-	secondInfo, _ := os.Stat(secondPath)
-
-	tracker := NewTracker()
-	tracker.Record("ses_1", firstTarget.Canonical, firstInfo)
-	tracker.Record("ses_1", secondTarget.Canonical, secondInfo)
-	env := &Env{SessionID: "ses_1", Jail: jail, Tracker: tracker, Locks: NewPathLocks()}
 
 	items := []preparedPatchItem{
 		{
@@ -65,7 +58,7 @@ func TestApplyPatchItemsReportsPartialApplication(t *testing.T) {
 		},
 	}
 
-	_, err = applyPatchItems(context.Background(), env, items)
+	_, err = applyPatchItems(context.Background(), items)
 	if err == nil {
 		t.Fatal("expected partial failure")
 	}

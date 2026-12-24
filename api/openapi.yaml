@@ -907,10 +907,10 @@ paths:
         source timestamps but get new IDs and a fresh sequence space, and
         message, todo, inbox, compaction, snapshot, and attachment IDs are
         remapped before the events are replayed into fresh projections. The
-        fork inherits no memory-only state: it starts idle, without the
-        read-before-write tracker, pending asks, jobs, background outputs, or
-        streaming text. It can be watched, renamed, and deleted on its own, and
-        deleting the source leaves it untouched. The fork is self-contained:
+        fork inherits no memory-only state: it starts idle, without pending
+        asks, jobs, background outputs, or streaming text. It can be watched,
+        renamed, and deleted on its own, and deleting the source leaves it
+        untouched. The fork is self-contained:
         every message, attachment, snapshot, session, and other id its log,
         tool-result metadata, or generated text names belongs to the fork. Text
         the user wrote — a prompt or a command expansion — and text a shell

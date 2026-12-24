@@ -164,7 +164,6 @@ type Env struct {
 	// request names it.
 	MessageID string
 	Jail      *pathjail.Jail
-	Tracker   *Tracker
 	// Locks serializes write, edit, and patch per canonical path.
 	Locks *PathLocks
 	// Attachments stores media a tool produces, such as an image or PDF read.
@@ -327,7 +326,6 @@ type Runtime struct {
 	dynamic     DynamicTools
 	gate        Authorizer
 	log         *slog.Logger
-	tracker     *Tracker
 	locks       *PathLocks
 	attachments AttachmentStore
 	searchBin   string
@@ -351,7 +349,6 @@ func NewRuntime(opts Options) *Runtime {
 		builtins:    make(map[string]Tool, len(opts.Tools)),
 		gate:        opts.Gate,
 		log:         opts.Logger,
-		tracker:     NewTracker(),
 		locks:       NewPathLocks(),
 		attachments: opts.Attachments,
 		searchBin:   opts.SearchBinDir,
@@ -461,11 +458,6 @@ func (r *Runtime) resolve(workspaceID, name string) Tool {
 	return nil
 }
 
-// Tracker returns the runtime's read tracker.
-func (r *Runtime) Tracker() *Tracker {
-	return r.tracker
-}
-
 // Execute runs one call: validate, authorize, then perform the side effect.
 // A nil failure means the call succeeded. A bare user permission reject or
 // bare question dismissal returns a Failure with Failure.Control wrapping
@@ -475,9 +467,6 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	// Fill defaults on a copy: a caller may share one Env across concurrent
 	// calls.
 	filled := *env
-	if filled.Tracker == nil {
-		filled.Tracker = r.tracker
-	}
 	if filled.Locks == nil {
 		filled.Locks = r.locks
 	}

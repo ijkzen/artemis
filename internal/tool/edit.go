@@ -21,7 +21,7 @@ import (
 const maxEditStrings = 1 << 20
 
 // Edit is the edit tool: one unique exact-text replacement, with typography
-// and trailing-whitespace fallbacks, behind read-before-edit.
+// and trailing-whitespace fallbacks.
 type Edit struct{}
 
 // Name implements Tool.
@@ -29,10 +29,9 @@ func (*Edit) Name() string { return "edit" }
 
 // Description implements Tool.
 func (*Edit) Description() string {
-	return "Replace exact text in an existing UTF-8 text file. The file must have " +
-		"been read in this session first. oldString must match exactly once unless " +
-		"replaceAll is true. When copying from read output, omit the line-number " +
-		"prefix."
+	return "Replace exact text in an existing UTF-8 text file. oldString must match " +
+		"exactly once unless replaceAll is true. When copying from read output, " +
+		"omit the line-number prefix."
 }
 
 // InputSchema implements Tool.
@@ -121,8 +120,8 @@ func parseEditInput(input json.RawMessage) (editInput, *Error) {
 	return in, nil
 }
 
-// Prepare implements Tool. It enforces read-before-edit and validates the
-// match before asking, so an impossible edit never produces an approval.
+// Prepare implements Tool. It validates the match against the current file
+// before asking, so an impossible edit never produces an approval.
 func (e *Edit) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	in, inputErr := parseEditInput(input)
 	if inputErr != nil {
@@ -144,7 +143,7 @@ func (e *Edit) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 		return nil, readOnlyRootError(in.Path)
 	}
 
-	outcome, editErr := prepareEdit(env, target, in.Path, in)
+	outcome, editErr := prepareEdit(target, in.Path, in)
 	if editErr != nil {
 		return nil, editErr
 	}
@@ -177,7 +176,7 @@ type editOutcome struct {
 
 // prepareEdit reads the file, normalizes the search strings to the file's
 // line ending, and applies the first matching pass.
-func prepareEdit(env *Env, target *pathjail.Target, display string, in editInput) (editOutcome, *Error) {
+func prepareEdit(target *pathjail.Target, display string, in editInput) (editOutcome, *Error) {
 	var outcome editOutcome
 	info, err := target.Info()
 	if err != nil {
@@ -197,11 +196,7 @@ func prepareEdit(env *Env, target *pathjail.Target, display string, in editInput
 			Metadata: pathMetadata(display),
 		}
 	}
-	if _, read := env.Tracker.Lookup(env.SessionID, target.Canonical); !read {
-		return outcome, readBeforeWriteError(display)
-	}
-
-	original, readErr := readMutationBytes(target, info, display)
+	original, readErr := readMutationBytes(target, display)
 	if readErr != nil {
 		return outcome, readErr
 	}
@@ -238,8 +233,8 @@ func prepareEdit(env *Env, target *pathjail.Target, display string, in editInput
 	}, nil
 }
 
-// runEdit re-runs the match under the path lock after the approval wait and
-// then performs the atomic replacement.
+// runEdit re-runs the match against the latest content under the path lock
+// after the approval wait and then writes the replacement in place.
 func runEdit(ctx context.Context, env *Env, target *pathjail.Target, display string, in editInput) (*Result, error) {
 	unlock := env.Locks.Lock(target.Canonical)
 	defer unlock()
@@ -247,26 +242,15 @@ func runEdit(ctx context.Context, env *Env, target *pathjail.Target, display str
 		return nil, err
 	}
 
-	outcome, editErr := prepareEdit(env, target, display, in)
+	outcome, editErr := prepareEdit(target, display, in)
 	if editErr != nil {
-		switch editErr.Type {
-		case "old_string_not_found", "old_string_not_unique":
-			// The file moved while the approval waited and the edit no longer
-			// has exactly one deterministic replacement.
-			return nil, fileChangedError(display)
-		default:
-			return nil, editErr
-		}
+		return nil, editErr
 	}
 
 	if !bytes.Equal(outcome.final, outcome.original) {
-		written, err := target.WriteDirect(outcome.final, outcome.info.Mode().Perm(), true)
-		if err != nil {
+		if _, err := target.WriteDirect(outcome.final, outcome.info.Mode().Perm(), true); err != nil {
 			return nil, writeFailedError(display, err)
 		}
-		env.Tracker.Record(env.SessionID, target.Canonical, written)
-	} else {
-		env.Tracker.Record(env.SessionID, target.Canonical, outcome.info)
 	}
 
 	diff := buildFileDiff(display, outcome.beforeText, outcome.afterText, "modified")

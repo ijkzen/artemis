@@ -31,9 +31,9 @@ func (*Patch) Description() string {
 	return "Apply a multi-file patch in OpenCode V2's patch envelope format to create, " +
 		"update, rename (move), or delete files. Use *** Begin Patch ... *** End Patch with " +
 		"*** Add File: <path>, *** Update File: <path> (optional *** Move to: <path>, then " +
-		"@@ context lines and ' ', '-' or '+' lines), and *** Delete File: <path>. Existing " +
-		"files must have been read in this session first. All sections are validated before " +
-		"any write; writes are applied sequentially and a failure reports completed files."
+		"@@ context lines and ' ', '-' or '+' lines), and *** Delete File: <path>. " +
+		"All sections are validated before any write; writes are applied sequentially " +
+		"and a failure reports completed files."
 }
 
 // InputSchema implements Tool.
@@ -83,9 +83,9 @@ type patchAppliedItem struct {
 	Target   string `json:"target"`
 }
 
-// Prepare implements Tool. It parses and validates every hunk, path, tracker
-// read state, and derived content before building permission checks and the
-// combined diff preview, so verification failure never asks or writes.
+// Prepare implements Tool. It parses and validates every hunk, path, and
+// derived content before building permission checks and the combined diff
+// preview, so verification failure never asks or writes.
 func (p *Patch) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	var in patchInput
 	if inputErr := decodeToolObject("patch", input, &in); inputErr != nil {
@@ -115,7 +115,7 @@ func (p *Patch) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	prepared := make([]preparedPatchItem, 0, len(hunks))
 	sim := make(map[string]patchSimState, len(hunks)*2)
 	for _, hunk := range hunks {
-		item, prepErr := preparePatchHunk(env, hunk, sim, false)
+		item, prepErr := preparePatchHunk(env, hunk, sim)
 		if prepErr != nil {
 			return nil, prepErr
 		}
@@ -139,7 +139,7 @@ func (p *Patch) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	}, nil
 }
 
-func preparePatchHunk(env *Env, hunk patchHunk, sim map[string]patchSimState, verifyIdentity bool) (preparedPatchItem, error) {
+func preparePatchHunk(env *Env, hunk patchHunk, sim map[string]patchSimState) (preparedPatchItem, error) {
 	var item preparedPatchItem
 	target, err := resolvePatchTarget(env, hunk.path)
 	if err != nil {
@@ -154,7 +154,7 @@ func preparePatchHunk(env *Env, hunk patchHunk, sim map[string]patchSimState, ve
 		if !utf8.ValidString(hunk.contents) || strings.ContainsRune(hunk.contents, 0) {
 			return item, &Error{Type: "content_not_text", Message: fmt.Sprintf("Content for %s must be UTF-8 text without NUL bytes.", item.resource)}
 		}
-		st, loadErr := loadPatchSimState(env, target, hunk.path, sim, verifyIdentity)
+		st, loadErr := loadPatchSimState(env, target, hunk.path, sim)
 		if loadErr != nil {
 			return item, loadErr
 		}
@@ -178,7 +178,7 @@ func preparePatchHunk(env *Env, hunk patchHunk, sim map[string]patchSimState, ve
 		return item, nil
 
 	case "delete":
-		st, loadErr := loadPatchSimState(env, target, hunk.path, sim, verifyIdentity)
+		st, loadErr := loadPatchSimState(env, target, hunk.path, sim)
 		if loadErr != nil {
 			return item, loadErr
 		}
@@ -196,7 +196,7 @@ func preparePatchHunk(env *Env, hunk patchHunk, sim map[string]patchSimState, ve
 		return item, nil
 
 	case "update":
-		st, loadErr := loadPatchSimState(env, target, hunk.path, sim, verifyIdentity)
+		st, loadErr := loadPatchSimState(env, target, hunk.path, sim)
 		if loadErr != nil {
 			return item, loadErr
 		}
@@ -234,7 +234,7 @@ func preparePatchHunk(env *Env, hunk patchHunk, sim map[string]patchSimState, ve
 					Metadata: pathMetadata(hunk.movePath),
 				}
 			}
-			dstSim, dstErr := loadPatchSimState(env, moveTarget, hunk.movePath, sim, verifyIdentity)
+			dstSim, dstErr := loadPatchSimState(env, moveTarget, hunk.movePath, sim)
 			if dstErr != nil {
 				return item, dstErr
 			}
@@ -273,7 +273,7 @@ func resolvePatchTarget(env *Env, path string) (*pathjail.Target, error) {
 	return target, nil
 }
 
-func loadPatchSimState(env *Env, target *pathjail.Target, display string, sim map[string]patchSimState, verifyIdentity bool) (patchSimState, error) {
+func loadPatchSimState(env *Env, target *pathjail.Target, display string, sim map[string]patchSimState) (patchSimState, error) {
 	if state, ok := sim[target.Canonical]; ok {
 		return state, nil
 	}
@@ -300,10 +300,7 @@ func loadPatchSimState(env *Env, target *pathjail.Target, display string, sim ma
 			Metadata: pathMetadata(display),
 		}
 	}
-	if trackerErr := enforcePatchTracker(env, target, info, display, verifyIdentity); trackerErr != nil {
-		return patchSimState{}, trackerErr
-	}
-	data, readErr := readMutationBytes(target, info, display)
+	data, readErr := readMutationBytes(target, display)
 	if readErr != nil {
 		return patchSimState{}, readErr
 	}
@@ -320,22 +317,6 @@ func loadPatchSimState(env *Env, target *pathjail.Target, display string, sim ma
 	}
 	sim[target.Canonical] = state
 	return state, nil
-}
-
-// enforcePatchTracker is patch's ADR-0006 read-before-write gate for existing
-// files, including move destinations that already exist. Kept isolated so a
-// follow-up ticket removing read-before-write can change this single check.
-// Identity equality is checked only under the path locks (Run): checking it
-// outside the lock in Prepare would race with concurrent patch writes.
-func enforcePatchTracker(env *Env, target *pathjail.Target, info os.FileInfo, display string, verifyIdentity bool) error {
-	tracked, read := env.Tracker.Lookup(env.SessionID, target.Canonical)
-	if !read {
-		return readBeforeWriteError(display)
-	}
-	if verifyIdentity && identityOf(info) != tracked {
-		return fileChangedError(display)
-	}
-	return nil
 }
 
 func patchResourceName(sessionDir string, target *pathjail.Target) string {
@@ -422,16 +403,16 @@ func runPatch(ctx context.Context, env *Env, hunks []patchHunk, lockKeys []strin
 	sim := make(map[string]patchSimState, len(hunks)*2)
 	items := make([]preparedPatchItem, 0, len(hunks))
 	for _, hunk := range hunks {
-		item, err := preparePatchHunk(env, hunk, sim, true)
+		item, err := preparePatchHunk(env, hunk, sim)
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, item)
 	}
-	return applyPatchItems(ctx, env, items)
+	return applyPatchItems(ctx, items)
 }
 
-func applyPatchItems(ctx context.Context, env *Env, items []preparedPatchItem) (*Result, error) {
+func applyPatchItems(ctx context.Context, items []preparedPatchItem) (*Result, error) {
 	applied := make([]patchAppliedItem, 0, len(items))
 	diffs := make([]FileDiff, 0, len(items))
 	fail := func(operation string, cause error) (*Result, error) {
@@ -475,11 +456,9 @@ func applyPatchItems(ctx context.Context, env *Env, items []preparedPatchItem) (
 				if err := verifyPatchPreState(item.moveTarget, item.destExistedBefore, item.destBeforeBytes); err != nil {
 					return fail("Move destination changed before applying "+item.destResource, err)
 				}
-				written, err := item.moveTarget.WriteDirect(item.content, item.mode, true)
-				if err != nil {
+				if _, err := item.moveTarget.WriteDirect(item.content, item.mode, true); err != nil {
 					return fail("Failed to write "+item.destResource, err)
 				}
-				env.Tracker.Record(env.SessionID, item.moveTarget.Canonical, written)
 				if err := item.target.Remove(); err != nil {
 					return fail(fmt.Sprintf("Wrote %s but failed to remove %s", item.destResource, item.resource), err)
 				}
@@ -487,20 +466,16 @@ func applyPatchItems(ctx context.Context, env *Env, items []preparedPatchItem) (
 				diffs = append(diffs, item.diff)
 				continue
 			}
-			written, err := item.target.WriteDirect(item.content, item.mode, true)
-			if err != nil {
+			if _, err := item.target.WriteDirect(item.content, item.mode, true); err != nil {
 				return fail("Failed to write "+item.resource, err)
 			}
-			env.Tracker.Record(env.SessionID, item.target.Canonical, written)
 			applied = append(applied, patchAppliedItem{Type: item.kind, Resource: item.resource, Target: item.target.Canonical})
 			diffs = append(diffs, item.diff)
 
 		default: // add
-			written, err := item.target.WriteDirect(item.content, item.mode, true)
-			if err != nil {
+			if _, err := item.target.WriteDirect(item.content, item.mode, true); err != nil {
 				return fail("Failed to write "+item.resource, err)
 			}
-			env.Tracker.Record(env.SessionID, item.target.Canonical, written)
 			applied = append(applied, patchAppliedItem{Type: item.kind, Resource: item.resource, Target: item.target.Canonical})
 			diffs = append(diffs, item.diff)
 		}
@@ -547,7 +522,7 @@ func verifyPatchPreState(target *pathjail.Target, existed bool, expected []byte)
 	if !existed {
 		return errors.New("file already exists")
 	}
-	data, readErr := readMutationBytes(target, info, target.Canonical)
+	data, readErr := readMutationBytes(target, target.Canonical)
 	if readErr != nil {
 		return errors.New(patchCauseMessage(readErr))
 	}

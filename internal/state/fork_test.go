@@ -1635,7 +1635,6 @@ func forkShellBackgroundText(t *testing.T) (string, string) {
 		SessionID:   protocol.NewID(protocol.PrefixSession),
 		WorkspaceID: protocol.NewID(protocol.PrefixWorkspace),
 		Jail:        jail,
-		Tracker:     tool.NewTracker(),
 		ShellPath:   shellPath,
 		Jobs:        forkJobs{jobID: jobID, outputPath: filepath.Join(root, jobID+".log")},
 	}, tool.Call{

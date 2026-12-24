@@ -358,7 +358,6 @@ func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, sk
 		Subagents:     r,
 		Skills:        skills,
 		Jail:          jail,
-		Tracker:       r.opts.Tools.Tracker(),
 		ToolOutputDir: filepath.Join(r.store.Dir, "tool-output"),
 		Progress:      r.toolProgressPublisher(sessionID, workspaceID),
 	}, nil

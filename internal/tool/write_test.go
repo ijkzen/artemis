@@ -49,25 +49,15 @@ func TestWriteCreatesFileAndParentDirectories(t *testing.T) {
 	}
 }
 
-func TestWriteRequiresReadBeforeOverwrite(t *testing.T) {
+// TestWriteOverwritesExistingFileWithoutRead proves blind overwrite works on
+// a file never read in the session (ADR-0006 superseded).
+func TestWriteOverwritesExistingFileWithoutRead(t *testing.T) {
 	t.Parallel()
 
 	env, root := newEnv(t)
 	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
 	path := writeFile(t, root, "a.txt", "old\n")
 
-	_, failure := executeTool(t, runtime, env, "write", `{"path":"a.txt","content":"new\n"}`)
-	if failure == nil || failure.Type != "read_before_write" {
-		t.Fatalf("failure = %+v, want read_before_write", failure)
-	}
-	if failure.Message != "Read a.txt before editing it." {
-		t.Errorf("message = %q", failure.Message)
-	}
-	if got := readFile(t, path); got != "old\n" {
-		t.Errorf("file changed after a refused write: %q", got)
-	}
-
-	mustSucceed(t, runtime, env, "read", `{"path":"a.txt"}`)
 	result := mustSucceed(t, runtime, env, "write", `{"path":"a.txt","content":"new\n"}`)
 	if got := resultText(t, result); got != "Wrote file successfully: a.txt" {
 		t.Errorf("content = %q", got)
@@ -83,14 +73,15 @@ func TestWriteRequiresReadBeforeOverwrite(t *testing.T) {
 		t.Errorf("mode = %v, want the existing 0600 mode preserved", info.Mode())
 	}
 
-	// A write records the new identity, so the next write needs no read.
 	mustSucceed(t, runtime, env, "write", `{"path":"a.txt","content":"newer\n"}`)
 	if got := readFile(t, path); got != "newer\n" {
 		t.Errorf("file = %q", got)
 	}
 }
 
-func TestWriteFailsWhenTheFileChangedSinceItWasRead(t *testing.T) {
+// TestWriteOverwritesExternalChanges proves an external write after a prior
+// read (or without any read) does not block a subsequent write.
+func TestWriteOverwritesExternalChanges(t *testing.T) {
 	t.Parallel()
 
 	env, root := newEnv(t)
@@ -98,17 +89,13 @@ func TestWriteFailsWhenTheFileChangedSinceItWasRead(t *testing.T) {
 	path := writeFile(t, root, "a.txt", "read me\n")
 	mustSucceed(t, runtime, env, "read", `{"path":"a.txt"}`)
 
-	// An external writer changes identity and bytes.
 	if err := os.WriteFile(path, []byte("external change\n"), 0o600); err != nil {
 		t.Fatalf("external write: %v", err)
 	}
 
-	_, failure := executeTool(t, runtime, env, "write", `{"path":"a.txt","content":"clobber\n"}`)
-	if failure == nil || failure.Type != "file_changed" {
-		t.Fatalf("failure = %+v, want file_changed", failure)
-	}
-	if got := readFile(t, path); got != "external change\n" {
-		t.Errorf("external content was clobbered: %q", got)
+	mustSucceed(t, runtime, env, "write", `{"path":"a.txt","content":"overwritten\n"}`)
+	if got := readFile(t, path); got != "overwritten\n" {
+		t.Errorf("file = %q, want overwrite after external change", got)
 	}
 }
 
@@ -179,12 +166,6 @@ func TestWriteRefusesDirectoriesBinariesAndReadOnlyRoots(t *testing.T) {
 	if err := os.WriteFile(binaryPath, []byte("a\x00b"), 0o600); err != nil {
 		t.Fatalf("write binary: %v", err)
 	}
-	info, err := os.Stat(binaryPath)
-	if err != nil {
-		t.Fatalf("stat: %v", err)
-	}
-	canonical := canonicalPath(t, binaryPath)
-	env.Tracker.Record(env.SessionID, canonical, info)
 	if _, failure := executeTool(t, runtime, env, "write", `{"path":"blob.bin","content":"text"}`); failure == nil || failure.Type != "binary_file" {
 		t.Errorf("binary failure = %+v, want binary_file", failure)
 	}
@@ -194,11 +175,6 @@ func TestWriteRefusesDirectoriesBinariesAndReadOnlyRoots(t *testing.T) {
 	if err := os.WriteFile(lateNUL, append([]byte("a"), append(make([]byte, 9000), 0, 'b')...), 0o600); err != nil {
 		t.Fatalf("write late NUL: %v", err)
 	}
-	lateInfo, err := os.Stat(lateNUL)
-	if err != nil {
-		t.Fatalf("stat: %v", err)
-	}
-	env.Tracker.Record(env.SessionID, canonicalPath(t, lateNUL), lateInfo)
 	if _, failure := executeTool(t, runtime, env, "write", `{"path":"late-nul.bin","content":"text"}`); failure == nil || failure.Type != "binary_file" {
 		t.Errorf("late NUL failure = %+v, want binary_file", failure)
 	}
@@ -213,7 +189,7 @@ func TestWriteRefusesDirectoriesBinariesAndReadOnlyRoots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pathjail.New: %v", err)
 	}
-	roEnv := &tool.Env{SessionID: "ses_1", WorkspaceID: "ws_1", Jail: jail, Tracker: tool.NewTracker()}
+	roEnv := &tool.Env{SessionID: "ses_1", WorkspaceID: "ws_1", Jail: jail}
 	if _, failure := executeTool(t, runtime, roEnv, "write", `{"path":"tool-output/out.txt","content":"x"}`); failure == nil || failure.Type != "read_only_root" {
 		t.Errorf("read-only failure = %+v, want read_only_root", failure)
 	}
@@ -226,13 +202,12 @@ func TestWriteApprovalShowsCanonicalPathAndDiff(t *testing.T) {
 	gate := &fakeGate{}
 	runtime := tool.NewRuntime(tool.Options{Gate: gate})
 	path := writeFile(t, root, ".env", "SECRET=1\n")
-	mustSucceed(t, runtime, env, "read", `{"path":".env"}`)
 	mustSucceed(t, runtime, env, "write", `{"path":".env","content":"SECRET=2\n"}`)
 
-	if len(gate.requests) != 2 {
-		t.Fatalf("requests = %d, want read then write", len(gate.requests))
+	if len(gate.requests) != 1 {
+		t.Fatalf("requests = %d, want write only", len(gate.requests))
 	}
-	request := gate.requests[1]
+	request := gate.requests[0]
 	if len(request.Checks) != 1 {
 		t.Fatalf("checks = %+v", request.Checks)
 	}
@@ -266,7 +241,7 @@ func TestWriteExternalPathAsksForExternalDirectoryThenEdit(t *testing.T) {
 	}
 	gate := &fakeGate{}
 	runtime := tool.NewRuntime(tool.Options{Gate: gate})
-	env := &tool.Env{SessionID: "ses_1", WorkspaceID: "ws_1", Jail: jail, Tracker: tool.NewTracker()}
+	env := &tool.Env{SessionID: "ses_1", WorkspaceID: "ws_1", Jail: jail}
 
 	outside := filepath.Join(t.TempDir(), "notes.txt")
 	mustSucceed(t, runtime, env, "write", `{"path":`+quote(outside)+`,"content":"hello\n"}`)
@@ -327,7 +302,6 @@ func TestWritePreservesInodeAndHardlink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat before: %v", err)
 	}
-	mustSucceed(t, runtime, env, "read", `{"path":"a.txt"}`)
 	mustSucceed(t, runtime, env, "write", `{"path":"a.txt","content":"new content\n"}`)
 
 	after, err := os.Stat(path)
@@ -342,28 +316,13 @@ func TestWritePreservesInodeAndHardlink(t *testing.T) {
 	}
 }
 
-// TestDirectFilesystemReadDoesNotSatisfyReadBeforeWrite proves only read (not
-// an out-of-band shell-style read) populates the tracker.
-func TestDirectFilesystemReadDoesNotSatisfyReadBeforeWrite(t *testing.T) {
-	t.Parallel()
-
-	env, root := newEnv(t)
-	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
-	writeFile(t, root, "a.txt", "seen through a shell\n")
-	if got := readFile(t, filepath.Join(root, "a.txt")); got == "" {
-		t.Fatal("fixture is empty")
-	}
-	if _, failure := executeTool(t, runtime, env, "write", `{"path":"a.txt","content":"x"}`); failure == nil || failure.Type != "read_before_write" {
-		t.Fatalf("failure = %+v, want read_before_write", failure)
-	}
-}
-
-func TestWriteRevalidatesIdentityAfterTheApprovalWait(t *testing.T) {
+// TestWriteOverwritesExternalChangeAfterApprovalWait proves an external write
+// during the permission wait is overwritten directly by Run.
+func TestWriteOverwritesExternalChangeAfterApprovalWait(t *testing.T) {
 	t.Parallel()
 
 	env, root := newEnv(t)
 	path := writeFile(t, root, "a.txt", "before\n")
-	mustSucceed(t, tool.NewRuntime(tool.Options{Gate: &fakeGate{}}), env, "read", `{"path":"a.txt"}`)
 
 	gate := &hookGate{hook: func(permission.Request) {
 		if err := os.WriteFile(path, []byte("external while waiting\n"), 0o600); err != nil {
@@ -371,29 +330,27 @@ func TestWriteRevalidatesIdentityAfterTheApprovalWait(t *testing.T) {
 		}
 	}}
 	runtime := tool.NewRuntime(tool.Options{Gate: gate})
-	_, failure := executeTool(t, runtime, env, "write", `{"path":"a.txt","content":"approved\n"}`)
-	if failure == nil || failure.Type != "file_changed" {
-		t.Fatalf("failure = %+v, want file_changed", failure)
-	}
-	if got := readFile(t, path); got != "external while waiting\n" {
-		t.Errorf("file = %q", got)
+	mustSucceed(t, runtime, env, "write", `{"path":"a.txt","content":"approved\n"}`)
+	if got := readFile(t, path); got != "approved\n" {
+		t.Errorf("file = %q, want approved overwrite", got)
 	}
 }
 
-// TestReadTrackerIsPerSession proves a fork-like new session starts without
-// the parent's reads.
-func TestReadTrackerIsPerSession(t *testing.T) {
+// TestWriteNeedsNoSessionReadHistory proves neither another session's read nor
+// this session's lack of read gates a write.
+func TestWriteNeedsNoSessionReadHistory(t *testing.T) {
 	t.Parallel()
 
 	env, root := newEnv(t)
 	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
-	writeFile(t, root, "a.txt", "one\n")
-	mustSucceed(t, runtime, env, "read", `{"path":"a.txt"}`)
+	path := writeFile(t, root, "a.txt", "one\n")
 
 	forkEnv := *env
 	forkEnv.SessionID = "ses_fork"
-	if _, failure := executeTool(t, runtime, &forkEnv, "write", `{"path":"a.txt","content":"two\n"}`); failure == nil || failure.Type != "read_before_write" {
-		t.Fatalf("fork failure = %+v, want read_before_write", failure)
+	mustSucceed(t, runtime, &forkEnv, "write", `{"path":"a.txt","content":"two\n"}`)
+	mustSucceed(t, runtime, env, "write", `{"path":"a.txt","content":"three\n"}`)
+	if got := readFile(t, path); got != "three\n" {
+		t.Errorf("file = %q", got)
 	}
 }
 

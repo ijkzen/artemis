@@ -458,9 +458,9 @@ func TestShellOutputTruncationSpillsToToolOutput(t *testing.T) {
 	}
 }
 
-func TestShellReadDoesNotSatisfyReadBeforeWrite(t *testing.T) {
+func TestWriteSucceedsAfterShellReadWithoutReadTool(t *testing.T) {
 	env, root, gate := shellEnv(t)
-	writeFile(t, root, "a.txt", "old\n")
+	path := writeFile(t, root, "a.txt", "old\n")
 	if _, failure := runShellTool(t, gate, env, shellInputJSON(t, map[string]any{
 		"command": "cat a.txt",
 	})); failure != nil {
@@ -471,8 +471,11 @@ func TestShellReadDoesNotSatisfyReadBeforeWrite(t *testing.T) {
 		ID: "call_write", Name: "write",
 		Input: json.RawMessage(fmt.Sprintf(`{"path":%q,"content":"new\n"}`, "a.txt")),
 	})
-	if failure == nil || failure.Type != "read_before_write" {
-		t.Fatalf("write after a shell read = %+v, want read_before_write", failure)
+	if failure != nil {
+		t.Fatalf("write after a shell read failed: %+v", failure)
+	}
+	if got := readFile(t, path); got != "new\n" {
+		t.Errorf("file = %q, want new content", got)
 	}
 }
 

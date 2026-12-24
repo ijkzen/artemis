@@ -18,7 +18,7 @@ invoked by name as a provider-native tool. OpenCode V2's Code Mode (an `execute`
 Mode catalog/namespace search, and calling tools from code inside a script) is not adopted
 — there is no `execute` tool, JS engine, or Code Mode namespace layer (§1.1, §10).
 
-Related: [ADR-0006 read-before-write](../adr/0006-read-before-write.md),
+Related: [ADR-0006 read-before-write (superseded)](../adr/0006-read-before-write.md),
 [threat model §4.1–4.2](../security/threat-model.md), [GLOSSARY](../../GLOSSARY.md).
 
 ## 1. Common contract
@@ -39,8 +39,9 @@ Related: [ADR-0006 read-before-write](../adr/0006-read-before-write.md),
   The provider's own call ID is stored as `providerCallID` for replay but is never the public ID.
 - **Tool result**: the bounded content array and metadata returned to the model. Oversized text
   becomes a truncation marker plus a **tool-output file**.
-- **Read before write**: an existing file must have been read successfully in the session before
-  `write` may overwrite it or `edit` may change it. See §7.
+- **Blind write**: `write` may overwrite an existing file and `edit` may change it without a prior
+  `read` in the session; neither emits `read_before_write` or `file_changed` (OpenCode V2 parity;
+  ADR-0006 superseded by #15). See §7.
 - **Question request**: a pending model-to-user question with one or more prompts, answered once,
   never persisted.
 
@@ -440,8 +441,8 @@ link@
 For media: `{path, kind, mime, size, sha256, attachmentID}`. For a directory: `{path, kind:
 "directory", offset, entries, truncated, nextOffset?}`.
 
-A successful text or media read records the file in the session read tracker (§7.2). A directory
-listing and a failed read do not.
+A `read` only returns content (or an attachment); it records no prerequisite state for later
+mutations (§7.2).
 
 ## 3. `write`
 
@@ -458,9 +459,9 @@ listing and a failed read do not.
 
 - Missing parent directories are created inside the trusted root with `0777 &^ umask`.
 - A new file is created with mode `0666 &^ umask` (usually 0644; applied to the opened handle).
-- An existing regular file is overwritten only if §7.2's read-before-write check passes. A
-  read that happened before the file's last modification fails with `file_changed` and tells the
-  model to read it again. A file created by this session's `write` counts as read.
+- An existing regular file is overwritten directly without requiring a prior `read` in the
+  session. External changes made after any earlier read — including changes made while the
+  permission ask waits — are overwritten by the approved `content` (OpenCode V2 blind write).
 - A path that is a directory fails with `path_is_directory`. A FIFO/device fails with
   `not_a_regular_file`. A path under the Artemis tool-output or attachment roots fails with
   `read_only_root`.
@@ -491,7 +492,6 @@ Wrote file successfully: src/main.go
 Metadata: `{path, existed, changed, bytes, lines, files: [FileDiff]}`. `changed` is false when
 the new content equals the current content. `files[]` carries `{file, status: "added"|"modified",
 additions, deletions, patch, patchTruncated?}` (100 KiB cap; status `added` for a new file).
-A successful write updates the read tracker to the new identity.
 
 ## 4. `edit`
 
@@ -511,8 +511,8 @@ Combined size is capped at 1 MiB.
 
 ### 4.2 Preconditions
 
-- Read-before-edit (§7.2). The check happens before the permission request, so a model that never
-  read the file gets an immediate, cheap failure.
+- No prior `read` is required. A file the session never read can be edited if its current content
+  matches `oldString`.
 - The file must exist (`file_not_found`), be a regular file (`not_a_regular_file`), and be
   UTF-8 text with an optional BOM (`binary_file`, `unsupported_encoding`). It must not live under
   the read-only Artemis roots (`read_only_root`).
@@ -548,9 +548,10 @@ Rules:
 
 - The read, match, and write happen under the per-path mutation lock (§7.3), and the file is
   re-read after the permission reply (approval can take minutes). If the content changed since
-  the pre-approval preview, the match is recomputed; it proceeds only if the same rules still
-  hold (a unique match, or `replaceAll`), otherwise fails with `file_changed`. The approved
-  resource is the path (#10), so no second approval is requested.
+  the pre-approval preview, the match runs against the latest content and proceeds if the match
+  rules hold (a unique match, or `replaceAll`); otherwise it fails with `old_string_not_found` or
+  `old_string_not_unique` (never `file_changed`). The approved resource is the path (#10), so no
+  second approval is requested.
 - If the file was replaced by a non-regular file or became non-UTF-8 in the meantime, the call
   fails with the corresponding error rather than writing.
 
@@ -561,7 +562,6 @@ Edited src/main.go (1 replacement)
 ```
 
 Metadata: `{path, replacements, files: [FileDiff]}` with the same diff shape and cap as §3.3.
-A successful edit updates the read tracker.
 
 ## 5. `shell`
 
@@ -917,7 +917,7 @@ not imply or introduce Code Mode.
 |---|---|---|
 | `glob` | `packages/core/src/tool/plugin/glob.ts`, name `glob`; runner `ripgrep.ts` `Ripgrep.glob` | Static builtin (`Builtins`); also checks `read` on search root; `--sort=path` + Go sort for deterministic order; `Content` text + `Metadata` instead of Output |
 | `grep` | `packages/core/src/tool/plugin/grep.ts`, name `grep`; runner `ripgrep.ts` `Ripgrep.grep` | Static builtin; also checks `read` on search root; `--sort=path`; `Content` text + `Metadata` (`items`) instead of Output |
-| `patch` | `packages/core/src/tool/plugin/patch.ts`, name `patch`, parser `packages/util/src/patch.ts` | Static builtin advertised alongside `write`/`edit` (no V2 model-ID session-hook swapping); `edit` permission checks per canonical target with `files` diff preview; ADR-0006 read-before-write on existing files; two-phase Prepare + locked Run revalidation; `Metadata` `{applied, files}` |
+| `patch` | `packages/core/src/tool/plugin/patch.ts`, name `patch`, parser `packages/util/src/patch.ts` | Static builtin advertised alongside `write`/`edit` (no V2 model-ID session-hook swapping); `edit` permission checks per canonical target with `files` diff preview; no read-before-write requirement; two-phase Prepare + locked Run revalidation; `Metadata` `{applied, files}` |
 | `mcp_list_resources` | `packages/core/src/tool/plugin/mcp-resource.ts`, V2 name `list_mcp_resources`, action `opencode_list_mcp_resources`, `mcp.resourceCatalog()` / `mcp.resources({server})` | Keeps Artemis's existing dynamic name `mcp_list_resources` (matching `mcp_read_resource`); dynamic tool while any server is ready; checks `mcp_list_resources` per server (resource = server name, `AskByDefault`); `Metadata` `{resources, templates}` + `<server>` text |
 | `mcp_read_resource` | `mcp-resource.ts` V2 `read_mcp_resource`, action `opencode_read_mcp_resource` | Existing Artemis name/action `mcp_read_resource`, resource `<server>:<uri>`, save `<server>:*`; `Conn.ReadResource` accepts concrete listed URIs and URIs matching an advertised `uriTemplate` |
 
@@ -1001,11 +1001,11 @@ not imply or introduce Code Mode.
   text and converts back to dominant CRLF). Multiple hunks on the same canonical path chain against
   the simulated post-patch state so later sections validate against earlier sections' output.
 - **Phase 1 — `Prepare` (no locks held, no side effects)**: resolves every path via `env.Jail.Resolve`
-  (rejecting `read_only_root`, directories, non-regular files, invalid paths), enforces ADR-0006
-  read-before-write on every existing target (`update`, `delete`, `add` over an existing file, and
-  `move` onto an existing destination) through the single isolated helper `enforcePatchTracker`,
-  derives every hunk, and builds the approval checks and combined `FileDiff` preview. Any failure
-  here produces **zero permission requests and zero writes**.
+  (rejecting `read_only_root`, directories, non-regular files, invalid paths) without any
+  prior-read or tracker check, derives every hunk against current file contents (including
+  existing `update`/`delete`/`add`-over targets and existing move destinations), and builds the
+  approval checks and combined `FileDiff` preview. Any failure here produces **zero permission
+  requests and zero writes**.
 - **Permissions**: `Plan.Stages` has two stages: (1) deduplicated `external_directory` checks when
   any source or move-destination target is external (metadata `{filepath}`); (2) one deduplicated
   `edit` check per canonical target path (`Candidates` relative + canonical, `FoldCase` from jail),
@@ -1014,12 +1014,13 @@ not imply or introduce Code Mode.
   `plan`/`explore` profiles' `edit` deny hides it (`contextsnapshot.toolActions`) and denies its calls.
 - **Phase 2 — `Run`**: acquires `env.Locks.LockAll` on all source and destination canonical paths in
   sorted order (deduplicated; never held during permission asks), then **re-reads and re-derives all
-  hunks from current disk under those locks before any write**, including strict tracker identity
-  equality under the lock. A context/tracker change during the approval wait fails before the first
-  write (zero partial writes from stale previews). Only after every re-derived item is ready does it
+  hunks from current disk under those locks before any write**. An external change during the
+  approval wait that breaks hunk context fails derivation with `patch_verification_failed` before
+  the first write (zero partial writes from stale previews); a change that still matches derives
+  and applies against the latest content. Only after every re-derived item is ready does it
   execute sequentially in patch section order:
   - `add` / `update` write with `Target.WriteDirect` (in-place `os.Root` handle fstat/Chmod/Truncate,
-    missing parent directories created) and record the new identity in the tracker;
+    missing parent directories created);
   - `delete` removes via `pathjail.Target.Remove` (`os.Root.Remove` inside the target's `RootPath`);
   - `update` with move writes destination first, then removes source; if removal fails after the
     destination write, the failure reports `Wrote <dst> but failed to remove <src>`.
@@ -1075,7 +1076,7 @@ not imply or introduce Code Mode.
 ### 7.1 One jail
 
 Every core file tool goes through the single path-jail package (#21 §6): lexical clean, refusal
-of NUL/non-local/reserved/absolute-escape names, `os.Root`-relative access, `fstat` type/size/inode
+of NUL/non-local/reserved/absolute-escape names, `os.Root`-relative access, `fstat` type
 verification, symlink rules, and the case-insensitive volume probe. External paths, after an
 `external_directory` approval, open a new `Root` at the approved directory and resolve the
 relative name inside it. No tool builds a path with `filepath.Join` + `EvalSymlinks` on its own.
@@ -1085,31 +1086,24 @@ directory (or parent directory for a single-file grep) and pass rg's output path
 display/metadata strings; `patch` writes and removes exclusively through `Target.WriteDirect` and
 `Target.Remove` inside `os.Root`.
 
-### 7.2 Read tracker and read-before-write
+### 7.2 Blind writes (no read tracker)
 
-- A session-scoped, **memory-only** map from canonical path to the file identity observed at the
-  last successful read: `{device, inode, size, mtimeNs}` (Windows: volume/file index where
-  available, plus size/mtime). It survives compaction and edits from the next turn; it is
-  cleared on server restart and when the session is deleted (including session-tree and
-  workspace cascade deletion), and it is not copied by fork or export (a new session must read
-  first). Each session holds at most 4 096 tracked paths: recording a new path beyond that cap
-  resets only that session's map, so previously dropped paths must be read again before writing
-  (fail-closed — the cap never lets an unrecorded or stale read pass read-before-write).
-- A successful `read` of a text or media file records the identity. A directory listing does not.
-  A successful `write`/`edit`/`patch` records the new identity for written files (including patch
-  move destinations).
-- `write` on an existing file, and `edit` on any file, require the path in the tracker; `patch`
-  requires tracker presence on existing targets at Prepare and re-checks identity under its path
-  locks in Run (§6A.4):
-  otherwise `read_before_write` — `Read <path> before editing it.` This is the same rule for
-  subagents (their own tracker) and after an external worktree rewrite (identities no longer match →
-  `file_changed`).
-- `write` additionally compares the current identity with the tracked one; a mismatch is
-  `file_changed` — `<path> changed since it was read. Read it again.` `edit` re-reads and re-matches
-  instead (§4.4).
-- The tracker is an advisory correctness guard, not a security boundary: a same-user process can
-  race any file (#21 S12). It prevents the common catastrophic case where a model overwrites a
-  file it never saw.
+- `write`, `edit`, and `patch` align with OpenCode V2 blind writes (`write.ts:71-87`,
+  `file-mutation.ts:62-65`, `edit.ts:149-188`): **no prior `read` is required**, there is no
+  session read-identity tracker, and no file tool emits `read_before_write` or `file_changed`.
+  (ADR-0006 was superseded by user decision on 2026-12-25 in #15.)
+- `write` overwrites current content directly under the path lock, preserving BOM, dominant CRLF,
+  mode, and inode. `edit` and `patch` read existing files solely to match `oldString` or derive
+  hunks; Run re-reads and re-matches/re-derives under `PathLocks` after the approval wait and
+  reports `old_string_not_found`/`old_string_not_unique` or `patch_verification_failed` when the
+  latest content no longer matches.
+- `read`'s transient `os.SameFile` stat/open race check, when tripped, fails as ordinary
+  `read_failed` rather than a separate identity contract.
+- `PathLocks` is process-local: external writes by the same user or other tools can still race
+  (#21 S12, OpenCode `file-mutation.ts`). Recovery after a blind overwrite relies on the user's
+  version control/backups or manual restoration from change records and read-only step
+  snapshots — Artemis snapshots are retained for change display/records and do **not** provide
+  file revert (#11 removed revert).
 
 ### 7.3 Per-path serialization and direct replacement
 
@@ -1128,7 +1122,7 @@ display/metadata strings; `patch` writes and removes exclusively through `Target
 - Accepted tradeoff vs the former #21 WS-3 temp+rename path: if the process is SIGKILLed or the
   machine loses power after truncation and before the write completes, the target can contain
   partial bytes (matching OpenCode's direct write). Normal error paths still close and report
-  `write_failed`; read-before-write, BOM/CRLF rules, per-path serialization, and `os.Root`
+  `write_failed`; BOM/CRLF rules, per-path serialization, and `os.Root`
   containment are unchanged.
 - There is no startup `.artemis-tmp-*` workspace sweep (the former `SweepTempFiles` WalkDir pass
   was removed along with temp-file creation).
@@ -1254,8 +1248,6 @@ The approval UI is #15/#16's; this section only fixes the payload.
   `worktree_not_ready`, `worktree_unavailable`. Legacy `revert_json` records never block a move.
 - `read` media creates an `att_` attachment with an `attachment_refs` row owned by the tool-call
   event (#22 §7).
-- The read tracker is memory-only and never exported; entries are capped at 4 096 per session and
-  deleted when their session is deleted.
 - `tool.success` carries the bounded content (≤50 KiB) or the truncation marker + path; diff
   metadata is capped at 100 KiB.
 
@@ -1330,7 +1322,7 @@ From **OpenCode V2** (the capability benchmark):
 | Read missing-file hint | similarity suggestions, Unicode alternate | same | real-world macOS/NFD ergonomics |
 | Directory read | yes | yes | `glob` covers path-pattern search via bundled `rg --files`; `read` covers directory pages |
 | Read lazy `AGENTS.md` injection | on read | **no** | #9 chose eager nested discovery |
-| Read-before-edit/write | none | **required** (also on `patch` existing targets) | `write`/`edit`/`patch` are allow-by-default inside the workspace; blind overwrite is the worst failure (ADR-0006); isolated in `enforcePatchTracker` for patch |
+| Read-before-edit/write | none | none (aligned with V2; ADR-0006 superseded) | User decision #15 (2026-12-25): blind writes like V2; `PathLocks` + locked Run re-match still serialize Artemis mutations, permission checks still gate every call |
 | Write path | direct truncate+write | same (aligned ADR-0020; `os.Root` + handle fstat/Chmod/Truncate) | #21 WS-3 fd-relative/handle-only mode safety kept; superseded temp+rename atomicity to avoid temp litter, startup full-tree sweeps, and rename breaking hardlinks |
 | Edit matching | exact → typography → line trim | same | model ergonomics without inventing a fuzzy patch |
 | Non-UTF-8 edits | lossy read + write | **refuse** (including `patch` and `grep` binary-line handling via text detection/rg) | avoid corrupting Latin-1/UTF-16 files |
@@ -1350,8 +1342,9 @@ From **OpenCode V2** (the capability benchmark):
 
 From **Claude Code**:
 
-- Adopted: read-before-edit/write, exact-match edit with uniqueness and `replace_all`, UTF-8-only
-  file tools, 120 s default / 600 s max shell timeout, timeout and signal as failures,
+- Adopted: exact-match edit with uniqueness and `replace_all`, UTF-8-only
+  file tools, 120 s default / 600 s max shell timeout, timeout and signal as failures
+  (Claude Code's read-before-edit/write was formerly adopted and dropped in #15 for V2 parity),
   `background` with a completion notification, question limits (1–4 questions, up to 4 options),
   free-text/"Other" and `(Recommended)` conventions.
 - Not adopted: absolute-path requirement (Artemis accepts session-relative paths), `cat -n`
@@ -1375,7 +1368,7 @@ From **Claude Code**:
   `packages/core/src/tool/plugin/write.ts`, `edit.ts` (both route through `FileMutation`), and
   `job.ts` (`COMPLETED_LIMIT = 25`, consumed-only eviction nuance noted in ADR-0020).
 - Claude Code tools reference: <https://code.claude.com/docs/en/tools-reference> (Read/Write/Edit/
-  Bash/AskUserQuestion behavior, read-before-edit, timeout and background rules); tool schema
+  Bash/AskUserQuestion behavior, timeout and background rules; its read-before-edit rule is no longer adopted); tool schema
   descriptions from the public tools reference and the extracted-schema write-ups.
 - Gemini CLI file-system and shell tool reference: <https://geminicli.com/docs/tools/file-system/>,
   <https://geminicli.com/docs/tools/shell/> (read_file offset/limit, replace with

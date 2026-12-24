@@ -575,21 +575,20 @@ type Invoker interface {
 	// `session.forked`, which names the source session and is stamped at the copy; later events keep their
 	// source timestamps but get new IDs and a fresh sequence space, and message, todo, inbox, compaction,
 	// snapshot, and attachment IDs are remapped before the events are replayed into fresh projections. The
-	// fork inherits no memory-only state: it starts idle, without the read-before-write tracker, pending
-	// asks, jobs, background outputs, or streaming text. It can be watched, renamed, and deleted on its
-	// own, and deleting the source leaves it untouched. The fork is self-contained: every message,
-	// attachment, snapshot, session, and other id its log, tool-result metadata, or generated text names
-	// belongs to the fork. Text the user wrote — a prompt or a command expansion — and text a shell
-	// command printed are copied byte for byte, including a block they quote. In the server-authored text
-	// a fork copies — a subagent result, a background shell's start notice, an assistant reply, a
-	// compaction summary, or a job or subagent completion note — a subagent or shell block's `id`
-	// attribute and the job ID a shell start-up notice states (after "job ID: " and in its output file
-	// name) become `detached`, because the fork owns neither the child session nor the job. Provider
-	// reasoning artifacts are opaque replay data and are copied verbatim. An inbox item from a job or
-	// subagent keeps its source type but drops the pointer; a command origin keeps its command ID. Session
-	// export itself is not part of this operation. Errors: `404 session_not_found`, `409 busy` while an
-	// execution is open (interrupt it first). Legacy staged revert records from older builds are not
-	// copied and do not block the fork.
+	// fork inherits no memory-only state: it starts idle, without pending asks, jobs, background outputs,
+	// or streaming text. It can be watched, renamed, and deleted on its own, and deleting the source
+	// leaves it untouched. The fork is self-contained: every message, attachment, snapshot, session, and
+	// other id its log, tool-result metadata, or generated text names belongs to the fork. Text the user
+	// wrote — a prompt or a command expansion — and text a shell command printed are copied byte for
+	// byte, including a block they quote. In the server-authored text a fork copies — a subagent result,
+	// a background shell's start notice, an assistant reply, a compaction summary, or a job or subagent
+	// completion note — a subagent or shell block's `id` attribute and the job ID a shell start-up
+	// notice states (after "job ID: " and in its output file name) become `detached`, because the fork
+	// owns neither the child session nor the job. Provider reasoning artifacts are opaque replay data and
+	// are copied verbatim. An inbox item from a job or subagent keeps its source type but drops the
+	// pointer; a command origin keeps its command ID. Session export itself is not part of this operation.
+	// Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt it first). Legacy
+	// staged revert records from older builds are not copied and do not block the fork.
 	//
 	// POST /api/v1/sessions/{id}/fork
 	ForkSession(ctx context.Context, params ForkSessionParams) (*Session, error)
@@ -5562,21 +5561,20 @@ func (c *Client) sendExportSession(ctx context.Context, params ExportSessionPara
 // `session.forked`, which names the source session and is stamped at the copy; later events keep their
 // source timestamps but get new IDs and a fresh sequence space, and message, todo, inbox, compaction,
 // snapshot, and attachment IDs are remapped before the events are replayed into fresh projections. The
-// fork inherits no memory-only state: it starts idle, without the read-before-write tracker, pending
-// asks, jobs, background outputs, or streaming text. It can be watched, renamed, and deleted on its
-// own, and deleting the source leaves it untouched. The fork is self-contained: every message,
-// attachment, snapshot, session, and other id its log, tool-result metadata, or generated text names
-// belongs to the fork. Text the user wrote — a prompt or a command expansion — and text a shell
-// command printed are copied byte for byte, including a block they quote. In the server-authored text
-// a fork copies — a subagent result, a background shell's start notice, an assistant reply, a
-// compaction summary, or a job or subagent completion note — a subagent or shell block's `id`
-// attribute and the job ID a shell start-up notice states (after "job ID: " and in its output file
-// name) become `detached`, because the fork owns neither the child session nor the job. Provider
-// reasoning artifacts are opaque replay data and are copied verbatim. An inbox item from a job or
-// subagent keeps its source type but drops the pointer; a command origin keeps its command ID. Session
-// export itself is not part of this operation. Errors: `404 session_not_found`, `409 busy` while an
-// execution is open (interrupt it first). Legacy staged revert records from older builds are not
-// copied and do not block the fork.
+// fork inherits no memory-only state: it starts idle, without pending asks, jobs, background outputs,
+// or streaming text. It can be watched, renamed, and deleted on its own, and deleting the source
+// leaves it untouched. The fork is self-contained: every message, attachment, snapshot, session, and
+// other id its log, tool-result metadata, or generated text names belongs to the fork. Text the user
+// wrote — a prompt or a command expansion — and text a shell command printed are copied byte for
+// byte, including a block they quote. In the server-authored text a fork copies — a subagent result,
+// a background shell's start notice, an assistant reply, a compaction summary, or a job or subagent
+// completion note — a subagent or shell block's `id` attribute and the job ID a shell start-up
+// notice states (after "job ID: " and in its output file name) become `detached`, because the fork
+// owns neither the child session nor the job. Provider reasoning artifacts are opaque replay data and
+// are copied verbatim. An inbox item from a job or subagent keeps its source type but drops the
+// pointer; a command origin keeps its command ID. Session export itself is not part of this operation.
+// Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt it first). Legacy
+// staged revert records from older builds are not copied and do not block the fork.
 //
 // POST /api/v1/sessions/{id}/fork
 func (c *Client) ForkSession(ctx context.Context, params ForkSessionParams) (*Session, error) {

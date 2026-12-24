@@ -40,7 +40,7 @@ func newEnv(t *testing.T) (*tool.Env, string) {
 	if err != nil {
 		t.Fatalf("pathjail.New: %v", err)
 	}
-	return &tool.Env{SessionID: "ses_1", WorkspaceID: "ws_1", Jail: jail, Tracker: tool.NewTracker()}, root
+	return &tool.Env{SessionID: "ses_1", WorkspaceID: "ws_1", Jail: jail}, root
 }
 
 // run executes the read tool with a permissive gate.
@@ -384,7 +384,7 @@ func TestReadExternalFileAsksForExternalDirectoryThenRead(t *testing.T) {
 	}
 	gate := &fakeGate{}
 	runtime := tool.NewRuntime(tool.Options{Gate: gate})
-	env := &tool.Env{SessionID: "ses_1", WorkspaceID: "ws_1", Jail: jail, Tracker: tool.NewTracker()}
+	env := &tool.Env{SessionID: "ses_1", WorkspaceID: "ws_1", Jail: jail}
 
 	result, failure := runtime.Execute(context.Background(), env, tool.Call{
 		ID: "call_1", Name: "read", Input: json.RawMessage(fmt.Sprintf(`{"path":%q}`, outsideFile)),
@@ -432,23 +432,6 @@ func TestReadIsDeniedWhenTheGateDenies(t *testing.T) {
 	}
 	if failure.Message != "no secrets" {
 		t.Errorf("message = %q", failure.Message)
-	}
-}
-
-func TestReadRecordsTheFileIdentity(t *testing.T) {
-	t.Parallel()
-
-	env, root := newEnv(t)
-	path := writeFile(t, root, "a.txt", "one\n")
-	if _, failure := run(t, env, `{"path":"a.txt"}`); failure != nil {
-		t.Fatalf("read failed: %+v", failure)
-	}
-	canonical, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		t.Fatalf("EvalSymlinks: %v", err)
-	}
-	if _, ok := env.Tracker.Lookup("ses_1", canonical); !ok {
-		t.Errorf("tracker has no entry for %s", canonical)
 	}
 }
 
@@ -539,7 +522,7 @@ func TestDefinitionsAreSortedAndDescribeEveryTool(t *testing.T) {
 	if !strings.Contains(description("read"), "line-number") {
 		t.Errorf("read description = %q", description("read"))
 	}
-	if !strings.Contains(description("write"), "read in this session") {
+	if !strings.Contains(description("write"), "overwriting") || strings.Contains(description("write"), "read in this session") {
 		t.Errorf("write description = %q", description("write"))
 	}
 }
@@ -569,7 +552,7 @@ func TestReadDoesNotFollowSymlinkEscape(t *testing.T) {
 	}
 	gate := &fakeGate{err: errors.New("denied")}
 	runtime := tool.NewRuntime(tool.Options{Gate: gate})
-	env := &tool.Env{SessionID: "ses_1", WorkspaceID: "ws_1", Jail: jail, Tracker: tool.NewTracker()}
+	env := &tool.Env{SessionID: "ses_1", WorkspaceID: "ws_1", Jail: jail}
 	_, failure := runtime.Execute(context.Background(), env, tool.Call{
 		ID: "call_1", Name: "read", Input: json.RawMessage(`{"path":"link/secret.txt"}`),
 	})

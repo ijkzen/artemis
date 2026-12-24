@@ -91,7 +91,7 @@ func TestSidepaneReviewShowsTheRealDiff(t *testing.T) {
 	f.waitComposer()
 
 	// The review tracks the session's own changes: the agent reads the
-	// file (the read-before-write rule), writes it, and answers. The
+	// file, writes it, and answers. The
 	// write's content is the diff the review shows.
 	f.waitComposer()
 	f.typeComposer("change the readme")
