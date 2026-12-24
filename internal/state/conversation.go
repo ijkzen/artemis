@@ -135,7 +135,26 @@ type SessionState struct {
 // immediate transaction. Either every event and projection is stored or none
 // is. The stored events are published after the commit, in order.
 func (s *Store) AppendBatch(ctx context.Context, sessionID string, inputs ...EventInput) ([]Event, error) {
-	if len(inputs) == 0 {
+	return s.appendBatch(ctx, sessionID, false, false, inputs...)
+}
+
+// AppendClaimedBatch appends inputs and records the session's durable execution
+// claim in the same transaction: an execution claim is atomic with its
+// execution.started event. An existing claim keeps its original claimed_ms and
+// resume_attempts.
+func (s *Store) AppendClaimedBatch(ctx context.Context, sessionID string, inputs ...EventInput) ([]Event, error) {
+	return s.appendBatch(ctx, sessionID, true, false, inputs...)
+}
+
+// AppendReleasingBatch appends inputs and releases the session's execution
+// claim (resetting its resume counter) in the same transaction, so a terminal
+// event and claim release commit or roll back together.
+func (s *Store) AppendReleasingBatch(ctx context.Context, sessionID string, inputs ...EventInput) ([]Event, error) {
+	return s.appendBatch(ctx, sessionID, false, true, inputs...)
+}
+
+func (s *Store) appendBatch(ctx context.Context, sessionID string, claim, releaseClaim bool, inputs ...EventInput) ([]Event, error) {
+	if len(inputs) == 0 && !claim && !releaseClaim {
 		return nil, nil
 	}
 	projected := make([]projection, len(inputs))
@@ -159,6 +178,16 @@ func (s *Store) AppendBatch(ctx context.Context, sessionID string, inputs ...Eve
 				return err
 			}
 			events = append(events, event)
+		}
+		if claim {
+			if err := claimExecutionTx(ctx, w.tx, sessionID); err != nil {
+				return err
+			}
+		}
+		if releaseClaim {
+			if err := releaseExecutionClaimTx(ctx, w.tx, sessionID); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

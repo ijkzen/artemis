@@ -783,7 +783,10 @@ func TestPromptAdmissionIsIdempotentAndCapped(t *testing.T) {
 	close(release)
 }
 
-func TestInterruptedStateSurvivesARestart(t *testing.T) {
+// A user deliberate stop releases the execution claim, so unlike graceful
+// shutdown (which preserves the claim and auto-resumes on restart), a user
+// stop leaves the session idle with its prompt pending across a restart.
+func TestUserInterruptedStateSurvivesARestartWithoutAutoResume(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -807,12 +810,27 @@ func TestInterruptedStateSurvivesARestart(t *testing.T) {
 		return ok && streaming.Text == "kept"
 	})
 
+	if err := client.Interrupt(ctx, session.ID); err != nil {
+		t.Fatalf("Interrupt: %v", err)
+	}
+	waitFor(t, "the user interrupt to settle", func() bool {
+		synced, err := client.SessionSync(ctx, session.ID)
+		if err != nil {
+			return false
+		}
+		execution, ok := synced.Execution.Get()
+		return ok && execution.Status == protocol.ExecutionStatusInterrupted &&
+			execution.Reason.Value == protocol.InterruptReasonUser
+	})
 	if err := srv.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
 	_ = client.Close()
 
-	_, restarted := runtimeServer(t, dir, agent.Options{Provider: fake.New()})
+	freshModels := fake.New()
+	_, restarted := runtimeServer(t, dir, agent.Options{Provider: freshModels})
+	// Give a recovery sweep ample time to (wrongly) start an execution.
+	time.Sleep(150 * time.Millisecond)
 	synced, err := restarted.SessionSync(ctx, session.ID)
 	if err != nil {
 		t.Fatalf("SessionSync after restart: %v", err)
@@ -821,17 +839,20 @@ func TestInterruptedStateSurvivesARestart(t *testing.T) {
 		t.Errorf("status after restart = %q, want idle", synced.Session.Status)
 	}
 	if len(synced.Messages) != 2 || synced.Messages[1].Text != "kept" || synced.Messages[1].Status != protocol.MessageStatusComplete {
-		t.Errorf("messages after restart = %+v, want the flushed partial output", synced.Messages)
+		t.Errorf("messages after restart = %+v, want only the prompt and the flushed partial output", synced.Messages)
 	}
 	if len(synced.Inbox) != 1 || synced.Inbox[0].State != protocol.InboxStatePending {
 		t.Errorf("inbox after restart = %+v, want the prompt back as pending", synced.Inbox)
 	}
 	execution, ok := synced.Execution.Get()
-	if !ok || execution.Status != protocol.ExecutionStatusInterrupted || execution.Reason.Value != protocol.InterruptReasonShutdown {
-		t.Errorf("execution after restart = %+v, want interrupted/shutdown", execution)
+	if !ok || execution.Status != protocol.ExecutionStatusInterrupted || execution.Reason.Value != protocol.InterruptReasonUser {
+		t.Errorf("execution after restart = %+v, want interrupted/user", execution)
 	}
 	if synced.Streaming.IsSet() {
 		t.Errorf("streaming after restart = %+v, want none", synced.Streaming)
+	}
+	if freshModels.Calls() != 0 {
+		t.Errorf("provider calls after user-stopped restart = %d, want 0", freshModels.Calls())
 	}
 }
 

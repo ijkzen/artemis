@@ -237,7 +237,9 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	}
 
 	// Reconcile facts left open by a previous process before serving. This
-	// appends the terminal events that make an interrupted session idle again.
+	// appends the terminal events that close the old open executions (and
+	// streaming messages / tool calls), while durable execution claims survive
+	// for ResumeSuspended once the runtime starts.
 	recovered, err := agent.Recover(ctx, store, logger)
 	if err != nil {
 		return nil, fmt.Errorf("daemon: recover runtime state: %w", err)
@@ -971,6 +973,12 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	// gap must never find a runtime that is not running. Listener setup has
 	// already succeeded, so a failed start here cannot leave an actor behind.
 	runtime.Start(rootCtx)
+	// Resume claimed turns orphaned by crash or graceful shutdown before
+	// serving external requests (and before automations enqueue new work).
+	// state.Open already verified the single-instance lock on dir.
+	if err := runtime.ResumeSuspended(rootCtx); err != nil {
+		logger.Error("daemon: resume suspended execution claims", "error", err)
+	}
 	automationService.Start(rootCtx)
 	// The startup sweep already ran; the timer repeats it.
 	if sweeper != nil {

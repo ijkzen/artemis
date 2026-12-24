@@ -126,6 +126,13 @@ type Options struct {
 	// Hooks receives session context, compaction, title, and retry hook
 	// events. Nil runs no hooks.
 	Hooks *hook.Registry
+	// MaxResumeAttempts bounds automatic restart resumes for one uncompleted
+	// execution claim before it is closed as failed with code
+	// resume_exhausted. A claim is counted before each resume runs and the
+	// counter resets only when a terminal event releases the claim (a
+	// shutdown interrupt keeps it). Zero uses DefaultMaxResumeAttempts (10);
+	// negative disables the bound.
+	MaxResumeAttempts int
 }
 
 // TurnRequest names the inbox item a turn is about to deliver. It lets the
@@ -241,6 +248,9 @@ func (o Options) withDefaults() Options {
 	if o.CompactionReserveTokens <= 0 {
 		o.CompactionReserveTokens = DefaultCompactionReserveTokens
 	}
+	if o.MaxResumeAttempts == 0 {
+		o.MaxResumeAttempts = DefaultMaxResumeAttempts
+	}
 	return o
 }
 
@@ -338,6 +348,11 @@ type activeExecution struct {
 	// run, including a malformed source without a usable automation ID, so
 	// mutation tools stay hidden and rejected.
 	automationTurn bool
+	// recovering marks an actor started by ResumeSuspended for a claim that
+	// survived a restart. It injects the durable restart prompt once and, when
+	// the crashed turn's item was already consumed, runs one continuation turn
+	// without an inbox item. Only the execution goroutine touches it.
+	recovering bool
 }
 
 func (e *activeExecution) setReason(reason protocol.InterruptReason) {
@@ -370,8 +385,9 @@ func New(store *state.Store, opts Options) *Runtime {
 	}
 }
 
-// Start launches the scheduler. It does not perform crash recovery; Recover
-// does that before the server serves requests.
+// Start launches the scheduler. It does not perform restart recovery itself;
+// the server calls Recover before Start and ResumeSuspended right after Start,
+// before serving external requests.
 func (r *Runtime) Start(ctx context.Context) {
 	r.mu.Lock()
 	r.ctx, r.cancel = context.WithCancel(ctx)
@@ -452,7 +468,9 @@ func (r *Runtime) pauseOnError(ctx context.Context, sessionID string) (state.Eve
 // Interrupt asks the session's running execution to stop and cascades to every
 // running descendant, so a parent interrupt stops its subagent tree. It
 // reports whether the requested session itself had an open execution; an idle
-// session is left untouched except for its running children.
+// session is left untouched except for its running children. A user interrupt
+// closes with execution.interrupted(user) and releases the durable claim, so
+// neither this process nor a later restart auto-resumes the stopped turn.
 func (r *Runtime) Interrupt(sessionID string) bool {
 	// Read the tree before taking the runtime lock: the query can wait on the
 	// store, and a child spawned after this read is covered by the parent's
@@ -465,17 +483,32 @@ func (r *Runtime) Interrupt(sessionID string) bool {
 	}
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	open := r.active[sessionID] != nil
+	var idle []string
 	for _, id := range append(descendants, sessionID) {
 		execution := r.active[id]
 		if execution == nil {
+			idle = append(idle, id)
 			continue
 		}
 		// The default reason is user; shutdown may already have claimed the
 		// execution, and a user stop must not relabel it.
 		r.cancelPending(id, permission.CancelInterrupted)
 		execution.cancel()
+	}
+	r.mu.Unlock()
+
+	// A user stop on an idle session must also clear any unreleased claim (for
+	// example a claim left claimed while its queue was paused), or a restart
+	// would resume work the user explicitly stopped.
+	if len(idle) > 0 {
+		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for _, id := range idle {
+			if err := r.store.ReleaseExecutionClaim(releaseCtx, id); err != nil {
+				r.log.Warn("agent: release idle execution claim on interrupt", "session", id, "error", err)
+			}
+		}
 	}
 	return open
 }
@@ -714,7 +747,9 @@ func (r *Runtime) appendStreamingReasoning(sessionID, messageID, delta string) {
 }
 
 // Shutdown stops admission, interrupts every open execution as shutdown, and
-// waits for them to flush their terminal events. It is idempotent.
+// waits for them to flush their terminal events. It is idempotent. A shutdown
+// interrupt preserves the execution's durable claim so the next server start
+// resumes the work; a user stop releases the claim instead.
 func (r *Runtime) Shutdown(ctx context.Context) error {
 	r.mu.Lock()
 	first := !r.closed
@@ -779,6 +814,13 @@ type wakeCmd struct {
 	workspaceID string
 }
 
+// resumeCmd asks the scheduler to start a recovery actor for a claimed
+// session, even when no pending inbox item remains to deliver.
+type resumeCmd struct {
+	sessionID   string
+	workspaceID string
+}
+
 type doneCmd struct {
 	sessionID   string
 	workspaceID string
@@ -796,6 +838,9 @@ func (r *Runtime) loop() {
 	queues := map[string][]string{} // workspace -> FIFO of session IDs
 	queued := map[string]bool{}
 	paused := map[string]bool{}
+	// recovering marks queued sessions admitted by ResumeSuspended, which may
+	// start with an empty pending inbox and run a continuation turn directly.
+	recovering := map[string]bool{}
 	wokeWhileActive := map[string]bool{}
 	// lastServed orders workspaces for round-robin: the workspace served
 	// longest ago runs next, and a workspace that never ran goes first.
@@ -875,18 +920,33 @@ func (r *Runtime) loop() {
 		return best, sessionID, true
 	}
 
+	canRecover := func(sessionID string) bool {
+		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+		defer cancel()
+		return !r.store.InboxPaused(ctx, sessionID)
+	}
+
 	startReady := func() {
 		for activeGlobal < r.opts.GlobalLimit {
 			workspaceID, sessionID, ok := pick()
 			if !ok {
 				return
 			}
-			if r.Active(sessionID) || !hasRunnable(sessionID) {
+			isRecovery := recovering[sessionID]
+			delete(recovering, sessionID)
+			if r.Active(sessionID) {
+				continue
+			}
+			if isRecovery {
+				if !canRecover(sessionID) {
+					continue
+				}
+			} else if !hasRunnable(sessionID) {
 				continue
 			}
 			activeGlobal++
 			activeWorkspace[workspaceID]++
-			if !r.startActor(sessionID, workspaceID, true) {
+			if !r.startActorMode(sessionID, workspaceID, true, isRecovery) {
 				activeGlobal--
 				activeWorkspace[workspaceID]--
 			}
@@ -907,6 +967,13 @@ func (r *Runtime) loop() {
 					wokeWhileActive[cmd.sessionID] = true
 					continue
 				}
+				enqueue(cmd.workspaceID, cmd.sessionID)
+			case resumeCmd:
+				delete(paused, cmd.sessionID)
+				if r.Active(cmd.sessionID) {
+					continue
+				}
+				recovering[cmd.sessionID] = true
 				enqueue(cmd.workspaceID, cmd.sessionID)
 			case doneCmd:
 				if cmd.accounted {
@@ -932,6 +999,13 @@ func (r *Runtime) loop() {
 // actor took a scheduler slot. It reports false when the session is already
 // running or the runtime is shutting down.
 func (r *Runtime) startActor(sessionID, workspaceID string, accounted bool) bool {
+	return r.startActorMode(sessionID, workspaceID, accounted, false)
+}
+
+// startActorMode is startActor with an explicit recovery flag. The runtime
+// mutex makes r.active the single owner of a session's actor: even concurrent
+// wakes and recovery sweeps can never start two actors for one session.
+func (r *Runtime) startActorMode(sessionID, workspaceID string, accounted, recovering bool) bool {
 	// A session that is already running must not get a second actor. The
 	// scheduler checks first; this guards the handoff. The wait-group count is
 	// taken under the same lock Shutdown uses, so Shutdown's Wait can never
@@ -942,7 +1016,7 @@ func (r *Runtime) startActor(sessionID, workspaceID string, accounted bool) bool
 		return false
 	}
 	execCtx, cancel := context.WithCancel(r.ctx)
-	execution := &activeExecution{workspaceID: workspaceID, cancel: cancel}
+	execution := &activeExecution{workspaceID: workspaceID, cancel: cancel, recovering: recovering}
 	execution.setReason(protocol.InterruptReasonUser)
 	r.active[sessionID] = execution
 	r.wg.Add(1)

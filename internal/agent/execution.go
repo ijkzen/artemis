@@ -125,7 +125,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 					if paused, ok := r.pauseOnError(persist, sessionID); ok {
 						inputs = append(inputs, paused)
 					}
-					_, _ = r.store.AppendBatch(persist, sessionID, inputs...)
+					_, _ = r.store.AppendReleasingBatch(persist, sessionID, inputs...)
 				} else {
 					inputs := []state.EventInput{
 						eventInput(protocol.EventExecutionFailed, &protocol.ExecutionFailedData{
@@ -135,7 +135,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 					if paused, ok := r.pauseOnError(persist, sessionID); ok {
 						inputs = append(inputs, paused)
 					}
-					_, _ = r.store.AppendBatch(persist, sessionID, inputs...)
+					_, _ = r.store.AppendReleasingBatch(persist, sessionID, inputs...)
 				}
 				cancel()
 			}
@@ -143,8 +143,26 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		r.clearStreaming(sessionID)
 	}()
 
-	started, err := r.appendEvents(ctx, sessionID, eventInput(protocol.EventExecutionStarted,
-		&protocol.ExecutionStartedData{Model: r.opts.Model, ConfigRevision: r.configRevision(ctx, workspaceID)}))
+	// Write-ahead claim: the durable claim commits in the same transaction as
+	// execution.started. A claim left without a terminal release after process
+	// death is the recovery signal on the next start. A recovery actor also
+	// records the durable restart prompt in that batch so the model sees it
+	// after the crashed turn's completed messages and tool results.
+	startInputs := []state.EventInput{
+		eventInput(protocol.EventExecutionStarted,
+			&protocol.ExecutionStartedData{Model: r.opts.Model, ConfigRevision: r.configRevision(ctx, workspaceID)}),
+	}
+	if execution.recovering {
+		startInputs = append(startInputs, eventInput(protocol.EventMessageCreated, &protocol.MessageCreatedData{
+			MessageID: protocol.NewID(protocol.PrefixMessage),
+			Role:      protocol.MessageRoleUser,
+			Text:      ContinueAfterServerRestart,
+			Notice:    protocol.MessageNoticeRestart,
+		}))
+	}
+	persistCtx, cancelStart := persistContext(ctx)
+	started, err := r.store.AppendClaimedBatch(persistCtx, sessionID, startInputs...)
+	cancelStart()
 	if err != nil {
 		r.log.Error("agent: open execution", "session", sessionID, "error", err)
 		return false
@@ -183,6 +201,53 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 				break
 			}
 			if item == nil {
+				if !execution.recovering {
+					break
+				}
+				if paused || ctx.Err() != nil {
+					// The queue paused between scheduler admission and actor
+					// start: keep the claim by closing this attempt as shutdown.
+					r.closeInterrupted(ctx, sessionID, protocol.InterruptReasonShutdown, "")
+					terminal = true
+					return true
+				}
+				// The crashed turn's inbox item may already be consumed (or its
+				// remaining items edit-locked): continue from the durable message
+				// tail and the restart prompt without inventing or re-delivering
+				// an inbox item. A new execution has its own single terminal.
+				turnContext, contextErr := r.resolveTurnContext(ctx, TurnRequest{
+					SessionID: sessionID, WorkspaceID: workspaceID,
+				})
+				var turnErr error
+				if contextErr != nil {
+					turnErr = contextErr
+				} else {
+					pinTurnContext(execution, turnContext)
+					turnErr = r.runTurn(ctx, sessionID, workspaceID, execution)
+				}
+				if turnErr != nil {
+					var failure *turnFailure
+					if errors.As(turnErr, &failure) && ctx.Err() == nil {
+						inputs := []state.EventInput{
+							eventInput(protocol.EventExecutionFailed, &protocol.ExecutionFailedData{
+								Code: failure.code, Message: failure.message,
+							}),
+						}
+						if held, ok := r.pauseOnError(ctx, sessionID); ok {
+							inputs = append(inputs, held)
+						}
+						_, _ = r.appendTerminalEvents(ctx, sessionID, true, inputs...)
+						terminal = true
+						return false
+					}
+					reason := execution.interruptReason()
+					if errors.Is(turnErr, errInactivity) {
+						reason = protocol.InterruptReasonInactivity
+					}
+					r.closeInterrupted(ctx, sessionID, reason, "")
+					terminal = true
+					return true
+				}
 				break
 			}
 		} else {
@@ -219,15 +284,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		if contextErr != nil {
 			turnErr = contextErr
 		} else {
-			execution.system = turnContext.System
-			execution.agentID = turnContext.AgentID
-			execution.model = turnContext.Model
-			execution.thoughtLevel = turnContext.ThoughtLevel
-			execution.contextWindow = turnContext.ContextWindow
-			execution.outputLimit = turnContext.OutputLimit
-			execution.skills = turnContext.Skills
-			execution.profile = toolProfile{allow: turnContext.Tools, deny: turnContext.DenyTools}
-			execution.agentRules = turnContext.AgentRules
+			pinTurnContext(execution, turnContext)
 			model = turnContext.Model
 		}
 		// The delivery records the exact selection pinned for this turn, so a
@@ -268,7 +325,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 			if paused, ok := r.pauseOnError(ctx, sessionID); ok {
 				inputs = append(inputs, paused)
 			}
-			if _, err := r.appendEvents(ctx, sessionID, inputs...); err != nil {
+			if _, err := r.appendTerminalEvents(ctx, sessionID, true, inputs...); err != nil {
 				r.log.Error("agent: close failed execution", "session", sessionID, "error", err)
 			}
 			terminal = true
@@ -286,7 +343,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		return true
 	}
 
-	if _, err := r.appendEvents(ctx, sessionID,
+	if _, err := r.appendTerminalEvents(ctx, sessionID, true,
 		eventInput(protocol.EventExecutionSucceeded, &protocol.ExecutionSucceededData{})); err != nil {
 		r.log.Error("agent: close execution", "session", sessionID, "error", err)
 	} else {
@@ -300,9 +357,11 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 // a turn was in progress, returns its item to the inbox. A user stop also
 // holds the queue: queued work waits until the queue resumes, instead of
 // firing into a turn the user just stopped. An empty inbox is left alone —
-// the pause exists to protect queued work. The read uses a fresh context:
-// the execution's own may already be canceled, and the stop is exactly the
-// moment the queue must still be readable.
+// the pause exists to protect queued work. Deliberate stops (and every reason
+// except shutdown) release the execution claim; shutdown keeps it so the next
+// server start resumes the turn. The read uses a fresh context: the
+// execution's own may already be canceled, and the stop is exactly the moment
+// the queue must still be readable.
 func (r *Runtime) closeInterrupted(ctx context.Context, sessionID string, reason protocol.InterruptReason, itemID string) {
 	inputs := make([]state.EventInput, 0, 3)
 	if itemID != "" {
@@ -319,7 +378,8 @@ func (r *Runtime) closeInterrupted(ctx context.Context, sessionID string, reason
 				&protocol.InboxPausedData{Reason: protocol.InboxPauseStopped}))
 		}
 	}
-	if _, err := r.appendEvents(ctx, sessionID, inputs...); err != nil {
+	releaseClaim := reason != protocol.InterruptReasonShutdown
+	if _, err := r.appendTerminalEvents(ctx, sessionID, releaseClaim, inputs...); err != nil {
 		r.log.Error("agent: close interrupted execution", "session", sessionID, "error", err)
 	}
 }
@@ -344,9 +404,31 @@ func (r *Runtime) finishFailed(ctx context.Context, sessionID, executionID, code
 	if paused, ok := r.pauseOnError(persist, sessionID); ok {
 		inputs = append(inputs, paused)
 	}
-	if _, err := r.store.AppendBatch(persist, sessionID, inputs...); err != nil {
+	if _, err := r.store.AppendReleasingBatch(persist, sessionID, inputs...); err != nil {
 		r.log.Error("agent: close failed execution", "session", sessionID, "execution", executionID, "error", err)
 	}
+}
+
+// pinTurnContext copies a resolved turn context onto the active execution.
+func pinTurnContext(execution *activeExecution, turnContext *TurnContext) {
+	execution.system = turnContext.System
+	execution.agentID = turnContext.AgentID
+	execution.model = turnContext.Model
+	execution.thoughtLevel = turnContext.ThoughtLevel
+	execution.contextWindow = turnContext.ContextWindow
+	execution.outputLimit = turnContext.OutputLimit
+	execution.skills = turnContext.Skills
+	execution.profile = toolProfile{allow: turnContext.Tools, deny: turnContext.DenyTools}
+	execution.agentRules = turnContext.AgentRules
+}
+
+func (r *Runtime) appendTerminalEvents(ctx context.Context, sessionID string, releaseClaim bool, inputs ...state.EventInput) ([]state.Event, error) {
+	persist, cancel := persistContext(ctx)
+	defer cancel()
+	if releaseClaim {
+		return r.store.AppendReleasingBatch(persist, sessionID, inputs...)
+	}
+	return r.store.AppendBatch(persist, sessionID, inputs...)
 }
 
 // resolveTurnContext pins the agent profile and system prefix for one turn.

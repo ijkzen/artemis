@@ -124,7 +124,8 @@ func TestRecoverClosesFactsLeftOpenByAPreviousProcess(t *testing.T) {
 		t.Errorf("session = %+v, %v; want idle after recovery", stored, err)
 	}
 
-	// Recovery never auto-dispatches: without a wake, nothing runs.
+	// Unclaimed leftover open facts reconcile without auto-dispatch: only a
+	// durable execution claim (or a later wake) starts work.
 	models := fake.New()
 	runtime := agent.New(store, agent.Options{Provider: models})
 	runtime.Start(ctx)

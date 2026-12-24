@@ -275,6 +275,10 @@ type MessageAttachmentData struct {
 	Height       int    `json:"height,omitempty"`
 }
 
+// MessageNoticeRestart marks the server-authored restart continuation prompt
+// injected when an execution claim is resumed after a server restart.
+const MessageNoticeRestart = "restart"
+
 // MessageCreatedData is the payload of message.created. Attachments is an
 // additive optional field: a reader that predates attachments ignores it, and
 // a message without attachments encodes as before.
@@ -287,6 +291,11 @@ type MessageCreatedData struct {
 	// an ordinary one: the transcript's authority for the message's
 	// command badge.
 	Source string `json:"source,omitempty"`
+	// Notice marks a server-authored notice message ("restart" is the
+	// recovery continuation prompt) rather than a prompt a person typed. It
+	// is additive; Source stays empty so clients never render a command badge
+	// for it.
+	Notice string `json:"notice,omitempty"`
 }
 
 // MessageStartedData is the payload of message.started.

@@ -9494,8 +9494,17 @@ func (s *Server) handleImportSessionsRequest(args [0]string, argsEscaped bool, w
 // handleInterruptSessionRequest handles interruptSession operation.
 //
 // Asks the session to stop: the provider stream is aborted, partial output is flushed, running tools
-// fail as `aborted`, and the execution closes with `execution.interrupted`. The reply is `202` whether
-// or not an execution is running, so the request is safe to repeat. Errors: `404 session_not_found`.
+// fail as `aborted`, and the execution closes with `execution.interrupted` (reason `user`). A
+// deliberate stop releases the session's durable execution claim, so neither this process nor a later
+// server restart auto-resumes it. In contrast, graceful server shutdown closes open executions with
+// reason `shutdown` but preserves their claims: the next `server.Start` / `daemon.Start` under the
+// single-instance lock resumes claimed root turns automatically after closing leftover open tool calls
+// as `server_restarted` (never auto-approving asks) and injecting a durable restart continuation
+// prompt. Automatic recovery is at-least-once: prior messages and tool results are reused to avoid
+// repeating completed work, but an external side effect from just before a crash may run again. A
+// per-claim durable resume counter is bounded (default 10 resumes; the 11th fails with
+// `execution.failed` code `resume_exhausted` and releases the claim). The reply is `202` whether or
+// not an execution is running, so the request is safe to repeat. Errors: `404 session_not_found`.
 //
 // POST /api/v1/sessions/{id}/interrupt
 func (s *Server) handleInterruptSessionRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {

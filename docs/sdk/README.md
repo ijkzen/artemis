@@ -292,6 +292,38 @@ the provider stream, flushes partial output, and closes the execution with
 or `server_restarted`). A stopped prompt returns to the inbox as pending and
 the session pauses: a new prompt resumes it.
 
+`daemon.Start` and `server.Start` also run automatic restart recovery before
+serving requests, after acquiring the state directory's single-instance lock.
+Every runtime execution writes a durable execution claim atomically with
+`execution.started`. Success, failure, and a user stop release the claim;
+graceful shutdown and process death (crash, SIGKILL) keep it. At startup the
+server closes the previous process's open executions as
+`execution.interrupted` (`server_restarted`), completes streaming messages,
+fails open tool calls as `server_restarted` (pending permission and question
+asks are never auto-approved or replayed), resets delivering inbox items to
+pending, and resumes claimed root sessions in fresh executions while keeping
+the claim across that boundary. Each resume injects a durable user-role
+`message.created` notice (`notice: "restart"`, text `"The server restarted
+while you were working. Continue from where you left off without repeating
+completed work."`) after the prior messages and tool results; the model
+continues from that history, and the reset inbox item is consumed once without
+duplicating its user message or inbox row. Existing inbox pause/resume rules
+still apply: a durable-paused queue keeps its claim and is not auto-run.
+
+Restart recovery is **at-least-once**: the server guarantees at most one local
+actor per session and one terminal event per execution, but an external side
+effect that ran before a crash without its result reaching the durable log may
+be performed again by the resumed model. Recovery reduces repeated completed
+work through the transcript and restart prompt; it is not exactly-once
+execution. A durable resume counter lives on the claim and increments before
+each automatic resume; it resets only when a terminal releases the claim (so a
+new turn after completion or user stop starts at zero). A claim resumes while
+the incremented count is at most 10 (`maxAttempts` default); the 11th attempt
+writes `execution.failed` with code `resume_exhausted` and message
+`Execution was interrupted repeatedly and will not be resumed automatically.`
+and releases the claim instead of resuming. Background jobs and background
+subagent result delivery stay memory-only across restarts.
+
 ## Compaction
 
 The server compacts automatically before a request at its context ceiling and

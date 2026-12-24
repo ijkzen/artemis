@@ -381,8 +381,11 @@ func (c *Client) DeleteAttachment(ctx context.Context, id protocol.ID) error {
 
 // Interrupt asks the session's execution to stop. The server acknowledges
 // with 202 whether or not an execution is running, so the call is safe to
-// repeat. An interrupted execution closes with execution.interrupted and
-// flushes its partial output.
+// repeat. An interrupted execution closes with execution.interrupted (reason
+// user) and flushes its partial output. A user interrupt releases the durable
+// execution claim, so a later server restart never auto-resumes the turn;
+// graceful shutdown interrupts (reason shutdown) keep the claim for restart
+// recovery.
 func (c *Client) Interrupt(ctx context.Context, sessionID protocol.ID) error {
 	api, err := c.generated()
 	if err != nil {

@@ -40,6 +40,16 @@ func AcquireLock(dir string) (*Lock, error) {
 	return &Lock{path: path, file: file, release: true}, nil
 }
 
+// Held reports whether this Lock still holds the exclusive lock.
+func (l *Lock) Held() bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.release
+}
+
 // Close releases the lock. It is idempotent.
 func (l *Lock) Close() error {
 	if l == nil {

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sort"
 
@@ -10,18 +11,57 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 )
 
+const (
+	// DefaultMaxResumeAttempts bounds automatic resumes of one uncompleted
+	// execution claim. Like OpenCode V2's restart.ts, a claim resumes while the
+	// freshly incremented durable count is <= MaxResumeAttempts and fails with
+	// execution.failed once attempts > maxAttempts (the 11th attempt by default).
+	DefaultMaxResumeAttempts = 10
+
+	// ContinueAfterServerRestart is the durable synthetic prompt injected for a
+	// resumed execution claim (OpenCode V2 CONTINUE_AFTER_SERVER_RESTART).
+	ContinueAfterServerRestart = "The server restarted while you were working. Continue from where you left off without repeating completed work."
+
+	// ResumeExhaustedCode is the execution.failed code written when a claim's
+	// durable resume counter exceeds DefaultMaxResumeAttempts.
+	ResumeExhaustedCode = "resume_exhausted"
+	// ResumeExhaustedMessage is the upstream OpenCode V2 exhaustion message.
+	ResumeExhaustedMessage = "Execution was interrupted repeatedly and will not be resumed automatically."
+)
+
 // Recover reconciles facts left open by a previous process before the server
-// starts serving requests. It reports whether it reconciled anything, so the
+// starts serving requests. It reports whether the previous process left state
+// behind (open facts, released child claims, or claimed root sessions), so the
 // API can announce server.restarted on the next global feed attach.
 //
 // Open executions are closed as interrupted/server_restarted, assistant
 // messages that were still streaming are completed with the text that was
-// durably known (empty, because token deltas are never stored), and delivering
-// inbox items return to pending. Nothing is auto-dispatched: work resumes only
-// on a new wake.
+// durably known (empty, because token deltas are never stored), open tool calls
+// fail as server_restarted (never auto-approved), and delivering inbox items
+// return to pending.
+//
+// Execution claims are deliberately independent of those open rows:
+// reconciliation closes the old execution with its one terminal event without
+// releasing a root session's claim, so ResumeSuspended can later open a fresh
+// execution and resume the turn under the same claim and resume counter. Child
+// session claims are released instead: jobs and background subagent delivery
+// are memory-only (#5), so an orphaned child has no live parent waiter and its
+// parent's interrupted task call already failed as server_restarted.
 func Recover(ctx context.Context, store *state.Store, logger *slog.Logger) (bool, error) {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if !store.HasExclusiveLock() {
+		return false, fmt.Errorf("%w: Recover requires the single-instance state lock", state.ErrLocked)
+	}
+
+	rootClaims, err := store.SuspendedRootClaims(ctx)
+	if err != nil {
+		return false, err
+	}
+	releasedChildren, err := store.ReleaseChildExecutionClaims(ctx)
+	if err != nil {
+		return false, err
 	}
 
 	open, err := store.OpenExecutions(ctx)
@@ -37,6 +77,11 @@ func Recover(ctx context.Context, store *state.Store, logger *slog.Logger) (bool
 		return false, err
 	}
 	if len(open) == 0 && len(delivering) == 0 && len(streaming) == 0 {
+		if releasedChildren > 0 || len(rootClaims) > 0 {
+			logger.Info("agent: claims survived shutdown without open facts; resuming root claims",
+				"root_claims", len(rootClaims), "child_claims_released", releasedChildren)
+			return true, nil
+		}
 		return false, nil
 	}
 
@@ -87,9 +132,9 @@ func Recover(ctx context.Context, store *state.Store, logger *slog.Logger) (bool
 			}))
 		}
 		for _, call := range openCalls {
-			// A call that was running when the process died has no terminal
-			// fact. It is closed as failed rather than left open; nothing is
-			// ever auto-approved after a restart.
+			// A call that was running (or awaiting approval) when the process
+			// died has no terminal fact. It is closed as failed rather than
+			// left open; nothing is ever auto-approved or re-run here.
 			inputs = append(inputs, eventInput(protocol.EventToolFailed, &protocol.ToolFailedData{
 				ToolCallID: call.ToolCallID,
 				Tool:       call.Tool,
@@ -109,6 +154,8 @@ func Recover(ctx context.Context, store *state.Store, logger *slog.Logger) (bool
 				Reason: protocol.InterruptReasonServerRestarted,
 			}))
 		}
+		// Plain AppendBatch: reconciling the old execution's server_restarted
+		// terminal must NOT release the session's durable execution claim.
 		if _, err := store.AppendBatch(ctx, sessionID, inputs...); err != nil {
 			if errors.Is(err, state.ErrNotFound) {
 				// The session was deleted between the read and the write.
@@ -126,4 +173,96 @@ func Recover(ctx context.Context, store *state.Store, logger *slog.Logger) (bool
 	}
 
 	return true, nil
+}
+
+// ResumeSuspended resumes root sessions whose execution claim was never
+// released — turns orphaned by a crash or SIGKILL, or interrupted by a graceful
+// shutdown (which preserves the claim on purpose). It is called by the server
+// after state.Open confirmed the single-instance lock and Runtime.Start ran,
+// before the server serves external requests.
+//
+// The claim itself is never cleared here: only an execution terminal releases
+// it (succeeded, failed, or non-shutdown interrupted). Each automatic resume
+// durably increments the claim's resume counter BEFORE it runs, so a crash
+// inside the resumed turn cannot dodge the budget. Once the incremented count
+// exceeds MaxResumeAttempts (default 10, so the 11th attempt), the claim is
+// terminalized with execution.failed(code=resume_exhausted) and released in
+// one transaction instead of resuming, and no crash loop can form.
+//
+// Recovery is at-least-once: the runtime's one-actor-per-session rule prevents
+// concurrent duplicate actors in this process, not repeated external side
+// effects after a crash between an effect and its durable tool result. The
+// injected durable prompt asks the model to reuse existing tool results and
+// avoid repeating completed work.
+func (r *Runtime) ResumeSuspended(ctx context.Context) error {
+	if !r.store.HasExclusiveLock() {
+		return fmt.Errorf("%w: ResumeSuspended requires the single-instance state lock", state.ErrLocked)
+	}
+	if !r.Accepting() {
+		return errors.New("agent: ResumeSuspended requires a started, open runtime")
+	}
+	claims, err := r.store.SuspendedRootClaims(ctx)
+	if err != nil {
+		return err
+	}
+	for _, claim := range claims {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !r.Accepting() {
+			return nil
+		}
+		if r.Active(claim.SessionID) || r.store.InboxPaused(ctx, claim.SessionID) {
+			// Already owned locally, or the queue is paused: respect pause and
+			// leave both the claim and its counter untouched.
+			continue
+		}
+		opCtx, cancel := persistContext(ctx)
+		attempts, err := r.store.CountExecutionResume(opCtx, claim.SessionID)
+		if err != nil {
+			cancel()
+			if errors.Is(err, state.ErrNotFound) {
+				// Released or deleted since the list; nothing to resume.
+				continue
+			}
+			r.log.Error("agent: count resume attempts", "session", claim.SessionID, "error", err)
+			continue
+		}
+
+		if r.opts.MaxResumeAttempts >= 0 && attempts > int64(r.opts.MaxResumeAttempts) {
+			inputs := make([]state.EventInput, 0, 3)
+			// executions' terminal projection closes a running row; after
+			// Recover normally none is open, so open and close one explicit
+			// failed execution for this terminalized claim.
+			if latest, latestErr := r.store.LatestExecution(opCtx, claim.SessionID); latestErr != nil ||
+				latest.Status != protocol.ExecutionStatusRunning {
+				inputs = append(inputs, eventInput(protocol.EventExecutionStarted,
+					&protocol.ExecutionStartedData{Model: r.opts.Model}))
+			}
+			inputs = append(inputs, eventInput(protocol.EventExecutionFailed,
+				&protocol.ExecutionFailedData{Code: ResumeExhaustedCode, Message: ResumeExhaustedMessage}))
+			if paused, ok := r.pauseOnError(opCtx, claim.SessionID); ok {
+				inputs = append(inputs, paused)
+			}
+			_, err := r.store.AppendReleasingBatch(opCtx, claim.SessionID, inputs...)
+			cancel()
+			if err != nil {
+				r.log.Error("agent: terminalize exhausted execution claim", "session", claim.SessionID, "error", err)
+				continue
+			}
+			r.log.Warn("agent: execution resume budget exhausted; failing without resume",
+				"session", claim.SessionID, "attempts", attempts, "max_attempts", r.opts.MaxResumeAttempts)
+			continue
+		}
+		cancel()
+
+		select {
+		case r.cmds <- resumeCmd{sessionID: claim.SessionID, workspaceID: claim.WorkspaceID}:
+			r.log.Info("agent: resuming claimed session after restart",
+				"session", claim.SessionID, "attempt", attempts)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }

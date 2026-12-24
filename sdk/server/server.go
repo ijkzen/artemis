@@ -45,8 +45,12 @@ type Server struct {
 	shutdownErr  error
 }
 
-// Start opens the state directory and, when Listen is set, starts the TLS
-// listener. It does not create a client until Client is called.
+// Start opens the state directory (acquiring its single-instance lock) and,
+// when Listen is set, starts the TLS listener. It does not create a client
+// until Client is called. Before serving requests it reconciles work left open
+// by a previous process and automatically resumes root sessions whose durable
+// execution claim survived (crash or graceful shutdown, at-least-once external
+// side effects); user-stopped or completed turns are never auto-resumed.
 func Start(ctx context.Context, opts Options) (*Server, error) {
 	d, err := daemon.Start(ctx, daemon.Options{
 		StateDir:   opts.StateDir,

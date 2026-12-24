@@ -4400,7 +4400,8 @@ type ExecutionState struct {
 	ID     ID                 `json:"id"`
 	Status ExecutionStatus    `json:"status"`
 	Reason OptInterruptReason `json:"reason"`
-	// Failure code when the execution failed.
+	// Failure code when the execution failed. `resume_exhausted` means an interrupted claim exceeded the
+	// automatic restart resume budget and will not be resumed again.
 	Code OptString `json:"code"`
 	// Human-readable, redacted failure message.
 	Message OptString `json:"message"`
