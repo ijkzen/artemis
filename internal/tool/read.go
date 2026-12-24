@@ -29,18 +29,19 @@ const (
 	maxReadLines     = 2000
 	maxReadBytes     = 50 * 1024
 	maxReadLineRunes = 2000
-	// maxLineCapture bounds one line's in-memory copy. 2,000 four-byte runes
-	// need 8 KiB; the extra remainder is headroom for the clamp marker.
-	maxLineCapture = 16 * 1024
-	maxPathLen     = 4 * 1024
-	mediaHeadBytes = 8 * 1024
+	// maxLineCaptureRunes keeps one extra rune beyond the clamp limit so a
+	// trailing CR on a 2,000-rune line can be stripped before deciding to clamp.
+	// 2,001 four-byte runes need at most 8,004 bytes regardless of line length.
+	maxLineCaptureRunes = maxReadLineRunes + 1
+	maxPathLen          = 4 * 1024
+	mediaHeadBytes      = 8 * 1024
 )
 
-// errBinaryContent marks a line whose bytes are not valid UTF-8 text.
-var errBinaryContent = errors.New("tool: content is not UTF-8 text")
+// errBinaryContent marks content containing a NUL byte, which read treats as binary.
+var errBinaryContent = errors.New("tool: content contains a NUL byte")
 
-// Read is the read tool: line-numbered paged text, directory listings, and
-// typed refusals for binary and non-UTF-8 files.
+// Read is the read tool: line-numbered paged text (lossily decoding non-UTF-8
+// bytes as U+FFFD), directory listings, and typed refusals for NUL/binary files.
 type Read struct{}
 
 // Name implements Tool.
@@ -49,9 +50,10 @@ func (*Read) Name() string { return "read" }
 // Description implements Tool.
 func (*Read) Description() string {
 	return "Read a file or directory. Text files are returned with a line-number " +
-		"prefix; never include that prefix in oldString or newString. Images and " +
-		"PDFs are returned as attachments; other binary content is refused. offset " +
-		"is a 1-based line or directory entry; limit defaults to 2000."
+		"prefix; never include that prefix in oldString or newString. Non-UTF-8 text " +
+		"bytes are lossily replaced with U+FFFD; NUL-containing or binary files are " +
+		"refused. Images and PDFs are returned as attachments. offset is a 1-based " +
+		"line or directory entry; limit defaults to 2000."
 }
 
 // InputSchema implements Tool.
@@ -304,10 +306,7 @@ func readFile(ctx context.Context, env *Env, file *os.File, info os.FileInfo, ta
 	}
 	head = head[:n]
 
-	kind, refusal := detectKind(head, display)
-	if refusal != nil {
-		return nil, refusal
-	}
+	kind := detectKind(head)
 	switch kind {
 	case kindText:
 	case kindImage, kindPDF:
@@ -506,28 +505,18 @@ const (
 	kindBinary = "binary"
 )
 
-// detectKind classifies a file from its first bytes and returns the kind and a
-// typed refusal for encodings the text reader cannot handle.
-func detectKind(head []byte, display string) (string, *Error) {
-	switch {
-	case bytes.HasPrefix(head, []byte{0x00, 0x00, 0xFE, 0xFF}), // UTF-32 BE
-		bytes.HasPrefix(head, []byte{0xFF, 0xFE, 0x00, 0x00}), // UTF-32 LE
-		bytes.HasPrefix(head, []byte{0xFE, 0xFF}),             // UTF-16 BE
-		bytes.HasPrefix(head, []byte{0xFF, 0xFE}):             // UTF-16 LE
-		return "", &Error{
-			Type: "unsupported_encoding",
-			Message: fmt.Sprintf("%s uses a UTF-16 or UTF-32 encoding. "+
-				"Convert it to UTF-8 before reading it.", display),
-			Metadata: pathMetadata(display),
-		}
-	}
+// detectKind classifies a file from its first bytes. Media magic wins; any NUL
+// byte in the head (which includes typical UTF-16/UTF-32 text) marks binary.
+// Invalid UTF-8 alone is text and is decoded lossily downstream. No BOM-based
+// UTF-16/UTF-32 refusal and no transcoding.
+func detectKind(head []byte) string {
 	if info := media.Sniff(head); info.Kind != "" {
-		return string(info.Kind), nil
+		return string(info.Kind)
 	}
-	if bytes.IndexByte(head, 0) >= 0 || !validUTF8Prefix(head) {
-		return kindBinary, nil
+	if bytes.IndexByte(head, 0) >= 0 {
+		return kindBinary
 	}
-	return kindText, nil
+	return kindText
 }
 
 // readMedia stores an image or PDF as an attachment and returns its file
@@ -586,28 +575,6 @@ func readMedia(ctx context.Context, env *Env, file *os.File, info os.FileInfo, t
 		},
 		Metadata: raw,
 	}, nil
-}
-
-// validUTF8Prefix reports whether b is valid UTF-8, allowing a single
-// incomplete rune at the end because the head is a fixed-size read.
-func validUTF8Prefix(b []byte) bool {
-	if utf8.Valid(b) {
-		return true
-	}
-	start := len(b) - utf8.UTFMax
-	if start < 0 {
-		start = 0
-	}
-	for i := len(b) - 1; i >= start; i-- {
-		if !utf8.RuneStart(b[i]) {
-			continue
-		}
-		if !utf8.FullRune(b[i:]) {
-			return utf8.Valid(b[:i])
-		}
-		break
-	}
-	return false
 }
 
 // textPage is one paged window of a text file.
@@ -738,13 +705,15 @@ func readError(display string, err error) *Error {
 	}
 }
 
-// lineScanner reads one line at a time with bounded memory. It validates
-// UTF-8 and NUL bytes over the whole line, not only the captured prefix.
+// lineScanner reads one line at a time with bounded memory and lossily decodes
+// UTF-8. It checks NUL over the whole line (not only the captured prefix) and
+// captures whole decoded runes up to maxLineCaptureRunes, so long invalid lines
+// never grow memory without bound and never split a multi-byte U+FFFD or rune.
 type lineScanner struct {
-	reader  *bufio.Reader
-	capture []byte
-	carry   []byte
-	// overflow reports that the current line was longer than the capture.
+	reader   *bufio.Reader
+	decoder  lossyDecoder
+	capture  []byte
+	runes    int
 	overflow bool
 }
 
@@ -752,14 +721,15 @@ func newLineScanner(r io.Reader) *lineScanner {
 	return &lineScanner{reader: bufio.NewReaderSize(r, 64*1024)}
 }
 
-// next returns the next line, whether it was longer than the capture, and
-// whether a line was read at all.
+// next returns the next decoded line (CR stripped when the line is fully
+// captured), whether it exceeded the capture rune budget, and whether a line
+// was read at all.
 func (s *lineScanner) next() (string, bool, bool, error) {
 	s.capture = s.capture[:0]
-	s.carry = s.carry[:0]
+	s.decoder.reset()
+	s.runes = 0
 	s.overflow = false
 	sawAny := false
-	var lastByte byte
 
 	for {
 		chunk, err := s.reader.ReadSlice('\n')
@@ -768,89 +738,63 @@ func (s *lineScanner) next() (string, bool, bool, error) {
 			data := chunk
 			if err == nil {
 				data = chunk[:len(chunk)-1]
-				if len(data) > 0 {
-					lastByte = data[len(data)-1]
-				}
-			} else {
-				lastByte = chunk[len(chunk)-1]
 			}
-			if err := s.consume(data); err != nil {
-				return "", false, false, err
+			if consumeErr := s.consume(data); consumeErr != nil {
+				return "", false, false, consumeErr
 			}
 		}
 		switch {
 		case err == nil:
-			// End of line.
-			if len(s.carry) > 0 {
-				return "", false, false, errBinaryContent
-			}
-			text := string(s.capture)
-			if lastByte == '\r' {
-				text = strings.TrimSuffix(text, "\r")
-			}
-			return text, s.overflow, true, nil
+			text, longer := s.finishLine()
+			return text, longer, true, nil
 		case errors.Is(err, bufio.ErrBufferFull):
 			continue
 		case errors.Is(err, io.EOF):
 			if !sawAny {
 				return "", false, false, nil
 			}
-			if len(s.carry) > 0 {
-				return "", false, false, errBinaryContent
-			}
-			text := string(s.capture)
-			if lastByte == '\r' {
-				text = strings.TrimSuffix(text, "\r")
-			}
-			return text, s.overflow, true, nil
+			text, longer := s.finishLine()
+			return text, longer, true, nil
 		default:
 			return "", false, false, err
 		}
 	}
 }
 
-// consume validates one chunk and appends it to the bounded capture.
-func (s *lineScanner) consume(data []byte) error {
-	if len(data) == 0 {
-		return nil
+func (s *lineScanner) finishLine() (string, bool) {
+	if !s.overflow {
+		var scratch [16]byte
+		s.appendRunes(s.decoder.flush(scratch[:0]))
+		s.capture = bytes.TrimSuffix(s.capture, []byte{'\r'})
 	}
+	return string(s.capture), s.overflow
+}
+
+// consume checks one chunk for NUL and decodes its runes into the bounded
+// capture. Once the line exceeds the capture budget only NUL is still checked.
+func (s *lineScanner) consume(data []byte) error {
 	if bytes.IndexByte(data, 0) >= 0 {
 		return errBinaryContent
 	}
-
-	validate := data
-	if len(s.carry) > 0 {
-		combined := make([]byte, 0, len(s.carry)+len(data))
-		combined = append(combined, s.carry...)
-		combined = append(combined, data...)
-		validate = combined
-		s.carry = s.carry[:0]
-	}
-	index := 0
-	for index < len(validate) {
-		r, size := utf8.DecodeRune(validate[index:])
-		if r == utf8.RuneError && size == 1 {
-			if !utf8.FullRune(validate[index:]) {
-				break
-			}
-			return errBinaryContent
+	for _, b := range data {
+		if s.overflow {
+			break
 		}
-		index += size
-	}
-	if index < len(validate) {
-		s.carry = append(s.carry[:0], validate[index:]...)
-	}
-
-	if len(s.capture) < maxLineCapture {
-		remaining := maxLineCapture - len(s.capture)
-		take := data
-		if len(take) > remaining {
-			take = take[:remaining]
-			s.overflow = true
-		}
-		s.capture = append(s.capture, take...)
-	} else {
-		s.overflow = true
+		var scratch [16]byte
+		s.appendRunes(s.decoder.push(b, scratch[:0]))
 	}
 	return nil
+}
+
+func (s *lineScanner) appendRunes(encoded []byte) {
+	for len(encoded) > 0 && !s.overflow {
+		r, size := utf8.DecodeRune(encoded)
+		encoded = encoded[size:]
+		s.runes++
+		if s.runes > maxLineCaptureRunes {
+			s.overflow = true
+			return
+		}
+		s.capture = utf8.AppendRune(s.capture, r)
+	}
 }

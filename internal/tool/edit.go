@@ -29,9 +29,10 @@ func (*Edit) Name() string { return "edit" }
 
 // Description implements Tool.
 func (*Edit) Description() string {
-	return "Replace exact text in an existing UTF-8 text file. oldString must match " +
-		"exactly once unless replaceAll is true. When copying from read output, " +
-		"omit the line-number prefix."
+	return "Replace exact text in an existing text file, writing UTF-8 back (BOM and " +
+		"line endings preserved). Non-UTF-8 bytes decode lossily to U+FFFD; NUL/binary " +
+		"files are refused. oldString must match exactly once unless replaceAll is " +
+		"true. When copying from read output, omit the line-number prefix."
 }
 
 // InputSchema implements Tool.

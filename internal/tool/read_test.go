@@ -280,27 +280,37 @@ func TestReadDirectoryPages(t *testing.T) {
 	}
 }
 
-func TestReadRefusesBinaryAndUnsupportedEncoding(t *testing.T) {
+// TestReadRefusesNULAndBinaryContent protects binary classification: NUL
+// anywhere (including typical UTF-16/UTF-32 text and bytes past the head
+// sample) stays binary_file, while invalid UTF-8 alone never refuses.
+func TestReadRefusesNULAndBinaryContent(t *testing.T) {
 	t.Parallel()
 
 	env, root := newEnv(t)
+	lateNUL := make([]byte, 9000, 9002)
+	for i := range lateNUL {
+		lateNUL[i] = 0xE9
+	}
+	lateNUL = append(lateNUL, 0, '\n')
 	cases := []struct {
 		name    string
 		content []byte
-		want    string
 	}{
-		{"nulls.bin", []byte("hello\x00world"), "binary_file"},
-		{"latin1.txt", []byte{'c', 'a', 'f', 0xe9, '\n'}, "binary_file"},
-		{"utf16.txt", []byte{0xff, 0xfe, 'h', 0, 'i', 0}, "unsupported_encoding"},
-		{"blob.dat", append([]byte{0x00, 0x01, 0x02, 0x03}, make([]byte, 16)...), "binary_file"},
+		{"nulls.bin", []byte("hello\x00world")},
+		{"utf16le.txt", []byte{0xff, 0xfe, 'h', 0, 'i', 0}},
+		{"utf16be.txt", []byte{0xfe, 0xff, 0, 'h', 0, 'i'}},
+		{"utf32le.txt", []byte{0xff, 0xfe, 0x00, 0x00, 'h', 0, 0, 0}},
+		{"latin1-with-nul.bin", append([]byte{'c', 'a', 'f', 0xe9}, 0, 'x')},
+		{"late-nul.bin", lateNUL},
+		{"blob.dat", append([]byte{0x00, 0x01, 0x02, 0x03}, make([]byte, 16)...)},
 	}
 	for _, tc := range cases {
 		if err := os.WriteFile(filepath.Join(root, tc.name), tc.content, 0o600); err != nil {
 			t.Fatalf("write: %v", err)
 		}
 		_, failure := run(t, env, fmt.Sprintf(`{"path":%q}`, tc.name))
-		if failure == nil || failure.Type != tc.want {
-			t.Errorf("%s failure = %+v, want %s", tc.name, failure, tc.want)
+		if failure == nil || failure.Type != "binary_file" {
+			t.Errorf("%s failure = %+v, want binary_file", tc.name, failure)
 		}
 	}
 }

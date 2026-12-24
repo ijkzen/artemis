@@ -191,6 +191,7 @@ impact if the mitigation fails, not a promise about likelihood.
 | WS-9 | Listing/diff/snapshot endpoints follow links or read outside. | Same `Root` and type checks as file tools; listings use `Lstat` and mark symlinks instead of following; diffs are produced by git plumbing against the workspace; snapshots use a persistent per-shadow-repository index (seeded once from the source index, refreshed only for the session scope) and a separate object DB via filter-free plumbing (`hash-object --no-filters`, `update-index --index-info`, `rm --cached` — never `git add`), never touching the user's index or refs (#9, #10, #11). | Snapshot creation reads the workspace tree; that is its purpose. |
 | WS-10 | Client-side path handling when saving an attachment or extracting an export. | Server sends `Content-Disposition: attachment` with RFC 5987 encoding and a sanitized filename; IDs, not filenames, address blobs. The client validates the saved name with `filepath.IsLocal`, strips separators, control characters, and reserved names, and never overwrites without confirmation. Export/import extraction is server-side and uses `Root` (DAT-1). | The user can choose any save location; that is intended. |
 | WS-11 | Blind write overwrites concurrent external edits or model-stale content (no read-before-write, `read_before_write`, or `file_changed`). | Permission gate (`edit` action, `external_directory`, sensitive-file rules), `read_only_root`, non-regular refusal, `os.Root` containment, and handle-only `Chmod`/`Truncate` still apply; `PathLocks` serialize Artemis's own `write`/`edit`/`patch` per canonical path and `edit`/`patch` re-match latest disk under lock. | OpenCode V2 parity (ADR-0006 superseded by #15): an external writer can race or be overwritten by a blind write, and `edit`/`patch` fail with ordinary match/derive errors when context no longer matches. Snapshots are read-only change records with no revert (#11 removed revert); recovery relies on user git/backups or manual restoration. |
+| WS-12 | Lossy UTF-8 decode silently corrupts non-UTF-8 files (Latin-1, broken encodings) when a tool writes them back. | `read`/`write`/`edit`/`patch` use WHATWG `TextDecoder` non-fatal replacement (U+FFFD for invalid sequences), **not** encoding conversion; user explicitly accepted V2 parity in alignment #16 (2026-12-25). Files with NUL (including typical UTF-16/32), media, directories, and non-regular files are still refused (`binary_file` / `not_a_regular_file`); `unsupported_encoding` removed. Permission asks, `read_only_root`, `os.Root`, handle `fstat`/`Chmod`/`Truncate`, and `PathLocks` unchanged; byte-identical output skips `WriteDirect`. Model-input NUL stays `content_not_text`. | Any `write`/`edit`/`patch` that produces changed bytes on a non-UTF-8 file irreversibly replaces its invalid byte sequences with UTF-8 `EF BF BD` (U+FFFD) and can corrupt Latin-1 files (accepted owner tradeoff, ADR-0006 amendment; lossy replacement is not safe encoding conversion). Recovery relies on user git/backups or change records as in WS-11. Bounded line capture (≤ 2 001 runes) and full-line NUL scan keep memory bounded on huge invalid lines (WS-5). |
 
 ### 4.2 Shell execution and permission gates
 
@@ -457,6 +458,7 @@ Test IDs are stable. `U` = unit/golden, `I` = integration (real filesystem/git/T
 | ST-70 | DAT-5/7 | I, U | Corrupt DB refuses to start with the backup path; newer schema refuses; parameterized-query tests and `gosec` G201/G202 pass. |
 | ST-71 | WS-1 | C, I | `go.mod`/`toolchain` requires >= 1.27.2 and CI reports the patch level; Windows junction escape regression (GO-2026-6604) runs in the Windows integration job. |
 | ST-72 | UPD-2 | I | Dual-signed rotation: a manifest signed by the old key, the new key, or both verifies; a manifest signed by neither fails; an unknown `keyID` fails closed. |
+| ST-73 | WS-12 | U | Latin-1 / invalid UTF-8 sequences (including maximal-subpart `E9 82` and sequences crossing 8 KiB head / 64 KiB reader boundaries) `read` as U+FFFD; `write`/`edit`/`patch` write UTF-8 U+FFFD back with BOM/CRLF preserved; multi-megabyte invalid line capture stays bounded and never splits U+FFFD; NUL anywhere and UTF-16/32 with NUL fail `binary_file` without touching bytes; model NUL input fails `content_not_text`; unchanged bytes skip `WriteDirect` (mtime unchanged). |
 
 CI gates: ST-55..ST-58 run on every PR or nightly; ST-60 is a release checklist item; ST-48, ST-49, ST-51, ST-53, ST-67 run in the `integration` tag suite; fuzz targets run nightly for 60 s each.
 
@@ -474,6 +476,7 @@ These are known and accepted; they are not bugs.
 8. **Resource limits are per-process, not cgroup-enforced.** An approved `fork` bomb can exhaust the host; S4.
 9. **Repository history is workspace data.** A committed secret is readable by the agent; the sensitive-file asks protect working files, not git history.
 10. **No content security policy can make a terminal safe.** OSC/DCS restrictions cover the high-value sequences, not every terminal feature.
+11. **File tools decode text lossily like OpenCode V2.** Editing or overwriting a Latin-1 or otherwise invalid-UTF-8 file (without NUL) writes U+FFFD back as UTF-8 and irreversibly changes the original invalid bytes (WS-12, owner decision in alignment #16). Artemis treats this as V2 lossy replacement, not safe encoding conversion.
 
 ## 8. Ticket amendments
 
@@ -590,6 +593,15 @@ The following are binding amendments to already-locked tickets. They are recorde
 ### #26 Public SDK
 
 - The public `protocol/` and `sdk/` surfaces expose no secrets, no credential values, no server-side internals; error types are typed and redacted; the SDK does not add an auto-approve or unauthenticated path.
+
+### Alignment item #16 Lossy UTF-8 file tools (V2 parity)
+
+Alignment item #16 here is the V2-alignment checklist item, not GitHub issue #16. It amends the file-tool encoding rules in #24 / ADR-0006's descendants:
+
+- `read` and existing-file reads in `write`/`edit`/`patch` decode non-NUL text lossily with WHATWG `TextDecoder` replacement semantics (U+FFFD per maximal ill-formed subsequence), matching `read-filesystem.ts` (`new TextDecoder().decode`) and `file-mutation.ts` (`Bom.decodeBytes`). There is no encoding transcoding and no `unsupported_encoding` error.
+- NUL in an existing file (in head, later in a read line, or anywhere in a mutated file) still classifies it as binary (`binary_file`); typical UTF-16/UTF-32 files contain NUL and are refused this way rather than transcoded. Media sniffing, directory/non-regular refusals, model-input NUL refusals (`content_not_text`), permissions, `read_only_root`, `PathLocks`, and `os.Root` direct-write rules are unchanged.
+- Accepted residual (WS-12, user explicitly chose lossy V2 behavior): a mutation that changes file bytes writes UTF-8 back, irreversibly replacing original invalid bytes with U+FFFD. Outputs whose encoded bytes equal the on-disk bytes skip `WriteDirect` so no-ops do not rewrite files or change mtime.
+- Verified by `internal/tool/lossy_test.go`, `internal/tool/lossy_internal_test.go`, and `TestReadRefusesNULAndBinaryContent` (ST-73).
 
 ### ADR-0019 Loopback-only pprof debug listener
 

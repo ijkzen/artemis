@@ -1,6 +1,6 @@
 # Read before overwrite
 
-**Status:** superseded (2026-12-25, ticket #15 — user decision after reviewing OpenCode V2 source; history below kept unchanged). Formerly accepted 2026-12-04 and amended by [ADR-0020](0020-server-memory-non-resident-catalog-and-file-backed-writes.md).
+**Status:** superseded (2026-12-25, ticket #15 — user decision after reviewing OpenCode V2 source; history below kept unchanged). Formerly accepted 2026-12-04 and amended by [ADR-0020](0020-server-memory-non-resident-catalog-and-file-backed-writes.md) and the alignment item #16 lossy UTF-8 amendment at the bottom (2026-12-25).
 
 `write` may overwrite an existing file, and `edit` may change one, only after the session has
 read that file successfully. The session keeps a memory-only map of canonical paths to the
@@ -56,3 +56,35 @@ Recovery after a blind write: Artemis snapshots are read-only step snapshots ret
 display/records only — the former post-hoc revert capability was removed (#11), so snapshots do not
 restore files. Recovery relies on the user's own version control/backups or manual restoration
 from change records and any retained read-only snapshots.
+
+## Amendment: lossy UTF-8 text decoding (2026-12-25, alignment item #16)
+
+The user explicitly chose OpenCode V2's lossy text handling over Artemis's former strict UTF-8
+refusal (alignment item #16 — the V2-alignment checklist number, not GitHub issue #16):
+
+- Upstream evidence (checkout `b020f1018b`):
+  - `packages/core/src/tool/read-filesystem.ts` rejects only media overflow and NUL-containing
+    files (`bytes.includes(0)` → `BinaryFileError`); text pages use `new TextDecoder().decode(bytes)`
+    (default `fatal: false`), which replaces invalid UTF-8 with U+FFFD rather than returning an
+    encoding error. There is no `unsupported_encoding` or UTF-16/UTF-32 BOM branch.
+  - `packages/core/src/file-mutation.ts` (`readText` → `Bom.decodeBytes`) decodes existing file
+    text with `new TextDecoder("utf-8", {ignoreBOM: true}).decode` (`packages/util/src/bom.ts`),
+    then splits the BOM and re-encodes with `new TextEncoder().encode(...)` (UTF-8) on write.
+  - `packages/core/src/environment/local.ts` supplies raw bytes via `fs.readFile` or positional
+    `handle.read` without any UTF-8 validation and throws `WrongKind` for non-regular files.
+- Behavior adopted: `read`, `write`, `edit`, and `patch` decode existing non-NUL file bytes
+  lossily with WHATWG `TextDecoder` maximal-subpart U+FFFD replacement (not Go's one-byte-step
+  `utf8.DecodeRune` loop and not `string(bytes)`, both of which disagree on truncated sequences).
+  Mutations write the derived string back as UTF-8, preserving BOM, dominant CRLF, permissions,
+  `PathLocks`, `os.Root`, and permission checks, and skipping `WriteDirect` when the encoded
+  output bytes are byte-identical to the on-disk bytes.
+- What is deliberately **not** changed: files containing NUL are still refused as `binary_file`
+  (stricter than upstream `Bom.decodeBytes`, which ignores NUL; typical UTF-16/UTF-32 text
+  contains NUL and therefore stays binary), media sniffing and non-regular refusals are
+  unchanged, model-supplied NUL stays `content_not_text`, and there is **no UTF-16/UTF-32 to
+  UTF-8 transcoding**. `unsupported_encoding` is deleted entirely.
+- Explicitly accepted consequence: this is **lossy replacement, not safe encoding conversion**.
+  Once a `write`, `edit`, or `patch` produces changed bytes for a Latin-1 or otherwise non-UTF-8
+  file, the original invalid byte sequences are irreversibly replaced by UTF-8 `EF BF BD`
+  (U+FFFD). Snapshots remain read-only change records, so recovery relies on user git/backups
+  (threat-model WS-12 / ST-73, `docs/spec/core-tools.md` §2.2/§3.2/§4/§6A.4/§10).

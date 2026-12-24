@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
@@ -31,9 +30,10 @@ func (*Patch) Description() string {
 	return "Apply a multi-file patch in OpenCode V2's patch envelope format to create, " +
 		"update, rename (move), or delete files. Use *** Begin Patch ... *** End Patch with " +
 		"*** Add File: <path>, *** Update File: <path> (optional *** Move to: <path>, then " +
-		"@@ context lines and ' ', '-' or '+' lines), and *** Delete File: <path>. " +
-		"All sections are validated before any write; writes are applied sequentially " +
-		"and a failure reports completed files."
+		"@@ context lines and ' ', '-' or '+' lines), and *** Delete File: <path>. Existing " +
+		"non-UTF-8 text bytes decode lossily to U+FFFD and are written back as UTF-8; " +
+		"NUL/binary files are refused. All sections are validated before any write; " +
+		"writes are applied sequentially and a failure reports completed files."
 }
 
 // InputSchema implements Tool.
@@ -151,8 +151,8 @@ func preparePatchHunk(env *Env, hunk patchHunk, sim map[string]patchSimState) (p
 
 	switch hunk.kind {
 	case "add":
-		if !utf8.ValidString(hunk.contents) || strings.ContainsRune(hunk.contents, 0) {
-			return item, &Error{Type: "content_not_text", Message: fmt.Sprintf("Content for %s must be UTF-8 text without NUL bytes.", item.resource)}
+		if strings.ContainsRune(hunk.contents, 0) {
+			return item, &Error{Type: "content_not_text", Message: fmt.Sprintf("Content for %s must not contain NUL bytes.", item.resource)}
 		}
 		st, loadErr := loadPatchSimState(env, target, hunk.path, sim)
 		if loadErr != nil {
@@ -456,7 +456,7 @@ func applyPatchItems(ctx context.Context, items []preparedPatchItem) (*Result, e
 				if err := verifyPatchPreState(item.moveTarget, item.destExistedBefore, item.destBeforeBytes); err != nil {
 					return fail("Move destination changed before applying "+item.destResource, err)
 				}
-				if _, err := item.moveTarget.WriteDirect(item.content, item.mode, true); err != nil {
+				if err := writePatchFileIfChanged(item.moveTarget, item.content, item.destBeforeBytes, item.destExistedBefore, item.mode); err != nil {
 					return fail("Failed to write "+item.destResource, err)
 				}
 				if err := item.target.Remove(); err != nil {
@@ -466,14 +466,14 @@ func applyPatchItems(ctx context.Context, items []preparedPatchItem) (*Result, e
 				diffs = append(diffs, item.diff)
 				continue
 			}
-			if _, err := item.target.WriteDirect(item.content, item.mode, true); err != nil {
+			if err := writePatchFileIfChanged(item.target, item.content, item.targetBeforeBytes, item.targetExistedBefore, item.mode); err != nil {
 				return fail("Failed to write "+item.resource, err)
 			}
 			applied = append(applied, patchAppliedItem{Type: item.kind, Resource: item.resource, Target: item.target.Canonical})
 			diffs = append(diffs, item.diff)
 
 		default: // add
-			if _, err := item.target.WriteDirect(item.content, item.mode, true); err != nil {
+			if err := writePatchFileIfChanged(item.target, item.content, item.targetBeforeBytes, item.targetExistedBefore, item.mode); err != nil {
 				return fail("Failed to write "+item.resource, err)
 			}
 			applied = append(applied, patchAppliedItem{Type: item.kind, Resource: item.resource, Target: item.target.Canonical})
@@ -501,6 +501,18 @@ func applyPatchItems(ctx context.Context, items []preparedPatchItem) (*Result, e
 		Content:  []protocol.ToolContentPart{{Type: "text", Text: strings.Join(lines, "\n")}},
 		Metadata: raw,
 	}, nil
+}
+
+// writePatchFileIfChanged skips WriteDirect when the derived bytes already
+// match the file's current bytes, avoiding mtime/inode churn on no-op patches.
+func writePatchFileIfChanged(target *pathjail.Target, content, before []byte, existed bool, mode fs.FileMode) error {
+	if existed && bytes.Equal(content, before) {
+		return nil
+	}
+	if _, err := target.WriteDirect(content, mode, true); err != nil {
+		return err
+	}
+	return nil
 }
 
 // verifyPatchPreState confirms that a file on disk still has the exact bytes

@@ -360,13 +360,19 @@ Detection is on bytes, not on the extension:
 |---|---|---|
 | PNG, JPEG, GIF, WebP magic | image | Attachment, model sees a text notice plus the file part |
 | `%PDF-` | pdf | Attachment, same shape |
-| UTF-8 (optional BOM), no NUL | text | Numbered text page |
-| UTF-16/UTF-32 BOM | unsupported | `unsupported_encoding` with a conversion hint |
-| NUL byte or invalid UTF-8 | binary | `binary_file` |
+| Valid UTF-8 (optional BOM), no NUL | text | Numbered text page |
+| Non-UTF-8 bytes (Latin-1, invalid sequences, BOM-less UTF-16/32 without NUL), no NUL | text | Numbered text page; invalid sequences replaced with U+FFFD via WHATWG `TextDecoder` non-fatal replacement |
+| NUL byte in head or any scanned line (including typical UTF-16/UTF-32 text) | binary | `binary_file` |
 | Directory | listing | One entry per line |
 
 A file whose magic looks like media but is larger than 20 MiB fails with `media_too_large`.
-A UTF-8 BOM is stripped from text; the `write`/`edit` paths preserve it (§4, §3).
+A UTF-8 BOM is stripped from text; the `write`/`edit`/`patch` paths preserve it (§4, §3).
+The UTF-16/UTF-32 BOM special case and `unsupported_encoding` error were removed (alignment
+#16, 2026-12-25): text is **lossily decoded**, never transcoded. UTF-16/UTF-32 text is not
+converted from UTF-16/32 to UTF-8; files containing NUL bytes (as ASCII-bearing UTF-16/32
+typically do) fail as `binary_file`. Decoding matches JavaScript `new TextDecoder().decode`
+(maximal ill-formed subsequence → one U+FFFD, e.g. `E9 82` before a newline → one U+FFFD,
+surrogate bytes `ED A0 80` → three U+FFFD), not Go's one-byte-per-error `utf8.DecodeRune` loop.
 
 ### 2.3 Text format
 
@@ -385,8 +391,12 @@ Read file src/main.go, lines 1-120
   The description tells the model never to include the prefix in `oldString`/`newString`.
 - Lines are returned without their terminating newline and without a trailing `\r` (CRLF files
   read as `\n`). An empty file is `Read file <path>, 0 lines`.
-- A line longer than 2 000 characters is clamped with the marker above; a later `edit` must not
+- A line longer than 2 000 characters (counted after lossy decoding, so each U+FFFD counts as
+  one character) is clamped with the marker above; a later `edit` must not
   use a clamped line as `oldString` (the tool cannot detect this; the description warns).
+  Scanning a multi-megabyte invalid line checks NUL over the whole line while capturing only
+  the first 2 001 decoded runes (≤ 8 004 bytes), so memory stays bounded and U+FFFD is never
+  split mid-rune.
 - The page stops at 2 000 lines, 50 KiB, or EOF, whichever comes first. The trailing marker
   carries the next 1-based offset when more content remains.
 - `offset` past EOF fails with `Offset N is out of range for this file (M lines)`, except
@@ -465,9 +475,13 @@ mutations (§7.2).
 - A path that is a directory fails with `path_is_directory`. A FIFO/device fails with
   `not_a_regular_file`. A path under the Artemis tool-output or attachment roots fails with
   `read_only_root`.
-- An existing file that §2.2 classifies as binary or non-UTF-8 is refused with `binary_file` or
-  `unsupported_encoding`; deleting or replacing it is an explicit shell action. (This mirrors
-  Claude Code; OpenCode V2 overwrites blindly.)
+- An existing file that §2.2 classifies as binary (contains NUL, or is media) is refused with
+  `binary_file`; deleting or replacing it is an explicit shell action. An existing non-UTF-8
+  file without NUL is lossily decoded (invalid bytes → U+FFFD) for the preview diff and
+  dominant-CRLF check. When the resulting output bytes differ from the on-disk bytes, they
+  are written back as UTF-8 — so untouched non-UTF-8 bytes in the file are irreversibly
+  replaced by U+FFFD once written. This is lossy replacement, not safe encoding conversion
+  (user decision #16, OpenCode V2 parity).
 - BOM: if the existing file starts with a UTF-8 BOM, or `content` starts with U+FEFF, exactly one
   BOM is emitted.
 - Line endings: if the existing file's line endings are dominantly CRLF and `content` contains no
@@ -490,7 +504,9 @@ Wrote file successfully: src/main.go
 ```
 
 Metadata: `{path, existed, changed, bytes, lines, files: [FileDiff]}`. `changed` is false when
-the new content equals the current content. `files[]` carries `{file, status: "added"|"modified",
+the encoded new bytes equal the current on-disk bytes (e.g. re-writing content that already
+contains U+FFFD after a lossy conversion), in which case `WriteDirect` is skipped and mtime
+is untouched. `files[]` carries `{file, status: "added"|"modified",
 additions, deletions, patch, patchTruncated?}` (100 KiB cap; status `added` for a new file).
 
 ## 4. `edit`
@@ -514,14 +530,16 @@ Combined size is capped at 1 MiB.
 - No prior `read` is required. A file the session never read can be edited if its current content
   matches `oldString`.
 - The file must exist (`file_not_found`), be a regular file (`not_a_regular_file`), and be
-  UTF-8 text with an optional BOM (`binary_file`, `unsupported_encoding`). It must not live under
+  text without NUL bytes (`binary_file` for NUL-containing or media files; non-UTF-8 bytes
+  without NUL are accepted and lossily decoded). It must not live under
   the read-only Artemis roots (`read_only_root`).
 - Permission: `external_directory` (when outside trusted roots) then `edit` on the canonical
   path; sensitive-file rules and policy denies apply (#10).
 
 ### 4.3 Matching
 
-The search runs on the file decoded as UTF-8 with the BOM removed, and with `oldString`/`newString`
+The search runs on the file decoded lossily as UTF-8 (invalid sequences → U+FFFD, WHATWG
+`TextDecoder` replacement) with the BOM removed, and with `oldString`/`newString`
 line endings normalized to the file's dominant ending (CRLF vs LF). Three passes, first
 non-empty wins:
 
@@ -542,7 +560,10 @@ Rules:
 - `replaceAll: true` replaces every match (of the winning pass) in document order; the result
   reports the count.
 - Replacement preserves everything outside the matched ranges, including a BOM and the final
-  newline.
+  newline — except that lossily decoded U+FFFD replacements for original non-UTF-8 bytes are
+  written back as UTF-8 (`EF BF BD`) on every write, so a successful edit converts the whole
+  file's encoding-ambiguous bytes to UTF-8 irreversibly. If the encoded result equals the
+  original file bytes, `WriteDirect` is skipped.
 
 ### 4.4 Concurrency and staleness
 
@@ -552,8 +573,8 @@ Rules:
   rules hold (a unique match, or `replaceAll`); otherwise it fails with `old_string_not_found` or
   `old_string_not_unique` (never `file_changed`). The approved resource is the path (#10), so no
   second approval is requested.
-- If the file was replaced by a non-regular file or became non-UTF-8 in the meantime, the call
-  fails with the corresponding error rather than writing.
+- If the file was replaced by a non-regular file or gained NUL bytes (became binary) in the
+  meantime, the call fails with `not_a_regular_file` or `binary_file` rather than writing.
 
 ### 4.5 Result
 
@@ -995,11 +1016,13 @@ not imply or introduce Code Mode.
 - **Matching and text encoding**: chunk seeking ports V2 `computeReplacements`/`seek` (context marker
   seek; pure-insertion chunks insert at EOF; exact → trailing-whitespace-trimmed → fully-trimmed →
   typography-normalized comparison; trailing blank-line fallback; `*** End of File` seeks at EOF;
-  all-blank-line diagnostics). Existing files decode through the same strict UTF-8/no-NUL/binary
-  rules as `write`/`edit` (`binary_file` on non-UTF-8 or NUL content; non-regular targets refused);
-  line endings and a single BOM are preserved via `buildWriteContent` (update derives on LF-normalized
-  text and converts back to dominant CRLF). Multiple hunks on the same canonical path chain against
-  the simulated post-patch state so later sections validate against earlier sections' output.
+  all-blank-line diagnostics). Existing files decode through the same lossy UTF-8 / no-NUL rules
+  as `write`/`edit` (`binary_file` on NUL-containing or media content; non-regular targets refused;
+  non-UTF-8 bytes become U+FFFD); line endings and a single BOM are preserved via `buildWriteContent`
+  (update derives on LF-normalized text and converts back to dominant CRLF), and derived UTF-8
+  bytes (with U+FFFD for former invalid bytes) are written back on change. Multiple hunks on the
+  same canonical path chain against the simulated post-patch state so later sections validate
+  against earlier sections' output.
 - **Phase 1 — `Prepare` (no locks held, no side effects)**: resolves every path via `env.Jail.Resolve`
   (rejecting `read_only_root`, directories, non-regular files, invalid paths) without any
   prior-read or tracker check, derives every hunk against current file contents (including
@@ -1020,7 +1043,10 @@ not imply or introduce Code Mode.
   and applies against the latest content. Only after every re-derived item is ready does it
   execute sequentially in patch section order:
   - `add` / `update` write with `Target.WriteDirect` (in-place `os.Root` handle fstat/Chmod/Truncate,
-    missing parent directories created);
+    missing parent directories created) only when the derived bytes differ from the target's
+    current pre-image bytes; byte-identical targets skip `WriteDirect` (mtime/inode preserved)
+    and are still listed in `applied` (move destinations likewise skip an identical write
+    before removing the source);
   - `delete` removes via `pathjail.Target.Remove` (`os.Root.Remove` inside the target's `RootPath`);
   - `update` with move writes destination first, then removes source; if removal fails after the
     destination write, the failure reports `Wrote <dst> but failed to remove <src>`.
@@ -1104,6 +1130,11 @@ display/metadata strings; `patch` writes and removes exclusively through `Target
   version control/backups or manual restoration from change records and read-only step
   snapshots — Artemis snapshots are retained for change display/records and do **not** provide
   file revert (#11 removed revert).
+- Lossy UTF-8 text decoding (alignment #16, user decision 2026-12-25): `read`, `write`, `edit`,
+  and `patch` decode existing non-NUL text lossily (`TextDecoder` U+FFFD replacement). This is
+  deliberately lossy and not a safe encoding conversion: the first `write`/`edit`/`patch` that
+  produces new bytes writes UTF-8 back and permanently replaces original non-UTF-8 byte
+  sequences with U+FFFD. Byte-identical outputs are not rewritten.
 
 ### 7.3 Per-path serialization and direct replacement
 
@@ -1325,7 +1356,7 @@ From **OpenCode V2** (the capability benchmark):
 | Read-before-edit/write | none | none (aligned with V2; ADR-0006 superseded) | User decision #15 (2026-12-25): blind writes like V2; `PathLocks` + locked Run re-match still serialize Artemis mutations, permission checks still gate every call |
 | Write path | direct truncate+write | same (aligned ADR-0020; `os.Root` + handle fstat/Chmod/Truncate) | #21 WS-3 fd-relative/handle-only mode safety kept; superseded temp+rename atomicity to avoid temp litter, startup full-tree sweeps, and rename breaking hardlinks |
 | Edit matching | exact → typography → line trim | same | model ergonomics without inventing a fuzzy patch |
-| Non-UTF-8 edits | lossy read + write | **refuse** (including `patch` and `grep` binary-line handling via text detection/rg) | avoid corrupting Latin-1/UTF-16 files |
+| Non-UTF-8 file text | lossy UTF-8 decode (`TextDecoder` replacement) + UTF-8 write-back | lossy read + write on `read`/`write`/`edit`/`patch` (aligned; `grep` binary-line handling still via `rg`) | User decision #16 (2026-12-25): full V2 lossy parity. Non-UTF-8 bytes without NUL become U+FFFD (maximal-subpart `TextDecoder` semantics), not encoding conversion. `unsupported_encoding` is removed; NUL-containing files (including typical UTF-16/32) still fail `binary_file` and are never UTF-16-transcoded. Any write/edit/patch that changes the file writes UTF-8 back, irreversibly replacing original invalid bytes with U+FFFD (accepted by user); byte-identical output skips `WriteDirect` |
 | Shell timeout | success with timeout flag | **failed tool call** | forces the model to change strategy (Claude Code parity) |
 | Background completion | synthetic inbox item | same | #9 inbox |
 | Job output | file-backed | file-backed (aligned ADR-0020; bounded window read from log for `GetJob`/`<tail>`) | removes 1 MiB preallocated ring per job that survived completion in idle sessions |
@@ -1342,9 +1373,10 @@ From **OpenCode V2** (the capability benchmark):
 
 From **Claude Code**:
 
-- Adopted: exact-match edit with uniqueness and `replace_all`, UTF-8-only
-  file tools, 120 s default / 600 s max shell timeout, timeout and signal as failures
-  (Claude Code's read-before-edit/write was formerly adopted and dropped in #15 for V2 parity),
+- Adopted: exact-match edit with uniqueness and `replace_all`,
+  120 s default / 600 s max shell timeout, timeout and signal as failures
+  (Claude Code's read-before-edit/write was formerly adopted and dropped in #15 for V2 parity;
+  Claude Code's UTF-8-only file-tool refusal was likewise dropped in #16 for V2 lossy parity),
   `background` with a completion notification, question limits (1–4 questions, up to 4 options),
   free-text/"Other" and `(Recommended)` conventions.
 - Not adopted: absolute-path requirement (Artemis accepts session-relative paths), `cat -n`
@@ -1373,5 +1405,14 @@ From **Claude Code**:
 - Gemini CLI file-system and shell tool reference: <https://geminicli.com/docs/tools/file-system/>,
   <https://geminicli.com/docs/tools/shell/> (read_file offset/limit, replace with
   `old_string`/`new_string`/`allow_multiple`, approval-gated writes).
+- Alignment #16 lossy UTF-8 checks (2026-12-25, checkout `b020f1018b`): `packages/core/src/tool/read-filesystem.ts`
+  (NUL check `bytes.includes(0)` → `BinaryFileError`; `new TextDecoder().decode(bytes)` non-fatal
+  replacement in both non-paged and paged paths, no encoding-error refusal), `file-mutation.ts`
+  (`readText` → `Bom.decodeBytes`; `writeTextPreservingBom` → `TextEncoder` UTF-8 write-back),
+  `environment/local.ts` (raw `fs.readFile` / positional `handle.read` bytes; wrong-kind checks on
+  non-regular/non-directory), and `packages/util/src/bom.ts` (`new TextDecoder("utf-8", {ignoreBOM: true})`
+  + leading U+FEFF split). Artemis intentionally differs from upstream V2 on binary refusal
+  (upstream `read-filesystem`/`Bom.decodeBytes` do not refuse NUL in `edit`/`write`; Artemis keeps
+  `binary_file` on NUL per user decision).
 - #8 (jobs, process groups), #9 (loop, streaming, truncation), #10 (permissions, scanner),
   #11 (storage, projection), #21 (jail, TOCTOU, child env), #22 (attachments, `rg`).

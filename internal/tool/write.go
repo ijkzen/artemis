@@ -20,7 +20,8 @@ import (
 const maxWriteContent = 1 << 20
 
 // Write is the write tool: it creates or overwrites a UTF-8 text file with BOM
-// and line-ending preservation.
+// and line-ending preservation. Existing non-NUL files decode lossily for the
+// preview and line-ending check; identical output bytes are not rewritten.
 type Write struct{}
 
 // Name implements Tool.
@@ -29,7 +30,8 @@ func (*Write) Name() string { return "write" }
 // Description implements Tool.
 func (*Write) Description() string {
 	return "Write a UTF-8 text file, creating it or overwriting it. Missing parent " +
-		"directories are created. Use edit for partial changes."
+		"directories are created. Use edit for partial changes. Non-UTF-8 bytes in " +
+		"an existing file are treated lossily as U+FFFD; NUL/binary files are refused."
 }
 
 // InputSchema implements Tool.

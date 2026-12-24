@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-// utf8BOM is the UTF-8 byte order mark. Read strips it; write and edit
+// utf8BOM is the UTF-8 byte order mark. Read strips it; write, edit, and patch
 // re-emit exactly one BOM when the file had one or the model supplied one.
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
@@ -32,38 +32,126 @@ func encodeText(text string, bom bool) []byte {
 }
 
 // decodeText classifies a file's bytes the same way read does and returns its
-// text without the BOM. A file write or edit cannot handle is refused with the
-// matching typed error.
+// lossily decoded text without the BOM. Non-UTF-8 byte sequences become U+FFFD
+// (WHATWG TextDecoder replacement, like OpenCode V2), not transcoding; media
+// and NUL-containing files are refused with binary_file.
 func decodeText(data []byte, display string) (string, bool, *Error) {
 	head := data
 	if len(head) > mediaHeadBytes {
 		head = head[:mediaHeadBytes]
 	}
-	kind, refusal := detectKind(head, display)
-	if refusal != nil {
-		return "", false, refusal
-	}
-	if kind != kindText {
+	if detectKind(head) != kindText {
 		return "", false, binaryFileError(display)
 	}
-	// detectKind only saw the head. NUL is valid UTF-8, so scan the whole
-	// buffer before treating the file as text.
-	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+	if bytes.IndexByte(data, 0) >= 0 {
 		return "", false, binaryFileError(display)
 	}
 	bom := bytes.HasPrefix(data, utf8BOM)
 	if bom {
 		data = data[len(utf8BOM):]
 	}
-	return string(data), bom, nil
+	return decodeLossyUTF8(data), bom, nil
 }
 
 func binaryFileError(display string) *Error {
 	return &Error{
 		Type:     "binary_file",
-		Message:  fmt.Sprintf("%s is a binary file; write and edit only handle UTF-8 text.", display),
+		Message:  fmt.Sprintf("%s is a binary file (or contains NUL bytes); file text tools only handle text without NUL bytes.", display),
 		Metadata: pathMetadata(display),
 	}
+}
+
+// decodeLossyUTF8 decodes b the way JavaScript's non-fatal TextDecoder decodes
+// UTF-8: each maximal ill-formed subsequence is replaced by one U+FFFD. Go's
+// string(b) keeps invalid bytes and utf8.DecodeRune steps one byte per error,
+// both of which differ from TextDecoder on truncated multi-byte sequences.
+func decodeLossyUTF8(b []byte) string {
+	if utf8.Valid(b) {
+		return string(b)
+	}
+	out := make([]byte, 0, len(b))
+	decoder := lossyDecoder{}
+	decoder.reset()
+	for _, c := range b {
+		out = decoder.push(c, out)
+	}
+	out = decoder.flush(out)
+	return string(out)
+}
+
+// lossyDecoder is the incremental WHATWG UTF-8 decoding state machine. A zero
+// decoder is ready after reset.
+type lossyDecoder struct {
+	remaining int
+	codePoint rune
+	lower     byte
+	upper     byte
+}
+
+func (d *lossyDecoder) reset() {
+	d.remaining = 0
+	d.codePoint = 0
+	d.lower = 0x80
+	d.upper = 0xBF
+}
+
+func (d *lossyDecoder) push(b byte, dst []byte) []byte {
+	if d.remaining == 0 {
+		return d.lead(b, dst)
+	}
+	if b < d.lower || b > d.upper {
+		d.reset()
+		dst = utf8.AppendRune(dst, utf8.RuneError)
+		return d.lead(b, dst)
+	}
+	d.lower, d.upper = 0x80, 0xBF
+	d.codePoint = (d.codePoint << 6) | rune(b&0x3F)
+	d.remaining--
+	if d.remaining == 0 {
+		dst = utf8.AppendRune(dst, d.codePoint)
+		d.codePoint = 0
+	}
+	return dst
+}
+
+func (d *lossyDecoder) lead(b byte, dst []byte) []byte {
+	d.lower, d.upper = 0x80, 0xBF
+	switch {
+	case b < 0x80:
+		return append(dst, b)
+	case b >= 0xC2 && b <= 0xDF:
+		d.remaining = 1
+		d.codePoint = rune(b & 0x1F)
+	case b >= 0xE0 && b <= 0xEF:
+		d.remaining = 2
+		d.codePoint = rune(b & 0x0F)
+		switch b {
+		case 0xE0:
+			d.lower = 0xA0
+		case 0xED:
+			d.upper = 0x9F
+		}
+	case b >= 0xF0 && b <= 0xF4:
+		d.remaining = 3
+		d.codePoint = rune(b & 0x07)
+		switch b {
+		case 0xF0:
+			d.lower = 0x90
+		case 0xF4:
+			d.upper = 0x8F
+		}
+	default:
+		return utf8.AppendRune(dst, utf8.RuneError)
+	}
+	return dst
+}
+
+func (d *lossyDecoder) flush(dst []byte) []byte {
+	if d.remaining > 0 {
+		dst = utf8.AppendRune(dst, utf8.RuneError)
+		d.reset()
+	}
+	return dst
 }
 
 // dominantEnding reports the line ending a file mostly uses. A file with no
