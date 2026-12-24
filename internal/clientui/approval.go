@@ -461,6 +461,10 @@ func approvalFeedbackRow(c *ui.Context, index, sel int, o ApprovalCardOptions) {
 		input := ui.TextArea(c, o.Feedback).Grow(1).Placeholder(msg(c, "approval.feedback.placeholder", nil)).
 			Label(msg(c, "approval.feedback.aria", nil)).
 			MinHeight(pickDensity(o.Density, 52, 72)).FontSize(pickDensity(o.Density, 13, 16) * textScale(c)).
+			// Selected(true) on the row stamps AccentText as its text color
+			// and the switch below only restores the background; pin the
+			// input's own foreground so typed text never inherits it.
+			TextColor(t.Text).
 			Background(InputSurface(t)).Radius(6).
 			BorderWidth(1).BorderColor(t.Border).
 			OnTextKey(func(k ui.TextKey) bool {

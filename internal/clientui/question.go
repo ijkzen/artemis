@@ -274,7 +274,9 @@ func questionOtherRow(c *ui.Context, page, index int, prompt clientcore.Question
 		input := ui.TextInputBase(c, free).Grow(1).
 			Placeholder(msg(c, "question.otherPlaceholder", nil)).
 			Label(msg(c, "question.otherAria", nil)).
-			FontSize(14 * scale).FontWeight(500).
+			// The row's Selected(true) sets AccentText; keep the input on
+			// the theme foreground (see approvalFeedbackRow).
+			FontSize(14 * scale).FontWeight(500).TextColor(t.Text).
 			OnTextKey(func(k ui.TextKey) bool {
 				switch k.Key {
 				case ui.KeyEnter:
