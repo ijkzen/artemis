@@ -211,11 +211,23 @@ type Env struct {
 	// Hooks receives tool and shell hook events. Nil runs no hooks; the
 	// runtime fills it from Options.Hooks.
 	Hooks *hook.Registry
+	// InstructionLoader injects nearby AGENTS.md files discovered after a
+	// successful internal read. Nil skips lazy instruction injection; it is
+	// never called for failed or external reads. Loader errors never fail
+	// the read.
+	InstructionLoader InstructionLoader
 	// Progress publishes live, transient progress for the running call. The
 	// runtime wraps it per call: ToolCallID, Tool, and MessageID are stamped
 	// by the runtime, and calls after Execute returns or after ctx is
 	// cancelled are dropped. Safe to call concurrently from a tool.
 	Progress func(update ProgressUpdate)
+}
+
+// InstructionLoader loads and injects instruction files after a successful
+// read. Implementations own per-session in-flight claims and durable
+// deduplication; concurrent calls from one Step's parallel reads are safe.
+type InstructionLoader interface {
+	LoadInstructions(ctx context.Context, sessionID string, paths []string) error
 }
 
 // Attachment reference owners.

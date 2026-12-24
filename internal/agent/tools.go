@@ -351,15 +351,16 @@ func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, sk
 		return nil, err
 	}
 	return &tool.Env{
-		SessionID:     sessionID,
-		WorkspaceID:   workspaceID,
-		AgentID:       session.AgentID,
-		AgentRules:    agentRules,
-		Subagents:     r,
-		Skills:        skills,
-		Jail:          jail,
-		ToolOutputDir: filepath.Join(r.store.Dir, "tool-output"),
-		Progress:      r.toolProgressPublisher(sessionID, workspaceID),
+		SessionID:         sessionID,
+		WorkspaceID:       workspaceID,
+		AgentID:           session.AgentID,
+		AgentRules:        agentRules,
+		Subagents:         r,
+		Skills:            skills,
+		Jail:              jail,
+		InstructionLoader: r,
+		ToolOutputDir:     filepath.Join(r.store.Dir, "tool-output"),
+		Progress:          r.toolProgressPublisher(sessionID, workspaceID),
 	}, nil
 }
 

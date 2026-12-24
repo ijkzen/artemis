@@ -603,6 +603,13 @@ Alignment item #16 here is the V2-alignment checklist item, not GitHub issue #16
 - Accepted residual (WS-12, user explicitly chose lossy V2 behavior): a mutation that changes file bytes writes UTF-8 back, irreversibly replacing original invalid bytes with U+FFFD. Outputs whose encoded bytes equal the on-disk bytes skip `WriteDirect` so no-ops do not rewrite files or change mtime.
 - Verified by `internal/tool/lossy_test.go`, `internal/tool/lossy_internal_test.go`, and `TestReadRefusesNULAndBinaryContent` (ST-73).
 
+### Alignment item #17 Lazy AGENTS.md on read (V2 parity)
+
+Alignment item #17 here is the V2-alignment checklist item, not GitHub issue #17 (`relay`): it amends the eager intermediate-instruction discovery of #9 in `core-tools.md` §2.6 / §10.
+
+- Initial instructions preload global plus workspace/session root instruction files only (skipping intermediate directories); lazy discovery on a successful `read` collects only `AGENTS.md` from a file's parent or a listed directory up to the current Session root exclusive. External targets (`external_directory` boundary) are skipped, failed reads inject nothing, and discovery stops before the Session root, so neither external paths nor sibling directories above the Session root are scanned.
+- Repository `AGENTS.md` content remains untrusted (INJ-1): lazy bodies are wrapped in nonce-tagged `<untrusted-…>` delimiters, capped at 8 KiB per file at a line boundary, and read through `pathjail.Document` with `permission.SensitivePath` on both lexical and canonical paths (so an `AGENTS.md` symlink into `.env` or key material is refused). Lazy loading only appends conversation messages and never changes permissions, policies, or config; project tighten-only posture (CFG-1, ADR-0002) is unchanged.
+
 ### ADR-0019 Loopback-only pprof debug listener
 
 - `artemisd` gains an opt-in debug listener (`--pprof-listen` / `daemon.Options.PProfListen`, env default `ARTEMIS_PPROF_LISTEN`; desktop forwards non-blank `ARTEMIS_PPROF_LISTEN` as `--pprof-listen` to its managed Server), governed by [ADR-0019](../adr/0019-pprof-on-an-opt-in-loopback-listener.md). It serves standard `net/http/pprof` handlers on a separate plaintext socket bound strictly to a loopback IP. The development `make run` target defaults `ARTEMIS_PPROF_LISTEN` to `127.0.0.1:6060` (override with `ARTEMIS_PPROF_LISTEN=...`, disable with an empty value); `artemisd`/`Artemis` binaries and normal bundle launches remain off by default.

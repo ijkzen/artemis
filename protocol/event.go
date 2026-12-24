@@ -287,16 +287,17 @@ const MessageNoticeRestart = "restart"
 
 const (
 	// MessageNoticeSynthetic marks a server-authored synthetic guidance message
-	// (such as the prompt injected after blocking work is moved to background).
+	// (such as the prompt injected after blocking work is moved to background or
+	// instructions discovered lazily by read).
 	MessageNoticeSynthetic = "synthetic"
 	// MessageNoticeLocation marks a server-authored location notice added when
 	// a durable session move control changes the session directory.
 	MessageNoticeLocation = "location"
 )
 
-// MessageCreatedData is the payload of message.created. Attachments is an
-// additive optional field: a reader that predates attachments ignores it, and
-// a message without attachments encodes as before.
+// MessageCreatedData is the payload of message.created. Attachments,
+// Description, and Metadata are additive optional fields: a reader that
+// predates one ignores it, and a message without them encodes as before.
 type MessageCreatedData struct {
 	MessageID   string                  `json:"messageID"`
 	Role        MessageRole             `json:"role"`
@@ -312,6 +313,12 @@ type MessageCreatedData struct {
 	// typed. It is additive; Source stays empty so clients never render a
 	// command badge for it.
 	Notice string `json:"notice,omitempty"`
+	// Description is a short human-facing summary of a synthetic message,
+	// such as "Loaded packages/api/AGENTS.md" for lazy instructions.
+	Description string `json:"description,omitempty"`
+	// Metadata is opaque message metadata. Lazy instruction synthetics record
+	// {"instruction":{"paths":[...]}} with the injected absolute file paths.
+	Metadata json.RawMessage `json:"metadata,omitempty"`
 }
 
 // MessageStartedData is the payload of message.started.

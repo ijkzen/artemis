@@ -1,11 +1,15 @@
-// Package instruction builds the static system prefix a turn pins.
+// Package instruction builds the static system prefix a turn pins and finds
+// nested instructions to inject lazily after read.
 //
 // The prefix has a fixed order: the agent prompt, global instructions,
-// workspace instructions from the workspace root down to the session
-// directory with AGENTS.md preferred over CLAUDE.md at each level, configured
-// globs and HTTPS URLs in source order, MCP guidance, the permitted skill
-// catalog, and the environment block last. The total is capped at 32 KiB and
-// each file at 8 KiB, truncating at a line boundary.
+// workspace instructions at the workspace root and the session directory
+// (AGENTS.md preferred over CLAUDE.md at each root; a session outside the
+// workspace root contributes only its own directory), configured globs and
+// HTTPS URLs in source order, MCP guidance, the permitted skill catalog, and
+// the environment block last. Intermediate nested instruction files are not
+// preloaded: a successful read discovers AGENTS.md lazily up to the session
+// root. The total is capped at 32 KiB and each file at 8 KiB, truncating at a
+// line boundary.
 //
 // Skill bodies and command expansions never enter this prefix: they are
 // injected at the conversation tail so the prefix stays cacheable.
@@ -332,9 +336,10 @@ func instructionFile(level string) (string, bool) {
 	return "", false
 }
 
-// workspaceLevels returns the directories from the workspace root down to the
-// session directory. A session outside the root (a worktree) contributes only
-// its own directory.
+// workspaceLevels returns the root instruction directories preloaded into
+// the baseline prefix: the workspace root and, when nested inside it, the
+// session root. Intermediate directories are left to lazy read discovery.
+// A session outside the root (a worktree) contributes only its own directory.
 func workspaceLevels(root, sessionDir string) []string {
 	root = filepath.Clean(root)
 	sessionDir = filepath.Clean(sessionDir)
@@ -355,16 +360,7 @@ func workspaceLevels(root, sessionDir string) []string {
 	if relative == "." {
 		return []string{root}
 	}
-	levels := []string{root}
-	current := root
-	for _, component := range strings.Split(relative, string(filepath.Separator)) {
-		if component == "" || component == "." {
-			continue
-		}
-		current = filepath.Join(current, component)
-		levels = append(levels, current)
-	}
-	return levels
+	return []string{root, sessionDir}
 }
 
 // environmentPart renders the closing environment block.

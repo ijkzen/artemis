@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/ijkzen/artemis/internal/instruction"
 	"github.com/ijkzen/artemis/internal/media"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
@@ -159,6 +160,21 @@ func (r *Read) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	}, nil
 }
 
+// loadReadInstructions discovers AGENTS.md files between a successful read's
+// directory and the session root (exclusive) and hands them to the session's
+// InstructionLoader. External reads and loader failures never fail the read.
+// isDir is the opened handle's actual kind, not the pre-approval guess.
+func loadReadInstructions(ctx context.Context, env *Env, target *pathjail.Target, isDir bool) {
+	if env.InstructionLoader == nil || target.External || env.Jail == nil {
+		return
+	}
+	paths := instruction.DiscoverNearby(env.Jail.SessionDir(), target.Canonical, isDir)
+	if len(paths) == 0 {
+		return
+	}
+	_ = env.InstructionLoader.LoadInstructions(ctx, env.SessionID, paths)
+}
+
 // readTarget opens one resolved target and reads it.
 func readTarget(ctx context.Context, env *Env, target *pathjail.Target, display string, in readInput) (*Result, error) {
 	if err := ctx.Err(); err != nil {
@@ -198,7 +214,11 @@ func readTarget(ctx context.Context, env *Env, target *pathjail.Target, display 
 	}
 
 	if opened.IsDir() {
-		return readDirectory(ctx, file, target, display, in)
+		result, err := readDirectory(ctx, file, target, display, in)
+		if err == nil {
+			loadReadInstructions(ctx, env, target, true)
+		}
+		return result, err
 	}
 	if !opened.Mode().IsRegular() {
 		return nil, &Error{
@@ -207,7 +227,11 @@ func readTarget(ctx context.Context, env *Env, target *pathjail.Target, display 
 			Metadata: pathMetadata(display),
 		}
 	}
-	return readFile(ctx, env, file, opened, target, display, in)
+	result, err := readFile(ctx, env, file, opened, target, display, in)
+	if err == nil {
+		loadReadInstructions(ctx, env, target, false)
+	}
+	return result, err
 }
 
 // readMissing reports a path that does not exist with similar siblings.

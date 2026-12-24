@@ -451,8 +451,78 @@ link@
 For media: `{path, kind, mime, size, sha256, attachmentID}`. For a directory: `{path, kind:
 "directory", offset, entries, truncated, nextOffset?}`.
 
-A `read` only returns content (or an attachment); it records no prerequisite state for later
-mutations (§7.2).
+A `read` records no prerequisite state for later mutations (§7.2). It does trigger **lazy
+`AGENTS.md` instruction discovery** after a successful read (alignment #17, 2026-12-25; §10):
+
+- **Baseline vs. lazy**: initial instructions (`instruction.Build`, re-resolved at each Step
+  boundary) preload global instructions plus the workspace root's instruction file and, when
+  nested inside the workspace root, the Session directory's instruction file (`AGENTS.md`
+  preferred over `CLAUDE.md` at each root; a Session outside the workspace root, such as a
+  worktree, preloads only its own Session directory). Intermediate directories between the
+  workspace root and Session root are **not** preloaded. Lazy discovery considers only
+  `AGENTS.md` (not `CLAUDE.md`).
+- **Walk bounds**: for a file read the walk starts at the canonical file's parent directory;
+  for a directory listing it starts at the directory itself (so the directory's own
+  `AGENTS.md` is included). It walks upward through directories strictly below the current
+  Session root (`session.Directory`), collecting regular `AGENTS.md` files nearest-first and
+  **stopping before the Session root** (root `AGENTS.md` is already in the baseline and is
+  never injected lazily). Paths outside the Session root and external targets (`External`,
+  gated by `external_directory`) are skipped, so an external or workspace-sibling read never
+  scans above or outside the Session boundary. Discovery runs only after the read itself
+  produces a successful result (before the tool result is recorded): `file_not_found`, `binary_file`,
+  `offset_out_of_range`, non-regular refusals,
+  permission/policy refusals, and media failures inject nothing. Discovery and loader errors
+  are swallowed and never fail an otherwise successful read.
+- **Safety and budgets**: candidate files are read through `pathjail.Document` (`os.Root`) with
+  `permission.SensitivePath` checks on both the lexical and symlink-resolved canonical path, so
+  an `AGENTS.md` symlink pointing at `.env`/keys is refused. Each file is capped at 8 KiB at a
+  line boundary and wrapped as untrusted data in a random-nonce `<untrusted-…>` delimiter
+  (INJ-1). Lazy loading never modifies permission rules or project configuration, so
+  project tighten-only posture (ADR-0002) is unchanged.
+- **Durable message, no inbox or wake**: all newly injected readable files of one `load` call
+  become one durable `message.created` event with `role: "user"`, `notice: "synthetic"`,
+  `source` omitted, `description: "Loaded <p1>, <p2>"` (paths relative to the workspace root,
+  or the absolute path when outside it so there are no `..` chains), `text` containing one
+  `Instructions from: <absolute path>\n<body>` block per file joined by `\n\n`, and
+  `metadata: {"instruction": {"paths": ["<canonical absolute file path>", ...]}}`.
+  `Description` and `Metadata` on `MessageCreatedData` are additive optional fields of
+  `protocol/event.go` (`EventVersion1` unchanged); legacy payloads decode with zero values,
+  plain prompts omit both, and OpenAPI is unaffected because event `data` is open. The append
+  writes no `inbox.enqueued`, never calls `Wake`, and opens no execution. It is durable before
+  the `read` tool call returns its result, so once the current Step's tools terminate, the next
+  Provider request rebuilt from `ListMessages` includes it at the conversation tail.
+- **Discovery / dedup state machine**: per `Runtime` and per `sessionID`, an in-memory
+  `inFlight` set of canonical `AGENTS.md` paths is updated atomically under a mutex:
+  1. **Claim**: input paths already in `inFlight` (or repeated in the batch) are filtered out;
+     newly claimed paths are inserted before any I/O. If nothing new is claimed, return.
+  2. **Durable active-context filter**: query `ActiveInstructionPaths(sessionID)` — paths from
+     `metadata.instruction.paths` on `notice: "synthetic"` user messages that still exist in
+     the `messages` projection and lie inside the active model window (at or after the newest
+     compaction's `first_kept_message_id` in `(created_ms, id)` order; if no compaction or its
+     boundary message is missing from the projection, the whole projected conversation).
+     Already-active claimed paths are dropped.
+  3. **Read and publish**: surviving candidates are read with the safety rules above; only
+     readable files are included in one `message.created` append. If none survive or the append
+     fails, nothing is published for them.
+  4. **Release**: `defer` removes exactly the claimed paths from `inFlight` (and deletes the
+     session entry when empty) after the durable publish returns or fails. The in-flight set
+     is never a permanent ledger.
+
+  Because the ledger is only metadata on messages in active model context: restart starts with
+  an empty `inFlight` and still dedups against durable metadata (SQLite state is shared); once a
+  compaction boundary moves past the synthetic message (or a replayed historical
+  `session.revert.committed` removes it from the projection — the current Runtime never emits
+  revert), the path is absent from `ActiveInstructionPaths` and a later read re-discovers and
+  re-injects it. Import copies `message.created` payloads byte-for-byte; fork remaps `messageID`
+  and copies `notice`/`description`/`metadata`, so deduplication holds in both. Historical
+  `inbox.removed` rows also disappear from the projection and thus from the active set.
+
+- **Session move**: move controls execute at safe Step boundaries, never mid-tool. After a move,
+  the next attempt's `tool.Env` jail is built from the new `session.Directory`, and lazy walks
+  stop before that new Session root. Metadata keys are canonical absolute paths, not relative
+  names, so a previously injected old-root path never falsely dedups a different file at the
+  same relative path in the new root. A new root's own `AGENTS.md` is supplied by the next
+  baseline prefix and excluded from its lazy walk.
 
 ## 3. `write`
 
@@ -1352,7 +1422,7 @@ From **OpenCode V2** (the capability benchmark):
 | Read line clamp | 2 000 chars | same | same limits as #9 |
 | Read missing-file hint | similarity suggestions, Unicode alternate | same | real-world macOS/NFD ergonomics |
 | Directory read | yes | yes | `glob` covers path-pattern search via bundled `rg --files`; `read` covers directory pages |
-| Read lazy `AGENTS.md` injection | on read | **no** | #9 chose eager nested discovery |
+| Read lazy `AGENTS.md` injection | on read | aligned with V2: after successful internal read, walk up to Session root exclusive (§2.6) | User decision in alignment #17 (2026-12-25): replaces #9 eager intermediate discovery; root baseline preloaded, nested `AGENTS.md` injected as durable synthetic user message with in-flight claim + active-context metadata dedup, re-injected after compaction |
 | Read-before-edit/write | none | none (aligned with V2; ADR-0006 superseded) | User decision #15 (2026-12-25): blind writes like V2; `PathLocks` + locked Run re-match still serialize Artemis mutations, permission checks still gate every call |
 | Write path | direct truncate+write | same (aligned ADR-0020; `os.Root` + handle fstat/Chmod/Truncate) | #21 WS-3 fd-relative/handle-only mode safety kept; superseded temp+rename atomicity to avoid temp litter, startup full-tree sweeps, and rename breaking hardlinks |
 | Edit matching | exact → typography → line trim | same | model ergonomics without inventing a fuzzy patch |
@@ -1394,6 +1464,15 @@ From **Claude Code**:
 - OpenCode V2 search/patch/MCP-resource additions (checkout `b020f1018b`): `packages/core/src/tool/plugin/{glob,grep,patch,mcp-resource}.ts`,
   `packages/core/src/tool/patch.txt`, `packages/core/src/{ripgrep.ts,file-access.ts,filesystem.ts}`,
   `packages/core/src/mcp/{index.ts,client.ts}`, and `packages/util/src/patch.ts`.
+- Alignment #17 lazy `AGENTS.md` checks (2026-12-25, checkout `b020f1018b`): `packages/core/src/tool/plugin/read.ts:82-102`
+  (post-read discovery for non-external targets from file dirname or listed directory up to
+  Location root exclusive, root `dirname` filter, errors caught) and
+  `packages/core/src/session/instructions.ts:35-112` (per-session/path in-flight claim released
+  on settle, `store.context` active-history metadata ledger `{instruction:{paths}}`,
+  `Instructions from:` text, `Loaded <relative>` description, no inbox/wake via direct synthetic
+  publish). Artemis adapts the model-context ledger to its `ListMessages`/latest-compaction
+  window, bounds walks to `session.Directory`, and keeps its 8 KiB per-file budget, untrusted
+  nonce wrapper, and `pathjail`/`SensitivePath` rules.
 - ADR-0020 storage alignment checks (2026-12-24) additionally read OpenCode checkout files:
   `packages/core/src/environment/local.ts` (`fs.mkdir` + `fs.writeFile` direct write),
   `packages/core/src/environment/exec-defaults.ts` (`cat >` direct redirect write),

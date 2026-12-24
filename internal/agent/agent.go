@@ -308,6 +308,12 @@ type Runtime struct {
 	// titling prevents duplicate background title requests while a session
 	// remains untitled.
 	titling map[string]bool
+	// instructionMu guards instructionInFlight, the per-session set of AGENTS.md
+	// paths currently being loaded. The map is memory-only and claims are
+	// released once the load settles; durable message metadata is the lasting
+	// ledger for paths still in active model history.
+	instructionMu       sync.Mutex
+	instructionInFlight map[string]map[string]bool
 	// snapshotDisabled remembers sessions whose directory is not a Git work
 	// tree, so the diagnostic is logged once instead of at every step.
 	snapshotDisabled sync.Map
@@ -390,19 +396,20 @@ func (e *activeExecution) interruptReason() protocol.InterruptReason {
 func New(store *state.Store, opts Options) *Runtime {
 	opts = opts.withDefaults()
 	return &Runtime{
-		store:              store,
-		opts:               opts,
-		log:                opts.Logger,
-		cmds:               make(chan any, 1024),
-		active:             map[string]*activeExecution{},
-		deleting:           map[string]bool{},
-		waiters:            map[string][]chan struct{}{},
-		bgSubagentWatchers: map[string]bool{},
-		fgSubagents:        map[string]map[*foregroundSubagent]struct{}{},
-		compacting:         map[string]bool{},
-		titling:            map[string]bool{},
-		streaming:          map[string]streamState{},
-		stopped:            make(chan struct{}),
+		store:               store,
+		opts:                opts,
+		log:                 opts.Logger,
+		cmds:                make(chan any, 1024),
+		active:              map[string]*activeExecution{},
+		deleting:            map[string]bool{},
+		waiters:             map[string][]chan struct{}{},
+		bgSubagentWatchers:  map[string]bool{},
+		fgSubagents:         map[string]map[*foregroundSubagent]struct{}{},
+		instructionInFlight: map[string]map[string]bool{},
+		compacting:          map[string]bool{},
+		titling:             map[string]bool{},
+		streaming:           map[string]streamState{},
+		stopped:             make(chan struct{}),
 	}
 }
 
