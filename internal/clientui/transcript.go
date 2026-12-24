@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/protocol"
 )
 
 // The transcript model follows ZCode's conversation: a turn starts at the
@@ -109,6 +110,9 @@ type ToolCard struct {
 	Title string
 	// Status is the call's state: running, success, or failed.
 	Status string
+	// PendingApproval marks a call whose permission ask is still waiting on
+	// the user: like ZCode's pendingApproval rows it breaks summary groups.
+	PendingApproval bool
 	// Error is the failure's message when the call failed.
 	Error string
 	// DurationMS is the call's wall-clock duration, when recorded.
@@ -180,8 +184,8 @@ type TranscriptTurn struct {
 	// Work is the reasoning, tool calls, and earlier assistant text, in
 	// part order.
 	Work []TranscriptRow
-	// Text is the turn's last assistant text, the part that stays outside
-	// the folded history; nil while the turn has none.
+	// Text is the finished turn's trailing assistant text, the part that stays
+	// outside the folded history; nil while the turn is still running.
 	Text *TranscriptRow
 	// CopyText is every assistant text segment in this turn, joined in row
 	// order, so the reply action copies the whole answer.
@@ -194,6 +198,15 @@ type TranscriptTurn struct {
 	Interrupted bool
 	// DurationMS is the turn's wall-clock duration, zero when unknown.
 	DurationMS int64
+	// DurationKnown reports that DurationMS is an authoritative measurement,
+	// including a measured zero, rather than missing wire data.
+	DurationKnown bool
+	// StartedAt is the turn attempt's start in Unix milliseconds, used to
+	// compute the running timer live every frame without waiting on events.
+	StartedAt int64
+	// Loading reports that the bottom Working indicator is visible for this
+	// turn: running, the newest turn, and not blocked by asks or compaction.
+	Loading bool
 	// UserPreview and AssistantPreview summarize the turn for the query
 	// map, whitespace collapsed.
 	UserPreview      string
@@ -238,7 +251,13 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 		return nil
 	}
 	entries := make([]TranscriptEntry, 0, len(proj.Messages)/2+len(proj.Compactions)+2)
+	turns := make([]*TranscriptTurn, 0, len(proj.Messages)/2+1)
+	streamingTurns := make(map[string]bool)
 	byMessage := map[string]int{} // message ID -> turn index
+	pendingTools := make(map[string]bool, len(proj.Permissions))
+	for _, request := range proj.Permissions {
+		pendingTools[string(request.ToolCallID)] = true
+	}
 	var current *TranscriptTurn
 	for _, message := range proj.Messages {
 		id := string(message.ID)
@@ -251,6 +270,7 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 				continue
 			}
 			current = &TranscriptTurn{ID: id}
+			turns = append(turns, current)
 			entries = append(entries, TranscriptEntry{ID: id, Turn: current})
 			byMessage[id] = len(entries) - 1
 			source := proj.CommandSources[message.ID]
@@ -280,6 +300,7 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 			// or a background notice) is a turn of its own; only a prompt
 			// gathers following assistant messages into one turn.
 			current = &TranscriptTurn{ID: id}
+			turns = append(turns, current)
 			entries = append(entries, TranscriptEntry{ID: id, Turn: current})
 		}
 		byMessage[id] = len(entries) - 1
@@ -288,21 +309,18 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 		if proj.Streaming != nil && proj.Streaming.MessageID == message.ID {
 			text = proj.Streaming.Text
 		}
+		liveReasoning := ""
 		if proj.Streaming != nil && proj.Streaming.MessageID == message.ID {
-			if live := proj.Streaming.Reasoning.Or(""); strings.TrimSpace(live) != "" {
-				// Reasoning arrives through the live stream before the
-				// completed message carries its recorded artifacts. The row
-				// keeps the first part's key, so a thought the user opened
-				// stays open when the message completes. Once the message
-				// streams its text the thought has ended, even though the
-				// message is still open.
-				current.Work = append(current.Work, TranscriptRow{
-					ID:        id + ":rsn:0",
-					Kind:      TranscriptReasoning,
-					Text:      live,
-					Streaming: strings.TrimSpace(text) == "",
-					Created:   message.Created,
-				})
+			liveReasoning = proj.Streaming.Reasoning.Or("")
+		}
+		liveIsSeparate := false
+		if strings.TrimSpace(liveReasoning) != "" {
+			liveIsSeparate = true
+			for _, part := range message.Reasoning {
+				if strings.TrimSpace(part.Text) == strings.TrimSpace(liveReasoning) {
+					liveIsSeparate = false
+					break
+				}
 			}
 		}
 		for i, part := range message.Reasoning {
@@ -315,6 +333,21 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 				Text:       part.Text,
 				Created:    message.Created,
 				DurationMS: part.DurationMs.Or(0),
+			})
+		}
+		if liveIsSeparate {
+			// Reasoning arrives through the live stream before the completed
+			// message carries its recorded parts. When no parts are recorded yet
+			// it takes index 0's key so the row keeps its identity on completion;
+			// a snapshot carrying both appends the unrecorded tail without a key
+			// collision. Once text streams the thought has ended.
+			index := len(message.Reasoning)
+			current.Work = append(current.Work, TranscriptRow{
+				ID:        id + ":rsn:" + strconv.Itoa(index),
+				Kind:      TranscriptReasoning,
+				Text:      liveReasoning,
+				Streaming: strings.TrimSpace(text) == "",
+				Created:   message.Created,
 			})
 		}
 		if text != "" || len(message.Attachments) > 0 {
@@ -341,10 +374,11 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 			}
 		}
 		if streaming {
-			current.Running = true
+			streamingTurns[current.ID] = true
 		}
 		for _, call := range message.ToolCalls {
 			card := buildToolCard(call)
+			card.PendingApproval = pendingTools[call.ToolCallID]
 			// The todo tool's capsule above the composer is its only
 			// surface: the reference hides the stream's todo cards behind
 			// its messageStreamShowTodos setting, which this client does
@@ -362,15 +396,85 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 		}
 	}
 
-	// The turn's last row stays outside the folded work when it is an assistant
-	// text: that is the reply a finished turn ends on, and taking it out of the
-	// work changes nothing while it is last. A text with rows after it — a
-	// step's preamble, or prose written between tool calls — keeps its place in
-	// the work, so a step that moves on never reorders the rows above the
-	// reader.
-	for _, entry := range entries {
-		turn := entry.Turn
-		if turn == nil || len(turn.Work) == 0 {
+	// Turn lifecycle comes from the per-turn durable timing facts when the
+	// server supplied them. Fallback for synthetic fixtures and promptless
+	// turns keeps message-streaming flags and the newest execution's state on
+	// the last prompted turn (so a trailing notice never steals Running).
+	nowMS := time.Now().UnixMilli()
+	execTurn := -1
+	lastTurn := -1
+	for i, turn := range turns {
+		lastTurn = i
+		if turn.User != nil {
+			execTurn = i
+		}
+	}
+	if execTurn < 0 {
+		execTurn = lastTurn
+	}
+	for i, turn := range turns {
+		var timing protocol.TurnTiming
+		hasTiming := false
+		if turn.User != nil {
+			timing, hasTiming = proj.TurnTimings[turn.ID]
+		}
+		if hasTiming {
+			turn.Running = timing.Status == protocol.ExecutionStatusRunning
+			turn.Failed = timing.Status == protocol.ExecutionStatusFailed
+			turn.Interrupted = timing.Status == protocol.ExecutionStatusInterrupted
+			turn.StartedAt = timing.Started
+			if turn.Running && plausibleEpoch(timing.Started) {
+				turn.DurationMS = maxInt64(0, nowMS-timing.Started)
+				turn.DurationKnown = true
+			} else if !turn.Running {
+				if ended, ok := timing.Ended.Get(); ok && ended >= timing.Started {
+					turn.DurationMS = ended - timing.Started
+					turn.DurationKnown = true
+				}
+			}
+			continue
+		}
+		turn.Running = streamingTurns[turn.ID]
+		if i == execTurn && proj.Execution != nil {
+			exec := proj.Execution
+			switch string(exec.Status) {
+			case "running":
+				turn.Running = true
+			case "failed":
+				turn.Failed = true
+			case "interrupted":
+				turn.Interrupted = true
+			}
+			if plausibleEpoch(exec.Started) {
+				switch string(exec.Status) {
+				case "running":
+					turn.StartedAt = exec.Started
+					turn.DurationMS = maxInt64(0, nowMS-exec.Started)
+					turn.DurationKnown = true
+				default:
+					if _, ok := exec.Ended.Get(); ok {
+						turn.DurationMS = executionDuration(exec)
+						turn.DurationKnown = true
+					}
+				}
+			}
+		}
+		if !turn.DurationKnown {
+			if ms := turnSpan(turn); ms > 0 {
+				turn.DurationMS = ms
+				turn.DurationKnown = true
+			}
+		}
+	}
+
+	// Only a turn that has stopped running lifts its trailing assistant text
+	// out of the work into the standalone reply. While running every text row
+	// keeps its place in Work in row order, so a step's preamble never jumps
+	// out of Work and back in as the next tool or text arrives (ZCode keeps all
+	// running segment rows inside the open history flow). A finished turn's
+	// last text stays outside the folded work.
+	for _, turn := range turns {
+		if turn.Running || len(turn.Work) == 0 {
 			continue
 		}
 		last := turn.Work[len(turn.Work)-1]
@@ -381,39 +485,13 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 		turn.Text = &last
 	}
 
-	// The newest execution belongs to the last turn: its start and end are
-	// the most accurate duration the wire carries. Older turns use the gap
-	// between their prompt and their last message.
-	if n := len(entries); n > 0 && entries[n-1].Turn != nil && proj.Execution != nil {
-		turn := entries[n-1].Turn
-		exec := proj.Execution
-		switch string(exec.Status) {
-		case "running":
-			turn.Running = true
-		case "failed":
-			turn.Failed = true
-		case "interrupted":
-			turn.Interrupted = true
-		}
-		if exec.Started > 0 {
-			switch string(exec.Status) {
-			case "running":
-				if plausibleEpoch(exec.Started) {
-					turn.DurationMS = maxInt64(0, time.Now().UnixMilli()-exec.Started)
-				}
-			default:
-				turn.DurationMS = executionDuration(exec)
-			}
-		}
-	}
-	for i := range entries {
-		turn := entries[i].Turn
-		if turn == nil || turn.DurationMS > 0 {
-			continue
-		}
-		if ms := turnSpan(turn); ms > 0 {
-			turn.DurationMS = ms
-		}
+	// Bottom Working visibility follows ZCode's shouldShowTurnChatLoading:
+	// only on the newest turn, while its turn is running, and hidden while a
+	// permission/question ask waits or a compaction is running. Running itself
+	// stays true through asks and compaction, keeping the process expanded.
+	blockedLoading := len(proj.Permissions) > 0 || len(proj.Questions) > 0 || proj.Compacting != nil
+	for i, turn := range turns {
+		turn.Loading = turn.Running && i == lastTurn && !blockedLoading
 	}
 
 	// A compaction marker sits where the compaction ran: before the first
@@ -997,7 +1075,7 @@ func groupable(row TranscriptRow) bool {
 	if row.Kind == TranscriptReasoning {
 		return true
 	}
-	if row.Kind != TranscriptTool || row.Card == nil {
+	if row.Kind != TranscriptTool || row.Card == nil || row.Card.PendingApproval {
 		return false
 	}
 	switch row.Card.Family {

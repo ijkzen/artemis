@@ -103,6 +103,11 @@ func TestToolOutputStaysInsideTheReadingColumn(t *testing.T) {
 				for _, s := range tt.Texts() {
 					if strings.Contains(s, want) {
 						found = s
+						// Step 0 targets the newest turn's Worked header; pure-text
+						// turns above it also carry status headers now.
+						if step == 0 {
+							continue
+						}
 						break
 					}
 				}

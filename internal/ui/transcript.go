@@ -124,9 +124,9 @@ func (tr *transcript) scrollState(key string) *ui.ScrollState {
 	return state
 }
 
-// syncHistoryFolding folds a turn's work when it stops running, unless the
-// user opened it while the turn was still working. This mirrors the
-// reference's auto-collapse at the end of a turn.
+// syncHistoryFolding folds a turn's work when it finishes normally, leaving
+// forced-open turns (failed, interrupted, or no trailing reply) to the view's
+// locked-open rule and leaving a manual open made after completion alone.
 func (tr *transcript) syncHistoryFolding(entries []clientui.TranscriptEntry) {
 	if tr.running == nil {
 		tr.running = map[string]bool{}
@@ -138,10 +138,10 @@ func (tr *transcript) syncHistoryFolding(entries []clientui.TranscriptEntry) {
 		turn := entry.Turn
 		was := tr.running[turn.ID]
 		tr.running[turn.ID] = turn.Running
-		if !was || turn.Running || turn.Failed || turn.Interrupted || turn.User == nil {
+		if !was || turn.Running || turn.Failed || turn.Interrupted || turn.User == nil || turn.Text == nil {
 			continue
 		}
-		if flag, ok := tr.open["history:"+turn.ID]; ok && *flag {
+		if flag, ok := tr.open["history:"+turn.ID]; ok {
 			*flag = false
 		}
 	}

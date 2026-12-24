@@ -237,8 +237,10 @@ session, table, key, and field, plus skipped sessions and replay failures.
 
 Events are read three ways, one per job:
 
-- `SessionSync` returns the session record, its compaction records, and the
-  watermark its log is complete to. It is a consistent read, not a stream.
+- `SessionSync` returns the session record, its compaction records, per-turn
+  wall-clock timing facts (`turnTimings`, derived from durable inbox delivery
+  and execution events), and the watermark its log is complete to. It is a
+  consistent read, not a stream.
 - `SessionLog(ctx, id, after, follow)` replays the durable events after
   `after`, emits exactly one `log.synced` control event carrying the
   watermark, and with `follow` keeps delivering live events until the session

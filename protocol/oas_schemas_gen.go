@@ -16047,7 +16047,11 @@ type SessionSync struct {
 	// Pending and delivering inbox items, oldest first.
 	Inbox     []InboxItem       `json:"inbox"`
 	Execution OptExecutionState `json:"execution"`
-	Streaming OptActiveMessage  `json:"streaming"`
+	// Per-turn start/end timestamps and status derived from the durable inbox delivery/consumption/reset
+	// and execution events, oldest first. Only turns that began delivery appear; a redelivered turn
+	// reports its latest attempt's start.
+	TurnTimings []TurnTiming     `json:"turnTimings"`
+	Streaming   OptActiveMessage `json:"streaming"`
 	// The session's pending questions, memory-only, in creation order.
 	Questions []Question `json:"questions"`
 	// The session's ordered todo list. Cancelled items remain present.
@@ -16089,6 +16093,11 @@ func (s *SessionSync) GetInbox() []InboxItem {
 // GetExecution returns the value of Execution.
 func (s *SessionSync) GetExecution() OptExecutionState {
 	return s.Execution
+}
+
+// GetTurnTimings returns the value of TurnTimings.
+func (s *SessionSync) GetTurnTimings() []TurnTiming {
+	return s.TurnTimings
 }
 
 // GetStreaming returns the value of Streaming.
@@ -16154,6 +16163,11 @@ func (s *SessionSync) SetInbox(val []InboxItem) {
 // SetExecution sets the value of Execution.
 func (s *SessionSync) SetExecution(val OptExecutionState) {
 	s.Execution = val
+}
+
+// SetTurnTimings sets the value of TurnTimings.
+func (s *SessionSync) SetTurnTimings(val []TurnTiming) {
+	s.TurnTimings = val
 }
 
 // SetStreaming sets the value of Streaming.
@@ -17245,6 +17259,90 @@ func (s *ToolContent) SetMime(val OptString) {
 // SetName sets the value of Name.
 func (s *ToolContent) SetName(val OptString) {
 	s.Name = val
+}
+
+// Ref: #/components/schemas/TurnTiming
+type TurnTiming struct {
+	ItemID ID `json:"itemID"`
+	// The user prompt message that identifies the turn in the transcript.
+	MessageID ID              `json:"messageID"`
+	Status    ExecutionStatus `json:"status"`
+	// Unix milliseconds of the inbox.delivered event that opened this turn attempt.
+	Started int64 `json:"started"`
+	// Unix milliseconds when the turn was consumed, failed, or reset. Absent while running.
+	Ended           OptInt64 `json:"ended"`
+	AdditionalProps TurnTimingAdditional
+}
+
+// GetItemID returns the value of ItemID.
+func (s *TurnTiming) GetItemID() ID {
+	return s.ItemID
+}
+
+// GetMessageID returns the value of MessageID.
+func (s *TurnTiming) GetMessageID() ID {
+	return s.MessageID
+}
+
+// GetStatus returns the value of Status.
+func (s *TurnTiming) GetStatus() ExecutionStatus {
+	return s.Status
+}
+
+// GetStarted returns the value of Started.
+func (s *TurnTiming) GetStarted() int64 {
+	return s.Started
+}
+
+// GetEnded returns the value of Ended.
+func (s *TurnTiming) GetEnded() OptInt64 {
+	return s.Ended
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *TurnTiming) GetAdditionalProps() TurnTimingAdditional {
+	return s.AdditionalProps
+}
+
+// SetItemID sets the value of ItemID.
+func (s *TurnTiming) SetItemID(val ID) {
+	s.ItemID = val
+}
+
+// SetMessageID sets the value of MessageID.
+func (s *TurnTiming) SetMessageID(val ID) {
+	s.MessageID = val
+}
+
+// SetStatus sets the value of Status.
+func (s *TurnTiming) SetStatus(val ExecutionStatus) {
+	s.Status = val
+}
+
+// SetStarted sets the value of Started.
+func (s *TurnTiming) SetStarted(val int64) {
+	s.Started = val
+}
+
+// SetEnded sets the value of Ended.
+func (s *TurnTiming) SetEnded(val OptInt64) {
+	s.Ended = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *TurnTiming) SetAdditionalProps(val TurnTimingAdditional) {
+	s.AdditionalProps = val
+}
+
+type TurnTimingAdditional map[string]jx.Raw
+
+func (s *TurnTimingAdditional) init() TurnTimingAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
 }
 
 // Ref: #/components/schemas/UpdateAutomationRequest

@@ -5109,6 +5109,30 @@ components:
           type: integer
           format: int64
           description: Unix milliseconds. Absent while the execution is running.
+    TurnTiming:
+      type: object
+      additionalProperties: true
+      required:
+        - itemID
+        - messageID
+        - status
+        - started
+      properties:
+        itemID:
+          $ref: "#/components/schemas/ID"
+        messageID:
+          $ref: "#/components/schemas/ID"
+          description: The user prompt message that identifies the turn in the transcript.
+        status:
+          $ref: "#/components/schemas/ExecutionStatus"
+        started:
+          type: integer
+          format: int64
+          description: Unix milliseconds of the inbox.delivered event that opened this turn attempt.
+        ended:
+          type: integer
+          format: int64
+          description: Unix milliseconds when the turn was consumed, failed, or reset. Absent while running.
     ActiveMessage:
       type: object
       additionalProperties: true
@@ -5156,6 +5180,15 @@ components:
             $ref: "#/components/schemas/InboxItem"
         execution:
           $ref: "#/components/schemas/ExecutionState"
+        turnTimings:
+          type: array
+          description: |
+            Per-turn start/end timestamps and status derived from the durable
+            inbox delivery/consumption/reset and execution events, oldest first.
+            Only turns that began delivery appear; a redelivered turn reports its
+            latest attempt's start.
+          items:
+            $ref: "#/components/schemas/TurnTiming"
         streaming:
           $ref: "#/components/schemas/ActiveMessage"
         questions:

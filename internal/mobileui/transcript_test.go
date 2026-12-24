@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
 
 // wireLongSessionSync builds a sync read with turns turns: one user message
@@ -54,9 +55,10 @@ func TestMobileTranscriptPagesAndJumps(t *testing.T) {
 	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Jump to latest"); ok {
 		t.Fatalf("the jump pill showed while the list sat at its end")
 	}
-	// The older page shows once the reader scrolls up to it.
-	for i := 0; i < 20 && !h.tt.HasText("question 0"); i++ {
-		h.tt.Scroll(195, 300, 0, -600)
+	// The older page shows once the reader scrolls up to it (completed turns
+	// each carry a Worked status header, so give the scroll enough distance).
+	for i := 0; i < 80 && !h.tt.HasText("question 0"); i++ {
+		h.tt.Scroll(195, 300, 0, -1200)
 		h.tt.Frame()
 	}
 	awaitApproval(t, h, func(tt *ui.Tester) bool { return tt.HasText("question 0") },
@@ -82,5 +84,36 @@ func TestMobileTranscriptQueryMapAtTabletWidth(t *testing.T) {
 		"the tablet layout to open the session")
 	if _, ok := h.tt.AccessByRole(ui.RoleNavigation, "Conversation query map"); !ok {
 		t.Fatalf("the query map is missing at the tablet width: %q", h.tt.Texts())
+	}
+}
+
+// Mobile's history-folding sync only auto-folds a normal finished turn with a
+// trailing reply; forced-open turns keep their disclosure flag untouched.
+func TestMobileSyncHistoryFoldingSkipsForcedOpenTurns(t *testing.T) {
+	m := &Mobile{}
+	open := func(v bool) *bool { return &v }
+	m.open = map[string]*bool{
+		"history:ok":   open(true),
+		"history:fail": open(true),
+		"history:notx": open(true),
+	}
+	entries := []clientui.TranscriptEntry{
+		{ID: "ok", Turn: &clientui.TranscriptTurn{ID: "ok", Running: false, DurationMS: 1500,
+			User: &clientui.TranscriptRow{ID: "u1", Text: "a"},
+			Text: &clientui.TranscriptRow{ID: "a1", Text: "reply"}}},
+		{ID: "fail", Turn: &clientui.TranscriptTurn{ID: "fail", Running: false, Failed: true,
+			User: &clientui.TranscriptRow{ID: "u2", Text: "b"}}},
+		{ID: "notx", Turn: &clientui.TranscriptTurn{ID: "notx", Running: false,
+			User: &clientui.TranscriptRow{ID: "u3", Text: "c"},
+			Work: []clientui.TranscriptRow{{ID: "t", Kind: clientui.TranscriptTool}}}},
+	}
+	// Record previous running=true for all three so transitions fire.
+	m.running = map[string]bool{"ok": true, "fail": true, "notx": true}
+	m.syncHistoryFolding(entries)
+	if *m.open["history:ok"] {
+		t.Fatal("normal finished turn did not auto-fold")
+	}
+	if !*m.open["history:fail"] || !*m.open["history:notx"] {
+		t.Fatal("forced-open turn had its open flag cleared")
 	}
 }

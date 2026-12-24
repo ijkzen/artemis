@@ -65,6 +65,7 @@ type ServerCore struct {
 type sessionState struct {
 	projection SessionProjection
 	appliedSeq int64
+	turnBook   *protocol.TurnTimingBook
 	// transientSeen remembers the newest transient event IDs applied to the
 	// session. A focused session receives its transient events from both the
 	// global feed and its own log stream, so the same delta can arrive

@@ -33,6 +33,17 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 	}
 	sp := &state.projection
 	session := sp.Session.ID
+	if protocol.IsTurnTimingEvent(envelope.Type) {
+		if state.turnBook == nil {
+			timings := make([]protocol.TurnTiming, 0, len(sp.TurnTimings))
+			for _, timing := range sp.TurnTimings {
+				timings = append(timings, timing)
+			}
+			state.turnBook = protocol.NewTurnTimingBookFromTimings(timings)
+		}
+		state.turnBook.Apply(envelope.Created, data)
+		sp.TurnTimings = state.turnBook.Map()
+	}
 	switch payload := data.(type) {
 	case *protocol.SessionRenamedData:
 		sp.Session.Title = payload.Title
@@ -350,6 +361,20 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 	case *protocol.SessionRevertCommittedData:
 		truncateAtBoundary(sp, payload)
 		sp.Revert = nil
+		if len(sp.TurnTimings) > 0 {
+			live := make(map[string]protocol.TurnTiming)
+			for _, message := range sp.Messages {
+				if timing, ok := sp.TurnTimings[string(message.ID)]; ok {
+					live[string(message.ID)] = timing
+				}
+			}
+			sp.TurnTimings = live
+			timings := make([]protocol.TurnTiming, 0, len(live))
+			for _, timing := range live {
+				timings = append(timings, timing)
+			}
+			state.turnBook = protocol.NewTurnTimingBookFromTimings(timings)
+		}
 	case *protocol.SessionRevertClearedData:
 		sp.Revert = nil
 	case *protocol.LogSyncedData:

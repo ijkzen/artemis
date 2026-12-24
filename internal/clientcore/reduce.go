@@ -176,6 +176,7 @@ func (s *ServerCore) hookSync(ctx context.Context, sync *protocol.SessionSync) {
 		state := s.sessionStateLocked(id)
 		previous, had := s.activity[id]
 		state.projection = projectionFromSync(sync, s.core.limits)
+		state.turnBook = protocol.NewTurnTimingBookFromTimings(sync.TurnTimings)
 		state.projection.Activity = mergeSyncedActivity(previous, had, sync.Jobs,
 			sync.Subagents, sync.Subagents != nil, s.summaries.items, id)
 		s.activity[id] = copyActivity(state.projection.Activity)
@@ -712,6 +713,12 @@ func projectionFromSync(sync *protocol.SessionSync, limits Limits) SessionProjec
 	if execution, ok := sync.Execution.Get(); ok {
 		value := execution
 		out.Execution = &value
+	}
+	if len(sync.TurnTimings) > 0 {
+		out.TurnTimings = make(map[string]protocol.TurnTiming, len(sync.TurnTimings))
+		for _, timing := range sync.TurnTimings {
+			out.TurnTimings[string(timing.MessageID)] = timing
+		}
 	}
 	if streaming, ok := sync.Streaming.Get(); ok {
 		value := streaming

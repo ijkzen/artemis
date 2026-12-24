@@ -1162,8 +1162,8 @@
   "transcript.tool.writing": "正在写入",
   "transcript.tool.wrote": "已写入",
   "transcript.untitledTurn": "用户输入",
-  "transcript.worked": "已工作",
-  "transcript.workedFor": "工作了 {duration}",
+  "transcript.worked": "已处理",
+  "transcript.workedFor": "已工作 {duration}",
   "transcript.working": "正在工作…",
   "transcript.workingWord": "工作中",
   "transcript.yesterday": "昨天 {time}"

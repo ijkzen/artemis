@@ -901,13 +901,14 @@ func TestTranscriptRowsFromProjection(t *testing.T) {
 	if turn.ID != wireUserMsg || turn.User == nil || turn.User.Text != "fix the failing test" {
 		t.Errorf("user row = %+v", turn.User)
 	}
-	if turn.Text == nil || turn.Text.Text != "streaming half a reply" || !turn.Text.Streaming {
-		t.Errorf("live text = %+v, want the streaming reply", turn.Text)
+	if turn.Text != nil {
+		t.Errorf("running turn lifted text out of work: %+v", turn.Text)
 	}
-	if len(turn.Work) != 1 || turn.Work[0].Text != "done: fixed" || turn.Work[0].Kind != clientui.TranscriptAssistant {
-		t.Errorf("work = %+v, want the finished reply folded as history", turn.Work)
+	if len(turn.Work) != 2 || turn.Work[0].Text != "done: fixed" || turn.Work[0].Kind != clientui.TranscriptAssistant ||
+		turn.Work[1].Text != "streaming half a reply" || !turn.Work[1].Streaming {
+		t.Errorf("work = %+v, want finished text and live text both in Work in row order", turn.Work)
 	}
-	if !turn.Running {
+	if !turn.Running || !turn.Loading {
 		t.Errorf("the streaming turn is not running")
 	}
 }

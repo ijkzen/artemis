@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -545,7 +546,42 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 			sync.Streaming = protocol.NewOptActiveMessage(active)
 		}
 	}
+	timings, err := turnTimingsFromLog(ctx, h.store, sessionID, current.Watermark)
+	if err != nil {
+		return nil, err
+	}
+	sync.TurnTimings = timings
 	return sync, nil
+}
+
+// turnTimingsFromLog replays the durable delivery and execution boundary events
+// up to the sync watermark into per-turn timing facts. Because the read is
+// bounded by `upto`, an event appended after the snapshot's watermark arrives
+// over SSE instead and is never counted twice.
+func turnTimingsFromLog(ctx context.Context, store *state.Store, sessionID string, upto int64) ([]protocol.TurnTiming, error) {
+	book := protocol.NewTurnTimingBook()
+	var after int64
+	for after < upto {
+		page, err := store.ReadEvents(ctx, sessionID, after, upto, 1000)
+		if err != nil {
+			return nil, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		for _, event := range page {
+			after = event.Seq
+			if !protocol.IsTurnTimingEvent(event.Type) {
+				continue
+			}
+			data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+			if err != nil {
+				return nil, fmt.Errorf("decode %s for turn timings: %w", event.Type, err)
+			}
+			book.Apply(event.CreatedMs, data)
+		}
+	}
+	return book.List(), nil
 }
 
 // MarkSessionRead implements POST /api/v1/sessions/{id}/read. Unread is

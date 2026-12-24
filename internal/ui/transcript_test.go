@@ -903,33 +903,36 @@ func TestTranscriptCollapsedChangeGroupNamesTheFile(t *testing.T) {
 	}
 }
 
-// The Working status owns one stable line while its elapsed time and shimmer
-// update; neither may push it onto another line or change the transcript height.
+// The Working status owns one stable line while its own per-second timer ticks
+// from c.Now() without SetEntries or projection changes, even under ReduceMotion.
 func TestTranscriptWorkingRowStaysOnOneLine(t *testing.T) {
 	for _, width := range []int{320, 760} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			start := time.UnixMilli(1_800_000_000_000)
 			tr := newTranscript()
 			entry := turnEntry("m0", "Run the reconnect test until it passes.", "")
 			entry.Turn.Running = true
+			entry.Turn.Loading = true
+			entry.Turn.StartedAt = start.UnixMilli()
 			entry.Turn.Work = []clientui.TranscriptRow{
-				{ID: "read", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-					Family: clientui.ToolRead, Tool: "read", Path: "internal/clientkit/connection.go", Status: "success",
-				}},
 				{ID: "shell", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
 					Family: clientui.ToolShell, Tool: "shell", Command: "go test ./internal/clientkit/ -run TestReconnect", Status: "running",
 				}},
 			}
 			tr.SetEntries([]clientui.TranscriptEntry{entry})
-			tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, float32(width), nil, nil) }, width, 560, ui.TesterOptions{})
+			tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, float32(width), nil, nil) }, width, 560,
+				ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}, Now: start})
 			var baseline ui.Rect
-			for frame := 0; frame < 80; frame++ {
-				entry.Turn.DurationMS = 4200 + int64(frame)*50
-				tr.SetEntries([]clientui.TranscriptEntry{entry})
-				tt.Advance(50 * time.Millisecond)
-				tt.Frame()
+			for frame := 0; frame < 6; frame++ {
+				if frame > 0 {
+					tt.Advance(time.Second)
+				}
 				status, ok := tt.AccessByRole(ui.RoleStatus, "Working…")
 				if !ok {
 					t.Fatalf("frame %d lost the Working status: %q", frame, tt.Texts())
+				}
+				if _, ok := tt.Find(fmt.Sprintf("%ds", frame)); !ok {
+					t.Fatalf("frame %d did not advance elapsed text on its own: %q", frame, tt.Texts())
 				}
 				if frame == 0 {
 					baseline = status.Bounds
@@ -949,9 +952,11 @@ func TestTranscriptWorkingRowDoesNotMoveWhenStepTextCompletes(t *testing.T) {
 	tr := newTranscript()
 	entry := turnEntry("m0", "inspect", "")
 	entry.Turn.Running = true
-	entry.Turn.Text = &clientui.TranscriptRow{
+	entry.Turn.Loading = true
+	entry.Turn.Text = nil
+	entry.Turn.Work = []clientui.TranscriptRow{{
 		ID: "a0", Kind: clientui.TranscriptAssistant, Text: "I found the cause.", Streaming: true,
-	}
+	}}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
 	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
@@ -971,7 +976,7 @@ func TestTranscriptWorkingRowDoesNotMoveWhenStepTextCompletes(t *testing.T) {
 	}
 	beforeCopies := copyButtons()
 
-	entry.Turn.Text.Streaming = false
+	entry.Turn.Work[0].Streaming = false
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
 	tt.Frame()
 	after, ok := tt.AccessByRole(ui.RoleStatus, "Working…")
@@ -984,20 +989,31 @@ func TestTranscriptWorkingRowDoesNotMoveWhenStepTextCompletes(t *testing.T) {
 	}
 }
 
-// An empty streaming text row has no visible content and must not add a turn
-// gap before Working, including while a work group stays on the same row.
+// An empty streaming text message produces no transcript row and no extra
+// spacing before the Working status line.
 func TestTranscriptWorkingRowIgnoresEmptyStreamingText(t *testing.T) {
-	tr := newTranscript()
-	entry := turnEntry("m0", "inspect", "")
-	entry.Turn.Running = true
-	entry.Turn.Work = []clientui.TranscriptRow{
-		{ID: "reason", Kind: clientui.TranscriptReasoning, Text: "checking the transport", Streaming: true},
-		{ID: "shell", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-			Family: clientui.ToolShell, Tool: "shell", Command: "go test ./internal/clientkit", Status: "running",
-		}},
+	project := func(extraEmpty bool) clientcore.SessionProjection {
+		extra := ""
+		if extraEmpty {
+			extra = `{"id":"empty","role":"assistant","text":"","status":"complete","created":1700000000500},`
+		}
+		body := `{
+		  "messages": [
+		    {"id":"u1","role":"user","text":"inspect","status":"complete","created":1700000000000},` + extra + `
+		    {"id":"a1","role":"assistant","text":"","status":"streaming","created":1700000001000}
+		  ],
+		  "streaming": {"messageID":"a1","text":"","reasoning":"checking the transport"},
+		  "execution": {"id":"exec1","status":"running","started":1700000000000}
+		}`
+		var proj clientcore.SessionProjection
+		if err := json.Unmarshal([]byte(body), &proj); err != nil {
+			t.Fatalf("decode projection: %v", err)
+		}
+		return proj
 	}
-	entry.Turn.Text = &clientui.TranscriptRow{ID: "empty", Kind: clientui.TranscriptAssistant, Streaming: true}
-	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tr := newTranscript()
+	p := project(false)
+	tr.SetEntries(clientui.BuildTranscript(&p))
 	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 560, ui.TesterOptions{})
 	tt.Frame()
 	before, ok := tt.AccessByRole(ui.RoleStatus, "Working…")
@@ -1005,15 +1021,15 @@ func TestTranscriptWorkingRowIgnoresEmptyStreamingText(t *testing.T) {
 		t.Fatalf("the running status is missing: %q", tt.Texts())
 	}
 
-	entry.Turn.Text = nil
-	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	p = project(true)
+	tr.SetEntries(clientui.BuildTranscript(&p))
 	tt.Frame()
 	after, ok := tt.AccessByRole(ui.RoleStatus, "Working…")
 	if !ok {
-		t.Fatalf("the running status disappeared: %q", tt.Texts())
+		t.Fatalf("the running status is missing after empty text: %q", tt.Texts())
 	}
 	if after.Bounds.Y != before.Bounds.Y || after.Bounds.H != before.Bounds.H {
-		t.Fatalf("empty streaming text moved Working: before=%+v after=%+v", before.Bounds, after.Bounds)
+		t.Fatalf("empty text moved Working: before=%+v after=%+v", before, after)
 	}
 }
 

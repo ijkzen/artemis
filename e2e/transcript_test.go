@@ -4,6 +4,8 @@ package e2e_test
 
 import (
 	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -276,5 +278,99 @@ func TestTranscriptFailureBannerFlows(t *testing.T) {
 	f.press("session-failure-dismiss")
 	f.waitTree(5*time.Second, "the banner to disappear", func(s *treeSnapshot) bool {
 		return s.byKey("session-failure-dismiss") == nil && s.byKey("primary-send") != nil
+	})
+}
+
+// TestTranscriptWorkingTicksAndStaysOpenDuringSilentStream protects the live
+// running rules in a real window against a real daemon: while a model stream
+// has delivered its text prefix and then stays silent on a gate, the reply
+// text never folds, no Worked history header mounts, and the Working elapsed
+// seconds keep advancing on their own without further model events. Closing
+// the gate finishes the turn and folds the history around the final reply.
+func TestTranscriptWorkingTicksAndStaysOpenDuringSilentStream(t *testing.T) {
+	t.Parallel()
+
+	gate := make(chan struct{})
+	var closeOnce sync.Once
+	release := func() { closeOnce.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+
+	const heldText = "partial reply held on the stream"
+	f := startApp(t, startOptions{
+		stub:              []stubTurn{{Text: []string{heldText}, Gate: gate}},
+		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
+		registerWorkspace: true,
+	})
+	f.pressNode(f.waitProjectRow("workspace", 10*time.Second))
+	f.waitComposer()
+	f.typeComposer("hold the stream open")
+	f.press("primary-send")
+
+	f.waitTree(15*time.Second, "the Working row and held reply text to appear", func(s *treeSnapshot) bool {
+		return s.byKey("transcript-loading") != nil && s.hasText(heldText)
+	})
+	if !f.stub.waitScriptTurn(0, 10*time.Second) {
+		t.Fatal("the held model request never reached the stub")
+	}
+	// Let the prefix settle and the markdown reveal pass so checks below read
+	// stable settled text rather than reveal frames.
+	deadline := time.Now().Add(3 * time.Second)
+	secondsRe := regexp.MustCompile(`([0-9]+)s\b`)
+	readSeconds := func(s *treeSnapshot) (int, bool) {
+		status := s.byKey("transcript-loading")
+		if status == nil {
+			return 0, false
+		}
+		var labels []string
+		for _, n := range s.subtreeOf("transcript-loading") {
+			if n.Label != "" {
+				labels = append(labels, n.Label)
+			}
+		}
+		m := secondsRe.FindStringSubmatch(strings.Join(labels, " "))
+		if m == nil {
+			return 0, false
+		}
+		v, err := strconv.Atoi(m[1])
+		return v, err == nil
+	}
+
+	// Poll the real window for 3.4s of silence: record distinct elapsed
+	// seconds values and assert at least three distinct values are observed
+	// (the timer ticks repeatedly on its own, not frozen until an event).
+	var observed []int
+	for time.Now().Before(deadline) {
+		snap := f.client.tree(f.winID)
+		sec, ok := readSeconds(snap)
+		if !ok {
+			t.Fatalf("Working row lost its elapsed seconds: %+v", snap.Nodes)
+		}
+		if len(observed) == 0 || observed[len(observed)-1] != sec {
+			observed = append(observed, sec)
+		}
+		if !snap.hasText(heldText) {
+			t.Fatal("held reply text vanished during the silent stream")
+		}
+		if snap.byKeyPrefix("disclosure-history-") != nil {
+			t.Fatal("running turn mounted a foldable Worked header while still running")
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+	if len(observed) < 3 {
+		t.Fatalf("Working seconds observed %v over 3s of silence, want at least 3 distinct ticks", observed)
+	}
+	for i := 1; i < len(observed); i++ {
+		if observed[i] <= observed[i-1] {
+			t.Fatalf("Working seconds went backwards: %v", observed)
+		}
+	}
+
+	// Release the model stream: the turn finishes and its history folds.
+	release()
+	f.waitTree(15*time.Second, "the turn to complete and fold under a history header", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.byKeyPrefix("disclosure-history-") != nil
+	})
+	f.waitTree(10*time.Second, "the final reply text to remain outside the folded history", func(s *treeSnapshot) bool {
+		return s.hasText(heldText)
 	})
 }

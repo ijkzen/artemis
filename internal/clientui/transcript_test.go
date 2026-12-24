@@ -225,11 +225,14 @@ func TestBuildTranscriptFoldsTurns(t *testing.T) {
 		t.Errorf("marker = %+v, want the compaction notice", entries[1])
 	}
 	second := entries[2].Turn
-	if second == nil || second.Text == nil || second.Text.Text != "streaming half a reply" || !second.Text.Streaming {
-		t.Errorf("streaming turn = %+v", second)
+	// While running, the streaming text stays in Work in row order (ZCode keeps
+	// all running segment rows inside the open history flow, not hoisted out).
+	if second == nil || second.Text != nil || len(second.Work) != 1 ||
+		second.Work[0].Kind != clientui.TranscriptAssistant || second.Work[0].Text != "streaming half a reply" || !second.Work[0].Streaming {
+		t.Errorf("streaming turn = %+v, want its text in Work and Text nil", second)
 	}
-	if !second.Running {
-		t.Errorf("a streaming turn is not running")
+	if !second.Running || !second.Loading {
+		t.Errorf("streaming turn = %+v, want Running and Loading", second)
 	}
 }
 
@@ -438,9 +441,9 @@ func TestBuildTranscriptMarksOnlyTheLiveThoughtStreaming(t *testing.T) {
 	}
 }
 
-// A step's preamble keeps its place in the work. Only the turn's last row can
-// be the reply, so a running turn never lifts a text out of the middle of its
-// history and back: the rows above the reader stay put as the next step starts.
+// A step's preamble keeps its place in the work while the turn runs: the text
+// stays above the call it introduced and new text never replaces it at the
+// tail slot; only once the turn stops does its last text lift out as the reply.
 func TestBuildTranscriptKeepsAPreambleInItsPlace(t *testing.T) {
 	t.Parallel()
 
@@ -457,17 +460,52 @@ func TestBuildTranscriptKeepsAPreambleInItsPlace(t *testing.T) {
 		Streaming: &protocol.ActiveMessage{MessageID: "a2", Text: "now the tests"},
 	}
 	turn := clientui.BuildTranscript(&proj)[0].Turn
-	if turn.Text == nil || turn.Text.Text != "now the tests" {
-		t.Fatalf("reply = %+v, want the turn's last text outside the work", turn.Text)
+	if turn.Text != nil {
+		t.Fatalf("running turn hoisted text outside work: %+v", turn.Text)
 	}
-	if len(turn.Work) != 2 {
-		t.Fatalf("work = %+v, want the preamble and its call", turn.Work)
+	if len(turn.Work) != 3 || turn.Work[0].Text != "reading the loop first" ||
+		turn.Work[1].Kind != clientui.TranscriptTool || turn.Work[2].Text != "now the tests" {
+		t.Fatalf("running work = %+v, want preamble, its call, then the streaming text in order", turn.Work)
 	}
-	if turn.Work[0].Kind != clientui.TranscriptAssistant || turn.Work[0].Text != "reading the loop first" {
-		t.Errorf("preamble = %+v, want it above the call it introduced", turn.Work[0])
+	if !turn.Running {
+		t.Fatalf("streaming turn is not running")
 	}
-	if turn.Work[1].Kind != clientui.TranscriptTool {
-		t.Errorf("work after the preamble = %+v, want its call", turn.Work[1])
+
+	// Step 2 finishes its message and starts a tool call while the turn runs:
+	// the first three rows keep their order and none of them lift out.
+	proj.Streaming = nil
+	proj.Messages[2].Status = "complete"
+	proj.Messages[2].Text = "now the tests"
+	proj.Messages[2].ToolCalls = []protocol.ToolCall{{
+		ToolCallID: "call_shell", Tool: "shell", Status: "running",
+		Input: protocol.NewOptToolCallInput(protocol.ToolCallInput{"command": jx.Raw(`"go test"`)}),
+	}}
+	proj.Execution = &protocol.ExecutionState{ID: "exec1", Status: protocol.ExecutionStatusRunning, Started: 1000}
+	turn = clientui.BuildTranscript(&proj)[0].Turn
+	if turn.Text != nil || len(turn.Work) != 4 || turn.Work[2].ID != "a2" || turn.Work[3].Kind != clientui.TranscriptTool {
+		t.Fatalf("work after step boundary = %+v, text=%+v; want all four rows still in Work", turn.Work, turn.Text)
+	}
+	if !turn.Running {
+		t.Fatal("turn stopped running between message completion and tool call")
+	}
+
+	// Once the execution terminates on a trailing tool row, no text is lifted
+	// out (ZCode keeps history default-open when the last flow row is not text).
+	proj.Execution.Status = protocol.ExecutionStatusSucceeded
+	proj.Execution.Ended = protocol.NewOptInt64(4500)
+	proj.Messages[2].ToolCalls[0].Status = "success"
+	turn = clientui.BuildTranscript(&proj)[0].Turn
+	if turn.Running || turn.Text != nil || len(turn.Work) != 4 {
+		t.Fatalf("tool-ending finished turn = %+v, text=%+v; want all rows in Work and Text nil", turn, turn.Text)
+	}
+
+	// A final assistant text after the last tool is the finished turn's reply.
+	proj.Messages = append(proj.Messages, protocol.Message{
+		ID: "a3", Role: "assistant", Text: "all green", Status: "complete", Created: 4600,
+	})
+	turn = clientui.BuildTranscript(&proj)[0].Turn
+	if turn.Text == nil || turn.Text.Text != "all green" || len(turn.Work) != 4 {
+		t.Fatalf("finished turn reply = %+v, want only final text outside work", turn.Text)
 	}
 }
 

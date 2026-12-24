@@ -15,6 +15,10 @@ import (
 
 // transcriptToolRow is one tool call's summary and detail.
 func transcriptToolRow(c *ui.Context, row TranscriptRow, o TranscriptOptions) {
+	transcriptToolRowIn(c, row, o, false)
+}
+
+func transcriptToolRowIn(c *ui.Context, row TranscriptRow, o TranscriptOptions, inGroup bool) {
 	card := row.Card
 	if card == nil {
 		return
@@ -24,7 +28,9 @@ func transcriptToolRow(c *ui.Context, row TranscriptRow, o TranscriptOptions) {
 	if card.Family == ToolQuestion && card.Running() {
 		t := c.Theme()
 		ui.Row(c.Key("tool-" + row.ID)).FillWidth().AlignItems(ui.Center).Gap(Space8).Children(func() {
-			ui.Icon(c, transcriptToolIcon(card)).FontSize(16).TextColor(t.TextMuted)
+			if !inGroup {
+				ui.Icon(c, transcriptToolIcon(card)).FontSize(16).TextColor(t.TextMuted)
+			}
 			transcriptShimmerText(c, "tool-verb-"+row.ID, transcriptToolVerb(c, card),
 				14*textScale(c), t.Text, 0)
 		})
@@ -32,8 +38,8 @@ func transcriptToolRow(c *ui.Context, row TranscriptRow, o TranscriptOptions) {
 	}
 	open := o.open("tool:"+row.ID, false)
 	label := transcriptToolLabel(c, card)
-	transcriptDisclosure(c, "tool-"+row.ID, label, open, o, func(hint ui.Color, hovered bool) {
-		transcriptToolSummaryHeader(c, row, o, hint, hovered)
+	transcriptDisclosure(c, "tool-"+row.ID, label, open, o, false, func(hint ui.Color, hovered bool) {
+		transcriptToolSummaryHeaderIn(c, row, o, hint, hovered, inGroup)
 	}, func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Stretch).Padding(Space8, 0, 0, 0).Children(func() {
 			transcriptToolDetail(c, card)
@@ -44,9 +50,15 @@ func transcriptToolRow(c *ui.Context, row TranscriptRow, o TranscriptOptions) {
 // transcriptToolSummaryHeader is shared by an individual call and the active
 // preview of a running consecutive-work group.
 func transcriptToolSummaryHeader(c *ui.Context, row TranscriptRow, o TranscriptOptions, hint ui.Color, hovered bool) {
+	transcriptToolSummaryHeaderIn(c, row, o, hint, hovered, false)
+}
+
+func transcriptToolSummaryHeaderIn(c *ui.Context, row TranscriptRow, o TranscriptOptions, hint ui.Color, hovered bool, inGroup bool) {
 	card := row.Card
 	t := c.Theme()
-	ui.Icon(c, transcriptToolIcon(card)).FontSize(16).TextColor(hint)
+	if !inGroup {
+		ui.Icon(c, transcriptToolIcon(card)).FontSize(16).TextColor(hint)
+	}
 	if card.Running() {
 		transcriptShimmerText(c, "tool-verb-"+row.ID, transcriptToolVerb(c, card),
 			14*textScale(c), t.Text, 0)

@@ -24,6 +24,9 @@ type SessionProjection struct {
 	Inbox    []protocol.InboxItem
 	// Execution is the newest execution, nil while none has run.
 	Execution *protocol.ExecutionState
+	// TurnTimings holds the durable per-turn start/end and status facts keyed
+	// by the turn's user prompt message ID.
+	TurnTimings map[string]protocol.TurnTiming
 	// Streaming is the assistant message whose text is still arriving.
 	Streaming *protocol.ActiveMessage
 	// Questions and Permissions are the pending asks, in creation order.
@@ -192,6 +195,12 @@ func copyProjection(in *SessionProjection) SessionProjection {
 	out.Activity.Jobs = append([]ActivityJob(nil), in.Activity.Jobs...)
 	out.Activity.Subagents = append([]ActivitySubagent(nil), in.Activity.Subagents...)
 	out.Compactions = append([]protocol.Compaction(nil), in.Compactions...)
+	if in.TurnTimings != nil {
+		out.TurnTimings = make(map[string]protocol.TurnTiming, len(in.TurnTimings))
+		for id, timing := range in.TurnTimings {
+			out.TurnTimings[id] = timing
+		}
+	}
 	if in.Execution != nil {
 		execution := *in.Execution
 		out.Execution = &execution
