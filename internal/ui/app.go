@@ -79,6 +79,8 @@ func Run(managed ManagedConfig) error {
 		}
 		d.routeNotification(intent)
 	})
+	mygo.App.OnBeforeQuit(d.handleBeforeQuit)
+	mygo.App.OnQuitCanceled(d.handleQuitCanceled)
 	mygo.App.WhenReady(func() { d.startApp() })
 	return mygo.App.Run()
 }
@@ -126,16 +128,11 @@ func (d *Desktop) startApp() {
 	d.win.OnFocus(func() { d.windowFocusChanged(true) })
 	d.win.OnBlur(func() { d.windowFocusChanged(false) })
 	d.win.OnHide(func() { d.windowFocusChanged(false) })
-	// Closing hides to tray; quitting is the tray and menu's job.
-	d.win.OnClose(func(e *mygo.CloseEvent) {
-		d.mu.Lock()
-		quitting := d.quitting
-		d.mu.Unlock()
-		if !quitting {
-			e.PreventDefault()
-			d.win.Hide()
-		}
-	})
+	// Closing the window hides to tray. Quitting from anywhere else — Dock
+	// Quit, the app menu's Quit / Cmd+Q, AppleScript quit, SIGTERM — goes
+	// through mygo.App's quit sequence, which calls OnBeforeQuit first and
+	// then closes windows through OnClose.
+	d.win.OnClose(d.handleWindowClose)
 	d.applyMenu()
 	d.applyTray()
 	// A deep link that arrived before the window existed opens its screen
@@ -174,10 +171,6 @@ func (d *Desktop) applyMenu() {
 				d.openSettings()
 				d.onMain(func() {})
 			}},
-			{Type: mygo.MenuItemSeparator},
-			{Label: msgNow("app.menu.quit", nil), Accelerator: "CmdOrCtrl+Q", Click: func(*mygo.MenuItem, *mygo.Window) {
-				d.requestQuit()
-			}},
 		}},
 		{Label: msgNow("app.menu.view", nil), Submenu: []*mygo.MenuItem{
 			{Label: msgNow("app.menu.toggleSidebar", nil), Accelerator: "CmdOrCtrl+Shift+B", Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -211,7 +204,7 @@ func (d *Desktop) applyTray() {
 			d.onMain(func() {})
 		}},
 		{Type: mygo.MenuItemSeparator},
-		{Label: msgNow("app.menu.quit", nil), Click: func(*mygo.MenuItem, *mygo.Window) { d.requestQuit() }},
+		{Label: msgNow("app.menu.quit", nil), Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
 	})
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:             "artemis",
@@ -245,15 +238,51 @@ func (d *Desktop) setTrayWaiting(count int) {
 	}
 }
 
-// requestQuit runs the quit path from the menu or tray.
-func (d *Desktop) requestQuit() {
+// handleWindowClose hides the main window to the tray on a plain close
+// request, and lets it close when the app is quitting.
+func (d *Desktop) handleWindowClose(e *mygo.CloseEvent) {
+	d.mu.Lock()
+	quitting := d.quitting
+	d.mu.Unlock()
+	if !quitting {
+		e.PreventDefault()
+		if d.win != nil {
+			d.win.Hide()
+		}
+	}
+}
+
+// handleBeforeQuit hooks Desktop.Quit (active-execution confirmation, core
+// close, managed child stop) into mygo.App's quit sequence so every quit
+// request — Dock Quit, Cmd+Q / the app menu's Quit, AppleScript quit,
+// SIGTERM, and the tray's Quit — runs the same checks and cleanup and is
+// allowed to close the windows afterward. A declined quit prevents the
+// sequence before any window closes.
+func (d *Desktop) handleBeforeQuit(e *mygo.QuitEvent) {
+	if e.SessionEnding {
+		// OS session end cannot be canceled and must not show dialogs.
+		d.mu.Lock()
+		d.quitting = true
+		d.mu.Unlock()
+		d.finishQuit()
+		return
+	}
 	d.Quit()
 	d.mu.Lock()
 	quitting := d.quitting
 	d.mu.Unlock()
-	if quitting {
-		mygo.App.Quit()
+	if !quitting {
+		e.PreventDefault()
 	}
+}
+
+// handleQuitCanceled resets Desktop.quitting when a quit sequence it
+// entered is canceled after OnBeforeQuit, so closing the window keeps
+// hiding to tray and the next quit runs the checks again.
+func (d *Desktop) handleQuitCanceled() {
+	d.mu.Lock()
+	d.quitting = false
+	d.mu.Unlock()
 }
 
 // trayIcon draws the 32×32 template mark the menu bar tints: a black round
