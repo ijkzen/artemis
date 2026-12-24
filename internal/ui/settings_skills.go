@@ -432,7 +432,7 @@ func (d *Desktop) skillRow(c *ui.Context, skill skillView) {
 			// group does.
 			ui.Row(c).AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
 				enabled := skill.enabled
-				ui.Switch(c, &enabled).Label(msg(c, "settings.skills.enable", nil))
+				clientui.Switch(c, &enabled).Label(msg(c, "settings.skills.enable", nil))
 				if enabled != skill.enabled {
 					d.setSkillEnabled(workspace, skill, enabled)
 				}

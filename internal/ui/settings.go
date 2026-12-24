@@ -502,7 +502,7 @@ func (d *Desktop) generalSettings(c *ui.Context) {
 			Highlight:   d.jumpActive("general.notifications"),
 			Control: func() {
 				on := enabled
-				ui.Switch(c, &on)
+				clientui.Switch(c, &on)
 				if on != enabled {
 					d.setNotifications(on)
 				}

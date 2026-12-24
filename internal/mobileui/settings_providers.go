@@ -702,7 +702,7 @@ func (m *Mobile) providerHeader(c *ui.Context, server *clientcore.ServerCore, do
 			ui.Text(c, name).FontWeight(600).FontSize(17).Grow(1).SingleLine()
 			m.providerStatusIcon(c, row)
 			if !readOnly {
-				sw := ui.Switch(c, &form.enabled).Label(enableLabel)
+				sw := clientui.Switch(c, &form.enabled).Label(enableLabel)
 				sw.Disabled(saving)
 				if sw.Changed() {
 					m.requestProviderSave(server, doc)

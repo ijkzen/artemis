@@ -319,7 +319,7 @@ func (m *Mobile) agentRow(c *ui.Context, agent mobileAgentView) {
 			ui.Text(c, agent.name).Grow(1).FontSize(15)
 			if editable {
 				enabled := agent.enabled
-				sw := ui.Switch(c, &enabled).Label(enableLabel)
+				sw := clientui.Switch(c, &enabled).Label(enableLabel)
 				if sw.Changed() {
 					m.setAgentEnabled(workspace, agent, enabled)
 				}

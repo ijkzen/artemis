@@ -639,7 +639,7 @@ func (d *Desktop) providerEnabledSwitch(c *ui.Context, server *clientcore.Server
 	if form.enabled {
 		label = msg(c, "settings.providers.disable", nil)
 	}
-	sw := ui.Switch(c, &form.enabled).Label(label)
+	sw := clientui.Switch(c, &form.enabled).Label(label)
 	clientui.Tooltip(c, sw, label)
 	d.mu.Lock()
 	saving := d.providerSaving

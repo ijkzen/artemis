@@ -265,7 +265,7 @@ func (d *Desktop) commandRow(c *ui.Context, workspace string, command commandVie
 			d.openCommandForm(command.id)
 		}
 		enabled := command.enabled
-		ui.Switch(c, &enabled).Label(msg(c, "settings.commands.enable", nil))
+		clientui.Switch(c, &enabled).Label(msg(c, "settings.commands.enable", nil))
 		if enabled != command.enabled {
 			d.setCommandEnabled(workspace, command, enabled)
 		}

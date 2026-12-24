@@ -401,7 +401,7 @@ func (d *Desktop) mcpServerRow(c *ui.Context, server *clientcore.ServerCore, wor
 				}
 			}
 			enabled := row.enabled()
-			ui.Switch(c.Key("mcp-switch-"+row.name), &enabled).
+			clientui.Switch(c.Key("mcp-switch-"+row.name), &enabled).
 				Label(msg(c, "settings.mcp.switchNamed", map[string]any{"name": row.name}))
 			if enabled != row.enabled() {
 				d.toggleMCPServer(server, workspace, row, enabled)
@@ -772,7 +772,7 @@ func (d *Desktop) mcpFieldsForm(c *ui.Context, editing bool) {
 			// The workspace process-sharing switch with its hint line.
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Switch(c.Key("mcp-form-isolation"), &f.isolation).
+					clientui.Switch(c.Key("mcp-form-isolation"), &f.isolation).
 						Label(msg(c, "settings.mcp.form.shareProcess", nil))
 					ui.Text(c, msg(c, "settings.mcp.form.shareProcess", nil)).
 						FontSize(clientui.SettingsIntroSize).FontWeight(500).TextColor(t.TextMuted)

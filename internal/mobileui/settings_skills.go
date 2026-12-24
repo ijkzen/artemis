@@ -375,7 +375,7 @@ func (m *Mobile) skillRow(c *ui.Context, server *clientcore.ServerCore, workspac
 		if writable {
 			ui.Row(c).AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
 				enabled := skill.enabled
-				sw := ui.Switch(c, &enabled).Label(enableLabel)
+				sw := clientui.Switch(c, &enabled).Label(enableLabel)
 				if sw.Changed() {
 					m.setSkillEnabled(workspace, skill, enabled)
 				}

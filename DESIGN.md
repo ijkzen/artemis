@@ -357,6 +357,7 @@ Composer 是完整控制面，但视觉上只有一个主操作。
 - **SET-01（MUST）** 桌面设置对齐 ZCode：左栏 268（三个分组标题 + 每项 16px 图标），右栏是带 1px 边框、12px 圆角的面板，内容列最大 896 居中；移动端单列。
 - **SET-02（MUST）** 设置项是卡片里的行：label（14px medium）+ 说明（次要文字）在左，控件列固定 192（宽表单 280）在右，行间 1px 分隔线；不用 placeholder 代替标签。
 - **SET-03（MUST）** 保存行为一致：设置值即时保存并就地反馈（文本字段失焦/回车提交）；只有新建/编辑资源的表单保留 Save/Cancel。
+- **SET-08（MUST）** 开关统一使用 `clientui.Switch`，不直接用 MyGo 原生 `ui.Switch`：后者滑块固定纯白，暗色下与白轨道同色；`clientui.Switch` 对齐 ZCode `switch.tsx`（开启 `Accent` 轨道 + `AccentText` 滑块，关闭 30% `Accent` 轨道）。
 - **SET-04（MUST）** 破坏性操作放在 Danger zone，确认框写出对象和后果。
 - **SET-05（MUST）** 表单错误就地显示并聚焦第一个错误，不只弹通用 toast。
 - **SET-06（SHOULD）** 设置可搜索（左栏"搜索设置"入口，命中跳分类），导航分组不超过三组、每组不超过 6 项。

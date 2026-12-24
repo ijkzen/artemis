@@ -692,7 +692,7 @@ func (m *Mobile) mcpFormFields(c *ui.Context, editing bool) {
 	})
 	ui.Column(c).FillWidth().Gap(4).Children(func() {
 		ui.Row(c).MinHeight(44).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Switch(c.Key("mcp-form-isolation"), &f.Isolation).
+			clientui.Switch(c.Key("mcp-form-isolation"), &f.Isolation).
 				Label(msg(c, "settings.mcp.form.shareProcess", nil))
 			ui.Text(c, msg(c, "settings.mcp.form.shareProcess", nil)).FontSize(14 * scale)
 		})

@@ -124,7 +124,7 @@ func (m *Mobile) notificationsRow(c *ui.Context) {
 					TextColor(t.TextMuted).LineHeight(1.45)
 			})
 			on := enabled
-			ui.Switch(c.Key("settings-notifications"), &on).
+			clientui.Switch(c.Key("settings-notifications"), &on).
 				Label(msg(c, "settings.notifications.enable", nil))
 			if on != enabled {
 				m.setNotifications(on)

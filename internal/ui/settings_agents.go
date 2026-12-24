@@ -340,7 +340,7 @@ func (d *Desktop) agentRow(c *ui.Context, agent agentView) {
 			}
 			if editable {
 				enabled := agent.enabled
-				ui.Switch(c, &enabled).Label(msg(c, "settings.agents.enable", nil))
+				clientui.Switch(c, &enabled).Label(msg(c, "settings.agents.enable", nil))
 				if enabled != agent.enabled {
 					d.setAgentEnabled(workspace, agent, enabled)
 				}

@@ -264,7 +264,7 @@ func (m *Mobile) commandRow(c *ui.Context, workspace string, command mobileComma
 			m.openCommandForm(command.id)
 		}
 		enabled := command.enabled
-		sw := ui.Switch(c, &enabled).Label(enableLabel)
+		sw := clientui.Switch(c, &enabled).Label(enableLabel)
 		if sw.Changed() {
 			m.setCommandEnabled(workspace, command, enabled)
 		}
