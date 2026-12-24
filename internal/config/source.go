@@ -31,11 +31,12 @@ type Options struct {
 	Getenv func(string) (string, bool)
 	// Debounce is how long a burst of edits is coalesced. Zero uses 250 ms.
 	Debounce time.Duration
-	// ScanInterval is how often the recursive watcher checks its sources.
-	// Zero uses 250 ms, so an edit is observed within one debounce window.
+	// ScanInterval is retained for source compatibility. The watcher is
+	// event-driven now, so it no longer drives periodic directory scans; the
+	// field may be set but has no effect.
 	ScanInterval time.Duration
-	// ReconcileInterval forces a full rescan on a bounded timer. Zero uses
-	// five minutes.
+	// ReconcileInterval forces a full rescan on a bounded timer as a fallback
+	// for missed filesystem notifications. Zero uses 60 seconds.
 	ReconcileInterval time.Duration
 	// Publish receives one event per changed revision. Nil drops events.
 	Publish func(Event)
@@ -64,7 +65,7 @@ func (o Options) withDefaults() Options {
 		o.ScanInterval = 250 * time.Millisecond
 	}
 	if o.ReconcileInterval <= 0 {
-		o.ReconcileInterval = 5 * time.Minute
+		o.ReconcileInterval = 60 * time.Second
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()

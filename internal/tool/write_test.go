@@ -284,7 +284,9 @@ func TestWriteExternalPathAsksForExternalDirectoryThenEdit(t *testing.T) {
 	}
 }
 
-func TestWriteFailureLeavesNoPartialFile(t *testing.T) {
+// TestWriteFailureLeavesNoStrayFile proves a failed write leaves the session
+// directory with only the conflicting entry and no temporary file.
+func TestWriteFailureLeavesNoStrayFile(t *testing.T) {
 	t.Parallel()
 
 	env, root := newEnv(t)
@@ -304,10 +306,39 @@ func TestWriteFailureLeavesNoPartialFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readdir: %v", err)
 	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".artemis-tmp-") {
-			t.Errorf("temporary file left behind: %s", entry.Name())
-		}
+	if len(entries) != 1 || entries[0].Name() != "late" || !entries[0].IsDir() {
+		t.Errorf("session directory = %+v, want only the late directory", entries)
+	}
+}
+
+// TestWritePreservesInodeAndHardlink proves write mutates the target in place
+// rather than replacing it with a renamed temporary file.
+func TestWritePreservesInodeAndHardlink(t *testing.T) {
+	t.Parallel()
+
+	env, root := newEnv(t)
+	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
+	path := writeFile(t, root, "a.txt", "old\n")
+	link := filepath.Join(root, "a-hardlink.txt")
+	if err := os.Link(path, link); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat before: %v", err)
+	}
+	mustSucceed(t, runtime, env, "read", `{"path":"a.txt"}`)
+	mustSucceed(t, runtime, env, "write", `{"path":"a.txt","content":"new content\n"}`)
+
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat after: %v", err)
+	}
+	if !os.SameFile(before, after) {
+		t.Error("write replaced the inode instead of writing in place")
+	}
+	if got := readFile(t, link); got != "new content\n" {
+		t.Errorf("hardlink content = %q, want the new content", got)
 	}
 }
 

@@ -237,22 +237,22 @@ func TestManualCompactionPublishesTransientRunningStatus(t *testing.T) {
 
 	var active []bool
 	var triggers []protocol.CompactionTrigger
-	deadline := time.After(2 * time.Second)
+	recvCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	for len(active) < 2 {
-		select {
-		case event := <-sub.Events():
-			if event.Type != protocol.EventSessionCompacting {
-				continue
-			}
-			var payload protocol.SessionCompactingData
-			if err := json.Unmarshal(event.Data, &payload); err != nil {
-				t.Fatalf("decode session.compacting: %v", err)
-			}
-			active = append(active, payload.Active)
-			triggers = append(triggers, payload.Trigger)
-		case <-deadline:
-			t.Fatalf("compacting statuses = %v, want start and stop", active)
+		event, ok := sub.Recv(recvCtx)
+		if !ok {
+			t.Fatalf("compacting statuses = %v, want start and stop (ctx=%v)", active, recvCtx.Err())
 		}
+		if event.Type != protocol.EventSessionCompacting {
+			continue
+		}
+		var payload protocol.SessionCompactingData
+		if err := json.Unmarshal(event.Data, &payload); err != nil {
+			t.Fatalf("decode session.compacting: %v", err)
+		}
+		active = append(active, payload.Active)
+		triggers = append(triggers, payload.Trigger)
 	}
 	if !active[0] || active[1] {
 		t.Errorf("active sequence = %v, want [true false]", active)

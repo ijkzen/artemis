@@ -206,8 +206,14 @@ func TestPromoteRunsTheQueuedItemAheadOfTheQueue(t *testing.T) {
 
 	store, _, session := openStore(t)
 	release := make(chan struct{})
+	enteredHold := make(chan struct{})
+	var holdOnce sync.Once
 	model := fake.New(
 		fake.Step{Deltas: []string{"working"}, Hold: func(ctx context.Context) {
+			// Signal once the first turn is genuinely inside the held model
+			// stream: by then its inbox item is delivered and published, so
+			// superseding cannot race ahead of the first delivery.
+			holdOnce.Do(func() { close(enteredHold) })
 			// The stream stalls until the release or the supersede lands.
 			select {
 			case <-ctx.Done():
@@ -223,10 +229,23 @@ func TestPromoteRunsTheQueuedItemAheadOfTheQueue(t *testing.T) {
 	// The delivery order tells the story: the promoted item must be the
 	// first delivery after the supersede, ahead of the queue.
 	subscription := store.SubscribeAll()
+	recvCtx, cancelRecv := context.WithCancel(context.Background())
+	var readerWG sync.WaitGroup
+	t.Cleanup(func() {
+		cancelRecv()
+		subscription.Close()
+		readerWG.Wait()
+	})
 	var mu sync.Mutex
 	var delivered []string
+	readerWG.Add(1)
 	go func() {
-		for event := range subscription.Events() {
+		defer readerWG.Done()
+		for {
+			event, ok := subscription.Recv(recvCtx)
+			if !ok {
+				return
+			}
 			if event.Type != protocol.EventInboxDelivered {
 				continue
 			}
@@ -240,15 +259,10 @@ func TestPromoteRunsTheQueuedItemAheadOfTheQueue(t *testing.T) {
 		}
 	}()
 	promptSession(t, store, runtime, session, "first")
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := store.LatestExecution(context.Background(), session.ID); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the first turn never started")
-		}
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-enteredHold:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the first turn never entered the held model stream")
 	}
 	second := admitQueuedPrompt(t, store, session, "second")
 	third := admitQueuedPrompt(t, store, session, "third")
@@ -269,7 +283,7 @@ func TestPromoteRunsTheQueuedItemAheadOfTheQueue(t *testing.T) {
 	// then check the order the log recorded.
 	// Four deliveries take four scheduler round-trips, so under a loaded gate
 	// the chain needs the same budget waitTerminalExecution uses.
-	deadline = time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		mu.Lock()
 		seen := len(delivered)

@@ -260,7 +260,7 @@ func runEdit(ctx context.Context, env *Env, target *pathjail.Target, display str
 	}
 
 	if !bytes.Equal(outcome.final, outcome.original) {
-		written, err := target.WriteAtomic(outcome.final, outcome.info.Mode().Perm(), true)
+		written, err := target.WriteDirect(outcome.final, outcome.info.Mode().Perm(), true)
 		if err != nil {
 			return nil, writeFailedError(display, err)
 		}

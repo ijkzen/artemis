@@ -17,7 +17,7 @@ type ProviderDefaults struct {
 
 // ProviderDefaults returns the catalog metadata for one provider ID.
 func (s *Service) ProviderDefaults(providerID string) (ProviderDefaults, bool) {
-	entry, ok := s.store.current().Providers[providerID]
+	entry, ok := s.store.findActiveProvider(providerID)
 	if !ok {
 		return ProviderDefaults{}, false
 	}
@@ -35,7 +35,7 @@ func (s *Service) ProviderDefaults(providerID string) (ProviderDefaults, bool) {
 // dependency there, so a user-added provider whose ID matches the catalog can
 // fall back to the catalog's variable names.
 func (s *Service) ProviderEnv(providerID string) []string {
-	entry, ok := s.store.current().Providers[providerID]
+	entry, ok := s.store.findActiveProvider(providerID)
 	if !ok {
 		return nil
 	}

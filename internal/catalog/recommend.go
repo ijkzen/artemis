@@ -6,8 +6,9 @@ import (
 	"strings"
 )
 
-// The model editor's smart-match resolver. It reads only the current catalog
-// snapshot: no credentials, availability, or configuration. The match layers
+// The model editor's smart-match resolver. It reads the active catalog source
+// on demand without retaining a snapshot tree: no credentials, availability,
+// or configuration. The match layers
 // are, in order, the same provider's exact model ID, an exact model ID under
 // any provider, a normalized ID, a family or prefix match, and a small rule
 // table that fills what the catalog does not describe. A miss falls back to
@@ -55,7 +56,7 @@ func (s *Service) Recommend(modelID, providerID, protocol string) Recommendation
 	if modelID == "" {
 		return recommendation
 	}
-	snapshot := s.store.current()
+	snapshot := s.store.activeSnapshotForMatch()
 	if snapshot != nil {
 		if model, kind, ok := matchModel(snapshot, providerID, modelID); ok {
 			recommendation.Matched = true

@@ -268,7 +268,7 @@ func runWrite(ctx context.Context, env *Env, target *pathjail.Target, display, c
 		if state.existed {
 			mode = info.Mode().Perm()
 		}
-		written, err := target.WriteAtomic(state.final, mode, true)
+		written, err := target.WriteDirect(state.final, mode, true)
 		if err != nil {
 			return nil, writeFailedError(display, err)
 		}
@@ -366,7 +366,7 @@ func fileChangedError(display string) *Error {
 	}
 }
 
-// writeFailedError maps an atomic-write failure to the model-facing error.
+// writeFailedError maps a direct-write failure to the model-facing error.
 func writeFailedError(display string, err error) *Error {
 	switch {
 	case errors.Is(err, pathjail.ErrEscapesRoot):

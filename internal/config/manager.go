@@ -96,6 +96,8 @@ type Manager struct {
 	// fingerprints is the watcher's last-seen input fingerprint per key. The
 	// empty key is the global resolution.
 	fingerprints map[string]string
+	// watch owns the fsnotify watcher and its directory-to-key map.
+	watch *watchState
 
 	patchMu sync.Mutex
 	// onResolve observes one resolution. Tests use it to prove single-flight.
@@ -118,6 +120,8 @@ func New(opts Options) *Manager {
 	manager.global = manager.resolve(ScopeGlobal, "")
 	manager.rememberFingerprint("")
 	manager.logStartup()
+	manager.watch = newWatchState(opts.Logger)
+	manager.syncWatches()
 	manager.wg.Add(1)
 	go manager.watchLoop()
 	return manager
@@ -154,8 +158,12 @@ func (m *Manager) Resolve(root string) *Resolved {
 		return resolved
 	}
 	m.mu.Lock()
+	_, alreadyWatched := m.watched[root]
 	m.watched[root] = true
 	m.mu.Unlock()
+	if !alreadyWatched {
+		m.syncWatches()
+	}
 	m.rememberFingerprint(root)
 	value, _, _ := m.sf.Do(root, func() (any, error) {
 		return m.resolve(ScopeProject, root), nil
@@ -179,18 +187,26 @@ func (m *Manager) WatchWorkspace(root string) {
 		return
 	}
 	m.mu.Lock()
+	_, alreadyWatched := m.watched[root]
 	m.watched[root] = true
 	m.mu.Unlock()
+	if !alreadyWatched {
+		m.syncWatches()
+	}
 	m.rememberFingerprint(root)
 }
 
 // UnwatchWorkspace stops watching a deleted workspace.
 func (m *Manager) UnwatchWorkspace(root string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	_, existed := m.watched[root]
 	delete(m.watched, root)
 	delete(m.spaces, root)
 	delete(m.fingerprints, root)
+	m.mu.Unlock()
+	if existed {
+		m.syncWatches()
+	}
 }
 
 // WatchedRoots returns the workspace roots being watched, sorted.
@@ -268,75 +284,6 @@ func (m *Manager) cached(key string) *Resolved {
 		return m.global
 	}
 	return m.spaces[key]
-}
-
-// watchLoop is the recursive watcher. It stat-scans every source, marks a
-// change, and applies one debounce window to a burst of edits.
-func (m *Manager) watchLoop() {
-	defer m.wg.Done()
-	ticker := time.NewTicker(m.opts.ScanInterval)
-	defer ticker.Stop()
-	reconcile := time.NewTicker(m.opts.ReconcileInterval)
-	defer reconcile.Stop()
-
-	dirty := map[string]bool{}
-	var deadline time.Time
-	for {
-		select {
-		case <-m.ctx.Done():
-			return
-		case <-reconcile.C:
-			// A missed notification or an overflow still converges.
-			m.refresh("", ScopeGlobal, "", false)
-			for _, root := range m.WatchedRoots() {
-				m.refresh(root, ScopeProject, root, false)
-			}
-		case <-ticker.C:
-			now := m.opts.Now()
-			changed := false
-			for _, key := range append([]string{""}, m.WatchedRoots()...) {
-				fingerprint := fingerprintSpecs(m.watchSpecs(key))
-				m.mu.Lock()
-				previous, seen := m.fingerprints[key]
-				m.fingerprints[key] = fingerprint
-				m.mu.Unlock()
-				if seen && previous != fingerprint {
-					dirty[key] = true
-					changed = true
-				}
-			}
-			if changed {
-				deadline = now.Add(m.opts.Debounce)
-			}
-			if len(dirty) == 0 || now.Before(deadline) {
-				continue
-			}
-			globalDirty := dirty[""]
-			keys := make([]string, 0, len(dirty))
-			for key := range dirty {
-				keys = append(keys, key)
-			}
-			dirty = map[string]bool{}
-			sort.Strings(keys)
-			if globalDirty {
-				// A global edit changes every workspace resolution. Resolve
-				// each workspace once here; its own dirty mark is redundant.
-				//
-				// The refresh publishes on a new revision by itself. Forcing
-				// the event would re-publish a revision the reconcile tick
-				// already delivered when it caught the same edit inside this
-				// debounce window.
-				m.refresh("", ScopeGlobal, "", false)
-				for _, root := range m.WatchedRoots() {
-					m.refresh(root, ScopeProject, root, false)
-				}
-				continue
-			}
-			for _, key := range keys {
-				m.refresh(key, ScopeProject, key, false)
-			}
-		}
-	}
 }
 
 // watchSpecs returns the sources whose edits belong to one wake key. A

@@ -1,6 +1,6 @@
 # Read before overwrite
 
-**Status:** accepted (2026-12-04)
+**Status:** accepted (2026-12-04), amended by [ADR-0020](0020-server-memory-non-resident-catalog-and-file-backed-writes.md) (tracker entries are capped at 4 096 paths per session and cleared when a session is deleted; read-before-write and `file_changed` rules unchanged)
 
 `write` may overwrite an existing file, and `edit` may change one, only after the session has
 read that file successfully. The session keeps a memory-only map of canonical paths to the

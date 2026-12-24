@@ -10,6 +10,7 @@ github.com/ebitengine/purego v0.11.1 Apache-2.0
 github.com/egoist/mygo v0.11.1 MIT
 github.com/dustin/go-humanize v1.1.0 MIT
 github.com/fatih/color v1.19.0 MIT
+github.com/fsnotify/fsnotify v1.10.1 BSD-3-Clause
 github.com/go-faster/errors v0.8.0 BSD-3-Clause
 github.com/go-faster/jx v1.2.0 MIT
 github.com/go-faster/yaml v0.4.6 Apache-2.0

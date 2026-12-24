@@ -244,7 +244,7 @@ listing and a failed read do not.
 ### 3.2 Behavior
 
 - Missing parent directories are created inside the trusted root with `0777 &^ umask`.
-- A new file is created atomically with mode `0666 &^ umask` (usually 0644).
+- A new file is created with mode `0666 &^ umask` (usually 0644; applied to the opened handle).
 - An existing regular file is overwritten only if §7.2's read-before-write check passes. A
   read that happened before the file's last modification fails with `file_changed` and tells the
   model to read it again. A file created by this session's `write` counts as read.
@@ -259,10 +259,12 @@ listing and a failed read do not.
 - Line endings: if the existing file's line endings are dominantly CRLF and `content` contains no
   `\r`, every `\n` is converted to `\r\n`. Otherwise bytes are written as given. New files keep
   the model's line endings.
-- The write goes through the atomic mutation path (§7.3): 0600 temp in the target directory,
-  `fchmod` to the target mode (existing mode, or the create mode), fsync, rename inside the same
-  `Root` (#21 WS-3). A failed rename falls back to no partial state: the temp is removed and the
-  call fails with `write_failed`.
+- The write goes through the direct in-place mutation path (§7.3, ADR-0020): open through the
+  same `Root` without `O_TRUNC`, verify `fstat` regular type, set mode via handle `Chmod`, then
+  `Truncate(0)` and write in place. Inode, hardlinks, and existing permissions are preserved; no
+  temp file, fsync, or rename is used, so there are no crash-left `.artemis-tmp-*` files and no
+  startup temp sweep. A kill mid-write can leave a partially written target (accepted OpenCode
+  parity tradeoff; §7.3).
 - The permission request uses the `edit` action on the canonical path, with a unified-diff
   preview in `metadata.files` (§8). The diff is computed against the current content.
 
@@ -401,7 +403,7 @@ zsh, no rc for POSIX sh), as #21 SH-3 requires.
   `\r\n` becomes `\n`; for each remaining line, everything before the last bare `\r` is dropped
   (terminal progress collapse); individual lines are clamped at 2 000 characters.
 - The normalized output is streamed to clients as transient `session.tool.progress` deltas
-  (`{toolCallID, tool, phase: "output", delta}`) and to the job ring/file for background calls.
+  (`{toolCallID, tool, phase: "output", delta}`) and to the job log file for background calls.
 
 ### 5.4 Foreground result
 
@@ -436,8 +438,11 @@ You will be notified when it completes.
 ```
 
 Metadata adds `{jobID, outputPath, status: "running"}`. The tool call completes; the job runs on.
-- Job output goes to a 1 MiB in-memory ring (#8 §5) and to a file that is capped at 50 MiB; when
-  the cap is reached the file ends with `[output truncated]` and the job keeps running.
+- Job output is file-backed (OpenCode parity, ADR-0020): it is written to a log file capped at
+  50 MiB; when the cap is reached the file ends with `[output truncated]` and the job keeps
+  running. There is no per-job in-memory output ring on the Go heap. `GET .../jobs/{jobID}` reads
+  up to the last `RingBytes` (default 1 MiB) window from the log file via `ReadAt`, and the
+  completion `<tail>` is computed from a transient bounded read of that log file window.
 - Limits: 16 active jobs per session, 64 global, configurable (#8). Over a limit fails the call
   with `job_limit`.
 - Completion delivery: when the job exits, times out, or is cancelled, the server injects a
@@ -455,7 +460,8 @@ Exited with code 1
 - Transient `session.job.updated {jobID, sessionID, status, command, exitCode?, signal?,
   startedAt, endedAt?}` lets clients render job cards. Jobs are memory-only: a restart loses
   them, the already-completed tool call stays successful, and no completion item is injected
-  (#8 §5). Recently finished jobs (last 25 per session) stay in memory for the UI.
+  (#8 §5). Recently finished jobs (last 25 per session) keep their metadata (status, command,
+  timestamps, exit code, log path) in memory for the UI — only metadata, no output buffer.
 - Cancellation: `POST /sessions/{id}/jobs/{jobID}/cancel` terminates the group and injects the
   completion item with `state="cancelled"`. Session interrupt and delete cancel all of the
   session's jobs (#8, #9 §14).
@@ -594,7 +600,11 @@ Writes to the Artemis tool-output/attachment roots are rejected (`read_only_root
 - A session-scoped, **memory-only** map from canonical path to the file identity observed at the
   last successful read: `{device, inode, size, mtimeNs}` (Windows: volume/file index where
   available, plus size/mtime). It survives compaction and edits from the next turn; it is
-  cleared on server restart and not copied by fork or export (a new session must read first).
+  cleared on server restart and when the session is deleted (including session-tree and
+  workspace cascade deletion), and it is not copied by fork or export (a new session must read
+  first). Each session holds at most 4 096 tracked paths: recording a new path beyond that cap
+  resets only that session's map, so previously dropped paths must be read again before writing
+  (fail-closed — the cap never lets an unrecorded or stale read pass read-before-write).
 - A successful `read` of a text or media file records the identity. A directory listing does not.
   A successful `write`/`edit` records the new identity.
 - `write` on an existing file, and `edit` on any file, require the path in the tracker:
@@ -607,16 +617,25 @@ Writes to the Artemis tool-output/attachment roots are rejected (`read_only_root
   race any file (#21 S12). It prevents the common catastrophic case where a model overwrites a
   file it never saw.
 
-### 7.3 Per-path serialization and atomic replacement
+### 7.3 Per-path serialization and direct replacement
 
 - `write` and `edit` take a process-local keyed mutex on the canonical path for the whole
   read/check/write transaction. The lock is not held while waiting for a permission decision;
   §4.4 re-validates afterward.
-- Replacement is atomic per #21 WS-3: 0600 temp file in the target directory, write, `fchmod` the
-  handle to the target mode (existing mode preserved; new files `0666 &^ umask`), fsync, rename
-  inside the same `Root`; the temp is removed on any failure. Hardlinks are not preserved by the
-  rename; that is accepted in #21 WS-4.
-- Startup sweeps stale `.artemis-tmp-*` files older than one hour.
+- Replacement is direct in-place write (ADR-0020, aligned with OpenCode `FileMutation`):
+  `Root.OpenFile` opens the target inside `os.Root` without `O_TRUNC`, `fstat` on the opened
+  handle verifies a regular file before truncating (directories and non-regular files fail
+  untouched), mode is applied on the handle via `Chmod` (never path-based `Root.Chmod`, #21
+  WS-3), then `Truncate(0)` and a full write. Inodes and hardlinks are preserved across
+  overwrite (changing #21 WS-4's prior rename-breaks-hardlinks note). No temp file, `fsync`, or
+  rename is created, so direct writes produce no `.artemis-tmp-*` litter.
+- Accepted tradeoff vs the former #21 WS-3 temp+rename path: if the process is SIGKILLed or the
+  machine loses power after truncation and before the write completes, the target can contain
+  partial bytes (matching OpenCode's direct write). Normal error paths still close and report
+  `write_failed`; read-before-write, BOM/CRLF rules, per-path serialization, and `os.Root`
+  containment are unchanged.
+- There is no startup `.artemis-tmp-*` workspace sweep (the former `SweepTempFiles` WalkDir pass
+  was removed along with temp-file creation).
 - Diffs for `metadata.files` are computed in-process (bounded line count; beyond the bound the
   patch is omitted with `patchTruncated: true` and only counts are reported).
 
@@ -668,10 +687,12 @@ a policy denial is `policy_denied` and never produces a request (#10 §6). The a
 - Tool calls are `call_` UUIDv7; the tool-output file key is the call ID
   (`<data>/tool-output/<callID>`).
 - Background job output files are `<data>/tool-output/<jobID>.log` (50 MiB cap) and join the
-  existing 7-day tool-output sweep; jobs themselves stay memory-only.
+  existing 7-day tool-output sweep; jobs themselves stay memory-only (metadata only — log bytes
+  are not cached in job structs).
 - `read` media creates an `att_` attachment with an `attachment_refs` row owned by the tool-call
   event (#22 §7).
-- The read tracker is memory-only and never exported.
+- The read tracker is memory-only and never exported; entries are capped at 4 096 per session and
+  deleted when their session is deleted.
 - `tool.success` carries the bounded content (≤50 KiB) or the truncation marker + path; diff
   metadata is capped at 100 KiB.
 
@@ -744,12 +765,12 @@ From **OpenCode V2** (the capability benchmark):
 | Directory read | yes | yes | no glob tool in v1; `rg --files` remains for search |
 | Read lazy `AGENTS.md` injection | on read | **no** | #9 chose eager nested discovery |
 | Read-before-edit/write | none | **required** | `write`/`edit` are allow-by-default inside the workspace; blind overwrite is the worst failure (ADR-0006) |
-| Write atomicity | direct truncate+write | **temp + fsync + rename** | #21 WS-3 requires it |
+| Write path | direct truncate+write | same (aligned ADR-0020; `os.Root` + handle fstat/Chmod/Truncate) | #21 WS-3 fd-relative/handle-only mode safety kept; superseded temp+rename atomicity to avoid temp litter, startup full-tree sweeps, and rename breaking hardlinks |
 | Edit matching | exact → typography → line trim | same | model ergonomics without inventing a fuzzy patch |
 | Non-UTF-8 edits | lossy read + write | **refuse** | avoid corrupting Latin-1/UTF-16 files |
 | Shell timeout | success with timeout flag | **failed tool call** | forces the model to change strategy (Claude Code parity) |
 | Background completion | synthetic inbox item | same | #9 inbox |
-| Job output | file-backed | 1 MiB ring + 50 MiB file | #8 ring; bounded disk |
+| Job output | file-backed | file-backed (aligned ADR-0020; bounded window read from log for `GetJob`/`<tail>`) | removes 1 MiB preallocated ring per job that survived completion in idle sessions |
 | Question caps | unlimited array | 1–4 questions, 0–4 options | bounded UI/input; free-text-only questions allowed |
 | Question skip | dismissal with optional message | same (`dismissed`) | avoids deadlocking a run |
 | Auto-background on timeout | no (kill) | no (kill) | predictable; no orphaned servers |
@@ -771,6 +792,11 @@ From **Claude Code**:
   `b020f1018b`): `packages/core/src/tool/plugin/{read,write,edit,shell,question}.ts`,
   `tool/read-filesystem.ts`, `tool-output.ts`, `file-mutation.ts`, `shell/result.ts`, `job.ts`,
   `packages/schema/src/{tool,question,session-message}.ts`; #6 teardown.
+- ADR-0020 storage alignment checks (2026-12-24) additionally read OpenCode checkout files:
+  `packages/core/src/environment/local.ts` (`fs.mkdir` + `fs.writeFile` direct write),
+  `packages/core/src/environment/exec-defaults.ts` (`cat >` direct redirect write),
+  `packages/core/src/tool/plugin/write.ts`, `edit.ts` (both route through `FileMutation`), and
+  `job.ts` (`COMPLETED_LIMIT = 25`, consumed-only eviction nuance noted in ADR-0020).
 - Claude Code tools reference: <https://code.claude.com/docs/en/tools-reference> (Read/Write/Edit/
   Bash/AskUserQuestion behavior, read-before-edit, timeout and background rules); tool schema
   descriptions from the public tools reference and the extracted-schema write-ups.

@@ -16,8 +16,9 @@ const DefaultRefreshInterval = 6 * time.Hour
 
 // Options configures a Service.
 type Options struct {
-	// Dir is the state directory that owns the catalog cache. Empty disables
-	// the disk cache; the embedded snapshot still serves.
+	// Dir is the state directory that owns the catalog cache and the extracted
+	// embedded source file used for byte-range on-demand reads. Empty disables
+	// disk files; the embedded snapshot still serves via streaming fallback.
 	Dir string
 	// URL is the catalog endpoint. Empty uses DefaultURL.
 	URL string

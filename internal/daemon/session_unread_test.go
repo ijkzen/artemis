@@ -48,30 +48,33 @@ func newUnreadEnv(t *testing.T) (*state.Store, *daemon.Handler, *state.Session) 
 // event for the session arrives and returns its marker.
 func awaitUnreadChanged(t *testing.T, sub *state.Subscription, sessionID string) int64 {
 	t.Helper()
-	deadline := time.After(2 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
 	for {
-		select {
-		case event, ok := <-sub.Events():
-			if !ok {
+		event, ok := sub.Recv(ctx)
+		if !ok {
+			if ctx.Err() != nil {
+				t.Fatal("the transient unread change never arrived")
+			}
+			select {
+			case <-sub.Dropped():
+				t.Fatal("the subscription dropped")
+			default:
 				t.Fatal("the subscription closed before the unread change arrived")
 			}
-			if event.Type != protocol.EventSessionUnreadChanged || event.SessionID != sessionID {
-				continue
-			}
-			data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
-			if err != nil {
-				t.Fatalf("decode the unread change: %v", err)
-			}
-			changed, ok := data.(*protocol.SessionUnreadChangedData)
-			if !ok {
-				t.Fatalf("the unread change decoded as %T", data)
-			}
-			return changed.UnreadAt
-		case err := <-sub.Dropped():
-			t.Fatalf("the subscription dropped: %v", err)
-		case <-deadline:
-			t.Fatal("the transient unread change never arrived")
 		}
+		if event.Type != protocol.EventSessionUnreadChanged || event.SessionID != sessionID {
+			continue
+		}
+		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
+		if err != nil {
+			t.Fatalf("decode the unread change: %v", err)
+		}
+		changed, ok := data.(*protocol.SessionUnreadChangedData)
+		if !ok {
+			t.Fatalf("the unread change decoded as %T", data)
+		}
+		return changed.UnreadAt
 	}
 }
 

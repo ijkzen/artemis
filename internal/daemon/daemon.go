@@ -109,6 +109,12 @@ type Options struct {
 	// Listen is a TCP listen address. Empty starts no listener: the server is
 	// driven through Handler, which is how the SDK embeds it.
 	Listen string
+	// PProfListen, when non-empty, serves standard net/http/pprof profiles on
+	// a dedicated plaintext HTTP listener bound to a loopback address (for
+	// example "127.0.0.1:6060" or "127.0.0.1:0"). Non-loopback addresses refuse
+	// startup. It is separate from Listen, Handler, OpenAPI, and the relay
+	// path, and defaults to disabled (ADR-0019).
+	PProfListen string
 	// Logger receives lifecycle messages. Nil means slog.Default.
 	Logger *slog.Logger
 	// Agent configures the session runtime. Its zero value uses the
@@ -153,9 +159,14 @@ type Server struct {
 	http     *http.Server
 	listener net.Listener
 	endpoint string
-	dir      string
-	logger   *slog.Logger
-	relayLeg *serverrelay.Leg
+
+	// pprofHTTP serves the optional loopback-only debug profiles. It never
+	// shares the API mux or handler.
+	pprofHTTP     *http.Server
+	pprofEndpoint string
+	dir           string
+	logger        *slog.Logger
+	relayLeg      *serverrelay.Leg
 
 	// legMu guards the relay leg the swap closes and restarts while the
 	// server serves; baseCapabilities is the capability list without the
@@ -792,6 +803,31 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		endpoint = endpointFor(raw.Addr())
 	}
 
+	// The pprof listener is a separate loopback-only socket, independent of
+	// whether the API itself has a TCP listener. Any later Start failure must
+	// close it so a failed start never leaves a debug port behind.
+	var pprofListener net.Listener
+	var pprofHTTPServer *http.Server
+	pprofEndpoint := ""
+	if opts.PProfListen != "" {
+		ln, err := listenPProf(opts.PProfListen)
+		if err != nil {
+			cancel()
+			if rawListener != nil {
+				_ = rawListener.Close()
+			}
+			return nil, err
+		}
+		pprofListener = ln
+		defer func() {
+			if retErr != nil && pprofListener != nil {
+				_ = pprofListener.Close()
+			}
+		}()
+		pprofEndpoint = pprofHTTPEndpoint(ln.Addr())
+		pprofHTTPServer = newPProfHTTPServer(rootCtx, newPProfHandler())
+	}
+
 	// The relay stanza configures the server's leg to its relay: one control
 	// connection plus one data tunnel, reconnecting on the documented
 	// schedule and re-syncing grants on every hello. The stanza is read once
@@ -893,6 +929,8 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		logger:           logger,
 		relayLeg:         relayLeg,
 		baseCapabilities: baseCapabilities,
+		pprofHTTP:        pprofHTTPServer,
+		pprofEndpoint:    pprofEndpoint,
 		rootCtx:          rootCtx,
 		cancel:           cancel,
 	}
@@ -933,13 +971,10 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	// already succeeded, so a failed start here cannot leave an actor behind.
 	runtime.Start(rootCtx)
 	automationService.Start(rootCtx)
-	// The startup sweep already ran; the timer repeats it. A crashed write
-	// can leave a temp file behind in a workspace root; remove stale ones
-	// without delaying the listener.
+	// The startup sweep already ran; the timer repeats it.
 	if sweeper != nil {
 		go sweepRetention(rootCtx, sweeper, logger)
 	}
-	go sweepStaleWriteTemps(rootCtx, store, logger)
 
 	if srv.http != nil {
 		go func() {
@@ -948,6 +983,15 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 				logger.Error("daemon: serve stopped", "error", err)
 			}
 		}()
+	}
+	if srv.pprofHTTP != nil && pprofListener != nil {
+		go func(ln net.Listener) {
+			err := srv.pprofHTTP.Serve(ln)
+			if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+				logger.Error("daemon: pprof serve stopped", "error", err)
+			}
+		}(pprofListener)
+		logger.Info("daemon: pprof listening", "endpoint", srv.pprofEndpoint)
 	}
 
 	logger.Info("artemisd started",
@@ -970,6 +1014,17 @@ func (s *Server) Handler() http.Handler {
 // no listener.
 func (s *Server) Endpoint() string {
 	return s.endpoint
+}
+
+// PProfEndpoint returns the HTTP base URL of the loopback-only pprof debug
+// listener, or an empty string when pprof is disabled (ADR-0019). It serves
+// standard net/http/pprof endpoints on its own listener, separate from the
+// API handler and bearer authentication.
+func (s *Server) PProfEndpoint() string {
+	if s == nil {
+		return ""
+	}
+	return s.pprofEndpoint
 }
 
 // Fingerprint returns the canonical TLS certificate fingerprint.
@@ -1042,6 +1097,14 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Then end long-lived streams so the HTTP server can drain.
 		s.cancel()
 
+		// pprof shares rootCtx as its BaseContext, so in-flight CPU/trace
+		// profiles already saw cancellation and its listener drains at once.
+		if s.pprofHTTP != nil {
+			if err := s.pprofHTTP.Shutdown(shutdownCtx); err != nil {
+				_ = s.pprofHTTP.Close()
+				errs = append(errs, fmt.Errorf("daemon: pprof shutdown: %w", err))
+			}
+		}
 		if s.http != nil {
 			if err := s.http.Shutdown(shutdownCtx); err != nil {
 				_ = s.http.Close()

@@ -226,8 +226,16 @@ app: snapshot-check
 # (dock icon, URL scheme, managed child beside it) rather than as a bare
 # binary under a shell. Rebuilds the bundle first, and quits a running copy:
 # `open` would otherwise focus the old instance and show stale code.
+#
+# run defaults the managed server's loopback pprof listener on (ADR-0019).
+# Use `open --env`: LaunchServices drops shell-prefix env assignments. Override
+# with `make run ARTEMIS_PPROF_LISTEN=...` (or the env var); pass an empty value
+# (`make run ARTEMIS_PPROF_LISTEN=`) to disable. A busy port fails the managed
+# child's startup, so override when another process holds 6060.
 APP_PROCESS := [A]rtemis.app/Contents/MacOS/artemis
 SERVER_PROCESS := [A]rtemis.app/Contents/Resources/artemisd
+
+ARTEMIS_PPROF_LISTEN ?= 127.0.0.1:6060
 
 run: app
 	@osascript -e 'tell application "Artemis" to quit' >/dev/null 2>&1 || true
@@ -242,7 +250,8 @@ run: app
 		pgrep -f "$(SERVER_PROCESS)" >/dev/null || break; \
 		sleep 0.5; \
 	done
-	@open "$(APP_DIR)/Artemis.app"
+	@open --env "ARTEMIS_PPROF_LISTEN=$(ARTEMIS_PPROF_LISTEN)" "$(APP_DIR)/Artemis.app"
+	@if [ -n "$(ARTEMIS_PPROF_LISTEN)" ]; then echo "pprof (managed server): http://$(ARTEMIS_PPROF_LISTEN)/debug/pprof/"; fi
 
 vulncheck:
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(PACKAGES)

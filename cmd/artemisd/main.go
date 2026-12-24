@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -45,9 +46,20 @@ func run(args []string) int {
 }
 
 func serve(args []string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serveContext(ctx, args)
+}
+
+func serveContext(ctx context.Context, args []string) error {
+	restoreGC := applyServerMemoryDefaults(os.Getenv)
+	defer restoreGC()
+
 	flags := flag.NewFlagSet("artemisd", flag.ContinueOnError)
 	stateDir := flags.String("state-dir", "", "state directory (default: the platform data directory)")
 	listen := flags.String("listen", "127.0.0.1:0", "TLS listen address; empty runs without a listener")
+	pprofListen := flags.String("pprof-listen", os.Getenv("ARTEMIS_PPROF_LISTEN"),
+		"loopback-only pprof debug listen address (e.g. 127.0.0.1:6060); empty disables (default: ARTEMIS_PPROF_LISTEN)")
 	configPath := flags.String("config", "", "explicit high-precedence configuration file")
 	showVersion := flags.Bool("version", false, "print the version and exit")
 	if err := flags.Parse(args); err != nil {
@@ -74,14 +86,12 @@ func serve(args []string) error {
 	defer closeLogs()
 	slog.SetDefault(logger)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	server, err := daemon.Start(ctx, daemon.Options{
-		StateDir:   dir,
-		ConfigPath: *configPath,
-		Listen:     *listen,
-		Logger:     logger,
+		StateDir:    dir,
+		ConfigPath:  *configPath,
+		Listen:      *listen,
+		PProfListen: *pprofListen,
+		Logger:      logger,
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -89,6 +99,10 @@ func serve(args []string) error {
 		}
 		return err
 	}
+
+	// Startup parsing and index building leave free spans behind; hand them
+	// back to the OS once now instead of holding them into steady-state serving.
+	debug.FreeOSMemory()
 
 	<-ctx.Done()
 	logger.Info("artemisd shutting down", "reason", ctx.Err())

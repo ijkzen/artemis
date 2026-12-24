@@ -34,8 +34,10 @@ var (
 	embeddedParseErr error
 )
 
-// Embedded returns the parsed bundled snapshot. The parse runs once per
-// process and the result is immutable; merging always clones it.
+// Embedded returns the parsed bundled snapshot for callers that explicitly
+// want a full in-memory snapshot (the parse runs once per process and the
+// result is immutable). Service never calls it: Service reads providers on
+// demand from indexed byte ranges so no catalog tree stays resident.
 func Embedded() (*Snapshot, error) {
 	embeddedOnce.Do(func() {
 		embeddedParsed, embeddedParseErr = parseEmbedded()
@@ -154,76 +156,89 @@ func parseSnapshot(raw []byte) (*Snapshot, error) {
 		return nil, &Error{Code: "catalog_invalid", Message: "catalog carries too many providers"}
 	}
 	snapshot := &Snapshot{Providers: make(map[string]Provider, len(providers))}
-	for _, id := range sortedKeys(providers) {
-		rawProvider := providers[id]
-		id = sanitizeText(id)
-		if id == "" || len(id) > maxCatalogNameBytes || rawProvider.Name == "" && len(rawProvider.Models) == 0 {
+	for _, rawID := range sortedKeys(providers) {
+		entry, ok := normalizeProvider(rawID, providers[rawID])
+		if !ok {
 			continue
 		}
-		entry := Provider{
-			ID:     id,
-			Name:   bounded(rawProvider.Name),
-			Env:    boundedStrings(rawProvider.Env, 64),
-			Source: SourceCatalog,
-			Models: make(map[string]Model, len(rawProvider.Models)),
-		}
-		if entry.Name == "" {
-			entry.Name = id
-		}
-		entry.Protocol = protocolForNPM(rawProvider.NPM)
-		entry.BaseURL = rawProvider.API
-		if entry.BaseURL == "" {
-			entry.BaseURL = builtinBaseURL(id)
-		}
-		models := rawProvider.Models
-		if len(models) > maxModelsPerProvider {
-			continue
-		}
-		for modelID, rawModel := range models {
-			modelID = sanitizeText(modelID)
-			if modelID == "" || len(modelID) > maxCatalogNameBytes {
-				continue
-			}
-			model := normalizeModel(id, modelID, rawModel)
-			entry.Models[modelID] = model
-			for modeID, mode := range rawModel.Experimental.Modes {
-				modeID = sanitizeText(modeID)
-				modeModelID := modelID + "-" + modeID
-				if modeID == "" || len(modeModelID) > maxCatalogNameBytes {
-					continue
-				}
-				modeModel := model
-				modeModel.Reference = Reference{ProviderID: id, ModelID: modeModelID}
-				modeModel.WireID = modeModelID
-				modeModel.Name = bounded(model.Name + " (" + modeID + ")")
-				modeModel.Variants = append([]Variant(nil), model.Variants...)
-				if mode.Cost != nil {
-					modeModel.Cost = normalizeCost(mode.Cost)
-				}
-				if providerSettings, ok := mode.Provider["body"].(map[string]any); ok {
-					modeModel.Body = cloneMap(model.Body)
-					for key, value := range providerSettings {
-						if modeModel.Body == nil {
-							modeModel.Body = map[string]any{}
-						}
-						modeModel.Body[key] = value
-					}
-				}
-				if headers, ok := mode.Provider["headers"].(map[string]any); ok {
-					modeModel.Headers = modeHeaders(model.Headers, headers)
-				}
-				entry.Models[modeModelID] = modeModel
-			}
-		}
-		if len(entry.Models) == 0 {
-			continue
-		}
-		snapshot.Providers[id] = entry
+		snapshot.Providers[entry.ID] = entry
 	}
 	if len(snapshot.Providers) == 0 {
 		return nil, &Error{Code: "catalog_invalid", Message: "catalog carries no usable provider"}
 	}
 	return snapshot, nil
+}
+
+// normalizeProvider validates and normalizes one raw provider entry. It is the
+// single per-provider implementation shared by full snapshot parsing and
+// on-demand streaming reads, so both produce identical Provider values.
+func normalizeProvider(rawID string, rawProvider rawProvider) (Provider, bool) {
+	id := sanitizeText(rawID)
+	if id == "" || len(id) > maxCatalogNameBytes || rawProvider.Name == "" && len(rawProvider.Models) == 0 {
+		return Provider{}, false
+	}
+	entry := Provider{
+		ID:     id,
+		Name:   bounded(rawProvider.Name),
+		Env:    boundedStrings(rawProvider.Env, 64),
+		Source: SourceCatalog,
+		Models: make(map[string]Model, len(rawProvider.Models)),
+	}
+	if entry.Name == "" {
+		entry.Name = id
+	}
+	entry.Protocol = protocolForNPM(rawProvider.NPM)
+	entry.BaseURL = rawProvider.API
+	if entry.BaseURL == "" {
+		entry.BaseURL = builtinBaseURL(id)
+	}
+	models := rawProvider.Models
+	if len(models) > maxModelsPerProvider {
+		return Provider{}, false
+	}
+	for modelID, rawModel := range models {
+		modelID = sanitizeText(modelID)
+		if modelID == "" || len(modelID) > maxCatalogNameBytes {
+			continue
+		}
+		model := normalizeModel(id, modelID, rawModel)
+		entry.Models[modelID] = model
+		for modeID, mode := range rawModel.Experimental.Modes {
+			modeID = sanitizeText(modeID)
+			modeModelID := modelID + "-" + modeID
+			if modeID == "" || len(modeModelID) > maxCatalogNameBytes {
+				continue
+			}
+			modeModel := model
+			modeModel.Reference = Reference{ProviderID: id, ModelID: modeModelID}
+			modeModel.WireID = modeModelID
+			modeModel.Name = bounded(model.Name + " (" + modeID + ")")
+			// Variants are immutable once built: mergeVariants copies before
+			// merging config, so mode models share the header instead of
+			// allocating a duplicate backing array per mode.
+			modeModel.Variants = model.Variants
+			if mode.Cost != nil {
+				modeModel.Cost = normalizeCost(mode.Cost)
+			}
+			if providerSettings, ok := mode.Provider["body"].(map[string]any); ok {
+				modeModel.Body = cloneMap(model.Body)
+				for key, value := range providerSettings {
+					if modeModel.Body == nil {
+						modeModel.Body = map[string]any{}
+					}
+					modeModel.Body[key] = value
+				}
+			}
+			if headers, ok := mode.Provider["headers"].(map[string]any); ok {
+				modeModel.Headers = modeHeaders(model.Headers, headers)
+			}
+			entry.Models[modeModelID] = modeModel
+		}
+	}
+	if len(entry.Models) == 0 {
+		return Provider{}, false
+	}
+	return entry, true
 }
 
 func normalizeModel(providerID, modelID string, raw rawModel) Model {
@@ -280,42 +295,108 @@ func normalizeModel(providerID, modelID string, raw rawModel) Model {
 }
 
 func catalogVariants(raw rawModel) []Variant {
-	var efforts []string
 	budget := false
 	toggle := false
 	for _, option := range raw.ReasoningOptions {
 		switch option.Type {
-		case "effort":
-			for _, value := range boundedStrings(option.Values, 32) {
-				if value != "" {
-					efforts = append(efforts, value)
-				}
-			}
 		case "budget_tokens":
 			budget = true
 		case "toggle":
 			toggle = true
 		}
 	}
-	out := make([]Variant, 0, len(efforts)+3)
-	seen := map[string]bool{}
-	add := func(variant Variant) {
-		if variant.ID == "" || seen[variant.ID] {
-			return
+
+	// effortAt mirrors boundedStrings(option.Values, 32) without allocating
+	// any intermediate slice: only the first 32 raw values are considered.
+	effortAt := func(opt rawReasoningOption, j int) string {
+		if opt.Type != "effort" || j >= 32 || j >= len(opt.Values) {
+			return ""
 		}
-		seen[variant.ID] = true
-		out = append(out, variant)
+		value := sanitizeText(opt.Values[j])
+		if value == "" || len(value) > maxCatalogNameBytes {
+			return ""
+		}
+		return value
+	}
+	seenEffortBefore := func(optIndex, valIndex int, value string) bool {
+		for o := 0; o <= optIndex && o < len(raw.ReasoningOptions); o++ {
+			opt := raw.ReasoningOptions[o]
+			limit := len(opt.Values)
+			if limit > 32 {
+				limit = 32
+			}
+			if o == optIndex && valIndex < limit {
+				limit = valIndex
+			}
+			for j := 0; j < limit; j++ {
+				if effortAt(opt, j) == value {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	// Count exact distinct IDs in output order using only index scans (no
+	// intermediate effort slice and no per-model `seen` map).
+	count := 0
+	if toggle {
+		count += 2 // "none" and "thinking" are distinct fixed IDs
+	}
+	hasEfforts := false
+	for o := range raw.ReasoningOptions {
+		opt := raw.ReasoningOptions[o]
+		limit := min(len(opt.Values), 32)
+		for j := 0; j < limit; j++ {
+			value := effortAt(opt, j)
+			if value == "" {
+				continue
+			}
+			hasEfforts = true
+			if toggle && (value == "none" || value == "thinking") {
+				continue
+			}
+			if !seenEffortBefore(o, j, value) {
+				count++
+			}
+		}
+	}
+	if !hasEfforts && budget {
+		// "high" and "max" never collide with toggle's fixed IDs.
+		count += 2
+	}
+	if count == 0 {
+		return nil // no variants: return nil, never a non-nil cap=3 empty array
+	}
+
+	// Allocate once with exact capacity; every slot is filled below so
+	// len == cap == number of variants and there is zero slice slack.
+	out := make([]Variant, count)
+	idx := 0
+	put := func(id string, settings Settings) {
+		for i := 0; i < idx; i++ {
+			if out[i].ID == id {
+				return // first-wins dedup against the written prefix
+			}
+		}
+		out[idx] = Variant{ID: id, Settings: settings}
+		idx++
 	}
 	if toggle {
-		add(Variant{ID: "none", Settings: Settings{Thinking: ThinkingOff}})
-		add(Variant{ID: "thinking", Settings: Settings{Thinking: ThinkingAdaptive}})
+		put("none", Settings{Thinking: ThinkingOff})
+		put("thinking", Settings{Thinking: ThinkingAdaptive})
 	}
-	if len(efforts) > 0 {
-		for _, value := range efforts {
-			add(Variant{ID: value, Settings: Settings{ReasoningEffort: value}})
+	if hasEfforts {
+		for _, opt := range raw.ReasoningOptions {
+			limit := min(len(opt.Values), 32)
+			for j := 0; j < limit; j++ {
+				if value := effortAt(opt, j); value != "" {
+					put(value, Settings{ReasoningEffort: value})
+				}
+			}
 		}
 	} else if budget {
-		add(Variant{ID: "high", Settings: Settings{ThinkingBudgetTokens: 16_000}})
+		put("high", Settings{ThinkingBudgetTokens: 16_000})
 		max := defaultOutputLimit - 1
 		if raw.Limit.Output > 0 && raw.Limit.Output-1 < max {
 			max = raw.Limit.Output - 1
@@ -323,9 +404,9 @@ func catalogVariants(raw rawModel) []Variant {
 		if max < 1_024 {
 			max = 1_024
 		}
-		add(Variant{ID: "max", Settings: Settings{ThinkingBudgetTokens: max}})
+		put("max", Settings{ThinkingBudgetTokens: max})
 	}
-	return out
+	return out[:idx:idx]
 }
 
 func normalizeCost(raw *rawCost) Cost {

@@ -81,18 +81,15 @@ func (h *Handler) GetEvents(ctx context.Context) (*protocol.GetEventsOK, error) 
 			}
 		}
 		for {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-sub.Dropped():
-				return nil
-			case e, ok := <-sub.Events():
-				if !ok {
-					return nil
-				}
-				if err := write(ctx, envelopeOf(e)); err != nil {
+			e, ok := sub.Recv(ctx)
+			if !ok {
+				if err := ctx.Err(); err != nil {
 					return err
 				}
+				return nil
+			}
+			if err := write(ctx, envelopeOf(e)); err != nil {
+				return err
 			}
 		}
 	}}, nil
@@ -182,29 +179,26 @@ func replayLog(ctx context.Context, write eventWriter, store *state.Store, sessi
 // resyncs from a sync read.
 func followLog(ctx context.Context, write eventWriter, sub *state.Subscription, lastSeq int64) error {
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-sub.Dropped():
-			return nil
-		case e, ok := <-sub.Events():
-			if !ok {
-				return nil
-			}
-			if e.Seq > 0 {
-				if e.Seq <= lastSeq {
-					continue // committed before the replay read it
-				}
-				lastSeq = e.Seq
-			}
-			// A transient event has no sequence and is delivered as it is
-			// published; it never advances the watermark.
-			if err := write(ctx, envelopeOf(e)); err != nil {
+		e, ok := sub.Recv(ctx)
+		if !ok {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if e.Type == protocol.EventSessionDeleted {
-				return nil // the log is gone; nothing more can arrive
+			return nil
+		}
+		if e.Seq > 0 {
+			if e.Seq <= lastSeq {
+				continue // committed before the replay read it
 			}
+			lastSeq = e.Seq
+		}
+		// A transient event has no sequence and is delivered as it is
+		// published; it never advances the watermark.
+		if err := write(ctx, envelopeOf(e)); err != nil {
+			return err
+		}
+		if e.Type == protocol.EventSessionDeleted {
+			return nil // the log is gone; nothing more can arrive
 		}
 	}
 }

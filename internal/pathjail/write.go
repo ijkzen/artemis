@@ -1,28 +1,26 @@
 package pathjail
 
 import (
-	"crypto/rand"
-	"encoding/hex"
-	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
-	"time"
 )
 
-// tempPrefix marks a tool's temporary write file. The name stays in the
-// target directory so the final rename is atomic inside one root.
-const tempPrefix = ".artemis-tmp-"
-
-// WriteAtomic replaces the target with data through a 0600 temporary file in
-// the same directory: write, fchmod the handle to mode, fsync, then rename.
-// Missing parent directories are created when createParents is set. On any
-// failure the temporary file is removed, so the target is never partially
-// written.
-func (t *Target) WriteAtomic(data []byte, mode fs.FileMode, createParents bool) (os.FileInfo, error) {
+// WriteDirect writes data to the target in place: it opens the target through
+// the jail's os.Root and truncates and writes the existing file rather than
+// replacing it through a temporary file and rename, matching OpenCode's
+// FileMutation behavior. Missing parent directories are created when
+// createParents is set.
+//
+// Writing in place preserves the target's inode, hard links, and permissions
+// (the mode is applied with fchmod on the opened handle, never by path, so a
+// target swapped for a symlink cannot redirect the mode change). The os.Root
+// containment still rejects a symlink that leaves the root. A crash or kill
+// mid-write can leave a partially written target; that is the accepted
+// tradeoff for not creating temporary files.
+func (t *Target) WriteDirect(data []byte, mode fs.FileMode, createParents bool) (os.FileInfo, error) {
 	root, err := os.OpenRoot(t.RootPath)
 	if err != nil {
 		return nil, mapError(err)
@@ -41,94 +39,62 @@ func (t *Target) WriteAtomic(data []byte, mode fs.FileMode, createParents bool) 
 		}
 	}
 
-	temp := filepath.Join(dir, tempPrefix+randomSuffix())
-	file, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	// Open without O_TRUNC so the handle can be fstat-ed before anything is
+	// truncated: a non-regular target must never be truncated or written.
+	file, err := root.OpenFile(relative, os.O_WRONLY|os.O_CREATE, mode.Perm())
 	if err != nil {
+		// Some platforms fail the open itself when the target is a directory;
+		// classify that as ErrIsDirectory consistently with the fstat check.
+		if info, statErr := root.Stat(relative); statErr == nil && info.IsDir() {
+			return nil, fmt.Errorf("%w: %s", ErrIsDirectory, t.Canonical)
+		}
 		return nil, mapError(err)
 	}
-	renamed := false
-	// The removal is a no-op once the rename succeeds.
-	defer func() {
-		if !renamed {
-			_ = root.Remove(temp)
-		}
-	}()
 
-	if _, err := file.Write(data); err != nil {
+	info, err := file.Stat()
+	if err != nil {
 		_ = file.Close()
-		return nil, err
+		return nil, mapError(err)
 	}
+	if info.IsDir() {
+		_ = file.Close()
+		return nil, fmt.Errorf("%w: %s", ErrIsDirectory, t.Canonical)
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, fmt.Errorf("pathjail: %s is not a regular file", t.Canonical)
+	}
+
 	// Chmod the handle, not the path: a target swapped for a symlink cannot
 	// redirect the mode change.
 	if err := file.Chmod(mode); err != nil {
 		_ = file.Close()
 		return nil, err
 	}
-	if err := file.Sync(); err != nil {
+	if err := file.Truncate(0); err != nil {
 		_ = file.Close()
 		return nil, err
 	}
-	if err := file.Close(); err != nil {
-		return nil, err
+	for len(data) > 0 {
+		n, writeErr := file.Write(data)
+		if writeErr != nil {
+			_ = file.Close()
+			return nil, writeErr
+		}
+		if n == 0 {
+			_ = file.Close()
+			return nil, io.ErrShortWrite
+		}
+		data = data[n:]
 	}
-	if err := root.Rename(temp, relative); err != nil {
-		return nil, mapError(err)
-	}
-	renamed = true
 
-	info, err := root.Stat(relative)
-	if err != nil {
-		return nil, mapError(err)
+	written, statErr := file.Stat()
+	closeErr := file.Close()
+	if statErr != nil {
+		return nil, mapError(statErr)
 	}
-	return info, nil
-}
-
-// randomSuffix returns a short unpredictable name component for a temporary
-// file. The open uses O_EXCL, so a collision fails instead of overwriting.
-func randomSuffix() string {
-	var buf [8]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return strconv.FormatInt(time.Now().UnixNano(), 36)
+	if closeErr != nil {
+		return nil, closeErr
 	}
-	return hex.EncodeToString(buf[:])
-}
-
-// SweepTempFiles removes write temp files under root that are older than
-// maxAge. A crash can leave a temp behind; the sweep runs at startup so a
-// stale file never accumulates. It reports how many it removed and joins
-// per-entry errors so one unreadable directory does not stop the rest.
-func SweepTempFiles(root string, maxAge time.Duration) (int, error) {
-	cutoff := time.Now().Add(-maxAge)
-	removed := 0
-	var errs []error
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if path == root {
-				return walkErr
-			}
-			errs = append(errs, walkErr)
-			return nil
-		}
-		if entry.IsDir() || !strings.HasPrefix(entry.Name(), tempPrefix) {
-			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			errs = append(errs, err)
-			return nil
-		}
-		if info.ModTime().After(cutoff) {
-			return nil
-		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, err)
-			return nil
-		}
-		removed++
-		return nil
-	})
-	if err != nil {
-		errs = append(errs, err)
-	}
-	return removed, errors.Join(errs...)
+	return written, nil
 }

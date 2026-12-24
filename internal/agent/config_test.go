@@ -42,9 +42,9 @@ func TestEachTurnPinsItsConfigRevision(t *testing.T) {
 	runtime.Wake(ctx, session.ID, workspace.ID)
 	waitTerminalExecution(t, store, session.ID)
 
-	events := collect(t, subscription.Events(), 1)
+	events := collect(t, subscription, 1)
 	for events[len(events)-1].Type != protocol.EventExecutionSucceeded {
-		events = append(events, collect(t, subscription.Events(), 1)...)
+		events = append(events, collect(t, subscription, 1)...)
 	}
 
 	var startedRevision string

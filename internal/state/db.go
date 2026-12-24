@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	_ "modernc.org/sqlite" // register the pure-Go SQLite driver
 )
@@ -188,7 +189,7 @@ func openWriter(ctx context.Context, path string) (*sql.DB, error) {
 		"journal_mode(WAL)",
 		"synchronous(NORMAL)",
 		"temp_store(MEMORY)",
-		"cache_size(-32768)",
+		"cache_size(-8192)", // 8 MiB page cache per writer connection (macOS file cache backs the rest)
 		"mmap_size(0)",
 		"wal_autocheckpoint(1000)",
 		"journal_size_limit(67108864)",
@@ -236,15 +237,20 @@ func openReader(ctx context.Context, path string) (*sql.DB, error) {
 		"foreign_keys(1)",
 		"query_only(1)",
 		"temp_store(MEMORY)",
-		"cache_size(-32768)",
+		"cache_size(-8192)", // 8 MiB page cache ceiling per reader connection
 		"mmap_size(0)",
 	}
 	db, err := sql.Open("sqlite", dsn(path, pragmas, url.Values{"mode": {"ro"}}))
 	if err != nil {
 		return nil, fmt.Errorf("state: open read-only database: %w", err)
 	}
+	// Keep 4-way read concurrency, but keep only one idle connection warm.
+	// database/sql closes excess returned connections immediately, releasing
+	// each closed connection's SQLite page cache to the Go heap. Connections
+	// idle for 5 minutes are recycled so idle servers do not pin cached pages.
 	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(4)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxIdleTime(5 * time.Minute)
 	db.SetConnMaxLifetime(0)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()

@@ -1,13 +1,15 @@
 // Package jobs runs the session-scoped background jobs the shell tool starts
-// in background mode. A job is one child process with its own process group, a
-// bounded in-memory output ring, and a capped output file. Jobs are
-// memory-only: a restart drops them and the completed tool call remains.
+// in background mode. A job is one child process with its own process group
+// and a capped output file; bounded output is read back from that file instead
+// of an in-memory ring. Jobs are memory-only: a restart drops them and the
+// completed tool call remains.
 package jobs
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -17,7 +19,6 @@ import (
 	"time"
 
 	"github.com/ijkzen/artemis/internal/procgroup"
-	"github.com/ijkzen/artemis/internal/ringbuf"
 	"github.com/ijkzen/artemis/internal/shelltext"
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -70,7 +71,8 @@ type Limits struct {
 	// session. Finished jobs beyond it are forgotten; their output files join
 	// the tool-output sweep.
 	RecentFinished int
-	// RingBytes is the in-memory tail size per job.
+	// RingBytes bounds the output window read back from a job's log file:
+	// Get returns at most the newest RingBytes bytes of normalized output.
 	RingBytes int
 	// FileBytes caps the per-job output file.
 	FileBytes int64
@@ -261,7 +263,7 @@ func (m *Manager) Start(req StartRequest) (*Snapshot, error) {
 	if path != "" {
 		out, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 		if err != nil {
-			// The ring still works; a missing file only loses the full log.
+			// A missing log file loses the job's readable output.
 			m.log.Warn("jobs: cannot create output file", "job", id, "path", path, "error", err)
 			out = nil
 		}
@@ -272,7 +274,6 @@ func (m *Manager) Start(req StartRequest) (*Snapshot, error) {
 		id:        id,
 		session:   req.SessionID,
 		workspace: req.WorkspaceID,
-		ring:      ringbuf.New(m.limits.RingBytes),
 		out:       out,
 		cmd:       command,
 		pumpDone:  make(chan struct{}),
@@ -336,7 +337,7 @@ func (m *Manager) WorkspaceCount(workspaceID string) int {
 	return count
 }
 
-// Get returns one job with its ring output.
+// Get returns one job with its bounded output window read from the log file.
 func (m *Manager) Get(sessionID, id string) (*Detail, error) {
 	j := m.lookup(sessionID, id)
 	if j == nil {
@@ -344,7 +345,7 @@ func (m *Manager) Get(sessionID, id string) (*Detail, error) {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return &Detail{Snapshot: j.snap, Output: string(j.ring.Bytes())}, nil
+	return &Detail{Snapshot: j.snap, Output: string(j.readTailLocked())}, nil
 }
 
 // Cancel terminates the job's process group. It reports false when the job is
@@ -499,7 +500,6 @@ type job struct {
 
 	mu              sync.Mutex
 	snap            Snapshot
-	ring            *ringbuf.Buffer
 	out             *os.File
 	fileBytes       int64
 	fileTruncated   bool
@@ -534,12 +534,11 @@ func (j *job) recordRaw(n int) {
 	j.mu.Unlock()
 }
 
-// writeNormalized appends normalized output to the ring and the capped file.
-// When the file reaches its cap it ends with the documented marker and stops.
+// writeNormalized appends normalized output to the capped log file. When the
+// file reaches its cap it ends with the documented marker and stops.
 func (j *job) writeNormalized(p []byte) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	_, _ = j.ring.Write(p)
 	if j.out == nil || j.fileTruncated {
 		return
 	}
@@ -648,11 +647,13 @@ func (j *job) wait(readEnd *os.File) {
 	j.snap.Signal = signal
 	j.snap.TimedOut = j.timedOut
 	j.snap.Truncated = j.fileTruncated
-	tail := string(j.ring.Bytes())
 	if j.out != nil {
 		_ = j.out.Close()
 		j.out = nil
 	}
+	// The window is transient: read once for the completion tail and let it
+	// be collected, rather than retaining a per-job output buffer.
+	tail := string(j.readTailLocked())
 	snapshot := j.snap
 	j.mu.Unlock()
 
@@ -683,6 +684,36 @@ func (j *job) cancel() {
 	command := j.cmd
 	j.mu.Unlock()
 	procgroup.Kill(command, procgroup.KillGrace)
+}
+
+// readTailLocked reads the job's bounded output window from its log file: the
+// last min(fileBytes, RingBytes) bytes of normalized output. The caller holds
+// j.mu. A job with no log file has an empty window. Because the file stops at
+// the FileBytes cap, a truncated job's window is the tail of the capped file
+// and may end with the truncation marker; any output past the file cap is not
+// recoverable.
+func (j *job) readTailLocked() []byte {
+	if j.snap.OutputPath == "" || j.fileBytes <= 0 {
+		return nil
+	}
+	length := j.fileBytes
+	if limit := int64(j.manager.limits.RingBytes); length > limit {
+		length = limit
+	}
+	if length <= 0 {
+		return nil
+	}
+	file, err := os.Open(j.snap.OutputPath)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = file.Close() }()
+	buffer := make([]byte, length)
+	n, err := file.ReadAt(buffer, j.fileBytes-length)
+	if err != nil && !errors.Is(err, io.EOF) && n == 0 {
+		return nil
+	}
+	return buffer[:n]
 }
 
 // boundTail keeps the newest 2,000 lines and at most 50 KiB of output for a

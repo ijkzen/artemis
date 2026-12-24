@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/egoist/mygo"
 
@@ -21,13 +22,25 @@ func main() {
 		return
 	}
 	managed := ui.ManagedConfig{
-		StateDir: defaultManagedState(),
-		Binary:   bundledServerPath(),
+		StateDir:  defaultManagedState(),
+		Binary:    bundledServerPath(),
+		SpawnArgs: pprofSpawnArgs(os.Getenv("ARTEMIS_PPROF_LISTEN")),
 	}
 	if err := ui.Run(managed); err != nil {
 		fmt.Fprintln(os.Stderr, "artemis:", err)
 		os.Exit(1)
 	}
+}
+
+// pprofSpawnArgs translates ARTEMIS_PPROF_LISTEN into the managed server's
+// --pprof-listen argument. Unset or blank keeps pprof disabled by default; the
+// address travels as one argv element so extra flags cannot ride in with it.
+func pprofSpawnArgs(raw string) []string {
+	addr := strings.TrimSpace(raw)
+	if addr == "" {
+		return nil
+	}
+	return []string{"--pprof-listen", addr}
 }
 
 // bundledServerPath resolves the bundled artemisd: the resources directory

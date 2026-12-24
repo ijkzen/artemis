@@ -27,14 +27,24 @@ func (s *Service) merged(ctx context.Context, workspaceID string) (map[string]Pr
 	if err != nil {
 		return nil, nil, err
 	}
-	// The catalog contributes model metadata to a configured provider, never
-	// a provider entry of its own.
-	catalogProviders := s.store.current().Providers
-	providers := make(map[string]Provider, len(resolved.Settings.Providers))
+	// The catalog contributes model metadata to configured providers only,
+	// never a provider entry of its own. Stream just those providers from the
+	// active source rather than loading the full catalog into memory; each
+	// entry is freshly built for this call, so merging owns it directly.
+	configuredIDs := make(map[string]bool, len(resolved.Settings.Providers))
 	for id := range resolved.Settings.Providers {
-		if entry, ok := catalogProviders[id]; ok {
-			providers[id] = cloneProvider(entry)
+		configuredIDs[id] = true
+	}
+	providers := make(map[string]Provider, len(resolved.Settings.Providers))
+	if err := s.store.walkActiveProviders(func(rawID string) bool {
+		return configuredIDs[rawID] || configuredIDs[sanitizeText(rawID)]
+	}, func(entry Provider) error {
+		if configuredIDs[entry.ID] {
+			providers[entry.ID] = entry
 		}
+		return nil
+	}); err != nil {
+		return nil, nil, err
 	}
 	diagnostics := mergeConfigProviders(providers, resolved.Settings)
 
@@ -444,28 +454,7 @@ func modelFor(entry Provider, modelID string) (Model, bool) {
 	return model, true
 }
 
-// cloneProvider deep-copies one provider so merging never mutates the active
-// snapshot.
-func cloneProvider(entry Provider) Provider {
-	clone := entry
-	clone.Env = append([]string(nil), entry.Env...)
-	clone.Models = make(map[string]Model, len(entry.Models))
-	for modelID, model := range entry.Models {
-		modelCopy := model
-		modelCopy.Input = append([]string(nil), model.Input...)
-		modelCopy.Output = append([]string(nil), model.Output...)
-		modelCopy.Variants = append([]Variant(nil), model.Variants...)
-		for i := range modelCopy.Variants {
-			modelCopy.Variants[i].Settings.Headers = cloneStringMap(model.Variants[i].Settings.Headers)
-			modelCopy.Variants[i].Settings.Body = cloneMap(model.Variants[i].Settings.Body)
-		}
-		modelCopy.Headers = cloneStringMap(model.Headers)
-		modelCopy.Body = cloneMap(model.Body)
-		clone.Models[modelID] = modelCopy
-	}
-	return clone
-}
-
+// canonicalProtocol maps a provider protocol spelling to its canonical name.
 func canonicalProtocol(raw string) provider.Protocol {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "openai-chat", "openai", "chat":
