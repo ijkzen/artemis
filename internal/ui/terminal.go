@@ -13,6 +13,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
+	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
@@ -37,10 +38,12 @@ type TerminalWidget interface {
 }
 
 // The panel's geometry and lifecycle constants: the reference tab strip
-// (28 high, 4 apart, 144 at most), the panel's p-3/pb-2 insets (12 around,
-// 8 under) on the 4/8 scale, a terminal that starts at 30% of the content
-// column and keeps 12–80% of it, and the bounded reattach attempts after a
-// socket drops.
+// (28 high, 4 apart, 144 at most), the card's p-3/pb-2 insets (12 around,
+// 8 under) on the 4/8 scale, the 4 DIPs of outer breathing room around
+// the card (the h-1 resize strip above and the shell's pr-1/pb-1 and
+// sidebar w-1 handle gutters), a terminal that starts at 30% of the
+// content column and keeps 12–80% of it, and the bounded reattach
+// attempts after a socket drops.
 const (
 	terminalTabHeight        = 28
 	terminalTabGap           = 4
@@ -48,6 +51,7 @@ const (
 	terminalPanelPadX        = 12
 	terminalPanelPadBottom   = 8
 	terminalPanelGap         = 8
+	terminalPanelOuterInset  = 4
 	terminalBodyMinHeight    = 120
 	terminalContentMinHeight = 160
 	terminalPercentDefault   = 30
@@ -144,15 +148,16 @@ func defaultTerminalFactory(conn io.ReadWriteCloser) (TerminalWidget, error) {
 // monospaced font, then the usual fallbacks.
 const terminalFontFamily = "SF Mono, Menlo, Monaco, Consolas, Cascadia Mono, monospace"
 
-// terminalTheme is the reference terminal palette. Light and dark share
-// the ANSI colors' hue families but differ in steps, as the reference's
-// tokens do: the dark page is neutral-950 under neutral-50 text, the
-// light one the reverse, and the selection is the brand sky.
+// terminalTheme is the reference terminal palette. The Zai theme points
+// --color-terminal-bg at --color-background (styles.css .theme-zai-dark /
+// .theme-zai-light), so the terminal canvas paints the same page color as
+// the card around it and never draws a darker inner rectangle; ANSI hues
+// and the sky selection stay on the terminal's own palette.
 func terminalTheme(dark bool) *terminal.Theme {
 	if dark {
 		return &terminal.Theme{
 			Foreground: ui.Hex("#fafafa"),
-			Background: ui.Hex("#0a0a0a"),
+			Background: clientui.DarkTheme().Background,
 			Cursor:     ui.Hex("#fafafa"),
 			CursorText: ui.Hex("#0a0a0a"),
 			Selection:  ui.RGBA(0x0e, 0xa5, 0xe9, 0.26),
@@ -166,7 +171,7 @@ func terminalTheme(dark bool) *terminal.Theme {
 	}
 	return &terminal.Theme{
 		Foreground: ui.Hex("#0a0a0a"),
-		Background: ui.Hex("#fafafa"),
+		Background: clientui.LightTheme().Background,
 		Cursor:     ui.Hex("#0a0a0a"),
 		CursorText: ui.Hex("#fafafa"),
 		Selection:  ui.RGBA(0x0e, 0xa5, 0xe9, 0.32),
@@ -871,10 +876,18 @@ func (d *Desktop) removeTerminalTab(workspace, id string) {
 	}
 }
 
-// terminalPanel is the panel itself: the reference's header with the
-// title, the active shell, the tab strip and the two icon actions, and
-// the active renderer below.
+// terminalPanel is the reference's terminal card floating with a 4 DIP
+// gutter on its left, right and bottom (and a 4 DIP resize strip above it
+// when docked): inside sits the rounded, 1px-bordered bg-background card
+// with the p-3/pb-2 header and the terminal grid sharing its background.
 func (d *Desktop) terminalPanel(c *ui.Context) {
+	ui.Column(c.Key("terminal-panel-outer")).FillWidth().FillHeight().
+		Padding(terminalPanelOuterInset).PaddingTop(0).Children(func() {
+		d.terminalPanelCard(c)
+	})
+}
+
+func (d *Desktop) terminalPanelCard(c *ui.Context) {
 	t := c.Theme()
 	workspace := d.terminalWorkspace()
 	d.mu.Lock()
@@ -899,7 +912,9 @@ func (d *Desktop) terminalPanel(c *ui.Context) {
 		Padding(terminalPanelPadX).PaddingBottom(terminalPanelPadBottom).
 		Gap(terminalPanelGap).
 		Background(t.Background).
-		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
+		Radius(terminalPanelRadius()).
+		BorderWidth(1).BorderColor(t.Border).
+		Clip().
 		Label(msg(c, "terminal.drawerLabel", nil)).
 		Children(func() {
 			ui.Row(c.Key("terminal-header")).Gap(terminalPanelGap).AlignItems(ui.Center).
@@ -1114,6 +1129,7 @@ func (d *Desktop) splitTerminal(c *ui.Context, content func()) {
 		d.terminalPanel(c)
 	}).
 		SplitSecond().
+		SplitGap(terminalPanelOuterInset).
 		SplitLimits(ui.SplitLimits{
 			FirstMin:  terminalContentMinHeight,
 			SecondMin: terminalBodyMinHeight,

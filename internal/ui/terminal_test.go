@@ -299,8 +299,9 @@ func TestShellTerminalPanelCarriesInput(t *testing.T) {
 }
 
 // The reference's shell label and terminal palette: the executable's base
-// name with PowerShell spelled out, and the neutral-950/neutral-50 pages
-// with the sky selection.
+// name with PowerShell spelled out, and the Zai --color-terminal-bg equal
+// to the page background (#161616 dark / #f8f8f8 light) so the canvas never
+// draws a darker rectangle inside the terminal card.
 func TestTerminalReferenceChrome(t *testing.T) {
 	for _, tc := range []struct{ shell, want string }{
 		{"/bin/zsh", "zsh"},
@@ -313,14 +314,121 @@ func TestTerminalReferenceChrome(t *testing.T) {
 			t.Errorf("formatShellLabel(%q) = %q, want %q", tc.shell, got, tc.want)
 		}
 	}
-	if got := terminalTheme(true).Background; got != ui.Hex("#0a0a0a") {
-		t.Errorf("the dark terminal page = %v, want neutral-950", got)
+	if got := terminalTheme(true).Background; got != ui.Hex("#161616") {
+		t.Errorf("the dark terminal page = %v, want the Zai background #161616", got)
 	}
-	if got := terminalTheme(false).Background; got != ui.Hex("#fafafa") {
-		t.Errorf("the light terminal page = %v, want neutral-50", got)
+	if got := terminalTheme(false).Background; got != ui.Hex("#f8f8f8") {
+		t.Errorf("the light terminal page = %v, want the Zai background #f8f8f8", got)
 	}
 	if got := terminalTheme(true).Selection; got != ui.RGBA(0x0e, 0xa5, 0xe9, 0.26) {
 		t.Errorf("the dark selection = %v, want the sky at 26%%", got)
+	}
+	if r := terminalPanelRadius(); r != 6 && r != 12 {
+		t.Errorf("terminalPanelRadius = %v, want the reference's 6 or 12", r)
+	}
+}
+
+// The terminal card matches ZCode's frame geometry and background: a 4 DIP
+// transparent resize strip above it (no resting divider line), 4 DIP
+// gutters left, right and bottom, a 1px border on all four sides with
+// rounded corners, and the terminal canvas painted in the same page color
+// as the card so no inner rectangle stands out in either appearance.
+func TestTerminalPanelBackgroundMatchesReferenceCard(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		appearance string
+		r, g, b    uint8
+	}{
+		{"light", appearanceLight, 0xf8, 0xf8, 0xf8},
+		{"dark", appearanceDark, 0x16, 0x16, 0x16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDesktopHarness(t)
+			h.fake.setPTYs(wirePTYS())
+			h.d.setAppearance(tc.appearance)
+			tt := h.tt
+
+			openTerminalPanel(t, h)
+			tt.Move(2, 2)
+			tt.Frame()
+
+			card, ok := tt.Access("Terminal panel")
+			if !ok {
+				t.Fatal("the terminal card is missing")
+			}
+			divider, ok := tt.Access("Divider")
+			if !ok {
+				t.Fatal("the terminal resize strip is missing")
+			}
+			input, ok := tt.Access("Send to terminal")
+			if !ok {
+				t.Fatalf("the fallback terminal input is missing: %v", tt.Texts())
+			}
+
+			cardB := card.Bounds
+			divB := divider.Bounds
+			cardBottom := cardB.Y + cardB.H
+			midY := cardB.Y + cardB.H/2
+			midX := cardB.X + cardB.W/2
+			near := func(got, want float32) bool {
+				return got >= want-1 && got <= want+1
+			}
+			// Access("Divider") reports the 6 DIP drag handle's box, which is
+			// centered on the 4 DIP visual strip: the strip's midpoint sits
+			// 2 DIPs above the card top (leaving 4 DIPs from content to card).
+			if !near((divB.Y+divB.H/2)-cardB.Y, -2) {
+				t.Errorf("resize strip center is %v above card top, want 2 (4 DIP visual strip)", cardB.Y-(divB.Y+divB.H/2))
+			}
+			if !near(cardB.X-divB.X, terminalPanelOuterInset) {
+				t.Errorf("left outer gutter = %v, want 4", cardB.X-divB.X)
+			}
+			if !near((divB.X+divB.W)-(cardB.X+cardB.W), terminalPanelOuterInset) {
+				t.Errorf("right outer gutter = %v, want 4", (divB.X+divB.W)-(cardB.X+cardB.W))
+			}
+			if !near(cardB.Y-(divB.Y+divB.H), 0) {
+				t.Errorf("card top sits at %v, want right below the 4 DIP strip at %v", cardB.Y, divB.Y+divB.H)
+			}
+			if !near(cardBottom+terminalPanelOuterInset, 820) {
+				t.Errorf("card bottom + 4 = %v, want the 820 window bottom", cardBottom+terminalPanelOuterInset)
+			}
+			// 1 DIP border + 8 DIP bottom padding puts the terminal body 9 DIPs
+			// above the card's outer bottom edge.
+			if got := cardBottom - (input.Bounds.Y + input.Bounds.H); !near(got, 9) {
+				t.Errorf("inner terminal bottom inset from card bottom = %v, want 9 (1 border + 8 padding)", got)
+			}
+
+			wantRGB := func(x, y float32) (uint8, uint8, uint8) { return px(tt, x, y) }
+			assertBG := func(label string, x, y float32) {
+				t.Helper()
+				r, g, b := wantRGB(x, y)
+				if r != tc.r || g != tc.g || b != tc.b {
+					t.Errorf("%s pixel at (%.1f, %.1f) = (%d,%d,%d), want background (%d,%d,%d)",
+						label, x, y, r, g, b, tc.r, tc.g, tc.b)
+				}
+			}
+			assertBorder := func(label string, x, y float32) {
+				t.Helper()
+				r, g, b := wantRGB(x, y)
+				if r == tc.r && g == tc.g && b == tc.b {
+					t.Errorf("%s pixel at (%.1f, %.1f) = pure background (%d,%d,%d), want a visible 1px border",
+						label, x, y, r, g, b)
+				}
+			}
+
+			assertBG("card left inner band", cardB.X+6, midY)
+			assertBG("card bottom inner band", midX, cardBottom-5)
+			assertBG("terminal grid blank area", cardB.X+cardB.W-30, cardB.Y+48)
+			assertBorder("left border", cardB.X+0.5, midY)
+			assertBorder("right border", cardB.X+cardB.W-0.5, midY)
+			assertBorder("top border", midX, cardB.Y+0.5)
+			assertBorder("bottom border", midX, cardBottom-0.5)
+			// Outside the bottom-left rounded corner arc the window's page
+			// color shows through; a square corner would paint border here.
+			assertBG("bottom-left rounded corner outside the arc", cardB.X+0.5, cardBottom-0.5)
+			for i := 1; i <= 4; i++ {
+				assertBG("resize strip without resting divider line", cardB.X+cardB.W-30, cardB.Y-float32(i)+0.5)
+			}
+		})
 	}
 }
 
