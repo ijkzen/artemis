@@ -475,9 +475,10 @@ func normalizeMCP(value any, path string, ctx *diagnosticContext) map[string]any
 
 // unsupportedMCP reports why a server declaration is outside v1. Legacy
 // HTTP+SSE is not implemented, and OAuth is out of scope; the declaration is
-// dropped with a diagnostic instead of silently ignored. `codemode`, `pool`,
-// and `oauth: false` stay parsed and inert, so an imported document keeps its
-// shape.
+// dropped with a diagnostic instead of silently ignored. `codemode` stays
+// parsed and inert because Artemis uses direct tool calling and does not adopt
+// Code Mode; `pool` and `oauth: false` likewise stay parsed and inert so an
+// imported document keeps its shape.
 func unsupportedMCP(server map[string]any) string {
 	if kind, ok := asString(server["type"]); ok {
 		switch kind {

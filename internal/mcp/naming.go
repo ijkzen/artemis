@@ -3,9 +3,10 @@
 // model tools named <server>_<tool>, and pins every tool definition so a
 // changed definition forces re-approval.
 //
-// V1 has no OAuth, no Code Mode, and no MCP prompts. Tools ask by default, and
-// every result is untrusted content: it is bounded, sanitized, and never
-// promoted to instructions.
+// Artemis has no OAuth and no MCP prompts. It uses direct tool calling and does
+// not adopt Code Mode (execute, catalog search, in-code calls). Tools ask by
+// default, and every result is untrusted content: it is bounded, sanitized, and
+// never promoted to instructions.
 package mcp
 
 import (

@@ -13,6 +13,11 @@ shell scanner), [#8](https://github.com/ijkzen/artemis/issues/8) (job supervisio
 child environment). Where this document and an earlier ticket differ, this document wins for
 the five core tools and the earlier ticket is amended in §9.
 
+Tool invocation is **direct tool calling** only: every available tool is advertised and
+invoked by name as a provider-native tool. OpenCode V2's Code Mode (an `execute` tool, Code
+Mode catalog/namespace search, and calling tools from code inside a script) is not adopted
+— there is no `execute` tool, JS engine, or Code Mode namespace layer (§1.1, §10).
+
 Related: [ADR-0006 read-before-write](../adr/0006-read-before-write.md),
 [threat model §4.1–4.2](../security/threat-model.md), [GLOSSARY](../../GLOSSARY.md).
 
@@ -28,6 +33,8 @@ Related: [ADR-0006 read-before-write](../adr/0006-read-before-write.md),
   `CronCreate`, `CronUpdate`, and `CronDelete` are omitted during a scheduled automation run
   (including child sessions spawned from it), while `CronPauseSelf` is omitted outside that
   run. The tool runtime still rejects direct calls to a tool omitted for the step.
+  Definitions are exposed for direct tool calling only; an `execute` Code Mode wrapper is
+  never registered or advertised.
 - **Tool call**: one model-emitted invocation, identified by a server-assigned `call_` UUIDv7.
   The provider's own call ID is stored as `providerCallID` for replay but is never the public ID.
 - **Tool result**: the bounded content array and metadata returned to the model. Oversized text
@@ -853,10 +860,14 @@ unanswered. The pending chip counts questions separately from approvals.
 
 ## 6A. Local search, patch, and MCP resource tools
 
-Added 2026-12-25 from OpenCode V2 checkout `b020f1018b`. Results use Artemis's existing
-`Content` + `Metadata` tool-result shape (no Output Schema field, no Progress reporting).
-Explicitly out of scope here: `webfetch`/`websearch`, Code Mode (#13), and Output Schema /
-Progress (#14).
+Added 2026-12-25 from OpenCode V2 checkout `b020f1018b` (local V2-alignment checklist item #12).
+Here and in §10, `#12`/`#13`/`#14` name local V2-alignment checklist items, **not** GitHub issues
+(GitHub issue #13 is Config in §9.3). Results use Artemis's existing `Content` + `Metadata`
+tool-result shape (no Output Schema field, no Progress reporting). `webfetch`/`websearch`
+remain out of scope here. Code Mode (item #13: `execute`, catalog/directory search, in-code
+tool calls) is **not adopted** — Artemis uses direct tool calling (§1.1, §10). Item #12's local
+tools above and item #14's Output Schema / Progress are orthogonal to invocation mode and do
+not imply or introduce Code Mode.
 
 ### 6A.1 Correspondence with OpenCode V2
 
@@ -1188,6 +1199,8 @@ The approval UI is #15/#16's; this section only fixes the payload.
 - `tools.shell.path` — absolute shell path, **global only**; invalid values fail config load.
 - `tools.shell.defaultTimeoutMs` (120000), `tools.shell.maxTimeoutMs` (600000; 0 = no maximum).
 - `tools.question.timeoutMs` (0 = no timeout).
+- MCP server key `codemode` (from OpenCode config/import) stays parsed and inert: it never
+  enables Code Mode or changes direct tool advertising.
 - All other numbers in §1.5 are fixed protocol constants, not configuration.
 
 ### 9.4 UI (#15/#16, #18)
@@ -1246,6 +1259,7 @@ From **OpenCode V2** (the capability benchmark):
 
 | Topic | V2 | Artemis | Why |
 |---|---|---|---|
+| Tool invocation mode | Code Mode defaults on for tools (`execute`, catalog search, namespaces, in-code calls); `codemode: false` opts out | **Direct tool calling** for all built-in and MCP tools; no `execute`, JS engine, or namespaces | User decision 2026-12-25: alignment item #13 not adopted. Every model call is a named tool call with ordinary input validation, permission checks, and audit; MCP `codemode` config is inert. Local tools (item #12) and Output Schema / Progress (item #14) do not change this decision |
 | Read line prefix | `<n>: ` | same | lean; fewer tokens than `cat -n` |
 | Read line clamp | 2 000 chars | same | same limits as #9 |
 | Read missing-file hint | similarity suggestions, Unicode alternate | same | real-world macOS/NFD ergonomics |
