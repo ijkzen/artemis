@@ -4,7 +4,9 @@
 // expired tool output, attachments that were uploaded but never sent, blob
 // files no attachment names, and old pre-migration backups are removed.
 // Snapshot rows and snapshot trees are never collected here (OpenCode V2
-// parity, ADR-0021); only stale snapshot staging files are removed. Every
+// parity, ADR-0021); only stale snapshot staging leftovers (legacy index-*
+// files and interrupted .artemis-tmp-* seed files) are removed, never the
+// persistent shadow index. Every
 // step is best effort and reports what it removed, so one unavailable
 // directory cannot stop the rest of the sweep.
 package retention
@@ -208,7 +210,9 @@ func stateTempName(name string) bool {
 		strings.HasSuffix(name, ".tmp")
 }
 
-// snapshotTempName matches temporary indexes inside snapshot object databases.
+// snapshotTempName matches temporary index staging leftovers inside snapshot
+// object databases. The persistent index file named exactly "index" is live
+// incremental state and is never matched here.
 func snapshotTempName(name string) bool {
 	return strings.HasPrefix(name, "index-") || strings.HasPrefix(name, ".artemis-tmp-")
 }

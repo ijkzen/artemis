@@ -4,8 +4,10 @@
 // A snapshot never commits to, writes the index of, or creates a ref in the
 // user's repository. The per-directory object database lives under the state
 // directory, borrows the source repository's objects through alternates, and
-// is written through a temporary index with `git write-tree`. Every plumbing
-// command runs against that database, not the user's repository. Snapshot
+// keeps one persistent index seeded once from the source index. Capture
+// refreshes only the session directory's scope incrementally and runs
+// `git write-tree` on that persistent index. Every plumbing command runs
+// against that database, not the user's repository. Snapshot
 // trees are never garbage-collected by Artemis (OpenCode V2 parity, ADR-0021).
 // A non-Git directory disables snapshots with ErrDisabled; it never fails a session.
 package snapshot
@@ -17,12 +19,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -110,11 +114,17 @@ func New(opts Options) (*Manager, error) {
 	}, nil
 }
 
-// repository is one directory's snapshot object database. shadow is a bare
-// Git directory; worktree is the session directory every tree is relative to.
+// repository is one session directory's snapshot object database. shadow is a
+// bare Git directory; worktree is the session directory every returned tree is
+// rooted at; sourceRoot is the source worktree root that the persistent index
+// paths are relative to; scope is worktree's slash path relative to sourceRoot.
 type repository struct {
-	shadow   string
-	worktree string
+	shadow     string
+	worktree   string
+	sourceRoot string
+	sourceIdx  string
+	scope      string
+	mu         sync.Mutex
 }
 
 // Available reports whether dir can be snapshotted. It returns ErrDisabled when
@@ -124,56 +134,246 @@ func (m *Manager) Available(ctx context.Context, dir string) error {
 	return err
 }
 
-// Capture records the current worktree as a tree in the directory's snapshot
-// object database. Tracked files and non-ignored untracked files are included;
-// an untracked file above MaxUntrackedBytes is skipped. The returned ID is
-// opaque; the tree ID stays server-side.
+// Capture records the session directory as a tree in the directory's snapshot
+// object database. Only the session scope is refreshed in the persistent shadow
+// index; files outside the scope stay in the index but never enter the returned
+// tree. Tracked files and non-ignored untracked files are included; an untracked
+// file above MaxUntrackedBytes is skipped. The returned ID is opaque; the tree
+// ID stays server-side.
 func (m *Manager) Capture(ctx context.Context, workspaceID, dir string) (Artifact, error) {
 	repo, err := m.repository(ctx, workspaceID, dir)
 	if err != nil {
 		return Artifact{}, err
 	}
-	files, err := m.listFiles(ctx, dir)
-	if err != nil {
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	if err := ctx.Err(); err != nil {
 		return Artifact{}, err
 	}
-	index, err := os.CreateTemp(repo.shadow, "index-*")
-	if err != nil {
-		return Artifact{}, fmt.Errorf("snapshot: create temporary index: %w", err)
+
+	// A crashed git process can leave index.lock behind. In-process index
+	// writers all hold repo.mu, and the state directory's single-instance lock
+	// excludes another server from these shadow repositories, so a lock found
+	// under repo.mu is stale and safe to remove. Git writes index itself through
+	// index.lock + atomic rename, so an interrupted capture never truncates index.
+	indexPath := filepath.Join(repo.shadow, "index")
+	if err := os.Remove(filepath.Join(repo.shadow, "index.lock")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Artifact{}, fmt.Errorf("snapshot: remove stale index lock: %w", err)
 	}
-	indexPath := index.Name()
-	_ = index.Close()
-	defer func() { _ = os.Remove(indexPath) }()
-	// git creates the index itself at this path.
-	_ = os.Remove(indexPath)
 
 	env, err := m.shadowEnv(repo, indexPath)
 	if err != nil {
 		return Artifact{}, err
 	}
-	entries, err := m.hashFiles(ctx, repo, env, dir, files)
+	staged, removed, err := m.refreshScope(ctx, repo, env)
 	if err != nil {
 		return Artifact{}, err
 	}
-	if len(entries) > 0 {
-		var input bytes.Buffer
-		for _, entry := range entries {
-			_, _ = fmt.Fprintf(&input, "%s %s\t%s\x00", entry.mode, entry.hash, entry.path)
-		}
-		if _, err := m.run(ctx, dir, env, input.Bytes(), "update-index", "--add", "-z", "--index-info"); err != nil {
-			return Artifact{}, fmt.Errorf("snapshot: build index: %w", err)
-		}
-	}
-	tree, err := m.run(ctx, dir, env, nil, "write-tree")
+	fullTree, err := m.run(ctx, repo.sourceRoot, env, nil, "write-tree")
 	if err != nil {
 		return Artifact{}, fmt.Errorf("snapshot: write tree: %w", err)
 	}
+	treeID, err := m.scopeTree(ctx, repo, env, strings.TrimSpace(string(fullTree)))
+	if err != nil {
+		return Artifact{}, err
+	}
 	artifact := Artifact{
 		ID:     protocol.NewID(protocol.PrefixSnapshot),
-		TreeID: strings.TrimSpace(string(tree)),
+		TreeID: treeID,
 	}
-	m.log.Debug("snapshot: captured", "directory", dir, "snapshot", artifact.ID, "files", len(entries))
+	m.log.Debug("snapshot: captured", "directory", dir, "snapshot", artifact.ID,
+		"staged", staged, "removed", removed)
 	return artifact, nil
+}
+
+// refreshScope updates only repo.scope in the persistent shadow index. It uses
+// hash-object --no-filters and update-index --index-info instead of `git add` so
+// repository-configured clean filters never run; `git rm --cached` only removes
+// index entries and touches neither worktree files nor clean filters.
+func (m *Manager) refreshScope(ctx context.Context, repo *repository, env []string) (int, int, error) {
+	scopePathspec := "."
+	if repo.scope != "" && repo.scope != "." {
+		scopePathspec = ":(top,literal)" + repo.scope
+	}
+	trackedOut, err := m.run(ctx, repo.sourceRoot, env, nil,
+		"diff-files", "--name-only", "-z", "--no-ext-diff", "--", scopePathspec)
+	if err != nil {
+		return 0, 0, fmt.Errorf("snapshot: list changed tracked files: %w", err)
+	}
+	untrackedOut, err := m.run(ctx, repo.sourceRoot, env, nil,
+		"ls-files", "--others", "--exclude-standard", "-z", "--", scopePathspec)
+	if err != nil {
+		return 0, 0, fmt.Errorf("snapshot: list untracked files: %w", err)
+	}
+	sourceEnv, err := m.sourceEnv()
+	if err != nil {
+		return 0, 0, err
+	}
+
+	untrackedSet := map[string]bool{}
+	for _, path := range splitNUL(untrackedOut) {
+		untrackedSet[path] = true
+	}
+	// Files already in the shadow index are not in shadow ls-files --others, so
+	// also consult the source index to keep the 2 MiB cap on source-untracked
+	// files that grew past it after an earlier capture.
+	sourceUntrackedOut, err := m.run(ctx, repo.sourceRoot, sourceEnv, nil,
+		"ls-files", "--others", "--exclude-standard", "-z", "--", scopePathspec)
+	if err != nil {
+		return 0, 0, fmt.Errorf("snapshot: list source untracked files: %w", err)
+	}
+	for _, path := range splitNUL(sourceUntrackedOut) {
+		untrackedSet[path] = true
+	}
+	candidateSet := map[string]bool{}
+	for _, path := range splitNUL(trackedOut) {
+		candidateSet[path] = true
+	}
+	for _, path := range splitNUL(untrackedOut) {
+		candidateSet[path] = true
+	}
+	if len(candidateSet) == 0 {
+		return 0, 0, nil
+	}
+	candidates := make([]string, 0, len(candidateSet))
+	for path := range candidateSet {
+		candidates = append(candidates, path)
+	}
+	sort.Strings(candidates)
+
+	ignoredSet := map[string]bool{}
+	var ignoreInput bytes.Buffer
+	for _, path := range candidates {
+		ignoreInput.WriteString(path)
+		ignoreInput.WriteByte(0)
+	}
+	ignoredOut, err := m.run(ctx, repo.sourceRoot, sourceEnv, ignoreInput.Bytes(),
+		"check-ignore", "--no-index", "-z", "--stdin")
+	if err != nil {
+		var exitErr *exec.ExitError
+		// check-ignore exits 1 when no path is ignored.
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+			return 0, 0, fmt.Errorf("snapshot: check ignored files: %w", err)
+		}
+	} else {
+		for _, path := range splitNUL(ignoredOut) {
+			ignoredSet[path] = true
+		}
+	}
+
+	var files []fileEntry
+	removeSet := map[string]bool{}
+	for _, path := range candidates {
+		if ignoredSet[path] {
+			removeSet[path] = true
+			continue
+		}
+		full := filepath.Join(repo.sourceRoot, filepath.FromSlash(path))
+		info, err := os.Lstat(full)
+		if errors.Is(err, os.ErrNotExist) {
+			removeSet[path] = true
+			continue
+		}
+		if err != nil {
+			return 0, 0, fmt.Errorf("snapshot: stat %s: %w", path, err)
+		}
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			files = append(files, fileEntry{path: path, mode: "120000"})
+		case info.Mode().IsRegular():
+			if untrackedSet[path] && info.Size() > MaxUntrackedBytes {
+				removeSet[path] = true
+				continue
+			}
+			mode := "100644"
+			if info.Mode()&0o111 != 0 {
+				mode = "100755"
+			}
+			files = append(files, fileEntry{path: path, regular: true, mode: mode})
+		default:
+			removeSet[path] = true
+		}
+	}
+
+	stageSet := make(map[string]bool, len(files))
+	for _, file := range files {
+		stageSet[file.path] = true
+	}
+	entries, err := m.hashFiles(ctx, repo, env, repo.sourceRoot, files)
+	if err != nil {
+		return 0, 0, err
+	}
+	hashedSet := make(map[string]bool, len(entries))
+	if len(entries) > 0 {
+		var input bytes.Buffer
+		for _, entry := range entries {
+			hashedSet[entry.path] = true
+			_, _ = fmt.Fprintf(&input, "%s %s\t%s\x00", entry.mode, entry.hash, entry.path)
+		}
+		if _, err := m.run(ctx, repo.sourceRoot, env, input.Bytes(), "update-index", "--add", "-z", "--index-info"); err != nil {
+			return 0, 0, fmt.Errorf("snapshot: update index: %w", err)
+		}
+	}
+	// A file that vanished between Lstat and hashing was dropped by hashFiles;
+	// drop its stale index entry too.
+	for path := range stageSet {
+		if !hashedSet[path] {
+			removeSet[path] = true
+		}
+	}
+
+	if len(removeSet) > 0 {
+		remove := make([]string, 0, len(removeSet))
+		for path := range removeSet {
+			remove = append(remove, path)
+		}
+		sort.Strings(remove)
+		var input bytes.Buffer
+		for _, path := range remove {
+			input.WriteString(":(literal)")
+			input.WriteString(path)
+			input.WriteByte(0)
+		}
+		if _, err := m.run(ctx, repo.sourceRoot, env, input.Bytes(),
+			"rm", "--cached", "-q", "-f", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+			return 0, 0, fmt.Errorf("snapshot: remove stale index entries: %w", err)
+		}
+	}
+	return len(entries), len(removeSet), nil
+}
+
+// scopeTree extracts the session scope's subtree from the full persistent-index
+// tree, so ChangedFiles, Diff, and Restore keep seeing paths relative to the
+// session directory even though the index also holds out-of-scope entries.
+func (m *Manager) scopeTree(ctx context.Context, repo *repository, env []string, fullTree string) (string, error) {
+	if repo.scope == "" || repo.scope == "." {
+		return fullTree, nil
+	}
+	out, err := m.run(ctx, repo.sourceRoot, env, nil, "ls-tree", "-z", fullTree, "--", repo.scope)
+	if err != nil {
+		return "", fmt.Errorf("snapshot: locate scope subtree: %w", err)
+	}
+	record, _, _ := strings.Cut(string(out), "\x00")
+	meta, _, _ := strings.Cut(record, "\t")
+	fields := strings.Fields(meta)
+	if len(fields) == 3 && fields[0] == "040000" && fields[1] == "tree" {
+		return fields[2], nil
+	}
+	empty, err := m.run(ctx, repo.sourceRoot, env, []byte{}, "mktree")
+	if err != nil {
+		return "", fmt.Errorf("snapshot: write empty scope tree: %w", err)
+	}
+	return strings.TrimSpace(string(empty)), nil
+}
+
+func splitNUL(raw []byte) []string {
+	var out []string
+	for _, part := range bytes.Split(raw, []byte{0}) {
+		if len(part) > 0 {
+			out = append(out, string(part))
+		}
+	}
+	return out
 }
 
 // ChangedFiles lists the files that differ between two trees in from→to order.
@@ -322,33 +522,61 @@ func (m *Manager) restoreFile(ctx context.Context, root *os.Root, repo *reposito
 	return nil
 }
 
-// checkout validates that dir is a Git work tree and returns its object
-// directory.
-func (m *Manager) checkout(ctx context.Context, dir string) (string, error) {
+// sourceCheckout locates the source repository's worktree root, object store,
+// and index.
+type sourceCheckout struct {
+	objects string
+	root    string
+	index   string
+}
+
+// checkout validates that dir is a Git work tree and returns its source paths.
+func (m *Manager) checkout(ctx context.Context, dir string) (sourceCheckout, error) {
 	env, err := m.sourceEnv()
 	if err != nil {
-		return "", err
+		return sourceCheckout{}, err
 	}
 	out, err := m.run(ctx, dir, env, nil, "rev-parse", "--is-inside-work-tree")
 	if err != nil || strings.TrimSpace(string(out)) != "true" {
-		return "", fmt.Errorf("%w: %s is not inside a Git work tree", ErrDisabled, dir)
+		return sourceCheckout{}, fmt.Errorf("%w: %s is not inside a Git work tree", ErrDisabled, dir)
 	}
-	objects, err := m.run(ctx, dir, env, nil, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+	paths, err := m.run(ctx, dir, env, nil,
+		"rev-parse", "--show-toplevel", "--path-format=absolute", "--git-path", "objects", "--git-path", "index")
 	if err != nil {
-		return "", fmt.Errorf("%w: cannot locate the repository objects", ErrDisabled)
+		return sourceCheckout{}, fmt.Errorf("%w: cannot locate the repository paths", ErrDisabled)
 	}
-	return strings.TrimSpace(string(objects)), nil
+	lines := strings.Split(strings.TrimSpace(string(paths)), "\n")
+	if len(lines) != 3 || strings.TrimSpace(lines[0]) == "" || strings.TrimSpace(lines[1]) == "" {
+		return sourceCheckout{}, fmt.Errorf("%w: unexpected repository paths", ErrDisabled)
+	}
+	return sourceCheckout{
+		root:    strings.TrimSpace(lines[0]),
+		objects: strings.TrimSpace(lines[1]),
+		index:   strings.TrimSpace(lines[2]),
+	}, nil
 }
 
 // repository returns the initialized shadow object database for a directory.
 func (m *Manager) repository(ctx context.Context, workspaceID, dir string) (*repository, error) {
-	objects, err := m.checkout(ctx, dir)
+	source, err := m.checkout(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
 	canonical, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot: resolve session directory: %w", err)
+	}
+	sourceRoot := source.root
+	if resolved, err := filepath.EvalSymlinks(sourceRoot); err == nil {
+		sourceRoot = resolved
+	}
+	rel, err := filepath.Rel(sourceRoot, canonical)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("snapshot: session directory %s is outside source work tree %s", canonical, sourceRoot)
+	}
+	scope := filepath.ToSlash(rel)
+	if scope == "" {
+		scope = "."
 	}
 	digest := sha256.Sum256([]byte(canonical))
 	shadow := filepath.Join(m.root, safeComponent(workspaceID), hex.EncodeToString(digest[:8]))
@@ -359,8 +587,14 @@ func (m *Manager) repository(ctx context.Context, workspaceID, dir string) (*rep
 	if repo := m.repos[key]; repo != nil {
 		return repo, nil
 	}
-	repo := &repository{shadow: shadow, worktree: canonical}
-	if err := m.initRepository(ctx, repo, objects); err != nil {
+	repo := &repository{
+		shadow:     shadow,
+		worktree:   canonical,
+		sourceRoot: sourceRoot,
+		sourceIdx:  source.index,
+		scope:      scope,
+	}
+	if err := m.initRepository(ctx, repo, source.objects); err != nil {
 		return nil, err
 	}
 	m.repos[key] = repo
@@ -421,6 +655,7 @@ func (m *Manager) initRepository(ctx context.Context, repo *repository, objects 
 	for key, value := range map[string]string{
 		"core.hooksPath":        filepath.Join(repo.shadow, "no-hooks"),
 		"core.fsmonitor":        "false",
+		"core.splitIndex":       "false",
 		"gc.auto":               "0",
 		"maintenance.auto":      "false",
 		"core.logAllRefUpdates": "false",
@@ -433,6 +668,78 @@ func (m *Manager) initRepository(ctx context.Context, repo *repository, objects 
 			return fmt.Errorf("snapshot: configure object database: %w", err)
 		}
 	}
+	return m.seedIndex(ctx, repo)
+}
+
+// seedIndex initializes the persistent shadow index once by copying the source
+// index. The copy lands through a rename so a crash cannot leave a truncated
+// index; later captures reuse the existing index untouched. Unmerged stages in
+// a copied source index are cleared so `git write-tree` never fails on conflicts
+// outside the session scope; the current scope is re-staged at stage 0 on every
+// Capture.
+func (m *Manager) seedIndex(ctx context.Context, repo *repository) error {
+	indexPath := filepath.Join(repo.shadow, "index")
+	if _, err := os.Stat(indexPath); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("snapshot: stat persistent index: %w", err)
+	}
+	src, err := os.Open(repo.sourceIdx)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("snapshot: open source index: %w", err)
+	}
+	defer func() { _ = src.Close() }()
+
+	tmp, err := os.CreateTemp(repo.shadow, ".artemis-tmp-index-*")
+	if err != nil {
+		return fmt.Errorf("snapshot: create index seed temporary: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if _, err := io.Copy(tmp, src); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("snapshot: copy source index: %w", err)
+	}
+	if err := tmp.Chmod(state.FileMode); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("snapshot: chmod index seed: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("snapshot: close index seed: %w", err)
+	}
+	if err := os.Rename(tmpPath, indexPath); err != nil {
+		return fmt.Errorf("snapshot: install persistent index: %w", err)
+	}
+
+	env, err := m.shadowEnv(repo, indexPath)
+	if err != nil {
+		return err
+	}
+	unmerged, err := m.run(ctx, repo.sourceRoot, env, nil, "ls-files", "-u", "-z", "--", ".")
+	if err != nil {
+		return fmt.Errorf("snapshot: list unmerged index entries: %w", err)
+	}
+	seen := map[string]bool{}
+	var input bytes.Buffer
+	for _, record := range splitNUL(unmerged) {
+		_, path, ok := strings.Cut(record, "\t")
+		if !ok || seen[path] {
+			continue
+		}
+		seen[path] = true
+		input.WriteString(":(literal)")
+		input.WriteString(path)
+		input.WriteByte(0)
+	}
+	if input.Len() > 0 {
+		if _, err := m.run(ctx, repo.sourceRoot, env, input.Bytes(),
+			"rm", "--cached", "-q", "-f", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+			return fmt.Errorf("snapshot: clear unmerged seed entries: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -442,67 +749,6 @@ type fileEntry struct {
 	regular bool
 	mode    string
 	hash    string
-}
-
-// listFiles returns the tracked and non-ignored untracked files of dir. An
-// untracked file above MaxUntrackedBytes is skipped; a tracked file is always
-// kept.
-func (m *Manager) listFiles(ctx context.Context, dir string) ([]fileEntry, error) {
-	env, err := m.sourceEnv()
-	if err != nil {
-		return nil, err
-	}
-	tracked, err := m.run(ctx, dir, env, nil, "ls-files", "--cached", "-z", "--", ".")
-	if err != nil {
-		return nil, fmt.Errorf("snapshot: list tracked files: %w", err)
-	}
-	untracked, err := m.run(ctx, dir, env, nil, "ls-files", "--others", "--exclude-standard", "-z", "--", ".")
-	if err != nil {
-		return nil, fmt.Errorf("snapshot: list untracked files: %w", err)
-	}
-	seen := map[string]bool{}
-	var files []fileEntry
-	add := func(paths []byte, isTracked bool) error {
-		for _, raw := range bytes.Split(paths, []byte{0}) {
-			if len(raw) == 0 {
-				continue
-			}
-			path := string(raw)
-			if seen[path] {
-				continue
-			}
-			seen[path] = true
-			info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(path)))
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return fmt.Errorf("snapshot: stat %s: %w", path, err)
-			}
-			switch {
-			case info.Mode()&os.ModeSymlink != 0:
-				files = append(files, fileEntry{path: path, mode: "120000"})
-			case info.Mode().IsRegular():
-				if !isTracked && info.Size() > MaxUntrackedBytes {
-					continue
-				}
-				mode := "100644"
-				if info.Mode()&0o111 != 0 {
-					mode = "100755"
-				}
-				files = append(files, fileEntry{path: path, regular: true, mode: mode})
-			}
-		}
-		return nil
-	}
-	if err := add(tracked, true); err != nil {
-		return nil, err
-	}
-	if err := add(untracked, false); err != nil {
-		return nil, err
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].path < files[j].path })
-	return files, nil
 }
 
 // hashFiles writes each selected file's content into the object database and
@@ -653,17 +899,17 @@ func (m *Manager) sourceEnv() ([]string, error) {
 	return m.gitEnv(nil, "")
 }
 
-// shadowEnv runs Git against the snapshot object database only. GIT_DIR and
-// GIT_WORK_TREE are the shadow directory and the session directory, so the
-// user's index, HEAD, refs, and object database are never read as write
-// targets.
+// shadowEnv runs Git against the snapshot object database only. GIT_DIR is the
+// shadow directory and GIT_WORK_TREE is the source work tree root (which the
+// persistent index paths are relative to); the user's index, HEAD, refs, and
+// object database are never write targets.
 func (m *Manager) shadowEnv(repo *repository, index string) ([]string, error) {
 	return m.gitEnv(repo, index)
 }
 
 // gitEnv builds the hardened environment for one git invocation. repo may be
-// nil for a command that inspects the source repository; index selects the
-// temporary index.
+// nil for a command that inspects the source repository; index sets
+// GIT_INDEX_FILE to the persistent shadow index.
 func (m *Manager) gitEnv(repo *repository, index string) ([]string, error) {
 	gitConfig := [][2]string{
 		{"core.fsmonitor", "false"},
@@ -688,12 +934,24 @@ func (m *Manager) gitEnv(repo *repository, index string) ([]string, error) {
 	if repo != nil {
 		gitConfig = append(gitConfig, [2]string{"core.hooksPath", filepath.Join(repo.shadow, "no-hooks")})
 		values["GIT_DIR"] = repo.shadow
-		values["GIT_WORK_TREE"] = repo.worktree
+		if repo.sourceRoot != "" {
+			values["GIT_WORK_TREE"] = repo.sourceRoot
+		} else {
+			values["GIT_WORK_TREE"] = repo.worktree
+		}
 	}
 	if index != "" {
 		values["GIT_INDEX_FILE"] = index
 	}
-	env := childenv.Build(os.Environ(), childenv.Options{GitConfig: gitConfig})
+	// Set the GIT_CONFIG_* overrides through values so withEnv's stripping of
+	// inherited GIT_CONFIG_COUNT / GIT_CONFIG_KEY_* / GIT_CONFIG_VALUE_* removes
+	// only inherited entries and keeps these command-level overrides.
+	for i, kv := range gitConfig {
+		values[fmt.Sprintf("GIT_CONFIG_KEY_%d", i)] = kv[0]
+		values[fmt.Sprintf("GIT_CONFIG_VALUE_%d", i)] = kv[1]
+	}
+	values["GIT_CONFIG_COUNT"] = strconv.Itoa(len(gitConfig))
+	env := childenv.Build(os.Environ(), childenv.Options{})
 	return withEnv(env, values), nil
 }
 

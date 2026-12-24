@@ -969,7 +969,9 @@ The approval UI is #15/#16's; this section only fixes the payload.
   their actor). A failed apply drops the row and fails the turn with `move_failed` rather than
   retry-looping. Subsequent Steps re-resolve `SystemPrompt` (including `Working directory`),
   `pathjail` (`SessionDir` becomes a new trusted root opened via `os.Root`, `WorkspaceRoot`
-  remains), shell default cwd, and snapshots from the new `session.Directory`. Request errors:
+  remains), shell default cwd, and snapshots from the new `session.Directory` (each canonical
+  session directory maps to its own shadow object store and persistent index scoped to that
+  directory relative to its source worktree root). Request errors:
   `400 invalid_move_target` (both `worktreeID` and `directory`), `400 destination_not_found`,
   `400 destination_not_directory`; conflicts: `409 move_conflict` for a second pending control
   request, plus existing `busy`, `revert_staged`, `workspace_mismatch`, `worktree_in_use`,
