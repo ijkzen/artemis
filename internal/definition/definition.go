@@ -51,7 +51,6 @@ type Agent struct {
 	// the session's own choice.
 	ThoughtLevel string
 	Prompt       string
-	Steps        int64
 	Hidden       bool
 	Builtin      bool
 	AllowSkills  bool
@@ -143,12 +142,13 @@ func Load(ctx context.Context, opts Options) *Set {
 	for _, def := range opts.Definitions {
 		switch def.Kind {
 		case config.DefinitionAgent:
-			agent, failure := loadAgent(def)
+			agent, diagnostics, failure := loadAgent(def)
 			if failure != nil {
 				set.addFailure("agents."+def.ID, def.Path, failure)
 				continue
 			}
 			agent, constrained := constrainProjectAgent(def, agent, opts.Settings.Providers)
+			set.Diagnostics = append(set.Diagnostics, diagnostics...)
 			set.Diagnostics = append(set.Diagnostics, constrained...)
 			set.Agents[def.ID] = mergeAgent(set.Agents[def.ID], agent)
 		case config.DefinitionCommand:
@@ -293,9 +293,6 @@ func mergeAgent(base, override Agent) Agent {
 	}
 	if override.Prompt != "" {
 		merged.Prompt = override.Prompt
-	}
-	if override.Steps != 0 {
-		merged.Steps = override.Steps
 	}
 	if override.Hidden {
 		merged.Hidden = true

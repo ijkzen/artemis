@@ -66,6 +66,31 @@ func newManager(t *testing.T, f fixture, opts config.Options) *config.Manager {
 	return manager
 }
 
+// Legacy inline agents.<id>.steps config loads the agent and reports a
+// warning diagnostic rather than failing resolution.
+func TestLegacyInlineAgentStepsIsIgnoredWithWarning(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"agents": {"reviewer": {"description": "Reviews diffs", "prompt": "Review.", "steps": 8}}
+	}`)
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Resolve(f.root)
+	if _, ok := resolved.Settings.Agents["reviewer"]; !ok {
+		t.Fatalf("inline agent with legacy steps missing from settings: %+v", resolved.Settings.Agents)
+	}
+	found := false
+	for _, d := range resolved.Diagnostics {
+		if d.Code == config.CodeUnknownKey && d.Path == "agents.reviewer.steps" && d.Severity == config.SeverityWarning {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("legacy steps warning diagnostic missing: %+v", resolved.Diagnostics)
+	}
+}
+
 func diagnosticCodes(diagnostics []config.Diagnostic) []string {
 	codes := make([]string, len(diagnostics))
 	for i, diagnostic := range diagnostics {

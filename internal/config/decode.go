@@ -228,6 +228,10 @@ func decodeAgents(value any, ctx *diagnosticContext) map[string]Agent {
 			ctx.add(SeverityError, CodeInvalidType, joinPath("agents", id), "agent must be an object")
 			continue
 		}
+		if _, exists := entry["steps"]; exists {
+			ctx.add(SeverityWarning, CodeUnknownKey, joinPath(joinPath("agents", id), "steps"),
+				"legacy agent key steps is not supported and is ignored")
+		}
 		agent := Agent{ID: id}
 		agent.Model, _ = asString(entry["model"])
 		agent.ThoughtLevel, _ = asString(entry["thoughtLevel"])

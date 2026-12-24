@@ -23,11 +23,14 @@ func ValidateDefinition(def config.Definition, data []byte, providers map[string
 	)
 	switch def.Kind {
 	case config.DefinitionAgent:
-		var agent Agent
+		var (
+			agent       Agent
+			diagnostics []config.Diagnostic
+		)
 		if isJSONCDefinition(def.Path) {
-			agent, ok = parseJSONAgent(def, data)
+			agent, diagnostics, ok = parseJSONAgent(def, data)
 		} else {
-			agent, ok = parseMarkdownAgent(def, data)
+			agent, diagnostics, ok = parseMarkdownAgent(def, data)
 		}
 		if !ok {
 			return false, []config.Diagnostic{{
@@ -39,7 +42,7 @@ func ValidateDefinition(def config.Definition, data []byte, providers map[string
 			}}
 		}
 		_, constrained = constrainProjectAgent(def, agent, providers)
-		return true, constrained
+		return true, append(diagnostics, constrained...)
 	case config.DefinitionCommand:
 		var command Command
 		if isJSONCDefinition(def.Path) {
@@ -111,28 +114,30 @@ func invalid(message string) *defFailure {
 	return &defFailure{code: CodeDefinitionInvalid, message: message}
 }
 
-// loadAgent reads one agent definition file.
-func loadAgent(def config.Definition) (Agent, *defFailure) {
+// loadAgent reads one agent definition file. Diagnostics returned alongside
+// a loaded agent are non-fatal: the profile still loads.
+func loadAgent(def config.Definition) (Agent, []config.Diagnostic, *defFailure) {
 	data, sensitive, err := readDefinition(def.Path)
 	if sensitive {
-		return Agent{}, unreadable("agent definition resolves to a sensitive file")
+		return Agent{}, nil, unreadable("agent definition resolves to a sensitive file")
 	}
 	if err != nil {
-		return Agent{}, unreadable("agent definition could not be read")
+		return Agent{}, nil, unreadable("agent definition could not be read")
 	}
 	var (
-		agent Agent
-		ok    bool
+		agent       Agent
+		diagnostics []config.Diagnostic
+		ok          bool
 	)
 	if isJSONCDefinition(def.Path) {
-		agent, ok = parseJSONAgent(def, data)
+		agent, diagnostics, ok = parseJSONAgent(def, data)
 	} else {
-		agent, ok = parseMarkdownAgent(def, data)
+		agent, diagnostics, ok = parseMarkdownAgent(def, data)
 	}
 	if !ok {
-		return Agent{}, invalid("agent definition is invalid")
+		return Agent{}, nil, invalid("agent definition is invalid")
 	}
-	return agent, nil
+	return agent, diagnostics, nil
 }
 
 // isJSONCDefinition reports whether a definition path uses the JSONC form.
@@ -142,27 +147,28 @@ func isJSONCDefinition(path string) bool {
 }
 
 // parseMarkdownAgent parses an agent whose prompt is the document body.
-func parseMarkdownAgent(def config.Definition, data []byte) (Agent, bool) {
+func parseMarkdownAgent(def config.Definition, data []byte) (Agent, []config.Diagnostic, bool) {
 	meta, body, err := splitFrontmatter(data)
 	if err != nil {
-		return Agent{}, false
+		return Agent{}, nil, false
 	}
 	return buildAgent(def, meta, body, filepath.Dir(def.Path))
 }
 
 // parseJSONAgent parses an agent whose prompt is the "prompt" field.
-func parseJSONAgent(def config.Definition, data []byte) (Agent, bool) {
+func parseJSONAgent(def config.Definition, data []byte) (Agent, []config.Diagnostic, bool) {
 	tree, err := config.ParseDocument(data)
 	if err != nil {
-		return Agent{}, false
+		return Agent{}, nil, false
 	}
 	prompt := scalarString(tree["prompt"])
 	delete(tree, "prompt")
 	return buildAgent(def, tree, prompt, filepath.Dir(def.Path))
 }
 
-// buildAgent validates the shared agent fields.
-func buildAgent(def config.Definition, meta map[string]any, prompt, baseDir string) (Agent, bool) {
+// buildAgent validates the shared agent fields. Legacy steps is ignored with
+// a warning diagnostic rather than rejecting the profile.
+func buildAgent(def config.Definition, meta map[string]any, prompt, baseDir string) (Agent, []config.Diagnostic, bool) {
 	agent := Agent{
 		ID:           def.ID,
 		Name:         scalarString(meta["name"]),
@@ -179,7 +185,7 @@ func buildAgent(def config.Definition, meta map[string]any, prompt, baseDir stri
 		agent.Name = def.ID
 	}
 	if agent.Description == "" || agent.Prompt == "" {
-		return Agent{}, false
+		return Agent{}, nil, false
 	}
 	if agent.Mode == "" {
 		agent.Mode = ModeAll
@@ -187,26 +193,33 @@ func buildAgent(def config.Definition, meta map[string]any, prompt, baseDir stri
 	switch agent.Mode {
 	case ModePrimary, ModeSubagent, ModeAll:
 	default:
-		return Agent{}, false
+		return Agent{}, nil, false
 	}
-	if value, ok := scalarInt(meta["steps"]); ok && value > 0 {
-		agent.Steps = value
+	var diagnostics []config.Diagnostic
+	if _, exists := meta["steps"]; exists {
+		diagnostics = append(diagnostics, config.Diagnostic{
+			Severity: config.SeverityWarning,
+			Code:     config.CodeUnknownKey,
+			Path:     "agents." + def.ID + ".steps",
+			Source:   def.Path,
+			Message:  "legacy agent key steps is not supported and is ignored",
+		})
 	}
 	if value, ok := scalarBool(meta["hidden"]); ok {
 		agent.Hidden = value
 	}
 	tools, denyTools, ok := parseTools(meta["tools"])
 	if !ok {
-		return Agent{}, false
+		return Agent{}, nil, false
 	}
 	agent.Tools, agent.DenyTools = tools, denyTools
 	rules, ok := parseAgentRules(meta)
 	if !ok {
-		return Agent{}, false
+		return Agent{}, nil, false
 	}
 	agent.Rules = rules
 	agent.AllowSkills = !agent.Hidden && !containsString(agent.DenyTools, "*")
-	return agent, true
+	return agent, diagnostics, true
 }
 
 // parseTools reads either an allowlist of tool names or a map of tool names to

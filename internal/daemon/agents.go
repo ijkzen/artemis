@@ -230,13 +230,14 @@ func (h *Handler) UpdateAgentDefinition(ctx context.Context, req *protocol.Agent
 			return nil, err
 		}
 	}
-	// The fields the page does not edit are carried over from the file being
-	// replaced, never dropped silently. A file that no longer parses is
-	// rewritten from the request alone: it was already broken.
+	// The supported fields the page does not edit are carried over from the
+	// file being replaced, never dropped silently. A legacy steps key is not
+	// carried over. A file that no longer parses is rewritten from the
+	// request alone: it was already broken.
 	carry, err := definition.LoadAgent(old)
 	if err == nil {
-		spec.DenyTools, spec.Steps, spec.Hidden, spec.Rules =
-			carry.DenyTools, carry.Steps, carry.Hidden, carry.Rules
+		spec.DenyTools, spec.Hidden, spec.Rules =
+			carry.DenyTools, carry.Hidden, carry.Rules
 	}
 	markdown, target, err := h.renderAgent(spec, resolved)
 	if err != nil {
@@ -571,7 +572,6 @@ func agentDefinitionItem(spec definition.AgentFileSpec, id, path string, enabled
 		Prompt:       spec.Prompt,
 		Tools:        spec.Tools,
 		DenyTools:    spec.DenyTools,
-		Steps:        spec.Steps,
 		Hidden:       spec.Hidden,
 		Rules:        spec.Rules,
 		Path:         path,

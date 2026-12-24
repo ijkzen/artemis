@@ -2,7 +2,7 @@
 // writes behind the settings pages' user-agent CRUD. The renderer writes the
 // same document shape the loader reads — YAML frontmatter plus a body that is
 // the prompt — so a file the page saves parses back into the profile it
-// edited, and fields the page does not edit survive a save.
+// edited, and supported fields the page does not edit survive a save.
 
 package definition
 
@@ -87,7 +87,7 @@ func IsBuiltinAgentID(id string) bool {
 // LoadAgent reads one agent definition file for the settings pages. The error
 // carries the loader's rejection reason.
 func LoadAgent(def config.Definition) (Agent, error) {
-	agent, failure := loadAgent(def)
+	agent, _, failure := loadAgent(def)
 	if failure != nil {
 		return Agent{}, errors.New(failure.message)
 	}
@@ -107,12 +107,13 @@ func LoadAgents(opts Options) *Set {
 		if def.Kind != config.DefinitionAgent {
 			continue
 		}
-		agent, failure := loadAgent(def)
+		agent, diagnostics, failure := loadAgent(def)
 		if failure != nil {
 			set.addFailure("agents."+def.ID, def.Path, failure)
 			continue
 		}
 		agent, constrained := constrainProjectAgent(def, agent, opts.Settings.Providers)
+		set.Diagnostics = append(set.Diagnostics, diagnostics...)
 		set.Diagnostics = append(set.Diagnostics, constrained...)
 		set.Agents[def.ID] = mergeAgent(set.Agents[def.ID], agent)
 	}
@@ -144,7 +145,6 @@ type AgentFileSpec struct {
 	// means none.
 	Tools     []string
 	DenyTools []string
-	Steps     int64
 	Hidden    bool
 	Rules     []permission.Rule
 	Prompt    string
@@ -189,9 +189,6 @@ func RenderAgentMarkdown(spec AgentFileSpec) (string, error) {
 	}
 	if mode != ModeAll {
 		lines = append(lines, "mode: "+yamlScalar(mode))
-	}
-	if spec.Steps > 0 {
-		lines = append(lines, fmt.Sprintf("steps: %d", spec.Steps))
 	}
 	if spec.Hidden {
 		lines = append(lines, "hidden: true")

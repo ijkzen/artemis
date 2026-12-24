@@ -108,7 +108,6 @@ func TestLoadsAgentsAndCommandsFromBothScopes(t *testing.T) {
 description: Reviews a diff
 mode: subagent
 model: local/review
-steps: 5
 ---
 You review code carefully.
 `)
@@ -128,7 +127,6 @@ $ARGUMENTS
   "description": "Plans work",
   "mode": "primary",
   "prompt": "Plan the work.",
-  "steps": 3,
 }`)
 
 	set := definition.Load(context.Background(), definition.Options{
@@ -148,7 +146,7 @@ $ARGUMENTS
 	}
 	reviewer := set.Agents["reviewer"]
 	if reviewer.Description != "Reviews a diff" || reviewer.Mode != definition.ModeSubagent ||
-		reviewer.Model != "local/review" || reviewer.Steps != 5 ||
+		reviewer.Model != "local/review" ||
 		strings.TrimSpace(reviewer.Prompt) != "You review code carefully." {
 		t.Errorf("reviewer = %+v, want the parsed Markdown profile", reviewer)
 	}
@@ -156,7 +154,7 @@ $ARGUMENTS
 		t.Errorf("reviewer base dir = %q, want %q", reviewer.BaseDir, filepath.Dir(globalAgent))
 	}
 	planner := set.Agents["team/planner"]
-	if planner.Description != "Plans work" || planner.Prompt != "Plan the work." || planner.Steps != 3 {
+	if planner.Description != "Plans work" || planner.Prompt != "Plan the work." {
 		t.Errorf("planner = %+v, want the JSONC profile", planner)
 	}
 	command := set.Commands["fix/bug"]
@@ -165,6 +163,67 @@ $ARGUMENTS
 	}
 	if !strings.Contains(command.Template, "$ARGUMENTS") {
 		t.Errorf("template = %q, want the Markdown body", command.Template)
+	}
+}
+
+// Legacy steps in agent definition files is ignored with a warning
+// diagnostic, never dropped or written back into a rendered file.
+func TestLegacyAgentStepsIsIgnoredWithWarningDiagnostic(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	mdPath := filepath.Join(dir, "reviewer.md")
+	writeFile(t, mdPath, "---\ndescription: Reviews diffs\nsteps: 5\n---\nReview carefully.\n")
+	jsonPath := filepath.Join(dir, "planner.jsonc")
+	writeFile(t, jsonPath, `{"description": "Plans work", "prompt": "Plan the work.", "steps": 3}`)
+
+	set := definition.Load(context.Background(), definition.Options{
+		Definitions: []config.Definition{
+			definitionFor(t, mdPath, config.DefinitionAgent, "reviewer", config.ScopeGlobal),
+			definitionFor(t, jsonPath, config.DefinitionAgent, "planner", config.ScopeGlobal),
+		},
+	})
+	if _, ok := set.Agents["reviewer"]; !ok {
+		t.Fatal("Markdown agent with legacy steps was dropped")
+	}
+	if _, ok := set.Agents["planner"]; !ok {
+		t.Fatal("JSONC agent with legacy steps was dropped")
+	}
+	for _, id := range []string{"reviewer", "planner"} {
+		found := false
+		for _, d := range set.Diagnostics {
+			if d.Code == config.CodeUnknownKey && d.Path == "agents."+id+".steps" && d.Severity == config.SeverityWarning {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("legacy steps warning diagnostic missing for %q: %+v", id, set.Diagnostics)
+		}
+	}
+
+	agentsOnly := definition.LoadAgents(definition.Options{
+		Definitions: []config.Definition{
+			definitionFor(t, mdPath, config.DefinitionAgent, "reviewer", config.ScopeGlobal),
+		},
+	})
+	if !hasDiagnostic(agentsOnly.Diagnostics, config.CodeUnknownKey, "agents.reviewer.steps") {
+		t.Errorf("LoadAgents diagnostics = %+v, want legacy steps warning", agentsOnly.Diagnostics)
+	}
+	ok, diagnostics := definition.ValidateDefinition(
+		definitionFor(t, mdPath, config.DefinitionAgent, "reviewer", config.ScopeGlobal),
+		[]byte("---\ndescription: Reviews diffs\nsteps: 5\n---\nReview carefully.\n"), nil)
+	if !ok || !hasDiagnostic(diagnostics, config.CodeUnknownKey, "agents.reviewer.steps") {
+		t.Errorf("ValidateDefinition = %v, %+v; want ok with legacy steps warning", ok, diagnostics)
+	}
+
+	markdown, err := definition.RenderAgentMarkdown(definition.AgentFileSpec{
+		Name: "legacy", Description: "Legacy", Prompt: "Do work.",
+	})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if strings.Contains(markdown, "steps") {
+		t.Errorf("rendered markdown writes legacy steps:\n%s", markdown)
 	}
 }
 

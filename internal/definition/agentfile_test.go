@@ -23,7 +23,6 @@ func agentSpec() definition.AgentFileSpec {
 		Mode:        definition.ModeSubagent,
 		Tools:       []string{"read", "grep"},
 		DenyTools:   []string{"shell"},
-		Steps:       12,
 		Rules: []permission.Rule{
 			{Action: permission.ActionEdit, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
 			{Action: permission.ActionShell, Resource: "git status", Effect: permission.Ask, Layer: permission.LayerAgent},
@@ -80,8 +79,8 @@ func TestRenderAgentMarkdownParsesBackToTheSameProfile(t *testing.T) {
 	if agent.Description != spec.Description || agent.Model != spec.Model {
 		t.Errorf("description/model = %q/%q, want %q/%q", agent.Description, agent.Model, spec.Description, spec.Model)
 	}
-	if agent.Mode != definition.ModeSubagent || agent.Steps != 12 {
-		t.Errorf("mode/steps = %q/%d, want subagent/12", agent.Mode, agent.Steps)
+	if agent.Mode != definition.ModeSubagent {
+		t.Errorf("mode = %q, want subagent", agent.Mode)
 	}
 	if agent.Hidden {
 		t.Errorf("hidden = true, want the spec's default")

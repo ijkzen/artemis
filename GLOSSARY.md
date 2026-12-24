@@ -2,7 +2,7 @@
 
 The canonical vocabulary for Artemis. Definitions describe concepts, not implementation.
 
-- **Agent**: A configured behavior profile — model, instructions, tools, permissions, and step budget — that drives a session. Built-in profiles are `build`, `plan`, `general`, and `explore`; hidden `compaction`, `title`, and `summary` agents support the runtime.
+- **Agent**: A configured behavior profile — model, instructions, tools, and permissions — that drives a session. Built-in profiles are `build`, `plan`, `general`, and `explore`; hidden `compaction`, `title`, and `summary` agents support the runtime.
 - **Hook**: An in-process extension point in the server runtime whose typed, mutable event payload mirrors an OpenCode V2 plugin hook event. Callbacks run in registration order, may be scoped to one provider, and are disposed as a unit; hooks are internal trusted Go code until an external plugin boundary defines its own trust model.
 - **Hook event**: The mutable payload a hook callback receives and edits, copying OpenCode's JSON field names, optionality, and tagged unions across the session, permission, shell, tool, and AI SDK domains. Some hook events remain schema-only where Artemis has no execution point yet.
 - **Workspace**: An explicitly registered root directory that owns its configuration, sessions, worktrees, PTYs, and permission rules. A workspace has a stable identity independent of its canonical root path; one root has at most one workspace. Deleting a workspace stops its managed work and removes its sessions and their history but never removes the registered root directory, worktree directories, or user files.
@@ -18,7 +18,6 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Execution**: One busy period of a session. It opens with `execution.started` and closes with exactly one terminal event. An execution may consume several inbox items.
 - **Turn**: The work triggered by one admitted prompt or steer item, ending when that item has been fully handled. Several turns may run inside one execution when items were queued.
 - **Step**: One model request together with the tool calls it produces, ending when all tool calls reach a terminal state.
-- **Step budget**: An optional per-agent cap on the number of steps in one turn. When reached, tools are disabled and the model is asked to summarize; new admitted input resets the allowance.
 - **Tool call**: One model-emitted invocation of a tool, identified by a `call_` ID and running from `tool.called` to exactly one terminal success or failure. Tool calls are content parts of an assistant message, not a separate table.
 - **Tool result**: The bounded text and attachments returned to the model for one tool call. Text beyond the result cap is replaced by a truncation marker and a tool-output file.
 - **Tool-output file**: The per-call file under the state directory that holds a truncated tool result in full, so the model can page the remainder with the `read` tool. Tool output and job logs are retained for seven days.

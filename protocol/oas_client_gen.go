@@ -1222,9 +1222,10 @@ type Invoker interface {
 	// UpdateAgentDefinition invokes updateAgentDefinition operation.
 	//
 	// Rewrites the agent's global definition file. Fields the request does not edit — permission rules,
-	// steps, hidden, denied tools — are carried over from the file, never dropped silently. A rename
-	// moves the file and migrates the profile's disabled entry. Errors: `404 workspace_not_found`,
-	// `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+	// hidden, denied tools — are carried over from the file, never dropped silently. A legacy `steps`
+	// key is not supported and is dropped on rewrite. A rename moves the file and migrates the profile's
+	// disabled entry. Errors: `404 workspace_not_found`, `404 agent_not_found`, `400 invalid_body`,
+	// `409 config_conflict`, `503 config_unavailable`.
 	//
 	// PUT /api/v1/workspaces/{id}/agents/{agent}
 	UpdateAgentDefinition(ctx context.Context, request *AgentDefinitionWriteRequest, params UpdateAgentDefinitionParams) (*AgentDefinition, error)
@@ -13814,9 +13815,10 @@ func (c *Client) sendStageRevert(ctx context.Context, request *RevertRequest, pa
 // UpdateAgentDefinition invokes updateAgentDefinition operation.
 //
 // Rewrites the agent's global definition file. Fields the request does not edit — permission rules,
-// steps, hidden, denied tools — are carried over from the file, never dropped silently. A rename
-// moves the file and migrates the profile's disabled entry. Errors: `404 workspace_not_found`,
-// `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+// hidden, denied tools — are carried over from the file, never dropped silently. A legacy `steps`
+// key is not supported and is dropped on rewrite. A rename moves the file and migrates the profile's
+// disabled entry. Errors: `404 workspace_not_found`, `404 agent_not_found`, `400 invalid_body`,
+// `409 config_conflict`, `503 config_unavailable`.
 //
 // PUT /api/v1/workspaces/{id}/agents/{agent}
 func (c *Client) UpdateAgentDefinition(ctx context.Context, request *AgentDefinitionWriteRequest, params UpdateAgentDefinitionParams) (*AgentDefinition, error) {

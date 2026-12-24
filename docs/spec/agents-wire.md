@@ -36,9 +36,10 @@ discovered — no path is ever built from request input.
   atomically. A name colliding case-insensitively with an existing profile or
   reserved by a built-in is `409`.
 - `PUT /agents/{agent}` rewrites the file. Fields the request does not edit —
-  permission rules, steps, hidden, denied tools — are carried over from the
-  file being replaced. A rename moves the file and migrates the profile's
-  `disabled` entry, because the state is keyed by ID.
+  permission rules, hidden, denied tools — are carried over from the file
+  being replaced; a legacy `steps` key is dropped. A rename moves the file
+  and migrates the profile's `disabled` entry, because the state is keyed by
+  ID.
 - `PATCH /agents/{agent}` splices the global configuration's `disabled`
   array (`config.Manager.SetAgentDisabled`). The list is monotonic across
   layers: a project-disabled profile cannot be lifted from here.
@@ -51,8 +52,14 @@ next turn pins the new revision.
 
 A user agent file is the loader's agent Markdown: YAML frontmatter with
 `name`, `description` (both required), `model`, `mode` (`primary` /
-`subagent` / `all`), `steps`, `hidden`, `tools`, and `permission`, with the
-prompt as the body. The file name and ID lowercase the name, so two
-spellings are one profile. The renderer writes the tools section as a list
-while only the allowlist is set, and as a name-to-flag map once a deny entry
-exists — the map form is the only one that carries both.
+`subagent` / `all`), `hidden`, `tools`, and `permission`, with the prompt as
+the body. The file name and ID lowercase the name, so two spellings are one
+profile. The renderer writes the tools section as a list while only the
+allowlist is set, and as a name-to-flag map once a deny entry exists — the
+map form is the only one that carries both.
+
+Artemis does not implement a step budget. A legacy `steps` key in an agent
+definition file (frontmatter or JSONC) or inline `agents.<id>.steps` config
+entry is ignored without dropping the agent or config; loading emits a
+`config_unknown_key` warning diagnostic at `agents.<id>.steps`, and file
+rewrites never write `steps`.

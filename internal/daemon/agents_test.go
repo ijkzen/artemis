@@ -300,8 +300,8 @@ func TestUpdateAgentDefinition(t *testing.T) {
 		t.Fatalf("read renamed file: %v", err)
 	}
 	markdown := string(data)
-	if !strings.Contains(markdown, "steps: 7") || !strings.Contains(markdown, "edit: deny") {
-		t.Errorf("the rename dropped the carried fields:\n%s", markdown)
+	if strings.Contains(markdown, "steps:") || !strings.Contains(markdown, "edit: deny") {
+		t.Errorf("the rename kept legacy steps or dropped carried fields:\n%s", markdown)
 	}
 	status, body = configRequest(t, http.MethodGet, ts.URL+"/api/v1/config?workspaceID="+workspace, "")
 	if status != http.StatusOK {
