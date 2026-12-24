@@ -43,8 +43,8 @@ type Session struct {
 	// Model is the session's durable provider/model#variant selection. Empty
 	// falls through to the agent profile and configuration default.
 	Model string
-	// ModelOverride marks a subagent selection that outranks the agent
-	// profile.
+	// ModelOverride marks an explicitly pinned child model selection that
+	// outranks the agent profile's configured model.
 	ModelOverride bool
 	Depth         int64
 	Status        string
@@ -165,8 +165,8 @@ func (s *Store) SetSessionModel(ctx context.Context, sessionID, model string) (*
 }
 
 // SetSessionOverrideModel appends session.model.changed with override=true. A
-// subagent spawn uses it so the requested model outranks the inherited agent
-// profile.
+// subagent create or continuation uses it to pin the resolved child model so
+// that selection outranks the agent profile's configured model.
 func (s *Store) SetSessionOverrideModel(ctx context.Context, sessionID, model string) (*Session, error) {
 	return s.setSessionModel(ctx, sessionID, model, true)
 }

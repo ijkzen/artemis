@@ -45,6 +45,7 @@ func startRuntime(t *testing.T, store *state.Store, model provider.Provider, twe
 // subagentCallStep scripts a model that asks for one subagent.
 func subagentCallStep(id, description, prompt string, background bool) fake.Step {
 	input, err := json.Marshal(map[string]any{
+		"agent":       "general",
 		"description": description,
 		"prompt":      prompt,
 		"background":  background,
@@ -291,6 +292,7 @@ func TestBackgroundSubagentDeliversAnInboxNote(t *testing.T) {
 	runtime := startRuntime(t, store, model, nil)
 	outcome, err := runtime.StartSubagent(ctx, tool.SubagentRequest{
 		ParentSessionID: session.ID,
+		Agent:           "general",
 		Description:     "slow task",
 		Prompt:          "Work in the background.",
 		Background:      true,
@@ -379,7 +381,7 @@ func TestSubagentFanOutLimitIsTypedAndReleases(t *testing.T) {
 	})
 
 	first, err := runtime.StartSubagent(ctx, tool.SubagentRequest{
-		ParentSessionID: session.ID, Description: "one", Prompt: "hold", Background: true,
+		ParentSessionID: session.ID, Agent: "general", Description: "one", Prompt: "hold", Background: true,
 	})
 	if err != nil {
 		t.Fatalf("first StartSubagent: %v", err)
@@ -390,7 +392,7 @@ func TestSubagentFanOutLimitIsTypedAndReleases(t *testing.T) {
 	waitActive(t, runtime, first.SessionID)
 
 	_, err = runtime.StartSubagent(ctx, tool.SubagentRequest{
-		ParentSessionID: session.ID, Description: "two", Prompt: "go", Background: true,
+		ParentSessionID: session.ID, Agent: "general", Description: "two", Prompt: "go", Background: true,
 	})
 	var typed *tool.Error
 	if !errors.As(err, &typed) || typed.Type != "fanout_exceeded" {
@@ -400,7 +402,7 @@ func TestSubagentFanOutLimitIsTypedAndReleases(t *testing.T) {
 	close(release)
 	waitTerminalExecution(t, store, first.SessionID)
 	if _, err := runtime.StartSubagent(ctx, tool.SubagentRequest{
-		ParentSessionID: session.ID, Description: "three", Prompt: "go", Background: true,
+		ParentSessionID: session.ID, Agent: "general", Description: "three", Prompt: "go", Background: true,
 	}); err != nil {
 		t.Fatalf("StartSubagent after release: %v", err)
 	}
@@ -415,7 +417,7 @@ func TestParentInterruptCascadesToChildren(t *testing.T) {
 	runtime := startRuntime(t, store, model, nil)
 
 	outcome, err := runtime.StartSubagent(ctx, tool.SubagentRequest{
-		ParentSessionID: session.ID, Description: "hold", Prompt: "hold", Background: true,
+		ParentSessionID: session.ID, Agent: "general", Description: "hold", Prompt: "hold", Background: true,
 	})
 	if err != nil {
 		t.Fatalf("StartSubagent: %v", err)
@@ -472,6 +474,7 @@ func TestInterruptedForegroundSubagentAbortsTheParentCall(t *testing.T) {
 // subagentCallStepWithModel scripts a subagent call carrying a model override.
 func subagentCallStepWithModel(id, description, prompt, model string) fake.Step {
 	input, err := json.Marshal(map[string]any{
+		"agent":       "general",
 		"description": description,
 		"prompt":      prompt,
 		"background":  false,

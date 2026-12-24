@@ -14,14 +14,24 @@ import (
 
 // fakeSubagentStarter records spawns and returns one scripted outcome.
 type fakeSubagentStarter struct {
-	requests []tool.SubagentRequest
-	outcome  *tool.SubagentOutcome
-	err      error
+	requests   []tool.SubagentRequest
+	outcome    *tool.SubagentOutcome
+	err        error
+	resolveErr error
+	resolved   []string
 }
 
 func (f *fakeSubagentStarter) StartSubagent(_ context.Context, req tool.SubagentRequest) (*tool.SubagentOutcome, error) {
 	f.requests = append(f.requests, req)
 	return f.outcome, f.err
+}
+
+func (f *fakeSubagentStarter) ResolveSubagentAgent(_ context.Context, _ string, agentID string) (string, error) {
+	f.resolved = append(f.resolved, agentID)
+	if f.resolveErr != nil {
+		return "", f.resolveErr
+	}
+	return agentID, nil
 }
 
 func subagentEnv(starter tool.SubagentStarter) *tool.Env {
@@ -44,7 +54,7 @@ func TestSubagentForegroundReturnsTheChildResult(t *testing.T) {
 		Text:      "Found three call sites.\n",
 	}}
 	result, failure := executeTool(t, runtime, subagentEnv(starter), "subagent",
-		`{"description":"find call sites","prompt":"Search for the function and report every caller."}`)
+		`{"agent":"general","description":"find call sites","prompt":"Search for the function and report every caller."}`)
 	if failure != nil {
 		t.Fatalf("subagent failed: %+v", failure)
 	}
@@ -81,8 +91,8 @@ func TestSubagentForegroundReturnsTheChildResult(t *testing.T) {
 		t.Fatalf("gate requests = %+v, want one", gate.requests)
 	}
 	check := gate.requests[0].Checks[0]
-	if check.Action != permission.ActionSubagent || check.Resource != "build" {
-		t.Errorf("check = %+v, want subagent:build", check)
+	if check.Action != permission.ActionSubagent || check.Resource != "general" {
+		t.Errorf("check = %+v, want subagent:general (the selected agent, not the parent build)", check)
 	}
 	if gate.requests[0].Tool != "subagent" {
 		t.Errorf("gate tool = %q, want subagent", gate.requests[0].Tool)
@@ -97,7 +107,7 @@ func TestSubagentBackgroundStartsWithoutWaiting(t *testing.T) {
 		SessionID: "ses_child", State: tool.SubagentStateStarted,
 	}}
 	result, failure := executeTool(t, runtime, subagentEnv(starter), "subagent",
-		`{"description":"long task","prompt":"Run the whole suite and report.","background":true}`)
+		`{"agent":"general","description":"long task","prompt":"Run the whole suite and report.","background":true}`)
 	if failure != nil {
 		t.Fatalf("subagent failed: %+v", failure)
 	}
@@ -140,7 +150,7 @@ func TestSubagentReportsFailedAndInterruptedChildren(t *testing.T) {
 			t.Parallel()
 			runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
 			result, failure := executeTool(t, runtime, subagentEnv(&fakeSubagentStarter{outcome: tc.outcome}),
-				"subagent", `{"description":"task","prompt":"do it"}`)
+				"subagent", `{"agent":"general","description":"task","prompt":"do it"}`)
 			if failure != nil {
 				t.Fatalf("subagent failed: %+v", failure)
 			}
@@ -165,7 +175,7 @@ func TestSubagentResultIsBounded(t *testing.T) {
 	result, failure := executeTool(t, runtime,
 		subagentEnv(&fakeSubagentStarter{outcome: &tool.SubagentOutcome{
 			SessionID: "ses_child", State: tool.SubagentStateCompleted, Text: text.String(),
-		}}), "subagent", `{"description":"big","prompt":"print a lot"}`)
+		}}), "subagent", `{"agent":"general","description":"big","prompt":"print a lot"}`)
 	if failure != nil {
 		t.Fatalf("subagent failed: %+v", failure)
 	}
@@ -189,7 +199,7 @@ func TestSubagentBoundedResultSpillsToToolOutput(t *testing.T) {
 	env.ToolOutputDir = outputDir
 	env.CallID = "call_test"
 	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
-	result, failure := executeTool(t, runtime, env, "subagent", `{"description":"big","prompt":"print a lot"}`)
+	result, failure := executeTool(t, runtime, env, "subagent", `{"agent":"general","description":"big","prompt":"print a lot"}`)
 	if failure != nil {
 		t.Fatalf("subagent failed: %+v", failure)
 	}
@@ -213,7 +223,7 @@ func TestSubagentEscapesTheDescription(t *testing.T) {
 	result, failure := executeTool(t, runtime,
 		subagentEnv(&fakeSubagentStarter{outcome: &tool.SubagentOutcome{
 			SessionID: "ses_child", State: tool.SubagentStateCompleted, Text: "ok",
-		}}), "subagent", `{"description":"a \"quoted\" <tag>\nnext","prompt":"go"}`)
+		}}), "subagent", `{"agent":"general","description":"a \"quoted\" <tag>\nnext","prompt":"go"}`)
 	if failure != nil {
 		t.Fatalf("subagent failed: %+v", failure)
 	}
@@ -230,11 +240,12 @@ func TestSubagentRejectsInvalidInput(t *testing.T) {
 		input string
 	}{
 		{name: "missing description", input: `{"prompt":"go"}`},
-		{name: "missing prompt", input: `{"description":"task"}`},
-		{name: "blank prompt", input: `{"description":"task","prompt":"  "}`},
-		{name: "unknown field", input: `{"description":"task","prompt":"go","agent":"plan"}`},
-		{name: "trailing data", input: `{"description":"task","prompt":"go"} {}`},
-		{name: "long description", input: `{"description":"` + strings.Repeat("x", 121) + `","prompt":"go"}`},
+		{name: "missing prompt", input: `{"agent":"general","description":"task"}`},
+		{name: "blank prompt", input: `{"agent":"general","description":"task","prompt":"  "}`},
+		{name: "missing agent", input: `{"description":"task","prompt":"go"}`},
+		{name: "unknown field", input: `{"agent":"general","description":"task","prompt":"go","extra":true}`},
+		{name: "trailing data", input: `{"agent":"general","description":"task","prompt":"go"} {}`},
+		{name: "long description", input: `{"agent":"general","description":"` + strings.Repeat("x", 121) + `","prompt":"go"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -264,7 +275,7 @@ func TestSubagentLimitFailureKeepsItsType(t *testing.T) {
 			runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
 			_, failure := executeTool(t, runtime, subagentEnv(&fakeSubagentStarter{
 				err: &tool.Error{Type: tc.failureType, Message: tc.message},
-			}), "subagent", `{"description":"task","prompt":"go"}`)
+			}), "subagent", `{"agent":"general","description":"task","prompt":"go"}`)
 			if failure == nil || failure.Type != tc.failureType {
 				t.Fatalf("failure = %+v, want %s", failure, tc.failureType)
 			}
@@ -280,7 +291,7 @@ func TestSubagentWithoutARunnerFailsClosed(t *testing.T) {
 
 	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
 	env := subagentEnv(nil)
-	_, failure := executeTool(t, runtime, env, "subagent", `{"description":"task","prompt":"go"}`)
+	_, failure := executeTool(t, runtime, env, "subagent", `{"agent":"general","description":"task","prompt":"go"}`)
 	if failure == nil || failure.Type != "internal_error" {
 		t.Fatalf("failure = %+v, want internal_error", failure)
 	}
@@ -292,7 +303,7 @@ func TestSubagentPropagatesCancellation(t *testing.T) {
 	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
 	starter := &fakeSubagentStarter{err: context.Canceled}
 	_, failure := executeTool(t, runtime, subagentEnv(starter), "subagent",
-		`{"description":"task","prompt":"go"}`)
+		`{"agent":"general","description":"task","prompt":"go"}`)
 	if failure == nil || failure.Type != "aborted" {
 		t.Fatalf("failure = %+v, want aborted", failure)
 	}
@@ -308,11 +319,89 @@ func TestSubagentAcceptsAModelOverride(t *testing.T) {
 	}}
 	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
 	_, failure := executeTool(t, runtime, subagentEnv(starter), "subagent",
-		`{"description":"fast task","prompt":"do it","model":"p/child#fast"}`)
+		`{"agent":"general","description":"fast task","prompt":"do it","model":"p/child#fast"}`)
 	if failure != nil {
 		t.Fatalf("subagent failed: %+v", failure)
 	}
 	if len(starter.requests) != 1 || starter.requests[0].Model != "p/child#fast" {
 		t.Errorf("requests = %+v, want the model override", starter.requests)
+	}
+}
+
+// TestSubagentInputCarriesAgentAndSessionAndChecksSelectedResource protects the
+// V2 selection and continuation fields from being dropped or checked against
+// the parent profile.
+func TestSubagentInputCarriesAgentAndSessionAndChecksSelectedResource(t *testing.T) {
+	t.Parallel()
+
+	gate := &fakeGate{}
+	runtime := tool.NewRuntime(tool.Options{Gate: gate})
+	starter := &fakeSubagentStarter{outcome: &tool.SubagentOutcome{
+		SessionID: "ses_existing", State: tool.SubagentStateStarted,
+	}}
+	env := subagentEnv(starter)
+	env.AgentID = "build"
+	result, failure := executeTool(t, runtime, env, "subagent",
+		`{"agent":"explore","sessionID":"ses_existing","description":"continue","prompt":"keep digging","background":true}`)
+	if failure != nil {
+		t.Fatalf("subagent failed: %+v", failure)
+	}
+	if len(starter.requests) != 1 || len(starter.resolved) != 1 || starter.resolved[0] != "explore" {
+		t.Fatalf("requests = %+v, resolved = %v", starter.requests, starter.resolved)
+	}
+	request := starter.requests[0]
+	if request.Agent != "explore" || request.SessionID != "ses_existing" || !request.Background ||
+		request.Description != "continue" || request.Prompt != "keep digging" {
+		t.Errorf("request = %+v", request)
+	}
+	if len(gate.requests) != 1 || gate.requests[0].Checks[0].Resource != "explore" {
+		t.Fatalf("gate requests = %+v, want subagent resource explore", gate.requests)
+	}
+	if !strings.Contains(resultText(t, result), `state="started"`) {
+		t.Errorf("background result = %q, want started block", resultText(t, result))
+	}
+
+	var schema map[string]any
+	defs := runtime.Definitions()
+	for _, def := range defs {
+		if def.Name == "subagent" {
+			if err := json.Unmarshal(def.InputSchema, &schema); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	props := schema["properties"].(map[string]any)
+	if props["agent"] == nil || props["sessionID"] == nil {
+		t.Errorf("schema properties = %v, want agent and sessionID", props)
+	}
+	required := schema["required"].([]any)
+	foundAgent := false
+	for _, entry := range required {
+		if entry == "agent" {
+			foundAgent = true
+		}
+	}
+	if !foundAgent {
+		t.Errorf("required = %v, want agent", required)
+	}
+}
+
+// TestSubagentAgentValidationRunsBeforePermission proves an unknown or primary
+// profile rejected by the resolver never reaches the permission gate.
+func TestSubagentAgentValidationRunsBeforePermission(t *testing.T) {
+	t.Parallel()
+
+	gate := &fakeGate{}
+	runtime := tool.NewRuntime(tool.Options{Gate: gate})
+	starter := &fakeSubagentStarter{
+		resolveErr: &tool.Error{Type: "unknown_agent", Message: "Unknown agent: missing"},
+	}
+	_, failure := executeTool(t, runtime, subagentEnv(starter), "subagent",
+		`{"agent":"missing","description":"task","prompt":"go"}`)
+	if failure == nil || failure.Type != "unknown_agent" {
+		t.Fatalf("failure = %+v, want unknown_agent", failure)
+	}
+	if len(gate.requests) != 0 || len(starter.requests) != 0 {
+		t.Errorf("gate = %d requests, starter = %d calls; want neither", len(gate.requests), len(starter.requests))
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ijkzen/artemis/internal/definition"
 	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
@@ -120,6 +121,17 @@ type Options struct {
 	// result for every step so prompt caching stays stable. Nil sends no
 	// prefix, which is the pre-definition build's behavior.
 	SystemPrompt func(ctx context.Context, turn TurnRequest) (*TurnContext, error)
+	// SubagentProfiles loads the workspace's resolved agent profiles for
+	// subagent selection and tool descriptions. Nil loads built-ins only.
+	SubagentProfiles func(ctx context.Context, workspaceID string) (map[string]definition.Agent, error)
+	// SubagentValidateModel validates a provider/model#variant reference and
+	// returns its normalized selection before a child session is mutated.
+	// Nil validates reference syntax without catalog availability checks.
+	SubagentValidateModel func(ctx context.Context, workspaceID, model string) (string, error)
+	// SubagentDenied reports whether action subagent is denied for a candidate
+	// agent under the calling profile's rules. Nil evaluates the default rules
+	// plus agentRules. It filters the advertised subagent descriptions only.
+	SubagentDenied func(workspaceID, agentID string, agentRules []permission.Rule) bool
 	// TitleContext resolves the title agent for an untitled root session after
 	// its first successful execution. Nil disables automatic session naming.
 	TitleContext func(ctx context.Context, sessionID, workspaceID string) (*TurnContext, error)
@@ -277,6 +289,10 @@ type Runtime struct {
 	// subagentMu makes one spawn's depth/fan-out check and its child creation
 	// atomic, so concurrent spawns from one parent cannot exceed the bounds.
 	subagentMu sync.Mutex
+	// bgSubagentMu serializes live background subagent marker updates with
+	// completion delivery, and guards bgSubagentWatchers.
+	bgSubagentMu       sync.Mutex
+	bgSubagentWatchers map[string]bool
 	// compactMu serializes summary generation. Generation is blocking and
 	// expensive; one at a time keeps a manual and an automatic request from
 	// summarizing the same conversation twice.
@@ -372,18 +388,19 @@ func (e *activeExecution) interruptReason() protocol.InterruptReason {
 func New(store *state.Store, opts Options) *Runtime {
 	opts = opts.withDefaults()
 	return &Runtime{
-		store:      store,
-		opts:       opts,
-		log:        opts.Logger,
-		cmds:       make(chan any, 1024),
-		active:     map[string]*activeExecution{},
-		deleting:   map[string]bool{},
-		waiters:    map[string][]chan struct{}{},
-		compacting: map[string]bool{},
-		titling:    map[string]bool{},
-		reverting:  map[string]bool{},
-		streaming:  map[string]streamState{},
-		stopped:    make(chan struct{}),
+		store:              store,
+		opts:               opts,
+		log:                opts.Logger,
+		cmds:               make(chan any, 1024),
+		active:             map[string]*activeExecution{},
+		deleting:           map[string]bool{},
+		waiters:            map[string][]chan struct{}{},
+		bgSubagentWatchers: map[string]bool{},
+		compacting:         map[string]bool{},
+		titling:            map[string]bool{},
+		reverting:          map[string]bool{},
+		streaming:          map[string]streamState{},
+		stopped:            make(chan struct{}),
 	}
 }
 

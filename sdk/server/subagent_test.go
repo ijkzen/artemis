@@ -18,6 +18,7 @@ import (
 // subagentStep scripts a model that asks for one subagent.
 func subagentStep(id, description, prompt string, background bool) fake.Step {
 	input, err := json.Marshal(map[string]any{
+		"agent":       "general",
 		"description": description,
 		"prompt":      prompt,
 		"background":  background,
@@ -166,8 +167,8 @@ func TestSubagentRunsAsAChildSessionInTheTree(t *testing.T) {
 	if depth, ok := child.Depth.Get(); !ok || depth != 1 {
 		t.Errorf("child depth = %v/%v, want 1", depth, ok)
 	}
-	if agentID, ok := child.AgentID.Get(); !ok || agentID != protocol.DefaultAgentID {
-		t.Errorf("child agentID = %v/%v, want %q", agentID, ok, protocol.DefaultAgentID)
+	if agentID, ok := child.AgentID.Get(); !ok || agentID != "general" {
+		t.Errorf("child agentID = %v/%v, want %q", agentID, ok, "general")
 	}
 	if child.Title != "inspect the repo" {
 		t.Errorf("child title = %q, want the description", child.Title)

@@ -200,8 +200,9 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 		override = ""
 	}
 	if override == "" && session.ModelOverride && req.AgentID == "" {
-		// A subagent spawn carries an override that outranks the inherited
-		// agent profile.
+		// A subagent model pin (explicit override, agent model, or inherited
+		// parent model) is stored as an override so the chosen selection
+		// outranks the profile's own model.
 		override = session.Model
 	}
 	if override != "" {

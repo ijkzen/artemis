@@ -53,10 +53,12 @@ func (p toolProfile) allows(name string) bool {
 	return false
 }
 
-// toolDefinitionsFor filters the advertised tools for one agent profile. An
+// toolDefinitionsFor filters the advertised tools for one agent profile and
+// appends the callable subagent profiles to the subagent description. An
 // automation turn also hides the mutation tools: a scheduled run may read its
 // own task and pause itself, but must not create, change, or delete one.
-func (r *Runtime) toolDefinitionsFor(profile toolProfile, workspaceID string, automationTurn bool, automationID string) []provider.ToolDefinition {
+func (r *Runtime) toolDefinitionsFor(ctx context.Context, profile toolProfile, workspaceID, agentID string,
+	agentRules []permission.Rule, automationTurn bool, automationID string) []provider.ToolDefinition {
 	definitions := r.toolDefinitionsIn(workspaceID)
 	out := make([]provider.ToolDefinition, 0, len(definitions))
 	for _, definition := range definitions {
@@ -67,6 +69,9 @@ func (r *Runtime) toolDefinitionsFor(profile toolProfile, workspaceID string, au
 			continue
 		}
 		if profile.allows(definition.Name) {
+			if definition.Name == "subagent" {
+				definition.Description = r.subagentToolDescription(ctx, definition.Description, workspaceID, agentID, agentRules)
+			}
 			out = append(out, definition)
 		}
 	}

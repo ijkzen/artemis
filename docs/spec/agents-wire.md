@@ -63,3 +63,28 @@ definition file (frontmatter or JSONC) or inline `agents.<id>.steps` config
 entry is ignored without dropping the agent or config; loading emits a
 `config_unknown_key` warning diagnostic at `agents.<id>.steps`, and file
 rewrites never write `steps`.
+
+## Subagent tool profile selection
+
+The model-facing `subagent` tool resolves `input.agent` against the same
+resolved workspace profile set this listing uses (built-ins, enabled definition
+files, then enabled inline `agents` config; entries removed by `disabled` are
+absent). Its full contract is in [core-tools §1.6](core-tools.md#16-subagent-delegation):
+
+- Only profiles with `mode` `subagent` or `all` and `hidden: false` may run as a
+  subagent. `mode: primary` (`build`, `plan`, custom primary) and hidden profiles
+  are rejected before permission authorization; unknown or disabled IDs are
+  `unknown_agent`.
+- The permission check is action `subagent` with resource **the selected profile
+  ID**, evaluated with the calling profile's `AgentRules`. The child session's
+  `agentID` is the selected profile ID, and each child turn resolves that
+  profile's prompt, tools, agent permission rules, and model — never the parent
+  profile by inheritance and never a copy of the parent's messages.
+- `sessionID` continues only a **direct child** of the calling session and keeps
+  its message history; the profile may be switched on continuation. Explicit
+  `model` (validated for provider/model availability and variant) wins; otherwise
+  V2's agent-model rules apply (profile model on create/switch, parent fallback on
+  create, unchanged child model when an unmodelled profile is switched in).
+- Requests that advertise `subagent` carry a dynamic `Available subagents:` list
+  sorted by ID containing non-primary, non-hidden profiles not denied by
+  `subagent` rules for the calling agent.

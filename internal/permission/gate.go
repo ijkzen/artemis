@@ -476,6 +476,16 @@ func (g *Gate) outcome(p *pending) error {
 	return &RejectedError{Message: p.reply.Message}
 }
 
+// Denied reports whether policy or configured rules deny action on resource
+// under the given agent rules. It never consults saved allows and never asks,
+// so tool descriptions can omit denied resources without side effects.
+func (g *Gate) Denied(action, resource string, agentRules []Rule) bool {
+	if g.eval.PolicyDenies(action, resource, false) {
+		return true
+	}
+	return g.eval.WithAgentRules(agentRules).Evaluate(action, []string{resource}, false).Effect == Deny
+}
+
 // Pending returns the session's unresolved requests in creation order.
 func (g *Gate) Pending(sessionID string) []protocol.PermissionRequestData {
 	g.mu.Lock()

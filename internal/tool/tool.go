@@ -119,9 +119,15 @@ type Tool interface {
 	Prepare(input json.RawMessage, env *Env) (*Plan, error)
 }
 
-// DefaultAgentID is the built-in agent profile exported as ARTEMIS_AGENT
-// until agent selection lands. It is the protocol's default so a child session
-// and its parent agree on the profile.
+// ContextPreparer is an optional Tool extension for validation that needs the
+// call's context, such as resolving the selected subagent profile before the
+// permission gate runs.
+type ContextPreparer interface {
+	PrepareContext(ctx context.Context, input json.RawMessage, env *Env) (*Plan, error)
+}
+
+// DefaultAgentID is the built-in primary agent profile, also used when a
+// session has not selected a profile explicitly.
 const DefaultAgentID = protocol.DefaultAgentID
 
 // Env is the per-session context a tool runs in.
@@ -159,8 +165,8 @@ type Env struct {
 	// Skills resolves and activates the session's permitted skills. Nil makes
 	// a skill call fail closed.
 	Skills SkillStore
-	// AgentID is the running agent profile, exported as ARTEMIS_AGENT. Empty
-	// means the built-in build profile until profiles land.
+	// AgentID is the running agent profile, exported as ARTEMIS_AGENT and
+	// matched against permission rules. Empty means the built-in build profile.
 	AgentID string
 	// AgentRules is the profile's agent-layer permission rules, which ride the
 	// permission request so the plan profile's `shell * ask` gates a plan
@@ -504,7 +510,15 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	if tool == nil {
 		return afterFailure(newFailure("unknown_tool", fmt.Sprintf("Unknown tool: %s", call.Name)))
 	}
-	plan, err := tool.Prepare(call.Input, env)
+	var (
+		plan *Plan
+		err  error
+	)
+	if contextual, ok := tool.(ContextPreparer); ok {
+		plan, err = contextual.PrepareContext(ctx, call.Input, env)
+	} else {
+		plan, err = tool.Prepare(call.Input, env)
+	}
 	if err != nil {
 		return afterFailure(failureOf(err, r.log))
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/credential"
+	"github.com/ijkzen/artemis/internal/definition"
 	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/inboxlock"
 	"github.com/ijkzen/artemis/internal/jobs"
@@ -713,6 +714,53 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			ThoughtLevel:  snapshot.Agent.ThoughtLevel,
 			AgentRules:    snapshot.Agent.Rules,
 		}, nil
+	}
+	agentOpts.SubagentProfiles = func(ctx context.Context, workspaceID string) (map[string]definition.Agent, error) {
+		workspace, err := store.GetWorkspace(ctx, workspaceID)
+		if err != nil {
+			return nil, err
+		}
+		resolved := configManager.Resolve(workspace.Root)
+		set := definition.LoadAgents(definition.Options{
+			Root:        workspace.Root,
+			Settings:    resolved.Settings,
+			Definitions: resolved.Settings.Definitions,
+		})
+		disabled := make(map[string]bool, len(resolved.Settings.Disabled))
+		for _, id := range resolved.Settings.Disabled {
+			disabled[id] = true
+		}
+		for id := range set.Agents {
+			if disabled[id] {
+				delete(set.Agents, id)
+			}
+		}
+		return set.Agents, nil
+	}
+	agentOpts.SubagentValidateModel = func(ctx context.Context, workspaceID, raw string) (string, error) {
+		ref, err := catalog.ParseReference(raw)
+		if err != nil {
+			return "", err
+		}
+		if catalogService == nil {
+			return ref.String(), nil
+		}
+		selection, err := catalogService.Resolve(ctx, catalog.ResolveRequest{
+			WorkspaceID: workspaceID,
+			Override:    raw,
+		})
+		if err != nil {
+			// Match turn model resolution when no provider sources are
+			// configured: fake providers in embedded/test servers still run.
+			if hasSources, sourceErr := catalogService.HasSources(ctx, workspaceID); sourceErr == nil && !hasSources {
+				return ref.String(), nil
+			}
+			return "", err
+		}
+		return selection.Reference.String(), nil
+	}
+	agentOpts.SubagentDenied = func(_ string, agentID string, agentRules []permission.Rule) bool {
+		return gate.Denied(permission.ActionSubagent, agentID, agentRules)
 	}
 	agentOpts.TitleContext = func(ctx context.Context, sessionID, workspaceID string) (*agent.TurnContext, error) {
 		snapshot, err := turnContexts.Resolve(ctx, contextsnapshot.ResolveRequest{

@@ -595,11 +595,12 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			model = r.opts.Model
 		}
 		outgoing := provider.Request{
-			Model:           model,
-			WorkspaceID:     workspaceID,
-			System:          execution.system,
-			Messages:        attempt,
-			Tools:           r.toolDefinitionsFor(execution.profile, workspaceID, execution.automationTurn, execution.automationID),
+			Model:       model,
+			WorkspaceID: workspaceID,
+			System:      execution.system,
+			Messages:    attempt,
+			Tools: r.toolDefinitionsFor(ctx, execution.profile, workspaceID, executionAgentID(execution),
+				execution.agentRules, execution.automationTurn, execution.automationID),
 			MaxOutputTokens: r.outputBudget(execution, attempt),
 			// The profile's default reasoning effort: the request hooks see it
 			// in the options they lower back, so a pass-through hook keeps it

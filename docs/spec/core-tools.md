@@ -19,12 +19,13 @@ Related: [ADR-0006 read-before-write](../adr/0006-read-before-write.md),
 ### 1.1 Definitions
 
 - **Tool definition**: `{name, description, inputSchema}`. Definitions are static per server
-  version, sorted by name, and only advertised when the agent's effective permissions can ever
-  allow the tool; a wholly denied tool is omitted (#9 §2). The scheduled-task tools add one
-  turn-level boundary on top of effective permissions: `CronCreate`, `CronUpdate`, and
-  `CronDelete` are omitted during a scheduled automation run (including child sessions spawned
-  from it), while `CronPauseSelf` is omitted outside that run. The tool runtime still rejects
-  direct calls to a tool omitted for the turn.
+  version except for the `subagent` description's available-profile suffix (§1.6), sorted by
+  name, and only advertised when the agent's effective permissions can ever allow the tool; a
+  wholly denied tool is omitted (#9 §2). The scheduled-task tools add one turn-level boundary
+  on top of effective permissions: `CronCreate`, `CronUpdate`, and `CronDelete` are omitted
+  during a scheduled automation run (including child sessions spawned from it), while
+  `CronPauseSelf` is omitted outside that run. The tool runtime still rejects direct calls to
+  a tool omitted for the turn.
 - **Tool call**: one model-emitted invocation, identified by a server-assigned `call_` UUIDv7.
   The provider's own call ID is stored as `providerCallID` for replay but is never the public ID.
 - **Tool result**: the bounded content array and metadata returned to the model. Oversized text
@@ -155,6 +156,101 @@ never written to disk.
 
 `read` pages and the shared cap are the same numbers, so a normal read never truncates; the cap
 still protects against pathological single-line content.
+
+### 1.6 `subagent` delegation
+
+The `subagent` tool follows OpenCode V2's `tool/plugin/subagent.ts` selection and continuation
+contract, keeping Artemis's `<subagent>` result envelope and #2/#3 event ordering:
+
+- **Input** (`additionalProperties: false`): required `agent` (profile ID), `description`
+  (1–120 runes), and `prompt` (non-blank, at most 64 KiB); optional `sessionID`, `background`
+  (default `false`), and `model` (`provider/model` or `provider/model#variant`, at most 512
+  bytes). Unknown fields fail with `invalid_tool_input` before any side effect. The schema is
+  the tool's embedded JSON Schema, not an HTTP schema in `api/openapi.yaml`.
+- **Profile selection**: `agent` must resolve to a loaded, enabled workspace profile whose mode
+  is `subagent` or `all` and whose `hidden` flag is false. Missing profiles fail with
+  `unknown_agent`; primary (`build`, `plan`, or custom primary) and hidden profiles fail with
+  `invalid_agent` (`Agent <id> cannot run as a subagent`) before the permission gate. Profiles
+  removed by `disabled` do not load and are unknown.
+- **Permission**: `Subagent.PrepareContext` validates the profile before the gate and emits
+  one check `action="subagent"`, `resource=<selected agent ID>` — never the parent's agent ID.
+  Gate `AgentRules` are the calling profile's rules. Rule denial fails with `permission_denied`,
+  policy denial with `policy_denied`, and no child session is created before authorization.
+- **Child profile and context**: `CreateChildSession(parent, description, selectedAgentID)`
+  records the selected agent on the child. Its turns resolve that profile through the normal
+  workspace context snapshot: the selected profile's prompt, tool allow/deny rules, agent-layer
+  permission rules, thought level, and model. The parent's transcript is never copied. Automation
+  turns pass `AutomationTurn` to the child as the existing automation-source prompt marker, so
+  scheduled-run mutation-tool restrictions and `CronPauseSelf` visibility rules still apply.
+- **Continuation (`sessionID`)**: without `sessionID` a new direct child session is created with
+  title `description`. With `sessionID`, the target must exist (`subagent_not_found` otherwise)
+  and its `parentID` must equal the calling session's ID (`invalid_child_session` otherwise — a
+  sibling, grandchild, unrelated root, or descendant is refused). Continuation retains the
+  child's messages and history, keeps its existing title, and may switch `AgentID` via
+  `session.agent.changed`. It clears a prior `inbox.paused` queue hold via `ResumeInbox` before
+  admitting the new prompt. The new prompt is admitted with `steer` delivery so a running child
+  picks it up at a turn boundary (or starts normally when idle); a fresh child uses `queue`.
+- **Model precedence and validation**:
+  - Explicit `model` is validated first and always wins when present.
+  - New child without explicit `model`: selected profile's `model`, else the parent session's
+    model (`ModelForSession` fallback), else normal config/catalog default resolution.
+  - Continuation with a different `agent` and no explicit `model`: the new profile's `model` is
+    pinned when non-empty; when the new profile has no `model`, the child's stored model is left
+    unchanged. Continuation with the same `agent` and no explicit `model` also leaves the child's
+    stored model unchanged.
+  - Child model pins write `SetSessionOverrideModel` (`model_override = true`) with the
+    normalized `provider/model[#variant]` reference so they outrank the profile's `model` in the
+    turn resolver, matching V2's `session.model` precedence.
+  - When the model catalog is active (configured provider sources exist), provider/model
+    availability and variant validity are checked **before** any session creation, agent/model
+    switch, or prompt admission. Bad syntax fails with `model_reference_invalid`, unavailable
+    model/provider with `model_unavailable`, and an unknown or invalid variant with
+    `model_variant_unavailable`. With no provider sources configured (embedded/test fake
+    providers), reference syntax is still checked and the reference is pinned as written, as for
+    ordinary turn resolution. Any later admission/marker failure on a freshly created child
+    deletes that child, so failed spawns never leave an orphan session row.
+- **Depth, fan-out, and limits**: child depth (`parent.depth + 1`) must not exceed
+  `MaxSubagentDepth` (default 1) for both new spawns and continuations; new children also check
+  `ActiveChildCount` against `MaxSubagentFanOut` (default 4) atomically under the spawn lock.
+  These limits remain after the separate removal of global/workspace execution quotas (#9).
+- **Foreground, background, and Job join**:
+  - Foreground creates or joins the child's execution and blocks the tool call until the admitted
+    inbox item reaches a consumed terminal boundary and the child actor has flushed its terminal
+    execution facts, then returns `SubagentResultText` (`state="completed"`, `failed`, or
+    `interrupted`, bounded by the shared 2 000-line / 50 KiB cap and spilled to the tool-output
+    file when truncated). Foreground actors run unaccounted so a workspace whose slots are all
+    held by waiting parents cannot deadlock. A caller-context interrupt cascades `Interrupt` to
+    the child and fails the tool call as `aborted`; an already-existing child session is never
+    deleted by a continuation interrupt. Joining a child that already owns a running background
+    marker returns the running (`started`) result rather than starting a second actor or racing
+    a second completion report.
+  - Background persists the recoverable `kind="subagent"` marker before waking the child and
+    returns immediately with `<subagent id="…" state="started" description="…">` and metadata
+    `{"sessionID","state":"started","background":true,"description"}` (`job_id` = child ID).
+    The marker stores the **selected agent ID** in `agent` and the call's `description` in
+    `description`. Repeating or continuing a background call on a child that already has a
+    running marker reuses that marker's `notification_id` and updates `agent`, `description`, and
+    `status=running`; at most one live completion watcher runs per child, and it delivers once
+    only after the child has no open inbox work (or a paused queue) and no active actor. A
+    user-stopped child or suspended recovery parent is admitted without waking the parent, as
+    specified in §5.5. Background notifications keep the §5.5
+    `<subagent id="…" state="completed|error|cancelled" description="…">` format and bounded
+    outcome persistence, and restart recovery resumes/records using the persisted marker.
+- **Dynamic tool description**: when `subagent` itself is allowed by the calling profile's tool
+  filter, every advertised `subagent` definition (primary model steps and the `session.context`
+  hook's tool map) appends, if non-empty, a sorted list of callable subagent profiles:
+
+  ```text
+  Available subagents:
+  - <agent ID>: <description>
+  ```
+
+  Profiles with `mode="primary"`, `hidden=true`, or a `subagent` rule/policy effect of `deny` for
+  `<agent ID>` under the calling profile's `AgentRules` are omitted (`ask` remains listed, as in
+  V2). Fallback description when a profile description is blank is `This subagent should only be
+  called when explicitly requested.` When no callable profile remains, the base description is
+  unchanged. Artemis compaction summary requests remain no-tool (no `subagent` definition is
+  added to them).
 
 ## 2. `read`
 
@@ -524,8 +620,10 @@ Exited with code 1
     interrupted by the restart resumes through its own execution claim afterwards. Repeated
     restarts never duplicate a notification once admitted.
   - Background **subagents** persist a `kind="subagent"` marker at spawn (before `Wake`) with
-    `session_id` = `parent_id` = parent session, `child_id`, `job_id` = child ID, `agent`,
-    `description`, `status` = `running`. The completion watcher persists `status`
+    `session_id` = `parent_id` = parent session, `child_id`, `job_id` = child ID, `agent` = the
+    selected subagent profile ID (including after a continuation switch), `description` = the
+    call's task label, `status` = `running`. Background continuations reuse a running marker for
+    the same child and share one live watcher (§1.6). The completion watcher persists `status`
     (`completed` / `error` / `cancelled`), bounded `output` (child final assistant text), and
     `error`, then delivers `<subagent id="child" state="…" description="…">…</subagent>` and
     clears the marker atomically, waking the parent after commit unless the child was
@@ -886,9 +984,10 @@ From **Claude Code**:
 ## 11. Evidence
 
 - OpenCode V2 checkout at `/Users/ijkzen/Projects/FRONT-Project/opencode` (`v2`,
-  `b020f1018b`): `packages/core/src/tool/plugin/{read,write,edit,shell,question}.ts`,
+  `b020f1018b`): `packages/core/src/tool/plugin/{read,write,edit,shell,question,subagent}.ts`,
+  `packages/core/src/session/{subagent-job,subagent-completion}.ts`,
   `tool/read-filesystem.ts`, `tool-output.ts`, `file-mutation.ts`, `shell/result.ts`, `job.ts`,
-  `packages/schema/src/{tool,question,session-message}.ts`; #6 teardown.
+  `packages/schema/src/{tool,question,session-message}.ts`.
 - ADR-0020 storage alignment checks (2026-12-24) additionally read OpenCode checkout files:
   `packages/core/src/environment/local.ts` (`fs.mkdir` + `fs.writeFile` direct write),
   `packages/core/src/environment/exec-defaults.ts` (`cat >` direct redirect write),

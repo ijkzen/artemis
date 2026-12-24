@@ -35,19 +35,27 @@ const (
 	maxSubagentPromptBytes      = 64 << 10
 )
 
-// SubagentRequest asks a runtime to run a child session. The child receives
-// only Prompt; the parent's conversation is never copied into it.
+// SubagentRequest asks a runtime to run a child session. A fresh child receives
+// only Prompt as its user task; a continuation appends Prompt to that child's
+// history. The parent's own conversation is never copied into a child.
 type SubagentRequest struct {
 	// ParentSessionID names the session that emitted the call.
 	ParentSessionID string
-	// Description is the short title the child session and the UI show.
+	// Agent is the subagent profile ID to run. It must name a non-primary,
+	// non-hidden profile.
+	Agent string
+	// SessionID continues an existing direct child session. Empty creates a
+	// fresh child session.
+	SessionID string
+	// Description is the short label of this task and the child title for a new
+	// child session.
 	Description string
-	// Prompt is the task the child receives as its only user message.
+	// Prompt is the task the child receives.
 	Prompt string
 	// Background returns as soon as the child is admitted.
 	Background bool
-	// Model is an optional provider/model#variant override for the child. It
-	// outranks the inherited agent profile for every child turn.
+	// Model is an optional provider/model#variant override for the child. An
+	// explicit override outranks the selected agent's model rule.
 	Model string
 	// AutomationTurn marks a child spawned during a scheduled automation run:
 	// it inherits the mutation-tool restriction without a run identity.
@@ -72,6 +80,13 @@ type SubagentStarter interface {
 	StartSubagent(ctx context.Context, req SubagentRequest) (*SubagentOutcome, error)
 }
 
+// SubagentAgentResolver optionally resolves and validates the selected agent
+// profile before the permission gate evaluates action=subagent. It returns the
+// canonical profile ID.
+type SubagentAgentResolver interface {
+	ResolveSubagentAgent(ctx context.Context, workspaceID, agentID string) (string, error)
+}
+
 // Subagent is the subagent tool: it delegates work to a child session with its
 // own inbox, conversation, and permission decisions.
 type Subagent struct{}
@@ -81,14 +96,15 @@ func (*Subagent) Name() string { return "subagent" }
 
 // Description implements Tool.
 func (*Subagent) Description() string {
-	return "Delegate a self-contained task to a child agent (a subagent). The " +
-		"child gets only the prompt you write, so include everything it needs: " +
-		"context, files, constraints, and what to report back. A foreground call " +
-		"waits and returns the child's result in this tool's result. A background " +
-		"call returns immediately; the child's result arrives later as a session " +
-		"message. Use background for long independent work and foreground when the " +
-		"next step needs the answer. A subagent cannot nest deeper than the " +
-		"configured depth."
+	return "Spawns an agent in a child session to work on the specified task. " +
+		"The result includes a sessionID you can pass back later to continue that " +
+		"specific subagent conversation. New child sessions start with fresh " +
+		"context, so include everything the subagent needs when you omit sessionID. " +
+		"Foreground (default) runs the subagent to completion and returns its final " +
+		"response. Background mode (background=true) launches it asynchronously and " +
+		"returns immediately; you are notified when it finishes. Use background " +
+		"only for independent work that can run while you continue elsewhere. A " +
+		"subagent cannot nest deeper than the configured depth."
 }
 
 // InputSchema implements Tool.
@@ -97,18 +113,22 @@ func (*Subagent) InputSchema() json.RawMessage {
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "description": {"type": "string", "minLength": 1, "maxLength": 120, "description": "Short title for the child session, 1-120 characters."},
-    "prompt": {"type": "string", "minLength": 1, "maxLength": 65536, "description": "The complete task for the child; it sees nothing else from this conversation."},
-    "background": {"type": "boolean", "description": "Return immediately and deliver the result as a session message. Defaults to false."},
-    "model": {"type": "string", "maxLength": 512, "description": "Optional model override for the child, written as provider/model#variant. It must be an available selection."}
+    "agent": {"type": "string", "minLength": 1, "maxLength": 128, "description": "The specialized subagent profile ID to use. Must name an available non-primary, non-hidden agent."},
+    "description": {"type": "string", "minLength": 1, "maxLength": 120, "description": "Short title for the task, 1-120 characters."},
+    "prompt": {"type": "string", "minLength": 1, "maxLength": 65536, "description": "The complete task for the subagent. New subagents see nothing else from this conversation."},
+    "sessionID": {"type": "string", "maxLength": 128, "description": "Optional sessionID of a direct child session to continue. Omit to start a new conversation."},
+    "background": {"type": "boolean", "description": "Run in the background and return immediately. Defaults to false."},
+    "model": {"type": "string", "maxLength": 512, "description": "Optional model override, written as provider/model#variant. It must be an available selection and outranks the agent's model."}
   },
-  "required": ["description", "prompt"]
+  "required": ["agent", "description", "prompt"]
 }`)
 }
 
 type subagentPayload struct {
+	Agent       string `json:"agent"`
 	Description string `json:"description"`
 	Prompt      string `json:"prompt"`
+	SessionID   string `json:"sessionID,omitempty"`
 	Background  bool   `json:"background"`
 	Model       string `json:"model,omitempty"`
 }
@@ -132,6 +152,10 @@ func parseSubagentInput(input json.RawMessage) (subagentPayload, *Error) {
 		return subagentPayload{}, invalidInput("subagent", "unexpected trailing data")
 	}
 	switch {
+	case strings.TrimSpace(payload.Agent) == "":
+		return subagentPayload{}, invalidInput("subagent", "agent is required")
+	case len(payload.Agent) > 128:
+		return subagentPayload{}, invalidInput("subagent", "agent is longer than 128 bytes")
 	case strings.TrimSpace(payload.Description) == "":
 		return subagentPayload{}, invalidInput("subagent", "description is required")
 	case utf8.RuneCountInString(payload.Description) > maxSubagentDescriptionRunes:
@@ -140,22 +164,37 @@ func parseSubagentInput(input json.RawMessage) (subagentPayload, *Error) {
 		return subagentPayload{}, invalidInput("subagent", "prompt is required")
 	case len(payload.Prompt) > maxSubagentPromptBytes:
 		return subagentPayload{}, invalidInput("subagent", "prompt is larger than %d bytes", maxSubagentPromptBytes)
+	case len(payload.SessionID) > 128:
+		return subagentPayload{}, invalidInput("subagent", "sessionID is longer than 128 bytes")
 	case len(payload.Model) > 512:
 		return subagentPayload{}, invalidInput("subagent", "model is longer than 512 bytes")
 	}
 	return payload, nil
 }
 
-// Prepare implements Tool. The child inherits the parent's agent profile
-// until agent selection lands, so the spawn is checked against that profile.
-func (*Subagent) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
+// Prepare implements Tool.
+func (s *Subagent) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
+	return s.PrepareContext(context.Background(), input, env)
+}
+
+// PrepareContext resolves and validates the selected profile before the gate
+// runs, so action=subagent checks the target agent ID rather than the parent's.
+func (*Subagent) PrepareContext(ctx context.Context, input json.RawMessage, env *Env) (*Plan, error) {
 	payload, inputErr := parseSubagentInput(input)
 	if inputErr != nil {
 		return nil, inputErr
 	}
-	agentID := DefaultAgentID
-	if env != nil && env.AgentID != "" {
-		agentID = env.AgentID
+	agentID := payload.Agent
+	if env != nil && env.Subagents != nil {
+		if resolver, ok := env.Subagents.(SubagentAgentResolver); ok {
+			resolved, err := resolver.ResolveSubagentAgent(ctx, env.WorkspaceID, payload.Agent)
+			if err != nil {
+				return nil, err
+			}
+			if resolved != "" {
+				agentID = resolved
+			}
+		}
 	}
 	return &Plan{
 		Checks: []permission.Check{{Action: permission.ActionSubagent, Resource: agentID}},
@@ -165,6 +204,8 @@ func (*Subagent) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 			}
 			outcome, err := env.Subagents.StartSubagent(ctx, SubagentRequest{
 				ParentSessionID: env.SessionID,
+				Agent:           agentID,
+				SessionID:       payload.SessionID,
 				Description:     payload.Description,
 				Prompt:          payload.Prompt,
 				Background:      payload.Background,
