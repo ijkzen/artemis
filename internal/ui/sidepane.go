@@ -35,7 +35,24 @@ const (
 	panePercentMax     = float32(90)
 	// panePrefsSettle is the drag's quiet period before the width saves.
 	panePrefsSettle = 500 * time.Millisecond
+	// paneOuterInset is the side pane card's outer gutter on top, right and
+	// bottom (ZCode's h-1 top strip, pr-1 and pb-1 on #content); the left
+	// gutter is the 4-DIP split gap (ZCode's w-1 resize handle).
+	paneOuterInset = clientui.Space4
+	// paneCardBorder is the card's hairline border on each side.
+	paneCardBorder = clientui.Hairline
+	// paneRecentClosedLimit is ZCode's RECENT_CLOSED_SIDE_PANE_TAB_LIMIT
+	// (useAppPanels.ts:188).
+	paneRecentClosedLimit = 8
 )
+
+// paneClosedPaneTab is one restorable closed tab remembered in memory for
+// the overview's "Recently closed tabs" group. It mirrors ZCode's
+// rememberClosedSidePaneTabs: newest first, deduped by tab kind, capped.
+type paneClosedPaneTab struct {
+	kind     string
+	closedAt int64
+}
 
 // paneAnimation is the pane's open and close motion, the reference's
 // 200 ms ease-out on the width.
@@ -126,9 +143,55 @@ func (d *Desktop) togglePane() {
 	if d.paneOpen && len(d.paneTabs) == 0 {
 		d.paneTabs = []string{paneTabLauncher}
 		d.paneActive = 0
+		d.notePaneOpenedLocked(d.paneWorkspace, paneTabLauncher)
 	}
 	d.mu.Unlock()
 	d.updateSessionFocus()
+}
+
+// notePaneOpenedLocked stamps a newly created tab kind's openedAt for the
+// overview's relative-time column. Caller holds d.mu.
+func (d *Desktop) notePaneOpenedLocked(workspace, kind string) {
+	if workspace == "" {
+		return
+	}
+	if d.paneOpenedAt == nil {
+		d.paneOpenedAt = map[string]map[string]int64{}
+	}
+	if d.paneOpenedAt[workspace] == nil {
+		d.paneOpenedAt[workspace] = map[string]int64{}
+	}
+	d.paneOpenedAt[workspace][kind] = time.Now().UnixMilli()
+}
+
+// rememberClosedPaneTabLocked prepends a restorable closed tab to the
+// workspace's recent list (ZCode useAppPanels.ts:1922-1939): launcher
+// tabs ("new-tab") and attachment previews (whose session payload was
+// dropped on close) are excluded, duplicates move to the front, and the
+// list caps at 8. Caller holds d.mu.
+func (d *Desktop) rememberClosedPaneTabLocked(kind string) {
+	if kind == paneTabLauncher {
+		return
+	}
+	if _, isAttachment := paneTabAttachmentKey(kind); isAttachment {
+		return
+	}
+	if d.recentClosedPaneTabs == nil {
+		d.recentClosedPaneTabs = map[string][]paneClosedPaneTab{}
+	}
+	ws := d.paneWorkspace
+	list := d.recentClosedPaneTabs[ws]
+	out := make([]paneClosedPaneTab, 0, len(list)+1)
+	out = append(out, paneClosedPaneTab{kind: kind, closedAt: time.Now().UnixMilli()})
+	for _, entry := range list {
+		if entry.kind != kind {
+			out = append(out, entry)
+		}
+	}
+	if len(out) > paneRecentClosedLimit {
+		out = out[:paneRecentClosedLimit]
+	}
+	d.recentClosedPaneTabs[ws] = out
 }
 
 // openPaneWith opens the pane on one tab kind, adding the tab when the
@@ -157,6 +220,7 @@ func (d *Desktop) openPaneWith(kind string) {
 	} else {
 		d.paneTabs = append(d.paneTabs, kind)
 		d.paneActive = len(d.paneTabs) - 1
+		d.notePaneOpenedLocked(d.paneWorkspace, kind)
 	}
 	d.mu.Unlock()
 	d.updateSessionFocus()
@@ -201,6 +265,7 @@ func (d *Desktop) closePaneTab(index int) {
 	if key, ok := paneTabAttachmentKey(kind); ok {
 		d.closeTextPane(key)
 	}
+	d.rememberClosedPaneTabLocked(kind)
 	d.paneTabs = append(d.paneTabs[:index], d.paneTabs[index+1:]...)
 	switch {
 	case len(d.paneTabs) == 0:
@@ -280,12 +345,17 @@ func (d *Desktop) splitPane(c *ui.Context, fraction float32, content func()) {
 	open := d.paneOpenNow()
 	if open && fraction >= d.panePercent-0.5 {
 		ui.SplitPercent(c, &d.panePercent, content, func() {
-			d.paneColumn(c)
+			d.paneOuter(c, 0)
 		}).
 			SplitSecond().
+			// SplitGap leaves a 4-DIP gutter with no drawn divider line, so
+			// the card's own rounded border stands alone (SplitGap docs).
+			SplitGap(paneOuterInset).
 			SplitLimits(ui.SplitLimits{
-				FirstMin:  clientui.PaneContentMinWidth,
-				SecondMin: clientui.PaneMinWidth,
+				FirstMin: clientui.PaneContentMinWidth,
+				// The outer wrapper keeps 4 DIP on its right, so the visible
+				// card still has at least PaneMinWidth inside the 240 floor.
+				SecondMin: clientui.PaneMinWidth + paneOuterInset,
 			}).
 			SplitReset(panePercentDefault).
 			Grow(1).FillHeight()
@@ -296,9 +366,9 @@ func (d *Desktop) splitPane(c *ui.Context, fraction float32, content func()) {
 		content()
 		return
 	}
-	// The open or close animation: the content stays put while a clipped
-	// slot carries the pane at its share of the body.
-	ui.Row(c.Key("pane-row")).Grow(1).FillHeight().Children(func() {
+	// The open or close animation: a 4-DIP gutter separates the slot from
+	// the content column, and paneOuter lays out the same rounded card.
+	ui.Row(c.Key("pane-row")).Grow(1).FillHeight().Gap(paneOuterInset).Children(func() {
 		content()
 		width := d.contentWidth * fraction / 100
 		slot := ui.Column(c.Key("pane-slot")).Width(width).FillHeight().Clip()
@@ -306,36 +376,56 @@ func (d *Desktop) splitPane(c *ui.Context, fraction float32, content func()) {
 			if width <= 0 {
 				return
 			}
-			ui.Column(c).Width(width).FillHeight().Children(func() {
-				d.paneInner(c, width)
-			})
+			d.paneOuter(c, width)
 		})
 	})
 }
 
-// paneColumn is the pane at rest inside the split: the strip over the
-// active tab's body, a hairline on its left edge.
-func (d *Desktop) paneColumn(c *ui.Context) {
+// paneOuter builds the floating side pane card: ZCode's rounded, bordered
+// bg-background frame inside outer gutters (4 on top/right/bottom and the
+// 4-DIP split gap on its left). It passes the card's exact inner content
+// width down to paneInner so the strip's tab math matches its render box.
+func (d *Desktop) paneOuter(c *ui.Context, knownSlotW float32) {
 	t := c.Theme()
-	col := ui.Column(c.Key("side-pane")).FillHeight()
-	d.paneW = col.Bounds().W
-	col.BorderWidth(0, 0, 0, 1).BorderColor(t.Border).Label(msg(c, "sidepane.title", nil))
-	col.Children(func() {
-		d.paneInner(c, d.paneW)
+	outer := ui.Column(c.Key("side-pane-outer")).FillWidth().FillHeight().
+		Padding(paneOuterInset, paneOuterInset, paneOuterInset, 0)
+	outer.Children(func() {
+		slotW := knownSlotW
+		if slotW <= 0 {
+			slotW = outer.Bounds().W
+		}
+		if slotW <= 0 {
+			slotW = clientui.PaneMinWidth + paneOuterInset
+		}
+		cardOuterW := slotW - paneOuterInset
+		innerW := cardOuterW - 2*paneCardBorder
+		card := ui.Column(c.Key("side-pane")).FillWidth().FillHeight().
+			Radius(terminalPanelRadius()).Background(t.Background).
+			BorderWidth(paneCardBorder).BorderColor(t.Border).Clip().
+			Label(msg(c, "sidepane.title", nil))
+		d.paneW = innerW
+		card.Children(func() {
+			d.paneInner(c, innerW)
+		})
 	})
 }
 
-// paneInner builds the strip and the active tab's body at a width. The
-// body's padding belongs to the tab: the launcher carries its own, the
-// files and review lists keep the panel's 8/12 inset.
+// paneInner builds the strip and the active tab's body at the card's inner
+// content width. The body's padding belongs to the tab: the launcher
+// carries its own, the files and review lists keep the panel's 8/12 inset.
 func (d *Desktop) paneInner(c *ui.Context, width float32) {
 	tabs := d.paneTabViews(c)
-	clientui.PaneStrip(c, width, tabs, d.paneActive, clientui.PaneStripOptions{
+	d.mu.Lock()
+	activeIdx := d.paneActive
+	d.mu.Unlock()
+	clientui.PaneStrip(c, width, tabs, activeIdx, clientui.PaneStripOptions{
 		OnActivate: d.activatePaneTab,
 		OnClose:    d.closePaneTab,
 		OnAdd: func() {
 			d.openPaneWith(paneTabLauncher)
 		},
+		PlusPinned: &d.panePlusPinned,
+		Overview:   d.paneOverviewOptions(c, tabs, activeIdx),
 		Toggle: &clientui.PaneToggle{
 			Icon:     icons.PanelRight,
 			Label:    msg(c, "shell.togglePanel", nil),
@@ -432,6 +522,129 @@ func (d *Desktop) paneTabViews(c *ui.Context) []clientui.PaneTab {
 		}
 	}
 	return tabs
+}
+
+// paneOverviewOptions binds the strip's tab overview to the pane's tab
+// model and per-workspace in-memory opened/closed history. Pointer fields
+// (Open, Query, FocusQuery) are UI-thread-only state owned by Desktop.
+func (d *Desktop) paneOverviewOptions(c *ui.Context, tabs []clientui.PaneTab, activeIdx int) *clientui.PaneOverviewOptions {
+	ws := d.paneWorkspaceID()
+	d.mu.Lock()
+	openedAt := make(map[string]int64, len(d.paneOpenedAt[ws]))
+	for k, v := range d.paneOpenedAt[ws] {
+		openedAt[k] = v
+	}
+	recent := append([]paneClosedPaneTab(nil), d.recentClosedPaneTabs[ws]...)
+	d.mu.Unlock()
+
+	now := time.Now().UnixMilli()
+	openItems := make([]clientui.PaneOverviewItem, 0, len(tabs))
+	for i, tab := range tabs {
+		at := openedAt[tab.Key]
+		if at <= 0 {
+			at = now
+		}
+		openItems = append(openItems, clientui.PaneOverviewItem{
+			Key:       tab.Key,
+			Icon:      tab.Icon,
+			Title:     tab.Title,
+			TypeLabel: paneKindLabel(c, tab.Key),
+			TimeLabel: sidebarRelativeTime(c, at),
+			Active:    i == activeIdx,
+		})
+	}
+	recentItems := make([]clientui.PaneOverviewItem, 0, len(recent))
+	for _, entry := range recent {
+		icon, title := d.closedPaneTabIconTitle(c, entry.kind)
+		recentItems = append(recentItems, clientui.PaneOverviewItem{
+			Key:       entry.kind,
+			Icon:      icon,
+			Title:     title,
+			TypeLabel: paneKindLabel(c, entry.kind),
+			TimeLabel: sidebarRelativeTime(c, entry.closedAt),
+		})
+	}
+
+	return &clientui.PaneOverviewOptions{
+		Open:         &d.overviewOpen,
+		Query:        &d.overviewQuery,
+		FocusQuery:   &d.overviewFocus,
+		Tabs:         openItems,
+		RecentClosed: recentItems,
+		OnActivate: func(key string) {
+			d.mu.Lock()
+			idx := -1
+			for i, kind := range d.paneTabs {
+				if kind == key {
+					idx = i
+					break
+				}
+			}
+			d.mu.Unlock()
+			if idx >= 0 {
+				d.activatePaneTab(idx)
+			}
+		},
+		OnClose: func(key string) {
+			d.mu.Lock()
+			idx := -1
+			for i, kind := range d.paneTabs {
+				if kind == key {
+					idx = i
+					break
+				}
+			}
+			d.mu.Unlock()
+			if idx >= 0 {
+				d.closePaneTab(idx)
+			}
+		},
+		OnReopen: func(key string) {
+			d.mu.Lock()
+			list := d.recentClosedPaneTabs[ws]
+			kept := make([]paneClosedPaneTab, 0, len(list))
+			for _, entry := range list {
+				if entry.kind != key {
+					kept = append(kept, entry)
+				}
+			}
+			d.recentClosedPaneTabs[ws] = kept
+			d.mu.Unlock()
+			d.openPaneWith(key)
+		},
+	}
+}
+
+func paneKindLabel(c *ui.Context, kind string) string {
+	if _, ok := paneTabAttachmentKey(kind); ok {
+		return msg(c, "sidepane.attachment", nil)
+	}
+	if _, ok := paneTabSubagentChild(kind); ok {
+		return msg(c, "sidepane.subagent", nil)
+	}
+	switch kind {
+	case paneTabFiles:
+		return msg(c, "sidepane.files", nil)
+	case paneTabReview:
+		return msg(c, "sidepane.review", nil)
+	default:
+		return msg(c, "sidepane.newTab", nil)
+	}
+}
+
+func (d *Desktop) closedPaneTabIconTitle(c *ui.Context, kind string) (*ui.SVG, string) {
+	if childID, ok := paneTabSubagentChild(kind); ok {
+		server, _, _ := d.activeServer()
+		return icons.Bot, d.subagentPaneTitle(c, server, childID)
+	}
+	switch kind {
+	case paneTabFiles:
+		return icons.FolderOpen, msg(c, "sidepane.files", nil)
+	case paneTabReview:
+		return icons.FileDiff, msg(c, "sidepane.review", nil)
+	default:
+		return icons.File, msg(c, "sidepane.newTab", nil)
+	}
 }
 
 // paneTools is the launcher's tool rows: the workspace's files, and the

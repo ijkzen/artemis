@@ -122,6 +122,31 @@ func HoverFill(t *ui.Theme) ui.Color {
 	return t.SurfaceHover
 }
 
+// paneSelectedFill is the Zai palette's --color-selected: 5% neutral-900
+// in light, 10% white in dark (styles.css:660,825). The theme's
+// SurfacePressed is a heavier step than the tab strip's active fill.
+func paneSelectedFill(t *ui.Theme) ui.Color {
+	if t.Dark {
+		return ui.RGBA(0xff, 0xff, 0xff, 0.10)
+	}
+	return ui.RGBA(0x0d, 0x0d, 0x0d, 0.05)
+}
+
+// menuHoverFill is the Zai palette's --color-menu-hover: #f0f0f0 in light,
+// #363636 in dark (styles.css:723 and the .theme-zai-dark menu overrides).
+func menuHoverFill(t *ui.Theme) ui.Color {
+	if t.Dark {
+		return ui.Hex("#363636")
+	}
+	return ui.Hex("#f0f0f0")
+}
+
+// paneActiveShadowColor is the side pane tab's active shadow tint:
+// rgb(0 0 0 / 0.08) in SidePaneTabTrigger.tsx:160.
+func paneActiveShadowColor() ui.Color {
+	return ui.RGBA(0, 0, 0, 0.08)
+}
+
 // InputSurface is the composer editor's fill, the reference Zai theme's input
 // token: white on the light page, #2b2b2b on the dark one. It is not a hover
 // layer, and focus does not change it — only the hairline steps up.

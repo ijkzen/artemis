@@ -214,37 +214,82 @@ const (
 )
 
 // Side pane metrics, measured from ZCode's AnimatedSidePanePanel,
-// SidePaneTabTrigger, NewTabLauncher, and GitPaneChangeCard. The strip is a
-// 48-DIP band whose tabs stand 28 tall, 156 wide with a 60-DIP floor, 4
-// apart; the pane opens at 45% of the body with a 240-DIP floor against a
-// 360-DIP content column.
+// SidePaneTabTrigger, SidePaneTabOverview, NewTabLauncher, and
+// GitPaneChangeCard. The strip is a 48-DIP band (p-0, a 1-DIP bottom line)
+// whose tabs stand 28 tall, 156 wide with a 60-DIP floor, 4 apart, and 14
+// text; the left overview slot is 40 wide and the trailing action group
+// carries pl-1 pr-2. The pane opens at 45% of the body with a 240-DIP floor
+// against a 360-DIP content column.
 const (
 	// PaneTabStripHeight is the tab strip's band (ZCode h-12).
 	PaneTabStripHeight float32 = Space48
-	// PaneStripInsetX is the strip's horizontal padding (ZCode pl-2 pr-2).
-	PaneStripInsetX float32 = Space8
-	// PaneStripInsetY is the tab viewport's vertical padding (ZCode
-	// py-2.5), centering a 28 tab in the 48 band.
-	PaneStripInsetY float32 = 10
-	// PaneTabHeight is one tab (ZCode h-7).
+	// PaneOverviewSlotWidth is the left overview slot (pl-2 8 + icon-md 28 +
+	// pr-1 4 = 40, AnimatedSidePanePanel.tsx:1059).
+	PaneOverviewSlotWidth   float32 = 40
+	PaneOverviewInsetLeft   float32 = Space8
+	PaneOverviewInsetRight  float32 = Space4
+	PaneStripRightInsetLeft float32 = Space4
+	// PaneStripRightInsetRight is the trailing action group's pr-2 (8,
+	// AnimatedSidePanePanel.tsx:1153).
+	PaneStripRightInsetRight float32 = Space8
+	// PaneTabHeight is one tab (ZCode !h-7).
 	PaneTabHeight float32 = 28
-	// PaneTabGap separates tabs (ZCode gap-1).
+	// PaneTabGap separates tabs and icon from title (ZCode gap-1).
 	PaneTabGap float32 = Space4
-	// PaneTabInsetX is one tab's padding (ZCode px-1.5 pr-2, rounded to 6).
-	PaneTabInsetX float32 = 6
+	// PaneTabInsetX / PaneTabInsetRight are one tab's px-1.5 pr-2 (6 / 8),
+	// measured inside a 1-DIP transparent border (SidePaneTabTrigger.tsx:154).
+	PaneTabInsetX     float32 = Space6
+	PaneTabInsetRight float32 = Space8
 	// PaneTabBasisWidth is one tab's default and cap (ZCode
 	// flex-[1_1_9.75rem] max-w-39).
 	PaneTabBasisWidth float32 = 156
 	// PaneTabMinWidth is a tab's floor once the strip fills (ZCode min-w-15).
 	PaneTabMinWidth float32 = 60
+	// PaneTabOverflowTolerance is resolveSidePaneTabsOverflow's tolerance
+	// (sidePaneLayout.ts:6,27).
+	PaneTabOverflowTolerance float32 = 1
+	// PaneTabFontSize is a tab's title and overview row text size (ZCode
+	// text-ui-base = --ui-font-size 14px, styles.css:94,269).
+	PaneTabFontSize float32 = 14
 	// PaneIconSize is a tab's type icon (ZCode size-4), and PaneCloseSize
 	// the close button's hit box: the reference's icon-xs, a 20-DIP box
-	// around a 12 glyph, absolute at the tab's right edge.
-	PaneIconSize  float32 = Space16
-	PaneCloseSize float32 = 20
-	// PaneActionSize is the strip's "+" and toggle targets (the shared
-	// quiet action's 28).
+	// around a 12 glyph, absolute at right-1 with rounded-md (6).
+	PaneIconSize        float32 = Space16
+	PaneCloseSize       float32 = 20
+	PaneCloseRadius     float32 = Space6
+	PaneCloseInsetRight float32 = Space4
+	// PaneTabCloseReserve keeps unhovered overflow text clear of the
+	// absolute close button: the reference's fade mask reaches transparent
+	// 20px (1.25rem) before the content span's right edge
+	// (SidePaneTabTrigger.tsx:251-252).
+	PaneTabCloseReserve float32 = 20
+	// PaneActionSize is the strip's overview, "+" and toggle targets
+	// (ZCode icon-md = size-7 = 28).
 	PaneActionSize float32 = IconControlSize
+
+	// Overview popover metrics (SidePaneTabOverview.tsx:155-260, command.tsx,
+	// input-group.tsx, popover.tsx).
+	PaneOverviewPanelWidth       float32 = 288 // w-72
+	PaneOverviewRadius           float32 = Space12
+	PaneOverviewSideOffset       float32 = Space4 // PopoverContent sideOffset
+	PaneOverviewListMaxHeight    float32 = 320    // max-h-80
+	PaneOverviewSearchHeight     float32 = 41     // p-1*2 (8) + h-8 (32) + 1 border
+	PaneOverviewSearchIconSlot   float32 = 24     // pl-2 (8) + size-4 (16)
+	PaneOverviewInputInsetLeft   float32 = Space6 // pl-1.5
+	PaneOverviewInputInsetRight  float32 = Space12
+	PaneOverviewGroupInset       float32 = Space4 // p-1
+	PaneOverviewHeadingInsetY    float32 = Space8 // px-2 py-2
+	PaneOverviewHeadingInsetX    float32 = Space8
+	PaneOverviewRowHeight        float32 = 32 // min-h-8
+	PaneOverviewRowInsetY        float32 = Space6
+	PaneOverviewRowInsetX        float32 = Space8
+	PaneOverviewItemGap          float32 = Space8 // gap-2
+	PaneOverviewItemMarginBottom float32 = Space2 // mb-0.5
+	PaneOverviewItemIconSlot     float32 = 20     // size-5
+	PaneOverviewTimeInsetRight   float32 = Space2 // mr-0.5
+	PaneOverviewEmptyInsetY      float32 = Space20
+	PaneOverviewEmptyInsetX      float32 = Space16
+
 	// PaneDefaultPercent is the pane's share of the body when it opens
 	// (ZCode SIDE_PANE_DEFAULT_EXPANDED_SIZE).
 	PaneDefaultPercent float32 = 45
