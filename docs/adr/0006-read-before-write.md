@@ -10,9 +10,10 @@ external change cannot silently clobber it. Subagents have their own map; a fork
 server restart starts without one and must read again.
 
 This diverges from OpenCode V2, which allows a blind overwrite and relies on snapshots and revert
-for recovery. Artemis keeps snapshots, but its default permission set **allows** `write`/`edit`
-inside the workspace without an approval (#10), so the only guard against a model overwriting a
-file it never saw would be a post-hoc revert. Claude Code, the most-used coding agent, enforces
+for recovery. Artemis keeps step snapshots (now for change display; its former post-hoc revert
+capability was removed on 2026-12-25), and its default permission set **allows** `write`/`edit`
+inside the workspace without an approval (#10), so read-before-write guards against a model
+overwriting a file it never saw before any external recovery step. Claude Code, the most-used coding agent, enforces
 the same read-before-edit/write rule; Gemini CLI gates writes behind approval instead. Requiring
 a read costs one extra call in the rare blind-write case and nothing in the normal case, where
 the model has already read the file.

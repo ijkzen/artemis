@@ -96,9 +96,9 @@ func (tr *mobileTranscript) setEntries(entries []clientui.TranscriptEntry, fresh
 	p := &tr.paging
 	p.liveAt = indexOfRowID(entries, p.liveFrom)
 	if p.liveAt < 0 {
-		// The entry the live window anchored on is gone — a committed
-		// revert rewrote the history the user was paging. The stale pages
-		// go with it: a fresh transcript opens the newest page again.
+		// The entry the live window anchored on is gone — a history rewrite
+		// changed the transcript the user was paging. The stale pages go with
+		// it: a fresh transcript opens the newest page again.
 		earlier := tr.earlier
 		*tr = newMobileTranscript()
 		tr.earlier = earlier

@@ -46,7 +46,7 @@ const (
 )
 
 // ErrDisabled reports a session directory that is not a Git work tree. It is
-// not a failure: the session runs without snapshots and revert is unavailable.
+// not a failure: the session runs without snapshot capture or change diffs.
 var ErrDisabled = errors.New("snapshot: snapshots are disabled for this directory")
 
 // Options configures a snapshot manager.
@@ -418,7 +418,9 @@ func (m *Manager) Diff(ctx context.Context, workspaceID, dir, fromTree, toTree s
 }
 
 // Restore makes the worktree match toTree, applying the from→to plan. It never
-// touches the user's index or HEAD.
+// touches the user's index or HEAD. It is a low-level manager primitive kept
+// for future snapshot tooling; the current Runtime never calls it to roll back
+// a session.
 func (m *Manager) Restore(ctx context.Context, workspaceID, dir, fromTree, toTree string) error {
 	repo, err := m.repository(ctx, workspaceID, dir)
 	if err != nil {

@@ -2,7 +2,9 @@ package state_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -26,6 +28,8 @@ func appendStep(t *testing.T, store *state.Store, sessionID string, data protoco
 	return events[0]
 }
 
+// TestStepSnapshotsAreProjectedFromTheLogAndSurviveReopen protects step
+// snapshot rows as durable projections of step events.
 func TestStepSnapshotsAreProjectedFromTheLogAndSurviveReopen(t *testing.T) {
 	t.Parallel()
 
@@ -109,7 +113,9 @@ func eventSnapshotID(t *testing.T, e state.Event) string {
 	return ""
 }
 
-func TestRevertCommitTruncatesMessagesInboxAndTodosAtTheBoundary(t *testing.T) {
+// Historical session.revert.committed events from older databases still replay
+// their projection exactly, including clearing legacy revert_json.
+func TestHistoricalRevertCommitEventProjectsBoundaryTruncation(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -134,7 +140,6 @@ func TestRevertCommitTruncatesMessagesInboxAndTodosAtTheBoundary(t *testing.T) {
 		t.Fatalf("activate skill_keep: %v", err)
 	}
 
-	// The boundary keeps the first user and assistant message.
 	boundary, err := store.ListMessages(ctx, session.ID)
 	if err != nil {
 		t.Fatalf("ListMessages: %v", err)
@@ -164,45 +169,30 @@ func TestRevertCommitTruncatesMessagesInboxAndTodosAtTheBoundary(t *testing.T) {
 		&protocol.SessionSkillActivatedData{SkillID: "skill_drop"})); err != nil {
 		t.Fatalf("activate skill_drop: %v", err)
 	}
-	// A step beyond the boundary records its own snapshots; the commit must
-	// drop their rows so they are no longer revert targets.
 	postBoundary := appendStep(t, store, session.ID, &protocol.StepEndedData{
 		Step:           3,
 		SnapshotID:     protocol.NewID(protocol.PrefixSnapshot),
 		SnapshotTreeID: "7777777777777777777777777777777777777777",
 	})
 
-	staged := state.StagedRevert{
-		SnapshotID:         eventSnapshotID(t, boundaryEvent),
-		Step:               2,
-		BoundaryEventSeq:   boundaryEvent.Seq,
-		TargetTreeID:       "3333333333333333333333333333333333333333",
-		OriginalSnapshotID: protocol.NewID(protocol.PrefixSnapshot),
-		OriginalTreeID:     "4444444444444444444444444444444444444444",
-		MessageOrd:         2,
-		Files:              []state.SnapshotFile{{Path: "main.go", Status: "modified"}},
-		Diff:               "diff --git a/main.go b/main.go\n",
+	if _, err := store.DB.ExecContext(ctx,
+		`UPDATE sessions SET revert_json = ? WHERE id = ?`,
+		`{"snapshotID":"legacy"}`, session.ID); err != nil {
+		t.Fatalf("seed legacy revert_json: %v", err)
 	}
-	if err := store.StageRevert(ctx, session.ID, state.Snapshot{
-		ID:        staged.OriginalSnapshotID,
-		SessionID: session.ID,
-		Step:      staged.Step,
-		Kind:      state.SnapshotKindRevertOriginal,
-		TreeID:    staged.OriginalTreeID,
-		Files:     staged.Files,
-	}, staged); err != nil {
-		t.Fatalf("StageRevert: %v", err)
-	}
-
-	event, err := store.CommitRevert(ctx, session.ID, staged, protocol.SessionRevertCommittedData{
-		SnapshotID:       staged.SnapshotID,
-		Step:             staged.Step,
-		BoundaryEventSeq: staged.BoundaryEventSeq,
+	committed, err := json.Marshal(protocol.SessionRevertCommittedData{
+		SnapshotID:       eventSnapshotID(t, boundaryEvent),
+		Step:             2,
+		BoundaryEventSeq: boundaryEvent.Seq,
 		LastMessageID:    firstAnswer,
 		LastMessageMs:    boundary[1].CreatedMs,
 	})
 	if err != nil {
-		t.Fatalf("CommitRevert: %v", err)
+		t.Fatal(err)
+	}
+	event, err := store.Append(ctx, session.ID, protocol.EventSessionRevertCommitted, protocol.EventVersion1, committed)
+	if err != nil {
+		t.Fatalf("append historical session.revert.committed: %v", err)
 	}
 	if event.Type != protocol.EventSessionRevertCommitted {
 		t.Errorf("event type = %s, want %s", event.Type, protocol.EventSessionRevertCommitted)
@@ -213,60 +203,45 @@ func TestRevertCommitTruncatesMessagesInboxAndTodosAtTheBoundary(t *testing.T) {
 		t.Fatalf("ListMessages: %v", err)
 	}
 	if len(messages) != 2 || messages[0].ID != first.ID || messages[1].ID != firstAnswer {
-		t.Errorf("messages after commit = %+v, want the boundary pair", messages)
+		t.Errorf("messages after replay = %+v, want the boundary pair", messages)
 	}
 	if messages, err := store.GetMessage(ctx, second.ID); !errors.Is(err, state.ErrNotFound) {
-		t.Errorf("post-boundary message survived revert (%v, %v)", messages, err)
+		t.Errorf("post-boundary message survived historical projection (%v, %v)", messages, err)
 	}
 	inbox, err := store.ListInbox(ctx, session.ID)
 	if err != nil {
 		t.Fatalf("ListInbox: %v", err)
 	}
 	for _, item := range inbox {
-		if item.ID == firstItem.ID {
-			continue
+		if item.ID != firstItem.ID {
+			t.Errorf("post-boundary inbox item survived historical projection: %+v", item)
 		}
-		t.Errorf("post-boundary inbox item survived revert: %+v", item)
 	}
-
 	todos, err := store.ListTodos(ctx, session.ID)
 	if err != nil {
 		t.Fatalf("ListTodos: %v", err)
 	}
 	if len(todos) != 1 || todos[0].Content != "keep the boundary todo" {
-		t.Errorf("todos after revert = %+v, want the boundary list", todos)
+		t.Errorf("todos after historical projection = %+v, want the boundary list", todos)
 	}
-
 	if _, err := store.StagedRevert(ctx, session.ID); !errors.Is(err, state.ErrNotFound) {
-		t.Errorf("staged revert after commit = %v, want ErrNotFound", err)
+		t.Errorf("legacy revert_json after historical clear projection = %v, want ErrNotFound", err)
 	}
-	if _, err := store.GetSnapshot(ctx, staged.OriginalSnapshotID); !errors.Is(err, state.ErrNotFound) {
-		t.Errorf("original snapshot after commit = %v, want it removed", err)
-	}
-	if _, err := store.GetSnapshot(ctx, eventSnapshotID(t, postBoundary)); !errors.Is(err, state.ErrNotFound) {
-		t.Errorf("post-boundary snapshot after commit = %v, want it removed", err)
+	if _, err := store.GetSnapshot(ctx, eventSnapshotID(t, postBoundary)); err != nil {
+		t.Errorf("post-boundary snapshot row must not be pruned by replay: %v", err)
 	}
 	skills, err := store.ListSessionSkills(ctx, session.ID)
 	if err != nil {
 		t.Fatalf("ListSessionSkills: %v", err)
 	}
 	if len(skills) != 1 || skills[0].SkillID != "skill_keep" {
-		t.Errorf("skills after commit = %+v, want only skill_keep", skills)
-	}
-	if _, err := store.GetSnapshot(ctx, staged.SnapshotID); err != nil {
-		t.Errorf("boundary snapshot after commit = %v, want it kept", err)
-	}
-
-	synced, err := store.SessionState(ctx, session.ID)
-	if err != nil {
-		t.Fatalf("SessionState: %v", err)
-	}
-	if len(synced.Messages) != 2 || len(synced.Todos) != 1 {
-		t.Errorf("sync read = %d messages, %d todos, want the truncated state", len(synced.Messages), len(synced.Todos))
+		t.Errorf("skills after historical projection = %+v, want only skill_keep", skills)
 	}
 }
 
-func TestStagedRevertRoundTripsAndClearRestoresTheState(t *testing.T) {
+// Legacy revert_json and revert_original rows survive untouched as data, and
+// never block immediate move, move controls, or fork.
+func TestLegacyStagedRevertDoesNotBlockMoveOrFork(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -274,82 +249,66 @@ func TestStagedRevertRoundTripsAndClearRestoresTheState(t *testing.T) {
 	workspace := registerDir(t, store)
 	session := createSession(t, store, workspace.ID, "")
 
-	staged := state.StagedRevert{
+	legacy := state.StagedRevert{
 		SnapshotID:         protocol.NewID(protocol.PrefixSnapshot),
 		Step:               1,
-		BoundaryEventSeq:   2,
 		TargetTreeID:       "5555555555555555555555555555555555555555",
 		OriginalSnapshotID: protocol.NewID(protocol.PrefixSnapshot),
 		OriginalTreeID:     "6666666666666666666666666666666666666666",
-		MessageOrd:         0,
-		Files:              []state.SnapshotFile{{Path: "gone.txt", Status: "deleted"}},
-		Diff:               "diff --git a/gone.txt b/gone.txt\n",
+		CreatedMs:          12345,
 	}
-	if err := store.StageRevert(ctx, session.ID, state.Snapshot{
-		ID:        staged.OriginalSnapshotID,
-		SessionID: session.ID,
-		Step:      staged.Step,
-		Kind:      state.SnapshotKindRevertOriginal,
-		TreeID:    staged.OriginalTreeID,
-	}, staged); err != nil {
-		t.Fatalf("StageRevert: %v", err)
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.ExecContext(ctx,
+		`UPDATE sessions SET revert_json = ? WHERE id = ?`, string(raw), session.ID); err != nil {
+		t.Fatalf("seed revert_json: %v", err)
+	}
+	if err := store.RecordSnapshot(ctx, state.Snapshot{
+		ID: legacy.OriginalSnapshotID, SessionID: session.ID, Kind: state.SnapshotKindRevertOriginal,
+		TreeID: legacy.OriginalTreeID,
+	}); err != nil {
+		t.Fatalf("RecordSnapshot legacy revert_original: %v", err)
 	}
 
 	read, err := store.StagedRevert(ctx, session.ID)
-	if err != nil {
-		t.Fatalf("StagedRevert: %v", err)
+	if err != nil || !reflect.DeepEqual(read, &legacy) {
+		t.Fatalf("StagedRevert = %+v, %v; want %+v", read, err, &legacy)
 	}
-	if !reflect.DeepEqual(read, &staged) {
-		// StageRevert stamps the record with its creation time.
-		staged.CreatedMs = read.CreatedMs
-		if read.CreatedMs == 0 || !reflect.DeepEqual(read, &staged) {
-			t.Errorf("staged revert = %+v, want %+v", read, staged)
-		}
-	}
-	synced, err := store.SessionState(ctx, session.ID)
-	if err != nil {
-		t.Fatalf("SessionState: %v", err)
-	}
-	if synced.Revert == nil || synced.Revert.SnapshotID != staged.SnapshotID {
-		t.Errorf("sync revert = %+v, want the staged revert", synced.Revert)
+	if _, err := store.SessionState(ctx, session.ID); err != nil {
+		t.Fatalf("SessionState with legacy staged revert: %v", err)
 	}
 
-	if _, err := store.ClearRevert(ctx, session.ID, staged.SnapshotID); err != nil {
-		t.Fatalf("ClearRevert: %v", err)
-	}
-	if _, err := store.StagedRevert(ctx, session.ID); !errors.Is(err, state.ErrNotFound) {
-		t.Errorf("staged revert after clear = %v, want ErrNotFound", err)
-	}
-	if _, err := store.GetSnapshot(ctx, staged.OriginalSnapshotID); !errors.Is(err, state.ErrNotFound) {
-		t.Errorf("original snapshot after clear = %v, want it removed", err)
-	}
-}
-
-func TestActiveDescendantsCreatedAfterTheBoundary(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	store := newStore(t)
-	workspace := registerDir(t, store)
-	parent := createSession(t, store, workspace.ID, "")
-	child, err := store.CreateChildSession(ctx, parent.ID, "child", "")
+	target := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(target)
 	if err != nil {
-		t.Fatalf("CreateChildSession: %v", err)
+		t.Fatal(err)
 	}
-	admitPrompt(t, store, child.ID, "", "do work", protocol.InboxDeliveryQueue)
+	if _, err := store.PutSessionMoveControl(ctx, session.ID, resolved, ""); err != nil {
+		t.Fatalf("PutSessionMoveControl with legacy staged revert: %v", err)
+	}
+	moved, applied, err := store.ApplySessionMoveControl(ctx, session.ID, "")
+	if err != nil || !applied || moved.Directory != resolved {
+		t.Fatalf("ApplySessionMoveControl = %+v, %v, %v", moved, applied, err)
+	}
 
-	active, err := store.ActiveDescendantsCreatedAfter(ctx, parent.ID, parent.CreatedMs-1)
+	otherTarget := t.TempDir()
+	if _, err := store.MoveSessionDirectory(ctx, session.ID, otherTarget); err != nil {
+		t.Fatalf("MoveSessionDirectory with legacy staged revert: %v", err)
+	}
+	fork, err := store.ForkSession(ctx, session.ID)
 	if err != nil {
-		t.Fatalf("ActiveDescendantsCreatedAfter: %v", err)
+		t.Fatalf("ForkSession with legacy staged revert: %v", err)
 	}
-	if len(active) != 1 || active[0] != child.ID {
-		t.Errorf("active descendants = %v, want [%s]", active, child.ID)
+	if _, err := store.StagedRevert(ctx, fork.ID); !errors.Is(err, state.ErrNotFound) {
+		t.Errorf("fork inherited legacy revert_json = %v, want ErrNotFound", err)
 	}
-	active, err = store.ActiveDescendantsCreatedAfter(ctx, parent.ID, child.CreatedMs)
-	if err != nil {
-		t.Fatalf("ActiveDescendantsCreatedAfter later: %v", err)
+	stillThere, err := store.StagedRevert(ctx, session.ID)
+	if err != nil || !reflect.DeepEqual(stillThere, &legacy) {
+		t.Errorf("source legacy revert_json after move/fork = %+v, %v; want unchanged %+v", stillThere, err, &legacy)
 	}
-	if len(active) != 0 {
-		t.Errorf("active descendants after the child = %v, want none", active)
+	if _, err := store.GetSnapshot(ctx, legacy.OriginalSnapshotID); err != nil {
+		t.Errorf("legacy revert_original snapshot row was removed: %v", err)
 	}
 }

@@ -53,23 +53,6 @@ type Handler interface {
 	//
 	// POST /api/v1/pair/claim
 	ClaimPairing(ctx context.Context, req *ClaimPairingRequest) (*PairingClaim, error)
-	// ClearRevert implements clearRevert operation.
-	//
-	// Restores the files captured before the stage and discards the staged plan. Clearing with no staged
-	// revert succeeds. Errors: `404 session_not_found`, `409 snapshots_disabled`.
-	//
-	// DELETE /api/v1/sessions/{id}/revert
-	ClearRevert(ctx context.Context, params ClearRevertParams) error
-	// CommitRevert implements commitRevert operation.
-	//
-	// Restores the target snapshot again (the stage already applied it), appends
-	// `session.revert.committed`, and truncates messages, inbox items, and todos after the boundary. The
-	// event log keeps the pre-revert history. Errors: `404 session_not_found`, `409 revert_not_staged`
-	// when nothing or a different revert is staged, `409 busy`, `409 crossing_compaction`,
-	// `409 active_children`, `409 snapshots_disabled`.
-	//
-	// POST /api/v1/sessions/{id}/revert/commit
-	CommitRevert(ctx context.Context, req *RevertRequest, params CommitRevertParams) error
 	// CompactSession implements compactSession operation.
 	//
 	// Replaces the earlier conversation with a durable summary so later model requests start from it. The
@@ -425,8 +408,8 @@ type Handler interface {
 	// reasoning artifacts are opaque replay data and are copied verbatim. An inbox item from a job or
 	// subagent keeps its source type but drops the pointer; a command origin keeps its command ID. Session
 	// export itself is not part of this operation. Errors: `404 session_not_found`, `409 busy` while an
-	// execution is open (interrupt it first), `409 revert_staged` while a revert is staged (commit or
-	// clear it first).
+	// execution is open (interrupt it first). Legacy staged revert records from older builds are not
+	// copied and do not block the fork.
 	//
 	// POST /api/v1/sessions/{id}/fork
 	ForkSession(ctx context.Context, params ForkSessionParams) (*Session, error)
@@ -526,13 +509,13 @@ type Handler interface {
 	// GetSessionSync implements getSessionSync operation.
 	//
 	// The sync read: one consistent read of the session, its messages, its pending inbox, its latest
-	// execution, its background jobs, its durable subagent activity, its compaction records, its staged
-	// revert, and the watermark its state is valid to, the sequence of its last durable event. Attach to
-	// the session's log after the watermark to continue without a gap. While the model is streaming,
-	// `streaming` carries the assistant message text accumulated so far; it is memory-only and a
-	// reconnecting client uses it to replace its buffer instead of appending the same tokens again. The
-	// jobs list is the in-memory job list, like the job endpoints; pending background notifications are
-	// delivered from their durable markers independently of this list. Errors: `404 session_not_found`.
+	// execution, its background jobs, its durable subagent activity, its compaction records, and the
+	// watermark its state is valid to, the sequence of its last durable event. Attach to the session's log
+	// after the watermark to continue without a gap. While the model is streaming, `streaming` carries the
+	// assistant message text accumulated so far; it is memory-only and a reconnecting client uses it to
+	// replace its buffer instead of appending the same tokens again. The jobs list is the in-memory job
+	// list, like the job endpoints; pending background notifications are delivered from their durable
+	// markers independently of this list. Errors: `404 session_not_found`.
 	//
 	// GET /api/v1/sessions/{id}/sync
 	GetSessionSync(ctx context.Context, params GetSessionSyncParams) (*SessionSync, error)
@@ -846,8 +829,8 @@ type Handler interface {
 	// are refused; plain directory moves use the new directory as a trusted root through the session's
 	// path jail and `os.Root`. Errors: `400 destination_not_found`, `400 destination_not_directory`,
 	// `400 invalid_move_target`, `404 session_not_found`, `404 worktree_not_found`, `409 move_conflict`,
-	// `409 busy`, `409 revert_staged`, `409 workspace_mismatch`, `409 worktree_in_use`, `409
-	// worktree_not_ready`, `409 worktree_unavailable`.
+	// `409 busy`, `409 workspace_mismatch`, `409 worktree_in_use`, `409 worktree_not_ready`,
+	// `409 worktree_unavailable`.
 	//
 	// POST /api/v1/sessions/{id}/move
 	MoveSession(ctx context.Context, req *MoveSessionRequest, params MoveSessionParams) (*Session, error)
@@ -1069,18 +1052,6 @@ type Handler interface {
 	//
 	// POST /api/v1/automations/{id}/enabled
 	SetAutomationEnabled(ctx context.Context, req *SetAutomationEnabledRequest, params SetAutomationEnabledParams) (*Automation, error)
-	// StageRevert implements stageRevert operation.
-	//
-	// Captures the current files, computes the diff from the target step snapshot, records the plan, and
-	// restores the files to the snapshot. Nothing is truncated until the revert is committed. Staging a
-	// second revert while one is staged returns `409 revert_staged` unless it names the same snapshot.
-	// Errors: `404 session_not_found`, `404 snapshot_not_found`, `409 busy` while an execution is open,
-	// `409 crossing_compaction` when the boundary precedes the newest compaction, `409 active_children`
-	// when a child session created after the boundary is still working, `409 snapshots_disabled` when the
-	// session directory is not a Git work tree.
-	//
-	// POST /api/v1/sessions/{id}/revert/stage
-	StageRevert(ctx context.Context, req *RevertRequest, params StageRevertParams) (*Revert, error)
 	// UpdateAgentDefinition implements updateAgentDefinition operation.
 	//
 	// Rewrites the agent's global definition file. Fields the request does not edit — permission rules,

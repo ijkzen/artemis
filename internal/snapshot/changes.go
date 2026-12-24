@@ -125,9 +125,8 @@ func cutNumstatField(record string) (field, rest string, err error) {
 }
 
 // splitPatchSections maps each file's patch section by its post-image path,
-// the "b/"-stripped header path, so an added file names itself. The parse
-// mirrors the client's splitDiffGroups in internal/ui/panel.go; the server
-// needs its own because the wire carries per-file diffs.
+// the "b/"-stripped header path, so an added file names itself. The server
+// splits combined patches because the wire carries per-file diffs.
 func splitPatchSections(patch string) map[string]string {
 	sections := map[string]string{}
 	var file, body strings.Builder

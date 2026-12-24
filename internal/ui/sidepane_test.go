@@ -367,7 +367,7 @@ func TestSidePaneReviewStatesCoverTheReads(t *testing.T) {
 	t.Run("not git", func(t *testing.T) {
 		h := newDesktopHarness(t)
 		h.fake.setRoute("GET", "/api/v1/sessions/"+wireSession+"/changes", 409,
-			`{"error":{"type":"conflict","code":"snapshots_disabled","message":"snapshots and revert are unavailable for this session directory"}}`)
+			`{"error":{"type":"conflict","code":"snapshots_disabled","message":"snapshots are unavailable for this session directory"}}`)
 		openPaneOn(t, h, paneTabReview)
 		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("Not a Git repository") },
 			"the non-Git state")
@@ -389,32 +389,6 @@ func TestSidePaneReviewStatesCoverTheReads(t *testing.T) {
 		awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("main.go") },
 			"the retry to recover")
 	})
-}
-
-// TestSidePaneReviewStagedRevertHidesTheLiveList protects the staged
-// revert's face: while one is staged the tab shows the banner and the
-// staged plan, and reads nothing about the restored worktree.
-func TestSidePaneReviewStagedRevertHidesTheLiveList(t *testing.T) {
-	h := newDesktopHarnessWith(t, wireStagedRevertSync())
-	h.fake.setRoute("GET", "/api/v1/sessions/"+wireSession+"/changes", 200, wireReviewChanges())
-	tt := h.tt
-	openPaneOn(t, h, paneTabReview)
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("A revert is staged") },
-		"the staged banner")
-	for _, want := range []string{"main.go", "lib/new.go", "Commit revert", "Cancel revert"} {
-		if !tt.HasText(want) {
-			t.Errorf("the staged view is missing %q: %q", want, tt.Texts())
-		}
-	}
-	// The live list and its controls stay out while the revert is staged.
-	for _, absent := range []string{"Changes from", "Refresh changes"} {
-		if tt.HasText(absent) {
-			t.Errorf("the staged view shows %q", absent)
-		}
-	}
-	if got := h.fake.getHits("/api/v1/sessions/" + wireSession + "/changes"); got != 0 {
-		t.Errorf("the staged state fetched the live changes %d times", got)
-	}
 }
 
 // TestSidePaneResizesAndRemembers drags the pane's divider and expects the

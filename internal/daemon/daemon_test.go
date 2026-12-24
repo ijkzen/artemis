@@ -153,10 +153,13 @@ func TestStartServesTLSHealthAndMeta(t *testing.T) {
 	if meta.Capabilities == nil {
 		t.Error("capabilities is null, want []")
 	}
-	for _, capability := range []string{protocol.CapabilitySnapshots, protocol.CapabilityRevert,
+	for _, capability := range []string{protocol.CapabilitySnapshots,
 		protocol.CapabilityProviders, protocol.CapabilitySessionFork} {
 		found := false
 		for _, advertised := range meta.Capabilities {
+			if advertised == "revert" {
+				t.Errorf("removed revert capability is still advertised: %v", meta.Capabilities)
+			}
 			if advertised == capability {
 				found = true
 				break

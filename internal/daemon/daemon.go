@@ -834,7 +834,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		protocol.CapabilityAutomations,
 	}
 	if snapshots != nil {
-		capabilities = append(capabilities, protocol.CapabilitySnapshots, protocol.CapabilityRevert)
+		capabilities = append(capabilities, protocol.CapabilitySnapshots)
 	}
 	if worktrees != nil {
 		capabilities = append(capabilities, protocol.CapabilityWorktrees)

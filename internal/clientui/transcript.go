@@ -213,7 +213,7 @@ type TranscriptTurn struct {
 	AssistantPreview string
 }
 
-// TranscriptNotice is a system marker between turns: compaction, revert.
+// TranscriptNotice is a system marker between turns, such as compaction.
 type TranscriptNotice struct {
 	// ID is the marker's stable key.
 	ID string
@@ -244,8 +244,7 @@ type TranscriptEntry struct {
 // its own. Compaction markers sit where the summary replaced the
 // conversation — after the turn that holds their anchor, before the first
 // kept turn when the anchor is not held, or in front of everything when
-// the whole boundary is out of the window. A staged revert names itself at
-// the end.
+// the whole boundary is out of the window.
 func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 	if proj == nil {
 		return nil
@@ -542,7 +541,7 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 			front = append(front, notice)
 		}
 	}
-	if len(insertions) > 0 || len(front) > 0 || proj.Revert != nil {
+	if len(insertions) > 0 || len(front) > 0 {
 		laid := make([]TranscriptEntry, 0, len(entries)+len(insertions)+len(front)+1)
 		laid = append(laid, front...)
 		for index, entry := range entries {
@@ -559,17 +558,6 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 			}
 		}
 		entries = laid
-	}
-	if proj.Revert != nil {
-		entries = append(entries, TranscriptEntry{
-			ID: "rev:" + string(proj.Revert.SnapshotID),
-			Notice: &TranscriptNotice{
-				ID:       "rev:" + string(proj.Revert.SnapshotID),
-				Key:      "transcript.revert",
-				Fallback: "A revert is staged; commit or cancel it from the banner.",
-				Label:    "Revert",
-			},
-		})
 	}
 	if proj.Compacting != nil {
 		entries = append(entries, TranscriptEntry{

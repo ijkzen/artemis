@@ -454,9 +454,6 @@ func assertSameHistory(t *testing.T, source, fork *state.SessionState) {
 		fork.Execution.StartedMs == 0 || fork.Execution.EndedMs == 0 {
 		t.Errorf("fork execution = %+v, want a copy of %+v", *fork.Execution, *source.Execution)
 	}
-	if fork.Revert != nil {
-		t.Errorf("fork revert = %+v, want none: a staged revert is refused", fork.Revert)
-	}
 }
 
 func TestForkSnapshotsAreRemappedAndKeepTheirTrees(t *testing.T) {
@@ -970,36 +967,6 @@ func TestForkRefusesABusySession(t *testing.T) {
 
 	if _, err := store.ForkSession(ctx, session.ID); !errors.Is(err, state.ErrSessionBusy) {
 		t.Fatalf("ForkSession of a busy session = %v, want ErrSessionBusy", err)
-	}
-	sessions, _, err := store.ListSessions(ctx, workspace.ID, "", 50)
-	if err != nil {
-		t.Fatalf("ListSessions: %v", err)
-	}
-	if len(sessions) != 1 {
-		t.Errorf("sessions after a refused fork = %d, want only the source", len(sessions))
-	}
-}
-
-func TestForkRefusesAStagedRevert(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	store := newStore(t)
-	workspace := registerDir(t, store)
-	session := createSession(t, store, workspace.ID, "")
-	original := protocol.NewID(protocol.PrefixSnapshot)
-	target := protocol.NewID(protocol.PrefixSnapshot)
-	if err := store.StageRevert(ctx, session.ID, state.Snapshot{
-		ID: original, Kind: state.SnapshotKindRevertOriginal, TreeID: strings.Repeat("3", 40),
-	}, state.StagedRevert{
-		SnapshotID: target, Step: 1, BoundaryEventSeq: 1, TargetTreeID: strings.Repeat("4", 40),
-		OriginalSnapshotID: original, OriginalTreeID: strings.Repeat("3", 40),
-	}); err != nil {
-		t.Fatalf("StageRevert: %v", err)
-	}
-
-	if _, err := store.ForkSession(ctx, session.ID); !errors.Is(err, state.ErrRevertStaged) {
-		t.Fatalf("ForkSession with a staged revert = %v, want ErrRevertStaged", err)
 	}
 	sessions, _, err := store.ListSessions(ctx, workspace.ID, "", 50)
 	if err != nil {

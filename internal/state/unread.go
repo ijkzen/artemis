@@ -9,7 +9,7 @@ import (
 )
 
 // Unread is organizational shell state, not a session fact. It lives in its
-// own table, outside the event log, so a fork, revert, or import never
+// own table, outside the event log, so a fork, historical revert replay, or import never
 // replays it and a deleted session drops it by cascade. A row present is
 // unread and its `unread_at` is the marker that made the session unread; no
 // row is read. Every write moves the marker forward — a stale signal never

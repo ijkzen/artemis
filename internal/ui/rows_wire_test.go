@@ -567,10 +567,6 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			body = replyBody(r.URL.Path)
 		}
 		writeRawJSON(w, http.StatusOK, body)
-	case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/revert"):
-		writeRawJSON(w, http.StatusNoContent, "")
-	case strings.HasSuffix(r.URL.Path, "/revert/commit"):
-		writeRawJSON(w, http.StatusNoContent, "")
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/ptys"):
 		// CreatePTY: a fresh PTY per post, as the server starts one.
 		f.mu.Lock()

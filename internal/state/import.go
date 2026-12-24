@@ -896,6 +896,9 @@ func importEventData(eventType string, eventVersion int64, data []byte, target i
 			return nil, fmt.Errorf("state: encode %s: %w", eventType, err)
 		}
 		return raw, nil
+	// Historical revert events from older exports still carry conversation
+	// boundaries, but imported sessions carry no portable snapshot rows, so
+	// their snapshot IDs are blanked before the events replay.
 	case protocol.EventSessionRevertCommitted:
 		decoded, err := protocol.DecodeEventData(eventType, eventVersion, data)
 		if err != nil {

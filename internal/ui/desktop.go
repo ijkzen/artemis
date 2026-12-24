@@ -190,13 +190,12 @@ type Desktop struct {
 	questionCursor int
 	questionFocus  int
 
-	// The right panel's Files tab state, and the revert banner's in-flight
-	// mark: one tree per workspace, dropped on a session or server change.
-	// panelWorkspace lets the project sidebar open files without a session.
-	// The tree's own nodes are UI-thread state; mu guards the pointer swap.
+	// The right panel's Files tab state: one tree per workspace, dropped on a
+	// session or server change. panelWorkspace lets the project sidebar open
+	// files without a session. The tree's own nodes are UI-thread state; mu
+	// guards the pointer swap.
 	filesPanel     *panelFiles
 	panelWorkspace string
-	revertBusy     bool
 	// filesTreeWidth is the Files tab's directory-pane width, written by
 	// the split on the UI thread alone.
 	filesTreeWidth float32

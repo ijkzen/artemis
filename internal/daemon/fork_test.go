@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/ijkzen/artemis/internal/apierr"
@@ -76,24 +75,6 @@ func TestForkHandlerMapsItsRefusals(t *testing.T) {
 	}
 	_, err := handler.ForkSession(ctx, protocol.ForkSessionParams{ID: protocol.ID(session.ID)})
 	wantAPICode(t, err, http.StatusConflict, "busy")
-
-	// A staged revert is refused on another session, because the first is busy.
-	stagedSession, err := store.CreateSession(ctx, session.WorkspaceID, "staged")
-	if err != nil {
-		t.Fatalf("CreateSession staged: %v", err)
-	}
-	original := protocol.NewID(protocol.PrefixSnapshot)
-	target := protocol.NewID(protocol.PrefixSnapshot)
-	if err := store.StageRevert(ctx, stagedSession.ID, state.Snapshot{
-		ID: original, Kind: state.SnapshotKindRevertOriginal, TreeID: strings.Repeat("5", 40),
-	}, state.StagedRevert{
-		SnapshotID: target, Step: 1, BoundaryEventSeq: 1, TargetTreeID: strings.Repeat("6", 40),
-		OriginalSnapshotID: original, OriginalTreeID: strings.Repeat("5", 40),
-	}); err != nil {
-		t.Fatalf("StageRevert: %v", err)
-	}
-	_, err = handler.ForkSession(ctx, protocol.ForkSessionParams{ID: protocol.ID(stagedSession.ID)})
-	wantAPICode(t, err, http.StatusConflict, "revert_staged")
 
 	_, err = handler.ForkSession(ctx, protocol.ForkSessionParams{
 		ID: protocol.ID(protocol.NewID(protocol.PrefixSession)),

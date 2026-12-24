@@ -108,8 +108,9 @@ type Options struct {
 	// CompactionReserveTokens is the output headroom below the context window.
 	// Zero uses DefaultCompactionReserveTokens.
 	CompactionReserveTokens int64
-	// Snapshots captures file snapshots at step boundaries and serves revert.
-	// Nil disables both with a diagnostic; a session in a non-Git directory is
+	// Snapshots captures file snapshots at step boundaries for change display
+	// and future snapshot tooling.
+	// Nil disables snapshot capture with a diagnostic; a session in a non-Git directory is
 	// likewise left without snapshots rather than failed.
 	Snapshots *snapshot.Manager
 	// ConfigRevision returns the config revision to record on an execution or
@@ -301,15 +302,12 @@ type Runtime struct {
 	// expensive; one at a time keeps a manual and an automatic request from
 	// summarizing the same conversation twice.
 	compactMu sync.Mutex
-	// compacting reserves a session whose summary is being generated, so a
-	// revert cannot stage a boundary the summary is about to invalidate.
+	// compacting reserves a session whose summary is being generated so a
+	// second compaction cannot summarize the same conversation concurrently.
 	compacting map[string]bool
 	// titling prevents duplicate background title requests while a session
 	// remains untitled.
 	titling map[string]bool
-	// reverting reserves a session while its files or projections are being
-	// reverted, so no execution starts against a half-restored worktree.
-	reverting map[string]bool
 	// snapshotDisabled remembers sessions whose directory is not a Git work
 	// tree, so the diagnostic is logged once instead of at every step.
 	snapshotDisabled sync.Map
@@ -403,7 +401,6 @@ func New(store *state.Store, opts Options) *Runtime {
 		fgSubagents:        map[string]map[*foregroundSubagent]struct{}{},
 		compacting:         map[string]bool{},
 		titling:            map[string]bool{},
-		reverting:          map[string]bool{},
 		streaming:          map[string]streamState{},
 		stopped:            make(chan struct{}),
 	}
@@ -685,42 +682,6 @@ func (r *Runtime) Active(sessionID string) bool {
 	return r.active[sessionID] != nil
 }
 
-// beginRevert reserves the session while its files or projections change. No
-// execution starts and no compaction begins until endRevert releases it, so a
-// revert can never race a step against a half-restored worktree.
-func (r *Runtime) beginRevert(sessionID string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed || r.active[sessionID] != nil || r.deleting[sessionID] ||
-		r.compacting[sessionID] || r.reverting[sessionID] {
-		return false
-	}
-	r.reverting[sessionID] = true
-	return true
-}
-
-// endRevert releases a reservation. A prompt admitted while the revert ran may
-// have been dequeued by the scheduler, so a fresh wake lets the runtime
-// re-check it.
-func (r *Runtime) endRevert(sessionID string) {
-	r.mu.Lock()
-	delete(r.reverting, sessionID)
-	started, closed, root := r.started, r.closed, r.ctx
-	r.mu.Unlock()
-	if !started || closed {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(root, stopDescendantTimeout)
-		defer cancel()
-		session, err := r.store.GetSession(ctx, sessionID)
-		if err != nil {
-			return
-		}
-		r.Wake(context.Background(), sessionID, session.WorkspaceID)
-	}()
-}
-
 // Accepting reports whether new admissions may start work. It turns false
 // when shutdown begins.
 func (r *Runtime) Accepting() bool {
@@ -986,7 +947,7 @@ func (r *Runtime) startActorMode(sessionID, workspaceID string, recovering bool)
 	// taken under the same lock Shutdown uses, so Shutdown's Wait can never
 	// begin before it.
 	r.mu.Lock()
-	if _, exists := r.active[sessionID]; exists || r.closed || r.deleting[sessionID] || r.reverting[sessionID] {
+	if _, exists := r.active[sessionID]; exists || r.closed || r.deleting[sessionID] {
 		r.mu.Unlock()
 		return false
 	}

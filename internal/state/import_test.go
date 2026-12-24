@@ -182,7 +182,7 @@ func TestImportRoundTripPreservesIDsSequencesAndHistory(t *testing.T) {
 	}
 
 	// Snapshots are directory-scoped and never exported; an imported session
-	// offers no revert boundaries instead of dangling rows.
+	// has no historical step-snapshot baselines instead of dangling rows.
 	if snapshots, err := target.ListSnapshots(ctx, root.ID); err != nil || len(snapshots) != 0 {
 		t.Errorf("imported snapshots = %d, %v; want none", len(snapshots), err)
 	}

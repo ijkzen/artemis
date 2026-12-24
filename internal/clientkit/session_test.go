@@ -12,10 +12,10 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 )
 
-// The session lifecycle commands: fork, delete, move, export, the staged
-// revert, the workspace's worktree list, and the background jobs. Each posts
-// or reads the documented endpoint and decodes the documented reply; a
-// scripted failure surfaces as the typed APIError.
+// The session lifecycle commands: fork, delete, move, export, the workspace's
+// worktree list, and the background jobs. Each posts or reads the documented
+// endpoint and decodes the documented reply; a scripted failure surfaces as
+// the typed APIError.
 
 // queryHits returns the raw queries recorded for a path suffix.
 func (f *cmdServer) queryHits(suffix string) []string {
@@ -229,34 +229,6 @@ func TestConnectionListWorktreesReadsTheList(t *testing.T) {
 	}
 	if got := fake.queryHits("/worktrees"); len(got) != 1 || got[0] != "workspaceID="+watchWorkspace {
 		t.Fatalf("worktrees queries = %v, want the workspace restriction", got)
-	}
-}
-
-// TestConnectionStageRevertPostsTheSnapshot proves the stage command posts
-// the snapshot selection and decodes the staged plan.
-func TestConnectionStageRevertPostsTheSnapshot(t *testing.T) {
-	t.Parallel()
-
-	const snapshot = "stp_0192f3a0-7b1c-7d2e-8f3a-123456789abc"
-	fake := newCmdServer()
-	fake.answer("/stage", http.StatusOK,
-		`{"sessionID":"`+watchSession+`","snapshotID":"`+snapshot+`","step":7,`+
-			`"files":[{"path":"a.go","status":"restored"}],"diff":"diff","created":11}`)
-	conn := newCmdConn(t, fake)
-
-	staged, err := conn.StageRevert(context.Background(), protocol.ID(watchSession), protocol.ID(snapshot))
-	if err != nil {
-		t.Fatalf("StageRevert: %v", err)
-	}
-	if staged.SnapshotID != protocol.ID(snapshot) {
-		t.Fatalf("staged revert = %+v, want the snapshot named", staged)
-	}
-	var sent protocol.RevertRequest
-	if err := json.Unmarshal([]byte(fake.lastPost("/stage")), &sent); err != nil {
-		t.Fatalf("decode sent revert: %v", err)
-	}
-	if sent.SnapshotID != protocol.ID(snapshot) {
-		t.Errorf("sent snapshot = %q, want %q", sent.SnapshotID, snapshot)
 	}
 }
 

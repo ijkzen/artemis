@@ -1,11 +1,8 @@
 package mobileui
 
 import (
-	"context"
-
 	"github.com/egoist/mygo/ui"
 
-	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
@@ -119,33 +116,4 @@ func (m *Mobile) staleNotice(c *ui.Context) {
 		ui.Text(c, msg(c, "shell.stale.body", nil)).
 			TextColor(t.TextMuted)
 	})
-}
-
-// commitRevert commits the staged revert.
-func (m *Mobile) commitRevert(sessionID, snapshot string) {
-	m.clearMenu()
-	server, _, ok := m.activeServer()
-	if !ok {
-		return
-	}
-	go func() {
-		if err := server.Connection().CommitRevert(context.Background(),
-			clientcore.ParseID(sessionID), clientcore.ParseID(snapshot)); err != nil {
-			logf("commit the revert: %v", err)
-		}
-	}()
-}
-
-// clearRevert cancels the staged revert.
-func (m *Mobile) clearRevert(sessionID string) {
-	m.clearMenu()
-	server, _, ok := m.activeServer()
-	if !ok {
-		return
-	}
-	go func() {
-		if err := server.Connection().ClearRevert(context.Background(), clientcore.ParseID(sessionID)); err != nil {
-			logf("clear the revert: %v", err)
-		}
-	}()
 }

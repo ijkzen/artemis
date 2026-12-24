@@ -246,9 +246,6 @@ func (h *Handler) mapMoveSessionError(ctx context.Context, sessionID string, err
 	case errors.Is(err, state.ErrSessionBusy):
 		return apierr.New(http.StatusConflict, apierr.TypeConflict,
 			"busy", "session has an active execution; interrupt it first")
-	case errors.Is(err, state.ErrRevertStaged):
-		return apierr.New(http.StatusConflict, apierr.TypeConflict,
-			"revert_staged", "a revert is staged; commit or clear it first")
 	case errors.Is(err, state.ErrWorkspaceMismatch):
 		return apierr.New(http.StatusConflict, apierr.TypeConflict,
 			"workspace_mismatch", "the worktree belongs to another workspace")

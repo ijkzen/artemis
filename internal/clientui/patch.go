@@ -6,10 +6,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The unified diff renderer the review pane's inline diffs and the shell's
-// staged-revert diff share. It reads a git patch's text, colors the
-// additions, deletions, hunk headers, and file headers, and caps the
-// rendered lines so one build cannot lay out thousands of rows.
+// The unified diff renderer for the review pane's inline file diffs. It
+// reads a git patch's text, colors the additions, deletions, hunk headers,
+// and file headers, and caps the rendered lines so one build cannot lay out
+// thousands of rows.
 
 // PatchView renders one file's unified diff section. Lines past
 // ReviewLineCap fold under a note; the counts on the review row still

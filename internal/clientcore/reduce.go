@@ -724,10 +724,6 @@ func projectionFromSync(sync *protocol.SessionSync, limits Limits) SessionProjec
 		value := streaming
 		out.Streaming = &value
 	}
-	if revert, ok := sync.Revert.Get(); ok {
-		value := revert
-		out.Revert = &value
-	}
 	for _, request := range out.Permissions {
 		if request.Required {
 			out.markAlwaysUnavailable(request.ID)

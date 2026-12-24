@@ -36,7 +36,7 @@ type SessionMoveControl struct {
 
 // PutSessionMoveControl durably registers a pending move for sessionID. At
 // most one pending control may exist per session; a second request returns
-// ErrMoveControlConflict, and a staged revert returns ErrRevertStaged.
+// ErrMoveControlConflict. Legacy sessions.revert_json never blocks a move.
 func (s *Store) PutSessionMoveControl(ctx context.Context, sessionID, directory, worktreeID string) (*SessionMoveControl, error) {
 	if s.SchemaVersion < moveControlSchemaVersion {
 		return nil, fmt.Errorf("state: session move controls require schema %d", moveControlSchemaVersion)
@@ -48,12 +48,6 @@ func (s *Store) PutSessionMoveControl(ctx context.Context, sessionID, directory,
 	var control SessionMoveControl
 	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
 		if _, err := s.readSession(ctx, w.tx, sessionID); err != nil {
-			return err
-		}
-		switch _, err := readStagedRevert(ctx, w.tx, sessionID); {
-		case err == nil:
-			return fmt.Errorf("%w: session %s", ErrRevertStaged, sessionID)
-		case !errors.Is(err, ErrNotFound):
 			return err
 		}
 		var exists int

@@ -41,8 +41,6 @@ type SessionProjection struct {
 	// Compacting is the compaction currently running for this session, from
 	// the transient session.compacting event; nil when none is running.
 	Compacting *ActiveCompaction
-	// Revert is the staged revert, nil when none is staged.
-	Revert *protocol.Revert
 	// Skill is the newest activated skill ID.
 	Skill string
 	// CommandSources names the command each user message was admitted
@@ -212,10 +210,6 @@ func copyProjection(in *SessionProjection) SessionProjection {
 	if in.Compacting != nil {
 		compacting := *in.Compacting
 		out.Compacting = &compacting
-	}
-	if in.Revert != nil {
-		revert := *in.Revert
-		out.Revert = &revert
 	}
 	if in.PendingMessages != nil {
 		out.PendingMessages = make(map[protocol.ID]struct{}, len(in.PendingMessages))

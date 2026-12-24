@@ -868,7 +868,8 @@ Writes to the Artemis tool-output/attachment roots are rejected (`read_only_root
   A successful `write`/`edit` records the new identity.
 - `write` on an existing file, and `edit` on any file, require the path in the tracker:
   otherwise `read_before_write` — `Read <path> before editing it.` This is the same rule for
-  subagents (their own tracker) and after a revert (identities no longer match → `file_changed`).
+  subagents (their own tracker) and after an external worktree rewrite (identities no longer match →
+  `file_changed`).
 - `write` additionally compares the current identity with the tracked one; a mismatch is
   `file_changed` — `<path> changed since it was read. Read it again.` `edit` re-reads and re-matches
   instead (§4.4).
@@ -942,6 +943,14 @@ The approval UI is #15/#16's; this section only fixes the payload.
 - Inbox `source` types: add `{type: "job", jobID}` and `{type: "subagent", subagentID}`.
 - HTTP error codes: `question_not_pending` (404), `already_replied` (409), `invalid_answers`
   (400), plus `429 job_limit` already in #8.
+- Session revert is removed from current capability boundaries: `POST /api/v1/sessions/{id}/revert/stage`,
+  `POST /api/v1/sessions/{id}/revert/commit`, and `DELETE /api/v1/sessions/{id}/revert` are not routed,
+  and `RevertRequest`/`RevertFile`/`Revert`, the sync `revert` field, the `revert` meta capability, and
+  `sdk.Client`/clientkit revert methods are absent. Step snapshot capture, read-only `GET .../changes`,
+  and the persistent shadow index remain. Historical `session.revert.committed` and
+  `session.revert.cleared` events still decode and project on replay/import/fork; legacy `revert_json`,
+  `revert_original` rows, and shadow objects are compatibility data only and never block move,
+  compaction, fork, or execution.
 - The media `file` content part uses `attachmentID` (the #22 shape), not an inline data URL;
   provider lowering resolves it.
 
@@ -974,8 +983,8 @@ The approval UI is #15/#16's; this section only fixes the payload.
   directory relative to its source worktree root). Request errors:
   `400 invalid_move_target` (both `worktreeID` and `directory`), `400 destination_not_found`,
   `400 destination_not_directory`; conflicts: `409 move_conflict` for a second pending control
-  request, plus existing `busy`, `revert_staged`, `workspace_mismatch`, `worktree_in_use`,
-  `worktree_not_ready`, `worktree_unavailable`.
+  request, plus existing `busy`, `workspace_mismatch`, `worktree_in_use`,
+  `worktree_not_ready`, `worktree_unavailable`. Legacy `revert_json` records never block a move.
 - `read` media creates an `att_` attachment with an `attachment_refs` row owned by the tool-call
   event (#22 §7).
 - The read tracker is memory-only and never exported; entries are capped at 4 096 per session and

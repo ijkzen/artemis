@@ -42,7 +42,7 @@ func (r *Runtime) captureStep(ctx context.Context, sessionID string) *snapshot.A
 }
 
 // changedFiles lists the files a step changed between its start and end
-// snapshots. Without both snapshots there is no plan to report.
+// snapshots. Without both snapshots there are no changes to report.
 func (r *Runtime) changedFiles(ctx context.Context, sessionID string, start, end *snapshot.Artifact) []protocol.SnapshotFileData {
 	if start == nil || end == nil {
 		return nil

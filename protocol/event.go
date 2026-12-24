@@ -119,8 +119,8 @@ const (
 	EventTodoUpdated = "session.todo.updated"
 
 	// EventSessionSkillActivated records one durable skill activation. The
-	// active-skill projection is rebuilt from it, and a revert truncates the
-	// activations after its boundary.
+	// active-skill projection is rebuilt from it; replaying a historical
+	// session.revert.committed event truncates activations after its boundary.
 	EventSessionSkillActivated = "session.skill.activated"
 
 	// EventSessionCompacted replaces the earlier conversation with a durable
@@ -133,13 +133,14 @@ const (
 	// outcome, and Active=false clears the status after a failure or cancel.
 	EventSessionCompacting = "session.compacting"
 
-	// EventSessionRevertCommitted finalizes a staged revert: the projection
-	// truncates messages, inbox items, todos, and active skills at the
-	// boundary. The event log keeps the pre-revert history.
+	// EventSessionRevertCommitted is a historical durable event from the removed
+	// revert capability. Its projection still truncates messages, inbox items,
+	// todos, and active skills when an older log is replayed, imported, or forked;
+	// the current Runtime never emits it.
 	EventSessionRevertCommitted = "session.revert.committed"
-	// EventSessionRevertCleared discards a staged revert after the files
-	// captured before it are restored. Its projection drops the staged plan
-	// from the session row.
+	// EventSessionRevertCleared is a historical durable event from the removed
+	// revert capability. Its projection drops legacy revert_json on replay only;
+	// the current Runtime never emits it.
 	EventSessionRevertCleared = "session.revert.cleared"
 
 	// EventPermissionAsked asks one or more clients to decide a tool call's
@@ -531,7 +532,8 @@ type StepEndedData struct {
 	SnapshotFiles []SnapshotFileData `json:"snapshotFiles,omitempty"`
 }
 
-// SessionRevertCommittedData is the payload of session.revert.committed. The
+// SessionRevertCommittedData is the historical payload of
+// session.revert.committed, decoded only for compatibility replay. The
 // boundary keeps every message up to and including LastMessageID. LastMessageID
 // is empty when the boundary precedes every message. BoundaryEventSeq names the
 // step event whose snapshot is the boundary; projections use it to restore the
@@ -544,7 +546,8 @@ type SessionRevertCommittedData struct {
 	LastMessageMs    int64  `json:"lastMessageMs,omitempty"`
 }
 
-// SessionRevertClearedData is the payload of session.revert.cleared.
+// SessionRevertClearedData is the historical payload of
+// session.revert.cleared, decoded only for compatibility replay.
 type SessionRevertClearedData struct {
 	SnapshotID string `json:"snapshotID"`
 }

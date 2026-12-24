@@ -53,6 +53,13 @@ func (h *Handler) ListSessionChanges(ctx context.Context, params protocol.ListSe
 	return out, nil
 }
 
+// snapshotsDisabled is the conflict for a session directory that is not a Git
+// work tree, or a server without a snapshot manager.
+func snapshotsDisabled() error {
+	return apierr.New(http.StatusConflict, apierr.TypeConflict,
+		"snapshots_disabled", "snapshots are unavailable for this session directory")
+}
+
 // changesError maps the runtime's changes sentinels to the documented
 // conflict and not-found codes. Anything else is unexpected and reaches
 // NewError as a redacted 500.

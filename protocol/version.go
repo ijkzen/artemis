@@ -40,7 +40,6 @@ const (
 	CapabilityWorktrees      = "worktrees"
 	CapabilitySnapshots      = "snapshots"
 	CapabilityCompaction     = "compaction"
-	CapabilityRevert         = "revert"
 	CapabilityMCP            = "mcp"
 	CapabilitySkills         = "skills"
 	CapabilityCommands       = "commands"

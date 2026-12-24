@@ -3,21 +3,17 @@ package mobileui
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
-	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
 // The review tab: the mobile port of the desktop side pane's Review tab.
 // The shell owns one session's fetch state per scope; the shared
-// clientui.ReviewPane renders one snapshot of it, and the staged revert
-// rides above the list with its diff the way the desktop's review renders
-// it.
+// clientui.ReviewPane renders one snapshot of it.
 
 // reviewNoServer is the review fetch's marker for a connection that is not
 // up yet, rendered as the localized offline copy.
@@ -35,10 +31,9 @@ type mobileReviewState struct {
 	expanded map[string]bool
 }
 
-// reviewTabView renders the panel's review tab: the staged revert's banner
-// and diff while one is staged, otherwise the live changes list in its
-// fetch states. The fetch starts when the tab shows and the session's read
-// is missing or stale.
+// reviewTabView renders the panel's review tab as the live changes list in
+// its fetch states. The fetch starts when the tab shows and the session's
+// read is missing or stale.
 func (m *Mobile) reviewTabView(c *ui.Context) {
 	_, proj, ok := m.activeSession()
 	if !ok {
@@ -46,29 +41,6 @@ func (m *Mobile) reviewTabView(c *ui.Context) {
 		return
 	}
 	session := proj.Session.ID
-	if revert := proj.Revert; revert != nil {
-		banner := msg(c, "panel.revertStaged", map[string]any{"count": len(revert.Files)})
-		ui.Column(c.Key("review-staged")).Grow(1).Gap(8).Children(func() {
-			ui.Column(c).FillWidth().Gap(8).Padding(8).Background(c.Theme().Warning).
-				Radius(8).Role(ui.RoleStatus).Label(banner).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, icons.GitBranch).FontSize(14)
-					ui.Text(c, banner).FontSize(12).Grow(1).SingleLine()
-				})
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Spacer(c)
-					if ui.Button(c.Key("review-staged-commit"), msg(c, "panel.commitRevert", nil)).Height(44).Clicked() {
-						m.commitRevert(string(proj.Session.ID), string(revert.SnapshotID))
-					}
-					if ui.Button(c.Key("review-staged-cancel"), msg(c, "panel.cancelRevert", nil)).Height(44).Clicked() {
-						m.clearRevert(string(proj.Session.ID))
-					}
-				})
-			})
-			m.groupedDiff(c, revert.Diff)
-		})
-		return
-	}
 	m.maybeFetchReview(session)
 	m.mu.Lock()
 	st := m.reviewBySession[string(session)]
@@ -116,8 +88,7 @@ func (m *Mobile) reviewTabView(c *ui.Context) {
 
 // maybeFetchReview starts the review tab's read when it has none: the tab
 // showing with no fetch for the session, or a scope the state does not
-// carry yet. A session whose revert is staged reads nothing: its worktree
-// is the staged target.
+// carry yet.
 func (m *Mobile) maybeFetchReview(session clientcore.ID) {
 	m.mu.Lock()
 	if m.reviewBySession == nil {
@@ -215,90 +186,4 @@ func apiDetail(err error) string {
 		return apiErr.Message
 	}
 	return err.Error()
-}
-
-// diffGroup is one file's section of a unified diff.
-type diffGroup struct {
-	file  string
-	lines []string
-}
-
-// splitDiffGroups splits a git-style unified diff at its `diff --git`
-// headers, keeping each file's hunks together. The group's file is the
-// header's post-image path, so added files name themselves.
-func splitDiffGroups(diff string) []diffGroup {
-	var groups []diffGroup
-	current := diffGroup{}
-	for _, line := range strings.Split(diff, "\n") {
-		if header, ok := diffFileHeader(line); ok {
-			if current.file != "" {
-				groups = append(groups, current)
-			}
-			current = diffGroup{file: header}
-			continue
-		}
-		if current.file == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "index ") {
-			continue
-		}
-		current.lines = append(current.lines, line)
-	}
-	if current.file != "" {
-		groups = append(groups, current)
-	}
-	return groups
-}
-
-// diffFileHeader reads one diff header's post-image path, "b/"-stripped.
-func diffFileHeader(line string) (string, bool) {
-	if !strings.HasPrefix(line, "diff --git ") {
-		return "", false
-	}
-	rest := strings.TrimPrefix(line, "diff --git ")
-	parts := strings.Split(rest, " ")
-	a, b := parts[0], parts[len(parts)-1]
-	file := strings.TrimPrefix(b, "b/")
-	if file == "/dev/null" {
-		file = strings.TrimPrefix(a, "a/")
-	}
-	return file, true
-}
-
-// groupedDiff renders the staged revert's diff, one file per group, with
-// the additions and deletions colored.
-func (m *Mobile) groupedDiff(c *ui.Context, diff string) {
-	t := c.Theme()
-	groups := splitDiffGroups(diff)
-	if len(groups) == 0 {
-		ui.Text(c, msg(c, "panel.noDiff", nil)).TextColor(t.TextMuted).FontSize(12)
-		return
-	}
-	ui.Scroll(c.Key("changes-diff")).Grow(1).Shrink(1).Children(func() {
-		ui.Column(c).Gap(12).Children(func() {
-			for gi, group := range groups {
-				gi, group := gi, group
-				ui.Column(c.Key("diff-group-" + itoa(gi))).Gap(2).Children(func() {
-					ui.Text(c, group.file).Bold().FontSize(12)
-					for _, line := range group.lines {
-						if line == "" {
-							continue
-						}
-						text := ui.Text(c, line).FontSize(11)
-						switch {
-						case strings.HasPrefix(line, "+"):
-							text.TextColor(t.Success)
-						case strings.HasPrefix(line, "-"):
-							text.TextColor(t.Danger)
-						case strings.HasPrefix(line, "@@"):
-							text.TextColor(t.Accent)
-						default:
-							text.TextColor(t.TextMuted)
-						}
-					}
-				})
-			}
-		})
-	})
 }

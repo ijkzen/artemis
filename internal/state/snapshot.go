@@ -10,22 +10,18 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 )
 
-// Snapshot kinds. A step boundary produces step_start and step_end snapshots;
-// a staged revert adds one revert_original snapshot that pins the files as they
-// were before the revert.
+// Snapshot kinds. A step boundary produces step_start and step_end snapshots.
+// revert_original is a legacy kind retained only so historical pre-revert rows
+// keep their projection identity; the Runtime never creates new ones.
 const (
 	SnapshotKindStepStart      = "step_start"
 	SnapshotKindStepEnd        = "step_end"
 	SnapshotKindRevertOriginal = "revert_original"
 )
 
-// ErrRevertNotStaged reports an operation that needs a staged revert while the
-// session has none.
-var ErrRevertNotStaged = errors.New("state: no revert is staged")
-
 // Snapshot is one durable step-boundary snapshot record. The tree lives in the
 // per-directory snapshot object database; this row carries the opaque ID the
-// step events reference and the boundary the revert truncates at.
+// step events reference and the message boundary recorded with it.
 type Snapshot struct {
 	ID        string
 	SessionID string
@@ -36,10 +32,9 @@ type Snapshot struct {
 	StepOrd int64
 	Kind    string
 	TreeID  string
-	// MessageOrd is how many messages existed at the boundary. A revert keeps
-	// exactly these and deletes those created later.
+	// MessageOrd is how many messages existed at the step boundary.
 	MessageOrd int64
-	// EventSeq is the step event's sequence; 0 for a revert_original row.
+	// EventSeq is the step event's sequence; 0 for a legacy revert_original row.
 	EventSeq  int64
 	Files     []SnapshotFile
 	CreatedMs int64
@@ -52,9 +47,10 @@ type SnapshotFile struct {
 	Status string `json:"status"`
 }
 
-// StagedRevert is the file plan and boundary of one staged revert, stored on
-// the session row. It is written before the files are restored so a crash can
-// finish the stage from OriginalSnapshotID.
+// StagedRevert is the legacy file plan and boundary shape stored in
+// sessions.revert_json. It is retained read-only to read pre-removal data; the
+// Runtime never stages, restores, commits, or clears it, and live operations
+// ignore it.
 type StagedRevert struct {
 	// SnapshotID is the step-boundary snapshot the revert returns to.
 	SnapshotID string `json:"snapshotID"`
@@ -63,8 +59,8 @@ type StagedRevert struct {
 	BoundaryEventSeq int64 `json:"boundaryEventSeq"`
 	// TargetTreeID is the Git tree the worktree is restored to.
 	TargetTreeID string `json:"targetTreeID"`
-	// OriginalSnapshotID and OriginalTreeID pin the pre-revert files so a
-	// clear can restore them.
+	// OriginalSnapshotID and OriginalTreeID pinned the pre-revert files in the
+	// former workflow.
 	OriginalSnapshotID string         `json:"originalSnapshotID"`
 	OriginalTreeID     string         `json:"originalTreeID"`
 	MessageOrd         int64          `json:"messageOrd"`
@@ -144,6 +140,9 @@ func projectStepEnded(ctx context.Context, tx *sql.Tx, e *Event) error {
 	})
 }
 
+// projectSessionRevertCommitted is a historical compatibility projector: only
+// replay, import, fork, or projection maintenance of a recorded
+// session.revert.committed event invokes it. No current Runtime path emits it.
 func projectSessionRevertCommitted(ctx context.Context, tx *sql.Tx, e *Event) error {
 	data, err := protocol.DecodeEventData(e.Type, e.Version, e.Data)
 	if err != nil {
@@ -196,6 +195,9 @@ func projectSessionRevertCommitted(ctx context.Context, tx *sql.Tx, e *Event) er
 	return nil
 }
 
+// projectSessionRevertCleared replays a recorded historical
+// session.revert.cleared event so legacy staged data converges to the state the
+// log already recorded.
 func projectSessionRevertCleared(ctx context.Context, tx *sql.Tx, e *Event) error {
 	if _, err := protocol.DecodeEventData(e.Type, e.Version, e.Data); err != nil {
 		return err
@@ -256,9 +258,8 @@ func messageCount(ctx context.Context, tx *sql.Tx, sessionID string) (int64, err
 // exactly two snapshots (start and end), so the two are paired by their equal
 // Step number while the current group holds fewer than two rows. A repeated
 // Step number with a full group means a new execution restarted the step
-// counter, and a different Step number means the next step. An administrative
-// revert_original row gets no ordinal: it exists only while a staged revert
-// pins it.
+// counter, and a different Step number means the next step. A legacy
+// revert_original row gets no ordinal.
 func nextStepOrd(ctx context.Context, tx *sql.Tx, sessionID string, step int64, kind string) (int64, error) {
 	if kind == SnapshotKindRevertOriginal {
 		return 0, nil
@@ -314,9 +315,8 @@ func insertSnapshot(ctx context.Context, tx *sql.Tx, snapshot Snapshot) error {
 	return nil
 }
 
-// RecordSnapshot stores one administrative snapshot row. Step snapshots are
-// projected from their events; this is for the revert_original row a staged
-// revert creates.
+// RecordSnapshot stores one snapshot row directly. Step snapshots are normally
+// projected from their events; this helper is for non-projected fixtures.
 func (s *Store) RecordSnapshot(ctx context.Context, snapshot Snapshot) error {
 	return s.write(ctx, func(ctx context.Context, w *writeTx) error {
 		if _, err := s.readSession(ctx, w.tx, snapshot.SessionID); err != nil {
@@ -382,39 +382,9 @@ func scanSnapshots(rows *sql.Rows) ([]Snapshot, error) {
 	return snapshots, nil
 }
 
-// StageRevert records the pre-revert snapshot and the staged file plan in one
-// transaction, before the caller restores any file.
-func (s *Store) StageRevert(ctx context.Context, sessionID string, original Snapshot, staged StagedRevert) error {
-	if staged.SnapshotID == "" || staged.OriginalSnapshotID == "" {
-		return fmt.Errorf("state: stage revert: snapshot IDs are required")
-	}
-	if staged.CreatedMs == 0 {
-		staged.CreatedMs = nowMs()
-	}
-	raw, err := json.Marshal(staged)
-	if err != nil {
-		return fmt.Errorf("state: encode staged revert: %w", err)
-	}
-	return s.write(ctx, func(ctx context.Context, w *writeTx) error {
-		if _, err := s.readSession(ctx, w.tx, sessionID); err != nil {
-			return err
-		}
-		original.SessionID = sessionID
-		if err := insertSnapshot(ctx, w.tx, original); err != nil {
-			return err
-		}
-		result, err := w.tx.ExecContext(ctx,
-			`UPDATE sessions SET revert_json = ?, updated_ms = ? WHERE id = ?`,
-			string(raw), nowMs(), sessionID)
-		if err != nil {
-			return fmt.Errorf("state: stage revert: %w", err)
-		}
-		return requireRow(result, sessionID)
-	})
-}
-
-// StagedRevert returns the session's staged revert, or an error wrapping
-// ErrNotFound when none is staged.
+// StagedRevert reads a legacy sessions.revert_json record, or an error wrapping
+// ErrNotFound when the session has none. It never restores files or changes
+// state; current Runtime operations never consult it.
 func (s *Store) StagedRevert(ctx context.Context, sessionID string) (*StagedRevert, error) {
 	return readStagedRevert(ctx, s.Read, sessionID)
 }
@@ -438,95 +408,6 @@ func readStagedRevert(ctx context.Context, q queryRower, sessionID string) (*Sta
 	return &staged, nil
 }
 
-// CommitRevert atomically records the durable truncation, removes the staged
-// state, and drops the pre-revert snapshot row. The staged revert must still be
-// the one CommitRevert was built from.
-func (s *Store) CommitRevert(ctx context.Context, sessionID string, staged StagedRevert, committed protocol.SessionRevertCommittedData) (Event, error) {
-	raw, err := json.Marshal(committed)
-	if err != nil {
-		return Event{}, fmt.Errorf("state: encode session.revert.committed: %w", err)
-	}
-	var event Event
-	err = s.write(ctx, func(ctx context.Context, w *writeTx) error {
-		if err := requireStaged(ctx, w.tx, sessionID, staged.SnapshotID); err != nil {
-			return err
-		}
-		stored, err := w.append(ctx, sessionID, protocol.EventSessionRevertCommitted, protocol.EventVersion1, raw,
-			projections[eventKey{protocol.EventSessionRevertCommitted, protocol.EventVersion1}])
-		if err != nil {
-			return err
-		}
-		if staged.OriginalSnapshotID != "" {
-			if _, err := w.tx.ExecContext(ctx, `DELETE FROM snapshots WHERE id = ?`, staged.OriginalSnapshotID); err != nil {
-				return fmt.Errorf("state: drop pre-revert snapshot: %w", err)
-			}
-		}
-		// Step snapshots beyond the boundary describe work the revert removed.
-		// Their rows go with it; the snapshot object database reclaims the
-		// trees once no retained row references them.
-		if _, err := w.tx.ExecContext(ctx,
-			`DELETE FROM snapshots WHERE session_id = ? AND event_seq > ?`,
-			sessionID, staged.BoundaryEventSeq); err != nil {
-			return fmt.Errorf("state: drop post-boundary snapshots: %w", err)
-		}
-		event = stored
-		return nil
-	})
-	if err != nil {
-		return Event{}, err
-	}
-	return event, nil
-}
-
-// ClearRevert discards a staged revert and drops its pre-revert snapshot. The
-// caller restores the original files before calling it.
-func (s *Store) ClearRevert(ctx context.Context, sessionID, snapshotID string) (Event, error) {
-	raw, err := json.Marshal(protocol.SessionRevertClearedData{SnapshotID: snapshotID})
-	if err != nil {
-		return Event{}, fmt.Errorf("state: encode session.revert.cleared: %w", err)
-	}
-	var event Event
-	err = s.write(ctx, func(ctx context.Context, w *writeTx) error {
-		staged, err := readStagedRevert(ctx, w.tx, sessionID)
-		if err != nil {
-			return err
-		}
-		if staged.SnapshotID != snapshotID {
-			return fmt.Errorf("%w: a different revert is staged", ErrRevertNotStaged)
-		}
-		stored, err := w.append(ctx, sessionID, protocol.EventSessionRevertCleared, protocol.EventVersion1, raw,
-			projections[eventKey{protocol.EventSessionRevertCleared, protocol.EventVersion1}])
-		if err != nil {
-			return err
-		}
-		if staged.OriginalSnapshotID != "" {
-			if _, err := w.tx.ExecContext(ctx, `DELETE FROM snapshots WHERE id = ?`, staged.OriginalSnapshotID); err != nil {
-				return fmt.Errorf("state: drop pre-revert snapshot: %w", err)
-			}
-		}
-		event = stored
-		return nil
-	})
-	if err != nil {
-		return Event{}, err
-	}
-	return event, nil
-}
-
-func requireStaged(ctx context.Context, q queryRower, sessionID, snapshotID string) error {
-	staged, err := readStagedRevert(ctx, q, sessionID)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return fmt.Errorf("%w: session %s", ErrRevertNotStaged, sessionID)
-		}
-		return err
-	}
-	if staged.SnapshotID != snapshotID {
-		return fmt.Errorf("%w: a different revert is staged", ErrRevertNotStaged)
-	}
-	return nil
-}
-
 // DeleteSnapshots removes snapshot rows by ID in one transaction. Snapshot
 // trees are never pruned with the rows (OpenCode V2 parity, ADR-0021).
 func (s *Store) DeleteSnapshots(ctx context.Context, ids []string) error {
@@ -541,41 +422,4 @@ func (s *Store) DeleteSnapshots(ctx context.Context, ids []string) error {
 		}
 		return nil
 	})
-}
-
-// ActiveDescendantsCreatedAfter returns the sessions below sessionID that were
-// created after afterMs and still have work: a running execution or an
-// unconsumed inbox item. A revert refuses while any exists, because its plan
-// cannot cover work that started later.
-func (s *Store) ActiveDescendantsCreatedAfter(ctx context.Context, sessionID string, afterMs int64) ([]string, error) {
-	rows, err := s.Read.QueryContext(ctx, `
-		WITH RECURSIVE tree(id) AS (
-			SELECT id FROM sessions WHERE parent_id = ?
-			UNION ALL
-			SELECT child.id FROM sessions child JOIN tree ON child.parent_id = tree.id
-		)
-		SELECT t.id FROM tree t JOIN sessions s ON s.id = t.id
-		WHERE s.created_ms > ?
-		  AND (s.status = 'busy' OR EXISTS (
-			SELECT 1 FROM inbox_items item
-			WHERE item.session_id = s.id AND item.state != 'consumed'
-		  ))
-		ORDER BY t.id`, sessionID, afterMs)
-	if err != nil {
-		return nil, fmt.Errorf("state: list active descendants: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("state: read active descendant: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("state: list active descendants: %w", err)
-	}
-	return ids, nil
 }

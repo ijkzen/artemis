@@ -558,9 +558,9 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 	execution.step++
 	step := execution.step
 	messageID := protocol.NewID(protocol.PrefixMessage)
-	// The start snapshot is taken before the model request, so a revert to it
-	// returns the files to the state the model saw. A session without snapshots
-	// records the step without IDs and never fails on it.
+	// The start snapshot is taken before the model request to pin the baseline
+	// the model saw for change diffs. A session without snapshots records the
+	// step without IDs and never fails on it.
 	execution.stepStart = r.captureStep(ctx, sessionID)
 	started := &protocol.StepStartedData{Step: step, MessageID: messageID}
 	if execution.stepStart != nil {

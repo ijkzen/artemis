@@ -359,8 +359,8 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		}
 		sp.Compactions = append(sp.Compactions, record)
 	case *protocol.SessionRevertCommittedData:
+		// Historical compatibility: older logs may contain committed reverts.
 		truncateAtBoundary(sp, payload)
-		sp.Revert = nil
 		if len(sp.TurnTimings) > 0 {
 			live := make(map[string]protocol.TurnTiming)
 			for _, message := range sp.Messages {
@@ -376,7 +376,7 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 			state.turnBook = protocol.NewTurnTimingBookFromTimings(timings)
 		}
 	case *protocol.SessionRevertClearedData:
-		sp.Revert = nil
+		// Legacy staged reverts are not projected into client state.
 	case *protocol.LogSyncedData:
 		if payload.Watermark > sp.Watermark {
 			sp.Watermark = payload.Watermark
@@ -961,11 +961,11 @@ func wireQuestion(from protocol.QuestionData) protocol.Question {
 	return out
 }
 
-// truncateAtBoundary drops the messages and inbox items a committed revert
-// removed, mirroring the server's own projection. The todo list and the
-// active skill keep their current state until the next event or sync read
-// corrects them: the client projection does not retain the event history a
-// server rebuild would replay.
+// truncateAtBoundary drops the messages and inbox items a recorded historical
+// committed revert removed, mirroring the server's own projection. The todo
+// list and the active skill keep their current state until the next event or
+// sync read corrects them: the client projection does not retain the event
+// history a server rebuild would replay.
 func truncateAtBoundary(sp *SessionProjection, payload *protocol.SessionRevertCommittedData) {
 	if payload.LastMessageID == "" {
 		sp.Messages = nil
@@ -985,8 +985,8 @@ func truncateAtBoundary(sp *SessionProjection, payload *protocol.SessionRevertCo
 			sp.Messages = append(sp.Messages[:0], sp.Messages[:boundary+1]...)
 		}
 	}
-	// Inbox items follow their message: an item whose message the revert
-	// removed goes with it.
+	// Inbox items follow their message: an item whose message the historical
+	// boundary removed goes with it.
 	live := make(map[protocol.ID]struct{}, len(sp.Messages))
 	for _, message := range sp.Messages {
 		live[message.ID] = struct{}{}

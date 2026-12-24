@@ -193,47 +193,6 @@ func TestForkRejectsABusySession(t *testing.T) {
 	}
 }
 
-func TestForkRejectsAStagedRevert(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	root := gitWorkspace(t)
-	models := fake.New(fake.Step{Deltas: []string{"answer"}})
-	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: models})
-	workspace, err := client.CreateWorkspace(ctx, root)
-	if err != nil {
-		t.Fatalf("CreateWorkspace: %v", err)
-	}
-	session := createSession(t, client, workspace.ID, "")
-	if _, err := client.Run(ctx, session.ID, "change something", sdk.RunOptions{}); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	var snapshotID protocol.ID
-	for _, event := range durableEvents(readLog(t, ctx, client, session.ID, 0)) {
-		if event.Type != protocol.EventStepEnded {
-			continue
-		}
-		var ended protocol.StepEndedData
-		if err := json.Unmarshal(event.Data, &ended); err != nil {
-			t.Fatalf("decode step.ended: %v", err)
-		}
-		snapshotID = protocol.ID(ended.SnapshotID)
-	}
-	if snapshotID == "" {
-		t.Fatal("the turn recorded no step snapshot")
-	}
-	if _, err := client.StageRevert(ctx, session.ID, snapshotID); err != nil {
-		t.Fatalf("StageRevert: %v", err)
-	}
-
-	_, err = client.ForkSession(ctx, session.ID)
-	wantAPIError(t, err, http.StatusConflict, "revert_staged")
-	if list, err := client.ListSessions(ctx, sdk.ListSessionsRequest{}); err != nil || len(list.Items) != 1 {
-		t.Errorf("sessions after a refused fork = %+v, %v; want only the source", list, err)
-	}
-}
-
 func TestForkOfAMissingSessionIsNotFound(t *testing.T) {
 	t.Parallel()
 

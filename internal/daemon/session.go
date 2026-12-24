@@ -172,8 +172,7 @@ func (h *Handler) DeleteSession(ctx context.Context, params protocol.DeleteSessi
 }
 
 // ForkSession implements POST /api/v1/sessions/{id}/fork. The fork copies the
-// session's durable history into a new root session; the source must be idle
-// with no staged revert, because neither can be copied consistently.
+// session's durable history into a new root session; the source must be idle.
 func (h *Handler) ForkSession(ctx context.Context, params protocol.ForkSessionParams) (*protocol.Session, error) {
 	session, err := h.store.ForkSession(ctx, string(params.ID))
 	switch {
@@ -181,9 +180,6 @@ func (h *Handler) ForkSession(ctx context.Context, params protocol.ForkSessionPa
 	case errors.Is(err, state.ErrSessionBusy):
 		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
 			"busy", "session has an active execution; interrupt it first")
-	case errors.Is(err, state.ErrRevertStaged):
-		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
-			"revert_staged", "a revert is staged; commit or clear it first")
 	default:
 		return nil, notFound(err, "session_not_found", "session not found")
 	}
@@ -535,9 +531,6 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 	}
 	if current.Execution != nil {
 		sync.Execution = protocol.NewOptExecutionState(*toExecutionState(current.Execution))
-	}
-	if current.Revert != nil {
-		sync.Revert = protocol.NewOptRevert(*toRevert(current.Revert))
 	}
 	if h.runtime != nil {
 		if messageID, text, ok := h.runtime.Streaming(sessionID); ok {

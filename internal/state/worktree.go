@@ -275,9 +275,9 @@ func (s *Store) DeleteWorktreeRow(ctx context.Context, id string) error {
 // MoveSession appends session.moved, changing where a settled session works. A
 // non-empty worktreeID must name a ready worktree of the same workspace that no
 // other session holds; an empty one moves the session back to the workspace
-// root. A busy session or one with a staged revert is refused, because neither
-// can change directory consistently. The worktree binding moves in the same
-// transaction.
+// root. A busy session is refused; it can change directory at a safe boundary
+// through a move control instead. The worktree binding moves in the same
+// transaction. Legacy sessions.revert_json never blocks a move.
 func (s *Store) MoveSession(ctx context.Context, sessionID, worktreeID string) (*Session, error) {
 	var moved Session
 	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
@@ -360,12 +360,6 @@ func checkSettledForMove(session *Session) error {
 
 func (s *Store) moveSessionTargetInTx(ctx context.Context, w *writeTx, session *Session,
 	target string, worktree *Worktree) (*Session, error) {
-	switch _, err := readStagedRevert(ctx, w.tx, session.ID); {
-	case err == nil:
-		return nil, fmt.Errorf("%w: session %s", ErrRevertStaged, session.ID)
-	case !errors.Is(err, ErrNotFound):
-		return nil, err
-	}
 	if sameDirectory(session.Directory, target) {
 		// The directory already matches, but the administrative binding
 		// may not: a fork inherits its source's directory without claiming

@@ -29,20 +29,6 @@ func encodeClaimPairingRequest(
 	return nil
 }
 
-func encodeCommitRevertRequest(
-	req *RevertRequest,
-	r *http.Request,
-) error {
-	const contentType = "application/json"
-	e := new(jx.Encoder)
-	{
-		req.Encode(e)
-	}
-	encoded := e.Bytes()
-	ht.SetBody(r, bytes.NewReader(encoded), contentType)
-	return nil
-}
-
 func encodeConnectMCPServerRequest(
 	req OptMCPConnectRequest,
 	r *http.Request,
@@ -593,20 +579,6 @@ func encodeRunProjectionMaintenanceRequest(
 
 func encodeSetAutomationEnabledRequest(
 	req *SetAutomationEnabledRequest,
-	r *http.Request,
-) error {
-	const contentType = "application/json"
-	e := new(jx.Encoder)
-	{
-		req.Encode(e)
-	}
-	encoded := e.Bytes()
-	ht.SetBody(r, bytes.NewReader(encoded), contentType)
-	return nil
-}
-
-func encodeStageRevertRequest(
-	req *RevertRequest,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"

@@ -57,8 +57,6 @@ func init() {
 
 // LatestCompactionSeq returns the sequence of the session's newest
 // session.compacted event. ok is false when the session has never compacted.
-// A revert boundary at or before it would truncate messages the summary still
-// replaces, so the runtime refuses it.
 func (s *Store) LatestCompactionSeq(ctx context.Context, sessionID string) (seq int64, ok bool, err error) {
 	err = s.Read.QueryRowContext(ctx, `
 		SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ? AND type = ?`,

@@ -50,11 +50,10 @@ var (
 
 // CompactSession compacts an idle session on explicit request. A running
 // session is refused so a concurrent boundary cannot drop the step in flight;
-// the caller interrupts it first. A session being reverted is refused for the
-// same reason from the other side: its files and projections are mid-change.
+// the caller interrupts it first.
 func (r *Runtime) CompactSession(ctx context.Context, sessionID string) (*state.Compaction, error) {
 	r.mu.Lock()
-	if r.active[sessionID] != nil || r.reverting[sessionID] || r.compacting[sessionID] {
+	if r.active[sessionID] != nil || r.compacting[sessionID] {
 		r.mu.Unlock()
 		return nil, ErrSessionBusy
 	}

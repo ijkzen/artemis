@@ -159,8 +159,13 @@ fork owns neither the child session nor the job. An inbox item from a job or
 subagent keeps its origin type but drops the pointer. A fork can be watched,
 renamed, exported, and deleted on its own. Its log and projections name only
 the fork's own rows and IDs, so `ExportSession` carries it without reaching
-back into the source. A busy session or a session with a staged revert is a
-`409` APIError.
+back into the source. A busy session is a `409` APIError. A legacy staged
+revert record from an older build is not copied and does not block a fork.
+
+Step boundary snapshots and `GET /api/v1/sessions/{id}/changes` remain available
+for read-only change display. Session revert (`StageRevert`, `CommitRevert`, `ClearRevert`)
+is removed from `sdk.Client` and the HTTP API; historical `session.revert.*`
+events are decoded and replayed only for compatibility with older logs.
 
 ## Worktrees and session move
 
@@ -184,7 +189,8 @@ _, err = client.MoveSession(ctx, session.ID, "") // back to the workspace root
 Legacy `MoveSession` keeps its idle worktree behavior (`worktreeID` into a
 worktree of the same workspace, or `""` back to the workspace root). A legacy
 idle call on a busy session without a live actor is `409 busy`; a worktree of
-another workspace or held by another session, or a staged revert, is `409`.
+another workspace or held by another session, is `409`. Legacy staged revert
+records never block a move.
 `DeleteWorktree` refuses a dirty checkout unless `force` is set, and always
 refuses one a session still works in.
 
@@ -266,7 +272,9 @@ interrupted import resumes. IDs, event sequences, and attachment references
 are preserved, and imported sessions are fully watchable. Re-importing
 identical content is a no-op; different content under an existing session ID
 is a `409 id_conflict` APIError. Snapshots are not portable, so imported
-sessions offer no revert boundaries.
+sessions start without historical step-snapshot baselines for change diffs
+(historical `session.revert.*` events in the archive still replay their
+recorded conversation projections).
 
 ```go
 result, err := client.ImportSessions(ctx, workspace.ID, "session.zip",

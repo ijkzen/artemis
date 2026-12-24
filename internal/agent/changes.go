@@ -15,6 +15,10 @@ const (
 	ChangeScopeSession = "session"
 )
 
+// ErrSnapshotsDisabled reports a session whose directory is not a Git work
+// tree, or a runtime built without a snapshot manager.
+var ErrSnapshotsDisabled = errors.New("agent: snapshots are disabled for this session")
+
 // SessionChanges computes the session directory's file changes against a
 // baseline snapshot: the latest turn's start for ChangeScopeTurn, the
 // session's first snapshot for ChangeScopeSession. The current tree is

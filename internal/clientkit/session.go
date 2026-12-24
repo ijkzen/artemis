@@ -22,8 +22,7 @@ import (
 const maxExportBytes = 250 << 20
 
 // ForkSession copies one session's durable history into a new, independent
-// root session and returns it. The server refuses a busy or revert-staged
-// source with 409.
+// root session and returns it. The server refuses a busy source with 409.
 func (c *Connection) ForkSession(ctx context.Context, id protocol.ID) (*protocol.Session, error) {
 	var out protocol.Session
 	if err := c.postJSON(ctx, "/api/v1/sessions/"+url.PathEscape(string(id))+"/fork", nil, &out); err != nil {
@@ -55,18 +54,6 @@ func (c *Connection) MoveSession(ctx context.Context, id protocol.ID, req *proto
 func (c *Connection) BackgroundSession(ctx context.Context, id protocol.ID) (*protocol.BackgroundSessionResult, error) {
 	var out protocol.BackgroundSessionResult
 	if err := c.postJSON(ctx, "/api/v1/sessions/"+url.PathEscape(string(id))+"/background", nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// StageRevert stages the file plan that restores one step snapshot and
-// returns it. The staged revert stays until CommitRevert applies it or
-// ClearRevert drops it.
-func (c *Connection) StageRevert(ctx context.Context, session, snapshot protocol.ID) (*protocol.Revert, error) {
-	var out protocol.Revert
-	path := "/api/v1/sessions/" + url.PathEscape(string(session)) + "/revert/stage"
-	if err := c.postJSON(ctx, path, &protocol.RevertRequest{SnapshotID: snapshot}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

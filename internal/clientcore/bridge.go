@@ -74,8 +74,6 @@ type (
 	WorkspaceFileList = protocol.WorkspaceFileList
 	// WorkspaceFileContent is one page of a file's text.
 	WorkspaceFileContent = protocol.WorkspaceFileContent
-	// Revert is the staged revert with its file plan and diff.
-	Revert = protocol.Revert
 	// PTYList is one page of a workspace's PTYs.
 	PTYList = protocol.PTYList
 	// JobSummary is one background job in a session's list.

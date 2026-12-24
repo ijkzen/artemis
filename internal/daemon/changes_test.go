@@ -50,7 +50,7 @@ func changeByPath(t *testing.T, changes *protocol.SessionChanges) map[string]pro
 func TestListSessionChangesReportsTheTurnsFiles(t *testing.T) {
 	t.Parallel()
 
-	env := newRevertEnv(t, fake.New(fake.Step{Deltas: []string{"answer"}}))
+	env := newSnapshotEnv(t, fake.New(fake.Step{Deltas: []string{"answer"}}))
 	env.runTurn(t, "hello")
 	mutateTracked(t, env.session.Directory, "original\nchanged line\n", "new.txt")
 
@@ -79,7 +79,7 @@ func TestListSessionChangesReportsTheTurnsFiles(t *testing.T) {
 func TestListSessionChangesScopesDifferAfterASecondTurn(t *testing.T) {
 	t.Parallel()
 
-	env := newRevertEnv(t, fake.New(
+	env := newSnapshotEnv(t, fake.New(
 		fake.Step{Deltas: []string{"first"}},
 		fake.Step{Deltas: []string{"second"}},
 	))
@@ -129,7 +129,7 @@ func TestListSessionChangesScopesDifferAfterASecondTurn(t *testing.T) {
 func TestListSessionChangesWithoutChangesIsEmpty(t *testing.T) {
 	t.Parallel()
 
-	env := newRevertEnv(t, fake.New(fake.Step{Deltas: []string{"answer"}}))
+	env := newSnapshotEnv(t, fake.New(fake.Step{Deltas: []string{"answer"}}))
 	env.runTurn(t, "hello")
 	changes, err := env.handler.ListSessionChanges(context.Background(), changesParams(env.session.ID, ""))
 	if err != nil {
@@ -143,7 +143,7 @@ func TestListSessionChangesWithoutChangesIsEmpty(t *testing.T) {
 func TestListSessionChangesErrorGuards(t *testing.T) {
 	t.Parallel()
 
-	env := newRevertEnvAt(t, t.TempDir(), fake.New())
+	env := newSnapshotEnvAt(t, t.TempDir(), fake.New())
 	_, err := env.handler.ListSessionChanges(context.Background(),
 		changesParams(env.session.ID, ""))
 	var api *apierr.Error

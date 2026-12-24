@@ -16,9 +16,6 @@ var (
 	// ErrSessionBusy reports a fork while the session has an open execution.
 	// The caller interrupts it first, so the copy never races a running turn.
 	ErrSessionBusy = errors.New("state: session has an active execution")
-	// ErrRevertStaged reports a fork while a revert is staged. The staged plan
-	// pins files and projections the fork cannot copy consistently.
-	ErrRevertStaged = errors.New("state: a revert is staged")
 )
 
 // forkProjections registers session.forked, the first event of a forked
@@ -68,8 +65,8 @@ func projectSessionForked(ctx context.Context, tx *sql.Tx, e *Event) error {
 // sequence number while keeping the source event's timestamp, and the message,
 // inbox, todo, compaction, snapshot, and attachment IDs inside the payloads are
 // remapped before the events are replayed into fresh projections. The source
-// log is only read. A busy session or a staged revert is refused, because
-// neither can be copied consistently.
+// log is only read. A busy session is refused; legacy sessions.revert_json is
+// neither copied nor treated as a refusal.
 func (s *Store) ForkSession(ctx context.Context, sourceID string) (*Session, error) {
 	var fork Session
 	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
@@ -82,13 +79,6 @@ func (s *Store) ForkSession(ctx context.Context, sourceID string) (*Session, err
 			// history forks like an idle session's.
 			return fmt.Errorf("%w: session %s", ErrSessionBusy, sourceID)
 		}
-		switch _, err := readStagedRevert(ctx, w.tx, sourceID); {
-		case err == nil:
-			return fmt.Errorf("%w: session %s", ErrRevertStaged, sourceID)
-		case !errors.Is(err, ErrNotFound):
-			return err
-		}
-
 		events, err := readLogEvents(ctx, w.tx, sourceID)
 		if err != nil {
 			return err
@@ -309,9 +299,9 @@ func (f *forkIDs) snapshot(id string) string {
 }
 
 // stepSnapshot returns the fork's ID for a step snapshot only when the source
-// still has its row. Retention removes the row before its tree, so a row that
-// is gone names a tree the fork must not copy; dropping the metadata avoids
-// resurrecting a revert boundary the fork could not restore.
+// still has its row. A row absent from source storage names a tree the fork
+// must not reference; dropping historical revert event metadata avoids
+// resurrecting a snapshot reference the fork does not carry.
 func (f *forkIDs) stepSnapshot(id string) (string, bool) {
 	if id == "" {
 		return "", false

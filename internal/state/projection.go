@@ -117,9 +117,9 @@ type projectionTable struct {
 var projectionTables = []projectionTable{
 	{
 		name: "sessions",
-		// updated_ms is intentionally absent: staging a revert updates it
-		// administratively, so it is not a pure function of the log. The
-		// repair preserves the live value, as it does revert_json.
+		// updated_ms is intentionally absent: administrative row updates
+		// change it outside the log, so it is not a pure function of the log.
+		// Repair preserves the live value, as it does legacy revert_json.
 		query: `SELECT id, workspace_id, parent_id, directory, title, agent_id, depth,
 		               status, next_event_seq, created_ms, model, model_override,
 		               inbox_paused, inbox_pause_reason

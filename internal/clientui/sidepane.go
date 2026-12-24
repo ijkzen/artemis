@@ -468,16 +468,6 @@ type SessionChangeFile struct {
 	Diff    string
 }
 
-// StagedRevertView is the staged revert riding above the review list while
-// one is staged: its banner text and its two actions.
-type StagedRevertView struct {
-	Text        string
-	CommitLabel string
-	CancelLabel string
-	OnCommit    func()
-	OnCancel    func()
-}
-
 // ReviewViewData is one build's face of the review pane: the fetch state,
 // the changed files, and which are expanded.
 type ReviewViewData struct {
@@ -493,8 +483,6 @@ type ReviewViewData struct {
 	Files []SessionChangeFile
 	// Expanded says which file's diff is open, by path.
 	Expanded map[string]bool
-	// Staged rides above the list while a revert is staged; nil otherwise.
-	Staged *StagedRevertView
 }
 
 // ReviewPaneOptions carries the review pane's actions.
@@ -521,31 +509,11 @@ func reviewScopeLabel(c *ui.Context, scope string) string {
 	return msg(c, "review.scope.turn", nil)
 }
 
-// ReviewPane renders the review tab: the staged revert's banner when one
-// is staged, a source select and refresh over the changed-file list, and
-// each state the fetch can be in. The shell owns the fetch and the data;
-// this renders one snapshot of it.
+// ReviewPane renders the review tab: a source select and refresh over the
+// changed-file list, and each state the fetch can be in. The shell owns the
+// fetch and the data; this renders one snapshot of it.
 func ReviewPane(c *ui.Context, data ReviewViewData, opts ReviewPaneOptions) {
 	t := c.Theme()
-	if staged := data.Staged; staged != nil {
-		ui.Column(c.Key("review-staged")).FillWidth().Gap(Space8).Padding(Space8).
-			Background(t.Warning).Radius(8).Role(ui.RoleStatus).Label(staged.Text).
-			Children(func() {
-				ui.Row(c).Gap(Space8).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, icons.GitBranch).FontSize(14)
-					ui.Text(c, staged.Text).FontSize(12 * textScale(c)).Grow(1).SingleLine()
-				})
-				ui.Row(c).Gap(Space8).AlignItems(ui.Center).Children(func() {
-					ui.Spacer(c)
-					if ui.Button(c.Key("review-staged-commit"), staged.CommitLabel).Clicked() {
-						staged.OnCommit()
-					}
-					if ui.Button(c.Key("review-staged-cancel"), staged.CancelLabel).Clicked() {
-						staged.OnCancel()
-					}
-				})
-			})
-	}
 	touch := opts.Density == DensityComfortable
 	controlSide := IconControlSize
 	rowHeight := ReviewRowHeight

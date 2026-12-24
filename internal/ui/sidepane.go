@@ -671,7 +671,7 @@ func (d *Desktop) paneTools(c *ui.Context) []clientui.PaneTool {
 // session's changes have been fetched once.
 func (d *Desktop) reviewBadge() int {
 	_, proj, ok := d.activeSession()
-	if !ok || proj.Revert != nil {
+	if !ok {
 		return 0
 	}
 	d.mu.Lock()
@@ -708,10 +708,9 @@ func (d *Desktop) persistPanePercent(c *ui.Context) {
 	go savePrefs(d.prefsPath, prefs)
 }
 
-// reviewView renders the review tab: the staged revert's banner and diff
-// while one is staged, otherwise the live changes list in its fetch
-// states. The fetch starts when the tab is the active one and the
-// session's read is missing or stale.
+// reviewView renders the review tab as the live changes list in its fetch
+// states. The fetch starts when the tab is the active one and the session's
+// read is missing or stale.
 func (d *Desktop) reviewView(c *ui.Context) {
 	_, proj, ok := d.activeSession()
 	if !ok {
@@ -719,29 +718,6 @@ func (d *Desktop) reviewView(c *ui.Context) {
 		return
 	}
 	session := proj.Session.ID
-	if revert := proj.Revert; revert != nil {
-		banner := msg(c, "panel.revertStaged", map[string]any{"count": len(revert.Files)})
-		ui.Column(c.Key("review-staged")).Grow(1).Gap(8).Children(func() {
-			ui.Column(c).FillWidth().Gap(8).Padding(8).Background(c.Theme().Warning).
-				Radius(8).Role(ui.RoleStatus).Label(banner).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, icons.GitBranch).FontSize(14)
-					ui.Text(c, banner).FontSize(12).Grow(1).SingleLine()
-				})
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Spacer(c)
-					if ui.Button(c.Key("review-staged-commit"), msg(c, "panel.commitRevert", nil)).Clicked() {
-						d.commitRevert(proj.Session.ID, revert.SnapshotID)
-					}
-					if ui.Button(c.Key("review-staged-cancel"), msg(c, "panel.cancelRevert", nil)).Clicked() {
-						d.clearRevert(proj.Session.ID)
-					}
-				})
-			})
-			d.groupedDiff(c, revert.Diff)
-		})
-		return
-	}
 	d.maybeFetchReview(session)
 	d.mu.Lock()
 	st := d.reviewBySession[string(session)]
@@ -788,8 +764,7 @@ func (d *Desktop) reviewView(c *ui.Context) {
 
 // maybeFetchReview starts the review tab's read when it has none: the tab
 // activating with no fetch for the session, or a scope the state does not
-// carry yet. A session whose revert is staged reads nothing: its worktree
-// is the staged target.
+// carry yet.
 func (d *Desktop) maybeFetchReview(session clientcore.ID) {
 	d.mu.Lock()
 	st := d.reviewBySession[string(session)]

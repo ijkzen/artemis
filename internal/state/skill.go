@@ -18,8 +18,8 @@ type SessionSkill struct {
 }
 
 // skillProjections registers the durable skill activation shape, so a rebuild
-// restores the active set and a revert can truncate activations at its
-// boundary.
+// restores the active set and historical session.revert.committed replay can
+// truncate activations at a recorded legacy boundary.
 var skillProjections = map[eventKey]projection{
 	{protocol.EventSessionSkillActivated, protocol.EventVersion1}: {apply: projectSessionSkillActivated},
 }
@@ -40,8 +40,8 @@ func projectSessionSkillActivated(ctx context.Context, tx *sql.Tx, e *Event) err
 		return fmt.Errorf("state: session.skill.activated without a skill ID")
 	}
 	// Activation is durable and idempotent: once a skill is active it stays
-	// active until compaction or a revert removes it, so the first activation
-	// keeps its boundary.
+	// active until compaction or a recorded historical revert event removes
+	// it, so the first activation keeps its boundary.
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO session_skills (session_id, skill_id, event_seq, activated_ms)
 		VALUES (?, ?, ?, ?)
