@@ -118,9 +118,21 @@ func (m *Manager) serveAttach(w http.ResponseWriter, r *http.Request) {
 		case chunk := <-sub.chunks:
 			carry = writeLive(conn, carry, chunk)
 		case <-sub.closed:
-			writeCarry(conn, carry)
-			_ = conn.writeClose(sub.code, "")
-			return
+			// The close wins the race only after the queue is drained: a
+			// select could pick the closed case while the terminal's last
+			// output still sits buffered, and the attach would lose the
+			// tail of the transcript. The pump has stopped by the time
+			// closed fires, so the queue only ever shrinks here.
+			for {
+				select {
+				case chunk := <-sub.chunks:
+					carry = writeLive(conn, carry, chunk)
+				default:
+					writeCarry(conn, carry)
+					_ = conn.writeClose(sub.code, "")
+					return
+				}
+			}
 		case <-readDone:
 			writeCarry(conn, carry)
 			_ = conn.writeClose(closeNormal, "")

@@ -181,7 +181,7 @@ func (c *wsClient) readUntilText(t *testing.T, seen *strings.Builder, want strin
 	for !strings.Contains(seen.String(), want) {
 		opcode, payload := c.readFrame(t)
 		if opcode == wsClose {
-			t.Fatalf("socket closed before %q arrived: code %d", want, closeCode(payload))
+			t.Fatalf("socket closed before %q arrived: code %d, seen=%q", want, closeCode(payload), seen.String())
 		}
 		if opcode == wsText {
 			seen.Write(payload)
