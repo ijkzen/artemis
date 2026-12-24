@@ -10,7 +10,7 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-// The session page: the back/title/review header, the transcript, the ask
+// The session page: the back/title/panel header, the transcript, the ask
 // dock and composer. The context panel sheet mounts once at the shell root.
 
 // sessionPageView builds the open session's page, or the workspace's draft
@@ -83,9 +83,9 @@ func (m *Mobile) draftPageView(c *ui.Context, top route) {
 
 // sessionHeader is the page's header, the desktop WorkspaceHeader's mobile
 // twin (SHELL-01): a 48-DIP band with the back action, the session's title
-// at 14 / 600 single-line, and the review action. The title row carries no
-// status pill — the transcript's Working line and the session list's rows
-// carry the state, as the reference has it.
+// at 14 / 600 single-line, and the context-panel toggle. The title row
+// carries no status pill — the transcript's Working line and the session
+// list's rows carry the state, as the reference has it.
 func (m *Mobile) sessionHeader(c *ui.Context) {
 	t := c.Theme()
 	title := msg(c, "mobile.session.none", nil)
@@ -93,7 +93,7 @@ func (m *Mobile) sessionHeader(c *ui.Context) {
 		title = m.sessionTitle(c, &proj)
 	}
 	backLabel := msg(c, "common.back", nil)
-	reviewLabel := msg(c, "shell.reviewChanges", nil)
+	panelLabel := msg(c, "shell.togglePanel", nil)
 	ui.Row(c.Key("session-header")).Height(48).FillWidth().Padding(0, clientui.Space16).Gap(4).
 		AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.5)).
 		Children(func() {
@@ -102,9 +102,9 @@ func (m *Mobile) sessionHeader(c *ui.Context) {
 				m.popRoute()
 			}
 			ui.Text(c, title).FontSize(14).FontWeight(600).Grow(1).SingleLine().MinWidth(48).Shrink(1)
-			if clientui.QuietIcon(c, "session-review", reviewLabel, reviewLabel, icons.FileDiff,
+			if clientui.QuietIcon(c, "session-panel-toggle", panelLabel, panelLabel, icons.PanelRight,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-				m.togglePanelTab(mobilePanelTabReview)
+				m.togglePanelLauncher()
 			}
 		})
 }

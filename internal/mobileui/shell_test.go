@@ -187,7 +187,7 @@ func TestTabletShellSwitchesAt900(t *testing.T) {
 	if _, ok := tt.Access("Context panel"); ok {
 		t.Errorf("the right panel started open")
 	}
-	if err := tt.Click("Review changes"); err != nil {
+	if err := tt.Click("Toggle side pane"); err != nil {
 		t.Fatalf("open the panel: %v", err)
 	}
 	tt.Frame()

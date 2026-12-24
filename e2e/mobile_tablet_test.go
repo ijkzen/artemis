@@ -41,11 +41,11 @@ func TestMobileTabletShellRailSidebarPanelAndTasks(t *testing.T) {
 	// Open the session from the sidebar and toggle the right panel.
 	mf.pressNode(mf.client.tree(mf.winID).byKey("ses-row-" + sid))
 	mf.waitTree(15*time.Second, "the session page in the tablet content column", func(s *treeSnapshot) bool {
-		return s.byKey("session-review") != nil
+		return s.byKey("session-panel-toggle") != nil
 	})
-	mf.press("session-review")
-	mf.waitTree(10*time.Second, "the right context panel open on Review", func(s *treeSnapshot) bool {
-		return s.byKey("panel-close") != nil && s.byKey("pt-select-review") != nil
+	mf.press("session-panel-toggle")
+	mf.waitTree(10*time.Second, "the right context panel open on the launcher", func(s *treeSnapshot) bool {
+		return s.byKey("panel-close") != nil && s.byKey("panel-launch-files") != nil
 	})
 	mf.press("panel-close")
 	mf.waitTree(5*time.Second, "the right panel to close", func(s *treeSnapshot) bool {
@@ -72,7 +72,7 @@ func TestMobileTabletShellRailSidebarPanelAndTasks(t *testing.T) {
 	// and clears the saved session pointer.
 	mf.pressNode(mf.client.tree(mf.winID).byKey("ses-row-" + sid))
 	mf.waitTree(10*time.Second, "the session open again on tablet", func(s *treeSnapshot) bool {
-		return s.byKey("session-review") != nil
+		return s.byKey("session-panel-toggle") != nil
 	})
 	mf.openMenuKey("ses-row-" + sid)
 	mf.chooseAction("Delete session")
@@ -80,7 +80,7 @@ func TestMobileTabletShellRailSidebarPanelAndTasks(t *testing.T) {
 		return s.byKey("session-remove-confirm") != nil
 	})
 	pressAndWaitM(mf, "the open session to be deleted", 12*time.Second, func(s *treeSnapshot) bool {
-		return s.byKey("session-remove-confirm") == nil && s.byKey("session-review") == nil
+		return s.byKey("session-remove-confirm") == nil && s.byKey("session-panel-toggle") == nil
 	}, func() {
 		if b := mf.client.tree(mf.winID).byKey("session-remove-confirm"); b != nil {
 			mf.tapNode(b)

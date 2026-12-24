@@ -22,10 +22,17 @@ func TestMobilePanelStripActiveCloseAndOverviewReopen(t *testing.T) {
 	mf.openWorkspaceByName(mf.primary.workspace.Name)
 	mf.openSessionByTitle("Strip Session")
 
-	mf.press("session-review")
+	mf.press("session-panel-toggle")
 	mf.waitTree(10*time.Second, "the panel strip with review tab and overview button", func(s *treeSnapshot) bool {
 		return s.byKey("pt-select-review") != nil && s.byKey("pt-select-files") != nil &&
-			s.byLabel("Search tabs") != nil
+			s.byLabel("Search tabs") != nil && s.byKey("panel-close") == nil
+	})
+
+	// The header toggle opens on the launcher; select Review so its active
+	// close target is shown.
+	mf.press("pt-select-review")
+	mf.waitTree(5*time.Second, "Review tab active after selecting it", func(s *treeSnapshot) bool {
+		return s.byKey("panel-close") == nil && s.byKey("pt-select-review") != nil
 	})
 
 	// Outer touch boxes meet the 44-DIP touch floor in the real window tree.

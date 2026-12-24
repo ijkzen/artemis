@@ -24,8 +24,9 @@ func hasPanelTab(tabs []string, kind string) bool {
 // TestMobilePanelStripTouchSpecAndOverviewHistory verifies the phone sheet
 // runs the shared desktop-spec strip in its touch adaptation: 44 outer
 // slots/buttons with desktop width math, selected pill fill inside a 28
-// visual band, active-only close, and the close -> recent -> reopen loop
-// through the tab overview popover.
+// visual band, no trailing panel-close toggle (the modal sheet closes by
+// drag, outside tap, or back), active-only close, and the close -> recent ->
+// reopen loop through the tab overview popover.
 func TestMobilePanelStripTouchSpecAndOverviewHistory(t *testing.T) {
 	h := newMobileHarness(t)
 	tt := h.tt
@@ -40,9 +41,8 @@ func TestMobilePanelStripTouchSpecAndOverviewHistory(t *testing.T) {
 	if !ok {
 		t.Fatalf("overview trigger missing on phone sheet: %q", tt.Texts())
 	}
-	tog, ok := tt.Access("Close panel")
-	if !ok {
-		t.Fatalf("close panel button missing")
+	if tog, exists := tt.Access("Close panel"); exists {
+		t.Fatalf("phone sheet still shows the close panel toggle: %+v", tog.Bounds)
 	}
 	files, ok := tt.AccessByRole(ui.RoleButton, "Files")
 	if !ok {
@@ -52,25 +52,38 @@ func TestMobilePanelStripTouchSpecAndOverviewHistory(t *testing.T) {
 	if !ok {
 		t.Fatalf("Review tab button missing")
 	}
+	add, ok := tt.Access("New tab")
+	if !ok {
+		t.Fatalf("inline add button missing on phone sheet")
+	}
 
-	// Strip inner width is sheet width 390 - 32 sheet horizontal padding = 358.
+	// With no right group rendered, the inline "+" follows the last tab by
+	// one 4-DIP gap and the strip spans overview left through the "+" box.
+	lastTabRight := files.Bounds.X + files.Bounds.W
+	if review.Bounds.X > files.Bounds.X {
+		lastTabRight = review.Bounds.X + review.Bounds.W
+	}
+	if !panelNearF(add.Bounds.X-lastTabRight, 4, 0.5) {
+		t.Errorf("gap after last tab before inline add = %v, want 4 (add should be inline)",
+			add.Bounds.X-lastTabRight)
+	}
 	innerLeft := ov.Bounds.X
-	innerRight := tog.Bounds.X + tog.Bounds.W + 8 // toggle is last with pr-2 8
+	innerRight := add.Bounds.X + add.Bounds.W
 	stripW := innerRight - innerLeft
 	if !panelNearF(stripW, 358, 1) {
 		t.Errorf("strip inner width = %v, want ~358 (390 - 32)", stripW)
 	}
-	// Unpinned 2-tab share: viewport = 358 - 44 (touch left slot) - 56
-	// (right group 4+44+8); itemCount=3 -> 2 gaps of 4 (8 total) and 44 add.
-	viewportW := stripW - 44 - 56
+	// Unpinned 2-tab share without a right group: viewport = 358 - 44
+	// (touch left slot); itemCount=3 -> 2 gaps of 4 (8 total) and 44 add.
+	viewportW := stripW - 44
 	wantTabW := (viewportW - 44 - 8) / 2
-	for name, b := range map[string]ui.Rect{"files": files.Bounds, "review": review.Bounds, "overview": ov.Bounds, "toggle": tog.Bounds} {
+	for name, b := range map[string]ui.Rect{"files": files.Bounds, "review": review.Bounds, "overview": ov.Bounds, "add": add.Bounds} {
 		if b.H+0.5 < 44 {
 			t.Errorf("%s height = %v, want >=44 touch box", name, b.H)
 		}
 	}
-	if !panelNearF(ov.Bounds.W, 44, 0.5) || !panelNearF(tog.Bounds.W, 44, 0.5) {
-		t.Errorf("overview/toggle outer widths = %v/%v, want 44", ov.Bounds.W, tog.Bounds.W)
+	if !panelNearF(ov.Bounds.W, 44, 0.5) || !panelNearF(add.Bounds.W, 44, 0.5) {
+		t.Errorf("overview/add outer widths = %v/%v, want 44", ov.Bounds.W, add.Bounds.W)
 	}
 	if !panelNearF(files.Bounds.W, wantTabW, 0.6) || !panelNearF(review.Bounds.W, wantTabW, 0.6) {
 		t.Errorf("tab outer widths = %v/%v, want %v (156-cap equal flex share)", files.Bounds.W, review.Bounds.W, wantTabW)
@@ -234,5 +247,83 @@ func TestTabletPanelStripFloorsAndPinsPlus(t *testing.T) {
 	if !panelNearF(add.Bounds.W, 44, 0.5) || !panelNearF(tog.Bounds.X-(add.Bounds.X+add.Bounds.W), 4, 0.6) {
 		t.Errorf("pinned + / toggle geometry wrong: add=%+v toggle=%+v, want 44 box with gap 4",
 			add.Bounds, tog.Bounds)
+	}
+}
+
+// launcherRowRect locates one of the launcher body's tool buttons by its
+// label below the launcher's "Open" heading (distinguishing it from the
+// strip's same-named tab buttons).
+func launcherRowRect(tt *ui.Tester, label string) (ui.Rect, bool) {
+	open, ok := tt.Find("Open")
+	if !ok {
+		return ui.Rect{}, false
+	}
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleButton && info.Name == label &&
+			info.Bounds.Y >= open.Y+open.H && info.Bounds.W > 0 {
+			return info.Bounds, true
+		}
+	}
+	return ui.Rect{}, false
+}
+
+// TestMobileSessionHeaderPanelToggleOpensLauncher protects the header's
+// right-sidebar icon contract: clicking it opens the phone sheet on the
+// launcher ("new tab") page offering Files and Review, and clicking it
+// again toggles the panel closed rather than re-opening a review tab.
+func TestMobileSessionHeaderPanelToggleOpensLauncher(t *testing.T) {
+	t.Parallel()
+	h := newMobileHarness(t)
+	tt := h.tt
+	tt.Frame()
+
+	if err := tt.Click("Toggle side pane"); err != nil {
+		t.Fatalf("click header panel toggle: %v", err)
+	}
+	auditSettle(tt, auditMotionPrefs)
+	for i := 0; i < 4; i++ {
+		overlaySettle(tt)
+	}
+	var reviewRow ui.Rect
+	awaitApproval(t, h, func(tt *ui.Tester) bool {
+		h.m.mu.Lock()
+		onLauncher := h.m.panelOpen && h.m.panelTab == mobilePanelTabLauncher
+		h.m.mu.Unlock()
+		if !onLauncher {
+			return false
+		}
+		_, okF := launcherRowRect(tt, "Files")
+		var okR bool
+		reviewRow, okR = launcherRowRect(tt, "Review")
+		return okF && okR
+	}, "the header toggle to open the phone sheet on the launcher with Files and Review")
+	if _, ok := tt.Access("Close panel"); ok {
+		t.Fatalf("phone sheet renders the top-right close icon")
+	}
+
+	// Tapping the launcher's Review button opens the Review tab.
+	tt.ClickAt(reviewRow.X+reviewRow.W/2, reviewRow.Y+reviewRow.H/2)
+	overlaySettle(tt)
+	awaitApproval(t, h, func(tt *ui.Tester) bool {
+		h.m.mu.Lock()
+		defer h.m.mu.Unlock()
+		return h.m.panelOpen && h.m.panelTab == mobilePanelTabReview
+	}, "the launcher Review entry to activate the Review tab")
+
+	// The header toggle is a toggle: closing then reopening returns to the
+	// launcher tab, not to Review.
+	h.m.togglePanelLauncher()
+	h.m.mu.Lock()
+	openAfterClose := h.m.panelOpen
+	h.m.mu.Unlock()
+	if openAfterClose {
+		t.Fatalf("second toggle did not close the panel")
+	}
+	h.m.togglePanelLauncher()
+	h.m.mu.Lock()
+	reopenedOnLauncher := h.m.panelOpen && h.m.panelTab == mobilePanelTabLauncher
+	h.m.mu.Unlock()
+	if !reopenedOnLauncher {
+		t.Fatalf("reopening did not land on the launcher tab")
 	}
 }

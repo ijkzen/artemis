@@ -36,21 +36,23 @@ func (m *Mobile) defaultPanelWidth() float32 {
 	return rightPanelWidth
 }
 
-// togglePanelTab opens the panel on one tab, or closes it when that tab is
-// already active and shown.
-func (m *Mobile) togglePanelTab(tab string) {
+// togglePanelLauncher flips the context panel from the session header.
+// Opening lands on the launcher ("new tab") tab with its Files and Review
+// entries rather than jumping straight into Review, matching the desktop
+// header's panel toggle opening onto a new tab.
+func (m *Mobile) togglePanelLauncher() {
 	m.mu.Lock()
-	open := m.panelOpen && m.panelTab == tab
-	if open {
-		m.panelOpen = false
-		m.storePanelTabsLocked()
-	}
+	open := m.panelOpen
 	m.mu.Unlock()
 	if open {
+		m.mu.Lock()
+		m.panelOpen = false
+		m.storePanelTabsLocked()
+		m.mu.Unlock()
 		m.updateSessionFocus()
 		return
 	}
-	m.openMobilePanelTab(tab)
+	m.openMobilePanelTab(mobilePanelTabLauncher)
 }
 
 func (m *Mobile) openPanelTab(tab string) {
@@ -334,6 +336,22 @@ func (m *Mobile) panelTabStrip(c *ui.Context, width float32) {
 		winW, _ := c.Size()
 		fallbackW = winW - 32
 	}
+	// The phone's modal sheet closes by drag, outside tap, or back gesture,
+	// so only the tablet's persistent right pane carries the trailing toggle.
+	var toggle *clientui.PaneToggle
+	if width > 0 {
+		toggle = &clientui.PaneToggle{
+			ButtonKey: "panel-close",
+			Icon:      icons.PanelRight,
+			Label:     msg(c, "mobile.closePanel", nil),
+			OnToggle: func() {
+				m.mu.Lock()
+				m.panelOpen = false
+				m.mu.Unlock()
+				m.updateSessionFocus()
+			},
+		}
+	}
 	wrap := ui.Column(c.Key("panel-tabs")).FillWidth()
 	wrap.Children(func() {
 		stripW := wrap.Bounds().W
@@ -346,17 +364,7 @@ func (m *Mobile) panelTabStrip(c *ui.Context, width float32) {
 			OnAdd: func() {
 				m.openMobilePanelTab(mobilePanelTabLauncher)
 			},
-			Toggle: &clientui.PaneToggle{
-				ButtonKey: "panel-close",
-				Icon:      icons.PanelRight,
-				Label:     msg(c, "mobile.closePanel", nil),
-				OnToggle: func() {
-					m.mu.Lock()
-					m.panelOpen = false
-					m.mu.Unlock()
-					m.updateSessionFocus()
-				},
-			},
+			Toggle:     toggle,
 			PlusPinned: &m.panelPlusPinned,
 			Overview:   m.panelOverviewOptions(c, tabs, activeIdx),
 			Density:    clientui.DensityComfortable,

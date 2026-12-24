@@ -495,7 +495,7 @@ func openSyncedSession(mf *mobileFixture, title string) {
 	mf.openWorkspaceByName(mf.primary.workspace.Name)
 	mf.openSessionByTitle(title)
 	mf.waitTree(15*time.Second, "synced session composer for "+title, func(s *treeSnapshot) bool {
-		return s.byKey("session-review") != nil &&
+		return s.byKey("session-panel-toggle") != nil &&
 			s.byRolePrefix("textField", "Message the agent") != nil &&
 			s.byKey("primary-send") != nil
 	})

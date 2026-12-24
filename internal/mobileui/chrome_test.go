@@ -12,7 +12,7 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-// The session header carries the title, back and review actions without
+// The session header carries the title, back and panel actions without
 // duplicating the transcript's Working status or the model chip, and the
 // router reaches the session list and draft pages from it. Header band
 // geometry rides the session audit fixture.
@@ -33,8 +33,11 @@ func TestMobileSessionHeaderContentAndDraftNavigation(t *testing.T) {
 	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Back"); !ok {
 		t.Fatalf("back action missing: %q", h.tt.Texts())
 	}
-	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Review changes"); !ok {
-		t.Fatalf("review action missing: %q", h.tt.Texts())
+	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Toggle side pane"); !ok {
+		t.Fatalf("panel toggle action missing: %q", h.tt.Texts())
+	}
+	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Review changes"); ok {
+		t.Fatalf("header still carries the old review action: %q", h.tt.Texts())
 	}
 
 	h.m.popToWorkspaces()

@@ -20,7 +20,7 @@ func TestMobileFilesSheetTreeScrolls(t *testing.T) {
 	}
 	h.fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/files", 200,
 		`{"items":[`+strings.Join(items, ",")+`]}`)
-	if err := h.tt.Click("Review changes"); err != nil {
+	if err := h.tt.Click("Toggle side pane"); err != nil {
 		t.Fatalf("open the panel: %v", err)
 	}
 	awaitApproval(t, h, func(tt *ui.Tester) bool { return tt.HasText("Files") }, "the panel to open")

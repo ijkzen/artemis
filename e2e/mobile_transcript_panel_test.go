@@ -134,7 +134,12 @@ func TestMobileReviewSheetShowsRealDiff(t *testing.T) {
 		return composerIdle(s) && s.hasText("the readme is changed")
 	})
 
-	mf.press("session-review")
+	mf.press("session-panel-toggle")
+	mf.waitTree(10*time.Second, "the launcher with Files and Review entries on the phone panel", func(s *treeSnapshot) bool {
+		return s.byKey("panel-launch-files") != nil && s.byKey("panel-launch-review") != nil &&
+			s.byKey("panel-close") == nil
+	})
+	mf.press("panel-launch-review")
 	mf.waitTree(10*time.Second, "the review tab on the phone panel", func(s *treeSnapshot) bool {
 		return s.hasText("README.md")
 	})
@@ -165,11 +170,11 @@ func TestMobileFilesTabBrowsesAndPreviews(t *testing.T) {
 	mf.openWorkspaceByName(mf.primary.workspace.Name)
 	mf.openSessionByTitle("Files Session")
 
-	mf.press("session-review")
-	mf.waitTree(10*time.Second, "the panel sheet's Files tab action", func(s *treeSnapshot) bool {
-		return s.byRole("button", "Files") != nil
+	mf.press("session-panel-toggle")
+	mf.waitTree(10*time.Second, "the panel sheet's launcher Files entry", func(s *treeSnapshot) bool {
+		return s.byKey("panel-launch-files") != nil && s.byKey("panel-close") == nil
 	})
-	mf.pressLabel("Files")
+	mf.press("panel-launch-files")
 	mf.waitTree(10*time.Second, "the workspace root listing", func(s *treeSnapshot) bool {
 		return s.hasText("README.md") && s.hasText("docs")
 	})
