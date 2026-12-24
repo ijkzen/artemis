@@ -134,15 +134,21 @@ type Desktop struct {
 	paneTabsByWS     map[string][]string
 	paneActiveByWS   map[string]int
 	paneWorkspace    string
-	// paneW is the settled pane column's width measured the frame before,
-	// for the strip's tab math. UI-thread state.
-	paneW           float32
-	reviewScope     string
-	terminalOpen    bool
-	quitting        bool
-	activeServerID  string
-	activeSessionID string
-	serverNames     map[string]string
+	// paneW is the settled pane card's inner content width measured the
+	// frame before, for the strip's tab math. UI-thread state.
+	paneW                float32
+	panePlusPinned       bool // UI-thread "+" pin hysteresis (clientui)
+	overviewOpen         bool // UI-thread tab overview popover state
+	overviewQuery        string
+	overviewFocus        bool
+	paneOpenedAt         map[string]map[string]int64    // ws -> kind -> unix ms, under mu
+	recentClosedPaneTabs map[string][]paneClosedPaneTab // ws -> newest first, under mu
+	reviewScope          string
+	terminalOpen         bool
+	quitting             bool
+	activeServerID       string
+	activeSessionID      string
+	serverNames          map[string]string
 
 	// shownSession and shownRevision mirror what the transcript last
 	// rendered: a session change or a core revision bump replaces the rows.

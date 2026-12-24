@@ -13,9 +13,49 @@ import (
 // launcher, tabs opened and closed like the reference's, the strip at the
 // measured geometry, and the review tab reading the session's changes.
 
+// settledSidePaneCardW returns the card's expected border-box width for a
+// window width at the default share: SplitPercent measures 45% of the room
+// left after SplitGap(4), and the outer wrapper keeps 4 DIP on the right.
+func settledSidePaneCardW(windowW float32) float32 {
+	return (windowW-sidebarWidth-paneOuterInset)*clientui.PaneDefaultPercent/100 - paneOuterInset
+}
+
+// awaitSettledSidePaneCard waits until the rest split (not the open
+// animation's slot) mounts and both its slot and the card's measured inner
+// width have settled.
+func awaitSettledSidePaneCard(t *testing.T, h *desktopHarness, wantW float32) (ui.Rect, ui.Rect) {
+	t.Helper()
+	tt := h.tt
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		p, ok := tt.Access("Side pane")
+		_, div := tt.Access("Divider")
+		return ok && div && p.Bounds.W >= wantW-1 && p.Bounds.W <= wantW+1
+	}, "the side pane card to settle at its width")
+	// paneOuter reads outer.Bounds() from the frame before; advance until
+	// consecutive frames agree on the card's width.
+	last := float32(-1)
+	for i := 0; i < 6; i++ {
+		tt.Frame()
+		p, _ := tt.Access("Side pane")
+		if p.Bounds.W == last && p.Bounds.W >= wantW-1.5 && p.Bounds.W <= wantW+1.5 {
+			break
+		}
+		last = p.Bounds.W
+	}
+	p, ok := tt.Access("Side pane")
+	if !ok {
+		t.Fatalf("the side pane card is missing: %q", tt.Texts())
+	}
+	div, ok := tt.Access("Divider")
+	if !ok {
+		t.Fatalf("the pane divider is missing: %v", tt.Texts())
+	}
+	return p.Bounds, div.Bounds
+}
+
 // TestSidePaneDefaultsToClosedAndOpensTheLauncher protects the reference's
 // default: a fresh shell shows no pane, the header carries the toggle, and
-// opening it with no tabs shows the launcher.
+// opening it with no tabs shows the launcher inside the floating card.
 func TestSidePaneDefaultsToClosedAndOpensTheLauncher(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := h.tt
@@ -29,20 +69,46 @@ func TestSidePaneDefaultsToClosedAndOpensTheLauncher(t *testing.T) {
 	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("New tab") },
 		"the launcher tab to open")
 	// The open animation ends at the saved share of the body; measure
-	// only once it rests there.
-	want := float32(1280-sidebarWidth) * clientui.PaneDefaultPercent / 100
-	awaitPanel(t, h, func(tt *ui.Tester) bool {
-		p, ok := tt.Access("Side pane")
-		return ok && p.Bounds.W >= want-1
-	}, "the pane to settle at its width")
+	// only once it rests there inside the rounded, bordered outer card.
+	want := settledSidePaneCardW(1280)
+	paneB, divB := awaitSettledSidePaneCard(t, h, want)
 	pane, ok := tt.Access("Side pane")
-	if !ok {
-		t.Fatalf("the pane is missing: %q", tt.Texts())
+	if !ok || pane.Bounds != paneB {
+		t.Fatalf("the pane is missing after settling")
 	}
-	// The pane opens at its saved share of the body, within the split's
-	// 240-DIP floor.
+	// The pane opens at its saved share of the body, with 4-DIP gutters on
+	// top, right and bottom (ZCode h-1 / pr-1 / pb-1 around the card).
 	if pane.Bounds.W < clientui.PaneMinWidth || pane.Bounds.W > want+1 {
-		t.Errorf("pane width = %v, want about %v", pane.Bounds.W, want)
+		t.Errorf("card outer width = %v, want about %v", pane.Bounds.W, want)
+	}
+	near := func(got, want float32) bool { return got >= want-1 && got <= want+1 }
+	if !near(pane.Bounds.Y, paneOuterInset) {
+		t.Errorf("card top = %v, want the 4 DIP top gutter", pane.Bounds.Y)
+	}
+	if !near(1280-(pane.Bounds.X+pane.Bounds.W), paneOuterInset) {
+		t.Errorf("card right gutter = %v, want 4", 1280-(pane.Bounds.X+pane.Bounds.W))
+	}
+	if !near(820-(pane.Bounds.Y+pane.Bounds.H), paneOuterInset) {
+		t.Errorf("card bottom gutter = %v, want 4", 820-(pane.Bounds.Y+pane.Bounds.H))
+	}
+	// The divider sits in the 4 DIP gutter without its own line; the card's
+	// own 1px border paints at the card's outer left edge.
+	if !near(divB.X+divB.W/2, pane.Bounds.X-paneOuterInset/2) {
+		t.Errorf("divider center = %v, want the gutter midpoint %v", divB.X+divB.W/2, pane.Bounds.X-paneOuterInset/2)
+	}
+	// The card's 1px border paints 10% border over the page (~224 on light
+	// #f8f8f8); card X can be fractional so scan the 5 columns around its
+	// outer edge for the border column rather than truncating X.
+	minR, minG, minB := uint32(255), uint32(255), uint32(255)
+	midY := int(pane.Bounds.Y + pane.Bounds.H/2)
+	for x := int(pane.Bounds.X) - 2; x <= int(pane.Bounds.X)+3; x++ {
+		r, g, b, _ := tt.Image().At(x, midY).RGBA()
+		if r>>8 < minR {
+			minR, minG, minB = r>>8, g>>8, b>>8
+		}
+	}
+	if minR < 220 || minR > 228 || minG != minR || minB != minR {
+		t.Errorf("card left border minimum RGB = (%d,%d,%d), want neutral ~224 border over #f8f8f8", minR, minG, minB)
 	}
 	// The launcher offers the workspace's tools.
 	for _, want := range []string{"Files", "Review"} {
@@ -63,7 +129,8 @@ func TestSidePaneDefaultsToClosedAndOpensTheLauncher(t *testing.T) {
 }
 
 // TestSidePaneStripFollowsTheMeasuredSpec locks the strip's geometry: a
-// 48-DIP band, 28-DIP tabs that share the strip from the 156-DIP basis,
+// 48-DIP band, a 40-DIP left overview slot, 28-DIP tabs left-aligned and
+// capped at 156 from their fair share, inline "+" after the last tab,
 // and the close button only on the active tab.
 func TestSidePaneStripFollowsTheMeasuredSpec(t *testing.T) {
 	h := newDesktopHarness(t)
@@ -78,42 +145,107 @@ func TestSidePaneStripFollowsTheMeasuredSpec(t *testing.T) {
 		return ok
 	}, "both tabs to show")
 	// The tabs share the settled split, not a mid-animation slot.
-	wantWidth := float32(1280-sidebarWidth) * clientui.PaneDefaultPercent / 100
-	awaitPanel(t, h, func(tt *ui.Tester) bool {
-		p, ok := tt.Access("Side pane")
-		return ok && p.Bounds.W >= wantWidth-1
-	}, "the pane to settle at its width")
+	paneB, _ := awaitSettledSidePaneCard(t, h, settledSidePaneCardW(1280))
+	pane, ok := tt.Access("Side pane")
+	if !ok || pane.Bounds != paneB {
+		t.Fatalf("the pane is missing after settling")
+	}
 
 	tab, ok := tt.Access("Files")
 	if !ok {
 		t.Fatalf("the files tab is missing: %q", tt.Texts())
 	}
+	reviewTab, ok := tt.Access("Review")
+	if !ok {
+		t.Fatalf("the review tab is missing")
+	}
+	ov, ok := tt.Access("Search tabs")
+	if !ok {
+		t.Fatalf("the overview trigger is missing: %q", tt.Texts())
+	}
+	toggle, ok := tt.Access("Toggle side pane")
+	if !ok {
+		t.Fatalf("the strip toggle is missing")
+	}
+	add, ok := tt.Access("New tab")
+	if !ok {
+		t.Fatalf("the inline + button is missing: %q", tt.Texts())
+	}
+	near := func(got, want float32) bool { return got >= want-0.6 && got <= want+0.6 }
+	innerLeft := pane.Bounds.X + paneCardBorder
+	innerRight := pane.Bounds.X + pane.Bounds.W - paneCardBorder
+
+	// Heights and vertical centers: every 28-tall control centers on the
+	// 48 band (its bottom hairline shifts the center by half a DIP).
 	if int(tab.Bounds.H) != int(clientui.PaneTabHeight) {
 		t.Errorf("tab height = %v, want %v", tab.Bounds.H, clientui.PaneTabHeight)
 	}
-	if tab.Bounds.W < clientui.PaneTabMinWidth || tab.Bounds.W > clientui.PaneTabBasisWidth+1 {
-		t.Errorf("tab width = %v, want within [%v, %v]",
-			tab.Bounds.W, clientui.PaneTabMinWidth, clientui.PaneTabBasisWidth)
+	if !near(tab.Bounds.Y-pane.Bounds.Y, 10.5) {
+		t.Errorf("tab top inset from card = %v, want 10.5", tab.Bounds.Y-pane.Bounds.Y)
 	}
-	// The tabs sit on the 48 band: the strip's bottom hairline costs one
-	// DIP of the centering, so the inset rests at 9.5.
-	pane, ok := tt.Access("Side pane")
-	if !ok {
-		t.Fatalf("the pane is missing")
+	for name, b := range map[string]ui.Rect{
+		"overview": ov.Bounds, "add": add.Bounds, "toggle": toggle.Bounds,
+	} {
+		if !near(b.H, 28) || !near(b.W, 28) {
+			t.Errorf("%s size = %vx%v, want 28x28", name, b.W, b.H)
+		}
+		if !near(b.Y, tab.Bounds.Y) {
+			t.Errorf("%s Y = %v, want aligned with tab Y %v", name, b.Y, tab.Bounds.Y)
+		}
 	}
-	if inset := tab.Bounds.Y - pane.Bounds.Y; inset < 9 || inset > 10.5 {
-		t.Errorf("tab top inset = %v, want the 10-DIP centering minus the hairline", inset)
+
+	// Slot positions: overview button at pl-2 (8 inside the inner border),
+	// first tab after the 40-DIP left slot, second tab + 4 gap, inline "+"
+	// + 4 after the last tab, toggle at pr-2 (8 inside inner border).
+	if !near(ov.Bounds.X-innerLeft, 8) {
+		t.Errorf("overview left inset = %v, want 8", ov.Bounds.X-innerLeft)
 	}
-	// Only the active tab carries its close button: the close lives
-	// inside its tab button, so the texts — not the access tree — see it.
-	if !tt.HasText("Close Review") {
+	if !near(tab.Bounds.X-innerLeft, clientui.PaneOverviewSlotWidth) {
+		t.Errorf("first tab X from inner left = %v, want the 40 slot", tab.Bounds.X-innerLeft)
+	}
+	if !near(reviewTab.Bounds.X-(tab.Bounds.X+tab.Bounds.W), clientui.PaneTabGap) {
+		t.Errorf("gap between tabs = %v, want 4", reviewTab.Bounds.X-(tab.Bounds.X+tab.Bounds.W))
+	}
+	if !near(add.Bounds.X-(reviewTab.Bounds.X+reviewTab.Bounds.W), clientui.PaneTabGap) {
+		t.Errorf("+ offset after last tab = %v, want inline right after with gap 4",
+			add.Bounds.X-(reviewTab.Bounds.X+reviewTab.Bounds.W))
+	}
+	if !near(innerRight-(toggle.Bounds.X+toggle.Bounds.W), 8) {
+		t.Errorf("toggle right inset from inner right = %v, want pr-2 8", innerRight-(toggle.Bounds.X+toggle.Bounds.W))
+	}
+
+	// Tab width: two tabs share the middle viewport (inner width minus
+	// left 40 and right 40) after the inline "+" (28) and 2 gaps (4 each),
+	// capped at 156.
+	viewportW := (pane.Bounds.W - 2*paneCardBorder) - clientui.PaneOverviewSlotWidth - 40
+	wantTabW := (viewportW - 28 - 8) / 2
+	if wantTabW > clientui.PaneTabBasisWidth {
+		wantTabW = clientui.PaneTabBasisWidth
+	}
+	if !near(tab.Bounds.W, wantTabW) || !near(reviewTab.Bounds.W, wantTabW) {
+		t.Errorf("tab widths = %v, %v, want %v", tab.Bounds.W, reviewTab.Bounds.W, wantTabW)
+	}
+
+	// Only the active tab carries its close button, an icon-xs 20 box 5
+	// DIP from the tab's outer right (1 border + right-1 4).
+	closeR, hasClose := tt.Find("Close Review")
+	if !tt.HasText("Close Review") || !hasClose {
 		t.Errorf("the active tab is missing its close button: %q", tt.Texts())
+	} else {
+		if !near(closeR.W, 20) || !near(closeR.H, 20) {
+			t.Errorf("close box = %vx%v, want 20x20", closeR.W, closeR.H)
+		}
+		if !near((reviewTab.Bounds.X+reviewTab.Bounds.W)-(closeR.X+closeR.W), 5) {
+			t.Errorf("close outer-right inset = %v, want 5",
+				(reviewTab.Bounds.X+reviewTab.Bounds.W)-(closeR.X+closeR.W))
+		}
+		if !near(closeR.Y, reviewTab.Bounds.Y+4) {
+			t.Errorf("close Y = %v, want tab Y + 4 (%v)", closeR.Y, reviewTab.Bounds.Y+4)
+		}
 	}
 	if tt.HasText("Close Files") {
 		t.Errorf("an inactive tab carries a close button")
 	}
-	// The review tab's actions open and close it without a fetch here: the
-	// scope select and refresh live in the review tab's own tests.
 }
 
 // TestSidePaneTabLifecycleWalksTheLauncher walks the tab model's states:
@@ -294,8 +426,13 @@ func TestSidePaneResizesAndRemembers(t *testing.T) {
 	h.d.paneOpen = true
 	h.d.mu.Unlock()
 	h.d.openPaneWith(paneTabFiles)
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("Side pane") },
-		"the pane to open")
+	// Wait for the rest split's divider (the animation slot has no
+	// divider and also carries the Side pane label now).
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		_, ok := tt.Access("Divider")
+		return ok
+	}, "the pane split to mount")
+	tt.Frame()
 	divider, ok := tt.Access("Divider")
 	if !ok {
 		t.Fatalf("the pane divider is missing: %v", tt.Texts())
@@ -342,4 +479,140 @@ func wireReviewChanges() string {
 	  {"path":"lib/new.go","status":"added","added":1,"removed":0,"binary":false,
 	   "diff":"diff --git a/lib/new.go b/lib/new.go\nnew file mode 100644\nindex 000..333\n--- /dev/null\n+++ b/lib/new.go\n@@ -0,0 +1,1 @@\n+package lib\n"
 	  }]}`
+}
+
+// TestPaneRecentClosedHistoryDedupCapAndExclusions protects the in-memory
+// model rules ported from ZCode's rememberClosedSidePaneTabs: newest first,
+// dedup by tab id/kind, cap of 8, launcher and attachment kinds excluded,
+// and per-workspace isolation.
+func TestPaneRecentClosedHistoryDedupCapAndExclusions(t *testing.T) {
+	t.Parallel()
+	d := &Desktop{paneWorkspace: "w1"}
+	d.mu.Lock()
+	d.recentClosedPaneTabs = map[string][]paneClosedPaneTab{"w1": {}}
+	d.rememberClosedPaneTabLocked(paneTabLauncher)
+	d.rememberClosedPaneTabLocked("att:file-1")
+	for i := 0; i < 10; i++ {
+		d.rememberClosedPaneTabLocked("kind-" + string(rune('a'+i)))
+	}
+	// Re-close kind-c: moves to front without duplicating.
+	d.rememberClosedPaneTabLocked("kind-c")
+	list := append([]paneClosedPaneTab(nil), d.recentClosedPaneTabs["w1"]...)
+	w2len := len(d.recentClosedPaneTabs["w2"])
+	d.mu.Unlock()
+
+	if len(list) != paneRecentClosedLimit {
+		t.Fatalf("recent list length = %d, want cap %d", len(list), paneRecentClosedLimit)
+	}
+	seen := map[string]bool{}
+	for _, e := range list {
+		if seen[e.kind] {
+			t.Errorf("duplicate kind %q in recent list", e.kind)
+		}
+		seen[e.kind] = true
+		if e.kind == paneTabLauncher || e.kind == "att:file-1" {
+			t.Errorf("excluded kind %q recorded", e.kind)
+		}
+	}
+	if list[0].kind != "kind-c" || list[len(list)-1].kind != "kind-d" {
+		t.Errorf("recent order head/tail = %q/%q, want kind-c first and kind-d last after evicting b/a",
+			list[0].kind, list[len(list)-1].kind)
+	}
+	if seen["kind-a"] || seen["kind-b"] {
+		t.Errorf("cap 8 did not evict the oldest kinds kind-a and kind-b")
+	}
+	if w2len != 0 {
+		t.Errorf("workspace w2 inherited %d recent entries from w1", w2len)
+	}
+}
+
+// TestSidePaneOverviewTracksCloseHistoryAndReopens drives the desktop flow:
+// closing a strip tab puts it in the overview's Recently closed group, and
+// clicking that row reopens and activates the tab, removes the history
+// entry, and closes the popover.
+func TestSidePaneOverviewTracksCloseHistoryAndReopens(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	h.d.mu.Lock()
+	h.d.paneOpen = true
+	h.d.mu.Unlock()
+	h.d.openPaneWith(paneTabFiles)
+	h.d.openPaneWith(paneTabReview)
+	awaitSettledSidePaneCard(t, h, settledSidePaneCardW(1280))
+
+	// Close the active Review tab from the strip's close button.
+	closeR, ok := tt.Find("Close Review")
+	if !ok {
+		t.Fatalf("strip Review close button missing: %q", tt.Texts())
+	}
+	tt.ClickAt(closeR.X+closeR.W/2, closeR.Y+closeR.H/2)
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return h.d.paneActiveKind() == paneTabFiles
+	}, "closing Review to activate Files")
+
+	// Also open and close the launcher: launcher must NOT enter history.
+	h.d.openPaneWith(paneTabLauncher)
+	h.d.mu.Lock()
+	lcIdx := -1
+	for i, k := range h.d.paneTabs {
+		if k == paneTabLauncher {
+			lcIdx = i
+		}
+	}
+	h.d.mu.Unlock()
+	h.d.closePaneTab(lcIdx)
+	h.d.mu.Lock()
+	recentLen := len(h.d.recentClosedPaneTabs[h.d.paneWorkspace])
+	h.d.mu.Unlock()
+	if recentLen != 1 {
+		t.Fatalf("recent closed after closing review+launcher has %d entries, want 1 (launcher excluded)", recentLen)
+	}
+
+	// Open overview: both headings and the Review recent row render.
+	if err := tt.Click("Search tabs"); err != nil {
+		t.Fatalf("click overview trigger: %v", err)
+	}
+	tt.Frame()
+	if !h.d.overviewOpen {
+		t.Fatalf("overview did not open")
+	}
+	if !tt.HasText("Open tabs") || !tt.HasText("Recently closed tabs") {
+		t.Fatalf("overview missing headings: %q", tt.Texts())
+	}
+	btn, _ := tt.Access("Search tabs")
+	inInfo, ok := tt.Access("Search tabs...")
+	if !ok {
+		t.Fatalf("overview search input missing")
+	}
+	panelLeft := btn.Bounds.X
+	minRowY := inInfo.Bounds.Y + inInfo.Bounds.H
+	var reviewRow ui.AccessInfo
+	found := false
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleButton && info.Name == "Review" &&
+			info.Bounds.X >= panelLeft && info.Bounds.X < panelLeft+clientui.PaneOverviewPanelWidth &&
+			info.Bounds.Y >= minRowY && info.Bounds.W > 0 {
+			reviewRow = info
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("recent Review row not found in overview: %+v", tt.AccessAll())
+	}
+	tt.ClickAt(reviewRow.Bounds.X+30, reviewRow.Bounds.Y+reviewRow.Bounds.H/2)
+	tt.Frame()
+
+	if got := h.d.paneActiveKind(); got != paneTabReview {
+		t.Errorf("active tab after reopening Review = %q, want review", got)
+	}
+	if h.d.overviewOpen {
+		t.Errorf("reopening a recent tab did not close the overview")
+	}
+	h.d.mu.Lock()
+	rem := len(h.d.recentClosedPaneTabs[h.d.paneWorkspace])
+	h.d.mu.Unlock()
+	if rem != 0 {
+		t.Errorf("reopened tab still in recent history (%d entries remain)", rem)
+	}
 }

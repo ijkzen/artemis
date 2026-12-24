@@ -38,6 +38,8 @@ var (
 	PanelRight = mustIcon("panel-right.svg")
 	// PanelRightCollapsed marks the right panel's closed state.
 	PanelRightCollapsed = mustIcon("panel-right-collapsed.svg")
+	// ChevronsDown opens the side pane's tab overview.
+	ChevronsDown = mustIcon("chevrons-down.svg")
 	// PanelLeft toggles the sidebar.
 	PanelLeft = mustIcon("panel-left.svg")
 	// Terminal opens the terminal drawer.
