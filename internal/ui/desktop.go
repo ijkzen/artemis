@@ -103,9 +103,8 @@ type Desktop struct {
 	saveState *clientcore.SaveStateFile
 	managed   *ManagedServer
 
-	win     *mygo.Window
-	pairWin *mygo.Window
-	tray    *mygo.Tray
+	win  *mygo.Window
+	tray *mygo.Tray
 
 	transcript *transcript
 	composer   *composer
@@ -460,9 +459,8 @@ type Desktop struct {
 	// notifyLogPath is the notification failures' log beside the prefs.
 	notifyLogPath string
 
-	// pairConfirm is the deep link's pending pairing confirmation, and
-	// pairWin its singleton window. The confirm's fields are guarded by mu;
-	// the window is owned by the UI thread.
+	// pairConfirm is the deep link's pending pairing confirmation, shown as
+	// a modal dialog over the main window. Its fields are guarded by mu.
 	pairConfirm *pairConfirm
 
 	// The Settings pages' fetched data and in-flight marks, under mu; the

@@ -573,31 +573,34 @@ func TestServersPasteInviteAndPairing(t *testing.T) {
 		return f.client.tree(f.winID).hasText("That is not an artemis://pair link.")
 	})
 
-	// The real link closes the dialog and opens the confirmation window;
-	// the probe lands on the server's identity.
+	// The real link closes the dialog and opens the confirmation modal
+	// inside the main window; the probe lands on the server's identity.
 	f.typeInto("paste-link", link)
 	f.pressLabel("Connect")
 	f.waitTree(5*time.Second, "the paste dialog to close", func(s *treeSnapshot) bool {
 		return f.client.tree(f.winID).byKey("servers-paste-panel") == nil
 	})
-	pairWin := f.waitWindow("Pair a server", 10*time.Second)
-	f.waitWindowTree(pairWin.ID, 15*time.Second, "the probe to verify the server", func(s *treeSnapshot) bool {
-		return s.hasText("Server: ")
+	// No window titled like the dialog may open: it lives in the main window.
+	f.windowGone("Pair a server", 5*time.Second)
+	f.waitTree(15*time.Second, "the probe to verify the server", func(s *treeSnapshot) bool {
+		return s.byKey("pair-confirm-panel") != nil && s.hasText("Server: ")
 	})
 
-	// The Pair press claims the code; the window reports the claim.
-	pair := f.waitWindowTree(pairWin.ID, 5*time.Second, "the Pair button to arm", func(s *treeSnapshot) bool {
+	// The Pair press claims the code; the modal reports the claim.
+	pair := f.waitTree(5*time.Second, "the Pair button to arm", func(s *treeSnapshot) bool {
 		button := s.byRole("button", "Pair")
 		return button != nil && !button.Disabled()
 	}).byRole("button", "Pair")
-	f.pressIn(pairWin.ID, pair)
-	f.waitWindowTree(pairWin.ID, 20*time.Second, "the claim to land", func(s *treeSnapshot) bool {
+	f.pressNode(pair)
+	f.waitTree(20*time.Second, "the claim to land", func(s *treeSnapshot) bool {
 		return s.hasText("Paired. The server is in your registry.")
 	})
-	if close := f.client.tree(pairWin.ID).byRole("button", "Close"); close != nil {
-		f.pressIn(pairWin.ID, close)
+	if closeBtn := f.client.tree(f.winID).byRole("button", "Close"); closeBtn != nil {
+		f.pressNode(closeBtn)
 	}
-	f.windowGone("Pair a server", 5*time.Second)
+	f.waitTree(5*time.Second, "the pairing dialog to close", func(s *treeSnapshot) bool {
+		return s.byKey("pair-confirm-panel") == nil
+	})
 
 	// The registry carries the peer now, connected: the switcher's state
 	// line is the UI's live-state surface.

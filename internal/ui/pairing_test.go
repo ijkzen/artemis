@@ -102,17 +102,25 @@ func TestDeepLinkOpensTheConfirmationScreen(t *testing.T) {
 	before := h.fake.getHits("/meta")
 
 	h.d.handleDeepLink(pair.pairLink(pair.server.URL))
-	tt := ui.NewTester(func(c *ui.Context) { h.d.pairConfirmView(c) }, 520, 400)
+	tt := ui.NewTester(func(c *ui.Context) { h.d.pairConfirmDialog(c) }, 1280, 820)
+	tt.Frame()
+	tt.Advance(time.Second)
 	tt.Frame()
 
 	if pending := h.d.pairConfirmLocked(); pending.payload == nil {
-		t.Fatalf("the confirmation screen never opened")
+		t.Fatalf("the confirmation dialog never opened")
+	}
+	if info, ok := tt.AccessByRole(ui.RoleDialog, "Pair a server"); !ok || info.Bounds.W <= 0 {
+		t.Fatalf("the pairing dialog is not a labelled dialog in the tree: %+v / %v", info, ok)
+	} else if fp, ok := tt.Find(pair.identity.Fingerprint()); !ok ||
+		fp.X < info.Bounds.X || fp.X+fp.W > info.Bounds.X+info.Bounds.W {
+		t.Errorf("the fingerprint escapes the dialog panel: rect=%+v ok=%v dialog=%+v", fp, ok, info.Bounds)
 	}
 	if !textsHas(tt, pair.server.URL) {
-		t.Errorf("the screen is missing the endpoint: %q", tt.Texts())
+		t.Errorf("the dialog is missing the endpoint: %q", tt.Texts())
 	}
 	if !textsHas(tt, pair.identity.Fingerprint()) {
-		t.Errorf("the screen is missing the fingerprint: %q", tt.Texts())
+		t.Errorf("the dialog is missing the fingerprint: %q", tt.Texts())
 	}
 	if calls := h.fake.getHits("/meta"); calls != before {
 		t.Errorf("opening the confirmation reached the network: %d → %d", before, calls)
@@ -136,7 +144,9 @@ func TestDeepLinkConfirmProbesBeforeClaiming(t *testing.T) {
 	// The probe starts as part of landing, and the claim waits for the
 	// user's confirm on the verified identity.
 	h.d.handleDeepLink(pair.pairLink(pair.server.URL))
-	tt := ui.NewTester(func(c *ui.Context) { h.d.pairConfirmView(c) }, 520, 400)
+	tt := ui.NewTester(func(c *ui.Context) { h.d.pairConfirmDialog(c) }, 1280, 820)
+	tt.Frame()
+	tt.Advance(time.Second)
 	tt.Frame()
 	deadline := pairDeadline()
 	for {
@@ -149,6 +159,7 @@ func TestDeepLinkConfirmProbesBeforeClaiming(t *testing.T) {
 		}
 		tt.Frame()
 	}
+	tt.Advance(time.Second)
 	tt.Frame()
 	if claims := pair.fake.pairClaimCount(); claims != 0 {
 		t.Fatalf("the claim ran before the user confirmed: %d", claims)
@@ -192,7 +203,9 @@ func TestDeepLinkRefusesAMismatchedCertificate(t *testing.T) {
 	// The link pins pair's fingerprint, but names other's endpoint: the
 	// probe refuses the certificate and the claim never runs.
 	h.d.handleDeepLink(pair.pairLink(other.server.URL))
-	tt := ui.NewTester(func(c *ui.Context) { h.d.pairConfirmView(c) }, 520, 400)
+	tt := ui.NewTester(func(c *ui.Context) { h.d.pairConfirmDialog(c) }, 1280, 820)
+	tt.Frame()
+	tt.Advance(time.Second)
 	tt.Frame()
 	deadline := pairDeadline()
 	for {
@@ -205,6 +218,7 @@ func TestDeepLinkRefusesAMismatchedCertificate(t *testing.T) {
 		}
 		tt.Frame()
 	}
+	tt.Advance(time.Second)
 	tt.Frame()
 	if !textsHas(tt, "does not match") {
 		t.Errorf("the mismatch notice is missing: %q", tt.Texts())
@@ -214,12 +228,44 @@ func TestDeepLinkRefusesAMismatchedCertificate(t *testing.T) {
 	}
 }
 
-// pairConfirmLocked copies the confirmation's state under the shell's lock.
-func (d *Desktop) pairConfirmLocked() pairConfirm {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.pairConfirm == nil {
-		return pairConfirm{}
+// The pairing confirmation is the desktop's shared modal inside the main
+// window view: it mounts over both the shell and Settings, and Cancel and
+// Escape both drop the pending confirmation.
+func TestPairConfirmDialogMountsOverShellAndSettingsAndDismisses(t *testing.T) {
+	pair := newPairTestServer(t)
+	h := newDesktopHarness(t)
+	h.d.handleDeepLink(pair.pairLink(pair.server.URL))
+
+	h.tt.Frame()
+	h.tt.Advance(time.Second)
+	h.tt.Frame()
+	if _, ok := h.tt.AccessByRole(ui.RoleDialog, "Pair a server"); !ok {
+		t.Fatalf("the pairing modal is missing over the shell")
 	}
-	return *d.pairConfirm
+	if err := h.tt.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.tt.Frame()
+	if h.d.pairConfirmLocked().payload != nil {
+		t.Fatalf("Cancel left a pending confirmation")
+	}
+	if _, ok := h.tt.AccessByRole(ui.RoleDialog, "Pair a server"); ok {
+		t.Fatalf("the modal stayed open after Cancel")
+	}
+
+	h.d.mu.Lock()
+	h.d.settingsOpen = true
+	h.d.mu.Unlock()
+	h.d.handleDeepLink(pair.pairLink(pair.server.URL))
+	h.tt.Frame()
+	h.tt.Advance(time.Second)
+	h.tt.Frame()
+	if _, ok := h.tt.AccessByRole(ui.RoleDialog, "Pair a server"); !ok {
+		t.Fatalf("the pairing modal did not mount over Settings")
+	}
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+	if h.d.pairConfirmLocked().payload != nil {
+		t.Fatalf("Escape left a pending confirmation")
+	}
 }

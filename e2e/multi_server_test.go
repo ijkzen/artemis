@@ -26,22 +26,25 @@ func pairPeerThroughUI(t *testing.T, f *appFixture, peer *peerDaemon) string {
 	f.waitTree(5*time.Second, "the paste dialog to close", func(s *treeSnapshot) bool {
 		return s.byKey("servers-paste-panel") == nil
 	})
-	pairWin := f.waitWindow("Pair a server", 10*time.Second)
-	f.waitWindowTree(pairWin.ID, 15*time.Second, "the probe to verify the server", func(s *treeSnapshot) bool {
-		return s.hasText("Server: ")
+	// The confirmation is a modal in the main window, not a second window.
+	f.windowGone("Pair a server", 5*time.Second)
+	f.waitTree(15*time.Second, "the probe to verify the server", func(s *treeSnapshot) bool {
+		return s.byKey("pair-confirm-panel") != nil && s.hasText("Server: ")
 	})
-	pair := f.waitWindowTree(pairWin.ID, 5*time.Second, "the Pair button to arm", func(s *treeSnapshot) bool {
+	pair := f.waitTree(5*time.Second, "the Pair button to arm", func(s *treeSnapshot) bool {
 		b := s.byRole("button", "Pair")
 		return b != nil && !b.Disabled()
 	}).byRole("button", "Pair")
-	f.pressIn(pairWin.ID, pair)
-	f.waitWindowTree(pairWin.ID, 20*time.Second, "the claim to land", func(s *treeSnapshot) bool {
+	f.pressNode(pair)
+	f.waitTree(20*time.Second, "the claim to land", func(s *treeSnapshot) bool {
 		return s.hasText("Paired. The server is in your registry.")
 	})
-	if closeBtn := f.client.tree(pairWin.ID).byRole("button", "Close"); closeBtn != nil {
-		f.pressIn(pairWin.ID, closeBtn)
+	if closeBtn := f.client.tree(f.winID).byRole("button", "Close"); closeBtn != nil {
+		f.pressNode(closeBtn)
 	}
-	f.windowGone("Pair a server", 5*time.Second)
+	f.waitTree(5*time.Second, "the pairing dialog to close", func(s *treeSnapshot) bool {
+		return s.byKey("pair-confirm-panel") == nil
+	})
 
 	tileKey := "server-tile-" + peer.fingerprint
 	return f.waitTree(15*time.Second, "the paired peer tile", func(s *treeSnapshot) bool {
