@@ -410,3 +410,71 @@ func TestCatalogAddsNoProviderOfItsOwn(t *testing.T) {
 		t.Errorf("model is unavailable: %s", model.Reason)
 	}
 }
+
+// TestNativeCompactionModelSettingsAreRejected proves model-level compaction or
+// V2-style settings.compaction declarations never enter model/variant request
+// overlays or add a selectable native mode. They are reported as invalid model
+// or variant settings, while the base model stays usable for text-summary
+// compaction (#20).
+func TestNativeCompactionModelSettingsAreRejected(t *testing.T) {
+	t.Parallel()
+
+	settings := config.DefaultSettings()
+	settings.Providers = map[string]config.Provider{
+		"openai": {
+			ID:       "openai",
+			Protocol: "openai-chat",
+			Models: map[string]any{
+				"direct-native": map[string]any{
+					"compaction": map[string]any{"type": "native"},
+				},
+				"v2-settings": map[string]any{
+					"settings": map[string]any{"compaction": map[string]any{"type": "native"}},
+				},
+				"variant-native": map[string]any{
+					"variants": []any{
+						map[string]any{
+							"id":       "native",
+							"settings": map[string]any{"compaction": map[string]any{"type": "native"}},
+						},
+					},
+				},
+			},
+		},
+	}
+	statuses := []catalog.Status{{ID: "openai", Protocol: "openai-chat", Available: true}}
+	service := serviceWithConfig(t, settings, statuses, nil)
+	list, err := service.Models(context.Background(), catalog.ListRequest{IncludeUnavailable: true})
+	if err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+
+	modelInvalid := map[string]bool{}
+	variantInvalid := false
+	for _, diagnostic := range list.Diagnostics {
+		if diagnostic.Code == "model_config_invalid" && diagnostic.ProviderID == "openai" {
+			modelInvalid[diagnostic.ModelID] = true
+		}
+		if diagnostic.Code == catalog.CodeVariantInvalid && diagnostic.ModelID == "variant-native" && diagnostic.VariantID == "native" {
+			variantInvalid = true
+		}
+	}
+	for _, id := range []string{"direct-native", "v2-settings"} {
+		if !modelInvalid[id] {
+			t.Errorf("model %s missing model_config_invalid diagnostic: %+v", id, list.Diagnostics)
+		}
+		model, ok := findModel(list.Models, "openai/"+id)
+		if !ok {
+			t.Fatalf("base model %s disappeared with its native declaration", id)
+		}
+		if _, leaked := model.Body["compaction"]; leaked {
+			t.Errorf("model %s leaked compaction into Body overlay: %v", id, model.Body)
+		}
+	}
+	if !variantInvalid {
+		t.Errorf("variant-native missing model_variant_invalid diagnostic: %+v", list.Diagnostics)
+	}
+	if _, err := catalog.ParseSettings(map[string]any{"compaction": map[string]any{"type": "native"}}); err == nil {
+		t.Error("ParseSettings accepted compaction, want unknown setting error")
+	}
+}

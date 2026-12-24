@@ -1444,6 +1444,7 @@ From **OpenCode V2** (the capability benchmark):
 | Background completion | synthetic inbox item | same | #9 inbox |
 | Job output | file-backed | file-backed (aligned ADR-0020; bounded window read from log for `GetJob`/`<tail>`) | removes 1 MiB preallocated ring per job that survived completion in idle sessions |
 | Question caps | `questions` non-empty, no question/option count cap (`tool/plugin/question.ts`, `schema/question.ts`) | aligned (#19): non-empty `questions`, no question/option count cap; per-field rune caps (30/2000/60/200), strict fields, 32 KiB input / 8 KiB per answer / 32 KiB answer-total safety caps kept | User decision #19 (2026-12-25): V2 parity removes only the question and option count limits; field-length and byte safety caps and `multiple`/free-text/`(Recommended)` semantics stay |
+| Provider compaction policy | `settings.compaction: {type: "native"}` (model `settings.compaction` overrides provider `settings.compaction`) branches to `compactNatively`: either an endpoint `/compact` POST or a `/responses` `compaction_trigger` item producing an encrypted opaque checkpoint (`providerContext`) replayed in later requests | **Text summary only** for every model and provider (alignment #20): the hidden no-tool compaction agent writes the durable Markdown summary and later requests prepend it as a user message. Native declarations never call `/compact` or send `compaction_trigger` | User decision #20 (2026-12-25): Provider native compaction is not supported for now and must not be assumed from config keys. #21 separately redoes the text-summary algorithm per V2; this item changes no summary/boundary/chunking algorithm |
 | Question skip | dismissal with optional message | same (`dismissed`) | avoids deadlocking a run |
 | Auto-background on timeout | no (kill) | no (kill) | predictable; no orphaned servers |
 | Search execution | bundled `rg` spawn; parallel walker order | bundled `rg` spawn with `--no-config --sort=path` and Go sort | deterministic result prefix and truncation |
@@ -1453,6 +1454,57 @@ From **OpenCode V2** (the capability benchmark):
 | MCP list tool name / action | `list_mcp_resources` / `opencode_list_mcp_resources` | `mcp_list_resources` (matches `mcp_read_resource`) | consistent Artemis naming with existing resource tools |
 | MCP list permission resource | server names in one assert (`save: servers`) | per-server checks on server names with `AskByDefault: true` and `SavedPatterns: [server]` | matches Artemis's ask-by-default MCP posture and per-server rules |
 | MCP resource read allowlist | `mcp.readResource` reads any requested URI | concrete listed URI or URI matching an advertised `uriTemplate` | enables expanded-template reads while refusing unadvertised arbitrary URIs |
+
+**Provider native compaction (#20) — decision and verified config behavior.**
+
+Artemis compacts only via a model-generated text summary (`internal/agent/compaction.go`
+`compact`, `compaction_summary.go` `summaryRequest` → `Provider.Stream` on the ordinary
+inference endpoint). Neither `config.Settings`/`config.Provider` nor `provider.RequestOptions`
+nor the wire adapters carry a compaction policy. Native declarations therefore cannot select
+Provider native compaction, `/compact` calls, `compaction_trigger` items, or opaque native
+context replay (`openairesponses` ignores `type: "compaction"` output items when rebuilding
+provider messages). What each configuration location actually does today:
+
+- Top-level `"compaction"` (e.g. `{"type": "native"}` or `"native"`): not in `normalizeKey`;
+  dropped at config load with a `config_unknown_key` warning diagnostic.
+- Provider-level `providers.<id>.settings` (including `settings.compaction`) or
+  `providers.<id>.compaction`: `decodeProviders` ignores these keys. They do not enter typed
+  `Provider`, `Provider.Body`, or any request body, and they produce **no dedicated config
+  diagnostic** — silence here means "ignored", never "native compaction enabled". A raw
+  `body` overlay (`providers.<id>.body`, model `body`, variant `settings.body`) is only a
+  verbatim JSON merge onto the ordinary inference request body; putting compaction-related
+  fields there still does not give Artemis native compaction or opaque checkpoint replay.
+- Model-level `providers.<id>.models.<model>.compaction` or `.settings` (V2's
+  `settings.compaction` nesting): neither key is in `mergeConfigModel`'s allowlist, so catalog
+  merge emits a `model_config_invalid` diagnostic (`GET /models` diagnostics,
+  `unknown model setting ...`) and skips the key. Note that `catalog.Service.Lookup` and
+  `Resolve` discard merge diagnostics: a turn or `Compact` still resolves the base model and
+  runs text-summary compaction rather than failing closed. Users must not read that success
+  as native support.
+- Variant-level `variants[].settings.compaction`: `catalog.ParseSettings` rejects `compaction`
+  as an unknown variant setting (`model_variant_invalid` diagnostic) and drops that variant.
+
+**Reference-only upstream native routes (not implemented in Artemis, #20 not adopted).**
+In OpenCode V2 (`b020f1018b`), `settings.compaction.type === "native"` selects
+`compactNatively` (`packages/core/src/session/compaction.ts`), which prefers the route's
+`compact.trigger` when present and otherwise its `compact.endpoint` (and `model-resolver.ts`
+rejects a native policy up front only when neither exists). The Responses-family upstream
+wiring is recorded here solely as reference for a possible future decision:
+
+- **OpenAI Responses**: both `endpoint` (`POST <base>/compact` returning replacement items
+  including an encrypted `type: "compaction"` item) and `trigger` (ordinary `/responses`
+  stream with `input` plus `{type: "compaction_trigger"}`, whose encrypted checkpoint upstream
+  keeps together with retained recent user messages). `packages/ai/src/protocols/openai-responses.ts:325-329`.
+- **Azure Responses**: `compact` narrowed to `{ endpoint }` only (`/compact`, no trigger).
+  `packages/ai/src/providers/azure.ts:40-42`.
+- **xAI Responses**: `compact` with `endpoint` only (`XAIResponses.compact` → `/compact`).
+  `packages/ai/src/providers/xai.ts:36-38`, `packages/ai/src/protocols/xai-responses.ts:97`.
+- **Cloudflare Responses (AI Gateway)**: `cloudflare-ai-gateway` `responsesRoute` is derived
+  via `OpenAIResponses.route.with({...})` without overriding `compact`, so route `.with`
+  preserves OpenAI's `compact` operations (`endpoint` and `trigger`); its baseURL/passthrough
+  endpoint shape differs per gateway configuration.
+  `packages/ai/src/providers/cloudflare-ai-gateway.ts:63-67`,
+  `packages/ai/src/route/client.ts:394-399`.
 
 From **Claude Code**:
 
@@ -1508,5 +1560,25 @@ From **Claude Code**:
   + leading U+FEFF split). Artemis intentionally differs from upstream V2 on binary refusal
   (upstream `read-filesystem`/`Bom.decodeBytes` do not refuse NUL in `edit`/`write`; Artemis keeps
   `binary_file` on NUL per user decision).
+- Alignment #20 Provider native compaction checks (2026-12-25, checkout `b020f1018b`, read-only
+  reference — not adopted): `packages/schema/src/provider.ts:35-55` (`Compaction` union
+  `{type:"summary"|"native"}`, `Provider.Settings.compaction`), `packages/schema/src/model.ts:59-65`
+  (`Model.Settings.compaction`), `packages/core/src/model-resolver.ts:121-122,182-192,391`
+  (model overrides provider policy; `UnsupportedCompactionError` only when native route lacks
+  both `compact.trigger` and `compact.endpoint`), `packages/core/src/session/compaction.ts:215-218,309-355`
+  (`compactNatively` trigger vs endpoint selection and `providerContext` replacement window),
+  `packages/ai/src/protocols/utils/responses-compaction.ts:86-110` (`/compact` URL derivation),
+  `packages/ai/src/protocols/openai-responses.ts:225-245,325-329` (`compaction_trigger` item and
+  dual `endpoint`/`trigger` route), `packages/ai/src/providers/azure.ts:40-42`,
+  `packages/ai/src/providers/xai.ts:36-38`, `packages/ai/src/protocols/xai-responses.ts:97`,
+  `packages/ai/src/providers/cloudflare-ai-gateway.ts:63-67`, `packages/ai/src/route/client.ts:394-399`.
+  Artemis side checked: `internal/config/{jsonc.go,normalize.go,decode.go,config.go}`,
+  `internal/catalog/{merge.go,variant.go,resolve.go}`,
+  `internal/provider/registry/registry.go`, `internal/provider/wire/openairesponses/{responses.go,stream.go}`,
+  and `internal/agent/{compaction.go,compaction_summary.go}`. Behavior pinned by
+  `TestNativeCompactionConfigKeysAreNotTypedSettings` (config),
+  `TestNativeCompactionModelSettingsAreRejected` (catalog), and
+  `TestNativeCompactionDeclarationsStillUseTextSummary` (config → catalog → registry → real
+  OpenAI Responses HTTP stream → manual compaction + next turn).
 - #8 (jobs, process groups), #9 (loop, streaming, truncation), #10 (permissions, scanner),
   #11 (storage, projection), #21 (jail, TOCTOU, child env), #22 (attachments, `rg`).

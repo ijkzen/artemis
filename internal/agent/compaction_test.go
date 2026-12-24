@@ -4,13 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/ijkzen/artemis/internal/agent"
+	"github.com/ijkzen/artemis/internal/catalog"
+	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/provider/fake"
+	"github.com/ijkzen/artemis/internal/provider/registry"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/tool"
 	"github.com/ijkzen/artemis/protocol"
@@ -574,4 +584,187 @@ func mustNewestUser(t *testing.T, store *state.Store, sessionID string) string {
 	}
 	t.Fatal("the session has no user message")
 	return ""
+}
+
+// TestNativeCompactionDeclarationsStillUseTextSummary proves end to end that a
+// compaction:native declaration in provider or model config never triggers a
+// Provider /compact request or compaction_trigger input item. Compaction still
+// runs the hidden no-tool agent through the ordinary model endpoint and rebuilds
+// later turns from its text summary (alignment #20).
+func TestNativeCompactionDeclarationsStillUseTextSummary(t *testing.T) {
+	t.Parallel()
+
+	summary := summaryWithHeadings("Keep the native declaration inert.")
+	var (
+		mu     sync.Mutex
+		paths  []string
+		bodies []map[string]any
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		bodies = append(bodies, body)
+		mu.Unlock()
+
+		text := "third answer"
+		if strings.Contains(string(raw), "You are the compaction agent") {
+			text = summary
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		delta, _ := json.Marshal(map[string]any{"type": "response.output_text.delta", "delta": text})
+		completed := `{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\n", delta, completed)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	base := t.TempDir()
+	configHome := filepath.Join(base, "config")
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(configHome, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	doc := fmt.Sprintf(`{
+		"providers": {
+			"local": {
+				"protocol": "openai-responses",
+				"baseURL": %q,
+				"auth": {"type": "none"},
+				"compaction": {"type": "native"},
+				"settings": {"compaction": {"type": "native"}},
+				"models": {
+					"gpt-test": {
+						"compaction": {"type": "native"},
+						"settings": {"compaction": {"type": "native"}}
+					}
+				}
+			}
+		}
+	}`, server.URL)
+	if err := os.WriteFile(filepath.Join(configHome, "artemis.json"), []byte(doc), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	configs := config.New(config.Options{ConfigHome: configHome, Home: home})
+	defer configs.Close()
+
+	service, err := catalog.New(catalog.Options{
+		Dir:            filepath.Join(base, "state"),
+		DisableRefresh: true,
+		Config: func(context.Context, string) (*config.Resolved, error) {
+			return configs.Global(), nil
+		},
+		Providers: func(context.Context, string) ([]catalog.Status, error) {
+			return []catalog.Status{{
+				ID: "local", Protocol: "openai-responses", BaseURL: server.URL, Available: true,
+			}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("catalog.New: %v", err)
+	}
+
+	models := registry.New(registry.Options{
+		Resolve: func(context.Context, string) (*config.Resolved, error) {
+			return configs.Global(), nil
+		},
+		Getenv: func(string) string { return "" },
+		Model: func(ctx context.Context, workspaceID, providerID, modelID, variant string) (registry.ModelConfig, error) {
+			entry, resolvedVariant, err := service.Lookup(ctx, workspaceID, catalog.Reference{
+				ProviderID: providerID, ModelID: modelID, Variant: variant,
+			})
+			if err != nil {
+				return registry.ModelConfig{}, err
+			}
+			return registry.ModelConfig{
+				WireID:   entry.WireID,
+				Protocol: entry.Protocol,
+				Options: provider.RequestOptions{
+					ReasoningEffort:      resolvedVariant.Settings.ReasoningEffort,
+					Temperature:          resolvedVariant.Settings.Temperature,
+					TopP:                 resolvedVariant.Settings.TopP,
+					Headers:              resolvedVariant.Settings.Headers,
+					Body:                 resolvedVariant.Settings.Body,
+					ThinkingBudgetTokens: resolvedVariant.Settings.ThinkingBudgetTokens,
+				},
+			}, nil
+		},
+	})
+
+	store, session := newCompactionSession(t)
+	seedCompactionTurn(t, store, session.ID, "first question", "first answer")
+	seedCompactionTurn(t, store, session.ID, "second question", "second answer")
+
+	ctx := context.Background()
+	runtime := startCompactionRuntime(t, store, models, func(opts *agent.Options) {
+		opts.Model = "local/gpt-test"
+		opts.ModelForSession = func(context.Context, string) string { return "local/gpt-test" }
+		opts.CompactionKeepTokens = 5
+	})
+
+	record, err := runtime.CompactSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("CompactSession with native declarations: %v", err)
+	}
+	if record.Summary != strings.TrimSpace(summary) || record.Agent != agent.CompactionAgentID {
+		t.Fatalf("compaction record = %+v, want text summary from the compaction agent", record)
+	}
+
+	execution := promptAndWait(t, store, runtime, session, "third question")
+	if execution.Status != protocol.ExecutionStatusSucceeded {
+		t.Fatalf("post-compaction execution = %+v, want succeeded", *execution)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) != 2 {
+		t.Fatalf("HTTP calls = %v, want exactly one summary call and one turn call", paths)
+	}
+	for i, path := range paths {
+		if path != "/responses" {
+			t.Errorf("request %d path = %q, want /responses (never a /compact endpoint)", i, path)
+		}
+	}
+	requestTexts := make([]string, len(bodies))
+	for index, body := range bodies {
+		input, ok := body["input"].([]any)
+		if !ok {
+			t.Fatalf("request %d input = %T, want array", index, body["input"])
+		}
+		var texts []string
+		for _, rawItem := range input {
+			item, ok := rawItem.(map[string]any)
+			if !ok {
+				continue
+			}
+			switch item["type"] {
+			case "compaction", "compaction_trigger":
+				t.Errorf("request %d carried opaque native compaction item %v", index, item["type"])
+			}
+			if parts, ok := item["content"].([]any); ok {
+				for _, rawPart := range parts {
+					if part, ok := rawPart.(map[string]any); ok {
+						if text, ok := part["text"].(string); ok {
+							texts = append(texts, text)
+						}
+					}
+				}
+			}
+		}
+		requestTexts[index] = strings.Join(texts, "\n")
+	}
+	if !strings.Contains(requestTexts[0], "You are the compaction agent") {
+		t.Errorf("request 0 is not the text summary request: %s", requestTexts[0])
+	}
+	if _, hasTools := bodies[0]["tools"]; hasTools {
+		t.Errorf("summary request advertised tools: %v", bodies[0]["tools"])
+	}
+	if !strings.Contains(requestTexts[1], strings.TrimSpace(summary)) {
+		t.Errorf("post-compaction request did not start from the text summary: %s", requestTexts[1])
+	}
 }

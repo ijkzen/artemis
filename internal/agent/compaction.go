@@ -103,6 +103,11 @@ type compactionTarget struct {
 // compact summarizes the conversation before a user boundary and records the
 // durable compaction. One summary runs at a time across sessions: generation
 // is blocking and a second concurrent request would waste a provider call.
+// Every compaction is a text summary from the hidden compaction agent; Provider
+// native compaction (a /compact call, a compaction_trigger checkpoint, or opaque
+// native context replay) is not supported (V2 alignment #20), and a native
+// compaction declaration in provider or model configuration never reaches here
+// as a routing switch.
 func (r *Runtime) compact(ctx context.Context, sessionID string, target compactionTarget, trigger protocol.CompactionTrigger) (*state.Compaction, error) {
 	r.compactMu.Lock()
 	defer r.compactMu.Unlock()

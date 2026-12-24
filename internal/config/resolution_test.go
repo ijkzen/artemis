@@ -1541,3 +1541,70 @@ func TestProjectMCPCannotChangeTheTransportOrURLOfAGlobalServer(t *testing.T) {
 		t.Error("a narrowing project entry is not marked project")
 	}
 }
+
+// TestNativeCompactionConfigKeysAreNotTypedSettings proves top-level, provider,
+// and model settings keys named compaction (or OpenCode's settings.compaction)
+// never become a typed compaction policy or leak into a request body overlay:
+// Artemis only runs text-summary compaction (#20), never Provider native
+// compaction.
+func TestNativeCompactionConfigKeysAreNotTypedSettings(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
+		"compaction": {"type": "native"},
+		"providers": {
+			"openai": {
+				"protocol": "openai-responses",
+				"baseURL": "https://api.openai.com/v1",
+				"auth": {"type": "none"},
+				"compaction": {"type": "native"},
+				"settings": {"compaction": {"type": "native"}},
+				"models": {
+					"gpt-5.6": {
+						"compaction": {"type": "native"},
+						"settings": {"compaction": {"type": "native"}}
+					}
+				}
+			}
+		}
+	}`)
+	manager := newManager(t, f, config.Options{})
+	resolved := manager.Global()
+
+	foundTopLevel := false
+	for _, d := range resolved.Diagnostics {
+		if d.Code == config.CodeUnknownKey && d.Path == "compaction" {
+			foundTopLevel = true
+		}
+	}
+	if !foundTopLevel {
+		t.Errorf("diagnostics = %+v, want top-level compaction dropped with config_unknown_key", resolved.Diagnostics)
+	}
+
+	provider, ok := resolved.Settings.Providers["openai"]
+	if !ok {
+		t.Fatal("provider with native compaction declarations was dropped")
+	}
+	if provider.Body != nil {
+		t.Errorf("provider Body = %v, want native declarations never to become body overlays", provider.Body)
+	}
+	modelRaw, ok := provider.Models["gpt-5.6"].(map[string]any)
+	if !ok {
+		t.Fatalf("model overlay = %#v, want raw map preserved for catalog merge diagnostics", provider.Models["gpt-5.6"])
+	}
+	if modelRaw["compaction"] == nil || modelRaw["settings"] == nil {
+		t.Fatalf("model overlay keys = %v, want catalog merge to diagnose them", modelRaw)
+	}
+
+	values := resolved.Values()
+	if _, exists := values["compaction"]; exists {
+		t.Error("typed Values() must not carry a compaction policy key")
+	}
+	providerValues := values["providers"].(map[string]any)["openai"].(map[string]any)
+	for _, key := range []string{"compaction", "settings"} {
+		if _, exists := providerValues[key]; exists {
+			t.Errorf("typed provider Values() carries %q, want it ignored by decode", key)
+		}
+	}
+}

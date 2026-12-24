@@ -235,9 +235,13 @@ type Provider struct {
 	Auth     Auth              `json:"auth,omitempty"`
 	Headers  map[string]string `json:"headers,omitempty"`
 	// Body is the provider request overlay merged into every request body.
-	Body   map[string]any `json:"body,omitempty"`
-	TLS    map[string]any `json:"tls,omitempty"`
-	Proxy  string         `json:"proxy,omitempty"`
+	Body  map[string]any `json:"body,omitempty"`
+	TLS   map[string]any `json:"tls,omitempty"`
+	Proxy string         `json:"proxy,omitempty"`
+	// Models holds raw per-model overlays under providers.<id>.models.
+	// OpenCode's settings / settings.compaction policy keys are not typed
+	// fields here: compaction is always Artemis's text summary (#20), never
+	// a provider /compact call selected from configuration.
 	Models map[string]any `json:"models,omitempty"`
 	// Project marks a provider contributed by project config. Such a provider
 	// may not consume global credentials, including catalog env names and the

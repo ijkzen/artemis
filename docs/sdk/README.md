@@ -427,6 +427,14 @@ The full transcript is kept. `SessionSync` returns the compaction records in
 next request starts from. The synthetic summary message is rebuilt from the
 record, never stored as a message.
 
+Compaction is always this text-summary flow, regardless of model or provider
+configuration. Artemis does not support Provider native compaction (OpenCode's
+`compaction: {type: "native"}` policy, a provider `/compact` endpoint call, or a
+`compaction_trigger` checkpoint with opaque context replay; V2 alignment #20).
+A native declaration in config never routes to a provider compaction endpoint;
+`Compact` and automatic compaction still produce the fixed-heading text summary
+above.
+
 ## Attachments
 
 Attachments are uploaded for one session and referenced by a prompt. The
