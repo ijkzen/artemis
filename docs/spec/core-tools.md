@@ -57,10 +57,34 @@ session.tool.input.started (transient) → input.delta* (transient) → input.en
   → tool.success | tool.failed (durable, exactly one)
 ```
 
+The lifecycle above is one call's view. Across one model response, `tool.called` and local
+execution overlap the provider stream rather than waiting for it to finish.
+
 - One terminal event per call. A user denial, a policy denial, an interrupt, a validation error,
   or a crash all produce a terminal `tool.failed`; no call is left open (#9 §15, #11 §5).
-- A failed tool call does not fail its siblings; consecutive read-only calls may run in parallel
-  (#9 §4). `read` is read-only; `write`, `edit`, `shell`, and `question` are serial barriers.
+- Streaming start and order: each call (including calls grouped in one `ToolCalls` event) has its
+  `tool.called` persisted in provider arrival order and then starts executing immediately, before
+  the provider stream emits `Finish` or ends. A call's execution and its terminal fact always come
+  after its own `tool.called`.
+- Local concurrency: local calls in the same response may run concurrently regardless of tool name,
+  with `Prepare`, permission-gate authorization, execution, and the single terminal fact happening
+  once per call. Per-source event order is deterministic; cross-source completion order need not
+  match call order. Durable conversation and next-request tool calls and results follow
+  `tool.called` (`seq`) order via `ToolExchanges`, not terminal completion order.
+- Per-path serialization still applies under concurrency: `write` and `edit` serialize on the
+  canonical path through `PathLocks` across the read/check/write transaction (§7.3), never during
+  permission asks. `shell` and `question` are not global serial barriers.
+- Step boundary: the next Step starts only after the provider stream has finished and every started
+  tool has reached a terminal state with its terminal fact durable. `step.started` and `step.ended`
+  (with its end snapshot) wrap the whole step, including all tool side effects and terminal facts.
+- A failed tool call does not fail its siblings or the turn; ordinary failures — including
+  `permission_rejected` and `question_dismissed` — are written as `tool.failed` and fed back to the
+  model as that call's tool result in the next Step.
+- Interrupt and failure cleanup: user cancel, shutdown, or a provider stream failure (including
+  inactivity) cancels unfinished local tools and joins all started ones. Each `tool.called` keeps
+  exactly one terminal fact, written with a cancellation-detached context before `step.ended`.
+  Once an attempt has started any tool call, that attempt never retries or compacts-and-retries the
+  provider request, so already accepted calls never execute twice.
 - The message projection stores the tool call as a content part:
 
 ```jsonc

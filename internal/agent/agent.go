@@ -307,6 +307,9 @@ type activeExecution struct {
 	// step is the execution's step counter. Only the execution goroutine
 	// touches it.
 	step int64
+	// stepOpen marks that the current step's step.started is durable and its
+	// step.ended has not been written yet. Only the execution goroutine touches it.
+	stepOpen bool
 	// stepStart is the snapshot captured before the current step's model
 	// request, or nil when the session directory has no snapshots.
 	stepStart *snapshot.Artifact

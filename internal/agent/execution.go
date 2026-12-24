@@ -397,30 +397,25 @@ func (r *Runtime) appendEvents(ctx context.Context, sessionID string, inputs ...
 func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, execution *activeExecution) error {
 	for {
 		step, err := r.runStep(ctx, sessionID, workspaceID, execution)
+		// runStep joins every tool it started before returning, so the end
+		// snapshot and step.ended wrap the whole step's tool side effects.
+		r.endStep(ctx, sessionID, execution)
 		if err != nil {
-			r.endStep(ctx, sessionID, execution)
 			return err
 		}
-		if len(step.calls) == 0 {
-			r.endStep(ctx, sessionID, execution)
-			return nil
-		}
-		// A step with tool calls runs another step once every call is
+		// A step with tool calls runs another step now that every call is
 		// terminal. A failed call is fed back as its tool result; it never
 		// fails its siblings or the turn.
-		if _, err := r.runTools(ctx, sessionID, workspaceID, step.messageID, step.calls, execution); err != nil {
-			r.endStep(ctx, sessionID, execution)
-			return err
+		if len(step.calls) == 0 {
+			return nil
 		}
-		r.endStep(ctx, sessionID, execution)
 	}
 }
 
-// stepResult is one completed step: the assistant message it produced and the
-// tool calls the model emitted.
+// stepResult is one completed step: the tool calls the model emitted and has
+// already executed to a terminal fact.
 type stepResult struct {
-	messageID string
-	calls     []provider.ToolCall
+	calls []provider.ToolCall
 }
 
 // maxHookDelayMs is the largest millisecond delay representable as a positive
@@ -428,8 +423,10 @@ type stepResult struct {
 const maxHookDelayMs = float64(9_223_372_036_854)
 
 // runStep performs one model request and records its durable message
-// boundaries. It returns the assistant message and the tool calls the model
-// emitted; the caller ends the step once those calls are terminal.
+// boundaries. Tool calls start executing concurrently as soon as their
+// tool.called fact is durable, before the provider stream finishes. The step
+// ends only after the provider stream and every started tool have finished and
+// written their terminal facts; the caller records step.ended.
 func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, execution *activeExecution) (*stepResult, error) {
 	request, _, err := r.providerRequest(ctx, sessionID)
 	if err != nil {
@@ -457,6 +454,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		r.log.Error("agent: open step", "session", sessionID, "step", step, "error", err)
 		return nil, &turnFailure{code: "internal_error", message: "cannot record the step"}
 	}
+	execution.stepOpen = true
 	r.setStreaming(sessionID, messageID, "")
 	defer r.clearStreaming(sessionID)
 
@@ -528,13 +526,40 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		}
 		r.applySessionContextHook(sessionID, execution, &outgoing)
 		r.applyModelRequestHook(sessionID, executionAgentID(execution), hook.RequestKindPrimary, &outgoing)
-		stream, err := r.opts.Provider.Stream(ctx, outgoing)
-		if err == nil {
-			err = r.readStream(ctx, sessionID, workspaceID, messageID, stream, &text, &rawUsage, &calls, &reasoning)
-		}
+		attemptTools := newStepTools(ctx, r, sessionID, workspaceID, execution)
+		err = func() error {
+			// Deferred stop cancels nothing that already finished on the
+			// normal path (wait joined first); on any error it interrupts
+			// unfinished tools and joins every started goroutine before the
+			// caller classifies the error, compacts, or closes the message.
+			defer attemptTools.stop()
+			stream, streamErr := r.opts.Provider.Stream(ctx, outgoing)
+			if streamErr == nil {
+				streamErr = r.readStream(ctx, sessionID, workspaceID, messageID, stream, &text, &rawUsage, &calls, &reasoning, attemptTools)
+			}
+			if streamErr != nil {
+				return streamErr
+			}
+			if waitErr := attemptTools.wait(); waitErr != nil {
+				return waitErr
+			}
+			return ctx.Err()
+		}()
 		if err == nil {
 			usage = r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage)
 			break
+		}
+
+		// Once a call has started (or local tool bookkeeping failed), never
+		// retry or compact the request: re-asking could execute accepted calls
+		// twice. Unfinished tools are already stopped and joined above.
+		var localFailure *turnFailure
+		if errors.As(err, &localFailure) {
+			r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
+			if ctx.Err() != nil {
+				return nil, errInterrupted
+			}
+			return nil, localFailure
 		}
 
 		kind, code, message := r.classify(ctx, err)
@@ -573,10 +598,10 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		}
 
 		canRetry := attempts < r.opts.MaxRetries
-		proposedRetry := kind == retry && canRetry
+		proposedRetry := kind == retry && canRetry && attemptTools.len() == 0
 		delay := r.retryDelay(attempts+1, err)
 		decisionRetry := proposedRetry
-		hookApplies := canRetry && kind != failureInterrupted && kind != failureInactivity &&
+		hookApplies := canRetry && attemptTools.len() == 0 && kind != failureInterrupted && kind != failureInactivity &&
 			code != provider.CodeContextOverflow
 		if hookApplies && r.opts.Hooks != nil {
 			ref := modelRef(model)
@@ -654,7 +679,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 	if err := r.completeMessage(ctx, sessionID, messageID, text.String(), usage, &reasoning); err != nil {
 		return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
 	}
-	return &stepResult{messageID: messageID, calls: calls}, nil
+	return &stepResult{calls: calls}, nil
 }
 
 // retryDelay is the wait before attempt: the configured jittered backoff,
@@ -823,10 +848,11 @@ func (r *Runtime) closeOpenMessage(ctx context.Context, sessionID, messageID, te
 	}
 }
 
-// readStream reads one provider stream to its finish event. A read that
+// readStream reads one provider stream to its finish event, handing tool calls
+// to tools as each ToolCalls event arrives rather than at Finish. A read that
 // produces nothing for the inactivity timeout ends the execution, not the
 // step: a stalled provider is never silently retried.
-func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messageID string, stream provider.Stream, text *strings.Builder, usage **provider.Usage, calls *[]provider.ToolCall, reasoning *reasoningTrace) error {
+func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messageID string, stream provider.Stream, text *strings.Builder, usage **provider.Usage, calls *[]provider.ToolCall, reasoning *reasoningTrace, tools *stepTools) error {
 	defer func() { _ = stream.Close() }()
 	for {
 		readCtx, cancel := context.WithTimeout(ctx, r.opts.InactivityTimeout)
@@ -869,6 +895,12 @@ func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messag
 			copied := *event
 			*usage = &copied
 		case *provider.ToolCalls:
+			if len(event.Calls) == 0 {
+				continue
+			}
+			if err := tools.start(messageID, event.Calls); err != nil {
+				return err
+			}
 			*calls = append(*calls, event.Calls...)
 		case *provider.Finish:
 			return nil
@@ -931,6 +963,10 @@ func (r *Runtime) completeMessage(ctx context.Context, sessionID, messageID, tex
 // the execution's cancellation, so an interrupt still leaves the step's end
 // boundary durable. Snapshot failures are diagnostics, never step failures.
 func (r *Runtime) endStep(ctx context.Context, sessionID string, execution *activeExecution) {
+	if !execution.stepOpen {
+		return
+	}
+	execution.stepOpen = false
 	persist, cancel := persistContext(ctx)
 	defer cancel()
 

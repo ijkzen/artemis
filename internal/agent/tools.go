@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ijkzen/artemis/internal/pathjail"
@@ -14,17 +16,6 @@ import (
 	"github.com/ijkzen/artemis/internal/tool"
 	"github.com/ijkzen/artemis/protocol"
 )
-
-// toolOutput is one call's result as the next provider request sees it.
-type toolOutput struct {
-	// CallID is the ID the provider request must use for this call: the
-	// provider's own ID when it supplied one.
-	CallID string
-	Name   string
-	Text   string
-	// Parts are the media attachments the result produced.
-	Parts []provider.ContentPart
-}
 
 // toolDefinitionsIn returns the tools advertised for one workspace: the static
 // set plus that workspace's ready MCP tools. It is what a provider request
@@ -94,125 +85,216 @@ func automationIDFromSource(sourceType, sourceID string) string {
 	return id
 }
 
-// runTools runs the tool calls of one step. Every call is recorded as called
-// before any runs, so an interrupt cannot leave a call without a durable
-// fact. A failed call is fed back to the model as its tool result and never
-// fails its siblings or the turn.
-func (r *Runtime) runTools(ctx context.Context, sessionID, workspaceID, messageID string, calls []provider.ToolCall,
-	execution *activeExecution) ([]toolOutput, error) {
-	skills := execution.skills
-	profile := execution.profile
-	agentRules := execution.agentRules
-	outputs := make([]toolOutput, len(calls))
-	callIDs := make([]string, len(calls))
-	for i := range calls {
-		callIDs[i] = protocol.NewID(protocol.PrefixToolCall)
-	}
+// toolRunSlot carries one tool goroutine's outcome back to the stream reader.
+// Each goroutine writes only its own slot before calling Done on the group.
+type toolRunSlot struct {
+	err error
+}
 
-	var env *tool.Env
-	if r.opts.Tools != nil {
-		var err error
-		env, err = r.toolEnv(ctx, sessionID, workspaceID, skills, agentRules)
+// stepTools runs one attempt's tool calls concurrently as the provider stream
+// emits them. Only the stream reader goroutine calls start, len, and wait, and
+// never after it has stopped calling start. Per-source order is preserved by
+// persisting each call's tool.called before launching its goroutine; terminal
+// facts are written once per call by that call's own goroutine.
+type stepTools struct {
+	runtime        *Runtime
+	sessionID      string
+	workspaceID    string
+	skills         tool.SkillStore
+	profile        toolProfile
+	agentRules     []permission.Rule
+	model          string
+	automationID   string
+	automationTurn bool
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	// env is built lazily on the first call and shared read-only: Execute
+	// copies it per call. slots holds one heap slot per started call.
+	env   *tool.Env
+	slots []*toolRunSlot
+	wg    sync.WaitGroup
+}
+
+func newStepTools(ctx context.Context, r *Runtime, sessionID, workspaceID string, execution *activeExecution) *stepTools {
+	child, cancel := context.WithCancel(ctx)
+	return &stepTools{
+		runtime:        r,
+		sessionID:      sessionID,
+		workspaceID:    workspaceID,
+		skills:         execution.skills,
+		profile:        execution.profile,
+		agentRules:     execution.agentRules,
+		model:          execution.model,
+		automationID:   execution.automationID,
+		automationTurn: execution.automationTurn,
+		ctx:            child,
+		cancel:         cancel,
+	}
+}
+
+// len reports how many tool calls this attempt has started.
+func (t *stepTools) len() int {
+	return len(t.slots)
+}
+
+// start persists each call's tool.called in provider order and then launches
+// its execution goroutine, so execution never begins before the durable fact.
+func (t *stepTools) start(messageID string, calls []provider.ToolCall) error {
+	if len(calls) == 0 {
+		return nil
+	}
+	if t.ctx.Err() != nil {
+		return t.ctx.Err()
+	}
+	if t.env == nil && t.runtime.opts.Tools != nil {
+		env, err := t.runtime.toolEnv(t.ctx, t.sessionID, t.workspaceID, t.skills, t.agentRules)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, errInterrupted
+			if t.ctx.Err() != nil {
+				return t.ctx.Err()
 			}
-			r.log.Error("agent: prepare tool environment", "session", sessionID, "error", err)
-			return nil, &turnFailure{code: "internal_error", message: "cannot prepare the session tools"}
+			t.runtime.log.Error("agent: prepare tool environment", "session", t.sessionID, "error", err)
+			return &turnFailure{code: "internal_error", message: "cannot prepare the session tools"}
 		}
 		env.MessageID = messageID
-		env.Model = execution.model
-		env.AutomationID = execution.automationID
-		env.AutomationTurn = execution.automationTurn
+		env.Model = t.model
+		env.AutomationID = t.automationID
+		env.AutomationTurn = t.automationTurn
+		t.env = env
 	}
 
-	inputs := make([]state.EventInput, len(calls))
-	for i, call := range calls {
+	for _, call := range calls {
+		if t.ctx.Err() != nil {
+			return t.ctx.Err()
+		}
+		callID := protocol.NewID(protocol.PrefixToolCall)
 		input := json.RawMessage(call.Input)
 		if !json.Valid(input) {
 			// The called event payload must stay valid JSON; the malformed
 			// input itself is rejected by the tool as invalid_tool_input.
 			input = json.RawMessage("null")
 		}
-		inputs[i] = eventInput(protocol.EventToolCalled, &protocol.ToolCalledData{
-			ToolCallID:     callIDs[i],
+		// appendEvents detaches cancellation from the write, so a cancel
+		// racing this call cannot strand a started goroutine without its
+		// durable tool.called.
+		if _, err := t.runtime.appendEvents(t.ctx, t.sessionID, eventInput(protocol.EventToolCalled, &protocol.ToolCalledData{
+			ToolCallID:     callID,
 			Tool:           call.Name,
 			Input:          input,
 			MessageID:      messageID,
 			ProviderCallID: call.ID,
 			ProviderMeta:   providerMetaData(call.Meta),
-		})
+		})); err != nil {
+			t.runtime.log.Error("agent: record tool call", "session", t.sessionID, "error", err)
+			return &turnFailure{code: "internal_error", message: "cannot record the tool calls"}
+		}
+
+		slot := &toolRunSlot{}
+		t.slots = append(t.slots, slot)
+		env := t.env
+		t.wg.Add(1)
+		go func(call provider.ToolCall, callID string, slot *toolRunSlot) {
+			// Tool goroutines run outside execute's recover. Contain a panic
+			// here so the process survives, the call still gets a terminal
+			// fact, and the turn fails instead of leaving the call open.
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					t.runtime.log.Error("agent: tool panic", "session", t.sessionID, "call", callID,
+						"panic", recovered, "stack", string(debug.Stack()))
+					const message = "The tool call failed because of an internal error."
+					_ = t.runtime.failTool(t.ctx, t.sessionID, callID, call.Name, "internal_error", message, nil, nil, 0)
+					slot.err = &turnFailure{code: "panic", message: "internal error"}
+				}
+				t.wg.Done()
+			}()
+			slot.err = t.runtime.executeToolCall(t.ctx, env, t.profile, t.sessionID, call, callID)
+		}(call, callID, slot)
 	}
-	if len(inputs) > 0 {
-		if _, err := r.appendEvents(ctx, sessionID, inputs...); err != nil {
-			r.log.Error("agent: record tool calls", "session", sessionID, "error", err)
-			return nil, &turnFailure{code: "internal_error", message: "cannot record the tool calls"}
-		}
-	}
-
-	for i, call := range calls {
-		outputID := call.ID
-		if outputID == "" {
-			outputID = callIDs[i]
-		}
-		outputs[i] = toolOutput{CallID: outputID, Name: call.Name}
-
-		if ctx.Err() != nil {
-			r.failTool(ctx, sessionID, callIDs[i], call.Name, "aborted", "The tool call was cancelled.", nil, nil, 0)
-			outputs[i].Text = "The tool call was cancelled."
-			continue
-		}
-
-		started := time.Now()
-		var (
-			result  *tool.Result
-			failure *tool.Failure
-		)
-		if r.opts.Tools == nil {
-			failure = &tool.Failure{
-				Type:    "unknown_tool",
-				Message: "Tools are not available in this build.",
-				Content: []protocol.ToolContentPart{{Type: "text", Text: "Tools are not available in this build."}},
-			}
-		} else if !profile.allows(call.Name) {
-			// A profile that does not advertise a tool must not run it either,
-			// even if the model emits a call for it.
-			failure = &tool.Failure{
-				Type:    "unknown_tool",
-				Message: "Unknown tool: " + call.Name,
-				Content: []protocol.ToolContentPart{{Type: "text", Text: "Unknown tool: " + call.Name}},
-			}
-		} else {
-			result, failure = r.opts.Tools.Execute(ctx, env, tool.Call{
-				ID:         callIDs[i],
-				ProviderID: call.ID,
-				Name:       call.Name,
-				Input:      json.RawMessage(call.Input),
-			})
-		}
-		duration := time.Since(started).Milliseconds()
-
-		if failure != nil {
-			r.failTool(ctx, sessionID, callIDs[i], call.Name, failure.Type, failure.Message,
-				failure.Content, failure.Metadata, duration)
-			outputs[i].Text = contentText(failure.Content, failure.Message)
-			continue
-		}
-		outputs[i].Text = contentText(result.Content, "")
-		outputs[i].Parts = r.toolContentParts(ctx, result.Content)
-		if err := r.recordToolSuccess(ctx, sessionID, callIDs[i], call.Name, result, duration); err != nil {
-			r.log.Error("agent: record tool success", "session", sessionID, "error", err)
-			return nil, &turnFailure{code: "internal_error", message: "cannot record the tool result"}
-		}
-	}
-
-	if ctx.Err() != nil {
-		return outputs, errInterrupted
-	}
-	return outputs, nil
+	return nil
 }
 
-// toolEnv builds the per-session environment for one step's tool batch.
+// wait joins every started tool without cancelling them, for a provider stream
+// that finished normally. Terminal facts are durable when it returns.
+func (t *stepTools) wait() error {
+	t.wg.Wait()
+	for _, slot := range t.slots {
+		if slot.err != nil {
+			return slot.err
+		}
+	}
+	return nil
+}
+
+// stop interrupts unfinished tools and joins every started goroutine. Each
+// goroutine writes its own terminal fact with a detached context before
+// exiting, so no caller needs a second sweeper that could duplicate a terminal
+// event. stop is idempotent and must run after start is no longer called.
+func (t *stepTools) stop() {
+	t.cancel()
+	t.wg.Wait()
+}
+
+// executeToolCall runs one authorized call and writes its single terminal
+// fact. Ordinary tool failures — including permission_rejected and
+// question_dismissed — are model-facing tool results, never step failures.
+func (r *Runtime) executeToolCall(ctx context.Context, env *tool.Env, profile toolProfile, sessionID string,
+	call provider.ToolCall, callID string) error {
+	if ctx.Err() != nil {
+		if err := r.failTool(ctx, sessionID, callID, call.Name, "aborted", "The tool call was cancelled.", nil, nil, 0); err != nil {
+			return &turnFailure{code: "internal_error", message: "cannot record the tool result"}
+		}
+		return nil
+	}
+
+	started := time.Now()
+	var (
+		result  *tool.Result
+		failure *tool.Failure
+	)
+	switch {
+	case r.opts.Tools == nil:
+		failure = &tool.Failure{
+			Type:    "unknown_tool",
+			Message: "Tools are not available in this build.",
+			Content: []protocol.ToolContentPart{{Type: "text", Text: "Tools are not available in this build."}},
+		}
+	case !profile.allows(call.Name):
+		// A profile that does not advertise a tool must not run it either,
+		// even if the model emits a call for it.
+		failure = &tool.Failure{
+			Type:    "unknown_tool",
+			Message: "Unknown tool: " + call.Name,
+			Content: []protocol.ToolContentPart{{Type: "text", Text: "Unknown tool: " + call.Name}},
+		}
+	default:
+		result, failure = r.opts.Tools.Execute(ctx, env, tool.Call{
+			ID:         callID,
+			ProviderID: call.ID,
+			Name:       call.Name,
+			Input:      json.RawMessage(call.Input),
+		})
+	}
+	duration := time.Since(started).Milliseconds()
+
+	if failure != nil {
+		if err := r.failTool(ctx, sessionID, callID, call.Name, failure.Type, failure.Message,
+			failure.Content, failure.Metadata, duration); err != nil {
+			return &turnFailure{code: "internal_error", message: "cannot record the tool result"}
+		}
+		return nil
+	}
+	if result == nil {
+		result = &tool.Result{}
+	}
+	if err := r.recordToolSuccess(ctx, sessionID, callID, call.Name, result, duration); err != nil {
+		r.log.Error("agent: record tool success", "session", sessionID, "error", err)
+		return &turnFailure{code: "internal_error", message: "cannot record the tool result"}
+	}
+	return nil
+}
+
+// toolEnv builds the per-session environment shared by one attempt's tool calls.
 func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, skills tool.SkillStore,
 	agentRules []permission.Rule) (*tool.Env, error) {
 	session, err := r.store.GetSession(ctx, sessionID)
@@ -264,20 +346,22 @@ func (r *Runtime) recordToolSuccess(ctx context.Context, sessionID, callID, name
 }
 
 // failTool appends the failed terminal fact of one call. A terminal write
-// failure is logged: the execution is already ending or the store is broken.
-func (r *Runtime) failTool(ctx context.Context, sessionID, callID, name, failureType, message string, content []protocol.ToolContentPart, metadata json.RawMessage, durationMs int64) {
+// failure is logged and returned to the caller.
+func (r *Runtime) failTool(ctx context.Context, sessionID, callID, name, failureType, message string, content []protocol.ToolContentPart, metadata json.RawMessage, durationMs int64) error {
 	if content == nil {
 		content = []protocol.ToolContentPart{{Type: "text", Text: message}}
 	}
-	if _, err := r.appendEvents(ctx, sessionID, eventInput(protocol.EventToolFailed, &protocol.ToolFailedData{
+	_, err := r.appendEvents(ctx, sessionID, eventInput(protocol.EventToolFailed, &protocol.ToolFailedData{
 		ToolCallID: callID,
 		Tool:       name,
 		Error:      protocol.ToolErrorData{Type: failureType, Message: message, Metadata: metadata},
 		Content:    content,
 		DurationMs: durationMs,
-	})); err != nil {
+	}))
+	if err != nil {
 		r.log.Error("agent: record tool failure", "session", sessionID, "call", callID, "error", err)
 	}
+	return err
 }
 
 // contentText joins the text parts of a tool result, falling back to message.
