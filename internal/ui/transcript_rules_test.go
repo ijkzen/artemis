@@ -415,3 +415,90 @@ func hasBlankVerticalBand(img interface{ At(x, y int) color.Color }, x0, x1, y0,
 	}
 	return false
 }
+
+// A collapsed running consecutive group with no active item (model thinking or
+// step gap between commands) still shows the last command's concrete summary
+// (never bare aggregate stats); once a new command starts it lends the header
+// to that active command; once text follows the group it closes to stats.
+func TestTranscriptRunningGroupWithoutActiveItemShowsLastCommand(t *testing.T) {
+	tr := newTranscript()
+	entry := turnEntry("m0", "run checks", "")
+	entry.Turn.Running = true
+	entry.Turn.Loading = true
+	entry.Turn.Text = nil
+	entry.Turn.Work = []clientui.TranscriptRow{
+		{ID: "s1", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolShell, Tool: "shell", Command: "echo first", Status: "success",
+		}},
+		{ID: "s2", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolShell, Tool: "shell", Command: "cd pkg\ngo test ./...", Status: "success",
+		}},
+	}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 600,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+
+	exactCount := func(text string) int {
+		count := 0
+		for _, s := range tt.Texts() {
+			if s == text {
+				count++
+			}
+		}
+		return count
+	}
+	// Aggregate stats only exists as the trigger's accessible label, not a
+	// visible text node while closed and running.
+	if got := exactCount("Run 2 commands"); got != 1 {
+		t.Fatalf("aggregate occurrences while closed running = %d, want only a11y label: %q", got, tt.Texts())
+	}
+	if !tt.HasText("cd pkg go test ./...") {
+		t.Fatalf("last command summary not visible in collapsed running group: %q", tt.Texts())
+	}
+	if tt.HasText("echo first") {
+		t.Fatalf("non-active earlier command rendered in collapsed group header: %q", tt.Texts())
+	}
+
+	// A new command starts: active command replaces last command in preview.
+	entry.Turn.Work = append(entry.Turn.Work, clientui.TranscriptRow{
+		ID: "s3", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolShell, Tool: "shell", Command: "make verify", Status: "running",
+		},
+	})
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt.Frame()
+	if !tt.HasText("make verify") || tt.HasText("cd pkg go test ./...") {
+		t.Fatalf("active command did not replace last command in group header: %q", tt.Texts())
+	}
+}
+
+// When an assistant text follows a consecutive work group while the turn is
+// still running, the earlier group is no longer the turn's tail group and its
+// collapsed header switches to completed statistics immediately.
+func TestTranscriptRunningGroupClosesToStatsWhenTextFollows(t *testing.T) {
+	tr := newTranscript()
+	entry := turnEntry("m0", "run then write", "")
+	entry.Turn.Running = true
+	entry.Turn.Loading = true
+	entry.Turn.Text = nil
+	entry.Turn.Work = []clientui.TranscriptRow{
+		{ID: "s1", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolShell, Tool: "shell", Command: "echo one", Status: "success",
+		}},
+		{ID: "s2", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolShell, Tool: "shell", Command: "make deploy-step", Status: "success",
+		}},
+		{ID: "txt", Kind: clientui.TranscriptAssistant, Text: "writing results now", Streaming: true},
+	}
+	tr.SetEntries([]clientui.TranscriptEntry{entry})
+	tt := ui.NewTesterWith(func(c *ui.Context) { tr.view(c, 760, nil, nil) }, 760, 600,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+	if !tt.HasText("Ran 2 commands") {
+		t.Fatalf("non-tail running-turn group did not show completed stats: %q", tt.Texts())
+	}
+	if tt.HasText("make deploy-step") {
+		t.Fatalf("non-tail collapsed group leaked its last command into header: %q", tt.Texts())
+	}
+}

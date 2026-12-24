@@ -47,12 +47,6 @@ func transcriptToolRowIn(c *ui.Context, row TranscriptRow, o TranscriptOptions, 
 	}, false)
 }
 
-// transcriptToolSummaryHeader is shared by an individual call and the active
-// preview of a running consecutive-work group.
-func transcriptToolSummaryHeader(c *ui.Context, row TranscriptRow, o TranscriptOptions, hint ui.Color, hovered bool) {
-	transcriptToolSummaryHeaderIn(c, row, o, hint, hovered, false)
-}
-
 func transcriptToolSummaryHeaderIn(c *ui.Context, row TranscriptRow, o TranscriptOptions, hint ui.Color, hovered bool, inGroup bool) {
 	card := row.Card
 	t := c.Theme()
@@ -79,7 +73,7 @@ func transcriptToolLabel(c *ui.Context, card *ToolCard) string {
 	label := transcriptToolVerb(c, card)
 	switch card.Family {
 	case ToolShell:
-		label += " " + firstLine(card.Command)
+		label += " " + commandSummary(card.Command)
 	case ToolRead, ToolWrite, ToolEdit:
 		label += " " + card.Path
 	case ToolSearch:
@@ -179,7 +173,14 @@ func transcriptToolSummary(c *ui.Context, card *ToolCard, hint ui.Color, hovered
 		if hovered {
 			color = hint
 		}
-		text(firstLine(card.Command), color)
+		// ZCode's summary renders the whole command in a single-line truncated
+		// element (CSS collapses newlines to spaces); firstLine alone could
+		// hide the real command behind a leading `cd dir` line.
+		command := commandSummary(card.Command)
+		if command == "" {
+			command = card.Title
+		}
+		text(command, color)
 	case ToolRead:
 		transcriptFileSummary(c, card.Path, scale, t.Text)
 		if card.LineStart > 0 {
@@ -497,6 +498,32 @@ func transcriptDiffLine(c *ui.Context, line DiffLine) {
 		ui.Text(c, line.Text).Font("monospace").FontSize(12).LineHeight(1.4).
 			TextColor(color).Selectable().SingleLine()
 	})
+}
+
+// transcriptToolSummaryPreviewHeader renders a tool row inside a running
+// consecutive group's collapsed header preview (ZCode's SummaryPreviewContext):
+// icon, shimmering verb without rewriting the tool's own status, command
+// summary, and failure tag. No detail body or auto-open state.
+func transcriptToolSummaryPreviewHeader(c *ui.Context, row TranscriptRow, o TranscriptOptions, hint ui.Color) {
+	card := row.Card
+	if card == nil {
+		return
+	}
+	t := c.Theme()
+	ui.Icon(c, transcriptToolIcon(card)).FontSize(16).TextColor(hint)
+	transcriptShimmerText(c, "tool-verb-"+row.ID, transcriptToolVerb(c, card),
+		14*textScale(c), t.Text, 0)
+	transcriptToolSummary(c, card, hint, false)
+	if card.Status == "failed" {
+		ui.Text(c, msg(c, "transcript.tool.failedStatus", nil)).FontSize(14 * textScale(c)).
+			TextColor(t.Danger).SingleLine().Shrink(0)
+	}
+}
+
+// commandSummary collapses whitespace runs (including newlines) to single
+// spaces, matching HTML's whitespace collapse in ZCode's truncated command.
+func commandSummary(command string) string {
+	return strings.Join(strings.Fields(command), " ")
 }
 
 // stripReadHeader removes a read result's "Read file ..." header, leaving

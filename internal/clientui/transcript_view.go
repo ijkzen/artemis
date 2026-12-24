@@ -513,13 +513,24 @@ func transcriptWorkGroup(c *ui.Context, turn *TranscriptTurn, group TranscriptWo
 			}
 		}
 	}
-	transcriptDisclosure(c, "workgroup-"+group.Key, stats, open, o, false, func(hint ui.Color, rowHovered bool) {
-		if running && !*open && active != nil {
-			switch active.Kind {
+	transcriptDisclosure(c, "workgroup-"+group.Key, stats, open, o, false, func(hint ui.Color, _ bool) {
+		if running && !*open {
+			// ZCode's ConsecutiveSummaryGroup while groupRunning && !open renders
+			// current = active ?? last's row summary in SummaryPreviewContext —
+			// never aggregate statistics. Without an active item (model thinking
+			// or a step gap between commands), the last concrete command stays
+			// visible so the reader still sees what ran.
+			current := &group.Rows[len(group.Rows)-1]
+			if active != nil {
+				current = active
+			}
+			switch current.Kind {
 			case TranscriptTool:
-				transcriptToolSummaryHeader(c, *active, o, hint, rowHovered)
+				if current.Card != nil {
+					transcriptToolSummaryPreviewHeader(c, *current, o, hint)
+				}
 			case TranscriptReasoning:
-				transcriptReasoningPreview(c, *active, o, hint)
+				transcriptReasoningGroupPreview(c, *current, o, hint)
 			}
 			return
 		}
@@ -528,8 +539,7 @@ func transcriptWorkGroup(c *ui.Context, turn *TranscriptTurn, group TranscriptWo
 			return
 		}
 		if running && active == nil {
-			// With no active row the unfinished group's aggregate scans;
-			// an active row instead lends the header its own summary above.
+			// Open running group header keeps its statistics scanning.
 			transcriptShimmerText(c, "group-"+group.Key, stats, 14*textScale(c), t.Text, 1)
 			return
 		}
@@ -557,6 +567,26 @@ func transcriptWorkGroup(c *ui.Context, turn *TranscriptTurn, group TranscriptWo
 			})
 		})
 	}, false)
+}
+
+// transcriptReasoningGroupPreview lends a running group's header the thought
+// summary: while arriving it scans Thinking with the newest line; once that
+// thought has ended it shows Thought with its duration under a preview scan,
+// without rewriting its state.
+func transcriptReasoningGroupPreview(c *ui.Context, row TranscriptRow, o TranscriptOptions, hint ui.Color) {
+	if row.Streaming {
+		transcriptReasoningPreview(c, row, o, hint)
+		return
+	}
+	t := c.Theme()
+	ui.Icon(c, icons.Brain).FontSize(16).TextColor(hint)
+	label := msg(c, "transcript.thought", nil)
+	ui.Row(c).Gap(Space8).AlignItems(ui.Center).Shrink(0).Children(func() {
+		transcriptShimmerText(c, "group-thought-"+row.ID, label, 14*textScale(c), t.Text, 0)
+		if duration := transcriptThoughtDuration(c, row.DurationMS); duration != "" {
+			ui.Text(c, duration).FontSize(14 * textScale(c)).TextColor(TextSubtle(t)).SingleLine()
+		}
+	})
 }
 
 // transcriptReasoningPreview lends a running group's header the thought that
