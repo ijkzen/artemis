@@ -52,7 +52,7 @@ is ever built from request input.
   directory when it is a `SKILL.md` directory — and its `disabled` entry.
 
 After any write, the config manager republishes `config.updated`, and the
-next turn pins the new revision.
+next step resolves and pins the new revision.
 
 ## The file format
 

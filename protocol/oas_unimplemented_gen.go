@@ -759,7 +759,7 @@ func (UnimplementedHandler) InterruptSession(ctx context.Context, params Interru
 // ListAgentDefinitions implements listAgentDefinitions operation.
 //
 // Returns the workspace's resolved agent profiles — the built-in profiles, discovered definition
-// files, and inline configuration agents merged by ID, the same set a turn's context snapshot resolves
+// files, and inline configuration agents merged by ID, the same set a context snapshot resolves
 // through. Hidden maintenance profiles are never listed. A profile is editable only when it is a
 // global definition file; the write endpoints refuse everything else. Errors:
 // `404 workspace_not_found`.
@@ -1238,7 +1238,7 @@ func (UnimplementedHandler) ReleaseInboxItemEdit(ctx context.Context, params Rel
 // ReloadConfig implements reloadConfig operation.
 //
 // Re-resolves the selected configuration without waiting for the watcher; the returned revision is
-// what the next turn pins. Errors: `404 workspace_not_found`.
+// what the next step resolves. Errors: `404 workspace_not_found`.
 //
 // POST /api/v1/config/reload
 func (UnimplementedHandler) ReloadConfig(ctx context.Context, params ReloadConfigParams) (r *ConfigRevision, _ error) {

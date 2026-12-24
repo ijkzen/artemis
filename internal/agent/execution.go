@@ -215,16 +215,9 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 				// remaining items edit-locked): continue from the durable message
 				// tail and the restart prompt without inventing or re-delivering
 				// an inbox item. A new execution has its own single terminal.
-				turnContext, contextErr := r.resolveTurnContext(ctx, TurnRequest{
+				turnErr := r.runTurn(ctx, sessionID, workspaceID, execution, TurnRequest{
 					SessionID: sessionID, WorkspaceID: workspaceID,
-				})
-				var turnErr error
-				if contextErr != nil {
-					turnErr = contextErr
-				} else {
-					pinTurnContext(execution, turnContext)
-					turnErr = r.runTurn(ctx, sessionID, workspaceID, execution)
-				}
+				}, nil)
 				if turnErr != nil {
 					var failure *turnFailure
 					if errors.As(turnErr, &failure) && ctx.Err() == nil {
@@ -270,25 +263,24 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		first = false
 
 		execution.itemID = item.ID
-		execution.automationTurn = item.SourceType == state.InboxSourceAutomation
-		execution.automationID = automationIDFromSource(item.SourceType, item.SourceID)
-		turnContext, contextErr := r.resolveTurnContext(ctx, TurnRequest{
+		turnRequest := TurnRequest{
 			SessionID:   sessionID,
 			WorkspaceID: workspaceID,
 			ItemID:      item.ID,
 			SourceType:  item.SourceType,
 			SourceID:    item.SourceID,
-		})
+		}
+		turnContext, contextErr := r.resolveTurnContext(ctx, turnRequest)
 		var turnErr error
 		model := ""
 		if contextErr != nil {
 			turnErr = contextErr
 		} else {
-			pinTurnContext(execution, turnContext)
 			model = turnContext.Model
 		}
-		// The delivery records the exact selection pinned for this turn, so a
-		// restart and every client can tell which model ran it.
+		// The delivery records the exact selection resolved for the turn's
+		// first step, so a restart and every client can tell which model started
+		// it. Later steps re-resolve their own context without re-delivering.
 		if _, err := r.appendEvents(ctx, sessionID, eventInput(protocol.EventInboxDelivered,
 			&protocol.InboxDeliveredData{
 				ItemID: item.ID, ExecutionID: executionID,
@@ -300,7 +292,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 			return false
 		}
 		if contextErr == nil {
-			turnErr = r.runTurn(ctx, sessionID, workspaceID, execution)
+			turnErr = r.runTurn(ctx, sessionID, workspaceID, execution, turnRequest, turnContext)
 		}
 		execution.itemID = ""
 		if turnErr == nil {
@@ -409,7 +401,9 @@ func (r *Runtime) finishFailed(ctx context.Context, sessionID, executionID, code
 	}
 }
 
-// pinTurnContext copies a resolved turn context onto the active execution.
+// pinTurnContext copies a resolved step context onto the active execution.
+// Only the execution goroutine touches these fields, and runStep reads them
+// unchanged across every retry attempt of one step.
 func pinTurnContext(execution *activeExecution, turnContext *TurnContext) {
 	execution.system = turnContext.System
 	execution.agentID = turnContext.AgentID
@@ -431,7 +425,9 @@ func (r *Runtime) appendTerminalEvents(ctx context.Context, sessionID string, re
 	return r.store.AppendBatch(persist, sessionID, inputs...)
 }
 
-// resolveTurnContext pins the agent profile and system prefix for one turn.
+// resolveTurnContext resolves the agent profile and system prefix for one step.
+// A failure is classified before the caller opens a step, so an unopened step
+// never leaves a snapshot, message, or tool call behind.
 func (r *Runtime) resolveTurnContext(ctx context.Context, turn TurnRequest) (*TurnContext, error) {
 	if r.opts.SystemPrompt == nil {
 		return &TurnContext{}, nil
@@ -472,12 +468,31 @@ func (r *Runtime) appendEvents(ctx context.Context, sessionID string, inputs ...
 // runTurn handles the model loop for one admitted item. It runs steps until
 // the model emits no tool calls.
 //
-// Every step rebuilds its request from the durable projection. A step's
-// assistant message and tool results are durable before the next step opens,
-// so the rebuild is exact, and a compaction that lands mid-turn (automatic or
-// manual) applies to every later step.
-func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, execution *activeExecution) error {
+// Every step re-resolves its context from turn (reusing firstContext for the
+// turn's first step, which execute already resolved and recorded on
+// inbox.delivered) and rebuilds its request from the durable projection. The
+// previous step has already ended by the next iteration, so a resolution
+// failure returns before step.started and takes the caller's existing failure
+// or interrupt path. A step's assistant message and tool results are durable
+// before the next step opens, so the rebuild is exact; configuration, session
+// agent/model, instruction, tool, permission, and skill edits apply to the next
+// step, and a compaction that lands mid-turn applies to every later step.
+func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, execution *activeExecution,
+	turn TurnRequest, firstContext *TurnContext) error {
 	for {
+		turnContext := firstContext
+		firstContext = nil
+		if turnContext == nil {
+			resolved, err := r.resolveTurnContext(ctx, turn)
+			if err != nil {
+				return err
+			}
+			turnContext = resolved
+		}
+		pinTurnContext(execution, turnContext)
+		execution.automationTurn = turn.SourceType == state.InboxSourceAutomation
+		execution.automationID = automationIDFromSource(turn.SourceType, turn.SourceID)
+
 		step, err := r.runStep(ctx, sessionID, workspaceID, execution)
 		// runStep joins every tool it started before returning, so the end
 		// snapshot and step.ended wrap the whole step's tool side effects.

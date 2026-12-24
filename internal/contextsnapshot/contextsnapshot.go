@@ -1,10 +1,12 @@
-// Package contextsnapshot resolves the workspace context a turn pins: the
-// selected agent profile, the static system prefix, the permitted skill
-// catalog, and the command definitions.
+// Package contextsnapshot resolves the workspace context a step runs under:
+// the selected agent profile, the system prefix, the permitted skill catalog,
+// and the command definitions.
 //
 // It is the composition point between configuration resolution and the agent
-// runtime. The runtime asks for one snapshot per turn; a configuration edit
-// therefore applies to the next turn, never to a step in progress.
+// runtime. The runtime asks for one snapshot per step (with the turn's command
+// ID on every step of a command-expanded item); a configuration, session
+// agent/model, instruction, skill, or permission edit therefore applies to the
+// next step, never to a step or retry attempt already in progress.
 package contextsnapshot
 
 import (
@@ -43,7 +45,7 @@ type Options struct {
 	ModelResolver func(ctx context.Context, req ModelRequest) (ModelSelection, error)
 }
 
-// ModelRequest names the selection inputs a turn provides. The first
+// ModelRequest names the selection inputs a step resolution provides. The first
 // non-empty value wins in the order Override, AgentModel, SessionModel,
 // DefaultModel.
 type ModelRequest struct {
@@ -54,7 +56,7 @@ type ModelRequest struct {
 	DefaultModel string
 }
 
-// ModelSelection is the exact model a turn pins and the limits its context
+// ModelSelection is the exact model a step pins and the limits its context
 // budget uses.
 type ModelSelection struct {
 	Model         string
@@ -160,9 +162,10 @@ func (t *toolSkills) Activate(ctx context.Context, sessionID, id string) (*tool.
 	}, nil
 }
 
-// ResolveRequest names the session work a snapshot is pinned for. CommandID
+// ResolveRequest names the session work a snapshot is resolved for. CommandID
 // is the command whose expansion produced the turn's prompt; its agent and
-// model override the session's selection for this turn only. An ordinary
+// model override the session's selection for every step of this turn only.
+// An ordinary
 // prompt leaves it empty. AgentID selects an auxiliary profile such as title
 // instead of the session or command profile.
 type ResolveRequest struct {
@@ -172,7 +175,7 @@ type ResolveRequest struct {
 	AgentID     string
 }
 
-// Resolve builds the snapshot for one session turn.
+// Resolve builds the snapshot for one session step.
 func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, error) {
 	session, err := m.opts.Store.GetSession(ctx, req.SessionID)
 	if err != nil {
@@ -262,8 +265,8 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 }
 
 // loadDefinitions resolves a workspace's configuration and loads its
-// definition catalog: the agents, commands, and skills the session's turn
-// pins and the API lists read.
+// definition catalog: the agents, commands, and skills the session's steps
+// resolve and the API lists read.
 func (m *Manager) loadDefinitions(ctx context.Context, root string) (*config.Resolved, *definition.Set) {
 	resolved := m.resolveConfig(root)
 	settings := resolved.Settings

@@ -33,10 +33,10 @@ The canonical vocabulary for Artemis. Definitions describe concepts, not impleme
 - **Bundled search binary**: The pinned ripgrep executable Artemis ships and places on the PATH of shell, job, and PTY environments.
 - **Worktree**: An isolated git checkout of a workspace repository, created for a session, with its own branch and a defined set of copied ignored files. A worktree lives outside the workspace root.
 - **PTY**: An interactive pseudo-terminal owned by a workspace and optionally associated with a session, with replayable output.
-- **Workspace context snapshot**: The config, instructions, skills, commands, agents, permission rules, and MCP clients resolved and pinned for one turn.
+- **Workspace context snapshot**: The config, instructions, skills, commands, agents, permission rules, and MCP clients resolved and pinned for one step (re-resolved at each step boundary, while retries of a step reuse it).
 - **Global config**: The user-wide configuration that applies to every workspace; the only scope allowed to carry provider credentials and remote provider endpoints.
 - **Project config**: The configuration owned by one workspace; it may shape agents, tools, permissions, and local providers, but never carries credentials or remote provider endpoints, and it may only tighten security rules, never loosen them.
-- **Config revision**: An immutable resolution of the configuration and definition sources, pinned into a turn's workspace context snapshot.
+- **Config revision**: An immutable resolution of the configuration and definition sources, resolved into each step's workspace context snapshot.
 - **Compatibility directory**: A Claude or agents directory whose skills Artemis reads in place, without importing or modifying them.
 - **MCP server**: An external tool server, configured globally or per workspace, that Artemis connects to as a client and whose tools and resources it makes available to the model. A project-declared MCP server stays disabled until the user enables it.
 - **MCP tool name**: The model-visible, provider-safe name of a tool from an MCP server, formed from the server and tool names and used unchanged as its permission action.

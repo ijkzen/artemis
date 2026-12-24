@@ -19,13 +19,13 @@ Related: [ADR-0006 read-before-write](../adr/0006-read-before-write.md),
 ### 1.1 Definitions
 
 - **Tool definition**: `{name, description, inputSchema}`. Definitions are static per server
-  version except for the `subagent` description's available-profile suffix (§1.6), sorted by
-  name, and only advertised when the agent's effective permissions can ever allow the tool; a
-  wholly denied tool is omitted (#9 §2). The scheduled-task tools add one turn-level boundary
-  on top of effective permissions: `CronCreate`, `CronUpdate`, and `CronDelete` are omitted
-  during a scheduled automation run (including child sessions spawned from it), while
-  `CronPauseSelf` is omitted outside that run. The tool runtime still rejects direct calls to
-  a tool omitted for the turn.
+  version except for dynamic (MCP) tool sets and the `subagent` description's available-profile
+  suffix (§1.6), sorted by name, and only advertised when the step's resolved agent profile and
+  effective permissions allow the tool; a wholly denied tool is omitted (#9 §2). The
+  scheduled-task tools add one automation-run boundary on top of effective permissions:
+  `CronCreate`, `CronUpdate`, and `CronDelete` are omitted during a scheduled automation run
+  (including child sessions spawned from it), while `CronPauseSelf` is omitted outside that
+  run. The tool runtime still rejects direct calls to a tool omitted for the step.
 - **Tool call**: one model-emitted invocation, identified by a server-assigned `call_` UUIDv7.
   The provider's own call ID is stored as `providerCallID` for replay but is never the public ID.
 - **Tool result**: the bounded content array and metadata returned to the model. Oversized text
@@ -78,6 +78,19 @@ execution overlap the provider stream rather than waiting for it to finish.
 - Step boundary: the next Step starts only after the provider stream has finished and every started
   tool has reached a terminal state with its terminal fact durable. `step.started` and `step.ended`
   (with its end snapshot) wrap the whole step, including all tool side effects and terminal facts.
+- Step context resolution: before each new Step's `step.started`, the runtime re-resolves the
+  workspace context snapshot (system prefix/instructions, agent profile `AgentID`, model/variant,
+  context/output limits, thought level, skills, tool allow/deny filter and `AgentRules`, dynamic MCP
+  tools, `Available subagents:` suffix, and automation source markers) using the turn's
+  `TurnRequest`, so a command's agent/model override applies to every Step of its own turn only.
+  Config edits, session agent/model changes, instruction/skill edits, and permission changes take
+  effect at the next Step. All retry attempts of one Step (and its compaction summary requests)
+  reuse that Step's resolved selection and never re-deliver the inbox item. `inbox.delivered`
+  records the first Step's model and the delivery-time config revision once per turn. If Step
+  resolution fails, the failure closes before `step.started` and before a snapshot is taken through
+  the existing turn failure (`inbox.consumed` once + `execution.failed`) or interrupt
+  (`inbox.reset` + `execution.interrupted`) rules. Reasoning/provider metadata replay stays gated
+  on exact provider/model match, so a Step-level model switch never replays foreign metadata.
 - An ordinary failed tool call does not fail its siblings or the turn; it is written as `tool.failed`
   and fed back to the model as that call's tool result in the next Step. This includes ordinary
   `Tool.Error` failures, rule denials (`permission_denied`, upstream `Permission.BlockedError`),
@@ -250,7 +263,8 @@ contract, keeping Artemis's `<subagent>` result envelope and #2/#3 event orderin
   V2). Fallback description when a profile description is blank is `This subagent should only be
   called when explicitly requested.` When no callable profile remains, the base description is
   unchanged. Artemis compaction summary requests remain no-tool (no `subagent` definition is
-  added to them).
+  added to them). The suffix is recomputed when each Step's context is resolved, so profile or
+  rule edits between Steps change the next Step's advertised list.
 
 ## 2. `read`
 

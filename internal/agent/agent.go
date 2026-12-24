@@ -111,15 +111,18 @@ type Options struct {
 	// Nil disables both with a diagnostic; a session in a non-Git directory is
 	// likewise left without snapshots rather than failed.
 	Snapshots *snapshot.Manager
-	// ConfigRevision returns the config revision to pin for a turn. Nil pins
-	// an empty revision, which is the pre-config build's behavior. The
-	// runtime asks once when an execution opens and again at every turn
-	// boundary, so a config edit applies to the next turn.
+	// ConfigRevision returns the config revision to record on an execution or
+	// delivery boundary. Nil pins an empty revision, which is the pre-config
+	// build's behavior. The runtime asks when an execution opens and at every
+	// turn delivery; step context itself is resolved through SystemPrompt at
+	// every step, so a config edit applies to the next step.
 	ConfigRevision func(ctx context.Context, workspaceID string) string
-	// SystemPrompt resolves the agent profile and system prefix a turn pins.
-	// The runtime asks once per turn, before its first step, and reuses the
-	// result for every step so prompt caching stays stable. Nil sends no
-	// prefix, which is the pre-definition build's behavior.
+	// SystemPrompt resolves the agent profile and system prefix a step runs
+	// under. The runtime asks at every step boundary (including before the
+	// turn's first step), so configuration, session agent/model, instruction,
+	// skill, tool, and permission edits apply to the next step. Retries within
+	// one step reuse that step's resolved context. Nil sends no prefix, which
+	// is the pre-definition build's behavior.
 	SystemPrompt func(ctx context.Context, turn TurnRequest) (*TurnContext, error)
 	// SubagentProfiles loads the workspace's resolved agent profiles for
 	// subagent selection and tool descriptions. Nil loads built-ins only.
@@ -148,8 +151,9 @@ type Options struct {
 	MaxResumeAttempts int
 }
 
-// TurnRequest names the inbox item a turn is about to deliver. It lets the
-// resolver apply a command's agent and model override to that turn only.
+// TurnRequest names the inbox item a turn is delivering. The resolver is
+// called with the same TurnRequest at every step of the turn, so a command's
+// agent and model override applies to every step of that turn only.
 type TurnRequest struct {
 	SessionID   string
 	WorkspaceID string
@@ -162,14 +166,15 @@ type TurnRequest struct {
 	SourceID   string
 }
 
-// TurnContext is the context pinned at the start of one turn. The system
-// prefix is fixed for the turn's steps; skill bodies and command expansions
-// arrive later, at the conversation tail.
+// TurnContext is the context resolved for one step. The system prefix stays
+// fixed across retries of that step and is re-resolved at the next step
+// boundary; skill bodies and command expansions arrive later, at the
+// conversation tail.
 type TurnContext struct {
 	// System is the rendered system prefix.
 	System string
 	// Model overrides the runtime's default model when non-empty. It is the
-	// exact provider/model#variant selection pinned for the turn.
+	// exact provider/model#variant selection pinned for the step.
 	Model string
 	// ContextWindow and OutputLimit are the selected model's limits. Zero
 	// falls back to the runtime defaults.
@@ -179,7 +184,7 @@ type TurnContext struct {
 	// already carries the durable agent ID.
 	AgentID string
 	// Skills is the permitted catalog and activation path pinned for the
-	// turn. Nil makes the skill tool fail closed.
+	// step. Nil makes the skill tool fail closed.
 	Skills tool.SkillStore
 	// Tools is the profile's tool allowlist. Nil advertises every tool; an
 	// empty non-nil slice advertises none.
@@ -347,9 +352,9 @@ type activeExecution struct {
 	// succeeded reports a normally closed execution so its actor can schedule
 	// background naming only after releasing the active session.
 	succeeded bool
-	// system, model, skills, and the agent permission rules are pinned at the
-	// turn boundary. Every step of the turn reuses them, so an edit applies
-	// to the next turn only.
+	// system, model, skills, and the agent permission rules are resolved at
+	// each step boundary. Every retry attempt of one step reuses them, and an
+	// edit applies from the next step.
 	system        string
 	agentID       string
 	model         string
@@ -362,8 +367,8 @@ type activeExecution struct {
 	// automationID is the scheduled automation whose run this turn executes.
 	// Empty for ordinary turns; it authorizes CronPauseSelf for the task itself.
 	automationID string
-	// automationTurn marks every turn whose inbox item came from a scheduled
-	// run, including a malformed source without a usable automation ID, so
+	// automationTurn marks steps whose turn item came from a scheduled run,
+	// including a malformed source without a usable automation ID, so
 	// mutation tools stay hidden and rejected.
 	automationTurn bool
 	// recovering marks an actor started by ResumeSuspended for a claim that

@@ -2860,7 +2860,7 @@ func (s *ConfigPatchUpdateChannel) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/ConfigRevision
 type ConfigRevision struct {
-	// Content-derived config revision pinned by a turn.
+	// Content-derived config revision of one resolution.
 	Revision string `json:"revision"`
 	// The resolution's highest authority.
 	Scope       ConfigRevisionScope `json:"scope"`
@@ -17539,8 +17539,8 @@ type UpdateSessionRequest struct {
 	Model OptString `json:"model"`
 	// The session's durable agent profile ID. An agent the workspace's definitions do not offer fails with
 	// `400 agent_unavailable`. An empty string resets the session to the server's default profile. A
-	// running execution keeps the profile it pinned at the turn's start; the next turn runs under the new
-	// one.
+	// running execution picks the new profile up at its next step; retries of the current step keep the
+	// step's profile.
 	Agent OptString `json:"agent"`
 }
 

@@ -170,9 +170,10 @@ type Request struct {
 	// WorkspaceID names the workspace whose configuration resolved the
 	// provider. It lets a shared provider resolve project-scoped providers.
 	WorkspaceID string
-	// System is the static system prefix pinned for the turn. It carries the
-	// agent prompt, instructions, MCP guidance, skill catalog, and environment;
-	// skill bodies and command expansions never enter it.
+	// System is the system prefix pinned for this step. It carries the agent
+	// prompt, instructions, MCP guidance, skill catalog, and environment and is
+	// re-resolved at each new step boundary; skill bodies and command expansions
+	// never enter it.
 	System string
 	// Messages is the conversation, oldest first.
 	Messages []Message

@@ -391,7 +391,7 @@ type InboxDeliveredData struct {
 	ItemID         string `json:"itemID"`
 	ExecutionID    string `json:"executionID"`
 	ConfigRevision string `json:"configRevision,omitempty"`
-	// Model is the exact selection pinned for this turn.
+	// Model is the exact selection resolved for this turn's first step.
 	Model string `json:"model,omitempty"`
 }
 

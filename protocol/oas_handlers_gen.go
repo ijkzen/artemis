@@ -9671,7 +9671,7 @@ func (s *Server) handleInterruptSessionRequest(args [1]string, argsEscaped bool,
 // handleListAgentDefinitionsRequest handles listAgentDefinitions operation.
 //
 // Returns the workspace's resolved agent profiles — the built-in profiles, discovered definition
-// files, and inline configuration agents merged by ID, the same set a turn's context snapshot resolves
+// files, and inline configuration agents merged by ID, the same set a context snapshot resolves
 // through. Hidden maintenance profiles are never listed. A profile is editable only when it is a
 // global definition file; the write endpoints refuse everything else. Errors:
 // `404 workspace_not_found`.
@@ -16366,7 +16366,7 @@ func (s *Server) handleReleaseInboxItemEditRequest(args [2]string, argsEscaped b
 // handleReloadConfigRequest handles reloadConfig operation.
 //
 // Re-resolves the selected configuration without waiting for the watcher; the returned revision is
-// what the next turn pins. Errors: `404 workspace_not_found`.
+// what the next step resolves. Errors: `404 workspace_not_found`.
 //
 // POST /api/v1/config/reload
 func (s *Server) handleReloadConfigRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {

@@ -92,8 +92,8 @@ func TestTurnPinsTheSystemPrefixAndInjectsSkillBodyAtTheTail(t *testing.T) {
 	if strings.Contains(requests[1].System, "pdftotext") {
 		t.Error("the skill body entered the system prefix, want the tail only")
 	}
-	if resolveCalls != 1 {
-		t.Errorf("system prompt resolved %d times, want once per turn", resolveCalls)
+	if resolveCalls != 2 {
+		t.Errorf("system prompt resolved %d times, want once per step", resolveCalls)
 	}
 	active, err := store.ListSessionSkills(context.Background(), session.ID)
 	if err != nil {

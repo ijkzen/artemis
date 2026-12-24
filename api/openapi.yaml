@@ -1984,7 +1984,7 @@ paths:
       description: |
         Returns the workspace's resolved agent profiles — the built-in
         profiles, discovered definition files, and inline configuration
-        agents merged by ID, the same set a turn's context snapshot resolves
+        agents merged by ID, the same set a context snapshot resolves
         through. Hidden maintenance profiles are never listed. A profile is
         editable only when it is a global definition file; the write
         endpoints refuse everything else. Errors: `404 workspace_not_found`.
@@ -2465,7 +2465,7 @@ paths:
       summary: Force configuration re-resolution
       description: |
         Re-resolves the selected configuration without waiting for the
-        watcher; the returned revision is what the next turn pins. Errors:
+        watcher; the returned revision is what the next step resolves. Errors:
         `404 workspace_not_found`.
       parameters:
         - name: workspaceID
@@ -3327,7 +3327,7 @@ components:
         revision:
           type: string
           pattern: "^cfg_[0-9a-f]{32}$"
-          description: Content-derived config revision pinned by a turn.
+          description: Content-derived config revision of one resolution.
         scope:
           type: string
           enum:
@@ -4616,8 +4616,8 @@ components:
             The session's durable agent profile ID. An agent the workspace's
             definitions do not offer fails with `400 agent_unavailable`. An
             empty string resets the session to the server's default profile.
-            A running execution keeps the profile it pinned at the turn's
-            start; the next turn runs under the new one.
+            A running execution picks the new profile up at its next step;
+            retries of the current step keep the step's profile.
     SessionList:
       type: object
       additionalProperties: true

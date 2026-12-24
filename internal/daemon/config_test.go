@@ -250,7 +250,7 @@ func TestPatchConfigAcceptsOnlyTheGlobalAllowlist(t *testing.T) {
 		t.Errorf("patched file = %s, want the new model", data)
 	}
 
-	// The revision the API reports is the one the next turn pins.
+	// The revision the API reports is the one the next step resolves against.
 	if got, want := manager.Revision(""), revision.Revision; got != want {
 		t.Errorf("pinned revision = %q, want the patched %q", got, want)
 	}

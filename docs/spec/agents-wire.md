@@ -46,7 +46,8 @@ discovered — no path is ever built from request input.
 - `DELETE /agents/{agent}` removes the file and its `disabled` entry.
 
 After any write, the config manager republishes `config.updated`, and the
-next turn pins the new revision.
+next step resolves and pins the new revision (each step re-resolves context;
+retries within a step keep that step's selection).
 
 ## The file format
 

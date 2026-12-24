@@ -2069,9 +2069,9 @@ func (d *Desktop) applyModel(reference string) {
 
 // applyAgent applies one agent profile to the open session. The session's
 // agent event the server appends is the truth the picker shows; a running
-// execution keeps the profile it pinned at the turn's start. In a draft the
-// pick is held for the session the first prompt creates, persisted beside
-// the draft's text and model pick.
+// execution picks the new profile up at its next step. In a draft the pick is
+// held for the session the first prompt creates, persisted beside the draft's
+// text and model pick.
 func (d *Desktop) applyAgent(agent string) {
 	if d.draftWorkspace != "" {
 		if draft := d.currentDraft(); draft != nil {
