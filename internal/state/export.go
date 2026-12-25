@@ -171,7 +171,17 @@ type exportCompaction struct {
 	ID                         string `json:"id"`
 	Agent                      string `json:"agent"`
 	Trigger                    string `json:"trigger"`
+	Status                     string `json:"status,omitempty"`
 	Summary                    string `json:"summary"`
+	Recent                     string `json:"recent,omitempty"`
+	Model                      string `json:"model,omitempty"`
+	Mode                       string `json:"mode,omitempty"`
+	InputID                    string `json:"inputID,omitempty"`
+	ErrorCode                  string `json:"errorCode,omitempty"`
+	ErrorMessage               string `json:"errorMessage,omitempty"`
+	UsageJSON                  string `json:"usageJSON,omitempty"`
+	StartSeq                   int64  `json:"startSeq,omitempty"`
+	ThroughSeq                 int64  `json:"throughSeq,omitempty"`
 	FirstKeptMessageID         string `json:"firstKeptMessageID"`
 	SummarizedThroughMessageID string `json:"summarizedThroughMessageID"`
 	BeforeTokens               int64  `json:"beforeTokens"`
@@ -686,7 +696,10 @@ func (p *ExportPlan) writeState(ctx context.Context, archive *zip.Writer, planne
 	state.Compactions = make([]exportCompaction, len(compactions))
 	for i, record := range compactions {
 		state.Compactions[i] = exportCompaction{
-			ID: record.ID, Agent: record.Agent, Trigger: string(record.Trigger), Summary: record.Summary,
+			ID: record.ID, Agent: record.Agent, Trigger: string(record.Trigger), Status: string(record.Status),
+			Summary: record.Summary, Recent: record.Recent, Model: record.Model, Mode: record.Mode,
+			InputID: record.InputID, ErrorCode: record.ErrorCode, ErrorMessage: record.ErrorMessage,
+			UsageJSON: encodeUsageJSON(record.Usage), StartSeq: record.StartSeq, ThroughSeq: record.ThroughSeq,
 			FirstKeptMessageID: record.FirstKeptMessageID, SummarizedThroughMessageID: record.SummarizedThroughMessageID,
 			BeforeTokens: record.BeforeTokens, AfterTokens: record.AfterTokens, CreatedMs: record.CreatedMs,
 		}

@@ -9,19 +9,21 @@ import (
 )
 
 // ActiveInstructionPaths returns the instruction file paths recorded in the
-// metadata of synthetic user messages that are still inside the session's
-// active model context. Messages summarized away by the newest compaction do
-// not count, so a later read may inject them again. A compaction whose kept
-// boundary message is missing from the projection falls back to the full
-// projected conversation, matching model request rebuilding.
+// metadata of synthetic user messages still replayed as structured messages
+// after the newest completed checkpoint's covered boundary. Serialized
+// recent-context entries are part of the checkpoint user message rather than
+// standalone structured messages, so only message creation events after the
+// checkpoint's through_seq (or legacy start_seq) count.
 func (s *Store) ActiveInstructionPaths(ctx context.Context, sessionID string) (map[string]bool, error) {
+	if s.SchemaVersion < compactionSchemaVersion {
+		return s.activeInstructionPathsLegacy(ctx, sessionID)
+	}
 	rows, err := s.Read.QueryContext(ctx, `
 		WITH boundary AS (
-			SELECT b.created_ms AS created_ms, b.id AS id
-			FROM compactions c
-			JOIN messages b ON b.session_id = c.session_id AND b.id = c.first_kept_message_id
-			WHERE c.session_id = ?
-			ORDER BY c.created_ms DESC, c.id DESC
+			SELECT CASE WHEN mode = 'checkpoint' AND through_seq > 0 THEN through_seq ELSE start_seq END AS start_seq
+			FROM compactions
+			WHERE session_id = ? AND status = 'completed'
+			ORDER BY start_seq DESC, created_ms DESC, id DESC
 			LIMIT 1
 		)
 		SELECT e.data_json
@@ -34,8 +36,7 @@ func (s *Store) ActiveInstructionPaths(ctx context.Context, sessionID string) (m
 		  AND json_extract(e.data_json, '$.notice') = ?
 		  AND (
 		      NOT EXISTS (SELECT 1 FROM boundary)
-		      OR m.created_ms > (SELECT created_ms FROM boundary)
-		      OR (m.created_ms = (SELECT created_ms FROM boundary) AND m.id >= (SELECT id FROM boundary))
+		      OR e.seq > (SELECT start_seq FROM boundary)
 		  )`,
 		sessionID,
 		protocol.EventMessageCreated, protocol.EventVersion1,
@@ -74,4 +75,108 @@ func (s *Store) ActiveInstructionPaths(ctx context.Context, sessionID string) (m
 		return nil, fmt.Errorf("state: iterate active instruction messages: %w", err)
 	}
 	return paths, nil
+}
+
+func (s *Store) activeInstructionPathsLegacy(ctx context.Context, sessionID string) (map[string]bool, error) {
+	rows, err := s.Read.QueryContext(ctx, `
+		WITH boundary AS (
+			SELECT b.created_ms AS created_ms, b.id AS id
+			FROM compactions c
+			JOIN messages b ON b.session_id = c.session_id AND b.id = c.first_kept_message_id
+			WHERE c.session_id = ?
+			ORDER BY c.created_ms DESC, c.id DESC
+			LIMIT 1
+		)
+		SELECT e.data_json
+		FROM messages m
+		JOIN events e ON e.session_id = m.session_id AND e.type = ? AND e.version = ?
+		WHERE m.session_id = ?
+		  AND m.role = 'user' AND m.status = 'complete'
+		  AND json_extract(e.data_json, '$.messageID') = m.id
+		  AND json_extract(e.data_json, '$.notice') = ?
+		  AND (NOT EXISTS (SELECT 1 FROM boundary)
+		       OR m.created_ms > (SELECT created_ms FROM boundary)
+		       OR (m.created_ms = (SELECT created_ms FROM boundary) AND m.id >= (SELECT id FROM boundary)))`,
+		sessionID, protocol.EventMessageCreated, protocol.EventVersion1,
+		sessionID, protocol.MessageNoticeSynthetic)
+	if err != nil {
+		return nil, fmt.Errorf("state: query legacy active instruction messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	paths := make(map[string]bool)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var created protocol.MessageCreatedData
+		if json.Unmarshal([]byte(raw), &created) != nil || len(created.Metadata) == 0 {
+			continue
+		}
+		var metadata struct {
+			Instruction struct {
+				Paths []string `json:"paths"`
+			} `json:"instruction"`
+		}
+		if json.Unmarshal(created.Metadata, &metadata) != nil {
+			continue
+		}
+		for _, path := range metadata.Instruction.Paths {
+			if path != "" {
+				paths[path] = true
+			}
+		}
+	}
+	return paths, rows.Err()
+}
+
+// MessageCreationSeqs maps message IDs to the sequence of their opening
+// durable event (message.created for users, message.started for assistants).
+func (s *Store) MessageCreationSeqs(ctx context.Context, sessionID string) (map[string]int64, error) {
+	rows, err := s.Read.QueryContext(ctx, `
+		SELECT json_extract(data_json, '$.messageID') AS id, MIN(seq)
+		FROM events
+		WHERE session_id = ? AND type IN (?, ?)
+		GROUP BY json_extract(data_json, '$.messageID')`,
+		sessionID, protocol.EventMessageCreated, protocol.EventMessageStarted)
+	if err != nil {
+		return nil, fmt.Errorf("state: read message creation sequences: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]int64)
+	for rows.Next() {
+		var id string
+		var seq int64
+		if err := rows.Scan(&id, &seq); err != nil {
+			return nil, err
+		}
+		if id != "" {
+			out[id] = seq
+		}
+	}
+	return out, rows.Err()
+}
+
+// MessageNotices maps message IDs to their creation notice (synthetic, restart,
+// or empty for ordinary user prompts).
+func (s *Store) MessageNotices(ctx context.Context, sessionID string) (map[string]string, error) {
+	rows, err := s.Read.QueryContext(ctx, `
+		SELECT json_extract(data_json, '$.messageID'), COALESCE(json_extract(data_json, '$.notice'), '')
+		FROM events WHERE session_id = ? AND type = ?`,
+		sessionID, protocol.EventMessageCreated)
+	if err != nil {
+		return nil, fmt.Errorf("state: read message notices: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]string)
+	for rows.Next() {
+		var id, notice string
+		if err := rows.Scan(&id, &notice); err != nil {
+			return nil, err
+		}
+		if id != "" {
+			out[id] = notice
+		}
+	}
+	return out, rows.Err()
 }

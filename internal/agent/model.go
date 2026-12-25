@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"math"
+	"strconv"
 
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/protocol"
@@ -18,23 +20,36 @@ func (r *Runtime) outputBudget(execution *activeExecution, messages []provider.M
 	if window <= 0 {
 		window = r.opts.ContextWindow
 	}
-	limit := execution.outputLimit
+	return fittedOutputLimit(window, execution.outputLimit, 0,
+		estimateMessagesTokens(messages)+estimateToolTokens(r.toolDefinitionsIn(execution.workspaceID))+estimateTextTokens(execution.system), false)
+}
+
+// fittedOutputLimit implements SessionModelRequest.outputLimit: the model's
+// output limit (32k fallback, 256k cap) leaves window room for measured input
+// plus estimated input with a 15% error margin, never below 1,024 tokens.
+func fittedOutputLimit(window, outputLimit, measured, estimated int64, summary bool) int64 {
+	limit := outputLimit
 	if limit <= 0 {
 		limit = defaultOutputLimit
 	}
-	estimated := r.estimateRequestTokens(messages, execution.workspaceID) + estimateTextTokens(execution.system)
-	remaining := window - estimated - 1_024
-	if remaining < 1_024 {
-		remaining = 1_024
+	if limit > 256_000 {
+		limit = 256_000
 	}
-	if limit > remaining {
-		limit = remaining
+	if summary && limit > 32_000 {
+		limit = 32_000
+	}
+	if window <= 0 {
+		return limit
+	}
+	room := window - measured - int64(math.Ceil(float64(estimated)*1.15))
+	if room < 1_024 {
+		room = 1_024
+	}
+	if limit > room {
+		limit = room
 	}
 	if limit < 1_024 {
-		limit = 1_024
-	}
-	if limit > 262_144 {
-		limit = 262_144
+		return 1_024
 	}
 	return limit
 }
@@ -47,7 +62,7 @@ func (r *Runtime) normalizeUsage(ctx context.Context, workspaceID, model string,
 		if usage == nil {
 			return nil
 		}
-		return &protocol.UsageData{
+		out := &protocol.UsageData{
 			InputTokens:          usage.InputTokens,
 			OutputTokens:         usage.OutputTokens,
 			ReasoningTokens:      usage.ReasoningTokens,
@@ -55,7 +70,34 @@ func (r *Runtime) normalizeUsage(ctx context.Context, workspaceID, model string,
 			CacheWriteTokens:     usage.CacheWriteTokens,
 			TotalTokens:          usage.TotalTokens,
 			NonCachedInputTokens: usage.NonCachedInputTokens,
+			Source:               "provider",
 		}
+		if usage.CostUSD != nil {
+			cost := strconv.FormatFloat(*usage.CostUSD, 'f', -1, 64)
+			out.CostUSD = &cost
+		}
+		fillUsageProvenance(out, model)
+		return out
 	}
-	return r.opts.NormalizeUsage(ctx, workspaceID, model, usage)
+	out := r.opts.NormalizeUsage(ctx, workspaceID, model, usage)
+	if out != nil {
+		fillUsageProvenance(out, model)
+	}
+	return out
+}
+
+func fillUsageProvenance(usage *protocol.UsageData, model string) {
+	if usage == nil {
+		return
+	}
+	ref := modelRef(model)
+	if usage.ProviderID == "" {
+		usage.ProviderID = ref.ProviderID
+	}
+	if usage.ModelID == "" {
+		usage.ModelID = ref.ID
+	}
+	if usage.Variant == "" {
+		usage.Variant = ref.Variant
+	}
 }

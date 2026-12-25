@@ -262,6 +262,18 @@ func newForkIDs() *forkIDs {
 // message returns the fork's ID for a message (or inbox item) of the source,
 // minting one on first reference so a message that was written down only in a
 // later event still gets one.
+func (f *forkIDs) compaction(id string) string {
+	if id == "" {
+		return ""
+	}
+	if mapped, ok := f.compactions[id]; ok {
+		return mapped
+	}
+	mapped := protocol.NewID(protocol.PrefixCompaction)
+	f.compactions[id] = mapped
+	return mapped
+}
+
 func (f *forkIDs) message(id string) string {
 	if id == "" {
 		return ""
@@ -519,19 +531,25 @@ func remapForkEvent(event Event, ids *forkIDs, notes, authored map[string]struct
 		for i := range typed.Todos {
 			typed.Todos[i].ID = ids.todo(typed.Todos[i].ID)
 		}
+	case *protocol.SessionCompactionStartedData:
+		typed.CompactionID = ids.compaction(typed.CompactionID)
+		typed.InputID = ids.compaction(typed.InputID)
+		typed.FirstKeptMessageID = ids.message(typed.FirstKeptMessageID)
+		typed.SummarizedThroughMessageID = ids.message(typed.SummarizedThroughMessageID)
+		typed.Summary = scrubForkText(typed.Summary)
 	case *protocol.SessionCompactedData:
-		original := typed.CompactionID
-		mapped, ok := ids.compactions[original]
-		if !ok {
-			mapped = protocol.NewID(protocol.PrefixCompaction)
-			ids.compactions[original] = mapped
-		}
-		typed.CompactionID = mapped
+		typed.CompactionID = ids.compaction(typed.CompactionID)
+		typed.InputID = ids.compaction(typed.InputID)
 		typed.FirstKeptMessageID = ids.message(typed.FirstKeptMessageID)
 		typed.SummarizedThroughMessageID = ids.message(typed.SummarizedThroughMessageID)
 		// The summary is model-generated text; a subagent or shell block it
 		// quotes names the source's child or job.
 		typed.Summary = scrubForkText(typed.Summary)
+	case *protocol.SessionCompactionFailedData:
+		typed.CompactionID = ids.compaction(typed.CompactionID)
+		typed.InputID = ids.compaction(typed.InputID)
+		typed.FirstKeptMessageID = ids.message(typed.FirstKeptMessageID)
+		typed.SummarizedThroughMessageID = ids.message(typed.SummarizedThroughMessageID)
 	case *protocol.SessionRevertCommittedData:
 		if mapped, ok := ids.stepSnapshot(typed.SnapshotID); ok {
 			typed.SnapshotID = mapped

@@ -340,26 +340,78 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		} else {
 			sp.Compacting = nil
 		}
+	case *protocol.SessionCompactionStartedData:
+		sp.Compacting = &ActiveCompaction{Trigger: payload.Trigger, Started: envelope.Created}
+		record := protocol.Compaction{
+			ID:                         protocol.ID(payload.CompactionID),
+			Agent:                      payload.Agent,
+			Trigger:                    payload.Trigger,
+			Status:                     protocol.NewOptCompactionStatus(protocol.CompactionStatusRunning),
+			Summary:                    payload.Summary,
+			Recent:                     protocol.NewOptString(payload.Recent),
+			Model:                      protocol.NewOptString(payload.Model),
+			InputID:                    protocol.NewOptString(payload.InputID),
+			FirstKeptMessageID:         payload.FirstKeptMessageID,
+			SummarizedThroughMessageID: payload.SummarizedThroughMessageID,
+			BeforeTokens:               payload.BeforeTokens,
+			Created:                    envelope.Created,
+		}
+		upsertCompactionProjection(sp, record)
+		return false
 	case *protocol.SessionCompactedData:
 		sp.Compacting = nil
 		record := protocol.Compaction{
 			ID:                         protocol.ID(payload.CompactionID),
 			Agent:                      payload.Agent,
 			Trigger:                    payload.Trigger,
+			Status:                     protocol.NewOptCompactionStatus(protocol.CompactionStatusCompleted),
 			Summary:                    payload.Summary,
-			FirstKeptMessageID:         protocol.ID(payload.FirstKeptMessageID),
-			SummarizedThroughMessageID: protocol.ID(payload.SummarizedThroughMessageID),
+			Recent:                     protocol.NewOptString(payload.Recent),
+			Model:                      protocol.NewOptString(payload.Model),
+			InputID:                    protocol.NewOptString(payload.InputID),
+			FirstKeptMessageID:         payload.FirstKeptMessageID,
+			SummarizedThroughMessageID: payload.SummarizedThroughMessageID,
 			BeforeTokens:               payload.BeforeTokens,
 			AfterTokens:                payload.AfterTokens,
 			Created:                    envelope.Created,
 		}
-		for i, existing := range sp.Compactions {
+		if payload.Usage != nil {
+			record.Usage = protocol.NewOptUsage(compactionUsage(payload.Usage))
+		}
+		upsertCompactionProjection(sp, record)
+		return false
+	case *protocol.SessionCompactionFailedData:
+		sp.Compacting = nil
+		record := protocol.Compaction{
+			ID:                         protocol.ID(payload.CompactionID),
+			Agent:                      payload.Agent,
+			Trigger:                    payload.Trigger,
+			Status:                     protocol.NewOptCompactionStatus(protocol.CompactionStatusFailed),
+			Summary:                    "",
+			Recent:                     protocol.NewOptString(""),
+			Model:                      protocol.NewOptString(payload.Model),
+			InputID:                    protocol.NewOptString(payload.InputID),
+			ErrorCode:                  protocol.NewOptString(payload.ErrorCode),
+			ErrorMessage:               protocol.NewOptString(payload.ErrorMessage),
+			FirstKeptMessageID:         payload.FirstKeptMessageID,
+			SummarizedThroughMessageID: payload.SummarizedThroughMessageID,
+			BeforeTokens:               payload.BeforeTokens,
+			AfterTokens:                payload.AfterTokens,
+			Created:                    envelope.Created,
+		}
+		if payload.Usage != nil {
+			record.Usage = protocol.NewOptUsage(compactionUsage(payload.Usage))
+		}
+		for _, existing := range sp.Compactions {
 			if existing.ID == record.ID {
-				sp.Compactions[i] = record
-				return false
+				record.Summary = existing.Summary
+				record.Recent = existing.Recent
+				record.Created = existing.Created
+				break
 			}
 		}
-		sp.Compactions = append(sp.Compactions, record)
+		upsertCompactionProjection(sp, record)
+		return false
 	case *protocol.SessionRevertCommittedData:
 		// Historical compatibility: older logs may contain committed reverts.
 		truncateAtBoundary(sp, payload)
@@ -1051,4 +1103,32 @@ func truncateAtBoundary(sp *SessionProjection, payload *protocol.SessionRevertCo
 		}
 	}
 	sp.Inbox = keptInbox
+}
+
+func upsertCompactionProjection(sp *SessionProjection, record protocol.Compaction) {
+	for i, existing := range sp.Compactions {
+		if existing.ID == record.ID {
+			if !record.Usage.Set && existing.Usage.Set {
+				record.Usage = existing.Usage
+			}
+			sp.Compactions[i] = record
+			return
+		}
+	}
+	sp.Compactions = append(sp.Compactions, record)
+}
+
+func compactionUsage(u *protocol.UsageData) protocol.Usage {
+	out := protocol.Usage{
+		InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+		ReasoningTokens: u.ReasoningTokens, CacheReadTokens: u.CacheReadTokens,
+		CacheWriteTokens: u.CacheWriteTokens,
+	}
+	if u.TotalTokens != 0 {
+		out.TotalTokens = protocol.NewOptInt64(u.TotalTokens)
+	}
+	if u.CostUSD != nil {
+		out.CostUSD = protocol.NewOptString(*u.CostUSD)
+	}
+	return out
 }

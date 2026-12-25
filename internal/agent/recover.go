@@ -55,6 +55,10 @@ func Recover(ctx context.Context, store *state.Store, logger *slog.Logger) (bool
 	if !store.HasExclusiveLock() {
 		return false, fmt.Errorf("%w: Recover requires the single-instance state lock", state.ErrLocked)
 	}
+	staleCompactions, err := store.FailRunningCompactions(ctx, "compaction.interrupted", "Compaction was interrupted")
+	if err != nil {
+		return false, err
+	}
 
 	rootClaims, err := store.SuspendedRootClaims(ctx)
 	if err != nil {
@@ -82,6 +86,10 @@ func Recover(ctx context.Context, store *state.Store, logger *slog.Logger) (bool
 		return false, err
 	}
 	if len(open) == 0 && len(delivering) == 0 && len(streaming) == 0 {
+		if staleCompactions > 0 {
+			logger.Warn("agent: settled stale running compactions as failed", "count", staleCompactions)
+			return true, nil
+		}
 		if releasedChildren > 0 || len(rootClaims) > 0 || len(recoverableChildren) > 0 {
 			logger.Info("agent: claims survived shutdown without open facts; resuming recoverable work",
 				"root_claims", len(rootClaims), "child_claims_released", releasedChildren,
@@ -285,5 +293,6 @@ func (r *Runtime) ResumeSuspended(ctx context.Context) error {
 		claimed[claim.SessionID] = true
 	}
 	r.recoverPendingMoves(ctx, claimed)
+	r.recoverPendingCompactionControls(ctx, claimed)
 	return nil
 }

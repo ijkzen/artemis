@@ -121,6 +121,8 @@ func normalizeDocument(tree map[string]any, ctx *diagnosticContext) map[string]a
 				mergeKey(out, "mcp", normalizeMCP(value, key, ctx))
 			case "limits":
 				mergeKey(out, "limits", normalizeLimits(value, key, ctx))
+			case "compaction":
+				mergeKey(out, canonical, normalizeCompaction(value, key, ctx))
 			case "snapshot", "retention", "toolOutput", "server", "relay", "catalog", "secrets", "worktree":
 				mergeKey(out, canonical, normalizeObject(value, key, ctx))
 			case "credentials":
@@ -177,6 +179,56 @@ func normalizeLimits(value any, path string, ctx *diagnosticContext) map[string]
 				"legacy execution limit is ignored; global and per-workspace execution quotas were removed")
 		default:
 			out[key] = object[key]
+		}
+	}
+	return out
+}
+
+func normalizeCompaction(value any, path string, ctx *diagnosticContext) map[string]any {
+	object, ok := asMap(value)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, path, path+" must be an object")
+		return nil
+	}
+	out := make(map[string]any, len(object))
+	for _, key := range sortedKeys(object) {
+		entry := object[key]
+		fieldPath := joinPath(path, key)
+		switch key {
+		case "auto":
+			if flag, ok := asBool(entry); ok {
+				out[key] = flag
+			} else {
+				ctx.add(SeverityError, CodeInvalidType, fieldPath, fieldPath+" must be a boolean")
+			}
+		case "buffer":
+			if tokens, ok := asInt64(entry); ok && tokens >= 0 {
+				out[key] = entry
+			} else {
+				ctx.add(SeverityError, CodeInvalidType, fieldPath, fieldPath+" must be a non-negative integer")
+			}
+		case "keep":
+			keep, ok := asMap(entry)
+			if !ok {
+				ctx.add(SeverityError, CodeInvalidType, fieldPath, fieldPath+" must be an object")
+				continue
+			}
+			normalizedKeep := make(map[string]any, 1)
+			for _, keepKey := range sortedKeys(keep) {
+				keepPath := joinPath(fieldPath, keepKey)
+				if keepKey != "tokens" {
+					ctx.add(SeverityWarning, CodeUnknownKey, keepPath, "unknown configuration key dropped")
+					continue
+				}
+				if tokens, ok := asInt64(keep[keepKey]); ok && tokens >= 0 {
+					normalizedKeep[keepKey] = keep[keepKey]
+				} else {
+					ctx.add(SeverityError, CodeInvalidType, keepPath, keepPath+" must be a non-negative integer")
+				}
+			}
+			out[key] = normalizedKeep
+		default:
+			ctx.add(SeverityWarning, CodeUnknownKey, fieldPath, "unknown configuration key dropped")
 		}
 	}
 	return out

@@ -423,7 +423,7 @@ func (h *Handler) CompactSession(ctx context.Context, params protocol.CompactSes
 			"nothing_to_compact", "there is no earlier exchange to replace")
 	case errors.Is(err, agent.ErrSummaryIncomplete):
 		return nil, apierr.New(http.StatusBadGateway, apierr.TypeUnavailable,
-			"compaction_failed", "the summary is missing required sections")
+			"compaction_failed", "the summary did not match the required summary template")
 	case errors.Is(err, state.ErrNotFound):
 		return nil, notFound(err, "session_not_found", "session not found")
 	default:
@@ -826,17 +826,74 @@ func toTodo(item todo.Item) protocol.TodoItem {
 
 // toCompaction converts one projected compaction record to the wire shape.
 func toCompaction(record *state.Compaction) *protocol.Compaction {
-	return &protocol.Compaction{
+	status := record.Status
+	if status == "" {
+		status = protocol.CompactionStatusCompleted
+	}
+	out := &protocol.Compaction{
 		ID:                         protocol.ID(record.ID),
 		Agent:                      record.Agent,
 		Trigger:                    protocol.CompactionTrigger(record.Trigger),
+		Status:                     protocol.NewOptCompactionStatus(status),
 		Summary:                    record.Summary,
-		FirstKeptMessageID:         protocol.ID(record.FirstKeptMessageID),
-		SummarizedThroughMessageID: protocol.ID(record.SummarizedThroughMessageID),
+		FirstKeptMessageID:         record.FirstKeptMessageID,
+		SummarizedThroughMessageID: record.SummarizedThroughMessageID,
 		BeforeTokens:               record.BeforeTokens,
 		AfterTokens:                record.AfterTokens,
 		Created:                    record.CreatedMs,
 	}
+	if record.Recent != "" {
+		out.Recent = protocol.NewOptString(record.Recent)
+	}
+	if record.Model != "" {
+		out.Model = protocol.NewOptString(record.Model)
+	}
+	if record.InputID != "" {
+		out.InputID = protocol.NewOptString(record.InputID)
+	}
+	if record.ErrorCode != "" {
+		out.ErrorCode = protocol.NewOptString(record.ErrorCode)
+	}
+	if record.ErrorMessage != "" {
+		out.ErrorMessage = protocol.NewOptString(record.ErrorMessage)
+	}
+	if record.Usage != nil {
+		out.Usage = protocol.NewOptUsage(toWireUsage(record.Usage))
+	}
+	return out
+}
+
+func toWireUsage(usage *protocol.UsageData) protocol.Usage {
+	if usage == nil {
+		return protocol.Usage{}
+	}
+	out := protocol.Usage{
+		InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens,
+		ReasoningTokens: usage.ReasoningTokens, CacheReadTokens: usage.CacheReadTokens,
+		CacheWriteTokens: usage.CacheWriteTokens,
+	}
+	if usage.TotalTokens != 0 {
+		out.TotalTokens = protocol.NewOptInt64(usage.TotalTokens)
+	}
+	if usage.NonCachedInputTokens != 0 {
+		out.NonCachedInputTokens = protocol.NewOptInt64(usage.NonCachedInputTokens)
+	}
+	if usage.CostUSD != nil {
+		out.CostUSD = protocol.NewOptString(*usage.CostUSD)
+	}
+	if usage.Source != "" {
+		out.Source = protocol.NewOptUsageSource(protocol.UsageSource(usage.Source))
+	}
+	if usage.ProviderID != "" {
+		out.ProviderID = protocol.NewOptString(usage.ProviderID)
+	}
+	if usage.ModelID != "" {
+		out.ModelID = protocol.NewOptString(usage.ModelID)
+	}
+	if usage.Variant != "" {
+		out.Variant = protocol.NewOptString(usage.Variant)
+	}
+	return out
 }
 
 func toExecutionState(execution *state.Execution) *protocol.ExecutionState {

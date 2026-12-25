@@ -236,11 +236,13 @@ func TestCompactionHookSuppliesResultWithoutProviderCall(t *testing.T) {
 	if len(seen.Tools) != 0 {
 		t.Errorf("hook tools = %+v, want a no-tool compaction request", seen.Tools)
 	}
-	if len(seen.Messages) != 1 {
-		t.Fatalf("hook messages = %d, want one instruction message", len(seen.Messages))
+	if len(seen.Messages) != 2 {
+		t.Fatalf("hook messages = %d, want the two older history messages before the prompt", len(seen.Messages))
 	}
-	if text, ok := seen.Messages[0].Content[0].(*hook.TextPart); !ok || !strings.Contains(text.Text, "Objective") {
-		t.Errorf("hook message content = %#v, want the summary instructions", seen.Messages[0].Content)
+	for _, msg := range seen.Messages {
+		if text, ok := msg.Content[0].(*hook.TextPart); ok && strings.Contains(text.Text, "Summarize only what") {
+			t.Error("session.compaction hook saw the summary prompt, which V2 appends after hooks")
+		}
 	}
 }
 
@@ -283,8 +285,9 @@ func TestCompactionHookRewritesSummaryRequest(t *testing.T) {
 	if requests[0].System != "hook compaction system" {
 		t.Errorf("summary request system = %q, want the hook system", requests[0].System)
 	}
-	if len(requests[0].Messages) != 1 || requests[0].Messages[0].Text != "hook compaction prompt" {
-		t.Errorf("summary request messages = %+v, want the hook message", requests[0].Messages)
+	if len(requests[0].Messages) != 2 || requests[0].Messages[0].Text != "hook compaction prompt" ||
+		!strings.Contains(requests[0].Messages[1].Text, "## Objective") {
+		t.Errorf("summary request messages = %+v, want the hook message plus appended prompt", requests[0].Messages)
 	}
 	if requests[0].Options.Headers["x-compaction"] != "yes" {
 		t.Errorf("summary request headers = %v, want the model.request header", requests[0].Options.Headers)

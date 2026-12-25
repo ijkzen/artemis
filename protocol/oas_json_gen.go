@@ -5586,16 +5586,58 @@ func (s *Compaction) encodeFields(e *jx.Encoder) {
 		s.Trigger.Encode(e)
 	}
 	{
+		if s.Status.Set {
+			e.FieldStart("status")
+			s.Status.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("summary")
 		e.Str(s.Summary)
 	}
 	{
+		if s.Recent.Set {
+			e.FieldStart("recent")
+			s.Recent.Encode(e)
+		}
+	}
+	{
+		if s.Model.Set {
+			e.FieldStart("model")
+			s.Model.Encode(e)
+		}
+	}
+	{
+		if s.InputID.Set {
+			e.FieldStart("inputID")
+			s.InputID.Encode(e)
+		}
+	}
+	{
+		if s.Usage.Set {
+			e.FieldStart("usage")
+			s.Usage.Encode(e)
+		}
+	}
+	{
+		if s.ErrorCode.Set {
+			e.FieldStart("errorCode")
+			s.ErrorCode.Encode(e)
+		}
+	}
+	{
+		if s.ErrorMessage.Set {
+			e.FieldStart("errorMessage")
+			s.ErrorMessage.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("firstKeptMessageID")
-		s.FirstKeptMessageID.Encode(e)
+		e.Str(s.FirstKeptMessageID)
 	}
 	{
 		e.FieldStart("summarizedThroughMessageID")
-		s.SummarizedThroughMessageID.Encode(e)
+		e.Str(s.SummarizedThroughMessageID)
 	}
 	{
 		e.FieldStart("beforeTokens")
@@ -5618,16 +5660,23 @@ func (s *Compaction) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfCompaction = [9]string{
-	0: "id",
-	1: "agent",
-	2: "trigger",
-	3: "summary",
-	4: "firstKeptMessageID",
-	5: "summarizedThroughMessageID",
-	6: "beforeTokens",
-	7: "afterTokens",
-	8: "created",
+var jsonFieldsNameOfCompaction = [16]string{
+	0:  "id",
+	1:  "agent",
+	2:  "trigger",
+	3:  "status",
+	4:  "summary",
+	5:  "recent",
+	6:  "model",
+	7:  "inputID",
+	8:  "usage",
+	9:  "errorCode",
+	10: "errorMessage",
+	11: "firstKeptMessageID",
+	12: "summarizedThroughMessageID",
+	13: "beforeTokens",
+	14: "afterTokens",
+	15: "created",
 }
 
 // Decode decodes Compaction from json.
@@ -5672,8 +5721,18 @@ func (s *Compaction) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"trigger\"")
 			}
+		case "status":
+			if err := func() error {
+				s.Status.Reset()
+				if err := s.Status.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"status\"")
+			}
 		case "summary":
-			requiredBitSet[0] |= 1 << 3
+			requiredBitSet[0] |= 1 << 4
 			if err := func() error {
 				v, err := d.Str()
 				s.Summary = string(v)
@@ -5684,10 +5743,72 @@ func (s *Compaction) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"summary\"")
 			}
-		case "firstKeptMessageID":
-			requiredBitSet[0] |= 1 << 4
+		case "recent":
 			if err := func() error {
-				if err := s.FirstKeptMessageID.Decode(d); err != nil {
+				s.Recent.Reset()
+				if err := s.Recent.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"recent\"")
+			}
+		case "model":
+			if err := func() error {
+				s.Model.Reset()
+				if err := s.Model.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"model\"")
+			}
+		case "inputID":
+			if err := func() error {
+				s.InputID.Reset()
+				if err := s.InputID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"inputID\"")
+			}
+		case "usage":
+			if err := func() error {
+				s.Usage.Reset()
+				if err := s.Usage.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"usage\"")
+			}
+		case "errorCode":
+			if err := func() error {
+				s.ErrorCode.Reset()
+				if err := s.ErrorCode.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"errorCode\"")
+			}
+		case "errorMessage":
+			if err := func() error {
+				s.ErrorMessage.Reset()
+				if err := s.ErrorMessage.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"errorMessage\"")
+			}
+		case "firstKeptMessageID":
+			requiredBitSet[1] |= 1 << 3
+			if err := func() error {
+				v, err := d.Str()
+				s.FirstKeptMessageID = string(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -5695,9 +5816,11 @@ func (s *Compaction) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"firstKeptMessageID\"")
 			}
 		case "summarizedThroughMessageID":
-			requiredBitSet[0] |= 1 << 5
+			requiredBitSet[1] |= 1 << 4
 			if err := func() error {
-				if err := s.SummarizedThroughMessageID.Decode(d); err != nil {
+				v, err := d.Str()
+				s.SummarizedThroughMessageID = string(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -5705,7 +5828,7 @@ func (s *Compaction) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"summarizedThroughMessageID\"")
 			}
 		case "beforeTokens":
-			requiredBitSet[0] |= 1 << 6
+			requiredBitSet[1] |= 1 << 5
 			if err := func() error {
 				v, err := d.Int64()
 				s.BeforeTokens = int64(v)
@@ -5717,7 +5840,7 @@ func (s *Compaction) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"beforeTokens\"")
 			}
 		case "afterTokens":
-			requiredBitSet[0] |= 1 << 7
+			requiredBitSet[1] |= 1 << 6
 			if err := func() error {
 				v, err := d.Int64()
 				s.AfterTokens = int64(v)
@@ -5729,7 +5852,7 @@ func (s *Compaction) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"afterTokens\"")
 			}
 		case "created":
-			requiredBitSet[1] |= 1 << 0
+			requiredBitSet[1] |= 1 << 7
 			if err := func() error {
 				v, err := d.Int64()
 				s.Created = int64(v)
@@ -5761,8 +5884,8 @@ func (s *Compaction) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
-		0b11111111,
-		0b00000001,
+		0b00010111,
+		0b11111000,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -5862,6 +5985,48 @@ func (s CompactionAdditional) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *CompactionAdditional) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes CompactionStatus as json.
+func (s CompactionStatus) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes CompactionStatus from json.
+func (s *CompactionStatus) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode CompactionStatus to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch CompactionStatus(v) {
+	case CompactionStatusRunning:
+		*s = CompactionStatusRunning
+	case CompactionStatusCompleted:
+		*s = CompactionStatusCompleted
+	case CompactionStatusFailed:
+		*s = CompactionStatusFailed
+	default:
+		*s = CompactionStatus(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s CompactionStatus) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *CompactionStatus) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -18997,6 +19162,46 @@ func (s OptBool) MarshalJSON() ([]byte, error) {
 func (s *OptBool) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
 		*s = OptBool{}
+		return nil
+	}
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes CompactionStatus as json.
+func (o OptCompactionStatus) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes CompactionStatus from json.
+func (o *OptCompactionStatus) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptCompactionStatus to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptCompactionStatus) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptCompactionStatus) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptCompactionStatus{}
 		return nil
 	}
 	d := jx.DecodeBytes(data)

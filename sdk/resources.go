@@ -394,12 +394,13 @@ func (c *Client) Interrupt(ctx context.Context, sessionID protocol.ID) error {
 	return publicError(api.InterruptSession(ctx, protocol.InterruptSessionParams{ID: sessionID}))
 }
 
-// Compact replaces the earlier conversation with a durable summary so later
-// model requests start from it. Generation is blocking. An idle session is
-// required: a running execution is a 409 APIError with code `busy`, which the
-// caller clears with Interrupt first. A session with no earlier exchange to
-// replace is `nothing_to_compact`; a summary that never carries the fixed
-// headings is `compaction_failed`.
+// Compact admits a durable manual compaction control and waits for its
+// completed compaction. Active sessions compact at a safe Step boundary rather
+// than failing busy. Later model requests start with one user
+// <conversation-checkpoint> message holding the summary and serialized recent
+// context, followed only by messages admitted after the compaction started.
+// A session with nothing to compact is `nothing_to_compact`; a failed summary
+// is recorded with status `failed` and returns `compaction_failed`.
 func (c *Client) Compact(ctx context.Context, sessionID protocol.ID) (*protocol.Compaction, error) {
 	api, err := c.generated()
 	if err != nil {

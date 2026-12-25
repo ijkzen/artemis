@@ -55,15 +55,17 @@ type Handler interface {
 	ClaimPairing(ctx context.Context, req *ClaimPairingRequest) (*PairingClaim, error)
 	// CompactSession implements compactSession operation.
 	//
-	// Replaces the earlier conversation with a durable summary so later model requests start from it. The
-	// summary is generated through the hidden compaction agent (no tools) and carries the fixed headings
-	// Objective, Requirements, Decisions, Work State, Next Move, Relevant Files, Important Context, Active
-	// Skills, and Background Work. Generation is blocking; the reply carries the stored compaction record,
-	// which the sync read and the durable log also expose. The kept window starts at a user message and
-	// never splits a tool call from its result. Errors: `404 session_not_found`, `409 busy` while an
-	// execution is open (interrupt it first), `409 nothing_to_compact` when there is no earlier exchange
-	// to replace, `502 compaction_failed` when no summary with all headings could be generated,
-	// `503 shutting_down`.
+	// Admits a durable manual compaction control and waits for its outcome. An idle session compacts
+	// immediately; an active session compacts at its next safe Step boundary after running tools have
+	// joined, without failing `busy` or interrupting the turn. The hidden no-tool text summary agent
+	// writes Markdown using the V2 headings (Objective, Requirements, Decisions, Work State with
+	// Completed/Active/Blocked, Next Move, Relevant Files, Important Context; inapplicable sections may be
+	// omitted). The durable checkpoint stores `summary` and serialized `recent` context; later model
+	// requests begin with one user `<conversation-checkpoint>` message followed only by messages admitted
+	// after the compaction started. Every attempt is recorded with status `running`, `completed`, or
+	// `failed` and cumulative summary-call usage. Provider native compaction is never used. Errors:
+	// `404 session_not_found`, `409 nothing_to_compact` when there is no earlier exchange to replace (also
+	// recorded as a `failed` row), `502 compaction_failed` when the summary fails, `503 shutting_down`.
 	//
 	// POST /api/v1/sessions/{id}/compact
 	CompactSession(ctx context.Context, params CompactSessionParams) (*Compaction, error)

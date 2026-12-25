@@ -64,7 +64,7 @@ func TestMigrationFrom34CreatesSessionMoveControls(t *testing.T) {
 		t.Fatalf("Open upgraded store: %v", err)
 	}
 	defer func() { _ = upgraded.Close() }()
-	if upgraded.SchemaVersion != LatestSchemaVersion || upgraded.SchemaVersion != 35 {
+	if upgraded.SchemaVersion != LatestSchemaVersion || upgraded.SchemaVersion < 35 {
 		t.Fatalf("upgraded SchemaVersion = %d, want LatestSchemaVersion 35", upgraded.SchemaVersion)
 	}
 	list, err := upgraded.ListSessionMoveControls(ctx)

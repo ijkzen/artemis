@@ -163,11 +163,18 @@ func TestManualCompactionKeepsAUserBoundaryAndFeedsTheNextRequest(t *testing.T) 
 	if len(requests[0].Tools) != 0 {
 		t.Errorf("summary request carried %d tools, want a no-tool agent", len(requests[0].Tools))
 	}
-	if len(requests[0].Messages) != 1 || !strings.Contains(requests[0].Messages[0].Text, "Objective") {
-		t.Errorf("summary request = %+v, want one instruction message naming the headings", requests[0].Messages)
+	if len(requests[0].Messages) != 3 {
+		t.Fatalf("summary request messages = %d, want older exchange plus trailing summary prompt", len(requests[0].Messages))
 	}
-	if strings.Contains(requests[0].Messages[0].Text, "second question") {
-		t.Error("the summary request included a message after the kept boundary")
+	lastPrompt := requests[0].Messages[len(requests[0].Messages)-1]
+	if lastPrompt.Role != provider.RoleUser || !strings.Contains(lastPrompt.Text, "## Work State") ||
+		!strings.Contains(lastPrompt.Text, "### Completed") {
+		t.Errorf("last summary message = %+v, want the V2 prompt", lastPrompt)
+	}
+	for _, msg := range requests[0].Messages[:len(requests[0].Messages)-1] {
+		if strings.Contains(msg.Text, "second question") {
+			t.Error("the summary request included a message after the kept boundary")
+		}
 	}
 
 	execution := promptAndWait(t, store, runtime, session, "third question")
@@ -180,17 +187,16 @@ func TestManualCompactionKeepsAUserBoundaryAndFeedsTheNextRequest(t *testing.T) 
 		t.Fatalf("provider requests = %d, want the summary and the turn", len(requests))
 	}
 	next := requests[1].Messages
-	if len(next) != 4 {
-		t.Fatalf("next request = %+v, want summary, the kept turn, and the new prompt", next)
+	if len(next) != 2 {
+		t.Fatalf("next request = %+v, want one checkpoint user message and the new prompt", next)
 	}
-	if next[0].Role != provider.RoleUser || !strings.Contains(next[0].Text, record.Summary) {
-		t.Errorf("first request message = %+v, want the durable summary", next[0])
+	if next[0].Role != provider.RoleUser || !strings.Contains(next[0].Text, "<conversation-checkpoint>") ||
+		!strings.Contains(next[0].Text, record.Summary) || !strings.Contains(next[0].Text, "[User]: second question") ||
+		!strings.Contains(next[0].Text, "[Assistant]: second answer") {
+		t.Errorf("checkpoint message = %+v, want summary and serialized recent", next[0])
 	}
-	if next[1].Text != "second question" || next[2].Text != "second answer" {
-		t.Errorf("kept window = %+v/%+v, want the second turn", next[1], next[2])
-	}
-	if next[3].Text != "third question" {
-		t.Errorf("newest message = %q, want the new prompt", next[3].Text)
+	if next[1].Text != "third question" {
+		t.Errorf("newest message = %q, want the new prompt", next[1].Text)
 	}
 	for _, message := range next {
 		if strings.Contains(message.Text, "first question") || strings.Contains(message.Text, "first answer") {
@@ -281,7 +287,7 @@ func TestCompactionRetriesOnceForMissingHeadingsThenFailsClosed(t *testing.T) {
 	seedCompactionTurn(t, store, session.ID, "second question", "second answer")
 
 	models := fake.New(
-		fake.Step{Deltas: []string{"## Objective\nOnly one section."}},
+		fake.Step{Deltas: []string{"No headings at all."}},
 		fake.Step{Deltas: []string{"Still not the required shape."}},
 	)
 	runtime := startCompactionRuntime(t, store, models, func(opts *agent.Options) {
@@ -295,11 +301,12 @@ func TestCompactionRetriesOnceForMissingHeadingsThenFailsClosed(t *testing.T) {
 		t.Errorf("summary requests = %d, want the one retry", calls)
 	}
 	requests := models.Requests()
-	if len(requests) != 2 || len(requests[1].Messages) != 3 {
-		t.Fatalf("retry request = %+v, want the transcript plus the correction", requests)
+	if len(requests) != 2 || len(requests[1].Messages) != 4 {
+		t.Fatalf("nudge request = %+v, want older messages, prompt, and one trailing nudge", requests)
 	}
-	if !strings.Contains(requests[1].Messages[2].Text, "missing required headings") {
-		t.Errorf("correction = %q, want the missing headings named", requests[1].Messages[2].Text)
+	last := requests[1].Messages[len(requests[1].Messages)-1]
+	if last.Role != provider.RoleUser || !strings.Contains(last.Text, "exact section headings from the template") {
+		t.Errorf("nudge = %q, want the upstream nudge", last.Text)
 	}
 	if _, err := store.LatestCompaction(ctx, session.ID); !errors.Is(err, state.ErrNotFound) {
 		t.Errorf("LatestCompaction = %v, want no durable record after a failed summary", err)
@@ -316,8 +323,9 @@ func TestMissingHeadingsRecoversOnTheSingleRetry(t *testing.T) {
 
 	summary := summaryWithHeadings("Retry worked.")
 	models := fake.New(
-		fake.Step{Deltas: []string{"## Objective\nOnly one section."}},
+		fake.Step{Deltas: []string{"no headings here"}},
 		fake.Step{Deltas: []string{summary}},
+		fake.Step{Deltas: []string{"## Objective\nOne heading is enough."}},
 	)
 	runtime := startCompactionRuntime(t, store, models, func(opts *agent.Options) {
 		opts.CompactionKeepTokens = 5
@@ -327,8 +335,14 @@ func TestMissingHeadingsRecoversOnTheSingleRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompactSession: %v", err)
 	}
-	if record.Summary != strings.TrimSpace(summary) || record.FirstKeptMessageID != secondUser {
-		t.Errorf("record = %+v, want the retried summary at the same boundary", *record)
+	if record.Summary != strings.TrimSpace(summary) || record.FirstKeptMessageID != secondUser || models.Calls() != 2 {
+		t.Errorf("record = %+v calls=%d, want the nudged summary", *record, models.Calls())
+	}
+
+	seedCompactionTurn(t, store, session.ID, "another later question", "later answer")
+	accepted, err := runtime.CompactSession(ctx, session.ID)
+	if err != nil || accepted.Summary != "## Objective\nOne heading is enough." || models.Calls() != 3 {
+		t.Fatalf("single-heading summary = %+v err=%v calls=%d, want accepted without nudge", accepted, err, models.Calls())
 	}
 }
 
@@ -373,8 +387,9 @@ func TestAutomaticCompactionRunsAtTheCeiling(t *testing.T) {
 		t.Fatalf("provider requests = %d, want the summary then the turn", len(requests))
 	}
 	next := requests[1].Messages
-	if len(next) != 2 || !strings.Contains(next[0].Text, record.Summary) || next[1].Text != "new question" {
-		t.Errorf("turn request = %+v, want the summary and the new prompt only", next)
+	if len(next) != 1 || !strings.Contains(next[0].Text, "<conversation-checkpoint>") ||
+		!strings.Contains(next[0].Text, record.Summary) || !strings.Contains(next[0].Text, "new question") {
+		t.Errorf("turn request = %+v, want one checkpoint message containing summary and recent prompt", next)
 	}
 }
 
@@ -485,12 +500,25 @@ func TestSecondCompactionCarriesThePreviousSummary(t *testing.T) {
 	if len(requests) != 3 {
 		t.Fatalf("provider requests = %d, want two summaries and the turn", len(requests))
 	}
-	prompt := requests[2].Messages[0].Text
-	if !strings.Contains(prompt, strings.TrimSpace(firstSummary)) {
+	messages := requests[2].Messages
+	var prompt strings.Builder
+	for _, msg := range messages {
+		prompt.WriteString(msg.Text)
+		prompt.WriteByte('\n')
+	}
+	joined := prompt.String()
+	if !strings.Contains(joined, strings.TrimSpace(firstSummary)) {
 		t.Error("the second summary request did not carry the first summary")
 	}
-	if !strings.Contains(prompt, "second question") || strings.Contains(prompt, "third question") {
-		t.Error("the second summary request did not absorb the newer completed turn only")
+	if !strings.Contains(joined, "second question") {
+		t.Error("second summary older history did not cover the previous checkpoint and its recent")
+	}
+	if !strings.Contains(record.Recent, "[User]: third question") {
+		t.Errorf("second checkpoint recent = %q, want the newest third turn kept as recent", record.Recent)
+	}
+	lastText := messages[len(messages)-1].Text
+	if !strings.Contains(lastText, "Update the existing checkpoint") {
+		t.Error("second compaction did not use the update prompt")
 	}
 }
 
@@ -541,7 +569,7 @@ func TestCompactionLandsInLaterStepsOfTheSameTurn(t *testing.T) {
 	}
 }
 
-func TestHeadingRetryIsSharedAcrossTranscriptChunks(t *testing.T) {
+func TestCompactionPromptAndNudgeInOneSummaryPass(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -552,9 +580,8 @@ func TestHeadingRetryIsSharedAcrossTranscriptChunks(t *testing.T) {
 	seedCompactionTurn(t, store, session.ID, "newest question", "newest answer")
 
 	models := fake.New(
-		fake.Step{Deltas: []string{"## Objective\nOnly one section."}},
-		fake.Step{Deltas: []string{summaryWithHeadings("Retry worked.")}},
-		fake.Step{Deltas: []string{"Still missing the headings."}},
+		fake.Step{Deltas: []string{"missing template"}},
+		fake.Step{Deltas: []string{"Still missing the template."}},
 	)
 	runtime := startCompactionRuntime(t, store, models, func(opts *agent.Options) {
 		opts.ContextWindow = 4_000
@@ -565,8 +592,8 @@ func TestHeadingRetryIsSharedAcrossTranscriptChunks(t *testing.T) {
 	if _, err := runtime.CompactSession(ctx, session.ID); !errors.Is(err, agent.ErrSummaryIncomplete) {
 		t.Fatalf("CompactSession = %v, want ErrSummaryIncomplete", err)
 	}
-	if calls := models.Calls(); calls != 3 {
-		t.Errorf("summary requests = %d, want the failed first chunk, its retry, and no second retry", calls)
+	if calls := models.Calls(); calls != 2 {
+		t.Errorf("summary requests = %d, want the initial reply and one nudge only", calls)
 	}
 }
 
@@ -610,7 +637,7 @@ func TestNativeCompactionDeclarationsStillUseTextSummary(t *testing.T) {
 		mu.Unlock()
 
 		text := "third answer"
-		if strings.Contains(string(raw), "You are the compaction agent") {
+		if strings.Contains(string(raw), "You MUST summarize the conversation above") {
 			text = summary
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -758,13 +785,13 @@ func TestNativeCompactionDeclarationsStillUseTextSummary(t *testing.T) {
 		}
 		requestTexts[index] = strings.Join(texts, "\n")
 	}
-	if !strings.Contains(requestTexts[0], "You are the compaction agent") {
+	if !strings.Contains(requestTexts[0], "You MUST summarize the conversation above") {
 		t.Errorf("request 0 is not the text summary request: %s", requestTexts[0])
 	}
 	if _, hasTools := bodies[0]["tools"]; hasTools {
 		t.Errorf("summary request advertised tools: %v", bodies[0]["tools"])
 	}
-	if !strings.Contains(requestTexts[1], strings.TrimSpace(summary)) {
+	if !strings.Contains(requestTexts[1], "<conversation-checkpoint>") || !strings.Contains(requestTexts[1], strings.TrimSpace(summary)) {
 		t.Errorf("post-compaction request did not start from the text summary: %s", requestTexts[1])
 	}
 }

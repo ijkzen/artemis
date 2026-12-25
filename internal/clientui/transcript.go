@@ -506,13 +506,21 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 	var insertions []insertion
 	var front []TranscriptEntry
 	for _, compaction := range proj.Compactions {
+		status := compaction.Status.Or(protocol.CompactionStatusCompleted)
+		if status == protocol.CompactionStatusRunning {
+			continue
+		}
+		key, fallback, label := "transcript.compacted", "Context compressed", "Compaction"
+		if status == protocol.CompactionStatusFailed {
+			key, fallback, label = "transcript.compactionFailed", "Compaction failed", "Compaction failed"
+		}
 		notice := TranscriptEntry{
 			ID: "cmp:" + string(compaction.ID),
 			Notice: &TranscriptNotice{
 				ID:       "cmp:" + string(compaction.ID),
-				Key:      "transcript.compacted",
-				Fallback: "Context compressed",
-				Label:    "Compaction",
+				Key:      key,
+				Fallback: fallback,
+				Label:    label,
 			},
 		}
 		if compaction.Created > 0 {

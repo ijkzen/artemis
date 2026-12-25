@@ -127,11 +127,16 @@ const (
 	// session.revert.committed event truncates activations after its boundary.
 	EventSessionSkillActivated = "session.skill.activated"
 
-	// EventSessionCompacted replaces the earlier conversation with a durable
-	// summary for every later model request. The event log keeps the full
-	// history; the projection names the summary and the message the kept
-	// window starts at.
+	// EventSessionCompactionStarted opens a durable running compaction row at
+	// the moment its history snapshot is chosen. Its event sequence is start_seq;
+	// the covered message boundary through_seq bounds structured tail replay.
+	EventSessionCompactionStarted = "session.compaction.started"
+	// EventSessionCompacted completes a running compaction (or, in historical
+	// logs, records a completed compaction directly) for later model requests.
 	EventSessionCompacted = "session.compacted"
+	// EventSessionCompactionFailed settles a running compaction as failed with
+	// its error and accumulated summary-call usage.
+	EventSessionCompactionFailed = "session.compaction.failed"
 	// EventSessionCompacting reports a compaction currently in progress. It is
 	// transient and live-only: the durable session.compacted event records the
 	// outcome, and Active=false clears the status after a failure or cancel.
@@ -702,27 +707,68 @@ type SessionSkillActivatedData struct {
 	SkillID string `json:"skillID"`
 }
 
-// SessionCompactedData is the payload of session.compacted. Summary replaces
-// every message before FirstKeptMessageID; later model requests start from the
-// summary and the messages from FirstKeptMessageID onward. FirstKeptMessageID
-// is a complete user message and SummarizedThroughMessageID is the durable
-// message immediately before it, so a rebuild does not depend on positions.
+// SessionCompactionStartedData is the payload of session.compaction.started.
+// Recent is the serialized verbatim context selected by splitConversation;
+// it is saved in the checkpoint and not replayed as structured messages.
+type SessionCompactionStartedData struct {
+	CompactionID               string            `json:"compactionID"`
+	Agent                      string            `json:"agent"`
+	Trigger                    CompactionTrigger `json:"trigger"`
+	Summary                    string            `json:"summary,omitempty"`
+	Recent                     string            `json:"recent,omitempty"`
+	Model                      string            `json:"model,omitempty"`
+	InputID                    string            `json:"inputID,omitempty"`
+	FirstKeptMessageID         string            `json:"firstKeptMessageID,omitempty"`
+	SummarizedThroughMessageID string            `json:"summarizedThroughMessageID,omitempty"`
+	BeforeTokens               int64             `json:"beforeTokens"`
+	ThroughSeq                 int64             `json:"throughSeq,omitempty"`
+}
+
+// SessionCompactedData is the payload of session.compacted. New text
+// compactions complete a checkpoint in place; historical events with no Mode
+// default to structured rows on replay and are adapted when read.
 type SessionCompactedData struct {
 	CompactionID string `json:"compactionID"`
 	// Agent names the hidden profile that generated the summary.
 	Agent string `json:"agent"`
 	// Trigger is what caused the compaction.
 	Trigger CompactionTrigger `json:"trigger"`
-	// Summary is the Markdown summary with the fixed headings.
+	// Summary is the Markdown checkpoint summary.
 	Summary string `json:"summary"`
-	// FirstKeptMessageID is the user message the kept window starts at.
-	FirstKeptMessageID string `json:"firstKeptMessageID"`
-	// SummarizedThroughMessageID is the newest message before the kept window.
-	SummarizedThroughMessageID string `json:"summarizedThroughMessageID"`
+	// Recent is the serialized recent context stored beside the summary.
+	Recent string `json:"recent,omitempty"`
+	// Model is the provider/model reference that produced the summary.
+	Model string `json:"model,omitempty"`
+	// Mode is "checkpoint" for new rows and "structured" for legacy rows.
+	Mode string `json:"mode,omitempty"`
+	// InputID names the durable manual control when the trigger is manual.
+	InputID string `json:"inputID,omitempty"`
+	// Usage is the total usage across all summary calls of this compaction.
+	Usage *UsageData `json:"usage,omitempty"`
+	// FirstKeptMessageID anchors the legacy kept window (or the first recent
+	// entry); SummarizedThroughMessageID is the last summarized message.
+	FirstKeptMessageID         string `json:"firstKeptMessageID,omitempty"`
+	SummarizedThroughMessageID string `json:"summarizedThroughMessageID,omitempty"`
 	// BeforeTokens and AfterTokens are the estimated context sizes before and
 	// after compaction. They are estimates, never billed usage.
 	BeforeTokens int64 `json:"beforeTokens"`
 	AfterTokens  int64 `json:"afterTokens"`
+}
+
+// SessionCompactionFailedData is the payload of session.compaction.failed.
+type SessionCompactionFailedData struct {
+	CompactionID               string            `json:"compactionID"`
+	Agent                      string            `json:"agent"`
+	Trigger                    CompactionTrigger `json:"trigger"`
+	InputID                    string            `json:"inputID,omitempty"`
+	Model                      string            `json:"model,omitempty"`
+	ErrorCode                  string            `json:"errorCode"`
+	ErrorMessage               string            `json:"errorMessage"`
+	Usage                      *UsageData        `json:"usage,omitempty"`
+	FirstKeptMessageID         string            `json:"firstKeptMessageID,omitempty"`
+	SummarizedThroughMessageID string            `json:"summarizedThroughMessageID,omitempty"`
+	BeforeTokens               int64             `json:"beforeTokens,omitempty"`
+	AfterTokens                int64             `json:"afterTokens,omitempty"`
 }
 
 // SessionCompactingData is the payload of the transient session.compacting
@@ -876,63 +922,65 @@ type SessionUnreadChangedData struct {
 	UnreadAt int64 `json:"unreadAt"`
 }
 
-func (*SessionCreatedData) eventData()         {}
-func (*SessionForkedData) eventData()          {}
-func (*SessionMovedData) eventData()           {}
-func (*SessionModelChangedData) eventData()    {}
-func (*SessionAgentChangedData) eventData()    {}
-func (*SessionRenamedData) eventData()         {}
-func (*SessionDeletedData) eventData()         {}
-func (*MessageCreatedData) eventData()         {}
-func (*MessageStartedData) eventData()         {}
-func (*MessageCompletedData) eventData()       {}
-func (*MessageDeltaData) eventData()           {}
-func (*MessageReasoningDeltaData) eventData()  {}
-func (*InboxEnqueuedData) eventData()          {}
-func (*InboxDeliveredData) eventData()         {}
-func (*InboxConsumedData) eventData()          {}
-func (*InboxResetData) eventData()             {}
-func (*InboxRemovedData) eventData()           {}
-func (*InboxEditedData) eventData()            {}
-func (*InboxPromotedData) eventData()          {}
-func (*InboxReorderedData) eventData()         {}
-func (*InboxPausedData) eventData()            {}
-func (*InboxResumedData) eventData()           {}
-func (*InboxLockedData) eventData()            {}
-func (*InboxUnlockedData) eventData()          {}
-func (*ExecutionStartedData) eventData()       {}
-func (*ExecutionSucceededData) eventData()     {}
-func (*ExecutionFailedData) eventData()        {}
-func (*ExecutionInterruptedData) eventData()   {}
-func (*StepStartedData) eventData()            {}
-func (*StepEndedData) eventData()              {}
-func (*ToolCalledData) eventData()             {}
-func (*ToolSuccessData) eventData()            {}
-func (*ToolFailedData) eventData()             {}
-func (*ToolProgressData) eventData()           {}
-func (*QuestionAskedData) eventData()          {}
-func (*QuestionRepliedData) eventData()        {}
-func (*QuestionCancelledData) eventData()      {}
-func (*TodoUpdatedData) eventData()            {}
-func (*SessionSkillActivatedData) eventData()  {}
-func (*SessionCompactedData) eventData()       {}
-func (*SessionCompactingData) eventData()      {}
-func (*SessionUnreadChangedData) eventData()   {}
-func (*SessionRevertCommittedData) eventData() {}
-func (*SessionRevertClearedData) eventData()   {}
-func (*PermissionAskedData) eventData()        {}
-func (*PermissionRepliedData) eventData()      {}
-func (*PermissionCancelledData) eventData()    {}
-func (*ServerRestartedData) eventData()        {}
-func (*LogSyncedData) eventData()              {}
-func (*JobUpdatedData) eventData()             {}
-func (*MCPStatusData) eventData()              {}
-func (*MCPToolsChangedData) eventData()        {}
-func (*MCPResourcesChangedData) eventData()    {}
-func (*ConfigUpdatedData) eventData()          {}
-func (*WorkspaceCreatedData) eventData()       {}
-func (*WorkspaceUpdatedData) eventData()       {}
-func (*WorkspaceDeletedData) eventData()       {}
+func (*SessionCreatedData) eventData()           {}
+func (*SessionForkedData) eventData()            {}
+func (*SessionMovedData) eventData()             {}
+func (*SessionModelChangedData) eventData()      {}
+func (*SessionAgentChangedData) eventData()      {}
+func (*SessionRenamedData) eventData()           {}
+func (*SessionDeletedData) eventData()           {}
+func (*MessageCreatedData) eventData()           {}
+func (*MessageStartedData) eventData()           {}
+func (*MessageCompletedData) eventData()         {}
+func (*MessageDeltaData) eventData()             {}
+func (*MessageReasoningDeltaData) eventData()    {}
+func (*InboxEnqueuedData) eventData()            {}
+func (*InboxDeliveredData) eventData()           {}
+func (*InboxConsumedData) eventData()            {}
+func (*InboxResetData) eventData()               {}
+func (*InboxRemovedData) eventData()             {}
+func (*InboxEditedData) eventData()              {}
+func (*InboxPromotedData) eventData()            {}
+func (*InboxReorderedData) eventData()           {}
+func (*InboxPausedData) eventData()              {}
+func (*InboxResumedData) eventData()             {}
+func (*InboxLockedData) eventData()              {}
+func (*InboxUnlockedData) eventData()            {}
+func (*ExecutionStartedData) eventData()         {}
+func (*ExecutionSucceededData) eventData()       {}
+func (*ExecutionFailedData) eventData()          {}
+func (*ExecutionInterruptedData) eventData()     {}
+func (*StepStartedData) eventData()              {}
+func (*StepEndedData) eventData()                {}
+func (*ToolCalledData) eventData()               {}
+func (*ToolSuccessData) eventData()              {}
+func (*ToolFailedData) eventData()               {}
+func (*ToolProgressData) eventData()             {}
+func (*QuestionAskedData) eventData()            {}
+func (*QuestionRepliedData) eventData()          {}
+func (*QuestionCancelledData) eventData()        {}
+func (*TodoUpdatedData) eventData()              {}
+func (*SessionSkillActivatedData) eventData()    {}
+func (*SessionCompactionStartedData) eventData() {}
+func (*SessionCompactedData) eventData()         {}
+func (*SessionCompactionFailedData) eventData()  {}
+func (*SessionCompactingData) eventData()        {}
+func (*SessionUnreadChangedData) eventData()     {}
+func (*SessionRevertCommittedData) eventData()   {}
+func (*SessionRevertClearedData) eventData()     {}
+func (*PermissionAskedData) eventData()          {}
+func (*PermissionRepliedData) eventData()        {}
+func (*PermissionCancelledData) eventData()      {}
+func (*ServerRestartedData) eventData()          {}
+func (*LogSyncedData) eventData()                {}
+func (*JobUpdatedData) eventData()               {}
+func (*MCPStatusData) eventData()                {}
+func (*MCPToolsChangedData) eventData()          {}
+func (*MCPResourcesChangedData) eventData()      {}
+func (*ConfigUpdatedData) eventData()            {}
+func (*WorkspaceCreatedData) eventData()         {}
+func (*WorkspaceUpdatedData) eventData()         {}
+func (*WorkspaceDeletedData) eventData()         {}
 
 var (
 	// ErrUnknownEventType reports an event type this decoder does not know.
@@ -946,63 +994,65 @@ var (
 // latestVersions maps each known event type to the newest version this
 // decoder understands. Every version from EventVersion1 up to it is known.
 var latestVersions = map[string]int64{
-	EventSessionCreated:         EventVersion1,
-	EventSessionForked:          EventVersion1,
-	EventSessionMoved:           EventVersion1,
-	EventSessionModelChanged:    EventVersion1,
-	EventSessionAgentChanged:    EventVersion1,
-	EventSessionRenamed:         EventVersion1,
-	EventSessionDeleted:         EventVersion1,
-	EventMessageCreated:         EventVersion1,
-	EventMessageStarted:         EventVersion1,
-	EventMessageCompleted:       EventVersion1,
-	EventMessageDelta:           EventVersion1,
-	EventMessageReasoning:       EventVersion1,
-	EventInboxEnqueued:          EventVersion1,
-	EventInboxDelivered:         EventVersion1,
-	EventInboxConsumed:          EventVersion1,
-	EventInboxReset:             EventVersion1,
-	EventInboxRemoved:           EventVersion1,
-	EventInboxEdited:            EventVersion1,
-	EventInboxPromoted:          EventVersion1,
-	EventInboxReordered:         EventVersion1,
-	EventInboxPaused:            EventVersion1,
-	EventInboxResumed:           EventVersion1,
-	EventInboxLocked:            EventVersion1,
-	EventInboxUnlocked:          EventVersion1,
-	EventExecutionStarted:       EventVersion1,
-	EventExecutionSucceeded:     EventVersion1,
-	EventExecutionFailed:        EventVersion1,
-	EventExecutionInterrupted:   EventVersion1,
-	EventStepStarted:            EventVersion1,
-	EventStepEnded:              EventVersion1,
-	EventToolCalled:             EventVersion1,
-	EventToolSuccess:            EventVersion1,
-	EventToolFailed:             EventVersion1,
-	EventToolProgress:           EventVersion1,
-	EventQuestionAsked:          EventVersion1,
-	EventQuestionReplied:        EventVersion1,
-	EventQuestionCancelled:      EventVersion1,
-	EventTodoUpdated:            EventVersion1,
-	EventSessionSkillActivated:  EventVersion1,
-	EventSessionCompacted:       EventVersion1,
-	EventSessionCompacting:      EventVersion1,
-	EventSessionRevertCommitted: EventVersion1,
-	EventSessionRevertCleared:   EventVersion1,
-	EventPermissionAsked:        EventVersion1,
-	EventPermissionReplied:      EventVersion1,
-	EventPermissionCancelled:    EventVersion1,
-	EventServerRestarted:        EventVersion1,
-	EventLogSynced:              EventVersion1,
-	EventJobUpdated:             EventVersion1,
-	EventSessionUnreadChanged:   EventVersion1,
-	EventConfigUpdated:          EventVersion1,
-	EventMCPStatus:              EventVersion1,
-	EventMCPToolsChanged:        EventVersion1,
-	EventMCPResourcesChanged:    EventVersion1,
-	EventWorkspaceCreated:       EventVersion1,
-	EventWorkspaceUpdated:       EventVersion1,
-	EventWorkspaceDeleted:       EventVersion1,
+	EventSessionCreated:           EventVersion1,
+	EventSessionForked:            EventVersion1,
+	EventSessionMoved:             EventVersion1,
+	EventSessionModelChanged:      EventVersion1,
+	EventSessionAgentChanged:      EventVersion1,
+	EventSessionRenamed:           EventVersion1,
+	EventSessionDeleted:           EventVersion1,
+	EventMessageCreated:           EventVersion1,
+	EventMessageStarted:           EventVersion1,
+	EventMessageCompleted:         EventVersion1,
+	EventMessageDelta:             EventVersion1,
+	EventMessageReasoning:         EventVersion1,
+	EventInboxEnqueued:            EventVersion1,
+	EventInboxDelivered:           EventVersion1,
+	EventInboxConsumed:            EventVersion1,
+	EventInboxReset:               EventVersion1,
+	EventInboxRemoved:             EventVersion1,
+	EventInboxEdited:              EventVersion1,
+	EventInboxPromoted:            EventVersion1,
+	EventInboxReordered:           EventVersion1,
+	EventInboxPaused:              EventVersion1,
+	EventInboxResumed:             EventVersion1,
+	EventInboxLocked:              EventVersion1,
+	EventInboxUnlocked:            EventVersion1,
+	EventExecutionStarted:         EventVersion1,
+	EventExecutionSucceeded:       EventVersion1,
+	EventExecutionFailed:          EventVersion1,
+	EventExecutionInterrupted:     EventVersion1,
+	EventStepStarted:              EventVersion1,
+	EventStepEnded:                EventVersion1,
+	EventToolCalled:               EventVersion1,
+	EventToolSuccess:              EventVersion1,
+	EventToolFailed:               EventVersion1,
+	EventToolProgress:             EventVersion1,
+	EventQuestionAsked:            EventVersion1,
+	EventQuestionReplied:          EventVersion1,
+	EventQuestionCancelled:        EventVersion1,
+	EventTodoUpdated:              EventVersion1,
+	EventSessionSkillActivated:    EventVersion1,
+	EventSessionCompactionStarted: EventVersion1,
+	EventSessionCompacted:         EventVersion1,
+	EventSessionCompactionFailed:  EventVersion1,
+	EventSessionCompacting:        EventVersion1,
+	EventSessionRevertCommitted:   EventVersion1,
+	EventSessionRevertCleared:     EventVersion1,
+	EventPermissionAsked:          EventVersion1,
+	EventPermissionReplied:        EventVersion1,
+	EventPermissionCancelled:      EventVersion1,
+	EventServerRestarted:          EventVersion1,
+	EventLogSynced:                EventVersion1,
+	EventJobUpdated:               EventVersion1,
+	EventSessionUnreadChanged:     EventVersion1,
+	EventConfigUpdated:            EventVersion1,
+	EventMCPStatus:                EventVersion1,
+	EventMCPToolsChanged:          EventVersion1,
+	EventMCPResourcesChanged:      EventVersion1,
+	EventWorkspaceCreated:         EventVersion1,
+	EventWorkspaceUpdated:         EventVersion1,
+	EventWorkspaceDeleted:         EventVersion1,
 }
 
 // UnknownEventVersion reports whether eventType is known but version is not.
@@ -1101,8 +1151,12 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &TodoUpdatedData{}
 	case EventSessionSkillActivated:
 		target = &SessionSkillActivatedData{}
+	case EventSessionCompactionStarted:
+		target = &SessionCompactionStartedData{}
 	case EventSessionCompacted:
 		target = &SessionCompactedData{}
+	case EventSessionCompactionFailed:
+		target = &SessionCompactionFailedData{}
 	case EventSessionCompacting:
 		target = &SessionCompactingData{}
 	case EventSessionRevertCommitted:

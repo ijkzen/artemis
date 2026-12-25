@@ -1082,24 +1082,38 @@ func (s *Compaction) Validate() error {
 		})
 	}
 	if err := func() error {
-		if err := s.FirstKeptMessageID.Validate(); err != nil {
-			return err
+		if value, ok := s.Status.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
 		}
 		return nil
 	}(); err != nil {
 		failures = append(failures, validate.FieldError{
-			Name:  "firstKeptMessageID",
+			Name:  "status",
 			Error: err,
 		})
 	}
 	if err := func() error {
-		if err := s.SummarizedThroughMessageID.Validate(); err != nil {
-			return err
+		if value, ok := s.Usage.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
 		}
 		return nil
 	}(); err != nil {
 		failures = append(failures, validate.FieldError{
-			Name:  "summarizedThroughMessageID",
+			Name:  "usage",
 			Error: err,
 		})
 	}
@@ -1149,6 +1163,19 @@ func (s *Compaction) Validate() error {
 		return &validate.Error{Fields: failures}
 	}
 	return nil
+}
+
+func (s CompactionStatus) Validate() error {
+	switch s {
+	case "running":
+		return nil
+	case "completed":
+		return nil
+	case "failed":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
 }
 
 func (s CompactionTrigger) Validate() error {

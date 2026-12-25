@@ -178,7 +178,7 @@ func normalizeKey(key string) (string, bool) {
 		"updateChannel", "shell", "permissions", "policies", "experimental",
 		"providers", "agents", "commands", "skills", "instructions", "limits",
 		"snapshot", "retention", "toolOutput", "server", "relay", "catalog",
-		"secrets", "credentials", "mcp", "worktree", "disabled", "autoupdate":
+		"secrets", "credentials", "mcp", "worktree", "disabled", "autoupdate", "compaction":
 		return key, true
 	}
 	return "", false

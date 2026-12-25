@@ -1089,6 +1089,7 @@
   "terminal.title": "Terminal",
   "transcript.compacted": "Context compressed",
   "transcript.compacting": "Compressing context",
+  "transcript.compactionFailed": "Compaction failed",
   "transcript.copied": "Copied",
   "transcript.copy": "Copy",
   "transcript.copyCommand": "Copy command",

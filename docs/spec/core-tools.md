@@ -498,9 +498,12 @@ A `read` records no prerequisite state for later mutations (§7.2). It does trig
      newly claimed paths are inserted before any I/O. If nothing new is claimed, return.
   2. **Durable active-context filter**: query `ActiveInstructionPaths(sessionID)` — paths from
      `metadata.instruction.paths` on `notice: "synthetic"` user messages that still exist in
-     the `messages` projection and lie inside the active model window (at or after the newest
-     compaction's `first_kept_message_id` in `(created_ms, id)` order; if no compaction or its
-     boundary message is missing from the projection, the whole projected conversation).
+     `messages` projection and replay as structured messages after the newest completed
+     compaction's boundary (`start_seq` event sequence: only message creation events with
+     `seq > start_seq` count). Checkpoint `<recent-context>` is serialized inside the single
+     checkpoint user message, so pre-compaction messages (including those serialized into
+     recent) are not active structured dedup entries; if no completed compaction exists, the
+     whole projected conversation counts.
      Already-active claimed paths are dropped.
   3. **Read and publish**: surviving candidates are read with the safety rules above; only
      readable files are included in one `message.created` append. If none survive or the append
@@ -511,7 +514,8 @@ A `read` records no prerequisite state for later mutations (§7.2). It does trig
 
   Because the ledger is only metadata on messages in active model context: restart starts with
   an empty `inFlight` and still dedups against durable metadata (SQLite state is shared); once a
-  compaction boundary moves past the synthetic message (or a replayed historical
+  compaction's checkpoint start boundary passes the synthetic message (so it is no longer
+  replayed as a structured message — or a replayed historical
   `session.revert.committed` removes it from the projection — the current Runtime never emits
   revert), the path is absent from `ActiveInstructionPaths` and a later read re-discovers and
   re-injects it. Import copies `message.created` payloads byte-for-byte; fork remaps `messageID`
@@ -1444,7 +1448,7 @@ From **OpenCode V2** (the capability benchmark):
 | Background completion | synthetic inbox item | same | #9 inbox |
 | Job output | file-backed | file-backed (aligned ADR-0020; bounded window read from log for `GetJob`/`<tail>`) | removes 1 MiB preallocated ring per job that survived completion in idle sessions |
 | Question caps | `questions` non-empty, no question/option count cap (`tool/plugin/question.ts`, `schema/question.ts`) | aligned (#19): non-empty `questions`, no question/option count cap; per-field rune caps (30/2000/60/200), strict fields, 32 KiB input / 8 KiB per answer / 32 KiB answer-total safety caps kept | User decision #19 (2026-12-25): V2 parity removes only the question and option count limits; field-length and byte safety caps and `multiple`/free-text/`(Recommended)` semantics stay |
-| Provider compaction policy | `settings.compaction: {type: "native"}` (model `settings.compaction` overrides provider `settings.compaction`) branches to `compactNatively`: either an endpoint `/compact` POST or a `/responses` `compaction_trigger` item producing an encrypted opaque checkpoint (`providerContext`) replayed in later requests | **Text summary only** for every model and provider (alignment #20): the hidden no-tool compaction agent writes the durable Markdown summary and later requests prepend it as a user message. Native declarations never call `/compact` or send `compaction_trigger` | User decision #20 (2026-12-25): Provider native compaction is not supported for now and must not be assumed from config keys. #21 separately redoes the text-summary algorithm per V2; this item changes no summary/boundary/chunking algorithm |
+| Provider compaction policy | `settings.compaction: {type: "native"}` branches to `compactNatively`; top-level `compaction: {auto, buffer, keep: {tokens}}` configures text summary | **Text summary only, V2 algorithm** (#20 no native + #21 text alignment): top-level `compaction.auto` (default `true`), `buffer`, `keep.tokens` (default `15000`); 7 headings + Work State subsections with any-heading acceptance and one nudge; `<conversation-checkpoint><summary>…</summary><recent-context>…</recent-context></conversation-checkpoint>` replay; durable `running`/`completed`/`failed` rows, usage/cost, stale-running settlement, per-session locks, durable manual controls at safe Step boundaries. Native declarations never call `/compact` or send `compaction_trigger` | User decisions #20/#21 (2026-12-25): native Provider compaction is deferred; text-summary compaction follows V2 `session/compaction.ts` at `b020f10` |
 | Question skip | dismissal with optional message | same (`dismissed`) | avoids deadlocking a run |
 | Auto-background on timeout | no (kill) | no (kill) | predictable; no orphaned servers |
 | Search execution | bundled `rg` spawn; parallel walker order | bundled `rg` spawn with `--no-config --sort=path` and Go sort | deterministic result prefix and truncation |
@@ -1458,15 +1462,22 @@ From **OpenCode V2** (the capability benchmark):
 **Provider native compaction (#20) — decision and verified config behavior.**
 
 Artemis compacts only via a model-generated text summary (`internal/agent/compaction.go`
-`compact`, `compaction_summary.go` `summaryRequest` → `Provider.Stream` on the ordinary
-inference endpoint). Neither `config.Settings`/`config.Provider` nor `provider.RequestOptions`
+`runCompaction` → `compaction_summary.go` `deliverSummary` → `streamSummary` →
+`Provider.Stream` on the ordinary inference endpoint). Neither `config.Settings`/`config.Provider` nor `provider.RequestOptions`
 nor the wire adapters carry a compaction policy. Native declarations therefore cannot select
 Provider native compaction, `/compact` calls, `compaction_trigger` items, or opaque native
 context replay (`openairesponses` ignores `type: "compaction"` output items when rebuilding
 provider messages). What each configuration location actually does today:
 
-- Top-level `"compaction"` (e.g. `{"type": "native"}` or `"native"`): not in `normalizeKey`;
-  dropped at config load with a `config_unknown_key` warning diagnostic.
+- Top-level `"compaction"`: in `normalizeKey` for typed policy `auto` (boolean),
+  `buffer` (non-negative integer tokens kept free), and `keep.tokens` (non-negative
+  integer tokens kept verbatim in serialized recent), recursively merged across
+  config layers including project config (ADR-0002 scope rules unchanged). Native
+  routing keys such as `compaction.type` are dropped with `config_unknown_key` and
+  never select native compaction. Default policy: `auto=true`, `keep.tokens=15000`;
+  default ceiling = `window - max(floor(window*0.1), window >= 32000 ? 16000 : 0)`.
+  Unknown context window (`<= 0`) never auto-compacts (only overflow can trigger);
+  `auto=false` disables both auto and overflow compaction while manual still runs.
 - Provider-level `providers.<id>.settings` (including `settings.compaction`) or
   `providers.<id>.compaction`: `decodeProviders` ignores these keys. They do not enter typed
   `Provider`, `Provider.Body`, or any request body, and they produce **no dedicated config
@@ -1483,6 +1494,49 @@ provider messages). What each configuration location actually does today:
   as native support.
 - Variant-level `variants[].settings.compaction`: `catalog.ParseSettings` rejects `compaction`
   as an unknown variant setting (`model_variant_invalid` diagnostic) and drops that variant.
+
+**V2 text-summary mapping (#21, `b020f10` `session/compaction.ts`):**
+
+- `estimatePrompt` / `estimateContext` (lines 856-885): newest assistant usage with matching
+  `providerID`/`modelID` and input+cache > 0 is the measured anchor (`input + cache.read +
+  cache.write + output + reasoning`); its own assistant output is not re-estimated, while its
+  local tool results and later messages plus image (`1500`) / PDF (`2000`) parts are estimated.
+  Only with no anchor are `system` and `tools` included in the estimate. `outputLimit`
+  (`model-request.ts:88-98`) leaves `15%` margin on estimated input (`ESTIMATE_ERROR = 0.15`).
+- `splitConversation` / `recentStart` / `messageToText` (lines 690-808): serializes recent text,
+  always keeps the newest text entry within `keep`, prefers a real user boundary, and keeps
+  prior recent when needed. Tool results truncate at 1,250 code points with `\n[truncated]`;
+  tool media is described as `[Attached mime: name]` without base64. Pending (not yet delivered)
+  inbox prompt messages stay outside the snapshot's contiguous covered prefix and replay after
+  the checkpoint, so Artemis's admission-time `message.created` never double-delivers a prompt.
+- `buildPrompt(update, legacy)`, `SUMMARY_RULES`, `NUDGE` (lines 101-176, 257-295): `prompt` is
+  appended as a trailing user message **after** `session.compaction` and `model.request` hooks
+  see the history request. Any exact line from `SUMMARY_TEMPLATE` starting with `##` (including
+  `### Completed`/`Active`/`Blocked`) satisfies the template; otherwise one user nudge follows.
+  Hook-supplied `result.summary` bypasses model calls and template checking, and is still
+  recorded with `recent` and any supplied token usage.
+- `deliver` / `flattenAndDropOldest` / `stream` (lines 369-553): ordinary provider errors use
+  Artemis's `MaxRetries` and `session.retry` hook policy. Summary-request context overflow or
+  text-request payload-too-large shrinks the target to 70%, 50%, then 35% of the first rejected
+  request's estimate (initial overflow compaction budget is also `min(cap, 0.7 * estimate)`);
+  payload-too-large on the unchanged request switches to flattened text once without counting
+  a shrink rejection. Flattening drops whole exchanges oldest-first and never drops the newest
+  group (when none fit, it falls back or fails rather than silently losing the latest exchange).
+  Summary finish `length` (`compaction.failed`, non-retry) and `content-filter`/`content_filter`
+  (`provider.content-filter`, non-retry) fail; `unknown`/`error` finish and incomplete streams
+  go through the ordinary provider retry policy. Each model call's usage/cost is accumulated
+  into the compaction row even when the compaction ultimately fails.
+- Lifecycle and manual controls (`schema/session-message.ts:238-281`, `runner/llm.ts:88-160,
+  299-327`): `session.compaction.started` opens a `running` row whose `start_seq` is its event
+  sequence; `session.compacted` completes it (`completed`, summary, recent, model, usage/cost);
+  `session.compaction.failed` marks `failed` with error code/message and accumulated usage.
+  `session_compaction_controls` rows coalesce per session (`pending` → `running` → terminal).
+  Idle manual controls execute before an execution claim is opened and write no execution rows
+  when nothing else is runnable. Active manual controls execute at safe boundaries (no open
+  step, all tools joined). `Recover` marks every `running` compaction `failed`
+  (`compaction.interrupted`) and fails its control, and `ResumeSuspended` wakes only `pending`
+  controls, so a crash never repeats a started compaction. Per-session mutexes (`compactLocks`)
+  serialize one session's compactions while allowing different sessions to compact concurrently.
 
 **Reference-only upstream native routes (not implemented in Artemis, #20 not adopted).**
 In OpenCode V2 (`b020f1018b`), `settings.compaction.type === "native"` selects

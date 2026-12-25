@@ -239,9 +239,8 @@ type Provider struct {
 	TLS   map[string]any `json:"tls,omitempty"`
 	Proxy string         `json:"proxy,omitempty"`
 	// Models holds raw per-model overlays under providers.<id>.models.
-	// OpenCode's settings / settings.compaction policy keys are not typed
-	// fields here: compaction is always Artemis's text summary (#20), never
-	// a provider /compact call selected from configuration.
+	// Provider and model compaction settings are not typed fields here: a
+	// provider compaction declaration never routes to a native /compact call.
 	Models map[string]any `json:"models,omitempty"`
 	// Project marks a provider contributed by project config. Such a provider
 	// may not consume global credentials, including catalog env names and the
@@ -309,9 +308,23 @@ type MCPServer struct {
 	Project bool `json:"-"`
 }
 
+// CompactionKeepSettings bounds the verbatim recent text kept beside a summary.
+type CompactionKeepSettings struct {
+	Tokens *int64 `json:"tokens,omitempty"`
+}
+
+// CompactionSettings controls text-summary compaction. Buffer keeps that many
+// tokens free below the model's context window; nil uses the upstream default.
+type CompactionSettings struct {
+	Auto   *bool                  `json:"auto,omitempty"`
+	Buffer *int64                 `json:"buffer,omitempty"`
+	Keep   CompactionKeepSettings `json:"keep,omitempty"`
+}
+
 // Settings is the merged, typed configuration.
 type Settings struct {
 	Model         string                   `json:"model,omitempty"`
+	Compaction    CompactionSettings       `json:"compaction,omitempty"`
 	DefaultAgent  string                   `json:"defaultAgent,omitempty"`
 	UpdateChannel string                   `json:"updateChannel,omitempty"`
 	Shell         ShellSettings            `json:"shell,omitempty"`
@@ -341,9 +354,15 @@ type Settings struct {
 // tightens these values.
 func DefaultSettings() Settings {
 	enabled := true
+	compactionAuto := true
+	compactionKeep := int64(15_000)
 	return Settings{
 		DefaultAgent:  "build",
 		UpdateChannel: "stable",
+		Compaction: CompactionSettings{
+			Auto: &compactionAuto,
+			Keep: CompactionKeepSettings{Tokens: &compactionKeep},
+		},
 		Shell: ShellSettings{
 			DefaultTimeoutMs: 120_000,
 			MaxTimeoutMs:     600_000,

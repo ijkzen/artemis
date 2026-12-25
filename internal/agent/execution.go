@@ -143,6 +143,40 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		r.clearStreaming(sessionID)
 	}()
 
+	// Pure manual compaction controls run without opening an execution row or
+	// execution claim. Only leftover turn work or a move control needs an actor
+	// execution below, so clients waiting on execution status never mistake a
+	// compaction-only actor's close for a turn's outcome.
+	if !execution.recovering {
+		for {
+			handled, controlErr := r.applyPendingCompactionControl(ctx, sessionID, workspaceID, nil)
+			if controlErr != nil {
+				if ctx.Err() != nil {
+					return true
+				}
+				r.log.Error("agent: idle manual compaction failed", "session", sessionID, "error", controlErr)
+				return false
+			}
+			if !handled {
+				break
+			}
+		}
+		hasTurn := false
+		if !r.store.InboxPaused(ctx, sessionID) {
+			if items, listErr := r.store.ListPendingItems(ctx, sessionID); listErr == nil {
+				for i := range items {
+					if !r.locked(sessionID, items[i].ID) {
+						hasTurn = true
+						break
+					}
+				}
+			}
+		}
+		if !hasTurn && !r.store.HasSessionMoveControl(ctx, sessionID) {
+			return false
+		}
+	}
+
 	// Write-ahead claim: the durable claim commits in the same transaction as
 	// execution.started. A claim left without a terminal release after process
 	// death is the recovery signal on the next start. A recovery actor also
@@ -175,6 +209,17 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 			r.closeInterrupted(ctx, sessionID, execution.interruptReason(), "")
 			terminal = true
 			return true
+		}
+		if handled, controlErr := r.applyPendingCompactionControl(ctx, sessionID, workspaceID, execution); controlErr != nil {
+			if ctx.Err() != nil {
+				r.closeInterrupted(ctx, sessionID, execution.interruptReason(), "")
+				terminal = true
+				return true
+			}
+			r.finishFailed(ctx, sessionID, executionID, "internal_error", "cannot run manual compaction")
+			return false
+		} else if handled {
+			continue
 		}
 		var item *state.InboxItem
 		if first {
@@ -505,10 +550,19 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 			turnContext = resolved
 		}
 		pinTurnContext(execution, turnContext)
+		if handled, controlErr := r.applyPendingCompactionControl(ctx, sessionID, workspaceID, execution); controlErr != nil {
+			if ctx.Err() != nil {
+				return errInterrupted
+			}
+			return &turnFailure{code: "internal_error", message: "cannot run manual compaction"}
+		} else if handled {
+			firstContext = nil
+			continue
+		}
 		execution.automationTurn = turn.SourceType == state.InboxSourceAutomation
 		execution.automationID = automationIDFromSource(turn.SourceType, turn.SourceID)
 
-		step, err := r.runStep(ctx, sessionID, workspaceID, execution)
+		step, err := r.runStep(ctx, sessionID, workspaceID, turn, execution)
 		// runStep joins every tool it started before returning, so the end
 		// snapshot and step.ended wrap the whole step's tool side effects. Move
 		// controls apply only after that boundary, before the next step's
@@ -547,7 +601,31 @@ const maxHookDelayMs = float64(9_223_372_036_854)
 // tool.called fact is durable, before the provider stream finishes. The step
 // ends only after the provider stream and every started tool have finished and
 // written their terminal facts; the caller records step.ended.
-func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, execution *activeExecution) (*stepResult, error) {
+func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, turn TurnRequest, execution *activeExecution) (*stepResult, error) {
+	// Auto compaction runs before step.started opens an assistant message and
+	// snapshot: the boundary is clean and the request rebuilds from the durable
+	// checkpoint. An unknown context window skips auto and only overflow fires.
+	target := r.compactionTargetFor(ctx, sessionID, workspaceID, execution)
+	_, compactErr := r.compactAndRebuild(ctx, target, protocol.CompactionTriggerAuto)
+	if ctx.Err() != nil {
+		return nil, errInterrupted
+	}
+	if compactErr == nil {
+		resolved, resolveErr := r.resolveTurnContext(ctx, turn)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		if resolved != nil {
+			pinTurnContext(execution, resolved)
+		}
+	} else if !errors.Is(compactErr, errCompactionSkipped) && !errors.Is(compactErr, ErrNothingToCompact) {
+		if errors.Is(compactErr, errConversationRebuild) {
+			return nil, &turnFailure{code: "internal_error", message: "cannot read the conversation"}
+		}
+		r.log.Error("agent: compact at the context ceiling", "session", sessionID, "error", compactErr)
+		return nil, &turnFailure{code: "compaction_failed", message: "cannot compact the conversation"}
+	}
+
 	request, _, err := r.providerRequest(ctx, sessionID)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -585,9 +663,6 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 	var reasoning reasoningTrace
 	reminder := r.todoReminder(ctx, sessionID)
 	attempts := 0
-	// autoCompactionTried bounds the ceiling trigger to one summary per step;
-	// overflowCompacted bounds the provider-overflow retry to one.
-	autoCompactionTried := false
 	overflowCompacted := false
 	for {
 		attempt := request
@@ -597,35 +672,6 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 			// appended at the tail, never into a system prefix.
 			attempt = append(append([]provider.Message(nil), request...),
 				provider.Message{Role: provider.RoleUser, Text: reminder})
-		}
-
-		// The automatic trigger runs before the request at the ceiling. It only
-		// fires before any output: after partial text or reasoning the request
-		// carries the continuation prompt, which a durable rebuild would lose.
-		// A failed compaction fails the turn rather than sending an over-budget
-		// request.
-		if !autoCompactionTried && text.Len() == 0 && len(calls) == 0 && reasoning.length() == 0 &&
-			r.estimateRequestTokens(attempt, workspaceID) >= r.contextCeiling(execution.contextWindow) {
-			autoCompactionTried = true
-			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, execution.contextWindow, execution.agentID, protocol.CompactionTriggerAuto)
-			if ctx.Err() != nil {
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
-				return nil, errInterrupted
-			}
-			switch {
-			case compactErr == nil:
-				request = rebuilt
-				continue
-			case errors.Is(compactErr, ErrNothingToCompact):
-				r.log.Warn("agent: context ceiling reached with no earlier turn to compact", "session", sessionID)
-			case errors.Is(compactErr, errConversationRebuild):
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
-				return nil, &turnFailure{code: "internal_error", message: "cannot read the conversation"}
-			default:
-				r.log.Error("agent: compact at the context ceiling", "session", sessionID, "error", compactErr)
-				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
-				return nil, &turnFailure{code: "compaction_failed", message: "cannot compact the conversation"}
-			}
 		}
 
 		model := execution.model
@@ -702,14 +748,14 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 		if kind == failureTerminal && code == provider.CodeContextOverflow &&
 			text.Len() == 0 && len(calls) == 0 && reasoning.length() == 0 && !overflowCompacted {
 			overflowCompacted = true
-			rebuilt, compactErr := r.compactAndRebuild(ctx, sessionID, workspaceID, execution.model, execution.contextWindow, execution.agentID, protocol.CompactionTriggerOverflow)
+			overflowTarget := r.compactionTargetFor(ctx, sessionID, workspaceID, execution)
+			rebuilt, compactErr := r.compactAndRebuild(ctx, overflowTarget, protocol.CompactionTriggerOverflow)
 			if ctx.Err() != nil {
 				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
 				return nil, errInterrupted
 			}
 			if compactErr == nil {
 				request = rebuilt
-				autoCompactionTried = true
 				text.Reset()
 				rawUsage = nil
 				usage = nil
@@ -721,7 +767,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, ex
 				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
 				return nil, &turnFailure{code: "internal_error", message: "cannot read the conversation"}
 			}
-			if !errors.Is(compactErr, ErrNothingToCompact) {
+			if !errors.Is(compactErr, ErrNothingToCompact) && !errors.Is(compactErr, errCompactionSkipped) {
 				r.log.Warn("agent: compact after context overflow", "session", sessionID, "error", compactErr)
 			}
 			// Fall through: a second overflow, or an unhelpful compaction,

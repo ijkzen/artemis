@@ -648,15 +648,15 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		return configManager.Revision(workspace.Root)
 	}
 	agentOpts.ModelForSession = func(ctx context.Context, sessionID string) string {
-		if agentOpts.Model != "" {
-			return agentOpts.Model
-		}
 		selection, err := resolveSessionModel(ctx, store, configManager, catalogService, sessionID)
 		if err != nil {
 			logger.Warn("daemon: resolve the session model", "session", sessionID, "error", err)
-			return ""
+			return agentOpts.Model
 		}
-		return selection.Reference.String()
+		if ref := selection.Reference.String(); ref != "" {
+			return ref
+		}
+		return agentOpts.Model
 	}
 	agentOpts.ContextWindowForSession = func(ctx context.Context, sessionID string) int64 {
 		selection, err := resolveSessionModel(ctx, store, configManager, catalogService, sessionID)
@@ -664,6 +664,21 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			return 0
 		}
 		return selection.Model.Context
+	}
+	agentOpts.OutputLimitForSession = func(ctx context.Context, sessionID string) int64 {
+		selection, err := resolveSessionModel(ctx, store, configManager, catalogService, sessionID)
+		if err != nil {
+			return 0
+		}
+		return selection.Model.OutputLimit
+	}
+	agentOpts.CompactionPolicyForWorkspace = func(ctx context.Context, workspaceID string) agent.CompactionPolicy {
+		workspace, err := store.GetWorkspace(ctx, workspaceID)
+		if err != nil {
+			return agent.CompactionPolicy{}
+		}
+		settings := configManager.Resolve(workspace.Root).Settings.Compaction
+		return agent.CompactionPolicy{Auto: settings.Auto, Buffer: settings.Buffer, KeepTokens: settings.Keep.Tokens}
 	}
 	agentOpts.NormalizeUsage = func(ctx context.Context, workspaceID, model string, usage *provider.Usage) *protocol.UsageData {
 		if catalogService == nil {

@@ -1,13 +1,20 @@
 package agent
 
-import "github.com/ijkzen/artemis/internal/provider"
+import (
+	"strings"
 
-// bytesPerToken is the rough ratio used to estimate context size. No tokenizer
-// is bundled yet (#52); the estimate only has to keep the automatic ceiling
-// conservative, so it rounds up and counts every content part.
+	"github.com/ijkzen/artemis/internal/provider"
+)
+
+// bytesPerToken is the rough ratio used to estimate context size.
 const bytesPerToken = 4
 
-// estimateTextTokens returns the estimated token count of text.
+const (
+	imageTokenEstimate int64 = 1_500
+	pdfTokenEstimate   int64 = 2_000
+)
+
+// estimateTextTokens estimates text tokens at four characters per token.
 func estimateTextTokens(text string) int64 {
 	if text == "" {
 		return 0
@@ -15,19 +22,35 @@ func estimateTextTokens(text string) int64 {
 	return int64((len(text) + bytesPerToken - 1) / bytesPerToken)
 }
 
-// estimateMessageTokens returns the estimated token count of one provider
-// message, including its tool calls and content parts.
+func estimateMediaTokens(mime string) int64 {
+	switch strings.ToLower(mime) {
+	case "application/pdf":
+		return pdfTokenEstimate
+	default:
+		if strings.HasPrefix(strings.ToLower(mime), "image/") {
+			return imageTokenEstimate
+		}
+		return 0
+	}
+}
+
+// estimateMessageTokens estimates one provider message, including reasoning,
+// tool calls, and upstream's flat image/PDF media costs.
 func estimateMessageTokens(message provider.Message) int64 {
 	tokens := estimateTextTokens(message.Text)
+	for _, part := range message.Reasoning {
+		tokens += estimateTextTokens(part.Text)
+	}
 	for _, part := range message.Parts {
 		switch part.Kind {
 		case provider.ContentText, provider.ContentDirectory:
 			tokens += estimateTextTokens(part.Text)
+		case provider.ContentImage:
+			tokens += imageTokenEstimate
+		case provider.ContentPDF:
+			tokens += pdfTokenEstimate
 		default:
-			// Binary media is not counted by bytes; a media part is charged a
-			// flat per-kilobyte estimate so a large attachment cannot silently
-			// fill the window.
-			tokens += (part.Size + 1023) / 1024
+			tokens += estimateMediaTokens(part.MIME)
 		}
 	}
 	for _, call := range message.ToolCalls {
@@ -36,8 +59,6 @@ func estimateMessageTokens(message provider.Message) int64 {
 	return tokens
 }
 
-// estimateMessagesTokens returns the estimated token count of a request's
-// messages.
 func estimateMessagesTokens(messages []provider.Message) int64 {
 	var tokens int64
 	for _, message := range messages {
@@ -46,8 +67,6 @@ func estimateMessagesTokens(messages []provider.Message) int64 {
 	return tokens
 }
 
-// estimateToolTokens returns the estimated token count of the advertised tool
-// definitions.
 func estimateToolTokens(definitions []provider.ToolDefinition) int64 {
 	var tokens int64
 	for _, definition := range definitions {
@@ -56,4 +75,9 @@ func estimateToolTokens(definitions []provider.ToolDefinition) int64 {
 			estimateTextTokens(string(definition.InputSchema))
 	}
 	return tokens
+}
+
+func estimateProviderRequestTokens(request provider.Request) int64 {
+	return estimateTextTokens(request.System) + estimateToolTokens(request.Tools) +
+		estimateMessagesTokens(request.Messages)
 }

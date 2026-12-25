@@ -115,9 +115,9 @@ func (c *Connection) UpdateSession(ctx context.Context, id protocol.ID, req *pro
 // than the default non-stream request timeout.
 const compactRequestTimeout = 10 * time.Minute
 
-// CompactSession asks the server to compact an idle session into a durable
-// summary. A busy session, one with nothing to compact, or a failed summary
-// comes back as the typed *APIError.
+// CompactSession admits a durable manual compaction control and waits for its
+// outcome. An active session compacts at its next safe Step boundary. A session
+// with nothing to compact or a failed summary returns a typed *APIError.
 func (c *Connection) CompactSession(ctx context.Context, id protocol.ID) (*protocol.Compaction, error) {
 	var out protocol.Compaction
 	path := "/api/v1/sessions/" + url.PathEscape(string(id)) + "/compact"

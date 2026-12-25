@@ -1542,17 +1542,16 @@ func TestProjectMCPCannotChangeTheTransportOrURLOfAGlobalServer(t *testing.T) {
 	}
 }
 
-// TestNativeCompactionConfigKeysAreNotTypedSettings proves top-level, provider,
-// and model settings keys named compaction (or OpenCode's settings.compaction)
-// never become a typed compaction policy or leak into a request body overlay:
-// Artemis only runs text-summary compaction (#20), never Provider native
-// compaction.
+// TestNativeCompactionConfigKeysAreNotTypedSettings proves top-level
+// compaction policy keys configure text-summary policy (never native routing),
+// while provider/model compaction keys never become typed policy or request
+// body overlays.
 func TestNativeCompactionConfigKeysAreNotTypedSettings(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
 	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
-		"compaction": {"type": "native"},
+		"compaction": {"type": "native", "auto": false, "buffer": 9000, "keep": {"tokens": 1200}},
 		"providers": {
 			"openai": {
 				"protocol": "openai-responses",
@@ -1572,14 +1571,21 @@ func TestNativeCompactionConfigKeysAreNotTypedSettings(t *testing.T) {
 	manager := newManager(t, f, config.Options{})
 	resolved := manager.Global()
 
-	foundTopLevel := false
+	foundNativeType := false
 	for _, d := range resolved.Diagnostics {
-		if d.Code == config.CodeUnknownKey && d.Path == "compaction" {
-			foundTopLevel = true
+		if d.Code == config.CodeUnknownKey && d.Path == "compaction.type" {
+			foundNativeType = true
 		}
 	}
-	if !foundTopLevel {
-		t.Errorf("diagnostics = %+v, want top-level compaction dropped with config_unknown_key", resolved.Diagnostics)
+	if !foundNativeType {
+		t.Errorf("diagnostics = %+v, want compaction.type dropped with config_unknown_key", resolved.Diagnostics)
+	}
+	if resolved.Settings.Compaction.Auto == nil || *resolved.Settings.Compaction.Auto {
+		t.Fatal("top-level compaction.auto=false was not decoded")
+	}
+	if resolved.Settings.Compaction.Buffer == nil || *resolved.Settings.Compaction.Buffer != 9000 ||
+		resolved.Settings.Compaction.Keep.Tokens == nil || *resolved.Settings.Compaction.Keep.Tokens != 1200 {
+		t.Fatalf("compaction settings = %+v, want buffer=9000 keep=1200", resolved.Settings.Compaction)
 	}
 
 	provider, ok := resolved.Settings.Providers["openai"]
@@ -1598,8 +1604,12 @@ func TestNativeCompactionConfigKeysAreNotTypedSettings(t *testing.T) {
 	}
 
 	values := resolved.Values()
-	if _, exists := values["compaction"]; exists {
-		t.Error("typed Values() must not carry a compaction policy key")
+	compactionValues, exists := values["compaction"].(map[string]any)
+	if !exists || compactionValues["auto"] != false {
+		t.Errorf("typed Values() compaction = %+v, want auto=false policy", values["compaction"])
+	}
+	if _, exists := compactionValues["type"]; exists {
+		t.Error("Values() compaction must not carry native type")
 	}
 	providerValues := values["providers"].(map[string]any)["openai"].(map[string]any)
 	for _, key := range []string{"compaction", "settings"} {

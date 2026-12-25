@@ -157,8 +157,10 @@ var projectionTables = []projectionTable{
 	},
 	{
 		name: "compactions",
-		query: `SELECT id, session_id, agent, trigger, summary, first_kept_message_id,
-		               summarized_through_message_id, before_tokens, after_tokens, created_ms
+		query: `SELECT id, session_id, agent, trigger, status, summary, recent, model, mode,
+		               input_id, error_code, error_message, usage_json, start_seq, through_seq,
+		               first_kept_message_id, summarized_through_message_id,
+		               before_tokens, after_tokens, created_ms, completed_ms
 		        FROM compactions WHERE session_id = ?`,
 		key: []string{"id"},
 	},

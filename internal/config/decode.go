@@ -58,6 +58,23 @@ func decodeSettings(tree map[string]any, definitions []Definition, ctx *diagnost
 		settings.Limits.SubagentFanOut = intField(limits, "subagentFanOut", "limits", ctx)
 	}
 
+	if compaction, ok := asMap(tree["compaction"]); ok {
+		if auto, ok := asBool(compaction["auto"]); ok {
+			settings.Compaction.Auto = &auto
+		}
+		if rawBuffer, exists := compaction["buffer"]; exists {
+			if buffer, ok := asInt64(rawBuffer); ok && buffer >= 0 {
+				settings.Compaction.Buffer = &buffer
+			}
+		}
+		if keep, ok := asMap(compaction["keep"]); ok {
+			if rawTokens, exists := keep["tokens"]; exists {
+				if tokens, ok := asInt64(rawTokens); ok && tokens >= 0 {
+					settings.Compaction.Keep.Tokens = &tokens
+				}
+			}
+		}
+	}
 	if snapshot, ok := asMap(tree["snapshot"]); ok {
 		if enabled, ok := asBool(snapshot["enabled"]); ok {
 			settings.Snapshot.Enabled = &enabled

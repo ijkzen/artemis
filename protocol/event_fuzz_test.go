@@ -31,6 +31,7 @@ func FuzzDecodeEventData(f *testing.F) {
 		"permission.cancelled", "permission.replied", "question.asked",
 		"question.cancelled", "question.replied", "server.restarted",
 		"session.agent.changed", "session.compacted", "session.compacting",
+		"session.compaction.started", "session.compaction.failed",
 		"session.created", "session.deleted", "session.forked",
 		"session.job.updated", "session.model.changed", "session.moved",
 		"session.renamed", "session.revert.cleared", "session.revert.committed",

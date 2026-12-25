@@ -99,15 +99,31 @@ type Options struct {
 	// MaxSubagentFanOut bounds active child sessions per parent. Zero uses
 	// DefaultMaxSubagentFanOut.
 	MaxSubagentFanOut int
-	// ContextWindow is the fallback context window in tokens. A turn's
-	// catalog selection overrides it. Zero uses DefaultContextWindow.
+	// ContextWindow is an optional fallback context window in tokens. Zero
+	// leaves an unknown model window unknown (never auto-compacted).
 	ContextWindow int64
 	// CompactionKeepTokens bounds the kept window after a compaction. Zero
-	// uses DefaultCompactionKeepTokens.
+	// uses DefaultCompactionKeepTokens unless CompactionKeepTokensSet or a
+	// workspace policy explicitly sets 0.
 	CompactionKeepTokens int64
-	// CompactionReserveTokens is the output headroom below the context window.
-	// Zero uses DefaultCompactionReserveTokens.
+	// CompactionKeepTokensSet lets a caller configure keep.tokens: 0.
+	CompactionKeepTokensSet bool
+	// CompactionReserveTokens is the legacy reserve option. When CompactionBuffer
+	// is nil, a positive value is used as an explicit buffer.
 	CompactionReserveTokens int64
+	// CompactionAuto overrides compaction.auto for direct runtime callers.
+	// Nil defaults to true. False also disables overflow compaction.
+	CompactionAuto *bool
+	// CompactionBuffer overrides compaction.buffer for direct callers. Nil
+	// uses the upstream max(10%, 16000 when window >= 32000) reserve.
+	CompactionBuffer *int64
+	// CompactionPolicyForWorkspace resolves live compaction settings for a
+	// workspace (config compaction.auto/buffer/keep.tokens). Non-nil fields
+	// override the direct Options fields.
+	CompactionPolicyForWorkspace func(ctx context.Context, workspaceID string) CompactionPolicy
+	// OutputLimitForSession resolves the model output limit for manual
+	// compaction requests. Nil uses execution or default output limits.
+	OutputLimitForSession func(ctx context.Context, sessionID string) int64
 	// Snapshots captures file snapshots at step boundaries for change display
 	// and future snapshot tooling.
 	// Nil disables snapshot capture with a diagnostic; a session in a non-Git directory is
@@ -151,6 +167,14 @@ type Options struct {
 	// shutdown interrupt keeps it). Zero uses DefaultMaxResumeAttempts (10);
 	// negative disables the bound.
 	MaxResumeAttempts int
+}
+
+// CompactionPolicy is the resolved compaction.auto, buffer, and keep.tokens
+// policy. Nil pointer fields are unset and fall back to built-in defaults.
+type CompactionPolicy struct {
+	Auto       *bool
+	Buffer     *int64
+	KeepTokens *int64
 }
 
 // TurnRequest names the inbox item a turn is delivering. The resolver is
@@ -253,14 +277,13 @@ func (o Options) withDefaults() Options {
 	if o.MaxSubagentFanOut <= 0 {
 		o.MaxSubagentFanOut = DefaultMaxSubagentFanOut
 	}
-	if o.ContextWindow <= 0 {
-		o.ContextWindow = DefaultContextWindow
-	}
-	if o.CompactionKeepTokens <= 0 {
+	if o.CompactionKeepTokens < 0 {
 		o.CompactionKeepTokens = DefaultCompactionKeepTokens
+		o.CompactionKeepTokensSet = false
 	}
-	if o.CompactionReserveTokens <= 0 {
-		o.CompactionReserveTokens = DefaultCompactionReserveTokens
+	if o.CompactionBuffer == nil && o.CompactionReserveTokens > 0 {
+		reserve := o.CompactionReserveTokens
+		o.CompactionBuffer = &reserve
 	}
 	if o.MaxResumeAttempts == 0 {
 		o.MaxResumeAttempts = DefaultMaxResumeAttempts
@@ -298,13 +321,13 @@ type Runtime struct {
 	// to background by BackgroundSession, keyed by parent session ID.
 	fgSubagentMu sync.Mutex
 	fgSubagents  map[string]map[*foregroundSubagent]struct{}
-	// compactMu serializes summary generation. Generation is blocking and
-	// expensive; one at a time keeps a manual and an automatic request from
-	// summarizing the same conversation twice.
-	compactMu sync.Mutex
-	// compacting reserves a session whose summary is being generated so a
-	// second compaction cannot summarize the same conversation concurrently.
-	compacting map[string]bool
+	// compactLocks holds one mutex per session ID (sync.Map of *sync.Mutex).
+	// Summaries in different sessions run concurrently; one session never runs
+	// two summaries at once. There is no global compaction mutex.
+	compactLocks sync.Map
+	// compactWaiters are in-memory completion notifications for durable manual
+	// compaction controls, keyed by control/compaction ID.
+	compactWaiters map[string][]chan struct{}
 	// titling prevents duplicate background title requests while a session
 	// remains untitled.
 	titling map[string]bool
@@ -406,7 +429,7 @@ func New(store *state.Store, opts Options) *Runtime {
 		bgSubagentWatchers:  map[string]bool{},
 		fgSubagents:         map[string]map[*foregroundSubagent]struct{}{},
 		instructionInFlight: map[string]map[string]bool{},
-		compacting:          map[string]bool{},
+		compactWaiters:      map[string][]chan struct{}{},
 		titling:             map[string]bool{},
 		streaming:           map[string]streamState{},
 		stopped:             make(chan struct{}),
@@ -858,7 +881,8 @@ func (r *Runtime) loop() {
 	hasRunnable := func(sessionID string) bool {
 		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 		defer cancel()
-		if r.store.HasSessionMoveControl(ctx, sessionID) {
+		if r.store.HasSessionMoveControl(ctx, sessionID) ||
+			r.store.HasPendingSessionCompactionControl(ctx, sessionID) {
 			return true
 		}
 		if r.store.InboxPaused(ctx, sessionID) {

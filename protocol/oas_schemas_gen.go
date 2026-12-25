@@ -2532,13 +2532,28 @@ func (s *CommandSummaryAdditional) init() CommandSummaryAdditional {
 type Compaction struct {
 	ID ID `json:"id"`
 	// The hidden profile that generated the summary.
-	Agent   string            `json:"agent"`
-	Trigger CompactionTrigger `json:"trigger"`
-	// Markdown summary with the fixed headings Objective, Requirements, Decisions, Work State, Next Move,
-	// Relevant Files, Important Context, Active Skills, and Background Work.
-	Summary                    string `json:"summary"`
-	FirstKeptMessageID         ID     `json:"firstKeptMessageID"`
-	SummarizedThroughMessageID ID     `json:"summarizedThroughMessageID"`
+	Agent   string              `json:"agent"`
+	Trigger CompactionTrigger   `json:"trigger"`
+	Status  OptCompactionStatus `json:"status"`
+	// Markdown summary with the V2 headings Objective, Requirements, Decisions, Work State (Completed,
+	// Active, Blocked), Next Move, Relevant Files, and Important Context. Inapplicable headings may be
+	// omitted. Empty while running or when failure preceded a summary.
+	Summary string `json:"summary"`
+	// Serialized recent conversation kept verbatim beside the summary.
+	Recent OptString `json:"recent"`
+	// Model reference used for the compaction.
+	Model OptString `json:"model"`
+	// Durable manual compaction control ID, when manual.
+	InputID OptString `json:"inputID"`
+	Usage   OptUsage  `json:"usage"`
+	// Machine-readable failure code when status is failed.
+	ErrorCode OptString `json:"errorCode"`
+	// Failure detail when status is failed.
+	ErrorMessage OptString `json:"errorMessage"`
+	// Anchor message at the kept boundary (may be empty for checkpoint rows).
+	FirstKeptMessageID string `json:"firstKeptMessageID"`
+	// Last summarized message anchor (may be empty).
+	SummarizedThroughMessageID string `json:"summarizedThroughMessageID"`
 	// Estimated context size before compaction.
 	BeforeTokens int64 `json:"beforeTokens"`
 	// Estimated context size after compaction.
@@ -2563,18 +2578,53 @@ func (s *Compaction) GetTrigger() CompactionTrigger {
 	return s.Trigger
 }
 
+// GetStatus returns the value of Status.
+func (s *Compaction) GetStatus() OptCompactionStatus {
+	return s.Status
+}
+
 // GetSummary returns the value of Summary.
 func (s *Compaction) GetSummary() string {
 	return s.Summary
 }
 
+// GetRecent returns the value of Recent.
+func (s *Compaction) GetRecent() OptString {
+	return s.Recent
+}
+
+// GetModel returns the value of Model.
+func (s *Compaction) GetModel() OptString {
+	return s.Model
+}
+
+// GetInputID returns the value of InputID.
+func (s *Compaction) GetInputID() OptString {
+	return s.InputID
+}
+
+// GetUsage returns the value of Usage.
+func (s *Compaction) GetUsage() OptUsage {
+	return s.Usage
+}
+
+// GetErrorCode returns the value of ErrorCode.
+func (s *Compaction) GetErrorCode() OptString {
+	return s.ErrorCode
+}
+
+// GetErrorMessage returns the value of ErrorMessage.
+func (s *Compaction) GetErrorMessage() OptString {
+	return s.ErrorMessage
+}
+
 // GetFirstKeptMessageID returns the value of FirstKeptMessageID.
-func (s *Compaction) GetFirstKeptMessageID() ID {
+func (s *Compaction) GetFirstKeptMessageID() string {
 	return s.FirstKeptMessageID
 }
 
 // GetSummarizedThroughMessageID returns the value of SummarizedThroughMessageID.
-func (s *Compaction) GetSummarizedThroughMessageID() ID {
+func (s *Compaction) GetSummarizedThroughMessageID() string {
 	return s.SummarizedThroughMessageID
 }
 
@@ -2613,18 +2663,53 @@ func (s *Compaction) SetTrigger(val CompactionTrigger) {
 	s.Trigger = val
 }
 
+// SetStatus sets the value of Status.
+func (s *Compaction) SetStatus(val OptCompactionStatus) {
+	s.Status = val
+}
+
 // SetSummary sets the value of Summary.
 func (s *Compaction) SetSummary(val string) {
 	s.Summary = val
 }
 
+// SetRecent sets the value of Recent.
+func (s *Compaction) SetRecent(val OptString) {
+	s.Recent = val
+}
+
+// SetModel sets the value of Model.
+func (s *Compaction) SetModel(val OptString) {
+	s.Model = val
+}
+
+// SetInputID sets the value of InputID.
+func (s *Compaction) SetInputID(val OptString) {
+	s.InputID = val
+}
+
+// SetUsage sets the value of Usage.
+func (s *Compaction) SetUsage(val OptUsage) {
+	s.Usage = val
+}
+
+// SetErrorCode sets the value of ErrorCode.
+func (s *Compaction) SetErrorCode(val OptString) {
+	s.ErrorCode = val
+}
+
+// SetErrorMessage sets the value of ErrorMessage.
+func (s *Compaction) SetErrorMessage(val OptString) {
+	s.ErrorMessage = val
+}
+
 // SetFirstKeptMessageID sets the value of FirstKeptMessageID.
-func (s *Compaction) SetFirstKeptMessageID(val ID) {
+func (s *Compaction) SetFirstKeptMessageID(val string) {
 	s.FirstKeptMessageID = val
 }
 
 // SetSummarizedThroughMessageID sets the value of SummarizedThroughMessageID.
-func (s *Compaction) SetSummarizedThroughMessageID(val ID) {
+func (s *Compaction) SetSummarizedThroughMessageID(val string) {
 	s.SummarizedThroughMessageID = val
 }
 
@@ -2657,6 +2742,56 @@ func (s *CompactionAdditional) init() CompactionAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Lifecycle state of a durable compaction record.
+// Ref: #/components/schemas/CompactionStatus
+type CompactionStatus string
+
+const (
+	CompactionStatusRunning   CompactionStatus = "running"
+	CompactionStatusCompleted CompactionStatus = "completed"
+	CompactionStatusFailed    CompactionStatus = "failed"
+)
+
+// AllValues returns all CompactionStatus values.
+func (CompactionStatus) AllValues() []CompactionStatus {
+	return []CompactionStatus{
+		CompactionStatusRunning,
+		CompactionStatusCompleted,
+		CompactionStatusFailed,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CompactionStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case CompactionStatusRunning:
+		return []byte(s), nil
+	case CompactionStatusCompleted:
+		return []byte(s), nil
+	case CompactionStatusFailed:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CompactionStatus) UnmarshalText(data []byte) error {
+	switch CompactionStatus(data) {
+	case CompactionStatusRunning:
+		*s = CompactionStatusRunning
+		return nil
+	case CompactionStatusCompleted:
+		*s = CompactionStatusCompleted
+		return nil
+	case CompactionStatusFailed:
+		*s = CompactionStatusFailed
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // What asked for a compaction.
@@ -9620,6 +9755,52 @@ func (o OptBool) Or(d bool) bool {
 	return d
 }
 
+// NewOptCompactionStatus returns new OptCompactionStatus with value set to v.
+func NewOptCompactionStatus(v CompactionStatus) OptCompactionStatus {
+	return OptCompactionStatus{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCompactionStatus is optional CompactionStatus.
+type OptCompactionStatus struct {
+	Value CompactionStatus
+	Set   bool
+}
+
+// IsSet returns true if OptCompactionStatus was set.
+func (o OptCompactionStatus) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCompactionStatus) Reset() {
+	var v CompactionStatus
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCompactionStatus) SetTo(v CompactionStatus) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCompactionStatus) Get() (v CompactionStatus, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCompactionStatus) Or(d CompactionStatus) CompactionStatus {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptConfigPatchShell returns new OptConfigPatchShell with value set to v.
 func NewOptConfigPatchShell(v ConfigPatchShell) OptConfigPatchShell {
 	return OptConfigPatchShell{
@@ -15950,8 +16131,9 @@ type SessionSync struct {
 	// child whose latest execution ended after the session's newest real user prompt. Durable, so a
 	// restarted client restores the activity capsule's subagent rows.
 	Subagents []SubagentActivity `json:"subagents"`
-	// Compaction records, oldest first. Each later model request starts from the newest record's summary
-	// plus the messages from its `firstKeptMessageID` onward.
+	// Compaction records (running, completed, and failed), oldest first. Each later model request starts
+	// from the newest completed record's `<conversation-checkpoint>` message followed by messages admitted
+	// after that checkpoint started.
 	Compactions     []Compaction `json:"compactions"`
 	AdditionalProps SessionSyncAdditional
 }

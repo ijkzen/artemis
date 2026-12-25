@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/provider/fake"
@@ -150,21 +151,24 @@ func TestCompactionIsManualDurableAndVisibleInSync(t *testing.T) {
 	}
 }
 
-func TestCompactionRefusesBusyEmptyAndUnparseableSessions(t *testing.T) {
+func TestCompactionManualActiveBoundaryEmptyAndUnparseableSessions(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 	release := make(chan struct{})
+	holdEntered := make(chan struct{})
 	models := fake.New(
 		fake.Step{Deltas: []string{"held"}, Hold: func(ctx context.Context) {
+			close(holdEntered)
 			select {
 			case <-release:
 			case <-ctx.Done():
 			}
 		}},
+		fake.Step{Deltas: []string{validSummary("Manual compaction at a safe boundary.")}},
 		fake.Step{Deltas: []string{"second answer"}},
-		fake.Step{Deltas: []string{"## Objective\nOnly one section."}},
-		fake.Step{Deltas: []string{"Still missing the headings."}},
+		fake.Step{Deltas: []string{"No summary headings in this reply."}},
+		fake.Step{Deltas: []string{"Still no template headings."}},
 	)
 	_, client := runtimeServer(t, t.TempDir(), agent.Options{
 		Provider:             models,
@@ -172,30 +176,56 @@ func TestCompactionRefusesBusyEmptyAndUnparseableSessions(t *testing.T) {
 	})
 	_, session := workspaceAndSession(t, client)
 
-	// A session with no conversation has nothing to replace.
 	var api *sdk.APIError
 	if _, err := client.Compact(ctx, session.ID); !errors.As(err, &api) ||
 		api.Status != http.StatusConflict || api.Code != "nothing_to_compact" {
 		t.Fatalf("Compact on an empty session = %v, want 409 nothing_to_compact", err)
 	}
 
-	// A running execution blocks a manual compaction.
 	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "first question"}); err != nil {
 		t.Fatalf("Prompt: %v", err)
 	}
-	waitFor(t, "the execution to start", func() bool { return busy(t, client, session.ID) })
-	if _, err := client.Compact(ctx, session.ID); !errors.As(err, &api) ||
-		api.Status != http.StatusConflict || api.Code != "busy" {
-		t.Fatalf("Compact while busy = %v, want 409 busy", err)
+	select {
+	case <-holdEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider never entered the held stream")
+	}
+
+	type compactResult struct {
+		record *protocol.Compaction
+		err    error
+	}
+	done := make(chan compactResult, 1)
+	go func() {
+		record, err := client.Compact(ctx, session.ID)
+		done <- compactResult{record: record, err: err}
+	}()
+	select {
+	case result := <-done:
+		t.Fatalf("Compact while provider held returned early: %+v", result)
+	case <-time.After(50 * time.Millisecond):
 	}
 	close(release)
+	var compacted *protocol.Compaction
+	select {
+	case result := <-done:
+		if result.err != nil {
+			t.Fatalf("Compact while active = %v, want safe-boundary completion", result.err)
+		}
+		compacted = result.record
+	case <-time.After(10 * time.Second):
+		t.Fatal("Compact while active never settled")
+	}
+	if compacted.Trigger != protocol.CompactionTriggerManual ||
+		compacted.Status.Or(protocol.CompactionStatusFailed) != protocol.CompactionStatusCompleted ||
+		compacted.Summary == "" {
+		t.Fatalf("manual compaction record = %+v, want completed checkpoint summary", compacted)
+	}
 	waitFor(t, "the first execution to finish", func() bool { return !busy(t, client, session.ID) })
 	if _, err := client.Run(ctx, session.ID, "second question", sdk.RunOptions{}); err != nil {
 		t.Fatalf("Run second: %v", err)
 	}
 
-	// Both summary attempts miss headings, so compaction fails closed and
-	// writes no record.
 	if _, err := client.Compact(ctx, session.ID); !errors.As(err, &api) ||
 		api.Status != http.StatusBadGateway || api.Code != "compaction_failed" {
 		t.Fatalf("Compact with an unparseable summary = %v, want 502 compaction_failed", err)
@@ -204,10 +234,22 @@ func TestCompactionRefusesBusyEmptyAndUnparseableSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SessionSync: %v", err)
 	}
-	if len(synced.Compactions) != 0 {
-		t.Errorf("compactions after a failed summary = %+v, want none", synced.Compactions)
+	var completedCount, failedCount int
+	for _, record := range synced.Compactions {
+		switch record.Status.Or(protocol.CompactionStatusCompleted) {
+		case protocol.CompactionStatusCompleted:
+			completedCount++
+		case protocol.CompactionStatusFailed:
+			failedCount++
+			if record.ErrorCode.Or("") == "" {
+				t.Errorf("failed compaction lacks errorCode: %+v", record)
+			}
+		}
 	}
-	if got := models.Calls(); got != 4 {
-		t.Errorf("provider calls = %d, want the held turn, the second run, and the summary retry", got)
+	if completedCount != 1 || failedCount != 2 {
+		t.Errorf("compaction statuses completed=%d failed=%d, want 1 completed and 2 durable failed (empty + template)", completedCount, failedCount)
+	}
+	if got := models.Calls(); got != 5 {
+		t.Errorf("provider calls = %d, want held turn, manual summary, second turn, and two failed summary calls", got)
 	}
 }
