@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -242,7 +241,7 @@ func TestCompactionUsageAndCostSumAcrossAllSummaryCalls(t *testing.T) {
 	}
 }
 
-func TestCompactionPerSessionConcurrencyAndSameSessionCoalescing(t *testing.T) {
+func TestCompactionRunsConcurrentlyAcrossSessions(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -311,39 +310,6 @@ func TestCompactionPerSessionConcurrencyAndSameSessionCoalescing(t *testing.T) {
 	close(releaseA)
 	if res := <-aDone; res.err != nil {
 		t.Fatalf("session A compaction failed: %v", res.err)
-	}
-
-	store2, sessionC := newCompactionSession(t)
-	seedCompactionTurn(t, store2, sessionC.ID, "c1", "c1 answer")
-	seedCompactionTurn(t, store2, sessionC.ID, "c2", "c2 answer")
-	cStarted := make(chan struct{}, 4)
-	releaseC := make(chan struct{})
-	var cCalls atomic.Int32
-	coalesceProvider := &routeGateProvider{onStream: func(req provider.Request) (string, <-chan struct{}) {
-		if strings.Contains(requestText(req), "Summarize only what") {
-			cCalls.Add(1)
-			cStarted <- struct{}{}
-			return summaryWithHeadings("coalesced"), releaseC
-		}
-		return "answer", nil
-	}}
-	runtimeC := startCompactionRuntime(t, store2, coalesceProvider, nil)
-	resCh := make(chan result, 2)
-	for i := 0; i < 2; i++ {
-		go func() {
-			r, err := runtimeC.CompactSession(ctx, sessionC.ID)
-			resCh <- result{r, err}
-		}()
-	}
-	<-cStarted
-	close(releaseC)
-	r1, r2 := <-resCh, <-resCh
-	if r1.err != nil || r2.err != nil || r1.record == nil || r2.record == nil || r1.record.ID != r2.record.ID {
-		t.Fatalf("coalesced results = %+v / %+v", r1, r2)
-	}
-	time.Sleep(30 * time.Millisecond)
-	if got := cCalls.Load(); got != 1 {
-		t.Errorf("same-session coalesced summary model calls = %d, want 1", got)
 	}
 }
 

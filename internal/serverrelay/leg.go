@@ -97,6 +97,13 @@ type Leg struct {
 
 	grantMu   sync.Mutex
 	published map[string]relayproto.Grant
+
+	// ackMu guards pendingAcks, the channels of PublishConfirmed callers
+	// waiting for the relay's GrantAck. Entries are removed on ack, timeout,
+	// or closeLeg; buffered size 1 sends never block under ackMu.
+	ackMu       sync.Mutex
+	pendingAcks map[string]chan bool
+	ackTimeout  time.Duration
 }
 
 // Start validates the options and starts the leg's supervisor. A failure to
@@ -131,13 +138,15 @@ func Start(ctx context.Context, opts Options) (*Leg, error) {
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	leg := &Leg{
-		opts:      opts,
-		logger:    logger,
-		sched:     newSchedule(opts.BackoffBase, opts.BackoffMax),
-		handshake: handshake,
-		cancel:    cancel,
-		state:     StateConnecting,
-		published: make(map[string]relayproto.Grant),
+		opts:        opts,
+		logger:      logger,
+		sched:       newSchedule(opts.BackoffBase, opts.BackoffMax),
+		handshake:   handshake,
+		cancel:      cancel,
+		state:       StateConnecting,
+		published:   make(map[string]relayproto.Grant),
+		pendingAcks: make(map[string]chan bool),
+		ackTimeout:  defaultGrantAckTimeout,
 	}
 	go leg.run(runCtx)
 	return leg, nil
@@ -194,6 +203,100 @@ func (l *Leg) Publish(grant relayproto.Grant) bool {
 	return true
 }
 
+// defaultGrantAckTimeout bounds how long PublishConfirmed waits for the
+// relay's GrantAck after writing GrantAdd. The relay sends GrantAck only after
+// addGrant and reindexing have committed under its lock, so a received ack
+// proves the ticket is accepted at the relay before the caller returns.
+const defaultGrantAckTimeout = 5 * time.Second
+
+// PublishConfirmed registers a grant and waits until the relay acknowledges
+// it with GrantAck. Unlike Publish (which queues the grant for the next hello
+// and returns true even with no live control connection), a true return means
+// the relay has applied this grant and can accept tickets for it right now.
+// Write failures, connection loss, leg close, and ack timeout return false and
+// roll back the local hello-list entry so no phantom grant survives.
+func (l *Leg) PublishConfirmed(ctx context.Context, grant relayproto.Grant) bool {
+	if !relayproto.ValidGrantID(grant.ID) || !grant.Purpose.Valid() || grant.MaxStreams <= 0 {
+		l.logger.Warn("serverrelay: refusing malformed confirmed grant",
+			"grant", grant.ID, "purpose", string(grant.Purpose))
+		return false
+	}
+	ackTimeout := l.ackTimeout
+	if ackTimeout <= 0 {
+		ackTimeout = defaultGrantAckTimeout
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, ackTimeout)
+	defer cancel()
+
+	ch := make(chan bool, 1)
+	l.ackMu.Lock()
+	if l.pendingAcks == nil {
+		l.pendingAcks = make(map[string]chan bool)
+	}
+	l.pendingAcks[grant.ID] = ch
+	l.ackMu.Unlock()
+
+	l.grantMu.Lock()
+	if _, replacing := l.published[grant.ID]; !replacing && len(l.published) >= maxGrants {
+		l.grantMu.Unlock()
+		l.removePendingAck(grant.ID, ch)
+		l.logger.Warn("serverrelay: grant cap reached, refusing confirmed grant", "grant", grant.ID)
+		return false
+	}
+	l.published[grant.ID] = grant
+	l.grantMu.Unlock()
+
+	rollback := func() {
+		l.removePendingAck(grant.ID, ch)
+		l.grantMu.Lock()
+		delete(l.published, grant.ID)
+		l.grantMu.Unlock()
+	}
+
+	wrote := false
+	l.withControl(func(conn *websocket.Conn) {
+		add, err := relayproto.Encode(&relayproto.GrantAdd{Grants: []relayproto.Grant{grant}})
+		if err == nil {
+			wrote = writeControl(conn, add)
+		}
+	})
+	if !wrote {
+		rollback()
+		return false
+	}
+
+	select {
+	case ok := <-ch:
+		if !ok {
+			rollback()
+			return false
+		}
+		return true
+	case <-waitCtx.Done():
+		rollback()
+		return false
+	}
+}
+
+func (l *Leg) removePendingAck(id string, ch chan bool) {
+	l.ackMu.Lock()
+	if l.pendingAcks[id] == ch {
+		delete(l.pendingAcks, id)
+	}
+	l.ackMu.Unlock()
+}
+
+// failPendingAcks releases every PublishConfirmed waiter with false, for
+// control disconnect or leg shutdown. It is idempotent.
+func (l *Leg) failPendingAcks() {
+	l.ackMu.Lock()
+	for id, ch := range l.pendingAcks {
+		delete(l.pendingAcks, id)
+		ch <- false
+	}
+	l.ackMu.Unlock()
+}
+
 // Revoke stops one grant: it is dropped from every future hello and, while
 // connected, revoked at the relay now. It reports whether the grant was one
 // this process published; a grant from an earlier process disappears at the
@@ -227,11 +330,12 @@ func (l *Leg) withControl(fn func(conn *websocket.Conn)) {
 	}
 }
 
-// writeControl sends one control message with a bounded write.
-func writeControl(conn *websocket.Conn, body []byte) {
+// writeControl sends one control message with a bounded write and reports
+// whether the write succeeded.
+func writeControl(conn *websocket.Conn, body []byte) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = conn.Write(ctx, websocket.MessageText, body)
+	return conn.Write(ctx, websocket.MessageText, body) == nil
 }
 
 // setState records a state change and reports it.
@@ -498,6 +602,12 @@ func (l *Leg) controlRead(control *websocket.Conn, done chan<- error) {
 		case message.Unknown != "":
 			l.logger.Debug("serverrelay: unknown control message", "type", message.Unknown)
 		case message.GrantAck != nil:
+			l.ackMu.Lock()
+			if ch, ok := l.pendingAcks[message.GrantAck.GrantID]; ok {
+				delete(l.pendingAcks, message.GrantAck.GrantID)
+				ch <- true
+			}
+			l.ackMu.Unlock()
 			l.logger.Debug("serverrelay: grant acked", "grant", message.GrantAck.GrantID)
 		case message.GoAway != nil:
 			l.logger.Info("serverrelay: relay asked the leg to reconnect", "retry_after_ms", message.GoAway.RetryAfterMS)
@@ -598,6 +708,9 @@ func (l *Leg) closeLeg() {
 	control := l.control
 	l.control = nil
 	l.mu.Unlock()
+	// Release confirmed-publish waiters before the close handshake, which can
+	// block for seconds waiting on an unresponsive peer's close echo.
+	l.failPendingAcks()
 	if control != nil {
 		_ = control.Close(websocket.StatusCode(1000), "")
 	}

@@ -1369,7 +1369,7 @@ func (d *Desktop) projectDeleteDialog(c *ui.Context) {
 	t := c.Theme()
 	workspace := d.wsDelete
 	title := msg(c, "sidebar.deleteProjectTitle", map[string]any{"name": workspace.Name})
-	dialog, dismissed := clientui.Modal(c, "project-delete", &d.wsDeleteOpen, func() {
+	dialog, dismissed := clientui.Modal(c, "project-delete", d.wsDeleteOpen, func() {
 		ui.Text(c, title).Bold().FontSize(15)
 		ui.Text(c, msg(c, "sidebar.deleteProjectBody", nil)).FontSize(13).TextColor(t.TextMuted)
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
@@ -1577,7 +1577,7 @@ func (d *Desktop) sessionDeleteDialog(c *ui.Context) {
 		label = msg(c, "shell.untitled", nil)
 	}
 	title := msg(c, "sidebar.deleteSessionTitle", map[string]any{"title": label})
-	dialog, dismissed := clientui.Modal(c, "session-delete", &d.sessionDeleteOpen, func() {
+	dialog, dismissed := clientui.Modal(c, "session-delete", d.sessionDeleteOpen, func() {
 		ui.Text(c, title).Bold().FontSize(15)
 		ui.Text(c, msg(c, "sidebar.deleteSessionBody", nil)).FontSize(13).TextColor(t.TextMuted)
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {

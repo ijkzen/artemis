@@ -97,11 +97,67 @@ func calculateCeiling(window int64, buffer *int64) int64 {
 	return window - reserve
 }
 
+// compactInflightCall is one in-flight CompactSession call shared by
+// overlapping callers of the same session. record and err are written by the
+// leader before close(done); close(done) publishes them to followers.
+type compactInflightCall struct {
+	done   chan struct{}
+	joined chan struct{} // cap 1: signalled once a follower attaches
+	record *state.Compaction
+	err    error
+}
+
 // CompactSession durably admits a manual compaction control and waits for its
 // outcome. An active session executes the control at a safe Step boundary; it
-// is never refused as busy. A second concurrent manual request coalesces onto
-// the session's pending or running control.
+// is never refused as busy. Callers that overlap in time in this process
+// coalesce onto one flight — even if the leader's control commits completion
+// before a slower caller's SQL enqueue lands — and across processes enqueue
+// coalesces onto the session's pending or running durable control.
 func (r *Runtime) CompactSession(ctx context.Context, sessionID string) (*state.Compaction, error) {
+	shutdown := r.contextDone()
+	for {
+		r.mu.Lock()
+		if call, ok := r.compactInflight[sessionID]; ok {
+			select {
+			case call.joined <- struct{}{}:
+			default:
+			}
+			r.mu.Unlock()
+			select {
+			case <-call.done:
+				// A leader whose own caller went away must not fail a
+				// still-live follower: retry so the follower can run or
+				// join a live flight of its own.
+				if (errors.Is(call.err, context.Canceled) ||
+					errors.Is(call.err, context.DeadlineExceeded)) && ctx.Err() == nil {
+					continue
+				}
+				return call.record, call.err
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-shutdown:
+				return nil, context.Canceled
+			}
+		}
+		call := &compactInflightCall{
+			done:   make(chan struct{}),
+			joined: make(chan struct{}, 1),
+		}
+		r.compactInflight[sessionID] = call
+		r.mu.Unlock()
+
+		record, err := r.compactSessionControl(ctx, sessionID)
+		call.record, call.err = record, err
+		r.mu.Lock()
+		delete(r.compactInflight, sessionID)
+		r.mu.Unlock()
+		close(call.done)
+		return record, err
+	}
+}
+
+// compactSessionControl runs the leader's durable control enqueue and wait.
+func (r *Runtime) compactSessionControl(ctx context.Context, sessionID string) (*state.Compaction, error) {
 	session, err := r.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -135,14 +191,18 @@ func (r *Runtime) CompactSession(ctx context.Context, sessionID string) (*state.
 	r.Wake(ctx, sessionID, session.WorkspaceID)
 
 	for {
-		record, readErr := r.store.GetCompaction(ctx, control.ID)
-		if readErr == nil && (record.Status == protocol.CompactionStatusCompleted || record.Status == protocol.CompactionStatusFailed) {
-			return completedManualResult(record)
-		}
-		if ctrl, ctrlErr := r.store.SessionCompactionControl(ctx, control.ID); ctrlErr == nil &&
-			(ctrl.State == "completed" || ctrl.State == "failed") {
-			return nil, &CompactionError{Code: "compaction.inconsistent", Message: fmt.Sprintf(
-				"control %s is %s while compaction row state is %v (readErr=%v, recordID=%s)", control.ID, ctrl.State, record, readErr, recordIDOf(record))}
+		// Read the compaction row and control row from one SQLite snapshot:
+		// two separate autocommit reads can straddle the transaction that
+		// settles both rows and misreport a false compaction.inconsistent.
+		record, ctrl, readErr := r.store.CompactionControlSnapshot(ctx, control.ID)
+		if readErr == nil {
+			if record != nil && (record.Status == protocol.CompactionStatusCompleted || record.Status == protocol.CompactionStatusFailed) {
+				return completedManualResult(record)
+			}
+			if ctrl != nil && (ctrl.State == "completed" || ctrl.State == "failed") {
+				return nil, &CompactionError{Code: "compaction.inconsistent", Message: fmt.Sprintf(
+					"control %s is %s while compaction row is %v", control.ID, ctrl.State, record)}
+			}
 		}
 		select {
 		case <-waitCh:
@@ -1015,11 +1075,4 @@ func max64(a, b int64) int64 {
 		return a
 	}
 	return b
-}
-
-func recordIDOf(record *state.Compaction) string {
-	if record == nil {
-		return ""
-	}
-	return record.ID
 }

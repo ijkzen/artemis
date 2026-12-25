@@ -429,12 +429,13 @@ func formatTokens(value int64) string {
 
 // modelDialogView is the add/edit-model modal.
 func (d *Desktop) modelDialogView(c *ui.Context, server *clientcore.ServerCore) {
-	if !d.modelOpen {
-		return
-	}
 	d.mu.Lock()
+	open := d.modelOpen
 	dialog := d.modelDialog
 	d.mu.Unlock()
+	if !open {
+		return
+	}
 	if dialog.creating && dialog.smart {
 		id := strings.TrimSpace(d.modelDialog.form.id)
 		d.mu.Lock()
@@ -448,12 +449,14 @@ func (d *Desktop) modelDialogView(c *ui.Context, server *clientcore.ServerCore) 
 	if !dialog.creating {
 		title = msg(c, "settings.providers.editModel", nil)
 	}
-	modal, dismissed := clientui.Modal(c, "model-dialog", &d.modelOpen, func() {
+	modal, dismissed := clientui.Modal(c, "model-dialog", open, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Text(c, title).FontSize(15).FontWeight(500).Grow(1)
 			if clientui.QuietIcon(c, "model-dialog-close",
 				msg(c, "common.close", nil), msg(c, "common.close", nil), icons.Close).Clicked() {
+				d.mu.Lock()
 				d.modelOpen = false
+				d.mu.Unlock()
 			}
 		})
 		if dialog.creating {
@@ -512,7 +515,9 @@ func (d *Desktop) modelDialogView(c *ui.Context, server *clientcore.ServerCore) 
 		ui.Row(c).FillWidth().Gap(clientui.Space8).Justify(ui.End).Children(func() {
 			if ui.Button(c, msg(c, "common.cancel", nil)).
 				Height(clientui.ControlHeight).Clicked() {
+				d.mu.Lock()
 				d.modelOpen = false
+				d.mu.Unlock()
 			}
 			if ui.PrimaryButton(c, msg(c, "settings.providers.saveModel", nil)).
 				Height(clientui.ControlHeight).Disabled(dialog.saving).Clicked() {
@@ -522,7 +527,9 @@ func (d *Desktop) modelDialogView(c *ui.Context, server *clientcore.ServerCore) 
 	})
 	modal.Width(providerDialogWidth).Label(title)
 	if dismissed {
+		d.mu.Lock()
 		d.modelOpen = false
+		d.mu.Unlock()
 	}
 }
 
@@ -1007,7 +1014,7 @@ func (d *Desktop) providerDiscardDialog(c *ui.Context, server *clientcore.Server
 		return
 	}
 	title := msg(c, "settings.providers.discardTitle", nil)
-	modal, dismissed := clientui.Modal(c, "provider-discard", &d.providerDraftDiscardOpen, func() {
+	modal, dismissed := clientui.Modal(c, "provider-discard", d.providerDraftDiscardOpen, func() {
 		ui.Text(c, title).Bold().FontSize(15)
 		ui.Text(c, msg(c, "settings.providers.discardBody", nil)).
 			FontSize(13).TextColor(c.Theme().TextMuted)
@@ -1052,7 +1059,7 @@ func (d *Desktop) providerConfirmDialog(c *ui.Context, server *clientcore.Server
 	title := msg(c, "settings.providers.deleteTitle", map[string]any{"name": name})
 	body := msg(c, "settings.providers.deleteBody", map[string]any{"name": name, "id": confirm.id})
 	action := msg(c, "settings.providers.deleteConfirmAction", nil)
-	modal, dismissed := clientui.Modal(c, "provider-confirm", &d.providerConfirmOpen, func() {
+	modal, dismissed := clientui.Modal(c, "provider-confirm", d.providerConfirmOpen, func() {
 		ui.Text(c, title).Bold().FontSize(15)
 		ui.Text(c, body).FontSize(13).TextColor(c.Theme().TextMuted)
 		ui.Row(c).Gap(clientui.Space8).Wrap().Justify(ui.End).Children(func() {
@@ -1083,7 +1090,7 @@ func (d *Desktop) modelConfirmDialog(c *ui.Context, server *clientcore.ServerCor
 	}
 	confirm := *d.modelConfirm
 	title := msg(c, "settings.providers.modelRemoveTitle", map[string]any{"id": confirm.modelID})
-	modal, dismissed := clientui.Modal(c, "model-confirm", &d.modelConfirmOpen, func() {
+	modal, dismissed := clientui.Modal(c, "model-confirm", d.modelConfirmOpen, func() {
 		ui.Text(c, title).Bold().FontSize(15)
 		ui.Text(c, msg(c, "settings.providers.modelRemoveBody", map[string]any{"id": confirm.modelID})).
 			FontSize(13).TextColor(c.Theme().TextMuted)

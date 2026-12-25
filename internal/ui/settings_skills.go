@@ -497,7 +497,10 @@ func (d *Desktop) skillDetail(server *clientcore.ServerCore) (string, skillView,
 // skillDetailDialog is the detail read-out: the skill's description, scope,
 // status, and path, as the reference's dialog is.
 func (d *Desktop) skillDetailDialog(c *ui.Context) {
-	if !d.skillDetailOpen {
+	d.mu.Lock()
+	open := d.skillDetailOpen
+	d.mu.Unlock()
+	if !open {
 		return
 	}
 	t := c.Theme()
@@ -507,10 +510,12 @@ func (d *Desktop) skillDetailDialog(c *ui.Context) {
 	}
 	workspaceID, skill, known := d.skillDetail(server)
 	if !known {
+		d.mu.Lock()
 		d.skillDetailOpen = false
+		d.mu.Unlock()
 		return
 	}
-	panel, _ := clientui.Modal(c, "skills-detail", &d.skillDetailOpen, func() {
+	panel, dismissed := clientui.Modal(c, "skills-detail", open, func() {
 		settingsDialogFrame(c, func() {
 			// The header: the skill's name over the hairline.
 			ui.Column(c).FillWidth().Padding(16, 16, 12, 16).Children(func() {
@@ -553,6 +558,11 @@ func (d *Desktop) skillDetailDialog(c *ui.Context) {
 			})
 		})
 	})
+	if dismissed {
+		d.mu.Lock()
+		d.skillDetailOpen = false
+		d.mu.Unlock()
+	}
 	panel.Width(skillDetailWidth).Label(msg(c, "settings.skills.detail.open", map[string]any{"name": skill.name}))
 }
 
@@ -581,15 +591,16 @@ func (d *Desktop) skillDetailField(c *ui.Context, label string, build func()) {
 // skillDeleteDialog confirms the delete: the skill's file — its directory
 // when it is a SKILL.md directory — goes away.
 func (d *Desktop) skillDeleteDialog(c *ui.Context) {
-	if !d.skillDeleteOpen {
+	d.mu.Lock()
+	open := d.skillDeleteOpen
+	busy := d.skillDeleteBusy
+	d.mu.Unlock()
+	if !open {
 		return
 	}
 	t := c.Theme()
 	name := d.skillDeleteID
-	d.mu.Lock()
-	busy := d.skillDeleteBusy
-	d.mu.Unlock()
-	panel, _ := clientui.Modal(c, "skills-delete", &d.skillDeleteOpen, func() {
+	panel, dismissed := clientui.Modal(c, "skills-delete", open, func() {
 		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.skills.deleteTitle", map[string]any{"name": name})).
 				Bold().FontSize(clientui.SettingsTitleSize - 6)
@@ -609,12 +620,19 @@ func (d *Desktop) skillDeleteDialog(c *ui.Context) {
 					}
 				}
 				if ui.Button(c, msg(c, "common.cancel", nil)).AutoFocus().Clicked() {
+					d.mu.Lock()
 					d.skillDeleteOpen = false
+					d.mu.Unlock()
 				}
 				ui.Spacer(c)
 			})
 		})
 	})
+	if dismissed {
+		d.mu.Lock()
+		d.skillDeleteOpen = false
+		d.mu.Unlock()
+	}
 	panel.Width(420).Label(msg(c, "settings.skills.deleteTitle", map[string]any{"name": name}))
 }
 

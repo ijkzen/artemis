@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime/pprof"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +88,9 @@ func waitTerminalExecution(t *testing.T, store *state.Store, sessionID string) *
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	var dump strings.Builder
+	_ = pprof.Lookup("goroutine").WriteTo(&dump, 2)
+	t.Logf("goroutine stacks at terminal-execution timeout for %s:\n%s", sessionID, dump.String())
 	t.Fatalf("timed out waiting for a terminal execution in %s", sessionID)
 	return nil
 }

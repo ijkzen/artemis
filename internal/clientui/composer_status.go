@@ -733,7 +733,8 @@ type JobOutputDialogOptions struct {
 func JobOutputDialog(c *ui.Context, key string, open *bool,
 	o JobOutputDialogOptions) (dismissed bool) {
 	t := c.Theme()
-	panel, dismissed := Modal(c, key, open, func() {
+	isOpen := open != nil && *open
+	panel, dismissed := Modal(c, key, isOpen, func() {
 		ui.Row(c).Gap(Space8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icons.Terminal).FontSize(16).TextColor(t.TextMuted).Shrink(0)
 			ui.Text(c, msg(c, "composer.activity.jobOutputTitle", nil)).
@@ -789,6 +790,9 @@ func JobOutputDialog(c *ui.Context, key string, open *bool,
 		width = w - Space32
 	}
 	panel.Width(width)
+	if dismissed && open != nil {
+		*open = false
+	}
 	if dismissed && o.OnClose != nil {
 		o.OnClose()
 	}

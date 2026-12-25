@@ -449,15 +449,16 @@ func (d *Desktop) commandFormPage(c *ui.Context) {
 // commandDeleteDialog confirms the delete: the command's file goes away, and
 // the composer's slash token stops expanding.
 func (d *Desktop) commandDeleteDialog(c *ui.Context) {
-	if !d.commandDeleteOpen {
+	d.mu.Lock()
+	open := d.commandDeleteOpen
+	busy := d.commandDeleteBusy
+	d.mu.Unlock()
+	if !open {
 		return
 	}
 	t := c.Theme()
 	name := d.commandDeleteID
-	d.mu.Lock()
-	busy := d.commandDeleteBusy
-	d.mu.Unlock()
-	panel, _ := clientui.Modal(c, "commands-delete", &d.commandDeleteOpen, func() {
+	panel, dismissed := clientui.Modal(c, "commands-delete", open, func() {
 		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.commands.deleteTitle", nil)).
 				Bold().FontSize(clientui.SettingsTitleSize - 6)
@@ -477,12 +478,19 @@ func (d *Desktop) commandDeleteDialog(c *ui.Context) {
 					}
 				}
 				if ui.Button(c, msg(c, "common.cancel", nil)).AutoFocus().Clicked() {
+					d.mu.Lock()
 					d.commandDeleteOpen = false
+					d.mu.Unlock()
 				}
 				ui.Spacer(c)
 			})
 		})
 	})
+	if dismissed {
+		d.mu.Lock()
+		d.commandDeleteOpen = false
+		d.mu.Unlock()
+	}
 	panel.Width(420).Label(msg(c, "settings.commands.deleteTitle", nil))
 }
 

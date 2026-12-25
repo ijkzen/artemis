@@ -90,7 +90,9 @@ func TestPTYManagerResizeReachesTheChild(t *testing.T) {
 		t.Fatalf("handshake = %d, want 101", response.StatusCode)
 	}
 	defer client.close()
-	client.readReplay(t)
+	// The child may exit before the socket attaches: its output then arrives
+	// in the replay ring before the cursor frame, not in later live frames.
 	var seen strings.Builder
+	seen.WriteString(client.readReplay(t))
 	client.readUntilText(t, &seen, "40 120")
 }

@@ -57,7 +57,7 @@ func automationDeleteDialog(c *ui.Context, ctrl *AutomationsController, snap aut
 	open := true
 	title := message(c, "automations.delete.title", nil)
 	bodyText := message(c, "automations.delete.description", map[string]any{"title": snap.deleteTitle})
-	panel, dismissed := Modal(c, "automation-delete", &open, func() {
+	panel, dismissed := Modal(c, "automation-delete", open, func() {
 		ui.Text(c, title).Bold().FontSize(15)
 		ui.Text(c, bodyText).FontSize(13).TextColor(TextSubtle(t))
 		ui.Row(c).Gap(Space8).Justify(ui.End).Children(func() {
@@ -84,7 +84,7 @@ func automationDiscardDialog(c *ui.Context, ctrl *AutomationsController, snap au
 	open := true
 	title := message(c, "automations.unsaved.title", nil)
 	bodyText := message(c, "automations.unsaved.description", nil)
-	panel, dismissed := Modal(c, "automation-discard", &open, func() {
+	panel, dismissed := Modal(c, "automation-discard", open, func() {
 		ui.Text(c, title).Bold().FontSize(15)
 		ui.Text(c, bodyText).FontSize(13).TextColor(TextSubtle(t))
 		ui.Row(c).Gap(Space8).Justify(ui.End).Children(func() {
@@ -147,7 +147,7 @@ func automationCustomRepeatDialog(c *ui.Context, ctrl *AutomationsController) {
 	title := message(c, "automations.customRepeat.title", nil)
 	contentWidth := automationDialogWidth - 2*Space20
 	open := true
-	panel, dismissed := Modal(c, "automation-custom-repeat", &open, func() {
+	panel, dismissed := Modal(c, "automation-custom-repeat", open, func() {
 		// Header.
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Text(c, title).FontSize(18 * scale).TextColor(t.Text)

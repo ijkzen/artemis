@@ -142,6 +142,24 @@ type GrantSink interface {
 	Revoke(grantID string, closeStreams bool) bool
 }
 
+// confirmedGrantSink is the optional ack-confirmed extension of GrantSink.
+// The real relay leg implements it so a minted pair code or issued device
+// ticket is only returned after the relay has acknowledged and applied the
+// grant; callers of a newly returned ticket never hit a ticket_not_found 401.
+// Test sinks that apply Publish synchronously satisfy GrantSink alone.
+type confirmedGrantSink interface {
+	PublishConfirmed(ctx context.Context, grant relayproto.Grant) bool
+}
+
+// publishGrant publishes a grant for immediate use: confirmed with the relay
+// when the sink supports it, otherwise through GrantSink.Publish.
+func publishGrant(ctx context.Context, sink GrantSink, grant relayproto.Grant) bool {
+	if s, ok := sink.(confirmedGrantSink); ok {
+		return s.PublishConfirmed(ctx, grant)
+	}
+	return sink.Publish(grant)
+}
+
 // PairGrantStreams and DeviceGrantStreams are the stream budgets of the two
 // grant purposes a relay pairing mints. A pair grant authorizes the claim
 // itself: it expires with the code and holds the claim's few streams. A
@@ -254,7 +272,7 @@ func (s *Service) Issue(ctx context.Context, minter string) (*Issued, error) {
 			ExpiresAtMS: expiresAt,
 			MaxStreams:  PairGrantStreams,
 		}
-		if !sink.Publish(grant) {
+		if !publishGrant(ctx, sink, grant) {
 			s.releasePairGrant(grant.ID)
 			return nil, ErrRelayUnavailable
 		}
@@ -377,7 +395,7 @@ func (s *Service) Claim(ctx context.Context, code, name string, metadata state.D
 		// its grant cap fails the claim cleanly, with the code left
 		// redeemable, instead of enrolling a device whose ticket can never
 		// reach the relay.
-		if !sink.Publish(relayGrant) {
+		if !publishGrant(ctx, sink, relayGrant) {
 			return nil, ErrRelayUnavailable
 		}
 	}

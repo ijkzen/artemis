@@ -42,12 +42,15 @@ func TestModalAnimatesInOut(t *testing.T) {
 		if !open {
 			return
 		}
-		panel, nowDismissed := clientui.Modal(c, "probe", &open, func() {
+		panel, nowDismissed := clientui.Modal(c, "probe", open, func() {
 			ui.Text(c, "Dialog title").Bold()
 			ui.ButtonBase(c.Key("a")).Label("A").Children(func() { ui.Text(c, "A") })
 			ui.ButtonBase(c.Key("b")).Label("B").Children(func() { ui.Text(c, "B") })
 		})
 		dismissed = nowDismissed
+		if nowDismissed {
+			open = false
+		}
 		panel.Label("Dialog title")
 	}, 320, 320, ui.TesterOptions{Now: time.Unix(1_700_000_000, 0)})
 	tt.Frame()
@@ -119,10 +122,13 @@ func TestModalBackdropClickDismisses(t *testing.T) {
 		if !open {
 			return
 		}
-		panel, nowDismissed := clientui.Modal(c, "probe-click", &open, func() {
+		panel, nowDismissed := clientui.Modal(c, "probe-click", open, func() {
 			ui.Text(c, "Dialog body").Bold()
 		})
 		dismissed = nowDismissed
+		if nowDismissed {
+			open = false
+		}
 		panel.Label("Dialog body")
 	}, 320, 320, ui.TesterOptions{Now: time.Unix(1_700_000_000, 0)})
 	tt.Frame()
@@ -155,7 +161,7 @@ func TestModalReduceMotionFadesOnly(t *testing.T) {
 		if !open {
 			return
 		}
-		panel, _ := clientui.Modal(c, "probe-reduce", &open, func() {
+		panel, _ := clientui.Modal(c, "probe-reduce", open, func() {
 			ui.Text(c, "Reduced dialog").Bold()
 		})
 		panel.Label("Reduced dialog")
@@ -298,7 +304,7 @@ func TestModalPrunesBackgroundAndHoldsContentWidth(t *testing.T) {
 		if !open {
 			return
 		}
-		panel, _ := clientui.Modal(c, "prune-probe", &open, func() {
+		panel, _ := clientui.Modal(c, "prune-probe", open, func() {
 			ui.Text(c, "Relay hint").Wrap()
 			ui.TextInput(c, &bound).Label("Relay URL").FillWidth()
 		})

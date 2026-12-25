@@ -141,14 +141,25 @@ func completedTexts(t *testing.T, events []protocol.EventEnvelope) []string {
 }
 
 // waitFor polls cond until it is true or the test times out.
+// testWaitBudget is the wall-clock ceiling for multi-step agent and storage
+// waits in sdk/server tests under full parallel make check load. Individual
+// polls back off so polling never starves the actors it waits on (heavy
+// SessionSync polls on a tight 5ms loop contend for SQLite connections and
+// modernc/libc's process-wide allocation lock).
+const testWaitBudget = 30 * time.Second
+
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitBudget)
+	interval := 5 * time.Millisecond
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(interval)
+		if interval < 50*time.Millisecond {
+			interval *= 2
+		}
 	}
 	t.Fatalf("timed out waiting for %s", what)
 }
@@ -615,7 +626,7 @@ func TestAdmissionHasNoGlobalOrWorkspaceExecutionCap(t *testing.T) {
 		}
 	}
 
-	timeout := time.NewTimer(15 * time.Second)
+	timeout := time.NewTimer(testWaitBudget)
 	defer timeout.Stop()
 	for count := 1; count <= 10; count++ {
 		select {
@@ -653,7 +664,11 @@ func TestAdmissionHasNoGlobalOrWorkspaceExecutionCap(t *testing.T) {
 			return false
 		}
 		for _, session := range sessions {
-			if busy(t, client, session.ID) {
+			pollCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			current, err := client.GetSession(pollCtx, session.ID)
+			cancel()
+			// A read error keeps waiting rather than reporting false idle.
+			if err != nil || current.Status != protocol.SessionStatusIdle {
 				return false
 			}
 		}
@@ -678,11 +693,15 @@ func latestExecution(t *testing.T, client *sdk.Client, id protocol.ID) (protocol
 
 func busy(t *testing.T, client *sdk.Client, id protocol.ID) bool {
 	t.Helper()
-	synced, err := client.SessionSync(context.Background(), id)
+	// busy only needs session status: use the one-row GetSession read rather
+	// than SessionSync (which replays messages and decodes tool events).
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := client.GetSession(ctx, id)
 	if err != nil {
 		return false
 	}
-	return synced.Session.Status == protocol.SessionStatusBusy
+	return session.Status == protocol.SessionStatusBusy
 }
 
 func TestRetryReissuesBeforeOutput(t *testing.T) {

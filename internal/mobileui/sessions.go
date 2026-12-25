@@ -853,7 +853,7 @@ func (m *Mobile) removeSessionSheet(c *ui.Context) {
 		if m.deleteBusy {
 			confirmLabel = msg(c, "mobile.sessions.deleting", nil)
 		}
-		panel, dismissed := clientui.Modal(c, "session-remove", &open, func() {
+		panel, dismissed := clientui.Modal(c, "session-remove", open, func() {
 			// Bound the message body by the measured header and footer rather
 			// than flex shrink alone, as workspaceManagementSheet does: at
 			// default and 200% text the whole irreversibility sentence fits,

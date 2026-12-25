@@ -282,7 +282,7 @@ func TestModalDialogContainmentFromRealBuilds(t *testing.T) {
 		open := true
 		tt := ui.NewTesterWith(func(c *ui.Context) {
 			ui.Button(c, "Behind").Label("Behind")
-			panel, _ := clientui.Modal(c, "relay-probe", &open, func() {
+			panel, _ := clientui.Modal(c, "relay-probe", open, func() {
 				inner := ui.Column(c)
 				if innerFixed {
 					inner.Width(480).Padding(8).Gap(12).Children(func() {

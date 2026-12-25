@@ -792,15 +792,16 @@ func (d *Desktop) agentModeItems(c *ui.Context) []clientui.SettingsSelectItem {
 // agentDeleteDialog confirms the delete: the profile's file goes away, and
 // the sessions can no longer select it.
 func (d *Desktop) agentDeleteDialog(c *ui.Context) {
-	if !d.agentDeleteOpen {
+	d.mu.Lock()
+	open := d.agentDeleteOpen
+	busy := d.agentDeleteBusy
+	d.mu.Unlock()
+	if !open {
 		return
 	}
 	t := c.Theme()
 	name := d.agentDeleteID
-	d.mu.Lock()
-	busy := d.agentDeleteBusy
-	d.mu.Unlock()
-	panel, _ := clientui.Modal(c, "agents-delete", &d.agentDeleteOpen, func() {
+	panel, dismissed := clientui.Modal(c, "agents-delete", open, func() {
 		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.agents.deleteTitle", map[string]any{"name": name})).
 				Bold().FontSize(clientui.SettingsTitleSize - 6)
@@ -820,12 +821,19 @@ func (d *Desktop) agentDeleteDialog(c *ui.Context) {
 					}
 				}
 				if ui.Button(c, msg(c, "common.cancel", nil)).AutoFocus().Clicked() {
+					d.mu.Lock()
 					d.agentDeleteOpen = false
+					d.mu.Unlock()
 				}
 				ui.Spacer(c)
 			})
 		})
 	})
+	if dismissed {
+		d.mu.Lock()
+		d.agentDeleteOpen = false
+		d.mu.Unlock()
+	}
 	panel.Width(420).Label(msg(c, "settings.agents.deleteTitle", map[string]any{"name": name}))
 }
 

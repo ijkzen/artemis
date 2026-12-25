@@ -82,6 +82,38 @@ func scanCompactionControl(row scanner) (*SessionCompactionControl, error) {
 	return &control, nil
 }
 
+// CompactionControlSnapshot returns the compaction row and manual control row
+// for id from ONE read-only transaction (one SQLite snapshot), so a reader
+// never pairs a post-commit control state with a pre-commit compaction row
+// read in a separate query. Either returned pointer is nil when its row does
+// not exist in that snapshot.
+func (s *Store) CompactionControlSnapshot(ctx context.Context, id string) (*Compaction, *SessionCompactionControl, error) {
+	if s.SchemaVersion < compactionSchemaVersion {
+		return nil, nil, fmt.Errorf("state: compaction controls require schema %d", compactionSchemaVersion)
+	}
+	tx, err := s.Read.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("state: begin compaction snapshot read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	record, readErr := readCompaction(ctx, tx, id)
+	if readErr != nil && !errors.Is(readErr, ErrNotFound) {
+		return nil, nil, readErr
+	}
+	if errors.Is(readErr, ErrNotFound) {
+		record = nil
+	}
+	ctrl, ctrlErr := scanCompactionControl(tx.QueryRowContext(ctx, compactionControlSelect+` WHERE id = ?`, id))
+	if ctrlErr != nil {
+		if !errors.Is(ctrlErr, ErrNotFound) {
+			return nil, nil, ctrlErr
+		}
+		ctrl = nil
+	}
+	return record, ctrl, nil
+}
+
 func (s *Store) SessionCompactionControl(ctx context.Context, id string) (*SessionCompactionControl, error) {
 	if s.SchemaVersion < compactionSchemaVersion {
 		return nil, fmt.Errorf("%w: compaction control", ErrNotFound)

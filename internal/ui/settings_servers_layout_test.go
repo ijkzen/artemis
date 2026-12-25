@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -317,4 +319,99 @@ func TestShellSettingsServersRelayDialogWritesTheStanza(t *testing.T) {
 	awaitSettings(t, tt, func() bool {
 		return textsContain(tt.Texts(), "The relay applies at once")
 	}, "the relay note")
+}
+
+// TestRenameDialogHandlesConcurrentWorkerCompletion protects the rename
+// dialog's open/error state lock domain: submitRename's worker writes
+// renameOpen and renameErr under d.mu while UI frames build concurrently.
+// Pumping frames across success-close, error-stay-open, and reopen must stay
+// race-free under -race and preserve close and error behavior.
+func TestRenameDialogHandlesConcurrentWorkerCompletion(t *testing.T) {
+	h, tt := serversLayoutHarness(t)
+	h.fake.setRoute("PATCH", "/api/v1/devices/"+serversTestDevice, 500,
+		`{"error":{"code":"rename_failed","message":"rename rejected"}}`)
+
+	pumpUntil := func(what string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if cond() {
+				return
+			}
+			runtime.Gosched()
+		}
+		t.Fatalf("timed out pumping frames until %s", what)
+	}
+	renameOpen := func() bool {
+		h.d.mu.Lock()
+		defer h.d.mu.Unlock()
+		return h.d.renameOpen
+	}
+	renameErr := func() string {
+		h.d.mu.Lock()
+		defer h.d.mu.Unlock()
+		return h.d.renameErr
+	}
+	openDeviceRename := func(value string) {
+		t.Helper()
+		if err := tt.Click("Manage Phone"); err != nil {
+			t.Fatalf("device menu trigger: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Rename"); err != nil {
+			t.Fatalf("device rename item: %v", err)
+		}
+		awaitSettings(t, tt, func() bool {
+			return textsContain(tt.Texts(), "Rename device")
+		}, "device rename dialog")
+		clickField(t, tt, "Name")
+		tt.Key(ui.Cmd, ui.KeyA)
+		tt.Type(value)
+		tt.Frame()
+	}
+
+	// Round 1: server rename (local registry worker) completes and closes
+	// the dialog while frames keep rebuilding it.
+	if err := tt.Click("Manage Build box"); err != nil {
+		t.Fatalf("server menu trigger: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Rename"); err != nil {
+		t.Fatalf("server rename item: %v", err)
+	}
+	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Rename server") }, "server rename dialog")
+	clickField(t, tt, "Name")
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("Race Free Box")
+	tt.Frame()
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("server rename save: %v", err)
+	}
+	pumpUntil("server rename to close", func() bool { return !renameOpen() })
+
+	// Round 2: device rename worker fails; the dialog stays open and renders
+	// renameErr while frames rebuild concurrently.
+	openDeviceRename("Phone 2")
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("device rename save: %v", err)
+	}
+	pumpUntil("device rename error to record", func() bool { return renameErr() != "" })
+	if !renameOpen() {
+		t.Fatal("failed rename closed the dialog")
+	}
+	// Cancel closes the open dialog cleanly under the same lock.
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("rename cancel: %v", err)
+	}
+	pumpUntil("cancelled rename dialog to close", func() bool { return !renameOpen() })
+
+	// Round 3: reopening clears the previous error, and Escape dismisses via
+	// Modal's dismissed return path.
+	openDeviceRename("Phone 3")
+	if got := renameErr(); got != "" {
+		t.Errorf("reopened rename dialog kept stale error %q", got)
+	}
+	tt.Key(0, ui.KeyEscape)
+	pumpUntil("escape to dismiss rename dialog", func() bool { return !renameOpen() })
 }

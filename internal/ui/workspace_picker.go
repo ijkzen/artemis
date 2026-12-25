@@ -53,7 +53,7 @@ func (d *Desktop) workspaceDialogView(c *ui.Context) {
 	d.mu.Unlock()
 
 	title := msg(c, "settings.workspaces.chooseTitle", nil)
-	dialog, dismissed := clientui.Modal(c, "workspace-picker", &d.workspaceDialog, func() {
+	dialog, dismissed := clientui.Modal(c, "workspace-picker", d.workspaceDialog, func() {
 		ui.Column(c).Gap(2).Children(func() {
 			ui.Text(c, title).Bold().FontSize(15)
 			if ok {

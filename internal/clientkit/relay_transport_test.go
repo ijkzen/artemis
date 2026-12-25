@@ -298,7 +298,15 @@ func TestRelayTransportReportsRevocationTerminal(t *testing.T) {
 	h := newTransportHarness(t)
 	h.waitServing()
 	h.addGrant(transportGrant(transportTicketB))
-	h.leg.Publish(transportGrant(transportTicketB))
+	// PublishConfirmed waits for the relay's GrantAck (sent after the relay
+	// applied the grant) so the first RoundTrip below cannot race the
+	// control loop's GrantAdd handling.
+	pubCtx, pubCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	published := h.leg.PublishConfirmed(pubCtx, transportGrant(transportTicketB))
+	pubCancel()
+	if !published {
+		t.Fatal("confirmed publish of grant B failed")
+	}
 
 	transport, err := clientkit.NewRelayTransport(clientkit.RelayTransportConfig{
 		URL:     h.http.URL,

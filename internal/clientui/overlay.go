@@ -171,10 +171,10 @@ func AnimateHoverCard(panel ui.Element) ui.Element {
 	return panel.AttachedOrigin().Transition(HoverCardTransition())
 }
 
-// Modal shows build's dialog over the dimmed window while *open is true,
+// Modal shows build's dialog over the dimmed window while open is true,
 // with ZCode's dialog motion: the backdrop fades and the panel fades and
 // zooms from 95% over 100ms, in and out. Clicking the backdrop or pressing
-// Escape dismisses it (sets *open to false and reports dismissed), matching
+// Escape reports dismissed (and never writes to caller memory), matching
 // ui.Modal's look and dismissal.
 //
 // Both the backdrop and the panel are built inside ui.Overlay as siblings,
@@ -186,6 +186,10 @@ func AnimateHoverCard(panel ui.Element) ui.Element {
 // focus scope; the caller labels it and sets its outer Width before the pass
 // ends and never keeps the Element across frames.
 //
+// open is passed by value (never dereferenced through a caller pointer), and
+// backdrop-click or Escape dismissal is reported via dismissed so the caller
+// applies it to its own state under its own lock or on the UI thread.
+//
 // Width contract: the panel carries 20 DIP of padding on each side and
 // MaxWidth(w-40), and wraps build in a FillWidth column. The Width set on the
 // returned panel is therefore the dialog's OUTER width, and build's content
@@ -195,8 +199,8 @@ func AnimateHoverCard(panel ui.Element) ui.Element {
 // such an overflow stays visible and audit's containment rules catch it.
 //
 // designlint:allow raw-color: 黑 α modal scrim 效果层，非调色板 token；2026-12-23 确认
-func Modal(c *ui.Context, key string, open *bool, build func()) (panel ui.Element, dismissed bool) {
-	if !*open {
+func Modal(c *ui.Context, key string, open bool, build func()) (panel ui.Element, dismissed bool) {
+	if !open {
 		return ui.Element{}, false
 	}
 	t := c.Theme()
@@ -205,9 +209,6 @@ func Modal(c *ui.Context, key string, open *bool, build func()) (panel ui.Elemen
 		back := ui.Box(c.Key(key + "-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
 			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(BackdropTransition())
 		dismissed = back.Clicked() || back.OverlayShortcut(0, ui.KeyEscape)
-		if dismissed {
-			*open = false
-		}
 		panel = ui.Column(c.Key(key+"-panel")).Role(ui.RoleDialog).
 			Padding(t.Space(5)).Radius(t.Space(2.5)).
 			Background(t.Background).MaxWidth(w-t.Space(10)).MaxHeight(h-t.Space(10)).

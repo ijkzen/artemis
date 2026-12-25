@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime/pprof"
 	"strings"
 	"testing"
 	"time"
@@ -55,20 +56,52 @@ func shellStep(id, command string) fake.Step {
 // a stuck subagent turn reports why it is stuck, not only where it stalled.
 func waitSessionIdle(t *testing.T, client *sdk.Client, id protocol.ID) *protocol.SessionSync {
 	t.Helper()
-	ctx := context.Background()
-	deadline := time.Now().Add(5 * time.Second)
+	startedAt := time.Now()
+	polls := 0
+	deadline := startedAt.Add(testWaitBudget)
+	interval := 5 * time.Millisecond
+	var lastErr error
 	for time.Now().Before(deadline) {
-		current, err := client.SessionSync(ctx, id)
-		if err == nil && current.Session.Status == protocol.SessionStatusIdle {
-			if execution, ok := current.Execution.Get(); ok && execution.Status != protocol.ExecutionStatusRunning {
-				return current
+		// Poll with the cheap one-row session read; only pay for full
+		// SessionSync (multi-query transaction plus tool-event decoding) once
+		// the session looks idle. Heavy SessionSync polling every 5ms churns
+		// SQLite reader connections under MaxIdleConns(1) and contends on
+		// modernc/libc's global allocator lock, starving the session itself.
+		pollCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		session, err := client.GetSession(pollCtx, id)
+		cancel()
+		polls++
+		if err != nil {
+			lastErr = err
+		} else if session.Status == protocol.SessionStatusIdle {
+			syncCtx, syncCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			current, syncErr := client.SessionSync(syncCtx, id)
+			syncCancel()
+			if syncErr == nil {
+				if execution, ok := current.Execution.Get(); ok && execution.Status != protocol.ExecutionStatusRunning {
+					return current
+				}
+				lastErr = nil
+			} else {
+				lastErr = syncErr
 			}
+		} else {
+			lastErr = nil
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(interval)
+		if interval < 50*time.Millisecond {
+			interval *= 2
+		}
 	}
-	current, err := client.SessionSync(ctx, id)
+
+	// Final diagnostic snapshot after the budget: include live goroutine
+	// stacks so a genuinely stuck actor is diagnosable from one failure log.
+	dumpCtx, dumpCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer dumpCancel()
+	current, err := client.SessionSync(dumpCtx, id)
 	if err != nil {
-		t.Fatalf("timed out waiting for the session to finish (final sync err: %v)", err)
+		t.Fatalf("timed out waiting for the session to finish after %v (%d polls, last poll err=%v, final sync err: %v)",
+			time.Since(startedAt), polls, lastErr, err)
 	}
 	type msgSummary struct {
 		Role   string
@@ -88,7 +121,7 @@ func waitSessionIdle(t *testing.T, client *sdk.Client, id protocol.ID) *protocol
 		msgs = append(msgs, msgSummary{string(m.Role), string(m.Status), text})
 	}
 	var eventTail []string
-	events := readLog(t, ctx, client, id, 0)
+	events := readLog(t, dumpCtx, client, id, 0)
 	if len(events) > 10 {
 		events = events[len(events)-10:]
 	}
@@ -103,8 +136,11 @@ func waitSessionIdle(t *testing.T, client *sdk.Client, id protocol.ID) *protocol
 	if ex, ok := current.Execution.Get(); ok {
 		execStatus = string(ex.Status)
 	}
-	t.Fatalf("timed out waiting for session %s to finish: status=%s exec=%s inbox=%+v msgs=%+v events=%v",
-		id, current.Session.Status, execStatus, current.Inbox, msgs, eventTail)
+	var stacks strings.Builder
+	_ = pprof.Lookup("goroutine").WriteTo(&stacks, 2)
+	t.Logf("goroutine stacks at session-idle timeout:\n%s", stacks.String())
+	t.Fatalf("timed out waiting for session %s to finish after %v (%d polls): status=%s exec=%s inbox=%+v msgs=%+v events=%v",
+		id, time.Since(startedAt), polls, current.Session.Status, execStatus, current.Inbox, msgs, eventTail)
 	return current
 }
 

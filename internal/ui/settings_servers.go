@@ -130,6 +130,7 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 		d.addServerDone = false
 		d.addServerOpen = false
 	}
+	addOpen := d.addServerOpen
 	addErr := d.addServerErr
 	d.mu.Unlock()
 
@@ -344,7 +345,7 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 	}
 
 	// A failed add keeps its error until the modal reopens or succeeds.
-	if addErr != "" && !d.addServerOpen {
+	if addErr != "" && !addOpen {
 		settingsError(c, addErr)
 	}
 }
@@ -420,9 +421,6 @@ func settingsDialogFrame(c *ui.Context, build func()) {
 // addServerDialog is the manual add, moved out of the page's body: the
 // four fields it always asked for, with its save.
 func (d *Desktop) addServerDialog(c *ui.Context) {
-	if !d.addServerOpen {
-		return
-	}
 	t := c.Theme()
 	// A completed add closes the dialog before the fields are bound; the
 	// worker recorded the outcome under mu.
@@ -432,10 +430,14 @@ func (d *Desktop) addServerDialog(c *ui.Context) {
 		d.addServerDone = false
 		d.addServerOpen = false
 	}
+	open := d.addServerOpen
 	err := d.addServerErr
 	d.mu.Unlock()
+	if !open {
+		return
+	}
 
-	panel, _ := clientui.Modal(c, "servers-add", &d.addServerOpen, func() {
+	panel, dismissed := clientui.Modal(c, "servers-add", open, func() {
 		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.servers.add", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.servers.addHint", nil)).
@@ -469,6 +471,12 @@ func (d *Desktop) addServerDialog(c *ui.Context) {
 			})
 		})
 	})
+	if dismissed {
+		d.mu.Lock()
+		d.addServerOpen = false
+		d.addServerErr = ""
+		d.mu.Unlock()
+	}
 	panel.Width(480).Label(msg(c, "settings.servers.add", nil))
 }
 
@@ -476,11 +484,14 @@ func (d *Desktop) addServerDialog(c *ui.Context) {
 // draft validates locally, then rides the confirmation screen the deep
 // link opens.
 func (d *Desktop) pastePairDialog(c *ui.Context) {
-	if !d.pastePairOpen {
+	d.mu.Lock()
+	open := d.pastePairOpen
+	d.mu.Unlock()
+	if !open {
 		return
 	}
 	t := c.Theme()
-	panel, _ := clientui.Modal(c, "servers-paste", &d.pastePairOpen, func() {
+	panel, dismissed := clientui.Modal(c, "servers-paste", open, func() {
 		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.servers.pasteTitle", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.servers.pasteHint", nil)).
@@ -500,20 +511,30 @@ func (d *Desktop) pastePairDialog(c *ui.Context) {
 						d.pastePairErr = msg(c, "settings.servers.pasteInvalid", nil)
 						return
 					}
+					d.mu.Lock()
 					d.pastePairOpen = false
 					d.pastePairErr = ""
+					d.mu.Unlock()
 					// The confirmation screen owns the claim from here: it
 					// probes the server and waits for the user's confirm.
 					go d.handleDeepLink(link)
 				}
 				if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+					d.mu.Lock()
 					d.pastePairOpen = false
 					d.pastePairErr = ""
+					d.mu.Unlock()
 				}
 				ui.Spacer(c)
 			})
 		})
 	})
+	if dismissed {
+		d.mu.Lock()
+		d.pastePairOpen = false
+		d.pastePairErr = ""
+		d.mu.Unlock()
+	}
 	panel.Width(480).Label(msg(c, "settings.servers.pasteTitle", nil))
 }
 
@@ -521,9 +542,6 @@ func (d *Desktop) pastePairDialog(c *ui.Context) {
 // code beside it, each with its copy. The mint runs when the dialog opens;
 // the busy state and any failure show in its place.
 func (d *Desktop) inviteDialog(c *ui.Context) {
-	if !d.inviteOpen {
-		return
-	}
 	t := c.Theme()
 	// The active server is read without d.mu held: activeServer locks the
 	// same mutex, and the shell's mutex is not reentrant.
@@ -533,13 +551,17 @@ func (d *Desktop) inviteDialog(c *ui.Context) {
 		serverID = server.ID()
 	}
 	d.mu.Lock()
+	open := d.inviteOpen
 	link := d.pairLinks[serverID]
 	code := d.pairCodes[serverID]
 	busy := d.pairBusy
 	pairErr := d.pairErr
 	d.mu.Unlock()
+	if !open {
+		return
+	}
 
-	panel, _ := clientui.Modal(c, "servers-invite", &d.inviteOpen, func() {
+	panel, dismissed := clientui.Modal(c, "servers-invite", open, func() {
 		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.servers.inviteTitle", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.servers.inviteHint", nil)).
@@ -562,11 +584,18 @@ func (d *Desktop) inviteDialog(c *ui.Context) {
 			ui.Row(c).Gap(clientui.Space8).Children(func() {
 				ui.Spacer(c)
 				if ui.Button(c, msg(c, "common.close", nil)).Clicked() {
+					d.mu.Lock()
 					d.inviteOpen = false
+					d.mu.Unlock()
 				}
 			})
 		})
 	})
+	if dismissed {
+		d.mu.Lock()
+		d.inviteOpen = false
+		d.mu.Unlock()
+	}
 	panel.Width(520).Label(msg(c, "settings.servers.inviteTitle", nil))
 }
 
@@ -589,19 +618,21 @@ func inviteRow(c *ui.Context, key, label, value, copy string) {
 // the draft are the dialog's state; the worker records its outcome under
 // mu and the dialog closes on success.
 func (d *Desktop) renameDialog(c *ui.Context) {
-	if !d.renameOpen {
+	t := c.Theme()
+	d.mu.Lock()
+	open := d.renameOpen
+	err := d.renameErr
+	deviceID := d.renameDeviceID
+	d.mu.Unlock()
+	if !open {
 		return
 	}
-	t := c.Theme()
 	title := msg(c, "settings.servers.renameTitle", nil)
-	if d.renameDeviceID != "" {
+	if deviceID != "" {
 		title = msg(c, "settings.devices.renameTitle", nil)
 	}
-	d.mu.Lock()
-	err := d.renameErr
-	d.mu.Unlock()
 
-	panel, _ := clientui.Modal(c, "servers-rename", &d.renameOpen, func() {
+	panel, dismissed := clientui.Modal(c, "servers-rename", open, func() {
 		settingsDialogFrame(c, func() {
 			ui.Text(c, title).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.TextInput(c.Key("rename-value"), &d.renameValue).
@@ -625,6 +656,12 @@ func (d *Desktop) renameDialog(c *ui.Context) {
 			})
 		})
 	})
+	if dismissed {
+		d.mu.Lock()
+		d.renameOpen = false
+		d.renameErr = ""
+		d.mu.Unlock()
+	}
 	panel.Width(420).Label(title)
 }
 
@@ -691,31 +728,40 @@ func (d *Desktop) submitRename() {
 // revokes (SET-04): the local entry goes, and this client's device leaves
 // the server while the token still works.
 func (d *Desktop) removeServerDialog(c *ui.Context) {
-	if !d.removeServerOpen {
+	d.mu.Lock()
+	open := d.removeServerOpen
+	serverID := d.removeServerID
+	d.mu.Unlock()
+	if !open {
 		return
 	}
-	serverID := ""
-	d.mu.Lock()
-	serverID = d.removeServerID
-	d.mu.Unlock()
 	name := d.serverDisplayName(serverID)
-	panel, _ := clientui.Modal(c, "servers-remove", &d.removeServerOpen, func() {
+	panel, dismissed := clientui.Modal(c, "servers-remove", open, func() {
 		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.servers.removeTitle", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.servers.removeBody", map[string]any{"name": name})).
 				FontSize(clientui.SettingsIntroSize).TextColor(c.Theme().TextMuted).LineHeight(24.0 / 14.0)
 			ui.Row(c).Gap(clientui.Space8).Justify(ui.End).Children(func() {
 				if ui.Button(c, msg(c, "common.cancel", nil)).AutoFocus().Clicked() {
+					d.mu.Lock()
 					d.removeServerOpen = false
+					d.mu.Unlock()
 				}
 				if ui.Button(c, msg(c, "common.delete", nil)).TextColor(c.Theme().Danger).
 					Clicked() {
+					d.mu.Lock()
 					d.removeServerOpen = false
+					d.mu.Unlock()
 					d.RemoveServer(serverID)
 				}
 			})
 		})
 	})
+	if dismissed {
+		d.mu.Lock()
+		d.removeServerOpen = false
+		d.mu.Unlock()
+	}
 	panel.Width(420).Label(msg(c, "settings.servers.removeTitle", nil))
 }
 
@@ -723,13 +769,11 @@ func (d *Desktop) removeServerDialog(c *ui.Context) {
 // working at once — or, for a device that is already revoked, the delete
 // that drops its row from the list.
 func (d *Desktop) removeDeviceDialog(c *ui.Context) {
-	if !d.removeDeviceOpen {
-		return
-	}
 	// The active server is read without d.mu held: activeServer locks the
 	// same mutex, and the shell's mutex is not reentrant.
 	server, _, ok := d.activeServer()
 	d.mu.Lock()
+	open := d.removeDeviceOpen
 	serverID := ""
 	if ok {
 		serverID = server.ID()
@@ -738,8 +782,13 @@ func (d *Desktop) removeDeviceDialog(c *ui.Context) {
 	name := d.removeDeviceName
 	revoked := d.removeDeviceRevoked
 	d.mu.Unlock()
+	if !open {
+		return
+	}
 	if !ok {
+		d.mu.Lock()
 		d.removeDeviceOpen = false
+		d.mu.Unlock()
 		return
 	}
 	titleKey, bodyKey, actionKey := "settings.devices.removeTitle", "settings.devices.removeBody", "settings.devices.revoke"
@@ -747,18 +796,22 @@ func (d *Desktop) removeDeviceDialog(c *ui.Context) {
 		titleKey, bodyKey, actionKey = "settings.devices.deleteTitle", "settings.devices.deleteBody", "common.delete"
 	}
 	title := msg(c, titleKey, nil)
-	panel, _ := clientui.Modal(c, "devices-remove", &d.removeDeviceOpen, func() {
+	panel, dismissed := clientui.Modal(c, "devices-remove", open, func() {
 		settingsDialogFrame(c, func() {
 			ui.Text(c, title).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, bodyKey, map[string]any{"name": name})).
 				FontSize(clientui.SettingsIntroSize).TextColor(c.Theme().TextMuted).LineHeight(24.0 / 14.0)
 			ui.Row(c).Gap(clientui.Space8).Justify(ui.End).Children(func() {
 				if ui.Button(c, msg(c, "common.cancel", nil)).AutoFocus().Clicked() {
+					d.mu.Lock()
 					d.removeDeviceOpen = false
+					d.mu.Unlock()
 				}
 				if ui.Button(c, msg(c, actionKey, nil)).TextColor(c.Theme().Danger).
 					Clicked() {
+					d.mu.Lock()
 					d.removeDeviceOpen = false
+					d.mu.Unlock()
 					if server, err := d.core.Server(serverID); err == nil {
 						d.revokeDevice(server, deviceID)
 					}
@@ -766,6 +819,11 @@ func (d *Desktop) removeDeviceDialog(c *ui.Context) {
 			})
 		})
 	})
+	if dismissed {
+		d.mu.Lock()
+		d.removeDeviceOpen = false
+		d.mu.Unlock()
+	}
 	panel.Width(420).Label(title)
 }
 
@@ -849,22 +907,25 @@ func shortID(id string) string {
 // credentials, written back to the server and applied at once. The note
 // reports the success until the dialog closes.
 func (d *Desktop) relayDialog(c *ui.Context) {
-	if !d.relayOpen {
+	server, _, ok := d.activeServer()
+	d.mu.Lock()
+	open := d.relayOpen
+	if !open {
+		d.mu.Unlock()
 		return
 	}
-	server, _, ok := d.activeServer()
 	if !ok {
 		d.relayOpen = false
+		d.mu.Unlock()
 		return
 	}
-	d.mu.Lock()
 	busy := d.relayBusy
 	relayErr := d.relayErr
 	note := d.relayNote
 	d.mu.Unlock()
 	t := c.Theme()
 
-	panel, _ := clientui.Modal(c, "servers-relay", &d.relayOpen, func() {
+	panel, dismissed := clientui.Modal(c, "servers-relay", open, func() {
 		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.servers.relayTitle", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.servers.relayHint", nil)).
@@ -900,6 +961,13 @@ func (d *Desktop) relayDialog(c *ui.Context) {
 			})
 		})
 	})
+	if dismissed {
+		d.mu.Lock()
+		d.relayOpen = false
+		d.relayErr = ""
+		d.relayNote = ""
+		d.mu.Unlock()
+	}
 	panel.Width(480).Label(msg(c, "settings.servers.relayTitle", nil))
 }
 

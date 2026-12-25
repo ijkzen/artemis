@@ -214,7 +214,7 @@ func (d *Desktop) pairConfirmDialog(c *ui.Context) {
 	}
 	t := c.Theme()
 	title := msg(c, "pair.title", nil)
-	dialog, dismissed := clientui.Modal(c, "pair-confirm", &open, func() {
+	dialog, dismissed := clientui.Modal(c, "pair-confirm", open, func() {
 		d.mu.Lock()
 		// The state is copied under the lock: the probe and the claim mutate
 		// the fields off the UI thread.

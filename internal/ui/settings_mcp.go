@@ -661,8 +661,10 @@ func (d *Desktop) mcpFormActions(c *ui.Context, editing bool) {
 					TextColor(c.Theme().Danger)
 			})
 			if deleteBtn.Clicked() {
+				d.mu.Lock()
 				d.mcpDeleteOpen = true
 				d.mcpDeleteName = d.mcpFormEdit
+				d.mu.Unlock()
 			}
 		}
 		ui.Spacer(c)
@@ -1010,14 +1012,7 @@ func (d *Desktop) mcpResourcesDialog(c *ui.Context) {
 	if name == "" {
 		return
 	}
-	open := true
-	panel, _ := clientui.Modal(c, "mcp-resources", &open, func() {
-		if !open {
-			d.mu.Lock()
-			d.mcpResourcesOpen = ""
-			d.mu.Unlock()
-			return
-		}
+	panel, dismissed := clientui.Modal(c, "mcp-resources", true, func() {
 		t := c.Theme()
 		ui.Column(c).FillWidth().Gap(clientui.Space8).Children(func() {
 			ui.Text(c, msg(c, "settings.mcp.resources.named", map[string]any{"name": name})).
@@ -1044,6 +1039,11 @@ func (d *Desktop) mcpResourcesDialog(c *ui.Context) {
 			d.mcpResourceReadView(c, read, readErr)
 		})
 	})
+	if dismissed {
+		d.mu.Lock()
+		d.mcpResourcesOpen = ""
+		d.mu.Unlock()
+	}
 	panel.Width(clientui.SettingsSearchDialogWidth).
 		Label(msg(c, "settings.mcp.resources.named", map[string]any{"name": name}))
 }
@@ -1120,25 +1120,29 @@ func (d *Desktop) mcpResourceReadView(c *ui.Context, read *mcpResourceContent, r
 // mcpDeleteDialog confirms the delete: the declaration goes away and the
 // server stops running everywhere.
 func (d *Desktop) mcpDeleteDialog(c *ui.Context) {
-	if !d.mcpDeleteOpen {
+	d.mu.Lock()
+	open := d.mcpDeleteOpen
+	name := d.mcpDeleteName
+	busy := d.mcpDeleteBusy
+	d.mu.Unlock()
+	if !open {
 		return
 	}
 	t := c.Theme()
-	name := d.mcpDeleteName
-	panel, _ := clientui.Modal(c, "mcp-delete", &d.mcpDeleteOpen, func() {
+	panel, dismissed := clientui.Modal(c, "mcp-delete", open, func() {
 		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.mcp.deleteConfirmTitle", map[string]any{"name": name})).
 				Bold().FontSize(clientui.SettingsTitleSize - 6)
 			ui.Text(c, msg(c, "settings.mcp.deleteConfirmBody", nil)).
 				FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted).
 				LineHeight(24.0 / 14.0)
-			if d.mcpDeleteBusy {
+			if busy {
 				ui.Text(c, msg(c, "settings.mcp.deleting", nil)).FontSize(12).
 					TextColor(t.TextMuted)
 			}
 			ui.Row(c).Gap(clientui.Space8).Children(func() {
 				deleting := ui.PrimaryButton(c, msg(c, "settings.mcp.deleteConfirmAction", nil)).
-					Disabled(d.mcpDeleteBusy)
+					Disabled(busy)
 				deleting.TextColor(t.Danger)
 				if deleting.Clicked() {
 					if server, _, ok := d.activeServer(); ok {
@@ -1148,12 +1152,19 @@ func (d *Desktop) mcpDeleteDialog(c *ui.Context) {
 					}
 				}
 				if ui.Button(c, msg(c, "common.cancel", nil)).AutoFocus().Clicked() {
+					d.mu.Lock()
 					d.mcpDeleteOpen = false
+					d.mu.Unlock()
 				}
 				ui.Spacer(c)
 			})
 		})
 	})
+	if dismissed {
+		d.mu.Lock()
+		d.mcpDeleteOpen = false
+		d.mu.Unlock()
+	}
 	panel.Width(420).Label(msg(c, "settings.mcp.deleteConfirmTitle", map[string]any{"name": name}))
 }
 
@@ -1300,25 +1311,30 @@ func (d *Desktop) submitMCPForm(server *clientcore.ServerCore, workspace string)
 
 // submitMCPDelete removes one global declaration. It runs off the UI thread.
 func (d *Desktop) submitMCPDelete(server *clientcore.ServerCore, workspace, name string) {
+	d.mu.Lock()
 	if d.mcpDeleteBusy {
+		d.mu.Unlock()
 		return
 	}
 	d.mcpDeleteBusy = true
+	d.mu.Unlock()
 	go func() {
 		err := server.Connection().DeleteMCPServer(context.Background(), workspace, name)
 		d.onMain(func() {
+			d.mu.Lock()
 			d.mcpDeleteBusy = false
+			d.mu.Unlock()
 			if err != nil {
 				d.mcpFormErr = err.Error()
 				return
 			}
+			d.mu.Lock()
 			d.mcpDeleteOpen = false
 			d.mcpDeleteName = ""
-			d.mcpFormOpen = false
-			d.mcpFormEdit = ""
-			d.mu.Lock()
 			delete(d.mcpTried, workspace)
 			d.mu.Unlock()
+			d.mcpFormOpen = false
+			d.mcpFormEdit = ""
 		})
 	}()
 }

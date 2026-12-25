@@ -334,6 +334,11 @@ type Runtime struct {
 	// compactWaiters are in-memory completion notifications for durable manual
 	// compaction controls, keyed by control/compaction ID.
 	compactWaiters map[string][]chan struct{}
+	// compactInflight holds the one in-process CompactSession call per
+	// session while it runs so overlapping callers share one outcome
+	// regardless of when their SQL control writes land. Guarded by mu; an
+	// entry is removed as soon as its call settles.
+	compactInflight map[string]*compactInflightCall
 	// titling prevents duplicate background title requests while a session
 	// remains untitled.
 	titling map[string]bool
@@ -435,6 +440,7 @@ func New(store *state.Store, opts Options) *Runtime {
 		fgSubagents:         map[string]map[*foregroundSubagent]struct{}{},
 		instructionInFlight: map[string]map[string]bool{},
 		compactWaiters:      map[string][]chan struct{}{},
+		compactInflight:     map[string]*compactInflightCall{},
 		titling:             map[string]bool{},
 		streaming:           map[string]streamState{},
 		stopped:             make(chan struct{}),
