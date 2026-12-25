@@ -92,13 +92,17 @@ type AgentDefinition struct {
 	// The agent's display name. Defaults to the ID.
 	Name        string `json:"name"`
 	Description string `json:"description"`
-	// The agent's model override. Empty inherits the session's choice.
+	// The profile's default model (`provider/model`). Paired with `thoughtLevel` as one unit: it applies
+	// only to turns whose session has no manual model selection of its own. Empty inherits the default
+	// chain rather than setting a model.
 	Model OptString `json:"model"`
 	// Which sessions may select the profile. Empty behaves as `all`.
 	Mode OptAgentDefinitionMode `json:"mode"`
 	// The agent's system prompt, a file's body or the `prompt` field.
 	Prompt string `json:"prompt"`
-	// The profile's default reasoning effort. Empty follows the session's choice.
+	// The reasoning variant on `model` (`model.variants` ID), paired with `model` and never applied to
+	// another model. Empty selects the model's default variant. Forced empty whenever `model` is empty; a
+	// level `model` does not offer is rejected on write.
 	ThoughtLevel OptString `json:"thoughtLevel"`
 	// The tool allowlist. Absent means every tool.
 	Tools []string `json:"tools"`
@@ -378,11 +382,12 @@ func (s *AgentDefinitionMode) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/AgentDefinitionPatch
 type AgentDefinitionPatch struct {
 	Enabled OptBool `json:"enabled"`
-	// The profile's model override, empty to follow the default. Built-in and inline configuration
-	// profiles only; a file profile's model is edited through its write request.
+	// The profile's default model, paired with `thoughtLevel`, empty to follow the default chain (also
+	// clears `thoughtLevel`). Built-in and inline configuration profiles only; a file profile's model is
+	// edited through its write request.
 	Model OptString `json:"model"`
-	// The profile's default reasoning effort, empty to follow the session's choice. Same scope rule as
-	// `model`.
+	// The reasoning variant on `model` (`provider/model#variant`); must be a variant `model` offers. Empty
+	// selects the model's default variant. Same scope rule as `model`.
 	ThoughtLevel OptString `json:"thoughtLevel"`
 }
 
@@ -512,9 +517,11 @@ type AgentDefinitionWriteRequest struct {
 	// The agent's name, 3 to 50 letters, digits, or hyphens. The file name and ID lowercase it.
 	Name        string `json:"name"`
 	Description string `json:"description"`
-	// The model override. Empty inherits the session's choice.
+	// The profile's default model (`provider/model`), paired with `thoughtLevel`. Empty inherits the
+	// default chain.
 	Model OptString `json:"model"`
-	// The profile's default reasoning effort. Empty follows the session's choice.
+	// The reasoning variant on `model`; empty is the model's default variant. Must be one of `model`'s
+	// variants and is cleared when `model` is empty.
 	ThoughtLevel OptString `json:"thoughtLevel"`
 	// Empty behaves as `all`.
 	Mode OptAgentDefinitionWriteRequestMode `json:"mode"`
@@ -15007,6 +15014,23 @@ func (s *ResizePTYRequest) SetRows(val int32) {
 	s.Rows = val
 }
 
+// Ref: #/components/schemas/ResolvedModelResponse
+type ResolvedModelResponse struct {
+	// The exact resolved model + thought-level reference a non-command turn on this session (or draft with
+	// `agent`) would request: `provider/model` or `provider/model#variant`.
+	Model string `json:"model"`
+}
+
+// GetModel returns the value of Model.
+func (s *ResolvedModelResponse) GetModel() string {
+	return s.Model
+}
+
+// SetModel sets the value of Model.
+func (s *ResolvedModelResponse) SetModel(val string) {
+	s.Model = val
+}
+
 // ResumeInboxNoContent is response for ResumeInbox operation.
 type ResumeInboxNoContent struct{}
 
@@ -16447,6 +16471,23 @@ func (s *SetAutomationEnabledRequestAdditional) init() SetAutomationEnabledReque
 	return m
 }
 
+// Ref: #/components/schemas/SetWorkspaceModelRequest
+type SetWorkspaceModelRequest struct {
+	// The manual model + thought-level pair, `provider/model` or `provider/model#variant`. Empty clears
+	// the remembered pair without touching any session.
+	Model string `json:"model"`
+}
+
+// GetModel returns the value of Model.
+func (s *SetWorkspaceModelRequest) GetModel() string {
+	return s.Model
+}
+
+// SetModel sets the value of Model.
+func (s *SetWorkspaceModelRequest) SetModel(val string) {
+	s.Model = val
+}
+
 // Ref: #/components/schemas/SkillDefinition
 type SkillDefinition struct {
 	// The skill's ID, the `$<ID>` token a prompt names.
@@ -17681,8 +17722,12 @@ func (s *UpdateSavedRuleRequest) SetResource(val string) {
 type UpdateSessionRequest struct {
 	// The new title. An empty string clears it.
 	Title OptString `json:"title"`
-	// The exact durable model selection, written as `provider/model#variant`. A model or variant the
-	// merged catalog does not offer fails with `400 model_unavailable` or `400 model_variant_unavailable`.
+	// The exact durable model + thought-level selection for this session, written as `provider/model` or
+	// `provider/model#variant`. A model or variant the merged catalog does not offer fails with
+	// `400 model_unavailable` or `400 model_variant_unavailable`. A manual non-empty pick also becomes the
+	// project's last chosen pair used to seed future sessions of this project; other existing sessions are
+	// never changed. Once non-empty on a session, this pair outranks the agent profile's default
+	// `model`/`thoughtLevel` as one unit.
 	Model OptString `json:"model"`
 	// The session's durable agent profile ID. An agent the workspace's definitions do not offer fails with
 	// `400 agent_unavailable`. An empty string resets the session to the server's default profile. A
@@ -17977,7 +18022,12 @@ type Workspace struct {
 	// Monotone revision used for optimistic workspace updates.
 	Revision int64 `json:"revision"`
 	// Unix milliseconds.
-	Created         int64 `json:"created"`
+	Created int64 `json:"created"`
+	// The project's last manually chosen model + thought-level pair (`provider/model#variant`, or
+	// `provider/model` at the default variant). Seeded into `session.model` when a new session is created
+	// in this project; never rewrites existing sessions. Omitted or empty when no model has been manually
+	// chosen in this project.
+	Model           OptString `json:"model"`
 	AdditionalProps WorkspaceAdditional
 }
 
@@ -18004,6 +18054,11 @@ func (s *Workspace) GetRevision() int64 {
 // GetCreated returns the value of Created.
 func (s *Workspace) GetCreated() int64 {
 	return s.Created
+}
+
+// GetModel returns the value of Model.
+func (s *Workspace) GetModel() OptString {
+	return s.Model
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -18034,6 +18089,11 @@ func (s *Workspace) SetRevision(val int64) {
 // SetCreated sets the value of Created.
 func (s *Workspace) SetCreated(val int64) {
 	s.Created = val
+}
+
+// SetModel sets the value of Model.
+func (s *Workspace) SetModel(val OptString) {
+	s.Model = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.

@@ -45,15 +45,22 @@ type Options struct {
 	ModelResolver func(ctx context.Context, req ModelRequest) (ModelSelection, error)
 }
 
-// ModelRequest names the selection inputs a step resolution provides. The first
-// non-empty value wins in the order Override, AgentModel, SessionModel,
-// DefaultModel.
+// ModelRequest names the selection inputs a step resolution provides. Slots
+// map onto catalog.Resolve's precedence (Override, AgentModel, SessionModel,
+// ConfigDefault); this package places the session's own non-empty pair (or a
+// turn command's model override) in Override so a manual session pair always
+// outranks the profile's default pair, while the profile's model and thought
+// level arrive already fused as one variant reference in AgentModel.
+// HighestDefaultEffort asks for the fallback model's highest reasoning variant
+// only when every reference slot above is empty (pure catalog fallback); it is
+// never set for auxiliary profiles such as title generation.
 type ModelRequest struct {
-	WorkspaceID  string
-	Override     string
-	AgentModel   string
-	SessionModel string
-	DefaultModel string
+	WorkspaceID          string
+	Override             string
+	AgentModel           string
+	SessionModel         string
+	DefaultModel         string
+	HighestDefaultEffort bool
 }
 
 // ModelSelection is the exact model a step pins and the limits its context
@@ -197,29 +204,15 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 		agentID = command.Agent
 	}
 	agent, agentDiagnostics := selectAgent(set, agentID, settings.DefaultAgent)
-	model := modelFor(agent, settings)
-	override := commandModel(command, hasCommand)
-	if req.AgentID != "" {
-		override = ""
-	}
-	if override == "" && session.ModelOverride && req.AgentID == "" {
-		// A subagent model pin (explicit override, agent model, or inherited
-		// parent model) is stored as an override so the chosen selection
-		// outranks the profile's own model.
-		override = session.Model
-	}
-	if override != "" {
-		model = override
+	mr := modelRequestFor(session, agent, settings, commandModel(command, hasCommand), req.AgentID != "")
+	mr.WorkspaceID = req.WorkspaceID
+	model := firstNonEmpty(mr.Override, mr.AgentModel, mr.SessionModel, mr.DefaultModel)
+	if model == "" {
+		model = "default"
 	}
 	var contextWindow, outputLimit int64
 	if m.opts.ModelResolver != nil {
-		selection, err := m.opts.ModelResolver(ctx, ModelRequest{
-			WorkspaceID:  req.WorkspaceID,
-			Override:     override,
-			AgentModel:   agent.Model,
-			SessionModel: session.Model,
-			DefaultModel: settings.Model,
-		})
+		selection, err := m.opts.ModelResolver(ctx, mr)
 		if err != nil {
 			return nil, err
 		}
@@ -425,16 +418,102 @@ func policies(configured []config.Policy) []permission.Policy {
 	return out
 }
 
-// modelFor resolves the model reference: agent override, then configured
-// default, then the runtime default.
-func modelFor(agent definition.Agent, settings config.Settings) string {
-	if agent.Model != "" {
-		return agent.Model
+// modelRequestFor maps the session's model inputs onto the ModelRequest slots
+// without mixing pairs. A non-auxiliary session with a non-empty session.Model
+// (a manual pick, the project pair seeded at creation, or a subagent pin) puts
+// it in Override so catalog.Resolve and the legacy fallback both choose that
+// pair's own variant and never reach the profile's AgentModel/thoughtLevel.
+// A session with an empty session.Model (never manually selected) falls to the
+// profile's default pair and then config default.
+func modelRequestFor(session *state.Session, agent definition.Agent, settings config.Settings, command string, aux bool) ModelRequest {
+	if aux {
+		return ModelRequest{
+			AgentModel:   agent.ModelReference(),
+			SessionModel: session.Model,
+			DefaultModel: settings.Model,
+		}
 	}
-	if settings.Model != "" {
-		return settings.Model
+	return ModelRequest{
+		Override:             firstNonEmpty(command, session.Model),
+		AgentModel:           agent.ModelReference(),
+		SessionModel:         session.Model,
+		DefaultModel:         settings.Model,
+		HighestDefaultEffort: true,
 	}
-	return "default"
+}
+
+// SessionModelRequest builds the model request for work outside a turn
+// context, such as manual compaction, context-window lookup, or the parent
+// model fallback for a subagent. It uses the same pair and precedence rules as
+// Resolve so those callers and the turn never disagree.
+func (m *Manager) SessionModelRequest(ctx context.Context, sessionID, workspaceID string) (ModelRequest, error) {
+	session, err := m.opts.Store.GetSession(ctx, sessionID)
+	if err != nil {
+		return ModelRequest{}, err
+	}
+	workspace, err := m.opts.Store.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return ModelRequest{}, err
+	}
+	resolved, set := m.loadDefinitions(ctx, workspace.Root)
+	settings := resolved.Settings
+	agent, _ := selectAgent(set, session.AgentID, settings.DefaultAgent)
+	mr := modelRequestFor(session, agent, settings, "", false)
+	mr.WorkspaceID = workspaceID
+	return mr, nil
+}
+
+// EffectiveModel resolves the exact model + thought-level pair reference
+// (`provider/model` or `provider/model#variant`) a non-command turn would run:
+// for an existing sessionID it uses that session's own agent and session.model
+// rules; for an empty sessionID it resolves a new draft whose model is unset
+// and whose profile is draftAgent. It shares modelRequestFor and ModelResolver
+// with Resolve so the composer chip reading this never diverges from the turn.
+func (m *Manager) EffectiveModel(ctx context.Context, sessionID, workspaceID, draftAgent string) (string, error) {
+	var session *state.Session
+	if sessionID != "" {
+		s, err := m.opts.Store.GetSession(ctx, sessionID)
+		if err != nil {
+			return "", err
+		}
+		session = s
+	} else {
+		session = &state.Session{WorkspaceID: workspaceID}
+	}
+	workspace, err := m.opts.Store.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	resolved, set := m.loadDefinitions(ctx, workspace.Root)
+	settings := resolved.Settings
+	agentID := draftAgent
+	if sessionID != "" {
+		agentID = session.AgentID
+	}
+	agent, _ := selectAgent(set, agentID, settings.DefaultAgent)
+	mr := modelRequestFor(session, agent, settings, "", false)
+	mr.WorkspaceID = workspaceID
+	if m.opts.ModelResolver != nil {
+		selection, err := m.opts.ModelResolver(ctx, mr)
+		if err != nil {
+			return "", err
+		}
+		return selection.Model, nil
+	}
+	model := firstNonEmpty(mr.Override, mr.AgentModel, mr.SessionModel, mr.DefaultModel)
+	if model == "" {
+		model = "default"
+	}
+	return model, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // enabledMCPNames returns the MCP servers that may run, in name order. A

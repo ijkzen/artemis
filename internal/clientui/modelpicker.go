@@ -73,6 +73,20 @@ type ModelPickerState struct {
 	// flight does not.
 	stop    float64
 	stopRef string
+	// openSeen tracks an open popover's initial provider seed on the shared
+	// desktop builder (transient across one open, like the picker's browse).
+	openSeen bool
+}
+
+// SeedOnOpen seeds the browsed provider to the selection's on a closed->open
+// transition and clears the seed mark once closed.
+func (s *ModelPickerState) SeedOnOpen(open bool, models []ModelOption, current string) {
+	if open && !s.openSeen {
+		s.openSeen = true
+		s.SeedProvider(ProviderIDOf(models, current))
+	} else if !open {
+		s.openSeen = false
+	}
 }
 
 // Reset clears the picker's transient state for a new session.
@@ -82,6 +96,7 @@ func (s *ModelPickerState) Reset() {
 	s.providersOpen = false
 	s.stop = 0
 	s.stopRef = ""
+	s.openSeen = false
 }
 
 // SeedProvider sets the provider the panel opens on: the selection's, as
@@ -138,6 +153,12 @@ type ModelPickerOptions struct {
 	// open on a hover or a click as the reference's do; nil (a touch shell)
 	// uses the reference's narrow drill-down in place.
 	ProviderRow func(viewed string, providers []ProviderGroup, pick func(id string))
+	// InheritRow, when non-nil, pins one "inherit default" row above the model
+	// list; selected marks that no model is currently chosen. A true return
+	// (the row was activated) applies "" through Apply. The composer's picker
+	// leaves this nil so its popover never offers an inherit row; only the
+	// settings surfaces pass it to clear a model override.
+	InheritRow func(selected bool) (chosen bool)
 }
 
 // ModelPickerBody builds a model picker's content: the provider row with its
@@ -230,6 +251,25 @@ func ModelPickerBody(c *ui.Context, state *ModelPickerState, options ModelPicker
 	})
 
 	ui.Box(c).Height(Hairline).FillWidth().Margin(Space4, 0).Background(t.Border)
+
+	if options.InheritRow != nil {
+		if options.InheritRow(base == "") {
+			// Returning to inherit clears the model and its level together.
+			// Update this frame's local selection view too, or the effort
+			// slider below would still see the old pair and immediately
+			// re-apply it over Apply("").
+			state.stop = 0
+			state.stopRef = ""
+			current = ""
+			base = ""
+			selected = ModelOption{}
+			hasSelection = false
+			if options.Apply != nil {
+				options.Apply("")
+			}
+		}
+		ui.Box(c).Height(Hairline).FillWidth().Margin(Space4, 0).Background(t.Border)
+	}
 
 	var group *modelGroup
 	for index := range groups {
@@ -462,6 +502,17 @@ func ProviderReasonText(c *ui.Context, reason string) string {
 	return reason
 }
 
+// PairModelReference joins a base `provider/model` and its thought-level
+// variant into one selection reference. An empty model always yields "",
+// so a thought level never travels without its model.
+func PairModelReference(model, thought string) string {
+	base := strings.TrimSpace(model)
+	if base == "" {
+		return ""
+	}
+	return clientcore.JoinModelReference(base, strings.TrimSpace(thought))
+}
+
 // ModelDisplay returns the chip's text for a selection: the catalog title and
 // the localized level label. A selection the catalog does not know, and one
 // with no model at all, still show something sensible.
@@ -602,4 +653,280 @@ func ModelPickerPanel(t *ui.Theme, panel ui.Element, width float32) {
 	if width > 0 {
 		panel.Width(width)
 	}
+}
+
+// DesktopModelPickerOptions describes one desktop model + effort picker
+// popover. Both the composer's model chip and the Settings -> Agents model
+// controls build through DesktopModelPicker so the trigger and popup stay the
+// same widget, differing only where the options say so.
+type DesktopModelPickerOptions struct {
+	// Key identifies the menu's element key.
+	Key string
+	// State holds the search text, browsed provider, and slider stop between
+	// frames. Required.
+	State *ModelPickerState
+	// Open is the popover's open flag. Required.
+	Open *bool
+	// Models returns the catalog offered by the picker.
+	Models func() []ModelOption
+	// Current returns the live pair reference `provider/model#variant`, or
+	// "" for the empty state (a composer's unselected model or a settings
+	// control's inherit-default state).
+	Current func() string
+	// Apply applies one chosen pair reference. When InheritLabel is set and
+	// the inherit row is chosen, Apply receives "".
+	Apply func(reference string)
+	// ProviderTitle names one provider in the provider flyout.
+	ProviderTitle func(id string) string
+	// EmptyLabel is the chip text when Current() has no base model (the
+	// composer's "Select model" or settings' "Inherit default").
+	EmptyLabel string
+	// PanelLabel is the popup's accessible label; empty uses composer.model.panel.
+	PanelLabel string
+	// TriggerLabel formats the trigger's accessible label from the visible
+	// text (title + optional level); nil uses composer.model.
+	TriggerLabel func(label string) string
+	// InheritLabel, when non-empty, pins an inherit-default row at the top of
+	// the model list. The composer passes "" so its popup has no inherit row.
+	InheritLabel string
+	// Compact drops the chip's texts for the icon and chevron alone.
+	Compact bool
+}
+
+// DesktopModelPicker builds the shared model + effort trigger and menu
+// popover: the chip names the current model and its level (or EmptyLabel when
+// there is none), and the popup opens on the selection's provider with the
+// provider flyout, search, model rows, and effort slider. Choosing a model
+// applies its bare reference (default variant) and keeps the popup open for
+// the slider, matching the composer's picker.
+func DesktopModelPicker(c *ui.Context, options DesktopModelPickerOptions) {
+	if options.State == nil || options.Open == nil {
+		return
+	}
+	t := c.Theme()
+	models := func() []ModelOption {
+		if options.Models == nil {
+			return nil
+		}
+		return options.Models()
+	}()
+	currentRef := func() string {
+		if options.Current == nil {
+			return ""
+		}
+		return options.Current()
+	}
+	// Each open starts on the selection's provider, as the reference's menu
+	// opens on the selected group; the user's browse lasts the open.
+	open := *options.Open
+	options.State.SeedOnOpen(open, models, currentRef())
+	menuTheme := ComposerMenuTheme(t)
+	menu := ui.MenuBase(c.Key(options.Key), options.Open)
+	chip := menu.Trigger
+	chip.Padding(Space4, Space8).Radius(6).Gap(Space4).AlignItems(ui.Center).MinHeight(28)
+	title, level := ModelDisplay(c, models, currentRef())
+	display := title
+	if display == "" {
+		display = options.EmptyLabel
+	}
+	label := display
+	if level != "" {
+		label += " · " + level
+	}
+	switch {
+	case options.TriggerLabel != nil:
+		chip.Label(options.TriggerLabel(label))
+	default:
+		chip.Label(clienttext.Msg(c, "composer.model", map[string]any{"model": label}))
+	}
+	switch {
+	case chip.Pressed(), chip.Hovered():
+		chip.Background(t.SurfacePressed)
+	}
+	chip.Children(func() {
+		ui.Icon(c, icons.CPU).FontSize(14).TextColor(t.TextMuted)
+		if options.Compact {
+			// The narrow step: the icon and the chevron alone.
+			ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
+			return
+		}
+		text := t.Text
+		if title == "" {
+			text = t.TextMuted
+		}
+		ui.Text(c, display).FontSize(12).TextColor(text).SingleLine().MaxWidth(200)
+		if level != "" {
+			ui.Text(c, level).FontSize(12).TextColor(t.TextMuted).SingleLine()
+		}
+		ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
+	})
+	panel := menu.Popup(func(panel ui.Element) {
+		ModelPickerPanel(menuTheme, panel, ModelPickerWidth)
+		AnimateMenuPanel(panel)
+		panelLabel := options.PanelLabel
+		if panelLabel == "" {
+			panelLabel = clienttext.Msg(c, "composer.model.panel", nil)
+		}
+		panel.Label(panelLabel)
+		body := ModelPickerOptions{
+			Models:        options.Models,
+			Current:       options.Current,
+			Apply:         options.Apply,
+			RowHeight:     ModelPickerRowHeight,
+			ProviderTitle: options.ProviderTitle,
+			Row: func(model ModelOption, selected bool) bool {
+				if model.Unavailable {
+					ModelUnavailableRow(c, ui.Row(c), model, ModelPickerRowHeight)
+					return false
+				}
+				item := menu.Item().KeepOpen()
+				text := menuTheme.Text
+				if item.Highlighted() {
+					item.Background(menuTheme.Accent)
+					text = menuTheme.AccentText
+				}
+				ModelRow(c, item, model.Title, selected, text, ModelPickerRowHeight)
+				return item.Clicked()
+			},
+			// The provider row is the panel's first row: a submenu item the
+			// pointer's hover or a click opens, whose flyout lists the
+			// catalog's providers and checks the browsed one.
+			ProviderRow: func(viewed string, providers []ProviderGroup, pick func(id string)) {
+				title := viewed
+				if options.ProviderTitle != nil {
+					title = options.ProviderTitle(viewed)
+				}
+				row := menu.SubmenuItem()
+				row.Padding(Space0, Space8).Radius(6).AlignItems(ui.Center).
+					MinHeight(ModelPickerRowHeight).FillWidth()
+				row.Label(clienttext.Msg(c, "composer.model.provider", map[string]any{"provider": title}))
+				if row.Highlighted() {
+					row.Background(t.SurfaceHover)
+				}
+				row.Children(func() {
+					ui.Text(c, title).FontSize(14).TextColor(menuTheme.Text)
+					ui.Spacer(c)
+					ui.Icon(c, icons.ChevronRight).FontSize(16).TextColor(t.TextMuted)
+				})
+				menu.Submenu(row, func(flyout ui.Element) {
+					ModelPickerPanel(menuTheme, flyout, 0)
+					AnimateSubmenuPanel(flyout)
+					flyout.Margin(-Space4-1, -Space8-1, 0, 0)
+					for _, provider := range providers {
+						provider := provider
+						item := menu.Item().KeepOpen()
+						item.MinHeight(ModelPickerRowHeight).FillWidth().Radius(6).
+							AlignItems(ui.Center).
+							Padding(Space0, Space8+Space24, Space0, Space8)
+						if item.Highlighted() {
+							item.Background(t.SurfaceHover)
+						}
+						item.Children(func() {
+							ui.Text(c, provider.Title).FontSize(14).TextColor(menuTheme.Text)
+							if provider.ID == viewed {
+								ui.Icon(c, icons.Check).FontSize(16).TextColor(t.TextMuted).
+									Absolute().Top(8).Right(8)
+							}
+						})
+						if item.Clicked() {
+							pick(provider.ID)
+						}
+					}
+				})
+			},
+		}
+		if options.InheritLabel != "" {
+			body.InheritRow = func(selected bool) bool {
+				item := menu.Item().KeepOpen()
+				text := menuTheme.Text
+				if item.Highlighted() {
+					item.Background(menuTheme.Accent)
+					text = menuTheme.AccentText
+				}
+				ModelRow(c, item, options.InheritLabel, selected, text, ModelPickerRowHeight)
+				return item.Clicked()
+			}
+		}
+		ModelPickerBody(c, options.State, body)
+	})
+	// The reference's popover opens below the chip and flips above where the
+	// window has no room, right edge aligned with the trigger's end.
+	panel.AttachTo(chip, ui.AnchorBottomEnd, ui.AnchorTopEnd).Margin(4, 0, 0, 0)
+}
+
+// MobileModelPickerTrigger builds the shared touch model + effort trigger: a
+// 44-high button with the CPU icon, the model title and level (or EmptyLabel
+// when reference has no model), and a chevron. It reports whether it was
+// tapped. Both the mobile composer and mobile Settings -> Agents use it.
+func MobileModelPickerTrigger(c *ui.Context, key string, models []ModelOption, reference, emptyLabel string, compact bool, formatLabel func(string) string) bool {
+	t := c.Theme()
+	chip := ui.ButtonBase(c.Key(key)).Padding(Space4, Space8).Radius(6).Gap(Space4).
+		AlignItems(ui.Center).MinHeight(44)
+	title, level := ModelDisplay(c, models, reference)
+	display := title
+	if display == "" {
+		display = emptyLabel
+	}
+	label := display
+	if level != "" {
+		label += " · " + level
+	}
+	if formatLabel != nil {
+		chip.Label(formatLabel(label))
+	} else {
+		chip.Label(clienttext.Msg(c, "composer.model", map[string]any{"model": label}))
+	}
+	switch {
+	case chip.Pressed():
+		chip.Background(t.SurfacePressed)
+	case chip.Hovered():
+		chip.Background(t.SurfaceHover)
+	}
+	chip.Children(func() {
+		ui.Icon(c, icons.CPU).FontSize(14).TextColor(t.TextMuted)
+		if !compact {
+			text := t.Text
+			if title == "" {
+				text = t.TextMuted
+			}
+			ui.Text(c, display).FontSize(13).TextColor(text).SingleLine().MaxWidth(160)
+			if level != "" {
+				ui.Text(c, level).FontSize(13).TextColor(t.TextMuted).SingleLine()
+			}
+		}
+		ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
+	})
+	return chip.Clicked()
+}
+
+// MobileModelRow builds one touch model row (or an unavailable row) matching
+// the mobile composer picker's rows. It reports whether it was tapped.
+func MobileModelRow(c *ui.Context, model ModelOption, selected bool, height float32) bool {
+	if model.Unavailable {
+		ModelUnavailableRow(c, ui.Row(c), model, height)
+		return false
+	}
+	row := ui.ButtonBase(c)
+	switch {
+	case row.Pressed():
+		row.Background(c.Theme().SurfacePressed)
+	case row.Hovered():
+		row.Background(c.Theme().SurfaceHover)
+	}
+	ModelRow(c, row, model.Title, selected, c.Theme().Text, height)
+	return row.Clicked()
+}
+
+// MobileInheritRow builds the touch counterpart of the settings-only inherit
+// row using the same layout and selected check as MobileModelRow.
+func MobileInheritRow(c *ui.Context, label string, selected bool, height float32) bool {
+	row := ui.ButtonBase(c)
+	switch {
+	case row.Pressed():
+		row.Background(c.Theme().SurfacePressed)
+	case row.Hovered():
+		row.Background(c.Theme().SurfaceHover)
+	}
+	ModelRow(c, row, label, selected, c.Theme().Text, height)
+	return row.Clicked()
 }

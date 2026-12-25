@@ -327,16 +327,7 @@ func (d *Desktop) agentRow(c *ui.Context, agent agentView) {
 				agentBadge(c, agent.model)
 			}
 			if !editable && agent.overrideable() && ok && hasWorkspace {
-				model := agent.model
-				thought := agent.thoughtLevel
-				modelChanged := d.agentModelSelect(c, "agents-ovm-"+agent.id, &model, 180)
-				thoughtChanged := false
-				if agent.model != "" {
-					thoughtChanged = d.agentThoughtSelect(c, "agents-ovt-"+agent.id, &model, &thought, 110)
-				}
-				if modelChanged || thoughtChanged {
-					d.setAgentOverride(workspace, agent, model, thought)
-				}
+				d.agentOverridePicker(c, workspace, agent)
 			}
 			if editable {
 				enabled := agent.enabled
@@ -513,19 +504,15 @@ func (d *Desktop) agentFormPage(c *ui.Context) {
 					Label(msg(c, "settings.agents.fieldDescription", nil)).
 					Placeholder(msg(c, "settings.agents.descriptionPlaceholder", nil)).FillWidth()
 			})
-			ui.Row(c).FillWidth().Gap(12).Children(func() {
-				d.agentField(c, msg(c, "settings.agents.fieldModel", nil), false, func() {
-					if d.agentModelSelect(c, "agent-form-model", &d.agentForm.model, 220) &&
-						!modelOffersLevel(d.agentModelOptions(), d.agentForm.model, d.agentForm.thoughtLevel) {
-						// A model change drops a level it does not offer, as
-						// the reference's selection does.
-						d.agentForm.thoughtLevel = ""
-					}
-				})
-				d.agentField(c, msg(c, "settings.agents.fieldThought", nil), false, func() {
-					d.agentThoughtSelect(c, "agent-form-thought", &d.agentForm.model,
-						&d.agentForm.thoughtLevel, 140)
-				})
+			d.agentField(c, msg(c, "settings.agents.fieldModelThought", nil), false, func() {
+				// The form edits one local draft pair; Save still owns the
+				// network write. Choosing a model resets its level to default
+				// and choosing inherit clears both in the same Apply.
+				d.desktopAgentModelPicker(c, "agent-form-model-picker", "form", "",
+					func() (string, string) { return d.agentForm.model, d.agentForm.thoughtLevel },
+					func(model, thought string) {
+						d.agentForm.model, d.agentForm.thoughtLevel = model, thought
+					})
 			})
 			d.agentField(c, msg(c, "settings.agents.fieldMode", nil), false, func() {
 				clientui.SettingsSelect(c, "agent-mode", &d.agentSelectOpen,
@@ -592,72 +579,87 @@ func (d *Desktop) agentField(c *ui.Context, label string, required bool, build f
 	})
 }
 
-// agentModelSelect is the model catalog's select, with the default as its
-// empty choice, as the reference's model fields read. It reports a changed
-// choice for the row's at-once patching.
-func (d *Desktop) agentModelSelect(c *ui.Context, key string, model *string, width float32) bool {
-	items := []clientui.SettingsSelectItem{{
-		Value: "", Label: msg(c, "settings.agents.modelInherit", nil),
-	}}
-	for _, option := range d.agentModelOptions() {
-		if option.Unavailable {
-			continue
-		}
-		items = append(items, clientui.SettingsSelectItem{Value: option.Reference, Label: option.Title})
-	}
-	ref := d.agentMenuRef(key)
-	changed := false
-	clientui.SettingsSelect(c, key, &ref.v, width, *model, items, func(choice string) {
-		*model = choice
-		changed = true
-	})
-	return changed
+// agentModelPickerUI holds one settings model picker's popover flag and
+// per-open browse/slider state between frames.
+type agentModelPickerUI struct {
+	open  bool
+	state clientui.ModelPickerState
 }
 
-// agentThoughtSelect is the thought-level select over the chosen model's
-// reasoning variants, the default its empty choice. No model, no control:
-// the level follows the session's own choice. It reports a changed choice.
-func (d *Desktop) agentThoughtSelect(c *ui.Context, key string, model *string, thought *string, width float32) bool {
-	if strings.TrimSpace(*model) == "" {
-		ui.Text(c, msg(c, "settings.agents.thoughtFollows", nil)).FontSize(12).TextColor(c.Theme().TextMuted)
-		return false
+// agentModelPicker returns the addressable picker state for one row or form
+// key, allocating it on first use. UI thread only, like agentMenuRef.
+func (d *Desktop) agentModelPicker(key string) *agentModelPickerUI {
+	if d.agentModelPickers == nil {
+		d.agentModelPickers = make(map[string]*agentModelPickerUI)
 	}
-	items := []clientui.SettingsSelectItem{{
-		Value: "", Label: msg(c, "settings.agents.thoughtDefault", nil),
-	}}
-	for _, option := range d.agentModelOptions() {
-		if option.Reference != *model {
-			continue
-		}
-		for _, level := range option.Levels {
-			items = append(items, clientui.SettingsSelectItem{Value: level, Label: level})
-		}
+	p := d.agentModelPickers[key]
+	if p == nil {
+		p = &agentModelPickerUI{}
+		d.agentModelPickers[key] = p
 	}
-	ref := d.agentMenuRef(key)
-	changed := false
-	clientui.SettingsSelect(c, key, &ref.v, width, *thought, items, func(choice string) {
-		*thought = choice
-		changed = true
-	})
-	return changed
+	return p
 }
 
-// modelOffersLevel reports whether the catalog entry offers the level.
-func modelOffersLevel(options []clientui.ModelOption, model, level string) bool {
-	if level == "" {
-		return true
-	}
-	for _, option := range options {
-		if option.Reference != model {
-			continue
-		}
-		for _, offered := range option.Levels {
-			if offered == level {
-				return true
+// agentOverridePicker renders one overrideable row's model+thought-level
+// trigger, which opens the same picker popup as the composer plus the
+// settings-only "inherit default" row. Every choice applies at once.
+func (d *Desktop) agentOverridePicker(c *ui.Context, workspace string, agent agentView) {
+	d.desktopAgentModelPicker(c, "agents-model-"+agent.id, "row:"+workspace+"/"+agent.id, agent.name,
+		func() (string, string) {
+			// Read the live list entry so optimistic updates and a refetch in
+			// the same build feed the chip and check mark.
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			for _, listed := range d.agentList[workspace] {
+				if listed.id == agent.id {
+					return listed.model, listed.thoughtLevel
+				}
 			}
-		}
-	}
-	return false
+			return agent.model, agent.thoughtLevel
+		},
+		func(model, thought string) {
+			d.setAgentOverride(workspace, agent, model, thought)
+		})
+}
+
+// desktopAgentModelPicker builds the shared composer-shaped trigger and popover
+// for a settings control: model and thought level travel as one reference
+// (`provider/model#variant`, or "" for inherit). pair supplies the live
+// `(model, thoughtLevel)` pair and commit stores one chosen pair. A non-empty
+// agentName scopes the row trigger's accessible label to its profile so two
+// inherit-default rows never share a name; form controls pass "".
+func (d *Desktop) desktopAgentModelPicker(c *ui.Context, key, stateKey, agentName string, pair func() (string, string), commit func(model, thought string)) {
+	picker := d.agentModelPicker(stateKey)
+	// Hold the frame's own pair in locals so a model pick and a slider stop
+	// in the same popup stay in lockstep before the next frame reads list state.
+	curModel, curThought := pair()
+	clientui.DesktopModelPicker(c, clientui.DesktopModelPickerOptions{
+		Key:   key,
+		State: &picker.state,
+		Open:  &picker.open,
+		Models: func() []clientui.ModelOption {
+			return d.agentModelOptions()
+		},
+		Current: func() string { return clientui.PairModelReference(curModel, curThought) },
+		Apply: func(reference string) {
+			base, variant := "", ""
+			if reference != "" {
+				base, variant = clientcore.SplitModelReference(reference)
+			}
+			curModel, curThought = base, variant
+			commit(base, variant)
+		},
+		ProviderTitle: d.providerTitle,
+		EmptyLabel:    msg(c, "settings.agents.modelInherit", nil),
+		PanelLabel:    msg(c, "settings.agents.modelPanel", nil),
+		InheritLabel:  msg(c, "settings.agents.modelInherit", nil),
+		TriggerLabel: func(label string) string {
+			if agentName != "" {
+				return msg(c, "settings.agents.rowModelPicker", map[string]any{"agent": agentName, "model": label})
+			}
+			return msg(c, "settings.agents.modelPicker", map[string]any{"model": label})
+		},
+	})
 }
 
 // agentToolsSection is the tools section: the all-or-custom mode and, in the
@@ -916,6 +918,9 @@ func (d *Desktop) submitAgentForm(server *clientcore.ServerCore, workspace, edit
 		ThoughtLevel: strings.TrimSpace(d.agentForm.thoughtLevel),
 		Prompt:       strings.TrimSpace(d.agentForm.prompt),
 		Tools:        d.agentForm.toolsOf(),
+	}
+	if input.Model == "" {
+		input.ThoughtLevel = ""
 	}
 	d.mu.Lock()
 	d.agentFormBusy = true

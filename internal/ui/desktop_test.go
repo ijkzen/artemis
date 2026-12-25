@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -863,17 +864,30 @@ func TestShellComposerSourcesWired(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// The agent picker lists the built-in profiles and applies the choice
-	// to the session.
+	// The agent picker lists only the two main-agent profiles (Build and Plan)
+	// and applies the choice to the session; subagents General and Explore are
+	// never offered here.
 	if err := tt.Click("Agent: Build"); err != nil {
 		t.Fatalf("the agent picker is not clickable: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Explore"); err != nil {
-		t.Fatalf("the built-in profiles are not listed: %v", err)
+	items := tt.Menu()
+	hasMenuLabel := func(want string) bool {
+		for _, label := range items {
+			if label == want {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasMenuLabel("Build") || !hasMenuLabel("Plan") || hasMenuLabel("Explore") || hasMenuLabel("General") {
+		t.Fatalf("agent menu items = %v, want only Build and Plan", items)
+	}
+	if err := tt.ChooseMenuItem("Plan"); err != nil {
+		t.Fatalf("choose Plan in the agent picker: %v", err)
 	}
 	deadline = time.Now().Add(5 * time.Second)
 	for {
-		if body := h.fake.lastPost("/" + wireSession); strings.Contains(body, `"agent":"explore"`) {
+		if body := h.fake.lastPost("/" + wireSession); strings.Contains(body, `"agent":"plan"`) {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -881,8 +895,8 @@ func TestShellComposerSourcesWired(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if got := h.d.agentsSource(); len(got) != 4 {
-		t.Fatalf("agents = %d profiles, want the four built-ins", len(got))
+	if got := h.d.agentsSource(); len(got) != 2 {
+		t.Fatalf("agents = %d profiles, want only Build and Plan", len(got))
 	}
 }
 
@@ -1672,83 +1686,72 @@ func TestShellDraftAgentNamesTheDefaultProfile(t *testing.T) {
 	}
 }
 
-// A draft with no pick of its own preselects the model the user picked
-// last, from the shell's remembered list, and the pick survives the draft's
-// own reset.
-func TestShellDraftResolvesTheRememberedModel(t *testing.T) {
+// A manual model pick in a draft is remembered on the server per project and
+// broadcast as workspace.updated; a fresh draft of that project reopens on
+// that model (not via the client-local cross-project recent list).
+func TestShellDraftShowsProjectRememberedModelFromServer(t *testing.T) {
 	h := newDesktopHarness(t)
-	h.d.mu.Lock()
-	h.d.activeSessionID = ""
-	h.d.mu.Unlock()
 	loadModelCatalog(t, h, modelPickerCatalog)
 	tt := h.tt
 	tt.Frame()
-	// The pick lands through the shell, the way the picker's choice does.
+	h.fake.setRoute(http.MethodPut, "/api/v1/workspaces/"+wireWorkspace+"/model", http.StatusOK,
+		`{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","revision":2,"created":5,"model":"anthropic/claude-test"}`)
+	if err := tt.Click("New session"); err != nil {
+		t.Fatalf("open a draft: %v", err)
+	}
+	// The pick lands in an open draft, the way the model picker applies it.
 	h.d.applyModel("anthropic/claude-test")
+	awaitSettings(t, tt, func() bool {
+		return h.fake.requestOrder("PUT /api/v1/workspaces/"+wireWorkspace+"/model") >= 0
+	}, "the draft model pick to reach PUT /workspaces/{id}/model")
+	// Server answers with workspace.updated carrying the project's pair.
+	h.fake.publish(wireEnvelope("workspace.updated", "",
+		`{"workspace":{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","revision":2,"created":5,"model":"anthropic/claude-test"}}`))
 	tt.Frame()
 
-	// The pick is remembered across workspaces, not just this draft's:
-	// dropping the draft leaves the memory, and the next one opens on it.
+	// Dropping the draft and opening a new one in the same project shows the
+	// project pair from the server.
 	h.d.discardDraft(wireWorkspace)
 	h.d.startDraft(wireWorkspace)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		tt.Frame()
-		if hasLabelled(tt, "Model: Claude Test") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the new draft does not show the remembered model: %q", tt.Texts())
-		}
-	}
+	awaitSettings(t, tt, func() bool { return hasLabelled(tt, "Model: Claude Test") },
+		"the new draft to show the project's remembered model")
 	if !tt.HasText("Agent: Build") {
 		t.Errorf("the agent chip lost its default: %q", tt.Texts())
 	}
 
-	// The store holds the memory and the pick durably.
+	// The client store still keeps the local recency history for reference.
 	store, err := os.ReadFile(h.d.composerStorePath)
 	if err != nil {
 		t.Fatalf("read the composer store: %v", err)
 	}
 	body := string(store)
 	if !strings.Contains(body, `"recent"`) || !strings.Contains(body, "anthropic/claude-test") {
-		t.Errorf("the remembered pick never reached the store: %s", body)
+		t.Errorf("the pick never reached local recency history: %s", body)
 	}
 }
 
-// A remembered selection carries its reasoning level too: after the user
-// picks a model and raises its effort, a fresh draft with no pick of its own
-// opens on the same level, and the store keeps the full reference.
-func TestShellDraftRemembersTheRememberedReasoningLevel(t *testing.T) {
+// A remembered project pair carries its reasoning level too: the fresh draft
+// shows the same model and level verbatim as the server's Workspace.model.
+func TestShellDraftShowsProjectRememberedReasoningLevel(t *testing.T) {
 	h := newDesktopHarness(t)
-	h.d.mu.Lock()
-	h.d.activeSessionID = ""
-	h.d.mu.Unlock()
 	loadModelCatalog(t, h, modelPickerCatalog)
 	tt := h.tt
 	tt.Frame()
-	// The pick lands through the shell, the way the effort slider does.
+	h.fake.setRoute(http.MethodPut, "/api/v1/workspaces/"+wireWorkspace+"/model", http.StatusOK,
+		`{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","revision":2,"created":5,"model":"openai/gpt-test#high"}`)
+	if err := tt.Click("New session"); err != nil {
+		t.Fatalf("open a draft: %v", err)
+	}
 	h.d.applyModel("openai/gpt-test#high")
-	tt.Frame()
-
-	// Dropping the draft leaves the memory, and the next draft opens on the
-	// same model and level.
+	h.fake.publish(wireEnvelope("workspace.updated", "",
+		`{"workspace":{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","revision":2,"created":5,"model":"openai/gpt-test#high"}}`))
 	h.d.discardDraft(wireWorkspace)
 	h.d.startDraft(wireWorkspace)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		tt.Frame()
-		if hasLabelled(tt, "Model: GPT Test · High") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the new draft does not show the remembered level: %q", tt.Texts())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	awaitSettings(t, tt, func() bool { return hasLabelled(tt, "Model: GPT Test · High") },
+		"the new draft to show the project's remembered model and level")
 	document := readComposerStore(t, h.d.composerStorePath)
 	if len(document.Recent) == 0 || document.Recent[0] != "openai/gpt-test#high" {
-		t.Errorf("the remembered selections = %v, want the level kept", document.Recent)
+		t.Errorf("the local recency history = %v, want the level kept in history", document.Recent)
 	}
 }
 
@@ -1796,18 +1799,20 @@ func TestShellDraftResolvesTheConfiguredDefaults(t *testing.T) {
 	}
 }
 
-// The draft's send creates the session with the selection the composer
-// showed: the picked model and the resolved agent, not just the bare pick.
-func TestShellDraftSendsTheResolvedSelection(t *testing.T) {
+// TestShellDraftWithoutManualModelWritesNoModel protects the project/agent
+// default contract: when the user never picks a model in a draft, the shell
+// must not write a resolved default model into session.model (which would
+// outrank the project pair and the agent default pair on the server).
+func TestShellDraftWithoutManualModelWritesNoModel(t *testing.T) {
 	h := newDesktopHarness(t)
+	scriptDraftCreate(t, h, "start from the draft")
 	h.d.mu.Lock()
 	h.d.activeSessionID = ""
 	h.d.mu.Unlock()
 	loadModelCatalog(t, h, modelPickerCatalog)
 	tt := h.tt
 	tt.Frame()
-	// The user picks nothing: the chain resolves the agent to the built-in
-	// default, and the model to the first usable catalog model.
+	// The user picks no model: only the resolved default agent is written.
 	if err := tt.Click("Message the agent…"); err != nil {
 		t.Fatalf("focus the composer: %v", err)
 	}
@@ -1815,15 +1820,25 @@ func TestShellDraftSendsTheResolvedSelection(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 
 	deadline := time.Now().Add(5 * time.Second)
-	for {
-		bodies := strings.Join(h.fake.postBodies("/"+wireSession), "\n")
-		if strings.Contains(bodies, `"agent":"build"`) && strings.Contains(bodies, "openai/gpt-test") {
-			break
-		}
+	for h.fake.postHits("/prompt") != 1 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the resolved selection never reached the session: %q", h.fake.postBodies("/"+wireSession))
+			t.Fatalf("the first prompt never sent; session patches = %v", h.fake.postBodies("/"+draftTestSession))
 		}
+		tt.Frame()
 		time.Sleep(5 * time.Millisecond)
+	}
+	bodies := h.fake.postBodies("/" + draftTestSession)
+	sawAgent := false
+	for _, body := range bodies {
+		if strings.Contains(body, `"model"`) {
+			t.Errorf("unpicked draft wrote a model override to the session: %s", body)
+		}
+		if strings.Contains(body, `"agent":"build"`) {
+			sawAgent = true
+		}
+	}
+	if !sawAgent {
+		t.Errorf("session updates = %v, want the resolved default agent PATCH", bodies)
 	}
 }
 

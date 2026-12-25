@@ -287,18 +287,13 @@ func (d *Desktop) draftBody(c *ui.Context) {
 // and its composer.
 func (d *Desktop) sendDraft(server *clientcore.ServerCore, serverID, workspace, text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
 	draft := d.drafts[workspace]
-	model, agent := "", ""
+	agent := ""
 	// The restore path puts back what the user picked, not what the
 	// resolver chose for them.
 	rawModel, rawAgent := "", ""
 	if draft != nil {
 		rawModel, rawAgent = draft.model, draft.agent
-		// The session the first prompt creates carries what the composer
-		// showed: the picks resolved through the defaults and the
-		// remembered choices, not the bare stored values.
 		agent = clientui.ResolveAgentSelection(draft.agent, d.configDefaultAgent)
-		model = clientui.ResolveModelSelection(draft.model, d.agentModelOf(agent),
-			d.configDefaultModel, d.rememberedModels(), d.modelsSource())
 	}
 	excerpt := clientui.SessionExcerpt(text)
 	if excerpt == "" && len(files) > 0 {
@@ -348,8 +343,12 @@ func (d *Desktop) sendDraft(server *clientcore.ServerCore, serverID, workspace, 
 				d.sidebarError = msgNow("composer.startFailed", map[string]any{"error": err.Error()})
 			})
 		}
-		if model != "" {
-			if _, err := server.Connection().UpdateSession(ctx, id, clientcore.UpdateSessionModel(model)); err != nil {
+		// Only an explicit manual model pick in this draft overrides the model:
+		// otherwise the server-seeded project pair (or agent default when the
+		// project has none) stands, and the Agent default pair's level is never
+		// clobbered by a resolved default model string.
+		if rawModel != "" {
+			if _, err := server.Connection().UpdateSession(ctx, id, clientcore.UpdateSessionModel(rawModel)); err != nil {
 				fail(err)
 				return
 			}

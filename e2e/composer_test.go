@@ -260,11 +260,13 @@ func TestComposerPickersModelEffortAndContext(t *testing.T) {
 		return !f.client.tree(f.winID).hasText("last turn")
 	})
 
+	// The composer agent picker lists only main agents (Build and Plan); subagent
+	// profiles General and Explore are never offered there.
 	f.press("agent-picker")
 	agent := f.client.tree(f.winID).byKey("agent-picker")
-	f.chooseMenuNearAt(agent.Bounds.X+agent.Bounds.Width/2, agent.Bounds.Y, "Explore")
+	f.chooseMenuNearAt(agent.Bounds.X+agent.Bounds.Width/2, agent.Bounds.Y, "Plan")
 	f.waitTree(5*time.Second, "the agent chip to carry the choice", func(s *treeSnapshot) bool {
-		return s.byLabel("Agent: Explore") != nil
+		return s.byLabel("Agent: Plan") != nil
 	})
 
 	// Cmd+M opens the model popover; m2 is chosen from its menu rows and

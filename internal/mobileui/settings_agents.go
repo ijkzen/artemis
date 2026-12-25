@@ -354,18 +354,9 @@ func (m *Mobile) agentRow(c *ui.Context, agent mobileAgentView) {
 			ui.Text(c, agent.description).TextColor(t.TextMuted).FontSize(13).Grow(1).SingleLine()
 		}
 		if !editable && agent.overrideable() && ok && hasWorkspace {
-			// The override row: the model catalog's select and the chosen
-			// model's thought levels, each a touch trigger.
-			model := agent.model
-			thought := agent.thoughtLevel
-			modelChanged := m.agentModelSelect(c, "agents-ovm-"+agent.id, &model)
-			thoughtChanged := false
-			if agent.model != "" {
-				thoughtChanged = m.agentThoughtSelect(c, "agents-ovt-"+agent.id, &model, &thought)
-			}
-			if modelChanged || thoughtChanged {
-				m.setAgentOverride(workspace, agent, model, thought)
-			}
+			// One composer-shaped trigger opens the composer model picker in a
+			// touch sheet (plus the settings-only inherit row), patching at once.
+			m.agentOverridePicker(c, workspace, agent)
 		}
 	})
 }
@@ -501,17 +492,13 @@ func (m *Mobile) agentFormView(c *ui.Context) {
 						Label(msg(c, "settings.agents.fieldDescription", nil)).
 						Placeholder(msg(c, "settings.agents.descriptionPlaceholder", nil)).FillWidth()
 				})
-				m.agentField(c, msg(c, "settings.agents.fieldModel", nil), false, func() {
-					if m.agentModelSelect(c, "agent-form-model", &m.agentForm.model) &&
-						!modelOffersLevel(m.agentModelOptions(), m.agentForm.model, m.agentForm.thoughtLevel) {
-						// A model change drops a level it does not offer, as
-						// the reference's selection does.
-						m.agentForm.thoughtLevel = ""
-					}
-				})
-				m.agentField(c, msg(c, "settings.agents.fieldThought", nil), false, func() {
-					m.agentThoughtSelect(c, "agent-form-thought", &m.agentForm.model,
-						&m.agentForm.thoughtLevel)
+				m.agentField(c, msg(c, "settings.agents.fieldModelThought", nil), false, func() {
+					// Local draft pair only; Save still performs the write.
+					m.mobileAgentModelPicker(c, "agent-form-model-picker", "form", "",
+						func() (string, string) { return m.agentForm.model, m.agentForm.thoughtLevel },
+						func(model, thought string) {
+							m.agentForm.model, m.agentForm.thoughtLevel = model, thought
+						})
 				})
 				m.agentField(c, msg(c, "settings.agents.fieldMode", nil), false, func() {
 					clientui.SettingsSelectTouch(c, clientui.SettingsSelectOptions{
@@ -582,79 +569,101 @@ func (m *Mobile) agentField(c *ui.Context, label string, required bool, build fu
 	})
 }
 
-// agentModelSelect is the model catalog's select, with the default as its
-// empty choice, as the reference's model fields read. It reports a changed
-// choice for the row's at-once patching.
-func (m *Mobile) agentModelSelect(c *ui.Context, key string, model *string) bool {
-	items := []clientui.SettingsSelectItem{{
-		Value: "", Label: msg(c, "settings.agents.modelInherit", nil),
-	}}
-	for _, option := range m.agentModelOptions() {
-		if option.Unavailable {
-			continue
-		}
-		items = append(items, clientui.SettingsSelectItem{Value: option.Reference, Label: option.Title})
-	}
-	ref := m.agentMenuRef(key)
-	changed := false
-	clientui.SettingsSelectTouch(c, clientui.SettingsSelectOptions{
-		Key: key, Open: &ref.v, Value: *model, Items: items,
-		OnPick: func(choice string) {
-			*model = choice
-			changed = true
-		},
-	})
-	return changed
+// agentModelPickerUI holds one settings model picker's sheet open flag and
+// browse/slider state between frames.
+type agentModelPickerUI struct {
+	open  bool
+	state clientui.ModelPickerState
 }
 
-// agentThoughtSelect is the thought-level select over the chosen model's
-// reasoning variants, the default its empty choice. No model, no control:
-// the level follows the session's own choice. It reports a changed choice.
-func (m *Mobile) agentThoughtSelect(c *ui.Context, key string, model *string, thought *string) bool {
-	if strings.TrimSpace(*model) == "" {
-		ui.Text(c, msg(c, "settings.agents.thoughtFollows", nil)).FontSize(13).
-			TextColor(c.Theme().TextMuted)
-		return false
+// agentModelPicker returns the addressable picker state for one row or form
+// key, allocating it on first use. View thread only, like agentMenuRef.
+func (m *Mobile) agentModelPicker(key string) *agentModelPickerUI {
+	if m.agentModelPickers == nil {
+		m.agentModelPickers = make(map[string]*agentModelPickerUI)
 	}
-	items := []clientui.SettingsSelectItem{{
-		Value: "", Label: msg(c, "settings.agents.thoughtDefault", nil),
-	}}
-	for _, option := range m.agentModelOptions() {
-		if option.Reference != *model {
-			continue
-		}
-		for _, level := range option.Levels {
-			items = append(items, clientui.SettingsSelectItem{Value: level, Label: level})
-		}
+	p := m.agentModelPickers[key]
+	if p == nil {
+		p = &agentModelPickerUI{}
+		m.agentModelPickers[key] = p
 	}
-	ref := m.agentMenuRef(key)
-	changed := false
-	clientui.SettingsSelectTouch(c, clientui.SettingsSelectOptions{
-		Key: key, Open: &ref.v, Value: *thought, Items: items,
-		OnPick: func(choice string) {
-			*thought = choice
-			changed = true
-		},
-	})
-	return changed
+	return p
 }
 
-// modelOffersLevel reports whether the catalog entry offers the level.
-func modelOffersLevel(options []clientui.ModelOption, model, level string) bool {
-	if level == "" {
-		return true
-	}
-	for _, option := range options {
-		if option.Reference != model {
-			continue
-		}
-		for _, offered := range option.Levels {
-			if offered == level {
-				return true
+// agentOverridePicker renders one overrideable row's model+thought-level
+// trigger, opening the composer model picker in a bottom sheet plus the
+// settings-only inherit row. Every choice patches the override at once.
+func (m *Mobile) agentOverridePicker(c *ui.Context, workspace string, agent mobileAgentView) {
+	m.mobileAgentModelPicker(c, "agents-model-"+agent.id, "row:"+workspace+"/"+agent.id, agent.name,
+		func() (string, string) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			for _, listed := range m.agentList[workspace] {
+				if listed.id == agent.id {
+					return listed.model, listed.thoughtLevel
+				}
 			}
-		}
+			return agent.model, agent.thoughtLevel
+		},
+		func(model, thought string) {
+			m.setAgentOverride(workspace, agent, model, thought)
+		})
+}
+
+// mobileAgentModelPicker builds the shared mobile composer trigger and bottom
+// sheet with ModelPickerBody for a settings control. Model and thought level
+// travel as one pair reference (`provider/model#variant`, or "" for inherit).
+// A non-empty agentName gives row triggers a per-profile accessible name.
+func (m *Mobile) mobileAgentModelPicker(c *ui.Context, key, stateKey, agentName string, pair func() (string, string), commit func(model, thought string)) {
+	picker := m.agentModelPicker(stateKey)
+	curModel, curThought := pair()
+	models := m.agentModelOptions()
+	inheritLabel := msg(c, "settings.agents.modelInherit", nil)
+	if clientui.MobileModelPickerTrigger(c, key, models, clientui.PairModelReference(curModel, curThought),
+		inheritLabel, false, func(label string) string {
+			if agentName != "" {
+				return msg(c, "settings.agents.rowModelPicker", map[string]any{"agent": agentName, "model": label})
+			}
+			return msg(c, "settings.agents.modelPicker", map[string]any{"model": label})
+		}) {
+		picker.open = true
 	}
-	return false
+	if !picker.open {
+		picker.state.SeedOnOpen(false, nil, "")
+		return
+	}
+	picker.state.SeedOnOpen(true, models, clientui.PairModelReference(curModel, curThought))
+	clientui.MobileSheet(c, &picker.open, clientui.MobileSheetOptions{
+		FitContent: true,
+		MaxWidth:   480,
+		Label:      msg(c, "settings.agents.modelPanel", nil),
+	}, func() {
+		ui.Column(c).Padding(4, 16, 24, 16).Gap(8).FillWidth().Children(func() {
+			ui.Text(c, msg(c, "settings.agents.fieldModelThought", nil)).FontSize(20).FontWeight(600)
+			clientui.ModelPickerBody(c, &picker.state, clientui.ModelPickerOptions{
+				Models:        m.agentModelOptions,
+				Current:       func() string { return clientui.PairModelReference(curModel, curThought) },
+				ProviderTitle: m.providerTitle,
+				Apply: func(reference string) {
+					base, variant := "", ""
+					if reference != "" {
+						base, variant = clientcore.SplitModelReference(reference)
+					}
+					curModel, curThought = base, variant
+					commit(base, variant)
+				},
+				RowHeight:    clientui.ModelPickerTouchRowHeight,
+				SliderHeight: clientui.ModelPickerTouchRowHeight,
+				InheritRow: func(selected bool) bool {
+					return clientui.MobileInheritRow(c, inheritLabel, selected,
+						clientui.ModelPickerTouchRowHeight)
+				},
+				Row: func(model clientui.ModelOption, selected bool) bool {
+					return clientui.MobileModelRow(c, model, selected, clientui.ModelPickerTouchRowHeight)
+				},
+			})
+		})
+	})
 }
 
 // agentToolsSection is the tools section: the all-or-custom mode and, in the
@@ -901,6 +910,9 @@ func (m *Mobile) submitAgentForm(server *clientcore.ServerCore, workspace, editi
 		ThoughtLevel: strings.TrimSpace(m.agentForm.thoughtLevel),
 		Prompt:       strings.TrimSpace(m.agentForm.prompt),
 		Tools:        m.agentForm.toolsOf(),
+	}
+	if input.Model == "" {
+		input.ThoughtLevel = ""
 	}
 	m.mu.Lock()
 	m.agentFormBusy = true

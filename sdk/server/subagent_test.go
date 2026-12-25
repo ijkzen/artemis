@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/permission"
@@ -49,27 +51,61 @@ func shellStep(id, command string) fake.Step {
 }
 
 // waitSessionIdle waits until the session's execution is terminal and returns
-// the sync read.
+// the sync read. A timeout dumps the live session and recent event facts so
+// a stuck subagent turn reports why it is stuck, not only where it stalled.
 func waitSessionIdle(t *testing.T, client *sdk.Client, id protocol.ID) *protocol.SessionSync {
 	t.Helper()
 	ctx := context.Background()
-	var synced *protocol.SessionSync
-	waitFor(t, "the session to finish", func() bool {
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
 		current, err := client.SessionSync(ctx, id)
-		if err != nil {
-			return false
+		if err == nil && current.Session.Status == protocol.SessionStatusIdle {
+			if execution, ok := current.Execution.Get(); ok && execution.Status != protocol.ExecutionStatusRunning {
+				return current
+			}
 		}
-		if current.Session.Status != protocol.SessionStatusIdle {
-			return false
+		time.Sleep(5 * time.Millisecond)
+	}
+	current, err := client.SessionSync(ctx, id)
+	if err != nil {
+		t.Fatalf("timed out waiting for the session to finish (final sync err: %v)", err)
+	}
+	type msgSummary struct {
+		Role   string
+		Status string
+		Text   string
+	}
+	var msgs []msgSummary
+	start := len(current.Messages) - 4
+	if start < 0 {
+		start = 0
+	}
+	for _, m := range current.Messages[start:] {
+		text := m.Text
+		if len(text) > 200 {
+			text = text[:200]
 		}
-		execution, ok := current.Execution.Get()
-		if !ok || execution.Status == protocol.ExecutionStatusRunning {
-			return false
+		msgs = append(msgs, msgSummary{string(m.Role), string(m.Status), text})
+	}
+	var eventTail []string
+	events := readLog(t, ctx, client, id, 0)
+	if len(events) > 10 {
+		events = events[len(events)-10:]
+	}
+	for _, env := range events {
+		data := string(env.Data)
+		if len(data) > 260 {
+			data = data[:260]
 		}
-		synced = current
-		return true
-	})
-	return synced
+		eventTail = append(eventTail, fmt.Sprintf("%s=%s", env.Type, data))
+	}
+	execStatus := "none"
+	if ex, ok := current.Execution.Get(); ok {
+		execStatus = string(ex.Status)
+	}
+	t.Fatalf("timed out waiting for session %s to finish: status=%s exec=%s inbox=%+v msgs=%+v events=%v",
+		id, current.Session.Status, execStatus, current.Inbox, msgs, eventTail)
+	return current
 }
 
 // waitSessionStatus waits until the session reports status.

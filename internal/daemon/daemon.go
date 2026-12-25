@@ -438,11 +438,12 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 				return legacy, nil
 			}
 			selection, err := catalogService.Resolve(ctx, catalog.ResolveRequest{
-				WorkspaceID:   req.WorkspaceID,
-				Override:      req.Override,
-				AgentModel:    req.AgentModel,
-				SessionModel:  req.SessionModel,
-				ConfigDefault: req.DefaultModel,
+				WorkspaceID:               req.WorkspaceID,
+				Override:                  req.Override,
+				AgentModel:                req.AgentModel,
+				SessionModel:              req.SessionModel,
+				ConfigDefault:             req.DefaultModel,
+				PreferMaxEffortOnFallback: req.HighestDefaultEffort,
 			})
 			if err != nil {
 				if hasSources, sourceErr := catalogService.HasSources(ctx, req.WorkspaceID); sourceErr == nil && !hasSources {
@@ -660,7 +661,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		return configManager.Revision(workspace.Root)
 	}
 	agentOpts.ModelForSession = func(ctx context.Context, sessionID string) string {
-		selection, err := resolveSessionModel(ctx, store, configManager, catalogService, sessionID)
+		selection, err := resolveSessionModel(ctx, store, turnContexts, catalogService, sessionID)
 		if err != nil {
 			logger.Warn("daemon: resolve the session model", "session", sessionID, "error", err)
 			return agentOpts.Model
@@ -671,14 +672,14 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		return agentOpts.Model
 	}
 	agentOpts.ContextWindowForSession = func(ctx context.Context, sessionID string) int64 {
-		selection, err := resolveSessionModel(ctx, store, configManager, catalogService, sessionID)
+		selection, err := resolveSessionModel(ctx, store, turnContexts, catalogService, sessionID)
 		if err != nil {
 			return 0
 		}
 		return selection.Model.Context
 	}
 	agentOpts.OutputLimitForSession = func(ctx context.Context, sessionID string) int64 {
-		selection, err := resolveSessionModel(ctx, store, configManager, catalogService, sessionID)
+		selection, err := resolveSessionModel(ctx, store, turnContexts, catalogService, sessionID)
 		if err != nil {
 			return 0
 		}
@@ -739,7 +740,6 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			Skills:        snapshot.ToolSkills(),
 			Tools:         snapshot.Agent.Tools,
 			DenyTools:     snapshot.DenyTools,
-			ThoughtLevel:  snapshot.Agent.ThoughtLevel,
 			AgentRules:    snapshot.Agent.Rules,
 		}, nil
 	}

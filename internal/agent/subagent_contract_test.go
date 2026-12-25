@@ -137,7 +137,7 @@ func contractSystemPrompt(store *state.Store, profiles map[string]definition.Age
 		if evaluator.WhollyDenied(permission.ActionRead) {
 			deny = append(deny, "glob", "grep")
 		}
-		model := profile.Model
+		model := profile.ModelReference()
 		if model == "" {
 			model = session.Model
 		}
@@ -148,13 +148,12 @@ func contractSystemPrompt(store *state.Store, profiles map[string]definition.Age
 			model = "p/parent"
 		}
 		return &agent.TurnContext{
-			System:       profile.Prompt,
-			Model:        model,
-			AgentID:      profile.ID,
-			Tools:        profile.Tools,
-			DenyTools:    deny,
-			ThoughtLevel: profile.ThoughtLevel,
-			AgentRules:   profile.Rules,
+			System:     profile.Prompt,
+			Model:      model,
+			AgentID:    profile.ID,
+			Tools:      profile.Tools,
+			DenyTools:  deny,
+			AgentRules: profile.Rules,
 		}, nil
 	}
 }

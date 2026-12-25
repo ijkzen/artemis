@@ -196,7 +196,9 @@ BETA AGENT PROMPT MARKER
 		t.Errorf("step 1 = model %q tools %d, want rev1 model, rev1 instructions, default profile tools",
 			reqs[0].Model, len(reqs[0].Tools))
 	}
-	if reqs[1].Model != "fakeprov/agent-b#high" || reqs[1].Options.ReasoningEffort != "high" ||
+	// The profile's thought level reaches the provider as the model variant
+	// suffix (`#high`), never a separate per-request ReasoningEffort override.
+	if reqs[1].Model != "fakeprov/agent-b#high" || reqs[1].Options.ReasoningEffort != "" ||
 		!strings.Contains(reqs[1].System, "BETA AGENT PROMPT MARKER") ||
 		!strings.Contains(reqs[1].System, "ROOT RULES REV TWO") ||
 		strings.Contains(reqs[1].System, "ROOT RULES REV ONE") ||

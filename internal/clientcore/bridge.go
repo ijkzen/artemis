@@ -115,6 +115,18 @@ func IDs(values ...protocol.ID) []protocol.ID { return values }
 // APIs, the way the UI layers name it through clientcore.
 func ParseID(raw string) protocol.ID { return protocol.ID(raw) }
 
+// WorkspaceLastModel reads a workspace's remembered last manual model pair
+// (`provider/model` or `provider/model#variant`) from the synced workspace
+// list, or "" when the workspace or pair is unknown.
+func WorkspaceLastModel(workspaces []protocol.Workspace, id string) string {
+	for _, workspace := range workspaces {
+		if string(workspace.ID) == id {
+			return workspace.Model.Or("")
+		}
+	}
+	return ""
+}
+
 // ID is the protocol's resource ID, re-exported so the UI layers name it
 // through clientcore.
 type ID = protocol.ID

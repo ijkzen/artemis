@@ -226,12 +226,10 @@ type mobileComposer struct {
 	// default, which the actions carry.
 	model string
 	// modelOpen is the model sheet's state, and modelPicker what its search,
-	// browsed provider, and effort slider keep between frames.
-	// modelOpenSeen tracks the sheet's open transition, which seeds the
-	// browsed provider on the selection's provider.
-	modelOpen     bool
-	modelOpenSeen bool
-	modelPicker   clientui.ModelPickerState
+	// browsed provider, and effort slider keep between frames. The shared
+	// picker seeds the browsed provider on open.
+	modelOpen   bool
+	modelPicker clientui.ModelPickerState
 	// agentOpen is the agent sheet's state.
 	agentOpen bool
 	// projectOpen is the draft's project-switch sheet's state.
@@ -287,14 +285,14 @@ type mobileComposer struct {
 	activityPendingSubagents map[string]bool
 }
 
-// builtinAgents is the shell's list of the server's built-in profiles
-// (GLOSSARY: build, plan, general, explore).
+// builtinAgents is the shell's list of main-agent profiles a session may run
+// as: only Build and Plan are primary main agents. General and Explore are
+// subagent profiles spawned by the subagent tool and never appear in the
+// composer's agent picker.
 func builtinAgents() []AgentOption {
 	return []AgentOption{
 		{ID: "build", Title: "Build"},
 		{ID: "plan", Title: "Plan"},
-		{ID: "general", Title: "General"},
-		{ID: "explore", Title: "Explore"},
 	}
 }
 
@@ -314,7 +312,6 @@ func (co *mobileComposer) Reset() {
 	co.sending = false
 	co.model = ""
 	co.modelOpen = false
-	co.modelOpenSeen = false
 	co.modelPicker.Reset()
 	co.error = ""
 	co.notice = ""
@@ -1034,40 +1031,10 @@ func (co *mobileComposer) modelOptions() []clientui.ModelOption {
 // visible name, the desktop chip's narrow step; the accessible name keeps
 // the full role.
 func (co *mobileComposer) modelPickerButton(c *ui.Context, compact bool) {
-	t := c.Theme()
-	chip := ui.ButtonBase(c.Key("model-picker")).Padding(4, 8).Radius(6).Gap(4).
-		AlignItems(ui.Center).MinHeight(44)
-	title, level := clientui.ModelDisplay(c, co.modelOptions(), co.currentModel())
-	display := title
-	if display == "" {
-		display = msg(c, "composer.model.select", nil)
-	}
-	label := display
-	if level != "" {
-		label += " · " + level
-	}
-	chip.Label(msg(c, "composer.model", map[string]any{"model": label}))
-	switch {
-	case chip.Pressed():
-		chip.Background(t.SurfacePressed)
-	case chip.Hovered():
-		chip.Background(t.SurfaceHover)
-	}
-	chip.Children(func() {
-		ui.Icon(c, icons.CPU).FontSize(14).TextColor(t.TextMuted)
-		if !compact {
-			text := t.Text
-			if title == "" {
-				text = t.TextMuted
-			}
-			ui.Text(c, display).FontSize(13).TextColor(text).SingleLine().MaxWidth(160)
-			if level != "" {
-				ui.Text(c, level).FontSize(13).TextColor(t.TextMuted).SingleLine()
-			}
-		}
-		ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
-	})
-	if chip.Clicked() {
+	if clientui.MobileModelPickerTrigger(c, "model-picker", co.modelOptions(), co.currentModel(),
+		msg(c, "composer.model.select", nil), compact, func(label string) string {
+			return msg(c, "composer.model", map[string]any{"model": label})
+		}) {
 		co.modelOpen = true
 	}
 }
@@ -1075,17 +1042,16 @@ func (co *mobileComposer) modelPickerButton(c *ui.Context, compact bool) {
 // modelPickerSheet is the model picker on touch: the shared bottom sheet
 // carries the same search, model list, and effort slider as the desktop's
 // popover; it closes by drag, a tap outside, or back. Picking a model
-// stays open for the slider, as the desktop's menu does.
+// stays open for the slider, as the desktop's menu does. The composer sheet
+// never shows an inherit row.
 func (co *mobileComposer) modelPickerSheet(c *ui.Context) {
 	if !co.modelOpen {
+		co.modelPicker.SeedOnOpen(false, nil, "")
 		return
 	}
 	// Each open starts on the selection's provider, as the reference's menu
 	// opens on the selected group; the user's browse lasts the open.
-	if !co.modelOpenSeen {
-		co.modelOpenSeen = true
-		co.modelPicker.SeedProvider(clientui.ProviderIDOf(co.modelOptions(), co.currentModel()))
-	}
+	co.modelPicker.SeedOnOpen(true, co.modelOptions(), co.currentModel())
 	clientui.MobileSheet(c, &co.modelOpen, clientui.MobileSheetOptions{
 		FitContent: true,
 		MaxWidth:   480,
@@ -1103,27 +1069,10 @@ func (co *mobileComposer) modelPickerSheet(c *ui.Context) {
 						co.actions.ApplyModel(reference)
 					}
 				},
-				RowHeight: clientui.ModelPickerTouchRowHeight,
-				// The slider's drag target is a touch target here.
+				RowHeight:    clientui.ModelPickerTouchRowHeight,
 				SliderHeight: clientui.ModelPickerTouchRowHeight,
 				Row: func(model clientui.ModelOption, selected bool) bool {
-					if model.Unavailable {
-						clientui.ModelUnavailableRow(c, ui.Row(c), model,
-							clientui.ModelPickerTouchRowHeight)
-						return false
-					}
-					row := ui.ButtonBase(c).Padding(0, 8).Radius(6).Gap(8).
-						AlignItems(ui.Center).MinHeight(clientui.ModelPickerTouchRowHeight)
-					text := c.Theme().Text
-					switch {
-					case row.Pressed():
-						row.Background(c.Theme().SurfacePressed)
-					case row.Hovered():
-						row.Background(c.Theme().SurfaceHover)
-					}
-					clientui.ModelRow(c, row, model.Title, selected, text,
-						clientui.ModelPickerTouchRowHeight)
-					return row.Clicked()
+					return clientui.MobileModelRow(c, model, selected, clientui.ModelPickerTouchRowHeight)
 				},
 			})
 		})

@@ -170,12 +170,6 @@ func (d *Desktop) pushRecentModel(reference string) {
 	d.saveComposerStore()
 }
 
-// rememberedModels is the remembered picks, most recent first. The copy
-// keeps a caller from aliasing the store's slice.
-func (d *Desktop) rememberedModels() []string {
-	return append([]string(nil), d.composerStore.recent...)
-}
-
 // saveComposerStore prunes the store, snapshots it, and writes the copy off
 // the UI thread.
 func (d *Desktop) saveComposerStore() {

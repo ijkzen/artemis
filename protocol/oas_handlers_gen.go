@@ -2788,8 +2788,12 @@ func (s *Server) handleCreateProviderDocumentRequest(args [0]string, argsEscaped
 
 // handleCreateSessionRequest handles createSession operation.
 //
-// Creates a session in a workspace. Its first durable event is `session.created`. Errors:
-// `404 workspace_not_found`.
+// Creates a session in a workspace. Its first durable event is `session.created`. When the project has
+// a remembered last manual model
+//
+//   - thought-level pair, it is seeded as the new session's initial `model` (append-only
+//     `session.model.changed`) so the session starts on that pair without affecting any existing
+//     session. Errors: `404 workspace_not_found`.
 //
 // POST /api/v1/sessions
 func (s *Server) handleCreateSessionRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
@@ -8344,6 +8348,184 @@ func (s *Server) handleGetProviderDocumentRequest(args [1]string, argsEscaped bo
 	}
 
 	if err := encodeGetProviderDocumentResponse(response, w, span); err != nil {
+		defer recordError("EncodeResponse", err)
+		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+		}
+		return
+	}
+}
+
+// handleGetResolvedModelRequest handles getResolvedModel operation.
+//
+// Resolves the effective model pair using the exact same precedence and catalog selection as a normal
+// (non-command) turn: for `sessionID` the session's own `model` (when non-empty), else the active
+// agent's default pair, config `model`, and the catalog fallback (available, not disabled, text+tools
+// models ordered by release date then reference). Only in that pure catalog fallback (no session,
+// project, agent, or config model reference anywhere) the pair selects the fallback model's highest
+// reasoning variant (`provider/model#variant`), or its default variant when the model offers no
+// reasoning levels. Explicit selections (manual session model, slider "default" level, agent/config
+// default model) and auxiliary calls such as title generation are never promoted to highest effort.
+// For a draft (no `sessionID`), pass the draft's `agent` and no `sessionID`; an explicit draft model
+// pick is applied by the client before the session is created. The composer's model chip uses this so
+// its display matches what a turn actually requests. Errors: `400 model_unavailable`,
+// `400 model_variant_unavailable`, `404 workspace_not_found`, `404 session_not_found`.
+//
+// GET /api/v1/workspaces/{id}/resolved-model
+func (s *Server) handleGetResolvedModelRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/api/v1/workspaces/{id}/resolved-model"
+	statusWriter := &codeRecorder{ResponseWriter: w}
+	w = statusWriter
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getResolvedModel"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.HTTPRouteKey.String("/api/v1/workspaces/{id}/resolved-model"),
+	}
+	// Add attributes from config.
+	otelAttrs = append(otelAttrs, s.cfg.Attributes...)
+
+	// Start a span for this request.
+	ctx, span := s.cfg.Tracer.Start(r.Context(), GetResolvedModelOperation,
+		trace.WithAttributes(otelAttrs...),
+		serverSpanKind,
+	)
+	defer span.End()
+
+	// Add Labeler to context.
+	labeler := &Labeler{attrs: otelAttrs}
+	ctx = contextWithLabeler(ctx, labeler)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		elapsedDuration := time.Since(startTime)
+
+		attrSet := labeler.AttributeSet()
+		attrs := attrSet.ToSlice()
+		code := statusWriter.status
+		if code != 0 {
+			codeAttr := semconv.HTTPResponseStatusCode(code)
+			attrs = append(attrs, codeAttr)
+			span.SetAttributes(attrs...)
+		}
+		attrOpt := metric.WithAttributes(attrs...)
+
+		// Increment request counter.
+		s.requests.Add(ctx, 1, attrOpt)
+
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		s.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), attrOpt)
+	}()
+
+	var (
+		recordError = func(stage string, err error) {
+			span.RecordError(err)
+
+			// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status
+			// Span Status MUST be left unset if HTTP status code was in the 1xx, 2xx or 3xx ranges,
+			// unless there was another error (e.g., network error receiving the response body; or 3xx codes with
+			// max redirects exceeded), in which case status MUST be set to Error.
+			code := statusWriter.status
+			if code < 100 || code >= 500 {
+				span.SetStatus(codes.Error, stage)
+			}
+
+			attrSet := labeler.AttributeSet()
+			attrs := attrSet.ToSlice()
+			if code != 0 {
+				attrs = append(attrs, semconv.HTTPResponseStatusCode(code))
+			}
+
+			s.errors.Add(ctx, 1, metric.WithAttributes(attrs...))
+		}
+		err          error
+		opErrContext = ogenerrors.OperationContext{
+			Name: GetResolvedModelOperation,
+			ID:   "getResolvedModel",
+		}
+	)
+	params, err := decodeGetResolvedModelParams(args, argsEscaped, r)
+	if err != nil {
+		err = &ogenerrors.DecodeParamsError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
+			defer recordError("DecodeParams", err)
+		}
+		return
+	}
+
+	var rawBody []byte
+
+	var response *ResolvedModelResponse
+	if m := s.cfg.Middleware; m != nil {
+		mreq := middleware.Request{
+			Context:          ctx,
+			OperationName:    GetResolvedModelOperation,
+			OperationSummary: "Resolve the model + thought-level pair a turn would run",
+			OperationID:      "getResolvedModel",
+			Body:             nil,
+			RawBody:          rawBody,
+			Params: middleware.Parameters{
+				{
+					Name: "sessionID",
+					In:   "query",
+				}: params.SessionID,
+				{
+					Name: "agent",
+					In:   "query",
+				}: params.Agent,
+				{
+					Name: "id",
+					In:   "path",
+				}: params.ID,
+			},
+			ParamsStruct: params,
+			Raw:          r,
+		}
+
+		type (
+			Request  = struct{}
+			Params   = GetResolvedModelParams
+			Response = *ResolvedModelResponse
+		)
+		response, err = middleware.HookMiddleware[
+			Request,
+			Params,
+			Response,
+		](
+			m,
+			mreq,
+			unpackGetResolvedModelParams,
+			func(ctx context.Context, request Request, params Params) (response Response, err error) {
+				response, err = s.h.GetResolvedModel(ctx, params)
+				return response, err
+			},
+		)
+	} else {
+		response, err = s.h.GetResolvedModel(ctx, params)
+	}
+	if err != nil {
+		if errRes, ok := errors.Into[*ErrorStatusCode](err); ok {
+			if err := encodeErrorResponse(errRes, w, span); err != nil {
+				defer recordError("Internal", err)
+			}
+			return
+		}
+		if errors.Is(err, ht.ErrNotImplemented) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+			return
+		}
+		if err := encodeErrorResponse(s.h.NewError(ctx, err), w, span); err != nil {
+			defer recordError("Internal", err)
+		}
+		return
+	}
+
+	if err := encodeGetResolvedModelResponse(response, w, span); err != nil {
 		defer recordError("EncodeResponse", err)
 		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
 			s.cfg.ErrorHandler(ctx, w, r, err)
@@ -14448,10 +14630,13 @@ func (s *Server) handleMoveSessionRequest(args [1]string, argsEscaped bool, w ht
 // handlePatchAgentDefinitionRequest handles patchAgentDefinition operation.
 //
 // Splices the global configuration: `enabled` joins or lifts the profile's `disabled` entry, and
-// `model` / `thoughtLevel` write the profile's inline override. Only a built-in or inline
+// `model` / `thoughtLevel` write the profile's inline override as one coupled pair. Setting `model` to
+// empty clears `thoughtLevel` as well; a `thoughtLevel` must be a reasoning variant offered by `model`
+// (`400 model_unavailable` or `400 model_variant_unavailable` otherwise). Only a built-in or inline
 // configuration profile accepts the overrides — a definition file's values are edited through its
-// write request — and only a user agent file may toggle. Errors: `404 workspace_not_found`,
-// `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+// write request — and only a user agent file may toggle. Errors: `404 workspace_not_found`, `404
+// agent_not_found`, `400 invalid_body`, `400 model_unavailable`, `400 model_variant_unavailable`,
+// `409 config_conflict`, `503 config_unavailable`.
 //
 // PATCH /api/v1/workspaces/{id}/agents/{agent}
 func (s *Server) handlePatchAgentDefinitionRequest(args [2]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
@@ -18418,6 +18603,186 @@ func (s *Server) handleSetAutomationEnabledRequest(args [1]string, argsEscaped b
 	}
 
 	if err := encodeSetAutomationEnabledResponse(response, w, span); err != nil {
+		defer recordError("EncodeResponse", err)
+		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+		}
+		return
+	}
+}
+
+// handleSetWorkspaceModelRequest handles setWorkspaceModel operation.
+//
+// Records the project's most recent manual model + thought-level selection (`provider/model#variant`,
+// or `provider/model` for the model's default variant). Every future session created in this workspace
+// starts with this pair when the create request does not name one explicitly. Existing sessions are
+// never modified. Last write wins; no `baseRevision` is required. Empty string clears the remembered
+// pair. Errors: `400 invalid_model_reference`, `400 model_unavailable`,
+// `400 model_variant_unavailable`, `404 workspace_not_found`.
+//
+// PUT /api/v1/workspaces/{id}/model
+func (s *Server) handleSetWorkspaceModelRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/api/v1/workspaces/{id}/model"
+	statusWriter := &codeRecorder{ResponseWriter: w}
+	w = statusWriter
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("setWorkspaceModel"),
+		semconv.HTTPRequestMethodKey.String("PUT"),
+		semconv.HTTPRouteKey.String("/api/v1/workspaces/{id}/model"),
+	}
+	// Add attributes from config.
+	otelAttrs = append(otelAttrs, s.cfg.Attributes...)
+
+	// Start a span for this request.
+	ctx, span := s.cfg.Tracer.Start(r.Context(), SetWorkspaceModelOperation,
+		trace.WithAttributes(otelAttrs...),
+		serverSpanKind,
+	)
+	defer span.End()
+
+	// Add Labeler to context.
+	labeler := &Labeler{attrs: otelAttrs}
+	ctx = contextWithLabeler(ctx, labeler)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		elapsedDuration := time.Since(startTime)
+
+		attrSet := labeler.AttributeSet()
+		attrs := attrSet.ToSlice()
+		code := statusWriter.status
+		if code != 0 {
+			codeAttr := semconv.HTTPResponseStatusCode(code)
+			attrs = append(attrs, codeAttr)
+			span.SetAttributes(attrs...)
+		}
+		attrOpt := metric.WithAttributes(attrs...)
+
+		// Increment request counter.
+		s.requests.Add(ctx, 1, attrOpt)
+
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		s.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), attrOpt)
+	}()
+
+	var (
+		recordError = func(stage string, err error) {
+			span.RecordError(err)
+
+			// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status
+			// Span Status MUST be left unset if HTTP status code was in the 1xx, 2xx or 3xx ranges,
+			// unless there was another error (e.g., network error receiving the response body; or 3xx codes with
+			// max redirects exceeded), in which case status MUST be set to Error.
+			code := statusWriter.status
+			if code < 100 || code >= 500 {
+				span.SetStatus(codes.Error, stage)
+			}
+
+			attrSet := labeler.AttributeSet()
+			attrs := attrSet.ToSlice()
+			if code != 0 {
+				attrs = append(attrs, semconv.HTTPResponseStatusCode(code))
+			}
+
+			s.errors.Add(ctx, 1, metric.WithAttributes(attrs...))
+		}
+		err          error
+		opErrContext = ogenerrors.OperationContext{
+			Name: SetWorkspaceModelOperation,
+			ID:   "setWorkspaceModel",
+		}
+	)
+	params, err := decodeSetWorkspaceModelParams(args, argsEscaped, r)
+	if err != nil {
+		err = &ogenerrors.DecodeParamsError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
+			defer recordError("DecodeParams", err)
+		}
+		return
+	}
+
+	var rawBody []byte
+	request, rawBody, close, err := s.decodeSetWorkspaceModelRequest(r)
+	if err != nil {
+		err = &ogenerrors.DecodeRequestError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
+			defer recordError("DecodeRequest", err)
+		}
+		return
+	}
+	defer func() {
+		if err := close(); err != nil {
+			recordError("CloseRequest", err)
+		}
+	}()
+
+	var response *Workspace
+	if m := s.cfg.Middleware; m != nil {
+		mreq := middleware.Request{
+			Context:          ctx,
+			OperationName:    SetWorkspaceModelOperation,
+			OperationSummary: "Set the project's last manually chosen model pair",
+			OperationID:      "setWorkspaceModel",
+			Body:             request,
+			RawBody:          rawBody,
+			Params: middleware.Parameters{
+				{
+					Name: "id",
+					In:   "path",
+				}: params.ID,
+			},
+			ParamsStruct: params,
+			Raw:          r,
+		}
+
+		type (
+			Request  = *SetWorkspaceModelRequest
+			Params   = SetWorkspaceModelParams
+			Response = *Workspace
+		)
+		response, err = middleware.HookMiddleware[
+			Request,
+			Params,
+			Response,
+		](
+			m,
+			mreq,
+			unpackSetWorkspaceModelParams,
+			func(ctx context.Context, request Request, params Params) (response Response, err error) {
+				response, err = s.h.SetWorkspaceModel(ctx, request, params)
+				return response, err
+			},
+		)
+	} else {
+		response, err = s.h.SetWorkspaceModel(ctx, request, params)
+	}
+	if err != nil {
+		if errRes, ok := errors.Into[*ErrorStatusCode](err); ok {
+			if err := encodeErrorResponse(errRes, w, span); err != nil {
+				defer recordError("Internal", err)
+			}
+			return
+		}
+		if errors.Is(err, ht.ErrNotImplemented) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+			return
+		}
+		if err := encodeErrorResponse(s.h.NewError(ctx, err), w, span); err != nil {
+			defer recordError("Internal", err)
+		}
+		return
+	}
+
+	if err := encodeSetWorkspaceModelResponse(response, w, span); err != nil {
 		defer recordError("EncodeResponse", err)
 		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
 			s.cfg.ErrorHandler(ctx, w, r, err)

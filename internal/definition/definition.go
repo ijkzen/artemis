@@ -47,8 +47,9 @@ type Agent struct {
 	Description string
 	Model       string
 	Mode        string
-	// ThoughtLevel is the profile's default reasoning effort. Empty follows
-	// the session's own choice.
+	// ThoughtLevel is the profile's default reasoning variant on Model. It is
+	// paired with Model and never applied to another model; empty selects
+	// Model's default variant. Ignored whenever Model is empty.
 	ThoughtLevel string
 	Prompt       string
 	Hidden       bool
@@ -66,6 +67,23 @@ type Agent struct {
 	// against.
 	BaseDir string
 	Scope   config.Scope
+}
+
+// ModelReference folds the profile's model and thought level into one coupled
+// catalog reference: `provider/model#thoughtLevel` when ThoughtLevel names a
+// variant, or Model itself when ThoughtLevel is empty (preserving a `#variant`
+// hand-written on Model). An empty Model yields "", so a thought level never
+// applies without its model.
+func (a Agent) ModelReference() string {
+	model := strings.TrimSpace(a.Model)
+	if model == "" {
+		return ""
+	}
+	if thought := strings.TrimSpace(a.ThoughtLevel); thought != "" {
+		base, _, _ := strings.Cut(model, "#")
+		return base + "#" + thought
+	}
+	return model
 }
 
 // Command is one resolved command template.

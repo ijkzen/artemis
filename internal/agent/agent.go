@@ -217,9 +217,9 @@ type TurnContext struct {
 	Tools []string
 	// DenyTools removes named tools; "*" removes every tool.
 	DenyTools []string
-	// ThoughtLevel is the profile's default reasoning effort. Empty follows
-	// the provider's own default.
-	ThoughtLevel string
+	// Model carries the turn's full pair selection `provider/model#variant`;
+	// the model's variant settings supply the reasoning/thinking options in
+	// the provider registry, so there is no separate effort override here.
 	// AgentRules is the profile's agent-layer permission rules. They ride the
 	// tool calls' permission requests, so the plan profile's `shell * ask`
 	// gates a plan session at the gate, not only in the tool advertisement.
@@ -384,7 +384,6 @@ type activeExecution struct {
 	system        string
 	agentID       string
 	model         string
-	thoughtLevel  string
 	contextWindow int64
 	outputLimit   int64
 	skills        tool.SkillStore

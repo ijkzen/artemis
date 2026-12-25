@@ -175,10 +175,13 @@ func subagentModelError(err error) error {
 	return &tool.Error{Type: "model_unavailable", Message: err.Error()}
 }
 
-// subagentModelForRequest applies V2's precedence: an explicit override wins;
-// a new child then uses agent.model and finally the parent's model; a switched
-// continuation uses the new agent.model when non-empty and otherwise leaves the
-// child's model untouched.
+// subagentModelForRequest resolves the child's model+thought-level pair as
+// one `provider/model[#variant]` reference: an explicit tool `model` wins;
+// otherwise a profile with a model set supplies its coupled pair
+// (`model` + `#thoughtLevel`); an unmodelled profile ("inherit default") uses
+// the parent session's pair. Continuation of the same profile without an
+// explicit model leaves the child's existing pin untouched; switching profiles
+// to one with a model set re-pins the new profile's pair.
 func (r *Runtime) subagentModelForRequest(ctx context.Context, parent *state.Session, selected definition.Agent,
 	existing *state.Session, override string) (string, error) {
 	if override != "" {
@@ -186,12 +189,12 @@ func (r *Runtime) subagentModelForRequest(ctx context.Context, parent *state.Ses
 	}
 	if existing != nil {
 		if existing.AgentID != selected.ID && selected.Model != "" {
-			return r.validateSubagentModel(ctx, parent.WorkspaceID, selected.Model)
+			return r.validateSubagentModel(ctx, parent.WorkspaceID, selected.ModelReference())
 		}
 		return "", nil
 	}
 	if selected.Model != "" {
-		return r.validateSubagentModel(ctx, parent.WorkspaceID, selected.Model)
+		return r.validateSubagentModel(ctx, parent.WorkspaceID, selected.ModelReference())
 	}
 	if parent.Model != "" {
 		return parent.Model, nil

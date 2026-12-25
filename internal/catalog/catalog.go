@@ -316,12 +316,16 @@ type List struct {
 // ResolveRequest names the inputs of a model selection. The first non-empty
 // value wins in the order Override, AgentModel, SessionModel, ConfigDefault;
 // when all are empty the newest available text-and-tools model is chosen.
+// PreferMaxEffortOnFallback additionally selects that fallback model's
+// highest reasoning variant instead of its default variant; explicit
+// candidate references are never affected by it.
 type ResolveRequest struct {
-	WorkspaceID   string
-	Override      string
-	AgentModel    string
-	SessionModel  string
-	ConfigDefault string
+	WorkspaceID               string
+	Override                  string
+	AgentModel                string
+	SessionModel              string
+	ConfigDefault             string
+	PreferMaxEffortOnFallback bool
 }
 
 // Selection is one resolved model and the overlay its variant applies.

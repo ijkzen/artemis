@@ -107,7 +107,7 @@ func TestGenerateSessionRunsHooksAndHistoryWithoutDurableWrites(t *testing.T) {
 		opts.Model = "prov/model-a"
 		opts.SystemPrompt = func(context.Context, agent.TurnRequest) (*agent.TurnContext, error) {
 			return &agent.TurnContext{
-				System: "session system prefix", Model: "prov/model-a", AgentID: "custom-agent", ThoughtLevel: "high",
+				System: "session system prefix", Model: "prov/model-a", AgentID: "custom-agent",
 			}, nil
 		}
 		opts.NormalizeUsage = func(_ context.Context, workspaceID, model string, raw *provider.Usage) *protocol.UsageData {
@@ -145,8 +145,10 @@ func TestGenerateSessionRunsHooksAndHistoryWithoutDurableWrites(t *testing.T) {
 	if got.MaxOutputTokens != 777 {
 		t.Errorf("request MaxOutputTokens = %d, want 777", got.MaxOutputTokens)
 	}
-	if got.Options.Headers["X-Gen-Hook"] != "1" || got.Options.ReasoningEffort != "high" {
-		t.Errorf("request headers/effort = %v/%q", got.Options.Headers, got.Options.ReasoningEffort)
+	// Effort comes from Model's variant via the provider registry, not an
+	// independent per-request ReasoningEffort option on the TurnContext.
+	if got.Options.Headers["X-Gen-Hook"] != "1" || got.Options.ReasoningEffort != "" {
+		t.Errorf("request headers/effort = %v/%q, want variant-driven effort and hook header", got.Options.Headers, got.Options.ReasoningEffort)
 	}
 	if len(got.Messages) != 3 || got.Messages[0].Text != "earlier question" || got.Messages[2].Text != "transient question" {
 		t.Errorf("request messages = %+v", got.Messages)

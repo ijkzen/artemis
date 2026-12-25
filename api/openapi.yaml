@@ -335,6 +335,83 @@ paths:
           description: The workspace is deleted.
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/model:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    put:
+      operationId: setWorkspaceModel
+      summary: Set the project's last manually chosen model pair
+      description: |
+        Records the project's most recent manual model + thought-level selection
+        (`provider/model#variant`, or `provider/model` for the model's default
+        variant). Every future session created in this workspace starts with
+        this pair when the create request does not name one explicitly. Existing
+        sessions are never modified. Last write wins; no `baseRevision` is
+        required. Empty string clears the remembered pair.
+        Errors: `400 invalid_model_reference`, `400 model_unavailable`,
+        `400 model_variant_unavailable`, `404 workspace_not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetWorkspaceModelRequest"
+      responses:
+        "200":
+          description: The workspace after recording the pair.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/resolved-model:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: getResolvedModel
+      summary: Resolve the model + thought-level pair a turn would run
+      description: |
+        Resolves the effective model pair using the exact same precedence and
+        catalog selection as a normal (non-command) turn: for `sessionID` the
+        session's own `model` (when non-empty), else the active agent's default
+        pair, config `model`, and the catalog fallback (available, not
+        disabled, text+tools models ordered by release date then reference).
+        Only in that pure catalog fallback (no session, project, agent, or
+        config model reference anywhere) the pair selects the fallback model's
+        **highest reasoning variant** (`provider/model#variant`), or its
+        default variant when the model offers no reasoning levels. Explicit
+        selections (manual session model, slider "default" level, agent/config
+        default model) and auxiliary calls such as title generation are never
+        promoted to highest effort. For a draft (no `sessionID`), pass the
+        draft's `agent` and no `sessionID`; an explicit draft model pick is
+        applied by the client before the session is created. The composer's
+        model chip uses this so its display matches what a turn actually
+        requests.
+        Errors: `400 model_unavailable`, `400 model_variant_unavailable`,
+        `404 workspace_not_found`, `404 session_not_found`.
+      parameters:
+        - name: sessionID
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Existing session ID; empty resolves for a new draft.
+        - name: agent
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Agent profile ID for a draft (ignored when `sessionID` names an existing session).
+      responses:
+        "200":
+          description: The resolved model reference (`provider/model` or `provider/model#variant`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResolvedModelResponse"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/workspaces/{id}/overview:
     parameters:
       - $ref: "#/components/parameters/WorkspaceID"
@@ -724,7 +801,11 @@ paths:
       summary: Create a session
       description: |
         Creates a session in a workspace. Its first durable event is
-        `session.created`. Errors: `404 workspace_not_found`.
+        `session.created`. When the project has a remembered last manual model
+        + thought-level pair, it is seeded as the new session's initial
+        `model` (append-only `session.model.changed`) so the session starts on
+        that pair without affecting any existing session. Errors:
+        `404 workspace_not_found`.
       requestBody:
         required: true
         content:
@@ -2074,11 +2155,16 @@ paths:
       description: |
         Splices the global configuration: `enabled` joins or lifts the
         profile's `disabled` entry, and `model` / `thoughtLevel` write the
-        profile's inline override. Only a built-in or inline configuration
-        profile accepts the overrides — a definition file's values are edited
-        through its write request — and only a user agent file may toggle.
-        Errors: `404 workspace_not_found`, `404 agent_not_found`, `400
-        invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+        profile's inline override as one coupled pair. Setting `model` to
+        empty clears `thoughtLevel` as well; a `thoughtLevel` must be a
+        reasoning variant offered by `model` (`400 model_unavailable` or
+        `400 model_variant_unavailable` otherwise). Only a built-in or inline
+        configuration profile accepts the overrides — a definition file's
+        values are edited through its write request — and only a user agent
+        file may toggle. Errors: `404 workspace_not_found`, `404
+        agent_not_found`, `400 invalid_body`, `400 model_unavailable`,
+        `400 model_variant_unavailable`, `409 config_conflict`,
+        `503 config_unavailable`.
       requestBody:
         required: true
         content:
@@ -4105,7 +4191,11 @@ components:
           type: string
         model:
           type: string
-          description: The agent's model override. Empty inherits the session's choice.
+          description: |
+            The profile's default model (`provider/model`). Paired with
+            `thoughtLevel` as one unit: it applies only to turns whose session
+            has no manual model selection of its own. Empty inherits the
+            default chain rather than setting a model.
         mode:
           type: string
           enum:
@@ -4118,7 +4208,11 @@ components:
           description: The agent's system prompt, a file's body or the `prompt` field.
         thoughtLevel:
           type: string
-          description: The profile's default reasoning effort. Empty follows the session's choice.
+          description: |
+            The reasoning variant on `model` (`model.variants` ID), paired with
+            `model` and never applied to another model. Empty selects the
+            model's default variant. Forced empty whenever `model` is empty;
+            a level `model` does not offer is rejected on write.
         tools:
           type: array
           items:
@@ -4168,10 +4262,10 @@ components:
           type: string
         model:
           type: string
-          description: The model override. Empty inherits the session's choice.
+          description: The profile's default model (`provider/model`), paired with `thoughtLevel`. Empty inherits the default chain.
         thoughtLevel:
           type: string
-          description: The profile's default reasoning effort. Empty follows the session's choice.
+          description: The reasoning variant on `model`; empty is the model's default variant. Must be one of `model`'s variants and is cleared when `model` is empty.
         mode:
           type: string
           enum:
@@ -4194,10 +4288,10 @@ components:
           type: boolean
         model:
           type: string
-          description: The profile's model override, empty to follow the default. Built-in and inline configuration profiles only; a file profile's model is edited through its write request.
+          description: The profile's default model, paired with `thoughtLevel`, empty to follow the default chain (also clears `thoughtLevel`). Built-in and inline configuration profiles only; a file profile's model is edited through its write request.
         thoughtLevel:
           type: string
-          description: The profile's default reasoning effort, empty to follow the session's choice. Same scope rule as `model`.
+          description: The reasoning variant on `model` (`provider/model#variant`); must be a variant `model` offers. Empty selects the model's default variant. Same scope rule as `model`.
     CommandDefinitionList:
       type: object
       additionalProperties: true
@@ -4343,6 +4437,14 @@ components:
           type: integer
           format: int64
           description: Unix milliseconds.
+        model:
+          type: string
+          description: |
+            The project's last manually chosen model + thought-level pair
+            (`provider/model#variant`, or `provider/model` at the default
+            variant). Seeded into `session.model` when a new session is created
+            in this project; never rewrites existing sessions. Omitted or empty
+            when no model has been manually chosen in this project.
     CreateWorkspaceRequest:
       type: object
       required:
@@ -4370,6 +4472,30 @@ components:
           type: string
           minLength: 1
           description: Existing directory to use as the relocated canonical root.
+    SetWorkspaceModelRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - model
+      properties:
+        model:
+          type: string
+          description: |
+            The manual model + thought-level pair, `provider/model` or
+            `provider/model#variant`. Empty clears the remembered pair without
+            touching any session.
+    ResolvedModelResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - model
+      properties:
+        model:
+          type: string
+          description: |
+            The exact resolved model + thought-level reference a non-command
+            turn on this session (or draft with `agent`) would request:
+            `provider/model` or `provider/model#variant`.
     WorkspaceOverview:
       type: object
       additionalProperties: true
@@ -4630,10 +4756,14 @@ components:
         model:
           type: string
           description: |
-            The exact durable model selection, written as
-            `provider/model#variant`. A model or variant the merged catalog
-            does not offer fails with `400 model_unavailable` or
-            `400 model_variant_unavailable`.
+            The exact durable model + thought-level selection for this session,
+            written as `provider/model` or `provider/model#variant`. A model or
+            variant the merged catalog does not offer fails with
+            `400 model_unavailable` or `400 model_variant_unavailable`. A manual
+            non-empty pick also becomes the project's last chosen pair used to
+            seed future sessions of this project; other existing sessions are
+            never changed. Once non-empty on a session, this pair outranks the
+            agent profile's default `model`/`thoughtLevel` as one unit.
         agent:
           type: string
           description: |

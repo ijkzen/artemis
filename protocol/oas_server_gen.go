@@ -203,8 +203,12 @@ type Handler interface {
 	CreateProviderDocument(ctx context.Context, req *ProviderCreate) (*ProviderDocument, error)
 	// CreateSession implements createSession operation.
 	//
-	// Creates a session in a workspace. Its first durable event is `session.created`. Errors:
-	// `404 workspace_not_found`.
+	// Creates a session in a workspace. Its first durable event is `session.created`. When the project has
+	// a remembered last manual model
+	//
+	//  - thought-level pair, it is seeded as the new session's initial `model` (append-only
+	//    `session.model.changed`) so the session starts on that pair without affecting any existing
+	//    session. Errors: `404 workspace_not_found`.
 	//
 	// POST /api/v1/sessions
 	CreateSession(ctx context.Context, req *CreateSessionRequest) (*Session, error)
@@ -505,6 +509,23 @@ type Handler interface {
 	//
 	// GET /api/v1/providers/{id}
 	GetProviderDocument(ctx context.Context, params GetProviderDocumentParams) (*ProviderDocument, error)
+	// GetResolvedModel implements getResolvedModel operation.
+	//
+	// Resolves the effective model pair using the exact same precedence and catalog selection as a normal
+	// (non-command) turn: for `sessionID` the session's own `model` (when non-empty), else the active
+	// agent's default pair, config `model`, and the catalog fallback (available, not disabled, text+tools
+	// models ordered by release date then reference). Only in that pure catalog fallback (no session,
+	// project, agent, or config model reference anywhere) the pair selects the fallback model's highest
+	// reasoning variant (`provider/model#variant`), or its default variant when the model offers no
+	// reasoning levels. Explicit selections (manual session model, slider "default" level, agent/config
+	// default model) and auxiliary calls such as title generation are never promoted to highest effort.
+	// For a draft (no `sessionID`), pass the draft's `agent` and no `sessionID`; an explicit draft model
+	// pick is applied by the client before the session is created. The composer's model chip uses this so
+	// its display matches what a turn actually requests. Errors: `400 model_unavailable`,
+	// `400 model_variant_unavailable`, `404 workspace_not_found`, `404 session_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/resolved-model
+	GetResolvedModel(ctx context.Context, params GetResolvedModelParams) (*ResolvedModelResponse, error)
 	// GetSession implements getSession operation.
 	//
 	// Errors: `404 session_not_found`.
@@ -852,10 +873,13 @@ type Handler interface {
 	// PatchAgentDefinition implements patchAgentDefinition operation.
 	//
 	// Splices the global configuration: `enabled` joins or lifts the profile's `disabled` entry, and
-	// `model` / `thoughtLevel` write the profile's inline override. Only a built-in or inline
+	// `model` / `thoughtLevel` write the profile's inline override as one coupled pair. Setting `model` to
+	// empty clears `thoughtLevel` as well; a `thoughtLevel` must be a reasoning variant offered by `model`
+	// (`400 model_unavailable` or `400 model_variant_unavailable` otherwise). Only a built-in or inline
 	// configuration profile accepts the overrides — a definition file's values are edited through its
-	// write request — and only a user agent file may toggle. Errors: `404 workspace_not_found`,
-	// `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+	// write request — and only a user agent file may toggle. Errors: `404 workspace_not_found`, `404
+	// agent_not_found`, `400 invalid_body`, `400 model_unavailable`, `400 model_variant_unavailable`,
+	// `409 config_conflict`, `503 config_unavailable`.
 	//
 	// PATCH /api/v1/workspaces/{id}/agents/{agent}
 	PatchAgentDefinition(ctx context.Context, req *AgentDefinitionPatch, params PatchAgentDefinitionParams) (*AgentDefinition, error)
@@ -1067,6 +1091,17 @@ type Handler interface {
 	//
 	// POST /api/v1/automations/{id}/enabled
 	SetAutomationEnabled(ctx context.Context, req *SetAutomationEnabledRequest, params SetAutomationEnabledParams) (*Automation, error)
+	// SetWorkspaceModel implements setWorkspaceModel operation.
+	//
+	// Records the project's most recent manual model + thought-level selection (`provider/model#variant`,
+	// or `provider/model` for the model's default variant). Every future session created in this workspace
+	// starts with this pair when the create request does not name one explicitly. Existing sessions are
+	// never modified. Last write wins; no `baseRevision` is required. Empty string clears the remembered
+	// pair. Errors: `400 invalid_model_reference`, `400 model_unavailable`,
+	// `400 model_variant_unavailable`, `404 workspace_not_found`.
+	//
+	// PUT /api/v1/workspaces/{id}/model
+	SetWorkspaceModel(ctx context.Context, req *SetWorkspaceModelRequest, params SetWorkspaceModelParams) (*Workspace, error)
 	// UpdateAgentDefinition implements updateAgentDefinition operation.
 	//
 	// Rewrites the agent's global definition file. Fields the request does not edit — permission rules,

@@ -148,7 +148,10 @@ func TestShellDraftUploadsAttachmentsAfterCreate(t *testing.T) {
 func TestShellDraftAppliesModelAndAgentBeforeThePrompt(t *testing.T) {
 	h := newDesktopHarness(t)
 	scriptDraftCreate(t, h, "plan the release")
-	h.fake.setModels(`{"models":[{"id":"openai/gpt-test","providerID":"p_0192f3a0-7b1c-7d2e-8f3a-123456789abc","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]}]}`)
+	h.fake.setModels(`{"models":[
+		{"id":"openai/gpt-test","providerID":"openai","modelID":"gpt-test","name":"GPT Test","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]},
+		{"id":"openai/gpt-other","providerID":"openai","modelID":"gpt-other","name":"GPT Other","protocol":"openai_chat","available":true,"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},"variants":[]}
+	],"diagnostics":[]}`)
 	forgetFetchedModels(h.d)
 	h.d.wireComposerSources()
 	h.tt.Frame()
@@ -157,7 +160,7 @@ func TestShellDraftAppliesModelAndAgentBeforeThePrompt(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(5 * time.Second)
-	for len(h.d.modelsSource()) == 0 {
+	for len(h.d.modelsSource()) != 2 {
 		h.tt.Frame()
 		if time.Now().After(deadline) {
 			t.Fatalf("the model catalog never loaded")
@@ -165,9 +168,15 @@ func TestShellDraftAppliesModelAndAgentBeforeThePrompt(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	clickLabelled(t, h.tt, "Model: ")
-	if err := h.tt.Click("GPT Test"); err != nil {
+	h.tt.Frame()
+	overlaySettle(h.tt)
+	overlaySettle(h.tt)
+	if err := h.tt.Click("GPT Other"); err != nil {
 		t.Fatalf("choose the model: %v", err)
 	}
+	h.tt.Frame()
+	// Dismiss the still-open model popover before opening the agent picker.
+	h.tt.Key(0, ui.KeyEscape)
 	h.tt.Frame()
 	if err := h.tt.Click("Agent: Build"); err != nil {
 		t.Fatalf("open the agent picker: %v", err)
@@ -188,7 +197,7 @@ func TestShellDraftAppliesModelAndAgentBeforeThePrompt(t *testing.T) {
 	if len(bodies) != 2 {
 		t.Fatalf("session updates = %d, want the model and agent picks: %v", len(bodies), bodies)
 	}
-	if !strings.Contains(bodies[0], `"model":"openai/gpt-test"`) {
+	if !strings.Contains(bodies[0], `"model":"openai/gpt-other"`) {
 		t.Errorf("the model pick did not reach the session first: %s", bodies[0])
 	}
 	if !strings.Contains(bodies[1], `"agent":"plan"`) {

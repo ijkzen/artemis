@@ -122,7 +122,7 @@ func (*Subagent) InputSchema() json.RawMessage {
     "prompt": {"type": "string", "minLength": 1, "maxLength": 65536, "description": "The complete task for the subagent. New subagents see nothing else from this conversation."},
     "sessionID": {"type": "string", "maxLength": 128, "description": "Optional sessionID of a direct child session to continue. Omit to start a new conversation."},
     "background": {"type": "boolean", "description": "Run in the background and return immediately. Defaults to false."},
-    "model": {"type": "string", "maxLength": 512, "description": "Optional model override, written as provider/model#variant. It must be an available selection and outranks the agent's model."}
+    "model": {"type": "string", "maxLength": 512, "description": "Optional model override, written as provider/model#variant. It must be an available selection and its pair (model and variant) outranks the agent's configured model and thought level."}
   },
   "required": ["agent", "description", "prompt"]
 }`)

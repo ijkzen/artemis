@@ -10,7 +10,6 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
-	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
@@ -23,6 +22,15 @@ func (h *Handler) CreateSession(ctx context.Context, req *protocol.CreateSession
 	session, err := h.store.CreateSession(ctx, string(req.WorkspaceID), req.Title.Or(""))
 	if err != nil {
 		return nil, notFound(err, "workspace_not_found", "workspace not found")
+	}
+	// Seed the project's last manually chosen model+level pair once, into this
+	// new session's own session.model. Existing sessions are never touched.
+	if workspace, wsErr := h.store.GetWorkspace(ctx, string(req.WorkspaceID)); wsErr == nil && workspace.Model != "" {
+		if seeded, seedErr := h.store.SetSessionModel(ctx, session.ID, workspace.Model); seedErr != nil {
+			return nil, seedErr
+		} else {
+			session = seeded
+		}
 	}
 	return toSession(session), nil
 }
@@ -66,6 +74,7 @@ func (h *Handler) UpdateSession(ctx context.Context, req *protocol.UpdateSession
 	if err != nil {
 		return nil, notFound(err, "session_not_found", "session not found")
 	}
+	childPinned := session.ModelOverride
 	if !req.Title.Set && !req.Model.Set && !req.Agent.Set {
 		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
 			"invalid_body", "title, model, or agent is required")
@@ -84,30 +93,8 @@ func (h *Handler) UpdateSession(ctx context.Context, req *protocol.UpdateSession
 		}
 	}
 	if req.Model.Set {
-		model := req.Model.Value
-		if model != "" {
-			ref, err := catalog.ParseReference(model)
-			if err != nil {
-				return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
-					"invalid_model_reference", "model must be provider/model#variant")
-			}
-			if h.models != nil {
-				if _, _, err := h.models.Lookup(ctx, session.WorkspaceID, ref); err != nil {
-					var catalogErr *catalog.Error
-					if errors.As(err, &catalogErr) {
-						switch catalogErr.Code {
-						case catalog.CodeModelUnavailable:
-							return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
-								"model_unavailable", catalogErr.Message)
-						case catalog.CodeVariantUnavailable:
-							return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
-								"model_variant_unavailable", catalogErr.Message)
-						}
-					}
-					return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
-						"model_unavailable", "model is unavailable")
-				}
-			}
+		if err := h.validateModelSelection(ctx, session.WorkspaceID, req.Model.Value); err != nil {
+			return nil, err
 		}
 	}
 	if req.Title.Set {
@@ -118,6 +105,18 @@ func (h *Handler) UpdateSession(ctx context.Context, req *protocol.UpdateSession
 	if req.Model.Set {
 		if session, err = h.store.SetSessionModel(ctx, sessionID, req.Model.Value); err != nil {
 			return nil, notFound(err, "session_not_found", "session not found")
+		}
+		// A manual model pick on a root session also remembers the pair for
+		// future sessions of this project; a child pin never overwrites it.
+		if req.Model.Value != "" && !childPinned {
+			if updated, wsErr := h.store.SetWorkspaceModel(ctx, session.WorkspaceID, req.Model.Value); wsErr != nil {
+				if h.logger != nil {
+					h.logger.Warn("daemon: record workspace last model", "workspace", session.WorkspaceID, "error", wsErr)
+				}
+			} else {
+				h.publishWorkspace(protocol.EventWorkspaceUpdated, sessionID, updated.ID,
+					&protocol.WorkspaceUpdatedData{Workspace: *toWorkspace(updated)})
+			}
 		}
 	}
 	if req.Agent.Set {

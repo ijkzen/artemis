@@ -282,7 +282,7 @@ func TestStepBoundaryRefreshesSelectionToolsRulesAndSubagents(t *testing.T) {
 			if resolveCalls == 1 {
 				return &agent.TurnContext{
 					System: "STEP ONE SYSTEM", Model: "p1/model-a#low", AgentID: "agent-one",
-					ThoughtLevel: "low", ContextWindow: 100_000, OutputLimit: 2_000,
+					ContextWindow: 100_000, OutputLimit: 2_000,
 					Skills: skillsA, AgentRules: rulesA,
 				}, nil
 			}
@@ -291,7 +291,7 @@ func TestStepBoundaryRefreshesSelectionToolsRulesAndSubagents(t *testing.T) {
 			profiles["sub-b"] = definition.Agent{ID: "sub-b", Mode: definition.ModeSubagent, Description: "Beta v2"}
 			return &agent.TurnContext{
 				System: "STEP TWO SYSTEM", Model: "p2/model-b#high", AgentID: "agent-two",
-				ThoughtLevel: "high", ContextWindow: 120_000, OutputLimit: 4_000,
+				ContextWindow: 120_000, OutputLimit: 4_000,
 				Skills: skillsB, DenyTools: []string{"shell"}, AgentRules: rulesB,
 			}, nil
 		},
@@ -323,14 +323,16 @@ func TestStepBoundaryRefreshesSelectionToolsRulesAndSubagents(t *testing.T) {
 	if len(reqs) != 3 {
 		t.Fatalf("provider requests = %d, want 3", len(reqs))
 	}
+	// Reasoning effort is carried by the model reference's #variant and left to
+	// the provider registry's variant overlay, never an independent override.
 	if reqs[0].Model != "p1/model-a#low" || reqs[0].System != "STEP ONE SYSTEM" ||
-		reqs[0].Options.ReasoningEffort != "low" || reqs[0].MaxOutputTokens != 2_000 {
+		reqs[0].Options.ReasoningEffort != "" || reqs[0].MaxOutputTokens != 2_000 {
 		t.Errorf("step 1 request = model %q system %q effort %q maxOut %d, want step 1 selection",
 			reqs[0].Model, reqs[0].System, reqs[0].Options.ReasoningEffort, reqs[0].MaxOutputTokens)
 	}
 	for i := 1; i < 3; i++ {
 		if reqs[i].Model != "p2/model-b#high" || reqs[i].System != "STEP TWO SYSTEM" ||
-			reqs[i].Options.ReasoningEffort != "high" || reqs[i].MaxOutputTokens != 4_000 {
+			reqs[i].Options.ReasoningEffort != "" || reqs[i].MaxOutputTokens != 4_000 {
 			t.Errorf("request %d = model %q system %q effort %q maxOut %d, want step 2 selection",
 				i, reqs[i].Model, reqs[i].System, reqs[i].Options.ReasoningEffort, reqs[i].MaxOutputTokens)
 		}

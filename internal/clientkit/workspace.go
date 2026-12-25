@@ -2,6 +2,7 @@ package clientkit
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"strconv"
 
@@ -25,6 +26,42 @@ func (c *Connection) UpdateWorkspace(ctx context.Context, id protocol.ID, req pr
 		return nil, err
 	}
 	return &out, nil
+}
+
+// SetWorkspaceModel records the project's last manually chosen model +
+// thought-level pair (`provider/model` or `provider/model#variant`) on the
+// server for future sessions. Existing sessions are left unchanged. Last
+// write wins, so it needs no baseRevision.
+func (c *Connection) SetWorkspaceModel(ctx context.Context, id protocol.ID, model string) (*protocol.Workspace, error) {
+	var out protocol.Workspace
+	endpoint := "/api/v1/workspaces/" + url.PathEscape(string(id)) + "/model"
+	if err := c.sendJSON(ctx, "PUT", endpoint, &protocol.SetWorkspaceModelRequest{Model: model}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ResolvedModel reads the server's effective model + thought-level pair for
+// an existing session (`sessionID` non-empty) or a new draft (`sessionID`
+// empty, `agent` naming the draft's profile or empty for the default agent).
+// Plain strings in and out keep UI callers free of protocol imports.
+func (c *Connection) ResolvedModel(ctx context.Context, workspaceID, sessionID, agent string) (string, error) {
+	query := url.Values{}
+	if sessionID != "" {
+		query.Set("sessionID", sessionID)
+	}
+	if agent != "" {
+		query.Set("agent", agent)
+	}
+	endpoint := "/api/v1/workspaces/" + url.PathEscape(workspaceID) + "/resolved-model"
+	if encoded := query.Encode(); encoded != "" {
+		endpoint += "?" + encoded
+	}
+	var out protocol.ResolvedModelResponse
+	if err := c.sendJSON(ctx, http.MethodGet, endpoint, nil, &out); err != nil {
+		return "", err
+	}
+	return out.Model, nil
 }
 
 // DeleteWorkspace deletes a workspace's managed state but not user files.

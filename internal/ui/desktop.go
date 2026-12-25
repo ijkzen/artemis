@@ -327,6 +327,11 @@ type Desktop struct {
 	// attachment is live. The config's injections win when present.
 	agents []AgentOption
 	models []ModelOption
+	// modelsGeneration bumps whenever the fetched model catalog is replaced;
+	// resolvedModels caches server-authoritative default model pairs per
+	// (workspace, session, agent, config revision, modelsGeneration).
+	modelsGeneration uint64
+	resolvedModels   clientui.ModelResolutionStore
 
 	// commands are the slash menu's entries per workspace, fetched over the
 	// commands endpoint once a focused session names its workspace, and
@@ -587,9 +592,13 @@ type Desktop struct {
 	agentFormErr    string
 	agentSelectOpen bool
 	agentRowMenus   map[string]*boolRef
-	agentDeleteOpen bool
-	agentDeleteID   string
-	agentDeleteBusy bool
+	// agentModelPickers holds one popover open flag and ModelPickerState per
+	// override row ("row:<workspace>/<id>") and for the form ("form"). UI-thread
+	// only, like agentRowMenus.
+	agentModelPickers map[string]*agentModelPickerUI
+	agentDeleteOpen   bool
+	agentDeleteID     string
+	agentDeleteBusy   bool
 
 	// The Commands page's resolved definitions, fetched once per workspace,
 	// and its form and dialogs, owned by the UI thread like the agents'.
@@ -1762,24 +1771,54 @@ func (d *Desktop) liveAgent() string {
 	return ""
 }
 
-// liveModel is the model the picker names: the open session's durable
-// selection, or the draft's resolved one — its pick, else the agent's
-// configured model, the config's default, the most recent usable remembered
-// pick, then the first usable catalog model, as the reference resolves.
+// liveModel is the model+thought-level pair the picker names, equal to what
+// the server will run: an open session's non-empty session.model; a draft's
+// own pick else the project's last manual pair; otherwise the server's
+// authoritative resolution (shared turn resolution core), cached briefly by
+// config revision and model catalog generation while a fetch runs off-thread.
 func (d *Desktop) liveModel() string {
-	own := ""
+	in := clientui.LiveModelInput{
+		AgentDefault:  d.agentModelOf(d.liveAgent()),
+		ConfigDefault: d.configDefaultModel,
+		Models:        d.modelsSource(),
+	}
+	var server *clientcore.ServerCore
+	var workspaceID, sessionID, draftAgent string
 	if d.draftWorkspace != "" {
+		in.Draft = true
 		if draft := d.currentDraft(); draft != nil {
-			own = draft.model
+			in.DraftModel = draft.model
 		}
-	} else if _, proj, ok := d.activeSession(); ok {
-		own = proj.Session.Model.Or("")
+		draftAgent = d.liveAgent()
+		if srv, _, ok := d.activeServer(); ok {
+			server = srv
+			workspaceID = d.draftWorkspace
+			in.WorkspaceLast = clientcore.WorkspaceLastModel(srv.Workspaces(), workspaceID)
+		}
+	} else if srv, proj, ok := d.activeSession(); ok {
+		server = srv
+		in.SessionModel = proj.Session.Model.Or("")
+		workspaceID = string(proj.Session.WorkspaceID)
+		sessionID = string(proj.Session.ID)
 	}
-	if own != "" {
-		return own
+	needsServerDefault := (!in.Draft && in.SessionModel == "") ||
+		(in.Draft && in.DraftModel == "" && in.WorkspaceLast == "")
+	if needsServerDefault && server != nil && workspaceID != "" {
+		d.mu.Lock()
+		gen := d.modelsGeneration
+		d.mu.Unlock()
+		key := fmt.Sprintf("%s|%s|%s|%s|%d", workspaceID, sessionID, draftAgent, server.ConfigRevision(), gen)
+		if d.resolvedModels.Begin(key, time.Now()) {
+			go func() {
+				model, err := server.Connection().ResolvedModel(context.Background(), workspaceID, sessionID, draftAgent)
+				d.onMain(func() { d.resolvedModels.Complete(key, model, err == nil, time.Now()) })
+			}()
+		}
+		if value, ok := d.resolvedModels.Lookup(key); ok {
+			in.ResolvedDefault, in.ResolvedDefaultReady = value, true
+		}
 	}
-	return clientui.ResolveModelSelection("", d.agentModelOf(d.liveAgent()),
-		d.configDefaultModel, d.rememberedModels(), d.modelsSource())
+	return clientui.ResolveLiveModel(in)
 }
 
 // canSend reports whether a send has somewhere to go.
@@ -1834,9 +1873,10 @@ func (d *Desktop) refreshConfigValues() {
 	}()
 }
 
-// configAgentModels reads each agent's configured model out of the redacted
-// agents map: an entry that is not an object, or names no model, contributes
-// nothing.
+// configAgentModels reads each agent's configured model + thought-level pair
+// out of the redacted agents map as one `provider/model[#level]` reference:
+// an entry that is not an object, or names no model, contributes nothing, and
+// a thought level without a model is never emitted on its own.
 func configAgentModels(raw any) map[string]string {
 	object, ok := raw.(map[string]any)
 	if !ok {
@@ -1849,7 +1889,8 @@ func configAgentModels(raw any) map[string]string {
 			continue
 		}
 		if model, ok := fields["model"].(string); ok && model != "" {
-			out[id] = model
+			thought, _ := fields["thoughtLevel"].(string)
+			out[id] = clientui.PairModelReference(model, thought)
 		}
 	}
 	return out
@@ -1925,6 +1966,7 @@ func (d *Desktop) refreshModels() {
 		d.onMain(func() {
 			d.mu.Lock()
 			d.models = options
+			d.modelsGeneration++
 			d.mu.Unlock()
 		})
 	}()
@@ -2045,9 +2087,21 @@ func (d *Desktop) attachFiles(deliver func([]AttachedFile)) {
 func (d *Desktop) applyModel(reference string) {
 	d.pushRecentModel(reference)
 	if d.draftWorkspace != "" {
+		workspace := d.draftWorkspace
 		if draft := d.currentDraft(); draft != nil {
 			draft.model = reference
 			d.applyComposerDraftEntry(d.draftWorkspace, d.composer.prompt(), reference, draft.agent)
+		}
+		// Remember the manual pick on the project in the server right away,
+		// even before this draft creates its session. Non-fatal if offline:
+		// session creation or its UpdateSession records it again.
+		if reference != "" {
+			if server, _, ok := d.activeServer(); ok {
+				go func() {
+					_, _ = server.Connection().SetWorkspaceModel(context.Background(),
+						clientcore.ParseID(workspace), reference)
+				}()
+			}
 		}
 		return
 	}

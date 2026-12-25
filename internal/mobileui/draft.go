@@ -135,19 +135,14 @@ func (m *Mobile) replaceTopSession(workspace, sessionID string) {
 // draft and its composer.
 func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
 	draft := m.drafts[workspace]
-	model, agent := "", ""
+	agent := ""
 	// The restore path puts back what the user picked, not what the
 	// resolver chose for them.
 	rawModel, rawAgent := "", ""
 	if draft != nil {
 		rawModel, rawAgent = draft.model, draft.agent
-		// The session the first prompt creates carries what the composer
-		// showed: the picks resolved through the remembered choices, not
-		// the bare stored values.
 		defaults := m.composerDefaults()
 		agent = clientui.ResolveAgentSelection(draft.agent, defaults.defaultAgent)
-		model = clientui.ResolveModelSelection(draft.model, defaults.agentModels[agent],
-			defaults.defaultModel, m.recentModels(), m.modelsSource())
 	}
 	excerpt := clientui.SessionExcerpt(text)
 	if excerpt == "" && len(files) > 0 {
@@ -190,8 +185,10 @@ func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string
 				m.composerError(msgNow("composer.startFailed", map[string]any{"error": err.Error()}))
 			})
 		}
-		if model != "" {
-			if _, err := server.Connection().UpdateSession(ctx, id, clientcore.UpdateSessionModel(model)); err != nil {
+		// Only an explicit manual draft pick overrides the session's seeded
+		// project pair (or leaves session.model empty for the agent default).
+		if rawModel != "" {
+			if _, err := server.Connection().UpdateSession(ctx, id, clientcore.UpdateSessionModel(rawModel)); err != nil {
 				fail(err)
 				return
 			}

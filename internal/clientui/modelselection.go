@@ -41,12 +41,12 @@ func ResolveModelSelection(own, agentModel, configured string, recent []string, 
 		return own
 	}
 	for _, candidate := range []string{agentModel, configured} {
-		if resolved, ok := resolveUsableModel(models, candidate); ok {
+		if resolved, ok := ResolveUsableModel(models, candidate); ok {
 			return resolved
 		}
 	}
 	for _, candidate := range recent {
-		if resolved, ok := resolveUsableModel(models, candidate); ok {
+		if resolved, ok := ResolveUsableModel(models, candidate); ok {
 			return resolved
 		}
 	}
@@ -83,12 +83,12 @@ func PushRecentModel(recent []string, reference string, limit int) []string {
 	return out
 }
 
-// resolveUsableModel resolves a reference to the selection the picker can
+// ResolveUsableModel resolves a reference to the selection the picker can
 // choose: its base model must be in the catalog and available, and its
 // variant, when present, must still be one of the model's reasoning levels.
 // A variant the catalog dropped falls back to the model without an overlay,
 // so a remembered model outlives an edited level list.
-func resolveUsableModel(models []ModelOption, reference string) (string, bool) {
+func ResolveUsableModel(models []ModelOption, reference string) (string, bool) {
 	base, variant := clientcore.SplitModelReference(reference)
 	if base == "" {
 		return "", false
@@ -106,6 +106,68 @@ func resolveUsableModel(models []ModelOption, reference string) (string, bool) {
 		}
 	}
 	return model.Reference, true
+}
+
+// LiveModelInput names the inputs of the composer model chip's displayed
+// selection.
+type LiveModelInput struct {
+	// SessionModel is an open session's durable model pair; read when Draft
+	// is false.
+	SessionModel string
+	// DraftModel is the draft's own local model pick; read when Draft is true.
+	DraftModel string
+	// Draft is true while composing a not-yet-created session.
+	Draft bool
+	// WorkspaceLast is the project's last manually chosen pair on the server,
+	// used only for drafts (new sessions seed it verbatim at creation).
+	WorkspaceLast string
+	// ResolvedDefault is the server's effective model pair from
+	// GET /workspaces/{id}/resolved-model for the default fallback case (when
+	// neither session.model, draft.model, nor WorkspaceLast supplies one).
+	// Used only when ResolvedDefaultReady is true.
+	ResolvedDefault      string
+	ResolvedDefaultReady bool
+	// AgentDefault is the active profile's coupled default pair used only as
+	// the transient preview before ResolvedDefault lands.
+	AgentDefault  string
+	ConfigDefault string
+	Models        []ModelOption
+}
+
+// ResolveLiveModel resolves the pair the composer chip displays so it equals
+// what the server actually runs:
+//  1. An open session with a non-empty session.model runs and shows its own
+//     pair verbatim.
+//  2. A draft with an explicit draft.model shows that pair (PATCHed onto the
+//     session before the first prompt); else a draft with a non-empty project
+//     last-manual pair shows it verbatim (seeded into session.model at
+//     creation).
+//  3. Otherwise (an untouched session's default chain, or an unselected draft
+//     with no project pair) the chip shows the server's authoritative
+//     resolution ResolvedDefault — the exact modelRequestFor + catalog
+//     resolution a turn uses. While that answer is still in flight it shows a
+//     local preview from AgentDefault/ConfigDefault/first model, never a
+//     client-local cross-project recent list.
+func ResolveLiveModel(in LiveModelInput) string {
+	if !in.Draft {
+		if in.SessionModel != "" {
+			return in.SessionModel
+		}
+		if in.ResolvedDefaultReady {
+			return in.ResolvedDefault
+		}
+		return ResolveModelSelection("", in.AgentDefault, in.ConfigDefault, nil, in.Models)
+	}
+	if in.DraftModel != "" {
+		return in.DraftModel
+	}
+	if in.WorkspaceLast != "" {
+		return in.WorkspaceLast
+	}
+	if in.ResolvedDefaultReady {
+		return in.ResolvedDefault
+	}
+	return ResolveModelSelection("", in.AgentDefault, in.ConfigDefault, nil, in.Models)
 }
 
 // modelGroup is one provider's slice of the catalog: the label the group

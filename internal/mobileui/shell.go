@@ -398,9 +398,13 @@ type Mobile struct {
 	agentFormBusy   bool
 	agentFormErr    string
 	agentSelectOpen bool
-	agentDeleteOpen bool
-	agentDeleteID   string
-	agentDeleteBusy bool
+	// agentModelPickers holds one sheet open flag and ModelPickerState per
+	// override row ("row:<workspace>/<id>") and for the form ("form").
+	// View-thread only, like agentRowMenus.
+	agentModelPickers map[string]*agentModelPickerUI
+	agentDeleteOpen   bool
+	agentDeleteID     string
+	agentDeleteBusy   bool
 
 	// The ask dock's state, view-thread only: the shown ask's ID (the oldest
 	// pending approval or question), the handled-elsewhere notice, the
@@ -425,8 +429,11 @@ type Mobile struct {
 
 	// The composer's sources and their fetch marks, mirroring the desktop's
 	// once-per-server discipline.
-	agents          []AgentOption
-	models          []ModelOption
+	agents           []AgentOption
+	models           []ModelOption
+	modelsGeneration uint64
+	// resolvedModels caches server-resolved default model pairs for the chip.
+	resolvedModels  clientui.ModelResolutionStore
 	modelsTried     map[string]bool
 	modelsWorkspace string
 	commands        map[string][]SlashCommand

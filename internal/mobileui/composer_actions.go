@@ -3,7 +3,9 @@ package mobileui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -276,20 +278,49 @@ func (m *Mobile) liveAgent() string {
 // usable remembered pick, then the first usable catalog model, as the
 // reference resolves.
 func (m *Mobile) liveModel() string {
-	own := ""
-	if top, active := m.draftActive(); active {
-		if draft := m.drafts[string(top.workspace)]; draft != nil {
-			own = draft.model
-		}
-	} else if _, proj, ok := m.activeSession(); ok {
-		own = proj.Session.Model.Or("")
-	}
-	if own != "" {
-		return own
-	}
 	defaults := m.composerDefaults()
-	return clientui.ResolveModelSelection("", defaults.agentModels[m.liveAgent()],
-		defaults.defaultModel, m.recentModels(), m.modelsSource())
+	in := clientui.LiveModelInput{
+		AgentDefault:  defaults.agentModels[m.liveAgent()],
+		ConfigDefault: defaults.defaultModel,
+		Models:        m.modelsSource(),
+	}
+	var server *clientcore.ServerCore
+	var workspaceID, sessionID, draftAgent string
+	if top, active := m.draftActive(); active {
+		in.Draft = true
+		if draft := m.drafts[string(top.workspace)]; draft != nil {
+			in.DraftModel = draft.model
+		}
+		draftAgent = m.liveAgent()
+		if srv, _, ok := m.activeServer(); ok {
+			server = srv
+			workspaceID = string(top.workspace)
+			in.WorkspaceLast = clientcore.WorkspaceLastModel(srv.Workspaces(), workspaceID)
+		}
+	} else if srv, proj, ok := m.activeSession(); ok {
+		server = srv
+		in.SessionModel = proj.Session.Model.Or("")
+		workspaceID = string(proj.Session.WorkspaceID)
+		sessionID = string(proj.Session.ID)
+	}
+	needsServerDefault := (!in.Draft && in.SessionModel == "") ||
+		(in.Draft && in.DraftModel == "" && in.WorkspaceLast == "")
+	if needsServerDefault && server != nil && workspaceID != "" {
+		m.mu.Lock()
+		gen := m.modelsGeneration
+		m.mu.Unlock()
+		key := fmt.Sprintf("%s|%s|%s|%s|%d", workspaceID, sessionID, draftAgent, server.ConfigRevision(), gen)
+		if m.resolvedModels.Begin(key, time.Now()) {
+			go func() {
+				model, err := server.Connection().ResolvedModel(context.Background(), workspaceID, sessionID, draftAgent)
+				m.onMain(func() { m.resolvedModels.Complete(key, model, err == nil, time.Now()) })
+			}()
+		}
+		if value, ok := m.resolvedModels.Lookup(key); ok {
+			in.ResolvedDefault, in.ResolvedDefaultReady = value, true
+		}
+	}
+	return clientui.ResolveLiveModel(in)
 }
 
 // pushRecentModel remembers one model selection, reasoning level included,
@@ -300,14 +331,6 @@ func (m *Mobile) pushRecentModel(reference string) {
 	}
 	m.composerStore.recent = clientui.PushRecentModel(m.composerStore.recent, reference, recentModelsLimit)
 	m.saveComposerStore()
-}
-
-// recentModels is the remembered picks, most recent first.
-func (m *Mobile) recentModels() []string {
-	if m.composerStore == nil {
-		return nil
-	}
-	return append([]string(nil), m.composerStore.recent...)
 }
 
 // contextUsage reads the open session's context usage, the desktop
@@ -474,6 +497,7 @@ func (m *Mobile) refreshModels() {
 		m.onMain(func() {
 			m.mu.Lock()
 			m.models = options
+			m.modelsGeneration++
 			m.mu.Unlock()
 		})
 	}()
@@ -570,6 +594,17 @@ func (m *Mobile) applyModel(reference string) {
 		draft.model = reference
 		m.applyComposerDraftEntry(string(top.workspace), m.composer.prompt(),
 			m.composer.DraftDocument(), reference, draft.agent)
+		// Persist the manual pair on the project on the server immediately so
+		// a future session remembers it even before this draft's first send.
+		if reference != "" {
+			workspace := string(top.workspace)
+			if server, _, ok := m.activeServer(); ok {
+				go func() {
+					_, _ = server.Connection().SetWorkspaceModel(context.Background(),
+						clientcore.ParseID(workspace), reference)
+				}()
+			}
+		}
 		return
 	}
 	server, session, ok := m.activeSession()
@@ -733,7 +768,8 @@ func composerConfigAgentModels(raw any) map[string]string {
 			continue
 		}
 		if model, ok := fields["model"].(string); ok && model != "" {
-			out[id] = model
+			thought, _ := fields["thoughtLevel"].(string)
+			out[id] = clientui.PairModelReference(model, thought)
 		}
 	}
 	return out

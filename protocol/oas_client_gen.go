@@ -383,8 +383,12 @@ type Invoker interface {
 	CreateProviderDocument(ctx context.Context, request *ProviderCreate) (*ProviderDocument, error)
 	// CreateSession invokes createSession operation.
 	//
-	// Creates a session in a workspace. Its first durable event is `session.created`. Errors:
-	// `404 workspace_not_found`.
+	// Creates a session in a workspace. Its first durable event is `session.created`. When the project has
+	// a remembered last manual model
+	//
+	//  - thought-level pair, it is seeded as the new session's initial `model` (append-only
+	//    `session.model.changed`) so the session starts on that pair without affecting any existing
+	//    session. Errors: `404 workspace_not_found`.
 	//
 	// POST /api/v1/sessions
 	CreateSession(ctx context.Context, request *CreateSessionRequest) (*Session, error)
@@ -685,6 +689,23 @@ type Invoker interface {
 	//
 	// GET /api/v1/providers/{id}
 	GetProviderDocument(ctx context.Context, params GetProviderDocumentParams) (*ProviderDocument, error)
+	// GetResolvedModel invokes getResolvedModel operation.
+	//
+	// Resolves the effective model pair using the exact same precedence and catalog selection as a normal
+	// (non-command) turn: for `sessionID` the session's own `model` (when non-empty), else the active
+	// agent's default pair, config `model`, and the catalog fallback (available, not disabled, text+tools
+	// models ordered by release date then reference). Only in that pure catalog fallback (no session,
+	// project, agent, or config model reference anywhere) the pair selects the fallback model's highest
+	// reasoning variant (`provider/model#variant`), or its default variant when the model offers no
+	// reasoning levels. Explicit selections (manual session model, slider "default" level, agent/config
+	// default model) and auxiliary calls such as title generation are never promoted to highest effort.
+	// For a draft (no `sessionID`), pass the draft's `agent` and no `sessionID`; an explicit draft model
+	// pick is applied by the client before the session is created. The composer's model chip uses this so
+	// its display matches what a turn actually requests. Errors: `400 model_unavailable`,
+	// `400 model_variant_unavailable`, `404 workspace_not_found`, `404 session_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/resolved-model
+	GetResolvedModel(ctx context.Context, params GetResolvedModelParams) (*ResolvedModelResponse, error)
 	// GetSession invokes getSession operation.
 	//
 	// Errors: `404 session_not_found`.
@@ -1032,10 +1053,13 @@ type Invoker interface {
 	// PatchAgentDefinition invokes patchAgentDefinition operation.
 	//
 	// Splices the global configuration: `enabled` joins or lifts the profile's `disabled` entry, and
-	// `model` / `thoughtLevel` write the profile's inline override. Only a built-in or inline
+	// `model` / `thoughtLevel` write the profile's inline override as one coupled pair. Setting `model` to
+	// empty clears `thoughtLevel` as well; a `thoughtLevel` must be a reasoning variant offered by `model`
+	// (`400 model_unavailable` or `400 model_variant_unavailable` otherwise). Only a built-in or inline
 	// configuration profile accepts the overrides — a definition file's values are edited through its
-	// write request — and only a user agent file may toggle. Errors: `404 workspace_not_found`,
-	// `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+	// write request — and only a user agent file may toggle. Errors: `404 workspace_not_found`, `404
+	// agent_not_found`, `400 invalid_body`, `400 model_unavailable`, `400 model_variant_unavailable`,
+	// `409 config_conflict`, `503 config_unavailable`.
 	//
 	// PATCH /api/v1/workspaces/{id}/agents/{agent}
 	PatchAgentDefinition(ctx context.Context, request *AgentDefinitionPatch, params PatchAgentDefinitionParams) (*AgentDefinition, error)
@@ -1247,6 +1271,17 @@ type Invoker interface {
 	//
 	// POST /api/v1/automations/{id}/enabled
 	SetAutomationEnabled(ctx context.Context, request *SetAutomationEnabledRequest, params SetAutomationEnabledParams) (*Automation, error)
+	// SetWorkspaceModel invokes setWorkspaceModel operation.
+	//
+	// Records the project's most recent manual model + thought-level selection (`provider/model#variant`,
+	// or `provider/model` for the model's default variant). Every future session created in this workspace
+	// starts with this pair when the create request does not name one explicitly. Existing sessions are
+	// never modified. Last write wins; no `baseRevision` is required. Empty string clears the remembered
+	// pair. Errors: `400 invalid_model_reference`, `400 model_unavailable`,
+	// `400 model_variant_unavailable`, `404 workspace_not_found`.
+	//
+	// PUT /api/v1/workspaces/{id}/model
+	SetWorkspaceModel(ctx context.Context, request *SetWorkspaceModelRequest, params SetWorkspaceModelParams) (*Workspace, error)
 	// UpdateAgentDefinition invokes updateAgentDefinition operation.
 	//
 	// Rewrites the agent's global definition file. Fields the request does not edit — permission rules,
@@ -3079,8 +3114,12 @@ func (c *Client) sendCreateProviderDocument(ctx context.Context, request *Provid
 
 // CreateSession invokes createSession operation.
 //
-// Creates a session in a workspace. Its first durable event is `session.created`. Errors:
-// `404 workspace_not_found`.
+// Creates a session in a workspace. Its first durable event is `session.created`. When the project has
+// a remembered last manual model
+//
+//   - thought-level pair, it is seeded as the new session's initial `model` (append-only
+//     `session.model.changed`) so the session starts on that pair without affecting any existing
+//     session. Errors: `404 workspace_not_found`.
 //
 // POST /api/v1/sessions
 func (c *Client) CreateSession(ctx context.Context, request *CreateSessionRequest) (*Session, error) {
@@ -6895,6 +6934,157 @@ func (c *Client) sendGetProviderDocument(ctx context.Context, params GetProvider
 
 	stage = "DecodeResponse"
 	result, err := decodeGetProviderDocumentResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetResolvedModel invokes getResolvedModel operation.
+//
+// Resolves the effective model pair using the exact same precedence and catalog selection as a normal
+// (non-command) turn: for `sessionID` the session's own `model` (when non-empty), else the active
+// agent's default pair, config `model`, and the catalog fallback (available, not disabled, text+tools
+// models ordered by release date then reference). Only in that pure catalog fallback (no session,
+// project, agent, or config model reference anywhere) the pair selects the fallback model's highest
+// reasoning variant (`provider/model#variant`), or its default variant when the model offers no
+// reasoning levels. Explicit selections (manual session model, slider "default" level, agent/config
+// default model) and auxiliary calls such as title generation are never promoted to highest effort.
+// For a draft (no `sessionID`), pass the draft's `agent` and no `sessionID`; an explicit draft model
+// pick is applied by the client before the session is created. The composer's model chip uses this so
+// its display matches what a turn actually requests. Errors: `400 model_unavailable`,
+// `400 model_variant_unavailable`, `404 workspace_not_found`, `404 session_not_found`.
+//
+// GET /api/v1/workspaces/{id}/resolved-model
+func (c *Client) GetResolvedModel(ctx context.Context, params GetResolvedModelParams) (*ResolvedModelResponse, error) {
+	res, err := c.sendGetResolvedModel(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetResolvedModel(ctx context.Context, params GetResolvedModelParams) (res *ResolvedModelResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getResolvedModel"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/resolved-model"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetResolvedModelOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/resolved-model"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "sessionID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sessionID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.SessionID.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "agent" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "agent",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Agent.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetResolvedModelResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -11105,10 +11295,13 @@ func (c *Client) sendMoveSession(ctx context.Context, request *MoveSessionReques
 // PatchAgentDefinition invokes patchAgentDefinition operation.
 //
 // Splices the global configuration: `enabled` joins or lifts the profile's `disabled` entry, and
-// `model` / `thoughtLevel` write the profile's inline override. Only a built-in or inline
+// `model` / `thoughtLevel` write the profile's inline override as one coupled pair. Setting `model` to
+// empty clears `thoughtLevel` as well; a `thoughtLevel` must be a reasoning variant offered by `model`
+// (`400 model_unavailable` or `400 model_variant_unavailable` otherwise). Only a built-in or inline
 // configuration profile accepts the overrides — a definition file's values are edited through its
-// write request — and only a user agent file may toggle. Errors: `404 workspace_not_found`,
-// `404 agent_not_found`, `400 invalid_body`, `409 config_conflict`, `503 config_unavailable`.
+// write request — and only a user agent file may toggle. Errors: `404 workspace_not_found`, `404
+// agent_not_found`, `400 invalid_body`, `400 model_unavailable`, `400 model_variant_unavailable`,
+// `409 config_conflict`, `503 config_unavailable`.
 //
 // PATCH /api/v1/workspaces/{id}/agents/{agent}
 func (c *Client) PatchAgentDefinition(ctx context.Context, request *AgentDefinitionPatch, params PatchAgentDefinitionParams) (*AgentDefinition, error) {
@@ -13762,6 +13955,116 @@ func (c *Client) sendSetAutomationEnabled(ctx context.Context, request *SetAutom
 
 	stage = "DecodeResponse"
 	result, err := decodeSetAutomationEnabledResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// SetWorkspaceModel invokes setWorkspaceModel operation.
+//
+// Records the project's most recent manual model + thought-level selection (`provider/model#variant`,
+// or `provider/model` for the model's default variant). Every future session created in this workspace
+// starts with this pair when the create request does not name one explicitly. Existing sessions are
+// never modified. Last write wins; no `baseRevision` is required. Empty string clears the remembered
+// pair. Errors: `400 invalid_model_reference`, `400 model_unavailable`,
+// `400 model_variant_unavailable`, `404 workspace_not_found`.
+//
+// PUT /api/v1/workspaces/{id}/model
+func (c *Client) SetWorkspaceModel(ctx context.Context, request *SetWorkspaceModelRequest, params SetWorkspaceModelParams) (*Workspace, error) {
+	res, err := c.sendSetWorkspaceModel(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendSetWorkspaceModel(ctx context.Context, request *SetWorkspaceModelRequest, params SetWorkspaceModelParams) (res *Workspace, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("setWorkspaceModel"),
+		semconv.HTTPRequestMethodKey.String("PUT"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/model"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, SetWorkspaceModelOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/model"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PUT", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeSetWorkspaceModelRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeSetWorkspaceModelResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

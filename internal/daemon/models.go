@@ -2,9 +2,13 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"strings"
 
+	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/catalog"
-	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/provider/registry"
 	"github.com/ijkzen/artemis/internal/state"
@@ -67,29 +71,22 @@ func catalogModelFunc(service *catalog.Service) func(ctx context.Context, worksp
 	}
 }
 
-// resolveSessionModel applies the catalog selection precedence for work that
-// has no turn context, such as a manual compaction.
-func resolveSessionModel(ctx context.Context, store *state.Store, configs *config.Manager, service *catalog.Service, sessionID string) (catalog.Selection, error) {
+// resolveSessionModel applies the same pair and precedence rules as the turn
+// resolver for work that has no turn context, such as manual compaction or
+// parent-model fallback. The returned Reference carries the winning pair's
+// variant (`provider/model#variant`) so callers reading Reference.String()
+// receive the model and its thought level together.
+func resolveSessionModel(ctx context.Context, store *state.Store, contexts *contextsnapshot.Manager, service *catalog.Service, sessionID string) (catalog.Selection, error) {
 	session, err := store.GetSession(ctx, sessionID)
 	if err != nil {
 		return catalog.Selection{}, err
 	}
-	workspace, err := store.GetWorkspace(ctx, session.WorkspaceID)
+	mr, err := contexts.SessionModelRequest(ctx, sessionID, session.WorkspaceID)
 	if err != nil {
 		return catalog.Selection{}, err
 	}
-	resolved := configs.Resolve(workspace.Root)
-	agentModel := ""
-	if profile, ok := resolved.Settings.Agents[session.AgentID]; ok {
-		agentModel = profile.Model
-	}
-	override := ""
-	sessionModel := session.Model
-	if session.ModelOverride {
-		override, sessionModel = session.Model, ""
-	}
 	if service == nil {
-		raw := firstNonEmpty(override, agentModel, sessionModel, resolved.Settings.Model)
+		raw := firstNonEmpty(mr.Override, mr.AgentModel, mr.SessionModel, mr.DefaultModel)
 		ref, err := catalog.ParseReference(raw)
 		if err != nil {
 			return catalog.Selection{}, err
@@ -97,11 +94,12 @@ func resolveSessionModel(ctx context.Context, store *state.Store, configs *confi
 		return catalog.Selection{Reference: ref}, nil
 	}
 	return service.Resolve(ctx, catalog.ResolveRequest{
-		WorkspaceID:   session.WorkspaceID,
-		Override:      override,
-		AgentModel:    agentModel,
-		SessionModel:  sessionModel,
-		ConfigDefault: resolved.Settings.Model,
+		WorkspaceID:               mr.WorkspaceID,
+		Override:                  mr.Override,
+		AgentModel:                mr.AgentModel,
+		SessionModel:              mr.SessionModel,
+		ConfigDefault:             mr.DefaultModel,
+		PreferMaxEffortOnFallback: mr.HighestDefaultEffort,
 	})
 }
 
@@ -117,6 +115,112 @@ func rawUsage(usage *provider.Usage) *protocol.UsageData {
 		CacheWriteTokens: usage.CacheWriteTokens, TotalTokens: usage.TotalTokens,
 		NonCachedInputTokens: usage.NonCachedInputTokens, Source: "provider",
 	}
+}
+
+// validateModelSelection validates one `provider/model[#variant]` pair
+// reference against the merged catalog (when a catalog service is attached).
+// Variant lookup goes through model.Variant, so a level the model does not
+// offer fails with model_variant_unavailable rather than reaching a request.
+func (h *Handler) validateModelSelection(ctx context.Context, workspaceID, raw string) error {
+	if raw == "" {
+		return nil
+	}
+	ref, err := catalog.ParseReference(raw)
+	if err != nil {
+		return apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"invalid_model_reference", "model must be provider/model#variant")
+	}
+	return h.validateModelRef(ctx, workspaceID, ref)
+}
+
+func (h *Handler) validateModelRef(ctx context.Context, workspaceID string, ref catalog.Reference) error {
+	if h.models == nil {
+		return nil
+	}
+	if _, _, err := h.models.Lookup(ctx, workspaceID, ref); err != nil {
+		return modelCatalogAPIError(err)
+	}
+	return nil
+}
+
+func modelCatalogAPIError(err error) error {
+	var catalogErr *catalog.Error
+	if errors.As(err, &catalogErr) {
+		switch catalogErr.Code {
+		case catalog.CodeModelUnavailable:
+			return apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+				"model_unavailable", catalogErr.Message)
+		case catalog.CodeVariantUnavailable:
+			return apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+				"model_variant_unavailable", catalogErr.Message)
+		}
+	}
+	return apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+		"model_unavailable", "model is unavailable")
+}
+
+// GetResolvedModel implements GET /api/v1/workspaces/{id}/resolved-model.
+// Returns the exact model pair reference a non-command turn would request,
+// computed through contextsnapshot.EffectiveModel (the same resolution core
+// Resolve uses). The composer chip reads it so display equals execution.
+func (h *Handler) GetResolvedModel(ctx context.Context, params protocol.GetResolvedModelParams) (*protocol.ResolvedModelResponse, error) {
+	workspaceID := string(params.ID)
+	workspace, err := h.store.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return nil, notFound(err, "workspace_not_found", "workspace not found")
+	}
+	sessionID := params.SessionID.Or("")
+	if sessionID != "" {
+		sess, sErr := h.store.GetSession(ctx, sessionID)
+		if sErr != nil || sess.WorkspaceID != workspaceID {
+			return nil, apierr.New(http.StatusNotFound, apierr.TypeNotFound, "session_not_found", "session not found")
+		}
+	}
+	if h.contexts == nil {
+		fallback := h.resolveConfig(workspace.Root).Settings.Model
+		if sessionID != "" {
+			sess, _ := h.store.GetSession(ctx, sessionID)
+			if sess.Model != "" {
+				fallback = sess.Model
+			}
+		}
+		return &protocol.ResolvedModelResponse{Model: fallback}, nil
+	}
+	model, err := h.contexts.EffectiveModel(ctx, sessionID, workspaceID, params.Agent.Or(""))
+	if err != nil {
+		if errors.Is(err, state.ErrNotFound) {
+			return nil, apierr.New(http.StatusNotFound, apierr.TypeNotFound, "session_not_found", "session not found")
+		}
+		return nil, modelCatalogAPIError(err)
+	}
+	return &protocol.ResolvedModelResponse{Model: model}, nil
+}
+
+// validateModelPair normalizes and validates a profile's coupled model and
+// thought level. An empty model clears the level so the pair never outlives
+// its model; a non-empty level must be a variant of that exact model. It
+// returns the base `provider/model` string and the level for separate config
+// storage.
+func (h *Handler) validateModelPair(ctx context.Context, workspaceID, model, thoughtLevel string) (string, string, error) {
+	model = strings.TrimSpace(model)
+	thoughtLevel = strings.TrimSpace(thoughtLevel)
+	if model == "" {
+		return "", "", nil
+	}
+	ref, err := catalog.ParseReference(model)
+	if err != nil {
+		return "", "", apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"invalid_model_reference", "model must be provider/model#variant")
+	}
+	base := catalog.Reference{ProviderID: ref.ProviderID, ModelID: ref.ModelID}.String()
+	lookupRef := ref
+	if thoughtLevel != "" {
+		lookupRef.Variant = thoughtLevel
+	}
+	if err := h.validateModelRef(ctx, workspaceID, lookupRef); err != nil {
+		return "", "", err
+	}
+	return base, thoughtLevel, nil
 }
 
 func firstNonEmpty(values ...string) string {

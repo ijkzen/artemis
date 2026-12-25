@@ -456,7 +456,6 @@ func pinTurnContext(execution *activeExecution, turnContext *TurnContext) {
 	execution.system = turnContext.System
 	execution.agentID = turnContext.AgentID
 	execution.model = turnContext.Model
-	execution.thoughtLevel = turnContext.ThoughtLevel
 	execution.contextWindow = turnContext.ContextWindow
 	execution.outputLimit = turnContext.OutputLimit
 	execution.skills = turnContext.Skills
@@ -686,10 +685,12 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 			Tools: r.toolDefinitionsFor(ctx, execution.profile, workspaceID, executionAgentID(execution),
 				execution.agentRules, execution.automationTurn, execution.automationID),
 			MaxOutputTokens: r.outputBudget(execution, attempt),
-			// The profile's default reasoning effort: the request hooks see it
-			// in the options they lower back, so a pass-through hook keeps it
-			// and a hook may override it.
-			Options: provider.RequestOptions{ReasoningEffort: execution.thoughtLevel},
+			// Reasoning/thinking parameters belong to the selected model's
+			// variant, which the provider registry applies from Model's
+			// #variant suffix. Keeping per-request options zero-valued lets
+			// that one variant drive the pair, while request hooks can still
+			// add explicit overrides below.
+			Options: provider.RequestOptions{},
 		}
 		r.applySessionContextHook(sessionID, execution, &outgoing)
 		r.applyModelRequestHook(sessionID, executionAgentID(execution), hook.RequestKindPrimary, &outgoing)

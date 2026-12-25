@@ -249,7 +249,8 @@ contract, keeping Artemis's `<subagent>` result envelope and #2/#3 event orderin
 - **Child profile and context**: `CreateChildSession(parent, description, selectedAgentID)`
   records the selected agent on the child. Its turns resolve that profile through the normal
   workspace context snapshot: the selected profile's prompt, tool allow/deny rules, agent-layer
-  permission rules, thought level, and model. The parent's transcript is never copied. Automation
+  permission rules, and the coupled model+thought-level pair (as one
+  `provider/model[#variant]` reference). The parent's transcript is never copied. Automation
   turns pass `AutomationTurn` to the child as the existing automation-source prompt marker, so
   scheduled-run mutation-tool restrictions and `CronPauseSelf` visibility rules still apply.
 - **Continuation (`sessionID`)**: without `sessionID` a new direct child session is created with
@@ -261,16 +262,28 @@ contract, keeping Artemis's `<subagent>` result envelope and #2/#3 event orderin
   admitting the new prompt. The new prompt is admitted with `steer` delivery so a running child
   picks it up at a turn boundary (or starts normally when idle); a fresh child uses `queue`.
 - **Model precedence and validation**:
-  - Explicit `model` is validated first and always wins when present.
-  - New child without explicit `model`: selected profile's `model`, else the parent session's
-    model (`ModelForSession` fallback), else normal config/catalog default resolution.
-  - Continuation with a different `agent` and no explicit `model`: the new profile's `model` is
-    pinned when non-empty; when the new profile has no `model`, the child's stored model is left
-    unchanged. Continuation with the same `agent` and no explicit `model` also leaves the child's
-    stored model unchanged.
+  - Model and thought level travel as **one pair** inside a single
+    `provider/model[#variant]` reference. The child turn applies that variant's
+    own catalog settings; profile `thoughtLevel` is never layered on afterward
+    as an independent `ReasoningEffort` override.
+  - Explicit `model` is validated first and always wins when present (it also
+    overrides the profile's `thoughtLevel` as one pair).
+  - New child without explicit `model`: selected profile's pair
+    (`profile.model` with `#profile.thoughtLevel` when `thoughtLevel` is
+    non-empty) when `profile.model` is non-empty; otherwise the profile is
+    inheriting and uses the parent session's pair (`parent.session.model`, else
+    the variant-qualified pair from `ModelForSession`).
+  - Continuation with a different `agent` and no explicit `model`: the new profile's
+    pair is pinned when the new profile has `model` set; when the new profile has
+    no `model`, the child's stored model is left unchanged. Continuation with
+    the same `agent` and no explicit `model` also leaves the child's stored model
+    unchanged.
   - Child model pins write `SetSessionOverrideModel` (`model_override = true`) with the
-    normalized `provider/model[#variant]` reference so they outrank the profile's `model` in the
-    turn resolver, matching V2's `session.model` precedence.
+    normalized `provider/model[#variant]` reference. Because a non-empty
+    `session.model` is the session's own pair in the turn resolver, that pin is
+    what every child turn resolves (profile `thoughtLevel` no longer overrides
+    it independently). Subagent pins never update the project's
+    `Workspace.model` last-manual record.
   - When the model catalog is active (configured provider sources exist), provider/model
     availability and variant validity are checked **before** any session creation, agent/model
     switch, or prompt admission. Bad syntax fails with `model_reference_invalid`, unavailable

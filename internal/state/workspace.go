@@ -41,6 +41,11 @@ type Workspace struct {
 	CustomName bool
 	Revision   int64
 	CreatedMs  int64
+	// Model is the project's last manually chosen model + thought-level pair
+	// (`provider/model` or `provider/model#variant`). It seeds new sessions at
+	// creation and never rewrites an existing session's model. Empty when no
+	// manual model choice has been recorded in this project.
+	Model string
 }
 
 // WorkspaceUpdate is one optimistic display-name or root update.
@@ -184,8 +189,8 @@ func (s *Store) WorkspaceStats(ctx context.Context, id string) (WorkspaceStats, 
 func (s *Store) readWorkspace(ctx context.Context, q queryRower, id string) (*Workspace, error) {
 	var w Workspace
 	err := q.QueryRowContext(ctx,
-		`SELECT id, root, name, name_custom, revision, created_ms FROM workspaces WHERE id = ?`, id,
-	).Scan(&w.ID, &w.Root, &w.Name, &w.CustomName, &w.Revision, &w.CreatedMs)
+		`SELECT id, root, name, name_custom, revision, created_ms, model FROM workspaces WHERE id = ?`, id,
+	).Scan(&w.ID, &w.Root, &w.Name, &w.CustomName, &w.Revision, &w.CreatedMs, &w.Model)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		err = q.QueryRowContext(ctx,
 			`SELECT id, root, name, created_ms FROM workspaces WHERE id = ?`, id,
@@ -295,6 +300,41 @@ func (s *Store) UpdateWorkspace(ctx context.Context, id string, update Workspace
 		return nil
 	})
 	return previous, current, err
+}
+
+// SetWorkspaceModel records the project's last manually chosen model +
+// thought-level pair without touching any existing session. Last write wins
+// (no baseRevision CAS): the project's remembered pair is the most recent
+// manual choice. An unchanged pair is a no-op and keeps the revision. It
+// applies to the loose workspace too, whose sessions may still pick models.
+func (s *Store) SetWorkspaceModel(ctx context.Context, id, model string) (*Workspace, error) {
+	model = strings.TrimSpace(model)
+	var current *Workspace
+	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		before, err := s.readWorkspace(ctx, w.tx, id)
+		if err != nil {
+			return err
+		}
+		if before.Model == model {
+			current = before
+			return nil
+		}
+		next := *before
+		next.Model = model
+		next.Revision++
+		if _, err := w.tx.ExecContext(ctx,
+			`UPDATE workspaces SET model = ?, revision = ? WHERE id = ?`,
+			next.Model, next.Revision, id,
+		); err != nil {
+			return fmt.Errorf("state: update workspace model: %w", err)
+		}
+		current = &next
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return current, nil
 }
 
 func relocateSessionDirectory(directory, oldRoot, newRoot string) (string, bool) {

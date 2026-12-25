@@ -175,7 +175,7 @@ func (h *Handler) CreateAgentDefinition(ctx context.Context, req *protocol.Agent
 	if h.agentFiles == "" {
 		return nil, agentFilesUnavailable()
 	}
-	spec, err := h.agentWriteSpec(req)
+	spec, err := h.agentWriteSpec(ctx, req, workspace.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +214,7 @@ func (h *Handler) UpdateAgentDefinition(ctx context.Context, req *protocol.Agent
 	if h.config == nil {
 		return nil, configUnavailable()
 	}
-	spec, err := h.agentWriteSpec(req)
+	spec, err := h.agentWriteSpec(ctx, req, workspace.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -308,6 +308,26 @@ func (h *Handler) PatchAgentDefinition(ctx context.Context, req *protocol.AgentD
 	if req.Enabled.Set && kind == agentKindBuiltin {
 		return nil, agentConflict("a built-in agent cannot be disabled")
 	}
+	// Resolve and validate the coupled model + thought-level pair before any
+	// config splice so a rejected pair leaves no partial change behind.
+	ovModel, ovThought := "", ""
+	if (req.Model.Set || req.ThoughtLevel.Set) && !file {
+		if current, ok := mergedAgent(pre, workspace.Root, id); ok {
+			ovModel, ovThought = current.Model, current.ThoughtLevel
+		} else if inline, has := pre.Settings.Agents[id]; has {
+			ovModel, ovThought = inline.Model, inline.ThoughtLevel
+		}
+		if req.Model.Set {
+			ovModel = req.Model.Value
+		}
+		if req.ThoughtLevel.Set {
+			ovThought = req.ThoughtLevel.Value
+		}
+		ovModel, ovThought, err = h.validateModelPair(ctx, workspace.ID, ovModel, ovThought)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if req.Enabled.Set && (file || kind == agentKindInline) {
 		if err := h.config.SetAgentDisabled(id, !req.Enabled.Value); err != nil {
 			return nil, configError(err)
@@ -319,7 +339,7 @@ func (h *Handler) PatchAgentDefinition(ctx context.Context, req *protocol.AgentD
 		}
 	}
 	if (req.Model.Set || req.ThoughtLevel.Set) && !file {
-		if err := h.config.SetAgentOverride(id, req.Model.Or(""), req.ThoughtLevel.Or("")); err != nil {
+		if err := h.config.SetAgentOverride(id, ovModel, ovThought); err != nil {
 			return nil, configError(err)
 		}
 		if req.Model.Set {
@@ -493,16 +513,14 @@ func (h *Handler) checkAgentIDFree(resolved *config.Resolved, name string) error
 
 // agentWriteSpec validates a write request onto a file spec. The name rules
 // are the loader's; a reserved name is a conflict, not a malformed body.
-func (h *Handler) agentWriteSpec(req *protocol.AgentDefinitionWriteRequest) (definition.AgentFileSpec, error) {
+func (h *Handler) agentWriteSpec(ctx context.Context, req *protocol.AgentDefinitionWriteRequest, workspaceID string) (definition.AgentFileSpec, error) {
 	if req == nil {
 		return definition.AgentFileSpec{}, agentInvalid("a request body is required")
 	}
 	spec := definition.AgentFileSpec{
-		Name:         strings.TrimSpace(req.Name),
-		Description:  strings.TrimSpace(req.Description),
-		Prompt:       strings.TrimSpace(req.Prompt),
-		Model:        strings.TrimSpace(req.Model.Or("")),
-		ThoughtLevel: strings.TrimSpace(req.ThoughtLevel.Or("")),
+		Name:        strings.TrimSpace(req.Name),
+		Description: strings.TrimSpace(req.Description),
+		Prompt:      strings.TrimSpace(req.Prompt),
 	}
 	if req.Mode.Set {
 		spec.Mode = string(req.Mode.Value)
@@ -531,6 +549,11 @@ func (h *Handler) agentWriteSpec(req *protocol.AgentDefinitionWriteRequest) (def
 	if spec.Prompt == "" {
 		return definition.AgentFileSpec{}, agentInvalid("an agent needs a prompt")
 	}
+	model, thought, err := h.validateModelPair(ctx, workspaceID, req.Model.Or(""), req.ThoughtLevel.Or(""))
+	if err != nil {
+		return definition.AgentFileSpec{}, err
+	}
+	spec.Model, spec.ThoughtLevel = model, thought
 	return spec, nil
 }
 

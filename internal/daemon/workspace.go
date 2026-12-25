@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ijkzen/artemis/internal/apierr"
@@ -229,5 +230,32 @@ func toWorkspace(w *state.Workspace) *protocol.Workspace {
 		Name:     w.Name,
 		Revision: w.Revision,
 		Created:  w.CreatedMs,
+		Model:    protocol.NewOptString(w.Model),
 	}
+}
+
+// SetWorkspaceModel implements PUT /api/v1/workspaces/{id}/model. It records
+// the project's last manual model + thought-level pair (validated as one
+// catalog variant selection) for future sessions without touching any
+// existing session. Last write wins; no baseRevision is required.
+func (h *Handler) SetWorkspaceModel(ctx context.Context, req *protocol.SetWorkspaceModelRequest, params protocol.SetWorkspaceModelParams) (*protocol.Workspace, error) {
+	workspaceID := string(params.ID)
+	if _, err := h.store.GetWorkspace(ctx, workspaceID); err != nil {
+		return nil, notFound(err, "workspace_not_found", "workspace not found")
+	}
+	if req == nil {
+		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"invalid_body", "model is required")
+	}
+	model := strings.TrimSpace(req.Model)
+	if err := h.validateModelSelection(ctx, workspaceID, model); err != nil {
+		return nil, err
+	}
+	workspace, err := h.store.SetWorkspaceModel(ctx, workspaceID, model)
+	if err != nil {
+		return nil, notFound(err, "workspace_not_found", "workspace not found")
+	}
+	wire := toWorkspace(workspace)
+	h.publishWorkspace(protocol.EventWorkspaceUpdated, "", workspace.ID, &protocol.WorkspaceUpdatedData{Workspace: *wire})
+	return wire, nil
 }

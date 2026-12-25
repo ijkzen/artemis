@@ -27,7 +27,10 @@ func (c *Client) Models(ctx context.Context, workspaceID protocol.ID, includeUna
 }
 
 // SetSessionModel appends session.model.changed and returns the updated
-// session. The selection is validated against the merged catalog.
+// session. The model and its #variant thought level form one pair validated
+// against the merged catalog; setting a non-empty model on a root session also
+// remembers it as the project's last manual pair for future sessions. Other
+// existing sessions are never modified.
 func (c *Client) SetSessionModel(ctx context.Context, id protocol.ID, model string) (*protocol.Session, error) {
 	generated, err := c.generated()
 	if err != nil {
@@ -36,4 +39,17 @@ func (c *Client) SetSessionModel(ctx context.Context, id protocol.ID, model stri
 	session, err := generated.UpdateSession(ctx, &protocol.UpdateSessionRequest{Model: protocol.NewOptString(model)},
 		protocol.UpdateSessionParams{ID: id})
 	return session, publicError(err)
+}
+
+// SetWorkspaceModel records the project's last manual model + thought-level
+// pair for future sessions without touching existing sessions. An empty
+// string clears the remembered pair.
+func (c *Client) SetWorkspaceModel(ctx context.Context, workspaceID protocol.ID, model string) (*protocol.Workspace, error) {
+	generated, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	workspace, err := generated.SetWorkspaceModel(ctx, &protocol.SetWorkspaceModelRequest{Model: model},
+		protocol.SetWorkspaceModelParams{ID: workspaceID})
+	return workspace, publicError(err)
 }

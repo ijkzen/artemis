@@ -133,9 +133,17 @@ func (s *Service) Resolve(ctx context.Context, req ResolveRequest) (Selection, e
 	}
 	SortModels(models)
 	model := models[0]
-	return Selection{
-		Reference: Reference{ProviderID: model.Reference.ProviderID, ModelID: model.Reference.ModelID},
-		Model:     model,
-		Variant:   Variant{ID: DefaultVariant},
-	}, nil
+	ref := Reference{ProviderID: model.Reference.ProviderID, ModelID: model.Reference.ModelID}
+	variant := Variant{ID: DefaultVariant}
+	if req.PreferMaxEffortOnFallback {
+		if top, ok := highestThinkingVariant(model.Variants); ok {
+			if err := validateSettingsForProtocol(string(model.Protocol), top.Settings); err != nil {
+				return Selection{}, &Error{Code: CodeVariantUnavailable,
+					Message: fmt.Sprintf("%s variant %q: %v", model.ModelID(), top.ID, err)}
+			}
+			ref.Variant = top.ID
+			variant = top
+		}
+	}
+	return Selection{Reference: ref, Model: model, Variant: variant}, nil
 }

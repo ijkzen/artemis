@@ -213,12 +213,9 @@ type composer struct {
 	model string
 	// modelOpen is the model popover's state, and modelPicker what it keeps
 	// between frames: the search, the browsed provider, and the effort
-	// slider's stop. modelOpenSeen tracks the picker's open transition,
-	// which seeds the browsed provider on the selection's provider.
+	// slider's stop. The shared picker seeds the provider on open.
 	modelOpen   bool
 	modelPicker clientui.ModelPickerState
-	// modelOpenSeen marks the open the seed ran for.
-	modelOpenSeen bool
 
 	// contextOpen is the context card's popover, and compactModel and
 	// compactAgent the toolbar's narrow steps.
@@ -286,14 +283,14 @@ type composer struct {
 	activityPendingSubagents map[string]bool
 }
 
-// builtinAgents is the shell's list of the server's built-in profiles
-// (GLOSSARY: build, plan, general, explore).
+// builtinAgents is the shell's list of main-agent profiles a session may run
+// as: only Build and Plan are primary main agents. General and Explore are
+// subagent profiles spawned by the subagent tool and never appear in the
+// composer's agent picker.
 func builtinAgents() []AgentOption {
 	return []AgentOption{
 		{ID: "build", Title: "Build", DescriptionKey: "composer.agent.build.description"},
 		{ID: "plan", Title: "Plan", DescriptionKey: "composer.agent.plan.description"},
-		{ID: "general", Title: "General", DescriptionKey: "composer.agent.general.description"},
-		{ID: "explore", Title: "Explore", DescriptionKey: "composer.agent.explore.description"},
 	}
 }
 
@@ -314,7 +311,6 @@ func (co *composer) Reset() {
 	co.sending = false
 	co.model = ""
 	co.modelOpen = false
-	co.modelOpenSeen = false
 	co.modelPicker.Reset()
 	co.contextOpen = false
 	co.compactModel = false
@@ -1499,153 +1495,29 @@ func (co *composer) modelOptions() []clientui.ModelOption {
 	return co.actions.Models()
 }
 
-// modelPickerChip is the model picker: the chip names the current model and
-// its reasoning level — the level with the reference's vertical effort
+// modelPickerChip is the model picker: the shared chip names the current model
+// and its reasoning level — the level with the reference's vertical effort
 // meter beside it — and its popover searches the catalog and adjusts the
 // selected model's effort in place. A choice stays on the session, so the
-// popover stays open for the slider. A narrow row drops the texts for the
-// icon alone.
+// popover stays open for the slider. The composer never shows an inherit row.
 func (co *composer) modelPickerChip(c *ui.Context) {
-	t := c.Theme()
-	// Each open starts on the selection's provider, as the reference's menu
-	// opens on the selected group; the user's browse lasts the open.
-	if co.modelOpen && !co.modelOpenSeen {
-		co.modelOpenSeen = true
-		co.modelPicker.SeedProvider(clientui.ProviderIDOf(co.modelOptions(), co.currentModel()))
-	}
-	if !co.modelOpen {
-		co.modelOpenSeen = false
-	}
-	menuTheme := clientui.ComposerMenuTheme(t)
-	menu := ui.MenuBase(c.Key("model-picker"), &co.modelOpen)
-	chip := menu.Trigger
-	chip.Padding(4, 8).Radius(6).Gap(4).AlignItems(ui.Center).MinHeight(28)
-	title, level := clientui.ModelDisplay(c, co.modelOptions(), co.currentModel())
-	display := title
-	if display == "" {
-		display = msg(c, "composer.model.select", nil)
-	}
-	label := display
-	if level != "" {
-		label += " · " + level
-	}
-	chip.Label(msg(c, "composer.model", map[string]any{"model": label}))
-	switch {
-	case chip.Pressed(), chip.Hovered():
-		chip.Background(t.SurfacePressed)
-	}
-	chip.Children(func() {
-		ui.Icon(c, icons.CPU).FontSize(14).TextColor(t.TextMuted)
-		if co.compactModel {
-			// The narrow step: the icon and the chevron alone.
-			ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
-			return
-		}
-		text := t.Text
-		if title == "" {
-			text = t.TextMuted
-		}
-		ui.Text(c, display).FontSize(12).TextColor(text).SingleLine().MaxWidth(200)
-		if level != "" {
-			ui.Text(c, level).FontSize(12).TextColor(t.TextMuted).SingleLine()
-		}
-		ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
+	clientui.DesktopModelPicker(c, clientui.DesktopModelPickerOptions{
+		Key:        "model-picker",
+		State:      &co.modelPicker,
+		Open:       &co.modelOpen,
+		Models:     co.modelOptions,
+		Current:    co.currentModel,
+		Compact:    co.compactModel,
+		EmptyLabel: msg(c, "composer.model.select", nil),
+		PanelLabel: msg(c, "composer.model.panel", nil),
+		Apply: func(reference string) {
+			co.model = reference
+			if co.actions.ApplyModel != nil {
+				co.actions.ApplyModel(reference)
+			}
+		},
+		ProviderTitle: co.actions.ProviderTitle,
 	})
-	panel := menu.Popup(func(panel ui.Element) {
-		clientui.ModelPickerPanel(menuTheme, panel, clientui.ModelPickerWidth)
-		clientui.AnimateMenuPanel(panel)
-		panel.Label(msg(c, "composer.model.panel", nil))
-		clientui.ModelPickerBody(c, &co.modelPicker, clientui.ModelPickerOptions{
-			Models:        co.modelOptions,
-			Current:       co.currentModel,
-			ProviderTitle: co.actions.ProviderTitle,
-			Apply: func(reference string) {
-				co.model = reference
-				if co.actions.ApplyModel != nil {
-					co.actions.ApplyModel(reference)
-				}
-			},
-			RowHeight: clientui.ModelPickerRowHeight,
-			Row: func(model clientui.ModelOption, selected bool) bool {
-				if model.Unavailable {
-					clientui.ModelUnavailableRow(c, ui.Row(c), model, clientui.ModelPickerRowHeight)
-					return false
-				}
-				item := menu.Item().KeepOpen()
-				text := menuTheme.Text
-				if item.Highlighted() {
-					item.Background(menuTheme.Accent)
-					text = menuTheme.AccentText
-				}
-				clientui.ModelRow(c, item, model.Title, selected, text, clientui.ModelPickerRowHeight)
-				return item.Clicked()
-			},
-			// The provider row is the panel's first row: a submenu item the
-			// pointer's hover or a click opens, whose flyout lists the
-			// catalog's providers and checks the browsed one, as the
-			// reference's panel does.
-			ProviderRow: func(viewed string, providers []clientui.ProviderGroup, pick func(id string)) {
-				title := viewed
-				if co.actions.ProviderTitle != nil {
-					title = co.actions.ProviderTitle(viewed)
-				}
-				// The reference's trigger row: min-h 32, 8px side padding, the
-				// provider name at the base text size, and a 16px chevron at
-				// the row's end in the subtle step, hovered or open on the
-				// menu-hover layer — a navigation surface, not the selected
-				// model's accent.
-				row := menu.SubmenuItem()
-				row.Padding(clientui.Space0, clientui.Space8).Radius(6).AlignItems(ui.Center).
-					MinHeight(clientui.ModelPickerRowHeight).FillWidth()
-				row.Label(msg(c, "composer.model.provider", map[string]any{"provider": title}))
-				if row.Highlighted() {
-					row.Background(t.SurfaceHover)
-				}
-				row.Children(func() {
-					ui.Text(c, title).FontSize(14).TextColor(menuTheme.Text)
-					ui.Spacer(c)
-					ui.Icon(c, icons.ChevronRight).FontSize(16).TextColor(t.TextMuted)
-				})
-				menu.Submenu(row, func(flyout ui.Element) {
-					clientui.ModelPickerPanel(menuTheme, flyout, 0)
-					clientui.AnimateSubmenuPanel(flyout)
-					// The flyout's top rides the parent panel's top edge (the
-					// reference's align offset), a row's padding below the
-					// trigger row's own top.
-					// The reference's standoff: the flyout's right edge 9px
-					// off the trigger row's left, 4px outside the panel edge.
-					flyout.Margin(-clientui.Space4-1, -clientui.Space8-1, 0, 0)
-					for _, provider := range providers {
-						provider := provider
-						// The reference's option row: min-h 32, the name at the
-						// base text size, 8px left and a 32px right zone the
-						// check rides at 8px from the edge in the subtle step,
-						// hovered on the menu-hover layer.
-						item := menu.Item().KeepOpen()
-						item.MinHeight(clientui.ModelPickerRowHeight).FillWidth().Radius(6).
-							AlignItems(ui.Center).
-							Padding(clientui.Space0, clientui.Space8+clientui.Space24, clientui.Space0, clientui.Space8)
-						if item.Highlighted() {
-							item.Background(t.SurfaceHover)
-						}
-						item.Children(func() {
-							ui.Text(c, provider.Title).FontSize(14).TextColor(menuTheme.Text)
-							if provider.ID == viewed {
-								ui.Icon(c, icons.Check).FontSize(16).TextColor(t.TextMuted).
-									Absolute().Top(8).Right(8)
-							}
-						})
-						if item.Clicked() {
-							pick(provider.ID)
-						}
-					}
-				})
-			},
-		})
-	})
-	// The reference's popover opens below the chip and flips above where the
-	// window has no room, which is where a session's composer sits.
-	panel.AttachTo(chip, ui.AnchorBottomEnd, ui.AnchorTopEnd).Margin(4, 0, 0, 0)
 }
 
 // agentMenu builds the agent picker's menu: every built-in profile listed,

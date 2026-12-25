@@ -1,6 +1,5 @@
 [
   {"fixture":"settings commands","rule":"duplicate","target":"Enabled","reason":"per-row switches repeat the row's label by design; tests target rows by AccessAll+ClickAt, and row-scoped accessible names are the planned fix"},
-  {"fixture":"settings agents","rule":"duplicate","target":"Inherit default","reason":"per-row model pickers repeat the row's label by design; tests target rows by AccessAll+ClickAt"},
   {"fixture":"settings agents","rule":"duplicate","target":"Enabled","reason":"per-row switches repeat the row's label by design; tests target rows by AccessAll+ClickAt"},
   {"fixture":"settings agents","rule":"duplicate","target":"Edit","reason":"per-row actions repeat across rows by design; tests target rows by AccessAll+ClickAt"},
   {"fixture":"settings agents","rule":"duplicate","target":"Delete","reason":"per-row actions repeat across rows by design; tests target rows by AccessAll+ClickAt"},
