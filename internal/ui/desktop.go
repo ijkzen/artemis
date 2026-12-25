@@ -533,16 +533,15 @@ type Desktop struct {
 
 	// data pages: the config resolution, the saved rules, and the MCP
 	// servers, each fetched once per server or workspace.
-	configDoc         *configViewState
-	configChannelBusy bool
-	configTried       map[string]bool
-	configPending     map[string]string
-	configFetchSeq    uint64
-	configAppliedSeq  uint64
-	configErr         string
-	configNote        string
-	configReset       bool
-	configForm        configForm
+	configDoc        *configViewState
+	configTried      map[string]bool
+	configPending    map[string]string
+	configFetchSeq   uint64
+	configAppliedSeq uint64
+	configErr        string
+	configNote       string
+	configReset      bool
+	configForm       configForm
 
 	// The config values the composer's pickers resolve through: the default
 	// model, the default agent, and each agent's own model. Fetched once
@@ -551,14 +550,13 @@ type Desktop struct {
 	configDefaultAgent string
 	configAgents       map[string]string
 
-	// The General and About pages' radio selections, owned by the UI thread:
-	// each is a pointer the radios write through, so a change applies once.
-	settingsTheme   *string
-	settingsLocale  *string
-	settingsChannel *string
-	rules           []ruleRow
-	rulesTried      map[string]bool
-	rulesErr        string
+	// The General page's select choices, owned by the UI thread: each is a
+	// pointer the select writes through, so a change applies once.
+	settingsTheme  *string
+	settingsLocale *string
+	rules          []ruleRow
+	rulesTried     map[string]bool
+	rulesErr       string
 	// The saved rule's inline edit: the open rule's ID and its resource
 	// draft, UI-thread state; ruleEditBusy marks the patch in flight.
 	ruleEditID    clientcore.ID

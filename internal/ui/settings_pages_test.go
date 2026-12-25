@@ -82,17 +82,19 @@ func TestConfigRefreshSurvivesLeavingMidFetch(t *testing.T) {
 		t.Fatal("the config page did not start its redacted fetch")
 	}
 
-	// About resets the marks and reads no config of its own, so the map
-	// stays nil while the held fetch is still in flight.
-	if err := tt.Click("About & Updates"); err != nil {
-		t.Fatalf("the About category is not clickable: %v", err)
+	// Leaving to a page that reads no config stops Config's refetches, and a
+	// page-leave refetch reset clears the marks while the held fetch is still
+	// in flight, so the map is nil when the answer lands.
+	if err := tt.Click("General"); err != nil {
+		t.Fatalf("the General category is not clickable: %v", err)
 	}
 	tt.Frame()
+	h.d.refetchSettingsPage(settingsPage("about"))
 	h.d.mu.Lock()
 	reset := h.d.configTried == nil
 	h.d.mu.Unlock()
 	if !reset {
-		t.Fatal("leaving the config page did not reset the tried marks")
+		t.Fatal("the leave reset did not clear the tried marks")
 	}
 
 	release(http.StatusInternalServerError,

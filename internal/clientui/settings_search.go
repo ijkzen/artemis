@@ -57,8 +57,6 @@ var SettingsSearchIndex = []SettingsSearchItem{
 		Keywords: []string{"shell", "timeout", "max", "上限", "超时"}},
 	{Key: "about.version", Category: "about", LabelKey: "settings.about.versionLabel",
 		Keywords: []string{"version", "build", "版本"}},
-	{Key: "about.channel", Category: "about", LabelKey: "settings.about.channel",
-		Keywords: []string{"channel", "stable", "beta", "update", "渠道", "更新"}},
 }
 
 // SettingsJumpWindow is how long a search jump's highlight stays live.

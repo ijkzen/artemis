@@ -384,9 +384,14 @@ func (d *Desktop) refetchSettingsPage(nav int) {
 		d.commandTried = nil
 		d.commandErr = ""
 		d.mu.Unlock()
-	case "config", "about":
+	case "config":
 		d.mu.Lock()
 		d.configTried = nil
+		d.mu.Unlock()
+	case "about":
+		d.mu.Lock()
+		d.configTried = nil
+		d.configErr = ""
 		d.mu.Unlock()
 	case "skills":
 		d.mu.Lock()
@@ -700,6 +705,7 @@ type configDiagnosticRow struct {
 
 // configViewState is the fetched redacted resolution the Config page shows.
 type configViewState struct {
+	serverID            string
 	revision, scope     string
 	model, defaultAgent string
 	channel             string
@@ -768,6 +774,7 @@ func (d *Desktop) refreshConfig(server *clientcore.ServerCore) {
 			// The view is built from the revision's fields alone; the page
 			// never names the wire type.
 			view := &configViewState{
+				serverID: serverID,
 				revision: revision.Revision,
 				scope:    string(revision.Scope),
 				sources:  len(revision.Sources),
@@ -942,7 +949,9 @@ func (d *Desktop) patchConfigTimeout(server *clientcore.ServerCore, doc *configV
 }
 
 // aboutSettings is the About & Updates page's blocks: the versions this
-// build carries, and the release channel the global config follows.
+// build carries, and the release channel the global config resolves. The
+// channel is read-only here; editing lives in one place on the Config page,
+// reached through the jump button (search jumps straight there too).
 func (d *Desktop) aboutSettings(c *ui.Context) {
 	clientui.SettingsCard(c, func() {
 		versionRow := clientui.SettingsRow(c, msg(c, "settings.about.versionLabel", nil),
@@ -959,62 +968,65 @@ func (d *Desktop) aboutSettings(c *ui.Context) {
 				TopDivider: true, Control: func() { settingsValueText(c, meta.ProtocolVersion) }})
 		}
 	})
-	d.mu.Lock()
-	chosen := ""
-	busy := d.configChannelBusy
-	if d.configDoc != nil {
-		chosen = d.configDoc.channel
+
+	server, _, serverOK := d.activeServer()
+	serverID := ""
+	if serverOK {
+		serverID = server.ID()
 	}
+	d.mu.Lock()
+	tried := d.configTried[serverID]
+	configErr := d.configErr
+	doc := d.configDoc
 	d.mu.Unlock()
-	clientui.SettingsCard(c, func() {
-		channelRow := clientui.SettingsRow(c, msg(c, "settings.about.channel", nil), clientui.SettingsRowOptions{
-			Description:  msg(c, "settings.about.updates", nil),
-			ControlWidth: clientui.SettingsRowControlWide,
-			Highlight:    d.jumpActive("about.channel"),
-			Control: func() {
-				// The selection persists across frames, and a write waits out
-				// the one in flight, so a pick patches once.
-				if d.settingsChannel == nil {
-					d.settingsChannel = &chosen
-				}
-				channelItems := []clientui.SettingsSelectItem{
-					{Value: "stable", Label: msg(c, "settings.config.channelStable", nil)},
-					{Value: "beta", Label: msg(c, "settings.config.channelBeta", nil)},
-				}
-				clientui.SettingsSelect(c, "about-channel", &d.settingsChannelSelectOpen,
-					clientui.SettingsSelectWidth, *d.settingsChannel, channelItems, func(choice string) {
-						*d.settingsChannel = choice
-					})
-			},
-		})
-		d.jumpScroll(channelRow, "about.channel")
-	})
-	if *d.settingsChannel != chosen && *d.settingsChannel != "" && !busy {
-		if server, _, ok := d.activeServer(); ok {
-			d.applyChannel(server, *d.settingsChannel)
+	// Fetch once per visit while there is no error on screen: on failure the
+	// error block's Retry (or leaving and returning) starts the next fetch,
+	// never a loop under the frame.
+	if serverOK && !tried && configErr == "" {
+		d.refreshConfig(server)
+	}
+
+	channelLabel := "…"
+	if configErr != "" {
+		channelLabel = "—"
+	}
+	if doc != nil && doc.serverID == serverID && doc.channel != "" {
+		switch doc.channel {
+		case "stable":
+			channelLabel = msg(c, "settings.config.channelStable", nil)
+		case "beta":
+			channelLabel = msg(c, "settings.config.channelBeta", nil)
+		default:
+			channelLabel = doc.channel
 		}
 	}
-}
 
-// applyChannel patches the update channel. It runs off the UI thread.
-func (d *Desktop) applyChannel(server *clientcore.ServerCore, channel string) {
-	d.mu.Lock()
-	d.configChannelBusy = true
-	d.mu.Unlock()
-	go func() {
-		values := clientkit.ConfigPatchValues{UpdateChannel: &channel}
-		_, err := server.Connection().PatchConfigValues(context.Background(), values)
-		d.onMain(func() {
-			d.mu.Lock()
-			d.configChannelBusy = false
-			if err != nil {
-				d.configErr = err.Error()
-			} else {
-				d.configErr = ""
-				d.configNote = msgNow("settings.config.applied", nil)
-				delete(d.configTried, server.ID())
+	rows := clientui.SettingsRowOptions{
+		Description:  msg(c, "settings.about.updates", nil),
+		ControlWidth: clientui.SettingsRowControlWide,
+		Control: func() {
+			settingsValueText(c, channelLabel)
+			if ui.Button(c.Key("about-change-channel"), msg(c, "settings.about.changeChannel", nil)).Clicked() {
+				d.startJump("config", "config.channel")
 			}
-			d.mu.Unlock()
-		})
-	}()
+		},
+	}
+	if configErr != "" {
+		rows.Detail = func() {
+			ui.Row(c).FillWidth().Gap(clientui.Space8).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Grow(1).Children(func() { settingsError(c, configErr) })
+				if serverOK {
+					if ui.Button(c.Key("about-channel-retry"), msg(c, "settings.providers.retry", nil)).Clicked() {
+						d.mu.Lock()
+						d.configErr = ""
+						d.mu.Unlock()
+						d.refreshConfig(server)
+					}
+				}
+			})
+		}
+	}
+	clientui.SettingsCard(c, func() {
+		clientui.SettingsRow(c, msg(c, "settings.about.channel", nil), rows)
+	})
 }

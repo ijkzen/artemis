@@ -19,6 +19,19 @@ export GODEBUG := goindex=0
 BINARIES := artemisd artemis artemis-relay
 PACKAGES := ./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...
 
+VERSION_PKG := github.com/ijkzen/artemis/internal/version
+# VERSION is linked into every binary as version.Version. version.AtLeast
+# strips "-"/"+" suffixes and parses the x.y.z core before them (handshake
+# check), so non-tag builds keep a 0.0.0 core (0.0.0-dev+<describe>) and an
+# exact x.y.z tag drops its leading v. VERSION_CORE feeds Info.plist.
+# define keeps parens out of $(shell ...)'s literal-paren parser.
+define artemis_version
+v=$$(git describe --tags --exact-match 2>/dev/null | sed -n -E -e 's/^v//' -e 's/^([0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?)$$/\1/p'); if [ -n "$$v" ]; then printf '%s' "$$v"; else printf '0.0.0-dev+%s' "$$(git describe --always --dirty 2>/dev/null || echo unknown)"; fi
+endef
+VERSION ?= $(shell $(artemis_version))
+VERSION_CORE = $(firstword $(subst -, ,$(subst +, ,$(VERSION))))
+BUILD_LDFLAGS = -X $(VERSION_PKG).Version=$(VERSION)
+
 GO_FILES := $(shell find . -name '*.go' \
 	-not -path './prototype/*' \
 	-not -path './bin/*' \
@@ -193,7 +206,7 @@ build: snapshot-check
 	@mkdir -p $(BIN)
 	@for binary in $(BINARIES); do \
 		echo "building $(BIN)/$$binary"; \
-		CGO_ENABLED=0 $(GO) build -trimpath -o "$(BIN)/$$binary" ./cmd/$$binary || exit 1; \
+		CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(BUILD_LDFLAGS)' -o "$(BIN)/$$binary" ./cmd/$$binary || exit 1; \
 	done
 
 # app assembles the macOS bundle from the built binaries: the client in
@@ -209,14 +222,14 @@ app: snapshot-check
 	@mkdir -p "$(APP_DIR)"
 	@for binary in $(BINARIES); do \
 		echo "building $(APP_DIR)/$$binary"; \
-		CGO_ENABLED=0 $(GO) build -trimpath -o "$(APP_DIR)/$$binary" ./cmd/$$binary || exit 1; \
+		CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(BUILD_LDFLAGS)' -o "$(APP_DIR)/$$binary" ./cmd/$$binary || exit 1; \
 	done
 	@echo "assembling $(APP_DIR)/Artemis.app"
 	@rm -rf "$(APP_DIR)/Artemis.app"
 	@mkdir -p "$(APP_DIR)/Artemis.app/Contents/MacOS" "$(APP_DIR)/Artemis.app/Contents/Resources"
 	@cp "$(APP_DIR)/artemis" "$(APP_DIR)/Artemis.app/Contents/MacOS/artemis"
 	@cp "$(APP_DIR)/artemisd" "$(APP_DIR)/Artemis.app/Contents/Resources/artemisd"
-	@cp scripts/darwin/Info.plist "$(APP_DIR)/Artemis.app/Contents/Info.plist"
+	@sed 's|<string>0\.0\.0</string>|<string>$(VERSION_CORE)</string>|' scripts/darwin/Info.plist > "$(APP_DIR)/Artemis.app/Contents/Info.plist"
 	@cp resources/icon.icns "$(APP_DIR)/Artemis.app/Contents/Resources/Artemis.icns"
 	@if [ "$$(uname)" = "Darwin" ]; then \
 		codesign --force --sign - "$(APP_DIR)/Artemis.app" || exit 1; \
