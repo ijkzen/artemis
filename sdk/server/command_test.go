@@ -25,7 +25,7 @@ import (
 // which is why the test declares the loopback provider it references.
 func runtimeServerWithCatalog(t *testing.T, dir string, opts agent.Options) (*daemon.Server, *sdk.Client) {
 	t.Helper()
-	catalogService, err := catalog.New(catalog.Options{DisableRefresh: true})
+	catalogService, err := catalog.New(catalog.Options{Dir: t.TempDir(), DisableRefresh: true})
 	if err != nil {
 		t.Fatalf("catalog.New: %v", err)
 	}

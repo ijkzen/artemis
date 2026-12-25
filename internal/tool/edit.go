@@ -144,7 +144,9 @@ func (e *Edit) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 		return nil, readOnlyRootError(in.Path)
 	}
 
+	unlock := env.Locks.Lock(target.Canonical)
 	outcome, editErr := prepareEdit(target, in.Path, in)
+	unlock()
 	if editErr != nil {
 		return nil, editErr
 	}

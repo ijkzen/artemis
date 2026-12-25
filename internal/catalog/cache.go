@@ -122,19 +122,45 @@ func (c *catalogStore) embeddedBodyPath() string {
 	return filepath.Join(c.dir, "catalog", embeddedBodyFile)
 }
 
-// newCatalogStore decompresses the embedded snapshot ONCE into a transient
-// buffer to extract BaseURL/Env pins and an extracted 0600 random-access source
-// file with a provider byte-span index. That buffer is dropped before return;
-// no parsed Model or Snapshot tree is ever retained.
+var embeddedIndexOnce = sync.OnceValues(func() (struct {
+	pins  map[string]providerPin
+	spans map[string]providerSpan
+}, error) {
+	var index struct {
+		pins  map[string]providerPin
+		spans map[string]providerSpan
+	}
+	embeddedRaw, err := embeddedBodyBytes()
+	if err != nil {
+		return index, err
+	}
+	pins, err := buildTrustedPins(embeddedRaw)
+	if err != nil {
+		return index, err
+	}
+	spans, err := spansFromRawBody(embeddedRaw)
+	if err != nil {
+		return index, err
+	}
+	index.pins = pins
+	index.spans = spans
+	return index, nil
+})
+
+// newCatalogStore shares the process-immutable embedded pins and provider span
+// index (computed once by embeddedIndexOnce, never mutated) and writes the
+// extracted 0600 random-access source file for on-disk ReadAt. Uncompressed
+// startup buffers are dropped before return; no Model or Snapshot tree is kept.
 func newCatalogStore(opts Options) (*catalogStore, error) {
+	index, err := embeddedIndexOnce()
+	if err != nil {
+		return nil, err
+	}
 	embeddedRaw, err := embeddedBodyBytes()
 	if err != nil {
 		return nil, err
 	}
-	pins, err := buildTrustedPins(embeddedRaw)
-	if err != nil {
-		return nil, err
-	}
+	pins := index.pins
 	store := &catalogStore{
 		dir:    opts.Dir,
 		url:    opts.URL,
@@ -156,12 +182,14 @@ func newCatalogStore(opts Options) (*catalogStore, error) {
 		store.logger = slog.Default()
 	}
 
-	embeddedPath, embeddedSpans, err := store.prepareEmbeddedSource(embeddedRaw)
+	embeddedPath, err := store.prepareEmbeddedSource(embeddedRaw)
 	if err != nil {
 		return nil, err
 	}
 	store.srcPath = embeddedPath
-	store.srcSpans = embeddedSpans
+	if embeddedPath != "" {
+		store.srcSpans = index.spans
+	}
 	// embeddedRaw goes out of scope here; nothing on store references it.
 
 	if store.dir != "" {
@@ -203,22 +231,19 @@ func embeddedBodyBytes() ([]byte, error) {
 }
 
 // prepareEmbeddedSource writes the embedded raw body atomically as a 0600 file
-// inside the 0700 state catalog dir and indexes provider byte spans over it.
-// When Dir == "" it returns no file so reads fall back to gzip streaming.
-func (c *catalogStore) prepareEmbeddedSource(raw []byte) (string, map[string]providerSpan, error) {
+// inside the 0700 state catalog dir. When Dir == "" it returns no file so reads
+// fall back to gzip streaming. Callers pair a persisted path with the embedded
+// span index (or nil spans when falling back to streaming).
+func (c *catalogStore) prepareEmbeddedSource(raw []byte) (string, error) {
 	if c.dir == "" {
-		return "", nil, nil
+		return "", nil
 	}
 	path := c.embeddedBodyPath()
 	if err := writeFileAtomic0600(filepath.Join(c.dir, "catalog"), path, raw); err != nil {
 		c.logger.Warn("catalog: cannot persist extracted embedded source; using gzip streaming fallback", "error", err)
-		return "", nil, nil
+		return "", nil
 	}
-	spans, err := spansFromRawBody(raw)
-	if err != nil {
-		return "", nil, err
-	}
-	return path, spans, nil
+	return path, nil
 }
 
 func writeFileAtomic0600(dir, path string, data []byte) error {
