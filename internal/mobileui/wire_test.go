@@ -515,6 +515,7 @@ func newMobileHarnessWithFake(t *testing.T, fake *wireServer, cfg MobileConfig) 
 // user backing out of a session lands there.
 func (h *mobileHarness) openWorkspacesPage() {
 	h.m.popToWorkspaces()
+	h.tt.Advance(300 * time.Millisecond)
 	h.tt.Frame()
 }
 

@@ -96,16 +96,24 @@ type Mobile struct {
 	// nav is the shell's navigation and view state. The view builds on the
 	// UI thread and the lifecycle calls come from hooks and goroutines, so
 	// mu guards it.
-	mu    sync.Mutex
-	tab   int // 0 sessions, 1 automations, 2 settings
-	stack []route
-	// settingsStack is the Settings tab's pushed pages: empty shows the
-	// category list, and each entry is one pushed category, in order.
-	settingsStack   []string
-	filter          string
-	activeServerID  string
-	activeSessionID string
-	serverNames     map[string]string
+	mu  sync.Mutex
+	tab int // 0 sessions, 1 automations, 2 settings
+	// Sessions and Settings each route on their own official ui.Router so
+	// switching tabs keeps each tab's stack; lastSessionsLoc / lastSettingsLoc
+	// record what syncRouterState last mirrored into shell fields.
+	sessionsRouter   *ui.Router
+	settingsRouter   *ui.Router
+	lastSessionsLoc  string
+	lastSessionsPath string
+	lastSettingsLoc  string
+	restoringNav     bool
+	curSessionsPath  string
+	curSettingsPath  string
+	pendingNavOps    []pendingRouterNav
+	filter           string
+	activeServerID   string
+	activeSessionID  string
+	serverNames      map[string]string
 
 	// shownSession and shownRevision mirror what the transcript last
 	// rendered: a session change or a core revision bump replaces the rows.
@@ -604,6 +612,8 @@ func NewMobile(cfg MobileConfig) (*Mobile, error) {
 		registry:       registry,
 		saveState:      saveState,
 		composer:       newMobileComposer(),
+		sessionsRouter: ui.NewRouter(sessionsRootPath), curSessionsPath: sessionsRootPath, curSettingsPath: settingsRootPath,
+		settingsRouter: ui.NewRouter(settingsRootPath),
 		openFileDialog: mygo.Dialog.Open,
 		scannerBackend: defaultScannerBackend(),
 	}

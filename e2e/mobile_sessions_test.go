@@ -282,11 +282,11 @@ func TestMobileDraftSurvivesBackWithoutCreatingSession(t *testing.T) {
 		workspaceFiles: map[string]string{"README.md": "# draft\n"},
 	})
 	mf.openWorkspaceByName(mf.primary.workspace.Name)
-	mf.waitTree(10*time.Second, "the empty project explanation and CTA", func(s *treeSnapshot) bool {
-		return s.hasText("No sessions in this project yet") && s.byKey("sessions-empty-new") != nil
+	mf.waitTree(10*time.Second, "the empty project explanation with no content CTA", func(s *treeSnapshot) bool {
+		return s.hasText("No sessions in this project yet") && s.byKey("sessions-empty-new") == nil && s.byKey("sessions-new") != nil
 	})
-	mf.press("sessions-empty-new")
-	mf.waitTree(10*time.Second, "the draft page from the empty CTA", func(s *treeSnapshot) bool {
+	mf.press("sessions-new")
+	mf.waitTree(10*time.Second, "the draft page from the top bar new action", func(s *treeSnapshot) bool {
 		return s.byKey("draft-back") != nil
 	})
 	mf.typeComposer("unsent mobile draft words")

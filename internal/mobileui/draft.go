@@ -50,7 +50,7 @@ func (m *Mobile) openDraft(workspace string) {
 	if _, ok := m.drafts[workspace]; !ok {
 		m.drafts[workspace] = &mobileDraft{}
 	}
-	m.pushRoute(route{kind: routeSessionPage, workspace: clientcore.ParseID(workspace), draft: true})
+	m.pushSessionsPath(draftRoutePath(workspace))
 	m.composerScope = ""
 	m.syncComposerScope()
 	m.composer.focus()
@@ -103,30 +103,6 @@ func (m *Mobile) restoreDraft(workspace string) {
 	m.composer.attachments = cloneAttachments(draft.attachments)
 	m.composer.sending = false
 	m.composer.focus()
-}
-
-// replaceTopSession turns the open draft page into the session its first
-// prompt created, without stacking a fourth page.
-func (m *Mobile) replaceTopSession(workspace, sessionID string) {
-	m.mu.Lock()
-	if len(m.stack) > 0 {
-		top := m.stack[len(m.stack)-1]
-		if top.kind == routeSessionPage && top.draft && string(top.workspace) == workspace {
-			top.draft = false
-			top.session = clientcore.ParseID(sessionID)
-			m.stack[len(m.stack)-1] = top
-			m.activeSessionID = sessionID
-		}
-	}
-	m.mu.Unlock()
-	m.clearMenu()
-	m.mu.Lock()
-	m.panelOpen = false
-	m.mu.Unlock()
-	if server, _, ok := m.activeServer(); ok {
-		_ = server.SetFocus(clientcore.IDs(clientcore.ParseID(sessionID)))
-	}
-	m.saveNavigation()
 }
 
 // sendDraft turns the open draft into a session and sends its first prompt:
@@ -220,7 +196,7 @@ func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string
 			// A page the user opened while the send was in flight wins; the
 			// row still lands in the list.
 			if _, active := m.draftActive(); active {
-				m.replaceTopSession(workspace, string(id))
+				m.queueSessionsNav("replace", sessionDetailPath(workspace, string(id)))
 			}
 		})
 	}()

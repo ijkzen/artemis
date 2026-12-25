@@ -265,7 +265,7 @@ func (m *Mobile) RemoveServer(serverID string) {
 		if removeErr != nil || secretErr != nil || ticketErr != nil {
 			log.Printf("mobileui: remove the server %s: %v / %v / %v", shortID(serverID), removeErr, secretErr, ticketErr)
 		}
-		m.onMain(func() { m.finishRemoveServer(serverID) })
+		m.onMain(func() { m.queueSessionsNav("finish-remove-server", serverID) })
 	}()
 }
 

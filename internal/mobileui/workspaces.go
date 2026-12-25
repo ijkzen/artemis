@@ -51,9 +51,6 @@ func (m *Mobile) workspacesView(c *ui.Context) {
 				})
 			})
 		}
-		m.switcherSheet(c)
-		m.workspaceActionSheet(c)
-		m.workspaceManagementSheet(c)
 	})
 }
 

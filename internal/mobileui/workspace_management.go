@@ -704,7 +704,7 @@ func (m *Mobile) deleteMobileWorkspace() {
 			}
 			m.composer.Reset()
 			m.closeWorkspaceEditor()
-			m.popToWorkspaces()
+			m.queueSessionsNav("reset", sessionsRootPath)
 			m.saveNavigation()
 		})
 	}()

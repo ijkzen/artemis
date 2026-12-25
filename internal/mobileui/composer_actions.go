@@ -836,14 +836,7 @@ func (m *Mobile) selectDraftProject(id string) {
 		return
 	}
 	m.stashDraft(string(top.workspace))
-	m.mu.Lock()
-	if len(m.stack) == 0 {
-		m.mu.Unlock()
-		return
-	}
-	m.stack[len(m.stack)-1] = route{kind: routeSessionPage, workspace: clientcore.ParseID(id), draft: true}
-	m.activeSessionID = ""
-	m.mu.Unlock()
+	m.replaceSessionsPath(draftRoutePath(id))
 	m.composer.Reset()
 	m.restoreDraft(id)
 	m.updateSessionFocus()

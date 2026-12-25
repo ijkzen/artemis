@@ -33,10 +33,13 @@ func TestMobileDraftSurvivesAFailedCreate(t *testing.T) {
 	if err := h.tt.Click("Workspace repo"); err != nil {
 		t.Fatalf("open the session list: %v", err)
 	}
+	h.tt.Advance(300 * time.Millisecond)
 	h.tt.Frame()
 	if err := h.tt.Click("New session"); err != nil {
 		t.Fatalf("open a draft: %v", err)
 	}
+	h.tt.Advance(300 * time.Millisecond)
+	h.tt.Frame()
 	if err := h.tt.Click("Message the agent…"); err != nil {
 		t.Fatalf("focus the draft composer: %v", err)
 	}

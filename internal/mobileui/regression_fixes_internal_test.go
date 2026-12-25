@@ -6,6 +6,8 @@ import (
 
 	"strings"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/ijkzen/artemis/internal/clientcore"
 )
 
@@ -18,10 +20,8 @@ func TestDeleteOpenSessionPopsEveryStackedRoute(t *testing.T) {
 	h.fake.setRoute("DELETE", "/api/v1/sessions/"+wireSession, 204, "")
 	h.openWorkspacesPage()
 
-	r := route{kind: routeSessionPage, workspace: clientcore.ParseID(wireWorkspace), session: clientcore.ParseID(wireSession)}
+	h.m.pushSessionsPath(sessionDetailPath(wireWorkspace, wireSession))
 	h.m.mu.Lock()
-	h.m.stack = []route{{kind: routeWorkspaces}, r, r}
-	h.m.activeSessionID = wireSession
 	h.m.deleteSessionID = wireSession
 	h.m.mu.Unlock()
 
@@ -29,28 +29,20 @@ func TestDeleteOpenSessionPopsEveryStackedRoute(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		h.tt.Frame()
-		h.m.mu.Lock()
-		stillOpen := h.m.activeSessionID == wireSession || h.m.deleteSessionID != ""
-		for _, item := range h.m.stack {
-			if item.kind == routeSessionPage && string(item.session) == wireSession {
-				stillOpen = true
-			}
-		}
-		h.m.mu.Unlock()
+		top := h.m.topRoute()
+		stillOpen := h.m.activeSessionID == wireSession || h.m.deleteSessionID != "" ||
+			(top.kind == routeSessionPage && string(top.session) == wireSession)
 		if !stillOpen {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	h.m.mu.Lock()
-	defer h.m.mu.Unlock()
 	if h.m.activeSessionID == wireSession {
 		t.Fatal("deleted session is still the active session")
 	}
-	for _, item := range h.m.stack {
-		if item.kind == routeSessionPage && string(item.session) == wireSession {
-			t.Fatalf("route stack still holds the deleted session: %+v", h.m.stack)
-		}
+	top := h.m.topRoute()
+	if top.kind == routeSessionPage && string(top.session) == wireSession {
+		t.Fatalf("router still on the deleted session: %+v (path %q)", top, h.m.sessionsRouter.Path())
 	}
 }
 
@@ -60,7 +52,9 @@ func TestDeleteOpenSessionPopsEveryStackedRoute(t *testing.T) {
 func TestOpenMobilePanelTabSurvivesWorkspaceSync(t *testing.T) {
 	m := &Mobile{}
 	ws := clientcore.ParseID("ws_tab_test")
-	m.stack = []route{{kind: routeWorkspaces}, {kind: routeSessionPage, workspace: ws, session: clientcore.ParseID("ses_tab_test")}}
+	m.sessionsRouter = ui.NewRouter(sessionDetailPath(string(ws), "ses_tab_test"))
+	m.curSessionsPath = sessionDetailPath(string(ws), "ses_tab_test")
+	m.activeSessionID = "ses_tab_test"
 
 	m.openMobilePanelTab(mobilePanelTabFiles)
 	m.syncMobilePanelWorkspace()

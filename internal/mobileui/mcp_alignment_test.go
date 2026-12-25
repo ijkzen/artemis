@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -27,6 +28,7 @@ func TestMobileMCPEditPrefillsAndReplaces(t *testing.T) {
 	if err := tt.Click("Edit filesystem"); err != nil {
 		t.Fatalf("open edit form: %v", err)
 	}
+	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 	if !h.m.mcpFormOpen || h.m.mcpFormEdit != "filesystem" {
 		t.Fatalf("edit form state open=%v edit=%q", h.m.mcpFormOpen, h.m.mcpFormEdit)

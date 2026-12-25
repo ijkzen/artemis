@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
@@ -45,6 +46,7 @@ func TestMobileSessionHeaderContentAndDraftNavigation(t *testing.T) {
 	if err := h.tt.Click("Workspace repo"); err != nil {
 		t.Fatalf("open the session list: %v", err)
 	}
+	h.tt.Advance(300 * time.Millisecond)
 	h.tt.Frame()
 	if _, ok := h.tt.AccessByRole(ui.RoleHeading, "repo"); !ok {
 		t.Fatalf("session list heading missing: %q", h.tt.Texts())

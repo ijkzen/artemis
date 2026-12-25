@@ -217,6 +217,7 @@ func tapTouchControl(t *testing.T, tt *ui.Tester, label string) {
 		t.Fatalf("touch button %q size = %.1fx%.1f, want >= 44x44", label, info.Bounds.W, info.Bounds.H)
 	}
 	tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 }
 
@@ -353,7 +354,14 @@ func TestMobileScannerPermissionStatesAndLifecycle(t *testing.T) {
 		// Leave the real defaultScannerBackend installed: on darwin it reports
 		// unsupported from its build-tagged permission path without AVFoundation.
 		h.m.openServerScanner()
-		awaitMobile(t, h.tt, func(*ui.Tester) bool { return scanStageOf(h.m) == scanStageUnsupported }, "desktop unsupported fallback")
+		awaitMobile(t, h.tt, func(tt *ui.Tester) bool {
+			for _, a := range tt.AccessAll() {
+				if a.Role == ui.RoleButton && a.Name == "Paste a pairing link" && a.Bounds.W > 0 {
+					return true
+				}
+			}
+			return false
+		}, "desktop unsupported paste-link button rendered")
 		tapTouchControl(t, h.tt, "Paste a pairing link")
 		awaitMobile(t, h.tt, func(*ui.Tester) bool {
 			h.m.mu.Lock()

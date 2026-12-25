@@ -3,6 +3,7 @@ package mobileui
 import (
 	"github.com/egoist/mygo/ui"
 
+	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
@@ -104,6 +105,67 @@ func (m *Mobile) sessionHeader(c *ui.Context) {
 				m.togglePanelLauncher()
 			}
 		})
+}
+
+// sessionSnapshotView renders the leaving session page during a router slide:
+// its own session's title and messages with an independent ListState and a
+// static composer strip, never touching foreground composer/ask state.
+func (m *Mobile) sessionSnapshotView(c *ui.Context, sessionID string) {
+	t := c.Theme()
+	title := msg(c, "mobile.session.none", nil)
+	entries := transcriptEntriesForSession(m, sessionID)
+	if server, _, ok := m.activeServer(); ok {
+		if proj, ok := server.Session(clientcore.ParseID(sessionID)); ok {
+			title = m.sessionTitle(c, &proj)
+		}
+	}
+	ui.Column(c).Fill().Background(t.Background).Children(func() {
+		m.sessionStaticHeader(c, title)
+		ui.Column(c).Grow(1).FillWidth().Padding(0, clientui.Space16).Children(func() {
+			tr := newMobileTranscript()
+			tr.entries = entries
+			m.transcriptViewWith(c, &tr)
+		})
+		m.staticComposerStrip(c)
+	})
+}
+
+func transcriptEntriesForSession(m *Mobile, sessionID string) []clientui.TranscriptEntry {
+	if server, _, ok := m.activeServer(); ok {
+		if proj, ok := server.Session(clientcore.ParseID(sessionID)); ok {
+			return transcriptEntries(&proj)
+		}
+	}
+	return nil
+}
+
+func (m *Mobile) draftSnapshotView(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Fill().Background(t.Background).Children(func() {
+		m.sessionStaticHeader(c, msg(c, "shell.newSession", nil))
+		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Padding(24, 16).Children(func() {
+			ui.Text(c, msg(c, "shell.draft.hint", nil)).TextColor(t.TextMuted).Justify(ui.Center)
+		})
+		m.staticComposerStrip(c)
+	})
+}
+
+func (m *Mobile) sessionStaticHeader(c *ui.Context, title string) {
+	t := c.Theme()
+	ui.Row(c).Height(48).FillWidth().Padding(0, clientui.Space16).Gap(4).
+		AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.5)).
+		Children(func() {
+			ui.Icon(c, icons.ArrowLeft).FontSize(20).TextColor(t.Text)
+			ui.Text(c, title).FontSize(14).FontWeight(600).Grow(1).SingleLine().MinWidth(48).Shrink(1)
+			ui.Icon(c, icons.PanelRight).FontSize(20).TextColor(t.TextMuted)
+		})
+}
+
+func (m *Mobile) staticComposerStrip(c *ui.Context) {
+	t := c.Theme()
+	ui.Box(c).FillWidth().Height(72).Padding(12, 16).Children(func() {
+		ui.Box(c).Height(44).FillWidth().Radius(8).Background(t.Surface)
+	})
 }
 
 // staleNotice is what the shell shows in place of a stale projection's

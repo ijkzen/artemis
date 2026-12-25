@@ -3,6 +3,7 @@ package mobileui
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/ijkzen/artemis/internal/clientcore"
@@ -73,6 +74,8 @@ func openMCPCard(t *testing.T, h *mobileHarness) *ui.Tester {
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return tt.HasText("The MCP servers this workspace's agent can call.")
 	}, "the MCP page")
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
 	awaitMobile(t, tt, func(_ *ui.Tester) bool {
 		h.m.mu.Lock()
 		defer h.m.mu.Unlock()

@@ -48,9 +48,10 @@ func (m *Mobile) jumpDecorate(c *ui.Context, el ui.Element, key string) {
 }
 
 func (m *Mobile) startSettingsJump(category, key string) {
-	m.mcpFormOpen = false
 	if m.topSettingsCategory() != category {
 		m.openSettingsCategory(category)
+	} else if m.settingsRouterPath() != settingsCategoryPath(category) {
+		m.replaceSettingsPath(settingsCategoryPath(category))
 	}
 	m.refetchMobileSettingsCategory(category)
 	m.mu.Lock()

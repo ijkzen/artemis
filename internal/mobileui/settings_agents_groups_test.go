@@ -104,6 +104,8 @@ func openAuditMobileAgentsPage(t *testing.T, height int, expandExplore bool) *ui
 func TestMobileAgentsGroupsAndTouchDisclosure(t *testing.T) {
 	h := newMobileHarness(t)
 	tt := openMobileAgentsGroupsPage(t, h)
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
 
 	for _, want := range []string{
 		"Primary agents", "Subagents", "Built-in", "User", "from config", "All tools",

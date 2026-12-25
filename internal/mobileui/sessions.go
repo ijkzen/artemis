@@ -43,14 +43,14 @@ const (
 	sessionRowMenuPrefix = "session-row:"
 )
 
-// sessionsView builds the session list page for the stack's current workspace.
-func (m *Mobile) sessionsView(c *ui.Context) {
+// sessionsView builds the session list page for one workspace from its route.
+func (m *Mobile) sessionsView(c *ui.Context, workspaceID string) {
 	t := c.Theme()
-	top := m.topRoute()
+	wsID := clientcore.ParseID(workspaceID)
 	server, _, ok := m.activeServer()
 	var members []groupSession
 	if ok {
-		members = m.workspaceSessionRows(server, string(top.workspace))
+		members = m.workspaceSessionRows(server, workspaceID)
 	}
 	backLabel := msg(c, "common.back", nil)
 	newLabel := msg(c, "mobile.sessions.new", nil)
@@ -63,7 +63,7 @@ func (m *Mobile) sessionsView(c *ui.Context) {
 
 	ui.Column(c.Key("sessions-page")).Fill().Background(t.Background).AlignItems(ui.Center).Children(func() {
 		ui.Column(c.Key("sessions-top")).FillWidth().MaxWidth(sessionListMaxWidth).Children(func() {
-			m.pageTitleBar(c, m.workspaceName(c, server, top.workspace),
+			m.pageTitleBar(c, m.workspaceName(c, server, wsID),
 				func() {
 					if clientui.QuietIcon(c, "sessions-back", backLabel, backLabel, icons.ArrowLeft,
 						clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
@@ -78,7 +78,7 @@ func (m *Mobile) sessionsView(c *ui.Context) {
 					// (IA-08, STA-05: disabled with its reason in the tooltip).
 					add.Disabled(m.composer.sending || !ok)
 					if add.Clicked() {
-						m.openDraft(string(top.workspace))
+						m.openDraft(workspaceID)
 					}
 				})
 			ui.Column(c.Key("sessions-filter-bar")).FillWidth().
@@ -104,7 +104,7 @@ func (m *Mobile) sessionsView(c *ui.Context) {
 				ui.Column(c.Key("sessions-content")).FillWidth().MaxWidth(sessionListMaxWidth).
 					Padding(clientui.Space4, clientui.Space16, bottomPad, clientui.Space16).
 					Gap(clientui.Space4).Children(func() {
-					m.sessionsBody(c, server, ok, top.workspace, members)
+					m.sessionsBody(c, server, ok, wsID, members)
 				})
 			})
 		})
@@ -329,8 +329,9 @@ func (m *Mobile) sessionsNoServer(c *ui.Context) {
 	})
 }
 
-// sessionsEmpty is the empty project/task list: one explanation and the
-// page's primary action, New session (LIST-06, IA-03).
+// sessionsEmpty is the empty project/task list's explanation (LIST-06).
+// Per user decision (2026-12-26) it carries no content-area New session CTA
+// button: creating uses the top bar's single New session (+) action.
 func (m *Mobile) sessionsEmpty(c *ui.Context, workspaceID clientcore.ID) {
 	t := c.Theme()
 	scale := clientui.TextScale(c)
@@ -338,20 +339,9 @@ func (m *Mobile) sessionsEmpty(c *ui.Context, workspaceID clientcore.ID) {
 	if clientcore.IsLooseWorkspace(workspaceID) {
 		body = msg(c, "mobile.sessions.emptyTasksBody", nil)
 	}
-	newLabel := msg(c, "mobile.sessions.new", nil)
-	saveTooltip := ""
-	if m.composer.sending {
-		saveTooltip = msg(c, "mobile.sessions.newSendingHint", nil)
-	}
 	ui.Column(c.Key("sessions-empty")).FillWidth().Padding(clientui.Space24, 0).
-		Gap(clientui.Space16).AlignItems(ui.Start).Children(func() {
+		AlignItems(ui.Start).Children(func() {
 		ui.Text(c, body).FontSize(16 * scale).TextColor(t.TextMuted).MaxLines(3)
-		if clientui.TouchButton(c, clientui.TouchButtonOptions{
-			Key: "sessions-empty-new", Label: newLabel, Primary: true,
-			Disabled: m.composer.sending, Tooltip: saveTooltip,
-		}).Clicked() {
-			m.openDraft(string(workspaceID))
-		}
 	})
 }
 
@@ -1053,8 +1043,9 @@ func (m *Mobile) deleteSession(id string) {
 			delete(m.titleHints, id)
 			// Pop every stacked route to the deleted session: reselecting a
 			// sidebar row can stack another route for the same session below.
-			for i := 0; i < 8 && m.activeSessionIs(id); i++ {
-				m.popRoute()
+			// Leave the deleted session's page on the UI thread via queue.
+			if m.activeSessionIs(id) {
+				m.queueSessionsNav("back", sessionsRootPath)
 			}
 		})
 	}()

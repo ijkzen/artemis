@@ -65,10 +65,9 @@ func TestMobileSettingsStackPersists(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	// An unknown saved page stays closed: the stack holds no phantom entry.
-	h.m.mu.Lock()
-	h.m.settingsStack = nil
-	h.m.mu.Unlock()
+	// An unknown saved page stays closed: the router holds no phantom entry.
+	h.m.settingsRouter.Replace(settingsRootPath)
+	h.m.syncSettingsRouter()
 	h.m.mu.Lock()
 	if knownSettingsCategory("workspaces-of-old") {
 		t.Error("an unknown category passed the known check")

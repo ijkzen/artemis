@@ -891,6 +891,9 @@ func (m *Mobile) settingsConfirmOverlay(c *ui.Context, key, title, body, action 
 	ui.Overlay(c, func() {
 		back := ui.Box(c.Key(key + "-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
 			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
+		if back.OverlayShortcut(0, ui.KeyEscape) {
+			cancel()
+		}
 		card := ui.Column(c.Key(key + "-card")).MaxWidth(420).Padding(clientui.Space16).Gap(clientui.Space12).
 			Background(t.Background).Radius(10).Role(ui.RoleAlertDialog).Label(title).
 			Transition(clientui.DialogTransition())

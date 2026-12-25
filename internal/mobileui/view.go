@@ -2,6 +2,7 @@ package mobileui
 
 import (
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -54,6 +55,8 @@ func (m *Mobile) view(c *ui.Context) {
 		dark = true
 	}
 	c.SetTheme(clientui.ThemeFor(dark).WithPreferences(prefs))
+	m.flushPendingRouterNav()
+	m.syncRouterState()
 	m.syncSessionView()
 	m.syncModels()
 	m.ensureConfigValues()
@@ -79,6 +82,10 @@ func (m *Mobile) view(c *ui.Context) {
 	m.renameSessionSheet(c)
 	m.removeSessionSheet(c)
 	m.serverScannerView(c)
+	m.switcherSheet(c)
+	m.workspaceActionSheet(c)
+	m.workspaceManagementSheet(c)
+	m.settingsOverlays(c)
 }
 
 // phoneView is the phone shell: the page under the platform's bottom
@@ -111,14 +118,10 @@ func (m *Mobile) phoneView(c *ui.Context) {
 // list, the automations tab, and the settings tab — and a pushed page
 // hides it.
 func (m *Mobile) tabBarVisible() bool {
-	m.mu.Lock()
-	tab := m.tab
-	depth := len(m.stack)
-	m.mu.Unlock()
-	if tab != 0 {
+	if m.activeTab() != 0 {
 		return true
 	}
-	return depth <= 1
+	return m.topRoute().kind == routeWorkspaces
 }
 
 // tabletView is the tablet shell: the server rail, the sessions sidebar, the
@@ -167,45 +170,112 @@ func (m *Mobile) activeTab() int {
 	return m.tab
 }
 
-// tabPage renders the active tab's page: the Sessions router, Scheduled
-// tasks, or Settings.
-func (m *Mobile) tabPage(c *ui.Context) {
-	switch m.activeTab() {
-	case 1:
-		m.automationsTabView(c)
-	case 2:
-		m.settingsView(c)
-	default:
-		m.sessionsRouter(c)
+// tabCrossfade is MyGo's ui.Router fadeTime (150ms EaseOut) applied between
+// bottom-tab roots, using ElementTransition so the outgoing tab leaves as a
+// snapshot copy (never re-running its router.View).
+func tabCrossfade() ui.ElementTransition {
+	return ui.ElementTransition{
+		Animation: &ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut},
+		Enter:     &ui.Motion{},
+		Exit:      &ui.Motion{},
 	}
 }
 
-// sessionsRouter renders the Sessions stack's top page: the workspace list,
-// the session list or the session page. On a tablet the left sidebar already
-// lists the sessions, so a routeSessions top shows a non-duplicating prompt
-// in the content column instead of a second session list.
-func (m *Mobile) sessionsRouter(c *ui.Context) {
-	m.mu.Lock()
-	wide := m.viewWidth >= tabletMinWidth
-	m.mu.Unlock()
-	switch m.topRoute().kind {
-	case routeSessions:
-		if wide {
+// tabPage renders the active bottom tab's router (or Scheduled tasks page)
+// inside a cross-fading stage: bottom-tab switches fade 150ms while each
+// router's own ui.Router.View slides its push and pop transitions.
+func (m *Mobile) tabPage(c *ui.Context) {
+	m.ensureRouter()
+	tab := m.activeTab()
+	t := c.Theme()
+	key := "tab-sessions"
+	switch tab {
+	case 1:
+		key = "tab-automations"
+	case 2:
+		key = "tab-settings"
+	}
+	fade := tabCrossfade()
+	ui.Box(c.Key("mobile-tab-stage")).Grow(1).FillWidth().Background(t.Background).Children(func() {
+		ui.Column(c.Key(key)).Absolute().Fill().Background(t.Background).Transition(fade).Children(func() {
+			switch tab {
+			case 1:
+				m.automationsTabView(c)
+			case 2:
+				m.settingsRouter.View(c, func(r *ui.Route) { m.settingsRouteView(c, r) })
+			default:
+				m.sessionsRouter.View(c, func(r *ui.Route) { m.sessionsRouteView(c, r) })
+			}
+		})
+	})
+}
+
+// sessionsRouteView builds one Sessions route from r's own parameters. While
+// a push/pop slide runs, ui.Router also calls it for the leaving entry, whose
+// session page renders a read-only snapshot instead of a second live binding.
+func (m *Mobile) sessionsRouteView(c *ui.Context, r *ui.Route) {
+	switch {
+	case r.Match("/sessions"):
+		m.workspacesView(c)
+	case r.Match("/sessions/w/{ws}/draft"):
+		if r.Path() == m.sessionsRouterPath() {
+			m.sessionPageView(c)
+		} else {
+			m.draftSnapshotView(c)
+		}
+	case r.Match("/sessions/w/{ws}/s/{ses}"):
+		if r.Path() == m.sessionsRouterPath() {
+			m.sessionPageView(c)
+		} else {
+			m.sessionSnapshotView(c, r.Param("ses"))
+		}
+	case r.Match("/sessions/w/{ws}"):
+		ws := r.Param("ws")
+		if m.viewWidth >= tabletMinWidth {
+			// On a tablet the left sidebar already lists sessions.
 			ui.Column(c.Key("tablet-session-prompt")).Grow(1).FillWidth().Center().Padding(24).Children(func() {
 				ui.Text(c, msg(c, "mobile.session.none", nil)).FontSize(16).TextColor(c.Theme().TextMuted)
 			})
 			return
 		}
-		m.sessionsView(c)
-	case routeSessionPage:
-		m.sessionPageView(c)
+		m.sessionsView(c, ws)
 	default:
 		m.workspacesView(c)
 	}
 }
 
-// tabBar and tabItem were the hand-rolled bottom bar; the phone now uses
-// ui/mobile's platform BottomBar, which chrome.go wires.
+// settingsRouteView builds one Settings route from r's own pattern and
+// params, never reading another page's inner-form flags to pick its body.
+func (m *Mobile) settingsRouteView(c *ui.Context, r *ui.Route) {
+	switch {
+	case r.Match(settingsRootPath):
+		m.settingsCategoryList(c)
+	case r.Match(mcpFormRoutePath):
+		m.mcpFormView(c)
+	case r.Match(agentFormRoutePath):
+		m.agentFormView(c)
+	case r.Match(skillFormRoutePath):
+		m.skillFormView(c)
+	case r.Match(commandFormRoutePath):
+		m.commandFormView(c)
+	case r.Match(providerNewRoutePath):
+		if server, _, ok := m.activeServer(); ok {
+			m.providerDetailPage(c, server, true)
+		} else {
+			m.settingsCategoryList(c)
+		}
+	case r.Match(providerDetailPrefix + "{id}"):
+		if server, _, ok := m.activeServer(); ok {
+			m.providerDetailRoutePage(c, server, r.Param("id"), r.Path() == m.settingsRouterPath())
+		} else {
+			m.settingsCategoryList(c)
+		}
+	case r.Match("/settings/{cat}"):
+		m.settingsCategoryListPage(c, r.Param("cat"))
+	default:
+		m.settingsCategoryList(c)
+	}
+}
 
 // rail is the tablet's server rail: one entry per attached server with a
 // state dot, and the settings gear at the bottom. Each entry is a 44×44

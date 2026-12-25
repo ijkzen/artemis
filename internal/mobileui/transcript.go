@@ -221,9 +221,14 @@ func rowIDAt(entries []clientui.TranscriptEntry, i int) string {
 // virtualized turn list, and the jump-to-latest pill while scrolled away
 // from the end. The reading column caps at the shared transcript width
 // and centers on the tablet's wide content pane (LAY-01, TYP-05).
-// designlint:allow raw-color: 黑 α 阴影效果层，非调色板 token；2026-12-23 确认
 func (m *Mobile) transcriptView(c *ui.Context) {
-	tr := &m.transcript
+	m.transcriptViewWith(c, &m.transcript)
+}
+
+// transcriptViewWith renders tr's entries: the leaving page's snapshot view
+// passes its own mobileTranscript so two lists never share one ListState.
+// designlint:allow raw-color: 黑 α 阴影效果层，非调色板 token；2026-12-23 确认
+func (m *Mobile) transcriptViewWith(c *ui.Context, tr *mobileTranscript) {
 	if len(tr.entries) == 0 {
 		t := c.Theme()
 		ui.Column(c.Key("transcript-empty")).Padding(clientui.Space24, clientui.Space8).

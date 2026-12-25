@@ -187,11 +187,7 @@ func (f mobileAgentEditForm) toolsOf() []string {
 }
 
 // agentsSettingsPage is the Agents category's page.
-func (m *Mobile) agentsSettingsPage(c *ui.Context) {
-	if m.agentFormOpen {
-		m.agentFormView(c)
-		return
-	}
+func (m *Mobile) agentsListView(c *ui.Context) {
 	t := c.Theme()
 	server, _, ok := m.activeServer()
 	if !ok {
@@ -448,10 +444,10 @@ func (m *Mobile) openAgentForm(id string) {
 	}
 	m.agentForm = form
 	m.agentFormEdit = id
-	m.agentFormOpen = true
 	m.mu.Lock()
 	m.agentFormErr = ""
 	m.mu.Unlock()
+	m.pushSettingsPath(agentFormRoutePath)
 }
 
 // agentToolRefs allocates the grid's check state, the known names checked
@@ -514,7 +510,7 @@ func (m *Mobile) agentFormView(c *ui.Context) {
 		m.pageTitleBar(c, title, func() {
 			if clientui.QuietIcon(c, "agent-form-back", backLabel, backLabel, icons.ArrowLeft,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-				m.agentFormOpen = false
+				m.closeSettingsFormRoute()
 			}
 		}, nil)
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
@@ -584,7 +580,7 @@ func (m *Mobile) agentFormView(c *ui.Context) {
 						}
 					}
 					if ui.Button(c, msg(c, "common.cancel", nil)).Height(44).Padding(0, 12).Clicked() {
-						m.agentFormOpen = false
+						m.closeSettingsFormRoute()
 					}
 				})
 			})
@@ -983,9 +979,9 @@ func (m *Mobile) submitAgentForm(server *clientcore.ServerCore, workspace, editi
 				m.mu.Unlock()
 				return
 			}
-			m.agentFormOpen = false
 			delete(m.agentTried, workspace)
 			m.mu.Unlock()
+			m.leaveSettingsFormPath(agentFormRoutePath)
 		})
 	}()
 }
@@ -1014,10 +1010,10 @@ func (m *Mobile) submitAgentDelete(server *clientcore.ServerCore, workspace, id 
 			// A delete from the form view closes it too: the profile is gone.
 			m.agentDeleteOpen = false
 			m.agentDeleteID = ""
-			m.agentFormOpen = false
 			m.agentFormEdit = ""
 			delete(m.agentTried, workspace)
 			m.mu.Unlock()
+			m.leaveSettingsFormPath(agentFormRoutePath)
 		})
 	}()
 }

@@ -265,7 +265,7 @@ func (m *Mobile) refreshProviders(server *clientcore.ServerCore) {
 
 // providersSettingsPage is the Providers category's page: the provider list,
 // or the selected provider's detail in its place.
-func (m *Mobile) providersSettingsPage(c *ui.Context) {
+func (m *Mobile) providersListView(c *ui.Context) {
 	server, _, ok := m.activeServer()
 	if !ok {
 		ui.Column(c.Key("settings-providers")).Fill().Background(c.Theme().Background).Children(func() {
@@ -282,12 +282,6 @@ func (m *Mobile) providersSettingsPage(c *ui.Context) {
 	m.mu.Lock()
 	tried := m.providersTried[server.ID()]
 	fetched := m.providersFetchedRevision[server.ID()]
-	open := m.providerOpenID
-	creating := m.providerCreating
-	doc := m.providerDoc
-	loading := m.providerDocLoading
-	modelsLoading := m.providerModelsLoading
-	models := m.providerModels
 	m.mu.Unlock()
 	if !tried {
 		m.refreshProviders(server)
@@ -297,20 +291,28 @@ func (m *Mobile) providersSettingsPage(c *ui.Context) {
 		// their action paths, and a focused field keeps its draft.
 		m.refreshProviders(server)
 	}
-	if open != "" && doc == nil && !loading {
-		m.loadProviderDocument(server, open)
-	}
-	if open != "" && doc != nil && models == nil && !modelsLoading {
-		m.loadProviderModels(server, open)
-	}
-	if open != "" || creating {
-		m.providerDetailPage(c, server)
-		return
-	}
 	m.providerListPage(c, server)
 }
 
-// providerListPage is the page's list view: the search, then the providers.
+// providerDetailRoutePage renders a provider detail route. Async loads run
+// only for the foreground page; leaving detail pages still read the loaded doc.
+func (m *Mobile) providerDetailRoutePage(c *ui.Context, server *clientcore.ServerCore, id string, foreground bool) {
+	if foreground {
+		m.mu.Lock()
+		doc := m.providerDoc
+		loading := m.providerDocLoading
+		modelsLoading := m.providerModelsLoading
+		models := m.providerModels
+		m.mu.Unlock()
+		if doc == nil && !loading {
+			m.loadProviderDocument(server, id)
+		}
+		if doc != nil && models == nil && !modelsLoading {
+			m.loadProviderModels(server, id)
+		}
+	}
+	m.providerDetailPage(c, server, false)
+}
 func (m *Mobile) providerListPage(c *ui.Context, server *clientcore.ServerCore) {
 	t := c.Theme()
 	addLabel := msg(c, "settings.providers.add", nil)
@@ -440,6 +442,7 @@ func (m *Mobile) selectProvider(server *clientcore.ServerCore, id string) {
 	m.providerCredentialVisible = false
 	m.providerIdleToken++
 	m.mu.Unlock()
+	m.pushSettingsPath(providerDetailRoutePath(id))
 }
 
 // loadProviderDocument fetches the selected provider's document once.
@@ -552,6 +555,7 @@ func (m *Mobile) beginProviderDraft(server *clientcore.ServerCore) {
 	m.providerFeedback = nil
 	m.providerCredentialVisible = false
 	m.mu.Unlock()
+	m.pushSettingsPath(providerNewRoutePath)
 	m.loadProviderCreateRevision(server)
 }
 
@@ -577,26 +581,26 @@ func (m *Mobile) loadProviderCreateRevision(server *clientcore.ServerCore) {
 	}()
 }
 
-// cancelProviderDraft closes the draft and restores the previous selection.
+// cancelProviderDraft closes the draft and returns to the page beneath it on
+// the router (its provider detail when opened from one, else the list).
 func (m *Mobile) cancelProviderDraft(server *clientcore.ServerCore) {
 	m.mu.Lock()
-	previous := m.providerReturn
 	m.providerCreating = false
 	m.providerCreate = mobileProviderCreateForm{}
 	m.providerCreateErr = ""
 	m.providerCreateRevision = ""
 	m.mu.Unlock()
-	if previous != "" {
-		m.selectProvider(server, previous)
+	m.backSettingsTo(settingsCategoryPath("providers"))
+	if m.providerOpenID != "" {
+		m.selectProviderStateOnly(m.providerOpenID)
 	}
 }
 
 // providerDetailPage is the detail view: the header, the models, the
 // connection fields, and the floating save feedback.
-func (m *Mobile) providerDetailPage(c *ui.Context, server *clientcore.ServerCore) {
+func (m *Mobile) providerDetailPage(c *ui.Context, server *clientcore.ServerCore, creating bool) {
 	t := c.Theme()
 	m.mu.Lock()
-	creating := m.providerCreating
 	doc := m.providerDoc
 	docErr := m.providerDocErr
 	pageErr := m.providersErr
@@ -619,15 +623,7 @@ func (m *Mobile) providerDetailPage(c *ui.Context, server *clientcore.ServerCore
 		m.pageTitleBar(c, title, func() {
 			if clientui.QuietIcon(c, "provider-detail-back", backLabel, backLabel, icons.ArrowLeft,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-				if creating {
-					// A dirty draft confirms its own discard first.
-					m.requestCancelDraft(server)
-					return
-				}
-				m.flushProviderEdits(server)
-				m.mu.Lock()
-				m.providerOpenID = ""
-				m.mu.Unlock()
+				m.closeProviderDetail(server, creating)
 			}
 		}, nil)
 		if creating {
@@ -1101,6 +1097,35 @@ func (m *Mobile) providerAddForm(c *ui.Context, server *clientcore.ServerCore) {
 	})
 }
 
+// selectProviderStateOnly refreshes a detail's fetched state for an already
+// selected provider id without pushing another route entry.
+func (m *Mobile) selectProviderStateOnly(id string) {
+	m.mu.Lock()
+	m.providerOpenID = id
+	m.providerCreating = false
+	m.providerDoc = nil
+	m.providerDocErr = ""
+	m.providerDocLoading = false
+	m.providerDocLoadingID = ""
+	m.providerModels = nil
+	m.providerModelsErr = ""
+	m.mu.Unlock()
+}
+
+// closeProviderDetail runs the provider detail's back action: a create draft
+// confirms its discard when dirty, an existing provider flushes pending edits
+// and closes back to the list. The top-bar arrow calls it; system back goes
+// straight through the router.
+func (m *Mobile) closeProviderDetail(server *clientcore.ServerCore, creating bool) {
+	if creating {
+		// A dirty draft confirms its own discard first.
+		m.requestCancelDraft(server)
+		return
+	}
+	m.flushProviderEdits(server)
+	m.backSettingsTo(settingsCategoryPath("providers"))
+}
+
 // requestCancelDraft cancels the add form, confirming dirty input.
 func (m *Mobile) requestCancelDraft(server *clientcore.ServerCore) {
 	m.mu.Lock()
@@ -1181,11 +1206,9 @@ func (m *Mobile) submitProviderDraft(server *clientcore.ServerCore) {
 			m.onMain(func() {
 				m.mu.Lock()
 				m.providerCreateBusy = false
-				m.providerCreating = false
 				m.providerCreate = mobileProviderCreateForm{}
 				m.providerCreateErr = ""
 				m.providerCreateRevision = ""
-				m.providerOpenID = doc.ID
 				m.providerDoc = nil
 				m.providerDocErr = ""
 				m.providerDocLoading = false
@@ -1204,6 +1227,7 @@ func (m *Mobile) submitProviderDraft(server *clientcore.ServerCore) {
 				}
 				delete(m.providersTried, server.ID())
 				m.mu.Unlock()
+				m.queueSettingsNav("replace", providerDetailRoutePath(doc.ID))
 				m.refreshModelCatalog(server)
 			})
 			return
@@ -1414,7 +1438,6 @@ func (m *Mobile) deleteProvider(server *clientcore.ServerCore, id, baseRevision 
 				m.mu.Unlock()
 				return
 			}
-			m.providerOpenID = ""
 			m.providerDoc = nil
 			m.providerDocErr = ""
 			m.providerDocLoading = false
@@ -1429,6 +1452,9 @@ func (m *Mobile) deleteProvider(server *clientcore.ServerCore, id, baseRevision 
 			}
 			delete(m.providersTried, server.ID())
 			m.mu.Unlock()
+			if strings.HasPrefix(m.settingsRouterPath(), providerDetailPrefix) {
+				m.queueSettingsNav("back", settingsCategoryPath("providers"))
+			}
 			m.refreshModelCatalog(server)
 		})
 	}()

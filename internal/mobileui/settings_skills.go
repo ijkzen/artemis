@@ -64,11 +64,7 @@ func (f mobileSkillCreateForm) valid() bool {
 }
 
 // skillsSettingsPage is the Skills category's page.
-func (m *Mobile) skillsSettingsPage(c *ui.Context) {
-	if m.skillFormOpen {
-		m.skillFormView(c)
-		return
-	}
+func (m *Mobile) skillsListView(c *ui.Context) {
 	t := c.Theme()
 	server, _, ok := m.activeServer()
 	if !ok {
@@ -491,11 +487,11 @@ func (m *Mobile) skillDeleteDialog(c *ui.Context) {
 // openSkillForm opens the blank create form. It runs on the UI thread.
 func (m *Mobile) openSkillForm() {
 	m.skillForm = mobileSkillCreateForm{}
-	m.skillFormOpen = true
 	m.skillFormTried = false
 	m.mu.Lock()
 	m.skillFormErr = ""
 	m.mu.Unlock()
+	m.pushSettingsPath(skillFormRoutePath)
 }
 
 // skillFormView is the create view, replacing the listing in place as the
@@ -513,7 +509,7 @@ func (m *Mobile) skillFormView(c *ui.Context) {
 		m.pageTitleBar(c, msg(c, "settings.skills.formTitle", nil), func() {
 			if clientui.QuietIcon(c, "skill-form-back", backLabel, backLabel, icons.ArrowLeft,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-				m.skillFormOpen = false
+				m.closeSettingsFormRoute()
 			}
 		}, nil)
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
@@ -552,7 +548,7 @@ func (m *Mobile) skillFormView(c *ui.Context) {
 						}
 					}
 					if ui.Button(c, msg(c, "common.cancel", nil)).Height(44).Padding(0, 12).Clicked() {
-						m.skillFormOpen = false
+						m.closeSettingsFormRoute()
 					}
 					ui.Spacer(c)
 				})
@@ -678,9 +674,9 @@ func (m *Mobile) submitSkillForm(server *clientcore.ServerCore, workspace string
 				m.mu.Unlock()
 				return
 			}
-			m.skillFormOpen = false
 			delete(m.skillTried, workspace)
 			m.mu.Unlock()
+			m.leaveSettingsFormPath(skillFormRoutePath)
 			m.invalidateSlashCatalog(workspace)
 		})
 	}()

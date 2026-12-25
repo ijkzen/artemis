@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
+	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
 )
@@ -34,6 +35,7 @@ func openProjectSessionList(t *testing.T, h *mobileHarness) {
 	if err := h.tt.Click("Workspace repo"); err != nil {
 		t.Fatalf("open project session list: %v", err)
 	}
+	h.tt.Advance(300 * time.Millisecond)
 	h.tt.Frame()
 }
 
@@ -632,4 +634,59 @@ func numberedRootSessions(n int, workspace string) []groupSession {
 		})
 	}
 	return out
+}
+
+// The empty session list keeps only the explanation text in the content area:
+// per user decision (2026-12-26) no content-level white "New session" CTA button
+// is rendered there; creating a session uses the single top-bar + action.
+func TestMobileSessionListEmptyStateHasNoContentCTA(t *testing.T) {
+	t.Parallel()
+	h := newMobileHarness(t)
+	tt := h.tt
+
+	for _, tc := range []struct {
+		name      string
+		workspace clientcore.ID
+		body      string
+	}{
+		{name: "project empty", workspace: clientcore.ParseID("ws_empty_project"), body: "No sessions in this project yet"},
+		{name: "loose tasks empty", workspace: clientcore.LooseWorkspaceID, body: "No tasks yet"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.m.pushRoute(route{kind: routeSessions, workspace: tc.workspace})
+			tt.Frame()
+			awaitMobile(t, tt, func(tt *ui.Tester) bool {
+				return tt.HasText(tc.body)
+			}, "empty explanation")
+			overlaySettle(tt)
+
+			var newSessionButtons []ui.AccessInfo
+			for _, a := range tt.AccessAll() {
+				if a.Role == ui.RoleButton && a.Name == "New session" {
+					newSessionButtons = append(newSessionButtons, a)
+				}
+			}
+			if len(newSessionButtons) != 1 {
+				t.Fatalf("'New session' buttons = %d (%+v), want exactly 1 (top bar only, no content CTA)", len(newSessionButtons), newSessionButtons)
+			}
+			topBtn := newSessionButtons[0]
+			filter, ok := tt.AccessByRole(ui.RoleTextField, "Filter sessions")
+			if !ok {
+				t.Fatal("session filter field missing")
+			}
+			if topBtn.Bounds.Y+topBtn.Bounds.H >= filter.Bounds.Y {
+				t.Fatalf("'New session' button at %+v sits below filter at %+v — content CTA still present", topBtn.Bounds, filter.Bounds)
+			}
+
+			// The single top-bar button still opens the workspace's draft.
+			tt.ClickAt(topBtn.Bounds.X+topBtn.Bounds.W/2, topBtn.Bounds.Y+topBtn.Bounds.H/2)
+			tt.Advance(300 * time.Millisecond)
+			tt.Frame()
+			if top, active := h.m.draftActive(); !active || top.workspace != tc.workspace {
+				t.Fatalf("tapping top-bar + did not open draft for %v: %+v active=%v", tc.workspace, top, active)
+			}
+			// Return to the root before the next subtest.
+			h.openWorkspacesPage()
+		})
+	}
 }

@@ -12,27 +12,15 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-// The Settings tab: the category list at its root, one pushed page per
-// category above it — the mobile twin of the desktop's navigation column
-// and its detail pane (SET-01's single column). The pages' sheets mount
-// beside the stack in settingsView, so an open sheet outlives the page it
-// opened from until its own close, the way the desktop's dialogs do at the
-// settings page's root.
+// The Settings tab: the category list at its root, one pushed category page
+// above it — the mobile twin of the desktop's navigation column and its
+// detail pane (SET-01's single column). Pages render inside ui.Router's
+// routeView; sheets mount once at the shell root via settingsOverlays so an
+// open sheet outlives route changes and never mounts twice mid-transition.
 
-// settingsView builds the Settings tab: the stack's top page, or the
-// category list.
-func (m *Mobile) settingsView(c *ui.Context) {
-	t := c.Theme()
-	category := m.topSettingsCategory()
-	ui.Column(c.Key("settings-page")).Fill().Background(t.Background).Children(func() {
-		if category != "" {
-			m.settingsCategoryPage(c, category)
-			return
-		}
-		m.settingsCategoryList(c)
-	})
-	// The stack's sheets and menus mount here, once per frame, whatever the
-	// top page shows.
+// settingsOverlays mounts the Settings sheets and menus once per frame at
+// the shell root, outside router.View.
+func (m *Mobile) settingsOverlays(c *ui.Context) {
 	m.settingsSearchSheet(c)
 	m.serversSheets(c)
 	m.mcpSheets(c)
@@ -41,9 +29,6 @@ func (m *Mobile) settingsView(c *ui.Context) {
 	m.commandDeleteDialog(c)
 	m.agentDeleteDialog(c)
 	m.tileActionSheet(c)
-	// The workspace editor's sheet, mounted beside the stack like the other
-	// pages' overlays: the Workspaces page's actions open it.
-	m.workspaceManagementSheet(c)
 }
 
 // settingsCategoryList is the Settings tab's root page: the platform's
@@ -95,8 +80,10 @@ func (m *Mobile) settingsCategoryRow(c *ui.Context, category string) {
 	}
 }
 
-// settingsCategoryPage builds one pushed category's page.
-func (m *Mobile) settingsCategoryPage(c *ui.Context, category string) {
+// settingsCategoryListPage builds one category's list page by its route
+// parameter alone (never reading inner-form flags, which belong to the
+// foreground route, so a leaving category renders itself during transitions).
+func (m *Mobile) settingsCategoryListPage(c *ui.Context, category string) {
 	switch category {
 	case "general":
 		m.generalSettingsPage(c)
@@ -105,25 +92,23 @@ func (m *Mobile) settingsCategoryPage(c *ui.Context, category string) {
 	case "about":
 		m.aboutSettingsPage(c)
 	case "mcp":
-		m.mcpSettingsPage(c)
+		m.mcpListView(c)
 	case "permissions":
 		m.permissionsSettingsPage(c)
 	case "providers":
-		m.providersSettingsPage(c)
+		m.providersListView(c)
 	case "skills":
-		m.skillsSettingsPage(c)
+		m.skillsListView(c)
 	case "commands":
-		m.commandsSettingsPage(c)
+		m.commandsListView(c)
 	case "agents":
-		m.agentsSettingsPage(c)
+		m.agentsListView(c)
 	case "workspaces":
 		m.workspacesSettingsPage(c)
 	case "config":
 		m.configSettingsPage(c)
 	default:
-		// The router only pushes known categories; a stale one lands back
-		// on the list.
-		m.closeSettingsCategory()
+		m.settingsCategoryList(c)
 	}
 }
 

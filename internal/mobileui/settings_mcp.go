@@ -92,11 +92,7 @@ func filterMobileMCPRows(list []mobileMCPServer, query string) []mobileMCPServer
 
 // mcpSettingsPage renders the listing or, while a create/edit form is open,
 // the form page in its place.
-func (m *Mobile) mcpSettingsPage(c *ui.Context) {
-	if m.mcpFormOpen {
-		m.mcpFormView(c)
-		return
-	}
+func (m *Mobile) mcpListView(c *ui.Context) {
 	ui.Column(c.Key("settings-mcp")).Fill().Background(c.Theme().Background).Children(func() {
 		trailing := func() {
 			if server, _, ok := m.activeServer(); ok {
@@ -474,13 +470,13 @@ func (m *Mobile) openMCPForm(workspace, name string) {
 	m.mcpForm = form
 	m.mcpFormEdit = name
 	m.mcpFormWorkspace = workspace
-	m.mcpFormOpen = true
 	m.mcpFormJSON = false
 	m.mcpFormJSONText = ""
 	m.mcpFormAdvanced = false
 	m.mcpFormBusy = false
 	m.mcpFormErr = ""
 	m.mcpVersionOpen = false
+	m.pushSettingsPath(mcpFormRoutePath)
 }
 
 func (m *Mobile) closeMCPForm() {
@@ -534,7 +530,7 @@ func (m *Mobile) mcpFormView(c *ui.Context) {
 		m.pageTitleBar(c, title, func() {
 			if clientui.QuietIcon(c, "mcp-form-back", backLabel, backLabel, icons.ArrowLeft,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-				m.closeMCPForm()
+				m.closeSettingsFormRoute()
 			}
 		}, nil)
 		m.mcpModeSwitch(c, scale)
@@ -803,10 +799,10 @@ func (m *Mobile) submitMCPForm(server *clientcore.ServerCore, workspace string) 
 				m.mu.Unlock()
 				return
 			}
-			m.mcpFormOpen = false
 			m.mcpFormEdit = ""
 			delete(m.mcpTried, workspace)
 			m.mu.Unlock()
+			m.leaveSettingsFormPath(mcpFormRoutePath)
 		})
 	}()
 }
@@ -869,12 +865,14 @@ func (m *Mobile) submitMCPRemove(name string) {
 			m.mcpErr = err.Error()
 		} else {
 			m.mcpErr = ""
-			m.mcpFormOpen = false
-			m.mcpFormEdit = ""
 			delete(m.mcpTried, workspace)
 		}
 		m.mu.Unlock()
-		m.onMain(func() {})
+		m.onMain(func() {
+			if err == nil {
+				m.leaveSettingsFormPath(mcpFormRoutePath)
+			}
+		})
 	}()
 }
 
@@ -1015,6 +1013,11 @@ func (m *Mobile) mcpResourcesDialogView(c *ui.Context) {
 	ui.Overlay(c, func() {
 		back := ui.Box(c.Key("mcp-resources-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
 			Background(ui.RGBA(0, 0, 0, 0.4)).Modal().Transition(clientui.BackdropTransition())
+		if back.OverlayShortcut(0, ui.KeyEscape) {
+			m.mu.Lock()
+			m.mcpResourcesName = ""
+			m.mu.Unlock()
+		}
 		card := ui.Column(c.Key("mcp-resources-card")).FillWidth().MaxHeight(520).
 			Padding(16).Gap(12).Background(t.Background).Radius(10).
 			Role(ui.RoleAlertDialog).Label(msg(c, "settings.mcp.resources.named", map[string]any{"name": name})).

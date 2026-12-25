@@ -564,6 +564,9 @@ func (co *mobileComposer) slashOverlay(c *ui.Context, column ui.Element) {
 		if panel.PressedOutside() {
 			co.slashDismissed = true
 		}
+		if panel.OverlayShortcut(0, ui.KeyEscape) {
+			co.slashDismissed = true
+		}
 	})
 }
 

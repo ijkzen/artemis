@@ -67,11 +67,7 @@ func (f mobileCommandEditForm) valid(editing bool) bool {
 }
 
 // commandsSettingsPage is the Commands category's page.
-func (m *Mobile) commandsSettingsPage(c *ui.Context) {
-	if m.commandFormOpen {
-		m.commandFormView(c)
-		return
-	}
+func (m *Mobile) commandsListView(c *ui.Context) {
 	t := c.Theme()
 	server, _, ok := m.activeServer()
 	if !ok {
@@ -304,10 +300,10 @@ func (m *Mobile) openCommandForm(id string) {
 	}
 	m.commandForm = form
 	m.commandFormEdit = id
-	m.commandFormOpen = true
 	m.mu.Lock()
 	m.commandFormErr = ""
 	m.mu.Unlock()
+	m.pushSettingsPath(commandFormRoutePath)
 }
 
 // commandFormView is the create and edit view, replacing the listing in
@@ -332,7 +328,7 @@ func (m *Mobile) commandFormView(c *ui.Context) {
 		m.pageTitleBar(c, title, func() {
 			if clientui.QuietIcon(c, "command-form-back", backLabel, backLabel, icons.ArrowLeft,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-				m.commandFormOpen = false
+				m.closeSettingsFormRoute()
 			}
 		}, nil)
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
@@ -425,7 +421,7 @@ func (m *Mobile) commandFormView(c *ui.Context) {
 						}
 					}
 					if ui.Button(c, msg(c, "common.cancel", nil)).Height(44).Padding(0, 12).Clicked() {
-						m.commandFormOpen = false
+						m.closeSettingsFormRoute()
 					}
 				})
 			})
@@ -572,10 +568,10 @@ func (m *Mobile) submitCommandForm(server *clientcore.ServerCore, workspace, edi
 				m.mu.Unlock()
 				return
 			}
-			m.commandFormOpen = false
 			m.commandFormEdit = ""
 			delete(m.commandTried, workspace)
 			m.mu.Unlock()
+			m.leaveSettingsFormPath(commandFormRoutePath)
 			m.invalidateSlashCatalog(workspace)
 		})
 	}()
@@ -604,9 +600,9 @@ func (m *Mobile) submitCommandDelete(server *clientcore.ServerCore, workspace, i
 			}
 			m.commandDeleteOpen = false
 			m.commandDeleteID = ""
-			m.commandFormOpen = false
 			delete(m.commandTried, workspace)
 			m.mu.Unlock()
+			m.leaveSettingsFormPath(commandFormRoutePath)
 			m.invalidateSlashCatalog(workspace)
 		})
 	}()
