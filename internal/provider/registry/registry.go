@@ -177,7 +177,10 @@ type AuthView struct {
 
 // List returns the configured providers in stable ID order. A provider exists
 // only when the user declared it: globally, in a project config, or through
-// the settings editor. The catalog never contributes entries.
+// the settings editor. The catalog never contributes entries, and neither a
+// catalog/env or stored credential nor no-auth summons an unconfigured
+// provider (ADR-0012; OpenCode V2 alignment #23, 2026-12-25, independent of
+// #22's three-protocol scope).
 func (r *Registry) List(ctx context.Context, workspaceID string) ([]ProviderView, error) {
 	resolved, err := r.resolve(ctx, workspaceID)
 	if err != nil {

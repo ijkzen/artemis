@@ -601,3 +601,29 @@ func TestProjectProviderCannotConsumeAStoredCredential(t *testing.T) {
 		t.Errorf("views = %+v, want the project provider unavailable for missing auth", views)
 	}
 }
+
+// TestUnconfiguredCatalogProviderIsNeverSummoned proves ADR-0012 / V2 alignment
+// #23: with no configuration entry, neither a catalog/env credential, a stored
+// credential, nor no-auth metadata summons a provider into List or Stream.
+func TestUnconfiguredCatalogProviderIsNeverSummoned(t *testing.T) {
+	t.Parallel()
+
+	store := newCredentialStore(t)
+	storeCredential(t, store, "openai", "sk-stored-secret")
+	r, _ := newRegistry(t, map[string]config.Provider{}, store,
+		map[string]string{"OPENAI_API_KEY": "sk-env-secret"},
+		map[string][]string{"openai": {"OPENAI_API_KEY"}})
+
+	views, err := r.List(context.Background(), "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(views) != 0 {
+		t.Fatalf("unconfigured catalog provider appeared in List: %+v", views)
+	}
+	_, err = r.Stream(context.Background(), provider.Request{Model: "openai/gpt-5.6"})
+	var providerErr *provider.Error
+	if !errors.As(err, &providerErr) || providerErr.Code != provider.CodeUnavailable {
+		t.Fatalf("Stream error = %#v, want provider_unavailable", err)
+	}
+}

@@ -3,10 +3,12 @@
 //
 // Provider entries exist only when configured: the catalog contributes model
 // metadata to a configured provider, never a provider of its own, and local
-// runtimes appear only when the user adds one. The catalog is metadata, not
-// entitlement: a model is visible only when its provider is enabled, speaks a
-// supported protocol, and has a credential or an explicit no-auth
-// configuration. The embedded gzipped snapshot is the offline floor; a
+// runtimes appear only when the user adds one. Neither a catalog/env or stored
+// credential nor no-auth summons an unconfigured provider (ADR-0012; user
+// re-confirmation, OpenCode V2 alignment #23, 2026-12-25, independent of #22's
+// three-protocol scope). The catalog is metadata, not entitlement: a model
+// is visible only when its provider is enabled, speaks a supported protocol,
+// and has a credential or an explicit no-auth configuration. The embedded gzipped snapshot is the offline floor; a
 // validated disk cache replaces it, and a failed refresh keeps the last good
 // snapshot.
 package catalog
