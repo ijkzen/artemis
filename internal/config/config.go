@@ -228,13 +228,18 @@ type Auth struct {
 // Provider is one configured model provider. Project config may define only a
 // credential-free loopback provider.
 type Provider struct {
-	ID       string            `json:"-"`
-	Name     string            `json:"name,omitempty"`
+	ID   string `json:"-"`
+	Name string `json:"name,omitempty"`
+	// Protocol is the HTTP wire protocol: openai-chat, openai-responses, or
+	// anthropic-messages (plus their config aliases). No provider WebSocket
+	// protocol exists (user decision, V2 alignment #22).
 	Protocol string            `json:"protocol,omitempty"`
 	BaseURL  string            `json:"baseURL,omitempty"`
 	Auth     Auth              `json:"auth,omitempty"`
 	Headers  map[string]string `json:"headers,omitempty"`
-	// Body is the provider request overlay merged into every request body.
+	// Body is the provider request overlay merged into every HTTP inference
+	// request body; it never selects WebSocket, native compaction (V2 alignment
+	// #20), or provider-hosted tools (V2 alignment #22).
 	Body  map[string]any `json:"body,omitempty"`
 	TLS   map[string]any `json:"tls,omitempty"`
 	Proxy string         `json:"proxy,omitempty"`

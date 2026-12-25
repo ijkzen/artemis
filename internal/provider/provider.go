@@ -1,9 +1,12 @@
 // Package provider defines the internal model-provider contract.
 //
 // The agent runtime consumes a Provider and never sees a wire format. The
-// hand-written adapters for OpenAI-compatible Chat, OpenAI Responses, and
-// Anthropic Messages implement this interface; tests use a programmable fake
-// behind the same seam.
+// hand-written HTTP/SSE adapters for OpenAI-compatible Chat, OpenAI Responses,
+// and Anthropic Messages implement this interface; tests use a programmable
+// fake behind the same seam. Those three HTTP protocols are the user-confirmed
+// local Provider boundary (OpenCode V2 alignment #22, 2026-12-25): no V2
+// packages/ai Provider packages, no provider WebSocket transport, and no
+// provider-executed/hosted tools.
 package provider
 
 import (
@@ -13,8 +16,9 @@ import (
 	"time"
 )
 
-// Protocol names one wire protocol. A provider has one configured protocol;
-// provider types never cross this package's boundary.
+// Protocol names one HTTP wire protocol. A provider has one configured protocol;
+// provider types never cross this package's boundary. Only the three constants
+// below are supported (OpenCode V2 alignment #22).
 type Protocol string
 
 // Wire protocols understood by the provider layer.
@@ -136,8 +140,10 @@ type ContentPart struct {
 	Data     []byte
 }
 
-// ToolDefinition is one tool advertised to the model. Definitions are static
-// per server version and sorted by name.
+// ToolDefinition is one function tool advertised to the model for Artemis to
+// execute locally (built-in or MCP). Definitions are static per server version
+// and sorted by name. Provider-hosted/provider-executed tools are outside the
+// local scope (OpenCode V2 alignment #22).
 type ToolDefinition struct {
 	Name        string
 	Description string
@@ -162,8 +168,10 @@ type RequestOptions struct {
 	ThinkingBudgetTokens int64
 	// Headers overlay the provider's configured headers. Auth still wins.
 	Headers map[string]string
-	// Body overlays the provider's configured request body. Objects merge
-	// recursively; arrays and scalars replace.
+	// Body overlays the provider's configured request body on the ordinary
+	// HTTP inference request. Objects merge recursively; arrays and scalars
+	// replace. It never switches transport to WebSocket or enables native
+	// compaction or provider-hosted tools (V2 alignment #20 and #22).
 	Body map[string]any
 }
 

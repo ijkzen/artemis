@@ -25,7 +25,9 @@ import (
 var providerIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // providerProtocols are the wire protocols a configured provider may speak,
-// with the aliases the configuration accepts.
+// with the aliases the configuration accepts. This three-protocol HTTP set is
+// the user-confirmed local boundary (V2 alignment #22, 2026-12-25): provider
+// WebSocket transports and other V2 packages/ai protocols are not added here.
 var providerProtocols = map[string]string{
 	"openai-chat":        "openai-chat",
 	"openai":             "openai-chat",

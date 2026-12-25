@@ -1,6 +1,8 @@
 // Package registry resolves configured providers into wire adapters. It owns
 // the internal provider contract: callers name a provider/model reference and
-// never see a protocol type.
+// never see a protocol type. Only the three HTTP/SSE adapters (OpenAI Chat,
+// OpenAI Responses, Anthropic Messages) are constructed; there is no provider
+// WebSocket transport or provider-hosted tool execution (V2 alignment #22).
 package registry
 
 import (

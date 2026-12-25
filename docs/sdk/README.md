@@ -469,6 +469,12 @@ Compaction is always text summary, never Provider native compaction: no provider
 `/compact` endpoint and no `compaction_trigger` item (`#20` decision stands). Native
 declarations in provider/model `settings.compaction` never route to native calls;
 only top-level `compaction.auto`/`buffer`/`keep.tokens` are typed policy keys.
+This text-summary flow and `#20` are independent of Provider protocol scope:
+user decision V2 alignment #22 (2026-12-25) keeps providers on exactly three HTTP
+wire protocols — OpenAI Chat (`openai-chat`), OpenAI Responses (`openai-responses`),
+and Anthropic Messages (`anthropic-messages`) — with no V2 `packages/ai` Provider
+packages, no provider WebSocket transport, and no provider-executed/hosted tools
+(all tool calls are Artemis-executed built-in or MCP function tools).
 
 ## Attachments
 

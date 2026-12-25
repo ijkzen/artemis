@@ -109,6 +109,8 @@ type SessionHTTPResponse struct {
 }
 
 // SessionWebSocketHandshake is the experimental.ws.handshake hook event.
+// Schema-only parity with OpenCode: provider traffic is HTTP/SSE only (V2
+// alignment #22) and nothing in the runtime triggers it.
 type SessionWebSocketHandshake struct {
 	SessionID string             `json:"sessionID"`
 	Agent     string             `json:"agent"`
@@ -119,6 +121,8 @@ type SessionWebSocketHandshake struct {
 }
 
 // SessionWebSocketSend is the experimental.ws.send hook event.
+// Schema-only parity; never triggered by Artemis's HTTP-only provider traffic
+// (V2 alignment #22).
 type SessionWebSocketSend struct {
 	SessionID string             `json:"sessionID"`
 	Agent     string             `json:"agent"`
@@ -128,6 +132,8 @@ type SessionWebSocketSend struct {
 }
 
 // SessionWebSocketReceive is the experimental.ws.receive hook event.
+// Schema-only parity; never triggered by Artemis's HTTP-only provider traffic
+// (V2 alignment #22).
 type SessionWebSocketReceive struct {
 	SessionID string             `json:"sessionID"`
 	Agent     string             `json:"agent"`

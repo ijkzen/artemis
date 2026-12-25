@@ -14,7 +14,9 @@ child environment). Where this document and an earlier ticket differ, this docum
 the five core tools and the earlier ticket is amended in §9.
 
 Tool invocation is **direct tool calling** only: every available tool is advertised and
-invoked by name as a provider-native tool. OpenCode V2's Code Mode (an `execute` tool, Code
+invoked by name as a named function tool that Artemis executes locally (built-in or MCP).
+Provider-hosted / provider-executed tools (such as hosted `web_search`) are not adopted
+(OpenCode V2 alignment #22, §10), and OpenCode V2's Code Mode (an `execute` tool, Code
 Mode catalog/namespace search, and calling tools from code inside a script) is not adopted
 — there is no `execute` tool, JS engine, or Code Mode namespace layer (§1.1, §10).
 
@@ -1448,6 +1450,8 @@ From **OpenCode V2** (the capability benchmark):
 | Background completion | synthetic inbox item | same | #9 inbox |
 | Job output | file-backed | file-backed (aligned ADR-0020; bounded window read from log for `GetJob`/`<tail>`) | removes 1 MiB preallocated ring per job that survived completion in idle sessions |
 | Question caps | `questions` non-empty, no question/option count cap (`tool/plugin/question.ts`, `schema/question.ts`) | aligned (#19): non-empty `questions`, no question/option count cap; per-field rune caps (30/2000/60/200), strict fields, 32 KiB input / 8 KiB per answer / 32 KiB answer-total safety caps kept | User decision #19 (2026-12-25): V2 parity removes only the question and option count limits; field-length and byte safety caps and `multiple`/free-text/`(Recommended)` semantics stay |
+| Provider wire protocols and transport | V2 `packages/ai` route/provider packages across HTTP, SSE, and WebSocket transports (e.g. Responses WebSocket) | **Three HTTP/SSE wire protocols only**: OpenAI Chat (`openai-chat`), OpenAI Responses (`openai-responses`), Anthropic Messages (`anthropic-messages`); no V2 `packages/ai` Provider package adoption and no provider WebSocket transport | User decision V2 alignment #22 (2026-12-25): confirmed local boundary, independent of #20 and unchanged by #21 |
+| Provider-executed / hosted tools | Hosted tools run on the provider (e.g. `web_search`) and return provider-side results | **Client-executed function tools only**: Artemis built-in and MCP tools advertised as `ToolDefinition{Name, Description, InputSchema}`, executed locally through the permission gate | User decision V2 alignment #22 (2026-12-25): tools execute under Artemis's permission gate and event log |
 | Provider compaction policy | `settings.compaction: {type: "native"}` branches to `compactNatively`; top-level `compaction: {auto, buffer, keep: {tokens}}` configures text summary | **Text summary only, V2 algorithm** (#20 no native + #21 text alignment): top-level `compaction.auto` (default `true`), `buffer`, `keep.tokens` (default `15000`); 7 headings + Work State subsections with any-heading acceptance and one nudge; `<conversation-checkpoint><summary>…</summary><recent-context>…</recent-context></conversation-checkpoint>` replay; durable `running`/`completed`/`failed` rows, usage/cost, stale-running settlement, per-session locks, durable manual controls at safe Step boundaries. Native declarations never call `/compact` or send `compaction_trigger` | User decisions #20/#21 (2026-12-25): native Provider compaction is deferred; text-summary compaction follows V2 `session/compaction.ts` at `b020f10` |
 | Question skip | dismissal with optional message | same (`dismissed`) | avoids deadlocking a run |
 | Auto-background on timeout | no (kill) | no (kill) | predictable; no orphaned servers |
@@ -1458,6 +1462,48 @@ From **OpenCode V2** (the capability benchmark):
 | MCP list tool name / action | `list_mcp_resources` / `opencode_list_mcp_resources` | `mcp_list_resources` (matches `mcp_read_resource`) | consistent Artemis naming with existing resource tools |
 | MCP list permission resource | server names in one assert (`save: servers`) | per-server checks on server names with `AskByDefault: true` and `SavedPatterns: [server]` | matches Artemis's ask-by-default MCP posture and per-server rules |
 | MCP resource read allowlist | `mcp.readResource` reads any requested URI | concrete listed URI or URI matching an advertised `uriTemplate` | enables expanded-template reads while refusing unadvertised arbitrary URIs |
+
+**Provider protocol, transport, and tool scope (V2 alignment #22) — user-confirmed local boundary.**
+
+User decision #22 (2026-12-25, OpenCode V2 alignment numbering — distinct from GitHub issue
+#22 on attachments/MCP below) confirms that Artemis keeps only OpenAI Chat, OpenAI Responses,
+and Anthropic Messages over HTTP, and does not extend V2 Provider packages, provider
+WebSocket transport, or provider-executed tools:
+
+- **Protocols**: `providerProtocols` in `internal/config/providers.go` and
+  `canonicalProtocol` in `internal/provider/registry/registry.go` accept only `openai-chat`
+  (aliases `openai`, `chat`), `openai-responses` (`responses`), and `anthropic-messages`
+  (`anthropic`); anything else is `provider_unsupported_protocol`. `registry.adapter`
+  builds only `internal/provider/wire/{openaichat,openairesponses,anthropicmessages}`.
+  All three stream inference over HTTP/SSE via the shared client in `internal/provider/wire`;
+  there is no WebSocket model transport. WebSockets in `internal/pty` (PTY attach) and
+  `internal/relay` / `protocol/relay` (relay control/tunnel) are client/server transports
+  and are outside this decision.
+- **Provider packages**: the `packages/ai/...` paths cited in §10 and §11 (including the
+  #20 reference-only native route notes) are upstream OpenCode V2 source references read for
+  parity analysis, not vendored code, linked dependencies, or an adoption roadmap.
+- **No provider-executed / hosted tools**: `provider.ToolDefinition` describes only named
+  function tools (`Name`, `Description`, `InputSchema`; `OutputSchema` is internal-only and
+  never emitted by the three adapters). Artemis neither advertises hosted/provider-builtin
+  tools nor executes provider-side tool items. OpenAI Responses tool advertising emits only
+  `{"type": "function", ...}` definitions, and request input lowering replays user/assistant
+  text, attachments, reasoning items, and `function_call`/`function_call_output` items only.
+  Its stream `applyItem` handles only `function_call`, `reasoning`, and `message`, so other
+  output item types (such as `web_search_call` or `type: "compaction"`) never become a
+  `ToolCall` or start a local tool execution. Every model tool call Artemis acts on is a
+  built-in or MCP tool run locally through the permission gate.
+- **Schema-only WebSocket hooks**: `SessionWebSocketHandshake`/`Send`/`Receive`
+  (`experimental.ws.*` in `internal/hook`) exist solely for OpenCode plugin-hook schema
+  parity (ADR-0017). Nothing in the runtime triggers them, and #22 rules out a provider
+  WebSocket transport as their execution point.
+- **Independence from #20 and #21**: #20 (deferring Provider native compaction) and #22
+  (wire protocol / transport / tool-execution boundary) are separate user decisions.
+  #20 alone is the compaction-routing decision (never choose native compaction from
+  config); #22 fixes the three-protocol HTTP and client-executed tool boundary regardless
+  of compaction policy and also leaves no room for `/compact` side routes or WebSocket
+  transports. #21 aligned only the text-summary compaction algorithm, hooks, and replay;
+  it calls `Provider.Stream` on the same three HTTP adapters and does not expand Provider
+  scope.
 
 **Provider native compaction (#20) — decision and verified config behavior.**
 
@@ -1634,5 +1680,16 @@ From **Claude Code**:
   `TestNativeCompactionModelSettingsAreRejected` (catalog), and
   `TestNativeCompactionDeclarationsStillUseTextSummary` (config → catalog → registry → real
   OpenAI Responses HTTP stream → manual compaction + next turn).
+- V2 alignment #22 Provider boundary checks (2026-12-25, Artemis tree at `f03f91e`; user
+  decision recorded, not an upstream parity port): `internal/config/providers.go`
+  (`providerProtocols`), `internal/provider/provider.go` (`Protocol`, `ToolDefinition`,
+  `RequestOptions`), `internal/provider/registry/registry.go` (`adapter`, `canonicalProtocol`),
+  `internal/provider/wire/wire.go` (shared HTTP/SSE client),
+  `internal/provider/wire/openairesponses/{responses.go,stream.go}` (`type: "function"` tools;
+  `applyItem` handles `function_call`/`reasoning`/`message` only),
+  `internal/hook/{session.go,registry.go}` (schema-only
+  `experimental.ws.*` hooks with no runtime trigger). Upstream V2 WebSocket transport and
+  hosted-tool surfaces in `packages/ai` / `packages/core` remain outside the local boundary.
 - #8 (jobs, process groups), #9 (loop, streaming, truncation), #10 (permissions, scanner),
-  #11 (storage, projection), #21 (jail, TOCTOU, child env), #22 (attachments, `rg`).
+  #11 (storage, projection), #21 (jail, TOCTOU, child env), #22 (attachments, `rg` — GitHub
+  issue #22, unrelated to V2 alignment #22 above).
