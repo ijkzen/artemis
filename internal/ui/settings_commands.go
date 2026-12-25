@@ -232,7 +232,7 @@ func (d *Desktop) commandDashedCard(c *ui.Context, build func()) {
 func (d *Desktop) commandRow(c *ui.Context, workspace string, command commandView) {
 	t := c.Theme()
 	openForm := command.editable()
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(clientui.Space12).Children(func() {
+	clientui.SettingsListHoverRow(c, openForm, func() bool {
 		// The 36x36 rounded tile carries the command's terminal glyph, as the
 		// reference's icon cell does.
 		ui.Box(c).Width(36).Height(36).Radius(clientui.SettingsCardRadius).
@@ -242,9 +242,6 @@ func (d *Desktop) commandRow(c *ui.Context, workspace string, command commandVie
 			})
 		click := ui.ButtonBase(c.Key("command-open-" + command.id)).Grow(1).
 			Justify(ui.Start).AlignItems(ui.Center).Radius(8)
-		if openForm && click.Hovered() {
-			click.Background(t.SurfaceHover)
-		}
 		click.Children(func() {
 			ui.Column(c).Gap(2).Children(func() {
 				ui.Row(c).Gap(clientui.Space8).AlignItems(ui.Center).Children(func() {
@@ -269,6 +266,7 @@ func (d *Desktop) commandRow(c *ui.Context, workspace string, command commandVie
 		if enabled != command.enabled {
 			d.setCommandEnabled(workspace, command, enabled)
 		}
+		return openForm && click.Pressed()
 	})
 }
 

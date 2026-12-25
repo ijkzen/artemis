@@ -131,6 +131,23 @@ func HoverCardTransition() ui.ElementTransition {
 	}
 }
 
+// DropdownSideOffset is the gap in DIPs between a MenuBase or SelectBase
+// dropdown panel and its trigger (ZCode dropdown-menu.tsx sideOffset = 2).
+const DropdownSideOffset float32 = Space2
+
+// DropdownPanelGap gives a MenuBase or SelectBase root popup panel the
+// shared DropdownSideOffset trigger gap. MyGo's MenuBase and SelectBase both
+// attach root panels with AnchorBottomStart on the trigger and AnchorTopStart
+// on the panel and no offset of their own (unlike PopoverMenu's menuGap),
+// which leaves the panel's border touching the trigger's border. Setting only
+// a top margin puts the gap below the trigger and, because MyGo's AttachTo
+// negates the margin offset when it flips a panel above its trigger, keeps the
+// same gap above it too. Apply it only to root panels using those default
+// anchors, and do not override the panel's Margin afterwards.
+func DropdownPanelGap(panel ui.Element) {
+	panel.MarginTop(DropdownSideOffset)
+}
+
 // AnimateMenuPanel adds the menu transition and the trigger-side transform
 // origin to an attached panel in the window. The panel must be placed with
 // AttachTo (MyGo's MenuBase, SelectBase and drawn menus all place theirs so).

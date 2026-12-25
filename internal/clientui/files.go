@@ -244,6 +244,7 @@ func filesViewMenu(c *ui.Context, t *ui.Theme, v *FileViewerData, opts FilesPane
 	})
 	menu.Popup(func(panel ui.Element) {
 		MenuPanel(t, panel)
+		DropdownPanelGap(panel)
 		panel.Width(256).Padding(Space4)
 		row := func(label string, icon *ui.SVG, chosen bool) ui.Element {
 			item := menu.Item().Gap(FilesTreeRowGap).AlignItems(ui.Center).
@@ -435,6 +436,7 @@ func filesTreeTitleRow(c *ui.Context, t *ui.Theme, data FilesPaneData, opts File
 			})
 			menu.Popup(func(panel ui.Element) {
 				MenuPanel(t, panel)
+				DropdownPanelGap(panel)
 				panel.Width(192).Padding(Space4)
 				item := menu.Item().Gap(Space8).AlignItems(ui.Center).
 					Padding(Space4, Space8).Radius(Space6).Label(msg(c, "files.copyPath", nil))

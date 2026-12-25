@@ -782,6 +782,7 @@ func (d *Desktop) providerProtocolSelect(c *ui.Context, key string, value *strin
 	changed := false
 	menu.Popup(func(panel ui.Element) {
 		clientui.MenuPanel(t, panel)
+		clientui.DropdownPanelGap(panel)
 		panel.Padding(clientui.Space4)
 		if width > 0 {
 			panel.Width(width)

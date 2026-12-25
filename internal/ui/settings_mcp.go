@@ -469,6 +469,7 @@ func (d *Desktop) mcpFailureLine(c *ui.Context, row mcpRow) {
 		})
 		menu.Popup(func(panel ui.Element) {
 			clientui.MenuPanel(t, panel)
+			clientui.DropdownPanelGap(panel)
 			panel.Width(320).Padding(12).Gap(8)
 			panel.Children(func() {
 				ui.Text(c, msg(c, "settings.mcp.failure.errorTitle", nil)).Bold().FontSize(12)

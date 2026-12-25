@@ -533,6 +533,7 @@ func ReviewPane(c *ui.Context, data ReviewViewData, opts ReviewPaneOptions) {
 		})
 		sel.Popup(func(panel ui.Element) {
 			MenuPanel(t, panel)
+			DropdownPanelGap(panel)
 			panel.Width(180).Children(func() {
 				for _, scope := range []string{"turn", "session"} {
 					item := sel.Item(scope).Padding(4, 8).Radius(6)

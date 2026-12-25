@@ -335,6 +335,7 @@ func settingsSelect(c *ui.Context, o SettingsSelectOptions) bool {
 	changed := false
 	menu.Popup(func(panel ui.Element) {
 		MenuPanel(t, panel)
+		DropdownPanelGap(panel)
 		panel.Padding(Space4)
 		if width > 0 {
 			panel.Width(width)
@@ -442,5 +443,40 @@ func SettingsListRow(c *ui.Context, o SettingsListRowOptions, build func()) ui.E
 		inner := ui.Column(c).FillWidth().Padding(SettingsRowInsetY, SettingsRowInsetX)
 		inner.Children(build)
 	})
+	return row
+}
+
+// SettingsListHoverRow pads the hover fill inside a SettingsListRow's 12/16
+// row padding so the fill never touches text or dividers. The negative
+// margins cancel the padding in the flow, keeping every child's position and
+// the row pitch unchanged and leaving Space8 (8 DIP) between the fill and the
+// card's side edges and dividers on every side (16-8 and 12-4).
+const (
+	SettingsListHoverPadY float32 = 4
+	SettingsListHoverPadX float32 = 8
+)
+
+// SettingsListHoverRow renders one SettingsListRow's content inside a single
+// row-wide rounded hover surface inset 8 DIP from the card's side edges and
+// dividers, with 8 DIP horizontal and 4 DIP vertical breathing room between
+// the fill and the content. Hovering any cell of the row (icon, text or
+// trailing controls) lights the one surface; build reports whether the row's
+// main button is pressed, which paints SurfacePressed instead. AlignSelf
+// (Stretch) rather than FillWidth lets the negative side margins widen the
+// fill symmetrically (MyGo's percentage FillWidth ignores margins).
+func SettingsListHoverRow(c *ui.Context, interactive bool, build func() (pressed bool)) ui.Element {
+	t := c.Theme()
+	row := ui.Row(c).AlignSelf(ui.Stretch).AlignItems(ui.Center).Gap(Space12).
+		Padding(SettingsListHoverPadY, SettingsListHoverPadX).
+		Margin(-SettingsListHoverPadY, -SettingsListHoverPadX).
+		Radius(Space8)
+	pressed := false
+	row.Children(func() { pressed = build() })
+	switch {
+	case interactive && pressed:
+		row.Background(t.SurfacePressed)
+	case interactive && row.Hovered():
+		row.Background(t.SurfaceHover)
+	}
 	return row
 }

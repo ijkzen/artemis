@@ -385,21 +385,16 @@ func (d *Desktop) skillRow(c *ui.Context, skill skillView) {
 		workspace, hasWorkspace = d.settingsWorkspaceString(server)
 	}
 	writable := skill.writable() && ok && hasWorkspace
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(skillRowGap).Children(func() {
+	clientui.SettingsListHoverRow(c, true, func() bool {
 		ui.Box(c).Width(skillAvatarSize).Height(skillAvatarSize).Radius(clientui.SettingsCardRadius).
 			Background(t.Background).Center().Children(func() {
 			ui.Icon(c, icons.WandSparkles).FontSize(skillAvatarIcon).TextColor(t.TextMuted)
 		})
 		// The name and description are the row's click region, as the
-		// reference's middle cell is.
+		// reference's middle cell is; the hover and pressed fills paint on
+		// the whole row's inset surface rather than flush on this text box.
 		middle := ui.ButtonBase(c.Key("skill-row-" + skill.id)).Grow(1).Justify(ui.Start).
 			AlignItems(ui.Center).Gap(skillRowGap).Radius(6)
-		switch {
-		case middle.Pressed():
-			middle.Background(t.SurfacePressed)
-		case middle.Hovered():
-			middle.Background(t.SurfaceHover)
-		}
 		middle.Children(func() {
 			ui.Column(c).Gap(2).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -439,6 +434,7 @@ func (d *Desktop) skillRow(c *ui.Context, skill skillView) {
 				d.skillDeleteButton(c, skill)
 			})
 		}
+		return middle.Pressed()
 	})
 }
 
