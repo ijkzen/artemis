@@ -14953,33 +14953,35 @@ func (s *RelayConfigStatusAdditional) init() RelayConfigStatusAdditional {
 
 // Ref: #/components/schemas/RelayConfigUpdate
 type RelayConfigUpdate struct {
-	// The relay's public ws:// or wss:// URL.
-	URL string `json:"url"`
+	// The relay's public ws:// or wss:// URL. Empty together with `relayId` and `token` clears the stanza
+	// and restores direct pairing.
+	URL OptString `json:"url"`
 	// The relay ID naming this server at the relay.
-	RelayId string `json:"relayId"`
+	RelayId OptString `json:"relayId"`
 	// The server's relay token: 32 base64url bytes the leg authenticates with. It is a credential —
-	// write-only, never echoed.
-	Token string `json:"token"`
+	// write-only, never echoed. Omitted or empty on a non-empty stanza keeps the currently configured
+	// token; required when none is stored.
+	Token OptString `json:"token"`
 	// The display name the server carries at the relay.
 	Name OptString `json:"name"`
-	// The pairing flavor the server offers. Absent keeps `auto`: the server pairs over the relay when the
+	// The pairing flavor the server offers. Absent uses `auto`: the server pairs over the relay when the
 	// stanza is complete and direct otherwise.
 	PairLink        OptRelayConfigUpdatePairLink `json:"pairLink"`
 	AdditionalProps RelayConfigUpdateAdditional
 }
 
 // GetURL returns the value of URL.
-func (s *RelayConfigUpdate) GetURL() string {
+func (s *RelayConfigUpdate) GetURL() OptString {
 	return s.URL
 }
 
 // GetRelayId returns the value of RelayId.
-func (s *RelayConfigUpdate) GetRelayId() string {
+func (s *RelayConfigUpdate) GetRelayId() OptString {
 	return s.RelayId
 }
 
 // GetToken returns the value of Token.
-func (s *RelayConfigUpdate) GetToken() string {
+func (s *RelayConfigUpdate) GetToken() OptString {
 	return s.Token
 }
 
@@ -14999,17 +15001,17 @@ func (s *RelayConfigUpdate) GetAdditionalProps() RelayConfigUpdateAdditional {
 }
 
 // SetURL sets the value of URL.
-func (s *RelayConfigUpdate) SetURL(val string) {
+func (s *RelayConfigUpdate) SetURL(val OptString) {
 	s.URL = val
 }
 
 // SetRelayId sets the value of RelayId.
-func (s *RelayConfigUpdate) SetRelayId(val string) {
+func (s *RelayConfigUpdate) SetRelayId(val OptString) {
 	s.RelayId = val
 }
 
 // SetToken sets the value of Token.
-func (s *RelayConfigUpdate) SetToken(val string) {
+func (s *RelayConfigUpdate) SetToken(val OptString) {
 	s.Token = val
 }
 
@@ -15039,7 +15041,7 @@ func (s *RelayConfigUpdateAdditional) init() RelayConfigUpdateAdditional {
 	return m
 }
 
-// The pairing flavor the server offers. Absent keeps `auto`: the server pairs over the relay when the
+// The pairing flavor the server offers. Absent uses `auto`: the server pairs over the relay when the
 // stanza is complete and direct otherwise.
 type RelayConfigUpdatePairLink string
 

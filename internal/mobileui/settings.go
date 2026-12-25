@@ -262,10 +262,7 @@ func (m *Mobile) clientsCard(c *ui.Context) {
 			m.settingsMenuButton(c, "servers-more", msg(c, "settings.servers.more", nil), icons.Ellipsis, func(menu *ui.Menu) {
 				if menu.Item(msg(c, "settings.servers.relayTitle", nil)).
 					ID("servers-relay-url").Chosen() {
-					m.relayOpen = true
-					m.relayErr = ""
-					m.relayNote = ""
-					m.relayForm = mobileRelayForm{}
+					m.openRelaySheet(server)
 				}
 			})
 		})

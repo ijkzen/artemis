@@ -275,12 +275,14 @@ func TestShellSettingsServersRenamesAndRemoves(t *testing.T) {
 	}
 }
 
-// TestShellSettingsServersRelayDialogWritesTheStanza proves the more
-// menu's relay setting: the dialog's patch reaches the relay route with
-// the stanza's body, the note reports the success, and the token never
-// rides back out of the server's answer.
+// TestShellSettingsServersRelayDialogWritesTheStanza proves the unconfigured
+// path of the relay dialog: it opens straight in edit state with Apply
+// disabled until required fields fill, and a successful apply leaves the
+// dialog open in read-only state with the saved values and no echoed token.
 func TestShellSettingsServersRelayDialogWritesTheStanza(t *testing.T) {
 	h, tt := serversLayoutHarness(t)
+	h.fake.setRoute("GET", "/api/v1/config", 200,
+		`{"revision":"cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"global","sources":[],"diagnostics":[],"values":{},"updated":1}`)
 	h.fake.setRoute("PATCH", "/api/v1/relay", 200,
 		`{"configured":true,"url":"wss://relay.example.com","relayId":"rly_ABCDEFGHIJKLMNOPQRSTUV","pairLink":"auto",
 		  "capabilities":["attachments","jobs","pty","compaction","commands","session-fork","session-export","session-import","pairing","automations","config","providers","models","relay"]}`)
@@ -290,12 +292,18 @@ func TestShellSettingsServersRelayDialogWritesTheStanza(t *testing.T) {
 		t.Fatalf("the more trigger is not clickable: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Set the relay URL"); err != nil {
+	if err := tt.Click("Relay settings"); err != nil {
 		t.Fatalf("the relay item is not clickable: %v", err)
 	}
 	awaitSettings(t, tt, func() bool {
-		return textsContain(tt.Texts(), "Relay URL")
-	}, "the relay dialog")
+		return textsContain(tt.Texts(), "Relay URL") && textsContain(tt.Texts(), "Apply")
+	}, "the relay dialog in edit state")
+	// Until all required fields are filled Apply stays disabled (an empty
+	// unconfigured stanza still requires its token).
+	applyInfo, ok := tt.AccessByRole(ui.RoleButton, "Apply")
+	if !ok || !applyInfo.Disabled {
+		t.Fatalf("Apply should start disabled when unconfigured: ok=%v %+v", ok, applyInfo)
+	}
 	for _, field := range []struct{ label, value string }{
 		{"Relay URL", "wss://relay.example.com"},
 		{"Relay ID", "rly_ABCDEFGHIJKLMNOPQRSTUV"},
@@ -305,6 +313,10 @@ func TestShellSettingsServersRelayDialogWritesTheStanza(t *testing.T) {
 		tt.Type(field.value)
 	}
 	tt.Frame()
+	applyInfo, _ = tt.AccessByRole(ui.RoleButton, "Apply")
+	if applyInfo.Disabled {
+		t.Fatal("Apply stayed disabled after filling all three fields")
+	}
 	if err := tt.Click("Apply"); err != nil {
 		t.Fatalf("the relay's apply is not clickable: %v", err)
 	}
@@ -317,8 +329,24 @@ func TestShellSettingsServersRelayDialogWritesTheStanza(t *testing.T) {
 		t.Errorf("the relay patch body = %s", body)
 	}
 	awaitSettings(t, tt, func() bool {
-		return textsContain(tt.Texts(), "The relay applies at once")
-	}, "the relay note")
+		return textsContain(tt.Texts(), "The relay applies at once") && textsContain(tt.Texts(), "Edit")
+	}, "the read-only relay form after apply")
+	// Dialog stayed open in read-only state (no input boxes) and token draft wiped.
+	if !h.d.relayOpen || h.d.relayEditing || h.d.relayForm.token != "" {
+		t.Errorf("after apply: open=%v editing=%v token=%q, want open read-only with empty token draft",
+			h.d.relayOpen, h.d.relayEditing, h.d.relayForm.token)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTextField, "Relay token"); ok {
+		t.Error("read-only summary must not render a token input box")
+	}
+	for _, s := range tt.Texts() {
+		if strings.Contains(s, "relay-token-value") {
+			t.Errorf("plaintext token leaked on screen: %q", s)
+		}
+	}
+	if !hasExactText(tt, relayTokenMask) {
+		t.Error("read-only summary should draw the token mask text")
+	}
 }
 
 // TestRenameDialogHandlesConcurrentWorkerCompletion protects the rename

@@ -2487,13 +2487,18 @@ paths:
         Writes the server's relay stanza into the global configuration and
         swaps the server's relay leg so it applies at once: the running leg
         stops, a fresh one dials the relay, and a later pairing offers the
-        relay link with its version 2 payload. An empty stanza removes the
-        configured one, and the server pairs direct. The stanza's token is
-        a credential: it is never echoed, logged, or carried in the answer.
-        A leg that cannot start fails the patch with `503 relay_unavailable`
-        while the server pairs direct meanwhile. Errors: `400
-        config_invalid` when the stanza breaks the documented rules, `503
-        config_unavailable` when the configuration manager is unavailable.
+        relay link with its version 2 payload. When `url`, `relayId`, and
+        `token` are all empty or omitted (an empty object `{}`), the stanza
+        is removed, the leg stops, and the server pairs direct. On a
+        non-empty stanza, an omitted or empty `token` keeps the currently
+        configured token so callers never need to read it back. The
+        stanza's token is a credential: it is never echoed, logged, or
+        carried in the answer. A leg that cannot start fails the patch
+        with `503 relay_unavailable` while the server pairs direct
+        meanwhile. Errors: `400 config_invalid` when a non-empty stanza
+        lacks its url, relay ID, or (with none stored) token, or breaks
+        the documented rules; `503 config_unavailable` when the
+        configuration manager is unavailable.
       requestBody:
         required: true
         content:
@@ -2502,7 +2507,7 @@ paths:
               $ref: "#/components/schemas/RelayConfigUpdate"
       responses:
         "200":
-          description: The stanza is written and the leg is swapped.
+          description: The stanza is written (or cleared) and the leg is swapped.
           content:
             application/json:
               schema:
@@ -7138,14 +7143,13 @@ components:
     RelayConfigUpdate:
       type: object
       additionalProperties: true
-      required:
-        - url
-        - relayId
-        - token
       properties:
         url:
           type: string
-          description: The relay's public ws:// or wss:// URL.
+          description: |
+            The relay's public ws:// or wss:// URL. Empty together with
+            `relayId` and `token` clears the stanza and restores direct
+            pairing.
         relayId:
           type: string
           description: The relay ID naming this server at the relay.
@@ -7154,7 +7158,8 @@ components:
           description: |
             The server's relay token: 32 base64url bytes the leg
             authenticates with. It is a credential — write-only, never
-            echoed.
+            echoed. Omitted or empty on a non-empty stanza keeps the
+            currently configured token; required when none is stored.
         name:
           type: string
           description: The display name the server carries at the relay.
@@ -7165,9 +7170,9 @@ components:
             - relay
             - direct
           description: |
-            The pairing flavor the server offers. Absent keeps `auto`: the
-            server pairs over the relay when the stanza is complete and
-            direct otherwise.
+            The pairing flavor the server offers. Absent uses `auto`:
+            the server pairs over the relay when the stanza is complete
+            and direct otherwise.
     RelayConfigStatus:
       type: object
       additionalProperties: true

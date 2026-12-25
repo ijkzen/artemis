@@ -167,33 +167,37 @@ func dialogAuditFixtures() []auditFixture {
 		},
 	}, serversPage)
 
-	// The reported Relay dialog: default, error text, narrow window, and 200% text.
-	openRelay := func(t *testing.T, h *desktopHarness, tt *ui.Tester) string {
-		t.Helper()
-		if err := tt.Click("More actions"); err != nil {
-			t.Fatalf("open servers more menu: %v", err)
+	// The relay dialog: unconfigured edit state, configured read-only state,
+	// error text, narrow window, and 200% text.
+	openRelay := func(configBody string) func(*testing.T, *desktopHarness, *ui.Tester) string {
+		return func(t *testing.T, h *desktopHarness, tt *ui.Tester) string {
+			h.fake.setRoute("GET", "/api/v1/config", 200, configBody)
+			openRelaySettings(t, tt)
+			awaitSettings(t, tt, func() bool {
+				h.d.mu.Lock()
+				defer h.d.mu.Unlock()
+				return !h.d.relayLoading && tt.HasText("Relay settings")
+			}, "the loaded relay dialog")
+			return "Relay settings"
 		}
-		tt.Frame()
-		if err := tt.Click("Set the relay URL"); err != nil {
-			t.Fatalf("open relay dialog: %v", err)
-		}
-		awaitSettings(t, tt, func() bool { return tt.HasText("Set the relay URL") }, "the relay dialog")
-		return "Set the relay URL"
 	}
-	add(entry{name: "dialog servers relay", w: 1280, h: 820, prefs: prefs, wantText: "Set the relay URL", prepare: openRelay}, serversPage)
+	unconfiguredRelayConfig := `{"revision":"cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"global","sources":[],"diagnostics":[],"values":{},"updated":1}`
+	add(entry{name: "dialog servers relay", w: 1280, h: 820, prefs: prefs, wantText: "Relay settings", prepare: openRelay(unconfiguredRelayConfig)}, serversPage)
+	add(entry{name: "dialog servers relay configured read-only", w: 1280, h: 820, prefs: prefs, wantText: "wss://relay.one.test", prepare: openRelay(relayConfigValuesBody)}, serversPage)
 	add(entry{
 		name: "dialog servers relay with error", w: 1280, h: 820, prefs: prefs,
 		prepare: func(t *testing.T, h *desktopHarness, tt *ui.Tester) string {
-			openRelay(t, h, tt)
+			openRelay(unconfiguredRelayConfig)(t, h, tt)
 			h.d.mu.Lock()
+			h.d.relayEditing = true
 			h.d.relayForm.url = "wss://relay.example.com"
 			h.d.relayErr = "relay refused the handshake: server identity or token signature did not match"
 			h.d.mu.Unlock()
 			return "relay refused the handshake"
 		},
 	}, serversPage)
-	add(entry{name: "dialog servers relay narrow", w: 560, h: 720, prefs: prefs, wantText: "Set the relay URL", prepare: openRelay}, serversPage)
-	add(entry{name: "dialog servers relay 200% text", w: 1280, h: 900, prefs: auditTextScalePrefs, wantText: "Set the relay URL", prepare: openRelay}, serversPage)
+	add(entry{name: "dialog servers relay narrow", w: 560, h: 720, prefs: prefs, wantText: "Relay settings", prepare: openRelay(unconfiguredRelayConfig)}, serversPage)
+	add(entry{name: "dialog servers relay 200% text", w: 1280, h: 900, prefs: auditTextScalePrefs, wantText: "Relay settings", prepare: openRelay(unconfiguredRelayConfig)}, serversPage)
 
 	// MCP resources dialog with a listed resource and its read body on screen.
 	fixtures = append(fixtures, auditFixture{

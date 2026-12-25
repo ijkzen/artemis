@@ -1324,11 +1324,14 @@ type Invoker interface {
 	//
 	// Writes the server's relay stanza into the global configuration and swaps the server's relay leg so
 	// it applies at once: the running leg stops, a fresh one dials the relay, and a later pairing offers
-	// the relay link with its version 2 payload. An empty stanza removes the configured one, and the
-	// server pairs direct. The stanza's token is a credential: it is never echoed, logged, or carried in
-	// the answer. A leg that cannot start fails the patch with `503 relay_unavailable` while the server
-	// pairs direct meanwhile. Errors: `400 config_invalid` when the stanza breaks the documented rules,
-	// `503 config_unavailable` when the configuration manager is unavailable.
+	// the relay link with its version 2 payload. When `url`, `relayId`, and `token` are all empty or
+	// omitted (an empty object `{}`), the stanza is removed, the leg stops, and the server pairs direct.
+	// On a non-empty stanza, an omitted or empty `token` keeps the currently configured token so callers
+	// never need to read it back. The stanza's token is a credential: it is never echoed, logged, or
+	// carried in the answer. A leg that cannot start fails the patch with `503 relay_unavailable` while
+	// the server pairs direct meanwhile. Errors: `400 config_invalid` when a non-empty stanza lacks its
+	// url, relay ID, or (with none stored) token, or breaks the documented rules; `503 config_unavailable`
+	// when the configuration manager is unavailable.
 	//
 	// PATCH /api/v1/relay
 	UpdateRelay(ctx context.Context, request *RelayConfigUpdate) (*RelayConfigStatus, error)
@@ -14544,11 +14547,14 @@ func (c *Client) sendUpdateDevice(ctx context.Context, request *UpdateDeviceRequ
 //
 // Writes the server's relay stanza into the global configuration and swaps the server's relay leg so
 // it applies at once: the running leg stops, a fresh one dials the relay, and a later pairing offers
-// the relay link with its version 2 payload. An empty stanza removes the configured one, and the
-// server pairs direct. The stanza's token is a credential: it is never echoed, logged, or carried in
-// the answer. A leg that cannot start fails the patch with `503 relay_unavailable` while the server
-// pairs direct meanwhile. Errors: `400 config_invalid` when the stanza breaks the documented rules,
-// `503 config_unavailable` when the configuration manager is unavailable.
+// the relay link with its version 2 payload. When `url`, `relayId`, and `token` are all empty or
+// omitted (an empty object `{}`), the stanza is removed, the leg stops, and the server pairs direct.
+// On a non-empty stanza, an omitted or empty `token` keeps the currently configured token so callers
+// never need to read it back. The stanza's token is a credential: it is never echoed, logged, or
+// carried in the answer. A leg that cannot start fails the patch with `503 relay_unavailable` while
+// the server pairs direct meanwhile. Errors: `400 config_invalid` when a non-empty stanza lacks its
+// url, relay ID, or (with none stored) token, or breaks the documented rules; `503 config_unavailable`
+// when the configuration manager is unavailable.
 //
 // PATCH /api/v1/relay
 func (c *Client) UpdateRelay(ctx context.Context, request *RelayConfigUpdate) (*RelayConfigStatus, error) {

@@ -63,20 +63,23 @@ func copyText(text string) {
 // the tiles; the workers here run off the UI thread like the shell's other
 // calls.
 
-// mobileRelayForm is the relay sheet's draft: the stanza's three
-// credentials. Memory-only; the token reaches the server's configuration
-// write and nowhere else.
+// relayTokenMask stands in for the write-only token in the read-only sheet.
+const relayTokenMask = "••••••••"
+
+// mobileRelayForm is the relay sheet's edit draft: token holds only what the
+// user types in edit state and stays empty outside edit.
 type mobileRelayForm struct {
 	url     string
 	relayID string
 	token   string
 }
 
-// complete reports whether the stanza has everything the write needs.
-func (f *mobileRelayForm) complete() bool {
+// ready reports whether edit state has enough to submit; an already
+// configured relay keeps its stored token when token is left blank.
+func (f *mobileRelayForm) ready(configured bool) bool {
 	return strings.TrimSpace(f.url) != "" &&
 		strings.TrimSpace(f.relayID) != "" &&
-		strings.TrimSpace(f.token) != ""
+		(configured || strings.TrimSpace(f.token) != "")
 }
 
 // mobileAddServerForm is the manual add's draft. Memory-only: the token
@@ -513,101 +516,320 @@ func (m *Mobile) claimPaste() {
 	}()
 }
 
-// relaySheet is the relay setting, the touch shape of the desktop's
-// dialog: the stanza's three credentials, written back to the server and
-// applied at once.
+// relayPairLinkText names one pair_link selection for read-only display.
+func relayPairLinkText(c *ui.Context, mode string) string {
+	switch mode {
+	case "relay":
+		return msg(c, "settings.servers.relayPairRelay", nil)
+	case "direct":
+		return msg(c, "settings.servers.relayPairDirect", nil)
+	default:
+		return msg(c, "settings.servers.relayPairAuto", nil)
+	}
+}
+
+// relaySheet is the relay setting, the touch shape of the desktop's dialog:
+// read-only label/value rows with Clear and Edit when configured, three
+// labelled fields with Cancel and Apply in edit, and a two-button inline
+// confirmation before clearing.
 func (m *Mobile) relaySheet(c *ui.Context) {
-	if !m.relayOpen {
+	if m.relayOpen {
+		m.buildRelaySheet(c)
 		return
 	}
+	m.mu.Lock()
+	m.relayClearAsk = false
+	m.relayErr = ""
+	m.relayNote = ""
+	m.relayLoadSeq++
+	m.mu.Unlock()
+}
+
+func (m *Mobile) buildRelaySheet(c *ui.Context) {
 	server, _, ok := m.activeServer()
 	if !ok {
-		m.relayOpen = false
+		m.closeRelay()
 		return
 	}
 	t := c.Theme()
 	m.mu.Lock()
+	loading := m.relayLoading
+	loaded := m.relayLoaded
+	editing := m.relayEditing
+	clearAsk := m.relayClearAsk
+	saved := m.relaySaved
 	busy := m.relayBusy
 	relayErr := m.relayErr
 	note := m.relayNote
+	ready := m.relayForm.ready(saved.Configured)
 	m.mu.Unlock()
-	relayKeys := func(k ui.TextKey) bool {
-		switch k.Key {
-		case ui.KeyEnter:
-			if m.relayForm.complete() && !busy {
-				m.submitRelay(server)
-			}
-			return true
-		case ui.KeyEscape:
-			m.closeRelay()
-			return true
-		}
-		return false
-	}
 
+	editMode := editing
+	textSize := 13 * clientui.TextScale(c)
 	m.settingsSheet(c, &m.relayOpen, msg(c, "settings.servers.relayTitle", nil), func() {
-		ui.Text(c, msg(c, "settings.servers.relayHint", nil)).
-			FontSize(13 * clientui.TextScale(c)).TextColor(t.TextMuted)
-		relayRow := func(key string, binding *string, label, placeholder string) {
-			clientui.SettingsField(c, label, func() {
-				settingsInput(c, key, binding, label, placeholder).
-					FillWidth().Disabled(busy).OnTextKey(relayKeys)
+		switch {
+		case clearAsk:
+			ui.Text(c, msg(c, "settings.servers.relayClearHint", nil)).
+				FontSize(textSize).TextColor(t.TextMuted).LineHeight(1.5)
+			if relayErr != "" {
+				ui.Text(c, relayErr).FontSize(textSize).TextColor(t.Danger).
+					LineHeight(1.5).Role(ui.RoleAlert)
+			}
+			settingsButtons(c, settingsActions{
+				cancelKey: "relay-cancel", cancelLabel: msg(c, "common.cancel", nil),
+				cancelDisabled: busy,
+				onCancel: func() {
+					m.mu.Lock()
+					m.relayClearAsk = false
+					m.mu.Unlock()
+				},
+				actionKey: "relay-clear-confirm", actionLabel: msg(c, "settings.servers.relayClearConfirm", nil),
+				actionDisabled: busy, actionDanger: true,
+				onAction: func() { m.clearRelay(server) },
+			})
+
+		case editMode:
+			urlLabel := msg(c, "settings.servers.relayFieldURL", nil)
+			idLabel := msg(c, "settings.servers.relayFieldID", nil)
+			tokenLabel := msg(c, "settings.servers.relayFieldToken", nil)
+			clientui.SettingsField(c, urlLabel, func() {
+				settingsInput(c, "relay-url", &m.relayForm.url, urlLabel,
+					msg(c, "settings.servers.relayExampleURL", nil)).FillWidth().Disabled(busy)
+			})
+			clientui.SettingsField(c, idLabel, func() {
+				settingsInput(c, "relay-id", &m.relayForm.relayID, idLabel,
+					msg(c, "settings.servers.relayExampleID", nil)).FillWidth().Disabled(busy)
+			})
+			tokenPlaceholder := ""
+			if saved.Configured {
+				tokenPlaceholder = msg(c, "settings.servers.relayTokenKeep", nil)
+			}
+			clientui.SettingsField(c, tokenLabel, func() {
+				settingsInput(c, "relay-token", &m.relayForm.token, tokenLabel, tokenPlaceholder).
+					FillWidth().Password().Disabled(busy)
+			})
+			if relayErr != "" {
+				if !loaded {
+					ui.Row(c).FillWidth().Gap(clientui.Space8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, relayErr).Grow(1).FontSize(textSize).TextColor(t.Danger).Role(ui.RoleAlert)
+						btn := clientui.TouchButton(c, clientui.TouchButtonOptions{
+							Key: "relay-retry", Label: msg(c, "settings.servers.relayRetry", nil), Disabled: busy,
+						})
+						if btn.Clicked() {
+							m.retryRelaySheetLoad(server)
+						}
+					})
+				} else {
+					ui.Text(c, relayErr).FontSize(textSize).TextColor(t.Danger).
+						LineHeight(1.5).Role(ui.RoleAlert)
+				}
+			}
+			if note != "" {
+				ui.Text(c, note).FontSize(textSize).TextColor(t.TextMuted)
+			}
+			settingsButtons(c, settingsActions{
+				cancelKey: "relay-cancel", cancelLabel: msg(c, "common.cancel", nil),
+				cancelDisabled: busy, onCancel: m.cancelRelayEdit,
+				actionKey: "relay-set", actionLabel: msg(c, "settings.servers.relaySet", nil),
+				actionDisabled: busy || !ready,
+				onAction:       func() { m.submitRelay(server) },
+			})
+
+		default:
+			ui.Column(c).FillWidth().Gap(clientui.Space8).Children(func() {
+				clientui.KeyValueRow(c, msg(c, "settings.servers.relayFieldURL", nil),
+					m.relayForm.url, textSize)
+				clientui.KeyValueRow(c, msg(c, "settings.servers.relayFieldID", nil),
+					m.relayForm.relayID, textSize)
+				clientui.KeyValueRow(c, msg(c, "settings.servers.relayFieldToken", nil),
+					relayTokenMask, textSize)
+				clientui.KeyValueRow(c, msg(c, "settings.servers.relayPairLinkLabel", nil),
+					relayPairLinkText(c, saved.PairLink), textSize)
+			})
+			if relayErr != "" {
+				ui.Text(c, relayErr).FontSize(textSize).TextColor(t.Danger).
+					LineHeight(1.5).Role(ui.RoleAlert)
+			}
+			if note != "" {
+				ui.Text(c, note).FontSize(textSize).TextColor(t.TextMuted)
+			}
+			onClear := func() {
+				m.mu.Lock()
+				m.relayClearAsk = true
+				m.relayNote = ""
+				m.relayErr = ""
+				m.mu.Unlock()
+			}
+			clearSpec := clientui.TouchButtonOptions{
+				Key: "relay-clear", Label: msg(c, "settings.servers.relayClearAction", nil),
+				Destructive: true, Disabled: loading || busy || !saved.Configured,
+			}
+			editSpec := clientui.TouchButtonOptions{
+				Key: "relay-edit", Label: msg(c, "settings.servers.relayEdit", nil),
+				Primary: true, Disabled: loading || busy,
+			}
+			if clientui.TextScale(c) > 1.25 {
+				ui.Column(c).FillWidth().Gap(clientui.Space8).Children(func() {
+					if clientui.TouchButton(c, clearSpec).FillWidth().Clicked() {
+						onClear()
+					}
+					if clientui.TouchButton(c, editSpec).FillWidth().Clicked() {
+						m.beginRelayEdit()
+					}
+				})
+				return
+			}
+			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
+				if clientui.TouchButton(c, clearSpec).Clicked() {
+					onClear()
+				}
+				if clientui.TouchButton(c, editSpec).Clicked() {
+					m.beginRelayEdit()
+				}
 			})
 		}
-		relayRow("relay-url", &m.relayForm.url,
-			msg(c, "settings.servers.relayFieldURL", nil), "wss://relay.example.com")
-		relayRow("relay-id", &m.relayForm.relayID,
-			msg(c, "settings.servers.relayFieldID", nil), "rly_…")
-		relayRow("relay-token", &m.relayForm.token,
-			msg(c, "settings.servers.relayFieldToken", nil), "")
-		if relayErr != "" {
-			ui.Text(c, relayErr).FontSize(13 * clientui.TextScale(c)).TextColor(t.Danger).
-				LineHeight(1.5).Role(ui.RoleAlert)
-		}
-		if note != "" {
-			ui.Text(c, note).FontSize(13 * clientui.TextScale(c)).TextColor(t.TextMuted)
-		}
-		settingsButtons(c, settingsActions{
-			cancelKey: "relay-close", cancelLabel: msg(c, "common.close", nil),
-			cancelDisabled: busy,
-			onCancel:       m.closeRelay,
-			actionKey:      "relay-set", actionLabel: msg(c, "settings.servers.relaySet", nil),
-			actionDisabled: busy || !m.relayForm.complete(),
-			onAction:       func() { m.submitRelay(server) },
-		})
 	})
+}
+
+// openRelaySheet opens the relay sheet and loads the current stanza off
+// the UI thread.
+func (m *Mobile) openRelaySheet(server *clientcore.ServerCore) {
+	m.mu.Lock()
+	m.relayLoadSeq++
+	seq := m.relayLoadSeq
+	m.relayOpen = true
+	m.relayLoading = true
+	m.relayLoaded = false
+	m.relayEditing = false
+	m.relayClearAsk = false
+	m.relayBusy = false
+	m.relayErr = ""
+	m.relayNote = ""
+	m.relaySaved = clientkit.RelayStanzaInfo{PairLink: "auto"}
+	m.relayForm = mobileRelayForm{}
+	m.mu.Unlock()
+	m.loadRelaySheetSettings(server, seq)
+}
+
+func (m *Mobile) retryRelaySheetLoad(server *clientcore.ServerCore) {
+	m.mu.Lock()
+	m.relayLoadSeq++
+	seq := m.relayLoadSeq
+	m.relayLoading = true
+	m.relayErr = ""
+	m.mu.Unlock()
+	m.loadRelaySheetSettings(server, seq)
+}
+
+func (m *Mobile) loadRelaySheetSettings(server *clientcore.ServerCore, seq uint64) {
+	go func() {
+		info, err := server.Connection().GetRelayConfig(context.Background())
+		m.onMain(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if !m.relayOpen || seq != m.relayLoadSeq {
+				return
+			}
+			m.relayLoading = false
+			if err != nil {
+				m.relayLoaded = false
+				m.relayEditing = true
+				m.relayErr = err.Error()
+				return
+			}
+			m.relayLoaded = true
+			m.relayErr = ""
+			m.applyRelayInfoLocked(info)
+		})
+	}()
+}
+
+// applyRelayInfoLocked installs a confirmed stanza and selects the
+// matching default state: read-only when configured, edit when empty.
+func (m *Mobile) applyRelayInfoLocked(info *clientkit.RelayStanzaInfo) {
+	pairLink := info.PairLink
+	if pairLink == "" {
+		pairLink = "auto"
+	}
+	m.relaySaved = clientkit.RelayStanzaInfo{
+		Configured: info.Configured,
+		URL:        info.URL,
+		RelayID:    info.RelayID,
+		Name:       info.Name,
+		PairLink:   pairLink,
+	}
+	m.relayForm.url = info.URL
+	m.relayForm.relayID = info.RelayID
+	m.relayForm.token = ""
+	m.relayClearAsk = false
+	m.relayEditing = !info.Configured
+}
+
+func (m *Mobile) beginRelayEdit() {
+	m.mu.Lock()
+	m.relayEditing = true
+	m.relayClearAsk = false
+	m.relayErr = ""
+	m.relayNote = ""
+	m.relayForm.url = m.relaySaved.URL
+	m.relayForm.relayID = m.relaySaved.RelayID
+	m.relayForm.token = ""
+	m.mu.Unlock()
+}
+
+func (m *Mobile) cancelRelayEdit() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.relaySaved.Configured {
+		m.relayOpen = false
+		m.relayLoadSeq++
+		m.relayErr = ""
+		m.relayNote = ""
+		return
+	}
+	m.applyRelayInfoLocked(&m.relaySaved)
+	m.relayErr = ""
+	m.relayNote = ""
 }
 
 // closeRelay drops the relay sheet and its feedback, whatever closed it.
 func (m *Mobile) closeRelay() {
 	m.mu.Lock()
 	m.relayOpen = false
+	m.relayLoadSeq++
+	m.relayLoading = false
+	m.relayClearAsk = false
 	m.relayErr = ""
 	m.relayNote = ""
 	m.mu.Unlock()
 }
 
-// submitRelay writes the stanza back to the server off the UI thread, and
-// the connection re-reads the server's /meta on a reconnect so the relay
-// invite follows the new capability.
+// submitRelay writes the stanza off the UI thread and, on success, swaps
+// the open sheet back to read-only with the saved values and a masked token.
 func (m *Mobile) submitRelay(server *clientcore.ServerCore) {
 	m.mu.Lock()
+	if m.relayBusy {
+		m.mu.Unlock()
+		return
+	}
 	in := clientkit.RelayUpdateInput{
-		URL:     strings.TrimSpace(m.relayForm.url),
-		RelayID: strings.TrimSpace(m.relayForm.relayID),
-		Token:   strings.TrimSpace(m.relayForm.token),
+		URL:      strings.TrimSpace(m.relayForm.url),
+		RelayID:  strings.TrimSpace(m.relayForm.relayID),
+		Token:    strings.TrimSpace(m.relayForm.token),
+		Name:     m.relaySaved.Name,
+		PairLink: m.relaySaved.PairLink,
+	}
+	if in.PairLink == "" {
+		in.PairLink = "auto"
 	}
 	m.relayBusy = true
 	m.relayErr = ""
 	m.relayNote = ""
 	m.mu.Unlock()
 	go func() {
-		_, err := server.Connection().SetRelayConfig(context.Background(), in)
+		status, err := server.Connection().SetRelayConfig(context.Background(), in)
 		if err == nil {
-			server.Connection().Suspend()
-			// The reconnect is best effort: a refusal waits for the
-			// connection's own retry schedule.
-			_ = server.Connection().Connect()
+			m.refreshRelayMeta(server)
 		}
 		m.onMain(func() {
 			m.mu.Lock()
@@ -617,7 +839,57 @@ func (m *Mobile) submitRelay(server *clientcore.ServerCore) {
 				m.relayErr = err.Error()
 				return
 			}
+			url, relayID := in.URL, in.RelayID
+			if status != nil {
+				if u := status.URL.Or(""); u != "" {
+					url = u
+				}
+				if id := status.RelayId.Or(""); id != "" {
+					relayID = id
+				}
+			}
+			m.applyRelayInfoLocked(&clientkit.RelayStanzaInfo{
+				Configured: true, URL: url, RelayID: relayID, Name: in.Name, PairLink: in.PairLink,
+			})
 			m.relayNote = msgNow("settings.servers.relayDone", nil)
 		})
 	}()
+}
+
+// clearRelay removes the stanza off the UI thread, restoring direct pairing.
+func (m *Mobile) clearRelay(server *clientcore.ServerCore) {
+	m.mu.Lock()
+	if m.relayBusy {
+		m.mu.Unlock()
+		return
+	}
+	m.relayBusy = true
+	m.relayErr = ""
+	m.relayNote = ""
+	m.mu.Unlock()
+	go func() {
+		_, err := server.Connection().ClearRelayConfig(context.Background())
+		if err == nil {
+			m.refreshRelayMeta(server)
+		}
+		m.onMain(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.relayBusy = false
+			if err != nil {
+				m.relayClearAsk = false
+				m.relayErr = err.Error()
+				return
+			}
+			m.applyRelayInfoLocked(&clientkit.RelayStanzaInfo{Configured: false, PairLink: "auto"})
+			m.relayNote = msgNow("settings.servers.relayCleared", nil)
+		})
+	}()
+}
+
+func (m *Mobile) refreshRelayMeta(server *clientcore.ServerCore) {
+	server.Connection().Suspend()
+	// The reconnect is best effort: a refusal waits for the connection's
+	// own retry schedule.
+	_ = server.Connection().Connect()
 }

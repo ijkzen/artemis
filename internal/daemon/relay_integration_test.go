@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -417,5 +418,91 @@ func TestDaemonRelayPatchSwapsTheLeg(t *testing.T) {
 	}
 	if !strings.Contains(string(body), `"relay"`) {
 		t.Errorf("the patched stanza never reached the configuration: %s", body)
+	}
+}
+
+// TestDaemonRelayPatchPreservesTokenAndClearsStanza protects the stanza
+// lifecycle beyond first-time setup: an omitted token on a non-empty stanza
+// keeps the stored write-only token, an empty object removes the stanza and
+// stops the leg (tunnels drop, /meta drops relay, artemis.jsonc drops the
+// stanza), and tokenless setup without a stored token still fails 400.
+func TestDaemonRelayPatchPreservesTokenAndClearsStanza(t *testing.T) {
+	t.Parallel()
+	rh := newRelayHarness(t)
+	configHome := t.TempDir()
+	srv := startTestServer(t, daemon.Options{
+		StateDir:   t.TempDir(),
+		ConfigHome: configHome,
+		Listen:     "127.0.0.1:0",
+		Logger:     slog.New(slog.NewTextHandler(os.Stderr, nil)),
+	})
+	local := testClient(t)
+	stanzaURL := strings.Replace(rh.http.URL, "http://", "ws://", 1)
+
+	readRelayStanza := func() map[string]any {
+		raw, err := os.ReadFile(filepath.Join(configHome, "artemis.jsonc"))
+		if err != nil {
+			t.Fatalf("read artemis.jsonc: %v", err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("decode artemis.jsonc: %v", err)
+		}
+		m, _ := doc["relay"].(map[string]any)
+		return m
+	}
+
+	// Unconfigured server cannot apply a non-empty stanza with no token.
+	resp, body := doJSONBody(t, local, http.MethodPatch, srv.Endpoint()+"/api/v1/relay", srv.LocalToken(),
+		map[string]any{"url": stanzaURL, "relayId": integrationRelayID})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "config_invalid") {
+		t.Fatalf("tokenless initial patch = %d (%s), want 400 config_invalid", resp.StatusCode, body)
+	}
+
+	// Configure once: leg comes up and token lands in artemis.jsonc.
+	resp, body = doJSONBody(t, local, http.MethodPatch, srv.Endpoint()+"/api/v1/relay", srv.LocalToken(),
+		map[string]any{"url": stanzaURL, "relayId": integrationRelayID, "token": integrationToken, "pairLink": "relay"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("initial relay patch = %d (%s)", resp.StatusCode, body)
+	}
+	waitRelayTunnels(t, rh, 1)
+	if got := readRelayStanza()["token"]; got != integrationToken {
+		t.Fatalf("stored token after initial patch mismatch")
+	}
+
+	// Tokenless non-empty patch preserves the stored token and keeps the leg up.
+	resp, body = doJSONBody(t, local, http.MethodPatch, srv.Endpoint()+"/api/v1/relay", srv.LocalToken(),
+		map[string]any{"url": stanzaURL, "relayId": integrationRelayID, "name": "renamed-home"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("token-preserving patch = %d (%s)", resp.StatusCode, body)
+	}
+	if strings.Contains(string(body), integrationToken) {
+		t.Errorf("patch response leaked token: %s", body)
+	}
+	if got := readRelayStanza()["token"]; got != integrationToken {
+		t.Fatalf("stored token was replaced or lost on blank token patch: got %v", got)
+	}
+	waitRelayTunnels(t, rh, 1)
+
+	// Empty object clears the stanza: response not configured, tunnel drops,
+	// /meta drops relay, artemis.jsonc drops the stanza.
+	resp, body = doJSONBody(t, local, http.MethodPatch, srv.Endpoint()+"/api/v1/relay", srv.LocalToken(), map[string]any{})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"configured":false`) {
+		t.Fatalf("clear patch = %d (%s), want 200 configured:false", resp.StatusCode, body)
+	}
+	waitRelayTunnels(t, rh, 0)
+	resp, body = doJSON(t, local, http.MethodGet, srv.Endpoint()+"/meta", srv.LocalToken())
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(body), `"relay"`) {
+		t.Errorf("cleared server meta = %d (%s), want no relay capability", resp.StatusCode, body)
+	}
+	if m := readRelayStanza(); len(m) != 0 {
+		t.Errorf("cleared artemis.jsonc relay stanza = %v, want absent", m)
+	}
+
+	// Once cleared there is no stored token to reuse, so omitting token fails 400 again.
+	resp, body = doJSONBody(t, local, http.MethodPatch, srv.Endpoint()+"/api/v1/relay", srv.LocalToken(),
+		map[string]any{"url": stanzaURL, "relayId": integrationRelayID})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "config_invalid") {
+		t.Errorf("tokenless patch after clear = %d (%s), want 400 config_invalid", resp.StatusCode, body)
 	}
 }

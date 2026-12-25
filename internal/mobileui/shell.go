@@ -188,14 +188,20 @@ type Mobile struct {
 	lastPairLink  string
 	lastPairAt    time.Time
 	pasteErr      string
-	// The relay sheet: the stanza the user writes back to the server. The
-	// form's fields are view-thread owned; busy, error, and note go under
-	// mu.
-	relayOpen bool
-	relayForm mobileRelayForm
-	relayBusy bool
-	relayErr  string
-	relayNote string
+	// The relay sheet: opens by reading the current stanza into relaySaved;
+	// read-only when configured, edit on Edit, read-only again on submit.
+	// Form bindings are view-thread owned; worker outcomes land under mu.
+	relayOpen     bool
+	relayForm     mobileRelayForm
+	relaySaved    clientkit.RelayStanzaInfo
+	relayEditing  bool
+	relayLoading  bool
+	relayLoaded   bool
+	relayClearAsk bool
+	relayLoadSeq  uint64
+	relayBusy     bool
+	relayErr      string
+	relayNote     string
 
 	// The paste sheet's join, mirroring the desktop's confirmation screen:
 	// the parsed payload, its probe, and the claim, under mu with the

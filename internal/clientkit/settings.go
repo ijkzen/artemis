@@ -991,10 +991,56 @@ func IsPinMismatch(err error) bool {
 	return errors.As(err, &mismatch)
 }
 
+// RelayStanzaInfo is the non-secret view of the server's configured relay
+// stanza, decoded from the redacted global configuration values. The token
+// never appears here; it is write-only on the server.
+type RelayStanzaInfo struct {
+	Configured bool
+	URL        string
+	RelayID    string
+	Name       string
+	// PairLink is auto, relay, or direct; defaults to auto when unset.
+	PairLink string
+}
+
+// GetRelayConfig reads the server's current relay stanza from the redacted
+// global configuration (`GET /api/v1/config`, values.relay). A server with
+// no stanza answers Configured=false and PairLink="auto", never an error.
+func (c *Connection) GetRelayConfig(ctx context.Context) (*RelayStanzaInfo, error) {
+	rev, err := c.Config(ctx)
+	if err != nil {
+		return nil, err
+	}
+	info := &RelayStanzaInfo{PairLink: "auto"}
+	raw, ok := rev.Values["relay"]
+	if !ok || len(raw) == 0 {
+		return info, nil
+	}
+	var fields struct {
+		URL      string `json:"url"`
+		RelayID  string `json:"relayId"`
+		Name     string `json:"name"`
+		PairLink string `json:"pairLink"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, fmt.Errorf("clientkit: decode relay config values: %w", err)
+	}
+	info.URL = strings.TrimSpace(fields.URL)
+	info.RelayID = strings.TrimSpace(fields.RelayID)
+	info.Name = fields.Name
+	if fields.PairLink != "" {
+		info.PairLink = fields.PairLink
+	}
+	info.Configured = info.URL != "" && info.RelayID != ""
+	return info, nil
+}
+
 // RelayUpdateInput is one relay stanza the client writes back to the
 // server: the relay's public URL, the relay ID naming the server at it,
-// and the server's relay token. The token is a credential — write-only,
-// never echoed.
+// and optionally a new relay token. The token is a credential — write-only,
+// never echoed. An empty Token keeps the server's currently configured
+// token; an input whose URL, RelayID, and Token are all empty clears the
+// stanza (prefer ClearRelayConfig for that).
 type RelayUpdateInput struct {
 	URL     string
 	RelayID string
@@ -1008,15 +1054,32 @@ type RelayUpdateInput struct {
 // PATCH /api/v1/relay. The answer carries the capabilities the server now
 // advertises, so the caller can refresh what it gates on the capability.
 func (c *Connection) SetRelayConfig(ctx context.Context, in RelayUpdateInput) (*protocol.RelayConfigStatus, error) {
-	req := &protocol.RelayConfigUpdate{
-		URL:     in.URL,
-		RelayId: in.RelayID,
-		Token:   in.Token,
-		Name:    protocol.NewOptString(in.Name),
+	req := &protocol.RelayConfigUpdate{}
+	if in.URL != "" {
+		req.URL = protocol.NewOptString(in.URL)
+	}
+	if in.RelayID != "" {
+		req.RelayId = protocol.NewOptString(in.RelayID)
+	}
+	if in.Token != "" {
+		req.Token = protocol.NewOptString(in.Token)
+	}
+	if in.Name != "" {
+		req.Name = protocol.NewOptString(in.Name)
 	}
 	if in.PairLink != "" {
 		req.PairLink = protocol.NewOptRelayConfigUpdatePairLink(protocol.RelayConfigUpdatePairLink(in.PairLink))
 	}
+	return c.patchRelay(ctx, req)
+}
+
+// ClearRelayConfig removes the server's relay stanza, stops its relay leg,
+// and restores direct pairing: PATCH /api/v1/relay with an empty object.
+func (c *Connection) ClearRelayConfig(ctx context.Context) (*protocol.RelayConfigStatus, error) {
+	return c.patchRelay(ctx, &protocol.RelayConfigUpdate{})
+}
+
+func (c *Connection) patchRelay(ctx context.Context, req *protocol.RelayConfigUpdate) (*protocol.RelayConfigStatus, error) {
 	var out protocol.RelayConfigStatus
 	if err := c.sendJSON(ctx, http.MethodPatch, "/api/v1/relay", req, &out); err != nil {
 		return nil, err

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/config"
@@ -139,29 +140,53 @@ func (s *Server) swapRelay(stanza *config.RelaySettings) error {
 
 // UpdateRelay implements PATCH /api/v1/relay: it validates the stanza,
 // writes it into the global configuration, and swaps the server's relay
-// leg so it applies at once — a later pairing offers the relay link, a
-// client's next /meta sees the capability. The stanza's token is a
-// credential: it is never echoed, logged, or carried in the answer.
+// leg so it applies at once. A stanza whose url, relay ID, and token are
+// all empty removes the stanza and stops the leg so the server pairs
+// direct. On a non-empty stanza an empty or omitted token keeps the
+// currently stored token (the token stays write-only and is never echoed).
 func (h *Handler) UpdateRelay(ctx context.Context, req *protocol.RelayConfigUpdate) (*protocol.RelayConfigStatus, error) {
 	if h.config == nil || h.relaySwap == nil {
 		return nil, apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
 			"relay_unavailable", "the relay patch endpoint is not wired in this build")
 	}
-	if req == nil || req.URL == "" || req.RelayId == "" || req.Token == "" {
-		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
-			"config_invalid", "the relay stanza needs its url, relay id, and token together")
+	if req == nil {
+		req = &protocol.RelayConfigUpdate{}
+	}
+	rawURL := strings.TrimSpace(req.URL.Or(""))
+	relayID := strings.TrimSpace(req.RelayId.Or(""))
+	token := strings.TrimSpace(req.Token.Or(""))
+
+	if rawURL == "" && relayID == "" && token == "" {
+		if err := h.relaySwap(nil); err != nil {
+			return nil, apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
+				"relay_unavailable", "the relay leg could not stop: "+err.Error())
+		}
+		if _, err := h.config.SetRelay(nil); err != nil {
+			return nil, configError(err)
+		}
+		_, meta := h.relayState()
+		h.security("relay.cleared", "actor", h.actorFor(ctx))
+		return &protocol.RelayConfigStatus{
+			Configured:   false,
+			Capabilities: meta.Capabilities,
+		}, nil
+	}
+
+	if token == "" {
+		if current := h.config.Global(); current != nil {
+			token = current.Settings.Relay.Token
+		}
+	}
+	pairLink := config.PairLinkAuto
+	if req.PairLink.Set {
+		pairLink = string(req.PairLink.Value)
 	}
 	stanza := &config.RelaySettings{
-		URL:     req.URL,
-		RelayID: req.RelayId,
-		Token:   req.Token,
-		Name:    req.Name.Or(""),
-		PairLink: func() string {
-			if req.PairLink.Set {
-				return string(req.PairLink.Value)
-			}
-			return config.PairLinkAuto
-		}(),
+		URL:      rawURL,
+		RelayID:  relayID,
+		Token:    token,
+		Name:     req.Name.Or(""),
+		PairLink: pairLink,
 	}
 	if err := config.ValidateRelaySettings(*stanza); err != nil {
 		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,

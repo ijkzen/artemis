@@ -451,14 +451,21 @@ type Desktop struct {
 	removeDeviceRevoked bool
 	removeDeviceID      string
 	removeDeviceName    string
-	// The relay dialog: the stanza the user writes back to the server,
-	// with the outcome the worker records. The form's fields are
-	// UI-thread owned; busy, error, and note go under mu.
-	relayOpen bool
-	relayForm relayForm
-	relayBusy bool
-	relayErr  string
-	relayNote string
+	// The relay dialog: opens by reading the server's current stanza into
+	// relaySaved. A configured stanza shows read-only fields until Edit;
+	// a successful submit returns the form to read-only with the new values.
+	// Form bindings are UI-thread owned; worker outcomes land under mu.
+	relayOpen     bool
+	relayForm     relayForm
+	relaySaved    clientkit.RelayStanzaInfo
+	relayEditing  bool
+	relayLoading  bool
+	relayLoaded   bool
+	relayClearAsk bool
+	relayLoadSeq  uint64
+	relayBusy     bool
+	relayErr      string
+	relayNote     string
 
 	// prefs are the desktop's own presentation preferences: the appearance
 	// and whether attention intents post notifications. They are read once

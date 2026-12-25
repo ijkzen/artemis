@@ -61,20 +61,24 @@ type addServerForm struct {
 	token    string
 }
 
-// relayForm is the relay dialog's draft: the stanza's three credentials.
-// Memory-only; the token reaches the server's configuration write and
-// nowhere else.
+// relayTokenMask stands in for the write-only token in the read-only form.
+const relayTokenMask = "••••••••"
+
+// relayForm is the relay dialog's edit draft. token holds only what the user
+// types in edit state and is empty outside edit; the read-only summary draws
+// relayTokenMask directly and never stores it in the draft. Memory-only.
 type relayForm struct {
 	url     string
 	relayID string
 	token   string
 }
 
-// complete reports whether the stanza has everything the write needs.
-func (f *relayForm) complete() bool {
+// ready reports whether edit state has everything Apply needs. When the
+// server already has a relay configured, a blank token keeps its stored token.
+func (f *relayForm) ready(configured bool) bool {
 	return strings.TrimSpace(f.url) != "" &&
 		strings.TrimSpace(f.relayID) != "" &&
-		strings.TrimSpace(f.token) != ""
+		(configured || strings.TrimSpace(f.token) != "")
 }
 
 // complete reports whether the form has everything AddServer asks for.

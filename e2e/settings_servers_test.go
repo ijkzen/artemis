@@ -558,7 +558,7 @@ func TestServersPasteInviteAndPairing(t *testing.T) {
 	if got != minted {
 		t.Errorf("the clipboard after Copy link = %q, want the minted link", got)
 	}
-	f.pressLabel("Close")
+	f.pressInDialog("servers-relay-panel", "Cancel")
 
 	// The add menu's paste entry opens the link dialog.
 	f.pressMenuButton("servers-add", "Paste a pairing link")
@@ -712,9 +712,11 @@ func TestServersDeviceLifecycle(t *testing.T) {
 	}
 }
 
-// TestServersRelayFormOnly protects the relay dialog's form: the three
-// fields, the apply that stays disabled until all three fill, and the
-// close that leaves the server's configuration untouched.
+// TestServersRelayFormOnly protects the relay dialog's full lifecycle in a
+// real window against a real server: unconfigured opens in edit with Apply
+// disabled until the required fields fill; closing leaves configuration
+// untouched. Applying writes a stanza and returns the open dialog to
+// read-only; clearing after confirmation removes it and restores direct.
 func TestServersRelayFormOnly(t *testing.T) {
 	t.Parallel()
 
@@ -732,30 +734,70 @@ func TestServersRelayFormOnly(t *testing.T) {
 	if more == nil {
 		f.t.Fatal("no More actions control")
 	}
-	f.chooseMenuNearAt(more.Bounds.X+more.Bounds.Width/2, more.Bounds.Y+more.Bounds.Height/2, "Set the relay URL")
+	f.chooseMenuNearAt(more.Bounds.X+more.Bounds.Width/2, more.Bounds.Y+more.Bounds.Height/2, "Relay settings")
 	f.waitTree(5*time.Second, "the relay dialog", func(s *treeSnapshot) bool {
 		return s.byKey("servers-relay-panel") != nil
 	})
 
-	// The apply stays disabled until all three credentials fill.
+	// Unconfigured dialog opens in edit state with Apply disabled until fields fill.
 	f.waitTree(5*time.Second, "the apply to stay disabled while empty", func(s *treeSnapshot) bool {
 		apply := f.client.tree(f.winID).byLabel("Apply")
 		return apply != nil && apply.Disabled()
 	})
-	f.typeInto("relay-url", "wss://relay.example.com/ws")
-	f.typeInto("relay-id", "rly_e2e")
-	f.typeInto("relay-token", "relay-token-value")
+	f.typeInto("relay-url", "wss://relay.example.com")
+	f.typeInto("relay-id", "rly_ABCDEFGHIJKLMNOPQRSTUV")
+	f.typeInto("relay-token", strings.Repeat("A", 43))
 	f.waitTree(5*time.Second, "the apply to arm", func(s *treeSnapshot) bool {
 		apply := f.client.tree(f.winID).byLabel("Apply")
 		return apply != nil && !apply.Disabled()
 	})
 
-	// The close commits nothing: the dialog goes, no note of success.
-	f.pressLabel("Close")
+	// Closing without applying commits nothing and leaves no success note.
+	f.pressInDialog("servers-relay-panel", "Cancel")
 	f.waitTree(5*time.Second, "the relay dialog to close", func(s *treeSnapshot) bool {
 		return f.client.tree(f.winID).byKey("servers-relay-panel") == nil
 	})
 	if f.client.tree(f.winID).hasText("The relay applies at once") {
 		t.Error("the closed relay dialog left a success note behind")
 	}
+
+	// Reopen -> fill -> apply: dialog stays open and turns read-only.
+	f.press("servers-more")
+	f.settle()
+	f.chooseMenuNearAt(more.Bounds.X+more.Bounds.Width/2, more.Bounds.Y+more.Bounds.Height/2, "Relay settings")
+	f.waitTree(5*time.Second, "empty edit state on unconfigured server", func(s *treeSnapshot) bool {
+		apply := s.byLabel("Apply")
+		return apply != nil && apply.Disabled()
+	})
+	f.typeInto("relay-url", "wss://relay.example.com")
+	f.typeInto("relay-id", "rly_ABCDEFGHIJKLMNOPQRSTUV")
+	f.typeInto("relay-token", strings.Repeat("A", 43))
+	f.waitTree(5*time.Second, "apply to arm after refill", func(s *treeSnapshot) bool {
+		apply := s.byLabel("Apply")
+		return apply != nil && !apply.Disabled()
+	})
+	f.pressInDialog("servers-relay-panel", "Apply")
+	f.waitTree(5*time.Second, "read-only state after apply", func(s *treeSnapshot) bool {
+		return s.byLabel("Edit") != nil && s.byLabel("Clear relay") != nil &&
+			s.byLabel("Apply") == nil && s.hasText("The relay applies at once")
+	})
+	if u := f.client.tree(f.winID).byKey("relay-url"); u != nil {
+		t.Fatalf("read-only summary must not render an input box: %+v", u)
+	}
+	if !f.client.tree(f.winID).hasText("wss://relay.example.com") {
+		t.Fatal("read-only summary after apply does not show the saved relay URL")
+	}
+	f.pressInDialog("servers-relay-panel", "Clear relay")
+	f.waitTree(5*time.Second, "inline clear confirmation", func(s *treeSnapshot) bool {
+		return s.byLabel("Confirm clear") != nil
+	})
+	f.pressInDialog("servers-relay-panel", "Confirm clear")
+	f.waitTree(5*time.Second, "unconfigured edit state after clear", func(s *treeSnapshot) bool {
+		apply := s.byLabel("Apply")
+		return apply != nil && apply.Disabled() && s.hasText("The relay is cleared")
+	})
+	f.pressLabel("Cancel")
+	f.waitTree(5*time.Second, "the cleared relay dialog to close", func(s *treeSnapshot) bool {
+		return f.client.tree(f.winID).byKey("servers-relay-panel") == nil
+	})
 }

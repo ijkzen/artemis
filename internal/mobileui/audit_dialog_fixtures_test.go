@@ -87,9 +87,38 @@ func mobileDialogAuditFixtures() []mobileDialogFixture {
 		{name: "relay sheet", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
 			h := newMobileHarness(t)
 			attachTestServer(t, h)
+			h.fake.setRoute("GET", "/api/v1/config", 200,
+				`{"revision":"cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"global","sources":[],"diagnostics":[],"values":{},"updated":1}`)
+			server, _, ok := h.m.activeServer()
+			if !ok {
+				t.Fatal("no active server for relay sheet fixture")
+			}
 			tt := openAuditSettings(t, h)
-			h.m.relayOpen = true
-			return mustMobileDialogOpen(t, tt, 390, 844, auditMotionPrefs, "Relay URL")
+			h.m.openRelaySheet(server)
+			awaitMobile(t, tt, func(_ *ui.Tester) bool {
+				h.m.mu.Lock()
+				defer h.m.mu.Unlock()
+				return !h.m.relayLoading
+			}, "relay sheet load")
+			return mustMobileDialogOpen(t, tt, 390, 844, auditMotionPrefs, "Relay settings")
+		}},
+		{name: "relay sheet configured read-only", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			attachTestServer(t, h)
+			h.fake.setRoute("GET", "/api/v1/config", 200,
+				`{"revision":"cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"global","sources":[],"diagnostics":[],"values":{"relay":{"url":"wss://relay.example.com","relayId":"rly_ABCDEFGHIJKLMNOPQRSTUV","pairLink":"auto","token":"[REDACTED]"}},"updated":1}`)
+			server, _, ok := h.m.activeServer()
+			if !ok {
+				t.Fatal("no active server for configured relay sheet fixture")
+			}
+			tt := openAuditSettings(t, h)
+			h.m.openRelaySheet(server)
+			awaitMobile(t, tt, func(_ *ui.Tester) bool {
+				h.m.mu.Lock()
+				defer h.m.mu.Unlock()
+				return !h.m.relayLoading && h.m.relaySaved.Configured
+			}, "configured relay sheet load")
+			return mustMobileDialogOpen(t, tt, 390, 844, auditMotionPrefs, "wss://relay.example.com")
 		}},
 		{name: "servers-remove alert", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
 			h := newMobileHarness(t)

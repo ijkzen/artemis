@@ -29248,16 +29248,22 @@ func (s *RelayConfigUpdate) Encode(e *jx.Encoder) {
 // encodeFields encodes fields.
 func (s *RelayConfigUpdate) encodeFields(e *jx.Encoder) {
 	{
-		e.FieldStart("url")
-		e.Str(s.URL)
+		if s.URL.Set {
+			e.FieldStart("url")
+			s.URL.Encode(e)
+		}
 	}
 	{
-		e.FieldStart("relayId")
-		e.Str(s.RelayId)
+		if s.RelayId.Set {
+			e.FieldStart("relayId")
+			s.RelayId.Encode(e)
+		}
 	}
 	{
-		e.FieldStart("token")
-		e.Str(s.Token)
+		if s.Token.Set {
+			e.FieldStart("token")
+			s.Token.Encode(e)
+		}
 	}
 	{
 		if s.Name.Set {
@@ -29293,17 +29299,14 @@ func (s *RelayConfigUpdate) Decode(d *jx.Decoder) error {
 	if s == nil {
 		return errors.New("invalid: unable to decode RelayConfigUpdate to nil")
 	}
-	var requiredBitSet [1]uint8
 	s.AdditionalProps = map[string]jx.Raw{}
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
 		case "url":
-			requiredBitSet[0] |= 1 << 0
 			if err := func() error {
-				v, err := d.Str()
-				s.URL = string(v)
-				if err != nil {
+				s.URL.Reset()
+				if err := s.URL.Decode(d); err != nil {
 					return err
 				}
 				return nil
@@ -29311,11 +29314,9 @@ func (s *RelayConfigUpdate) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"url\"")
 			}
 		case "relayId":
-			requiredBitSet[0] |= 1 << 1
 			if err := func() error {
-				v, err := d.Str()
-				s.RelayId = string(v)
-				if err != nil {
+				s.RelayId.Reset()
+				if err := s.RelayId.Decode(d); err != nil {
 					return err
 				}
 				return nil
@@ -29323,11 +29324,9 @@ func (s *RelayConfigUpdate) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"relayId\"")
 			}
 		case "token":
-			requiredBitSet[0] |= 1 << 2
 			if err := func() error {
-				v, err := d.Str()
-				s.Token = string(v)
-				if err != nil {
+				s.Token.Reset()
+				if err := s.Token.Decode(d); err != nil {
 					return err
 				}
 				return nil
@@ -29371,38 +29370,6 @@ func (s *RelayConfigUpdate) Decode(d *jx.Decoder) error {
 		return nil
 	}); err != nil {
 		return errors.Wrap(err, "decode RelayConfigUpdate")
-	}
-	// Validate required fields.
-	var failures []validate.FieldError
-	for i, mask := range [1]uint8{
-		0b00000111,
-	} {
-		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
-			// Mask only required fields and check equality to mask using XOR.
-			//
-			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
-			// Bits of fields which would be set are actually bits of missed fields.
-			missed := bits.OnesCount8(result)
-			for bitN := 0; bitN < missed; bitN++ {
-				bitIdx := bits.TrailingZeros8(result)
-				fieldIdx := i*8 + bitIdx
-				var name string
-				if fieldIdx < len(jsonFieldsNameOfRelayConfigUpdate) {
-					name = jsonFieldsNameOfRelayConfigUpdate[fieldIdx]
-				} else {
-					name = strconv.Itoa(fieldIdx)
-				}
-				failures = append(failures, validate.FieldError{
-					Name:  name,
-					Error: validate.ErrFieldRequired,
-				})
-				// Reset bit.
-				result &^= 1 << bitIdx
-			}
-		}
-	}
-	if len(failures) > 0 {
-		return &validate.Error{Fields: failures}
 	}
 
 	return nil
